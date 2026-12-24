@@ -1029,7 +1029,7 @@ export function createSyncRelayHandler({
   const activeRuns = createActiveRuns({
     storage,
     nowMs,
-    changed: (accountId) => chatWakeWaits.wakeAccount(accountId),
+    changed: (accountId) => chatWakeWaits.wakeRuns(accountId),
   });
   // A credential change makes the account's held feed, wake, and Notice reads check it now.
   const wakeAccountWaits = (userId: string) => {

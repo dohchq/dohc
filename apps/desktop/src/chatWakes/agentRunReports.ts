@@ -25,8 +25,8 @@ export type AgentRunInput = Omit<AgentRunReport, "installId"> & { workspaceId: s
 export function createAgentRunReports(deps: AgentRunReportsDeps) {
   // Each workspace's report in flight. The next one takes its place.
   const sending = new Map<string, AbortController>();
-  // The last run a failure was logged for. Offline, each of its reports fails.
-  let logged: string | null = null;
+  // Each workspace's last run a failure was logged for. Offline, each of its reports fails.
+  const logged = new Map<string, string>();
 
   return {
     /** Sends one report, and answers what calls it off, for a run that ends without a Notice. */
@@ -45,8 +45,8 @@ export function createAgentRunReports(deps: AgentRunReportsDeps) {
           if (error instanceof RelayUnauthorizedError) return session.unauthorized();
           // An older server has no such route, and a busy one hears the next report.
           if (error instanceof ChatWakeMissingError || error instanceof ChatWakeBusyError) return;
-          if (logged === run.runId) return;
-          logged = run.runId;
+          if (logged.get(workspaceId) === run.runId) return;
+          logged.set(workspaceId, run.runId);
           deps.log(error);
         })
         .finally(() => {

@@ -2523,9 +2523,35 @@ describe("chatDispatchService", () => {
     expect(fixture.notices.map((notice) => notice.runResult)).toEqual([
       { outcome: "stopped", askedBy: "owner" },
     ]);
-    expect(fixture.cancelledReports).toEqual([]);
-    fixture.spawnCalls[0]!.process.emitExit(143);
-    await vi.waitFor(() => expect(fixture.cancelledReports).toEqual([run.runId]));
+    // The report still on its way was called off at the stop, before its end was saved.
+    expect(fixture.cancelledReports).toEqual([run.runId]);
+  });
+
+  it("calls off a run's report as it exits, and keeps its notice owed until its reply can be read", async () => {
+    const fixture = await createFixture();
+    const asked = await createAgentThread(fixture, {
+      body: "Plan the trip.",
+      authorUserId: "user_local",
+    });
+    await activate(fixture);
+    const { run } = (await fixture.dispatch.openRuns(WORKSPACE_ID))[0]!;
+    const reply = await linkAgentReply(fixture, asked.threadId, run.runId);
+    vi.useFakeTimers();
+    fixture.rejectCompleteRuns!([new EngineClientError("transport-error", "not saved yet")]);
+    const read = vi
+      .spyOn(fixture.chat, "getMessage")
+      .mockRejectedValueOnce(new Error("not read yet"));
+    fixture.spawnCalls[0]!.process.emitExit(0);
+    await vi.waitFor(() => expect(fixture.cancelledReports).toEqual([run.runId]), { interval: 0 });
+    expect(fixture.notices).toEqual([]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.waitFor(() => expect(fixture.notices).toHaveLength(1), { interval: 0 });
+    expect(read).toHaveBeenCalled();
+    expect(fixture.notices[0]).toMatchObject({
+      target: { message: reply },
+      runResult: { outcome: "finished", askedBy: "owner" },
+    });
+    await vi.waitFor(async () => expect(await owedRuns(fixture)).toEqual([]), { interval: 0 });
   });
 
   it("says a run finished only for a reply in the thread it was asked in", async () => {

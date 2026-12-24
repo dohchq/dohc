@@ -71,6 +71,9 @@ function chatWakeWaitGroup(accountId: string): string {
   return `chat-wakes:${accountId}`;
 }
 
+/** Its phone's reads that also ask which agents run wait apart, so a run wakes no computer. */
+const runWaitGroup = (accountId: string) => `chat-wakes-runs:${accountId}`;
+
 /**
  * Wake reads, in each account's own group. A change to any of the account's
  * wakes wakes them, after its transaction; so does a credential change, by
@@ -82,9 +85,11 @@ export function createChatWakeWaits(
   hub: Pick<DiscussionActivityHub, "wait" | "wake">,
 ) {
   const accounts = new Map<string, Map<string, number>>();
-  const stopObserving = observeChatWakeChanges(storage, (accountId) =>
-    hub.wake(chatWakeWaitGroup(accountId)),
-  );
+  const wakeAll = (accountId: string) => {
+    hub.wake(chatWakeWaitGroup(accountId));
+    hub.wake(runWaitGroup(accountId));
+  };
+  const stopObserving = observeChatWakeChanges(storage, wakeAll);
   const busy = () =>
     new RelayError(
       "server_busy",
@@ -100,6 +105,8 @@ export function createChatWakeWaits(
       accountId: string;
       holder: { installId: string } | { sessionId: string };
       caller: string;
+      /** A change to the account's runs ends the wait too. */
+      runs?: boolean;
       holdMs: number;
       signal: AbortSignal;
       shouldPark(): boolean;
@@ -118,7 +125,8 @@ export function createChatWakeWaits(
       accounts.set(input.accountId, installs);
       installs.set(holder, (installs.get(holder) ?? 0) + 1);
       try {
-        await hub.wait(chatWakeWaitGroup(input.accountId), `account:${input.caller}`, {
+        const group = input.runs ? runWaitGroup : chatWakeWaitGroup;
+        await hub.wait(group(input.accountId), `account:${input.caller}`, {
           holdMs: input.holdMs,
           signal: input.signal,
           shouldPark: input.shouldPark,
@@ -132,9 +140,11 @@ export function createChatWakeWaits(
         if (installs.size === 0) accounts.delete(input.accountId);
       }
     },
-    /** The account's credentials or running agents changed: its reads check again. */
-    wakeAccount(accountId: string): void {
-      hub.wake(chatWakeWaitGroup(accountId));
+    /** The account's credentials changed: its reads check them again. */
+    wakeAccount: wakeAll,
+    /** The account's running agents may have changed. */
+    wakeRuns(accountId: string): void {
+      hub.wake(runWaitGroup(accountId));
     },
     close: stopObserving,
   };

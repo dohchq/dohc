@@ -112,7 +112,7 @@ it("stays quiet with a server that has no such route, logs a failure once a run,
       },
     },
   });
-  const { reports, puts, answers, unauthorized, log } = computer();
+  const { reports, puts, state, answers, unauthorized, log } = computer();
   answers(() =>
     client.reportRun("trip", { installId: "mac", ...sent }, new AbortController().signal),
   );
@@ -141,11 +141,13 @@ it("stays quiet with a server that has no such route, logs a failure once a run,
   answers(async () => {
     throw new Error("offline");
   });
+  state.synced = ["trip", "diary"];
   for (const runId of ["run-3", "run-3", "run-4"]) {
     reports.report({ ...run, runId });
+    reports.report({ ...run, workspaceId: "diary", runId: "run-5" });
     await settle();
   }
-  expect(log).toHaveBeenCalledTimes(2);
+  expect(log, "run-3, run-4 and run-5").toHaveBeenCalledTimes(3);
 });
 
 it("shows on the relay what this computer declared and reported, by the names both use", async () => {

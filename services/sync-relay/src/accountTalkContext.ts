@@ -442,6 +442,7 @@ export async function readWakeChanges(
       accountId,
       holder: { sessionId: input.sessionId },
       caller: input.sessionId,
+      runs: known !== null,
       holdMs,
       signal: input.signal,
       shouldPark: () => storage.chatWakeHead(accountId) === caughtUp && sameRuns(),

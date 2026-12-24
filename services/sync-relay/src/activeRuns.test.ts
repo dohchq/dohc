@@ -167,7 +167,7 @@ async function relay() {
 }
 
 it("answers a run while its reports hold, and a waiting read when it starts, lapses, and resumes", async () => {
-  const { report, read, hold, hub } = await relay();
+  const { storage, call, report, read, hold, hub } = await relay();
   const none = await read();
   expect(none).toEqual({
     ok: true,
@@ -191,6 +191,17 @@ it("answers a run while its reports hold, and a waiting read when it starts, lap
   ]);
 
   // Renewed runs answer nothing new; one that stops being renewed is gone when its lease ends, not before.
+  const lists = vi.spyOn(storage, "listWaitingChatWakes");
+  const computer = call("GET", "/sync/wakes?installId=mac&since=0&wait=25000");
+  while (hub.stats().waiters === 0) await turn();
+  const listed = lists.mock.calls.length;
+  await report();
+  await turn();
+  expect(lists, "a run wakes no computer").toHaveBeenCalledTimes(listed);
+  vi.advanceTimersByTime(25_000);
+  expect((await computer).status).toBe(200);
+  await report();
+
   const renewed = await hold(runs!.digest);
   vi.advanceTimersByTime(10_000);
   await report();

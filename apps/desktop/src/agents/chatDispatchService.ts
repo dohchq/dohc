@@ -723,10 +723,16 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
     };
   }
 
+  // From here the run isn't going, whatever is left to save. A report still on
+  // its way would hold it as running for one more lease.
+  function finalize(live: LiveRun): void {
+    live.finalized = true;
+    live.cancelReport?.();
+  }
+
   function finishPresence(live: LiveRun): void {
     if (live.presenceHeartbeat) clearInterval(live.presenceHeartbeat);
     live.presenceHeartbeat = null;
-    live.cancelReport?.();
     const base = {
       workspaceId: live.workspace.workspaceId,
       ...(live.workspace.attachmentId ? { attachmentId: live.workspace.attachmentId } : {}),
@@ -790,7 +796,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
       return false;
     }
     if (!live.finalized) {
-      live.finalized = true;
+      finalize(live);
       clearTimeout(live.timeout);
       if (live.killEscalation) clearTimeout(live.killEscalation);
       live.killEscalation = null;
@@ -989,7 +995,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
 
   async function timeOutLiveRun(live: LiveRun): Promise<void> {
     if (live.finalized) return;
-    live.finalized = true;
+    finalize(live);
     live.terminalIntent = {
       kind: "fail",
       exitCode: 124,
@@ -1142,7 +1148,8 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
   }
 
   // One of the run's messages in the thread it was asked in, or nothing when
-  // it has none there or they can't be read.
+  // it has none there. A failed read throws, so the notice stays owed: a
+  // notice is posted once, and one without its result could never gain it.
   async function replyInThread(
     workspace: ChatDispatchWorkspace,
     run: AgentRunRecord,
@@ -1150,13 +1157,9 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
   ): Promise<string | undefined> {
     const { workspaceId } = workspace;
     const store = options.chatStoreFor(workspace);
-    try {
-      for (const messageId of [...messageIds].reverse()) {
-        const { threadId } = await store.getMessage({ workspaceId, messageId });
-        if (threadId === run.threadId) return messageId;
-      }
-    } catch (error) {
-      reportError(error);
+    for (const messageId of [...messageIds].reverse()) {
+      const { threadId } = await store.getMessage({ workspaceId, messageId });
+      if (threadId === run.threadId) return messageId;
     }
     return undefined;
   }
@@ -2099,7 +2102,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
         return;
       }
       stoppedRun = true;
-      live.finalized = true;
+      finalize(live);
       live.terminalIntent = {
         kind: "fail",
         exitCode: APP_QUIT_EXIT_CODE,
@@ -2612,7 +2615,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
       if (live.killEscalation) clearTimeout(live.killEscalation);
       live.killEscalation = null;
       if (!live.finalized) {
-        live.finalized = true;
+        finalize(live);
         clearTimeout(live.timeout);
         if (live.presenceHeartbeat) clearInterval(live.presenceHeartbeat);
         appQuitRuns.push(live);
