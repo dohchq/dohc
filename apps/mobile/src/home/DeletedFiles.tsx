@@ -1,5 +1,5 @@
 import { confirmWords } from "@dohc/interface-words/confirmations";
-import { useCallback, useRef } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { ScrollView, StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccountStores, useSignIn } from "../account/AccountProvider";
@@ -7,8 +7,8 @@ import { useWorkspaces } from "../chats/Workspaces";
 import type { PhoneWorkspace } from "../chats/types";
 import { ActionPill } from "../notices/ActionPill";
 import type { ServerClient } from "../server/client";
-import { listDeletedFiles, type DeletedFile } from "../server/deletedFiles";
-import { editableStem, newFileRequestId, parentFolder } from "../server/fileWrites";
+import { listDeletedFiles } from "../server/deletedFiles";
+import { editableStem, parentFolder } from "../server/fileWrites";
 import { serverName } from "../server/origin";
 import {
   SettingsGroup,
@@ -20,6 +20,7 @@ import { useRowPending, useServerList } from "../settings/useServerList";
 import { useTheme } from "../theme";
 import { EmptyLine, NoWorkspace } from "../workspace/ListStates";
 import { useFileLifecycle } from "./FileNameSheet";
+import { afterRestores, onRestoreEnded, type EndedRestore } from "./restores";
 
 const OLDER = "older";
 /** Room to scroll Show older clear of the Undo a delete leaves on screen. */
@@ -55,27 +56,16 @@ function DeletedList({ workspace }: { workspace: PhoneWorkspace }) {
   );
   const deleted = useServerList(signIn, read);
   const { pending, act } = useRowPending(signIn);
-  // One request per deletion, so trying again after a lost answer can't restore twice.
-  const requests = useRef(new Map<string, string>());
+  // Undo and a failed restore's Try again end here too, so a row never offers what one of them already did.
+  const [ended, setEnded] = useState<readonly EndedRestore[]>([]);
+  useEffect(
+    () =>
+      onRestoreEnded((one) => {
+        if (one.workspaceId === workspace.id) setEnded((all) => [...all, one]);
+      }),
+    [workspace.id],
+  );
 
-  const restoreFile = (file: DeletedFile) =>
-    act(file.deleteMomentId, async () => {
-      if (data?.workspaceId !== workspace.id) return;
-      const known = requests.current.get(file.deleteMomentId);
-      const requestId = known ?? newFileRequestId();
-      requests.current.set(file.deleteMomentId, requestId);
-      const outcome = await restore(data, file, file.deleteMomentId, requestId);
-      const change = (to: (row: DeletedFile) => DeletedFile[]) =>
-        deleted.update((page) => ({
-          ...page,
-          files: page.files.flatMap((row) =>
-            row.deleteMomentId === file.deleteMomentId ? to(row) : [row],
-          ),
-        }));
-      if (outcome === "restored") change(() => []);
-      else if (outcome === "path-exists" || outcome === "restore-unavailable")
-        change((row) => [{ ...row, blocked: outcome }]);
-    });
   const showOlder = (before: number) =>
     act(OLDER, async () => {
       await listDeletedFiles(signIn.client, workspace.id, before).then((older) => {
@@ -88,52 +78,69 @@ function DeletedList({ workspace }: { workspace: PhoneWorkspace }) {
     });
 
   return (
-    <SettingsLoaded load={deleted.load} server={serverName(signIn.origin)} onRetry={deleted.reload}>
-      {({ files, nextBefore }) => (
-        <>
-          <SettingsGroup>
-            {files.length === 0 ? (
-              <EmptyLine text={confirmWords.noDeletedPages} />
-            ) : (
-              files.map((file) => {
-                const name = editableStem(file.path);
-                const folder = parentFolder(file.path);
-                const blocked =
-                  file.blocked === "path-exists"
-                    ? confirmWords.restoreNameTaken
-                    : file.blocked && confirmWords.restoreUnavailable;
-                return (
-                  <SettingsRow
-                    key={file.deleteMomentId}
-                    title={name}
-                    detail={[folder, deletedOn(file.deletedAtMs)].filter(Boolean).join(" · ")}
-                    {...(blocked && { secondDetail: blocked })}
-                    trailing={
-                      blocked ? undefined : (
-                        <ActionPill
-                          label={confirmWords.restore}
-                          busy={pending.has(file.deleteMomentId)}
-                          accessibilityLabel={`${confirmWords.restore}: ${name}`}
-                          onPress={() => void restoreFile(file)}
-                        />
-                      )
-                    }
-                  />
-                );
-              })
+    <SettingsLoaded
+      load={deleted.load}
+      server={serverName(signIn.origin)}
+      onRetry={() => {
+        setEnded([]);
+        deleted.reload();
+      }}
+    >
+      {({ files: listed, nextBefore }) => {
+        const files = afterRestores(listed, ended);
+        return (
+          <>
+            {files.length === 0 && nextBefore !== null ? null : (
+              <SettingsGroup>
+                {files.length === 0 ? (
+                  <EmptyLine text={confirmWords.noDeletedPages} />
+                ) : (
+                  files.map((file) => {
+                    const name = editableStem(file.path);
+                    const folder = parentFolder(file.path);
+                    const blocked =
+                      file.blocked === "path-exists"
+                        ? confirmWords.restoreNameTaken
+                        : file.blocked && confirmWords.restoreUnavailable;
+                    return (
+                      <SettingsRow
+                        key={file.deleteMomentId}
+                        title={name}
+                        detail={[folder, deletedOn(file.deletedAtMs)].filter(Boolean).join(" · ")}
+                        {...(blocked && { secondDetail: blocked })}
+                        trailing={
+                          blocked ? undefined : (
+                            <ActionPill
+                              label={confirmWords.restore}
+                              busy={pending.has(file.deleteMomentId)}
+                              accessibilityLabel={`${confirmWords.restore}: ${name}`}
+                              onPress={() =>
+                                void act(file.deleteMomentId, async () => {
+                                  if (data?.workspaceId === workspace.id)
+                                    await restore(data, file, file.deleteMomentId);
+                                })
+                              }
+                            />
+                          )
+                        }
+                      />
+                    );
+                  })
+                )}
+              </SettingsGroup>
             )}
-          </SettingsGroup>
-          {nextBefore === null ? null : (
-            <View style={styles.older}>
-              <ActionPill
-                label={confirmWords.showOlder}
-                busy={pending.has(OLDER)}
-                onPress={() => void showOlder(nextBefore)}
-              />
-            </View>
-          )}
-        </>
-      )}
+            {nextBefore === null ? null : (
+              <View style={styles.older}>
+                <ActionPill
+                  label={confirmWords.showOlder}
+                  busy={pending.has(OLDER)}
+                  onPress={() => void showOlder(nextBefore)}
+                />
+              </View>
+            )}
+          </>
+        );
+      }}
     </SettingsLoaded>
   );
 }

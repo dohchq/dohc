@@ -1658,7 +1658,8 @@ describe.skipIf(engine.missing)(
     it(
       "lists deleted pages newest first and restores each from what the server knows, with the computer off",
       async () => {
-        const stack = await startRealStack();
+        let signedOut = false;
+        const stack = await startRealStack({ phoneSignedOut: () => signedOut });
         const { desktop, desktopRoot, relay, desktopCapture } = await openDesktop(stack);
         type Row = {
           path: string;
@@ -1741,6 +1742,40 @@ describe.skipIf(engine.missing)(
         expect(await restore(plan!, "restore-plan")).toMatchObject({ ok: true });
         expect(await restore(plan!)).toMatchObject({ ok: false, refusal: "path-exists" });
         await pull();
+
+        // The relay's index can keep a name after a settled conflict. No file has it, so it blocks nothing.
+        const kept = await stack.phoneOp<{ objectId: string }>("createPage", {
+          path: "notes/kept.md",
+          requestId: "kept",
+        });
+        stack.storage.db
+          .prepare(
+            "UPDATE sync_relay_current_files SET blob_sha256 = ? WHERE workspace_id = ? AND path = 'notes/kept.md'",
+          )
+          .run("0".repeat(64), WORKSPACE);
+        await phoneDelete("notes/kept.md", kept.objectId);
+        expect(
+          stack.storage.db
+            .prepare("SELECT path FROM sync_relay_current_files WHERE path = 'notes/kept.md'")
+            .all(),
+        ).toHaveLength(1);
+        const keptRow = (await deleted()).find((row) => row.objectId === kept.objectId)!;
+        expect(keptRow).not.toHaveProperty("blocked");
+
+        // Signed out while the restore was reading: nothing is written.
+        const { listTextFileMetadata } = VersionedLiveAdapter.prototype;
+        const reading = vi
+          .spyOn(VersionedLiveAdapter.prototype, "listTextFileMetadata")
+          .mockImplementationOnce(async function (this: VersionedLiveAdapter, input) {
+            signedOut = true;
+            return await listTextFileMetadata.call(this, input);
+          });
+        await expect(restore(keptRow, "restore-kept")).rejects.toThrow();
+        reading.mockRestore();
+        expect(signedOut).toBe(true);
+        signedOut = false;
+        expect((await deleted()).map((row) => row.objectId)).toContain(kept.objectId);
+        expect(await restore(keptRow, "restore-kept")).toMatchObject({ ok: true });
 
         // Two devices delete one page: the later delete changed nothing here.
         const twice = await write("notes/twice.md", "Deleted twice\n");

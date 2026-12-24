@@ -264,7 +264,7 @@ export default function RootLayout() {
           <Stack.Screen name="search" options={{ title: workspaceWords.search }} />
           <Stack.Screen
             name="deleted-files"
-            options={{ title: confirmWords.recentlyDeleted, headerShadowVisible: false }}
+            options={{ ...utility, title: confirmWords.recentlyDeleted }}
           />
           <Stack.Screen name="outbox" options={{ title: chatWords.messagesOnPhone }} />
           <Stack.Screen name="app-review" options={{ title: appWords.review }} />

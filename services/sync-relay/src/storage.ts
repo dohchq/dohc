@@ -1598,11 +1598,6 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     return accountFeedStorage.accountDeletedPageRows(this, input);
   }
 
-  /** Whether a current file or folder has this path, in any spelling a disk may hold as one. */
-  pathTaken(workspaceId: string, path: string) {
-    return collectionWriteStorage.spellingTaken(this, workspaceId, path);
-  }
-
   accountFeedJournalRows(input: {
     workspaceId: string;
     after: number;

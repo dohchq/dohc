@@ -6,6 +6,7 @@ import { copyIsCurrent } from "./accountOperations";
 import {
   assertOutsideCollection,
   effectiveDelete,
+  namesInUse,
   validateAllowedFileWritePath,
 } from "./accountFileWrites";
 import { badRequest, RelayError } from "./errors";
@@ -88,11 +89,12 @@ export async function runDeletedFiles(
     const files = new VersionedLiveAdapter(replica.client, replica.workspace, { workspaceId });
     const read = async (): Promise<DeletedFilesResult> => {
       const rows = storage.accountDeletedPageRows({ workspaceId, before, limit: PAGE });
+      const inUse = rows.length > 0 && (await namesInUse(files, workspaceId));
       const folders = new Map<string, boolean>();
       const found: DeletedFile[] = [];
       for (const { objectId } of rows) {
         signal.throwIfAborted();
-        const moment = (await effectiveDelete(files, workspaceId, objectId))?.moment;
+        const moment = (await effectiveDelete(files, workspaceId, objectId, signal))?.moment;
         if (
           !moment ||
           liveDocumentKindForPath(moment.path) !== "richdoc" ||
@@ -102,7 +104,7 @@ export async function runDeletedFiles(
         const blocked =
           !moment.beforePresent || moment.beforeContentKind !== "text" || !moment.beforeBlobSha256
             ? "restore-unavailable"
-            : storage.pathTaken(workspaceId, moment.path)
+            : inUse && inUse(moment.path)
               ? "path-exists"
               : undefined;
         found.push({
