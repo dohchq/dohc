@@ -96,12 +96,13 @@ export function compareTexts(
       .map((line) => `${line}\n`)
       .join("");
   const diff = computeTextDiff(part(then), part(now), MAX_LINES);
-  if (diff.degraded)
+  // With nothing on one side, the other is one insertion or deletion, exact however long it is.
+  if (diff.degraded && start + end < shorter)
     return { tooLong: Math.max(then.length - start - end, now.length - start - end) };
   return { lines: markLongLines(buildUnifiedDiffLines(diff)) };
 }
 
-/** Marks where a long line and the one that took its place part, when they were too long to compare word by word. */
+/** Marks what differs in a line too long to draw whole, by character: a word in it can be longer than what's drawn. */
 function markLongLines(lines: readonly UnifiedDiffLine[]): UnifiedDiffLine[] {
   const marked = [...lines];
   for (let from = 0; from < lines.length;) {
@@ -112,11 +113,14 @@ function markLongLines(lines: readonly UnifiedDiffLine[]): UnifiedDiffLine[] {
     for (let i = 0; i < Math.min(removed - from, added - removed); i += 1) {
       const a = lines[from + i]!;
       const b = lines[removed + i]!;
-      if (a.words || b.words || Math.max(a.text.length, b.text.length) <= LINE_CHARS) continue;
+      const shorter = Math.min(a.text.length, b.text.length);
+      if (Math.max(a.text.length, b.text.length) <= LINE_CHARS) continue;
       let at = 0;
-      while (at < a.text.length && a.text[at] === b.text[at]) at += 1;
-      marked[from + i] = { ...a, words: [[at, a.text.length]] };
-      marked[removed + i] = { ...b, words: [[at, b.text.length]] };
+      while (at < shorter && a.text[at] === b.text[at]) at += 1;
+      let end = 0;
+      while (end < shorter - at && a.text.at(-1 - end) === b.text.at(-1 - end)) end += 1;
+      marked[from + i] = { ...a, words: [[at, a.text.length - end]] };
+      marked[removed + i] = { ...b, words: [[at, b.text.length - end]] };
     }
     from = Math.max(added, from + 1);
   }

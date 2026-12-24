@@ -611,14 +611,18 @@ function authoredMoment(row: Record<string, unknown>) {
 export interface FileVersion {
   readonly path: string;
   readonly blobSha256: string;
+  /** As the save that left it says. */
+  readonly byteLength?: number | null;
 }
+const sameVersion = (a: FileVersion | null, b: FileVersion | null) =>
+  a?.path === b?.path && a?.blobSha256 === b?.blobSha256;
 const versionOf = (path: unknown, blobSha256: unknown): FileVersion | null =>
   typeof path === "string" && path && typeof blobSha256 === "string" && blobSha256
     ? { path, blobSha256 }
     : null;
 
 /** The most saves one read of a file's changes looks through. */
-const FILE_CHANGES_SCAN = 2000;
+const FILE_CHANGES_SCAN = 1000;
 
 /**
  * What the object's file on main has been through since one of its moments, which the file held then, as
@@ -626,7 +630,8 @@ const FILE_CHANGES_SCAN = 2000;
  *
  * The log also keeps saves the file never took, because another one got there first, so this lists the ones that led to
  * what it holds now: back from the latest, each to the one that left what it started from. `skipped` says others were
- * left out. `before` is null when the moment isn't one of this object's since the last restore, or left no file.
+ * left out. `before` is null when the moment isn't one of this object's since the last restore, is newer than the save
+ * the file holds, or left no file.
  */
 export function mainFileChanges(
   storage: StorageContext,
@@ -648,60 +653,66 @@ export function mainFileChanges(
   const floor = Number(current.floor);
   const since = storage.db
     .prepare(
-      `SELECT relay_seq, path, blob_sha256, recorded_at_ms FROM sync_relay_object_moments
-         WHERE workspace_id = ? AND object_id = ? AND version_id = 'main' AND moment_id = ? AND relay_seq > ?
+      `SELECT relay_seq, path, blob_sha256, byte_length, recorded_at_ms FROM sync_relay_object_moments
+         WHERE workspace_id = ? AND object_id = ? AND version_id = 'main' AND moment_id = ?
+           AND relay_seq > ? AND relay_seq <= ?
          ORDER BY relay_seq DESC LIMIT 1`,
     )
-    .get(workspaceId, objectId, input.since, floor);
+    .get(workspaceId, objectId, input.since, floor, currentSeq);
   const held = versionOf(since?.path, since?.blob_sha256);
   const rows = storage.db
     .prepare(
-      `SELECT m.relay_seq, m.moment_id, m.path, m.blob_sha256, m.recorded_at_ms, ${MOMENT_AUTHORS_SQL},
+      `SELECT m.relay_seq, m.moment_id, m.path, m.blob_sha256, m.byte_length, m.recorded_at_ms, ${MOMENT_AUTHORS_SQL},
            CASE WHEN json_valid(l.payload_json) THEN json_extract(l.payload_json, '$.payloadBeforePath') END AS before_path,
            CASE WHEN json_valid(l.payload_json) THEN json_extract(l.payload_json, '$.payloadBeforeBlobSha256') END AS before_blob
          FROM sync_relay_object_moments m LEFT JOIN sync_relay_log l ON l.relay_seq = m.relay_seq
          WHERE m.workspace_id = ? AND m.object_id = ? AND m.version_id = 'main' AND m.relay_seq > ?
          ORDER BY m.relay_seq DESC LIMIT ?`,
     )
-    .iterate(
-      workspaceId,
-      objectId,
-      since ? Number(since.relay_seq) : currentSeq - 1,
-      FILE_CHANGES_SCAN,
-    );
-  const moments = [];
-  let from: FileVersion | null = now;
-  let skipped = false;
-  let scanned = 0;
-  for (const row of rows) {
-    scanned += 1;
-    const seq = Number(row.relay_seq);
-    const left = versionOf(row.path, row.blob_sha256);
-    const took: boolean =
-      seq === currentSeq ||
-      (seq < currentSeq &&
-        // A file made again after a deletion starts from nothing, as the deletion left it.
-        (from === null
-          ? left === null
-          : left?.path === from.path && left.blobSha256 === from.blobSha256));
-    if (!took) {
-      skipped = true;
-      continue;
+    .all(workspaceId, objectId, since ? Number(since.relay_seq) : currentSeq - 1, FILE_CHANGES_SCAN)
+    .map((row) => ({
+      row,
+      left: versionOf(row.path, row.blob_sha256),
+      from: versionOf(row.before_path, row.before_blob),
+    }));
+  /**
+   * The save that left the file at `version`, from `index` back. When several did, a later one took effect only if the
+   * file had moved on in between, as another save starting from this version shows. Otherwise it was a second computer
+   * saving the same thing, which the file already held.
+   */
+  const leaving = (version: FileVersion | null, index: number): number => {
+    let found = -1;
+    for (let i = index; i < rows.length; i += 1) {
+      const { left, from } = rows[i]!;
+      if (sameVersion(left, version)) found = i;
+      if (found !== -1 && sameVersion(from, version)) return found;
     }
-    moments.push({
+    return found !== -1 && held && sameVersion(held, version) ? -1 : found;
+  };
+  const taken = [];
+  for (
+    let i = rows.findIndex(({ row }) => Number(row.relay_seq) === currentSeq);
+    i !== -1;
+    i = leaving(taken.at(-1)!.from, i + 1)
+  )
+    taken.push(rows[i]!);
+  const latest = taken[0]?.row ?? since;
+  return {
+    now: { ...now, byteLength: sizeOf(latest) },
+    moments: taken.map(({ row, left }) => ({
       ...authoredMoment(row),
       path: left?.path ?? null,
       recordedAtMs: Number(row.recorded_at_ms),
-    });
-    from = versionOf(row.before_path, row.before_blob);
-  }
-  return {
-    now,
-    moments,
-    skipped: skipped || scanned === FILE_CHANGES_SCAN,
-    before: since && held ? { ...held, recordedAtMs: Number(since.recorded_at_ms) } : null,
+    })),
+    skipped: taken.length < rows.length || rows.length === FILE_CHANGES_SCAN,
+    before:
+      since && held
+        ? { ...held, byteLength: sizeOf(since), recordedAtMs: Number(since.recorded_at_ms) }
+        : null,
   };
 }
+const sizeOf = (row: Record<string, unknown> | undefined) =>
+  typeof row?.byte_length === "number" ? row.byte_length : null;
 
 export function hostedSeedSource(
   storage: Pick<SyncRelayStorage, "objectMoment" | "currentFileBlobSha256">,

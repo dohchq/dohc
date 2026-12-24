@@ -212,6 +212,25 @@ describe("a phone's work links", () => {
     expect(await (await bytes("plan")).text()).toBe("docs/plan.md");
   });
 
+  it("keeps a file where it is when a stale move or deletion lost to another save", async () => {
+    const { h, read } = await fixture();
+    const place = { [refs.plan]: { kind: "file", path: "docs/plan.md" } };
+    expect(await read("ana", [refs.plan])).toEqual(place);
+    const stale = { objectId: "plan", beforeContent: "Older", beforePath: "docs/plan.md" };
+    await putBlob(h, "ana", ws, "Older");
+    await appendLog(h, "ana", ws, [
+      moment("docs/moved.md", "Older", { ...stale, momentId: "stale-move", operation: "rename" }),
+    ]);
+    expect(await read("ana", [refs.plan])).toEqual(place);
+    const gone = { ...stale, operation: "delete", afterContent: null, afterPath: null } as const;
+    await appendLog(h, "ana", ws, [moment("docs/plan.md", "", { ...gone, momentId: "stale" })]);
+    expect(await read("ana", [refs.plan])).toEqual(place);
+    // One made from what the file holds does delete it.
+    const real = { ...gone, beforeContent: "docs/plan.md", momentId: "real" };
+    await appendLog(h, "ana", ws, [moment("docs/plan.md", "", real)]);
+    expect(await read("ana", [refs.plan])).toEqual({ [refs.plan]: null });
+  });
+
   it("gives a placed file's latest change, and its author only when the log records one", async () => {
     const { h, storage } = await fixture();
     saveAccountName(storage, "ben", "Ben", 1);

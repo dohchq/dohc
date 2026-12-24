@@ -86,6 +86,12 @@ describe("the comparison", () => {
       "added Edited",
     ]);
     expect(shown(body(5000), body(5001))).toEqual(["added Line 5000"]);
+    // One long insertion is exact too, cut to what's drawn.
+    const lines = body(10).split("\n");
+    const middle = Array.from({ length: 40_000 }, (_, i) => `New ${i}`);
+    const longer = [...lines.slice(0, 5), ...middle, ...lines.slice(5)];
+    const inserted = shown(lines.join("\n"), longer.join("\n"));
+    expect(inserted).toContain("added New 0");
   });
 
   it("never calls the lines between two distant edits removed", () => {
@@ -110,5 +116,14 @@ describe("the comparison", () => {
     const result = compareTexts(`${long}old\n`, `${long}new\n`);
     const drawn = "lines" in result ? result.lines.map((l) => clipLine(l.text, l.words).text) : [];
     expect(drawn.map((text) => text.slice(-3))).toEqual(["old", "new"]);
+    // One word longer than what's drawn, with more after it.
+    const word = "x".repeat(3000);
+    const rest = ` ${"y".repeat(5000)}`;
+    const parted = compareTexts(`${word}old${rest}\n`, `${word}new${rest}\n`);
+    const cut = "lines" in parted ? parted.lines.map((l) => clipLine(l.text, l.words)) : [];
+    expect(cut.map(({ text, words }) => words.map(([a, b]) => text.slice(a, b)))).toEqual([
+      ["old"],
+      ["new"],
+    ]);
   });
 });

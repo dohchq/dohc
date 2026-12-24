@@ -6,7 +6,7 @@ import { onScreen, widgetChanges } from "./changes";
 const by = { kind: "agent", name: "Scout", yours: true } as const;
 
 function setup(seen?: Record<string, string>) {
-  const held = new Map<string, unknown>(seen ? [["widgetsSeen", seen]] : []);
+  const held = new Map<string, unknown>(seen ? [["widgetsSeen2", seen]] : []);
   let saves = 0;
   const changes = widgetChanges({
     state: <T>(view: View<T>): ViewState<T> => ({
@@ -22,7 +22,7 @@ function setup(seen?: Record<string, string>) {
   });
   const take = (answer: Record<string, FileChange | undefined>) =>
     changes.take(new Map(Object.entries(answer)));
-  return { ...changes, take, seen: () => held.get("widgetsSeen"), saves: () => saves };
+  return { ...changes, take, seen: () => held.get("widgetsSeen2"), saves: () => saves };
 }
 
 it("records a first look without showing anything", () => {

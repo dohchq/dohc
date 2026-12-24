@@ -231,6 +231,42 @@ describe("what changed in a file since the phone last showed it", () => {
     });
   });
 
+  it("credits the save the file took when two computers saved the same thing", async () => {
+    const { read, write } = await fixture();
+    const nova = { ...scout, agentId: "b", agentName: "Nova" };
+    await write("tasks", "a", "A\n", { path: "docs/tasks.txt" });
+    await write("tasks", "b", "B\n", { authors: [scout] });
+    await write("tasks", "same", "B\n", { from: "A\n", authors: [nova] });
+    // The refused save is newer than the one the file holds, so nothing can be told from it.
+    expect(await read("tasks", "same")).toMatchObject({ since: null, more: true });
+    await write("tasks", "d", "D\n");
+    expect(await read("tasks", "a")).toMatchObject({
+      changes: [{ id: "d" }, { id: "b", by: [{ name: "Scout" }] }],
+      more: true,
+    });
+    expect(await read("tasks", "b")).toMatchObject({ changes: [{ id: "d" }], more: true });
+    // The same text again after another is a change of its own, and so is a save that changed nothing.
+    await write("tasks", "back", "B\n");
+    await write("tasks", "again", "B\n");
+    await write("tasks", "e", "E\n");
+    expect(await read("tasks", "d")).toMatchObject({
+      changes: [{ id: "e" }, { id: "again" }, { id: "back" }],
+      more: false,
+    });
+  });
+
+  it("gives the size of a version stored in parts, which has no text of its own to read", async () => {
+    const { read, write, storage } = await fixture();
+    await write("film", "f1", "small\n", { path: "docs/film.txt" });
+    await write("film", "f2", "parts\n", { payload: { payloadAfterByteLength: 12_000_000 } });
+    storage.db
+      .prepare("DELETE FROM sync_relay_blobs WHERE content = CAST('parts\n' AS BLOB)")
+      .run();
+    expect(await read("film", "f1")).toMatchObject({
+      comparison: { kind: "too-large", actualBytes: 12_000_000 },
+    });
+  });
+
   it("starts over after a restore, and lists everyone however many there are", async () => {
     const { read, write, storage } = await fixture();
     await write("plan", "one", "Pack\n");

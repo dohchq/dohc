@@ -671,7 +671,7 @@ it("marks a file changed since the last look, asks once though the feed then nam
     { id: "one", reference: ref(1) },
     { id: "two", reference: ref(2) },
   ]);
-  s.held.set("widgetsSeen", { [ref(1)]: "m1" });
+  s.held.set("widgetsSeen2", { [ref(1)]: "m1" });
   s.server.on("POST", path, reply({ [ref(1)]: at(note, "m2"), [ref(2)]: list }, "0.9.0"));
   const close = s.start();
   // The feed goes on from where it stopped, so it names a change this lookup already holds: before its answer, or after.
@@ -683,7 +683,7 @@ it("marks a file changed since the last look, asks once though the feed then nam
   expect(s.change("two")).toBeNull();
   s.saw(["one", "two"]);
   expect(s.change("one")).toMatchObject({ landed: true });
-  expect(s.held.get("widgetsSeen")).toEqual({ [ref(1)]: "m2" });
+  expect(s.held.get("widgetsSeen2")).toEqual({ [ref(1)]: "m2" });
   await s.open("one");
   expect(s.push).toHaveBeenCalledOnce();
   expect(s.change("one")).toBeNull();
@@ -692,7 +692,7 @@ it("marks a file changed since the last look, asks once though the feed then nam
 
 it("asks again when a file changes while its lookup is on its way", async () => {
   const s = setup();
-  s.held.set("widgetsSeen", { [ref(1)]: "m1" });
+  s.held.set("widgetsSeen2", { [ref(1)]: "m1" });
   const slow = deferred<Answer>();
   s.server.on("POST", path, () => slow.promise, reply({ [ref(1)]: at(note, "m2") }, "0.6.0"));
   const close = s.start();
@@ -742,7 +742,7 @@ it("asks about only the placed files the feed names, and again about one it coul
 
 it("doesn't count a change as seen behind its spinner, nor use up one that a tap found", async () => {
   const s = setup();
-  s.held.set("widgetsSeen", { [ref(1)]: "m1" });
+  s.held.set("widgetsSeen2", { [ref(1)]: "m1" });
   const slow = deferred<Answer>();
   s.server.on("POST", path, reply({ [ref(1)]: at(note, "m1") }, "0.1.0"), () => slow.promise);
   const close = s.start();
@@ -751,7 +751,7 @@ it("doesn't count a change as seen behind its spinner, nor use up one that a tap
   expect(s.source("one")).toEqual({ kind: "loading" });
   s.changes.take(new Map([[ref(1), { id: "m2" }]]));
   s.saw(["one"]);
-  expect(s.held.get("widgetsSeen")).toEqual({ [ref(1)]: "m1" });
+  expect(s.held.get("widgetsSeen2")).toEqual({ [ref(1)]: "m1" });
   slow.resolve(reply({ [ref(1)]: at(note, "m2") }, "0.2.0"));
   await tap;
   expect(s.push).toHaveBeenCalledOnce();
@@ -767,7 +767,7 @@ it.each(["", " though the app left and came back", " though its layout changed"]
       { id: "web", reference: "browser", browser: { url: "https://example.org/", title: "Shop" } },
     ];
     const s = setup(cards);
-    s.held.set("widgetsSeen", { [ref(1)]: "m1" });
+    s.held.set("widgetsSeen2", { [ref(1)]: "m1" });
     s.server.on("POST", path, () => reply({ [ref(1)]: at(note, "m2") }, "0.1.0"));
     const closed = deferred<void>();
     s.browser.openBrowserAsync.mockImplementation(() => closed.promise);
@@ -786,7 +786,7 @@ it.each(["", " though the app left and came back", " though its layout changed"]
     now.saw(["one"]);
     expect(s.changes.browsing()).toBe(true);
     expect(now.change("one")).toMatchObject({ landed: false });
-    expect(s.held.get("widgetsSeen")).toEqual({ [ref(1)]: "m1" });
+    expect(s.held.get("widgetsSeen2")).toEqual({ [ref(1)]: "m1" });
     closed.resolve();
     await visit;
     expect(s.changes.browsing()).toBe(false);
@@ -801,7 +801,7 @@ it("hears the sheet under a web page close while the canvas is locked, and count
     { id: "one", reference: ref(1) },
     { id: "web", reference: "browser", browser: { url: "https://example.org/", title: "Shop" } },
   ]);
-  s.held.set("widgetsSeen", { [ref(1)]: "m1" });
+  s.held.set("widgetsSeen2", { [ref(1)]: "m1" });
   s.server.on("POST", path, () => reply({ [ref(1)]: at(note, "m2") }, "0.1.0"));
   // iOS never says that a page closed when its sheet takes it along.
   s.browser.openBrowserAsync.mockImplementation(() => new Promise(() => {}));
@@ -824,13 +824,13 @@ it("hears the sheet under a web page close while the canvas is locked, and count
   await vi.waitFor(() => expect(back.change("one")).not.toBeNull());
   back.saw(["one"]);
   expect(back.change("one")).toMatchObject({ landed: true });
-  expect(s.held.get("widgetsSeen")).toEqual({ [ref(1)]: "m2" });
+  expect(s.held.get("widgetsSeen2")).toEqual({ [ref(1)]: "m2" });
   close();
 });
 
 it("opens what changed in a marked file from the change last seen, and keeps the mark", async () => {
   const s = setup();
-  s.held.set("widgetsSeen", { [ref(1)]: "m1" });
+  s.held.set("widgetsSeen2", { [ref(1)]: "m1" });
   s.server.on("POST", path, reply({ [ref(1)]: { ...note, change: { id: "m2" } } }));
   // Nothing is marked yet, so there is nothing to open.
   await s.openChange("one");
@@ -857,7 +857,7 @@ it("opens what changed in a marked file from the change last seen, and keeps the
 
 it("tells a marked file that is gone from a server it can't ask", async () => {
   const s = setup();
-  s.held.set("widgetsSeen", { [ref(1)]: "m1" });
+  s.held.set("widgetsSeen2", { [ref(1)]: "m1" });
   s.server.on("POST", path, reply({ [ref(1)]: { ...note, change: { id: "m2" } } }));
   s.start()();
   s.changes.take(new Map([[ref(1), { id: "m2" }]]));

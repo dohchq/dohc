@@ -156,10 +156,14 @@ function compare(
     return { kind: "unsupported" };
   if (before === null) return { kind: "not-kept" };
   const texts: string[] = [];
-  for (const { blobSha256: sha256 } of [before, after]) {
+  for (const { blobSha256: sha256, byteLength } of [before, after]) {
     const maxBytes = PHONE_FILE_CHANGES_TEXT_MAX_BYTES;
     const blob = getBlobWithin(storage, { workspaceId, sha256, maxBytes });
-    if (!blob) return { kind: "not-kept" };
+    // A file stored in parts has no blob of its own, and is always over the limit.
+    if (!blob)
+      return byteLength && byteLength > maxBytes
+        ? { kind: "too-large", limitBytes: maxBytes, actualBytes: byteLength }
+        : { kind: "not-kept" };
     if (!blob.bytes)
       return { kind: "too-large", limitBytes: maxBytes, actualBytes: blob.byteLength };
     try {
