@@ -182,6 +182,11 @@ export interface WriteQueuePage {
   account(): string | null;
   /** The page holds nothing anyone typed, so what is typed from now on is the signed-in account's. */
   adopt(): void;
+  /**
+   * What the page's account typed is kept outside the queue, such as in a notice that quotes it. `takeBack` runs once
+   * the Collection is known to be on a server and another account is signed in.
+   */
+  typed(takeBack: () => void): void;
 }
 
 export const NOT_CONFIRMED = "dohc could not confirm this change.";
@@ -576,6 +581,7 @@ export class WriteQueue {
           this.server = true;
           // Before any of it meets the next account's file: what another account made here is not this one's.
           if (!this.holdsNothing() && isAnothers(this.account)) return endForAccount([this]);
+          takeBackTyped();
         }
         // Another page's rules replace the queue's only when they are newer, or as new once the page that gave the queue's has closed.
         // Of two as new, the ones read on the Collection's server are the later.
@@ -639,6 +645,13 @@ export class WriteQueue {
       adopt: () => {
         page.account = lastSignedInSessionKey;
       },
+      typed: (takeBack) =>
+        void typedTexts.add({
+          scope: this.scope,
+          account: page.account,
+          onServer: this.ofAccount(),
+          takeBack,
+        }),
       readStarted: () => (page.host?.offline ? -1 : this.seq),
       confirmed: (token, recordKey, shown) => {
         const values: Record<string, AppBackendJson> = {};
@@ -1898,6 +1911,9 @@ export class WriteQueue {
   /** Every change not sent yet goes by itself once the server answers. One that may have run goes back to the person. */
   private holdUnsent(): void {
     let held = false;
+    // A Try again still being saved has not gone, so it goes back too.
+    const out = this.flight;
+    if (out?.write?.doubted && !out.handed) this.unsend(out, out.write);
     for (const write of [...this.writes]) {
       if (write.state !== "queued") continue;
       if (write.doubted) {
@@ -1956,6 +1972,7 @@ export class WriteQueue {
       this.moved = true;
       // It went before another account signed in, which the Collection may not belong to.
       if (isAnothers(this.account)) return endForAccount([this]);
+      takeBackTyped();
       for (const page of this.pages) page.host?.describe();
       // With no page open, only the person can have one read it.
       if (!open) this.remind(true);
@@ -2342,6 +2359,23 @@ const accountListeners = new Set<AccountListener>();
 function isAnothers(account: string | null | typeof MIXED): boolean {
   return account !== null && account !== lastSignedInSessionKey;
 }
+interface TypedText {
+  scope: string;
+  /** Null while nobody was signed in. */
+  account: string | null;
+  onServer: boolean;
+  takeBack: () => void;
+}
+const typedTexts = new Set<TypedText>();
+/** `ended`: the tables whose queues ended just now, which only those on a server do. */
+function takeBackTyped(ended?: ReadonlySet<string>): void {
+  for (const text of [...typedTexts]) {
+    text.onServer ||= ended?.has(text.scope) || queues.get(text.scope)?.ofAccount() === true;
+    if (!text.onServer || !isAnothers(text.account)) continue;
+    typedTexts.delete(text);
+    text.takeBack();
+  }
+}
 /** Runs `listener` once the queues of the account before ended: as another signs in, or as a late answer says that a Collection was the earlier one's. */
 export function onAccountChanged(listener: AccountListener): () => void {
   accountListeners.add(listener);
@@ -2354,7 +2388,12 @@ export function onAccountChanged(listener: AccountListener): () => void {
 export function seedOfflineWriteSessionKey(sessionKey: string | null): void {
   if (sessionChangeObserved || lastSignedInSessionKey !== null || sessionKey === null) return;
   lastSignedInSessionKey = sessionKey;
+  signedInFirst(sessionKey);
+}
+/** What anyone made or typed while nobody was signed in is this account's. */
+function signedInFirst(sessionKey: string): void {
   for (const queue of queues.values()) queue.signedIn(sessionKey);
+  for (const text of typedTexts) text.account ??= sessionKey;
 }
 /**
  * A cloud session broadcast. Signing out (`sessionKey === null`) keeps the
@@ -2367,7 +2406,7 @@ export function handleOfflineWriteSessionChange(sessionKey: string | null): void
   if (lastSignedInSessionKey === sessionKey) return;
   const first = lastSignedInSessionKey === null;
   lastSignedInSessionKey = sessionKey;
-  if (first) for (const queue of queues.values()) queue.signedIn(sessionKey);
+  if (first) signedInFirst(sessionKey);
   // What someone typed while nobody was signed in goes on once they sign in to the server its Collection moved to.
   endForAccount(
     [...queues.values()].filter((queue) => !(first && queue.onlyMoved)),
@@ -2381,6 +2420,7 @@ function endForAccount(those: readonly WriteQueue[], switched = false): void {
     if (queue.ended) ended.add(queue.scope);
   }
   for (const listener of [...accountListeners]) listener(ended, switched);
+  takeBackTyped(ended);
 }
 /** Ends every queue of a Collection on a server, and opens its pages afresh. */
 export function clearOfflineWriteQueues(): void {
@@ -2397,6 +2437,7 @@ onCollectionChangesResumed((workspaceId) => {
 /** Tests start without changes an earlier test's page kept, and with no shell open. */
 export function resetWriteQueuesForTests(): void {
   queues.clear();
+  typedTexts.clear();
   settledKeys.clear();
   lastSignedInSessionKey = null;
   sessionChangeObserved = false;

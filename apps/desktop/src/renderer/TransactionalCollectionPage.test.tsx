@@ -730,6 +730,56 @@ describe("the changes this computer kept for the owner of a Collection on a serv
   });
 
   it.each([
+    ["Notices", true],
+    ["the list of unsaved changes", false],
+  ])(
+    "takes back what the account before typed from %s once the list is found on a server",
+    async (_, shell) => {
+      handleOfflineWriteSessionChange("one");
+      const left = new Map<string, string>();
+      const report = vi.fn(
+        (message: string, _error: unknown, _retry: unknown, identity?: string) => {
+          if (identity) left.set(identity, message);
+        },
+      );
+      const settle = (identity: string) => void left.delete(identity);
+      const { props, rerender } = setup({ owner: true, onError: report, onSettled: settle });
+      const close = openCollectionChangeShell("workspace-A", {
+        onError: report,
+        onSettled: settle,
+      });
+      const said = () => JSON.stringify([[...left.values()], collectionWriteFailures()]);
+      await screen.findByText("Alice");
+      await typeRow("Secret town");
+      if (!shell) close();
+      rerender(<TransactionalCollectionPage {...props} dataset={noNewRecords()} />);
+      await waitFor(() => expect(said()).toContain("Secret town"));
+      expect(left.size).toBe(shell ? 1 : 0);
+      act(() => handleOfflineWriteSessionChange("two"));
+      // On this computer alone, a list belongs to no account.
+      expect(said()).toContain("Secret town");
+      rerender(
+        <TransactionalCollectionPage {...props} {...onServer([])} dataset={noNewRecords()} />,
+      );
+      await waitFor(() => expect(said()).not.toContain("Secret town"));
+    },
+  );
+
+  it("stops showing what the account before typed once another page of the list finds it on a server", async () => {
+    handleOfflineWriteSessionChange("one");
+    const { props, invoke, container } = setup({ owner: true });
+    await screen.findByText("Alice");
+    await typeRow("Secret town");
+    act(() => handleOfflineWriteSessionChange("two"));
+    expect(inputs()).toContain("Secret town");
+    render(<TransactionalCollectionPage {...props} {...onServer([])} />);
+    await waitFor(() => expect(inputs()).not.toContain("Secret town"));
+    await within(container).findByText("Alice");
+    expect(document.body.textContent).not.toContain("Secret town");
+    expect(sent(invoke, create)).toHaveLength(0);
+  });
+
+  it.each([
     ["the first account", undefined],
     ["another account", "one"],
   ])(
@@ -749,11 +799,10 @@ describe("the changes this computer kept for the owner of a Collection on a serv
     },
   );
 
-  it("drops a draft the account before left in a list, once the list is found on a server", async () => {
-    handleOfflineWriteSessionChange("one");
-    // A create that needs a value the table can't show opens in the panel, not in a row.
+  // A create that needs a value the table can't show opens in the panel, not in a row.
+  const panelled = () => {
     const rules = dataset();
-    const panelled = {
+    return {
       ...rules,
       tables: rules.tables.map((table) => ({
         ...table,
@@ -765,8 +814,8 @@ describe("the changes this computer kept for the owner of a Collection on a serv
         entry.kind === "create" ? { ...entry, fieldIds: [name, amount, status, secret] } : entry,
       ),
     };
-    const { props, unmount } = setup({ owner: true, dataset: panelled });
-    await screen.findByText("Alice");
+  };
+  const typeInPanel = async (text: string) => {
     fireEvent.click(screen.getByRole("button", { name: "New record" }));
     await screen.findByRole("complementary");
     fireEvent.click(panel().querySelector("[data-property-value]")!);
@@ -775,8 +824,15 @@ describe("the changes this computer kept for the owner of a Collection on a serv
       expect(found).not.toBeNull();
       return found!;
     });
-    fireEvent.change(input, { target: { value: "Secret town" } });
+    fireEvent.change(input, { target: { value: text } });
     fireEvent.keyDown(input, { key: "Enter" });
+  };
+
+  it("drops a draft the account before left in a list, once the list is found on a server", async () => {
+    handleOfflineWriteSessionChange("one");
+    const { props, unmount } = setup({ owner: true, dataset: panelled() });
+    await screen.findByText("Alice");
+    await typeInPanel("Secret town");
     unmount();
     expect(hasKeptRecordDraft("workspace-A")).toBe(true);
     handleOfflineWriteSessionChange("two");
@@ -890,6 +946,126 @@ describe("the changes this computer kept for the owner of a Collection on a serv
     rerender(<TransactionalCollectionPage {...props} {...onServer([])} />);
     await waitFor(() => expect(sent(invoke, create)).toHaveLength(2));
     expect(sent(invoke, create)[1]!.idempotencyKey).toBe(sent(invoke, create)[0]!.idempotencyKey);
+  });
+
+  /** The row just typed went to a list that had moved. It goes again under its own key once the page reads the list there. */
+  const staysTheirs = async (
+    { props, rerender, invoke }: Pick<ReturnType<typeof setup>, "props" | "rerender" | "invoke">,
+    before = 0,
+  ) => {
+    await waitFor(() => expect(sent(invoke, create)).toHaveLength(before + 1));
+    rerender(<TransactionalCollectionPage {...props} {...onServer([])} />);
+    await waitFor(() => expect(sent(invoke, create)).toHaveLength(before + 2));
+    const [first, again] = sent(invoke, create).slice(before);
+    expect(JSON.stringify(first)).toContain("Porto");
+    expect(again!.idempotencyKey).toBe(first!.idempotencyKey);
+  };
+
+  it("drops a draft the account before left, though the list was still loading as the next one signed in", async () => {
+    handleOfflineWriteSessionChange("one");
+    const { props, unmount, invoke } = setup({ owner: true, dataset: panelled() });
+    await screen.findByText("Alice");
+    await typeInPanel("Secret town");
+    unmount();
+    const reads: Array<() => void> = [];
+    invoke.mockImplementation(
+      () => new Promise((resolve) => reads.push(() => resolve({ result: page() }))),
+    );
+    const shown = render(<TransactionalCollectionPage {...props} />);
+    await waitFor(() => expect(reads.length).toBeGreaterThan(0));
+    act(() => handleOfflineWriteSessionChange(null));
+    act(() => handleOfflineWriteSessionChange("two"));
+    fireEvent.click(document.body);
+    invoke.mockImplementation(async () => ({ result: page() }));
+    await act(async () => reads.forEach((answer) => answer()));
+    await waitFor(() => expect(document.body.textContent).toContain("Secret town"));
+    shown.rerender(<TransactionalCollectionPage {...props} {...onServer([])} />);
+    await screen.findByText("Alice");
+    await waitFor(() => expect(document.body.textContent).not.toContain("Secret town"));
+    expect(inputs()).not.toContain("Secret town");
+    expect(sent(invoke, create)).toHaveLength(0);
+    shown.unmount();
+    expect(hasKeptRecordDraft("workspace-A")).toBe(false);
+  });
+
+  it("keeps the next account's own row after it cancels a draft the one before left", async () => {
+    handleOfflineWriteSessionChange("one");
+    const { props, unmount, invoke } = setup({ owner: true, dataset: panelled() });
+    await screen.findByText("Alice");
+    await typeInPanel("Secret town");
+    unmount();
+    handleOfflineWriteSessionChange("two");
+    const shown = render(<TransactionalCollectionPage {...props} />);
+    await waitFor(() => expect(document.body.textContent).toContain("Secret town"));
+    fireEvent.click(within(panel()).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(document.body.textContent).not.toContain("Secret town"));
+    // The rules now let the table make the record in a row.
+    shown.rerender(<TransactionalCollectionPage {...props} dataset={dataset()} />);
+    movedAnswer(invoke);
+    await typeRow("Porto");
+    fireEvent.keyDown(editorInput(), { key: "Enter" });
+    await staysTheirs({
+      props: { ...props, dataset: dataset() },
+      rerender: shown.rerender,
+      invoke,
+    });
+  });
+
+  it("keeps the next account's own row though a cell was open in the list as it signed in", async () => {
+    handleOfflineWriteSessionChange("one");
+    const { props, rerender, invoke } = setup({ owner: true });
+    await screen.findByText("Alice");
+    movedAnswer(invoke);
+    fireEvent.click(cell("Name"));
+    press("F2");
+    await waitFor(() => expect(editor()).not.toBeNull());
+    act(() => handleOfflineWriteSessionChange(null));
+    act(() => handleOfflineWriteSessionChange("two"));
+    fireEvent.keyDown(editorInput(), { key: "Escape" });
+    await waitFor(() => expect(editor()).toBeNull());
+    await typeRow("Porto");
+    fireEvent.keyDown(editorInput(), { key: "Enter" });
+    await staysTheirs({ props, rerender, invoke });
+  });
+
+  it("keeps the next account's own row though a cell was open in another list as it signed in", async () => {
+    handleOfflineWriteSessionChange("one");
+    const other = setup({ owner: true, dataset: { ...dataset(), datasetId: id(50) } });
+    await screen.findByText("Alice");
+    fireEvent.click(cell("Name"));
+    press("F2");
+    await waitFor(() => expect(editor()).not.toBeNull());
+    const { props, rerender, invoke, container } = setup({ owner: true });
+    await within(container).findByText("Alice");
+    movedAnswer(invoke);
+    act(() => handleOfflineWriteSessionChange(null));
+    act(() => handleOfflineWriteSessionChange("two"));
+    expect(other.container.querySelector("[data-cell-editor]")).not.toBeNull();
+    fireEvent.click(within(container).getByRole("button", { name: "New record" }));
+    const input = await waitFor(() => {
+      const found = container.querySelector<HTMLInputElement>("[data-cell-editor] input");
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    fireEvent.change(input, { target: { value: "Porto" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await staysTheirs({ props, rerender, invoke });
+  });
+
+  it("keeps the next account's own row when it follows one the account before had typed", async () => {
+    handleOfflineWriteSessionChange("one");
+    const { props, rerender, invoke } = setup({ owner: true });
+    await screen.findByText("Alice");
+    await typeRow("Secret town");
+    act(() => handleOfflineWriteSessionChange("two"));
+    // Enter saves the open row, and opens the next one in its place.
+    fireEvent.keyDown(editorInput(), { key: "Enter" });
+    await waitFor(() => expect(sent(invoke, create)).toHaveLength(1));
+    await waitFor(() => expect(editorInput().value).toBe(""));
+    movedAnswer(invoke);
+    fireEvent.change(editorInput(), { target: { value: "Porto" } });
+    fireEvent.keyDown(editorInput(), { key: "Enter" });
+    await staysTheirs({ props, rerender, invoke }, 1);
   });
 
   it("still shows a new row nobody confirmed when the connection drops during its Try again", async () => {

@@ -86,7 +86,10 @@ import {
 import { inputClass } from "./collections/FieldForm";
 import { CalendarNeedsDateField } from "./collections/CalendarNeedsDateField";
 import { collectionChangeShell } from "./collectionChangeShells";
-import { retainUnsavedCollectionRecord } from "./collections/recordFieldWrites";
+import {
+  discardCollectionFieldWrite,
+  retainUnsavedCollectionRecord,
+} from "./collections/recordFieldWrites";
 import {
   CollectionFrame,
   type CollectionFrameCommand,
@@ -625,17 +628,10 @@ const keptEdits = new Map<string, KeptEdit>();
 export function hasKeptRecordDraft(workspaceId: string) {
   return [...keptEdits.keys()].some((key) => JSON.parse(key)[0] === workspaceId);
 }
-// What takes back each notice that holds what someone typed, with the table it was typed in.
-const typedNotices = new Map<() => void, { scope: string; onServer: boolean }>();
 // Another account signed in, which never sees what the one before typed in a Collection on a server.
 onAccountChanged((ended, switched) => {
-  const goes = (scope: string, onServer = false) => ended.has(scope) || (switched && onServer);
-  for (const [scope, kept] of keptEdits) if (goes(scope, kept.onServer)) keptEdits.delete(scope);
-  for (const [takeBack, { scope, onServer }] of typedNotices)
-    if (goes(scope, onServer)) {
-      typedNotices.delete(takeBack);
-      takeBack();
-    }
+  for (const [scope, kept] of keptEdits)
+    if (ended.has(scope) || (switched && kept.onServer)) keptEdits.delete(scope);
 });
 /** Tests start without edits and changes an earlier test's page kept. */
 export function resetKeptCollectionEditsForTests(): void {
@@ -1315,6 +1311,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps & { reopen
     const kept = restoring.current;
     if (!kept || (visual ? visualRefresh === 0 || visualBusy : page === null)) return;
     restoring.current = null;
+    openDraft.current = kept.editor;
     // Fields that changed while the page was closed flag their values, as for a change while it is open.
     setDraft(kept.draft);
     setInvalid({});
@@ -1653,21 +1650,41 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps & { reopen
   // The record in the panel, as the page last had it, for text an editor gives up once the page has closed.
   const openDraft = useRef<Editor | null>(null);
   openDraft.current = editor;
-  // What the next account types here is its own, unless the page still holds what the one before typed.
-  useLayoutEffect(
-    () =>
-      onAccountChanged((_, switched) => {
-        if (
-          switched &&
-          !openDraft.current &&
-          !document.querySelector(
-            "[data-cell-editor], [data-new-record], [data-record-name-editor]",
-          )
-        )
-          view.adopt();
-      }),
-    [view],
-  );
+  // What is typed here is the account's that was signed in as the typing began. The page stays the earlier account's
+  // while anything that one had open is, and is the next one's from the first input after.
+  useLayoutEffect(() => {
+    const inputs = ["keydown", "pointerdown", "click", "focusin"] as const;
+    let earlier: Element[] = [];
+    const stop = () => {
+      for (const input of inputs) document.removeEventListener(input, passOn, true);
+    };
+    const passOn = () => {
+      if (restoring.current || openDraft.current || earlier.some((open) => open.isConnected))
+        return;
+      stop();
+      view.adopt();
+    };
+    const wait = () => {
+      for (const input of inputs) document.addEventListener(input, passOn, true);
+      passOn();
+    };
+    // A draft kept from before the page closed can be an earlier account's.
+    wait();
+    const unlisten = onAccountChanged((_, switched) => {
+      if (!switched) return;
+      earlier = [
+        ...(pageAnchorRef.current
+          ?.closest("section")
+          ?.querySelectorAll("[data-cell-editor], [data-new-record], [data-record-name-editor]") ??
+          []),
+      ];
+      wait();
+    });
+    return () => {
+      stop();
+      unlisten();
+    };
+  }, [view]);
   /**
    * Text still in an editor of the new record when the editor went, neither saved nor cancelled. While the page
    * is open it goes into the record as a value. Once the page has closed, as with its tab or its workspace, it
@@ -1819,18 +1836,16 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps & { reopen
       onError(message, new TextNotSavedError(message, typed), null, identity);
       // The shell can close before the account changes, with its notices still on screen.
       const settle = props.onSettled ?? shell.onSettled;
-      typedNotices.set(() => settle?.(identity), {
-        scope: keptKey,
-        onServer: queue.ofAccount(),
-      });
-    } else
-      retainUnsavedCollectionRecord(
+      view.typed(() => settle?.(identity));
+    } else {
+      const id = retainUnsavedCollectionRecord(
         workspaceId,
         table?.name ?? dataset.name,
         kept,
         words,
-        queue.ofAccount(),
       );
+      view.typed(() => discardCollectionFieldWrite(id));
+    }
   }
   /**
    * Saves the table's new row: one create with every value typed in it, and
@@ -1887,6 +1902,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps & { reopen
       },
       view,
     );
+    // The row has gone, and the table can open the next one in its place, for whoever is signed in now.
+    view.adopt();
   };
   function submitEditor(repeat = false): void {
     if (!editor || awaitingRef.current !== null) return;
@@ -1926,8 +1943,10 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps & { reopen
         },
         view,
       );
-      if (repeat && editor.column) setDraft({ [editor.column]: values[editor.column]! });
-      else closeEditor();
+      if (repeat && editor.column) {
+        setDraft({ [editor.column]: values[editor.column]! });
+        view.adopt();
+      } else closeEditor();
       return;
     }
     // The panel waits from before the change is queued, since the queue can answer as it takes the change.

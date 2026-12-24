@@ -19,7 +19,7 @@ import { OpenExternallyLink } from "../fileInspectorUi";
 import { ShellErrorReporter } from "../shell/useShellError";
 import { addSelectOption } from "./schemaAuthoring";
 import { settleSharedMoves } from "../canvas/unsentSharedMoves";
-import { onAccountChanged, settleTableSaves } from "../transactionalWriteQueue";
+import { settleTableSaves } from "../transactionalWriteQueue";
 import { rewriteCollectionSchema } from "./schemaWrite";
 
 // The global host keeps accepted edits alive when navigation unmounts a page.
@@ -623,33 +623,21 @@ function retainFailure(write: CollectionFieldWrite, message: string, recoveryOnl
   write.onRetained?.();
 }
 
-// The kept records of Collections on a server, by id.
-const ofAccount = new Set<number>();
-onAccountChanged((_, switched) => {
-  if (!switched || ofAccount.size === 0) return;
-  failures = failures.filter((failure) => !ofAccount.has(failure.id));
-  ofAccount.clear();
-  notify();
-});
-
 /**
  * Keeps what a person typed for a record dohc could not create, in the
  * retained list of its own workspace: the Collection, why, and the values
  * to copy. The list outlives the workspace's shell, so the entry is there
  * when the window shows another workspace. It has no retry, since no file
  * exists to write to: the person copies the values, then discards it.
- * `onServer`: the Collection is on a server, so the entry goes when another
- * account signs in.
+ * Answers the entry's id.
  */
 export function retainUnsavedCollectionRecord(
   workspaceId: string,
   collectionPath: string,
   values: Readonly<Record<string, CollectionValue>>,
   message: string,
-  onServer = false,
-): void {
+): number {
   nextWriteId += 1;
-  if (onServer) ofAccount.add(nextWriteId);
   failures = [
     ...failures,
     {
@@ -669,6 +657,7 @@ export function retainUnsavedCollectionRecord(
     },
   ];
   notify();
+  return nextWriteId;
 }
 
 /**
