@@ -366,7 +366,7 @@ test("tier settings resolve with overrides and reject impossible ones", () => {
 test("cold switches open the same canvases by click and by number across two launches", async () => {
   const { plan } = await writeMatureDiskFixture({ rootDir: await tempRoot(), tier: "tiny" });
   const inputs = [1, 2].map((launch) =>
-    coldSwitchPlan(plan, { seed: 7, launch })
+    coldSwitchPlan(plan, { seed: 7, launch, runningApps: 8 })
       .sort((a, b) => a.number - b.number)
       .map(({ id, input }) => [id, input]),
   );
@@ -375,7 +375,10 @@ test("cold switches open the same canvases by click and by number across two lau
     inputs[0].map(([id]) => id),
     shown.map(({ id }) => id),
   );
-  const heavy = coldSwitchPlan(plan, { seed: 7, launch: 1 }).find((c) => c.title === "Heavy");
+  const heavyWith = (runningApps) =>
+    coldSwitchPlan(plan, { seed: 7, launch: 1, runningApps }).find((c) => c.title === "Heavy");
+  assert.equal(heavyWith(1).apps, 0, "The first canvas's app is the only one running");
+  const heavy = heavyWith(8);
   assert.deepEqual(
     { cards: heavy.cards, notes: heavy.notes, apps: heavy.apps, pdf: heavy.pdf, ink: heavy.ink },
     { cards: 8, notes: 1, apps: 2, pdf: true, ink: true },

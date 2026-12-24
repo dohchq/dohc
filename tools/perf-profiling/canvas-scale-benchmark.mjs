@@ -213,17 +213,15 @@ export function isolatedEnvironment(inherited, { homeRoot, updateUrl }) {
   return { env: { ...env, ...dirs }, dirs, stripped };
 }
 
-// CanvasShell pauses the apps past this many on a PC with more than 8 GB of memory.
-const MAX_RUNNING_APPS = 8;
-
 // The canvases Ctrl+2 to Ctrl+9 open, in a seeded order. Each launch swaps which half is clicked and
-// which half is opened by number, so an even count of launches gives both the same canvases.
-export function coldSwitchPlan(plan, { seed, launch }) {
+// which half is opened by number, so an even count of launches gives both the same canvases. The app
+// runs at most runningApps apps at once, fewer on a PC with little memory.
+export function coldSwitchPlan(plan, { seed, launch, runningApps }) {
   const random = mulberry32((seed + launch) >>> 0);
   const [first, ...rest] = plan.canvases.filter((canvas) => canvas.state === "active");
   const count = (canvas, kind) => canvas.widgets.filter((widget) => widget.kind === kind).length;
-  // Apps start in the order their canvases open and keep running, up to MAX_RUNNING_APPS.
-  let free = MAX_RUNNING_APPS - count(first, "app");
+  // Apps start in the order their canvases open and keep running, until the app is at its limit.
+  let free = Math.max(0, runningApps - count(first, "app"));
   return rest
     .slice(0, 8)
     .map((canvas, index) => ({
@@ -2922,6 +2920,7 @@ async function main() {
     // ---- Cold switches -------------------------------------------------------------------------
 
     const coldRows = [];
+    let coldPlanned = 0;
     for (let launch = 1; launch <= coldLaunches; launch++) {
       log(`cold switches: launch ${launch}`);
       const copy = await matureCopy(`cold-${launch}`);
@@ -2933,7 +2932,11 @@ async function main() {
           heroes.primary,
           async (instance) => {
             await sleep(3000);
-            const canvases = coldSwitchPlan(plan, { seed, launch });
+            const runningApps = await instance.page.evaluate(() =>
+              Math.min(8, window.dohcDesktop.keptAppViews),
+            );
+            const canvases = coldSwitchPlan(plan, { seed, launch, runningApps });
+            coldPlanned += canvases.length * 2;
             for (const visit of ["first", "again"])
               for (const canvas of canvases) {
                 const row = await attempt(`cold-switch-${launch}-${visit}-${canvas.number}`, () =>
@@ -3318,7 +3321,12 @@ async function main() {
       };
     };
     report.mature = {
-      coldSwitch: { first: coldVisit("first"), again: coldVisit("again"), rows: coldRows },
+      coldSwitch: {
+        first: coldVisit("first"),
+        again: coldVisit("again"),
+        missing: coldPlanned - coldRows.length,
+        rows: coldRows,
+      },
       coldStart: { summary: startupSummary(matureOk) },
       newCanvas: { summary: newCanvasSummary(matureOk) },
       switching: {
@@ -3376,10 +3384,11 @@ const metric = (value, unit, better = "lower", extra = {}) =>
  * reports a pair with different definitions as redefined instead of improved or regressed.
  * heavySettledMs 2: the PDF counts once its first page is drawn (.cv-pdf aria-busy false), not when
  * its blank canvas mounts.
+ * heavySettledMs 3: ink counts once its pictures are drawn, not when its marks are in the page.
  */
 export const METRIC_DEFINITIONS = {
-  "mature.switch.heavy.heavySettledMs": 2,
-  "mature.switch.heavyReturn.heavySettledMs": 2,
+  "mature.switch.heavy.heavySettledMs": 3,
+  "mature.switch.heavyReturn.heavySettledMs": 3,
 };
 
 const COLD_SWITCH_STAGES = ["response", "arrangement", "widgets", "editors", "ready"];
@@ -3447,9 +3456,11 @@ export function headlineMetrics(report) {
   }
   for (const key of ["heavy", "heavyReturn"])
     put(`mature.switch.${key}.heavySettledMs`, metric(p50(sw[key]?.heavySettledMs), "ms"));
-  for (const visit of ["first", "again"])
+  // A switch that never finished has no times, so the rest would look faster than the app was.
+  const cold = report.mature?.coldSwitch;
+  for (const visit of cold?.missing === 0 ? ["first", "again"] : [])
     for (const stage of COLD_SWITCH_STAGES) {
-      const summary = report.mature?.coldSwitch?.[visit]?.all[`${stage}Ms`];
+      const summary = cold[visit].all[`${stage}Ms`];
       put(`mature.coldSwitch.${visit}.${stage}P50Ms`, metric(p50(summary), "ms"));
       if (summary?.n >= P95_MIN_SAMPLES)
         put(`mature.coldSwitch.${visit}.${stage}P95Ms`, metric(summary.p95, "ms"));
@@ -3542,15 +3553,21 @@ export function summaryMarkdown(report) {
       `| ${name}${entry.definition ? ` (definition ${entry.definition})` : ""} | ${Number(entry.value).toFixed(entry.unit === "ms" ? 1 : 3)} | ${entry.unit} | ${entry.better} |`,
     );
   const journeys = [];
+  const unfinished = report.mature?.coldSwitch?.missing;
+  if (unfinished)
+    journeys.push(
+      `- coldSwitch: ${unfinished} switches never finished, so the table and p95 leave these times out.`,
+    );
   for (const visit of ["first", "again"])
     for (const input of ["click", "key"]) {
       const cold = report.mature?.coldSwitch?.[visit][input];
+      const tail = !unfinished && cold?.responseMs.n >= P95_MIN_SAMPLES;
       if (cold?.responseMs.n)
         journeys.push(
-          `- coldSwitch.${visit} by ${input}, ${cold.responseMs.n} switches, p50 / ${cold.responseMs.n >= P95_MIN_SAMPLES ? "p95 / " : ""}max ms: ${COLD_SWITCH_STAGES.map(
+          `- coldSwitch.${visit} by ${input}, ${cold.responseMs.n} switches, p50 / ${tail ? "p95 / " : ""}max ms: ${COLD_SWITCH_STAGES.map(
             (stage) => {
-              const { n, p50, p95, max } = cold[`${stage}Ms`];
-              return `${stage} ${(n >= P95_MIN_SAMPLES ? [p50, p95, max] : [p50, max]).map((value) => value.toFixed(0)).join(" / ")}`;
+              const { p50, p95, max } = cold[`${stage}Ms`];
+              return `${stage} ${(tail ? [p50, p95, max] : [p50, max]).map((value) => value.toFixed(0)).join(" / ")}`;
             },
           ).join(", ")}.`,
         );
