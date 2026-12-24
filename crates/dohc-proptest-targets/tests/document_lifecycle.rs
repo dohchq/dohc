@@ -335,6 +335,7 @@ impl RelayTransport for Relay {
                         .get(&blob.sha256)
                         .map(|bytes| BlobDownloadResponse {
                             bytes: bytes.clone(),
+                            parts: None,
                         })
                         .ok_or(RelayError::BlobMissing)
                 })

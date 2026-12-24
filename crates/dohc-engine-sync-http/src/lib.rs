@@ -12,7 +12,7 @@ use std::time::Duration;
 use dohc_engine_sync::{
     BlobDownloadBatchRequest, BlobDownloadBatchResponse, BlobDownloadResponse, BlobHaveRequest,
     BlobHaveResponse, BlobUploadRequest, ClaimRequest, ClaimResponse, EpochRequest, EpochResponse,
-    HostedPullRequest, HostedPullResponse, HostedScope, HostedScopeDocument,
+    FileParts, HostedPullRequest, HostedPullResponse, HostedScope, HostedScopeDocument,
     KeyEnvelopeDownloadRequest, KeyEnvelopeDownloadResponse, KeyEnvelopeRequest,
     KeyEnvelopeResponse, LogCoordinateRequest, LogCoordinateResponse, MAX_BLOB_DOWNLOAD_BATCH,
     MAX_INGEST_BLOB_BYTES, MAX_PAYLOAD_JSON_BYTES, MAX_PULL_OPS, MAX_SHARE_BLOB_BATCH,
@@ -39,6 +39,12 @@ const MAX_KEY_ENVELOPE_ACK_BYTES: u64 = 64 * 1024;
 /// speaks. Keep both equal to `packages/workspace-contracts/src/relayValues.ts`.
 const RELAY_API_VERSION_HEADER: &str = "x-dohc-api-version";
 const RELAY_API_VERSION: &str = "5";
+/// Says that this engine reads a file over the ordinary limit in parts, and
+/// marks an answer that lists them. The relay refuses a home that holds such a
+/// file to an engine that doesn't send it.
+const FILE_PARTS_HEADER: &str = "x-dohc-file-parts";
+/// A list of the 64 parts a file can have takes about 5 KB.
+const MAX_FILE_PARTS_LIST_BYTES: usize = 16 * 1024;
 const CANCELLABLE_BODY_READ_POLL_INTERVAL: Duration = Duration::from_millis(25);
 /// A canceled synchronous read may live until its transport timeout. Each
 /// limit matches the runtime's concurrency for that kind of read and is
@@ -563,7 +569,7 @@ impl HttpRelayTransport {
                     &format!("{}/blobs/{}", self.feed(), encode_segment(&blob.sha256)),
                     &req.replication_epoch,
                     &req.stream_identity,
-                    &[],
+                    blob.part.map(|part| ("part", part.to_string())).as_slice(),
                 )?;
                 if cancelled() {
                     return Err(cancelled_relay_request());
@@ -603,19 +609,46 @@ impl HttpRelayTransport {
                 if cancelled() {
                     return Err(cancelled_relay_request());
                 }
+                let lists_parts = blob.part.is_none()
+                    && response.as_ref().is_ok_and(|response| {
+                        response.status().is_success()
+                            && response
+                                .headers()
+                                .get(FILE_PARTS_HEADER)
+                                .is_some_and(|value| value == "1")
+                    });
+                let (read_limit_bytes, overflow) = if lists_parts {
+                    (MAX_FILE_PARTS_LIST_BYTES, RelayError::InvalidResponse)
+                } else {
+                    let overflow = RelayError::BlobTooLarge {
+                        constraint: "MAX_INGEST_BLOB_BYTES",
+                        limit_bytes: blob.limit_bytes,
+                        observed: ObservedBytes::AtLeast(read_limit_bytes),
+                    };
+                    (read_limit_bytes, overflow)
+                };
                 let (bytes, _) = self.bytes_cancellable(
                     response,
                     RequestContext::Blob,
                     read_limit_bytes,
-                    RelayError::BlobTooLarge {
-                        constraint: "MAX_INGEST_BLOB_BYTES",
-                        limit_bytes: blob.limit_bytes,
-                        observed: ObservedBytes::AtLeast(read_limit_bytes),
-                    },
+                    overflow,
                     req.likely_small,
                     &cancelled,
                 )?;
-                Ok(BlobDownloadResponse { bytes })
+                if lists_parts {
+                    let WireFileParts {
+                        byte_length,
+                        part_sha256s,
+                    } = serde_json::from_slice(&bytes).map_err(|_| RelayError::InvalidResponse)?;
+                    return Ok(BlobDownloadResponse {
+                        bytes: Vec::new(),
+                        parts: Some(FileParts {
+                            byte_length,
+                            part_sha256s,
+                        }),
+                    });
+                }
+                Ok(BlobDownloadResponse { bytes, parts: None })
             })();
             if cancelled() {
                 return Err(cancelled_relay_request());
@@ -1036,6 +1069,9 @@ fn relay_middleware(
             RELAY_API_VERSION_HEADER,
             ureq::http::HeaderValue::from_static(RELAY_API_VERSION),
         );
+        request
+            .headers_mut()
+            .insert(FILE_PARTS_HEADER, ureq::http::HeaderValue::from_static("1"));
         let response = next.handle(request)?;
         let status = response.status();
         if status.as_u16() == 415 {
@@ -1047,6 +1083,13 @@ fn relay_middleware(
         }
         Ok(response)
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireFileParts {
+    byte_length: u64,
+    part_sha256s: Vec<String>,
 }
 
 impl RelayTransport for HttpRelayTransport {
@@ -1478,7 +1521,7 @@ impl RelayTransport for HttpRelayTransport {
             BLOB_BODY_READ_LIMIT_BYTES,
             blob_body_overflow(),
         )?;
-        Ok(BlobDownloadResponse { bytes })
+        Ok(BlobDownloadResponse { bytes, parts: None })
     }
 
     fn share_blobs(
@@ -2458,6 +2501,7 @@ mod tests {
                     blobs: vec![dohc_engine_sync::BlobDownloadSpec {
                         sha256: "blob".to_owned(),
                         limit_bytes: 8,
+                        part: None,
                     }],
                 },
                 || request_cancelled.load(Ordering::SeqCst),
@@ -2517,6 +2561,7 @@ mod tests {
                     blobs: vec![dohc_engine_sync::BlobDownloadSpec {
                         sha256: "blob".to_owned(),
                         limit_bytes: 4 * 1024 * 1024,
+                        part: None,
                     }],
                 },
                 || cancelled.load(std::sync::atomic::Ordering::SeqCst),

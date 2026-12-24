@@ -73,11 +73,12 @@ fn stop_counting(conn: &mut Connection) -> Result<(), StorageError> {
 }
 
 /// `synchronous = NORMAL`: the SQLite-recommended WAL setting and the TS
-/// engine's effective posture. Durable
-/// across application/process crashes (the crash tiers this crate tests); the
-/// last commit may be lost only on OS crash / power loss, which is out of
-/// scope. Pinned and asserted on open so a weakened value
-/// fails a test rather than passing silently.
+/// engine's effective posture. Durable across application/process crashes
+/// (the crash tiers this crate tests); an OS crash or power loss can lose the
+/// last commits. A pull and a version switch sync theirs
+/// ([`crate::EngineStore::write_durable_with`]), as files change right after
+/// them. Pinned and asserted on open so a weakened value fails a test rather
+/// than passing silently.
 const SYNCHRONOUS_NORMAL: i64 = 1;
 
 /// The tables every valid v2 store must contain. Missing any of these on an

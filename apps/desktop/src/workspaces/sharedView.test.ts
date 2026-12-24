@@ -20,6 +20,7 @@ import {
 import {
   createShareViewLifecycle,
   readSharedViewProjectionDebt,
+  type ShareViewPullCommitted,
   withShareViewRefreshLifecycleLock,
 } from "./sharedView";
 import { SharePinInvalidError, shareViewIdentitySelector } from "./shareViewRecords";
@@ -262,7 +263,10 @@ async function applyOwnedShareViewChange(
   return outcome.value;
 }
 
-function ownedShareViewFiles(scope: OwnedChangeScope) {
+function ownedShareViewFiles(
+  scope: OwnedChangeScope,
+  relay: Partial<Pick<Parameters<typeof createShareViewFiles>[0], "resolveRelay" | "pull">> = {},
+) {
   const requested = {
     kind: "standalone" as const,
     workspaceId: scope.workspaceId,
@@ -296,6 +300,7 @@ function ownedShareViewFiles(scope: OwnedChangeScope) {
     assertProjectionRoot: async () => undefined,
     createMount: async () => undefined,
     removeMount: async () => ({ folderLeft: false }),
+    ...relay,
   });
   return { files, requested };
 }
@@ -908,8 +913,34 @@ describe("a shared view refresh that stops partway", () => {
     relay.addWrite(ONE, "one-B");
     relay.addWrite(TWO, "two-B");
     relay.addWrite(TWO, "two-C");
+    // The way the app refreshes: through the owner of the copy's files.
+    const pulledTo: ShareViewPullCommitted[] = [];
+    type AppPull = Parameters<typeof createShareViewFiles>[0]["pull"];
+    const refreshAsApp = (
+      pull: (request: Parameters<AppPull>[2]) => ReturnType<AppPull> = (request) =>
+        harness.pullFor(target)({ shareId: SHARE_ID, ...request }),
+    ) => {
+      const { files, requested } = ownedShareViewFiles(
+        { ...target, shareViewStore: () => store, grantedSelector: input.pinnedSelector },
+        {
+          resolveRelay: async () => harness.relay,
+          pull: (_target, _relay, request) => pull(request),
+        },
+      );
+      return withStaleSensitiveWorkspaceOperation(rootDir, (lease) =>
+        files.reconcile(
+          lease,
+          requested,
+          "refresh",
+          (pulled) => pulledTo.push(pulled),
+          (edits) => kept.push(...edits),
+        ),
+      );
+    };
     const reads = { file, disk, stored, debt, record, owes };
-    return { rootDir, relay, store, refresh, capture, kept, ...reads };
+    const pull = harness.pullFor(target);
+    const refreshes = { refresh, refreshAsApp, pulledTo, capture };
+    return { rootDir, relay, store, pull, ...refreshes, kept, ...reads };
   }
   type StoppedShare = Awaited<ReturnType<typeof stoppedShare>>;
 
@@ -954,6 +985,161 @@ describe("a shared view refresh that stops partway", () => {
     await refreshKeepingTwo(share);
     expect(await share.disk(ONE)).toBe("one-B");
     expect(await share.disk(TWO)).toBe("two-C");
+  });
+
+  // A power cut can undo engine writes the disk never synced. Files written from
+  // them would then read as the recipient's edit.
+  it("writes what a stopped pull applied only once the engine has synced it", async () => {
+    const share = await stoppedShare();
+    await stopBeforeRecording(share);
+    const sync = vi.spyOn(share.store, "makeWritesDurable");
+    sync.mockRejectedValueOnce(new Error("the disk is full"));
+    expect(await share.refresh()).toMatchObject({ ok: false });
+    expect(await share.disk(TWO)).toBe("two-A");
+    expect((await share.debt()).pullInFlight).toBe(true);
+
+    sync.mockImplementationOnce(async () => {
+      expect(await share.disk(TWO)).toBe("two-A");
+    });
+    expect(await share.capture()).toMatchObject({ ok: true });
+    expect(await share.disk(TWO)).toBe("two-C");
+    await share.capture();
+    expect(sync).toHaveBeenCalledTimes(2);
+  });
+
+  describe("whose access levels changed", () => {
+    const LOWER = "docs/notes.md";
+    const UPPER = "docs/Notes.md";
+    type Reported = { path: string; operation: "write" | "delete" };
+
+    // A page that is tried again can say only that the reach changed, not what
+    // the first try applied. This one names only `reported`, to every callback.
+    async function refreshReporting(share: StoppedShare, reported: Reported[]) {
+      const outcome = await share.refreshAsApp(
+        async ({ recordChangedPaths, recordCollisions, ...request }) => {
+          const pulled = await share.pull({ shareId: SHARE_ID, ...request });
+          const paths = reported.map(({ path }) => path);
+          await recordChangedPaths?.(paths);
+          await recordCollisions?.(paths);
+          return {
+            ...pulled,
+            changedPaths: reported.map((change) => ({ ...change, contentKind: "text" as const })),
+            reachChanged: { signature: "r2", visibilitySignature: "v1" },
+          };
+        },
+      );
+      expect(outcome).toMatchObject({
+        outcome: { ok: true, status: "updated", reachChanged: { signature: "r2" } },
+      });
+    }
+
+    async function expectNothingOwed(share: StoppedShare): Promise<void> {
+      expect(await share.debt()).toEqual({
+        pendingPaths: new Set(),
+        collisionPaths: new Set(),
+        pullInFlight: false,
+      });
+    }
+
+    it.each([
+      ["puts back", "one-A"],
+      ["deletes", null],
+    ])("writes all it applied, and keeps a file the recipient then %s", async (_name, mine) => {
+      const share = await stoppedShare();
+      const disks: string[] = [];
+      vi.spyOn(share.store, "makeWritesDurable").mockImplementation(async () => {
+        disks.push(`${await share.disk(ONE)} ${await share.disk(TWO)}`);
+      });
+      await refreshReporting(share, [{ path: ONE, operation: "write" }]);
+      expect(await share.disk(ONE)).toBe("one-B");
+      expect(await share.disk(TWO)).toBe("two-C");
+      expect(disks).toEqual(["one-A two-A"]);
+      await expectNothingOwed(share);
+      expect(share.pulledTo).toEqual([
+        {
+          cursor: share.relay.ops.length,
+          changes: [
+            { path: ONE, operation: "write" },
+            { path: TWO, operation: "write" },
+          ],
+        },
+      ]);
+
+      if (mine === null) await unlink(share.file(ONE));
+      else await writeFile(share.file(ONE), mine);
+      expect(await share.capture()).toMatchObject({ ok: true });
+      expect((await share.stored(ONE)) ?? null).toBe(mine);
+      expect(await share.stored(TWO)).toBe("two-C");
+    });
+
+    it("keeps a file it said was deleted and then brought back", async () => {
+      const share = await stoppedShare();
+      share.relay.addDelete(ONE);
+      share.relay.addWrite(ONE, "one-C");
+      await refreshReporting(share, [{ path: ONE, operation: "delete" }]);
+      expect(await share.disk(ONE)).toBe("one-C");
+      await expectNothingOwed(share);
+      expect(await share.capture()).toMatchObject({ ok: true });
+      expect(await share.stored(ONE)).toBe("one-C");
+    });
+
+    it.each<[string, Reported[]]>([
+      ["its delete", [{ path: LOWER, operation: "delete" }]],
+      ["its write", [{ path: UPPER, operation: "write" }]],
+      ["nothing", []],
+    ])("writes a file renamed only by case after reporting %s", async (_name, reported) => {
+      const share = await stoppedShare();
+      share.relay.addWrite(LOWER, "notes");
+      expect(await share.refreshAsApp()).toMatchObject({ outcome: { ok: true } });
+      share.relay.addDelete(LOWER);
+      share.relay.addWrite(UPPER, "renamed notes");
+      await refreshReporting(share, reported);
+      expect(await share.disk(UPPER)).toBe("renamed notes");
+      await expectNothingOwed(share);
+
+      await unlink(share.file(UPPER));
+      expect(await share.capture()).toMatchObject({ ok: true });
+      expect((await share.stored(UPPER)) ?? null).toBeNull();
+    });
+
+    it("keeps this machine's file where a new one arrives", async () => {
+      const share = await stoppedShare();
+      // The first version matches the file here, and is not where it came from.
+      share.relay.addWrite(LOWER, "mine");
+      share.relay.addWrite(LOWER, "theirs");
+      await writeFile(share.file(LOWER), "mine");
+      await refreshReporting(share, []);
+      for (let pass = 0; pass < 2; pass += 1) {
+        expect(await share.disk(LOWER)).toBe("mine");
+        expect(await share.stored(LOWER)).toBe("theirs");
+        expect((await share.debt()).collisionPaths).toEqual(new Set([LOWER]));
+        await share.capture();
+      }
+    });
+
+    it.each([
+      ["reported", true],
+      ["unreported", false],
+    ])("keeps two new names that differ only by case apart when %s", async (_name, reported) => {
+      const share = await stoppedShare();
+      share.relay.addWrite(LOWER, "same");
+      share.relay.addWrite(UPPER, "same");
+      const both: Reported[] = [
+        { path: LOWER, operation: "write" },
+        { path: UPPER, operation: "write" },
+      ];
+      await refreshReporting(share, reported ? both : []);
+      const oneFile = (await readdir(share.file("docs"))).filter((name) => /^notes/i.test(name));
+      const held = (await share.debt()).collisionPaths;
+      expect(held.size).toBe(2 - oneFile.length);
+
+      const shown = `docs/${oneFile[0]!}`;
+      const other = shown === LOWER ? UPPER : LOWER;
+      await writeFile(share.file(shown), "my edit");
+      expect(await share.capture()).toMatchObject({ ok: true });
+      expect(await share.stored(shown)).toBe("my edit");
+      expect(await share.stored(other)).toBe("same");
+    });
   });
 
   // After a power cut, a rename or delete whose folder was never flushed can

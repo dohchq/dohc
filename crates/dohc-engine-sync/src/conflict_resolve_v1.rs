@@ -574,7 +574,7 @@ fn parse_paths(value: &Value) -> Result<Vec<String>, SyncError> {
     Ok(paths)
 }
 
-fn path_ref(value: &Value, path_count: usize) -> Result<usize, SyncError> {
+pub(crate) fn path_ref(value: &Value, path_count: usize) -> Result<usize, SyncError> {
     let value = usize::try_from(wire_integer(value)?)
         .map_err(|_| invalid("conflict.resolve pathRef is outside the wire range"))?;
     if value >= path_count {
@@ -1414,6 +1414,13 @@ pub(crate) fn apply_imported_conflict_resolve_v1_in_tx(
     }
     require_imported_roots(tx, &validated)?;
     let payload = &validated.payload;
+    // A resolution can name the file without a write that would check the name.
+    if let Some(result) = payload.result.present()
+        && result.content_kind == HeadContentKindV1::Binary
+    {
+        let path = &payload.paths[result.path_ref];
+        crate::moment_apply::is_received_large_file(tx, &result.blob_sha256, Some(path))?;
+    }
     let conversion = match note_format_two::received(tx, payload)? {
         note_format_two::Received::NotAConversion => false,
         note_format_two::Received::Conversion => true,
@@ -2160,6 +2167,15 @@ fn require_imported_roots(
         .iter()
         .chain(&validated.ydoc_blob_sha256s)
     {
+        if dohc_engine_storage::is_stored_in_parts(tx, sha)? {
+            match dohc_engine_storage::copy_binary_blob(tx, sha, &mut std::io::sink()) {
+                Ok(Some(_)) => continue,
+                Ok(None) | Err(StorageError::BlobIntegrity { .. }) => {
+                    return Err(SyncError::BlobInvalid);
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
         let bytes: Option<Vec<u8>> = tx
             .query_row(
                 "SELECT bytes FROM binary_blobs WHERE sha256=?1",

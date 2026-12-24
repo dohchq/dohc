@@ -322,6 +322,41 @@ describe("share-view text writes through the real store", () => {
     60_000,
   );
 
+  // The engine refuses most calls on a received share, so this one asks it.
+  it.skipIf(engine.missing)(
+    "writes what a stopped pull applied, once the engine has synced it",
+    async () => {
+      const view = await harness("dohc-share-stopped-pull-", "edit");
+      const path = "docs/note.md";
+      const seeded = await seedSharedFile(view, path, "granter\n");
+      const records = join(view.rootPath, ".dohc", "local", "share-refresh");
+      await mkdir(records, { recursive: true });
+      const marker = join(records, "pull-in-flight.marker");
+      await writeFile(marker, JSON.stringify({ projected: { [path]: seeded.contentHash } }));
+      const main = await view.store.ensureMainVersion({ workspaceId: view.workspaceId });
+      await view.store.writeTextFile({
+        workspaceId: view.workspaceId,
+        versionId: main.id,
+        path,
+        text: "granter again\n",
+        metadata: { origin: "sync" },
+      });
+      const moments = await momentIdsFor(view, path);
+
+      await expect(
+        settleShareViewThroughOwner({
+          rootPath: view.rootPath,
+          workspaceId: view.workspaceId,
+          shareViewStore: () => view.store,
+        }),
+      ).resolves.toMatchObject({ capturedPaths: 0, repairedPaths: 1 });
+      await expect(readFile(join(view.rootPath, path), "utf8")).resolves.toBe("granter again\n");
+      await expect(readFile(marker)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(await momentIdsFor(view, path)).toEqual(moments);
+    },
+    60_000,
+  );
+
   it.skipIf(engine.missing)(
     "refuses a stale save before it journals anything",
     async () => {

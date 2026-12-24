@@ -3853,9 +3853,11 @@ pub fn list_automation_schedule_marks(
     store.read_with(|conn| list_automation_schedule_marks_in_tx(conn, workspace_id))
 }
 
-/// Sync earlier engine writes without changing claim recovery timestamps.
-/// A dataset or a relay copy can write for a claim held outside this engine.
-pub fn make_automation_writes_durable(
+/// Sync every earlier engine write without changing claim recovery timestamps.
+/// A dataset or a relay copy can write for a claim held outside this engine,
+/// and a pull's files are written right after it. Both toggle one row, stored
+/// under the name of its first use.
+pub fn make_writes_durable(
     store: &mut EngineStore,
     workspace_id: &str,
     faults: &dyn FaultInjector,

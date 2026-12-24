@@ -1251,11 +1251,15 @@ pub(crate) fn with_full_commit<T>(
     f: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T, StorageError>,
 ) -> Result<T, StorageError> {
     crate::durability::with_full_synchronous(conn, |conn| {
+        #[cfg(any(test, feature = "test-support"))]
+        let changes = conn.total_changes();
         let tx = conn
             .unchecked_transaction()
             .map_err(StorageError::persist)?;
         let value = f(&tx)?;
         tx.commit().map_err(StorageError::persist)?;
+        #[cfg(any(test, feature = "test-support"))]
+        crate::durability::watch::committed(conn, changes);
         Ok(value)
     })
 }

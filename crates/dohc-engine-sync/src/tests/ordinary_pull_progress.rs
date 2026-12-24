@@ -42,7 +42,7 @@ fn padded_relay(pages: i64) -> PagedRelay {
     )
 }
 
-fn pass<T: RelayTransport>(
+pub(super) fn pass<T: RelayTransport>(
     client: &RelaySyncClient<T>,
     engine: &mut EngineStore,
 ) -> (bool, RelayCursor) {
@@ -68,7 +68,7 @@ fn pass<T: RelayTransport>(
     }
 }
 
-fn prepared_file_relay() -> PagedRelay {
+pub(super) fn prepared_file_relay() -> PagedRelay {
     let mut blobs = BTreeMap::new();
     let ops = (0..2)
         .map(|seq| {

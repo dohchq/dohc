@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use dohc_engine_domain::{DeleteTextFile, DomainError, VersionedTextStore, WriteBinary, WriteText};
 use dohc_engine_storage::text;
 use dohc_engine_storage::{
-    EngineStore, FaultInjector, FaultPoint, StorageError, TxnOutcome, hex_sha256,
+    EngineStore, FILE_PART_BYTES, FaultInjector, FaultPoint, StorageError, TxnOutcome, hex_sha256,
 };
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
@@ -281,6 +281,8 @@ pub const MAX_SHARE_BLOB_BATCH: usize = MAX_BLOB_DOWNLOAD_BATCH;
 pub struct BlobDownloadSpec {
     pub sha256: String,
     pub limit_bytes: usize,
+    /// The position of one part, of a file the relay stores in parts.
+    pub part: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -296,6 +298,16 @@ pub struct BlobDownloadBatchRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlobDownloadResponse {
     pub bytes: Vec<u8>,
+    /// Set instead of `bytes` for a file the relay stores in parts.
+    pub parts: Option<FileParts>,
+}
+
+/// How a file over the ordinary limit is made of parts. Untrusted until
+/// `put_file_from_parts` has read every one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileParts {
+    pub byte_length: u64,
+    pub part_sha256s: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -949,6 +961,8 @@ pub struct RelaySyncClient<T> {
 ///
 /// It also keeps a received canvas's Comments that the request's last run
 /// recorded and sent, while their answer waits for the next run.
+///
+/// The [`WholeFiles`] last longer than the request.
 #[derive(Clone, Default)]
 pub struct PullContinuation(
     std::sync::Arc<std::sync::Mutex<Option<SuspendedPull>>>,
@@ -957,7 +971,56 @@ pub struct PullContinuation(
     std::sync::Arc<std::sync::Mutex<Option<ShareLogReads>>>,
     std::sync::Arc<std::sync::Mutex<Option<AwaitedSharePush>>>,
     std::sync::Arc<std::sync::Mutex<Option<PreparedPullHydration>>>,
+    WholeFiles,
 );
+
+/// What the fetches that bring one page know about its large files. Several
+/// may be needed, as a fetch stops after a while. The last one clears it.
+#[derive(Clone, Default)]
+pub struct WholeFiles(std::sync::Arc<std::sync::Mutex<PageFiles>>);
+
+#[derive(Default)]
+struct PageFiles {
+    /// Files kept here in parts that were read and found whole.
+    whole: BTreeSet<String>,
+    /// Files that are still arriving.
+    arriving: BTreeMap<String, PartsLeft>,
+}
+
+struct PartsLeft {
+    /// How many the last batch left to download.
+    count: usize,
+    /// How often more than that were missing afterwards.
+    losses: usize,
+}
+
+impl PageFiles {
+    /// Notes how many parts a read of the stored ones found missing. Whether
+    /// the file can still arrive: a disk that loses what it stores would
+    /// otherwise have it downloaded forever.
+    fn found_missing(&mut self, sha256: &str, count: usize) -> bool {
+        let left = self
+            .arriving
+            .entry(sha256.to_owned())
+            .or_insert(PartsLeft { count, losses: 0 });
+        left.losses += usize::from(count > left.count);
+        left.count = count;
+        if left.losses < MAX_FILE_PART_LOSSES {
+            return true;
+        }
+        // The next pull tries again from the start.
+        self.arriving.remove(sha256);
+        false
+    }
+}
+
+impl WholeFiles {
+    fn lock(&self) -> std::sync::MutexGuard<'_, PageFiles> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct StoreMutationStamp {
@@ -986,8 +1049,57 @@ fn store_mutation_stamp(store: &EngineStore) -> Result<StoreMutationStamp, Relay
 struct MissingBlob {
     sha256: String,
     kinds: Vec<BlobKind>,
+    /// Whether it is only a file's own content.
+    file: bool,
     constraint: &'static str,
     limit_bytes: usize,
+}
+
+/// A file over the ordinary limit that this pull is downloading in parts.
+struct ArrivingFile {
+    sha256: String,
+    parts: FileParts,
+    /// Positions still to download. When none are, the stored parts are read
+    /// again, and any that turn out damaged come back here.
+    left: Vec<usize>,
+}
+
+impl ArrivingFile {
+    fn new(sha256: &str, parts: FileParts) -> Result<Self, RelayError> {
+        let length = usize::try_from(parts.byte_length).map_err(|_| RelayError::InvalidResponse)?;
+        if length <= blob_ceiling(BlobKind::Binary).1
+            || length > dohc_engine_storage::MAX_BLOB_BYTES
+            || parts.part_sha256s.len() != length.div_ceil(FILE_PART_BYTES)
+            || !parts.part_sha256s.iter().all(|part| valid_sha256(part))
+        {
+            return Err(RelayError::InvalidResponse);
+        }
+        Ok(Self {
+            sha256: sha256.to_owned(),
+            parts,
+            left: Vec::new(),
+        })
+    }
+}
+
+impl PullContinuation {
+    /// An empty one for a request that goes by what earlier fetches read.
+    pub fn after(whole_files: &WholeFiles) -> Self {
+        Self {
+            6: whole_files.clone(),
+            ..Self::default()
+        }
+    }
+
+    /// Whether a suspended fetch has stored part of a large file. Another
+    /// fetch goes on from there, so stopping this one loses nothing.
+    pub fn stored_file_parts(&self) -> bool {
+        self.5
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|fetch| fetch.stored_parts)
+    }
 }
 
 /// Prepared ordinary pull page and its missing-blob download progress retained
@@ -1008,7 +1120,7 @@ struct PreparedPullHydration {
     reference_page: (Vec<WorkReferenceMapping>, Option<String>, bool),
     repairs: BaseRepairAnswers,
     blob_refs: BTreeMap<String, BTreeSet<BlobKind>>,
-    typed_updates: BTreeSet<String>,
+    uses: BlobUses,
     /// The batch before held no blob over `SMALL_BLOB_BYTES`. Until one has, a
     /// batch downloads as files do: large updates that wait for each other can
     /// miss the deadline, and a retry must then get them as it always did.
@@ -1016,6 +1128,31 @@ struct PreparedPullHydration {
     pending: Vec<MissingBlob>,
     next_blob_index: usize,
     stamp: StoreMutationStamp,
+    arriving: Vec<ArrivingFile>,
+    /// How many parts to ask for at once, and when the last were asked for.
+    part_batch: usize,
+    parts_asked_at: Option<std::time::Instant>,
+    stored_parts: bool,
+    stored_file: bool,
+}
+
+impl PreparedPullHydration {
+    /// Looks again for what this page still needs, except the files that are
+    /// already arriving.
+    fn look_again(
+        &mut self,
+        store: &EngineStore,
+        whole_files: &WholeFiles,
+    ) -> Result<(), RelayError> {
+        let (pending, stamp) =
+            build_missing_blob_inventory(store, &self.blob_refs, &self.uses.files, whole_files)?;
+        self.pending = pending;
+        self.pending
+            .retain(|blob| self.arriving.iter().all(|file| file.sha256 != blob.sha256));
+        self.next_blob_index = 0;
+        self.stamp = stamp;
+        Ok(())
+    }
 }
 
 /// A received canvas's recorded Comments that only this request has sent,
@@ -3146,6 +3283,9 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             }
         }
 
+        if applied > 0 || !changed_paths.is_empty() {
+            make_pull_durable(store, workspace_id, faults)?;
+        }
         let holds_work = crate::deferred::has_unapplied(store, workspace_id)?;
         let pending_cursor = RelayCursor {
             cursor,
@@ -3415,10 +3555,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 // network I/O released the writer could delete or insert a blob;
                 // re-probe the page's refs before continuing downloads.
                 if store_mutation_stamp(store)? != state.stamp {
-                    let (pending, stamp) = build_missing_blob_inventory(store, &state.blob_refs)?;
-                    state.pending = pending;
-                    state.next_blob_index = 0;
-                    state.stamp = stamp;
+                    state.look_again(store, &self.continuation.6)?;
                 }
                 state
             }
@@ -3491,8 +3628,13 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     BaseRepairPhase::Fetch(&mut repairs),
                 )?;
                 let blob_refs = blob_refs_to_apply(store, &ops)?;
-                let typed_updates = typed_update_blobs(&ops)?;
-                let (pending, stamp) = build_missing_blob_inventory(store, &blob_refs)?;
+                let uses = BlobUses::of(&ops)?;
+                let (pending, stamp) = build_missing_blob_inventory(
+                    store,
+                    &blob_refs,
+                    &uses.files,
+                    &self.continuation.6,
+                )?;
                 PreparedPullHydration {
                     workspace_id: workspace_id.to_owned(),
                     identity: identity.clone(),
@@ -3507,11 +3649,16 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     reference_page,
                     repairs,
                     blob_refs,
-                    typed_updates,
+                    uses,
                     last_batch_small: false,
                     pending,
                     next_blob_index: 0,
                     stamp,
+                    arriving: Vec::new(),
+                    part_batch: 1,
+                    parts_asked_at: None,
+                    stored_parts: false,
+                    stored_file: false,
                 }
             }
         };
@@ -3531,6 +3678,10 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             }
             return Err(error);
         }
+        if hydration.stored_file {
+            stored(store.write_with(faults, dohc_engine_storage::drop_unused_file_parts))?;
+        }
+        *self.continuation.6.lock() = PageFiles::default();
         hydration.ops.truncate(hydration.fetched_op_count);
         Ok(PreparedOrdinaryPull {
             identity,
@@ -6373,6 +6524,9 @@ impl<T: RelayTransport> RelaySyncClient<T> {
     /// that stored it, as when two pulls of one share overlap. It may hold
     /// History of a file whose move an applied page already marked, so it
     /// stops too.
+    ///
+    /// A pull that stops partway is not synced here. Whoever finds its
+    /// in-flight marker syncs the store before it writes files.
     pub fn pull_share_view(
         &self,
         store: &mut EngineStore,
@@ -6629,6 +6783,9 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             )
             .map_err(reference_error)?;
         }
+        if applied > 0 || !changed.is_empty() {
+            make_pull_durable(store, workspace_id, faults)?;
+        }
         Ok(ShareViewPullOutcome {
             fetched,
             has_more: page.has_more || page.reference_has_more,
@@ -6758,9 +6915,21 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         faults: &dyn FaultInjector,
     ) -> Result<(), RelayError> {
         let blob_refs = blob_refs_to_apply(store, ops)?;
-        let pending = collect_missing_blobs(store, &blob_refs)?;
+        let files = BlobUses::of(ops)?.files;
+        let pending = collect_missing_blobs(store, &blob_refs, &files, &WholeFiles::default())?;
         for chunk in pending.chunks(MAX_BLOB_DOWNLOAD_BATCH) {
-            self.hydrate_missing_blob_chunk(store, workspace_id, identity, chunk, false, faults)?;
+            let (_, arriving) = self.hydrate_missing_blob_chunk(
+                store,
+                workspace_id,
+                identity,
+                chunk,
+                false,
+                faults,
+            )?;
+            // The hosted feed serves no document that ever held a large file.
+            if !arriving.is_empty() {
+                return Err(RelayError::InvalidResponse);
+            }
         }
         Ok(())
     }
@@ -6773,21 +6942,25 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         state: &mut PreparedPullHydration,
         faults: &dyn FaultInjector,
     ) -> Result<(), RelayError> {
-        while state.next_blob_index < state.pending.len() {
-            if store_mutation_stamp(store)? != state.stamp {
-                let (pending, stamp) = build_missing_blob_inventory(store, &state.blob_refs)?;
-                state.pending = pending;
-                state.next_blob_index = 0;
-                state.stamp = stamp;
+        loop {
+            if !state.arriving.is_empty() {
+                self.receive_file_parts(store, workspace_id, identity, state, faults)?;
                 continue;
+            }
+            if store_mutation_stamp(store)? != state.stamp {
+                state.look_again(store, &self.continuation.6)?;
+                continue;
+            }
+            if state.next_blob_index >= state.pending.len() {
+                return Ok(());
             }
             let end = (state.next_blob_index + MAX_BLOB_DOWNLOAD_BATCH).min(state.pending.len());
             let chunk = &state.pending[state.next_blob_index..end];
             let likely_small = state.last_batch_small
                 && chunk
                     .iter()
-                    .all(|blob| state.typed_updates.contains(&blob.sha256));
-            let largest = self.hydrate_missing_blob_chunk(
+                    .all(|blob| state.uses.typed_updates.contains(&blob.sha256));
+            let (largest, arriving) = self.hydrate_missing_blob_chunk(
                 store,
                 workspace_id,
                 identity,
@@ -6795,6 +6968,13 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 likely_small,
                 faults,
             )?;
+            if !arriving
+                .iter()
+                .all(|file| state.uses.files.contains(&file.sha256))
+            {
+                return Err(RelayError::InvalidResponse);
+            }
+            state.arriving = arriving;
             state.last_batch_small = largest <= SMALL_BLOB_BYTES;
             let after_chunk = store_mutation_stamp(store)?;
             // Our own chunk writes only advance `total_changes`; a changed
@@ -6804,19 +6984,122 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             if after_chunk.opening != state.stamp.opening
                 || after_chunk.data_version != state.stamp.data_version
             {
-                let (pending, stamp) = build_missing_blob_inventory(store, &state.blob_refs)?;
-                state.pending = pending;
-                state.next_blob_index = 0;
-                state.stamp = stamp;
+                state.look_again(store, &self.continuation.6)?;
             } else {
                 state.next_blob_index = end;
                 state.stamp.total_changes = after_chunk.total_changes;
             }
         }
+    }
+
+    /// Takes the last arriving file one step on: reads the parts already here,
+    /// or downloads and commits the next batch of those still missing.
+    fn receive_file_parts(
+        &self,
+        store: &mut EngineStore,
+        workspace_id: &str,
+        identity: &crate::SyncIdentity,
+        state: &mut PreparedPullHydration,
+        faults: &dyn FaultInjector,
+    ) -> Result<(), RelayError> {
+        let Some(file) = state.arriving.last_mut() else {
+            return Ok(());
+        };
+        let before = store_mutation_stamp(store)?;
+        if file.left.is_empty() {
+            file.left = stored(store.write_with(faults, |tx| {
+                dohc_engine_storage::put_file_from_parts(
+                    tx,
+                    &file.sha256,
+                    file.parts.byte_length,
+                    &file.parts.part_sha256s,
+                )
+            }))?;
+            let mut page = self.continuation.6.lock();
+            if file.left.is_empty() {
+                page.arriving.remove(&file.sha256);
+                page.whole.insert(file.sha256.clone());
+                state.arriving.pop();
+                state.stored_file = true;
+            } else if !page.found_missing(&file.sha256, file.left.len()) {
+                return Err(RelayError::BlobInvalid);
+            }
+        } else {
+            let batch = file.left.len().min(state.part_batch);
+            let asked_at = *state
+                .parts_asked_at
+                .get_or_insert_with(std::time::Instant::now);
+            let response = self.transport.download_blobs(BlobDownloadBatchRequest {
+                workspace_id: workspace_id.to_owned(),
+                replication_epoch: identity.replication_epoch.clone(),
+                stream_identity: identity.stream_identity.clone(),
+                likely_small: false,
+                blobs: file.left[..batch]
+                    .iter()
+                    .map(|position| BlobDownloadSpec {
+                        sha256: file.sha256.clone(),
+                        limit_bytes: FILE_PART_BYTES,
+                        part: Some(*position),
+                    })
+                    .collect(),
+            })?;
+            if response.results.len() != batch {
+                return Err(RelayError::InvalidResponse);
+            }
+            // Keep the parts before a failed one, so that a retry goes on.
+            let mut failed = None;
+            let mut received = Vec::with_capacity(batch);
+            for result in response.results {
+                match result {
+                    Ok(part) => received.push(part.bytes),
+                    Err(error) => {
+                        failed = Some(error);
+                        break;
+                    }
+                }
+            }
+            if !received.is_empty() {
+                stored(store.write_with(faults, |tx| {
+                    // An older build can't open the store from here on, so not
+                    // before there is a part to keep.
+                    dohc_engine_storage::enable_large_files_in_tx(tx, now_ms())?;
+                    for (position, bytes) in file.left.iter().zip(&received) {
+                        dohc_engine_storage::put_file_part(
+                            tx,
+                            &file.parts.part_sha256s[*position],
+                            bytes,
+                        )?;
+                    }
+                    Ok(())
+                }))?;
+            }
+            if let Some(error) = failed {
+                return Err(error);
+            }
+            file.left.drain(..batch);
+            if let Some(left) = self.continuation.6.lock().arriving.get_mut(&file.sha256) {
+                left.count = file.left.len();
+            }
+            state.stored_parts = true;
+            // A batch that a request's deadline cuts off is lost whole, so
+            // a slow connection asks for fewer parts at a time.
+            state.parts_asked_at = None;
+            state.part_batch = match asked_at.elapsed().as_secs() {
+                0 => (state.part_batch * 2).min(MAX_BLOB_DOWNLOAD_BATCH),
+                1..4 => state.part_batch,
+                _ => (state.part_batch / 2).max(1),
+            };
+        }
+        // Only this pull wrote since `before`, so its inventory still holds.
+        let after = store_mutation_stamp(store)?;
+        if before == state.stamp && after.data_version == before.data_version {
+            state.stamp = after;
+        }
         Ok(())
     }
 
-    /// Stores one batch and returns the length of its largest blob.
+    /// Stores one batch. Returns the length of its largest blob and the files
+    /// that the relay holds in parts, which are still to download.
     fn hydrate_missing_blob_chunk(
         &self,
         store: &mut EngineStore,
@@ -6825,7 +7108,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         chunk: &[MissingBlob],
         likely_small: bool,
         faults: &dyn FaultInjector,
-    ) -> Result<usize, RelayError> {
+    ) -> Result<(usize, Vec<ArrivingFile>), RelayError> {
         let first = chunk.first().ok_or(RelayError::InvalidResponse)?;
         let response = self
             .transport
@@ -6839,6 +7122,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     .map(|blob| BlobDownloadSpec {
                         sha256: blob.sha256.clone(),
                         limit_bytes: blob.limit_bytes,
+                        part: None,
                     })
                     .collect(),
             })
@@ -6860,9 +7144,14 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         }
 
         let mut largest = 0;
+        let mut arriving = Vec::new();
         for (blob, result) in chunk.iter().zip(response.results) {
             let response = result
                 .map_err(|error| relabel_ceiling(error, blob.constraint, blob.limit_bytes))?;
+            if let Some(parts) = response.parts {
+                arriving.push(ArrivingFile::new(&blob.sha256, parts)?);
+                continue;
+            }
             // Refuse before hashing and before copying: a transport is not
             // trusted to bound its own response, and no kind can accept this.
             if response.bytes.len() > blob.limit_bytes {
@@ -6876,9 +7165,8 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             let verified = VerifiedBlob::verify(&blob.sha256, &response.bytes)
                 .map_err(|_| RelayError::BlobInvalid)?;
             for kind in &blob.kinds {
-                match verified
-                    .hydrate(store, *kind, faults)
-                    .map_err(|error| match error {
+                match verified.hydrate(store, *kind, blob.file, faults).map_err(
+                    |error| match error {
                         SyncError::BlobInvalid => RelayError::BlobInvalid,
                         SyncError::BlobTooLarge {
                             constraint,
@@ -6890,7 +7178,8 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                             observed: ObservedBytes::Exact(observed_bytes),
                         },
                         other => local(other),
-                    })? {
+                    },
+                )? {
                     TxnOutcome::Committed(()) => {}
                     TxnOutcome::Crashed { .. } => {
                         return Err(RelayError::Local("injected-crash".to_owned()));
@@ -6898,39 +7187,81 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 }
             }
         }
-        Ok(largest)
+        Ok((largest, arriving))
     }
 }
 
-/// The blobs `ops` name only as typed updates. A document's full state, and any
-/// blob another op also names, is not one.
-fn typed_update_blobs(ops: &[ReplicationEnvelope]) -> Result<BTreeSet<String>, RelayError> {
-    let mut typed = BTreeSet::new();
-    let mut others = BTreeSet::new();
-    for op in ops {
-        let refs = collect_blob_refs(std::slice::from_ref(op))?.into_keys();
-        if op.op_kind == "ydoc.update"
-            && op.payload.get("isBaseState") == Some(&serde_json::Value::Bool(false))
-        {
-            typed.extend(refs);
-        } else {
-            others.extend(refs);
-        }
+/// How often stored parts of one file may go missing before its download
+/// fails.
+const MAX_FILE_PART_LOSSES: usize = 3;
+
+pub(crate) fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as i64)
+}
+
+fn stored<T>(outcome: Result<TxnOutcome<T>, StorageError>) -> Result<T, RelayError> {
+    match outcome {
+        Ok(TxnOutcome::Committed(value)) => Ok(value),
+        Ok(TxnOutcome::Crashed { .. }) => Err(RelayError::Local("injected-crash".to_owned())),
+        Err(StorageError::BlobIntegrity { .. }) => Err(RelayError::BlobInvalid),
+        Err(error) => Err(local(error.into())),
     }
-    typed.retain(|sha256| !others.contains(sha256));
-    Ok(typed)
+}
+
+/// The blobs that ops name for one use only.
+pub(crate) struct BlobUses {
+    /// Typed updates. A document's full state is not one.
+    typed_updates: BTreeSet<String>,
+    /// A file's own content, the only blobs a relay may hold in parts.
+    pub(crate) files: BTreeSet<String>,
+}
+
+impl BlobUses {
+    pub(crate) fn of(ops: &[ReplicationEnvelope]) -> Result<Self, RelayError> {
+        let mut typed_updates = BTreeSet::new();
+        let mut files = BTreeSet::new();
+        let mut others = BTreeSet::new();
+        for op in ops {
+            let typed = op.op_kind == "ydoc.update"
+                && op.payload.get("isBaseState") == Some(&serde_json::Value::Bool(false));
+            let has_files = matches!(
+                op.op_kind.as_str(),
+                "moment.append" | "conflict.open" | "conflict.resolve" | "version.create"
+            );
+            for (sha256, kinds) in collect_blob_refs(std::slice::from_ref(op))? {
+                if typed {
+                    typed_updates.insert(sha256);
+                } else if has_files && kinds == BTreeSet::from([BlobKind::Binary]) {
+                    files.insert(sha256);
+                } else {
+                    others.insert(sha256);
+                }
+            }
+        }
+        others.extend(typed_updates.intersection(&files).cloned());
+        typed_updates.retain(|sha256| !others.contains(sha256));
+        files.retain(|sha256| !others.contains(sha256));
+        Ok(Self {
+            typed_updates,
+            files,
+        })
+    }
 }
 
 fn build_missing_blob_inventory(
     store: &EngineStore,
     blob_refs: &BTreeMap<String, BTreeSet<BlobKind>>,
+    files: &BTreeSet<String>,
+    whole_files: &WholeFiles,
 ) -> Result<(Vec<MissingBlob>, StoreMutationStamp), RelayError> {
     // Capture the mutation stamp BEFORE scanning `binary_blobs` and confirm it
     // stayed stable across the scan so a concurrent cross-connection deletion
     // cannot be silently absorbed into the baseline.
     for _ in 0..4 {
         let before = store_mutation_stamp(store)?;
-        let pending = collect_missing_blobs(store, blob_refs)?;
+        let pending = collect_missing_blobs(store, blob_refs, files, whole_files)?;
         let after = store_mutation_stamp(store)?;
         if after == before {
             return Ok((pending, before));
@@ -6941,14 +7272,25 @@ fn build_missing_blob_inventory(
     }))
 }
 
+/// `files` names a file's own content, which may be here in parts. What reads
+/// any other content needs it in one piece.
 fn collect_missing_blobs(
     store: &EngineStore,
     blob_refs: &BTreeMap<String, BTreeSet<BlobKind>>,
+    files: &BTreeSet<String>,
+    whole_files: &WholeFiles,
 ) -> Result<Vec<MissingBlob>, RelayError> {
     let mut pending = Vec::new();
     for (sha256, kinds) in blob_refs {
+        let file = files.contains(sha256);
         let mut missing = Vec::new();
         for &kind in kinds {
+            if kind != BlobKind::Text && is_large_or_in_parts(store, sha256, file)? {
+                if !file || !large_file_is_whole(store, sha256, whole_files)? {
+                    missing.push(kind);
+                }
+                continue;
+            }
             if local_blob_length(store, sha256, kind, true)?.is_none() {
                 missing.push(kind);
             }
@@ -6966,11 +7308,50 @@ fn collect_missing_blobs(
         pending.push(MissingBlob {
             sha256: sha256.clone(),
             kinds: missing,
+            file,
             constraint,
             limit_bytes,
         });
     }
     Ok(pending)
+}
+
+/// Whether the content here is in parts. For a file's own content, also whether
+/// it is past the ordinary limit: something else can have stored the same bytes
+/// in one row before.
+fn is_large_or_in_parts(store: &EngineStore, sha256: &str, file: bool) -> Result<bool, RelayError> {
+    store
+        .read_with(|conn| {
+            if file {
+                dohc_engine_storage::is_large_content(conn, sha256)
+            } else {
+                dohc_engine_storage::is_stored_in_parts(conn, sha256)
+            }
+        })
+        .map_err(|error| local(error.into()))
+}
+
+/// Whether a large file that is stored here can be used. It is read once per
+/// pull: apply goes by its recorded length, and one that is damaged in parts is
+/// downloaded again.
+fn large_file_is_whole(
+    store: &EngineStore,
+    sha256: &str,
+    whole_files: &WholeFiles,
+) -> Result<bool, RelayError> {
+    if whole_files.lock().whole.contains(sha256) {
+        return Ok(true);
+    }
+    match store
+        .read_with(|conn| dohc_engine_storage::copy_binary_blob(conn, sha256, &mut std::io::sink()))
+    {
+        Ok(_) => {
+            whole_files.lock().whole.insert(sha256.to_owned());
+            Ok(true)
+        }
+        Err(StorageError::BlobIntegrity { .. }) => Ok(false),
+        Err(error) => Err(local(error.into())),
+    }
 }
 
 /// A transport bounds a blob body without knowing which kind was asked for, so
@@ -7851,6 +8232,17 @@ impl Holding {
             unready.insert(object_id.to_owned());
         }
     }
+}
+
+/// Sync what a pull applied. Its files are written right after it returns, so
+/// a power cut that undid the pull and kept the files would make the next
+/// capture record the other device's change as this person's edit.
+fn make_pull_durable(
+    store: &mut EngineStore,
+    workspace_id: &str,
+    faults: &dyn FaultInjector,
+) -> Result<(), RelayError> {
+    dohc_engine_domain::make_writes_durable(store, workspace_id, faults).map_err(domain)
 }
 
 #[derive(Default)]
@@ -11609,7 +12001,7 @@ mod wave2_relay_tests {
                     {
                         return Err(RelayError::InvalidResponse);
                     }
-                    Ok(BlobDownloadResponse { bytes })
+                    Ok(BlobDownloadResponse { bytes, parts: None })
                 })
                 .collect();
             Ok(BlobDownloadBatchResponse { results })
