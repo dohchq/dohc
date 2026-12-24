@@ -203,10 +203,11 @@ fn follow_respelled_folders_on_store(
     let refuse = |refusal| Ok(RespelledFoldersOutcome::Refused(refusal));
     // The workspace's rules name files by path and do not change with a folder.
     let rules = read_engine_search_policy(root_dir);
-    if input.folders.iter().any(|folder| {
+    let told_apart = input.folders.iter().any(|folder| {
         let renamed = folder_on_disk(&input.folders, &folder.history);
         rules.tells_apart(&folder.history, &renamed)
-    }) {
+    });
+    if told_apart {
         return refuse(CaptureMoveRefusal::NotTrackable);
     }
     let ws = input.workspace_id.as_str();
