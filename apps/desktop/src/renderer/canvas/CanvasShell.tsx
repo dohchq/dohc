@@ -3883,8 +3883,9 @@ const CanvasLayer = memo(function CanvasLayer({
             onReady: () => {
               const d = deskRef.current;
               // A drawing can come long after the canvas. It must not move the
-              // view under someone already using a widget.
-              if (visible && !d.position.current && !d.active && !expandedId)
+              // view under someone already using the canvas.
+              const inUse = d.active || d.stage.current?.used();
+              if (visible && !d.position.current && !inUse && !expandedId)
                 d.stage.current?.restore(null);
             },
             close: () => deskRef.current.setDrawing(undefined),
