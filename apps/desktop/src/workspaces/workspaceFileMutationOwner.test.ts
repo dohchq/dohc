@@ -1182,6 +1182,20 @@ describe("a person's own file writes", () => {
     ]);
   });
 
+  it("copies an image already in the workspace, and nothing else", async () => {
+    const test = await harness();
+    const workspaceId = test.workspace.workspaceId;
+    const copy = (copyOf: string) =>
+      test.owner.writeAsset(trustedEvent, { workspaceId, relativePath: "copy/sky.png", copyOf });
+    await writeFile(join(test.rootPath, "sky.png"), Buffer.from([1, 2, 3]));
+    await writeFile(join(test.rootPath, "plan.txt"), "private\n");
+
+    await expect(copy("plan.txt")).rejects.toThrow("supported image extension");
+    await expect(copy("../sky.png")).rejects.toThrow("Invalid image attachment path");
+    await copy("sky.png");
+    expect([...(await readFile(join(test.rootPath, "copy/sky.png")))]).toEqual([1, 2, 3]);
+  });
+
   it("writes only where the window's path check resolved", async () => {
     let repoint: (() => Promise<void>) | null = null;
     const test = await harness({

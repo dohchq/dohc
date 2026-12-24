@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
@@ -78,6 +78,7 @@ test("@canvas-cutover-shares an email invitation opens its canvas on a computer 
   let stack: Awaited<ReturnType<typeof startSelfHostOnboardingStack>> | undefined;
   let trust: ReturnType<typeof trustFixtureCa> | undefined;
   let bodyFailure: { error: unknown } | undefined;
+  let backgroundPath = "";
   const ownerAccount = newAccount("Ana");
   const guestAccount = newAccount("Ben");
   const otherAccount = newAccount("Cleo");
@@ -126,6 +127,10 @@ test("@canvas-cutover-shares an email invitation opens its canvas on a computer 
       await expect(desk.getByTestId("cloud-sync-code")).toBeVisible();
       await closeCanvasSyncSettings(desk);
       const made = await createCanvas(desk);
+      const id = await desk.locator("[data-current-canvas]").getAttribute("data-current-canvas");
+      backgroundPath = join(ownerTemp.rootPath, `canvas-${id}`, "canvas.background.html");
+      await writeFile(backgroundPath, "<style>body{background:#246}</style>");
+      await expect(desk.locator(".cv-backdrop iframe")).toBeVisible();
       await createCanvas(desk);
       return made;
     });
@@ -205,6 +210,23 @@ test("@canvas-cutover-shares an email invitation opens its canvas on a computer 
       await expect(card(guest.page)).toHaveCount(0);
       expect(await receivedCopies(guest.page)).toBe(1);
       await shoot(guest.page, "invitation-canvas-open");
+    });
+
+    await test.step("its moving background waits for the guest, and again once it changes", async () => {
+      const play = guest.page.getByRole("button", { name: "Play background" });
+      const running = guest.page.locator(".cv-backdrop iframe");
+      await expect(play).toBeVisible({ timeout: 60_000 });
+      await expect(running).toHaveCount(0);
+      await play.click();
+      await expect(running).toBeVisible();
+      await shoot(guest.page, "invitation-background");
+      await guest.page.getByRole("button", { name: "Stop background" }).click();
+      await expect(running).toHaveCount(0);
+      await play.click();
+      await expect(running).toBeVisible();
+      await writeFile(backgroundPath, "<style>body{background:#642}</style>");
+      await expect(play).toBeVisible({ timeout: 60_000 });
+      await expect(running).toHaveCount(0);
     });
 
     await test.step("pressing the link again asks again, then shows the same copy", async () => {

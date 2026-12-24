@@ -231,6 +231,36 @@ export function isCanvasFile(path: string) {
   );
 }
 
+// A canvas's own background: a page that runs, a picture, or both. The picture
+// shows wherever the page doesn't run. An earlier picture format wins.
+const backgroundPictures = ["svg", "png", "webp", "jpg", "jpeg"].map(
+  (extension) => "canvas.background." + extension,
+);
+const backgroundPage = "canvas.background.html";
+
+export type CanvasBackgroundPaths = { page?: string; picture?: string };
+
+export function canvasBackground(
+  folder: string,
+  files: { has(path: string): boolean },
+): CanvasBackgroundPaths | undefined {
+  const present = (name: string) => files.has(folder + "/" + name);
+  const picture = backgroundPictures.find(present);
+  const page = present(backgroundPage) ? folder + "/" + backgroundPage : undefined;
+  if (!page && !picture) return undefined;
+  return { ...(page && { page }), ...(picture && { picture: folder + "/" + picture }) };
+}
+
+export function isCanvasBackground(path: string) {
+  const [folder, name, ...rest] = path.split("/");
+  return (
+    rest.length === 0 &&
+    name !== undefined &&
+    isCanvasFolder(folder) &&
+    (name === backgroundPage || backgroundPictures.includes(name))
+  );
+}
+
 // What an owner's agent reads when listing canvases in a home.
 export const CanvasListInput = z.strictObject({});
 const CanvasListItem = z.strictObject({

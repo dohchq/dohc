@@ -77,6 +77,8 @@ export interface CanvasStageHandle {
 
 interface Props {
   ref?: Ref<CanvasStageHandle>;
+  // Fills the stage under its widgets. It stays put as they pan and zoom.
+  background?: ReactNode;
   ink?: InkProps;
   onExitFocus?(): void;
   wheelZoom?: boolean;
@@ -1403,6 +1405,7 @@ function CanvasStageInner(props: Props) {
           setDrop(null);
       }}
     >
+      {props.background}
       <div className="cv-plane" ref={plane}>
         {contents.map(({ p, body, title }) => {
           const expanded = expandedId === p.id;

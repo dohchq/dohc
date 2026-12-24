@@ -38,6 +38,7 @@ import {
 } from "./shareWriteGate";
 import {
   normalizeWorkspaceImageAssetPath,
+  prepareWorkspaceFileRead,
   resolveWorkspaceFile,
   resolveWorkspaceMaterializePath,
   withExclusiveWorkspaceOperation,
@@ -188,6 +189,13 @@ async function writeAsPerson(
     if (notReady) return false;
     throw error;
   }
+}
+
+async function readImage(rootPath: string, path: string): Promise<Uint8Array> {
+  const source = await prepareWorkspaceFileRead(rootPath, normalizeWorkspaceImageAssetPath(path));
+  // Where the path leads must be an image too.
+  normalizeWorkspaceImageAssetPath(source.path);
+  return (await source.readAsset()).bytes;
 }
 
 const pathChanged = () => new Error("The file path changed. Check where the path now points.");
@@ -708,6 +716,8 @@ export function createWorkspaceFileMutationOwner<
           assertWritableWorkspace(workspace);
           await withStaleSensitiveWorkspaceOperation(workspace.rootPath, async (lease) => {
             const requestedPath = normalizeWorkspaceImageAssetPath(input.relativePath);
+            const bytes =
+              "bytes" in input ? input.bytes : await readImage(workspace.rootPath, input.copyOf);
             const path = await resolveWorkspaceMaterializePath(workspace.rootPath, requestedPath);
             if (liveDocumentKindForPath(path.resolvedPath) !== null) {
               throw new Error("A live document cannot be replaced by an image attachment.");
@@ -722,7 +732,7 @@ export function createWorkspaceFileMutationOwner<
                   lease,
                   absolute,
                   () =>
-                    writeAsPerson(capture, workspace.rootPath, absolute, input.bytes, person, {
+                    writeAsPerson(capture, workspace.rootPath, absolute, bytes, person, {
                       createOnly: true,
                       signal,
                     }),
@@ -732,7 +742,7 @@ export function createWorkspaceFileMutationOwner<
                 // An attachment already there: the disk write accepts the same bytes and refuses others.
                 if (!targetExists(error)) throw error;
               }
-              await writeWorkspaceAssetInLease(workspace.rootPath, lease, path, input.bytes);
+              await writeWorkspaceAssetInLease(workspace.rootPath, lease, path, bytes);
             });
             dependencies.onPathSetChanged?.(workspace.workspaceId);
           });
