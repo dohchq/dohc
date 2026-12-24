@@ -10,6 +10,7 @@ import { Mark } from "../src/account/SettingsButton";
 import { useAccountName } from "../src/account/useAccountName";
 import { workspaceName } from "../src/chats/workspaceName";
 import { confirm } from "../src/confirm";
+import { damagedLoss } from "../src/conversation/DamagedKept";
 import { recoveryRows } from "../src/conversation/outboxMessages";
 import { useOutboxState } from "../src/conversation/useOutbox";
 import { countUnsent } from "../src/home/unsentCapture";
@@ -63,9 +64,9 @@ function SettingsScreen() {
     account,
     outbox,
     captureQueue,
+    keptShares,
     sketchDrafts,
     drafts,
-    answerDrafts,
     tappedReplies,
     pageDrafts,
     keptChanges,
@@ -109,12 +110,12 @@ function SettingsScreen() {
   const signOut = async () => {
     // Asked again after, as one can reach its draft, or be tapped, while the drafts are counted.
     const unplaced = tappedReplies.unplaced();
-    const [sketches, unsent, answers, pages, listChanges] = await Promise.all([
+    const [sketches, unsent, pages, listChanges, shares] = await Promise.all([
       sketchDrafts.count(signIn).catch(() => null),
       drafts.count(signIn).catch(() => null),
-      answerDrafts?.count() ?? null,
       pageDrafts.count(signIn).catch(() => null),
       keptChanges.count(signIn).catch(() => null),
+      keptShares ? keptShares.count() : 0,
     ]);
     if (!signIn.isCurrent()) return;
     const counts = unplaced || tappedReplies.unplaced() ? null : outbox.signOutCounts();
@@ -122,15 +123,14 @@ function SettingsScreen() {
     // A damaged file goes whole, with what every account left in it.
     const damaged = outbox.state().status === "damaged";
     const message = damaged
-      ? chatWords.deleteDamagedBody
+      ? damagedLoss
       : accountWords.signOutBody(
-          counts && unsent !== null && answers !== null
-            ? { ...counts, unsent: counts.unsent + unsent + answers }
-            : null,
+          counts && unsent !== null ? { ...counts, unsent: counts.unsent + unsent } : null,
           captures === null ? null : captures + countUnsent(unsentCaptures, signIn),
           sketches,
           pages,
           listChanges,
+          shares,
         );
     if (
       await confirm({

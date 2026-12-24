@@ -33,6 +33,7 @@
       "./plugins/apsEnvironmentPerBuild",
       "./plugins/androidLaunchTheme",
       "./plugins/captureShortcut",
+      "./plugins/shareExtension",
       "expo-document-picker",
       [
         "expo-image-picker",

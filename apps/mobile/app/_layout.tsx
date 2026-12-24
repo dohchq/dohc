@@ -122,7 +122,7 @@ function OpensShared() {
   const next = useSyncExternalStore(sharedText.subscribe, () => sharedText.next()?.id ?? null);
   useEffect(() => {
     if (next !== null && !capturing && !sheet)
-      router.push({ pathname: "/capture", params: { shared: String(next) } });
+      router.push({ pathname: "/capture", params: { shared: next } });
   }, [next, capturing, sheet, router]);
   return null;
 }

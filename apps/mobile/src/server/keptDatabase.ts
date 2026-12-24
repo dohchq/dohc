@@ -13,11 +13,15 @@ import {
 } from "./keptStore";
 
 /** kept.db through expo-sqlite, in the folder the durable-file module prepares (keptStore.ts). Make one per install. */
-export function createKeptDatabase(): KeptStore {
-  return createKeptStore({
-    open: async () => connection(await openDatabaseAsync(KEPT_FILE, {}, await prepareKeptFolder())),
-    remove: async () => deleteDatabaseAsync(KEPT_FILE, await prepareKeptFolder()),
-  });
+export function createKeptDatabase(onDamaged?: () => void): KeptStore {
+  return createKeptStore(
+    {
+      open: async () =>
+        connection(await openDatabaseAsync(KEPT_FILE, {}, await prepareKeptFolder())),
+      remove: async () => deleteDatabaseAsync(KEPT_FILE, await prepareKeptFolder()),
+    },
+    onDamaged,
+  );
 }
 
 /** Whether the phone has 100 MB free. Below that, or when it can't tell, kept.db takes only what it must. */

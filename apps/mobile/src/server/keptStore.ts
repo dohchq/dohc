@@ -61,6 +61,8 @@ export const CACHE_FILE = "cache.db";
  * `page_drafts`: each open page's edits its server hasn't confirmed, as JSON, under the ID of the session that made them.
  * `list_changes`: each edit or new record of a Collection that the server hasn't confirmed, as JSON, by an ID the phone
  * made for it. `refusal` is the server's, if it refused the change's first try.
+ * `share_inbox`: the random name the share extension files each account's shares under (keptShares.ts). `shares`: what
+ * was shared, waiting to be added to a home, as JSON.
  */
 export const KEPT_SCHEMA = `CREATE TABLE IF NOT EXISTS outbox (
   sequence INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -116,6 +118,19 @@ CREATE TABLE IF NOT EXISTS capture_photos (
   account_id TEXT NOT NULL,
   workspace_id TEXT NOT NULL,
   bytes TEXT NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS share_inbox (
+  origin TEXT NOT NULL,
+  account_id TEXT NOT NULL,
+  generation TEXT NOT NULL UNIQUE,
+  PRIMARY KEY (origin, account_id)
+) STRICT;
+CREATE TABLE IF NOT EXISTS shares (
+  sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  origin TEXT NOT NULL,
+  account_id TEXT NOT NULL,
+  payload TEXT NOT NULL
 ) STRICT;
 CREATE TABLE IF NOT EXISTS sketch_drafts (
   origin TEXT NOT NULL,
@@ -203,6 +218,8 @@ export async function deleteAccountRows(sql: Sql, account: { origin: string; use
     "answer_drafts",
     "page_drafts",
     "list_changes",
+    "shares",
+    "share_inbox",
   ])
     await sql.run(`DELETE FROM ${table} WHERE origin = ? AND account_id = ?`, [
       account.origin,
@@ -254,8 +271,9 @@ export interface StoreFile {
   remove(): Promise<void>;
 }
 
-export const createKeptStore = (file: StoreFile): KeptStore =>
-  createStore(file, KEPT_FILE, KEPT_SETTINGS, KEPT_SCHEMA, null);
+/** `onDamaged` runs each time a call finds the file damaged, whoever made it. */
+export const createKeptStore = (file: StoreFile, onDamaged?: () => void): KeptStore =>
+  createStore(file, KEPT_FILE, KEPT_SETTINGS, KEPT_SCHEMA, null, onDamaged);
 
 /** cache.db: a damaged file, or one of another format, is deleted, and the next call starts it empty. */
 export const createCacheStore = (file: StoreFile): CacheStore =>
@@ -268,7 +286,13 @@ function createStore(
   schema: string,
   /** The disposable file's format, or null for a file nothing replaces. */
   format: number | null,
+  onDamaged?: () => void,
 ): KeptStore {
+  const judge = (error: unknown) => {
+    const judged = classify(error);
+    if (judged.kind === "damaged") onDamaged?.();
+    return judged;
+  };
   let connection: SqlConnection | null = null;
   /** kept.db opened since its last checkpoint: the call that opened it answers first, and the checkpoint runs next. */
   let unswept = false;
@@ -320,7 +344,7 @@ function createStore(
       }
     } catch (error) {
       await opened?.close().catch(() => undefined);
-      throw classify(error);
+      throw judge(error);
     }
     return opened;
   }
@@ -342,7 +366,7 @@ function createStore(
 
   /** The error to report. A damaged disposable file is closed and deleted, so the next call starts it empty. */
   async function failure(error: unknown): Promise<StoreError> {
-    const failed = classify(error);
+    const failed = judge(error);
     if (format !== null && failed.kind === "damaged") {
       const open = connection;
       connection = null;
@@ -386,7 +410,7 @@ function createStore(
           await open.exec("COMMIT");
         } catch (error) {
           await rollBack(open);
-          throw new StoreError("uncertain", classify(error).message);
+          throw new StoreError("uncertain", judge(error).message);
         }
         return result;
       }),
@@ -395,7 +419,7 @@ function createStore(
       serial(async () => {
         const open = await connect();
         const [row] = await open.all(CHECKPOINT, []).catch((error: unknown) => {
-          throw classify(error);
+          throw judge(error);
         });
         // SQLite reports a checkpoint it couldn't finish in its answer, not as an error.
         if (row?.busy !== 0) throw new StoreError("failed", `${name}'s WAL wasn't emptied.`);
