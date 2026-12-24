@@ -13,6 +13,7 @@ import {
 } from "@dohc/workspace-contracts/chat-mentions";
 import {
   agentMentionCandidates,
+  forwardingAgents,
   listAgents,
   runnableAgents,
   type Agent,
@@ -366,12 +367,22 @@ const Room = memo(function Room({
   );
   const agents = useMemo(() => (settings ? listAgents(settings.settings) : []), [settings]);
   const local = useMemo(() => (settings ? runnableAgents(settings.settings) : []), [settings]);
+  // A thread hears only the workspaces dohc forwards to it. An agent that connects by itself reads its own.
+  const reachable = useMemo(() => {
+    const forwarded = new Set(
+      settings ? forwardingAgents(settings.settings, workspaceId).map(({ id }) => id) : [],
+    );
+    return agents.filter((agent) => !agent.thread || forwarded.has(agent.id));
+  }, [agents, settings, workspaceId]);
   const shared = agentOff(channel);
   const selected = shared ? undefined : local.find((agent) => agentChoice(agent) === choice);
   useLayoutEffect(() => {
     if (!selected) setChoice("");
   }, [selected]);
-  const mentions = useMemo(() => (shared ? [] : agentMentionCandidates(local)), [local, shared]);
+  const mentions = useMemo(
+    () => (shared ? [] : agentMentionCandidates(reachable)),
+    [reachable, shared],
+  );
   const files = useMemo(
     () =>
       ctx.files

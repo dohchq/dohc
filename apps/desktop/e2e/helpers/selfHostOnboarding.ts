@@ -1290,6 +1290,7 @@ export async function openDesktopApproval(
   desktop: LaunchedDesktopApp,
   browserPage: Page | null,
   origin: string,
+  begin?: () => Promise<void>,
 ) {
   await desktop.app.evaluate(({ shell }) => {
     const state = globalThis as typeof globalThis & {
@@ -1303,14 +1304,19 @@ export async function openDesktopApproval(
     };
   });
   try {
-    // Settings opens on the address. Every other sign-in offers Drive first.
+    await begin?.();
+    // Settings opens on the address. Every other sign-in offers Drive first. A workspace that already syncs with a
+    // server goes straight to that server's code.
     const address = desktop.page.getByTestId("cloud-server-url");
     const ownServer = desktop.page.getByTestId("cloud-own-server");
-    await expect(address.or(ownServer)).toBeVisible();
-    if (await ownServer.isVisible()) await ownServer.click();
-    await address.fill(origin);
-    await desktop.page.getByTestId("cloud-connect-start").click();
-    await expect(desktop.page.getByTestId("cloud-user-code")).toBeVisible();
+    const code = desktop.page.getByTestId("cloud-user-code");
+    await expect(address.or(ownServer).or(code)).toBeVisible();
+    if (!(await code.isVisible())) {
+      if (await ownServer.isVisible()) await ownServer.click();
+      await address.fill(origin);
+      await desktop.page.getByTestId("cloud-connect-start").click();
+      await expect(code).toBeVisible();
+    }
     // The browser opens by itself. Opening the approval URL uses the same external-link confirmation as a
     // person sees. Accept it before observing the test OS-open seam.
     const openLink = desktop.page.getByRole("button", { name: "Open link", exact: true });

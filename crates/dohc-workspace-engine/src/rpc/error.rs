@@ -411,8 +411,13 @@ fn map_runtime_inner(error: &RuntimeError) -> WireError {
         RuntimeError::Relay(RelayError::SettlementProofBudget) => {
             return WireError::new(ErrorCode::Overloaded, "settlement-proof-budget");
         }
-        RuntimeError::Relay(RelayError::ServerBusy) => {
+        // A proxy in front of the relay refuses with a bare status.
+        RuntimeError::Relay(RelayError::ServerBusy | RelayError::HttpStatus(408 | 429)) => {
             return WireError::new(ErrorCode::Overloaded, "relay-server-busy");
+        }
+        // The desktop tells the server's fault, which may pass, from its own.
+        RuntimeError::Relay(RelayError::ServerInternal | RelayError::HttpStatus(500..=599)) => {
+            return WireError::new(ErrorCode::Internal, "relay-server-internal");
         }
         RuntimeError::Relay(RelayError::OriginDiverged) => {
             return WireError::new(ErrorCode::InvalidParams, "relay-origin-diverged");
@@ -538,7 +543,8 @@ fn map_runtime_inner(error: &RuntimeError) -> WireError {
 /// The wire code and the error's code word only. A server's hosting engine
 /// writes this line to the server's log, and an error's text can name a file.
 fn internal_refusal(code: ErrorCode, error: &RuntimeError) -> Option<String> {
-    (code == ErrorCode::Internal).then(|| {
+    let bare_status = matches!(error, RuntimeError::Relay(RelayError::HttpStatus(_)));
+    (code == ErrorCode::Internal || bare_status).then(|| {
         let word = match error {
             RuntimeError::Relay(relay) => relay_refusal_word(relay),
             RuntimeError::Search(SearchError::Storage(sqlite)) => {
@@ -954,12 +960,12 @@ mod tests {
             ),
             (
                 RuntimeError::Relay(RelayError::ServerInternal),
-                "workspace operation failed",
+                "relay-server-internal",
                 "engine: internal refusal: INTERNAL relay-server-internal",
             ),
             (
                 RuntimeError::Relay(RelayError::HttpStatus(502)),
-                "workspace operation failed",
+                "relay-server-internal",
                 "engine: internal refusal: INTERNAL relay-http-status-502",
             ),
             (
@@ -1108,6 +1114,28 @@ mod tests {
             assert_eq!(
                 (wire.code, wire.message.as_str(), logged.as_deref()),
                 (ErrorCode::Internal, message, Some(line)),
+            );
+        }
+    }
+
+    #[test]
+    fn a_bare_busy_status_asks_for_another_try_and_still_logs() {
+        for status in [408, 429] {
+            let (wire, logged) =
+                map_runtime_logged(RuntimeError::Relay(RelayError::HttpStatus(status)));
+            assert_eq!(
+                (wire.code, wire.message.as_str(), wire.retry),
+                (
+                    ErrorCode::Overloaded,
+                    "relay-server-busy",
+                    Retryability::AfterBackoff
+                ),
+            );
+            assert_eq!(
+                logged,
+                Some(format!(
+                    "engine: internal refusal: OVERLOADED relay-http-status-{status}"
+                )),
             );
         }
     }

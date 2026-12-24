@@ -905,6 +905,20 @@ export function listCurrentFileLogRowsByBlob(
     .map((row) => ({ path: String(row.file_path), row: rowToLogRow(row) }));
 }
 
+/** The log position of the row that produced the current file at `path`, or null without one. */
+export function currentFileRelaySeq(
+  storage: StorageContext,
+  input: { workspaceId: string; versionId: string; path: string },
+): number | null {
+  const row = storage.db
+    .prepare(
+      `SELECT state_relay_seq FROM sync_relay_current_files INDEXED BY idx_sync_relay_current_files_path
+       WHERE workspace_id = ? AND version_id = ? AND path = ?`,
+    )
+    .get(input.workspaceId, input.versionId, input.path);
+  return row === undefined ? null : Number(row.state_relay_seq);
+}
+
 /** Whether the log row at `relaySeq` produced the current file at `path`. */
 export function isCurrentFileState(
   storage: StorageContext,

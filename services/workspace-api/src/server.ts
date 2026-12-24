@@ -60,6 +60,13 @@ export function createWorkspaceServer(
       response.once("close", () => {
         if (response.headersSent) log();
       });
+      // An answer can be sent before its request's body is read. Node then drops the rest of the body, but not once
+      // something has listened for it, and the adapter always does. The unread rest would hold up the next request
+      // on this connection. The request limit still bounds how long a client may go on sending.
+      response.once("finish", () => {
+        request.removeAllListeners("data");
+        request.resume();
+      });
       // Node closes a connection idle past `idleMs` unless something listens
       // for its timeout. This keeps one open while the router works on its
       // answer, and closes one whose answer stopped moving. On the server, a

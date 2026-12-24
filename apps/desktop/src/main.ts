@@ -157,6 +157,7 @@ import {
   createBackgroundDatasetRouter,
   createAttachmentCollectionsSendUp,
   createCollectionsSendUp,
+  collectionOnAnotherServer,
   sendCollectionsUp,
   finishedTransfer,
   movedTransfer,
@@ -809,6 +810,7 @@ import {
   isCollectionFilePath,
   relayFetchWithTimeout,
 } from "./workspaces/sharedChannels";
+import { collectionStopped } from "./workspaces/setupRetry";
 import {
   accountReadReplicationOwner,
   resolveChatRelayIdentity,
@@ -829,6 +831,7 @@ import {
   systemKeyCipherFor,
   type TokenCipher,
 } from "./workspaces/cloudCredentialStore";
+import { createCloudSessionEnd } from "./workspaces/cloudSessionEnd";
 import { createCanvasThreads } from "./agentThreads/canvasThreads";
 import { createAgentThreads, forwardProblemWords } from "./agentThreads/agentThreads";
 import { cliForThread } from "./agentThreads/forwardedText";
@@ -852,6 +855,7 @@ import { registerEndedCopyIpc } from "./ipc/endedCopyIpc";
 import {
   canonicalCloudOrigin,
   insecureLoopbackServersForTests,
+  signedInServerName,
 } from "./workspaces/cloudConfiguration";
 import { createJoinedWorkspaceRunner } from "./workspaces/createJoinedWorkspace";
 import {
@@ -1896,6 +1900,13 @@ const chatWakes = createChatWakeLifetime({
   report: (workspaceId, problem, intent) => chatWakeNotices.report(workspaceId, problem, intent),
   clear: (workspaceId, problem) => chatWakeNotices.clear(workspaceId, problem),
   log: (error) => console.error("[desktop] chat wake:", error),
+});
+// Disconnect ends this computer's sign-in on the server too, once the chat
+// runners above are withdrawn with it.
+const cloudSessionEnd = createCloudSessionEnd({
+  runnersWithdrawn: () => chatWakes.withdrawn(),
+  unconfirmed: (session) => windowEmit.signInNotEnded(session),
+  log: (error) => console.error("[desktop] ending the sign-in:", error),
 });
 function chatWakeIntentsFile(): string {
   return join(stateDir(), "chat-wakes.json");
@@ -7777,6 +7788,13 @@ function finishedTransferOf(
 ) {
   return read({ local, datasetId, ...transferSession(workspace, signal) });
 }
+function collectionName(local: LocalDatasetHost, datasetId: string): string {
+  try {
+    return local.describe(datasetId, { includeArchived: true }).name;
+  } catch {
+    return datasetId;
+  }
+}
 function transferSession(workspace: RegistryEntry, signal: AbortSignal) {
   return {
     workspaceId: workspace.workspaceId,
@@ -10373,7 +10391,11 @@ const appLifecycle = createAppLifecycle<BrowserWindow, WorkspaceSummary, Desktop
       stopNoticeRefusals: () => noticeStore().stopWorkspaceRefusals(),
       stopAutomationWakes: async () => {
         cachedAgentThreads?.stop();
-        await Promise.all([automationWakeConsumer.stop(), chatWakes.stop()]);
+        await Promise.all([
+          automationWakeConsumer.stop(),
+          chatWakes.stop(),
+          cloudSessionEnd.stop(),
+        ]);
       },
       stopSearch: () => workspaceSearchOwner.dispose(),
       stopVisualPreviews: () => visualPreviewHost.stop(),
@@ -11691,6 +11713,7 @@ function registerIpcHandlers(): AgentDoors {
     assertTrustedSender,
     cloudLogin,
     clearCachedCredentials,
+    endSession: (session) => void cloudSessionEnd.end(session),
     clearAccountCaches: () => settleDirectCache(),
     refreshCredentialCache,
     warmCredentialCache,
@@ -11719,9 +11742,17 @@ function registerIpcHandlers(): AgentDoors {
     relayClientForWorkspace,
     enrollWorkspaceKeyEnvelope,
     installWorkspaceDataKey,
-    async assertCanStartSync(workspace, signal) {
+    async assertCanStartSync(workspace, signal, retry) {
       if (workspace.pausedRemote || !(await localDatasetStoreExists(workspace.rootPath))) return;
       await warmCredentialCache().catch(() => undefined);
+      if (!workspace.remote && cachedCredentials?.relayUrl) {
+        const local = await localDatasetHostFor(workspace, signal);
+        const elsewhere = collectionOnAnotherServer(local, cachedCredentials.relayUrl);
+        if (elsewhere)
+          throw new Error(
+            `dohc couldn't turn on sync because “${collectionName(local, elsewhere.datasetId)}” already started moving to ${elsewhere.host}. Sign in to ${elsewhere.host}, then turn on sync again.`,
+          );
+      }
       await drainLocalIntakesBeforeSync({
         workspace,
         credentials: cachedCredentials,
@@ -11729,13 +11760,15 @@ function registerIpcHandlers(): AgentDoors {
         signal,
         deps: {
           currentCredentialGeneration: () => credentialCacheGeneration,
-          relayJson: relayShareJsonWithCredentials,
+          // Each request carries its own idempotency key, so the server takes it once.
+          relayJson: (session, path, init) =>
+            retry.run(() => relayShareJsonWithCredentials(session, path, init)),
           findWorkspace,
           hostForWorkspace: localDatasetHostFor,
         },
       });
     },
-    async sendCollectionsUp(workspace, credentials) {
+    async sendCollectionsUp(workspace, credentials, retry) {
       if (!(await localDatasetStoreExists(workspace.rootPath))) return;
       const signal = new AbortController().signal;
       const credentialGeneration = credentialCacheGeneration;
@@ -11745,18 +11778,16 @@ function registerIpcHandlers(): AgentDoors {
         ...transferSession(workspace, signal),
         // The workspace has no remote until its Collections are there.
         server: async () => ({ credentials, credentialGeneration }),
+        retry,
       });
       for (const [datasetId, error] of unsent) {
-        let name = datasetId;
-        try {
-          name = local.describe(datasetId, { includeArchived: true }).name;
-        } catch {}
-        const host = new URL(credentials.relayUrl ?? credentials.serverUrl).host;
-        const reason = error instanceof Error ? error.message : String(error);
-        throw new Error(
-          `dohc could not start syncing this workspace because it could not move Collection "${name}" to ${host}. ${reason}`,
-          { cause: error },
-        );
+        // A changed window or sign-in says more than the move it stopped.
+        await retry.assertCurrent();
+        throw collectionStopped(error, {
+          server: signedInServerName(credentials),
+          name: collectionName(local, datasetId),
+          readOnly: local.transferStatus(datasetId)?.state === "ready",
+        });
       }
     },
     sendCollectionsUpLater: (workspace) => {
