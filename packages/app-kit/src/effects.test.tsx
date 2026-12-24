@@ -140,8 +140,10 @@ describe("playEffect", () => {
   it("settles a finished action into place, once", () => {
     playEffect(box(), "done");
     const { frames, options } = played[0]!;
-    // Ends at the size and opacity the app gave the element.
+    // Ends at the size and opacity the app gave the element. A lone frame is the last one unless
+    // it says it is the first.
     expect(frames).toHaveLength(1);
+    expect(frames[0]!.offset).toBe(0);
     expect(options.duration).toBeLessThan(300);
   });
 
@@ -186,6 +188,17 @@ describe("playEffect", () => {
     // The next mark clears what is left.
     playEffect(box(), "changed");
     expect([...watched.keys()]).toEqual([screen.getByTestId("box")]);
+  });
+
+  it("lets go of a waiting mark whose element left when the page shows again", () => {
+    const element = box();
+    hidden = true;
+    playEffect(element, "changed");
+    cleanup();
+    hidden = false;
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(watched.size).toBe(0);
+    expect(played).toHaveLength(0);
   });
 
   it("does not count an element at the very edge of the view as seen", () => {
@@ -383,17 +396,69 @@ describe("DataTable outsideChanges", () => {
     expect(names()).toEqual(["$51"]);
   });
 
+  const search = (text: string) =>
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: text } });
+
   it("follows what a filtered and sorted table shows", () => {
-    const search = (text: string) =>
-      fireEvent.change(screen.getByRole("searchbox"), { target: { value: text } });
     const { container, rerender } = render(table(start, 0));
     search("n3");
-    // A row the filter hides went away.
+    // A row the filter hides went away. It has no cell to mark later, so the table is marked now.
     rerender(table(start.slice(0, 8), 1));
-    expect(played).toHaveLength(0);
+    expect(played.map(({ element }) => element)).toEqual([frame(container)]);
     // The only row shown no longer matches.
     rerender(table(edit((row, i) => (i === 3 ? { ...row, name: "x" } : row)).slice(0, 8), 2));
+    expect(played.map(({ element }) => element)).toEqual([frame(container), frame(container)]);
+  });
+
+  it("marks a change to a row the search hides once the row shows", () => {
+    const { rerender } = render(table(start, 0));
+    search("n3");
+    rerender(table(costs(1), 1));
+    expect(played).toHaveLength(0);
+    search("");
+    expect(names()).toEqual(["$51"]);
+  });
+
+  it("drops the mark of a hidden row when the app's own edit replaces its value", () => {
+    const { rerender } = render(table(start, 0));
+    search("n3");
+    rerender(table(costs(1), 1));
+    rerender(table(start, 1));
+    search("");
+    expect(played).toHaveLength(0);
+  });
+
+  it("drops a waiting mark when someone else puts back what was last seen", () => {
+    unseen = () => true;
+    const { rerender } = render(table(start, 0));
+    rerender(table(costs(1), 1));
+    rerender(table(start, 2));
+    // The same for the table's own mark.
+    rerender(table(costs(1, 2, 3, 4, 5, 6, 7), 3));
+    rerender(table(start, 4));
+    unseen = () => false;
+    look();
+    expect(played).toHaveLength(0);
+  });
+
+  it("shows one mark for the table when more changes follow a bulk one", () => {
+    unseen = () => true;
+    const { container, rerender } = render(table(start, 0));
+    rerender(table(costs(1, 2, 3, 4, 5, 6, 7), 1));
+    rerender(table(costs(1, 2, 3, 4, 5, 6, 7, 8), 2));
+    unseen = () => false;
+    look();
     expect(played.map(({ element }) => element)).toEqual([frame(container)]);
+  });
+
+  it("keeps the mark of a new row when a field in it is edited", () => {
+    unseen = () => true;
+    const { rerender } = render(table(start, 0));
+    rerender(table([...start, { id: "new", name: "new", cost: 1 }], 1));
+    rerender(table([...start, { id: "new", name: "new", cost: 2 }], 1));
+    unseen = () => false;
+    look();
+    expect(names()).toEqual(["new", "$2"]);
   });
 
   it("matches rows keyed by position in the order shown", () => {
@@ -446,8 +511,6 @@ describe("DataTable outsideChanges", () => {
   });
 
   it("follows a waiting mark through a search, and drops it with its row", () => {
-    const search = (text: string) =>
-      fireEvent.change(screen.getByRole("searchbox"), { target: { value: text } });
     unseen = () => true;
     const { rerender } = render(table(start, 0));
     rerender(table(costs(1, 2), 1));
@@ -710,6 +773,19 @@ describe("useDatasetQuery outsideChanges", () => {
     await app.changed(5);
     await app.answer(5);
     app.write("k2");
+    await app.fail("k1", 409);
+    expect([app.shown(), app.waiting()]).toEqual(["5/1", false]);
+  });
+
+  it("keeps to the writes out at the first answer when the same one comes again", async () => {
+    const app = setup("costs");
+    await app.answer(4);
+    app.write("k1");
+    await app.changed(5);
+    await app.answer(5);
+    app.write("k2");
+    fireEvent.click(screen.getByRole("button"));
+    await app.answer(5);
     await app.fail("k1", 409);
     expect([app.shown(), app.waiting()]).toEqual(["5/1", false]);
   });

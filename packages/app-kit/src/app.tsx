@@ -1361,7 +1361,11 @@ function useDatasetRead<T>(
             to: reply.revision,
             // The first answer has nothing before it to differ from.
             newest: last ? Math.max(last.newest, newest) : reply.revision,
-            out: ownWritesLookup.get(target)?.settled() ?? null,
+            // The same news again keeps the writes that were out when it first arrived.
+            out:
+              last && newest <= last.newest
+                ? last.out
+                : (ownWritesLookup.get(target)?.settled() ?? null),
           };
           // In the same render as the rows, so a table compares the right ones.
           judge();

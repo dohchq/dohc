@@ -9,8 +9,9 @@ const NO_TINT = "input, select, textarea, progress, meter, img, svg, svg *, vide
 const EFFECTS = {
   changed: { frames: [{ opacity: 0.22 }, { opacity: 0 }], still: { opacity: 0.22 }, ms: 900 },
   done: {
-    // No last frame, so it ends at whatever size and opacity the app gives the element.
-    frames: [{ scale: "0.86", opacity: 0.5 }],
+    // No last frame, so it ends at whatever size and opacity the app gives the element. Without
+    // its offset, a lone frame is the last one.
+    frames: [{ offset: 0, scale: "0.86", opacity: 0.5 }],
     still: { outline: "2px solid var(--kit-success)" },
     ms: 160,
   },
@@ -52,7 +53,8 @@ function watch(): IntersectionObserver {
     if (document.hidden) return;
     for (const element of [...due.keys()]) {
       observer.unobserve(element);
-      observer.observe(element);
+      if (element.isConnected) observer.observe(element);
+      else due.delete(element);
     }
   });
   return observer;
