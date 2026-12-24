@@ -565,6 +565,58 @@ it("counts only the first name a version gives a large file, free or not", () =>
   }
 });
 
+it("takes a large file only at a name that no earlier file in the version claims", () => {
+  const other = { ...copy, objectId: "other" };
+  const used = { path: "used.mov", sha: sha("b") };
+  const starts = [
+    // The other file is named twice, and its first name is in use.
+    {
+      before: (home: ReturnType<typeof largeFileHome>) => versionOf(home, { third: "used.mov" }),
+      rows: [forkRow("other", "used.mov"), forkRow("other", "film.mov")],
+      takes: ["film.mov=a"],
+    },
+    // The version had the other file before.
+    {
+      before: (home: ReturnType<typeof largeFileHome>) => home.change("n1", null, used, other),
+      rows: [forkRow("other", "film.mov")],
+    },
+    // The other file comes without content.
+    { before: () => {}, rows: [{ ...forkRow("other", "film.mov"), blobSha256: undefined }] },
+  ];
+  for (const { before, rows, takes = [] } of starts) {
+    const home = largeFileHome();
+    try {
+      home.db.exec("INSERT INTO sync_relay_large_file_objects VALUES ('ws','other')");
+      before(home);
+      const listed = [...takes, ...home.files("copy")];
+      home.append("version.create", {
+        ...copy,
+        forkSnapshots: [...rows, forkRow("film", "film.mov")],
+      });
+      expect(home.files("copy")).toEqual(listed);
+      // It can still come, and has one name.
+      home.change("m1", null, { path: "end.mov", sha: sha("c") }, copy);
+      expect(home.files("copy")).toEqual(["end.mov=c", ...listed]);
+    } finally {
+      home.db.close();
+    }
+  }
+});
+
+it("takes a large file whose first entry in a version has no name", () => {
+  const home = largeFileHome();
+  try {
+    const forkSnapshots = [{ objectId: "film" }, forkRow("film", "film.mov")];
+    home.append("version.create", { ...copy, forkSnapshots });
+    expect(home.files("copy")).toEqual(["film.mov=a"]);
+    const start = { id: "film-0", path: "film.mov", sha: sha("a") };
+    home.change("m1", start, { path: "cut.mov", sha: sha("b") }, copy);
+    expect(home.files("copy")).toEqual(["cut.mov=b"]);
+  } finally {
+    home.db.close();
+  }
+});
+
 it("keeps the file it took of two at one name when the other became large since", () => {
   const home = largeFileHome();
   try {

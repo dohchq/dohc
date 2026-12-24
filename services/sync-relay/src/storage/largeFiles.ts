@@ -89,10 +89,12 @@ export interface LargeFiles {
    */
   takenSnapshots(relaySeq: number, forkSnapshots: readonly unknown[]): unknown[];
   /**
-   * Whether a version had this large file before `relaySeq`, or began with another
-   * one at `path`. It can have moved on from the file, or deleted it.
+   * Whether a version begins with this large file at `path`, by the operation at
+   * `relaySeq`. It doesn't if it had the file before, and moved on from it or deleted
+   * it. The index of what a version began with says so too, as a later change to the
+   * file is looked up there. It must have the operation already.
    */
-  hadBefore(file: {
+  beginsWith(file: {
     workspaceId: string;
     versionId: string;
     objectId: string;
@@ -123,20 +125,16 @@ export function createLargeFiles(storage: StorageContext, accepted: boolean): La
   const present = hasLargeFileTables(db);
   // A change that had no effect does not count, but a delete always does: it
   // leaves the version without the file.
-  const had = present
-    ? db.prepare(`SELECT 1 FROM sync_relay_work_reference_snapshot_objects
-        WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3 AND relay_seq<?4
-      UNION ALL
-      SELECT 1 FROM sync_relay_work_reference_snapshot_objects
-        WHERE workspace_id=?1 AND version_id=?2 AND path=?5 AND relay_seq<?4
-      UNION ALL
-      SELECT 1 FROM sync_relay_object_moments m
-        WHERE m.workspace_id=?1 AND m.version_id=?2 AND m.object_id=?3
-          AND (NOT EXISTS (
-              SELECT 1 FROM sync_relay_large_file_outdated_ops o WHERE o.relay_seq=m.relay_seq)
-            OR EXISTS (SELECT 1 FROM sync_relay_log l WHERE l.relay_seq=m.relay_seq
-              AND json_extract(l.payload_json,'$.operation')='delete'))
-      LIMIT 1`)
+  const begins = present
+    ? db.prepare(`SELECT 1 FROM sync_relay_work_reference_snapshot_objects s
+        WHERE s.workspace_id=?1 AND s.version_id=?2 AND s.object_id=?3
+          AND s.relay_seq=?4 AND s.path=?5
+          AND NOT EXISTS (SELECT 1 FROM sync_relay_object_moments m
+            WHERE m.workspace_id=?1 AND m.version_id=?2 AND m.object_id=?3
+              AND (NOT EXISTS (
+                  SELECT 1 FROM sync_relay_large_file_outdated_ops o WHERE o.relay_seq=m.relay_seq)
+                OR EXISTS (SELECT 1 FROM sync_relay_log l WHERE l.relay_seq=m.relay_seq
+                  AND json_extract(l.payload_json,'$.operation')='delete')))`)
     : null;
   const tracked = present
     ? db.prepare("SELECT 1 FROM sync_relay_large_file_objects WHERE workspace_id=? AND object_id=?")
@@ -304,8 +302,8 @@ export function createLargeFiles(storage: StorageContext, accepted: boolean): La
           !out.has(i) && (file as { forkBaseOnly?: unknown } | null)?.forkBaseOnly !== true,
       );
     },
-    hadBefore({ workspaceId, versionId, objectId, path, relaySeq }) {
-      return had?.get(workspaceId, versionId, objectId, relaySeq, path) !== undefined;
+    beginsWith({ workspaceId, versionId, objectId, path, relaySeq }) {
+      return begins?.get(workspaceId, versionId, objectId, relaySeq, path) !== undefined;
     },
     named(workspaceId, sha256s, readsParts) {
       const large: string[] = [];

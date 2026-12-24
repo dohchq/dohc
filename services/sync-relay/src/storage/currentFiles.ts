@@ -457,7 +457,7 @@ export function applyCurrentFileOp(
   opKind: string,
   payloadJson: string,
   relaySeq: number,
-  largeFiles: Pick<LargeFiles, "wasLarge" | "hadBefore" | "takenSnapshots">,
+  largeFiles: Pick<LargeFiles, "wasLarge" | "beginsWith" | "takenSnapshots">,
   replacesStoredFile: () => boolean = () => false,
 ): LargeFileChange | undefined {
   let parsed: unknown;
@@ -474,7 +474,6 @@ export function applyCurrentFileOp(
     if (!versionId) return;
     const forkSnapshots = Array.isArray(payload.forkSnapshots) ? payload.forkSnapshots : [];
     const leftOut: number[] = [];
-    const named = new Set<string>();
     for (const [ordinal, rawSnapshot] of forkSnapshots.entries()) {
       const snapshot = asRecord(rawSnapshot);
       if (!snapshot || snapshot.forkBaseOnly === true) continue;
@@ -486,11 +485,10 @@ export function applyCurrentFileOp(
         statements.get.get(workspaceId, versionId, path) === undefined;
       const objectId = readableString(snapshot.objectId);
       if (objectId !== null && largeFiles.wasLarge(workspaceId, objectId)) {
-        const file = { workspaceId, versionId, objectId, path: path ?? "", relaySeq };
-        // The index of what a version began with keeps the first name as well.
-        const isNamedAgain = named.has(objectId);
-        named.add(objectId);
-        if (!isFree || isNamedAgain || largeFiles.hadBefore(file)) {
+        if (
+          !isFree ||
+          !largeFiles.beginsWith({ workspaceId, versionId, objectId, path, relaySeq })
+        ) {
           leftOut.push(ordinal);
           continue;
         }
