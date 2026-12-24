@@ -25,7 +25,7 @@ const line = (testId: string, words: string) => (
 );
 // A draft that can't be saved on this device still holds while the Room is open.
 const keepQuiet = () => undefined;
-// The composer's text and the answers while a Room takes no post, which no one edits.
+// The composer's text while it takes no post, which no one edits.
 const IDLE = createTextDraft("");
 
 /** The unsent post in a received Room, kept on this device. None at View. */
@@ -169,7 +169,7 @@ export function SharedRoomPanel(props: {
         mentionCandidates={NO_CANDIDATES}
         draft={{
           text: draft ?? IDLE,
-          answers: draft ? answers : IDLE,
+          answers,
           poll,
           onPollChange: setPoll,
         }}

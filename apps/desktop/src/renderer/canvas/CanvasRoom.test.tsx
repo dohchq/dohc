@@ -327,6 +327,66 @@ it("keeps answers to several polls when their Room closes, and clears them once 
   await waitFor(() => expect(JSON.stringify({ ...localStorage })).not.toContain("Dark blue"));
 });
 
+it("keeps a note beside a choice when only its question is still open", async () => {
+  chat.addThread("shop-talk", "Shop");
+  for (const id of ["size", "colour"]) {
+    chat.post("shop-talk", id, `Which ${id}?`);
+    chat.automate("shop-talk", id, null);
+    chat.ask("shop-talk", id, ["First", "Second"]);
+  }
+  const view = render(room("Shop"));
+  const dock = async () => within(await screen.findByTestId("chats-lane-multi-poll"));
+  fireEvent.click((await dock()).getByRole("button", { name: /Second/ }));
+  fireEvent.click((await dock()).getByRole("button", { name: /Previous/ }));
+  fireEvent.change((await dock()).getByTestId("chats-lane-multi-poll-note"), {
+    target: { value: "Only for prints" },
+  });
+  view.rerender(room("Fair"));
+  await emptyRoom();
+  chat.post("shop-talk", "elsewhere", "First");
+  chat.settle("shop-talk", "colour", "elsewhere", "First");
+  view.rerender(room("Shop"));
+  fireEvent.click((await dock()).getByTestId("chats-lane-multi-poll-submit"));
+  await waitFor(() =>
+    expect(chat.calls("sendChatMessage")).toEqual([
+      expect.objectContaining({ body: "Second\n\nOnly for prints" }),
+    ]),
+  );
+
+  // A question deleted with a note on it opens nothing.
+  localStorage.setItem(
+    'dohc:room:["home","Shop"]:answers',
+    JSON.stringify({ gone: { text: "Only for prints", choice: 0 } }),
+  );
+  chat.post("shop-talk", "gone", "Which day?");
+  chat.ask("shop-talk", "gone", ["First", "Second"]);
+  chat.remove("shop-talk", "gone");
+  view.rerender(room("Fair"));
+  await emptyRoom();
+  view.rerender(room("Shop"));
+  expect(await screen.findByText("Which size?")).toBeTruthy();
+  expect(screen.queryByTestId("chats-lane-multi-poll")).toBeNull();
+});
+
+it("keeps an answer changed after a send that could not mark the question answered", async () => {
+  chat.addThread("shop-talk", "Shop");
+  chat.post("shop-talk", "size", "Which size?");
+  chat.ask("shop-talk", "size", ["Small", "Large"]);
+  const view = render(room("Shop"));
+  const other = () => screen.findByTestId<HTMLTextAreaElement>("chats-lane-poll-other-input");
+  fireEvent.click(await screen.findByTestId("chats-lane-poll-other"));
+  fireEvent.change(await other(), { target: { value: "One" } });
+  chat.nextSend({ stillOpen: ["size"] });
+  const release = chat.hold("sendChatMessage");
+  fireEvent.click(screen.getByTestId("chats-lane-poll-send"));
+  view.rerender(room("Fair"));
+  await emptyRoom();
+  view.rerender(room("Shop"));
+  fireEvent.change(await other(), { target: { value: "One of each" } });
+  await act(async () => release());
+  expect((await other()).value).toBe("One of each");
+});
+
 it("reads a previous conversation without posting or marking it read", async () => {
   chat.addChannel("channel-1", { name: "general", threadCount: 1 });
   chat.addThread("thread-1", "channel-1");

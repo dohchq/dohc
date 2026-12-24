@@ -52,6 +52,20 @@ function readAnswers(saved: string): z.infer<typeof UnsentAnswers> {
     return {};
   }
 }
+const saveAnswers = (answers: TextDraft, next: z.infer<typeof UnsentAnswers>) =>
+  answers.set(Object.keys(next).length > 0 ? JSON.stringify(next) : "");
+
+// Clears the answers a send took, once it saved. The Room may have closed and
+// opened again by then, so one written since stays.
+export function takeAnswers(answers: TextDraft, messageIds: readonly string[]): () => void {
+  const sent = readAnswers(answers.get());
+  return () => {
+    const next = readAnswers(answers.get());
+    for (const id of messageIds)
+      if (JSON.stringify(next[id]) === JSON.stringify(sent[id])) delete next[id];
+    saveAnswers(answers, next);
+  };
+}
 
 export interface FormattedBatchPollReply {
   body: string;
@@ -314,14 +328,14 @@ export function useBatchPolls(input: {
   const [collapsed, setCollapsed] = useState(false);
   const prevIdsRef = useRef<readonly string[]>([]);
 
-  const { polls, stickyMatched } = useMemo(() => {
-    if (locked) return { polls: [] as BatchPollItem[], stickyMatched: false };
+  const { open, polls, stickyMatched } = useMemo(() => {
+    if (locked) return { open: [], polls: [] as BatchPollItem[], stickyMatched: false };
     const open = openTopLevelPolls(messages, decisionsByMessage, isExcluded);
     if (sticky) {
       const kept = stickyBatchPolls(messages, open, sticky);
-      if (kept.length > 0) return { polls: kept, stickyMatched: true };
+      if (kept.length > 0) return { open, polls: kept, stickyMatched: true };
     }
-    return { polls: latestBatchPolls(messages, open), stickyMatched: false };
+    return { open, polls: latestBatchPolls(messages, open), stickyMatched: false };
   }, [decisionsByMessage, isExcluded, locked, messages, sticky]);
   const active = polls.length >= 2 || stickyMatched;
   const pollIds = useMemo(
@@ -329,9 +343,17 @@ export function useBatchPolls(input: {
     [active, polls],
   );
 
-  // Writes over what is saved now, since a send can end after its view closed.
+  // A closed view's late write would undo what the next one saved.
+  const closed = useRef(false);
+  useEffect(() => {
+    closed.current = false;
+    return () => {
+      closed.current = true;
+    };
+  }, []);
   const writeDraft = useCallback(
     (messageId: string, draft: BatchPollDraft | undefined) => {
+      if (closed.current) return;
       const { [messageId]: _, ...next } = readAnswers(answers.get());
       if (draft) {
         const choice =
@@ -340,7 +362,7 @@ export function useBatchPolls(input: {
             : (decisionsByMessage.get(messageId)?.options?.indexOf(draft.option) ?? -1);
         next[messageId] = { text: draft.text, ...(choice >= 0 ? { choice } : {}) };
       }
-      answers.set(Object.keys(next).length > 0 ? JSON.stringify(next) : "");
+      saveAnswers(answers, next);
     },
     [answers, decisionsByMessage],
   );
@@ -358,9 +380,16 @@ export function useBatchPolls(input: {
 
   useEffect(() => {
     const ids = polls.map((poll) => poll.message.id);
-    const first = polls[0]?.message;
     if (!stickyMatched) {
-      if (ids.length >= 2 && first) {
+      // Only the dock shows a note beside a choice, so one that comes back
+      // with a note opens it for a lone question too.
+      const noted = open.find(({ item }) => {
+        const draft = drafts.get(item.message.id);
+        return draft?.mode === "option" && draft.text;
+      })?.item.message;
+      const first =
+        noted && !ids.includes(noted.id) ? noted : ids.length >= 2 ? polls[0]?.message : noted;
+      if (first) {
         setSticky({
           threadId: first.threadId,
           anchorId: first.id,
@@ -386,7 +415,7 @@ export function useBatchPolls(input: {
         : (ids[0] ?? null);
     });
     prevIdsRef.current = ids;
-  }, [polls, sticky, stickyMatched]);
+  }, [drafts, open, polls, sticky, stickyMatched]);
 
   const pickOption = useCallback(
     (messageId: string, option: string) => {
@@ -436,15 +465,11 @@ export function useBatchPolls(input: {
     [writeDraft],
   );
 
-  const clear = useCallback(
-    (resolvedIds: ReadonlySet<string>) => {
-      for (const messageId of resolvedIds) writeDraft(messageId, undefined);
-      setSticky(null);
-      setCollapsed(false);
-      setActiveId(null);
-    },
-    [writeDraft],
-  );
+  const clear = useCallback(() => {
+    setSticky(null);
+    setCollapsed(false);
+    setActiveId(null);
+  }, []);
 
   const format = useCallback(() => formatBatchPollReply(polls, drafts), [drafts, polls]);
 
