@@ -117,12 +117,16 @@ const changesOf = ({ unchanged: _unchanged, ...changes }: ReturnType<typeof diff
 /** What a live version may still use. Its owner can narrow or end a Collection's access without changing the app. */
 const heldNow = (row: LinkVersion, live: AppPublicationCandidate): AppPublicationCandidate => ({
   ...live,
-  capabilities: live.capabilities.filter((cap) =>
-    cap.kind === "dataset"
-      ? Array.isArray(row.datasetBindings) &&
-        row.datasetBindings.some((held) => held.datasetId === cap.datasetId && held.active)
-      : JSON.stringify(row.collectionCapability) === JSON.stringify(cap),
-  ),
+  capabilities: live.capabilities.flatMap((cap): AppPublicationCandidate["capabilities"] => {
+    if (cap.kind === "collection-create")
+      return row.collectionCapability && row.collectionCapability !== "unavailable"
+        ? [row.collectionCapability]
+        : [];
+    const active =
+      Array.isArray(row.datasetBindings) &&
+      row.datasetBindings.some((held) => held.datasetId === cap.datasetId && held.active);
+    return active ? [cap] : [];
+  }),
 });
 
 export function createOwnerAppPublicationHandler<
@@ -1440,6 +1444,16 @@ export function createOwnerAppPublicationHandler<
             !sameMovedApp(inherited.candidate, candidate))
         )
           return { kind: "cancelled" };
+        const address = (publicationId: unknown, authorityRevision: unknown) =>
+          OwnerAppPublicationResult.parse({
+            kind: "published",
+            publicationId,
+            authorityRevision,
+            appQuery: `?app=${String(publicationId)}`,
+            ...(entry.access
+              ? { access: entry.access, bearerWarning: bearerWarning(entry.access) }
+              : {}),
+          });
         if (!dependencies.fromWindow && !inherited) {
           const shared: { live: LinkVersion | null; ended: boolean } = entry.input.canvas
             ? { live: null, ended: false }
@@ -1454,21 +1468,13 @@ export function createOwnerAppPublicationHandler<
             live && shared.live ? heldNow(shared.live, live) : live || null,
             shared.ended,
           );
+          if (shared.live && JSON.stringify(live) === JSON.stringify(candidate))
+            return address(shared.live.publicationId, shared.live.authorityRevision);
           // The server checks again as it publishes, so access that ends meanwhile counts.
           if (shared.live && candidate.capabilities.some((cap) => cap.kind === "dataset"))
             entry.requireActiveBindingsFrom ??= shared.live.publicationId;
         }
         const finishPublication = async (publicationId: unknown, authorityRevision: unknown) => {
-          const address = (authorityRevision: number) => {
-            return OwnerAppPublicationResult.parse({
-              ...published,
-              authorityRevision,
-              appQuery: `?app=${String(publicationId)}`,
-              ...(entry.access
-                ? { access: entry.access, bearerWarning: bearerWarning(entry.access) }
-                : {}),
-            });
-          };
           const published = OwnerAppPublicationResult.parse({
             kind: "published",
             publicationId,
@@ -1476,7 +1482,7 @@ export function createOwnerAppPublicationHandler<
           });
           if (published.kind !== "published") throw new Error("Invalid publication result.");
           const capability = candidate.capabilities[0];
-          if (!capability) return address(published.authorityRevision);
+          if (!capability) return address(published.publicationId, published.authorityRevision);
           const datasetIds = candidate.capabilities.flatMap((value) =>
             value.kind === "dataset" ? [value.datasetId] : [],
           );
@@ -1510,7 +1516,7 @@ export function createOwnerAppPublicationHandler<
                 JSON.stringify(activated.datasetIds) !== JSON.stringify(datasetIds)
               )
                 throw new Error("Collection access could not be confirmed.");
-              return address(published.authorityRevision);
+              return address(published.publicationId, published.authorityRevision);
             } catch (error) {
               operation.signal.throwIfAborted();
               session.assertCurrent();
@@ -1555,7 +1561,7 @@ export function createOwnerAppPublicationHandler<
                 JSON.stringify(capability)
             )
               throw new Error("Collection approval changed.");
-            return address(Number(approval.authorityRevision));
+            return address(published.publicationId, approval.authorityRevision);
           } catch (error) {
             operation.signal.throwIfAborted();
             session.assertCurrent();

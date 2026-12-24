@@ -190,9 +190,14 @@ function fakeRelay() {
       const head = live(body.grantId, candidate.appRoot);
       if ((head?.publicationId ?? null) !== body.expectedCurrentPublicationId)
         throw conflict("Someone shared another version of this app first.");
+      // As on the server, the same build on the same link is the same publication.
+      const publicationId = hash(JSON.stringify([body.shareId, body.grantId, candidate]));
+      const existing = publications.get(publicationId);
+      if (existing) return { ...existing, owner: owner(existing) };
+      clock++;
       const pending = datasetIds.length > 0 && body.requireActiveBindingsFrom !== undefined;
       const row: Publication = {
-        publicationId: hash(`${JSON.stringify(candidate)}:${++clock}`),
+        publicationId,
         candidate,
         active: false,
         ...(pending ? { pendingActivation: true as const } : {}),
@@ -215,7 +220,10 @@ function fakeRelay() {
       );
       if (body.requireActiveBindingsFrom) {
         const prior = bindings.get(body.requireActiveBindingsFrom);
-        if (datasetIds.some((datasetId) => !prior?.has(datasetId)))
+        if (
+          body.requireActiveBindingsFrom === id ||
+          datasetIds.some((datasetId) => !prior?.has(datasetId))
+        )
           throw conflict(
             "Collection access changed while deploying. Review and approve the app again.",
           );
@@ -543,6 +551,30 @@ describe("deploy", () => {
     await expect(h.deploy()).rejects.toThrow(ONLY_A_PERSON);
     await expect(approveDirectly(h)).rejects.toThrow(ONLY_A_PERSON);
     expect(h.server.mutations()).toHaveLength(before);
+  });
+
+  it("compares with the Collection access its owner narrowed", async () => {
+    const h = harness();
+    const using = (fields: string[]) => {
+      const narrowed = { ...collection, allowedFields: fields, readFields: fields };
+      h.source.set("app/app.publish.json", manifest({ collection: narrowed }));
+      return { ...narrowed, collectionPath: "app/responses" };
+    };
+    h.source.set(
+      "app/responses/collection.yaml",
+      Buffer.from("fields:\n  name:\n    type: text\n  note:\n    type: text\n"),
+    );
+    using(["name", "note"]);
+    const first = await h.share();
+    const row = h.server.publications.get(first.publicationId)!;
+    const live = row.collectionCapability as object;
+    row.collectionCapability = { ...live, allowedFields: ["name"], readFields: ["name"] };
+    h.edit("document.body.textContent='v2';");
+    await expect(h.deploy()).rejects.toThrow("asks to use more of app/responses");
+    using(["name"]);
+    const less = await h.deploy();
+    expect(less).toMatchObject({ kind: "deployReview", reason: "capabilitiesChanged" });
+    expect(await h.confirm(less)).toMatchObject({ kind: "deployed" });
   });
 
   it("leaves an app someone unpublished to a person, even one that uses no data", async () => {
@@ -958,6 +990,11 @@ describe("dataset linkReads, schema migrations, and binding authority", () => {
     expect(
       h.server.bodies.findLast(({ path }) => path.endsWith("/backend/activate")),
     ).toMatchObject({ body: { requireActiveBindingsFrom: first.publicationId } });
+    // The same build again changes nothing, and doesn't fail.
+    const published = await (await prepare("document.body.textContent='v2';"))();
+    expect(published).toMatchObject({ kind: "published", access: "view" });
+    if (published.kind !== "published") throw new Error("not published");
+    expect(h.server.publications.get(published.publicationId)!.active).toBe(true);
     // A person shares another version between the agent's preparation and its approval.
     const approve = await prepare("document.body.textContent='v3';");
     h.edit("document.body.textContent='mine';");
