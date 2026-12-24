@@ -38,6 +38,7 @@ export const SHARE_WEB_REQUEST_LOG = createRequestLog("share-web", [
   "/api/named/canvases",
   "/api/account/*",
   "/api/workspaces",
+  "/api/workspaces/search",
   "/workspaces",
   "/s",
   "/s/",
