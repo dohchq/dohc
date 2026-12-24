@@ -81,12 +81,10 @@ test("a canvas shows the open version's work and goes back to Main in one click"
     await typeAtEnd(page, plan, "Dinner at eight", ", picnic");
     await expect.poll(() => onDisk(temp, "Plan.md")).toContain("Dinner at eight, picnic");
 
-    // Work that is not in this version says so, without the 10 MB sentence.
+    // A page deleted while it is open keeps its text and says so.
     await rm(join(temp.rootPath, "Packing.md"));
-    const missing = canvasWidget(page, "Unavailable");
-    await expect(missing).toContainText("Not in the version “Cheaper trip”.");
-    await expect(missing).not.toContainText(page10MB);
-    await page.screenshot({ path: shot("3-missing") });
+    await expect(packing).toContainText("This file was deleted while you had it open.");
+    await expect(packing).toContainText("Two coats");
 
     await version.getByRole("button", { name: "Back to Main", exact: true }).click();
     await expect(version).toBeHidden();
@@ -96,10 +94,15 @@ test("a canvas shows the open version's work and goes back to Main in one click"
     expect(await onDisk(temp, "Plan.md")).toBe("Dinner at eight\n");
     await expect(running).toBeVisible();
     await expect(names.filter({ hasText: "Mara" })).toHaveCount(1);
-    await page.screenshot({ path: shot("4-main-again") });
+    await page.screenshot({ path: shot("3-main-again") });
 
     await agent(temp, "switch", "Cheaper trip");
     await expect(plan).toContainText("Dinner at eight, picnic");
+    // Work that is not in the version being opened says so, without the 10 MB sentence.
+    const missing = canvasWidget(page, "Unavailable");
+    await expect(missing).toContainText("Not in the version “Cheaper trip”.");
+    await expect(missing).not.toContainText(page10MB);
+    await page.screenshot({ path: shot("4-missing") });
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }
