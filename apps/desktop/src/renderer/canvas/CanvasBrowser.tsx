@@ -42,7 +42,8 @@ type Props = {
   running: boolean;
   onOpen: () => void;
   onPause: () => void;
-  onSaveStart: (url: string, title: string) => void;
+  /** Says whether the layout took it. */
+  onSaveStart: (url: string, title: string) => boolean;
   onTitle?: (title: string) => void;
   // The full address this page first opens, which its card saves without sign-in details. Read once.
   takeLaunch?: () => string | undefined;
@@ -163,8 +164,11 @@ export function CanvasBrowser(props: Props) {
         {...props}
         onSaveStart={(url, title) => {
           const saved = cleanStartPageUrl(url);
-          if (saved) widget?.show("start", startOf(saved, source.profile), true);
-          props.onSaveStart(url, title);
+          if (!saved || !props.onSaveStart(url, title)) return false;
+          const next = startOf(saved, source.profile);
+          setShown(next);
+          widget?.show("start", next, true);
+          return true;
         }}
       />
     );

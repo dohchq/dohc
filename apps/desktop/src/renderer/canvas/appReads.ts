@@ -3,6 +3,9 @@ import { z } from "zod";
 // What the answers an app got say about changes made outside it. The record holds hashes and
 // revision numbers only, never an operation's input or answer.
 
+/** A revision, version or sequence number kept here. A damaged one drops the record. */
+export const REVISION = z.number().int().nonnegative();
+
 /**
  * One read an app made, as main reported it. Files have no revision, so an answer from them has a
  * token for what it read, and `at`, which orders the moments main read them.
@@ -11,21 +14,23 @@ export type AppRead = {
   // The Collection it read, by its own id.
   dataset: string;
   read: string;
+  // The same read with each time in it given from now, for an app that asks about now or today.
+  like?: string | undefined;
   answer: string;
 } & ({ revision: number } | { token: string; at: number });
 
 const Collection = z.object({
   // The answer last shown for each read, least recently used first: read, answer, revision.
-  reads: z.array(z.tuple([z.string(), z.string(), z.number()])),
+  reads: z.array(z.tuple([z.string(), z.string(), REVISION])).max(1_000),
   // This widget's own writes that an outside change, or an unconfirmed write, still comes before.
-  own: z.array(z.number()),
+  own: z.array(REVISION).max(1_000),
   // The lowest revision a dropped read was last answered at, and the newest one a shown mark covered.
-  low: z.number().optional(),
-  covered: z.number().optional(),
+  low: REVISION.optional(),
+  covered: REVISION.optional(),
   // The newest outside change a mark is still due for.
-  due: z.number().optional(),
+  due: REVISION.optional(),
   // The newest token, when it was read, and its number. Each change of token gets the next number.
-  token: z.object({ value: z.string(), at: z.number(), number: z.number() }).optional(),
+  token: z.object({ value: z.string(), at: z.number(), number: REVISION }).optional(),
 });
 type Collection = z.infer<typeof Collection>;
 export const AppReads = z.record(z.string(), Collection);
@@ -64,21 +69,22 @@ export function answered(reads: AppReads, read: AppRead, limit = MAX_READS): boo
     const newest = kept.token;
     if (!newest || (value !== newest.value && at > newest.at))
       kept.token = { value, at, number: (newest?.number ?? 0) + 1 };
+    else if (value === newest.value) newest.at = Math.max(newest.at, at);
     // A late answer from before the newest token counts as the one before it.
     revision = kept.token!.number - (value === kept.token!.value ? 0 : 1);
   } else revision = past(kept.own, read.revision);
-  const at = kept.reads.findIndex(([name]) => name === read.read);
-  const last = at === -1 ? undefined : kept.reads.splice(at, 1)[0]!;
+  const names = read.like === undefined || read.like === read.read ? [] : [read.like];
+  names.push(read.read);
+  const found = names.map((name) => kept.reads.find((each) => each[0] === name));
+  const last = found.at(-1) ?? found[0];
   // An answer from before the one shown is not news, and later ones are not compared with it.
-  if (last && revision < last[2]) {
-    kept.reads.push(last);
-    return false;
-  }
+  if (last && revision < last[2]) return false;
+  kept.reads = kept.reads.filter((each) => !found.includes(each));
   // The same revision with another answer changed with time alone.
   const from =
     last?.[2] ?? (kept.low === undefined ? revision : Math.max(kept.low, kept.covered ?? -1));
   const due = from < revision && last?.[1] !== read.answer;
-  kept.reads.push([read.read, read.answer, revision]);
+  for (const name of names) kept.reads.push([name, read.answer, revision]);
   if (due) kept.due = Math.max(kept.due ?? -1, revision);
   drop(reads, limit);
   return due;

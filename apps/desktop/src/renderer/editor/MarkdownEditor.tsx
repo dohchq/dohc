@@ -1093,12 +1093,12 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
     const seen = useSeenWidget();
     useEffect(() => {
       if (!seen || !editor || editor.isDestroyed || knownFilesMap.size === 0) return;
-      let last = "";
+      let last: string | undefined;
       const report = () => {
         const previews = wikilinkPluginKey.getState(editor.state)?.previews ?? [];
         const now = previews.map((link) => [link.target, link.display, link.resolved].join("\n"));
-        // A document that is still loading has no links yet, so none says nothing.
-        if (now.length === 0 || now.join("\n\n") === last) return;
+        // A document that is still loading is empty, so it says nothing of its links yet.
+        if ((last === undefined && editor.isEmpty) || now.join("\n\n") === last) return;
         last = now.join("\n\n");
         const links = previews.map(({ target, display, resolved }) => {
           const file = knownFilesMap.get(target) ?? knownFilesMap.get(`${target}.md`);

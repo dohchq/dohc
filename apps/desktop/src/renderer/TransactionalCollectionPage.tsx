@@ -677,18 +677,15 @@ export function clearRememberedFieldLookupsForTests(): void {
   rememberedFieldLookups.clear();
 }
 function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
-  const { workspaceId, dataset, tableId, onError, confirmDelete, onCustomAction } = props;
-  // On a canvas, the widget compares the records it reads with those it last showed.
+  const { workspaceId, dataset, tableId, invoke, onError, confirmDelete, onCustomAction } = props;
+  // On a canvas, the widget compares the records it now shows with those it last showed.
   const seen = useSeenWidget();
-  const invoke: typeof props.invoke = !seen
-    ? props.invoke
-    : async (input, signal) => {
-        const { result, revision } = await props.invoke(input, signal);
-        const operation = dataset.operations.find((op) => op.operationId === input.operationId);
-        if (revision !== undefined && operation?.readOnly && operation.tableId === tableId)
-          seen.list(input, { result, revision });
-        return { result, revision };
-      };
+  const nowShows = (
+    { operationId, input }: { operationId: string; input: AppBackendJson },
+    { result, revision }: { result: AppBackendJson; revision?: number },
+  ) => {
+    if (revision !== undefined) seen?.list({ operationId, input }, { result, revision });
+  };
   const offline = props.copy?.offline ?? false;
   const savedPages =
     props.copy !== undefined && "coverage" in props.copy && props.copy.coverage === "saved-pages";
@@ -992,12 +989,11 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     setReplacing(replaces);
     let shown: readonly TransactionalRow[] | null = null;
     try {
-      const response = await invoke(
-        request(read, pageInput(next), crypto.randomUUID()),
-        abort.signal,
-      );
+      const asked = request(read, pageInput(next), crypto.randomUUID());
+      const response = await invoke(asked, abort.signal);
       if (!alive.current || sequence.current !== mine || abort.signal.aborted) return;
       const loaded = parsePage(response.result, read.fieldIds);
+      nowShows(asked, response);
       if (replaces) {
         const grid = tableBox.current?.querySelector('[role="grid"]');
         if (grid) grid.scrollTop = 0;
@@ -1297,12 +1293,11 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       next = currentQuery.current,
       shows = view.readStarted();
     try {
-      const response = await invoke(
-        request(read, pageInput(next), crypto.randomUUID()),
-        abort.signal,
-      );
+      const asked = request(read, pageInput(next), crypto.randomUUID());
+      const response = await invoke(asked, abort.signal);
       if (!alive.current || sequence.current !== mine || abort.signal.aborted) return;
       const loaded = parsePage(response.result, read.fieldIds);
+      nowShows(asked, response);
       setPage(loaded);
       setPageReadVersion((value) => value + 1);
       settle();
@@ -1453,16 +1448,15 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       !abort.signal.aborted &&
       openKeyRef.current === key;
     try {
-      const response = await invoke(
-        request(
-          lookupOp,
-          { limit: 1, filters: [{ fieldId: filterFieldId, value: filterValue }] },
-          crypto.randomUUID(),
-        ),
-        abort.signal,
+      const asked = request(
+        lookupOp,
+        { limit: 1, filters: [{ fieldId: filterFieldId, value: filterValue }] },
+        crypto.randomUUID(),
       );
+      const response = await invoke(asked, abort.signal);
       if (!current()) return;
       const rowsFound = parsePage(response.result, lookupOp.fieldIds).rows;
+      nowShows(asked, response);
       const found = resolvingField
         ? rowsFound.find((row) => row.values[lookup.fieldId] === lookup.value)
         : rowsFound.find((row) => JSON.stringify(row.id) === key);
@@ -3843,6 +3837,10 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
                 changed={visualChanged}
                 rules={contractKey}
                 cellStatuses={view.statuses}
+                onShows={(answers) => {
+                  for (const { input, ...answer } of answers)
+                    nowShows({ operationId: read.operationId, input }, answer);
+                }}
                 onReadInPlace={(rows) => {
                   const shows = Number.isFinite(visualRead.current) ? visualRead.current : -1;
                   visualRead.current = Number.POSITIVE_INFINITY;

@@ -858,11 +858,17 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
       return;
     }
     const inputs = new Set<string>();
+    // What the new session reads is not on screen until the tab moves to it, which may never happen.
+    let early: AppData[] | null = [];
+    const onData = (data: AppData) => {
+      if (early) early.push(data);
+      else entry.actions!.onData?.(data);
+    };
     const result = await dependencies.liveLaunch!({
       workspaceId: entry.workspaceId,
       appRoot: entry.appRoot,
       publicationId: entry.publicationId,
-      actions: entry.actions!,
+      actions: { ...entry.actions!, onData },
       build,
       automatic: !!entry.autoUpdate,
       after: live.revision,
@@ -910,6 +916,9 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
     entry.launch = next;
     live.revision = result.sourceRevision;
     watchEnd(entry, next);
+    const reads = early;
+    early = null;
+    reads.forEach(onData);
     entry.lastPress = entry.lastAskPress = undefined;
     // The old origin is gone, so Back has nowhere to go.
     void guest.loadURL(url).then(

@@ -110,6 +110,8 @@ import { useAutomationsPanelState } from "./collections/useAutomationsPanelState
 import { RecordButton } from "./collections/RecordButton";
 import { CalendarNeedsDateField } from "./collections/CalendarNeedsDateField";
 import { useAutomationButtons, useButtonStates } from "./collections/useAutomationButtons";
+import { useSeenWidget } from "./canvas/seen";
+import { seenRecord } from "./canvas/seenFile";
 import { RecordPanel } from "./collections/RecordPanel";
 import { findCollectionRecord, type RecordPlace } from "./collections/findCollectionRecord";
 import { invalidateRelationPeekCache } from "./collections/relationPeekCache";
@@ -248,7 +250,7 @@ export interface CollectionPageProps {
     collectionPath: string,
     created?: (record: { path: string; recordId: string }) => void,
     options?: NewRecordOptions,
-  ) => void;
+  ) => void | Promise<void>;
   // The md file IS the record. A record opens in the panel beside its view,
   // with its fields; this opens its file as its own Page, as the panel's
   // Open as page does.
@@ -281,7 +283,7 @@ export function CollectionPage({
   collectionPath,
   activeViewName,
   onActiveViewChange,
-  onNewRecord,
+  onNewRecord: makeNewRecord,
   onOpenRecord,
   onOpenFile,
   onOpenScheduleSettings,
@@ -707,6 +709,36 @@ export function CollectionPage({
   // The global host finishes accepted edits after this page unmounts.
   const lineage = useCollectionWriteLineage(workspaceId);
   const localSettlements = useRef(0);
+  // On a received canvas, the widget compares its records with those it last showed.
+  const seen = useSeenWidget();
+  const ownFile = async <T,>(path: string, write: () => Promise<T>) => {
+    const written = seen?.writing();
+    try {
+      const result = await write();
+      seen?.mine(seenRecord(path));
+      return result;
+    } finally {
+      written?.([]);
+    }
+  };
+  const onNewRecord: CollectionPageProps["onNewRecord"] = useCallback(
+    async (path, created, options) => {
+      const written = seen?.writing();
+      try {
+        await makeNewRecord(
+          path,
+          (record) => {
+            seen?.mine(seenRecord(record.path));
+            created?.(record);
+          },
+          options,
+        );
+      } finally {
+        written?.([]);
+      }
+    },
+    [makeNewRecord, seen],
+  );
   const enqueueCellChange = useCallback(
     // `settled`: the write landed, or is kept in the list of unsaved changes with its value. It runs once.
     (
@@ -718,6 +750,7 @@ export function CollectionPage({
     ) => {
       const editId = ++nextEditId.current;
       const key = JSON.stringify([change.recordId, change.recordPath, change.field]);
+      const written = seen?.writing();
       // Undo waits for the newest edit to land, and then puts back that edit's field.
       setUndo(null);
       enqueueCollectionFieldWrite(
@@ -728,6 +761,12 @@ export function CollectionPage({
         lineage,
         (before) => {
           localSettlements.current++;
+          // One that changed nothing would leave its name to quiet someone else's edit.
+          if (!before || JSON.stringify(before.value) !== JSON.stringify(change.value))
+            seen?.mine(seenRecord(change.recordPath));
+          if (createOption !== undefined)
+            seen?.mine(seenRecord(`${collectionPath}/collection.yaml`));
+          written?.([]);
           if (createOption !== undefined || opensNewRecord) pendingPaths.current = null;
           else pendingPaths.current?.add(change.recordPath);
           completedEdits.current.set(key, Math.max(completedEdits.current.get(key) ?? 0, editId));
@@ -747,13 +786,16 @@ export function CollectionPage({
         () => {
           for (const listener of discardListeners.current) listener(editId);
         },
-        settled,
+        () => {
+          written?.([]);
+          settled?.();
+        },
         opensNewRecord,
         undoing,
       );
       return editId;
     },
-    [workspaceId, collectionPath, lineage],
+    [workspaceId, collectionPath, lineage, seen],
   );
   // File and version operations disable new edits until their paths settle.
   const writesPaused = useCollectionWritesPaused(workspaceId);
@@ -835,7 +877,7 @@ export function CollectionPage({
     (field?: string, value?: CollectionValue) => {
       // The record the panel shows as the person asks. One they open meanwhile keeps the panel, and its focus.
       const asked = panelShows.current;
-      onNewRecord(
+      void onNewRecord(
         collectionPath,
         (record) => {
           if (field !== undefined && value !== undefined && value !== null)
@@ -951,7 +993,7 @@ export function CollectionPage({
         };
         void refreshStore().then(read, read);
       };
-      now.onNewRecord(
+      void now.onNewRecord(
         collectionPath,
         (record) => {
           made(record.recordId);
@@ -1333,18 +1375,21 @@ export function CollectionPage({
       if (draft.truncated) throw new Error("This record draft is too large to discard with Undo.");
       if (draft.notUtf8)
         throw new Error("This record draft isn't UTF-8 text, so Undo could not restore it.");
-      await bridge().deleteWorkspacePath({ workspaceId, relativePath: record.path });
+      await ownFile(record.path, () =>
+        bridge().deleteWorkspacePath({ workspaceId, relativePath: record.path }),
+      );
       if (!draftActions.isCurrent(request)) return;
       await refreshStore();
       if (draftActions.isCurrent(request))
         onNotice("Record draft discarded on this device", () => {
           if (!draftActions.isCurrent(request)) return;
-          void bridge()
-            .createWorkspaceFile({
+          void ownFile(record.path, () =>
+            bridge().createWorkspaceFile({
               workspaceId,
               relativePath: record.path,
               initialText: draft.text,
-            })
+            }),
+          )
             .then(() => {
               if (draftActions.isCurrent(request)) void refreshStore();
             })

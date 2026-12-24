@@ -5,6 +5,7 @@ import type { ComponentProps } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { BoardViewProps, CalendarViewProps } from "@dohc/collection-views";
 import type { AppBackendJson } from "@dohc/security-contract/app-backend";
+import { SeenWidgetContext, type SeenWidget } from "./canvas/seen";
 import { WidgetFrame } from "./canvas/WidgetSettings";
 import {
   resetKeptCollectionEditsForTests,
@@ -274,9 +275,10 @@ function widgetList(
     dated?: boolean;
     undated?: boolean;
     compact?: boolean;
+    seen?: SeenWidget;
   } = {},
 ) {
-  const { dated = false, undated = false, compact, ...props } = more;
+  const { dated = false, undated = false, compact, seen = null, ...props } = more;
   const rows = [{ id: 1, version: 1, values: { name: "Rose", status: "Todo", note: "Red" } }];
   const invoke = async ({
     operationId,
@@ -307,9 +309,11 @@ function widgetList(
   openCollectionChangeShell("w", page);
   admitCollectionChanges("w");
   const show = () => (
-    <WidgetFrame title="Orders" actions={[]}>
-      <TransactionalCollectionPage {...page} placementView={{ value: view, compact, change }} />
-    </WidgetFrame>
+    <SeenWidgetContext value={seen}>
+      <WidgetFrame title="Orders" actions={[]}>
+        <TransactionalCollectionPage {...page} placementView={{ value: view, compact, change }} />
+      </WidgetFrame>
+    </SeenWidgetContext>
   );
   const { rerender } = render(show());
   return { change };
@@ -901,4 +905,49 @@ it("offers layout changes to readers without owner view-source controls", async 
   expect(
     invoke.mock.calls.some(([request]) => JSON.stringify(request.input).includes('"name"')),
   ).toBe(true);
+});
+
+/** What a widget's list says it shows. */
+function telling(view: CollectionTableView, answer: (input: AppBackendJson) => Promise<unknown>) {
+  const list = vi.fn();
+  const seen = { list, fields: vi.fn(), show: vi.fn() } as unknown as SeenWidget;
+  const invoke = async ({ input }: TransactionalInvoke) => ({
+    result: (await answer(input)) as AppBackendJson,
+    revision: 4,
+  });
+  widgetList(view, { seen, invoke });
+  return list;
+}
+const rose = { id: 1, version: 1, values: { name: "Rose", status: "Todo", note: "Red" } };
+
+it("tells a widget only the part of a read that its calendar shows", async () => {
+  const list = telling({ ...table, kind: "calendar", dateField: "date" }, async (input) => {
+    const { range, group } = input as Record<string, AppBackendJson>;
+    if (group) return { ...empty, group, rows: [rose] };
+    const { start } = range as { start: string };
+    const rows = [{ ...rose, id: 2, values: { ...rose.values, name: "Iris", date: start } }];
+    return { ...empty, range, rows };
+  });
+  await screen.findByText("See undated records in Table.");
+  await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+  const told = JSON.stringify(list.mock.calls.map(([, answer]) => answer));
+  expect(told).toContain('"undated":true');
+  expect(told).toContain("Iris");
+  expect(told).not.toContain("Rose");
+});
+
+it("tells a widget nothing about an answer it could not show", async () => {
+  const asked = vi.fn();
+  const list = telling(table, async (input) => {
+    if (!(input as { search?: string }).search) return { ...empty, rows: [rose] };
+    asked();
+    return { rows: [{ name: "Rita" }] };
+  });
+  await screen.findByText("Rose");
+  await pick("Search and filter");
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Ri" } });
+  await waitFor(() => expect(asked).toHaveBeenCalled());
+  await waitFor(() => expect(screen.queryByText("Rose")).toBeNull());
+  expect(JSON.stringify(list.mock.calls)).toContain("Rose");
+  expect(JSON.stringify(list.mock.calls)).not.toContain("Rita");
 });

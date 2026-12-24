@@ -385,8 +385,7 @@ export function DesktopRoot() {
     const startup = committedRegistryRequest.current === 0;
     committedRegistryRequest.current = request;
     setWorkspaces(registry.workspaces);
-    if (registry.workspaces.length)
-      keepSeenHomes(registry.workspaces.map((workspace) => workspace.workspaceId));
+    keepSeenHomes(registry.workspaces.map((workspace) => workspace.workspaceId));
     // An open workspace that left the registry (forgotten, or its binding
     // retired) must not keep the shell alive with nothing to open: drop to
     // first run, or to whichever workspace remains. Once first run is

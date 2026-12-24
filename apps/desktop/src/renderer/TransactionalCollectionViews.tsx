@@ -49,7 +49,12 @@ interface Props {
   /** The records a read in place found, so an open record shows its new values. */
   onReadInPlace(rows: readonly TransactionalRow[]): void;
   disabled: boolean;
-  read(input: AppBackendJson, signal: AbortSignal): Promise<{ result: AppBackendJson }>;
+  read(
+    input: AppBackendJson,
+    signal: AbortSignal,
+  ): Promise<{ result: AppBackendJson; revision?: number }>;
+  /** What the view shows now came from these answers, each cut to the part of it that shows. */
+  onShows(answers: readonly ViewAnswer[]): void;
   onBusy(busy: boolean): void;
   /** A read failed; the page shows it and offers `retry`. */
   onError(message: string, error: unknown, retry: () => void): void;
@@ -72,6 +77,7 @@ interface Props {
   canNew(fieldId: string): boolean;
   cardEntry?: { value: AppBackendJson; control: ReactNode };
 }
+type ViewAnswer = { input: AppBackendJson; result: AppBackendJson; revision?: number };
 type Position = { after: TransactionalCursor | null; history: Array<TransactionalCursor | null> };
 type Loaded = {
   columns: Column[];
@@ -81,6 +87,7 @@ type Loaded = {
   undated: boolean;
   moreGroups: boolean;
   nextGroup: GroupCursor | null;
+  answers: ViewAnswer[];
 };
 const beginning = (): Position => ({ after: null, history: [] });
 
@@ -155,12 +162,23 @@ function PagedView(props: Props & { navigation: ReturnType<typeof useCalendarNav
     const base: Record<string, AppBackendJson> = {};
     if (view.search) base.search = view.search;
     if (view.filters.length) base.filters = view.filters;
-    const readPage = async (input: Record<string, AppBackendJson>) => {
+    const answers: ViewAnswer[] = [];
+    // `shows` is the part of an answer that shows, for one that does not show whole.
+    const readPage = async (
+      input: Record<string, AppBackendJson>,
+      shows = (result: AppBackendJson) => result,
+    ) => {
       signal.throwIfAborted();
-      const response = await read(input, signal);
+      const { result, revision } = await read(input, signal);
       signal.throwIfAborted();
-      return response.result;
+      answers.push({
+        input,
+        result: shows(result),
+        ...(revision === undefined ? {} : { revision }),
+      });
+      return result;
     };
+    const fieldIds = fields.map((field) => field.fieldId);
     let columns: Column[] = [],
       calendar: TransactionalPage | null = null,
       nearby: string[] = [],
@@ -171,13 +189,16 @@ function PagedView(props: Props & { navigation: ReturnType<typeof useCalendarNav
       const range = calendarRange(view.dateField!, month);
       const hasUndated = async () =>
         parsePage(
-          await readPage({
-            ...base,
-            limit: 1,
-            // Not one more filter, because a view may already hold as many as a read takes.
-            group: { fieldId: range.fieldId, value: null },
-          }),
-          fields.map((field) => field.fieldId),
+          await readPage(
+            {
+              ...base,
+              limit: 1,
+              // Not one more filter, because a view may already hold as many as a read takes.
+              group: { fieldId: range.fieldId, value: null },
+            },
+            (result) => ({ undated: parsePage(result, fieldIds, 1).rows.length > 0 }),
+          ),
+          fieldIds,
           1,
         ).rows.length > 0;
       const canBeUndated = !fields.find((field) => field.fieldId === range.fieldId)?.required;
@@ -189,25 +210,24 @@ function PagedView(props: Props & { navigation: ReturnType<typeof useCalendarNav
         ...(view.sort ? { sort: view.sort } : {}),
         ...(calendarPosition.after ? { after: { ...calendarPosition.after } } : {}),
       });
-      calendar = parseCalendarPage(
-        result,
-        fields.map((field) => field.fieldId),
-        range,
-      );
+      calendar = parseCalendarPage(result, fieldIds, range);
       // An empty month reads the nearest record on each side, so the calendar can offer to go there.
       // If either read fails, the offer is left out, because that side might hold the closer record.
       const nearest = async (start: string, end: string, direction: "asc" | "desc") => {
         const outside = { fieldId: range.fieldId, start, end };
-        const value = parseCalendarPage(
-          await readPage({
-            ...base,
-            limit: 1,
-            range: outside,
-            sort: { fieldId: range.fieldId, direction },
-          }),
-          fields.map((field) => field.fieldId),
-          outside,
-        ).rows[0]?.values[range.fieldId];
+        const dayOf = (result: AppBackendJson) =>
+          parseCalendarPage(result, fieldIds, outside).rows[0]?.values[range.fieldId];
+        const value = dayOf(
+          await readPage(
+            {
+              ...base,
+              limit: 1,
+              range: outside,
+              sort: { fieldId: range.fieldId, direction },
+            },
+            (result) => ({ nearest: dayOf(result) ?? null }),
+          ),
+        );
         return typeof value === "string" ? [value] : [];
       };
       if (!calendar.rows.length && !calendarPosition.after) {
@@ -268,10 +288,7 @@ function PagedView(props: Props & { navigation: ReturnType<typeof useCalendarNav
           JSON.stringify(acknowledged.value) !== JSON.stringify(value)
         )
           throw Error("This Collection's read action does not support boards. Update its rules.");
-        const page = parsePage(
-          result,
-          fields.map((field) => field.fieldId),
-        );
+        const page = parsePage(result, fieldIds);
         for (const row of page.rows) {
           const id = JSON.stringify(row.id);
           if (JSON.stringify(row.values[field.fieldId] ?? null) !== JSON.stringify(value))
@@ -285,7 +302,7 @@ function PagedView(props: Props & { navigation: ReturnType<typeof useCalendarNav
         columns.push({ value, page });
       }
     }
-    return { columns, calendar, nearby, undated, moreGroups, nextGroup };
+    return { columns, calendar, nearby, undated, moreGroups, nextGroup, answers };
   }
   const readLatest = useRef(readView);
   readLatest.current = readView;
@@ -309,6 +326,7 @@ function PagedView(props: Props & { navigation: ReturnType<typeof useCalendarNav
             return;
           }
           setLoaded(next);
+          latest.current.onShows(next.answers);
           latest.current.onLoaded();
           latest.current.onReadInPlace(
             next.calendar?.rows ?? next.columns.flatMap((column) => column.page.rows),
@@ -358,6 +376,7 @@ function PagedView(props: Props & { navigation: ReturnType<typeof useCalendarNav
         if (request !== current.current || abort.signal.aborted) return;
         rulesSeen.current = rules;
         setLoaded(next);
+        latest.current.onShows(next.answers);
         latest.current.onLoaded();
         latest.current.onReadInPlace(
           next.calendar?.rows ?? next.columns.flatMap((column) => column.page.rows),

@@ -152,7 +152,7 @@ export function DrawingView({
     localBuffer,
     live: engineMode,
   });
-  useSeenDoc(engine.doc);
+  useSeenDoc(engine.doc, workspaceId, path);
   const blankFile = !engineMode && editor.getDraft().trim() === "";
   const [imageLoadFailures, setImageLoadFailures] = useState(0);
   const [imageLoadAttempt, setImageLoadAttempt] = useState(0);

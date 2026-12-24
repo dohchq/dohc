@@ -154,3 +154,24 @@ it("does not take a late answer with an older token for a change", () => {
   expect(answered(reads, token("A", 2, "a", "other"))).toBe(false);
   expect(answered(reads, token("B", 5, "b", "other"))).toBe(true);
 });
+
+const dated = (revision: number, day: number, answer: string): AppRead => ({
+  ...at(revision, answer, `day ${day}`),
+  like: "today",
+});
+
+it("compares today's answer with yesterday's, though the date it asks for is another one", () => {
+  const reads: AppReads = {};
+  answered(reads, dated(4, 1, "none"));
+  // The day changed and nothing else did.
+  expect(answered(restart(reads), dated(4, 2, "one"))).toBe(false);
+  // Someone changed it overnight.
+  expect(answered(restart(reads), dated(5, 2, "one"))).toBe(true);
+  // Looking back at a day already seen compares with that day.
+  answered(reads, dated(4, 2, "two"));
+  expect(answered(reads, dated(5, 1, "none"))).toBe(false);
+});
+
+it.each([1.5, -1, Number.MAX_VALUE, "4"])("drops a record with a damaged revision: %s", (bad) => {
+  expect(AppReads.safeParse({ d: { reads: [["r", "a", bad]], own: [] } }).success).toBe(false);
+});

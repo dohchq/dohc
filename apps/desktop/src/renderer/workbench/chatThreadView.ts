@@ -4,6 +4,7 @@ import {
   CHAT_DISPATCH_POST_THREADS_MAX,
   type ChatAttachmentRecord,
   type ChatDecisionRecord,
+  type ChatDispatchFailedRun,
   type ChatDispatchStateForThreadResult,
   type ChatMessageRecord,
   type ChatReactionRecord,
@@ -241,8 +242,12 @@ function withSaved(base: ChatThreadShown | null, saved: readonly Saved[]): ChatT
 }
 
 // A fingerprint of each message with its question, and of each reaction under it. Whether a message
-// was delivered, and to whom, is not part of it.
-function itemsOf(shown: ChatThreadShown, reactions: ReactionStore): Record<string, string> {
+// was delivered, and to whom, is not part of it. An agent's run that failed is.
+function itemsOf(
+  shown: ChatThreadShown,
+  reactions: ReactionStore,
+  failedRun: ChatDispatchFailedRun | null,
+): Record<string, string> {
   const items: Record<string, string> = {};
   const decided = new Map(shown.decisions.map((each) => [each.messageId, each]));
   const print = (...parts: unknown[]) => textHash(JSON.stringify(parts)).toString(36);
@@ -257,6 +262,7 @@ function itemsOf(shown: ChatThreadShown, reactions: ReactionStore): Record<strin
       items[`${messageId}/${emoji}/${authorId === view.viewerAuthorId ? "me" : print(authorId)}`] =
         "";
   }
+  if (failedRun) items[`failed/${failedRun.runId}`] = "";
   return items;
 }
 
@@ -1028,8 +1034,10 @@ export function useChatThreadView(input: {
     const ask = { workspaceId, threadId, runId: failedRun.runId };
     const words = (error: unknown) => withErrorWords(retryWords, error);
     setRetrying(true);
+    const written = widget?.writing();
     try {
       await bridge().retryStoppedRun(ask);
+      widget?.mine(`failed/${ask.runId}`);
       if (open()) void read(false);
     } catch (error) {
       if (!open()) return;
@@ -1041,9 +1049,10 @@ export function useChatThreadView(input: {
           );
       latest.current.onError(words(error), error, again);
     } finally {
+      written?.([]);
       if (open()) setRetrying(false);
     }
-  }, [failedRun, read, retryWords, retrying, threadId, workspaceId]);
+  }, [failedRun, read, retryWords, retrying, threadId, widget, workspaceId]);
 
   // Reactions live with each message's own thread: the conversation's, or an
   // earlier post's.
@@ -1076,8 +1085,8 @@ export function useChatThreadView(input: {
   const reactionVersion = reactions.version();
   useEffect(() => {
     if (widget && value && shown)
-      widget.items(`chat:${postId ?? channelId}`, itemsOf(shown, reactions));
-  }, [widget, value, shown, reactions, reactionVersion, postId, channelId]);
+      widget.items(`chat:${postId ?? channelId}`, itemsOf(shown, reactions, failedRun));
+  }, [widget, value, shown, reactions, reactionVersion, failedRun, postId, channelId]);
 
   return {
     shown,

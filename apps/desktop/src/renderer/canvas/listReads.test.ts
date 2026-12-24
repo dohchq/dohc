@@ -124,3 +124,16 @@ it("keeps no name, value or id a person would recognise", () => {
   listWrote(list, [{ result: { id: "Secret key", version: 2 }, revision: 5 }]);
   expect(JSON.stringify(list)).not.toContain("Secret");
 });
+
+it("marks a record edited elsewhere after a long list pushed it out", () => {
+  const list = noReads();
+  read(list, 4, [row(1, "a")]);
+  for (let page = 0; page < 11; page += 1)
+    read(
+      list,
+      4,
+      Array.from({ length: 50 }, (_, i) => row(100 + page * 50 + i, "x")),
+      { search: `${page}` },
+    );
+  expect(read(restart(list), 5, [row(1, "b", 2)])).toBe(true);
+});

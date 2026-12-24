@@ -220,6 +220,7 @@ const UNCHANGED = (_payload: RefreshSharedViewPayload): RefreshSharedViewResult 
 let refreshResult = UNCHANGED;
 const known: Record<string, (...args: never[]) => unknown> = {
   openWorkspace: async () => ({}),
+  fileTokens: async ({ paths }: { paths: string[] }) => ({ tokens: paths.map(() => "1") }),
   listWorkspaceFiles: async () => ({
     files: files.map((path) => ({ path })),
     visibility: { status: "ready", rules: [] },

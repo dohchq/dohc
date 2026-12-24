@@ -1,7 +1,9 @@
-import { expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import type { AppData } from "../ipc/bridgeContract";
 import { watchedRequest, type CollectionFile } from "./appData";
 import type { LocalAppLaunchBackend } from "./localAppLaunch";
+
+afterEach(() => void vi.useRealTimers());
 
 function app(answers: Partial<Record<"invoke" | "list" | "create", () => unknown>>) {
   const events: AppData[] = [];
@@ -94,14 +96,89 @@ it("tells an outside change to a document Collection from a record the app made"
   expect([start, edited, removed]).not.toContain(await list());
 });
 
-it("gives files that changed while they were read a token of their own", async () => {
+it("gives a list that changed as it was read a token of its own, and one that did not the files' token", async () => {
+  let answer = "old";
   const { state, list } = app({
     list: () => {
-      state.files = [file("notes/a.md", "a2")];
-      return { records: [] };
+      const now = answer;
+      answer = "new";
+      return now;
     },
   });
   state.files = [file("notes/a.md", "a1")];
   const between = await list();
-  expect(await list()).not.toBe(between);
+  const after = await list();
+  expect(after).not.toBe(between);
+  expect(await list()).toBe(after);
+  state.files = [file("notes/a.md", "a2")];
+  const changed = await list();
+  expect(changed).not.toBe(after);
+  expect(await list()).toBe(changed);
+});
+
+it("answers a list before it looks at the files", async () => {
+  const events: AppData[] = [];
+  let scan!: (files: CollectionFile[]) => void;
+  const backend = {
+    request: async () => "answer",
+    collectionFiles: () => new Promise((done) => (scan = done)),
+  } as unknown as LocalAppLaunchBackend;
+  const request = watchedRequest(backend, (event) => events.push(event));
+  expect(await request("p", "list", { authorityRevision: 1 })).toBe("answer");
+  expect(events).toEqual([]);
+  await vi.waitFor(() => scan([]));
+  await expect.poll(() => events.length).toBe(1);
+});
+
+const reads = (events: AppData[]) => events as { read: string; like?: string }[];
+const asks = async (input: (now: Date) => unknown, ...times: string[]) => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const { events, invoke } = app({ invoke: () => ({ result: null, revision: 7 }) });
+  for (const time of times) {
+    vi.setSystemTime(new Date(time));
+    await invoke("trips.list", input(new Date()));
+  }
+  return reads(events);
+};
+
+it.each([
+  ["a moment", (now: Date) => ({ at: now.toISOString() })],
+  ["milliseconds", (now: Date) => ({ at: now.getTime() })],
+  ["seconds", (now: Date) => ({ at: Math.floor(now.getTime() / 1_000) })],
+])("names a read that asks about now the same way each time, given as %s", async (_, input) => {
+  const [first, second] = await asks(input, "2026-03-04T10:20:30.400", "2026-03-05T17:01:02.003");
+  expect(second).toEqual(first);
+  expect(first).not.toHaveProperty("like");
+});
+
+const local = (now: Date, days: number, ...time: number[]) =>
+  new Date(now.getFullYear(), now.getMonth(), now.getDate() + days, ...(time as [number]));
+it.each([
+  [
+    "dates",
+    (now: Date) => ({
+      day: `${now.getFullYear()}-0${now.getMonth() + 1}-0${now.getDate()}`,
+    }),
+  ],
+  [
+    "the start and end of a day",
+    (now: Date) => ({
+      from: local(now, 0, 0).toISOString(),
+      to: local(now, 0, 23, 59, 59, 999).getTime(),
+    }),
+  ],
+])("knows today's read from yesterday's, given as %s", async (_, input) => {
+  const [first, second] = await asks(input, "2026-03-04T10:20:30", "2026-03-05T17:01:02");
+  expect(second!.read).not.toBe(first!.read);
+  expect(second!.like).toBe(first!.like);
+  const [other] = await asks(() => ({ day: "2026-03-09", from: 5 }), "2026-03-04T10:20:30");
+  expect(other!.like).not.toBe(first!.like);
+});
+
+it("leaves an input with no time in it alone", async () => {
+  const [read] = await asks(
+    () => ({ id: 12, q: "2026", page: [1, null, true] }),
+    "2026-03-04T10:20",
+  );
+  expect(read).not.toHaveProperty("like");
 });

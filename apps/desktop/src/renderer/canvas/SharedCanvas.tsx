@@ -43,8 +43,8 @@ import { SharedRoomPanel } from "./SharedRoomPanel";
 import { readError } from "../../ipc/errorWords";
 import { RetryRow } from "../ui/controls";
 import { bridge } from "../bridge";
-import { seenCanvas, seenShare } from "./seen";
-import { SeenFile } from "./seenFile";
+import { keepSeenCanvases, seenCanvas, seenShare } from "./seen";
+import { SeenFolder } from "./seenFile";
 import type { Camera, Placement, Report, Source } from "./types";
 import { CanvasHistory } from "./CanvasHistory";
 import { useSharedMoves } from "./useSharedMoves";
@@ -193,6 +193,9 @@ export function SharedCanvas(props: Props) {
     onScreen.current = placements;
   }, [placements]);
   const seen = viewer === null ? undefined : seenCanvas(seenShare(workspaceId, viewer), canvasId);
+  useEffect(() => {
+    if (viewer !== null) keepSeenCanvases(seenShare(workspaceId, viewer), new Set([canvasId]));
+  }, [workspaceId, viewer, canvasId]);
   useEffect(() => {
     if (value) seen?.keep(new Set(value.layout.cards.map((card) => card.id)));
   }, [seen, value]);
@@ -400,7 +403,12 @@ export function SharedCanvas(props: Props) {
       if (source?.kind === "file" && collection !== null)
         return (
           <div className="cv-file">
-            <SeenFile workspaceId={workspaceId} path={source.path} revision={refreshCauses} />
+            <SeenFolder
+              workspaceId={workspaceId}
+              schemaPath={source.path}
+              files={files}
+              revision={refreshCauses}
+            />
             {renderCollection(collection)}
           </div>
         );

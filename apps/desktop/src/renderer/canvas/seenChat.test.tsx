@@ -218,3 +218,20 @@ it("stays quiet for a message written in this Room", async () => {
   expect(lit("a")).toBe(false);
   expect(lit("b")).toBe(true);
 });
+
+const failed = (runId: string) => ({
+  failedRun: { runId, triggerMessageId: "m1", words: "Nova didn't reply.", retryable: true },
+});
+
+it("lights for an agent's run that failed, each time, and not for its Try again here", async () => {
+  await open("a", "b");
+  await elsewhere(() => chat.setDispatch(failed("run-1")));
+  expect(lit("a")).toBe(true);
+  for (const id of ["a", "b"]) seen.seen(id);
+  await act(async () => views["a"]!.retryRun());
+  await elsewhere(() => {});
+  expect(lit("a")).toBe(false);
+  expect(lit("b")).toBe(true);
+  await elsewhere(() => chat.setDispatch(failed("run-2")));
+  expect(lit("a")).toBe(true);
+});

@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { DatasetDescription } from "@dohc/security-contract/dataset";
 import type { AppData } from "../../ipc/bridgeContract";
 import { textHash } from "../textHash";
-import { answered, AppReads, ownWrite, readsDue, readsShown, type AppRead } from "./appReads";
+import { answered, AppReads, ownWrite, readsDue, readsShown } from "./appReads";
 import {
   listRead,
   ListReads,
@@ -35,14 +35,20 @@ type Widget = Entry & {
   // The app's or list's writes still out, and the answers that came meanwhile with the writes each
   // waits for. Comparing one says whether a mark is due.
   writes: Set<string>;
-  held: { compare(): boolean; waits: Set<string> }[];
+  held: { compare(): boolean; waits: Set<string>; part?: string | undefined }[];
   // The messages each conversation here showed last, and what this widget did to them since.
   items: Map<string, Items>;
   mine: Set<string>;
   // Its live editors. One that has reported an edit reports all of them.
   editors: number;
   reports: boolean;
+  // When it last took an edit made in this widget, and one made anywhere else.
+  typed: number;
   elsewhere?: { at: number; later?: ReturnType<typeof setTimeout> };
+  // A new token of its file that its live editors have not accounted for yet.
+  waiting?: { token: string; since: number };
+  // Ends what a closed editor left listening.
+  leave?: () => void;
 };
 
 /** How a link in a note looks, and the file it leads to. `own`: that is the note itself. */
@@ -53,9 +59,11 @@ export type Items = Readonly<Record<string, string>>;
 
 const APP_SAVE_MS = 250;
 // Edits closer together than this are one change, such as a person typing on another computer.
-const RUN_MS = 2_000;
+export const RUN_MS = 2_000;
+// How much of a light has to be on screen for what it stands for to count as shown.
+export const SHOWN_MS = 300;
 
-const hash = (text: string) => textHash(text).toString(36);
+export const hash = (text: string) => textHash(text).toString(36);
 
 const PREFIX = "dohc:seen:";
 let beats = 0;
@@ -65,6 +73,7 @@ export class SeenCanvas {
   private readonly prefix: string;
   private readonly widgets = new Map<string, Widget>();
   private readonly listeners = new Map<string, Set<() => void>>();
+  private closed = false;
 
   constructor(home: string, canvas: string) {
     this.prefix = `${PREFIX}${home}:${canvas}:`;
@@ -77,6 +86,8 @@ export class SeenCanvas {
   show(id: string, part: string, value: string, own = false): void {
     const widget = this.widget(id);
     const last = widget.shown[part];
+    // An earlier change that has not been on screen yet stays due.
+    if (own && widget.next.has(part) && last !== value) return void widget.next.set(part, value);
     if (last === undefined || own || last === value) {
       const waited = widget.next.delete(part);
       if (last !== value) {
@@ -121,18 +132,35 @@ export class SeenCanvas {
   /** An editor in this widget shows its file live, and reports each edit until the returned call. */
   editing(id: string): () => void {
     const widget = this.widget(id);
+    // Counted first, so the one that ends here passes on what it reported.
     widget.editors += 1;
+    const { leave } = widget;
+    delete widget.leave;
+    leave?.();
     return () => {
       widget.editors -= 1;
       if (widget.editors === 0) widget.reports = false;
     };
   }
 
+  /** Whether this widget was typed in so lately that its file may not be saved yet. */
+  typed(id: string): boolean {
+    return Date.now() - this.widget(id).typed < RUN_MS;
+  }
+
+  /** An editor closed here still listens for its last save. Another one that opens calls `end`. */
+  leaving(id: string, end: () => void): void {
+    this.widget(id).leave = end;
+  }
+
   /** A live editor took an edit made in this widget, or anywhere else. */
   edited(id: string, here: boolean): void {
     const widget = this.widget(id);
     widget.reports = true;
-    if (here) return;
+    if (here) {
+      widget.typed = Date.now();
+      return;
+    }
     const last = widget.elsewhere;
     clearTimeout(last?.later);
     const now = Date.now();
@@ -146,16 +174,24 @@ export class SeenCanvas {
 
   /**
    * The token of the file this widget shows. A live editor has already reported what changed it. The
-   * token can come before the editor's own report, so an editor that has said nothing yet gets a moment.
+   * token can come before the editor's own report, so it gets a moment. `first`: it was read as the
+   * widget opened, so nothing done in the editor since can be what changed it.
    */
-  file(id: string, token: string): void {
+  file(id: string, token: string, first = false): void {
     const widget = this.widget(id);
+    if (widget.waiting) return void (widget.waiting.token = token);
+    const reported = widget.editors > 0 && widget.reports && !first;
     const last = widget.shown.file;
-    if (last === undefined || last === token || widget.editors === 0 || widget.reports)
-      return this.show(id, "file", token, widget.reports);
+    if (last === undefined || last === token || widget.editors === 0 || reported)
+      return this.show(id, "file", token, reported);
+    const waiting = (widget.waiting = { token, since: Date.now() });
     setTimeout(() => {
-      if (this.widgets.get(id) === widget && widget.shown.file === last)
-        this.show(id, "file", token, widget.reports);
+      if (this.widgets.get(id) !== widget) return;
+      delete widget.waiting;
+      const told = first
+        ? (widget.elsewhere?.at ?? 0) >= waiting.since
+        : widget.editors > 0 && widget.reports;
+      this.show(id, "file", waiting.token, told);
     }, RUN_MS);
   }
 
@@ -210,7 +246,9 @@ export class SeenCanvas {
    */
   items(id: string, part: string, items: Items, slides = false): void {
     const widget = this.widget(id);
-    this.answer(id, widget, () => {
+    // Newer messages take the place of ones still waiting for a write.
+    widget.held = widget.held.filter((each) => each.part !== part);
+    const compare = () => {
       const last = widget.items.get(part);
       widget.items.set(part, items);
       const value = hash(JSON.stringify(Object.entries(items).sort()));
@@ -221,11 +259,16 @@ export class SeenCanvas {
       const own =
         !!last && !!names.length && names.every((all) => all.some((n) => widget.mine.has(n)));
       if (last) for (const name of names.flat()) widget.mine.delete(name);
-      // An earlier change that has not been on screen yet stays due.
-      if (own && widget.next.has(part)) widget.next.set(part, value);
-      else this.show(id, part, value, own);
+      this.show(id, part, value, own);
       return false;
-    });
+    };
+    this.answer(id, widget, compare, part);
+  }
+
+  /** A conversation is at work the first time it is on screen here, so what it ends with is news. */
+  begin(id: string, part: string): void {
+    const widget = this.widget(id);
+    if (widget.shown[part] === undefined) this.items(id, part, {});
   }
 
   /** This widget is changing these messages, named by their id or their fingerprint. */
@@ -245,8 +288,8 @@ export class SeenCanvas {
       });
   }
 
-  private answer(id: string, widget: Widget, compare: () => boolean) {
-    widget.held.push({ compare, waits: new Set(widget.writes) });
+  private answer(id: string, widget: Widget, compare: () => boolean, part?: string) {
+    widget.held.push({ compare, waits: new Set(widget.writes), part });
     this.compare(id, widget);
   }
 
@@ -289,18 +332,40 @@ export class SeenCanvas {
   seen(id: string): void {
     const widget = this.widget(id);
     if (!widget.beat) return;
+    this.cover(widget);
+    // Nothing came after the light could be noticed, so it covered the whole run of edits.
+    const { elsewhere } = widget;
+    if (elsewhere && Date.now() - elsewhere.at >= SHOWN_MS) clearTimeout(elsewhere.later);
+    this.write(id, widget);
+    this.settle(id, widget);
+  }
+
+  private cover(widget: Widget) {
     for (const [part, value] of widget.next) widget.shown[part] = value;
     widget.next.clear();
     delete widget.unseen;
     if (widget.app) readsShown(widget.app);
-    this.write(id, widget);
-    this.settle(id, widget);
   }
 
   /** Drops what is kept for widgets no longer on this canvas. */
   keep(ids: ReadonlySet<string>): void {
     for (const id of this.widgets.keys()) if (!ids.has(id)) this.widgets.delete(id);
     forget((key) => key.startsWith(this.prefix) && !ids.has(key.slice(this.prefix.length)));
+  }
+
+  /** Another person looks at this canvas now. What its widgets show is where they start from. */
+  startOver(): void {
+    for (const [id, widget] of this.widgets) {
+      this.cover(widget);
+      this.write(id, widget);
+      this.settle(id, widget);
+    }
+  }
+
+  /** The canvas is gone. What is still open on it saves nothing more. */
+  close(): void {
+    this.closed = true;
+    this.widgets.clear();
   }
 
   beat = (id: string): number => this.widget(id).beat;
@@ -329,6 +394,7 @@ export class SeenCanvas {
         mine: new Set(),
         editors: 0,
         reports: false,
+        typed: 0,
       };
       this.widgets.set(id, widget);
     }
@@ -365,17 +431,14 @@ export class SeenCanvas {
 
   private write(id: string, widget: Widget) {
     widget.saving = false;
+    if (this.closed) return;
     const entry: Entry = {
       shown: widget.shown,
       ...(widget.unseen ? { unseen: true } : {}),
       ...(widget.app ? { app: widget.app } : {}),
       ...(widget.list ? { list: widget.list } : {}),
     };
-    try {
-      localStorage.setItem(this.prefix + id, JSON.stringify(entry));
-    } catch {
-      // Marks go on from memory. After a restart this widget compares with its last saved record.
-    }
+    keepEntry(this.prefix + id, JSON.stringify(entry));
   }
 }
 
@@ -388,24 +451,87 @@ function read(key: string): Entry | undefined {
   }
 }
 
+// Every record together, in characters. The store is shared with the rest of the app and holds about
+// five million. A widget at every limit takes about 60 thousand.
+const MAX_KEPT = 2_000_000;
+// The size of each record, least recently saved first.
+let sizes: Map<string, number> | undefined;
+
+function keepEntry(key: string, text: string) {
+  try {
+    sizes ??= new Map(
+      Object.keys(localStorage)
+        .filter((each) => each.startsWith(PREFIX))
+        .map((each) => [each, localStorage.getItem(each)?.length ?? 0]),
+    );
+    sizes.delete(key);
+    let total = text.length;
+    for (const size of sizes.values()) total += size;
+    for (const [old, size] of sizes) {
+      if (total <= MAX_KEPT) break;
+      total -= size;
+      sizes.delete(old);
+      localStorage.removeItem(old);
+    }
+    localStorage.setItem(key, text);
+    sizes.set(key, text.length);
+  } catch {
+    // Marks go on from memory. After a restart this widget compares with its last saved record.
+  }
+}
+
 function forget(gone: (key: string) => boolean) {
   try {
-    for (const key of Object.keys(localStorage)) if (gone(key)) localStorage.removeItem(key);
+    for (const key of Object.keys(localStorage))
+      if (gone(key)) {
+        localStorage.removeItem(key);
+        sizes?.delete(key);
+      }
   } catch {
     // Nothing kept, nothing to drop.
   }
 }
 
+/** Closes the canvases whose home and id `gone` picks, and drops what is kept for them. */
+function closeCanvases(gone: (home: string, canvas: string) => boolean) {
+  for (const [key, seen] of canvases) {
+    const [home, canvas] = JSON.parse(key) as [string, string];
+    if (!gone(home, canvas)) continue;
+    seen.close();
+    canvases.delete(key);
+  }
+}
+
 /** Drops what is kept for canvases no longer in this home. */
-export function keepSeenCanvases(home: string, canvases: ReadonlySet<string>): void {
+export function keepSeenCanvases(home: string, kept: ReadonlySet<string>): void {
   const prefix = `${PREFIX}${home}:`;
-  forget((key) => key.startsWith(prefix) && !canvases.has(key.slice(prefix.length).split(":")[0]!));
+  closeCanvases((each, canvas) => each === home && !kept.has(canvas));
+  forget((key) => key.startsWith(prefix) && !kept.has(key.slice(prefix.length).split(":")[0]!));
 }
 
 /** Drops what is kept for homes and received shares no longer on this device. */
 export function keepSeenHomes(homes: readonly string[]): void {
-  const kept = homes.flatMap((home) => [`${PREFIX}${home}:`, `${PREFIX}${home}@`]);
-  forget((key) => key.startsWith(PREFIX) && !kept.some((prefix) => key.startsWith(prefix)));
+  const kept = new Set(homes);
+  closeCanvases((home) => !kept.has(home.split("@")[0]!));
+  const prefixes = homes.flatMap((home) => [`${PREFIX}${home}:`, `${PREFIX}${home}@`]);
+  forget((key) => key.startsWith(PREFIX) && !prefixes.some((prefix) => key.startsWith(prefix)));
+}
+
+/** Who is signed in to this connected home. For someone else than last time, its canvases start over. */
+export function seenBy(home: string, account: string): void {
+  const key = `${PREFIX}${home}@by`;
+  const who = hash(account);
+  try {
+    const last = localStorage.getItem(key);
+    if (last === who) return;
+    localStorage.setItem(key, who);
+    if (last === null) return;
+  } catch {
+    return;
+  }
+  forget((each) => each.startsWith(`${PREFIX}${home}:`));
+  for (const [each, seen] of canvases)
+    if ((JSON.parse(each) as [string])[0] === home) seen.startOver();
 }
 
 /** What a received share is kept under. Another account on this device starts its own. */
@@ -435,7 +561,10 @@ export interface SeenWidget {
   edited(here: boolean): void;
   /** Whether an edit made in this window was made in this widget: the person is in no other one. */
   here(): boolean;
-  file(token: string): void;
+  typed(): boolean;
+  leaving(end: () => void): void;
+  begin(part: string): void;
+  file(token: string, first?: boolean): void;
   links(links: ReadonlyMap<string, NoteLink>): void;
   /** A picture inside this widget's note loaded with this token, or could not be shown. */
   picture(path: string, token: string): void;

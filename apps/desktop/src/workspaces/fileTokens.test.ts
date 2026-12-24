@@ -50,11 +50,15 @@ it("reads a received share's files where they are kept", async () => {
   const shared = (path: string) =>
     path === "ended.md"
       ? Promise.reject(new Error("Share revoked"))
-      : path.startsWith("local")
-        ? null
-        : Promise.resolve(new TextEncoder().encode(path));
-  const [a, ended, local] = await read(root, ["a.md", "ended.md", "local.md"], shared);
+      : path === "deleted.md"
+        ? Promise.reject(Object.assign(new Error("Shared file not found"), { code: "ENOENT" }))
+        : path.startsWith("local")
+          ? null
+          : Promise.resolve(new TextEncoder().encode(path));
+  const paths = ["a.md", "ended.md", "local.md", "deleted.md"];
+  const [a, ended, local, deleted] = await read(root, paths, shared);
   expect(a).toMatch(/^[a-f0-9]{32}$/);
   expect(ended).toBeNull();
   expect(local).toBe("gone");
+  expect(deleted).toBe("gone");
 });

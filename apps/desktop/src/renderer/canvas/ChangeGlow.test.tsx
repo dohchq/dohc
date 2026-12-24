@@ -2,7 +2,7 @@
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ChangeGlow } from "./ChangeGlow";
-import { SeenCanvas, keepSeenCanvases } from "./seen";
+import { SeenCanvas, keepSeenCanvases, keepSeenHomes, seenBy, seenCanvas } from "./seen";
 
 type Light = {
   frames: Keyframe[];
@@ -394,4 +394,99 @@ it("lights an app once for new files, and starts its answers over", async () => 
   seen.seen("a");
   seen.app("a", read(9, "other"));
   expect(seen.beat("a")).toBe(0);
+});
+
+/** Puts the widget and its canvas on screen, and `over` it something else. */
+function place(card: DOMRect, stage: DOMRect, over: () => Element | null) {
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    return this.classList.contains("cv-stage") ? stage : card;
+  });
+  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(card.width / 2);
+  document.elementFromPoint = over;
+}
+const onStage = (seen: SeenCanvas) =>
+  render(
+    <div className="cv-stage">
+      <article className="cv-card" data-testid="card">
+        <ChangeGlow seen={seen} id="a" open />
+      </article>
+      <article className="cv-card" data-testid="other" />
+    </div>,
+  );
+
+it("goes around the part of the widget that is on screen", async () => {
+  place(new DOMRect(-100, 50, 400, 300), new DOMRect(0, 0, 200, 1000), () => null);
+  const seen = canvas();
+  const view = onStage(seen);
+  await change(seen, "1");
+  await change(seen, "2");
+  views.at(-1)!.ratio(1);
+  // The canvas is drawn at twice its size.
+  const light = view.container.querySelector<HTMLElement>(".cv-glow")!;
+  expect(light.style.inset).toBe("0px 50px 0px 50px");
+  finish();
+  expect(light.style.inset).toBe("");
+});
+
+it("waits while another widget or a dialog covers it, also one that came during the light", async () => {
+  vi.useFakeTimers();
+  let over: Element | null = null;
+  place(new DOMRect(0, 0, 400, 300), new DOMRect(0, 0, 1000, 1000), () => over);
+  const seen = canvas();
+  const view = onStage(seen);
+  await change(seen, "1");
+  await change(seen, "2");
+  over = view.getByTestId("other");
+  views.at(-1)!.ratio(1);
+  act(() => vi.advanceTimersByTime(5_000));
+  expect(lights).toHaveLength(0);
+  over = document.body;
+  act(() => vi.advanceTimersByTime(1_000));
+  expect(lights).toHaveLength(0);
+  over = view.getByTestId("card");
+  act(() => vi.advanceTimersByTime(1_000));
+  expect(lights).toHaveLength(1);
+  over = view.getByTestId("other");
+  finish();
+  expect(seen.beat("a")).toBeGreaterThan(0);
+  over = null;
+  act(() => vi.advanceTimersByTime(1_000));
+  expect(lights).toHaveLength(2);
+  finish();
+  expect(seen.beat("a")).toBe(0);
+  vi.useRealTimers();
+});
+
+it("keeps its record to a size, and drops the widgets saved longest ago first", async () => {
+  for (let i = 0; i < 5; i += 1) {
+    const seen = canvas();
+    seen.show(`w${i}`, "file", "x".repeat(600_000));
+    await saved();
+  }
+  const kept = Object.keys(localStorage).filter((key) => key.startsWith("dohc:seen:"));
+  expect(kept.map((key) => key.split(":").at(-1)).toSorted()).toEqual(["w2", "w3", "w4"]);
+});
+
+it("starts over for another account, which then sees every later change", async () => {
+  seenBy("synced", "sam");
+  const seen = seenCanvas("synced", "c");
+  await change(seen, "1");
+  await change(seen, "2");
+  localStorage.setItem("dohc:seen:synced:closed:a", '{"shown":{"file":"1"}}');
+  seenBy("synced", "sam");
+  expect(seen.beat("a")).toBeGreaterThan(0);
+  seenBy("synced", "alex");
+  expect(seen.beat("a")).toBe(0);
+  expect(localStorage.getItem("dohc:seen:synced:closed:a")).toBeNull();
+  expect(JSON.stringify(localStorage)).not.toMatch(/sam|alex/);
+  await change(seen, "3");
+  expect(seen.beat("a")).toBeGreaterThan(0);
+});
+
+it("saves nothing more for a home that is gone", async () => {
+  const seen = seenCanvas("left", "c");
+  await change(seen, "1");
+  keepSeenHomes([]);
+  await change(seen, "2");
+  expect(Object.keys(localStorage).filter((key) => key.includes("left"))).toEqual([]);
 });

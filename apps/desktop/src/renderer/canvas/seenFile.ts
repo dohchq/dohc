@@ -1,16 +1,22 @@
-import { useEffect, type RefObject } from "react";
+import { useEffect, useRef, type RefObject } from "react";
 import type * as Y from "yjs";
+import { MAX_FILE_TOKENS } from "../../ipc/bridgeConstants";
 import { bridge } from "../bridge";
 import { ENGINE_SOURCED_ORIGIN } from "../collab/engineYDocProvider";
-import { useSeenWidget } from "./seen";
+import { hash, RUN_MS, useSeenWidget } from "./seen";
 
 const RETRY_MS = 2_000;
 
 /** Compares the file a widget shows with what it showed last. `revision` moves when the file may have changed. */
 export function useSeenFile(workspaceId: string, path: string, revision: unknown): void {
   const seen = useSeenWidget();
+  // Until the first token comes, whether the file on disk was all that could have changed it.
+  const opened = useRef<{ seen: unknown; path: string; first: boolean }>(null);
   useEffect(() => {
     if (!seen) return;
+    if (opened.current?.seen !== seen || opened.current.path !== path)
+      opened.current = { seen, path, first: !seen.typed() };
+    const since = opened.current;
     let retry: ReturnType<typeof setTimeout> | undefined;
     let current = true;
     const check = (again: boolean) => {
@@ -21,8 +27,9 @@ export function useSeenFile(workspaceId: string, path: string, revision: unknown
         .fileTokens({ workspaceId, paths: [path] })
         .then(({ tokens: [token] }) => {
           if (!current) return;
-          if (token) seen.file(token);
-          else failed();
+          if (!token) return failed();
+          seen.file(token, since.first);
+          since.first = false;
         }, failed);
     };
     check(true);
@@ -39,6 +46,54 @@ export function SeenFile(props: { workspaceId: string; path: string; revision: u
   return null;
 }
 
+/**
+ * Compares a Collection of files by its rules and each of its records. An edit made in the widget
+ * names the file it changed with `seenRecord`.
+ */
+export function SeenFolder(props: {
+  workspaceId: string;
+  schemaPath: string;
+  files: readonly { path: string }[];
+  revision: unknown;
+}): null {
+  const { workspaceId, schemaPath, files, revision } = props;
+  const seen = useSeenWidget();
+  useEffect(() => {
+    if (!seen) return;
+    const folder = schemaPath.slice(0, schemaPath.lastIndexOf("/") + 1);
+    const isRecord = (path: string) =>
+      path.startsWith(folder) && path.endsWith(".md") && !path.includes("/", folder.length);
+    const paths = [schemaPath, ...files.map((file) => file.path).filter(isRecord)];
+    let current = true;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const check = async (again: boolean) => {
+      const items: Record<string, string> = {};
+      try {
+        for (let at = 0; at < paths.length && current; at += MAX_FILE_TOKENS) {
+          const some = paths.slice(at, at + MAX_FILE_TOKENS);
+          const { tokens } = await bridge().fileTokens({ workspaceId, paths: some });
+          // Compared only whole, so a file that can't be read now is never taken for one that is gone.
+          if (tokens.includes(null)) throw new Error("A file could not be read.");
+          some.forEach((path, index) => {
+            if (tokens[index] !== "gone") items[seenRecord(path)] = tokens[index]!;
+          });
+        }
+      } catch {
+        if (current && again) retry = setTimeout(() => void check(false), RETRY_MS);
+        return;
+      }
+      if (current) seen.items("records", items);
+    };
+    void check(true);
+    return () => {
+      current = false;
+      clearTimeout(retry);
+    };
+  }, [seen, workspaceId, schemaPath, files, revision]);
+  return null;
+}
+export const seenRecord = hash;
+
 /** A widget's source is missing, which it says in place of its content. */
 export function SeenGone(): null {
   const seen = useSeenWidget();
@@ -50,25 +105,52 @@ export function SeenGone(): null {
  * Reports the edits a live document takes. One from the engine was made outside this window. Any
  * other was made here, in this widget unless the person is working in another one.
  */
-export function useSeenDoc(doc: Y.Doc | null): void {
+export function useSeenDoc(doc: Y.Doc | null, workspaceId: string, path: string): void {
   const seen = useSeenWidget();
   useEffect(() => {
     if (!seen || !doc) return;
     const stop = seen.editing();
     const meta = doc.getMap("meta");
+    let open = true;
     const onTransaction = (transaction: Y.Transaction) => {
       // What the engine notes about the file is not part of what it shows.
       const shown = [...transaction.changedParentTypes.keys()].some(
         (type) => type._item === null && type !== (meta as unknown),
       );
-      if (shown) seen.edited(transaction.origin !== ENGINE_SOURCED_ORIGIN && seen.here());
+      if (shown) seen.edited(open && transaction.origin !== ENGINE_SOURCED_ORIGIN && seen.here());
     };
     doc.on("afterTransaction", onTransaction);
     return () => {
-      doc.off("afterTransaction", onTransaction);
-      stop();
+      open = false;
+      let ended = false;
+      const end = () => {
+        if (ended) return;
+        ended = true;
+        clearTimeout(late);
+        doc.off("afterTransaction", onTransaction);
+        doc.off("destroy", saved);
+        stop();
+      };
+      // The document closes once its last edits are saved, or stays open for another page of it.
+      const saved = () => {
+        if (ended) return;
+        bridge()
+          .fileTokens({ workspaceId, paths: [path] })
+          .then(({ tokens: [token] }) => {
+            if (!ended && token) seen.file(token);
+          })
+          .catch(() => {
+            // Compared the next time it opens.
+          })
+          .finally(end);
+      };
+      const late = seen.typed() ? setTimeout(saved, RUN_MS) : undefined;
+      if (!late) return end();
+      // Until then it still says what others change, so only this widget's own typing goes quietly.
+      seen.leaving(end);
+      doc.on("destroy", saved);
     };
-  }, [seen, doc]);
+  }, [seen, doc, workspaceId, path]);
 }
 
 /**
@@ -85,14 +167,21 @@ export function useSeenPictures(workspaceId: string, note: RefObject<HTMLElement
       if (!(image instanceof HTMLImageElement) || !note.current?.contains(image)) return;
       const src = image.getAttribute("src");
       if (!src?.startsWith(home)) return;
-      const path = src.slice(home.length).split("/").map(decodeURIComponent).join("/");
-      if (failed) return seen.picture(path, "gone");
+      let path: string;
+      try {
+        path = src.slice(home.length).split("/").map(decodeURIComponent).join("/");
+      } catch {
+        // Not a path the app wrote, so no file of this home's.
+        return;
+      }
       bridge()
         .fileTokens({ workspaceId, paths: [path] })
         .then(
           ({ tokens: [token] }) => {
-            // Deleted since it loaded: the picture is still on screen.
-            if (current && token && token !== "gone") seen.picture(path, token);
+            if (!current || !token) return;
+            // One that failed for now has the file it had. One deleted since it loaded is still on
+            // screen.
+            if (failed || token !== "gone") seen.picture(path, token);
           },
           () => {
             // Compared the next time it loads.

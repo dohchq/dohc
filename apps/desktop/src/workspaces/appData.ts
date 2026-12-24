@@ -14,6 +14,64 @@ const hash = (value: unknown) =>
 export const appFilesDigest = (files: readonly { path: string; sha256: string }[]) =>
   hash(files.map(({ path, sha256 }) => [path, sha256]).sort());
 
+const DAY = 86_400_000;
+const NOW = 60_000;
+const midnight = (at: number) => new Date(at).setHours(0, 0, 0, 0);
+const utcMidnight = (at: number) => Math.floor(at / DAY) * DAY;
+
+/** A moment as its distance from now. The start or last second of a day is given in days. */
+function fromNow(at: number, now: number): string {
+  for (const start of [midnight, utcMidnight]) {
+    // A second later, so the end of a day is the start of the next.
+    const day = start(at + 1_000);
+    if (Math.abs(at - day) <= 1_000) return `day ${Math.round((day - start(now)) / DAY)}`;
+  }
+  return `minute ${Math.round((at - now) / NOW)}`;
+}
+
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+const MOMENT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$/;
+
+/** The input with each time in it given from now. `clock`: it holds this very moment. */
+function timeless(input: unknown, now: number): { input: unknown; clock: boolean } {
+  let clock = false;
+  const take = (at: number) => {
+    clock ||= Math.abs(at - now) < NOW;
+    return fromNow(at, now);
+  };
+  const walk = (value: unknown): unknown => {
+    if (typeof value === "string") {
+      if (DATE.test(value)) {
+        const today = new Date(now);
+        const from = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate());
+        const day = (Date.parse(value) - from) / DAY;
+        return Number.isNaN(day) ? value : `day ${day}`;
+      }
+      const at = MOMENT.test(value) ? Date.parse(value) : NaN;
+      return Number.isNaN(at) ? value : take(at);
+    }
+    if (typeof value === "number") {
+      // A number within a year of now, in milliseconds or seconds, reads as a time.
+      for (const at of [value, value * 1_000]) if (Math.abs(at - now) < 366 * DAY) return take(at);
+      return value;
+    }
+    if (Array.isArray(value)) return value.map(walk);
+    if (value && typeof value === "object")
+      return Object.fromEntries(Object.entries(value).map(([key, each]) => [key, walk(each)]));
+    return value;
+  };
+  return { input: walk(input), clock };
+}
+
+/** What names a read. One that asks about this very moment is never asked the same way again. */
+function named(operation: unknown, input: unknown, now = Date.now()) {
+  const from = timeless(input, now);
+  const read = hash([operation, input]);
+  const like = hash([operation, from.input]);
+  if (from.clock) return { read: like };
+  return like === read ? { read } : { read, like };
+}
+
 type Invoke = { operation?: unknown; input?: unknown; dataset?: unknown };
 
 /** The read an answer came from. Null for an answer with no revision to compare. */
@@ -23,7 +81,7 @@ export function readData(dataset: string, input: Invoke, answer: unknown): AppDa
   return {
     kind: "read",
     dataset,
-    read: hash([input.operation, input.input]),
+    ...named(input.operation, input.input),
     answer: hash(result),
     revision,
   };
@@ -64,6 +122,9 @@ export function watchedRequest(
   // The records this app made here, by path, with the write that made each. `listed` once a listing had it.
   const made = new Map<string, { momentId: string; listed: boolean }>();
   const creating = new Set<Promise<unknown>>();
+  // What the files held at the last list, and when that was.
+  let held: string | undefined;
+  let lastAt = 0;
   const filesToken = (files: readonly CollectionFile[]) => {
     const rest: string[][] = [];
     const paths = new Set<string>();
@@ -90,27 +151,28 @@ export function watchedRequest(
       return creation;
     }
     if (action === "list") {
-      const files = async () => collectionFiles?.(publicationId, authorityRevision, signal);
-      const at = Date.now();
-      const before = await files().catch(() => undefined);
+      const at = (lastAt = Math.max(Date.now(), lastAt + 1));
+      const before = held;
       const answer = await run();
       // After the answer, so the app never waits for it.
-      void files()
-        .then(async (after) => {
-          await Promise.all(creating);
-          if (!before || !after) return;
-          const tokens = [filesToken(before), filesToken(after)];
-          onData({
-            kind: "read",
-            dataset: "files",
-            read: hash(asked),
-            answer: hash(answer),
-            // Files that changed while they were read: neither token is the answer's.
-            token: tokens[0] === tokens[1] ? tokens[0]! : hash(tokens),
-            at,
-          });
-        })
-        .catch(() => {});
+      const compare = async () => {
+        const files = await collectionFiles?.(publicationId, authorityRevision, signal);
+        if (!files) return;
+        await Promise.all(creating);
+        const token = filesToken(files);
+        held = token;
+        // The files may have changed since the answer. One that is still the same holds for them now.
+        const now = token === before || hash(await run()) === hash(answer);
+        onData({
+          kind: "read",
+          dataset: "files",
+          ...named("list", asked),
+          answer: hash(answer),
+          token: now ? token : hash([before, token]),
+          at,
+        });
+      };
+      void compare().catch(() => {});
       return answer;
     }
     if (action !== "invoke" && action !== "query") return run();

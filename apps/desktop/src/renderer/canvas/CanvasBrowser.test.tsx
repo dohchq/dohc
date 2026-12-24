@@ -498,10 +498,15 @@ it("asks only the person to sign in, and shows when an agent is using the page",
 
 it("marks a start page changed elsewhere once it shows, and not one set here", async () => {
   const seen = new SeenCanvas("home", "browser");
+  let saves = false;
   const lit = () => seen.beat("a") > 0;
   const at = (url: string, running: boolean) => (
     <SeenWidgetProvider seen={seen} id="a">
-      {browser(context(), { running, source: { kind: "browser", url, profile: "default" } })}
+      {browser(context(), {
+        running,
+        source: { kind: "browser", url, profile: "default" },
+        onSaveStart: () => saves,
+      })}
     </SeenWidgetProvider>
   );
   const view = render(at("https://example.com/", false));
@@ -531,6 +536,14 @@ it("marks a start page changed elsewhere once it shows, and not one set here", a
   const start = menu.items.find(
     (item) => item !== "separator" && "label" in item && item.label === "Set start page",
   );
+  // The layout refused it, so the same page set elsewhere is news.
+  act(() => (start as MenuItem).onSelect());
+  view.rerender(at("https://example.com/mine", false));
+  expect(lit()).toBe(true);
+  view.rerender(at("https://example.com/new", false));
+  expect(lit()).toBe(false);
+  view.rerender(at("https://example.com/new", true));
+  saves = true;
   act(() => (start as MenuItem).onSelect());
   view.rerender(at("https://example.com/mine", true));
   view.rerender(at("https://example.com/mine", false));

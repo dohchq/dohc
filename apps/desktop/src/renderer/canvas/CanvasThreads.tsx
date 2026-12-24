@@ -180,8 +180,9 @@ const WORKING = new Set(["queued", "starting", "running", "waiting"]);
 // this person. While it runs it changes all the time, which is its agent's work.
 function itemsOf(view: CanvasThreadView): Items | undefined {
   if (!view.waiting && WORKING.has(view.status)) return undefined;
-  const items: Record<string, string> = { status: statusOf(view) ?? "" };
-  if (view.questionId) items["question"] = view.questionId;
+  // A question stands for itself, so the next one is news and the last one's answer is not.
+  const items: Record<string, string> = { status: view.questionId ? "" : (statusOf(view) ?? "") };
+  if (view.questionId) items["question/" + view.questionId] = "";
   for (const { id, text } of view.messages) items[id] = print(text);
   return items;
 }
@@ -212,6 +213,7 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
     const items = itemsOf(view);
     // T3 Code gives the newest messages only.
     if (items) widget.items(part, items, true);
+    else widget.begin(part);
   }, [widget, view, childId]);
   const [guest, share] = useState(false);
   const [question, answer] = useState<string>();
@@ -497,9 +499,14 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
           requestId={question}
           asked={question === view?.questionId}
           onOpenInTool={() => void open()}
-          onAnswered={() =>
-            widget?.mine("status", "question", ...(childId ? ["needs/" + childId] : []))
-          }
+          onAnswering={() => {
+            const written = widget?.writing();
+            return (answered) => {
+              if (answered)
+                widget?.mine("question/" + question, ...(childId ? ["needs/" + childId] : []));
+              written?.([]);
+            };
+          }}
           onClose={() => {
             answer(undefined);
             void retry();

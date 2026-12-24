@@ -1,5 +1,5 @@
 import { WorkRecordId, WorkReference } from "@dohc/workspace-contracts/links";
-import { WRITE_ASSET_MAX_BYTES } from "./bridgeConstants";
+import { MAX_FILE_TOKENS, WRITE_ASSET_MAX_BYTES } from "./bridgeConstants";
 import { RESTORE_FENCED_RECOVERY_LIMIT } from "../workspaces/ownerLiveRecoveryLimits";
 import { ChatFileMentionEntry } from "@dohc/workspace-contracts/chat-file-mentions";
 import { WorkspaceSyncPauseStatus } from "@dohc/workspace-contracts/workspace-sync";
@@ -1402,7 +1402,6 @@ export const ReadWorkspaceTextPayload = z.object({
 export type ReadWorkspaceTextPayload = z.infer<typeof ReadWorkspaceTextPayload>;
 
 // What each file holds, as short tokens a widget compares with the ones it last showed.
-export const MAX_FILE_TOKENS = 256;
 export const FileTokensPayload = z.object({
   workspaceId: WORKSPACE_ID,
   paths: z.array(PATH_STRING).max(MAX_FILE_TOKENS),
@@ -4264,6 +4263,8 @@ const AppDataRead = {
   // The Collection it read, the read itself and its answer, the last two as hashes.
   dataset: z.string(),
   read: z.string(),
+  // The same read with each time in it given from now, for an app that asks about now or today.
+  like: z.string().optional(),
   answer: z.string(),
 };
 /** What a canvas app read and wrote. A write ends with where it was saved, if it was. */

@@ -80,7 +80,7 @@ import { isWorkFileRefused, readError } from "../../ipc/errorWords";
 import { createActivityCoalescer } from "../workspaceActivityCoalescer";
 import { deferCalendarDate } from "../collections/calendarDateChoice";
 import { useFieldRemovalBlocker } from "../fieldRemoval";
-import { keepSeenCanvases, seenCanvas } from "./seen";
+import { keepSeenCanvases, seenBy, seenCanvas } from "./seen";
 import { SeenGone } from "./seenFile";
 import { readLocal, recoveryLayout, useCanvasLayouts } from "./useCanvasLayouts";
 import { Menu, type MenuEntry } from "../ui/Menu";
@@ -760,9 +760,6 @@ function Desk({
     clearReport,
   );
   const records = useMemo(() => allRecords.filter((r) => !r.layout.deleted), [allRecords]);
-  useEffect(() => {
-    if (records.length) keepSeenCanvases(workspaceId, new Set(records.map((r) => r.layout.id)));
-  }, [workspaceId, records]);
   const deleted = useMemo(() => allRecords.filter((r) => r.layout.deleted), [allRecords]);
   const deletedFolders = useMemo(
     () => new Set(deleted.map((r) => canvasFolder(r.layout.id))),
@@ -787,6 +784,19 @@ function Desk({
       setSheet((sheet) => (sheet === "new-thread" || sheet === "link-thread" ? null : sheet));
     });
   }, [workspace.sync]);
+  // A deleted canvas can come back, and one that can't be read now is still there.
+  useEffect(() => {
+    const ids = [...allRecords.map((r) => r.layout.id), ...unavailableIds];
+    if (ids.length) keepSeenCanvases(workspaceId, new Set(ids));
+  }, [workspaceId, allRecords, unavailableIds]);
+  const signedIn = useWorkspaceQuery(session, {
+    key: `canvas-account:${workspace.sync}:${account.revision}`,
+    manual: !workspace.sync || account.changing,
+    load: async () => (await bridge().cloudStatus({ workspaceId })).sessionKey ?? null,
+  }).value;
+  useEffect(() => {
+    if (signedIn) seenBy(workspaceId, signedIn);
+  }, [workspaceId, signedIn]);
   const threadsRetired = !id || (!!workspace.sync && account.changing);
   const threads = useWorkspaceQuery(session, {
     key: `canvas-threads:${id}:${workspace.sync}:${account.revision}`,
@@ -4180,15 +4190,16 @@ const CanvasLayer = memo(function CanvasLayer({
                 url && c.id === p.id && isBrowserCard(c)
                   ? { ...c, browser: { ...c.browser, url, title: title || undefined } }
                   : c;
-              if (
-                !url ||
-                !deskRef.current.edit(canvas, (v) => ({ ...v, cards: v.cards.map(start) }))
-              )
+              const saved =
+                !!url &&
+                !!deskRef.current.edit(canvas, (v) => ({ ...v, cards: v.cards.map(start) }));
+              if (!saved)
                 deskRef.current.report(
                   url
                     ? "Couldn’t update the start page."
                     : `dohc can’t save this start page. ${LIMIT}`,
                 );
+              return saved;
             }}
             onTitle={d.namesFor.current.get(key)}
             takeLaunch={() => {

@@ -6,11 +6,24 @@ import * as Y from "yjs";
 import { ENGINE_SOURCED_ORIGIN } from "../collab/engineYDocProvider";
 import { SeenWidgetProvider } from "./ChangeGlow";
 import { SeenCanvas } from "./seen";
-import { SeenGone, useSeenDoc, useSeenFile, useSeenPictures } from "./seenFile";
+import {
+  SeenFolder,
+  SeenGone,
+  seenRecord,
+  useSeenDoc,
+  useSeenFile,
+  useSeenPictures,
+} from "./seenFile";
 
 let token: string | null = "1";
+// Files with tokens of their own.
+let own: Record<string, string | null> = {};
 vi.mock("../bridge", () => ({
-  bridge: () => ({ fileTokens: async () => ({ tokens: [token] }) }),
+  bridge: () => ({
+    fileTokens: async ({ paths }: { paths: string[] }) => ({
+      tokens: paths.map((path) => (path in own ? own[path] : token)),
+    }),
+  }),
 }));
 
 let seen: SeenCanvas;
@@ -18,6 +31,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   localStorage.clear();
   token = "1";
+  own = {};
   seen = new SeenCanvas("home", "canvas");
 });
 afterEach(() => {
@@ -30,7 +44,7 @@ const lit = () => seen.beat("a") > 0;
 
 function File({ revision, doc }: { revision: number; doc: Y.Doc | null }) {
   useSeenFile("w", "a.md", revision);
-  useSeenDoc(doc);
+  useSeenDoc(doc, "w", "a.md");
   return <button>Type</button>;
 }
 /** The file changes on disk to `next`, or may have. */
@@ -224,6 +238,10 @@ it("lights a note whose picture is another one, or can't be shown, once it is dr
   await second.done("load");
   expect(lit()).toBe(true);
   seen.seen("a");
+  // It failed for now, but it is the same picture.
+  await second.done("error");
+  expect(lit()).toBe(false);
+  token = "gone";
   await second.done("error");
   expect(lit()).toBe(true);
 });
@@ -240,4 +258,136 @@ it("keeps what it knew when a picture's file can't be read, and leaves out pictu
   await web.done("load");
   await web.done("error");
   expect(lit()).toBe(false);
+});
+
+it("stays still for typing saved just after the note closed, and lights for the next change", async () => {
+  const doc = new Y.Doc();
+  const { view } = await open(doc);
+  act(() => view.getByText("Type").focus());
+  await type(doc, "mine");
+  view.unmount();
+  token = "2";
+  doc.destroy();
+  await pass(5_000);
+  expect((await open()).view.container).toBeTruthy();
+  expect(lit()).toBe(false);
+  cleanup();
+  token = "3";
+  await open();
+  expect(lit()).toBe(true);
+});
+
+it("lights for someone else's edit that comes while a closed note is still saving", async () => {
+  const doc = new Y.Doc();
+  const { view } = await open(doc);
+  act(() => view.getByText("Type").focus());
+  await type(doc, "mine");
+  view.unmount();
+  await type(doc, "theirs", ENGINE_SOURCED_ORIGIN);
+  expect(lit()).toBe(true);
+});
+
+it("lights for a change from before a note opened, even when it is typed in at once", async () => {
+  (await open()).view.unmount();
+  token = "2";
+  const doc = new Y.Doc();
+  seen = new SeenCanvas("home", "canvas");
+  const opening = open(doc);
+  await type(doc, "mine");
+  await opening;
+  await pass(2_000);
+  expect(lit()).toBe(true);
+});
+
+it("reopens a note that was just typed in without losing its own save", async () => {
+  const doc = new Y.Doc();
+  const first = await open(doc);
+  act(() => first.view.getByText("Type").focus());
+  await type(doc, "mine");
+  first.view.unmount();
+  const second = await open(doc);
+  await second.changed("2");
+  await pass(5_000);
+  expect(lit()).toBe(false);
+  await type(doc, "theirs", ENGINE_SOURCED_ORIGIN);
+  expect(lit()).toBe(true);
+});
+
+it("lights once for a run of edits that one light covered", async () => {
+  const doc = new Y.Doc();
+  await open(doc);
+  await type(doc, "a", ENGINE_SOURCED_ORIGIN);
+  await pass(100);
+  await type(doc, "b", ENGINE_SOURCED_ORIGIN);
+  await pass(800);
+  seen.seen("a");
+  await pass(5_000);
+  expect(lit()).toBe(false);
+});
+
+const folder = (...names: string[]) => (
+  <SeenWidgetProvider seen={seen} id="a">
+    <SeenFolder
+      workspaceId="w"
+      schemaPath="Trips/collection.yaml"
+      files={names.map((path) => ({ path }))}
+      revision={0}
+    />
+  </SeenWidgetProvider>
+);
+
+it("lights a received Collection for a record edited, added or deleted, and for its rules", async () => {
+  const view = render(folder("Trips/a.md", "Trips/b.md", "Trips/old/c.md", "Other/d.md"));
+  await pass();
+  const draw = async (...names: string[]) => {
+    view.rerender(folder(...names));
+    await pass();
+    const was = lit();
+    seen.seen("a");
+    return was;
+  };
+  own["Trips/old/c.md"] = own["Other/d.md"] = "2";
+  expect(await draw("Trips/a.md", "Trips/b.md", "Trips/old/c.md", "Other/d.md")).toBe(false);
+  own["Trips/a.md"] = "2";
+  expect(await draw("Trips/a.md", "Trips/b.md")).toBe(true);
+  expect(await draw("Trips/a.md", "Trips/b.md")).toBe(false);
+  expect(await draw("Trips/a.md")).toBe(true);
+  expect(await draw("Trips/a.md", "Trips/new.md")).toBe(true);
+  own["Trips/collection.yaml"] = "2";
+  expect(await draw("Trips/a.md", "Trips/new.md")).toBe(true);
+});
+
+it("compares a received Collection only when every record can be read, also past one request", async () => {
+  const many = Array.from({ length: 600 }, (_, i) => `Trips/${i}.md`);
+  const view = render(folder(...many));
+  await pass();
+  own["Trips/599.md"] = null;
+  view.rerender(folder(...many));
+  await pass();
+  expect(lit()).toBe(false);
+  own["Trips/599.md"] = "2";
+  await pass(2_000);
+  expect(lit()).toBe(true);
+});
+
+it("stays still for a record edited here, and lights when someone else's edit comes with it", async () => {
+  const names = ["Trips/a.md", "Trips/b.md"];
+  const view = render(folder(...names));
+  await pass();
+  const edit = async (outside: boolean) => {
+    const written = seen.writing("a");
+    own["Trips/a.md"] = `mine ${outside}`;
+    if (outside) own["Trips/b.md"] = "theirs";
+    // The files say so before the write ends, and more than once.
+    view.rerender(folder(...names));
+    await pass();
+    view.rerender(folder(...names));
+    await pass();
+    expect(lit()).toBe(false);
+    seen.mine("a", [seenRecord("Trips/a.md")]);
+    written([]);
+    return lit();
+  };
+  expect(await edit(false)).toBe(false);
+  expect(await edit(true)).toBe(true);
 });

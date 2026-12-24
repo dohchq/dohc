@@ -1,10 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { glow } from "../reducedMotion";
-import { textHash } from "../textHash";
-import { SeenWidgetContext, type SeenCanvas, type SeenWidget } from "./seen";
+import { hash, SeenWidgetContext, SHOWN_MS, type SeenCanvas, type SeenWidget } from "./seen";
 
-// How much of the light has to have been on screen for the change to count as shown.
-const SHOWN_MS = 300;
 // How much of the widget has to be in view, or of the window it has to fill when it is larger than
 // that. A widget that only touches the edge shows nothing.
 const IN_VIEW = 0.05;
@@ -17,6 +14,42 @@ function fills({ intersectionRatio, intersectionRect, rootBounds }: Intersection
     (root > 0 && (intersectionRect.width * intersectionRect.height) / root >= IN_VIEW)
   );
 }
+
+/**
+ * Where the widget's edge is on screen, in its own pixels, so the light goes around the part that is
+ * in view. Null while other widgets or a dialog cover nearly all of that edge.
+ */
+function edge(card: HTMLElement): string | null {
+  const box = card.getBoundingClientRect();
+  const stage = (card.closest(".cv-stage") ?? document.documentElement).getBoundingClientRect();
+  const left = Math.max(box.left, stage.left);
+  const right = Math.min(box.right, stage.right);
+  const top = Math.max(box.top, stage.top);
+  const bottom = Math.min(box.bottom, stage.bottom);
+  const xs = [left + INSIDE, (left + right) / 2, right - INSIDE];
+  const ys = [top + INSIDE, (top + bottom) / 2, bottom - INSIDE];
+  let clear = 0;
+  for (const [column, x] of xs.entries())
+    for (const [row, y] of ys.entries()) {
+      if (column === 1 && row === 1) continue;
+      const above = document.elementFromPoint?.(x, y);
+      const covered =
+        above &&
+        !card.contains(above) &&
+        (above.closest(".cv-card") || !above.closest(".cv-stage"));
+      if (!covered) clear += 1;
+    }
+  if (clear < CLEAR) return null;
+  const scale = box.width / card.offsetWidth || 1;
+  return [top - box.top, box.right - right, box.bottom - bottom, left - box.left]
+    .map((gap) => `${Math.max(0, gap) / scale}px`)
+    .join(" ");
+}
+// How far inside the edge to look, on how many of its eight points nothing may lie, and how often to
+// look again while a light waits for that.
+const INSIDE = 2;
+const CLEAR = 3;
+const LOOK_MS = 1_000;
 
 export function SeenWidgetProvider(props: { seen: SeenCanvas; id: string; children: ReactNode }) {
   const { seen, id } = props;
@@ -36,9 +69,12 @@ export function SeenWidgetProvider(props: { seen: SeenCanvas; id: string; childr
         const card = document.activeElement?.closest<HTMLElement>("[data-cv-id]");
         return !card || card.dataset.cvId === id;
       },
-      file: (token) => seen.file(id, token),
+      typed: () => seen.typed(id),
+      leaving: (end) => seen.leaving(id, end),
+      begin: (part) => seen.begin(id, part),
+      file: (token, first) => seen.file(id, token, first),
       links: (links) => seen.links(id, links),
-      picture: (path, token) => seen.show(id, `picture:${textHash(path).toString(36)}`, token),
+      picture: (path, token) => seen.show(id, "picture:" + hash(path), token),
     }),
     [seen, id],
   );
@@ -54,6 +90,8 @@ export function ChangeGlow({ seen, id, open }: { seen: SeenCanvas; id: string; o
   const light = useRef<HTMLDivElement>(null);
   const [inView, setInView] = useState(false);
   const [awake, setAwake] = useState(!document.hidden);
+  const [clear, setClear] = useState(true);
+  const playing = useRef<{ light: Animation; beat: number } | null>(null);
   const beat = useSyncExternalStore(
     useMemo(() => (listener: () => void) => seen.subscribe(id, listener), [seen, id]),
     () => seen.beat(id),
@@ -68,18 +106,31 @@ export function ChangeGlow({ seen, id, open }: { seen: SeenCanvas; id: string; o
     const views = new IntersectionObserver((entries) => setInView(fills(entries.at(-1)!)), {
       threshold: STEPS,
     });
-    views.observe(light.current!);
+    views.observe(light.current!.parentElement!);
     return () => {
       document.removeEventListener("visibilitychange", wake);
       views.disconnect();
       setInView(false);
     };
   }, [due, open]);
-  const shown = due && open && inView && awake;
-  const playing = useRef<{ light: Animation; beat: number } | null>(null);
+  const ready = due && open && inView && awake;
+  useEffect(() => {
+    if (!ready) return;
+    const look = () => {
+      if (!playing.current) setClear(edge(light.current!.parentElement!) !== null);
+    };
+    look();
+    const looking = setInterval(look, LOOK_MS);
+    return () => clearInterval(looking);
+  }, [ready]);
+  const shown = ready && clear;
   useEffect(() => {
     if (!shown) return;
-    const animation = glow(light.current!);
+    const ring = light.current!;
+    const inset = edge(ring.parentElement!);
+    if (inset === null) return;
+    ring.style.inset = inset;
+    const animation = glow(ring);
     if (!animation) return seen.seen(id);
     const now = { light: animation, beat: seen.beat(id) };
     playing.current = now;
@@ -87,12 +138,17 @@ export function ChangeGlow({ seen, id, open }: { seen: SeenCanvas; id: string; o
     const done = () => {
       if (seen.beat(id) === now.beat) seen.seen(id);
     };
-    animation.onfinish = done;
+    animation.onfinish = () => {
+      // Covered by the time it ended, so it waits to be seen.
+      if (edge(ring.parentElement!) === null) setClear(false);
+      else done();
+    };
     return () => {
       playing.current = null;
       animation.onfinish = null;
       if (animation.playState === "running" && Number(animation.currentTime) >= SHOWN_MS) done();
       animation.cancel();
+      ring.style.inset = "";
     };
   }, [seen, id, shown]);
   // Another change while the light is up brings it back to full, so it is not lost in the fade.

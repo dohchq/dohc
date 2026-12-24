@@ -34,6 +34,8 @@ const bridgeMock = {
     childId ? views.child : views.main,
   ),
   sendCanvasThread: vi.fn(async () => undefined),
+  readCanvasThreadQuestion: vi.fn(),
+  answerCanvasThreadQuestion: vi.fn(),
   openCanvasThread: vi.fn(async () => undefined),
   linkCanvasThread: vi.fn(async () => link),
   readT3CodeConnection: vi.fn(async () => ({
@@ -364,5 +366,56 @@ it("stays quiet for a message sent here", async () => {
   expect(screen.getByText("How much?")).toBeTruthy();
   expect(lit()).toBe(false);
   await look({ messages: [...views.main.messages, says("4", "agent", "Ten.")] });
+  expect(lit()).toBe(true);
+});
+
+it("marks what a thread ends with when it was at work the first time it was opened", async () => {
+  const { open, look, lit } = seenThread();
+  views.main = { ...main, status: "running" };
+  await open();
+  expect(lit()).toBe(false);
+  await look({ status: "completed", messages: [...main.messages, says("3", "agent", "Done.")] });
+  expect(lit()).toBe(true);
+});
+
+it("marks each question a thread asks, and not the answer given here", async () => {
+  const { open, look, lit, shown } = seenThread();
+  await open();
+  await look({ waiting: true, questionId: "q1" });
+  expect(lit()).toBe(true);
+  shown();
+  // Someone answered it in T3 Code, and the agent asks again.
+  await look({ questionId: "q2" });
+  expect(lit()).toBe(true);
+  shown();
+  bridgeMock.readCanvasThreadQuestion.mockResolvedValue({
+    status: "open",
+    requestId: "q2",
+    questions: [
+      {
+        id: "size",
+        header: "Size",
+        question: "Which size?",
+        required: false,
+        multiSelect: false,
+        options: [],
+        allowCustomAnswer: true,
+      },
+    ],
+  });
+  let answered!: (value: { status: string }) => void;
+  bridgeMock.answerCanvasThreadQuestion.mockImplementation(
+    () => new Promise((done) => (answered = done)),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Answer question" }));
+  await look({});
+  fireEvent.submit(screen.getByTestId("agent-thread-answer-dialog"));
+  // T3 Code shows the answer before it says that it took it.
+  await look({ waiting: false, questionId: null });
+  expect(lit()).toBe(false);
+  await act(async () => answered({ status: "answered" }));
+  await look({});
+  expect(lit()).toBe(false);
+  await look({ waiting: true, questionId: "q3" });
   expect(lit()).toBe(true);
 });

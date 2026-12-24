@@ -78,7 +78,7 @@ export function createFileTokens() {
           const path = paths[at]!;
           const shared = readShared?.(path);
           tokens[at] = shared
-            ? await shared.then(contentToken, () => null)
+            ? await shared.then(contentToken, (error) => (missing(error) ? "gone" : null))
             : await tokenOf(rootPath, path);
         }
       }),

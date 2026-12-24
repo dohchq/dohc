@@ -595,7 +595,7 @@ export function MarkdownView(props: {
   const readOnlyRef = useRef(readOnly);
   readOnlyRef.current = readOnly;
   const engineMode = displayDoc !== null;
-  useSeenDoc(displayDoc);
+  useSeenDoc(displayDoc, props.workspaceId, props.path);
   const engineModeRef = useRef(engineMode);
   engineModeRef.current = engineMode;
   // The plain file's autosave: the write chain, conflicts, flushes and
