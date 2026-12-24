@@ -1,3 +1,8 @@
+/**
+ * On a desktop's socket for a shared page, `1` says a person's editor opened it. Its command line and agents open pages
+ * the same way and send nothing. It decides only whether the page's owner sees this person has it open.
+ */
+export const LIVE_PAGE_EDITOR_HEADER = "x-dohc-page-editor";
 export const LIVE_CONNECTION_LIMIT_CLOSE_CODE = 4409;
 export const LIVE_CONNECTION_LIMIT_MESSAGES = {
   live_total_limit:

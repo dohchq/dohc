@@ -137,6 +137,8 @@ export interface EngineYDocSessionCapture {
   saveDeletedFileAgain?(path: string): Promise<boolean>;
   openYDocSession(
     input: Omit<Parameters<WorkspaceEngineCapture["openYDocSession"]>[0], "onSaveState"> & {
+      /** A person's editor asks, not a change made from main. */
+      inEditor?: true;
       onSaveState?: (
         state: EngineYDocSaveStateName,
         token: number,
@@ -850,6 +852,7 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
               : {}),
             path: canonicalPath,
             contentKind: documentKind,
+            inEditor: true,
             assertRecordWritable: () => {
               if (recordWriteHeld())
                 throw new Error(

@@ -14,6 +14,14 @@ vi.mock("@dohc/ydoc-projection/named-live-browser-transport", async (importOrigi
     await importOriginal<typeof import("@dohc/ydoc-projection/named-live-browser-transport")>();
   return { ...actual, createNamedLiveBrowserTransport: transport.factory };
 });
+const socket = vi.hoisted(() => ({ opened: vi.fn() }));
+vi.mock("ws", () => ({
+  WebSocket: class {
+    constructor(_url: string, _protocols: string[], options: { headers: Record<string, string> }) {
+      socket.opened(options.headers);
+    }
+  },
+}));
 const cleanup: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
   for (const fn of cleanup.splice(0).reverse()) await fn();
@@ -178,6 +186,25 @@ function fixture(
     },
   };
 }
+
+it("tells the server a page is open only for a person's editor, never for a change made from main", async () => {
+  const open = async (inEditor?: true) => {
+    const provider = await fixture().capture.openYDocSession({
+      path: "docs/a.md",
+      contentKind: "richdoc",
+      onRemoteUpdate: vi.fn(),
+      ...(inEditor ? { inEditor } : {}),
+    });
+    transport.factory.mock.lastCall![0].openSocket("wss://relay.test/live", ["dohc-live-v1"]);
+    await provider.close();
+    return socket.opened.mock.lastCall![0] as Record<string, string>;
+  };
+  expect(await open(true)).toEqual({
+    authorization: "Bearer real-account-token",
+    "x-dohc-page-editor": "1",
+  });
+  expect(await open()).toEqual({ authorization: "Bearer real-account-token" });
+});
 
 it("reports only host acknowledgement as saved and never settles a local file", async () => {
   const f = fixture(),

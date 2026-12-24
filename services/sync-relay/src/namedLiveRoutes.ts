@@ -1,5 +1,6 @@
 import {
   LIVE_CONNECTION_LIMIT_CLOSE_CODE,
+  LIVE_PAGE_EDITOR_HEADER,
   LiveConnectionLimitError,
   NOTE_FORMAT_OLD,
   TRY_AGAIN_LATER_CLOSE_CODE,
@@ -356,8 +357,7 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
     validationBuffers = admission.validationBuffers(limits.maxBufferedBytes);
   // Each connection's stop, under the account, sign-in, and workspace it was opened for.
   const connectionScopes = new Map<() => void, ConnectionScope>();
-  // The invited people's open sockets from a browser, which holds one while a page is open in it. A desktop's socket
-  // isn't here: its command line and agents open pages the same way, with no page open.
+  // The invited people's open sockets from an editor: a browser's, or a desktop's that says so.
   const openPages = new Map<
     () => void,
     {
@@ -705,6 +705,7 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
         "x-dohc-agent-resource",
         "sec-websocket-protocol",
         "x-dohc-relay-exchange-key",
+        LIVE_PAGE_EDITOR_HEADER,
       ]);
       for (let index = 0; index < request.rawHeaders.length; index += 2) {
         const name = request.rawHeaders[index]!.toLowerCase();
@@ -1340,7 +1341,8 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
         });
         host = options.rooms ? options.rooms.join(captured) : captured;
         host.assertCurrent();
-        if (context.kind === "named" && !desktop)
+        // A desktop's command line and agents open pages the same way, with no page open.
+        if (context.kind === "named" && (!desktop || headers.get(LIVE_PAGE_EDITOR_HEADER) === "1"))
           invited = {
             userId: context.userId,
             document: ticket.binding,
@@ -1538,7 +1540,7 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
   return {
     handle,
     handleUpgrade,
-    /** The accounts of the invited people who have this page open in a browser now, each once. */
+    /** The accounts of the invited people who have this page open now, each once. */
     peopleOnPage(page: { readonly workspaceId: string; readonly objectId: string }): string[] {
       const people = new Set<string>();
       for (const { userId, document, assertCurrent } of [...openPages.values()]) {

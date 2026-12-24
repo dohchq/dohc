@@ -275,7 +275,7 @@ describe("engine Y.Doc IPC adapter", () => {
   it("routes shared Markdown through the named provider and pauses when that host stops", async () => {
     let live = true;
     const shared = Object.assign(providerSession(), { liveWritable: () => live });
-    const open = vi.fn(async () => shared);
+    const open = vi.fn<EngineYDocSessionCapture["openYDocSession"]>(async () => shared);
     const h = harness(providerSession(), {
       sharedCaptureFor: async () => ({ openYDocSession: open }),
     });
@@ -285,6 +285,11 @@ describe("engine Y.Doc IPC adapter", () => {
     const opened = await h.ipc.open(sender, openPayload);
     expect(opened.available).toBe(true);
     expect(h.capture.openYDocSession).not.toHaveBeenCalled();
+    expect(open.mock.lastCall![0].inEditor).toBe(true);
+    const fromMain = await h.ipc.openSharedDocument("workspace-1", openPayload.path);
+    expect(open.mock.lastCall![0].inEditor).toBeUndefined();
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(fromMain).toBe(shared);
     expect(h.ipc.showsLive(AUTHORITY_ID, openPayload.path)).toBe(true);
     expect(h.ipc.showsLive(Symbol("other attachment"), openPayload.path)).toBe(false);
     expect(h.ipc.showsLive(AUTHORITY_ID, `other-${openPayload.path}`)).toBe(false);

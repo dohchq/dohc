@@ -1,4 +1,5 @@
 import { selfHostLiveProfile } from "./selfHostLiveProfile";
+import { LIVE_PAGE_EDITOR_HEADER } from "@dohc/live-session-contract/live-connection";
 import { createLiveConnectionAdmission } from "./liveConnectionAdmission";
 import { once } from "node:events";
 import { WebSocket } from "ws";
@@ -596,15 +597,20 @@ describe("who has a page open", () => {
     expect(f.routes.peopleOnPage(page)).toEqual([]);
   });
 
-  it("never lists a link's visitor, or a desktop, whose command line and agents connect the same way", async () => {
-    for (const f of [
-      await fixture(limits, true),
-      await fixture(limits, false, undefined, false, true),
-    ]) {
-      const socket = f.connect((await f.mint()).token);
+  it("lists a desktop only when it says a person's editor opened the page, and never a link's visitor", async () => {
+    const editor = { [LIVE_PAGE_EDITOR_HEADER]: "1" };
+    for (const [link, headers, listed] of [
+      [true, {}, []],
+      [true, editor, []],
+      [false, {}, []],
+      [false, { [LIVE_PAGE_EDITOR_HEADER]: "0" }, []],
+      [false, editor, [scope.userId]],
+    ] as const) {
+      const f = await fixture(limits, link, undefined, false, !link);
+      const socket = f.connect((await f.mint()).token, undefined, headers);
       expect(await socket.status).toBe(101);
       await socket.until(() => socket.received.some((frame) => frame.kind === "welcome"));
-      expect(f.routes.peopleOnPage(page)).toEqual([]);
+      expect(f.routes.peopleOnPage(page)).toEqual(listed);
     }
   });
 });

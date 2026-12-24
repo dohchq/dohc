@@ -757,8 +757,8 @@ workspace hidden from the phone all answer 404. The answer has
 `Cache-Control: no-store`.
 
 It names people from the relay's own open connections, never from what a client
-says: invited people whose browser has the page open for editing. Each one's
-Edit access is checked as the answer is made. The answer never counts the owner,
+says: invited people whose browser or dohc has the page open for editing. Each
+one's Edit access is checked as the answer is made. The answer never counts the owner,
 whichever device they use. Names are looked up in between, so the sign-in, Show
 on phone, the page's path and the people are all checked again before it is
 sent. Someone who left meanwhile is left out.
@@ -773,9 +773,12 @@ doesn't say so:
 
 - People on a share link's page, and anyone who can only view or comment. Someone
   who accepted the link into their account is an invited person.
-- Someone with the page open in dohc on their computer. Its command line and
-  agents connect the same way, so a connection doesn't prove a page is on screen.
+- Someone's dohc before it says that an editor opened the page. Its command line
+  and agents connect the same way and don't say so.
 - The owner's own agents.
+
+A desktop says it with a header on its connection, which the relay takes at its
+word. A false one only shows or hides the person who sent it.
 
 Removing or lowering someone's access takes them out of the answer at once. A
 browser that vanishes, or signs out, shows until the relay or share-web's gateway

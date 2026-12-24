@@ -1,4 +1,7 @@
-import { liveConnectionLimitMessage } from "@dohc/live-session-contract/live-connection";
+import {
+  LIVE_PAGE_EDITOR_HEADER,
+  liveConnectionLimitMessage,
+} from "@dohc/live-session-contract/live-connection";
 import { SharedDocumentWaitingError } from "../ipc/sharedDocumentOpenState";
 import type { ShareRecordStatus } from "./shareRecordStatus";
 import * as Y from "yjs";
@@ -255,7 +258,10 @@ export function createNamedDesktopLiveCapture(options: {
         },
         openSocket: (url, protocols) =>
           new NodeWebSocket(url, protocols, {
-            headers: { authorization: `Bearer ${credentials.token}` },
+            headers: {
+              authorization: `Bearer ${credentials.token}`,
+              ...(input.inEditor ? { [LIVE_PAGE_EDITOR_HEADER]: "1" } : {}),
+            },
             perMessageDeflate: false,
             maxPayload: first.limits.provider.frames.receive.maxFrameBytes,
           }) as unknown as WebSocket,
