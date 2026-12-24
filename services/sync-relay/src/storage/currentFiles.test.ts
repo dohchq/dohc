@@ -9,6 +9,9 @@ import {
   OBJECT_MOMENT_INSERT_SQL,
   objectMomentFromMomentPayload,
 } from "./currentFiles";
+import type { StorageContext } from "./context";
+import { createLargeFileTables } from "./fileLayouts";
+import { createLargeFiles, recordLargeFileChangeInTransaction } from "./largeFiles";
 import { initializeSyncRelaySchema } from "./schema";
 import type { SqliteDb } from "./types";
 import { indexWorkReferenceSnapshot } from "./workReferenceSchema";
@@ -16,6 +19,8 @@ import { indexWorkReferenceSnapshot } from "./workReferenceSchema";
 const { DatabaseSync } = createRequire(import.meta.url)(
   "node:sqlite",
 ) as typeof import("node:sqlite");
+
+const largeFilesOf = (db: SqliteDb) => createLargeFiles({ db } as StorageContext, true);
 
 it("maintains and backfills record identities across edits, deletes, and a UTF-8 prefix boundary", () => {
   const db = new DatabaseSync(":memory:");
@@ -65,7 +70,14 @@ it("maintains and backfills record identities across edits, deletes, and a UTF-8
           "INSERT INTO sync_relay_log(workspace_id,origin_id,origin_seq,op_kind,payload_json,recorded_at_ms) VALUES (?,?,?,?,?,?)",
         )
         .run("ws", "owner", sequence, "moment.append", payload, sequence);
-      applyCurrentFileOp(statements, "ws", "moment.append", payload, Number(row.lastInsertRowid));
+      applyCurrentFileOp(
+        statements,
+        "ws",
+        "moment.append",
+        payload,
+        Number(row.lastInsertRowid),
+        largeFilesOf(storageDb),
+      );
     };
     const ids = () => db.prepare("SELECT record_id FROM sync_relay_current_record_ids").all();
     put("rec_aaaaaaaaaaaaaaaaaaaaaaaaaa");
@@ -90,6 +102,7 @@ it("maintains and backfills record identities across edits, deletes, and a UTF-8
         payloadBeforeBlobSha256: "2".repeat(64),
       }),
       3,
+      largeFilesOf(storageDb),
     );
     expect(ids()).toEqual([]);
   } finally {
@@ -112,7 +125,14 @@ it("discovers a retained document from its enrolled file artifact and admits it 
           "INSERT INTO sync_relay_log(workspace_id,origin_id,origin_seq,op_kind,payload_json,recorded_at_ms) VALUES (?,?,?,?,?,?)",
         )
         .run("workspace", "owner-origin", sequence, opKind, payload, sequence);
-      applyCurrentFileOp(statements, "workspace", opKind, payload, Number(row.lastInsertRowid));
+      applyCurrentFileOp(
+        statements,
+        "workspace",
+        opKind,
+        payload,
+        Number(row.lastInsertRowid),
+        largeFilesOf(storageDb),
+      );
     };
     const selector = { paths: ["trip"], versionId: null, access: "edit" as const };
     const base = JSON.stringify({
@@ -160,7 +180,11 @@ function largeFileHome() {
   db.prepare(
     "INSERT INTO sync_relay_workspaces(workspace_id,owner_user_id,created_at_ms) VALUES (?,?,?)",
   ).run("ws", "owner", 1);
+  db.exec("BEGIN");
+  createLargeFileTables(storageDb);
+  db.exec("INSERT INTO sync_relay_large_file_objects VALUES ('ws','film'); COMMIT");
   const statements = currentFileStatements(storageDb);
+  const largeFiles = largeFilesOf(storageDb);
   const moment = db.prepare(OBJECT_MOMENT_INSERT_SQL);
   let sequence = 0;
   const append = (opKind: string, payload: Record<string, unknown>) => {
@@ -187,15 +211,8 @@ function largeFileHome() {
         made.byteLength,
         made.recordedAtMs,
       );
-    return applyCurrentFileOp(
-      statements,
-      "ws",
-      opKind,
-      json,
-      relaySeq,
-      () => false,
-      (objectId) => objectId === "film",
-    );
+    const did = applyCurrentFileOp(statements, "ws", opKind, json, relaySeq, largeFiles);
+    if (did) recordLargeFileChangeInTransaction(storageDb, relaySeq, did);
   };
   type State = { id: string; path: string; sha: string } | null;
   const change = (
@@ -416,10 +433,10 @@ it("takes the large file a version began with once, though two computers send it
     try {
       versionOf(home, { other: "other.mov" });
       const late = { versionId: "copy", forkSnapshots: [forkRow("film", "film.mov")] };
-      expect(home.append("version.create", late)).toBeUndefined();
-      expect(home.append("version.create", late)).toBe("outdated");
+      home.append("version.create", late);
+      home.append("version.create", late);
       home.change("m1", { id: "film-0", path: "film.mov", sha: sha("a") }, after, copy);
-      expect(home.append("version.create", late)).toBe("outdated");
+      home.append("version.create", late);
       expect(home.files("copy")).toEqual(after ? ["cut.mov=b", "other.mov=a"] : ["other.mov=a"]);
     } finally {
       home.db.close();
@@ -436,7 +453,7 @@ it("does not list a large file again where the version has moved on from it", ()
     const start = { id: "film-0", path: "film.mov", sha: sha("a") };
     home.change("m1", start, { path: "cut.mov", sha: sha("b") }, copy);
     const late = { versionId: "copy", forkSnapshots: [film] };
-    expect(home.append("version.create", late)).toBe("outdated");
+    home.append("version.create", late);
     expect(home.files("copy")).toEqual(["cut.mov=b"]);
   } finally {
     home.db.close();
@@ -448,8 +465,87 @@ it("takes a new file that comes with one a version already began with", () => {
   try {
     versionOf(home, { film: "film.mov" });
     const forkSnapshots = [forkRow("film", "film.mov"), forkRow("other", "other.mov")];
-    expect(home.append("version.create", { versionId: "copy", forkSnapshots })).toBeUndefined();
+    home.append("version.create", { versionId: "copy", forkSnapshots });
     expect(home.files("copy")).toEqual(["film.mov=a", "other.mov=a"]);
+  } finally {
+    home.db.close();
+  }
+});
+
+it("takes a large file that comes after a change to it that had no effect", () => {
+  // Another file has the name the change moves it to, or the one it moves it from.
+  for (const taken of ["cut.mov", "film.mov"]) {
+    const home = largeFileHome();
+    try {
+      const about = { ...copy, objectId: "other" };
+      const other = home.change("n0", null, { path: taken, sha: sha("a") }, about);
+      const start = { id: "film-0", path: "film.mov", sha: sha("a") };
+      const moved = home.change("m1", start, { path: "cut.mov", sha: sha("b") }, copy);
+      expect(home.files("copy")).toEqual([`${taken}=a`]);
+      home.change("n1", other, { path: "other.mov", sha: sha("a") }, about);
+      versionOf(home, { film: "film.mov" });
+      expect(home.files("copy")).toEqual(["film.mov=a", "other.mov=a"]);
+      // What follows the change that had no effect follows the file too.
+      home.change("m2", moved, { path: "cut.mov", sha: sha("c") }, copy);
+      expect(home.files("copy")).toEqual(["cut.mov=c", "other.mov=a"]);
+    } finally {
+      home.db.close();
+    }
+  }
+});
+
+it("takes no large file that was deleted before it came", () => {
+  for (const nameTaken of [false, true]) {
+    const home = largeFileHome();
+    try {
+      const about = { ...copy, objectId: "other" };
+      const after = { path: "film.mov", sha: sha("a") };
+      const other = nameTaken ? home.change("n0", null, after, about) : null;
+      home.change("m1", { id: "film-0", path: "film.mov", sha: sha("b") }, null, copy);
+      if (other) home.change("n1", other, null, about);
+      versionOf(home, { film: "film.mov" });
+      expect(home.files("copy")).toEqual([]);
+    } finally {
+      home.db.close();
+    }
+  }
+});
+
+it("reads what a version began with only from the version", () => {
+  const home = largeFileHome();
+  try {
+    const start = versionOf(home, { film: "film.mov" })("film");
+    home.change("m1", start, null, copy);
+    const forkSnapshots = [forkRow("film", "film.mov")];
+    const other = { ...copy, objectId: "other", forkSnapshots };
+    home.change("n1", null, { path: "film.mov", sha: sha("a") }, other);
+    home.change("m2", start, null, copy);
+    expect(home.files("copy")).toEqual(["film.mov=a"]);
+  } finally {
+    home.db.close();
+  }
+});
+
+it("does not let a version begin with two files at one name", () => {
+  const home = largeFileHome();
+  try {
+    const other = versionOf(home, { other: "film.mov" })("other");
+    home.change("n1", other, null, { ...copy, objectId: "other" });
+    const start = versionOf(home, { film: "film.mov" })("film");
+    expect(home.files("copy")).toEqual([]);
+    home.change("m1", start, { path: "cut.mov", sha: sha("b") }, copy);
+    expect(home.files("copy")).toEqual(["cut.mov=b"]);
+  } finally {
+    home.db.close();
+  }
+});
+
+it("takes a large file once from a version that names it twice", () => {
+  const home = largeFileHome();
+  try {
+    const forkSnapshots = [forkRow("film", "film.mov"), forkRow("film", "cut.mov")];
+    home.append("version.create", { versionId: "copy", forkSnapshots });
+    expect(home.files("copy")).toEqual(["film.mov=a"]);
   } finally {
     home.db.close();
   }
@@ -464,6 +560,37 @@ it("does not take another file for the one a version began with", () => {
     const other = { ...copy, objectId: "other" };
     home.change("n1", null, { path: "film.mov", sha: sha("a") }, other);
     home.change("m3", moved, { path: "cut.mov", sha: sha("b") }, copy);
+    expect(home.files("copy")).toEqual(["cut.mov=b", "film.mov=a"]);
+  } finally {
+    home.db.close();
+  }
+});
+
+it("begins a version with a large file once, whatever its name was the second time", () => {
+  const home = largeFileHome();
+  try {
+    const start = versionOf(home, { film: "film.mov" })("film");
+    versionOf(home, { film: "cut.mov" });
+    expect(home.files("copy")).toEqual(["film.mov=a"]);
+    // Read again after a change, the version still began with the file.
+    home.change("m1", start, { path: "end.mov", sha: sha("b") }, copy);
+    const taken = (relaySeq: number) =>
+      largeFilesOf(home.db as unknown as SqliteDb).takenSnapshots("ws", relaySeq, {
+        ...copy,
+        forkSnapshots: [forkRow("film", "film.mov")],
+      }).length;
+    expect([taken(1), taken(2)]).toEqual([1, 0]);
+  } finally {
+    home.db.close();
+  }
+});
+
+it("saves a deleted large file again after a later file began at its first name", () => {
+  const home = largeFileHome();
+  try {
+    home.change("m1", versionOf(home, { film: "film.mov" })("film"), null, copy);
+    versionOf(home, { other: "film.mov" });
+    home.change("m2", null, { path: "cut.mov", sha: sha("b") }, copy);
     expect(home.files("copy")).toEqual(["cut.mov=b", "film.mov=a"]);
   } finally {
     home.db.close();

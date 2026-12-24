@@ -62,7 +62,7 @@ export interface LargeFiles {
   /** Whether this file is stored here in parts. Then only the home's owner may read it. */
   holds(workspaceId: string, sha256: string): boolean;
   /**
-   * Whether the operation at `relaySeq` was outdated when it came, and it is
+   * Whether the change at `relaySeq` was outdated when it came, and it is
    * about a large file. It changed no current file.
    */
   outdated(relaySeq: number): boolean;
@@ -76,9 +76,17 @@ export interface LargeFiles {
    * file that was never current here, such as the other one a question was
    * about, and name files that a version keeps only for merging.
    */
-  asApplied<Row extends Pick<SyncRelayLogRow, "relaySeq" | "opKind" | "payloadJson">>(
+  asApplied<
+    Row extends Pick<SyncRelayLogRow, "workspaceId" | "relaySeq" | "opKind" | "payloadJson">,
+  >(
     row: Row,
   ): Row;
+  /**
+   * The files that the `version.create` at `relaySeq` gave its version here. It
+   * can name files that the version has moved on from and keeps for merging. Each
+   * computer that has a large file can send it for the version, which takes it once.
+   */
+  takenSnapshots(workspaceId: string, relaySeq: number, op: Record<string, unknown>): unknown[];
   /**
    * Sorts the digests an operation names as file content. `large` ones are stored
    * in parts. `refused` ones the writer can't name: it can't read parts, or the file
@@ -101,6 +109,25 @@ const partLength = (file: FileParts, i: number): number =>
 export function createLargeFiles(storage: StorageContext, accepted: boolean): LargeFiles {
   const { db } = storage;
   const present = hasLargeFileTables(db);
+  // The version began with the file before, or with another one at its name, or
+  // had a change to it that counted. A delete always counts: it leaves the
+  // version without the file.
+  const known = present
+    ? db.prepare(`SELECT 1 FROM sync_relay_work_reference_snapshot_objects
+        WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3 AND relay_seq<?4
+      UNION ALL
+      SELECT 1 FROM sync_relay_work_reference_snapshot_objects
+        WHERE workspace_id=?1 AND version_id=?2 AND path=?5 AND relay_seq<?4
+      UNION ALL
+      SELECT 1 FROM sync_relay_object_moments m
+        WHERE m.workspace_id=?1 AND m.version_id=?2 AND m.object_id=?3 AND m.relay_seq<?4
+          AND (m.path IS NULL OR NOT EXISTS (
+            SELECT 1 FROM sync_relay_large_file_outdated_ops o WHERE o.relay_seq=m.relay_seq))
+      LIMIT 1`)
+    : null;
+  const tracked = present
+    ? db.prepare("SELECT 1 FROM sync_relay_large_file_objects WHERE workspace_id=? AND object_id=?")
+    : null;
   return {
     accepted,
     present,
@@ -231,10 +258,11 @@ export function createLargeFiles(storage: StorageContext, accepted: boolean): La
     },
     asApplied(row) {
       if (row.opKind === "version.create") {
-        if (!row.payloadJson.includes('"forkBaseOnly"')) return row;
+        if (!present && !row.payloadJson.includes('"forkBaseOnly"')) return row;
         const op = JSON.parse(row.payloadJson) as Record<string, unknown>;
         if (!Array.isArray(op.forkSnapshots)) return row;
-        const forkSnapshots = op.forkSnapshots.filter((file) => file?.forkBaseOnly !== true);
+        const forkSnapshots = this.takenSnapshots(row.workspaceId, row.relaySeq, op);
+        if (forkSnapshots.length === op.forkSnapshots.length) return row;
         return { ...row, payloadJson: JSON.stringify({ ...op, forkSnapshots }) };
       }
       const replaced = row.opKind === "moment.append" && this.replaced(row.relaySeq);
@@ -253,6 +281,20 @@ export function createLargeFiles(storage: StorageContext, accepted: boolean): La
       });
       return { ...row, payloadJson };
     },
+    takenSnapshots(workspaceId, relaySeq, op) {
+      const { versionId, forkSnapshots } = op;
+      const taken = new Set<string>();
+      return (Array.isArray(forkSnapshots) ? forkSnapshots : []).filter((file) => {
+        if (file?.forkBaseOnly === true) return false;
+        const id: unknown = file?.objectId;
+        if (typeof versionId !== "string" || typeof id !== "string") return true;
+        if (!this.wasLarge(workspaceId, id)) return true;
+        const path = typeof file.path === "string" ? file.path : "";
+        if (taken.has(id) || known?.get(workspaceId, versionId, id, relaySeq, path)) return false;
+        taken.add(id);
+        return true;
+      });
+    },
     named(workspaceId, sha256s, readsParts) {
       const large: string[] = [];
       const refused: string[] = [];
@@ -269,14 +311,7 @@ export function createLargeFiles(storage: StorageContext, accepted: boolean): La
       return { large, refused };
     },
     wasLarge(workspaceId, objectId) {
-      return (
-        present &&
-        db
-          .prepare(
-            "SELECT 1 FROM sync_relay_large_file_objects WHERE workspace_id=? AND object_id=?",
-          )
-          .get(workspaceId, objectId) !== undefined
-      );
+      return tracked?.get(workspaceId, objectId) !== undefined;
     },
     refuseOldReader(workspaceId) {
       if (

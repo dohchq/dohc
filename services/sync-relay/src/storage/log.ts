@@ -636,8 +636,8 @@ export function appendLogBatchInTransaction(
       op.opKind,
       op.payloadJson,
       Number(result.lastInsertRowid),
+      storage.largeFiles,
       replacesStoredFile,
-      (objectId) => storage.largeFiles.wasLarge(input.workspaceId, objectId),
     );
     if (did) recordLargeFileChangeInTransaction(storage.db, Number(result.lastInsertRowid), did);
     else if (op.opKind === "moment.append")
