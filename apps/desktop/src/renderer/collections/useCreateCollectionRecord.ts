@@ -1,10 +1,10 @@
 import { CreationPartialError, creationPartialNotice } from "@dohc/cli/creation";
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
-import { shouldRecheckShareAccess, withErrorWords } from "../../ipc/errorWords";
+import { isPathTaken, shouldRecheckShareAccess, withErrorWords } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
 import type { NewRecordOptions } from "../CollectionPage";
-import { nextPagePath, pageFileStem, pagePathTaken } from "../workbench/new-file-name";
+import { nextPagePath, pageFileStem } from "../workbench/new-file-name";
 
 export function documentCollectionFolder(path: string): string | null {
   if (!path.endsWith("/collection.yaml")) return null;
@@ -16,8 +16,6 @@ export function useCreateCollectionRecord(params: {
   workspaceId: string;
   files: readonly WorkspaceFileEntry[];
   folders?: readonly string[];
-  // The home's files are still being read, so `files` can't say which names are taken.
-  filesPending?: boolean;
   onOpenPath: (path: string) => void;
   onRefreshFiles?: () => unknown;
   report: (fallback: string, error: unknown, retry?: (() => void) | null) => void;
@@ -30,7 +28,6 @@ export function useCreateCollectionRecord(params: {
     workspaceId,
     files,
     folders,
-    filesPending = false,
     onOpenPath,
     onRefreshFiles,
     report,
@@ -86,9 +83,6 @@ export function useCreateCollectionRecord(params: {
         return path;
       };
       let reservedPath = reserve();
-      while (filesPending && (await pagePathTaken(workspaceId, reservedPath)))
-        reservedPath = reserve();
-      const name = reservedPath.slice(collectionPath ? collectionPath.length + 1 : 0, -3);
       let made = false;
       const moved = () => !mountedRef.current;
 
@@ -127,10 +121,15 @@ export function useCreateCollectionRecord(params: {
           result = await bridge().createCollectionRecord({
             workspaceId,
             collectionPath,
-            name,
+            name: reservedPath.slice(collectionPath ? collectionPath.length + 1 : 0, -3),
             recordId,
           });
         } catch (error) {
+          // A file or folder `files` doesn't have yet can hold the name.
+          if (recordId === undefined && !moved() && isPathTaken(error)) {
+            reservedPath = reserve();
+            return execute();
+          }
           const words = withErrorWords(could, error);
           try {
             if (!moved() && isShareView && shouldRecheckShareAccess(error)) {
@@ -213,7 +212,7 @@ export function useCreateCollectionRecord(params: {
         if (!made) pendingRecordPaths.current.delete(reservedPath);
       }
     },
-    [files, folders, filesPending, isShareView, onOpenPath, onRefreshFiles, report, workspaceId],
+    [files, folders, isShareView, onOpenPath, onRefreshFiles, report, workspaceId],
   );
 
   return create;

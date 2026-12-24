@@ -2,6 +2,7 @@
 import type { Card } from "@dohc/workspace-contracts/canvas";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { inkPath } from "../../canvasFolder";
 import type { WorkspaceActivityEvent, WorkspaceSummary } from "../../ipc/bridgeContract";
 import {
   broadcastWorkspaceActivity,
@@ -29,6 +30,8 @@ vi.hoisted(() => {
     IntersectionObserver: ObserverStub,
   });
 });
+
+vi.mock("./CanvasInkLayer", () => ({ CanvasInk: () => <div data-testid="drawing" /> }));
 
 Element.prototype.scrollIntoView = () => undefined;
 
@@ -207,9 +210,9 @@ async function openHome(
   await waitFor(() => expect(reads.layouts).toBeGreaterThanOrEqual(layouts.length));
   // The desk reconciles every canvas once after it opens.
   await settle();
-  const after = async (event: () => void) => {
+  const after = async (event: () => unknown) => {
     const before = { ...reads };
-    act(event);
+    await act(async () => void (await event()));
     await settle();
     return {
       layouts: reads.layouts - before.layouts,
@@ -221,6 +224,7 @@ async function openHome(
   };
   return {
     after,
+    layouts,
     reads,
     texts,
     known,
@@ -359,6 +363,39 @@ it("offers Draw once it knows whether the canvas has a drawing, without the home
   expect(draw().disabled).toBe(true);
   await home.after(found);
   expect(draw().disabled).toBe(false);
+});
+
+it("names a canvas that arrives just before the first read ends", async () => {
+  let release = () => {};
+  const walk = new Promise<void>((resolve) => (release = resolve));
+  const home = await openHome([], undefined, { walk });
+  const lone = newCanvas("Without a Room");
+  home.texts.set(`${canvasFolder(lone.id)}/canvas.dohc.json`, JSON.stringify(lone));
+  // The read ends while its reread still waits for more changes.
+  await home.after(async () => {
+    home.notifyRenderer({ workspaceId: HOME.workspaceId });
+    await vi.advanceTimersByTimeAsync(150);
+    release();
+  });
+  fireEvent.click(screen.getByRole("button", { name: "All canvases" }));
+  expect(screen.getByText(/^Can’t open 1 canvas\b/)).toBeTruthy();
+});
+
+it("keeps a drawing found after the first read passed it, until the next read ends", async () => {
+  let release = () => {};
+  const walk = new Promise<void>((resolve) => (release = resolve));
+  const home = await openHome([], undefined, { walk });
+  expect(screen.queryByTestId("drawing")).toBeNull();
+  for (const { id } of home.layouts) home.texts.set(inkPath(canvasFolder(id)), "{}");
+  await home.after(() => home.notifyRenderer({ workspaceId: HOME.workspaceId }));
+  expect(screen.getByTestId("drawing")).toBeTruthy();
+
+  let settle = () => {};
+  home.held.walk = new Promise<void>((resolve) => (settle = resolve));
+  expect(await home.after(release)).toMatchObject({ walks: 1 });
+  expect(screen.getByTestId("drawing")).toBeTruthy();
+  await home.after(settle);
+  expect(screen.getByTestId("drawing")).toBeTruthy();
 });
 
 it("rereads every layout and the listing after a sync pass that may have changed files", async () => {

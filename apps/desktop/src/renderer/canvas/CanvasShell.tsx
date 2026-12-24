@@ -977,7 +977,15 @@ function Desk({
   // Reading the whole home can take a while. A change during that first read
   // reads again once it ends, since restarting it for each change could keep
   // it from ever ending.
-  const firstRead = useRef({ running: filesPending, again: false });
+  const firstRead = useRef({
+    running: filesPending,
+    again: false,
+    // What it listed, when a change may have come too late for it.
+    overtaken: null as typeof listed,
+  });
+  // No read has yet listed everything: one is running, or owed.
+  const filesUnsettled =
+    filesPending || firstRead.current.again || listed === firstRead.current.overtaken;
   const { retry: readFiles } = existing;
   const [inkLooks, lookForInk] = useReducer((looks: number) => looks + 1, 0);
   const refresh = useCallback(async () => {
@@ -989,7 +997,7 @@ function Desk({
   useLayoutEffect(() => {
     if (canvasesListed.current || !listed) return;
     // The read that follows can name a canvas added during this one.
-    canvasesListed.current = !firstRead.current.again;
+    canvasesListed.current = !filesUnsettled;
     // The canvas being made has its marker before its Room.
     const making = inFlight.current ? creatingPlan.current?.id : undefined;
     addListed(listedCanvases(listed.files).filter((canvas) => canvas !== making));
@@ -999,6 +1007,8 @@ function Desk({
     first.running = filesPending && !existing.error;
     if (first.running || !first.again) return;
     first.again = false;
+    first.overtaken = listed;
+    lookForInk();
     void readFiles();
   }, [filesPending, existing.error]);
   useEffect(() => {
@@ -1409,7 +1419,11 @@ function Desk({
         reread(named.filter((p) => !shown.has(p)));
         if (paths) held.current.push(...named.filter((p) => shown.has(p)));
       }
-      if (!paths || e.pathSetChanged || paths.length) listing.schedule();
+      if (!paths || e.pathSetChanged || paths.length) {
+        // The first read can end before the scheduled one is due.
+        if (firstRead.current.running) firstRead.current.again = true;
+        listing.schedule();
+      }
       if (!paths || e.pathSetChanged || paths.some(changesLists)) setSourcesChanging(true);
       if (
         activityMovesSources(
@@ -2216,10 +2230,10 @@ function Desk({
     () => new Set(files.flatMap((f) => (f.kind === "file" ? [f.path] : []))),
     [files],
   );
-  // While the files are read, the canvas shown looks up its drawing by name.
+  // Until the files are settled, the canvas shown looks up its drawing by name.
   const inkFile = useWorkspaceQuery(session, {
-    key: "ink:" + (filesPending ? `${inkLooks}:${path}` : ""),
-    manual: !filesPending || !path,
+    key: "ink:" + (filesUnsettled ? `${inkLooks}:${path}` : ""),
+    manual: !filesUnsettled || !path,
     load: async () => ({
       path: path!,
       found: (await bridge().listWorkspaceFiles({ workspaceId, filePath: path! })).files.length > 0,
@@ -2229,7 +2243,7 @@ function Desk({
   if (inkFile.value) inkLooked.current.set(inkFile.value.path, inkFile.value.found);
   // Undefined until it is known whether the canvas has a drawing.
   const hasInk = (ink: string) =>
-    filePaths.has(ink) || (filesPending ? inkLooked.current.get(ink) : false);
+    filePaths.has(ink) || (filesUnsettled ? inkLooked.current.get(ink) : false);
   // Points an unavailable widget at the source chosen in its place, such as
   // a file renamed or moved outside dohc. The widget keeps its spot and view.
   async function pointWidgetAt(target: { canvas: string; card: string }, chosen: Source) {

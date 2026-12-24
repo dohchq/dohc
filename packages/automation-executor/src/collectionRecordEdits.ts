@@ -789,10 +789,11 @@ async function createRecordFile(
       throw readError;
     });
     if (committed && existing !== recordId) throw new AutomationCreationSkipped();
-    if (existing === undefined) throw error;
     if (existing === recordId) return requestedPath;
   }
-  throw new Error(`${requestedPath} already exists. Choose another record name.`);
+  throw Object.assign(new Error(`${requestedPath} already exists. Choose another record name.`), {
+    code: "EEXIST",
+  });
 }
 
 function isFileNotFound(error: unknown): boolean {

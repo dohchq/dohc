@@ -39,6 +39,48 @@ beforeEach(async () => {
 });
 
 describe("scoped file listings", () => {
+  it("answers a lookup while a walk's reads are all waiting", async () => {
+    for (let index = 0; index < 8; index += 1) {
+      await writeFile(join(root, `busy-${index}.md`), "# Busy\n");
+      await mkdir(join(root, `busy-${index}`));
+    }
+    let release = () => {};
+    const released = new Promise<void>((resolve) => (release = resolve));
+    let waiting = 0;
+    const holdBusy = (mocked: {
+      getMockImplementation(): unknown;
+      mockImplementation(fn: never): unknown;
+    }) => {
+      const read = mocked.getMockImplementation() as (...args: unknown[]) => Promise<unknown>;
+      mocked.mockImplementation((async (...args: unknown[]) => {
+        if (String(args[0]).includes("busy-")) {
+          waiting += 1;
+          await released;
+        }
+        return read(...args);
+      }) as never);
+    };
+    holdBusy(vi.mocked(open));
+    holdBusy(vi.mocked(readdir));
+    try {
+      const walk = listFiles(root);
+      await vi.waitFor(() => expect(waiting).toBe(16));
+      let found: unknown;
+      void listFiles(root, { paths: ["notes/deep/deeper/c.md"] }).then(
+        ({ files }) => (found = files),
+      );
+      await vi.waitFor(() =>
+        expect(found).toEqual([{ path: "notes/deep/deeper/c.md", kind: "file", icon: "🚀" }]),
+      );
+      release();
+      expect((await walk).files.length).toBeGreaterThan(8);
+    } finally {
+      release();
+      vi.mocked(open).mockReset();
+      vi.mocked(readdir).mockReset();
+    }
+  });
+
   it.each([
     { path: ".", recursive: true },
     { path: "notes", recursive: false },

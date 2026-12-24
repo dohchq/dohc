@@ -697,15 +697,20 @@ describe("createCollectionRecord", () => {
     const other = "---\nid: rec_aaaaaaaaaaaaaaaaaaaaaaaaaa\nstatus: done\n---\nNotes\n";
     await mkdir(join(root, "tasks"));
     await writeFile(join(root, "tasks", "two.md"), other);
+    await mkdir(join(root, "tasks", "folder.md"));
 
-    await expect(
-      createCollectionRecord(context, {
-        collectionPath: "tasks",
-        name: "two",
-        fields: { status: "open" },
-        author: AGENT,
-      }),
-    ).rejects.toThrow("tasks/two.md already exists. Choose another record name.");
+    for (const name of ["two", "folder"])
+      await expect(
+        createCollectionRecord(context, {
+          collectionPath: "tasks",
+          name,
+          fields: { status: "open" },
+          author: AGENT,
+        }),
+      ).rejects.toMatchObject({
+        code: "EEXIST",
+        message: `tasks/${name}.md already exists. Choose another record name.`,
+      });
     await expect(
       createCollectionRecord(context, {
         collectionPath: "tasks",

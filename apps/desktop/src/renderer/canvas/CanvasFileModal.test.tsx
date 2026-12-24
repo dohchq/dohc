@@ -217,20 +217,21 @@ describe("CanvasFileModal", () => {
   });
 
   it("numbers a new record past files that are there but not read yet", async () => {
-    const createCollectionRecord = vi.fn(async ({ name }: { name: string }) => ({
-      path: `tasks/${name}.md`,
-      recordId: name,
-      delivery: "local" as const,
-    }));
-    const there = ["tasks/Untitled.md", "tasks/Untitled 2.md"];
-    const listWorkspaceFiles = vi.fn(async ({ filePath }: { filePath: string }) => ({
-      files: there.includes(filePath) ? [{ path: filePath, kind: "file" }] : [],
-    }));
+    const there = new Set(["Untitled", "Untitled 2"]);
+    const createCollectionRecord = vi.fn(async ({ name }: { name: string }) => {
+      const path = `tasks/${name}.md`;
+      if (there.has(name))
+        throw new Error(
+          `Error invoking remote method 'desktop:create-collection-record': Error [EEXIST]: ${path} already exists. Choose another record name.`,
+        );
+      there.add(name);
+      return { path, recordId: name, delivery: "local" as const };
+    });
+    const report = vi.fn();
     vi.stubGlobal("dohcDesktop", {
       ...NO_COMMENTS,
       platform: "win32",
       createCollectionRecord,
-      listWorkspaceFiles,
     });
     render(
       <CanvasFileModal
@@ -241,7 +242,7 @@ describe("CanvasFileModal", () => {
         revision={0}
         versionEpoch={0}
         mountContentEpoch={0}
-        report={vi.fn()}
+        report={report}
         notice={vi.fn()}
         onOpenPath={vi.fn()}
         onClose={vi.fn()}
@@ -255,10 +256,8 @@ describe("CanvasFileModal", () => {
         mocks.onNewRecord?.("tasks", undefined, { open: false }),
       ]);
     });
-    expect(createCollectionRecord.mock.calls.map(([{ name }]) => name).sort()).toEqual([
-      "Untitled 3",
-      "Untitled 4",
-    ]);
+    expect([...there]).toEqual(["Untitled", "Untitled 2", "Untitled 3", "Untitled 4"]);
+    expect(report).not.toHaveBeenCalled();
   });
 
   it("avoids folder collisions and prunes pending record paths once listed", async () => {

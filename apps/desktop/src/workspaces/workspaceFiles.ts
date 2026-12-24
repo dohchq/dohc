@@ -314,12 +314,13 @@ export async function getWorkspaceListingMetadata(
   }
 }
 
-// Both queues are process-wide: overlapping forced listings still stay at a
+// The queues are process-wide: overlapping forced listings still stay at a
 // small, predictable IO width instead of multiplying the limit per request.
 // Directories and icons use separate lanes so a flat markdown-heavy directory
 // cannot put every descendant readdir behind thousands of icon reads.
 const LISTING_DIRECTORY_CONCURRENCY = 8;
 const LISTING_MARKDOWN_ICON_CONCURRENCY = 8;
+const LISTING_LOOKUP_CONCURRENCY = 8;
 
 export function createBoundedTaskQueue(concurrency: number) {
   let active = 0;
@@ -353,6 +354,8 @@ export function createBoundedTaskQueue(concurrency: number) {
 
 const runDirectoryRead = createBoundedTaskQueue(LISTING_DIRECTORY_CONCURRENCY);
 const runMarkdownIconRead = createBoundedTaskQueue(LISTING_MARKDOWN_ICON_CONCURRENCY);
+// A lookup names its files, so its reads don't wait behind those a walk has queued.
+const runLookupRead = createBoundedTaskQueue(LISTING_LOOKUP_CONCURRENCY);
 
 type ListingOptions = WorkspaceFileListingScope & {
   platform?: NodeJS.Platform;
@@ -376,6 +379,8 @@ async function readListing(
 ): Promise<{ files: WorkspaceFileEntry[]; folders: string[] }> {
   const platform = options.platform ?? process.platform;
   const targets = options.paths === undefined ? null : new Set(options.paths);
+  const readDirectory = targets ? runLookupRead : runDirectoryRead;
+  const readIcon = targets ? runLookupRead : runMarkdownIconRead;
   const targetDirectories =
     targets === null
       ? null
@@ -394,7 +399,7 @@ async function readListing(
   async function walk(dir: string, prefix: string): Promise<void> {
     let dirents: Dirent[];
     try {
-      dirents = await runDirectoryRead(() => readdir(dir, { withFileTypes: true }));
+      dirents = await readDirectory(() => readdir(dir, { withFileTypes: true }));
     } catch (error) {
       // A folder dohc may not read stays listed, empty: opening it says so,
       // and the rest of the workspace lists as usual.
@@ -431,7 +436,7 @@ async function readListing(
           if (iconSource) iconSources += 1;
           const cacheNewIcon = iconSources <= MAX_ICON_CACHE_ENTRIES;
           pending.push(
-            runMarkdownIconRead(() =>
+            readIcon(() =>
               getMarkdownListingMetadata(join(dir, dirent.name), iconSource, cacheNewIcon),
             ).then((metadata) => {
               if (!metadata) return;
