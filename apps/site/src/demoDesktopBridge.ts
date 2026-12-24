@@ -7,6 +7,7 @@ import type {
   SearchResultsEvent,
   SearchResultsEventEntry,
   WorkspaceActivityEvent,
+  WriteWorkspaceAssetPayload,
 } from "../../desktop/src/ipc/bridgeContract";
 import type { DesktopUserSettings } from "../../desktop/src/settings/userSettings";
 import { explorerMenuEntries } from "../../desktop/src/workspaces/explorerMenu";
@@ -115,6 +116,12 @@ function setAssetUrl(path: string, mediaType: string, bytes: ArrayBuffer): void 
   const previous = assetUrls.get(path);
   if (previous) URL.revokeObjectURL(previous);
   assetUrls.set(path, URL.createObjectURL(new Blob([bytes], { type: mediaType })));
+}
+
+async function readAssetBytes(path: string): Promise<ArrayBuffer> {
+  const url = assetUrls.get(path);
+  if (!url) throw new Error(`There is no file at ${path}.`);
+  return await (await fetch(url)).arrayBuffer();
 }
 
 async function persistAsset(asset: StoredDemoAsset): Promise<void> {
@@ -814,8 +821,11 @@ const demoBridge = {
   async pickImageFiles() {
     return { files: await pickBrowserImages() };
   },
-  async writeWorkspaceAsset(payload: { relativePath: string; bytes: Uint8Array }) {
-    const bytes = new Uint8Array(payload.bytes).buffer;
+  async writeWorkspaceAsset(payload: WriteWorkspaceAssetPayload) {
+    const bytes =
+      "copyOf" in payload
+        ? await readAssetBytes(payload.copyOf)
+        : new Uint8Array(payload.bytes).buffer;
     const mediaType = mediaTypeForPath(payload.relativePath);
     await persistAssetMutation(() =>
       persistAsset({ path: payload.relativePath, mediaType, bytes }),
