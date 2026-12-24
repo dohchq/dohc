@@ -579,6 +579,27 @@ describe("relaySyncEngine", () => {
       await sync.stop();
     });
 
+    it("does not send again for a catch-up that was waiting while the upload failed", async () => {
+      const sync = engine({ capture: capture() });
+      const sent = pushMock.getMockImplementation()!;
+      await sync.start();
+      pushMock.mockClear();
+      pushMock.mockRejectedValue(timedOut());
+      const failing = sync.retryNow({ countsAsAttempt: true });
+      const { signal } = new AbortController();
+      await Promise.all([failing, sync.catchUp({ signal })]);
+      expect(pushMock).toHaveBeenCalledOnce();
+      expect(sync.snapshot().syncFailure).toMatchObject({ attempts: 1 });
+
+      // One that waited for the pass that recovered runs.
+      pushMock.mockClear();
+      pushMock.mockImplementation(sent);
+      await Promise.all([sync.retryNow({ countsAsAttempt: true }), sync.catchUp({ signal })]);
+      expect(pushMock).toHaveBeenCalledTimes(2);
+      expect(sync.snapshot().syncFailure).toBeNull();
+      await sync.stop();
+    });
+
     it("reports a claim that failed, and does not download without one", async () => {
       const sync = engine({ capture: capture() });
       await sync.start();
@@ -1064,6 +1085,7 @@ describe("relaySyncEngine", () => {
       await sync.start();
       await vi.advanceTimersByTimeAsync(0);
       pushMock.mockRejectedValue(new Error("fetch failed"));
+      pullMock.mockRejectedValue(new Error("fetch failed"));
       await sync.retryNow({ countsAsAttempt: true });
       const attempts = sync.snapshot().syncFailure!.attempts;
       const pushes = pushMock.mock.calls.length;
@@ -1307,6 +1329,22 @@ describe("relaySyncEngine", () => {
         expect(sync.snapshot().syncFailure).not.toBeNull();
         expect(waits.sinces()).toHaveLength(reads + 1);
       }
+      await sync.stop();
+    });
+
+    it("checks a held wait after a reconnect although an upload still fails", async () => {
+      const waits = relayWaits();
+      const sync = engine({ capture: capture(), waitForChange: waits.wait });
+      await sync.start();
+      await vi.advanceTimersByTimeAsync(0);
+      pushMock.mockRejectedValue(new Error("sync.push deadline elapsed"));
+      await sync.retryNow({ countsAsAttempt: true });
+      await vi.advanceTimersByTimeAsync(0);
+      const reads = waits.sinces().length;
+      await sync.reconnect();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sync.snapshot().syncFailure).not.toBeNull();
+      expect(waits.sinces()).toHaveLength(reads + 1);
       await sync.stop();
     });
 

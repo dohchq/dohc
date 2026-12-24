@@ -893,6 +893,9 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     const result = chain.then(async () => {
       try {
         if (stopped || (claimRefusal && !retry?.countsAsAttempt) || guard?.signal.aborted) return;
+        // Checked when its turn comes: the pass it waited for may have failed,
+        // and running now would repeat a failing upload ahead of its backoff.
+        if (guard && syncFailure) return;
         const retryClaim = claimRefusal !== null && retry?.countsAsAttempt === true;
         if (retry?.countsAsAttempt) claimRefusal = null;
         // A retry someone asked for keeps the automatic pass it displaces, in
@@ -1007,7 +1010,8 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
       // cursor moved. A held read it left alone may sit on a dead connection.
       const held = watch?.reading();
       await retryNow({ countsAsAttempt: false });
-      if (!syncFailure && held !== undefined && watch?.reading() === held) watch.probe();
+      const receives = !syncFailure || onlyUploadFailed;
+      if (receives && held !== undefined && watch?.reading() === held) watch.probe();
     },
 
     async pushRecorded() {
