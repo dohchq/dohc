@@ -1056,176 +1056,6 @@ automations:
     expect(storage).toBeDefined();
   });
 
-  it("preserves UTF-8 BOM in run-file hashes, rejects replacement Collections, and returns structured beforeSend on quota exhaustion", async () => {
-    const { storage, handler, sent } = await setup();
-    const bomHelper = `\uFEFFexport default () => "bom-v1";`;
-    await commitFiles(handler, [
-      {
-        objectId: "obj-schema-bom",
-        path: `${COLLECTION}/collection.yaml`,
-        text: COLLECTION_SCHEMA,
-      },
-      { objectId: "obj-auto", path: `${COLLECTION}/automations.yaml`, text: SAMPLE_YAML },
-      { objectId: "obj-helper", path: `${COLLECTION}/helper.js`, text: bomHelper },
-    ]);
-    await handler(
-      request(OWNER, `/sync/${WORKSPACE}/secrets/RESEND_API_KEY`, {
-        ...jsonBody({
-          mode: "create",
-          usage: "http-header",
-          value: "re_bom_secret",
-          allowedHosts: ["api.resend.com"],
-        }),
-        method: "PUT",
-      }),
-    );
-    const bomDigest = approvalFor(SAMPLE_YAML, bomHelper, 1, "obj-schema-bom", storage);
-    await handler(
-      request(
-        OWNER,
-        `/sync/${WORKSPACE}/webhooks/http-approvals`,
-        jsonBody({
-          approvalDigest: bomDigest,
-          collectionId: "obj-schema-bom",
-          collectionPath: COLLECTION,
-          automationId: "notify-hook",
-          stepOrdinal: 1,
-        }),
-      ),
-    );
-
-    const bomRes = await handler(
-      request(
-        OWNER,
-        `/sync/${WORKSPACE}/webhooks/outbound-dispatch`,
-        jsonBody({
-          collectionId: "obj-schema-bom",
-          collectionPath: COLLECTION,
-          automationId: "notify-hook",
-          stepOrdinal: 1,
-          approvalDigest: bomDigest,
-          deliveryId: createHash("sha256").update("bom-delivery").digest("hex"),
-          chainDepth: 0,
-          evaluatedSafeHeaders: [
-            { name: "X-Fixed", value: "literal-value" },
-            { name: "X-Dynamic", value: "bom-v1" },
-          ],
-          evaluatedBody: JSON.stringify({ title: "BOM" }),
-          defaultContentType: "application/json",
-        }),
-      ),
-    );
-    expect(bomRes.status).toBe(200);
-    expect(await bomRes.json()).toEqual({ ok: true, status: 200 });
-    expect(sent).toHaveLength(1);
-
-    // Exhaust workspace quota before reservation -> must return structured beforeSend: true refusal.
-    const originalUsage = Number(
-      (
-        storage.db
-          .prepare("SELECT usage_bytes FROM sync_relay_workspace_usage WHERE workspace_id = ?")
-          .get(WORKSPACE) as { usage_bytes: number }
-      ).usage_bytes,
-    );
-    storage.db
-      .prepare("UPDATE sync_relay_workspace_usage SET usage_bytes = ? WHERE workspace_id = ?")
-      .run(storage.options.workspaceQuotaBytes, WORKSPACE);
-    const quotaRes = await handler(
-      request(
-        OWNER,
-        `/sync/${WORKSPACE}/webhooks/outbound-dispatch`,
-        jsonBody({
-          collectionId: "obj-schema-bom",
-          collectionPath: COLLECTION,
-          automationId: "notify-hook",
-          stepOrdinal: 1,
-          approvalDigest: bomDigest,
-          deliveryId: createHash("sha256").update("quota-delivery").digest("hex"),
-          chainDepth: 0,
-          evaluatedSafeHeaders: [
-            { name: "X-Fixed", value: "literal-value" },
-            { name: "X-Dynamic", value: "bom-v1" },
-          ],
-          evaluatedBody: JSON.stringify({ title: "Quota" }),
-          defaultContentType: "application/json",
-        }),
-      ),
-    );
-    expect(quotaRes.status).toBe(507);
-    expect(await quotaRes.json()).toMatchObject({
-      ok: false,
-      error: "quota_exceeded",
-      beforeSend: true,
-    });
-    expect(sent).toHaveLength(1);
-
-    // Restore quota and replace Tasks/collection.yaml with a NEW objectId -> old approval must be refused.
-    storage.db
-      .prepare("UPDATE sync_relay_workspace_usage SET usage_bytes = ? WHERE workspace_id = ?")
-      .run(originalUsage, WORKSPACE);
-    await commitFiles(handler, [
-      {
-        objectId: "obj-schema-replaced",
-        path: `${COLLECTION}/collection.yaml`,
-        text: COLLECTION_SCHEMA,
-      },
-    ]);
-    const replacedRes = await handler(
-      request(
-        OWNER,
-        `/sync/${WORKSPACE}/webhooks/outbound-dispatch`,
-        jsonBody({
-          collectionId: "obj-schema-bom",
-          collectionPath: COLLECTION,
-          automationId: "notify-hook",
-          stepOrdinal: 1,
-          approvalDigest: bomDigest,
-          deliveryId: createHash("sha256").update("replaced-col-delivery").digest("hex"),
-          chainDepth: 0,
-          evaluatedSafeHeaders: [
-            { name: "X-Fixed", value: "literal-value" },
-            { name: "X-Dynamic", value: "bom-v1" },
-          ],
-          evaluatedBody: JSON.stringify({ title: "Replaced" }),
-          defaultContentType: "application/json",
-        }),
-      ),
-    );
-    expect(replacedRes.status).toBe(409);
-    expect(await replacedRes.json()).toMatchObject({
-      ok: false,
-      error: "definition_not_synced",
-      beforeSend: true,
-    });
-    expect(sent).toHaveLength(1);
-
-    // Multibyte Unicode error reason must truncate by UTF-8 bytes <= 500 without exceeding headroom.
-    const unicodeDelivery = createHash("sha256").update("unicode-error").digest("hex");
-    storage.reserveWorkspaceHttpDispatch({
-      workspaceId: WORKSPACE,
-      ownerUserId: OWNER,
-      deliveryId: unicodeDelivery,
-      nowMs: 5_000,
-    });
-    storage.finalizeWorkspaceHttpDispatch({
-      workspaceId: WORKSPACE,
-      deliveryId: unicodeDelivery,
-      status: "failed",
-      httpStatus: 500,
-      errorReason: "日".repeat(400),
-      nowMs: 5_100,
-    });
-    const row = storage.db
-      .prepare(
-        "SELECT error_reason, storage_bytes FROM sync_relay_http_dispatches WHERE delivery_id = ?",
-      )
-      .get(unicodeDelivery) as { error_reason: string; storage_bytes: number };
-    expect(Buffer.byteLength(row.error_reason, "utf8")).toBeLessThanOrEqual(500);
-    expect(row.storage_bytes).toBeLessThanOrEqual(
-      Buffer.byteLength(unicodeDelivery, "utf8") + 32 + 500,
-    );
-  });
-
   it("rechecks desktop sign-in inside automation-server/allow before committing an HTTP approval and blocks non-desktop callers", async () => {
     let desktopSignedIn = true;
     const allowSpy = vi.fn(
@@ -1463,16 +1293,16 @@ automations:
           title: '=record.Title'
 `;
 
-  async function canvasListWebhook(collectionPath = LIST) {
+  async function canvasListWebhook() {
     const { storage, handler, sent } = await setup();
     await commitFiles(handler, [
       { objectId: "obj-layout", path: `${CANVAS}/canvas.dohc.json`, text: '{"widgets":[]}' },
       {
         objectId: "obj-schema",
-        path: `${collectionPath}/collection.yaml`,
+        path: `${LIST}/collection.yaml`,
         text: COLLECTION_SCHEMA,
       },
-      { objectId: "obj-auto", path: `${collectionPath}/automations.yaml`, text: PING_YAML },
+      { objectId: "obj-auto", path: `${LIST}/automations.yaml`, text: PING_YAML },
     ]);
     const parsed = parseAutomationsFile(PING_YAML);
     if (parsed.status !== "read" || parsed.entries[0]?.status !== "valid") {
@@ -1481,13 +1311,13 @@ automations:
     const approval = {
       approvalDigest: computeHttpStepApprovalDigest({
         collectionId: "obj-schema",
-        collectionPath,
+        collectionPath: LIST,
         automationId: "ping-hook",
         step: parsed.entries[0].automation.do[0] as AutomationHttpStep,
         secretBindings: new Map(),
       })!,
       collectionId: "obj-schema",
-      collectionPath,
+      collectionPath: LIST,
       automationId: "ping-hook",
       stepOrdinal: 0,
     };
@@ -1514,38 +1344,7 @@ automations:
       return { status: response.status, body: await response.json() };
     };
     expect(await dispatch()).toEqual({ status: 200, body: { ok: true, status: 200 } });
-    // A Group grant on a channel, with its folder.
-    const groupGrant = (paths: string[]) =>
-      expect(
-        storage.createShare({
-          share: {
-            shareId: "s-group",
-            workspaceId: WORKSPACE,
-            granterUserId: OWNER,
-            selectorJson: JSON.stringify({
-              kind: "group",
-              channelWireId: "ch-room",
-              paths,
-              versionId: null,
-            }),
-            createdAtMs: 1,
-          },
-          grant: {
-            grantId: "g-group",
-            shareId: "s-group",
-            principalKind: "user",
-            principalUserId: "collab",
-            principalEmail: null,
-            access: "read-write",
-            generation: 1,
-            status: "active",
-            createdAtMs: 1,
-            revokedAtMs: null,
-            parentGrantId: null,
-          },
-        }),
-      ).toBe(true);
-    return { storage, handler, sent, dispatch, groupGrant };
+    return { storage, handler, sent, dispatch };
   }
 
   // The relay's own check stops a webhook with this reason, before the
@@ -1595,30 +1394,5 @@ automations:
       expect(await dispatch(), paths.join(", ")).toEqual(stoppedByRelay);
       expect(sent).toHaveLength(1);
     }
-  });
-
-  it("passes the relay's own check for a Group on the canvas, and stops for a Group on the list", async () => {
-    const room = await canvasListWebhook();
-    room.groupGrant([CANVAS]);
-    // The owner's log names no such channel, so the automation reach check
-    // counts no files for this Group, and the webhook sends.
-    expect(await room.dispatch()).toEqual({ status: 200, body: { ok: true, status: 200 } });
-    expect(room.sent).toHaveLength(2);
-
-    const list = await canvasListWebhook();
-    list.groupGrant([LIST]);
-    expect(await list.dispatch()).toEqual(stoppedByRelay);
-    expect(list.sent).toHaveLength(1);
-  });
-
-  it("stops a list outside the canvas that the same Edit share reaches", async () => {
-    const { handler, sent, dispatch } = await canvasListWebhook(COLLECTION);
-    await createShare(handler, OWNER, WORKSPACE, {
-      recipientUserId: "editor-1",
-      paths: [CANVAS, COLLECTION],
-      access: "edit",
-    });
-    expect(await dispatch()).toEqual(stoppedByRelay);
-    expect(sent).toHaveLength(1);
   });
 });

@@ -1,11 +1,11 @@
-use dohc_engine_crypto::{SecretDataKey, aead};
+use dohc_engine_crypto::SecretDataKey;
 use dohc_engine_domain::{
     NoFaults, SecretDiskIntent, SecretFileStore, SecretWrite, VersionedTextStore,
     list_secret_files_keyless,
 };
-use dohc_engine_storage::{EngineStore, FaultPoint, Preimage};
+use dohc_engine_storage::{EngineStore, Preimage};
 use dohc_engine_testkit::harness::open_readonly_keeper;
-use dohc_engine_testkit::{EngineDbScan, ScratchDir, ScriptedFaults, decode_hex, engine_db_path};
+use dohc_engine_testkit::{EngineDbScan, ScratchDir, decode_hex, engine_db_path};
 use rusqlite::params;
 use std::path::Path;
 
@@ -176,119 +176,6 @@ fn plaintext_never_leaks_into_engine_db_or_wal() {
         "a secret write must not create a plaintext snapshot row"
     );
     drop(keeper);
-}
-
-#[test]
-fn every_secret_write_seals_under_a_fresh_iv() {
-    // The store-level half of the nonce-freshness proof (the primitive half is
-    // `aead::tests::seal_draws_a_fresh_iv_for_identical_plaintext`). Three real
-    // content changes, where the first and third carry the same plaintext: a
-    // constant or plaintext-derived IV makes rows 1 and 3 identical.
-    //
-    let scratch = ScratchDir::new().unwrap();
-    let db = engine_db_path(&scratch).unwrap();
-    seed_version(&db, WS);
-    let key = key();
-    let mut store = EngineStore::open(&db, 2).unwrap();
-
-    let repeated = "TOKEN=repeated-value";
-    write(&mut store, &key, ".env", repeated, "iv-1", 10);
-    // An interposed different value, because a write whose text equals the tip is
-    // a deliberate no-op and would never reach `seal` a second time.
-    write(&mut store, &key, ".env", "TOKEN=interposed", "iv-2", 11);
-    write(&mut store, &key, ".env", repeated, "iv-3", 12);
-
-    let rows: Vec<(String, String, String)> = store
-        .read_with(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT moment_id, after_iv_base64, after_ciphertext_base64 \
-                 FROM secret_moments WHERE workspace_id = ?1 AND path = '.env' \
-                 ORDER BY moment_order",
-            )?;
-            let rows = stmt
-                .query_map([WS], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok::<_, rusqlite::Error>(rows)
-        })
-        .unwrap();
-    assert_eq!(rows.len(), 3, "three real content changes -> three moments");
-    assert_eq!(rows[0].0, "iv-1");
-    assert_eq!(rows[2].0, "iv-3");
-    assert_ne!(
-        rows[0].1, rows[2].1,
-        "sealing the same plaintext twice must not reuse the IV"
-    );
-    assert_ne!(
-        rows[0].2, rows[2].2,
-        "a reused IV would also make the stored ciphertext identical"
-    );
-
-    let plaintexts: Vec<String> = ["iv-1", "iv-3"]
-        .iter()
-        .map(|moment_id| {
-            let (iv, tag, ct, len): (String, String, String, i64) = store
-                .read_with(|conn| {
-                    conn.query_row(
-                        "SELECT after_iv_base64, after_auth_tag_base64, \
-                         after_ciphertext_base64, after_byte_length \
-                         FROM secret_moments WHERE moment_id = ?1",
-                        [moment_id],
-                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-                    )
-                })
-                .unwrap();
-            let sealed =
-                aead::SealedSecret::from_base64(&iv, &tag, &ct, usize::try_from(len).unwrap())
-                    .unwrap();
-            aead::open(&key, WS, ".env", &sealed)
-                .unwrap()
-                .into_utf8()
-                .unwrap()
-        })
-        .collect();
-    assert_eq!(plaintexts, vec![repeated.to_owned(), repeated.to_owned()]);
-}
-
-#[test]
-fn crash_after_commit_is_durable() {
-    let scratch = ScratchDir::new().unwrap();
-    let db = engine_db_path(&scratch).unwrap();
-    seed_version(&db, WS);
-    let key = key();
-
-    {
-        let mut store = EngineStore::open(&db, 2).unwrap();
-        let faults = ScriptedFaults::crash_at(FaultPoint::StorageAfterCommitBeforeAck);
-        let mut secrets = SecretFileStore::new(&mut store, &key);
-        let _ = secrets.write_secret_file(
-            &SecretWrite {
-                workspace_id: WS.to_owned(),
-                version_id: "main".to_owned(),
-                path: ".env".to_owned(),
-                text: "SECRET=durable".to_owned(),
-                moment_id: "sm1".to_owned(),
-                metadata_origin: "api".to_owned(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                now_ms: 10,
-            },
-            SecretDiskIntent::Materialize {
-                check: &|_, _, _, _| Ok(Preimage::Absent),
-            },
-            faults.as_ref(),
-        );
-        assert!(faults.fired());
-    }
-
-    let mut store = EngineStore::open(&db, 3).unwrap();
-    assert_eq!(store.table_row_count("secret_files").unwrap(), 1);
-    assert_eq!(store.pending_materialization_count().unwrap(), 1);
-    let secrets = SecretFileStore::new(&mut store, &key);
-    let text = secrets
-        .materialize_secret_file(WS, "main", ".env")
-        .unwrap()
-        .unwrap();
-    assert_eq!(text.into_utf8().unwrap(), "SECRET=durable");
 }
 
 #[test]

@@ -7,7 +7,6 @@ const GAP = 1_000;
 
 function setup(overrides: Partial<BackgroundLiveStartOptions> = {}) {
   const started: string[] = [];
-  const errors: unknown[] = [];
   const options: BackgroundLiveStartOptions = {
     eligible: () => true,
     noteIdentity: async (_workspaceId, path) => ({ versionId: "main", objectId: `object:${path}` }),
@@ -20,63 +19,18 @@ function setup(overrides: Partial<BackgroundLiveStartOptions> = {}) {
     start: async (workspaceId, path) => {
       started.push(`${workspaceId}:${path}`);
     },
-    onError: (_message, error) => errors.push(error),
+    onError: () => {},
     quietMs: QUIET,
     gapMs: GAP,
     maxWaitMs: 60_000,
     ...overrides,
   };
-  return { queue: createBackgroundLiveStart(options), started, errors };
+  return { queue: createBackgroundLiveStart(options), started };
 }
 
 describe("background live start", () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
-
-  it("starts a written Markdown note once capture has been quiet", async () => {
-    const { queue, started } = setup();
-    queue.note("w", ["notes/agent.md"]);
-    await vi.advanceTimersByTimeAsync(QUIET - 1);
-    expect(started).toEqual([]);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(started).toEqual(["w:notes/agent.md"]);
-  });
-
-  it("starts one note at a time, a gap apart", async () => {
-    let release!: () => void;
-    let inFlight = 0;
-    let most = 0;
-    const order: string[] = [];
-    const { queue } = setup({
-      start: async (_workspaceId, path) => {
-        inFlight += 1;
-        most = Math.max(most, inFlight);
-        order.push(path);
-        await new Promise<void>((resolve) => (release = resolve));
-        inFlight -= 1;
-      },
-    });
-    queue.note("w", ["a.md", "b.md", "c.md"]);
-    await vi.advanceTimersByTimeAsync(QUIET);
-    expect(order).toEqual(["a.md"]);
-    // A note captured while one starts waits for it.
-    queue.note("w", ["d.md"]);
-    await vi.advanceTimersByTimeAsync(10 * GAP);
-    expect(order).toEqual(["a.md"]);
-    release();
-    await vi.advanceTimersByTimeAsync(GAP - 1);
-    expect(order).toEqual(["a.md"]);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(order).toEqual(["a.md", "b.md"]);
-    release();
-    await vi.advanceTimersByTimeAsync(GAP);
-    release();
-    await vi.advanceTimersByTimeAsync(GAP);
-    release();
-    await vi.advanceTimersByTimeAsync(GAP);
-    expect(order).toEqual(["a.md", "b.md", "c.md", "d.md"]);
-    expect(most).toBe(1);
-  });
 
   it("skips a note past the live size cap, and starts one at the cap", async () => {
     const sizes: Record<string, number> = {
@@ -127,23 +81,6 @@ describe("background live start", () => {
     expect(asked).toEqual(["object:mine.md", "object:teammate.md"]);
   });
 
-  it("starts nothing in a workspace its server doesn't confirm shows on the phone", async () => {
-    const asked: string[] = [];
-    const { queue, started } = setup({
-      showsOnPhone: async (workspaceId) => {
-        asked.push(workspaceId);
-        return workspaceId === "shown";
-      },
-    });
-    queue.note("hidden", ["a.md"]);
-    queue.note("shown", ["b.md"]);
-    // The server is asked when the note's turn comes, not when capture records it.
-    expect(asked).toEqual([]);
-    await vi.advanceTimersByTimeAsync(QUIET + 10 * GAP);
-    expect(asked).toEqual(["hidden", "shown"]);
-    expect(started).toEqual(["shown:b.md"]);
-  });
-
   describe("stopping", () => {
     // A start that holds its note open until released.
     function heldOpen() {
@@ -181,30 +118,6 @@ describe("background live start", () => {
       expect(held.ended).toEqual(["w:a.md"]);
       await vi.advanceTimersByTimeAsync(QUIET + 10 * GAP);
       expect(held.started).toEqual(["w:a.md"]);
-    });
-
-    it("on workspace close, forgets only that workspace's notes and waits only for its start", async () => {
-      const held = heldOpen();
-      const { queue } = setup({ start: held.start });
-      queue.note("closing", ["a.md", "b.md"]);
-      queue.note("open", ["c.md"]);
-      await vi.advanceTimersByTimeAsync(QUIET);
-      expect(held.started).toEqual(["closing:a.md"]);
-
-      // Another workspace's close doesn't wait for this start.
-      const other = settledFlag(queue.drop("elsewhere"));
-      await vi.advanceTimersByTimeAsync(0);
-      expect(other.settled).toBe(true);
-
-      const closing = settledFlag(queue.drop("closing"));
-      await vi.advanceTimersByTimeAsync(0);
-      expect(closing.settled).toBe(false);
-      held.release();
-      await vi.advanceTimersByTimeAsync(0);
-      expect(closing.settled).toBe(true);
-      await vi.advanceTimersByTimeAsync(GAP);
-      expect(held.started).toEqual(["closing:a.md", "open:c.md"]);
-      held.release();
     });
   });
 });

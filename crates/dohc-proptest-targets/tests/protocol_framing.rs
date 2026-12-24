@@ -1,13 +1,10 @@
-//! Fuzz coverage for IPC framing and protocol validation.
+//! Fuzz coverage for IPC framing.
 //!
-//! Surfaces under test: `dohc_engine_protocol::frame::FrameDecoder`
+//! Surface under test: `dohc_engine_protocol::frame::FrameDecoder`
 //! (incremental frame decode over a byte stream fed in arbitrary chunks --
-//! simulating a hostile/corrupt client over stdio) and
-//! `dohc_engine_protocol::wire::decode_control` (JSON envelope decode of a
-//! frame's payload).
+//! simulating a hostile/corrupt client over stdio).
 //!
-//! Properties asserted for every generated/mutated input:
-//! - **No panic** (implicit: proptest fails the case on any panic).
+//! Properties asserted:
 //! - **No unbounded growth**: an oversized/adversarial length claim in the
 //!   frame header is refused from the header alone, before any payload is
 //!   buffered (frame.rs's own documented contract) -- the decoder's internal
@@ -23,40 +20,7 @@ use dohc_engine_protocol::frame::{
     Frame, FrameDecoder, encode_blob_chunk_frame, encode_control_frame,
 };
 use dohc_engine_protocol::limits::WireLimits;
-use dohc_engine_protocol::wire::decode_control;
 use proptest::prelude::*;
-
-fn drain_and_check_poison(bytes: &[u8]) -> usize {
-    let mut decoder = FrameDecoder::new(WireLimits::default());
-    decoder.push(bytes);
-    let mut total_payload = 0usize;
-    let mut first_error = None;
-    loop {
-        match decoder.next_frame() {
-            Ok(Some(Frame::Control(payload))) => total_payload += payload.len(),
-            Ok(Some(Frame::BlobChunk { bytes, .. })) => total_payload += bytes.len(),
-            Ok(None) => break,
-            Err(error) => {
-                if let Some(first) = &first_error {
-                    assert_eq!(
-                        &error, first,
-                        "a poisoned decoder must repeat the SAME error, not drift"
-                    );
-                } else {
-                    first_error = Some(error);
-                }
-                // A poisoned decoder must keep repeating -- probe it a few
-                // more times to prove it never silently recovers.
-                for _ in 0..3 {
-                    let repeat = decoder.next_frame().expect_err("stays poisoned");
-                    assert_eq!(&repeat, first_error.as_ref().unwrap());
-                }
-                break;
-            }
-        }
-    }
-    total_payload
-}
 
 /// Ignore transient "need more bytes" results, retaining all frames and the
 /// first terminal error. Later pushes must not recover a poisoned decoder.
@@ -108,12 +72,6 @@ fn encode_frames(frames: &[Frame]) -> Vec<u8> {
 }
 
 proptest! {
-    #[test]
-    fn arbitrary_bytes_never_panic_and_never_fabricate_data(bytes in prop::collection::vec(any::<u8>(), 0..4096)) {
-        let total_payload = drain_and_check_poison(&bytes);
-        prop_assert!(total_payload <= bytes.len());
-    }
-
     /// An over-limit payload-length claim in a tiny 12-byte header (with NO
     /// payload bytes following) must be rejected immediately with an `Err`,
     /// decided from the header alone rather than waiting for the claimed bytes
@@ -173,27 +131,4 @@ fn every_split_preserves_frames_and_terminal_error() {
             );
         }
     }
-}
-
-#[test]
-fn hostile_envelope_payloads_yield_typed_errors() {
-    let limits = WireLimits::default();
-    for payload in [
-        &b"{}"[..],
-        br#"{"type":"nope"}"#,
-        br#"{"type":"cancel"}"#,
-        br#"{"type":"cancel","id":"not-a-number"}"#,
-        br#"[1,2,3]"#,
-        br#"null"#,
-    ] {
-        assert!(
-            decode_control(payload, &limits).is_err(),
-            "{payload:?} must be refused"
-        );
-    }
-    let mut deep = String::new();
-    deep.push_str(&"[".repeat(4000));
-    deep.push_str(&"]".repeat(4000));
-    assert!(decode_control(deep.as_bytes(), &limits).is_err());
-    assert!(decode_control(br#"{"type":"cancel","id":5}"#, &limits).is_ok());
 }

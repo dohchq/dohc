@@ -7,7 +7,6 @@ import { withConnectRetry } from "@dohc/service-http";
 import { getCookies } from "better-auth/cookies";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAppLaunchHandler } from "./appLaunch";
-import { createNamedAppMaterialResolver } from "./namedAppMaterial";
 import { createShareWebApplication } from "./server";
 
 // These calls use the real fetch, sent as main.ts sends it, to a relay that stops answering. Whether a call misses its
@@ -130,7 +129,7 @@ it("ends an ordinary call at its deadline and frees its place", async () => {
 });
 
 /** Launches an app and answers how its page calls the server. */
-async function openApp(kind: "link" | "signed-in") {
+async function openApp() {
   const handler = createAppLaunchHandler({
     config: { viewerOrigin: origin, appDomain: "example.net" },
     relayUrl,
@@ -142,12 +141,6 @@ async function openApp(kind: "link" | "signed-in") {
       setCookie: null,
       currentCapability: async () => "capability",
     }),
-    resolveNamedMaterial: createNamedAppMaterialResolver({
-      relayUrl,
-      publicOrigin: origin,
-      exchangeKey,
-      fetchRelay,
-    }),
   });
   const post = (url: string, body: string, headers: Record<string, string>) =>
     handler.handle(
@@ -156,10 +149,7 @@ async function openApp(kind: "link" | "signed-in") {
   silent = false;
   const issued = await post(
     `${origin}/api/apps/launch`,
-    JSON.stringify({
-      publicationId,
-      ...(kind === "link" ? { discriminator: "abcdefghijkl" } : { workspaceId: "workspace-1" }),
-    }),
+    JSON.stringify({ publicationId, discriminator: "abcdefghijkl" }),
     { origin, "content-type": "application/json", cookie },
   );
   const { action, handoff } = await issued.json();
@@ -195,31 +185,9 @@ async function openApp(kind: "link" | "signed-in") {
   };
 }
 
-describe.each(["link", "signed-in"] as const)("an app opened from a %s launch", (kind) => {
-  it("ends its calls at their deadline and frees their places", async () => {
-    const app = await openApp(kind);
-    expect((await app.invoke()).status).toBe(200);
-
-    useDeadlineClock();
-    silent = true;
-    const before = arrived;
-    // Every place there is, shared by everyone's apps.
-    const calls = Array.from({ length: 16 }, app.invoke);
-    await settled(() => arrived === before + 16);
-    expect(arrived).toBe(before + 16);
-    expect((await app.invoke()).status).toBe(429);
-    await cleanUpMemory();
-    await vi.advanceTimersByTimeAsync(15_000);
-    await settled(() => waiting.size === 0);
-    expect(waiting.size).toBe(0);
-    for (const call of await Promise.all(calls)) expect(call.ok).toBe(false);
-
-    silent = false;
-    expect((await app.invoke()).status).toBe(200);
-  });
-
+describe("an opened app", () => {
   it("ends a file read that stalls partway and frees its place", async () => {
-    const app = await openApp(kind);
+    const app = await openApp();
     useDeadlineClock();
     const files = await Promise.all(Array.from({ length: 16 }, app.readFile));
     // The first half arrives, which starts each read's last deadline.

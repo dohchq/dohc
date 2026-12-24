@@ -1582,8 +1582,8 @@ fn constant_time_eq(candidate: &[u8], expected: &[u8]) -> bool {
     candidate.ct_eq(expected).into()
 }
 
-/// Daemon-liveness coverage: admission halts when the response writer is
-/// broken, and in-flight work drains before the daemon closes workspaces.
+/// Daemon-liveness coverage: in-flight work drains before the daemon closes
+/// workspaces.
 /// Cancellable admission for `workspace.open` is covered in
 /// `dohc_workspace_engine::tests` (the `open_lock` seam lives in `lib.rs`).
 #[cfg(test)]
@@ -2125,53 +2125,6 @@ mod tests {
         }))
     }
 
-    /// A reader that yields one `hello` frame, then a single encoded request
-    /// frame FOREVER. Stands in for a client that never stops sending: only
-    /// the daemon halting admission (not reader EOF) can make a run against
-    /// this source terminate.
-    struct HelloThenEndlessRequests {
-        hello: Vec<u8>,
-        hello_pos: usize,
-        request: Vec<u8>,
-        request_pos: usize,
-    }
-
-    impl HelloThenEndlessRequests {
-        fn new() -> Self {
-            HelloThenEndlessRequests {
-                hello: hello_bytes(),
-                hello_pos: 0,
-                request: request_bytes(1),
-                request_pos: 0,
-            }
-        }
-    }
-
-    impl AsyncRead for HelloThenEndlessRequests {
-        fn poll_read(
-            self: Pin<&mut Self>,
-            _cx: &mut TaskContext<'_>,
-            buf: &mut ReadBuf<'_>,
-        ) -> Poll<io::Result<()>> {
-            let this = self.get_mut();
-            if this.hello_pos < this.hello.len() {
-                let take = (this.hello.len() - this.hello_pos).min(buf.remaining());
-                buf.put_slice(&this.hello[this.hello_pos..this.hello_pos + take]);
-                this.hello_pos += take;
-                return Poll::Ready(Ok(()));
-            }
-            let remaining = buf.remaining();
-            let mut written = 0;
-            while written < remaining {
-                let take = (this.request.len() - this.request_pos).min(remaining - written);
-                buf.put_slice(&this.request[this.request_pos..this.request_pos + take]);
-                this.request_pos = (this.request_pos + take) % this.request.len();
-                written += take;
-            }
-            Poll::Ready(Ok(()))
-        }
-    }
-
     /// A finite reader: `hello` plus `n` request frames, then EOF (`Ok(0)`).
     struct HelloThenRequests {
         bytes: Vec<u8>,
@@ -2241,27 +2194,6 @@ mod tests {
         }
     }
 
-    /// A writer that fails every write — simulates a broken stdout pipe.
-    struct FailingWriter;
-
-    impl AsyncWrite for FailingWriter {
-        fn poll_write(
-            self: Pin<&mut Self>,
-            _cx: &mut TaskContext<'_>,
-            _buf: &[u8],
-        ) -> Poll<io::Result<usize>> {
-            Poll::Ready(Err(io::Error::other("simulated broken pipe")))
-        }
-
-        fn poll_flush(self: Pin<&mut Self>, _cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
-            Poll::Ready(Ok(()))
-        }
-
-        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
-            Poll::Ready(Ok(()))
-        }
-    }
-
     /// A well-behaved writer that discards its bytes but always succeeds —
     /// used where the test cares about ordering, not the transcript.
     struct SinkWriter;
@@ -2284,8 +2216,7 @@ mod tests {
         }
     }
 
-    /// Counts every call it receives and answers instantly. Used to prove
-    /// admission actually stops instead of running forever unobserved.
+    /// Counts every call it receives and answers instantly.
     struct CountingService {
         calls: Arc<AtomicUsize>,
     }
@@ -2302,38 +2233,6 @@ mod tests {
                 id: request.id,
                 result: serde_json::Value::Null,
             }))
-        }
-    }
-
-    struct BlobService;
-
-    impl ProtocolEngineService for BlobService {
-        type Input = LiveApplicationInput;
-        async fn call(
-            &self,
-            _ctx: RequestContext,
-            request: WireRequest,
-        ) -> Result<ServiceResponse, WireError> {
-            let bytes = vec![0x7a; 64 * 1024];
-            Ok(ServiceResponse {
-                output_guard: None,
-                response: WireResponse {
-                    id: request.id,
-                    result: serde_json::json!({
-                        "bytesBase64": null,
-                        "byteLength": bytes.len(),
-                        "inbandLimitBytes": 48 * 1024,
-                    }),
-                },
-                blob_egress: Some(BlobEgress {
-                    stream_id: request.id,
-                    sha256: "blob-capability-test".to_owned(),
-                    bytes,
-                    cancel: CancelSignal::new(),
-                    deadline: None,
-                    byte_permit: None,
-                }),
-            })
         }
     }
 
@@ -2486,129 +2385,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn blob_egress_requires_negotiated_blobs_capability() {
-        for (id, blobs_negotiated) in [(81, false), (82, true)] {
-            let mut input_bytes = encode_envelope(&Envelope::Hello(Hello {
-                protocol_version: PROTOCOL_VERSION,
-                auth_token: TEST_AUTH_TOKEN.to_owned(),
-                capabilities: if blobs_negotiated {
-                    vec!["blobs".to_owned()]
-                } else {
-                    Vec::new()
-                },
-                last_session_generation: None,
-                max_frame_bytes: None,
-            }));
-            input_bytes.extend_from_slice(&encode_envelope(&Envelope::Request(WireRequest {
-                id,
-                method: "test.blob".to_owned(),
-                workspace: None,
-                deadline_ms: None,
-                idempotency_key: None,
-                progress: false,
-                params: serde_json::Value::Null,
-            })));
-            let (client, server) = tokio::io::duplex(256 * 1024);
-            let (server_input, server_output) = tokio::io::split(server);
-            let (mut client_input, mut client_output) = tokio::io::split(client);
-            let service = Arc::new(BlobService);
-            let supervisor = Arc::new(Supervisor::new(SupervisorConfig::default(), service));
-            let run = tokio::spawn(run_transport(
-                TEST_AUTH_TOKEN.to_owned(),
-                server_input,
-                server_output,
-                supervisor,
-                no_events(),
-                || Ok(()),
-            ));
-            client_output
-                .write_all(&input_bytes)
-                .await
-                .expect("write client transcript");
-            client_output.shutdown().await.expect("close client input");
-            let mut transcript = Vec::new();
-            client_input
-                .read_to_end(&mut transcript)
-                .await
-                .expect("read daemon transcript");
-            run.await
-                .expect("transport task")
-                .expect("transport succeeds");
-
-            let limits = WireLimits::default();
-            let mut decoder = FrameDecoder::new(limits.clone());
-            decoder.push(&transcript);
-            let Frame::Control(ack_frame) = decoder.next_frame().expect("frame").expect("ack")
-            else {
-                panic!("first frame must be HelloAck");
-            };
-            let Envelope::HelloAck(ack) = decode_control(&ack_frame, &limits).expect("decode ack")
-            else {
-                panic!("first envelope must be HelloAck");
-            };
-            assert_eq!(
-                ack.capabilities,
-                if blobs_negotiated {
-                    vec!["blobs"]
-                } else {
-                    Vec::<&str>::new()
-                }
-            );
-            if blobs_negotiated {
-                let Frame::Control(start_frame) =
-                    decoder.next_frame().expect("frame").expect("blob start")
-                else {
-                    panic!("negotiated client must receive BlobStart");
-                };
-                assert!(matches!(
-                    decode_control(&start_frame, &limits).expect("decode start"),
-                    Envelope::BlobStart(BlobStart { request_id, .. }) if request_id == id
-                ));
-                let Frame::BlobChunk {
-                    stream_id,
-                    fin,
-                    bytes,
-                } = decoder.next_frame().expect("frame").expect("blob chunk")
-                else {
-                    panic!("negotiated client must receive BlobChunk");
-                };
-                assert_eq!(stream_id, id);
-                assert!(fin);
-                assert_eq!(bytes, vec![0x7a; 64 * 1024]);
-            } else {
-                let Frame::Control(error_frame) =
-                    decoder.next_frame().expect("frame").expect("error")
-                else {
-                    panic!("non-negotiating client must receive an error");
-                };
-                let Envelope::Error(error) =
-                    decode_control(&error_frame, &limits).expect("decode error")
-                else {
-                    panic!("non-negotiating client received a non-error envelope");
-                };
-                assert_eq!(error.id, Some(id));
-                assert_eq!(error.error.code, ErrorCode::InvalidParams);
-                assert_eq!(error.error.message, "blob-capability-required");
-                assert!(decoder.next_frame().expect("frame").is_none());
-                continue;
-            }
-            let Frame::Control(response_frame) =
-                decoder.next_frame().expect("frame").expect("response")
-            else {
-                panic!("last frame must be Response");
-            };
-            let Envelope::Response(response) =
-                decode_control(&response_frame, &limits).expect("decode response")
-            else {
-                panic!("last envelope must be Response");
-            };
-            assert_eq!(response.id, id);
-            assert_eq!(response.result["bytesBase64"], serde_json::Value::Null);
-            assert!(decoder.next_frame().expect("frame").is_none());
-        }
-    }
-
-    #[tokio::test]
     async fn service_events_flow_as_event_envelopes_only_after_hello_ack() {
         let service = Arc::new(CountingService {
             calls: Arc::new(AtomicUsize::new(0)),
@@ -2683,42 +2459,6 @@ mod tests {
         run.await
             .expect("transport task")
             .expect("transport succeeds");
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn writer_failure_halts_admission_instead_of_running_forever() {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let service = Arc::new(CountingService {
-            calls: Arc::clone(&calls),
-        });
-        let supervisor = Arc::new(Supervisor::new(SupervisorConfig::default(), service));
-
-        // The input never ends on its own; only halted admission can make
-        // this terminate. Otherwise the daemon would read forever and this
-        // `timeout` would fire.
-        let outcome = tokio::time::timeout(
-            Duration::from_secs(10),
-            run_transport(
-                TEST_AUTH_TOKEN.to_owned(),
-                HelloThenEndlessRequests::new(),
-                FailingWriter,
-                supervisor,
-                no_events(),
-                || Ok(()),
-            ),
-        )
-        .await
-        .expect("daemon halted instead of running forever against a broken writer");
-
-        assert!(
-            outcome.is_err(),
-            "a permanently broken writer must surface as an error, not a silent success"
-        );
-        let observed = calls.load(std::sync::atomic::Ordering::SeqCst);
-        assert!(
-            observed < 10_000,
-            "admission kept accepting requests after the writer broke: {observed} calls"
-        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

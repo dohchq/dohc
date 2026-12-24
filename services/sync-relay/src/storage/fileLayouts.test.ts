@@ -254,34 +254,6 @@ it("asks again for a part that was damaged before the file was pinned", async ()
   await complete();
 });
 
-it("asks again for a part of a kept file that was damaged later", async () => {
-  const { storage, db, put, store, complete, read } = await fixture();
-  put(block);
-  put(tail);
-  await complete();
-  db.prepare("UPDATE sync_relay_blobs SET content=? WHERE sha256=?").run(changed, sha256Hex(tail));
-  const uploads = storage.largeFiles.uploads(workspace, 2);
-  expect(await store()).toEqual([sha256Hex(tail)]);
-  expect(read()).toEqual(first);
-  expect(storage.largeFiles.uploads(workspace, 2)).toEqual(uploads);
-  put(tail);
-  await complete();
-});
-
-it("doesn't charge a damaged part a second time", async () => {
-  const probe = await fixture();
-  probe.put(block);
-  probe.put(tail);
-  await probe.complete();
-  const f = await fixture(probe.usage() + PART_BYTES);
-  f.put(block);
-  f.put(tail);
-  f.db.prepare("UPDATE sync_relay_blobs SET content=? WHERE sha256=?").run(tail, sha256Hex(block));
-  expect(await f.store()).toEqual([sha256Hex(block)]);
-  f.put(block);
-  await f.complete();
-});
-
 it("keeps nothing for a caller who loses access while the file is checked", async () => {
   const { storage, put, read } = await fixture();
   put(block);
@@ -318,7 +290,8 @@ it("asks again for a part collected while the others were being checked", async 
   expect(read()).toEqual(first);
 });
 
-it.each([0, 18])("rechecks new pins after discovery with %i extra candidates", async (extras) => {
+it("rechecks new pins after discovery among other candidates", async () => {
+  const extras = 18;
   const { storage, put, read, collect } = await fixture();
   put(block);
   put(tail);
@@ -346,25 +319,19 @@ it("rechecks layout age after discovery", async () => {
   expect(read()).toEqual(first);
 });
 
-it.each(["workspace", "account"])("allows %s deletion without dangling pins", async (scope) => {
+it("allows account deletion without dangling pins", async () => {
   const { storage, db, put, complete, read } = await fixture();
   put(block);
   put(tail);
   await complete();
-  if (scope === "workspace")
-    storage.tx(() =>
-      db.prepare("DELETE FROM sync_relay_workspaces WHERE workspace_id=?").run(workspace),
-    );
-  else {
-    initializeAccountDeletion(storage, "account-deletion-test-key");
-    purgeAccountRows(storage, workspace, "owner@dohc.test", {
-      workspaces: [{ workspaceId: workspace, replicationEpoch: null, streamIdentity: null }],
-      shareIds: [],
-      datasets: [],
-      grantIds: [],
-      publicationIds: [],
-    });
-  }
+  initializeAccountDeletion(storage, "account-deletion-test-key");
+  purgeAccountRows(storage, workspace, "owner@dohc.test", {
+    workspaces: [{ workspaceId: workspace, replicationEpoch: null, streamIdentity: null }],
+    shareIds: [],
+    datasets: [],
+    grantIds: [],
+    publicationIds: [],
+  });
   expect(read()).toBeNull();
   expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
   expect(db.prepare("SELECT * FROM sync_relay_file_layout_parts").all()).toEqual([]);

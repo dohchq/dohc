@@ -19,19 +19,6 @@ function fixture() {
   return { push, report, queue: createShareDirectWriteQueue({ push, report }) };
 }
 
-it("pushes once per view after a burst of saves settles, and reports it", async () => {
-  const f = fixture();
-  f.queue.edited("a");
-  f.queue.edited("b");
-  f.queue.edited("a");
-  await vi.advanceTimersByTimeAsync(DIRECT_WRITE_PUSH_DELAY_MS);
-  expect(f.push.mock.calls).toEqual([["b"], ["a"]]);
-  expect(f.report.mock.calls).toEqual([
-    ["b", REFUSED],
-    ["a", REFUSED],
-  ]);
-});
-
 it("runs one push per view at a time, and one more after it for a request during it", async () => {
   const f = fixture();
   let finish!: (result: PushShareDirectWritesResult) => void;

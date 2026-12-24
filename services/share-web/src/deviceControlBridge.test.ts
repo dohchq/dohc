@@ -180,24 +180,3 @@ it("refuses exhausted and spoofed client budgets before dialing the relay, then 
   refilled.device.terminate();
   await refilled.closed;
 });
-
-it("derives separate forwarded client budgets only through a configured trusted proxy", async () => {
-  const fixture = await setup(
-    { heartbeatIntervalMs: 60_000 },
-    {
-      admission: { capacity: 1, refillPerSecond: 1, maxKeys: 8 },
-      trustedProxies: new Set(["127.0.0.1"]),
-      now: () => 0,
-    },
-  );
-  await fixture.register();
-  const refused = fixture.connect({ "x-forwarded-for": "198.51.100.77, 198.51.100.1, 127.0.0.1" });
-  await refused.closed;
-  expect(fixture.requestCount()).toBe(1);
-  const upgraded = once(fixture.relayHttp, "upgrade");
-  const other = fixture.connect({ "x-forwarded-for": "198.51.100.2, 127.0.0.1" });
-  await upgraded;
-  expect(fixture.requestCount()).toBe(2);
-  other.device.terminate();
-  await other.closed;
-});

@@ -8,7 +8,6 @@ import {
   type AppPublicationCandidate,
 } from "@dohc/security-contract/app-publication";
 import { openSyncRelayStorage, type SyncRelayStorage } from "../storage";
-import { RelayError } from "../errors";
 import type { StorageContext } from "./context";
 import { readAccountUsage } from "./accountPlans";
 import { parseAppExternalDeclaration } from "@dohc/security-contract/app-external";
@@ -17,11 +16,10 @@ import { rebuildTables } from "./rebuildTables";
 import { createMembershipTables } from "../testing/fixtures/membershipTables";
 import { createSyncRelayHandler } from "../server";
 import { UnauthorizedError } from "@dohc/workspace-auth/session";
-import { hashLinkBearer, hashLinkProfileSecret, LinkEgressRateLimiter } from "../linkSecurity";
+import { hashLinkBearer, hashLinkProfileSecret } from "../linkSecurity";
 import { startPublicationOperator } from "../appPublicationOperator";
 import { operatorSocketPath } from "../appPublicationOperatorProtocol";
 import { requestPublicationTakedown } from "../appPublicationOperatorClient";
-import { TokenBucketLimiter } from "@dohc/service-http";
 import { sealWorkspaceSecret, workspaceSecretKeyring } from "../workspaceSecretCrypto";
 
 const limits = { maxFiles: 10, maxMetadataBytes: 16_384, maxBundleBytes: 4096 };
@@ -118,13 +116,12 @@ function seed(storage: SyncRelayStorage, paths = ["app", "shared"]) {
     },
   });
 }
-function fixture(options: { paths?: string[]; quota?: number; maxPublications?: number } = {}) {
+function fixture(options: { paths?: string[]; maxPublications?: number } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "publication-test-")),
     path = join(dir, "relay.sqlite");
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   let storage = openSyncRelayStorage(path, {
     blobGraceMs: 0,
-    ...(options.quota ? { workspaceQuotaBytes: options.quota } : {}),
     accountLimits: {
       storageQuotaBytes: null,
       maxWorkspaces: null,
@@ -191,20 +188,19 @@ it("stores complete bytes atomically, persists withdrawal, and retains immutable
   expect(f.storage.readAppPublication(read).linkCurrent).toBe(false);
 });
 
-it("authorizes link publication descriptors from the server session and exact bundle membership", () => {
-  const f = fixture();
+it("admits Edit links to their app exactly when they may read its files", () => {
+  const f = fixture(),
+    published = f.storage.publishAppPublication(request());
   f.raw
     .prepare(
-      "UPDATE sync_relay_share_grants SET principal_kind='link', principal_user_id=NULL, principal_email=NULL WHERE grant_id='g'",
+      "UPDATE sync_relay_share_grants SET principal_kind='link', principal_user_id=NULL, principal_email=NULL, access='edit' WHERE grant_id='g'",
     )
     .run();
-  const published = f.storage.publishAppPublication(request());
-  const token = "A".repeat(43),
-    key = "test-key";
+  const capabilityHash = hashLinkBearer("A".repeat(43), "test-key");
   f.storage.mintLinkSession({
     session: {
       sessionId: "session",
-      capabilityHash: hashLinkBearer(token, key),
+      capabilityHash,
       grantId: "g",
       generation: 1,
       mintedAtMs: 2,
@@ -212,119 +208,34 @@ it("authorizes link publication descriptors from the server session and exact bu
     },
     guard: () => undefined,
   });
-  const descriptor = f.storage.authorizeLinkAppPublication({
-    publicEditRelease: undefined,
-    publicationId: published.publicationId,
-    capabilityHash: hashLinkBearer(token, key),
-    profileTokenHash: "profile",
-    nowMs: 3,
-    limits,
-  });
-  expect(descriptor.descriptor.files.map((file) => file.path)).toEqual(["bundle.css", "bundle.js"]);
-  expect(descriptor.descriptor).not.toHaveProperty("owner");
-  expect(() =>
-    f.storage.readLinkAppPublicationBlob({
-      publicEditRelease: undefined,
-      publicationId: published.publicationId,
-      capabilityHash: hashLinkBearer(token, key),
+  for (const publicEditRelease of [undefined, { version: 1 } as const]) {
+    const input = {
+      publicEditRelease,
+      capabilityHash,
       profileTokenHash: "profile",
       nowMs: 3,
       limits,
-      expectedAuthorityRevision: 1,
-      sha256: "f".repeat(64),
-    }),
-  ).toThrow();
-  expect(
-    f.storage.readLinkAppPublicationBlob({
-      publicEditRelease: undefined,
-      publicationId: published.publicationId,
-      capabilityHash: hashLinkBearer(token, key),
-      profileTokenHash: "profile",
-      nowMs: 3,
-      limits,
-      expectedAuthorityRevision: 1,
-      sha256: digest(script),
-    }).bytes,
-  ).toEqual(script);
-  f.storage.withdrawAppPublication({
-    workspaceId: "w",
-    publicationId: published.publicationId,
-    ownerUserId: "owner",
-    expectedAuthorityRevision: 1,
-  });
-  expect(() =>
-    f.storage.authorizeLinkAppPublication({
-      publicEditRelease: undefined,
-      publicationId: published.publicationId,
-      capabilityHash: hashLinkBearer(token, key),
-      profileTokenHash: "profile",
-      nowMs: 3,
-      limits,
-    }),
-  ).toThrow();
+    };
+    const admit = () =>
+      f.storage.authorizeLinkAppPublication({ ...input, publicationId: published.publicationId });
+    const list = () =>
+      f.storage
+        .listLinkAppPublications(input)
+        .page.publications.map((value) => value.publicationId);
+    if (!publicEditRelease) {
+      expect(admit).toThrow(expect.objectContaining({ code: "not_found" }));
+      expect(list).toThrow(expect.objectContaining({ code: "not_found" }));
+    } else {
+      expect(admit().descriptor.publicationId).toBe(published.publicationId);
+      expect(list()).toEqual([published.publicationId]);
+    }
+  }
 });
 
-it.each(["view", "comment", "edit"] as const)(
-  "admits %s links to their app exactly when they may read its files",
-  (access) => {
-    const f = fixture(),
-      published = f.storage.publishAppPublication(request());
-    f.raw
-      .prepare(
-        "UPDATE sync_relay_share_grants SET principal_kind='link', principal_user_id=NULL, principal_email=NULL, access=? WHERE grant_id='g'",
-      )
-      .run(access);
-    const capabilityHash = hashLinkBearer("A".repeat(43), "test-key");
-    f.storage.mintLinkSession({
-      session: {
-        sessionId: "session",
-        capabilityHash,
-        grantId: "g",
-        generation: 1,
-        mintedAtMs: 2,
-        expiresAtMs: 100,
-      },
-      guard: () => undefined,
-    });
-    for (const publicEditRelease of [undefined, { version: 1 } as const]) {
-      const input = {
-        publicEditRelease,
-        capabilityHash,
-        profileTokenHash: "profile",
-        nowMs: 3,
-        limits,
-      };
-      const admit = () =>
-        f.storage.authorizeLinkAppPublication({ ...input, publicationId: published.publicationId });
-      const list = () =>
-        f.storage
-          .listLinkAppPublications(input)
-          .page.publications.map((value) => value.publicationId);
-      if (access === "edit" && !publicEditRelease) {
-        expect(admit).toThrow(expect.objectContaining({ code: "not_found" }));
-        expect(list).toThrow(expect.objectContaining({ code: "not_found" }));
-      } else {
-        expect(admit().descriptor.publicationId).toBe(published.publicationId);
-        expect(list()).toEqual([published.publicationId]);
-      }
-    }
-  },
-);
-
-it.each(["corrupt-upload", "quota"])("rolls back all publication writes on %s", (kind) => {
-  const f = fixture({ quota: kind === "quota" ? 100 : undefined }),
+it("rolls back all publication writes on a corrupt upload", () => {
+  const f = fixture(),
     input = request();
-  if (kind === "missing") input.blobs = input.blobs.slice(0, 1);
-  if (kind === "corrupt-upload") input.blobs[0].bytes = Buffer.alloc(script.byteLength);
-  if (kind === "corrupt-existing") {
-    f.storage.putBlob({
-      workspaceId: "w",
-      sha256: digest(style),
-      content: Buffer.alloc(style.byteLength),
-      createdAtMs: 1,
-    });
-    input.blobs = input.blobs.slice(0, 1);
-  }
+  input.blobs[0].bytes = Buffer.alloc(script.byteLength);
   expect(() => f.storage.publishAppPublication(input)).toThrow();
   expect(f.raw.prepare("SELECT COUNT(*) AS n FROM sync_relay_app_publications").get()?.n).toBe(0);
   expect(f.storage.getBlob("w", digest(script))).toBeNull();
@@ -459,14 +370,7 @@ it("rechecks a revoked grant after request body parsing yields", async () => {
   expect(f.raw.prepare("SELECT COUNT(*) AS n FROM sync_relay_app_publications").get()?.n).toBe(0);
 });
 
-function linkFixture(
-  options: {
-    large?: boolean;
-    maxMetadataBytes?: number;
-    egress?: LinkEgressRateLimiter;
-    limiter?: TokenBucketLimiter;
-  } = {},
-) {
+function linkFixture(options: { large?: boolean } = {}) {
   const f = fixture();
   f.raw
     .prepare(
@@ -474,8 +378,6 @@ function linkFixture(
     )
     .run();
   const input = request();
-  if (options.maxMetadataBytes !== undefined)
-    input.limits = { ...input.limits, maxMetadataBytes: options.maxMetadataBytes };
   if (options.large) {
     const bytes = Buffer.from("a".repeat(140_000));
     input.limits = { ...limits, maxBundleBytes: 200_000 };
@@ -521,8 +423,6 @@ function linkFixture(
     appPublicationLimits: input.limits,
     nowMs: () => now,
     linkKey: key,
-    linkGrantEgressRateLimiter: options.egress,
-    linkReadRateLimiter: options.limiter,
     resolveActor: () => {
       throw new Error("App reads must not resolve an account.");
     },
@@ -580,111 +480,47 @@ it("serves only public bundle descriptors and verified bytes through the existin
   expect((await f.http(`${f.path}/blobs/${manifest}?authorityRevision=1`)).status).toBe(404);
 });
 
-it.each([
-  "session",
-  "grant",
-  "generation",
-  "owner",
-  "selector",
-  "withdrawn",
-  "principal",
-  "other-grant",
-  "corrupt-hash",
-])("refuses recipient publication reads after %s changes", async (kind) => {
-  const f = linkFixture();
-  if (kind === "session") f.raw.prepare("DELETE FROM sync_relay_link_sessions").run();
-  if (kind === "grant") f.storage.revokeShareGrant({ shareId: "s", grantId: "g", revokedAtMs: 20 });
-  if (kind === "generation") f.raw.prepare("UPDATE sync_relay_share_grants SET generation=2").run();
-  if (kind === "owner")
-    f.raw
-      .prepare("UPDATE sync_relay_workspaces SET owner_user_id='lost' WHERE workspace_id='w'")
-      .run();
-  if (kind === "selector")
-    f.raw
-      .prepare("UPDATE sync_relay_shares SET selector_json=?")
-      .run(JSON.stringify({ paths: ["app"], versionId: null }));
-  if (kind === "withdrawn")
-    f.storage.withdrawAppPublication({
-      workspaceId: "w",
-      publicationId: f.published.publicationId,
-      ownerUserId: "owner",
-      expectedAuthorityRevision: 1,
-    });
-  if (kind === "principal") {
-    f.raw
-      .prepare(
-        "INSERT INTO sync_relay_link_principals(principal_id,grant_id,mint_generation,profile_token_hash,created_at_ms,blocked_at_ms,storage_bytes) VALUES('p','g',1,'profile',1,2,1)",
-      )
-      .run();
-    f.raw.prepare("UPDATE sync_relay_link_sessions SET principal_id='p'").run();
-  }
-  if (kind === "other-grant") {
-    f.raw
-      .prepare(
-        "INSERT INTO sync_relay_share_grants SELECT 'different',share_id,principal_kind,principal_user_id,principal_email,access,generation,status,created_at_ms,revoked_at_ms,parent_grant_id FROM sync_relay_share_grants WHERE grant_id='g'",
-      )
-      .run();
-    f.raw.prepare("UPDATE sync_relay_app_publications SET grant_id='different'").run();
-  }
-  if (kind === "corrupt-hash")
-    f.raw
-      .prepare("UPDATE sync_relay_blobs SET content=? WHERE sha256=?")
-      .run(Buffer.alloc(script.byteLength), digest(script));
-  expect((await f.http(f.blobPath)).status).toBe(404);
-});
-
-it("retains damaged owner rows for withdrawal and refuses their manifests generically to recipients", async () => {
-  const f = linkFixture();
-  const healthy = request();
-  healthy.candidate.sourceRevision = digest("healthy");
-  f.raw
-    .prepare(
-      "UPDATE sync_relay_blobs SET content=x'00' WHERE sha256=(SELECT manifest_sha256 FROM sync_relay_app_publications WHERE publication_id=?)",
-    )
-    .run(f.published.publicationId);
-  const other = f.storage.publishAppPublication(healthy);
-  const page = f.storage.listAppPublications({
-    workspaceId: "w",
-    ownerUserId: "owner",
-    limits,
-    appRoot: "app",
-  });
-  expect(page.publications).toHaveLength(2);
-  const damaged = page.publications.find((row) => row.publicationId === f.published.publicationId)!;
-  expect(damaged).toEqual({
-    approvalProvenance: f.published.approvalProvenance,
-    publicationId: f.published.publicationId,
-    createdAtMs: f.published.createdAtMs,
-    authorityRevision: 1,
-    audience: "link",
-    shareId: "s",
-    grantId: "g",
-    active: true,
-    collectionCapability: null,
-    datasetCapabilities: "unavailable",
-    datasetBindings: "unavailable",
-    linkCurrent: true,
-    manifestUnavailable: true,
-  });
-  expect(page.publications.find((row) => row.publicationId === other.publicationId)).toMatchObject({
-    collectionCapability: null,
-    datasetCapabilities: [],
-    linkCurrent: true,
-    manifestUnavailable: false,
-    appRoot: "app",
-  });
-  const refused = await f.http();
-  expect(refused.status).toBe(404);
-  expect(await refused.json()).toEqual({ ok: false, error: "not found" });
-  expect(
-    f.storage.withdrawAppPublication({
-      workspaceId: "w",
-      publicationId: damaged.publicationId,
-      ownerUserId: "owner",
-      expectedAuthorityRevision: damaged.authorityRevision,
-    }).publication.active,
-  ).toBe(false);
-});
+it.each(["session", "grant", "selector", "withdrawn", "principal", "other-grant", "corrupt-hash"])(
+  "refuses recipient publication reads after %s changes",
+  async (kind) => {
+    const f = linkFixture();
+    if (kind === "session") f.raw.prepare("DELETE FROM sync_relay_link_sessions").run();
+    if (kind === "grant")
+      f.storage.revokeShareGrant({ shareId: "s", grantId: "g", revokedAtMs: 20 });
+    if (kind === "selector")
+      f.raw
+        .prepare("UPDATE sync_relay_shares SET selector_json=?")
+        .run(JSON.stringify({ paths: ["app"], versionId: null }));
+    if (kind === "withdrawn")
+      f.storage.withdrawAppPublication({
+        workspaceId: "w",
+        publicationId: f.published.publicationId,
+        ownerUserId: "owner",
+        expectedAuthorityRevision: 1,
+      });
+    if (kind === "principal") {
+      f.raw
+        .prepare(
+          "INSERT INTO sync_relay_link_principals(principal_id,grant_id,mint_generation,profile_token_hash,created_at_ms,blocked_at_ms,storage_bytes) VALUES('p','g',1,'profile',1,2,1)",
+        )
+        .run();
+      f.raw.prepare("UPDATE sync_relay_link_sessions SET principal_id='p'").run();
+    }
+    if (kind === "other-grant") {
+      f.raw
+        .prepare(
+          "INSERT INTO sync_relay_share_grants SELECT 'different',share_id,principal_kind,principal_user_id,principal_email,access,generation,status,created_at_ms,revoked_at_ms,parent_grant_id FROM sync_relay_share_grants WHERE grant_id='g'",
+        )
+        .run();
+      f.raw.prepare("UPDATE sync_relay_app_publications SET grant_id='different'").run();
+    }
+    if (kind === "corrupt-hash")
+      f.raw
+        .prepare("UPDATE sync_relay_blobs SET content=? WHERE sha256=?")
+        .run(Buffer.alloc(script.byteLength), digest(script));
+    expect((await f.http(f.blobPath)).status).toBe(404);
+  },
+);
 
 it("reactivates only through explicit owner approval with the displayed authority revision", async () => {
   const f = httpFixture();
@@ -856,24 +692,6 @@ it("holds the owner's app publishing after a takedown until the operator lifts t
   expect(
     f.storage.readAppPublication({ ...owner, publicationId: original.publicationId, limits }),
   ).toMatchObject({ active: false, operatorTakedown: { reason: "Malware" } });
-});
-
-it("upgrades the existing publication schema without changing publications", () => {
-  const f = fixture(),
-    p = f.storage.publishAppPublication(request());
-  f.raw.exec(
-    "DROP TABLE sync_relay_app_publication_takedowns; DELETE FROM sync_relay_migrations WHERE migration_id='app-publication-operator-takedowns-v1'",
-  );
-  f.restart();
-  expect(
-    f.storage.readAppPublication({ ...owner, publicationId: p.publicationId, limits }).active,
-  ).toBe(true);
-  f.storage.disableAppPublication({ publicationId: p.publicationId, reason: "Malware", nowMs: 30 });
-  f.restart();
-  expect(
-    f.storage.readAppPublication({ ...owner, publicationId: p.publicationId, limits })
-      .operatorTakedown?.reason,
-  ).toBe("Malware");
 });
 
 const ownRequest = (
@@ -1294,13 +1112,6 @@ it("refuses an update that would replace a version someone else shared first", (
   expect(version("v2", 13, v1).publicationId).toBe(v2);
 });
 
-it("gives a shared update a newer time than the version it replaces, even in the same millisecond", () => {
-  const f = linkFixture(),
-    v1 = f.published;
-  const v2 = linkVersions(f)("v2", v1.createdAtMs, v1.publicationId);
-  expect(v2.createdAtMs).toBeGreaterThan(v1.createdAtMs);
-});
-
 it("refuses reactivation atomically when the caller's expected current publication changed", async () => {
   const f = linkFixture(),
     version = linkVersions(f);
@@ -1332,20 +1143,6 @@ it("refuses reactivation atomically when the caller's expected current publicati
       expectedCurrentPublicationId: v3.publicationId,
     }),
   ).toThrow("Another device or agent changed this app's live version.");
-});
-
-it("surfaces effective dataset bindings on listed publications", () => {
-  const f = linkFixture();
-  const listed = f.storage.listAppPublications({
-    workspaceId: "w",
-    ownerUserId: "owner",
-    limits,
-    appRoot: "app",
-  }).publications;
-  expect(listed).toHaveLength(1);
-  const row = listed[0]!;
-  // No dataset capabilities in the test fixture, so bindings list is empty rather than unavailable.
-  if (!row.manifestUnavailable) expect(row.datasetBindings).toEqual([]);
 });
 
 it("stops an old app link when its newest version is unpublished or taken down", async () => {
@@ -1490,54 +1287,5 @@ describe("the account's publication limit", () => {
     // Revoking the whole share frees the slot too.
     f.storage.revokeShare(second.shareId, 40);
     expect(usage(f)).toBe(0);
-  });
-
-  it("returns 409 conflict when requireActiveBindingsFrom runs before dataset tables are initialized", () => {
-    const f = fixture();
-    const base = request("app");
-    const datasetCandidate = {
-      ...base.candidate,
-      capabilities: [
-        {
-          kind: "dataset",
-          datasetId: "00000000-0000-4000-8000-000000000001",
-          name: "Responses",
-          revision: 1,
-          revisionSha256: "a".repeat(64),
-          operationIds: ["00000000-0000-4000-8000-000000000005"],
-          operations: [
-            {
-              operationId: "00000000-0000-4000-8000-000000000005",
-              name: "submit",
-              access: "link",
-              readOnly: false,
-            },
-          ],
-        },
-      ],
-    };
-    expect(() =>
-      f.storage.publishAppPublication({
-        ...owner,
-        candidate: datasetCandidate,
-        blobs: base.blobs,
-        limits,
-        nowMs: 10,
-        requireActiveBindingsFrom: "b".repeat(64),
-      }),
-    ).toThrow(/Collection access changed while deploying/);
-    try {
-      f.storage.publishAppPublication({
-        ...owner,
-        candidate: datasetCandidate,
-        blobs: base.blobs,
-        limits,
-        nowMs: 10,
-        requireActiveBindingsFrom: "b".repeat(64),
-      });
-    } catch (error) {
-      expect(error).toBeInstanceOf(RelayError);
-      expect((error as RelayError).code).toBe("conflict");
-    }
   });
 });

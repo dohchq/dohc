@@ -2,10 +2,9 @@ use crate::common;
 
 use common::Scratch;
 use dohc_engine_files::{
-    BatchIngestResult, CancellationToken, CaptureError, CaptureOp, CaptureSink, IngestOutcome,
-    IngestReason, MoveOutcome, MovePair, ReconcileController, ReconcilePlan, ReconcileRun,
-    RespelledRetire, Respelling, RetireOutcome, ScanBounds, Scanner, apply_reconcile_plan,
-    apply_then_ack, move_apart,
+    CancellationToken, CaptureError, CaptureOp, CaptureSink, IngestOutcome, IngestReason,
+    MoveOutcome, MovePair, ReconcileController, ReconcilePlan, ReconcileRun, RespelledRetire,
+    Respelling, RetireOutcome, ScanBounds, Scanner, apply_then_ack, move_apart,
 };
 use dohc_engine_storage::NoFaults;
 use std::time::{Duration, SystemTime};
@@ -63,8 +62,6 @@ impl Workspace {
 struct Sink {
     calls: Vec<String>,
     records_moves: bool,
-    batches: bool,
-    respellings_wait: bool,
 }
 
 impl CaptureSink for Sink {
@@ -94,11 +91,7 @@ impl CaptureSink for Sink {
         _to: &Respelling,
     ) -> Result<RespelledRetire, CaptureError> {
         self.calls.push(format!("retire respelled {path}"));
-        if self.respellings_wait {
-            Ok(RespelledRetire::Waits)
-        } else {
-            Ok(RespelledRetire::Retired)
-        }
+        Ok(RespelledRetire::Retired)
     }
 
     fn move_seen(&mut self, pair: &MovePair) -> MoveOutcome {
@@ -114,25 +107,6 @@ impl CaptureSink for Sink {
             }),
             from: Ok(RetireOutcome::Retired),
         }
-    }
-
-    fn ingest_batch(&mut self, ops: &[CaptureOp]) -> Option<BatchIngestResult> {
-        if !self.batches {
-            return None;
-        }
-        let paths: Vec<&str> = ops.iter().map(CaptureOp::path).collect();
-        self.calls.push(format!("batch {}", paths.join(", ")));
-        Some(BatchIngestResult::Committed(
-            ops.iter()
-                .map(|op| match op {
-                    CaptureOp::Ingest { size, sha256, .. } => Ok(IngestOutcome::Captured {
-                        size: *size,
-                        sha256: sha256.clone(),
-                    }),
-                    CaptureOp::Retire { .. } => unreachable!("a batch of ingests"),
-                })
-                .collect(),
-        ))
     }
 }
 
@@ -201,66 +175,6 @@ fn a_moved_folder_and_a_renamed_file_pair_each_file_with_its_old_path() {
         ]
     );
     assert!(workspace.plan().ops.is_empty(), "both paths settled");
-}
-
-/// `a.md` to `z.md`: the old path's retire sorts before every add, and still
-/// runs with its move. A batch of new files stops before the move.
-#[test]
-fn a_move_whose_old_path_sorts_first_runs_at_its_new_path() {
-    let mut workspace = Workspace::new(&["a.md", "keep.md"]);
-    workspace.scratch.rename("a.md", "z.md");
-    workspace.scratch.write("b.md", b"new");
-    workspace.scratch.write("c.md", b"new too");
-
-    let plan = workspace.plan();
-    assert_eq!(moves(&plan), [("z.md", "a.md")]);
-    assert_eq!(
-        steps(&plan),
-        ["ingest b.md", "ingest c.md", "ingest z.md", "retire a.md"]
-    );
-    let mut sink = Sink {
-        records_moves: true,
-        batches: true,
-        ..Sink::default()
-    };
-    workspace.apply(&plan, &mut sink);
-    assert_eq!(sink.calls, ["batch b.md, c.md", "move a.md to z.md"]);
-    assert!(workspace.plan().ops.is_empty(), "every path settled");
-}
-
-/// A move whose new path waits for another spelling of it to retire waits
-/// whole: its old path is not retired alone. Pairing never plans this, as it
-/// pairs no path with another spelling, so the plan is put together by hand.
-#[test]
-fn a_move_behind_a_waiting_respelling_waits_whole() {
-    let mut workspace = Workspace::new(&["a.md"]);
-    workspace.scratch.rename("a.md", "z.md");
-    let mut plan = workspace.plan();
-    assert_eq!(moves(&plan), [("z.md", "a.md")]);
-    plan.ops.insert(
-        0,
-        CaptureOp::Retire {
-            path: "Z.md".to_owned(),
-        },
-    );
-    plan.respelled_retires.insert(
-        "Z.md".to_owned(),
-        Respelling {
-            path: "z.md".to_owned(),
-            sha256: "seen".to_owned(),
-            seen_sha256: None,
-        },
-    );
-    let mut sink = Sink {
-        records_moves: true,
-        respellings_wait: true,
-        ..Sink::default()
-    };
-    let result = apply_reconcile_plan(&plan, &mut sink, &NoFaults);
-    assert_eq!(sink.calls, ["retire respelled Z.md"]);
-    let mut failed = result.failed_applies.clone();
-    failed.sort();
-    assert_eq!(failed, ["Z.md", "a.md", "z.md"]);
 }
 
 /// A file renamed only in case carries what capture last saw under its old

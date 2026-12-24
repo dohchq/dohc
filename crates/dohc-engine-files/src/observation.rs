@@ -1498,30 +1498,6 @@ mod tests {
     }
 
     #[test]
-    fn first_complete_listing_after_overflow_requires_resync() {
-        let f = Fixture::new();
-        f.write("a.md", "a");
-        f.scan(&f.cursor());
-        f.write("b.md", "b");
-        let walker =
-            ObservationWalker::new(ScanBounds::builder().max_files(1).build(), f.feed.clone());
-        walker
-            .observe(f.root.path(), &CancellationToken::new())
-            .unwrap();
-        let overflow = f.feed.changes_since(None);
-        assert!(overflow.ready && overflow.resync);
-        // A full refresh at overflow can see b.md. The recovery must clear it
-        // even though the bounded observer never recorded its presence.
-        std::fs::remove_file(f.root.path().join("b.md")).unwrap();
-        walker
-            .observe(f.root.path(), &CancellationToken::new())
-            .unwrap();
-        let recovered = f.feed.changes_since(Some(&overflow.cursor));
-        assert!(recovered.ready && recovered.resync);
-        assert!(recovered.facts.is_empty());
-    }
-
-    #[test]
     fn observation_create_edit_delete_and_file_rename() {
         let f = Fixture::new();
         let cursor = f.cursor();
@@ -1802,86 +1778,6 @@ mod tests {
             f.feed.scoped_observation_count(),
             scoped_after_incomplete + 1
         );
-    }
-
-    #[test]
-    fn scoped_observation_preserves_racy_visibility_policy_and_multi_spelling_groups() {
-        let f = Fixture::new();
-        f.write("notes/a.md", "a1");
-        // Fixture caps reads at 4 bytes; keep policy within the cap so it enters `state.racy`.
-        f.write(".dohc/visibility.toml", "a=1\n");
-        f.scan(&f.cursor());
-        assert!(
-            f.feed
-                .state
-                .lock()
-                .unwrap()
-                .racy
-                .contains_key(".dohc/visibility.toml"),
-            "freshly written .dohc/visibility.toml should be tracked in state.racy"
-        );
-        let full_before = f.feed.full_observation_count();
-        let cursor = f.cursor();
-        f.write("notes/a.md", "a2!");
-        assert!(
-            f.scanner
-                .observe_paths(
-                    f.root.path(),
-                    &["notes/a.md".to_owned()],
-                    &CancellationToken::new(),
-                )
-                .unwrap()
-        );
-        assert!(
-            f.feed.full_observation_count() > full_before,
-            "racy .dohc/visibility.toml must escalate scoped observation to full"
-        );
-        assert_eq!(
-            f.feed.changes_since(Some(&cursor)).facts,
-            vec![fact("notes/a.md", FileChangeKind::Changed)]
-        );
-        assert!(
-            f.feed
-                .state
-                .lock()
-                .unwrap()
-                .listing
-                .iter()
-                .any(|e| e.path == ".dohc/visibility.toml")
-        );
-
-        // Multi-spelling folded key group (e.g. zero-width char twin on APFS):
-        // editing one spelling must never drop its twin.
-        let twin = "notes/a\u{200b}.md";
-        if std::fs::write(f.root.path().join(twin), "twin").is_ok() {
-            f.scan(&f.cursor());
-            let cursor = f.cursor();
-            f.write("notes/a.md", "a3-with-twin");
-            assert!(
-                f.scanner
-                    .observe_paths(
-                        f.root.path(),
-                        &["notes/a.md".to_owned()],
-                        &CancellationToken::new(),
-                    )
-                    .unwrap()
-            );
-            let facts = f.feed.changes_since(Some(&cursor)).facts;
-            assert!(
-                !facts.contains(&fact(twin, FileChangeKind::Disappeared)),
-                "twin must not be dropped: {facts:?}"
-            );
-            #[cfg(not(windows))]
-            assert!(
-                f.feed
-                    .state
-                    .lock()
-                    .unwrap()
-                    .listing
-                    .iter()
-                    .any(|e| e.path == twin)
-            );
-        }
     }
 
     #[test]

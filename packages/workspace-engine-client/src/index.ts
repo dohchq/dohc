@@ -122,7 +122,6 @@ export {
   encodeCollectionValue,
   type AutomationChangeKind,
   type AutomationClaim,
-  type AutomationClaimMessage,
   type AutomationClaimSummary,
   type AutomationGroupHandover,
   type AutomationGroupRelayRecord,

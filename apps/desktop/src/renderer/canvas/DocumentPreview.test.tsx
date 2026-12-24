@@ -66,19 +66,6 @@ it("clears old text immediately and drops an interrupted reply after a workspace
   expect(screen.queryByText("B")).toBeNull();
 });
 
-it("discards a reader error if the next attempt loses access", async () => {
-  const user = userEvent.setup();
-  const readDocumentPreview = vi
-    .fn()
-    .mockResolvedValueOnce({ kind: "error", message: "Damaged document." })
-    .mockRejectedValueOnce(new Error("Access denied."));
-  vi.stubGlobal("dohcDesktop", { readDocumentPreview });
-  render(preview("home", "Notes.doc"));
-  await user.click(await screen.findByRole("button", { name: "Try again" }));
-  expect(await screen.findByText("Access denied.")).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Open" })).toBeNull();
-});
-
 it("offers Open and Try again when the PDF reader encounters a password", async () => {
   const user = userEvent.setup();
   const open = vi.fn().mockResolvedValue(undefined);

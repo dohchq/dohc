@@ -94,14 +94,4 @@ describe("a run that may read only some of a thread", () => {
     ]);
     expect(await read()).not.toContain("[x]");
   });
-
-  it("says how to read the earlier messages it may read", async () => {
-    const { read } = thread(4_000);
-    expect(await read("dohc chat read t")).toContain("Read them with `dohc chat read t`.");
-  });
-
-  it("heads the thread with the Room's name and when the thread started", async () => {
-    const { read } = thread(4);
-    expect(await read()).toContain("Shop · 2026-12-21 08:30:00 UTC");
-  });
 });

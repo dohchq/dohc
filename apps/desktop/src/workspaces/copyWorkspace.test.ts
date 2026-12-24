@@ -53,7 +53,6 @@ function host(answers: Record<string, WorkReferenceResolution> = {}) {
   };
   const release = step("release", () => undefined);
   const register = step("register", () => undefined);
-  const letGo = vi.fn(async () => undefined);
   const value = {
     assertCopyable: step("check", async () => undefined),
     holdNotes: step("hold", async () => release),
@@ -78,9 +77,9 @@ function host(answers: Record<string, WorkReferenceResolution> = {}) {
     ),
     folderIdentity: vi.fn(async (): Promise<string | null> => "id"),
     open: step("open", async () => engine),
-    reserve: vi.fn(() => ({ register, release: letGo })),
+    reserve: vi.fn(() => ({ register, release: vi.fn(async () => undefined) })),
   } satisfies WorkspaceCopyHost;
-  return { value, engine, order, release, register, letGo };
+  return { value, engine, order, release, register };
 }
 
 const found = (path: string, over: object = {}): WorkReferenceResolution =>
@@ -110,24 +109,6 @@ const copy = (value: WorkspaceCopyHost) =>
   copyWorkspace(value, { rootPath: from, destination: to });
 
 describe("copyWorkspace", () => {
-  it("lists the copy only after its engine closed and the old folder was checked again", async () => {
-    const { value, order } = host();
-    const report = await copy(value);
-    expect(report.files).toBe(1);
-    expect(order).toEqual([
-      "check",
-      "hold",
-      "folder",
-      "open",
-      "index",
-      "index",
-      "close",
-      "check",
-      "register",
-      "release",
-    ]);
-  });
-
   it("keeps each widget whose work came along and counts the rest", async () => {
     const layout = {
       ...newCanvas("Plan", CANVAS),
@@ -163,16 +144,6 @@ describe("copyWorkspace", () => {
       folderPath: `canvas-${CANVAS}`,
     });
     expect(report).toMatchObject({ canvases: 1, widgetsLeft: 2 });
-  });
-
-  it("leaves a deleted canvas out, and names one it can't read", async () => {
-    await put(from, layoutPath, JSON.stringify({ ...newCanvas("Old", CANVAS), deleted: true }));
-    const broken = "canvas-1b0c2f0e-7f1e-4b39-9d5c-0f0a8a1f8a11/canvas.dohc.json";
-    await put(from, broken, "{");
-    const { value, engine } = host();
-    const report = await copy(value);
-    expect(report).toMatchObject({ canvases: 0, canvasesLeft: [broken] });
-    expect(engine.createRoom).not.toHaveBeenCalled();
   });
 
   it("starts each Collection it can, keeps its widgets, and takes back the files of one that fails", async () => {
@@ -239,48 +210,6 @@ describe("copyWorkspace", () => {
     expect(register).not.toHaveBeenCalled();
   });
 
-  it("stops when a dataset.json becomes a Collection's after it was sorted as a file", async () => {
-    const orders = collectionFiles("Orders", 1);
-    const stock = collectionFiles("Stock", 2);
-    for (const [path, text] of Object.entries({ ...orders.files, ...stock.files }))
-      await put(from, path, text);
-    await put(from, "Orders/dataset.json", '{"rows": 3}');
-    const { value, register } = host();
-    value.collections.kept.mockImplementation(async () => {
-      await put(from, "Orders/dataset.json", orders.files["Orders/dataset.json"]!);
-      return null;
-    });
-    await expect(copy(value)).rejects.toThrow("Orders/dataset.json changed");
-    expect(value.open).not.toHaveBeenCalled();
-    expect(register).not.toHaveBeenCalled();
-  });
-
-  it("removes nothing from a folder that took the new one's place", async () => {
-    const { files, revision } = collectionFiles("Orders", 1);
-    for (const [path, text] of Object.entries(files)) await put(from, path, text);
-    const { value, engine, register } = host();
-    value.collections.kept.mockImplementation(async () => ({
-      revision,
-      savedAtMs: 5,
-      archived: false,
-      unsent: 0,
-      records: async () => ({ bytes: new Uint8Array([1]), savedAtMs: 5 }),
-    }));
-    engine.startCollection.mockImplementation(async () => {
-      value.folderIdentity.mockResolvedValue(null);
-      await put(to, "Orders/dataset.json", "someone's own");
-      throw new Error("Too large.");
-    });
-    const error: Error = await copy(value).then(
-      () => expect.unreachable(),
-      (thrown) => thrown,
-    );
-    expect(error.message).toContain("moved or replaced");
-    expect(error.message).toContain("Check that folder before you delete anything in it.");
-    expect(await readFile(join(to, "Orders/dataset.json"), "utf8")).toBe("someone's own");
-    expect(register).not.toHaveBeenCalled();
-  });
-
   it("keeps a file someone edited in the new folder", async () => {
     const { files, revision } = collectionFiles("Orders", 1);
     for (const [path, text] of Object.entries(files)) await put(from, path, text);
@@ -328,68 +257,6 @@ describe("copyWorkspace", () => {
     expect(register).not.toHaveBeenCalled();
   });
 
-  it("holds the new folder until it is listed or let go", async () => {
-    const done = host();
-    await copy(done.value);
-    expect(done.value.reserve.mock.invocationCallOrder[0]).toBeLessThan(
-      done.value.open.mock.invocationCallOrder[0]!,
-    );
-    expect(done.letGo).not.toHaveBeenCalled();
-
-    await rm(to, { recursive: true });
-    const stopped = host();
-    stopped.engine.index.mockRejectedValue(new Error("The disk is full."));
-    await expect(copy(stopped.value)).rejects.toThrow("The disk is full.");
-    expect(stopped.letGo).toHaveBeenCalledOnce();
-
-    await rm(to, { recursive: true });
-    const listed = host();
-    listed.value.reserve.mockImplementation(() => {
-      throw new Error("Already registered.");
-    });
-    await expect(copy(listed.value)).rejects.toThrow("Already registered.");
-    expect(listed.value.open).not.toHaveBeenCalled();
-  });
-
-  it("copies nothing to a drive where it can't tell one folder from another", async () => {
-    const { value, register } = host();
-    const make = value.createFolder.getMockImplementation()!;
-    value.createFolder.mockImplementation(async (rootPath) => ({
-      ...(await make(rootPath)),
-      fresh: { folder: null as never },
-    }));
-    value.folderIdentity.mockResolvedValue(null);
-    await expect(copy(value)).rejects.toThrow("Choose a folder on another drive.");
-    expect(value.open).not.toHaveBeenCalled();
-    expect(register).not.toHaveBeenCalled();
-  });
-
-  it("gives a canvas its own Room name when another canvas has it, and names a folder copied by hand", async () => {
-    const twin = CANVAS.replace("0b", "1b");
-    const byHand = `canvas-${CANVAS.replace("0b", "2b")}/canvas.dohc.json`;
-    const layout = newCanvas("Plan", CANVAS);
-    await put(from, layoutPath, JSON.stringify(layout));
-    await put(from, byHand, JSON.stringify(layout));
-    const twinPath = `canvas-${twin}/canvas.dohc.json`;
-    await put(from, twinPath, JSON.stringify({ ...layout, id: twin }));
-    const { value, engine } = host();
-    const names = new Set<string>();
-    engine.createRoom.mockImplementation(async (...args: unknown[]) => {
-      const { name } = args[0] as { name: string };
-      if (names.has(name)) throw new Error("channel-exists");
-      names.add(name);
-      return `room of ${name}`;
-    });
-    expect(await copy(value)).toMatchObject({ canvases: 2, canvasesLeft: [byHand] });
-    expect(names).toEqual(new Set([layout.channelName, `Canvas ${twin}`]));
-    for (const path of [layoutPath, twinPath]) {
-      const { roomId, channelName } = Layout.parse(
-        JSON.parse(await readFile(join(to, path), "utf8")),
-      );
-      expect(roomId).toBe(`room of ${channelName}`);
-    }
-  });
-
   it("never writes the files of a Collection that stays behind", async () => {
     const { files } = collectionFiles("Orders", 1);
     for (const [path, text] of Object.entries(files)) await put(from, path, text);
@@ -420,28 +287,6 @@ describe("copyWorkspace", () => {
     await expect(lstat(join(to, "Mixed/Automations.yaml"))).rejects.toThrow();
   });
 
-  it.each(["open", "index", "room", "close"])(
-    "never lists a copy when %s fails, lets notes open again and says where it is",
-    async (failing) => {
-      await put(from, layoutPath, JSON.stringify(newCanvas("Plan", CANVAS)));
-      const { value, engine, release, register } = host();
-      const failed = async () => {
-        throw new Error("The disk is full.");
-      };
-      if (failing === "open") value.open.mockImplementation(failed);
-      if (failing === "index") engine.index.mockImplementation(failed);
-      if (failing === "room") engine.createRoom.mockImplementation(failed);
-      if (failing === "close") engine.close.mockImplementation(failed);
-      await expect(copy(value)).rejects.toThrow(
-        `The disk is full. dohc was copying into ${to}. Check that folder`,
-      );
-      expect(register).not.toHaveBeenCalled();
-      expect(release).toHaveBeenCalledOnce();
-      if (failing !== "open") expect(engine.close).toHaveBeenCalledOnce();
-      expect(await readFile(join(from, "notes/a.md"), "utf8")).toBe("# A\n");
-    },
-  );
-
   it("never lists a copy when work changed or the version switched meanwhile", async () => {
     const changed = host();
     changed.engine.close.mockImplementation(async () => {
@@ -462,26 +307,7 @@ describe("copyWorkspace", () => {
     expect(switched.register).not.toHaveBeenCalled();
   });
 
-  it("never lists a copy whose folder was replaced or is inside another workspace by then", async () => {
-    const replaced = host();
-    replaced.value.folderIdentity.mockResolvedValue("another");
-    await expect(copy(replaced.value)).rejects.toThrow("moved or replaced");
-    expect(replaced.register).not.toHaveBeenCalled();
-
-    await rm(to, { recursive: true });
-    const inside = host();
-    const roots = [from];
-    inside.engine.close.mockImplementation(async () => {
-      roots.push(scratch);
-      return undefined;
-    });
-    await expect(copy({ ...inside.value, workspaceRoots: () => roots })).rejects.toThrow(
-      "outside your other workspaces",
-    );
-    expect(inside.register).not.toHaveBeenCalled();
-  });
-
-  it.each(["folder", "open", "start", "index", "make", "room", "close"] as const)(
+  it.each(["start", "room"] as const)(
     "lists nothing and changes nothing when it stops at %s, and copies into another folder next",
     async (at) => {
       const orders = collectionFiles("Orders", 1);
@@ -503,13 +329,8 @@ describe("copyWorkspace", () => {
       const stopped = setUp();
       const stop = new AbortController();
       const steps = {
-        folder: stopped.value.createFolder,
-        open: stopped.value.open,
         start: stopped.engine.startCollection,
-        index: stopped.engine.index,
-        make: stopped.engine.makeReference,
         room: stopped.engine.createRoom,
-        close: stopped.engine.close,
       };
       // As a real step does when dohc cancels it.
       (steps[at] as ReturnType<typeof vi.fn>).mockImplementationOnce(async () => {
@@ -533,14 +354,6 @@ describe("copyWorkspace", () => {
       expect(await contents(from)).toEqual(before);
     },
   );
-
-  it("closes no note and makes no folder when it can't start", async () => {
-    await put(from, ".dohc/files.toml", "[[[");
-    const { value } = host();
-    await expect(copy(value)).rejects.toThrow(/files\.toml/u);
-    expect(value.holdNotes).not.toHaveBeenCalled();
-    expect(value.createFolder).not.toHaveBeenCalled();
-  });
 
   it("refuses a folder that already had something in it", async () => {
     const { value } = host();

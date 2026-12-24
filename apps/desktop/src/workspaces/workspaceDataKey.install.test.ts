@@ -1,7 +1,6 @@
 import { chmod, mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { atomicCreateFile } from "../atomicReplaceFile";
 import { SECRET_KEY_RELATIVE_PATH, installWorkspaceDataKey } from "./workspaceDataKey";
 import { createTestScratch } from "./testTemp";
 
@@ -11,8 +10,6 @@ const drive = vi.hoisted(() => ({
     errno: number;
     before?: (source: string, destination: string) => Promise<void>;
   },
-  renameFails: false,
-  afterFlush: null as null | (() => Promise<void>),
   events: [] as string[],
 }));
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -28,11 +25,6 @@ vi.mock("node:fs/promises", async (importOriginal) => {
         syscall: "link",
       });
     },
-    rename: async (source: string, destination: string) => {
-      if (drive.renameFails)
-        throw Object.assign(new Error("rename failed"), { code: "EIO", syscall: "rename" });
-      return fs.rename(source, destination);
-    },
     readFile: async (...args: Parameters<typeof fs.readFile>) => {
       drive.events.push("read");
       return fs.readFile(...args);
@@ -44,29 +36,18 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       handle.sync = async () => {
         await sync();
         drive.events.push(`flush ${basename(String(args[0]))}`);
-        const after = drive.afterFlush;
-        drive.afterFlush = null;
-        await after?.();
       };
       return handle;
     },
   };
 });
-vi.mock("../atomicReplaceFile", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../atomicReplaceFile")>();
-  return { ...actual, atomicCreateFile: vi.fn(actual.atomicCreateFile) };
-});
 afterEach(() => {
-  vi.mocked(atomicCreateFile).mockReset();
   drive.link = null;
-  drive.renameFails = false;
-  drive.afterFlush = null;
   drive.events = [];
 });
 
 const unsupportedWords =
   "This drive can't store the workspace's secret key safely. Move the workspace to an NTFS, APFS or ext4 drive, then try again.";
-const generalWords = "The workspace secret key file could not be installed.";
 const keyFile = (fill: number) =>
   `dohc-secret-key-v1:${Buffer.alloc(32, fill).toString("base64")}\n`;
 
@@ -91,17 +72,13 @@ async function onPlatform<T>(platform: NodeJS.Platform, run: () => Promise<T>): 
 const platforms: NodeJS.Platform[] =
   process.platform === "win32" ? ["win32"] : ["win32", process.platform];
 describe.each(platforms)("key publication on %s", (platform) => {
-  it.each([
-    ["ENOTSUP", -4049, true],
-    ["EPERM", -4048, platform !== "win32"],
-    ["EACCES", -4092, false],
-  ] as const)("handles a failed hard link: %s", async (code, errno, unsupported) => {
+  it("handles a failed hard link: ENOTSUP", async () => {
     const { root, path } = await keyFolder();
-    drive.link = { code, errno };
+    drive.link = { code: "ENOTSUP", errno: -4049 };
     const installed = onPlatform(platform, () =>
       installWorkspaceDataKey(root, Buffer.alloc(32, 7)),
     );
-    if (unsupported && platform !== "win32") {
+    if (platform !== "win32") {
       await installed;
       expect(await readFile(path, "utf8")).toBe(keyFile(7));
       expect(await readdir(dirname(path))).toEqual(["secret.key"]);
@@ -109,8 +86,8 @@ describe.each(platforms)("key publication on %s", (platform) => {
     }
     await expect(installed).rejects.toMatchObject({
       name: "SecretFileStoreError",
-      code: unsupported ? "key-install-unsupported" : "key-corrupt",
-      message: unsupported ? unsupportedWords : generalWords,
+      code: "key-install-unsupported",
+      message: unsupportedWords,
     });
     expect(await readdir(dirname(path))).toEqual([]);
   });

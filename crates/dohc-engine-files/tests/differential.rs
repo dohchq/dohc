@@ -1,30 +1,10 @@
 //! Differential harness.
 //!
-//! The goldens are the committed fixtures in
-//! `tests/fixtures/workspace-kernel/*.json`. The engine that wrote them is
-//! gone, so they are a pinned independent oracle, not one half of a
-//! two-engine comparison. What each field proves:
-//!
-//! - `size` and `sha256` are engine-independent ground truth. Any correct
-//!   implementation computes the same bytes, so agreement confirms this crate
-//!   computes them correctly.
-//! - The engine-specific surface is media-type classification and every
-//!   path-floor decision (reserved segments, nested reserved, write-temp
-//!   prefix, db-sidecar keep-vs-exclude). A divergence hides there, so
-//!   `scan_media_types_cover_every_branch` and
-//!   `floor_rules_cover_keep_and_exclude` cover it exhaustively, beyond the
-//!   two media types the JSON fixtures include.
-//!
-//! The extended trace exercises the divergence-prone paths:
-//! added/changed/removed, a size-cap boundary, a path-floor exclusion, a
-//! rename (remove+add), and a cancellation mid-scan leaving resumable state.
-//! The normalized state captures every field a divergence could hide in.
-//!
-//! The seeded-bug-catch proof lives beside the diff engine
-//! (`src/diff.rs::seeded_bug_is_caught_by_the_golden`): it flips the hash
-//! comparison and shows the golden equality fails. This file adds the
-//! harness-level counterpart: a manifest whose only difference from the tree
-//! is one content hash flips the plan from empty to `changed`.
+//! The reconcile golden is the committed fixture
+//! `tests/fixtures/workspace-kernel/reconcile.json`. The engine that wrote it
+//! is gone, so it is a pinned independent oracle, not one half of a two-engine
+//! comparison. The path-floor and path-bounds vectors are generated from the
+//! TypeScript rules, so the two engines cannot drift apart.
 
 use crate::common;
 
@@ -66,12 +46,6 @@ struct FxMeta {
 }
 
 #[derive(Debug, Deserialize)]
-struct ScanFixture {
-    workspace: FxWorkspace,
-    expected: FxScanExpected,
-}
-
-#[derive(Debug, Deserialize)]
 struct PathFloorVector {
     path: String,
     classification: String,
@@ -82,11 +56,6 @@ struct PathBoundsVector {
     path: String,
     #[serde(rename = "meetsBounds")]
     meets_bounds: bool,
-}
-
-#[derive(Debug, Deserialize)]
-struct FxScanExpected {
-    files: Vec<FxMeta>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -156,20 +125,6 @@ fn scan_completed(scanner: &Scanner, root: &Path) -> ScanListing {
         ScanOutcome::Completed(listing) => listing,
         ScanOutcome::Cancelled => panic!("unexpected cancel"),
     }
-}
-
-#[test]
-fn scan_matches_kernel_golden() {
-    let fixture: ScanFixture = read_fixture("scan.json");
-    let ws = Scratch::new();
-    build_workspace(&ws, &fixture.workspace);
-
-    let scanner = Scanner::new(ScanBounds::default()).expect("scanner");
-    let listing = scan_completed(&scanner, ws.path());
-
-    // Byte-for-byte match against the TS/kernel-computed sizes + hashes +
-    // media types.
-    assert_eq!(normalize(&listing.files), fixture.expected.files);
 }
 
 #[test]

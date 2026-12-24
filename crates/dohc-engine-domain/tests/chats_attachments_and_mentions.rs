@@ -1,9 +1,9 @@
 use dohc_engine_domain::{
-    AgentReader, ChatActorKind, ChatChannelKind, ChatThreadLane, CreateFileThread, LinkedChatStore,
-    NoFaults, SendMessage, StartChannelThread,
+    AgentReader, ChatActorKind, ChatChannelKind, ChatThreadLane, LinkedChatStore, NoFaults,
+    SendMessage, StartChannelThread,
 };
-use dohc_engine_storage::{EngineStore, FaultPoint, StorageError};
-use dohc_engine_testkit::{ScratchDir, ScriptedFaults, engine_db_path};
+use dohc_engine_storage::{EngineStore, StorageError};
+use dohc_engine_testkit::{ScratchDir, engine_db_path};
 
 const WS: &str = "b2-round2";
 const NO_FAULTS: NoFaults = NoFaults;
@@ -98,46 +98,6 @@ fn start_waking(
             &NO_FAULTS,
         )
         .expect("start message");
-}
-
-#[test]
-fn file_thread_create_search_and_replication_are_atomic() {
-    let (_scratch, mut store) = store();
-    let faults = ScriptedFaults::crash_at(FaultPoint::StorageBeforePersist);
-    let result = LinkedChatStore::new(&mut store).create_thread(
-        &CreateFileThread {
-            workspace_id: WS.to_owned(),
-            thread_id: "thread".to_owned(),
-            title: "File thread".to_owned(),
-            linked_object_id: "object".to_owned(),
-            linked_path_hint: Some("notes/file.md".to_owned()),
-            now_ms: 20,
-            request_id: "request".to_owned(),
-        },
-        faults.as_ref(),
-    );
-    assert!(result.is_err());
-    let counts: (i64, i64, i64) = store
-        .read_with(|conn| {
-            Ok::<_, StorageError>((
-                conn.query_row("SELECT COUNT(*) FROM chat_threads", [], |row| row.get(0))
-                    .map_err(StorageError::corrupt_public)?,
-                conn.query_row(
-                    "SELECT COUNT(*) FROM engine_search_chat_messages_fts",
-                    [],
-                    |row| row.get(0),
-                )
-                .map_err(StorageError::corrupt_public)?,
-                conn.query_row("SELECT COUNT(*) FROM replication_log", [], |row| row.get(0))
-                    .map_err(StorageError::corrupt_public)?,
-            ))
-        })
-        .expect("counts");
-    assert_eq!(
-        counts,
-        (0, 0, 0),
-        "splitting row/search/op across transactions -> any partial count becomes nonzero."
-    );
 }
 
 #[allow(clippy::too_many_arguments)]

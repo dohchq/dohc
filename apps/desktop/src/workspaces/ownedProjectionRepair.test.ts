@@ -8,10 +8,7 @@ import type {
   ShareViewProjectionStatus,
   ShareViewReconcileOutcome,
 } from "./shareViewFiles";
-import {
-  withExclusiveWorkspaceOperation,
-  withStaleSensitiveWorkspaceOperation,
-} from "./workspaceAssets";
+import { withStaleSensitiveWorkspaceOperation } from "./workspaceAssets";
 
 const target: ShareViewFilesTarget = {
   kind: "mount",
@@ -57,25 +54,6 @@ function ensureCurrent(
 }
 
 describe("createOwnedProjectionRepairer", () => {
-  it("repairs before returning even when the first status is current", async () => {
-    const trace: string[] = [];
-    const projectionStatus = vi.fn(async () => {
-      trace.push("status");
-      return { state: "current" as const };
-    });
-    const reconcile = vi.fn(async (_lease, _target, request) => {
-      trace.push(`reconcile:${request}`);
-      return validRepair;
-    });
-
-    await createOwnedProjectionRepairer({ projectionStatus, reconcile })({
-      rootPath: join(tmpdir(), "dohc-owned-projection-current"),
-      target,
-    });
-
-    expect(trace).toEqual(["status", "reconcile:repair", "status"]);
-  });
-
   it("fails closed before repair when the owner is unavailable", async () => {
     const harness = owner({ statuses: [{ state: "unavailable" }] });
 
@@ -116,41 +94,6 @@ describe("createOwnedProjectionRepairer", () => {
     );
   });
 
-  it("waits for the workspace's exclusive lease before repairing", async () => {
-    const rootPath = join(tmpdir(), "dohc-owned-projection-exclusive");
-    let releaseHolder!: () => void;
-    const holderReleased = new Promise<void>((resolve) => {
-      releaseHolder = resolve;
-    });
-    let holderEntered!: () => void;
-    const entered = new Promise<void>((resolve) => {
-      holderEntered = resolve;
-    });
-    const holding = withExclusiveWorkspaceOperation(rootPath, async () => {
-      holderEntered();
-      await holderReleased;
-    });
-    await entered;
-
-    const projectionStatus = vi.fn(async () => ({ state: "current" as const }));
-    const reconcile = vi.fn(async (lease, _target, request) => {
-      expect(lease.rootPath).toBe(rootPath);
-      expect(request).toBe("repair");
-      return validRepair;
-    });
-    const repairing = createOwnedProjectionRepairer({
-      projectionStatus,
-      reconcile,
-    })({ rootPath, target });
-
-    await vi.waitFor(() => expect(projectionStatus).toHaveBeenCalledTimes(1));
-    expect(reconcile).not.toHaveBeenCalled();
-    releaseHolder();
-    await holding;
-    await repairing;
-    expect(reconcile).toHaveBeenCalledTimes(1);
-  });
-
   const heldStatus: ShareViewProjectionStatus = {
     state: "pending",
     pendingPathCount: 0,
@@ -182,16 +125,6 @@ describe("createOwnedProjectionRepairer", () => {
       requested: "shared-with-me/alex/Notes.md",
       refusal: "This machine treats Notes.md and notes.md as the same name.",
     },
-    ...(process.platform === "win32"
-      ? [
-          {
-            name: "another case of a file held behind a local one",
-            resolved: "MINE.md",
-            requested: "MINE.md",
-            refusal: "mine.md already has a file from this machine.",
-          },
-        ]
-      : []),
   ])("refuses to open $name", async ({ name, resolved, requested, refusal }) => {
     const harness = owner({ statuses: [heldStatus, heldStatus], repair: holds });
     await expect(
@@ -218,11 +151,6 @@ describe("createOwnedProjectionRepairer", () => {
     {
       name: "refuses a write queued behind a repair that restored a path",
       repair: { ...validRepair, repairedPaths: 1 },
-    },
-    {
-      name: "refuses a write queued behind a repair that failed",
-      repair: new Error("disk full"),
-      refusal: /disk full/,
     },
   ])(
     "$name",

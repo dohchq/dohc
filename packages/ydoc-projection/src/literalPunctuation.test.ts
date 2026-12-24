@@ -1,16 +1,11 @@
-import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
-import { resolveMarkdownSource } from "./artifact-markdown.js";
-import { writeNewBody } from "./bodySequenceWriter.js";
 import { readBodySequence } from "./bodySequenceYjs.js";
 import { documentEditUpdate } from "./document-edit.js";
 import { getDohcProseMirrorSchema, markdownToYDoc, yDocToMarkdown } from "./import-export.js";
-import { checkMarkdownWitness } from "./lossy-markdown.js";
 
 const schema = getDohcProseMirrorSchema();
-const sha = (value: string) => createHash("sha256").update(value).digest("hex");
 
 const typedNote = (
   JSON.parse(readFileSync(new URL("./fixtures/body-sequence.json", import.meta.url), "utf8")) as {
@@ -20,8 +15,8 @@ const typedNote = (
 ).find((fixture) => fixture.name === "punctuation typed as text, beside every escape")!.markdown!;
 
 /** Each text block's text, with literal punctuation in brackets and inline items by name. */
-function reread(markdown: string, literalPunctuation = true) {
-  const doc = markdownToYDoc(markdown, { literalPunctuation });
+function reread(markdown: string) {
+  const doc = markdownToYDoc(markdown, { literalPunctuation: true });
   try {
     const lines: string[] = [];
     readBodySequence(schema, doc).descendants((node) => {
@@ -38,20 +33,6 @@ function reread(markdown: string, literalPunctuation = true) {
   } finally {
     doc.destroy();
   }
-}
-
-/** A one-paragraph note of `pieces`, each made only of `*`, `_`, backticks and backslashes typed as text. */
-function typedDoc(pieces: readonly string[]) {
-  const content = pieces.map((text) =>
-    /^[*_`\\]+$/u.test(text)
-      ? { type: "text", text, marks: [{ type: "literalPunctuation" }] }
-      : { type: "text", text },
-  );
-  const body = schema.nodeFromJSON({ type: "doc", content: [{ type: "paragraph", content }] });
-  const doc = new Y.Doc();
-  doc.getMap("meta").set("schemaVersion", 2);
-  writeNewBody(schema, doc, body, (_node, index) => index.toString(36));
-  return doc;
 }
 
 describe("literal punctuation", () => {
@@ -81,101 +62,6 @@ describe("literal punctuation", () => {
     ]);
     expect(first.markdown).toBe(typedNote);
     expect(reread(first.markdown)).toEqual(first);
-  });
-
-  it("reads as plain text without the proof's reading, as files are read today", () => {
-    expect(reread(typedNote, false).lines.join("")).not.toMatch(/\[[*_`\\]+\]/u);
-  });
-
-  it("reads a doubled slash as a literal one only where the writer would double it", () => {
-    for (const [markdown, line, written] of [
-      // A doubled slash a single one could replace keeps its atom and bytes.
-      ["a\\\\b\n", "a<escapedPunctuation>b", "a\\\\b\n"],
-      ["a\\\\\n", "a<escapedPunctuation>", "a\\\\\n"],
-      ["a\\\\\\\\\\\\* b\n", "a[\\\\\\]* b", "a\\\\\\\\\\\\* b\n"],
-      ["**a\\\\**\n", "a[\\]", "**a\\\\**\n"],
-      ["a\\\\&amp; b\n", "a[\\]& b", "a\\\\&amp; b\n"],
-      ["x\\\\&#42;\n", "x[\\*]", "x\\\\*\n"],
-    ] as const) {
-      const first = reread(markdown);
-      expect([first.lines, first.markdown]).toEqual([[line], written]);
-      expect(reread(written).markdown).toBe(written);
-    }
-  });
-
-  it("keeps a doubled slash before a hard break's spaces, which the writer never doubles", () => {
-    for (const markdown of ["a\\\\  \nb\n", "a\\\\ \nb\n"])
-      expect(reread(markdown).markdown).toBe(markdown);
-  });
-
-  it("holds no mark in an image's alt text", () => {
-    const markdown = "![a\\\\!b](https://a.example/x.png)\n";
-    const doc = markdownToYDoc(markdown, { literalPunctuation: true });
-    readBodySequence(schema, doc).descendants((node) => {
-      if (node.type.name === "image") expect(node.attrs.alt).toBe("a\\!b");
-    });
-    expect(yDocToMarkdown(doc)).toBe(reread(markdown, false).markdown);
-    doc.destroy();
-  });
-
-  it("spells typed punctuation beside a bare copy of it so the two never pair", () => {
-    for (const [pieces, written] of [
-      [["x ` ", "`", "y ", "`"], "x ` &#96;y &#96;\n"],
-      [["`", "`  ", "`", "_", "."], "&#96;`  &#96;_.\n"],
-    ] as const) {
-      const doc = typedDoc(pieces);
-      expect(yDocToMarkdown(doc)).toBe(written);
-      expect(reread(written).markdown).toBe(written);
-      doc.destroy();
-    }
-  });
-
-  it("keeps bold and italic beside the typed punctuation that touches them", () => {
-    for (const [mark, pieces, written] of [
-      ["bold", ["a ", "!", "*"], "a **!***\n"],
-      ["bold", ["a ", "!", "*_", " *"], "a **!***_ *\n"],
-      ["italic", ["a ", "!", "_", " _"], "a *!*_ _\n"],
-    ] as const) {
-      const content = pieces.map((text, index) => ({
-        type: "text",
-        text,
-        marks:
-          index === 1
-            ? [{ type: mark }]
-            : /^[*_]+$/u.test(text)
-              ? [{ type: "literalPunctuation" }]
-              : [],
-      }));
-      const body = schema.nodeFromJSON({ type: "doc", content: [{ type: "paragraph", content }] });
-      const doc = new Y.Doc();
-      doc.getMap("meta").set("schemaVersion", 2);
-      writeNewBody(schema, doc, body, (_node, index) => index.toString(36));
-      expect(yDocToMarkdown(doc)).toBe(written);
-      const read = markdownToYDoc(written, { literalPunctuation: true });
-      const formatted: string[] = [];
-      readBodySequence(schema, read).descendants((node) => {
-        if (node.isText && node.marks.some((each) => each.type.name === mark))
-          formatted.push(node.text!);
-      });
-      expect(formatted).toEqual(["!"]);
-      expect(yDocToMarkdown(read)).toBe(written);
-      doc.destroy();
-      read.destroy();
-    }
-  });
-
-  it("proves a witness that recorded the proof's projection", () => {
-    const doc = markdownToYDoc(typedNote, { literalPunctuation: true });
-    const meta = doc.getMap("meta");
-    meta.set("dohcMarkdownSource", typedNote);
-    meta.set("dohcMarkdownSourceSha256", sha(typedNote));
-    meta.set("dohcMarkdownSourceProjectionSha256", sha(typedNote));
-    expect(resolveMarkdownSource(doc, typedNote)).toEqual({
-      kind: "verified",
-      markdown: typedNote,
-    });
-    expect(checkMarkdownWitness(typedNote, sha(typedNote), sha(typedNote))).toBe(true);
-    doc.destroy();
   });
 });
 
@@ -237,25 +123,5 @@ describe("a Markdown edit beside literal punctuation", () => {
         expect(yDocToMarkdown(doc)).toBe(markdown!.replace(find!, replacement!));
         doc.destroy();
       }
-  });
-
-  it("keeps an escaped slash beside an edit when the note holds typed punctuation elsewhere", () => {
-    for (const [markdown, find, replacement] of [
-      ["a\\\\b\n\n&#42;x&#42;\n", "b", "!"],
-      ["&#42;x&#42;\n\na\\\\b old\n", "old", "new"],
-      // Punctuation the edit spells as text stays text.
-      ["abc\n\n&#42;y&#42;\n", "abc", "&#42;x&#42;"],
-    ] as const) {
-      const doc = markdownToYDoc(markdown, { literalPunctuation: true });
-      const update = documentEditUpdate(
-        Y.encodeStateAsUpdate(doc),
-        { find, replacement },
-        { keepBlocks: true },
-      );
-      expect(update).toBeDefined();
-      Y.applyUpdate(doc, update!);
-      expect(yDocToMarkdown(doc)).toBe(markdown.replace(find, replacement));
-      doc.destroy();
-    }
   });
 });

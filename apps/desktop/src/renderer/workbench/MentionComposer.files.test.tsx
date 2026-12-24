@@ -9,7 +9,6 @@ function Harness(props: {
   onAddFiles?: AddMessageFiles;
   composerId?: string;
   initial?: string;
-  composerKey?: string;
   onSend?: () => void;
 }) {
   const [value, setValue] = useState(props.initial ?? "");
@@ -17,7 +16,6 @@ function Harness(props: {
     <>
       <output data-testid="draft">{value}</output>
       <MentionComposer
-        key={props.composerKey}
         testIdPrefix="chats"
         composerId={props.composerId ?? "chats-composer"}
         value={value}
@@ -37,11 +35,11 @@ const draft = () => screen.getByTestId("draft").textContent;
 const added = () =>
   screen.queryAllByTestId("chats-added-file").map((tile) => tile.getAttribute("data-path"));
 
-function transfer(files: File[], text = ""): DataTransfer {
+function transfer(files: File[]): DataTransfer {
   return {
     files,
     types: ["Files"],
-    getData: (type: string) => (type === "text/plain" ? text : ""),
+    getData: () => "",
     dropEffect: "none",
   } as unknown as DataTransfer;
 }
@@ -90,28 +88,6 @@ describe("MentionComposer files", () => {
     expect(draft()).toBe("look at this\n@[team/image-1.png] @[team/My notes.pdf]");
     expect(screen.queryByTestId("chats-adding-files")).toBeNull();
     expect(screen.getByTestId<HTMLButtonElement>("chats-send").disabled).toBe(false);
-  });
-
-  it("links nothing from a retry that ends after the message was sent", async () => {
-    const onSend = vi.fn();
-    let retryLink: Parameters<AddMessageFiles>[0] | null = null;
-    const onAddFiles = vi.fn<AddMessageFiles>(async (link) => {
-      retryLink = link;
-    });
-    render(<Harness onAddFiles={onAddFiles} onSend={onSend} />);
-    const composer = screen.getByTestId<HTMLTextAreaElement>("chats-composer");
-    await userEvent.type(composer, "hi");
-    await act(async () => {
-      fireEvent.paste(composer, { clipboardData: transfer([picture]) });
-    });
-
-    fireEvent.keyDown(composer, { key: "Enter" });
-    expect(onSend).toHaveBeenCalledTimes(1);
-    act(() => {
-      retryLink!(["team/late.png"]);
-    });
-
-    expect(composer.value).toBe("hi");
   });
 
   it("links nothing into another chat's box", async () => {

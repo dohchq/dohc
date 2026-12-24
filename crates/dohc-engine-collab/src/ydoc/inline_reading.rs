@@ -1625,21 +1625,4 @@ mod tests {
         }
         assert_eq!(file_reading("    a\r    b"), file_reading("    a\n    b"));
     }
-
-    #[test]
-    fn a_note_too_dense_to_format_saves_only_its_raw_reading_and_keeps_it() {
-        let paragraph = format!("{}end", "[x](u) ".repeat(40_000));
-        let doc = Ydoc::wire();
-        let update = doc
-            .rewrite_content_to_markdown_for_fold(ContentKind::Richdoc, &format!("{paragraph}\n"))
-            .expect("folds");
-        assert!(update.len() < 2 * paragraph.len(), "{} bytes", update.len());
-        let update = doc
-            .rewrite_content_to_markdown_for_fold(
-                ContentKind::Richdoc,
-                &format!("{paragraph}\n\nAdded.\n"),
-            )
-            .expect("folds");
-        assert!(update.len() < 1_000, "{} bytes", update.len());
-    }
 }

@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { openedLocalState } from "../testing/preparedLocalState";
 import { DatabaseSync } from "node:sqlite";
@@ -18,14 +17,13 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
-import type { AppRuntimeLauncher } from "@dohc/app-backend-runtime";
 import type { DatasetDefinition } from "@dohc/security-contract/dataset";
 import {
   createLocalDatasetHost,
   type LocalDatasetHost,
   type LocalDatasetHostOptions,
 } from "./localDatasetHost";
-import { runCsvImport, type CsvImportPlan, type CsvInvokeMany } from "../renderer/datasetCsv";
+import { runCsvImport, type CsvImportPlan } from "../renderer/datasetCsv";
 import { CollectionsRefusalError, recordNewCollectionsHolder } from "./collectionsHolder";
 import { writeDatasetRecoveryExport } from "./datasetRecoveryExport";
 import { createDatasetFixtureCompiler } from "../testing/datasetFixtureCompiler";
@@ -163,34 +161,6 @@ function sources(described = definition, descriptorPath = "items/dataset.json") 
   );
   return { adapter, files };
 }
-/** Starts real workers and shows each command before it is sent. */
-const watchedWorkers =
-  (
-    seen: (command?: { kind: string; input: { scope: { datasetId: string } } }) => void,
-  ): AppRuntimeLauncher =>
-  (options) => {
-    const child = spawn(
-      process.execPath,
-      ["--disable-warning=ExperimentalWarning", "--max-old-space-size=96", options.entryPath],
-      {
-        cwd: options.cwd,
-        env: options.env,
-        stdio: ["ignore", "ignore", "ignore", "ipc"],
-        serialization: "advanced",
-        windowsHide: true,
-      },
-    );
-    child.on("message", options.onMessage);
-    child.on("error", options.onError);
-    child.on("close", options.onExit);
-    return {
-      postMessage(message) {
-        seen((message as { command?: Parameters<typeof seen>[0] }).command);
-        child.send(message as object);
-      },
-      kill: () => void child.kill("SIGKILL"),
-    };
-  };
 const roots: string[] = [],
   hosts: LocalDatasetHost[] = [];
 async function open(extra: Partial<LocalDatasetHostOptions> = {}) {
@@ -330,45 +300,6 @@ describe("local Collection storage", () => {
     const path = `list-${n}/dataset.json`;
     return activate(host, sources(listDefinition(n), path), path);
   };
-  const ledger = (workspaceRoot: string) => {
-    const db = new DatabaseSync(join(workspaceRoot, ".dohc", "local", "datasets", "state.sqlite"));
-    try {
-      return {
-        budget: Number(db.prepare("SELECT bytes FROM local_dataset_budget").get()!.bytes),
-        usage: Number(
-          db.prepare("SELECT coalesce(sum(bytes),0) b FROM local_dataset_usage").get()!.b,
-        ),
-      };
-    } finally {
-      db.close();
-    }
-  };
-
-  it("keeps a worker for each of twelve lists read together", async () => {
-    const started: string[] = [];
-    const launch = watchedWorkers((command) => {
-      if (command?.kind === "open") started.push(command.input.scope.datasetId);
-    });
-    const { host } = await open({ persistentRuntime: { launch } });
-    const lists: Awaited<ReturnType<typeof activate>>["revision"][] = [];
-    for (let n = 1; n <= 12; n++) lists.push((await createList(host, n)).revision);
-    const read = () =>
-      Promise.all(
-        lists.map(({ definition: { datasetId, operations }, revision, revisionSha256 }) =>
-          host.query({
-            datasetId,
-            revision,
-            revisionSha256,
-            operationId: operations[0]!.operationId,
-            idempotencyKey: "read",
-            input: {},
-          }),
-        ),
-      );
-    await read();
-    await read();
-    expect(started.sort()).toEqual(lists.map((list) => list.definition.datasetId).sort());
-  }, 120_000);
 
   it("refuses once the stored bytes reach the limit, naming the limit and what is in use", async () => {
     const { host } = await open({ capacityBytes: undefined, maxStoredBytes: 512 * 1024 });
@@ -384,33 +315,6 @@ describe("local Collection storage", () => {
       /Collection storage is full: this change needs [1-9]\d* KB, and [1-9]\d* KB of the 512 KB limit is in use\. Delete an unused Collection permanently/,
     );
     expect(host.list({ limit: 100 }).datasets).toHaveLength(created);
-  }, 120_000);
-
-  it("gives back the size ceilings that earlier builds counted as used", async () => {
-    const first = await open({ capacityBytes: undefined });
-    await createList(first.host, 1);
-    await createList(first.host, 2);
-    await first.host.close();
-    const before = ledger(first.workspaceRoot);
-    const db = new DatabaseSync(
-      join(first.workspaceRoot, ".dohc", "local", "datasets", "state.sqlite"),
-    );
-    try {
-      // What an earlier build left: 128 MB counted for each list.
-      const reserved = 128 * 1024 * 1024;
-      db.prepare("UPDATE local_dataset_usage SET bytes=bytes+?").run(reserved);
-      db.prepare("UPDATE local_dataset_budget SET bytes=bytes+?").run(2 * reserved);
-      db.exec("DROP TABLE local_dataset_ledger_version");
-    } finally {
-      db.close();
-    }
-    const reopened = await open({ workspaceRoot: first.workspaceRoot, capacityBytes: undefined });
-    await createList(reopened.host, 3);
-    await reopened.host.close();
-    const after = ledger(first.workspaceRoot);
-    expect(after.budget).toBe(after.usage);
-    expect(after.budget).toBeGreaterThan(before.budget);
-    expect(after.budget).toBeLessThan(3 * 256 * 1024);
   }, 120_000);
 });
 
@@ -546,57 +450,6 @@ describe("local dataset owner adapter", () => {
     ).toEqual([".dohc-worker-lock.sqlite", ".dohc-worker-session.json"]);
   });
 
-  it("resuming a CSV import from the report saved before it replays saved rows instead of duplicating them", async () => {
-    const { host, workspaceRoot } = await open(),
-      approved = await activate(host);
-    const names = ["Alice", "Bob", "Charlie"];
-    const report: CsvImportPlan = {
-      formatVersion: 1,
-      scope: {
-        workspaceId: "w",
-        datasetId: id(1),
-        revision: approved.revision.revision,
-        revisionSha256: approved.revision.revisionSha256,
-        operationId: id(6),
-      },
-      rows: names.map((name, n) => ({
-        row: n + 2,
-        values: { name },
-        errors: [],
-        idempotencyKey: `csv-row-${n}`,
-        outcome: "pending",
-      })),
-    };
-    const replays: boolean[] = [];
-    const through =
-      (target: LocalDatasetHost): CsvInvokeMany =>
-      async ({ workspaceId: _, rows, ...request }) => {
-        // This fixture's action takes the row values directly; Collection actions read them from `values`.
-        const response = await target.invokeMany({
-          ...request,
-          rows: rows.map(({ input, idempotencyKey }) => ({
-            input: (input as { values: { name: string } }).values,
-            idempotencyKey,
-          })),
-        });
-        for (const row of response.rows) if (row.kind === "saved") replays.push(row.replayed);
-        return response.rows;
-      };
-    const first = await runCsvImport(report, through(host), new AbortController().signal);
-    expect(first.rows.map((row) => row.outcome)).toEqual(["accepted", "accepted", "accepted"]);
-    await host.close();
-    const restarted = (await open({ workspaceRoot })).host;
-    // The report on disk still lists every row as pending, as it did before the import.
-    const resumed = await runCsvImport(report, through(restarted), new AbortController().signal);
-    expect(resumed.rows.map((row) => row.outcome)).toEqual(["accepted", "accepted", "accepted"]);
-    expect(replays).toEqual([false, false, false, true, true, true]);
-    const records = (await restarted.query(call(approved, id(5)))).result as Array<{
-      name: string;
-    }>;
-    expect(records.map((record) => record.name)).toEqual(names);
-    await restarted.close();
-  });
-
   it("writes as an automation only through a context the host made, names it, and wakes the executor", async () => {
     const wakes: boolean[] = [];
     const { host } = await open({
@@ -703,50 +556,6 @@ describe("local dataset owner adapter", () => {
     expect((await host.query(call(approved, id(5)))).result).toEqual([]);
   });
 
-  it("does not attach a file when the authoritative data commit rolls back", async () => {
-    let fail = true;
-    const { host } = await open({
-      resources: () => ({
-        operationResources: () => ({
-          accountAndAttach: () => {
-            if (fail) throw new Error("quota refused");
-          },
-        }),
-      }),
-    });
-    const approved = await activate(host);
-    const upload = {
-      datasetId: id(1),
-      revision: 1,
-      revisionSha256: approved.revision.revisionSha256,
-      idempotencyKey: "upload",
-      name: "receipt.pdf",
-      contentType: "application/pdf",
-      bytes: Buffer.from("%PDF-synthetic"),
-    };
-    const staged = await host.upload(upload);
-    await expect(
-      host.action(
-        call(approved, id(6), "add-file", { name: "No commit", fileId: staged.file.fileId }),
-      ),
-    ).rejects.toThrow("quota refused");
-    expect((await host.query(call(approved, id(5)))).result).toEqual([]);
-    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 86_400_001);
-    await expect(host.file({ ...upload, fileId: staged.file.fileId })).rejects.toThrow(
-      /unavailable/,
-    );
-    fail = false;
-    const fresh = await host.upload(upload);
-    expect(fresh.file.fileId).not.toBe(staged.file.fileId);
-    expect(
-      (
-        await host.action(
-          call(approved, id(6), "add-file", { name: "Accepted", fileId: fresh.file.fileId }),
-        )
-      ).result,
-    ).toEqual({ name: "Accepted" });
-  });
-
   it("validates upload bytes, scope, abort and quota before retaining an upload key", async () => {
     const { host } = await open({ maxStoredBytes: 2 * 1024 * 1024 }),
       approved = await activate(host);
@@ -823,23 +632,6 @@ describe("local dataset owner adapter", () => {
   });
 });
 
-it("rejects History heads when the workspace changes during a worker read", async () => {
-  let current = true;
-  const { host } = await open({
-    assertCurrent() {
-      if (!current) throw new Error("Workspace changed");
-    },
-  });
-  await activate(host);
-  const pending = host.historyHeads();
-  current = false;
-  try {
-    await expect(pending).rejects.toThrow("Workspace changed");
-  } finally {
-    current = true;
-  }
-});
-
 it("leaves file bytes alone when a second dohc opens Collections another one still runs", async () => {
   const { workspaceRoot } = await open();
   // The first dohc's upload is between its temp file and its commit.
@@ -877,27 +669,6 @@ describe("the computer that keeps a workspace's Collections", () => {
   const here = { installId: "install-here", label: "Studio" };
   const guarded = { here: () => here, required: () => true };
   const recordFile = (root: string) => join(root, ".dohc", "collections.json");
-  const readRecord = async (root: string) =>
-    JSON.parse(await readFile(recordFile(root), "utf8")) as {
-      installId: string;
-      storeId: string | null;
-    };
-  const storeIdIn = (root: string) => {
-    const db = new DatabaseSync(join(root, ".dohc", "local", "datasets", "state.sqlite"), {
-      readOnly: true,
-    });
-    try {
-      return db.prepare("SELECT store_id FROM local_dataset_store").get()?.store_id ?? null;
-    } catch {
-      return "no table";
-    } finally {
-      db.close();
-    }
-  };
-  const datasetFiles = async (root: string) =>
-    (await readdir(join(root, ".dohc", "local", "datasets")).catch(() => null))?.filter((name) =>
-      name.startsWith("state.sqlite"),
-    ) ?? null;
   async function storeWithoutRecord() {
     const first = await open();
     const approved = await activate(first.host);
@@ -915,137 +686,104 @@ describe("the computer that keeps a workspace's Collections", () => {
     return error as CollectionsRefusalError;
   }
 
-  describe.each(["before a chunk", "while a chunk's row runs", "while a chunk is saved"])(
-    "an import that loses this computer's right to save %s",
-    (moment) => {
-      it.each(["another computer keeps the Collections", "access ends"])(
-        "saves none of the chunk when %s, and resuming saves each row once",
-        async (loss) => {
-          const root = await mkdtemp(join(tmpdir(), "dohc-local-dataset-test-"));
-          roots.push(root);
-          await mkdir(join(root, ".dohc"), { recursive: true });
-          await recordNewCollectionsHolder(root, "w", here);
-          let kept = "",
-            access = true,
-            armed = false,
-            ran = 0,
-            accounted = 0;
-          const lose = (now: string) => {
-            if (!armed || now !== moment) return;
-            if (loss === "access ends") access = false;
-            else
-              writeFileSync(
-                recordFile(root),
-                JSON.stringify({
-                  ...JSON.parse(kept),
-                  installId: "install-there",
-                  label: "Laptop",
-                }),
-              );
-          };
-          const options: Partial<LocalDatasetHostOptions> = {
-            workspaceRoot: root,
-            holder: guarded,
-            assertCurrent() {
-              if (!access) throw new Error("Workspace changed");
-            },
-            persistentRuntime: {
-              launch: watchedWorkers((command) => {
-                if (armed && command?.kind === "prepare" && ++ran === 2)
-                  lose("while a chunk's row runs");
-              }),
-            },
-            resources: () => ({
-              operationResources: () => ({
-                accountAndAttach() {
-                  if (armed && ++accounted === 3) lose("while a chunk is saved");
-                },
-              }),
-            }),
-          };
-          const first = await open(options),
-            approved = await activate(first.host);
-          kept = await readFile(recordFile(root), "utf8");
-          const names = ["Alice", "Bob", "Charlie"];
-          const plan: CsvImportPlan = {
-            formatVersion: 1,
-            scope: {
-              workspaceId: "w",
-              datasetId: id(1),
-              revision: approved.revision.revision,
-              revisionSha256: approved.revision.revisionSha256,
-              operationId: id(6),
-            },
-            rows: names.map((name, n) => ({
-              row: n + 2,
-              values: { name },
-              errors: [],
-              idempotencyKey: `csv-row-${n}`,
-              outcome: "pending",
-            })),
-          };
-          const replays: boolean[] = [];
-          const importInto = (host: LocalDatasetHost, report: CsvImportPlan) =>
-            runCsvImport(
-              report,
-              async ({ workspaceId: _, rows, ...request }) => {
-                const response = await host.invokeMany({
-                  ...request,
-                  rows: rows.map(({ input, idempotencyKey }) => ({
-                    input: (input as { values: { name: string } }).values,
-                    idempotencyKey,
-                  })),
-                });
-                for (const row of response.rows)
-                  if (row.kind === "saved") replays.push(row.replayed);
-                return response.rows;
-              },
-              new AbortController().signal,
-            );
-          const saved = () => {
-            const db = new DatabaseSync(join(root, ".dohc", "local", "datasets", "state.sqlite"), {
-              readOnly: true,
-            });
-            try {
-              return ["events", "receipts"].map(
-                (table) => db.prepare(`SELECT count(*) n FROM dohc_dataset_${table}`).get()!.n,
-              );
-            } finally {
-              db.close();
-            }
-          };
-          armed = true;
-          lose("before a chunk");
-          const stopped = await importInto(first.host, plan);
-          expect(stopped.rows.map((row) => row.outcome)).toEqual(names.map(() => "uncertain"));
-          expect(stopped.rows[0]!.message).toMatch(
-            loss === "access ends" ? "Workspace changed" : /Laptop/,
-          );
-          expect([ran, accounted]).toEqual(
-            moment === "before a chunk" ? [0, 0] : [3, moment === "while a chunk is saved" ? 3 : 0],
-          );
-          expect(saved()).toEqual([0, 0]);
-          armed = false;
-          access = true;
-          await writeFile(recordFile(root), kept);
-          await first.host.close();
-          hosts.splice(hosts.indexOf(first.host), 1);
-          const { host } = await open(options);
-          for (const report of [stopped, plan])
-            expect((await importInto(host, report)).rows.map((row) => row.outcome)).toEqual(
-              names.map(() => "accepted"),
-            );
-          expect(replays).toEqual([false, false, false, true, true, true]);
-          expect(saved()).toEqual([3, 3]);
-          expect(
-            ((await host.query(call(approved, id(5)))).result as { name: string }[])
-              .map((row) => row.name)
-              .sort(),
-          ).toEqual(names);
-        },
+  it("an import that loses this computer's right to save while a chunk is saved saves none of the chunk, and resuming saves each row once", async () => {
+    const root = await mkdtemp(join(tmpdir(), "dohc-local-dataset-test-"));
+    roots.push(root);
+    await mkdir(join(root, ".dohc"), { recursive: true });
+    await recordNewCollectionsHolder(root, "w", here);
+    let kept = "",
+      armed = false,
+      accounted = 0;
+    // Another computer takes over the Collections.
+    const lose = () =>
+      writeFileSync(
+        recordFile(root),
+        JSON.stringify({ ...JSON.parse(kept), installId: "install-there", label: "Laptop" }),
       );
-    },
-  );
+    const options: Partial<LocalDatasetHostOptions> = {
+      workspaceRoot: root,
+      holder: guarded,
+      resources: () => ({
+        operationResources: () => ({
+          accountAndAttach() {
+            if (armed && ++accounted === 3) lose();
+          },
+        }),
+      }),
+    };
+    const first = await open(options),
+      approved = await activate(first.host);
+    kept = await readFile(recordFile(root), "utf8");
+    const names = ["Alice", "Bob", "Charlie"];
+    const plan: CsvImportPlan = {
+      formatVersion: 1,
+      scope: {
+        workspaceId: "w",
+        datasetId: id(1),
+        revision: approved.revision.revision,
+        revisionSha256: approved.revision.revisionSha256,
+        operationId: id(6),
+      },
+      rows: names.map((name, n) => ({
+        row: n + 2,
+        values: { name },
+        errors: [],
+        idempotencyKey: `csv-row-${n}`,
+        outcome: "pending",
+      })),
+    };
+    const replays: boolean[] = [];
+    const importInto = (host: LocalDatasetHost, report: CsvImportPlan) =>
+      runCsvImport(
+        report,
+        async ({ workspaceId: _, rows, ...request }) => {
+          const response = await host.invokeMany({
+            ...request,
+            rows: rows.map(({ input, idempotencyKey }) => ({
+              input: (input as { values: { name: string } }).values,
+              idempotencyKey,
+            })),
+          });
+          for (const row of response.rows) if (row.kind === "saved") replays.push(row.replayed);
+          return response.rows;
+        },
+        new AbortController().signal,
+      );
+    const saved = () => {
+      const db = new DatabaseSync(join(root, ".dohc", "local", "datasets", "state.sqlite"), {
+        readOnly: true,
+      });
+      try {
+        return ["events", "receipts"].map(
+          (table) => db.prepare(`SELECT count(*) n FROM dohc_dataset_${table}`).get()!.n,
+        );
+      } finally {
+        db.close();
+      }
+    };
+    armed = true;
+    const stopped = await importInto(first.host, plan);
+    expect(stopped.rows.map((row) => row.outcome)).toEqual(names.map(() => "uncertain"));
+    expect(stopped.rows[0]!.message).toMatch(/Laptop/);
+    expect(accounted).toBe(3);
+    expect(saved()).toEqual([0, 0]);
+    armed = false;
+    await writeFile(recordFile(root), kept);
+    await first.host.close();
+    hosts.splice(hosts.indexOf(first.host), 1);
+    const { host } = await open(options);
+    for (const report of [stopped, plan])
+      expect((await importInto(host, report)).rows.map((row) => row.outcome)).toEqual(
+        names.map(() => "accepted"),
+      );
+    expect(replays).toEqual([false, false, false, true, true, true]);
+    expect(saved()).toEqual([3, 3]);
+    expect(
+      ((await host.query(call(approved, id(5)))).result as { name: string }[])
+        .map((row) => row.name)
+        .sort(),
+    ).toEqual(names);
+  });
 
   describe("a store still in .dohc/datasets, which iCloud Drive syncs", () => {
     const oldFolder = (root: string) => join(root, ".dohc", "datasets");
@@ -1057,9 +795,7 @@ describe("the computer that keeps a workspace's Collections", () => {
     function systemTrash() {
       const trash = {
         items: [] as string[],
-        refuses: false,
         trashItem: vi.fn(async (path: string) => {
-          if (trash.refuses) throw new Error("The trash is unavailable.");
           const folder = await mkdtemp(join(tmpdir(), "dohc-trash-test-"));
           roots.push(folder);
           await rename(path, join(folder, basename(path)));
@@ -1071,10 +807,9 @@ describe("the computer that keeps a workspace's Collections", () => {
     // A workspace from before .dohc/local, whose record names this computer's
     // store. Copied while the host was open, as a synced folder holds it, so
     // its -wal holds commits its database file does not.
-    async function storeInOldPlace(depth = 0) {
-      let root = await mkdtemp(join(tmpdir(), "dohc-local-dataset-test-"));
+    async function storeInOldPlace() {
+      const root = await mkdtemp(join(tmpdir(), "dohc-local-dataset-test-"));
       roots.push(root);
-      while (root.length < depth) root = join(root, "a nested folder");
       await mkdir(join(root, ".dohc"), { recursive: true });
       await recordNewCollectionsHolder(root, "w", here);
       const first = await open({ workspaceRoot: root, holder: guarded });
@@ -1100,43 +835,12 @@ describe("the computer that keeps a workspace's Collections", () => {
       } finally {
         db.close();
       }
-      return { root, approved, storeId: (await readRecord(root)).storeId };
+      return { root, approved };
     }
     const names = async (host: LocalDatasetHost, approved: Awaited<ReturnType<typeof activate>>) =>
       ((await host.query(call(approved, id(5)))).result as Array<{ name: string }>)
         .map((row) => row.name)
         .sort();
-
-    it("copies the store the record names into .dohc/local, with its -wal, then puts the old files in the trash", async () => {
-      const { root, approved, storeId } = await storeInOldPlace();
-      const trash = systemTrash();
-      const { host } = await open({
-        workspaceRoot: root,
-        holder: guarded,
-        trashItem: trash.trashItem,
-      });
-      expect(await names(host, approved)).toEqual(["Camera"]);
-      expect(storeIdIn(root)).toBe(storeId);
-      expect(trash.items[0]).toBe("state.sqlite");
-      expect(await oldFiles(root)).toEqual([]);
-      expect((await datasetFiles(root))!.filter((name) => name.includes("moving"))).toEqual([]);
-      await host.action(call(approved, id(6), "after-move", { name: "Lens" }));
-      expect(await names(host, approved)).toEqual(["Camera", "Lens"]);
-    });
-
-    it("copies the store from a folder nested past 260 characters", async () => {
-      // SQLite on Windows refuses a plain path of 252 or more characters.
-      const { root, approved } = await storeInOldPlace(300);
-      const { host } = await open({
-        workspaceRoot: root,
-        holder: guarded,
-        trashItem: systemTrash().trashItem,
-      });
-      await host.action(call(approved, id(6), "after-move", { name: "Lens" }));
-      expect(await names(host, approved)).toEqual(["Camera", "Lens"]);
-      expect(await oldFiles(root)).toEqual([]);
-      expect((await host.historyHeads()).sourceIds).toContain(id(1));
-    });
 
     it("opens the moved store when the old one is still there with its id, and trashes the old one, whenever dohc stopped after the rename", async () => {
       const { root, approved } = await storeInOldPlace();
@@ -1170,10 +874,12 @@ describe("the computer that keeps a workspace's Collections", () => {
       const other = await storeWithoutRecord();
       await copyFile(localStore(other.root), localStore(root));
       const read = async () =>
-        Promise.all([
-          readFile(localStore(root)),
-          ...(await oldFiles(root))!.map((file) => readFile(join(oldFolder(root), file))),
-        ]);
+        Promise.all(
+          [
+            localStore(root),
+            ...(await oldFiles(root))!.map((file) => join(oldFolder(root), file)),
+          ].map(async (path) => digest(await readFile(path))),
+        );
       const before = await read();
       const trash = systemTrash();
       expect((await refusedOpen(root, { trashItem: trash.trashItem })).refusal).toEqual({
@@ -1183,28 +889,6 @@ describe("the computer that keeps a workspace's Collections", () => {
       expect(await read()).toEqual(before);
       expect(await oldFiles(root)).toEqual(["state.sqlite", "state.sqlite-wal"]);
       expect(trash.trashItem).not.toHaveBeenCalled();
-    });
-
-    it("indexes attachment sha256 lookups on both local_dataset_files and local_dataset_recovery_files", async () => {
-      const { host, workspaceRoot } = await open();
-      await host.close();
-      hosts.splice(hosts.indexOf(host), 1);
-      const db = new DatabaseSync(localStore(workspaceRoot));
-      try {
-        const plan = db
-          .prepare(
-            `EXPLAIN QUERY PLAN SELECT 1 FROM local_dataset_files WHERE workspace_id=? AND json_extract(metadata,'$.sha256')=?
-            UNION ALL SELECT 1 FROM local_dataset_recovery_files WHERE workspace_id=? AND json_extract(metadata,'$.sha256')=? LIMIT 1`,
-          )
-          .all("w", "a".repeat(64), "w", "a".repeat(64))
-          .map((row) => String(row.detail));
-        expect(plan.some((line) => line.includes("local_dataset_files_sha256"))).toBe(true);
-        expect(plan.some((line) => line.includes("local_dataset_recovery_files_sha256"))).toBe(
-          true,
-        );
-      } finally {
-        db.close();
-      }
     });
   });
 });

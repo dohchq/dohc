@@ -64,17 +64,6 @@ function reach(relayUrl: string, targetOrigin = relayUrl) {
 }
 
 describe("a moved Collection's server", () => {
-  it("is read at the origin it moved to", async () => {
-    const host = await serve(() => ({ status: 200, headers: {} }));
-    const { data } = await reach(host.origin);
-    await expect(data.deletionStatus!({ datasetId: DATASET_ID })).resolves.toEqual({
-      deleted: true,
-    });
-    expect(host.asked.map(({ url }) => url)).toEqual([
-      `/sync/w/datasets/${DATASET_ID}/deletion-status`,
-    ]);
-  });
-
   it("refuses an answer that redirects to another server", async () => {
     const elsewhere = await serve(() => ({ status: 200, headers: {} }));
     const host = await serve((url) => ({

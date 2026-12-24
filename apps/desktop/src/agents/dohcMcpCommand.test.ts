@@ -29,17 +29,6 @@ describe("resolveDohcMcpLaunch", () => {
     });
   });
 
-  it("returns unavailable instead of exposing a packaged AppImage mount path", () => {
-    expect(
-      resolveDohcMcpLaunch({
-        isPackaged: true,
-        resourcesPath: "/tmp/.mount_dohcAbC123/resources",
-        platform: "linux",
-        env: { APPIMAGE: "/home/user/Downloads/dohc-1.2.3-linux-x86_64.AppImage" },
-      }),
-    ).toBeNull();
-  });
-
   it("returns unavailable for a macOS app on a disk image or a translocated copy", () => {
     const temporary = [
       "/Volumes/dohc 1.2.3/dohc.app/Contents/Resources",

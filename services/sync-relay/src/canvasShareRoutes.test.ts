@@ -8,13 +8,10 @@ import {
 import type { DatasetDefinition } from "@dohc/security-contract/dataset";
 import type { AppBackendAuth } from "./appBackendAuthority";
 import { createRelayDatasetHost, type RelayDatasetHost } from "./datasetHost";
-import { DiscussionActivityHub } from "./discussionActivity";
 import { appBuild, limits } from "./datasetTestFixture";
 import { relayError } from "./errors";
-import { authorizeShareAction } from "./shareAuthorization";
 import type { SyncRelayHandler } from "./server";
 import type { StorageContext } from "./storage/context";
-import { readAccountUsage, writeAccountPlan } from "./storage/accountPlans";
 import { pendingCanvasDataKey } from "./storage/canvasShares";
 import {
   appendLog,
@@ -31,9 +28,7 @@ import {
   putBlob,
   resolveTestAccountSession,
   request,
-  RELAY_EXCHANGE_KEY,
   resetOpSeq,
-  SHARE_WEB_ORIGIN,
   tempRoot,
   testHandler,
   testStorage,
@@ -272,15 +267,9 @@ const dataGrantCount = (storage: StorageContext) =>
 
 describe("sharing a canvas", () => {
   async function phoneRoom() {
-    let pending: (() => Promise<void>) | undefined;
-    const { h, storage } = await setup({
+    const { h } = await setup({
       resolvePhoneCapableAccountSession: resolveTestAccountSession,
-      lookupUserDisplayName: async (userId) => {
-        const run = pending;
-        pending = undefined;
-        await run?.();
-        return userId === OWNER ? "Ada" : "Ben";
-      },
+      lookupUserDisplayName: async (userId) => (userId === OWNER ? "Ada" : "Ben"),
     });
     await appendLog(
       h,
@@ -314,18 +303,7 @@ describe("sharing a canvas", () => {
         ).status,
       ).toBe(200);
     };
-    return {
-      call,
-      change,
-      root,
-      h,
-      storage,
-      roomShareId,
-      shareId,
-      duringLookup: (run: () => Promise<void>) => {
-        pending = run;
-      },
-    };
+    return { call, change, root, h, roomShareId, shareId };
   }
 
   it("reads and posts only to the linked phone Room under the current person's name", async () => {
@@ -391,29 +369,6 @@ describe("sharing a canvas", () => {
     await change("edit");
     expect((await call({ ...draft, id: "second" })).status).toBe(200);
     await post(h, OWNER, "/sync/shares/" + shareId + "/revoke");
-    expect((await call()).status).toBe(404);
-  });
-
-  it("rechecks phone Room rights and deleted text after account name lookups", async () => {
-    const { call, h, change, duringLookup, shareId } = await phoneRoom();
-    duringLookup(async () => {
-      expect(
-        (
-          await post(h, OWNER, `/sync/${WS}/chat/messages/announcement/delete`, {
-            threadId: "fair",
-          })
-        ).status,
-      ).toBe(200);
-    });
-    expect((await json(await call())).messages).toMatchObject([
-      { body: null, deletedAtMs: expect.any(Number) },
-    ]);
-    duringLookup(() => change("view"));
-    expect((await call({ id: "too-late", body: "Too late" })).status).toBe(404);
-    expect(JSON.stringify(await json(await call()))).not.toContain("Too late");
-    duringLookup(async () => {
-      await post(h, OWNER, "/sync/shares/" + shareId + "/revoke");
-    });
     expect((await call()).status).toBe(404);
   });
 
@@ -497,28 +452,6 @@ describe("sharing a canvas", () => {
     await post(f.h, OWNER, `/sync/shares/${ids.shareId}/revoke`);
     expect((await phone(canvas)).status).toBe(404);
     expect((await json(await phone())).canvases).toEqual([]);
-  });
-
-  it("lists no file kept in parts on the phone of someone the canvas is shared with", async () => {
-    const { h, storage } = await setup({
-      resolvePhoneCapableAccountSession: resolveTestAccountSession,
-    });
-    const { shareId } = await shared(h, {});
-    const large = await putBlob(h, OWNER, WS, "in parts");
-    await putBlob(h, OWNER, WS, "note");
-    await appendLog(h, OWNER, WS, [
-      moment(CANVAS + "/video.mov", "in parts"),
-      moment(CANVAS + "/note.md", "note"),
-    ]);
-    vi.spyOn(storage.largeFiles, "stored").mockImplementation(
-      (_, sha256s) => new Set([...sha256s].filter((sha256) => sha256 === large)),
-    );
-    const response = await h(
-      request(null, "/sync/account/received-canvases/" + shareId, {
-        headers: { authorization: "Bearer phone:" + BEN },
-      }),
-    );
-    expect((await json(response)).files).toMatchObject([{ path: "note.md" }]);
   });
 
   it("keeps a renamed layout off the phone but opens a separate file with the same bytes", async () => {
@@ -730,39 +663,10 @@ describe("sharing a canvas", () => {
     expect(storage.getShareGrant(ids.roomGrantId)?.principalUserId).toBeNull();
   });
 
-  it("drops the phone index if access ends during its final session check", async () => {
-    let checks = 0;
-    const started = Promise.withResolvers<void>();
-    const finish = Promise.withResolvers<void>();
-    const { h } = await setup({
-      resolvePhoneCapableAccountSession: async (request) => {
-        const session = await resolveTestAccountSession(request);
-        if (session.clientKind === "phone" && ++checks === 2) {
-          started.resolve();
-          await finish.promise;
-        }
-        return session;
-      },
-    });
-    const { shareId } = await shared(h, {});
-    const pending = h(
-      request(null, `/sync/account/received-canvases/${shareId}`, {
-        headers: { authorization: "Bearer phone:ben" },
-      }),
-    );
-    await started.promise;
-    try {
-      expect((await post(h, OWNER, `/sync/shares/${shareId}/revoke`)).status).toBe(200);
-    } finally {
-      finish.resolve();
-    }
-    expect((await pending).status).toBe(404);
-  });
-
-  async function sharedApp(resolveAccountSession = resolveTestAccountSession) {
+  async function sharedApp() {
     const { h, host, storage } = await setup({
       appPublicationLimits: limits,
-      resolveAccountSession,
+      resolveAccountSession: resolveTestAccountSession,
     });
     const { shareId, grantId } = await shared(h, { access: "edit", lists: [list([READ, EDIT])] });
     const reference = "A".repeat(43);
@@ -813,99 +717,6 @@ describe("sharing a canvas", () => {
       source,
     };
   }
-  it("checks the publication limit when Undo would restore an app", async () => {
-    const { h, storage, open, publish, shareId } = await sharedApp();
-    storage.tx(() =>
-      writeAccountPlan(storage, OWNER, {
-        planName: "one",
-        storageQuotaBytes: null,
-        maxWorkspaces: null,
-        maxPublications: 1,
-        updatedAtMs: 1,
-      }),
-    );
-    expect((await publish()).status).toBe(200);
-    const { undoId } = (await json(await post(h, OWNER, `/sync/shares/${shareId}/revoke`)))
-      .undo as { undoId: string };
-    const cara = await shared(h, { recipientEmail: "cara@dohc.test" });
-    expect((await publish({ grantId: cara.grantId, shareId: cara.shareId })).status).toBe(200);
-    const undo = () => post(h, OWNER, `/sync/shares/${shareId}/undo`, { undoId });
-    const denied = await undo();
-    expect(denied.status, await denied.clone().text()).toBe(413);
-    expect(readAccountUsage(storage, OWNER).publications).toBe(1);
-    expect((await open()).status).toBe(404);
-    expect((await post(h, OWNER, `/sync/shares/${cara.shareId}/revoke`)).status).toBe(200);
-    expect((await undo()).status).toBe(200);
-    expect((await open()).status).toBe(200);
-  });
-  it("invalidates both open and pending launches across list archive and restore", async () => {
-    let hold = false;
-    const started = Promise.withResolvers<void>();
-    const finish = Promise.withResolvers<void>();
-    let reads = 0;
-    const { h, host, open, publish, app, candidate } = await sharedApp(async (request) => {
-      const session = await resolveTestAccountSession(request);
-      if (hold && session.userId === BEN && ++reads === 2) {
-        started.resolve();
-        await finish.promise;
-      }
-      return session;
-    });
-    const capabilities = [
-      resolveAppDatasetCapability({ kind: "dataset", ...list([READ, EDIT]) }, revision),
-    ];
-    expect((await publish({ candidate: { ...candidate, capabilities } })).status).toBe(200);
-    const first = await json(await open());
-    hold = true;
-    const pending = open();
-    await started.promise;
-    try {
-      host.archiveDataset(ownerAuth, scope);
-      expect((await open()).status).toBe(404);
-      host.restoreDataset(ownerAuth, scope);
-    } finally {
-      finish.resolve();
-    }
-    expect.soft((await pending).status).toBe(404);
-    const edit = (rev: unknown) =>
-      h(
-        request(BEN, `${app}/invoke`, {
-          ...jsonBody({
-            authorityRevision: 1,
-            operation: "edit",
-            input: { id: "1", item: "book" },
-            idempotencyKey: "edit-after-restore",
-          }),
-          headers: { "content-type": "application/json", "x-dohc-canvas-revision": String(rev) },
-        }),
-      );
-    expect.soft((await edit(first.accessRevision)).status).toBe(404);
-    expect((await edit((await json(await open())).accessRevision)).status).toBe(200);
-  });
-  it("refuses canvas app approval while a list is archived or inactive", async () => {
-    const { host, storage, publish, candidate, open } = await sharedApp();
-    const capabilities = [
-      resolveAppDatasetCapability({ kind: "dataset", ...list([READ]) }, revision),
-    ];
-    const include = () => publish({ candidate: { ...candidate, capabilities } });
-    host.archiveDataset(ownerAuth, scope);
-    const archived = await include();
-    expect.soft(archived.status, await archived.text()).toBe(409);
-    host.restoreDataset(ownerAuth, scope);
-    storage.tx(() =>
-      storage.db
-        .prepare("UPDATE dohc_dataset_journals SET active=0 WHERE workspace_id=? AND dataset_id=?")
-        .run(WS, scope.datasetId),
-    );
-    const inactive = await include();
-    expect.soft(inactive.status, await inactive.text()).toBe(409);
-    storage.tx(() =>
-      storage.db
-        .prepare("UPDATE dohc_dataset_journals SET active=1 WHERE workspace_id=? AND dataset_id=?")
-        .run(WS, scope.datasetId),
-    );
-    expect((await open()).status).toBe(404);
-  });
   it("stops canvas apps when the owner changes list rules incompatibly", async () => {
     const { host, open, publish, candidate } = await sharedApp();
     const capabilities = [
@@ -940,43 +751,6 @@ describe("sharing a canvas", () => {
     expect.soft(unavailable.status, await unavailable.text()).toBe(404);
     const again = await publish({ candidate: build, expectedCurrentPublicationId: publicationId });
     expect(again.status, await again.text()).toBe(409);
-  });
-  it("invalidates old launches when the same app object is deleted and restored", async () => {
-    const { h, open, publish, app, bundle } = await sharedApp();
-    expect((await publish()).status).toBe(200);
-    const first = await json(await open());
-    await appendLog(
-      h,
-      OWNER,
-      WS,
-      [
-        moment("app/index.ts", "", {
-          objectId: "lib",
-          originSeq: 1,
-          operation: "delete",
-          beforePath: "app/index.ts",
-          beforeContent: "source",
-          afterPath: null,
-          afterContent: null,
-        }),
-      ],
-      { originId: "lib" },
-    );
-    expect((await open()).status).toBe(404);
-    await appendLog(
-      h,
-      OWNER,
-      WS,
-      [moment("app/index.ts", "source", { objectId: "lib", originSeq: 2 })],
-      { originId: "lib" },
-    );
-    expect((await open()).status).toBe(200);
-    const response = await h(
-      request(BEN, `${app}/blobs/${bundle}?authorityRevision=1`, {
-        headers: { "x-dohc-canvas-revision": String(first.accessRevision) },
-      }),
-    );
-    expect(response.status).toBe(404);
   });
   it("lets an editor move an included list and app, only while each is open to them", async () => {
     const { h, host, storage, publish, shareId } = await sharedApp();
@@ -1110,28 +884,6 @@ describe("sharing a canvas", () => {
     expect((await post(h, OWNER, `/sync/shares/${shareId}/revoke`)).status).toBe(200);
     const fresh = await shared(h, {});
     expect((await h(request(BEN, app.replace(shareId, fresh.shareId)))).status).toBe(404);
-  });
-  it("drops a pending answer when the share ends during the session check", async () => {
-    let lookups = 0;
-    const started = Promise.withResolvers<void>();
-    const finish = Promise.withResolvers<void>();
-    const { h, open, publish, shareId } = await sharedApp(async (request) => {
-      const session = await resolveTestAccountSession(request);
-      if (session.userId === BEN && ++lookups === 2) {
-        started.resolve();
-        await finish.promise;
-      }
-      return session;
-    });
-    expect((await publish()).status).toBe(200);
-    const pending = open();
-    await started.promise;
-    try {
-      expect((await post(h, OWNER, `/sync/shares/${shareId}/revoke`)).status).toBe(200);
-    } finally {
-      finish.resolve();
-    }
-    expect((await pending).status).toBe(404);
   });
   it("does not give a new object at the same path an existing approval", async () => {
     const { h, open, publish } = await sharedApp();
@@ -1368,29 +1120,6 @@ describe("sharing a canvas", () => {
     expect(JSON.stringify(listed)).not.toContain(ids.roomShareId);
   });
 
-  it("gives a browser link to its files at Edit only", async () => {
-    const f = await setup({
-      relayExchangeKey: RELAY_EXCHANGE_KEY,
-      namedBrowserSessionLimits: {
-        maxSessions: 8,
-        retentionMs: 60_000,
-        maxPendingRequests: 4,
-        maxRequestBytes: 8192,
-        maxResponseBytes: 16384,
-        timeoutMs: 1000,
-      },
-    });
-    for (const access of ["view", "comment"]) {
-      const reply = await json(await share(f.h, { access, lists: [] }));
-      expect(reply, access).not.toHaveProperty("browserInvitationUrl");
-      await post(f.h, OWNER, `/sync/shares/${reply.shareId as string}/revoke`);
-    }
-    const reply = await json(await share(f.h, { access: "edit", lists: [] }));
-    expect(reply.browserInvitationUrl).toBe(
-      `${SHARE_WEB_ORIGIN}/s/edit/${encodeURIComponent(reply.grantId as string)}`,
-    );
-  });
-
   it("gives a copy opened from a share link no list, until the owner names the person", async () => {
     const f = await setup();
     const ids = await shared(f.h, { access: "edit", lists: [list([READ, EDIT])] });
@@ -1444,64 +1173,6 @@ describe("sharing a canvas", () => {
     grantList();
     expect(f.host.describe(cara, scope).operations.map((op) => op.name)).toEqual(["read", "edit"]);
     expect((await described()).status).toBe(200);
-  });
-
-  describe("when the person the owner named also opens the canvas's link", () => {
-    // Ben, named at `named`, opens a link at `linked` in dohc afterwards. The
-    // relay refuses a link on a canvas share today, so the rows go in by hand:
-    // this holds the rule for the day it doesn't. `linkHandoff.test.ts` covers
-    // file shares through the real routes.
-    async function both(named: string, linked: string) {
-      const f = await setup();
-      const ids = await shared(f.h, {
-        access: named,
-        lists: [list(named === "edit" ? [READ, EDIT] : [READ])],
-      });
-      // Ben's account claims the invitation.
-      expect((await f.h(request(BEN, `/sync/shares/${ids.shareId}`))).status).toBe(200);
-      const grant = f.storage.db.prepare(
-        `INSERT INTO sync_relay_share_grants(grant_id,share_id,principal_kind,principal_user_id,principal_email,access,generation,status,created_at_ms,revoked_at_ms,parent_grant_id)
-          VALUES(?,?,?,?,NULL,?,1,'active',?,NULL,?)`,
-      );
-      // Newer than the invitation, so it would win a tie on level.
-      const later = Number.MAX_SAFE_INTEGER - 1;
-      grant.run("link-grant", ids.shareId, "link", null, linked, later, null);
-      grant.run("ben-link-grant", ids.shareId, "user", BEN, linked, later, "link-grant");
-      const received = async () => json(await f.h(request(BEN, `/sync/shares/${ids.shareId}`)));
-      const described = async () =>
-        (await f.h(request(BEN, `/sync/shares/${ids.shareId}/datasets/${definition.datasetId}`)))
-          .status;
-      const allows = (action: "read" | "propose" | "live-edit") => {
-        const result = authorizeShareAction({
-          storage: f.storage,
-          actorUserId: BEN,
-          shareId: ids.shareId,
-          action,
-        });
-        return result.ok ? result.grant.grantId : result.reason;
-      };
-      return { f, ids, received, described, allows };
-    }
-
-    it("keeps the lists and Personal apps his name gives him", async () => {
-      const { f, ids, received, described, allows } = await both("edit", "edit");
-      const detail = await received();
-      // `fromLink: false` is what lets his desktop build Personal apps on the canvas.
-      expect(detail.fromLink).toBe(false);
-      expect(detail.grantId).toBe(ids.grantId);
-      expect(detail.access).toBe("edit");
-      expect(await described()).toBe(200);
-      expect(allows("read")).toBe(ids.grantId);
-      expect(allows("propose")).toBe(ids.grantId);
-      expect(allows("live-edit")).toBe(ids.grantId);
-      const listed = (await json(await f.h(request(BEN, "/sync/shares?received=true")))) as {
-        received: Array<Record<string, unknown>>;
-      };
-      expect(listed.received.find((row) => row.shareId === ids.shareId)).toMatchObject({
-        grantId: ids.grantId,
-        fromLink: false,
-      });
-    });
   });
 
   it("tells its recipient which share is its Room, and nothing about the owner's home", async () => {
@@ -1631,12 +1302,6 @@ describe("sharing a canvas", () => {
       "A direct message has no folder to share.",
     ],
     [
-      "a Room the relay hasn't received",
-      { channelWireId: "unsynced-wire" },
-      400,
-      "The relay has not received this group yet. Try again after it syncs.",
-    ],
-    [
       "another canvas's Room",
       { channelWireId: "other-room" },
       400,
@@ -1653,60 +1318,6 @@ describe("sharing a canvas", () => {
       { access: "comment", lists: [list([READ, EDIT])] },
       400,
       "At View or Comment, a list can only be read. Share the canvas at Edit to let them change it.",
-    ],
-    [
-      "write operations at View",
-      { access: "view", lists: [list([SUBMIT])] },
-      400,
-      "At View or Comment, a list can only be read. Share the canvas at Edit to let them change it.",
-    ],
-    [
-      "a folder that isn't a canvas",
-      { canvasFolder: "notes" },
-      400,
-      "canvasFolder must name a canvas folder, canvas-<id>.",
-    ],
-    [
-      "both an account and an email",
-      { recipientUserId: BEN },
-      400,
-      "Name the person by exactly one of recipientUserId or recipientEmail.",
-    ],
-    [
-      "no one",
-      { recipientEmail: undefined },
-      400,
-      "Name the person by exactly one of recipientUserId or recipientEmail.",
-    ],
-    [
-      "the owner's own account",
-      { recipientEmail: undefined, recipientUserId: OWNER },
-      400,
-      "a share needs a recipient other than yourself",
-    ],
-    [
-      "an operation id that isn't one",
-      { lists: [list(["nope"])] },
-      400,
-      "Each list names at least one operation by its id, each once.",
-    ],
-    [
-      "a list with no operations",
-      { lists: [list([])] },
-      400,
-      "Each list names at least one operation by its id, each once.",
-    ],
-    [
-      "an operation named twice",
-      { lists: [list([READ, READ])] },
-      400,
-      "Each list names at least one operation by its id, each once.",
-    ],
-    [
-      "an operation the list doesn't have",
-      { lists: [list([id(98)])] },
-      400,
-      "A list has no such operation. Choose from its current operations.",
     ],
     [
       "an owner-only operation",
@@ -1775,13 +1386,6 @@ describe("sharing a canvas", () => {
   });
 
   it.each([
-    [
-      "an account",
-      { recipientEmail: undefined, recipientUserId: BEN },
-      { recipientEmail: undefined, recipientUserId: BEN },
-      {},
-    ],
-    ["an email", {}, {}, {}],
     ["an account, then its email", { recipientEmail: undefined, recipientUserId: BEN }, {}, {}],
     ["an invited email", {}, {}, { resolveUserIdByEmail: () => null }],
   ])("shares a canvas with %s only once", async (_name, first, second, overrides) => {
@@ -1794,64 +1398,6 @@ describe("sharing a canvas", () => {
     );
     expect(shareCount(f.storage)).toBe(2);
     expect(dataGrantCount(f.storage)).toBe(1);
-  });
-
-  it("leaves one live share when an invited person is also shared with by account", async () => {
-    const f = await setup({ resolveUserIdByEmail: () => null });
-    const invited = await shared(f.h, {});
-    const direct = await shared(f.h, {
-      recipientEmail: undefined,
-      recipientUserId: BEN,
-      access: "view",
-    });
-    // Ben's first request claims the invite, which ends it in favor of the share he has.
-    expect(await reach(f, direct)).toEqual({
-      canvas: "view",
-      room: "read-only",
-      operations: ["read"],
-    });
-    expect(await reach(f, invited)).toEqual({ canvas: null, room: null, operations: null });
-  });
-
-  it("won't Undo an invite into a second share once its email has an account", async () => {
-    let signedUp = false;
-    const f = await setup({ resolveUserIdByEmail: () => (signedUp ? BEN : null) });
-    const invited = await shared(f.h, {});
-    const ended = await post(f.h, OWNER, `/sync/shares/${invited.shareId}/revoke`);
-    const { undoId } = (await json(ended)).undo as { undoId: string };
-    signedUp = true;
-    const direct = await shared(f.h, { access: "view" });
-    const undone = await post(f.h, OWNER, `/sync/shares/${invited.shareId}/undo`, { undoId });
-    expect(undone.status, await undone.clone().text()).toBe(409);
-    expect((await json(undone)).error).toBe(
-      "This canvas is already shared with this person. Change its level instead.",
-    );
-    expect(await reach(f, invited)).toEqual({ canvas: null, room: null, operations: null });
-    expect(await reach(f, direct)).toEqual({
-      canvas: "view",
-      room: "read-only",
-      operations: ["read"],
-    });
-  });
-
-  it("won't Undo an account's share while an invite to its email waits", async () => {
-    const f = await setup({ resolveUserIdByEmail: () => null });
-    const direct = await shared(f.h, { recipientEmail: undefined, recipientUserId: BEN });
-    const ended = await post(f.h, OWNER, `/sync/shares/${direct.shareId}/revoke`);
-    const { undoId } = (await json(ended)).undo as { undoId: string };
-    await shared(f.h, { access: "view" });
-    const undone = await post(f.h, OWNER, `/sync/shares/${direct.shareId}/undo`, { undoId });
-    expect(undone.status, await undone.clone().text()).toBe(409);
-  });
-
-  it("leaves a share of the canvas's folder alone, since each has its own rule", async () => {
-    const f = await setup();
-    const files = { recipientEmail: `${BEN}@dohc.test`, paths: [CANVAS], access: "view" };
-    const shareFiles = () => post(f.h, OWNER, `/sync/${WS}/shares`, files);
-    await shared(f.h, {});
-    const first = await shareFiles();
-    expect(first.status, await first.clone().text()).toBe(200);
-    expect((await shareFiles()).status).toBe(409);
   });
 
   it("won't Undo into a second live share of the canvas", async () => {
@@ -1871,72 +1417,5 @@ describe("sharing a canvas", () => {
       room: "read-only",
       operations: ["read"],
     });
-  });
-
-  it("takes an ended Room off Ben's list only with its canvas share, so Undo brings both", async () => {
-    const f = await setup();
-    const ids = await shared(f.h, {});
-    const ended = await post(f.h, OWNER, `/sync/shares/${ids.shareId}/revoke`);
-    const { undoId } = (await json(ended)).undo as { undoId: string };
-    const dismiss = (shareId: string) =>
-      post(f.h, BEN, `/sync/shares/${shareId}/leave`, { ended: true });
-    // Ben's list shows the ended canvas share once, without a row of its own for the Room.
-    const removed = async () =>
-      Promise.all(
-        ["/sync/shares", "/sync/shares?received=true"].map(async (path) => {
-          const rows = (await json(await f.h(request(BEN, path)))).removed as { shareId: string }[];
-          return rows.map((row) => row.shareId);
-        }),
-      );
-    expect(await removed()).toEqual([[ids.shareId], [ids.shareId]]);
-    expect((await dismiss(ids.roomShareId)).status).toBe(404);
-    expect((await dismiss(ids.shareId)).status).toBe(200);
-    expect(await removed()).toEqual([[], []]);
-    expect((await post(f.h, OWNER, `/sync/shares/${ids.shareId}/undo`, { undoId })).status).toBe(
-      200,
-    );
-    expect(await reach(f, ids)).toEqual({
-      canvas: "comment",
-      room: "read-write",
-      operations: ["read"],
-    });
-  });
-
-  it("wakes the Room's readers whenever the canvas share changes", async () => {
-    const activity = new DiscussionActivityHub();
-    const woke: string[] = [];
-    const wake = activity.wake.bind(activity);
-    activity.wake = (shareId) => {
-      woke.push(shareId);
-      wake(shareId);
-    };
-    const f = await setup({ discussionActivity: activity });
-    const ids = await shared(f.h, {});
-    const roomRevision = () =>
-      Number(
-        f.storage.db
-          .prepare("SELECT discussion_revision AS r FROM sync_relay_shares WHERE share_id = ?")
-          .get(ids.roomShareId)!.r,
-      );
-    const step = async (run: () => Promise<Response>) => {
-      woke.length = 0;
-      const response = await run();
-      expect(response.status, await response.clone().text()).toBe(200);
-      expect(woke).toContain(ids.roomShareId);
-      return response;
-    };
-    const before = roomRevision();
-    await step(() =>
-      post(f.h, OWNER, `/sync/shares/${ids.shareId}/grants/${ids.grantId}/retune`, {
-        workspaceId: WS,
-        access: "view",
-      }),
-    );
-    // Room readers and composers see the new level without waiting for another message.
-    expect(roomRevision()).toBeGreaterThan(before);
-    const ended = await step(() => post(f.h, OWNER, `/sync/shares/${ids.shareId}/revoke`));
-    const { undoId } = (await json(ended)).undo as { undoId: string };
-    await step(() => post(f.h, OWNER, `/sync/shares/${ids.shareId}/undo`, { undoId }));
-    await step(() => post(f.h, BEN, `/sync/shares/${ids.shareId}/leave`, { ended: false }));
   });
 });

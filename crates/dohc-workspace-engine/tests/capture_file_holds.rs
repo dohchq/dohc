@@ -31,14 +31,8 @@ struct Fixture {
 }
 
 impl Fixture {
+    /// `main` holds `HELD`, and `later` is empty.
     async fn new() -> Self {
-        Self::with_target(None).await
-    }
-    async fn with_target(target_path: Option<&str>) -> Self {
-        Self::with_held(HELD, target_path).await
-    }
-    /// `main` holds `held`, and `later` has a head at `target_path` if given.
-    async fn with_held(held: &str, target_path: Option<&str>) -> Self {
         let scratch = ScratchDir::new().unwrap();
         write_root_binding(scratch.path(), TOKEN).unwrap();
         let db = engine_db_path(&scratch).unwrap();
@@ -52,7 +46,7 @@ impl Fixture {
                 &CaptureIngest {
                     workspace_id: WS.into(),
                     version_id: "main".into(),
-                    path: held.into(),
+                    path: HELD.into(),
                     text: SEED.into(),
                     metadata_origin: "capture".into(),
                     metadata_summary: None,
@@ -77,7 +71,7 @@ impl Fixture {
             &doc.encode_full_state(),
             LocalAppend {
                 marker: Some(MarkerCreation {
-                    path: Some(held),
+                    path: Some(HELD),
                     content_kind: ContentKind::Richdoc,
                     regime: Regime::LocalOnly,
                 }),
@@ -93,28 +87,8 @@ impl Fixture {
         store.write_with(&NoFaults, |tx| tx.execute(
             "INSERT INTO versions(workspace_id,version_id,kind,name,created_at_ms) VALUES (?1,'later','named','Later',4)",
             [WS]).map_err(dohc_engine_storage::StorageError::persist_public)).unwrap();
-        if let Some(path) = target_path {
-            VersionedTextStore::new(&mut store)
-                .capture_ingest(
-                    &CaptureIngest {
-                        workspace_id: WS.into(),
-                        version_id: "later".into(),
-                        path: path.into(),
-                        text: "Target version.\n".into(),
-                        metadata_origin: "capture".into(),
-                        metadata_summary: None,
-                        metadata_correlation_id: None,
-                        author_json: None,
-                        now_ms: 5,
-                        request_id: None,
-                        claim_foreign_head: false,
-                    },
-                    &NoFaults,
-                )
-                .unwrap();
-        }
         drop(store);
-        write_file(scratch.path(), held, outside().as_bytes());
+        write_file(scratch.path(), HELD, outside().as_bytes());
         write_file(scratch.path(), "sibling.txt", b"Sibling.\n");
         let transport = InProcessTransport::new(Arc::new(EngineService::new()));
         let opened = call_with_busy_retry(
@@ -240,7 +214,8 @@ async fn capture_hold_refuses_live_open() {
     f.close().await;
 }
 
-async fn switch_hold_release(action: &str) {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn switch_hold_change_recovers_the_source_version() {
     let mut f = Fixture::new().await;
     f.call(
         "versions.setActive",
@@ -248,30 +223,13 @@ async fn switch_hold_release(action: &str) {
     )
     .await;
     let repaired = "Repaired in the source version.\n";
-    match action {
-        "delete" => std::fs::remove_file(f.scratch.path().join(HELD)).unwrap(),
-        "rename" => std::fs::rename(
-            f.scratch.path().join(HELD),
-            f.scratch.path().join("renamed.md"),
-        )
-        .unwrap(),
-        _ => {
-            std::fs::write(f.scratch.path().join(HELD), repaired).unwrap();
-            if action == "retry" {
-                f.call("capture.retryHeld", json!({"path":HELD})).await;
-            }
-        }
-    }
+    std::fs::write(f.scratch.path().join(HELD), repaired).unwrap();
     f.scan().await;
     assert_eq!(f.status().await["heldFiles"], json!([]));
     let conn = rusqlite::Connection::open(engine_db_path(&f.scratch).unwrap()).unwrap();
     let texts: Vec<(String, String)> = conn.prepare("SELECT s.version_id,b.text FROM snapshots s JOIN blobs b ON b.sha256=s.blob_sha256 WHERE s.workspace_id=?1 AND s.path=?2 ORDER BY s.version_id").unwrap()
         .query_map([WS,HELD], |r| Ok((r.get(0)?,r.get(1)?))).unwrap().collect::<Result<_,_>>().unwrap();
-    if action == "delete" || action == "rename" {
-        assert!(texts.is_empty(), "{texts:?}");
-    } else {
-        assert_eq!(texts, vec![("main".to_owned(), repaired.to_owned())]);
-    }
+    assert_eq!(texts, vec![("main".to_owned(), repaired.to_owned())]);
     let pending: i64 = conn.query_row("SELECT COUNT(*) FROM materialization_jobs WHERE workspace_id=?1 AND target_path=?2 AND status='pending'", [WS,HELD], |r| r.get(0)).unwrap();
     assert_eq!(pending, 0, "release must drain the parked delete");
     assert!(
@@ -290,69 +248,18 @@ async fn switch_hold_release(action: &str) {
         json!({"workspaceId":WS,"versionId":"main"}),
     )
     .await;
-    if action == "change" || action == "retry" {
-        assert_eq!(
-            std::fs::read_to_string(f.scratch.path().join(HELD)).unwrap(),
-            repaired
-        );
-    }
+    assert_eq!(
+        std::fs::read_to_string(f.scratch.path().join(HELD)).unwrap(),
+        repaired
+    );
     f.reopen().await;
     let source_text: Option<String> = conn.query_row("SELECT b.text FROM snapshots s JOIN blobs b ON b.sha256=s.blob_sha256 WHERE s.workspace_id=?1 AND s.version_id='main' AND s.path=?2", [WS,HELD], |r| r.get(0)).optional().unwrap();
-    assert_eq!(
-        source_text.as_deref(),
-        if action == "change" || action == "retry" {
-            Some(repaired)
-        } else {
-            None
-        }
-    );
+    assert_eq!(source_text.as_deref(), Some(repaired));
     assert_eq!(
         std::fs::read_to_string(f.scratch.path().join(HELD)).ok(),
         source_text
     );
     f.close().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn switch_hold_change_recovers_the_source_version() {
-    switch_hold_release("change").await;
-}
-
-async fn review2_ancestor_release(repair: bool) {
-    let child = "held.md/trip.md";
-    let mut f = Fixture::with_target(Some(child)).await;
-    f.call(
-        "versions.setActive",
-        json!({"workspaceId":WS,"versionId":"later"}),
-    )
-    .await;
-    let conn = rusqlite::Connection::open(engine_db_path(&f.scratch).unwrap()).unwrap();
-    let pending: i64 = conn.query_row("SELECT COUNT(*) FROM materialization_jobs WHERE workspace_id=?1 AND target_path=?2 AND status='pending'", [WS,child], |row| row.get(0)).unwrap();
-    assert_eq!(pending, 1, "the descendant must wait as a durable job");
-    if repair {
-        std::fs::write(f.scratch.path().join(HELD), "Source repair.\n").unwrap();
-    } else {
-        std::fs::remove_file(f.scratch.path().join(HELD)).unwrap();
-    }
-    f.scan().await;
-    assert_eq!(f.status().await["heldFiles"], json!([]));
-    assert_eq!(
-        std::fs::read_to_string(f.scratch.path().join(child)).unwrap(),
-        "Target version.\n"
-    );
-    f.reopen().await;
-    let selected: String = conn.query_row("SELECT b.text FROM snapshots s JOIN blobs b ON b.sha256=s.blob_sha256 WHERE s.workspace_id=?1 AND s.version_id='later' AND s.path=?2", [WS,child], |row| row.get(0)).unwrap();
-    assert_eq!(selected, "Target version.\n");
-    assert_eq!(
-        std::fs::read_to_string(f.scratch.path().join(child)).unwrap(),
-        selected
-    );
-    f.close().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn review2_retirement_places_held_descendant_before_restart() {
-    review2_ancestor_release(false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

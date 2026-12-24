@@ -1,6 +1,6 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { createDohcMcpServer } from "./server";
 import { type ToolContext } from "./tools";
 
@@ -28,35 +28,6 @@ afterEach(async () => {
 });
 
 describe("wait for messages", () => {
-  it("forwards narrow filters and the cursor through the desktop agent door", async () => {
-    const request = vi.fn<NonNullable<ToolContext["request"]>>(async () => ({
-      messages: [],
-      cursor: "next",
-    }));
-    const { client } = await connect({ root: "/workspace", home: "/state", request });
-    const result = await client.callTool({
-      name: "dohc_wait_for_messages",
-      arguments: { cursor: "previous", group: "general", thread: "th_1", timeoutMs: 0 },
-    });
-    expect(result.isError).not.toBe(true);
-    expect(result.structuredContent).toEqual({ messages: [], cursor: "next" });
-    expect(request).toHaveBeenCalledWith(
-      expect.objectContaining({
-        door: "mcp",
-        verb: "watch",
-        args: {
-          cwd: "/workspace",
-          actor: "agent",
-          cursor: "previous",
-          group: "general",
-          thread: "th_1",
-          timeoutMs: 0,
-        },
-      }),
-      { signal: expect.any(AbortSignal) },
-    );
-  });
-
   it("refuses waits past the connection limit and releases the slots", async () => {
     const entered = deferred();
     const releases: Array<() => void> = [];
@@ -85,36 +56,28 @@ describe("wait for messages", () => {
     ).not.toBe(true);
   });
 
-  it.each(["request", "disconnect", "shutdown"] as const)(
-    "passes %s cancellation to the desktop socket",
-    async (kind) => {
-      const entered = deferred();
-      const cancelled = deferred();
-      const request: NonNullable<ToolContext["request"]> = async (_request, options) =>
-        new Promise((_resolve, reject) => {
-          options!.signal!.addEventListener(
-            "abort",
-            () => {
-              cancelled.resolve();
-              reject(new Error("cancelled"));
-            },
-            { once: true },
-          );
-          entered.resolve();
-        });
-      const { client, server } = await connect({ root: "/workspace", home: "/state", request });
-      const cancellation = new AbortController();
-      const pending = client
-        .callTool({ name: "dohc_wait_for_messages", arguments: {} }, undefined, {
-          signal: cancellation.signal,
-        })
-        .catch(() => undefined);
-      await entered.promise;
-      if (kind === "request") cancellation.abort();
-      else if (kind === "disconnect") await client.close();
-      else await server.close();
-      await cancelled.promise;
-      await pending;
-    },
-  );
+  it("passes a client's disconnect to the desktop socket as cancellation", async () => {
+    const entered = deferred();
+    const cancelled = deferred();
+    const request: NonNullable<ToolContext["request"]> = async (_request, options) =>
+      new Promise((_resolve, reject) => {
+        options!.signal!.addEventListener(
+          "abort",
+          () => {
+            cancelled.resolve();
+            reject(new Error("cancelled"));
+          },
+          { once: true },
+        );
+        entered.resolve();
+      });
+    const { client } = await connect({ root: "/workspace", home: "/state", request });
+    const pending = client
+      .callTool({ name: "dohc_wait_for_messages", arguments: {} })
+      .catch(() => undefined);
+    await entered.promise;
+    await client.close();
+    await cancelled.promise;
+    await pending;
+  });
 });

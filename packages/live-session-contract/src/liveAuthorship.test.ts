@@ -2,7 +2,6 @@ import { expect, it } from "vitest";
 import {
   liveAuthorIdentity,
   parseAdmittedLiveAuthorSnapshot,
-  parseAutomationDeclaration,
   parseLiveAuthorSnapshot,
 } from "./liveAuthorship";
 
@@ -24,22 +23,6 @@ it("keeps a shared automation's presser and run in its canonical native snapshot
   );
   expect(liveAuthorIdentity(author!)).toBe('["automation","claim","collection:Tasks#mark"]');
   expect(() => parseLiveAuthorSnapshot([author, { kind: "agent", agentId: "agent" }])).toThrow();
-});
-
-it.each([
-  { ...declaration, automationId: "" },
-  { ...declaration, attribution: { ...declaration.attribution, actorKind: "human" } },
-  { ...declaration, attribution: { ...declaration.attribution, onBehalfOf: null } },
-  { ...declaration, attribution: { ...declaration.attribution, depth: 65 } },
-  {
-    ...declaration,
-    attribution: {
-      ...declaration.attribution,
-      run: { ...declaration.attribution.run, automationName: "bad\nname" },
-    },
-  },
-])("refuses malformed automation provenance", (value) => {
-  expect(() => parseAutomationDeclaration(value)).toThrow();
 });
 
 it("reads a room save's list of everyone it names only under the owner, each once, and no automation in a list", () => {

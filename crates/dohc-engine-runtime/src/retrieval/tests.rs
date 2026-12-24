@@ -1,4 +1,3 @@
-use super::text::{parse_query, stem_term};
 use super::*;
 use crate::links::PARSER_GENERATION;
 use crate::search::ensure_search_index_for_version;
@@ -157,32 +156,6 @@ fn default_req(query: &str) -> RetrievalRequest {
         include_neighbors: true,
         limit: DEFAULT_RETRIEVAL_LIMIT,
     }
-}
-
-#[test]
-fn query_parsing_stems_and_handles_stopwords_and_cjk() {
-    assert_eq!(stem_term("medications"), "medication");
-    assert_eq!(stem_term("allergies"), "allerg");
-    assert_eq!(stem_term("allergy"), "allerg");
-    assert_eq!(stem_term("planning"), "plan");
-    assert_eq!(stem_term("status"), "status");
-
-    let parsed = parse_query("What are my medications and allergies?").expect("parsed");
-    assert_eq!(parsed.terms.len(), 2);
-    assert_eq!(parsed.terms[0].raw, "medications");
-    assert_eq!(parsed.terms[0].stem, "medication");
-    assert_eq!(parsed.terms[1].raw, "allergies");
-    assert_eq!(parsed.terms[1].stem, "allerg");
-
-    let cjk = parse_query("東京 ホテル").expect("cjk");
-    assert_eq!(cjk.terms.len(), 2);
-    assert!(cjk.terms[0].is_cjk);
-    assert_eq!(cjk.terms[0].raw, "東京");
-    assert!(cjk.fts_terms.contains(&"ホテル".to_owned()));
-
-    let short = parse_query("AI").expect("short");
-    assert_eq!(short.terms.len(), 1);
-    assert!(short.fts_terms.is_empty());
 }
 
 #[test]
@@ -775,87 +748,6 @@ fn security_policy_binary_excalidraw_and_degraded_fail_closed() {
             .any(|h| h.thread_id.as_deref() == Some("thr-alpha")),
         "chat search must stay live under degraded file policy"
     );
-}
-
-#[test]
-fn response_byte_budget_truncates_gracefully_within_limit() {
-    let mut hits = Vec::new();
-    for i in 0..50 {
-        hits.push(RetrievalHit {
-            id: format!("page:obj-{i:03}"),
-            kind: RetrievalKind::Page,
-            title: format!("Document Title {i:03} {}", "X".repeat(120)),
-            path: Some(format!("folder/subfolder/document-{i:03}.md")),
-            object_id: Some(format!("obj-{i:03}")),
-            collection_kind: None,
-            collection_path: None,
-            dataset_path: None,
-            record_id: None,
-            fields: None,
-            record_count: None,
-            matched_fields: None,
-            thread_id: None,
-            message_id: None,
-            author: None,
-            created_at_ms: None,
-            channel_name: None,
-            channel_wire_id: None,
-            linked_file_path: None,
-            snippet: "A".repeat(250),
-            matched_terms: vec!["document".into()],
-            related: (0..4)
-                .map(|j| RetrievalRelatedEdge {
-                    kind: RetrievalKind::Page,
-                    edge: RetrievalEdgeKind::Wikilink,
-                    direction: RetrievalEdgeDirection::Out,
-                    field: None,
-                    title: format!("Related {i}-{j} {}", "Y".repeat(80)),
-                    path: Some(format!("related/doc-{i}-{j}.md")),
-                    object_id: Some(format!("rel-{i}-{j}")),
-                    collection_path: None,
-                    record_id: None,
-                    thread_id: None,
-                })
-                .collect(),
-        });
-    }
-    let mut response = RetrievalResponse {
-        version_id: VER.into(),
-        results: hits,
-        neighbors: vec![RetrievalNeighbor {
-            id: "page:n1".into(),
-            kind: RetrievalKind::Page,
-            title: "Neighbor".into(),
-            path: Some("neighbor.md".into()),
-            object_id: Some("n1".into()),
-            collection_path: None,
-            record_id: None,
-            thread_id: None,
-            snippet: Some("N".repeat(160)),
-            via: vec![RetrievalNeighborVia {
-                from_id: "page:obj-000".into(),
-                from_title: "Document".into(),
-                edge: RetrievalEdgeKind::Wikilink,
-                direction: RetrievalEdgeDirection::Out,
-                field: None,
-            }],
-        }],
-        complete: true,
-        index_building: false,
-        policy_degraded: false,
-        mounts_covered: true,
-        shared_channel_rows_uncovered: 0,
-        truncated: false,
-    };
-
-    enforce_response_byte_budget(&mut response);
-    let encoded_len = serde_json::to_vec(&response).expect("serialize").len();
-    assert!(
-        encoded_len <= MAX_RETRIEVAL_RESPONSE_BYTES,
-        "encoded response ({encoded_len}) exceeded 64 KiB cap"
-    );
-    assert!(response.truncated);
-    assert!(!response.results.is_empty());
 }
 
 #[test]

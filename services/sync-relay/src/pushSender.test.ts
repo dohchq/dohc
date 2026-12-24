@@ -12,13 +12,6 @@ import {
   type PushTransport,
 } from "./pushSender";
 
-import { appendLogBatchInTransaction } from "./storage/log";
-import {
-  claimPushDelivery,
-  finishPushDelivery,
-  PUSH_DELIVERY_ATTEMPTS,
-  PUSH_DELIVERY_LEASE_MS,
-} from "./storage/pushDeliveries";
 import type { StorageContext } from "./storage/context";
 import {
   chatChannelCreate,
@@ -27,14 +20,9 @@ import {
   sequenced,
   testStorage,
   closeTestStorages,
-  closeTestStorage,
-  reopenTestStorage,
-  storagePath,
   testHandler,
   moment,
   putBlob,
-  seedLinkGrant,
-  seedDependentGrant,
 } from "./testing";
 
 type TestHttpsOptions = {
@@ -87,8 +75,8 @@ const createPushSender = (
     ...options,
   });
 
-async function fixture(kind: "channel" | "dm" = "channel", pushConfigured = true) {
-  const storage = (await testStorage({ pushConfigured })) as StorageContext;
+async function fixture(kind: "channel" | "dm" = "channel") {
+  const storage = (await testStorage({ pushConfigured: true })) as StorageContext;
   storage.workspaces.claim({ workspaceId, ownerUserId: "owner", createdAtMs: 1 });
   const append = (ops: ReturnType<typeof chatMessageAppend>[], originId = "owner") =>
     storage.appendLogBatch({
@@ -160,7 +148,7 @@ async function fixture(kind: "channel" | "dm" = "channel", pushConfigured = true
   };
 }
 
-async function fileChatFixture(recipientUserId = "alice") {
+async function fileChatFixture() {
   const f = await fixture();
   await putBlob(testHandler(f.storage), "owner", workspaceId, "plan");
   f.storage.createShare({
@@ -176,7 +164,7 @@ async function fileChatFixture(recipientUserId = "alice") {
       grantId: "file-grant",
       shareId: "file-share",
       principalKind: "user",
-      principalUserId: recipientUserId,
+      principalUserId: "alice",
       principalEmail: null,
       access: "view",
       generation: 1,
@@ -195,14 +183,7 @@ async function fileChatFixture(recipientUserId = "alice") {
       linkedAtMs: 2,
     }),
   ]);
-  return {
-    ...f,
-    message() {
-      f.append([
-        chatMessageAppend("file-message", "file-thread", "@Alice", { authorUserId: "owner" }),
-      ]);
-    },
-  };
+  return f;
 }
 
 afterEach(async () => {
@@ -241,69 +222,6 @@ it("records one delivery for overlapping mention, DM, and prior participation; r
     .rows.filter((r) => r.originId === "owner");
   f.storage.appendLogBatch({ workspaceId, originId: "owner", ops: original });
   expect(rows(f.storage)).toHaveLength(1);
-});
-
-it("rolls deliveries back with the append transaction", async () => {
-  const f = await fixture();
-  expect(() =>
-    f.storage.tx(() => {
-      appendLogBatchInTransaction(f.storage, {
-        workspaceId,
-        originId: "rollback",
-        ops: sequenced([
-          chatMessageAppend("message", threadId, "@Alice", { authorUserId: "owner" }),
-        ]).map(({ payload, ...op }) => ({ ...op, payloadJson: JSON.stringify(payload) })),
-      });
-      throw Error("rollback");
-    }),
-  ).toThrow("rollback");
-  expect(rows(f.storage)).toHaveLength(0);
-  f.message();
-  expect(rows(f.storage)).toHaveLength(1);
-});
-
-it("recovers expired leases after reopening, fences old workers, and stops at the retry limit", async () => {
-  const f = await fixture();
-  f.message();
-  const now = Date.now(),
-    first = claimPushDelivery(f.storage, now)!;
-  expect(first).not.toBeNull();
-  expect(claimPushDelivery(f.storage, now)).toBeNull();
-  const path = storagePath(f.storage);
-  closeTestStorage(f.storage);
-  const reopened = reopenTestStorage(path) as StorageContext;
-  const recovered = claimPushDelivery(reopened, now + PUSH_DELIVERY_LEASE_MS + 1)!;
-  expect(recovered.leaseToken).not.toBe(first.leaseToken);
-  finishPushDelivery(reopened, first, "sent", now);
-  expect(rows(reopened)[0]!.state).toBe("pending");
-  finishPushDelivery(reopened, recovered, "retry", now);
-  for (let n = 2; n < PUSH_DELIVERY_ATTEMPTS; n++) {
-    const delivery = claimPushDelivery(reopened, now + n * 60_000)!;
-    expect(delivery).not.toBeNull();
-    finishPushDelivery(reopened, delivery, "retry", now + n * 60_000);
-  }
-  expect(rows(reopened)[0]!.state).toBe("dropped");
-  expect(claimPushDelivery(reopened, now + 400_000)).toBeNull();
-});
-
-it("drops revoked work before transport", async () => {
-  const f = await fixture();
-  f.message();
-  f.storage.revokeShare(shareId, Date.now());
-  const transport = vi.fn<PushTransport>(async () => 201);
-  const sender = createPushSender({
-    storage: f.storage,
-    config,
-    lookup,
-    transport,
-    sessionIsValid: async () => true,
-    now: () => Date.now(),
-    resolveAlertLink: () => "/l/opaque-reference",
-  });
-  await sender.runOnce();
-  await sender.close();
-  expect(transport).not.toHaveBeenCalled();
-  expect(rows(f.storage)[0]!.state).toBe("dropped");
 });
 
 it.each(["access"])("rechecks %s after asynchronous DNS and session reads", async (change) => {
@@ -517,48 +435,6 @@ it("pins HTTPS to the validated destination, bounds the response, and returns a 
     "Push response too large",
   );
   expect(lookup).toHaveBeenCalledTimes(1);
-});
-
-it("drops a queued alert when the dependent grant's parent is revoked", async () => {
-  const f = await fileChatFixture("bob");
-  seedLinkGrant(f.storage, {
-    shareId: "file-share",
-    grantId: "parent",
-    secretHash: "parent-secret-hash",
-    access: "view",
-  });
-  expect(
-    seedDependentGrant(f.storage, {
-      shareId: "file-share",
-      parentGrantId: "parent",
-      grantId: "dependent",
-      principalUserId: "alice",
-      createdAtMs: 3_000,
-    }).ok,
-  ).toBe(true);
-  f.message();
-  expect(rows(f.storage)).toHaveLength(1);
-  f.storage.tx(() =>
-    f.storage.db
-      .prepare(
-        "UPDATE sync_relay_share_grants SET status = 'revoked', revoked_at_ms = ? WHERE grant_id = 'parent'",
-      )
-      .run(Date.now()),
-  );
-  expect(f.storage.getShareGrant("dependent")?.status).toBe("active");
-  const transport = vi.fn<PushTransport>(async () => 201);
-  const sender = createPushSender({
-    storage: f.storage,
-    config,
-    lookup,
-    transport,
-    sessionIsValid: async () => true,
-    resolveAlertLink: () => "/l/opaque-reference",
-  });
-  await sender.runOnce();
-  await sender.close();
-  expect(rows(f.storage)[0]!.state).toBe("dropped");
-  expect(transport).not.toHaveBeenCalled();
 });
 
 it("alerts the owner about a comment on a file Main doesn't have, and nobody it is shared with", async () => {

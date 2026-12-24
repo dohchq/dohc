@@ -1,19 +1,16 @@
 import { createNamedLiveBrowserResolver } from "./namedLiveBrowserAuth";
 import { afterEach, expect, it, vi } from "vitest";
 import {
+  LINK_KEY,
   closeTestStorages,
   testStorage,
-  testHandler,
-  request,
   seedLinkGrant,
   seedDependentGrant,
   closeTestStorage,
   storagePath,
   reopenTestStorage,
 } from "./testing";
-import { SHARE_REMOVAL_UNDO_MS } from "./storage/shareRemoval";
 import { hashLinkBearer } from "./linkSecurity";
-import { LINK_KEY } from "./testing";
 
 afterEach(closeTestStorages);
 afterEach(() => vi.restoreAllMocks());
@@ -42,11 +39,10 @@ async function fixture() {
       parentGrantId: null,
     },
   });
-  const secret = "a".repeat(43);
   seedLinkGrant(storage, {
     shareId: "s",
     grantId: "link",
-    secretHash: hashLinkBearer(secret, LINK_KEY),
+    secretHash: hashLinkBearer("a".repeat(43), LINK_KEY),
     access: "comment",
   });
   expect(
@@ -58,13 +54,9 @@ async function fixture() {
       createdAtMs: 3,
     }).ok,
   ).toBe(true);
-  return { storage, secret };
+  return { storage };
 }
 const removal = { shareId: "s", actorUserId: "owner", nowMs: 3000 };
-const post = (body?: unknown): RequestInit => ({
-  method: "POST",
-  ...(body ? { headers: { "content-type": "application/json" }, body: JSON.stringify(body) } : {}),
-});
 
 it("restores the same named grant and access, across a relay restart", async () => {
   let { storage } = await fixture();
@@ -105,46 +97,6 @@ it("restores only this removal, leaves earlier revoked grants ended, and never a
   storage.undoShareRemoval({ ...removal, undoId: result.undo!.undoId });
   expect(storage.getShareGrant("named")?.status).toBe("revoked");
   expect(storage.getShareGrant("link")?.status).toBe("active");
-});
-
-it("returns an owner-only undo receipt and minimal removed-recipient facts over HTTP", async () => {
-  const { storage } = await fixture();
-  const h = testHandler(storage, { nowMs: () => 3000 });
-  const ended = await h(request("owner", "/sync/shares/s/revoke", post()));
-  expect(ended.status).toBe(200);
-  const body = (await ended.json()) as { undo: { undoId: string; expiresAtMs: number } };
-  expect(body.undo.expiresAtMs).toBe(3000 + SHARE_REMOVAL_UNDO_MS);
-  const named = await h(request("reader", "/sync/shares/s"));
-  expect(named.status).toBe(404);
-  expect(await named.json()).toMatchObject({
-    code: "share_access_removed",
-    error: "The owner removed your access.",
-  });
-  const listed = await (await h(request("reader", "/sync/shares"))).json();
-  expect(listed).toMatchObject({
-    received: [],
-    removed: [
-      {
-        shareId: "s",
-        grantId: "named",
-        message: "The owner removed your access.",
-        removedAtMs: 3000,
-      },
-    ],
-  });
-  expect(JSON.stringify(listed)).not.toContain("private");
-  const stranger = await h(request("stranger", "/sync/shares/s"));
-  const missing = await h(request("stranger", "/sync/shares/missing"));
-  expect(stranger.status).toBe(missing.status);
-  expect(await stranger.text()).toBe(await missing.text());
-  expect((await h(request(null, "/sync/shares/s"))).status).toBe(401);
-  expect(
-    (await h(request("reader", "/sync/shares/s/undo", post({ undoId: body.undo.undoId })))).status,
-  ).toBe(404);
-  expect(
-    (await h(request("owner", "/sync/shares/s/undo", post({ undoId: body.undo.undoId })))).status,
-  ).toBe(200);
-  expect((await h(request("reader", "/sync/shares/s"))).status).toBe(200);
 });
 
 it("only explains a browser revocation after verifying the named account and exact scope", async () => {

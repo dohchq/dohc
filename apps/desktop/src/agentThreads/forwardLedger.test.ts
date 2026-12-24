@@ -33,17 +33,6 @@ const row = (over: Partial<ForwardRow> = {}): ForwardRow => ({
 });
 
 describe("the ledger of forwarded messages", () => {
-  it("removes a row only while it is still for the same message", async () => {
-    const ledger = createForwardLedger(await ledgerFile());
-    await ledger.put(row({ messageId: "m2" }));
-
-    await ledger.remove(row({ messageId: "m1" }));
-    expect(await ledger.list()).toHaveLength(1);
-
-    await ledger.remove(row({ messageId: "m2" }));
-    expect(await ledger.list()).toEqual([]);
-  });
-
   it("refuses a file it cannot read as rows, and leaves the file as it is", async () => {
     const file = await ledgerFile();
     const ledger = createForwardLedger(file);

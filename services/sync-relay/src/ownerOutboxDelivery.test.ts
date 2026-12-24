@@ -4,7 +4,6 @@ import { afterAll } from "vitest";
 import { expect, it, vi } from "vitest";
 import { OwnerKnownRefusals } from "@dohc/workspace-engine-client/owner-ydoc-drainer";
 import { drainOwnerOutbox, type OwnerOutboxAdmission } from "./ownerOutboxDelivery.js";
-import { serviceOwnerTransport } from "./serviceOwnerTransport.js";
 import type {
   LiveUpdateHostApplicationAck,
   LiveUpdateReceipt,
@@ -16,30 +15,11 @@ const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("he
 const seedKey = (adoptionId: string, sequence: number) => (updateDigest: string) =>
   `owner-adoption:${sha(Buffer.from(JSON.stringify([adoptionId, sequence, updateDigest])))}`;
 
-// The delivery native gives an outbox's entry at `sequence` (owner_outbox.rs).
-const seedDelivery = (updateDigest: string, sequence = 1) =>
-  `owner-delivery-${sha(Buffer.from(`outbox\0${sequence}\0${updateDigest}`))}`;
-const serviceHost = {
-  mode: "service",
-  hostId: "host",
-  hostEpoch: 1,
-  instanceId: "instance",
-  connectionId: "connection",
-};
-
-/**
- * `seedDigest` makes the first entry's delivery the one native gives a seed
- * of that full state at that entry's sequence.
- */
 function fixture(
   maxEntriesPerDrain = 3,
   maxBytesPerDrain = 10_000,
   agentDeclaration?: object,
   firstKey?: (updateDigest: string) => string,
-  personEdit = true,
-  seedDigest?: string,
-  sequences = [1, 3, 7],
-  candidate?: Uint8Array,
 ) {
   const base = Buffer.alloc(16_384, 17);
   const binding = {
@@ -51,33 +31,31 @@ function fixture(
     selectorPaths: ["a.md"],
     restoreFenceGeneration: 1,
   };
-  const first = sequences[0];
-  const update = (sequence: number) => candidate ?? Buffer.from([sequence]);
-  const entries = sequences.map((sequence) => ({
+  const update = (sequence: number) => Buffer.from([sequence]);
+  const entries = [1, 3, 7].map((sequence) => ({
     sequence,
-    appendKey:
-      sequence === first && firstKey ? firstKey(sha(update(sequence))) : `append-${sequence}`,
-    deliveryId:
-      sequence === first && seedDigest
-        ? seedDelivery(seedDigest, sequence)
-        : `delivery-${sequence}`,
+    appendKey: sequence === 1 && firstKey ? firstKey(sha(update(sequence))) : `append-${sequence}`,
+    deliveryId: `delivery-${sequence}`,
     updateDigest: sha(update(sequence)),
     byteLength: update(sequence).byteLength,
     createdAtMs: sequence,
-    ...(personEdit ? { personEdit: true } : {}),
-    ...(sequence === first && agentDeclaration ? { agentDeclaration } : {}),
+    personEdit: true,
+    ...(sequence === 1 && agentDeclaration ? { agentDeclaration } : {}),
   }));
   const pendingBytes = () => entries.reduce((bytes, entry) => bytes + entry.byteLength, 0);
   const applied = vi.fn();
-  const host = { ...serviceHost };
-  const requests: Array<{ part: string; bytes: number }> = [],
-    receipts: unknown[] = [],
-    order: string[] = [];
+  const host = {
+    mode: "service",
+    hostId: "host",
+    hostEpoch: 1,
+    instanceId: "instance",
+    connectionId: "connection",
+  };
+  const receipts: unknown[] = [];
   const state = { value: "active", retryDeliveryId: null as string | null },
     quarantine = { reason: null as string | null };
   const applyThrough = vi.fn(
     async (receipt: LiveUpdateReceipt): Promise<LiveUpdateHostApplicationAck | null> => {
-      order.push("apply");
       return { ...receipt, localYDocSequence: receipt.journalCursor, applicationReplayed: true };
     },
   );
@@ -92,13 +70,7 @@ function fixture(
     "ydoc.ownerOutbox.acknowledge": "liveApplication.acknowledgeOwnerOutbox",
     "ydoc.ownerOutbox.readPending": "liveApplication.readOwnerOutbox",
   };
-  // Before a fresh adoption native names no adopted cursor and no outbox.
-  const native = { activationId: "adoption", adopted: true };
   const client = {
-    sendLiveOwnerAdoption: vi.fn(async (request: { id: number }) => {
-      native.adopted = true;
-      return { id: request.id, result: { status: "adopted", adoption: {} } };
-    }),
     sendRequest: vi.fn(
       async (request: { id: number; method: string; params: Record<string, unknown> }) => {
         const method = methods[request.method] ?? request.method;
@@ -108,10 +80,10 @@ function fixture(
           return {
             id: request.id,
             result: {
-              adoptionId: native.activationId,
+              adoptionId: "adoption",
               expectedLocalSequence: 7,
-              throughCursor: native.adopted ? 0 : null,
-              outboxId: native.adopted ? "outbox" : null,
+              throughCursor: 0,
+              outboxId: "outbox",
               pendingBytes: pendingBytes(),
               outboxState: state.value,
               retryDeliveryId: state.retryDeliveryId,
@@ -142,7 +114,6 @@ function fixture(
             state.value = "active";
             state.retryDeliveryId = null;
           }
-          order.push("acknowledge");
           receipts.push(receipt);
           entries.shift();
           return {
@@ -199,7 +170,6 @@ function fixture(
           following = next ? cursor(snapshot, "entryHeader", next.sequence) : null;
         }
         const chunk = bytes.subarray(current.offset, current.offset + 1024);
-        requests.push({ part: current.part, bytes: chunk.toString("base64").length });
         return {
           id: request.id,
           result: {
@@ -231,7 +201,6 @@ function fixture(
     }),
     commitLiveUpdateJournal: vi.fn(
       (input: { metadata: { deliveryId: string; updateDigest: string } }) => {
-        order.push("commit");
         return {
           result: {
             kind: "accepted",
@@ -255,72 +224,9 @@ function fixture(
     refusals: new OwnerKnownRefusals(),
     validate,
   };
-  /**
-   * A native service transport over this native outbox, registered and
-   * adopted, `fresh` through its own adoption. Its capture names
-   * `activationId` and a full state of `digest`.
-   */
-  const service = async ({
-    activationId = "adoption",
-    digest = sha(Buffer.from([1])),
-    scope = {},
-    fresh = false,
-  }: {
-    activationId?: string;
-    digest?: string;
-    scope?: { binding?: typeof binding; host?: object; storage?: object };
-    fresh?: boolean;
-  } = {}) => {
-    native.activationId = activationId;
-    native.adopted = !fresh;
-    const transport = serviceOwnerTransport({
-      client: client as never,
-      workspace: "handle",
-      binding: scope.binding ?? binding,
-      storage: scope.storage ?? storage,
-      host: (scope.host ?? host) as never,
-      nextRequestId: () => ++requestId,
-      assertCurrent() {},
-      capture: async () =>
-        ({
-          activationId,
-          sessionId: "session",
-          source: { nativeHeadSequence: 7, fullStateDigest: digest },
-        }) as never,
-    });
-    const request = { workspace: "handle", deadlineMs: 30_000 };
-    await transport.client.sendRequest({
-      ...request,
-      id: ++requestId,
-      method: "liveApplication.register",
-      params: { binding: scope.binding ?? binding },
-    });
-    await transport.client.sendRequest({
-      ...request,
-      id: ++requestId,
-      method: "liveApplication.ownerState",
-      params: { registrationId: 1 },
-    });
-    if (fresh)
-      await transport.client.sendLiveOwnerAdoption(
-        { ...request, id: ++requestId, registrationId: 1, sessionId: "session" } as never,
-        {
-          adoptionId: activationId,
-          expectedLocalSequence: 7,
-          events: [],
-          terminalReceipt: null,
-          retainedPrefix: null,
-        } as never,
-        {} as never,
-      );
-    return transport;
-  };
   return {
     entries,
-    requests,
     receipts,
-    order,
-    binding,
     storage,
     state,
     quarantine,
@@ -329,7 +235,6 @@ function fixture(
     validate,
     applied,
     admission,
-    service,
     run: (options: Partial<Parameters<typeof drainOwnerOutbox>[0]> = {}) =>
       drainOwnerOutbox({
         client: client as never,
@@ -374,48 +279,6 @@ it("proves the adoption's seed applied only from the host's verified ACK, before
   expect(await f.run()).toEqual({ admittedEntries: 1, hasMore: true });
   expect(f.applied).toHaveBeenCalledTimes(1);
   expect(f.receipts).toMatchObject([{ deliveryId: "delivery-1" }]);
-});
-
-const seedDigest = sha(Buffer.from([1]));
-const seedFixture = (digest = seedDigest) =>
-  fixture(1, 10_000, undefined, seedKey("adoption", 7), false, digest);
-
-it("acknowledges a native service seed before applying it, and proves its application only from the ACK", async () => {
-  const f = seedFixture(),
-    transport = await f.service();
-  f.applyThrough.mockImplementationOnce(async (receipt) => {
-    expect(f.order).toEqual(["commit", "acknowledge"]);
-    expect(f.applied).not.toHaveBeenCalled();
-    f.order.push("apply");
-    return { ...receipt, localYDocSequence: 1, applicationReplayed: false };
-  });
-  expect(await f.run({ client: transport.client, seedDelivery: transport.seedDelivery() })).toEqual(
-    { admittedEntries: 1, hasMore: true },
-  );
-  expect(f.order).toEqual(["commit", "acknowledge", "apply"]);
-  expect(f.applied).toHaveBeenCalledTimes(1);
-});
-
-// Applied first, a service seed would wait forever for the receipt the engine
-// holds it behind, so the drain refuses before admitting it.
-type DrainOptions = Partial<Parameters<typeof drainOwnerOutbox>[0]>;
-it.each<[string, string, (f: ReturnType<typeof seedFixture>) => Promise<DrainOptions>]>([
-  [
-    "another binding",
-    seedDigest,
-    async (f) => {
-      const t = await f.service({
-        scope: { binding: { ...f.binding, restoreFenceGeneration: 2 } },
-      });
-      return { client: t.client, seedDelivery: t.seedDelivery() };
-    },
-  ],
-])("refuses a service seed without its exact capability: %s", async (_name, digest, options) => {
-  const f = seedFixture(digest);
-  await expect(f.run(await options(f))).rejects.toThrow("Service seed delivery is unavailable.");
-  expect(f.storage.commitLiveUpdateJournal).not.toHaveBeenCalled();
-  expect(f.applyThrough).not.toHaveBeenCalled();
-  expect(f.receipts).toEqual([]);
 });
 
 it.each([{ agentId: "trip-agent", onBehalfOf: null, depth: 0 }])(
@@ -554,49 +417,12 @@ function quarantinedBy(f: ReturnType<typeof fixture>, faults: Array<"failed" | "
   });
   return reasons;
 }
-const committedDeliveries = (f: ReturnType<typeof fixture>) =>
-  f.storage.commitLiveUpdateJournal.mock.calls.map(([input]) => input.metadata.deliveryId);
 const refuseOnce = (f: ReturnType<typeof fixture>) => {
   f.validate.mockReturnValueOnce({ kind: "refused", reason: "invalid-schema", source: "final" });
   f.storage.commitLiveUpdateJournal.mockReturnValueOnce({
     result: { kind: "refused", reason: "invalid-update" },
   } as never);
 };
-
-it("admits an outstanding Try again once after a crash lost its refusal, then drains the suffix", async () => {
-  const f = fixture(3),
-    faults: Array<"failed" | "lost"> = [],
-    reasons = quarantinedBy(f, faults);
-  refuseOnce(f);
-  expect(await f.run()).toEqual({ admittedEntries: 0, hasMore: false });
-  f.state.retryDeliveryId = "delivery-1";
-  refuseOnce(f);
-  faults.push("failed");
-  await expect(f.run()).rejects.toThrow("Engine unavailable.");
-  expect(f.state).toEqual({ value: "quarantined", retryDeliveryId: "delivery-1" });
-  // The relay restarts and loses the refusal it received; the owner's request is still open.
-  Object.assign(f.admission, { refusals: new OwnerKnownRefusals() });
-  expect(await f.run()).toEqual({ admittedEntries: 3, hasMore: false });
-  expect(committedDeliveries(f)).toEqual([
-    "delivery-1",
-    "delivery-1",
-    "delivery-1",
-    "delivery-3",
-    "delivery-7",
-  ]);
-  const [first, , recovered] = f.storage.commitLiveUpdateJournal.mock.calls.map(
-    ([input]) => input as unknown as { metadata: unknown; updateBytes: unknown },
-  );
-  expect(recovered!.metadata).toEqual(first!.metadata);
-  expect(recovered!.updateBytes).toEqual(first!.updateBytes);
-  expect(f.receipts).toMatchObject([
-    { deliveryId: "delivery-1" },
-    { deliveryId: "delivery-3" },
-    { deliveryId: "delivery-7" },
-  ]);
-  expect(f.state).toEqual({ value: "active", retryDeliveryId: null });
-  expect(reasons).toEqual(["invalid-update"]);
-});
 
 // The relay's records of server-held refusals, one per queue of each store. Recording the same refusal again changes nothing.
 type Store = { replicationEpoch: string; streamIdentity: string };

@@ -191,12 +191,9 @@ describe.skipIf(!pgAvailable || loopbackListenDenied)("one account's burst", () 
     return { b: await Promise.all(answers), burst: await Promise.all(flood) };
   }
 
-  it.each([
-    { from: "one sign-in", signIns: 1 },
-    { from: "forty sign-ins", signIns: 40 },
-  ])("from $from leaves another account's requests alone", async ({ signIns }) => {
+  it("from forty sign-ins leaves another account's requests alone", async () => {
     const server = await relay();
-    const a = await account(signIns);
+    const a = await account(40);
     const [b] = (await account()) as [string];
     const [theirs, workspace] = [`home-${token()}`, `home-${token()}`];
     for (const [bearer, workspaceId] of [

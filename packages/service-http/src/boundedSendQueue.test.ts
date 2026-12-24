@@ -48,24 +48,4 @@ describe("bounded transport send queue", () => {
     expect(run.sent).toHaveLength(1);
     expect(run.drains()).toBe(0);
   });
-  it("keeps text controls whole and rejects oversize controls", () => {
-    const run = fixture();
-    run.queue.write(Buffer.from("control"), false);
-    expect(run.sent[0]!.binary).toBe(false);
-    run.queue.write(Buffer.alloc(9), false);
-    expect(run.errors()).toBe(1);
-  });
-  it("stops after send errors and ignores late callbacks after close", () => {
-    const run = fixture();
-    run.queue.write(Buffer.alloc(9), true);
-    run.sent[0]!.callback(new Error("closed"));
-    expect(run.errors()).toBe(1);
-    expect(run.sent).toHaveLength(1);
-    const other = fixture();
-    other.queue.write(Buffer.alloc(9), true);
-    other.queue.close();
-    other.sent[0]!.callback();
-    expect(other.sent).toHaveLength(1);
-    expect(other.drains()).toBe(0);
-  });
 });

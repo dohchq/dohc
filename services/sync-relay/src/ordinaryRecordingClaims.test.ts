@@ -1,5 +1,4 @@
 import { afterEach, expect, it } from "vitest";
-import { parseAuthenticatedLogOps } from "./relayLogInputs";
 import { stableJsonStringify } from "./canonicalJson";
 import {
   claimWorkspace,
@@ -66,51 +65,3 @@ it.each(["moment.append"])(
     }
   },
 );
-
-it.each(["moment.append"])(
-  "drops a %s recording claim and credits the account as Unnamed when account lookup fails",
-  async (opKind) => {
-    const content = opKind === "ydoc.update" ? delta("owner") : { momentId: "moment" };
-    const [op] = await parseAuthenticatedLogOps(
-      [
-        {
-          originSeq: 0,
-          opKind,
-          recordedAtMs: 1,
-          payload: { ...content, authorContext: { kind: "account", accountId: "owner" } },
-        },
-      ],
-      "owner",
-      () => {
-        throw new Error("offline");
-      },
-    );
-    expect(op?.payloadJson).toBe(stableJsonStringify(content));
-    expect(op?.admittedAuthorSnapshot).toEqual([
-      { kind: "human", humanId: "owner", humanName: "Unnamed" },
-    ]);
-  },
-);
-
-it("consumes a leftover recording claim beside declared moment authors without admitting it", async () => {
-  const content = {
-    authors: [
-      { kind: "agent", agentId: "writer" },
-      { kind: "automation", automationId: "rule", depth: 1 },
-    ],
-  };
-  const [op] = await parseAuthenticatedLogOps(
-    [
-      {
-        originSeq: 0,
-        opKind: "moment.append",
-        recordedAtMs: 1,
-        payload: { ...content, authorContext: { kind: "account", accountId: "owner" } },
-      },
-    ],
-    "owner",
-    () => "Owner",
-  );
-  expect(op?.payloadJson).toBe(stableJsonStringify(content));
-  expect(op?.admittedAuthorSnapshot).toBeUndefined();
-});

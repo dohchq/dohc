@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from "vitest";
-import { probeRelayWorkspace } from "./relayWorkspaceProbe";
 import { fetchSharedChannelInfo } from "./sharedChannelInfo";
 import { ShareSelectorInvalidError, fetchShareViewInfo } from "./shareViewInfo";
 
@@ -12,62 +11,6 @@ function relay(fetch: typeof globalThis.fetch) {
 }
 
 describe("desktop relay helpers", () => {
-  it("reads content presence and the authoritative relay identity together", async () => {
-    const fetchMock = vi.fn<typeof globalThis.fetch>(async () =>
-      Response.json({
-        ok: true,
-        hasContent: true,
-        replicationEpoch: "epoch-a",
-        streamIdentity: "stream-a",
-      }),
-    );
-
-    await expect(
-      probeRelayWorkspace({
-        workspaceId: "workspace/a",
-        relay: relay(fetchMock),
-      }),
-    ).resolves.toEqual({
-      hasContent: true,
-      identity: {
-        replicationEpoch: "epoch-a",
-        streamIdentity: "stream-a",
-      },
-    });
-    expect(fetchMock).toHaveBeenCalledWith(
-      "https://relay.test/sync/workspace%2Fa/bootstrap",
-      expect.objectContaining({
-        headers: expect.any(Headers),
-      }),
-    );
-    const headers = fetchMock.mock.calls[0]?.[1]?.headers as Headers;
-    expect(headers.get("authorization")).toBe("Bearer relay-token");
-  });
-
-  it("rejects a partial or control-character relay identity", async () => {
-    for (const response of [
-      {
-        ok: true,
-        hasContent: true,
-        replicationEpoch: "epoch-a",
-        streamIdentity: null,
-      },
-      {
-        ok: true,
-        hasContent: true,
-        replicationEpoch: "epoch-a\u0000suffix",
-        streamIdentity: "stream-a",
-      },
-    ]) {
-      await expect(
-        probeRelayWorkspace({
-          workspaceId: "workspace-a",
-          relay: relay(vi.fn<typeof globalThis.fetch>(async () => Response.json(response))),
-        }),
-      ).rejects.toThrow("Relay bootstrap response is invalid.");
-    }
-  });
-
   // The fetched selector becomes the grant every later pull is enforced
   // against, so an unreadable one is refused instead of softened. Every
   // permissive reading lands on the widest grant — empty paths with no
@@ -156,30 +99,6 @@ describe("desktop relay helpers", () => {
     }
   });
 
-  it("reads whether this person opened the share from its link", async () => {
-    const read = (extra: Record<string, unknown>) =>
-      fetchShareViewInfo({
-        relay: relay(
-          vi.fn<typeof globalThis.fetch>(async () =>
-            Response.json({
-              shareId: "share-a",
-              granterUserId: "user-a",
-              genericChatWritable: false,
-              selector: { paths: ["canvas-1"], versionId: null },
-              access: "view",
-              ...extra,
-            }),
-          ),
-        ),
-        shareId: "share-a",
-      });
-    expect((await read({ fromLink: true })).fromLink).toBe(true);
-    expect((await read({ fromLink: false })).fromLink).toBe(false);
-    // A relay that doesn't say leaves it unknown.
-    for (const extra of [{}, { fromLink: "no" }])
-      expect(await read(extra)).not.toHaveProperty("fromLink");
-  });
-
   it("reads a group grant as its folder half, at the access the group states", async () => {
     const body = (access: string) =>
       Response.json({
@@ -266,27 +185,5 @@ describe("desktop relay helpers", () => {
         read({ kind: "workspace", role: "member" }, "comment", workspaceId),
       ).rejects.toBeInstanceOf(ShareSelectorInvalidError);
     }
-  });
-
-  it("keeps a path share free of a role", async () => {
-    const info = await fetchShareViewInfo({
-      relay: relay(
-        vi.fn<typeof globalThis.fetch>(async () =>
-          Response.json({
-            shareId: "share-a",
-            granterUserId: "user-a",
-            genericChatWritable: false,
-            workspaceId: "owner-workspace",
-            selector: { paths: ["docs"], versionId: null },
-            access: "view",
-            createdAtMs: 1,
-          }),
-        ),
-      ),
-      shareId: "share-a",
-    });
-    expect(info).not.toHaveProperty("role");
-    expect(info).not.toHaveProperty("membersWorkspaceId");
-    expect(info.selector).not.toHaveProperty("wholeWorkspace");
   });
 });

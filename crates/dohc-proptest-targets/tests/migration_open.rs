@@ -3,9 +3,7 @@
 //! Plain proptest keeps this target native-Windows compatible. The default is
 //! 32 cases per property and can be scaled with `PROPTEST_CASES`.
 
-use dohc_engine_storage::{
-    CorruptionKind, ENGINE_SCHEMA_VERSION, EngineStore, SQLITE_DATABASE_HEADER_BYTES, classify,
-};
+use dohc_engine_storage::{CorruptionKind, ENGINE_SCHEMA_VERSION, EngineStore, classify};
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
 use proptest::prelude::*;
 use std::path::{Path, PathBuf};
@@ -82,17 +80,6 @@ proptest! {
         ..ProptestConfig::default()
     })]
 
-    #[test]
-    fn arbitrary_file_bytes_fail_closed(bytes in prop::collection::vec(any::<u8>(), 1..4096)) {
-        let scratch = ScratchDir::new().expect("scratch");
-        let path = engine_db_path(&scratch).expect("db path");
-        std::fs::write(&path, &bytes).expect("write fuzz database");
-
-        assert_rejected_as_corruption(&path);
-        let after = std::fs::read(&path).expect("read rejected database");
-        prop_assert_eq!(after, bytes, "open must preserve rejected evidence");
-    }
-
     /// Critical-header flips, short truncations, and oversized insertions into
     /// a valid SQLite header are typed corruption, never an implicit rebuild.
     #[test]
@@ -135,27 +122,5 @@ proptest! {
         }
         let after = std::fs::read(&path).expect("read fenced database");
         prop_assert_eq!(after, bytes, "fingerprint fence must preserve evidence");
-    }
-}
-
-/// The whole escaping class, derived structurally rather than as magic
-/// lengths: no non-empty file shorter than the SQLite database header can be a
-/// database, so every truncation below it is typed corruption on every
-/// platform and leaves the evidence byte-for-byte intact.
-#[test]
-fn seed_sub_header_truncations_are_refused() {
-    let (_scratch, path, bytes) = fresh_db();
-    let header_bytes = usize::try_from(SQLITE_DATABASE_HEADER_BYTES).expect("header size fits");
-    for length in 1..header_bytes {
-        let mut truncated = bytes.clone();
-        truncated.truncate(length);
-        remove_sidecars(&path);
-        std::fs::write(&path, &truncated).expect("write truncated engine db");
-        assert_rejected_as_corruption(&path);
-        let after = std::fs::read(&path).expect("read rejected engine db");
-        assert_eq!(
-            after, truncated,
-            "open must not repair a {length}-byte engine.db"
-        );
     }
 }

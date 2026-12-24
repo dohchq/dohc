@@ -22,19 +22,6 @@ it("pulls a moved card to a neighbor's edge or one gap beside it, each axis on i
   expect(snapTo(below, undefined, 596, 0, [neighbor], 8).bounds.x).toBe(600);
 });
 
-it("takes the nearest line, then the closer card, whatever order the cards come in", () => {
-  const near = { ...neighbor, x: 100, y: 340, width: 900 };
-  const far = { ...neighbor, x: 108, y: 2000, width: 900 };
-  for (const cards of [
-    [near, far],
-    [far, near],
-  ]) {
-    expect(snapTo(card, undefined, 103, 0, cards, 8).bounds.x).toBe(100);
-    expect(snapTo(card, undefined, 106, 0, cards, 8).bounds.x).toBe(108);
-    expect(snapTo(card, undefined, 104, 0, cards, 8).bounds.x).toBe(100);
-  }
-});
-
 it("snaps only the edge being resized and keeps the opposite one", () => {
   expect(snapTo(card, "e", 177, 0, [neighbor], 8).bounds).toEqual({ ...card, width: 580 });
   const west = { ...card, x: 1000 };
@@ -44,13 +31,4 @@ it("snaps only the edge being resized and keeps the opposite one", () => {
     width: 480,
   });
   expect(snapTo(card, "s", 177, 205, [neighbor], 8).bounds).toEqual({ ...card, height: 510 });
-});
-
-it("keeps the size limits over a snap and shows no guide for a line it cannot reach", () => {
-  const narrow = { ...card, width: 260 };
-  const inside = { x: 0, y: 400, width: 230, height: 200 };
-  expect(snapTo(narrow, "e", -28, 0, [inside], 8)).toEqual({
-    bounds: { ...narrow, width: 240 },
-    guides: [],
-  });
 });

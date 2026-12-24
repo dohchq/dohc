@@ -6,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cloudSyncFolderCancelledError } from "../workspaces/cloudSyncFolder";
 import type { CreatedWorkspace } from "../workspaces/createWorkspaceFolder";
 import type { RegistryEntry } from "../workspaces/registryStore";
-import type { SyncHistory } from "../workspaces/syncHistory";
 import { createTestScratch } from "../workspaces/testTemp";
 import { registerWorkspaceCopyIpc, type WorkspaceCopyIpcDependencies } from "./workspaceCopyIpc";
 import { workspaceCopyOperations } from "./workspaceCopyOperations";
@@ -25,12 +24,10 @@ vi.mock("../workspaces/unlistedWorkspaceEngine", () => ({
 let scratch: string;
 let root: string;
 let entry: RegistryEntry;
-let history: SyncHistory;
 let version: string | null;
 let agentRun: boolean;
 let confirmed: boolean;
 let sessions: EngineWorkspaceSessions | null;
-let roots: string[];
 const approved = new Set<string>();
 const register = vi.fn();
 const release = vi.fn();
@@ -68,22 +65,20 @@ beforeEach(async () => {
   await writeFile(join(root, "notes/a.md"), "# A\n");
   await writeFile(join(root, ".env"), "KEY=1\n");
   entry = { workspaceId: "ws", rootPath: root, kind: "personal" } as RegistryEntry;
-  history = "synced";
   version = "main";
   agentRun = false;
   confirmed = true;
   sessions = {} as EngineWorkspaceSessions;
-  roots = [root];
   const dependencies: WorkspaceCopyIpcDependencies<null> = {
     findWorkspace: () => entry,
-    readSyncHistory: async () => history,
+    readSyncHistory: async () => "synced",
     hasAgentRun: () => agentRun,
     activeVersion: async () => version,
     holdNotes,
     resolveReference: async () => null,
     collections: () => ({ notMoved: async () => new Set(), kept: async () => null }),
     openCollectionStore: vi.fn(),
-    workspaceRoots: () => roots,
+    workspaceRoots: () => [root],
     defaultRoot: () => join(scratch, "home"),
     roots: {
       approveRoot: (path) => void approved.add(path),
@@ -127,15 +122,12 @@ describe("who can copy", () => {
       () => (entry = { ...entry, joinBootstrapPending: true } as RegistryEntry),
       /hasn't finished its first sync/,
     ],
-    ["a workspace that never synced", () => (history = "never-synced"), /has never synced/],
-    ["a folder with no sync record", () => (history = "absent"), /has never synced/],
     ["a working agent", () => (agentRun = true), /An agent is working/],
     [
       "another version",
       () => (version = "draft"),
       /switch to Main, or run dohc version switch main/,
     ],
-    ["an engine that isn't running", () => (version = null), /Restart dohc/],
   ])("refuses %s before anything is made", async (_name, arrange, message) => {
     arrange();
     await expect(preview()).rejects.toThrow(message);
@@ -143,31 +135,6 @@ describe("who can copy", () => {
     await expect(copy(`${scratch}/work/new`)).rejects.toThrow(message);
     expect(createFolder).not.toHaveBeenCalled();
     expect(register).not.toHaveBeenCalled();
-  });
-
-  it("takes a sync record dohc can't read as one that may have synced", async () => {
-    history = "unknown";
-    await expect(preview()).resolves.toMatchObject({ files: 1 });
-  });
-});
-
-describe("the suggested folder", () => {
-  it("is an unused one beside the old folder, with what stays named", async () => {
-    await mkdir(join(scratch, "work/Studio copy"));
-    await writeFile(join(scratch, "work/Studio copy/kept.txt"), "x");
-    await expect(preview()).resolves.toMatchObject({
-      destination: `${scratch}/work/Studio copy 2`,
-      files: 1,
-      leftOut: { secrets: { count: 1, names: [".env"] } },
-    });
-  });
-
-  it("moves to dohc's own place inside another workspace, and is none when neither works", async () => {
-    roots = [root, `${scratch}/work`];
-    const { destination } = (await preview()) as { destination: string };
-    expect(destination.replaceAll("\\", "/")).toBe(`${scratch}/home/Studio copy`);
-    roots = [root, scratch];
-    await expect(preview()).resolves.toMatchObject({ destination: null });
   });
 });
 

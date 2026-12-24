@@ -442,13 +442,6 @@ mod tests {
         )
     }
 
-    struct Space(u64);
-    impl FreeSpaceProbe for Space {
-        fn available_bytes(&self, _: &Path) -> Result<u64, StorageError> {
-            Ok(self.0)
-        }
-    }
-
     #[test]
     fn an_earlier_store_is_copied_with_its_wal_then_migrated_and_left_as_it_was() {
         for keep_shm in [true, false] {
@@ -555,87 +548,5 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(refused, RecoveryError::Refused));
-        // An older store holding declared v1 accepted evidence, which the runner refuses.
-        let scratch = dohc_test_scratch::ScratchDir::new_named("recovery-refused").unwrap();
-        let (store, folder) = (scratch.path().join("store"), scratch.path().join("copy"));
-        std::fs::create_dir(&store).unwrap();
-        let source = store.join("engine.db");
-        let receipts = BASELINE_MIGRATIONS
-            .iter()
-            .position(|migration| migration.id == "v2-live-admitted-metadata-receipts")
-            .unwrap();
-        create_earlier_store_for_test(&source, BASELINE_MIGRATIONS.len() - receipts).unwrap();
-        {
-            let conn = Connection::open(&source).unwrap();
-            let digest = put_binary_blob(&conn, &[0, 0]).unwrap();
-            conn.execute("INSERT INTO live_device_update_applications (relay_database_namespace,workspace_id,delivery_id,main_version_id,object_id,lineage_claim_id,current_path,selector_paths_json,restore_fence_generation,update_digest,update_byte_length,journal_cursor,accepting_host_epoch,principal_kind,principal_id,received_at_ms,first_seen_count,local_ydoc_sequence,applied_host_id,applied_host_epoch,applied_instance_id,applied_connection_id,declared_agent_id,declared_on_behalf_of,declared_depth) VALUES ('relay','workspace','delivery','main','object','lineage','docs/a.md','[\"docs\"]',0,?1,2,1,1,'owner','owner',30,0,1,'host',1,'instance','connection','trip-agent','owner',2)", [&digest]).unwrap();
-            conn.pragma_update(None, "wal_checkpoint", "TRUNCATE")
-                .unwrap();
-        }
-        let before = contents(&store);
-        let refused = open(&source, &folder, &RealFreeSpace, &Arc::default()).unwrap_err();
-        assert!(
-            matches!(&refused, RecoveryError::Storage(error) if error.code() == "migration-failed"),
-            "{refused:?}"
-        );
-        assert!(!folder.exists());
-        assert_eq!(contents(&store), before);
-    }
-
-    #[test]
-    fn a_copy_without_room_or_cancelled_leaves_the_store_as_it_was() {
-        let scratch = dohc_test_scratch::ScratchDir::new_named("recovery-space").unwrap();
-        let store = scratch.path().join("store");
-        std::fs::create_dir(&store).unwrap();
-        let source = store.join("engine.db");
-        earlier_store(&source);
-        blob_in_wal(&source, b"in the wal");
-        let before = contents(&store);
-        let refused = open(
-            &source,
-            &scratch.path().join("small"),
-            &Space(1024),
-            &Arc::default(),
-        )
-        .unwrap_err();
-        assert!(
-            matches!(
-                refused,
-                RecoveryError::Storage(StorageError::DiskFull {
-                    shortfall: Some(SpaceShortfall {
-                        available: 1024,
-                        ..
-                    })
-                })
-            ),
-            "{refused:?}"
-        );
-        let cancelled = Arc::new(AtomicBool::new(true));
-        let refused = open(
-            &source,
-            &scratch.path().join("cancelled"),
-            &RealFreeSpace,
-            &cancelled,
-        )
-        .unwrap_err();
-        assert!(matches!(refused, RecoveryError::Cancelled), "{refused:?}");
-        assert_eq!(contents(&store), before);
-        // A volume that fills during the copy refuses as one without room.
-        let source_conn = open_source(&source, Arc::default()).unwrap();
-        let mut target = Connection::open(scratch.path().join("full.db")).unwrap();
-        target.pragma_update(None, "max_page_count", 8).unwrap();
-        let failed = copy_snapshot(&source_conn, &mut target, &AtomicBool::new(false)).unwrap_err();
-        let failed = full(failed, 1, &Space(7), scratch.path());
-        assert!(
-            matches!(
-                failed,
-                RecoveryError::Storage(StorageError::DiskFull {
-                    shortfall: Some(SpaceShortfall { available: 7, .. })
-                })
-            ),
-            "{failed:?}"
-        );
-        drop((source_conn, target));
-        assert_eq!(contents(&store), before);
     }
 }

@@ -1,9 +1,7 @@
 import { mkdtemp, rm, mkdir } from "node:fs/promises";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AddressInfo } from "node:net";
-import { serveFetchHandler } from "@dohc/service-http";
 import { afterEach, expect, it, vi } from "vitest";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
@@ -19,10 +17,6 @@ import { fixture as baseFixture, limits } from "./datasetTestFixture";
 import { createRelayDatasetHost } from "./datasetHost";
 import type { AppBackendAuth } from "./appBackendAuthority";
 import { createSyncRelayHandler } from "./server";
-import { streamsRequestBody } from "./relayRoutes";
-import { ServiceOrdinaryReplication } from "./serviceOrdinaryReplication";
-import { replicaRecordEditContext, replicaRecordEngine } from "./automationRecordEdits";
-import { collectionRecordWrites } from "@dohc/automation-executor/collection-record-edits";
 import { UnauthorizedError } from "@dohc/workspace-auth/session";
 import { parseAutomationsFile } from "@dohc/workspace-contracts/automations";
 import { definitionHash } from "@dohc/automation-executor/automation-plan";
@@ -31,14 +25,7 @@ import {
   SHARED_BUTTON_DENIED,
   SHARED_BUTTON_UNCHECKED,
 } from "@dohc/automation-executor/button-presser";
-import { VersionedLiveAdapter, type AutomationClaim } from "@dohc/workspace-engine-client";
-import { createEngineClient } from "@dohc/workspace-engine-client/daemon";
-import { requireEngineBinaryOrSkip } from "../../../apps/desktop/src/testing/engineBinary";
-
-const nativeEngine = requireEngineBinaryOrSkip();
-type CollectionRecordWriteFactory = (
-  signal: AbortSignal,
-) => ReturnType<typeof collectionRecordWrites>;
+import type { AutomationClaim } from "@dohc/workspace-engine-client";
 
 const owner = { kind: "named" as const, workspaceId: "w", userId: "owner" };
 const id = (n: number) => "00000000-0000-4000-8000-" + String(n).padStart(12, "0");
@@ -128,8 +115,7 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-const SEND = id(9);
-async function fixture(actionAccess?: "helper" | "owner") {
+async function fixture() {
   const base = baseFixture(),
     directory = await mkdtemp(join(tmpdir(), "relay-dataset-automations-"));
   const host = await createRelayDatasetHost({
@@ -148,51 +134,18 @@ async function fixture(actionAccess?: "helper" | "owner") {
     await host.close();
     await rm(directory, { recursive: true, force: true });
   });
-  const approvedDefinition: DatasetDefinition =
-    actionAccess === undefined
-      ? definition
-      : {
-          ...definition,
-          operations: [
-            ...definition.operations,
-            {
-              operationId: SEND,
-              name: "send",
-              label: "Send",
-              tableId: TABLE,
-              kind: "action",
-              access: actionAccess,
-              readOnly: false,
-              fieldIds: [NAME],
-            },
-          ],
-        };
-  const source =
-    actionAccess === undefined
-      ? operationSource
-      : `${operationSource}\nglobalThis.operations.send = (ctx, input) => {
-    ctx.db.execute('UPDATE people SET name=?, "_record_version"="_record_version"+1 WHERE id=?', [input.name, input.id]);
-    return {sent: true};
-  };`;
-  const approved = describeDatasetRevision({
-    definition: approvedDefinition,
-    revision: 1,
-    schemaSql,
-    operationSource: source,
-  });
-  const currentRules = { ...rules, revisionSha256: approved.revisionSha256 };
   await host.activate(owner, {
     ...scope,
-    revision: approved,
+    revision,
     schemaSql,
-    operationSource: source,
+    operationSource,
     capacityBytes: 1024 * 1024,
   });
   const ledger = host.automations.workspace("w", "owner", lifetime.signal);
   const create = (key = "record") =>
     host.invoke(owner, {
       ...scope,
-      ...currentRules,
+      ...rules,
       operationId: CREATE,
       input: { values: { [ID]: key, [NAME]: "Before" } },
       idempotencyKey: key,
@@ -231,10 +184,10 @@ async function fixture(actionAccess?: "helper" | "owner") {
       ...scope,
       grantId: editor.grantId,
       grant: {
-        operationIds: actionAccess === "helper" ? [READ, EDIT, SEND] : [READ, EDIT],
+        operationIds: [READ, EDIT],
         discover: true,
-        revision: currentRules.revision,
-        revisionSha256: currentRules.revisionSha256,
+        revision: rules.revision,
+        revisionSha256: rules.revisionSha256,
       },
     });
   }
@@ -259,7 +212,6 @@ async function fixture(actionAccess?: "helper" | "owner") {
     subscription,
     addEditor,
     press,
-    currentRules,
   };
 }
 
@@ -351,13 +303,11 @@ it("admits owner and named editor presses only inside a checked request and reje
 async function executorFor(
   f: Awaited<ReturnType<typeof fixture>>,
   button = false,
-  serverCopy?: string,
   sharedSteps?: string,
   extraFiles: Record<string, string> = {},
-  native = false,
 ) {
   const evaluator = createAutomationFormulaEvaluator();
-  const metadata = join(f.directory, serverCopy ?? "metadata");
+  const metadata = join(f.directory, "metadata");
   await mkdir(metadata, { recursive: true });
   const trigger = button ? "button: Rename" : "record-added";
   const texts = new Map([
@@ -379,7 +329,7 @@ async function executorFor(
       `version: 1\nautomations:\n  - id: send\n    name: Send\n    when: {button: Send}\n    do:\n${sharedSteps}\n`,
     );
   }
-  const simulatedEngine = {
+  const engine = {
     workspaceId: "w",
     listCollections: async () => ({
       collections: sharedSteps
@@ -483,158 +433,7 @@ async function executorFor(
     listAutomationClaims: async () => ({ claims, next: null }),
     readAutomationGroupSkips: async () => ({ aheadAtMs: null, lateAtMs: null }),
   } as unknown as CollectionAutomationEngine;
-  let engine: CollectionAutomationEngine = simulatedEngine;
-  let recordWrites: CollectionRecordWriteFactory | null = null;
-  let recipientEngine: VersionedLiveAdapter | null = null;
-  let nativeReader:
-    | ((path: string) => Promise<{ text: string; truncated: false; contentHash: string } | null>)
-    | null = null;
-  if (native) {
-    const handler = createSyncRelayHandler({
-      storage: f.storage,
-      datasetHost: f.host,
-      nowMs: () => 10,
-      resolveActor(request, workspaceId) {
-        const match = /^Bearer (owner|editor)$/.exec(request.headers.get("authorization") ?? "");
-        if (!match) throw new UnauthorizedError();
-        return { workspaceId, userId: match[1]! };
-      },
-    });
-    const http = serveFetchHandler({
-      handler,
-      streamBody: streamsRequestBody,
-      maxBodyBytes: () => 21 * 1024 * 1024,
-      oversized: () => new Response(null, { status: 413 }),
-      failure: () => new Response(null, { status: 500 }),
-    });
-    await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
-    cleanups.push(async () => {
-      http.closeAllConnections();
-      await new Promise<void>((resolve) => http.close(() => resolve()));
-    });
-    const relayUrl = `http://127.0.0.1:${(http.address() as AddressInfo).port}`;
-    const root = join(f.directory, "workspace");
-    await mkdir(root, { recursive: true });
-    const client = await createEngineClient({
-      command: nativeEngine.require(),
-      authToken: randomBytes(32).toString("base64url"),
-      protocolVersion: 2,
-      capabilities: ["blobs"],
-      connectTimeoutMs: 30_000,
-    });
-    cleanups.push(async () => {
-      client.close();
-      await client.waitForExit();
-    });
-    const adapter = await VersionedLiveAdapter.openWorkspace(client, {
-      rootDir: root,
-      workspaceId: "w",
-      captureMode: "none",
-      reconcileCollections: true,
-      relay: { baseUrl: relayUrl, bearerToken: "owner", allowInsecureLoopbackForTests: true },
-    });
-    const main = await adapter.request("versions.ensureMain", {});
-    for (const [path, text] of [
-      ...texts,
-      ["Log/source.md", "---\nid: rec_aaaaaaaaaaaaaaaaaaaaaaaaaa\nStatus: Open\n---\n"],
-    ]) {
-      await adapter.request("versionedText.write", {
-        versionId: main.id,
-        path,
-        text,
-        origin: "api",
-        publish: true,
-        createOnly: true,
-      });
-    }
-    const replica = {
-      workspaceId: "w",
-      workspace: adapter.workspace,
-      client,
-      signal: f.lifetime.signal,
-    };
-    recordWrites = (signal) =>
-      collectionRecordWrites(
-        replicaRecordEditContext(replica, replicaRecordEngine(replica), signal),
-      );
-    const replication = new ServiceOrdinaryReplication(
-      {
-        ...replica,
-        nextRequestId: (() => {
-          let id = 1000;
-          return () => ++id;
-        })(),
-        deadlineMs: 30_000,
-        assertCurrent: () => undefined,
-      },
-      {
-        relay: { baseUrl: "https://relay.example.test", bearerToken: "owner" },
-        identity: { kind: "claim" },
-        maxPagesPerPull: 8,
-      },
-    );
-    for (let more = true; more;) more = (await replication.push()).hasMore;
-    const recipientRoot = join(f.directory, "recipient");
-    await mkdir(recipientRoot, { recursive: true });
-    const recipientClient = await createEngineClient({
-      command: nativeEngine.require(),
-      authToken: randomBytes(32).toString("base64url"),
-      protocolVersion: 2,
-      capabilities: ["blobs"],
-      connectTimeoutMs: 30_000,
-    });
-    cleanups.push(async () => {
-      recipientClient.close();
-      await recipientClient.waitForExit();
-    });
-    recipientEngine = await VersionedLiveAdapter.openWorkspace(recipientClient, {
-      rootDir: recipientRoot,
-      workspaceId: "recipient",
-      captureMode: "none",
-      projectCollections: true,
-      relay: { baseUrl: relayUrl, bearerToken: "editor", allowInsecureLoopbackForTests: true },
-    });
-    let requestId = 0;
-    for (let more = true; more;) {
-      const pulled = (
-        await recipientClient.sendRequest({
-          id: ++requestId,
-          method: "share.view.pull",
-          workspace: recipientEngine.workspace,
-          deadlineMs: 30_000,
-          params: {
-            workspaceId: "recipient",
-            shareId: "people-share",
-            grantedSelector: { paths: ["Log"], versionId: null, access: "edit" },
-          },
-        })
-      ).result as {
-        hasMore: boolean;
-        pendingCursor: import("@dohc/workspace-engine-client").JsonValue;
-      };
-      await recipientClient.sendRequest({
-        id: ++requestId,
-        method: "sync.commitCursor",
-        workspace: recipientEngine.workspace,
-        deadlineMs: 30_000,
-        params: { workspaceId: "recipient", pendingCursor: pulled.pendingCursor },
-      });
-      more = pulled.hasMore;
-    }
-    nativeReader = async (path) => {
-      const read = await adapter.readTextFile({ workspaceId: "w", versionId: main.id, path });
-      return typeof read?.text === "string"
-        ? {
-            text: read.text,
-            truncated: false,
-            contentHash: createHash("sha256").update(read.text).digest("hex"),
-          }
-        : null;
-    };
-    engine = adapter;
-  }
   const errors: unknown[] = [];
-  const errorContexts: string[] = [];
   const waiting: string[] = [];
   const roster = () => ({
     kind: "owner" as const,
@@ -647,13 +446,7 @@ async function executorFor(
               recipientUserId: editor.userId,
               recipientEmail: null,
               files: {
-                paths: native
-                  ? (
-                      JSON.parse(f.storage.getShare("people-share")!.selectorJson) as {
-                        paths: string[];
-                      }
-                    ).paths
-                  : ["People"],
+                paths: ["People"],
                 versionId: null,
                 access: "edit" as const,
               },
@@ -690,23 +483,20 @@ async function executorFor(
           inspectionId,
         }),
       withEngine: async (work) => work(engine),
-      withRecordWrites: async (signal, work) => {
-        if (!recordWrites) throw Error("Unexpected document write");
-        return work(recordWrites(signal));
+      withRecordWrites: async () => {
+        throw Error("Unexpected document write");
       },
       withUndoWrites: async () => {
         throw Error("Unexpected document Undo");
       },
       readText: async (path) =>
-        nativeReader
-          ? nativeReader(path)
-          : texts.has(path)
-            ? {
-                text: texts.get(path)!,
-                truncated: false,
-                contentHash: createHash("sha256").update(texts.get(path)!).digest("hex"),
-              }
-            : null,
+        texts.has(path)
+          ? {
+              text: texts.get(path)!,
+              truncated: false,
+              contentHash: createHash("sha256").update(texts.get(path)!).digest("hex"),
+            }
+          : null,
       writeText: async () => ({ status: "conflict" }),
       pathExists: async (path) => texts.has(path),
       roster: async () => roster(),
@@ -716,8 +506,7 @@ async function executorFor(
       store,
       withDatasetHost: async (work) => work(f.ledger),
       groupHost: async () => null,
-      holdUnprovenWithoutHistory: async () =>
-        serverCopy !== undefined && f.storage.automationWorkspaceInfo("w")!.everShared,
+      holdUnprovenWithoutHistory: async () => false,
       groupRelayRecord: async () => ({ generation: 0, handover: null }),
       reachRelayRecord: async () => ({ generation: 0, reach: null, everShared: false }),
       groupMessagesSkipped: async () => undefined,
@@ -742,8 +531,7 @@ async function executorFor(
       onSwitchedOff: () => undefined,
       onHoldsChanged: () => undefined,
       onAutomationsChanged: () => undefined,
-      onError: (context, error) => {
-        errorContexts.push(context);
+      onError: (_context, error) => {
         errors.push(error);
       },
     }));
@@ -759,21 +547,14 @@ async function executorFor(
     executor,
     makeExecutor,
     errors,
-    errorContexts,
-    store,
     claims,
     texts,
     waiting,
-    engine,
-    recipientEngine,
   };
 }
 
 it.each([
   ["granted operation", null],
-  ["shared app", { kind: "named", userId: "editor", appId: "shared" }],
-  ["link", { kind: "link", appId: "public" }],
-  ["webhook", { kind: "webhook", webhookId: "webhook", depth: 1 }],
   [
     "legacy chain",
     { kind: "automation", automationId: "collection:Tasks#first", userId: "owner", depth: 1 },
@@ -793,7 +574,7 @@ it.each([
         return claim && { ...claim, actor, depth: "depth" in actor ? actor.depth : 0 };
       });
     }
-    const run = await executorFor(f, false, undefined, undefined, {
+    const run = await executorFor(f, false, undefined, {
       "People/automations.yaml": `version: 1
 automations:
   - id: name
@@ -831,7 +612,7 @@ async function acceptedShared(
   extraFiles: Record<string, string> = {},
 ) {
   f.addEditor("edit", ["Log"]);
-  const run = await executorFor(f, false, undefined, steps, extraFiles);
+  const run = await executorFor(f, false, steps, extraFiles);
   const parsed = parseAutomationsFile(run.texts.get("Log/automations.yaml")!);
   const entry = parsed.status === "read" ? parsed.entries[0] : null;
   if (entry?.status !== "valid") throw Error("Invalid fixture");

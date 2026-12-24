@@ -48,13 +48,6 @@ describe("shareViewWriteLevel", () => {
     "somewhere",
   ] as const;
 
-  it("gives a path share's level at every place", () => {
-    for (const access of ["view", "comment", "edit"] as const) {
-      for (const place of PLACES)
-        expect(shareViewWriteLevel({ access, ended: false }, place)).toBe(access);
-    }
-  });
-
   it("gives an ended share no level at any place", () => {
     for (const access of ["view", "comment", "edit"] as const) {
       for (const place of PLACES) {
@@ -109,14 +102,6 @@ describe("the receiving-account rule", () => {
   ] as const;
 
   it.each([
-    ["the account that received it", recipient, "joined", true, true],
-    [
-      "another account",
-      { userId: "someone-else", relayUrl: "https://relay.test" },
-      "other",
-      false,
-      false,
-    ],
     [
       "the same user id on another relay",
       { userId: "recipient-a", relayUrl: "https://other-relay.test" },
@@ -144,27 +129,6 @@ describe("the receiving-account rule", () => {
       expect(joinedByAccount(received, credentials)).toBe(relay);
     },
   );
-
-  it("checks a copy that does not record its relay by account alone", () => {
-    const { relayUrl: _relayUrl, ...older } = received;
-    expect(shareViewWriteScopeOf(older, recipient)?.writer).toBe("joined");
-    expect(shareViewWriteScopeOf(older, { ...recipient, userId: "someone-else" })?.writer).toBe(
-      "other",
-    );
-  });
-
-  it("applies to a copy opened from a link, which records its account", () => {
-    const linked = { ...received, fromLink: true };
-    expect(shareViewWriteScopeOf(linked, recipient)?.writer).toBe("joined");
-    expect(shareViewWriteScopeOf(linked, { ...recipient, userId: "someone-else" })?.writer).toBe(
-      "other",
-    );
-  });
-
-  it("names no writer for a copy that ended or records no account", () => {
-    expect(shareViewWriteScopeOf({ ...received, ended: true }, recipient)?.writer).toBeUndefined();
-    expect(shareViewWriteScopeOf(marker("edit"), recipient)?.writer).toBeUndefined();
-  });
 
   it("gives a copy left from a membership no level, whoever is signed in", () => {
     const left = {

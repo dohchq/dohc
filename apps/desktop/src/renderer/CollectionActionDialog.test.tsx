@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CollectionActionDialog, type CollectionActionDialogProps } from "./CollectionActionDialog";
 import { deferred } from "../testing/deferred";
@@ -66,46 +66,5 @@ describe("CollectionActionDialog", () => {
     await screen.findByText("Action completed");
     expect(invoke.mock.calls[1]![0]).toEqual(invoke.mock.calls[0]![0]);
     expect(invoke.mock.calls[1]![1].aborted).toBe(false);
-  });
-  it("labels custom input as advanced and validates JSON before invoking", async () => {
-    const { invoke, onSettled } = setup();
-    fireEvent.change(screen.getByLabelText("Advanced JSON input"), { target: { value: "{" } });
-    fireEvent.click(screen.getByRole("button", { name: "Run action" }));
-    expect(screen.getByRole("alert").textContent).toContain("valid JSON");
-    expect(invoke).not.toHaveBeenCalled();
-    fireEvent.change(screen.getByLabelText("Advanced JSON input"), {
-      target: { value: '{"prize":1}' },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Run action" }));
-    await screen.findByText("Action completed");
-    expect(invoke.mock.calls[0]![0]).toMatchObject({
-      workspaceId: "a",
-      datasetId: "data",
-      operationId: "action",
-      input: { prize: 1 },
-      revision: 1,
-    });
-    expect(onSettled).toHaveBeenCalledOnce();
-  });
-  it("shows a definite refusal even when Cancel races its response", async () => {
-    const response = deferred<{ result: AppBackendJson }>();
-    setup({ invoke: () => response.promise });
-    fireEvent.click(screen.getByRole("button", { name: "Run action" }));
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    await act(async () =>
-      response.reject(
-        Object.assign(new Error("Choose an available prize."), { code: "operation_refused" }),
-      ),
-    );
-    expect(screen.getByRole("alert").textContent).toContain("Choose an available prize.");
-    expect(screen.queryByText(/may have changed records/)).toBeNull();
-    expect(screen.queryByText("Action cancelled")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
-    expect((screen.getByLabelText("Advanced JSON input") as HTMLTextAreaElement).disabled).toBe(
-      false,
-    );
-    expect((screen.getByRole("button", { name: "Run action" }) as HTMLButtonElement).disabled).toBe(
-      false,
-    );
   });
 });

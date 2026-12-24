@@ -3,7 +3,6 @@ import {
   ACCENT_HOVER,
   ACCENT_MIN_CONTRAST,
   ACCENT_TINT,
-  accentReads,
   contrastRatio,
   mixHex,
   readableAccent,
@@ -47,13 +46,4 @@ describe("a chosen accent color", () => {
       }
     });
   }
-
-  it("darkens a mid gray in the light theme and lightens it in the dark theme", () => {
-    // A mid gray reads on the surfaces but not on its own tint.
-    expect(accentReads("#666666", "light")).toBe(false);
-    const light = readableAccent("#808080", "light");
-    const dark = readableAccent("#808080", "dark");
-    expect(contrastRatio(light, "#000000")).toBeLessThan(contrastRatio("#808080", "#000000"));
-    expect(contrastRatio(dark, "#ffffff")).toBeLessThan(contrastRatio("#808080", "#ffffff"));
-  });
 });

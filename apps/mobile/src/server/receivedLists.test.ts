@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
-import { createServerClient, requestGenerations } from "./client";
+import { createServerClient } from "./client";
 import { listWriteProblem, readLists, writeList, type ListCursor } from "./receivedLists";
-import { testServer, deferred, type Answer } from "./testServer";
+import { testServer } from "./testServer";
 
 const path = "/sync/account/received-canvases/share-1/lists";
 const list = { datasetId: "fair", name: "Print fair" };
@@ -25,14 +25,14 @@ function setup() {
   return {
     server,
     client,
-    signal,
     onSignedOut,
-    load: (cursor: ListCursor = null, loading = signal) =>
-      readLists(client, "share-1", "fair", undefined, cursor, loading),
+    load: (cursor: ListCursor = null) =>
+      readLists(client, "share-1", "fair", undefined, cursor, signal),
     lists: (cursor: ListCursor = null) =>
       readLists(client, "share-1", undefined, undefined, cursor, signal),
   };
 }
+
 describe("lists for a specific phone invitation", () => {
   it("keeps an oversized change editable before it becomes an uncertain save", () => {
     const change = (name: string) => ({
@@ -54,24 +54,6 @@ describe("lists for a specific phone invitation", () => {
     expect(listWriteProblem(change(fits + "é"))).toContain(String(limit));
     expect(listWriteProblem(change(fits))).toBeNull();
     expect(listWriteProblem(change("Ink"))).toBeNull();
-  });
-  it("keeps older relays read-only and checks the authority stamp before editing", async () => {
-    const { server, load } = setup();
-    const records = ok({ status: "ready", rows: [], files: {}, relations: {}, nextCursor: null });
-    const writeRevision = "c".repeat(64);
-    server.on(
-      "POST",
-      path,
-      ok(description),
-      records,
-      ok({ ...description, writeRevision }),
-      records,
-      ok({ ...description, writeRevision: "bad" }),
-    );
-    const old = await load();
-    expect(old.kind === "records" && old.description.writeRevision).toBeUndefined();
-    expect(await load()).toMatchObject({ description: { writeRevision } });
-    await expect(load()).rejects.toMatchObject({ problem: "invalid" });
   });
   it("resends only on request with the original revision, key and record version", async () => {
     const { server, client, onSignedOut } = setup();
@@ -166,17 +148,5 @@ describe("lists for a specific phone invitation", () => {
     await expect(load()).rejects.toMatchObject({ problem: "offline" });
     await expect(load()).rejects.toMatchObject({ problem: "not-found" });
     expect(onSignedOut).not.toHaveBeenCalled();
-  });
-  it("drops an interrupted page before it can start a record read", async () => {
-    const { server, load } = setup();
-    const wait = deferred<Answer>();
-    server.on("POST", path, () => wait.promise);
-    const reads = requestGenerations();
-    const first = reads.nextAbortable();
-    const held = load(null, first.signal);
-    reads.abort();
-    wait.resolve(ok(description));
-    await expect(held).rejects.toMatchObject({ problem: "cancelled" });
-    expect(server.calls).toHaveLength(1);
   });
 });

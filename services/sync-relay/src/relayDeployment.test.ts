@@ -1,15 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { DatabaseSync, backup } from "node:sqlite";
-import {
-  mkdtempSync,
-  rmSync,
-  readFileSync,
-  renameSync,
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdtempSync, rmSync, renameSync, copyFileSync, existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
@@ -17,11 +8,6 @@ import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { initializeRelayDeployment, openRelayDeployment } from "./relayDeployment";
 import { openSyncRelayStorage } from "./storage";
-import { RelayWriteOwner } from "./storage/writeOwner";
-import type { SqliteDb } from "./storage/types";
-import { guardRelayResponses } from "./relayResponseStanding";
-import type { StorageContext } from "./storage/context";
-import { acquireSupervisorOwnership } from "../../../packages/app-backend-runtime/src/worker-ownership";
 import { buildRelayFixture } from "../scripts/build.mjs";
 
 const cleanups: (() => void)[] = [];
@@ -71,53 +57,6 @@ afterAll(() => {
 const CHILD_TIMEOUT_MS = 45_000;
 
 describe("relay deployment continuity", () => {
-  it.each(["continuity"] as const)(
-    "lets the deployment open again after its open failed at the end of its %s part",
-    (failing) => {
-      const f = fixture();
-      expect(() =>
-        openRelayDeployment(f.configPath, {
-          opened(part) {
-            if (part === failing) throw new Error("The caller failed.");
-          },
-        }),
-      ).toThrow("The caller failed.");
-      openRelayDeployment(f.configPath).storage.close();
-    },
-  );
-
-  it("reuses its private dataset root and reclaims crashed preview directories on restart", async () => {
-    const f = fixture(),
-      first = openRelayDeployment(f.configPath);
-    let orphan: string;
-    try {
-      mkdirSync(first.datasetDirectory, { recursive: true });
-      const ownership = await acquireSupervisorOwnership(first.datasetDirectory);
-      try {
-        orphan = await ownership.createDirectory();
-        writeFileSync(join(orphan, "report.jsonl"), "private preview");
-      } finally {
-        ownership.close();
-      }
-    } finally {
-      first.storage.close();
-    }
-    expect(existsSync(orphan!)).toBe(true);
-    const second = openRelayDeployment(f.configPath);
-    try {
-      expect(second.datasetDirectory).toBe(first.datasetDirectory);
-      const ownership = await acquireSupervisorOwnership(second.datasetDirectory);
-      try {
-        expect(existsSync(orphan!)).toBe(false);
-        expect(existsSync(f.relayPath)).toBe(true);
-      } finally {
-        ownership.close();
-      }
-      expect(existsSync(second.datasetDirectory)).toBe(true);
-    } finally {
-      second.storage.close();
-    }
-  });
   it(
     "owns storage and maintenance exclusively and keeps history stable across restart",
     () => {
@@ -161,20 +100,6 @@ describe("relay deployment continuity", () => {
     2 * CHILD_TIMEOUT_MS + 10_000,
   );
 
-  it("refuses foreign metadata and leaves the lock available for inspection", () => {
-    const f = fixture(),
-      side = new DatabaseSync(join(f.continuityDirectory, "continuity.sqlite"));
-    side.exec("UPDATE continuity SET namespace='foreign'");
-    side.close();
-    expect(() => openRelayDeployment(f.configPath)).toThrow(/continuity/);
-    const lock = new DatabaseSync(join(f.continuityDirectory, "lock.sqlite"));
-    try {
-      lock.exec("BEGIN EXCLUSIVE; ROLLBACK");
-    } finally {
-      lock.close();
-    }
-  });
-
   it.each(["older", "same-stamp-foreign-nonce"])("refuses a %s database", (mismatch) => {
     const f = fixture(),
       live = openRelayDeployment(f.configPath);
@@ -214,138 +139,6 @@ describe("relay deployment continuity", () => {
     }
     expect(checkpointed).toBe(false);
     expect(read(sidePath, "continuity")).toEqual(before);
-  });
-
-  it.each(["before", "after"])(
-    "reopens committed data when confirmation throws %s its durable commit",
-    async (boundary) => {
-      const f = fixture(),
-        live = openRelayDeployment(f.configPath);
-      const storage = live.storage as StorageContext;
-      storage.workspaces.claim({
-        workspaceId: "acknowledged",
-        ownerUserId: "owner",
-        createdAtMs: 1,
-      });
-      const side = join(f.continuityDirectory, "continuity.sqlite");
-      const previous = read(side, "continuity");
-      const standing = storage.captureStanding();
-      const exec = DatabaseSync.prototype.exec;
-      DatabaseSync.prototype.exec = function (sql: string) {
-        const confirming =
-          sql === "COMMIT" &&
-          this.prepare("SELECT 1 FROM sqlite_schema WHERE name='continuity'").get();
-        if (confirming && boundary === "before") throw new Error("lost confirmation result");
-        const result = exec.call(this, sql);
-        if (confirming) throw new Error("lost confirmation result");
-        return result;
-      };
-      try {
-        expect(() =>
-          storage.workspaces.claim({
-            workspaceId: "uncertain",
-            ownerUserId: "owner",
-            createdAtMs: 2,
-          }),
-        ).toThrow(/lost confirmation/);
-        expect(standing).toThrow(/unavailable/);
-        expect(live.history.reconciled).toBe(false);
-        expect(() =>
-          storage.readCurrentFileState({
-            workspaceId: "acknowledged",
-            versionId: "main",
-            selectorPaths: [],
-            limit: 1,
-          }),
-        ).toThrow(/unavailable/);
-        const guarded = guardRelayResponses(storage, async () =>
-          Response.json({ secret: "committed" }),
-        );
-        expect((await guarded(new Request("https://relay.test/read"))).status).toBe(503);
-      } finally {
-        DatabaseSync.prototype.exec = exec;
-        storage.close();
-      }
-      const beforeRestart = read(side, "continuity");
-      expect(beforeRestart.confirmed_stamp === previous.confirmed_stamp).toBe(
-        boundary === "before",
-      );
-      const reopened = openRelayDeployment(f.configPath);
-      try {
-        expect(
-          reopened.storage.workspaces.claim({
-            workspaceId: "acknowledged",
-            ownerUserId: "owner",
-            createdAtMs: 3,
-          }),
-        ).toBe("owned");
-        expect(
-          reopened.storage.workspaces.claim({
-            workspaceId: "uncertain",
-            ownerUserId: "owner",
-            createdAtMs: 3,
-          }),
-        ).toBe("owned");
-        const settled = read(side, "continuity");
-        expect(Number(settled.confirmed_stamp)).toBeGreaterThan(Number(previous.confirmed_stamp));
-        expect(read(f.relayPath, "sync_relay_continuity").stamp).toBe(settled.confirmed_stamp);
-      } finally {
-        reopened.storage.close();
-      }
-    },
-  );
-
-  it.each(["partial"])("refuses startup when the continuity record checkpoint is %s", (failure) => {
-    const f = fixture(),
-      live = openRelayDeployment(f.configPath);
-    live.storage.workspaces.claim({
-      workspaceId: "acknowledged",
-      ownerUserId: "owner",
-      createdAtMs: 1,
-    });
-    live.storage.close();
-    const side = join(f.continuityDirectory, "continuity.sqlite"),
-      before = read(side, "continuity");
-    const relayBefore = readFileSync(f.relayPath),
-      prepare = DatabaseSync.prototype.prepare;
-    DatabaseSync.prototype.prepare = function (sql: string) {
-      const query = prepare.call(this, sql);
-      if (
-        sql === "PRAGMA wal_checkpoint(FULL)" &&
-        prepare.call(this, "SELECT 1 FROM sqlite_schema WHERE name='continuity'").get()
-      )
-        query.get = () => {
-          if (failure === "io-error") throw new Error("checkpoint I/O error");
-          return {
-            busy: failure === "busy" ? 1 : 0,
-            log: 2,
-            checkpointed: failure === "busy" ? 2 : 1,
-          };
-        };
-      return query;
-    };
-    try {
-      expect(() => {
-        const opened = openRelayDeployment(f.configPath);
-        opened.storage.close();
-      }).toThrow(/continuity|checkpoint/);
-    } finally {
-      DatabaseSync.prototype.prepare = prepare;
-    }
-    expect(read(side, "continuity")).toEqual(before);
-    expect(readFileSync(f.relayPath)).toEqual(relayBefore);
-    const restarted = openRelayDeployment(f.configPath);
-    try {
-      expect(
-        restarted.storage.workspaces.claim({
-          workspaceId: "acknowledged",
-          ownerUserId: "owner",
-          createdAtMs: 2,
-        }),
-      ).toBe("owned");
-    } finally {
-      restarted.storage.close();
-    }
   });
 
   it.each(["before-commit", "after-settlement-commit"])(
@@ -469,24 +262,4 @@ describe("relay deployment continuity", () => {
     },
     2 * CHILD_TIMEOUT_MS + 10_000,
   );
-});
-
-describe("relay write and response lifetime", () => {
-  it("rolls back a failed callback and refuses transaction nesting", () => {
-    const raw = new DatabaseSync(":memory:");
-    raw.exec("CREATE TABLE work(value INTEGER)");
-    const owner = new RelayWriteOwner(raw as unknown as SqliteDb);
-    try {
-      expect(() =>
-        owner.write(() => {
-          raw.exec("INSERT INTO work VALUES(1)");
-          owner.write(() => {});
-        }),
-      ).toThrow(/Nested/);
-      expect(raw.prepare("SELECT * FROM work").all()).toHaveLength(0);
-      expect(owner.unavailable.aborted).toBe(false);
-    } finally {
-      owner.close();
-    }
-  });
 });

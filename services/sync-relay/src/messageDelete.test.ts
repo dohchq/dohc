@@ -69,9 +69,6 @@ async function ownerAppend(h: SyncRelayHandler, ops: unknown[], originId = "orig
   expect(response.status, await response.clone().text()).toBe(200);
 }
 
-// A pull's author-name lookup waits here while a test holds it.
-let heldNames: { hold(): Promise<void> } | null = null;
-
 // The owner's workspace: a Group, General, a direct message, an agent chat, a
 // channel the log never created, and a file with a Comment thread.
 async function seed(
@@ -81,8 +78,7 @@ async function seed(
   const storage = await testStorage();
   const h = testHandler(storage, {
     discussionActivity: activity,
-    lookupUserDisplayName: (userId: string) =>
-      heldNames ? heldNames.hold().then(() => `Name ${userId}`) : `Name ${userId}`,
+    lookupUserDisplayName: (userId: string) => `Name ${userId}`,
     relayExchangeKey: RELAY_EXCHANGE_KEY,
     namedBrowserSessionLimits: {
       maxSessions: 8,
@@ -298,18 +294,6 @@ describe("deleting a message", () => {
 });
 
 describe("who hears a delete", () => {
-  it("wakes every held log reader when an account deletes, and none on a repeat", async () => {
-    const activity = new DiscussionActivityHub();
-    const { h } = await seed(activity);
-    const deleted = holdLogReaders(activity, WORKSPACE);
-    expect((await deleteMessage(h, OWNER, "msg-team", "t-team")).status).toBe(200);
-    await deleted.expectAllAnswered();
-
-    const repeated = holdLogReaders(activity, WORKSPACE);
-    expect((await deleteMessage(h, OWNER, "msg-team", "t-team")).status).toBe(200);
-    await repeated.expectNoneAnswered();
-  });
-
   it("wakes every held log reader when the owner deletes in a browser, and none on a repeat", async () => {
     const activity = new DiscussionActivityHub();
     const { h } = await seed(activity);

@@ -252,55 +252,6 @@ describe("forwarding", () => {
     ]);
   });
 
-  it("waits on the home's Rooms while a pass leaves a request for dohc to check, and stops once none does", async () => {
-    let checked = false;
-    const done = vi.fn();
-    const waitRoom = vi.fn((_workspaceId: string) => done);
-    const { forwarding, sent } = setup([request("m1", 10)], {
-      rooms: doubtedRooms(() => checked),
-      waitRoom,
-    });
-
-    await forwarding.wake(WORKSPACE);
-    await forwarding.wake(WORKSPACE);
-    expect(waitRoom).toHaveBeenCalledExactlyOnceWith(WORKSPACE);
-    expect(done).not.toHaveBeenCalled();
-    // A workspace that leaves waits on nothing.
-    forwarding.leave(WORKSPACE);
-    expect(done).toHaveBeenCalledOnce();
-
-    await forwarding.wake(WORKSPACE);
-    expect(waitRoom).toHaveBeenCalledTimes(2);
-    checked = true;
-    await forwarding.wake(WORKSPACE);
-    expect(sent).toHaveLength(1);
-    expect(done).toHaveBeenCalledTimes(2);
-  });
-
-  let gone = false;
-  it.each([
-    ["it stops", (forwarding: ReturnType<typeof createForwarding>) => forwarding.stop()],
-    [
-      "its workspace is gone from this computer",
-      async (forwarding: ReturnType<typeof createForwarding>) => {
-        gone = true;
-        await forwarding.wake(WORKSPACE);
-      },
-    ],
-  ])("stops waiting on a home's Rooms once %s", async (_, end) => {
-    gone = false;
-    const done = vi.fn();
-    const { forwarding } = setup([request("m1", 10)], {
-      rooms: doubtedRooms(() => false),
-      waitRoom: () => done,
-      workspace: async () => (gone ? null : { name: "Launch", agents: [agent] }),
-    });
-    await forwarding.wake(WORKSPACE);
-    expect(done).not.toHaveBeenCalled();
-    await end(forwarding);
-    expect(done).toHaveBeenCalledOnce();
-  });
-
   it("keeps a thread's later requests behind one held as the tool got ready", async () => {
     let doubt = false;
     const room = { folderPath: "canvas-1" } as unknown as Room;

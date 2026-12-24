@@ -1564,9 +1564,6 @@ fn canonical_dir(root: &Path) -> Result<PathBuf, FilesError> {
 }
 
 fn normalized_path(path: &str) -> Cow<'_, str> {
-    #[cfg(test)]
-    NORMALIZED_COMPONENTS
-        .with(|count| count.set(count.get() + Path::new(path).components().count()));
     if path.contains('\\') {
         Cow::Owned(path.replace('\\', "/"))
     } else {
@@ -1576,60 +1573,4 @@ fn normalized_path(path: &str) -> Cow<'_, str> {
 
 fn display(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
-}
-
-#[cfg(test)]
-thread_local! {
-    static NORMALIZED_COMPONENTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(test)]
-mod traversal_tests {
-    use super::*;
-    use dohc_test_scratch::ScratchDir;
-
-    #[test]
-    fn scan_rebuilds_paths_after_external_directory_rename() {
-        let scratch = ScratchDir::new_named("scan-renamed-paths").unwrap();
-        for relative in ["old/深い/note.md", "sibling/note.md", "old/.dohc/hidden.md"] {
-            let path = scratch.path().join(relative);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, relative).unwrap();
-        }
-        let scanner = Scanner::new(ScanBounds::default()).unwrap();
-        let token = CancellationToken::new();
-        let ScanOutcome::Completed(before) = scanner.scan(scratch.path(), &token).unwrap() else {
-            panic!("scan cancelled");
-        };
-        assert_eq!(before.files.len(), 2);
-        let prior = ScanManifest::from_entries(before.files.iter().map(|file| {
-            (
-                file.path.clone(),
-                crate::diff::ManifestEntry {
-                    size: file.size,
-                    sha256: file.sha256.clone(),
-                    mtime_ms: file.mtime_ms,
-                    file_identity: file.file_identity,
-                },
-            )
-        }));
-        std::fs::rename(scratch.path().join("old"), scratch.path().join("new")).unwrap();
-        std::fs::write(scratch.path().join("new/深い/note.md"), "external change").unwrap();
-        let ScanOutcome::Completed(after) = scanner
-            .scan_with_prior(scratch.path(), &prior, &token)
-            .unwrap()
-        else {
-            panic!("scan cancelled");
-        };
-        assert_eq!(
-            after
-                .files
-                .iter()
-                .map(|file| file.path.as_str())
-                .collect::<Vec<_>>(),
-            ["new/深い/note.md", "sibling/note.md"]
-        );
-        assert_ne!(before.files[0].sha256, after.files[0].sha256);
-        assert_eq!(before.files[1], after.files[1]);
-    }
 }

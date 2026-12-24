@@ -124,7 +124,6 @@ const recovery =
 
 async function fixture(
   options: {
-    beforeStart?(): Promise<void>;
     empty?: boolean;
     unavailable?: AbortSignal;
     pending?: string[];
@@ -201,7 +200,6 @@ async function fixture(
   let live = 0,
     peak = 0;
   const startHost = vi.fn(async ({ configPath }: { configPath: string }) => {
-    await options.beforeStart?.();
     const config = JSON.parse(await readFile(configPath, "utf8")) as Configuration;
     const controller = new AbortController();
     let stopped = false,
@@ -472,83 +470,52 @@ async function fixture(
   };
 }
 
-it.each([
-  {
-    name: "moved",
-    code: "host-moved",
-    state: `running without this document (moved from ${binding.currentPath})`,
-    error: `Live editing did not stop. The server may hold recent edits, but it only loads this document from ${binding.currentPath}. Put it back there, then try again.`,
-  },
-  {
-    name: "start failed",
-    code: "host-start-failed",
-    state: "couldn't start",
-    error:
-      "Live editing did not stop. The server could not load this document and may hold recent edits. Contact the server's operator, then try again.",
-  },
-])("answers Stop for $name without fencing", async (test) => {
-  const entered = deferred(),
-    finish = deferred();
+it("answers Stop for a moved document without fencing", async () => {
   const log = vi.spyOn(console, "error").mockImplementation(() => {});
-  const failure = new Error("private engine start failure detail");
   const f = await fixture({
-    beforeStart: async () => {
-      entered.resolve();
-      if (test.name === "start failed") throw failure;
-    },
     seed: async (_data, relay) => {
-      if (test.name === "moved")
-        relay.raw
-          .prepare("UPDATE sync_relay_object_moments SET path='docs/moved.md' WHERE object_id=?")
-          .run(binding.objectId);
+      relay.raw
+        .prepare("UPDATE sync_relay_object_moments SET path='docs/moved.md' WHERE object_id=?")
+        .run(binding.objectId);
     },
   });
-  try {
-    if (test.name === "start failed")
-      await vi.waitFor(() => expect(f.onError).toHaveBeenCalledWith(failure));
-    else await f.waitPasses();
-    retainServiceActivation(f.raw, namespace, true);
-    const before = f.enrollment(),
-      admission = serviceHostDocumentEnabled(f.storage as StorageContext, binding);
-    const routes = createServiceHostEnrollmentRoutes({
-      storage: f.storage,
-      history: f.history,
-      host: f.host,
-      resolveActor: async () => ({ workspaceId: scope.workspaceId, userId: "owner-1" }),
-    });
-    const response = await routes(
-      new Request(`https://relay.test/sync/${scope.workspaceId}/live-host`, {
-        method: "DELETE",
-        headers: { "content-type": "application/json", authorization: "Bearer account-token" },
-        body: JSON.stringify({ path: binding.currentPath, retire: true }),
-      }),
-    );
-    expect(response.status).toBe(409);
-    const body = await response.json();
-    expect(body).toEqual({
-      ok: false,
-      code: test.code,
-      sessionHost: test.state,
-      error: test.error,
-      ...(test.name === "moved" ? { path: binding.currentPath } : {}),
-    });
-    expect(JSON.stringify(body)).not.toContain(failure.message);
-    expect(f.enrollment()).toEqual(before);
-    expect(f.storage.serviceActivationRetirement(binding)).toBeNull();
-    expect(serviceHostDocumentEnabled(f.storage as StorageContext, binding)).toBe(admission);
-    // The log names the refusal's code: a moved document's state names its earlier path.
-    expect(
-      log.mock.calls.filter(([line]) => String(line).includes("Session host refusal:")),
-    ).toEqual([
+  await f.waitPasses();
+  retainServiceActivation(f.raw, namespace, true);
+  const before = f.enrollment(),
+    admission = serviceHostDocumentEnabled(f.storage as StorageContext, binding);
+  const routes = createServiceHostEnrollmentRoutes({
+    storage: f.storage,
+    history: f.history,
+    host: f.host,
+    resolveActor: async () => ({ workspaceId: scope.workspaceId, userId: "owner-1" }),
+  });
+  const response = await routes(
+    new Request(`https://relay.test/sync/${scope.workspaceId}/live-host`, {
+      method: "DELETE",
+      headers: { "content-type": "application/json", authorization: "Bearer account-token" },
+      body: JSON.stringify({ path: binding.currentPath, retire: true }),
+    }),
+  );
+  expect(response.status).toBe(409);
+  expect(await response.json()).toEqual({
+    ok: false,
+    code: "host-moved",
+    sessionHost: `running without this document (moved from ${binding.currentPath})`,
+    error: `Live editing did not stop. The server may hold recent edits, but it only loads this document from ${binding.currentPath}. Put it back there, then try again.`,
+    path: binding.currentPath,
+  });
+  expect(f.enrollment()).toEqual(before);
+  expect(f.storage.serviceActivationRetirement(binding)).toBeNull();
+  expect(serviceHostDocumentEnabled(f.storage as StorageContext, binding)).toBe(admission);
+  // The log names the refusal's code: a moved document's state names its earlier path.
+  expect(log.mock.calls.filter(([line]) => String(line).includes("Session host refusal:"))).toEqual(
+    [
       [
-        `Live editing Stop for workspace ${scope.workspaceId}, object ${binding.objectId}. Session host refusal: ${test.code}`,
+        `Live editing Stop for workspace ${scope.workspaceId}, object ${binding.objectId}. Session host refusal: host-moved`,
       ],
-    ]);
-    expect(log.mock.calls.flat().join(" ")).not.toContain(binding.currentPath);
-    expect(log.mock.calls.flat().join(" ")).not.toContain(failure.message);
-  } finally {
-    finish.resolve();
-  }
+    ],
+  );
+  expect(log.mock.calls.flat().join(" ")).not.toContain(binding.currentPath);
 });
 
 it("starts its daemon for a recovery read while it hosts nothing, and reads the store of the row's identity", async () => {

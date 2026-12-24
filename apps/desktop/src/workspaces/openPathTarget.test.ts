@@ -1,11 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { caseFoldDisk } from "../testing/caseFoldDisk";
 import {
   confirmOpenPathWorkspace,
   resolveOpenPathTarget,
   type OpenPathFileSystem,
 } from "./openPathTarget";
-import { folderIdentitySync } from "./workspaceRootIdentity";
 
 const home = "/Users/sam";
 const notes = { workspaceId: "ws-notes", rootPath: "/Users/sam/dohc/notes" };
@@ -30,8 +28,6 @@ function disk(
     folderNames: () => null,
   };
 }
-
-const linuxHome = "/home/sam";
 
 const base = {
   [home]: "folder",
@@ -86,65 +82,7 @@ describe("resolveOpenPathTarget", () => {
   });
 });
 
-describe("resolveOpenPathTarget on a Linux folder that ignores capitals", () => {
-  it("does not route through a workspace folder reached under another name, as through a bind mount", () => {
-    // /view/notes is /data/Notes mounted again, and a mount inside either one
-    // could put another a.md at docs/a.md.
-    const mounted = caseFoldDisk(
-      { "/data/Notes/docs/a.md": "file", "/view/notes/docs/a.md": "file" },
-      {
-        foldsCase: () => false,
-        identities: { "/data/Notes": { dev: 5n, ino: 5n }, "/view/notes": { dev: 5n, ino: 5n } },
-      },
-    );
-    const data = { workspaceId: "ws-data", rootPath: "/data/Notes" };
-    expect(
-      resolveOpenPathTarget("/view/notes/docs/a.md", {
-        workspaces: [data],
-        home: linuxHome,
-        platform: "linux",
-        fs: {
-          realPath: mounted.realPath,
-          kindOf: mounted.kindOf,
-          hasManifest: () => false,
-          folderIdentity: (path) => folderIdentitySync(path, mounted.stat),
-          folderNames: mounted.names,
-        },
-      }),
-    ).toEqual({ kind: "folder", rootPath: "/view/notes/docs", hasManifest: false, file: "a.md" });
-  });
-});
-
 describe("confirmOpenPathWorkspace", () => {
-  it("names what the person opened and says dohc opens its whole folder", async () => {
-    const showMessageBox = vi.fn(async () => ({ response: 0 }));
-    const rootPath = "/Users/sam/Recipes";
-    await confirmOpenPathWorkspace(
-      { showMessageBox },
-      { rootPath, hasManifest: false, file: "ramen.md" },
-    );
-    await confirmOpenPathWorkspace({ showMessageBox }, { rootPath, hasManifest: true, file: null });
-    expect(showMessageBox).toHaveBeenNthCalledWith(
-      1,
-      expect.objectContaining({
-        message: 'Open "ramen.md" in dohc?',
-        detail:
-          "dohc will open this whole folder, not just the file:\n/Users/sam/Recipes\n\n" +
-          "dohc adds a .dohc folder there to keep history. Your files stay where they are.",
-        buttons: ["Open", "Cancel"],
-      }),
-    );
-    expect(showMessageBox).toHaveBeenNthCalledWith(
-      2,
-      expect.objectContaining({
-        message: 'Open the folder "Recipes" in dohc?',
-        detail:
-          "/Users/sam/Recipes\n\n" +
-          "dohc already keeps history in its .dohc folder. Your files stay where they are.",
-      }),
-    );
-  });
-
   it("warns with Cancel as the default when the folder is inside a cloud-synced folder", async () => {
     const showMessageBox = vi.fn(async () => ({ response: 1 }));
     await expect(

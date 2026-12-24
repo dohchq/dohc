@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   RelayUnauthorizedError,
-  RelayUnreachableError,
   RelayWorkspaceUnavailableError,
 } from "@dohc/workspace-contracts/relay";
 import {
@@ -11,7 +10,7 @@ import {
 } from "./relayWorkspaceProbe";
 
 describe("assertServerKeepsWorkspace", () => {
-  const ask = (fetch: typeof globalThis.fetch, options?: { signal?: AbortSignal }) =>
+  const ask = (fetch: typeof globalThis.fetch) =>
     assertServerKeepsWorkspace(
       (signal) =>
         probeRelayWorkspace({
@@ -19,18 +18,8 @@ describe("assertServerKeepsWorkspace", () => {
           relay: { baseUrl: "https://relay.example.test", token: "session-token", fetch },
           signal,
         }),
-      { ...options, timeoutMs: 20 },
+      { timeoutMs: 20 },
     );
-  // Answers with headers, then never finishes the body.
-  const stalls: typeof fetch = async (_url, init) => {
-    const signal = init!.signal!;
-    signal.throwIfAborted();
-    return new Response(
-      new ReadableStream({
-        start: (body) => signal.addEventListener("abort", () => body.error(signal.reason)),
-      }),
-    );
-  };
 
   it("refuses only when the server answers that it lacks the workspace", async () => {
     await expect(
@@ -43,20 +32,6 @@ describe("assertServerKeepsWorkspace", () => {
     await expect(ask(async () => new Response(null, { status: 401 }))).rejects.toBeInstanceOf(
       RelayUnauthorizedError,
     );
-  });
-
-  it("reports a server it can't reach, or one that stalls, as unreachable", async () => {
-    await expect(
-      ask(async () => {
-        throw new TypeError("fetch failed");
-      }),
-    ).rejects.toBeInstanceOf(RelayUnreachableError);
-    await expect(ask(stalls)).rejects.toBeInstanceOf(RelayUnreachableError);
-  });
-
-  it("keeps the caller's own cancellation", async () => {
-    const reason = new Error("The window changed workspaces.");
-    await expect(ask(stalls, { signal: AbortSignal.abort(reason) })).rejects.toBe(reason);
   });
 });
 

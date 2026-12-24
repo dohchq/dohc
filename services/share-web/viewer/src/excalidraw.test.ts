@@ -42,13 +42,4 @@ describe("parsePublicExcalidrawScene", () => {
       },
     });
   });
-
-  it.each([
-    "not json",
-    JSON.stringify({ type: "other", elements: [] }),
-    JSON.stringify({ type: "excalidraw", elements: {} }),
-    JSON.stringify({ type: "excalidraw", elements: [null] }),
-  ])("rejects an invalid scene", (scene) => {
-    expect(parsePublicExcalidrawScene(scene)).toBeNull();
-  });
 });

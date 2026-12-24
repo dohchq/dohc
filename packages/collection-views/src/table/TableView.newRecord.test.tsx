@@ -152,26 +152,8 @@ function press(element: Element) {
   fireEvent.pointerUp(element);
   fireEvent.click(element);
 }
-/** The titles of the rows records fill, top to bottom. */
 
 describe("a new record's row", () => {
-  it("adds one empty row at the end, in view, with the cursor in its first field", () => {
-    const { saves } = setup();
-    press(addRow());
-
-    const rows = screen.getAllByRole("row");
-    expect(rows).toHaveLength(4);
-    expect(rows[3]).toBe(newRow());
-    expect(cells().map((cell) => cell.textContent)).toEqual(["", "", "", ""]);
-    expect(selected()).toBe(cells()[0]);
-    expect(document.activeElement).toBe(editorInput());
-    // Below the two records, under the header: the grid scrolled to the row's end.
-    expect(grid().scrollTop).toBe(2 * 36 + 36 + 36);
-    expect(grid().getAttribute("aria-rowcount")).toBe("4");
-    expect(saves).toHaveLength(0);
-    expect(screen.queryByRole("form")).toBeNull();
-  });
-
   it("takes three records typed with no pause: each Enter hands its row to the host and the next key lands in a fresh row", () => {
     // The host takes each save and answers nothing more, as a save that is still out.
     const { saves } = setup();

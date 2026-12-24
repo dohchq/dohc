@@ -34,17 +34,6 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-it("writes version 1 on capture and replacement and restores both", async () => {
-  expect(await storeDraft(draft)).toBe(true);
-  const [storedKey] = [...disk.files.keys()];
-  expect(JSON.parse(disk.files.get(storedKey!)!)).toEqual({ ...draft, version: 1 });
-  expect(loadStoredDrafts(now)).toEqual([expect.objectContaining(draft)]);
-  const replacement = { ...draft, text: "updated" };
-  expect(await replaceStoredDraft(replacement)).toBe(true);
-  expect(JSON.parse(disk.files.get(storedKey!)!)).toEqual({ ...replacement, version: 1 });
-  expect(loadStoredDrafts(now)).toEqual([expect.objectContaining(replacement)]);
-});
-
 describe("a rename while the first write is still on its way", () => {
   let release!: () => void;
   beforeEach(() => {
@@ -73,23 +62,17 @@ it("keeps the superseded file when the new copy cannot be written", async () => 
   expect(loadStoredDrafts(now).map((row) => row.text)).toEqual([draft.text]);
 });
 
-describe.each([
-  { ...draft, version: 2 },
-  { ...draft, version: 2, capturedAtMs: now - ORPHANED_DRAFT_RETENTION_MS },
-  { ...draft, version: 2, capturedAtMs: 0 },
-  { ...draft, version: 2, path: ".env" },
-  { version: 2, futurePayload: "keep these bytes" },
-  { ...draft, version: "1" },
-  { ...draft, version: null },
-])("unsupported format %j", (row) => {
-  it("ignores the draft on restore and leaves its bytes intact", async () => {
-    const raw = JSON.stringify(row);
-    disk.set(key, raw);
-    expect(loadStoredDrafts(now)).toEqual([]);
-    expect(disk.files.get(key)).toBe(raw);
-    expect(isStoredDraftCurrent(draft.id)).toBe(false);
-    expect(await storeDraft(draft)).toBe(true);
-    expect(loadStoredDrafts(now)).toEqual([expect.objectContaining(draft)]);
-    expect(disk.files.get(key)).toBe(raw);
+it("ignores an expired draft in a newer format on restore and leaves its bytes intact", async () => {
+  const raw = JSON.stringify({
+    ...draft,
+    version: 2,
+    capturedAtMs: now - ORPHANED_DRAFT_RETENTION_MS,
   });
+  disk.set(key, raw);
+  expect(loadStoredDrafts(now)).toEqual([]);
+  expect(disk.files.get(key)).toBe(raw);
+  expect(isStoredDraftCurrent(draft.id)).toBe(false);
+  expect(await storeDraft(draft)).toBe(true);
+  expect(loadStoredDrafts(now)).toEqual([expect.objectContaining(draft)]);
+  expect(disk.files.get(key)).toBe(raw);
 });

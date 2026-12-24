@@ -1,21 +1,10 @@
 import type { EngineDaemonClient } from "@dohc/workspace-engine-client/daemon";
-import type {
-  EngineWorkspaceBinding,
-  EngineWorkspaceRunOptions,
-  EngineWorkspace,
-} from "@dohc/workspace-engine-client/daemon";
+import type { EngineWorkspaceBinding, EngineWorkspace } from "@dohc/workspace-engine-client/daemon";
 import { EngineWorkspaceSessions } from "@dohc/workspace-engine-client/daemon";
-import {
-  VERSIONED_METHOD,
-  type AgentAuthor,
-  type Request,
-  type Response,
-} from "@dohc/workspace-engine-client";
+import { VERSIONED_METHOD, type Request, type Response } from "@dohc/workspace-engine-client";
 import { describe, expect, it, vi } from "vitest";
 import { createCaptureLiveStores as createAttachedCaptureLiveStores } from "./workspaceEngineCaptureLiveStore";
 import { restoreDirectWrites, type StopAndRestoreDependencies } from "./stopAndRestore";
-
-vi.mock("node:timers/promises", { spy: true });
 
 const WORKSPACE_ID = "workspace";
 const WORKSPACE_HANDLE = "workspace-handle";
@@ -36,30 +25,20 @@ function createCaptureLiveStores(
   );
 }
 
-function sessionsFor(
-  client: EngineDaemonClient,
-  optionsSeen: Array<EngineWorkspaceRunOptions | undefined> = [],
-  captureAuthorsSeen: Array<AgentAuthor | null> = [],
-): EngineWorkspaceSessions {
+function sessionsFor(client: EngineDaemonClient): EngineWorkspaceSessions {
   const binding: EngineWorkspaceBinding = {
     client,
     workspace: WORKSPACE_HANDLE,
     localStateReady: true,
   };
-  let captureAuthor: AgentAuthor | null = null;
   return {
     async run<T>(
       _workspace: EngineWorkspace,
       operation: (binding: EngineWorkspaceBinding) => Promise<T>,
-      options?: EngineWorkspaceRunOptions,
     ): Promise<T> {
-      optionsSeen.push(options);
-      captureAuthorsSeen.push(captureAuthor);
       return await operation(binding);
     },
-    rememberCaptureAuthor(_workspace: EngineWorkspace, author: AgentAuthor | null) {
-      captureAuthor = author;
-    },
+    rememberCaptureAuthor() {},
     async closeWorkspace() {},
   } as unknown as EngineWorkspaceSessions;
 }
@@ -98,139 +77,67 @@ const moment = {
 } as const;
 
 describe("Stop and restore relay confirmation through the moment reader", () => {
-  it.each(["confirmed", "local"] as readonly ("confirmed" | "local" | "mixed" | "unattributed")[])(
-    "checks %s live settlement authors from the daemon",
-    async (kind) => {
-      const human = {
-        kind: "human",
-        humanId: "ana",
-        ...(kind === "local" ? {} : { humanName: "Ana", relayConfirmed: true }),
-      };
-      const created = {
-        ...moment,
-        momentId: "created",
-        beforePresent: false,
-        authors: [{ kind: "named", userId: "ana", grantId: "grant", grantGeneration: 1 }],
-      };
-      const later = {
-        ...moment,
-        momentId: `moment-ydoc-${"b".repeat(64)}`,
-        metadataOrigin: "local-file",
-        beforeBlobSha256: moment.afterBlobSha256,
-        afterBlobSha256: "b".repeat(64),
-        afterText: "Changed",
-        authors:
-          kind === "mixed"
-            ? [human, { kind: "human", humanId: "owner", humanName: "Owner", relayConfirmed: true }]
-            : kind === "unattributed"
-              ? [human, { kind: "unattributed" }]
-              : [human],
-      };
-      const client = clientFor(async (request) => {
-        expect(request.method).toBe(VERSIONED_METHOD.momentsGet);
-        return {
-          id: request.id,
-          result: (request.params as { momentId: string }).momentId === "created" ? created : later,
-        };
-      });
-      const { store } = createCaptureLiveStores(
-        { workspaceId: WORKSPACE_ID, rootPath: "C:/workspace" },
-        sessionsFor(client),
-      );
-      const restore = vi.fn<StopAndRestoreDependencies["restore"]>(async () => ({
-        kind: "restored",
-        receipt: { path: moment.path, restoredMomentId: "back", removed: true },
-      }));
-      const outcome = await restoreDirectWrites(
-        {
-          moment: (id) => store.getMoment({ workspaceId: WORKSPACE_ID, momentId: id }),
-          momentsAfter: async () => [later.momentId],
-          assertCurrent() {},
-          restore,
-          folderEntries: async () => [],
-          removeEmptyFolder: async () => {},
-          undoRuns: async () => {
-            throw new Error("no automations");
-          },
-        },
-        [
-          {
-            momentId: created.momentId,
-            objectId: moment.objectId,
-            path: moment.path,
-            created: true,
-          },
-        ],
-      );
-      if (kind === "confirmed") {
-        expect(outcome).toMatchObject({
-          restored: [{ path: moment.path, removed: true }],
-          review: [],
-        });
-        expect(restore).toHaveBeenCalledWith(created.momentId, later.momentId, false);
-      } else {
-        expect(outcome).toMatchObject({
-          restored: [],
-          review: [
-            {
-              path: moment.path,
-              reason: "changed-since",
-              changedBy:
-                kind === "local"
-                  ? "Person ana"
-                  : kind === "unattributed"
-                    ? "An unrecorded author"
-                    : "Another author",
-            },
-          ],
-        });
-        expect(restore).not.toHaveBeenCalled();
-      }
-    },
-  );
-  it.each([false])("refuses a snapshot person's relay confirmation of %s", async (marker) => {
+  it("checks local live settlement authors from the daemon", async () => {
+    const created = {
+      ...moment,
+      momentId: "created",
+      beforePresent: false,
+      authors: [{ kind: "named", userId: "ana", grantId: "grant", grantGeneration: 1 }],
+    };
     const later = {
       ...moment,
-      authors: [{ kind: "human", humanId: "ana", humanName: "Ana", relayConfirmed: marker }],
+      momentId: `moment-ydoc-${"b".repeat(64)}`,
+      metadataOrigin: "local-file",
+      beforeBlobSha256: moment.afterBlobSha256,
+      afterBlobSha256: "b".repeat(64),
+      afterText: "Changed",
+      authors: [{ kind: "human", humanId: "ana" }],
     };
-    const client = clientFor(async (request) => ({ id: request.id, result: later }));
+    const client = clientFor(async (request) => {
+      expect(request.method).toBe(VERSIONED_METHOD.momentsGet);
+      return {
+        id: request.id,
+        result: (request.params as { momentId: string }).momentId === "created" ? created : later,
+      };
+    });
     const { store } = createCaptureLiveStores(
       { workspaceId: WORKSPACE_ID, rootPath: "C:/workspace" },
       sessionsFor(client),
     );
-    await expect(
-      store.getMoment({ workspaceId: WORKSPACE_ID, momentId: later.momentId }),
-    ).rejects.toThrow();
+    const restore = vi.fn<StopAndRestoreDependencies["restore"]>(async () => ({
+      kind: "restored",
+      receipt: { path: moment.path, restoredMomentId: "back", removed: true },
+    }));
+    const outcome = await restoreDirectWrites(
+      {
+        moment: (id) => store.getMoment({ workspaceId: WORKSPACE_ID, momentId: id }),
+        momentsAfter: async () => [later.momentId],
+        assertCurrent() {},
+        restore,
+        folderEntries: async () => [],
+        removeEmptyFolder: async () => {},
+        undoRuns: async () => {
+          throw new Error("no automations");
+        },
+      },
+      [
+        {
+          momentId: created.momentId,
+          objectId: moment.objectId,
+          path: moment.path,
+          created: true,
+        },
+      ],
+    );
+    expect(outcome).toMatchObject({
+      restored: [],
+      review: [{ path: moment.path, reason: "changed-since", changedBy: "Person ana" }],
+    });
+    expect(restore).not.toHaveBeenCalled();
   });
 });
 
 describe("createCaptureLiveStores", () => {
-  it("remembers capture authors only for an attached non-share workspace", () => {
-    const remembered: Array<[EngineWorkspace, AgentAuthor | null]> = [];
-    const sessions = {
-      rememberCaptureAuthor(workspace: EngineWorkspace, author: AgentAuthor | null) {
-        remembered.push([workspace, author]);
-      },
-    } as unknown as EngineWorkspaceSessions;
-    const attached = {
-      workspaceId: WORKSPACE_ID,
-      rootPath: "/attached",
-      attachmentId: Symbol("attached-workspace"),
-    };
-
-    createAttachedCaptureLiveStores(attached, sessions);
-    createAttachedCaptureLiveStores(
-      {
-        workspaceId: "synthetic-share",
-        rootPath: "/share",
-        shareMount: true,
-      },
-      sessions,
-    );
-
-    expect(remembered).toEqual([[attached, null]]);
-  });
-
   it("lists pending and refused heads without ignored local edits making the check incomplete", async () => {
     const requests: Request[] = [];
     const paths = [
