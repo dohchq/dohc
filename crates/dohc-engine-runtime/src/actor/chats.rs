@@ -188,10 +188,12 @@ impl ActorHandle {
     pub async fn chat_threads_list(
         &self,
         workspace_id: String,
+        after: Option<(i64, String)>,
+        limit: i64,
     ) -> Result<Vec<ChatThread>, RuntimeError> {
         self.run_chats(move |chats| {
             chats
-                .list_threads(&workspace_id)
+                .list_threads(&workspace_id, after, limit)
                 .map_err(RuntimeError::from)
         })
         .await

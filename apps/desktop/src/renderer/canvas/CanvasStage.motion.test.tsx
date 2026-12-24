@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import type { ComponentProps } from "react";
+import { createElement, type ComponentProps } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { AppViewEvent } from "../../ipc/bridgeContract";
 import { CANVAS_MOVED } from "../editor/floatingMenuPosition";
 import { CanvasStage } from "./CanvasStage";
 import type { CameraLink, Move, Placement } from "./types";
@@ -429,4 +430,262 @@ it("shares its camera with the drawing editor both ways", () => {
   show({ expandedId: "a" });
   act(() => camera.follow({ x: 500, y: 500, zoom: 1 }));
   expect(camera.get()).toEqual(at);
+});
+
+const z = { key: "z", code: "KeyZ" };
+function peekSetup(more: Partial<Props> = {}) {
+  const canvas = setup([card("a", 0), card("b", 3000)], {
+    camera: { x: 40, y: 60, zoom: 1 },
+    ...more,
+  });
+  const plane = canvas.stage.querySelector<HTMLElement>(".cv-plane")!;
+  const onCamera = vi.fn();
+  canvas.show({ onCamera });
+  const hold = (key = z) => {
+    fireEvent.keyDown(document.body, key);
+    act(() => void vi.advanceTimersByTime(200));
+    canvas.frame(12);
+  };
+  const release = (key = z) => {
+    fireEvent.keyUp(document.body, key);
+    canvas.frame(12);
+  };
+  const point = (clientX: number, clientY = 390) =>
+    fireEvent.pointerMove(window, { clientX, clientY });
+  return { ...canvas, onCamera, hold, release, point, view: () => plane.style.transform };
+}
+const saved = "translate(40px, 60px) scale(1)";
+
+it("shows the whole canvas while Z is held and never changes the saved view", () => {
+  const { stage, onCamera, hold, release, point, view, frame } = peekSetup();
+  // A tap does nothing.
+  fireEvent.keyDown(document.body, z);
+  fireEvent.keyUp(document.body, z);
+  act(() => void vi.advanceTimersByTime(400));
+  expect(view()).toBe(saved);
+  hold();
+  expect(Number(/scale\((.+)\)/.exec(view())![1])).toBeLessThan(0.4);
+  // Presses and the wheel change nothing, and neither does the key repeating.
+  const out = view();
+  expect(fireEvent.pointerDown(stage, press)).toBe(false);
+  fireEvent.wheel(stage, { deltaY: 100 });
+  fireEvent.keyDown(document.body, { ...z, repeat: true });
+  frame(2);
+  expect(view()).toBe(out);
+  // A pointer that only trembles picks nothing.
+  point(80);
+  point(82);
+  release();
+  expect(view()).toBe(saved);
+  // The same physical key ends it, whatever letter it has become.
+  hold({ key: "z", code: "KeyY" });
+  expect(view()).not.toBe(saved);
+  release({ key: "y", code: "KeyY" });
+  expect(view()).toBe(saved);
+  // A press on the way back meets the saved view, not a halfway one.
+  hold();
+  fireEvent.keyUp(document.body, z);
+  frame(2);
+  fireEvent.pointerDown(stage, press);
+  expect(view()).toBe(saved);
+  expect(onCamera).not.toHaveBeenCalled();
+});
+
+it("goes to the widget the pointer chose during a peek and saves that view", () => {
+  const { element, onCamera, hold, release, point, view } = peekSetup();
+  hold();
+  point(500);
+  point(940);
+  expect(element("b").style.outline).toContain("solid");
+  expect(element("a").style.outline).toBe("");
+  release();
+  expect(element("b").style.outline).toBe("");
+  expect(onCamera).toHaveBeenCalledOnce();
+  const next = onCamera.mock.calls[0]![0] as { x: number; y: number; zoom: number };
+  expect(next.zoom).toBe(1);
+  expect(next.x + 3100).toBeCloseTo(500);
+  expect(view()).toBe(`translate(${next.x}px, ${next.y}px) scale(1)`);
+});
+
+it("picks what is under the pointer on screen, not where the canvas is still heading", () => {
+  const { show, element, onCamera, hold, release, point, view, frame } = peekSetup();
+  fireEvent.keyDown(document.body, z);
+  act(() => void vi.advanceTimersByTime(180));
+  frame(2);
+  point(500);
+  point(940);
+  release();
+  expect(view()).toBe(saved);
+  expect(onCamera).not.toHaveBeenCalled();
+  // The canvas arrives under a pointer that stays put, and the widget painted last is on top.
+  show({ placements: [card("a", 0), card("b", 3000), card("c", 3000)] });
+  fireEvent.keyDown(document.body, z);
+  act(() => void vi.advanceTimersByTime(180));
+  frame(2);
+  point(500);
+  point(940);
+  expect(element("c").style.outline).toBe("");
+  frame(12);
+  expect(element("c").style.outline).toContain("solid");
+  expect(element("b").style.outline).toBe("");
+  release();
+  // Someone moves it away just before the key is let go.
+  onCamera.mockClear();
+  show({ camera: { x: 40, y: 60, zoom: 1 } });
+  hold();
+  point(500);
+  point(940);
+  show({ placements: [card("a", 0), card("b", 1000), card("c", 1000)] });
+  frame(12);
+  release();
+  expect(onCamera).not.toHaveBeenCalled();
+  // Someone moves one there, and it hasn't arrived yet.
+  show({ placements: [card("a", 0), card("b", 3000), card("c", 1000)] });
+  frame(12);
+  hold();
+  const [, x, zoom] = /translate\((.+)px, .+ scale\((.+)\)/.exec(view())!.map(Number);
+  point(500);
+  point(x! + 2700 * zoom!);
+  show({ placements: [card("a", 0), card("b", 3000), card("c", 2600)] });
+  frame(1);
+  release();
+  expect(onCamera).not.toHaveBeenCalled();
+});
+
+it("picks nothing once the pointer has left the window", () => {
+  const { element, onCamera, hold, release, point, view } = peekSetup();
+  hold();
+  point(500);
+  point(940);
+  // Between two parts of the window, it is still inside.
+  fireEvent.pointerOut(element("a"), { relatedTarget: element("b") });
+  expect(element("b").style.outline).toContain("solid");
+  fireEvent.pointerOut(document.body, { relatedTarget: null });
+  expect(element("b").style.outline).toBe("");
+  release();
+  expect(view()).toBe(saved);
+  expect(onCamera).not.toHaveBeenCalled();
+  // Back inside, it picks again.
+  hold();
+  point(500);
+  point(940);
+  fireEvent.pointerOut(document.body, { relatedTarget: null });
+  point(940);
+  release();
+  expect(onCamera).toHaveBeenCalledOnce();
+});
+
+it("leaves the drawing tools working during a peek", () => {
+  const { stage, hold, view, frame } = peekSetup();
+  const tools = stage.appendChild(document.createElement("div"));
+  tools.className = "cv-ink-tools";
+  const clicked = vi.fn();
+  tools.addEventListener("click", clicked);
+  hold();
+  fireEvent.click(tools);
+  expect(clicked).toHaveBeenCalledOnce();
+  frame(12);
+  expect(view()).toBe(saved);
+});
+
+it("zooms and pans from the saved view on the way back from a peek", () => {
+  let emit!: (event: AppViewEvent) => void;
+  vi.stubGlobal("dohcDesktop", {
+    onAppViewEvent: (fn: typeof emit) => {
+      emit = fn;
+    },
+  });
+  const { onCamera, hold, frame } = peekSetup({
+    renderBody: (p) =>
+      p.id === "a" ? createElement("webview", { "data-cv-view": "guest" }) : null,
+  });
+  hold();
+  fireEvent.keyUp(document.body, z);
+  frame(2);
+  const pinch = { kind: "canvas-input", phase: "zoom", placementId: "a", viewId: "guest" } as const;
+  act(() => emit({ ...pinch, x: 100, y: 100, delta: -100 }));
+  expect(onCamera).toHaveBeenCalledOnce();
+  expect(onCamera.mock.calls[0]![0].zoom).toBeCloseTo(Math.exp(0.18));
+  vi.unstubAllGlobals();
+  cleanup();
+
+  const held = peekSetup();
+  held.hold();
+  fireEvent.keyDown(held.stage, { key: "ArrowRight" });
+  held.frame(2);
+  fireEvent.keyDown(held.stage, { key: "ArrowRight", repeat: true });
+  expect(held.onCamera.mock.calls.map(([to]) => to)).toEqual([{ x: -8, y: 60, zoom: 1 }]);
+});
+
+it("ends a peek on Escape, blur, a press elsewhere, another key or another canvas", () => {
+  const { show, onCamera, hold, point, view, frame } = peekSetup();
+  const heard = vi.fn();
+  window.addEventListener("keydown", heard);
+  const ends = [
+    () => expect(fireEvent.keyDown(document.body, { key: "Escape" })).toBe(false),
+    () => void fireEvent.keyDown(document.body, { key: "ArrowRight" }),
+    () => void fireEvent.blur(window),
+    // What a dialog does when it opens.
+    () => void fireEvent.focusIn(document.body),
+    () => void fireEvent.pointerDown(document.body),
+    () => show({ visible: false }),
+  ];
+  for (const end of ends) {
+    hold();
+    expect(view()).not.toBe(saved);
+    heard.mockClear();
+    point(500);
+    point(940);
+    end();
+    expect(heard).not.toHaveBeenCalled();
+    frame(12);
+    expect(view()).toBe(saved);
+    fireEvent.keyUp(document.body, z);
+    frame(12);
+    expect(view()).toBe(saved);
+  }
+  expect(onCamera).not.toHaveBeenCalled();
+  window.removeEventListener("keydown", heard);
+});
+
+it("peeks only for a plain Z pressed on the canvas", () => {
+  const { stage, hold, view, frame } = peekSetup();
+  const field = document.body.appendChild(document.createElement("textarea"));
+  fireEvent.keyDown(field, z);
+  act(() => void vi.advanceTimersByTime(400));
+  frame(12);
+  expect(view()).toBe(saved);
+  field.remove();
+  for (const more of [{ ctrlKey: true }, { metaKey: true }, { altKey: true }, { shiftKey: true }]) {
+    hold({ ...z, ...more });
+    // Letting go of the modifier first leaves Z repeating on its own.
+    hold({ ...z, repeat: true } as never);
+    expect(view()).toBe(saved);
+    fireEvent.keyUp(document.body, z);
+  }
+  // Another key inside the hold, such as Ctrl for an undo, is not a peek.
+  fireEvent.keyDown(document.body, z);
+  fireEvent.keyDown(document.body, { key: "Control", ctrlKey: true });
+  act(() => void vi.advanceTimersByTime(400));
+  frame(12);
+  expect(view()).toBe(saved);
+  // The hand has the canvas until Space is let go.
+  fireEvent.keyDown(stage, { code: "Space", key: " " });
+  hold();
+  expect(view()).toBe(saved);
+});
+
+it("peeks and returns at once with reduced motion", () => {
+  document.documentElement.dataset.systemReducedMotion = "true";
+  const { view, frame } = peekSetup();
+  fireEvent.keyDown(document.body, z);
+  act(() => void vi.advanceTimersByTime(180));
+  frame();
+  const out = view();
+  expect(out).not.toBe(saved);
+  frame(5);
+  expect(view()).toBe(out);
+  fireEvent.keyUp(document.body, z);
+  frame();
+  expect(view()).toBe(saved);
 });

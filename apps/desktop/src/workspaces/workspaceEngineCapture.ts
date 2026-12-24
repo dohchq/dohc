@@ -5011,7 +5011,22 @@ export function createWorkspaceEngineCapture(
           .close({ ...opts, settle: false, settleOnRefusal: false, releaseIf: recorded })
           .then(
             () => true,
-            () => false,
+            async (error: unknown) => {
+              // The engine proves a close by a save or by the file. A document
+              // not edited since it opened has neither once its file is gone,
+              // and holds only what History took from that file.
+              if (
+                !isYdocUnsettledCloseRefusal(error) ||
+                !recorded() ||
+                (await absentHeadDiskState(rootPath, input.path)) !== "missing" ||
+                !recorded()
+              )
+                return false;
+              return session.evict().then(
+                () => true,
+                () => false,
+              );
+            },
           );
       };
       const attemptCloseEntry = async (opts?: WorkspaceEngineYDocCloseOptions): Promise<void> => {

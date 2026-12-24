@@ -520,6 +520,41 @@ describe("share-level tool profiles", () => {
     expect(instructions).not.toContain("keep progress and questions");
   });
 
+  // Agents that load tools on demand start with this text and the tool names only.
+  it("names the tools for comments and new apps, to agents that have them", async () => {
+    const introduction = async (...access: string[]) => {
+      const { client } = await connectedToolNames(
+        parseArgs(["--workspace", "/w", "--home", "/h", ...access]),
+      );
+      return client.getInstructions() ?? "";
+    };
+    const owner = await introduction();
+    expect(owner).toContain("To leave someone a comment about a file, use dohc_start_file_chat");
+    expect(owner).toContain("Start a new app with dohc_create_app.");
+    const comment = await introduction("--share-access", "comment");
+    expect(comment).toContain("dohc_start_file_chat");
+    expect(comment).not.toContain("dohc_create_app");
+    expect(await introduction("--share-access", "view")).not.toContain("dohc_start_file_chat");
+  });
+
+  it.each([
+    ["an owner's agent", "dohc_place_widget", []],
+    ["a view agent", "dohc_read_document", ["--share-access", "view"]],
+    ["a comment agent", "dohc_start_file_chat", ["--share-access", "comment"]],
+    ["an edit agent", "dohc_edit_document", ["--share-access", "edit"]],
+    ["a reply-only agent", "dohc_reply_to_chat", ["--tool", "dohc_reply_to_chat"]],
+  ])("introduces %s only to tools it has", async (_agent, tool, access) => {
+    const { client, names } = await connectedToolNames(
+      parseArgs(["--workspace", "/w", "--home", "/h", ...access]),
+    );
+    const introduction = client.getInstructions() ?? "";
+    const named = introduction.match(/dohc_[a-z_]+/g) ?? [];
+    expect(named).toContain(tool);
+    expect(named.filter((name) => !names.includes(name))).toEqual([]);
+    // prepareLocal is an action of dohc_publish_app, not a tool of its own.
+    expect(introduction.includes("prepareLocal")).toBe(names.includes("dohc_publish_app"));
+  });
+
   it.each(["view", "comment", "edit"] as const)(
     "offers the %s profile the read tools and only its permitted changes",
     async (shareAccess) => {
@@ -743,7 +778,7 @@ describe("MCP tool results", () => {
     };
     // `file` for `path` would otherwise list the whole workspace's history as a success.
     expect(await refusal("dohc_list_changes", { file: "notes/plan.md", limit: 5 })).toContain(
-      'Unknown argument "file". This tool takes sinceMs, limit, includeFiles, path, pathPrefix.',
+      'Unknown argument "file". This tool takes sinceMs, limit, includeFiles, path, pathPrefix, before.',
     );
     expect(await refusal("dohc_list_groups", { group: "general", kind: "dm" })).toContain(
       'Unknown arguments "group", "kind". This tool takes no arguments.',

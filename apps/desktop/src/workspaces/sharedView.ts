@@ -31,6 +31,7 @@ import {
   type SyncRelayConnection,
 } from "@dohc/workspace-contracts/relay";
 import { grantLevels } from "./shareViewReach";
+import { replacedShareEdits, unsentShareEdits, type KeptShareEdit } from "./shareViewKeptEdits";
 import { shareViewWriteLevel, writeScopeOfLevels } from "./shareWriteGate";
 import { shareStillStands, type ShareViewSelector } from "./shareViewInfo";
 import {
@@ -2873,7 +2874,11 @@ async function refreshSharedViewOnce(
   };
 }
 
-type ShareViewRefreshCompositionInput = { preservedPaths?: readonly string[] | null } & Omit<
+type ShareViewRefreshCompositionInput = {
+  preservedPaths?: readonly string[] | null;
+  // Told which unsent edits this pull replaced, whether it finished or failed.
+  onKeptEdits?: ((edits: readonly KeptShareEdit[]) => void) | undefined;
+} & Omit<
   Parameters<typeof refreshSharedViewOnce>[0],
   | "excludeFromMaterialization"
   | "unjournalablePaths"
@@ -2888,20 +2893,23 @@ async function refreshCapturedShareView(
   },
   records: ShareViewRecords,
 ): Promise<RefreshSharedViewOutcome> {
-  const { captured, preservedPaths = [], ...refreshInput } = input;
+  const { captured, preservedPaths = [], onKeptEdits, ...refreshInput } = input;
   const localChanges = captured.capturedPaths + captured.repairedPaths;
   const main = await refreshInput.store.ensureMainVersion({
     workspaceId: refreshInput.workspaceId,
   });
-  const projectedHashes = new Map(
-    (
-      await refreshInput.store.listTextFileMetadata({
-        workspaceId: refreshInput.workspaceId,
-        versionId: main.id,
-      })
-    ).map((entry) => [entry.path, entry.sha256]),
-  );
+  const tracked = await refreshInput.store.listTextFileMetadata({
+    workspaceId: refreshInput.workspaceId,
+    versionId: main.id,
+  });
+  const projectedHashes = new Map(tracked.map((entry) => [entry.path, entry.sha256]));
   const preTrackedPaths = new Set(projectedHashes.keys());
+  const { store, workspaceId, shareId } = refreshInput;
+  const grantedSelector = recordedShareSelector(refreshInput.pinnedSelector);
+  const unsent =
+    onKeptEdits && grantedSelector
+      ? await unsentShareEdits({ store, workspaceId, shareId, grantedSelector, files: tracked })
+      : [];
   const outcome = await refreshSharedViewOnce(
     {
       ...refreshInput,
@@ -2927,7 +2935,18 @@ async function refreshCapturedShareView(
       projectedHashes,
     },
     records,
-  );
+  ).finally(async () => {
+    const versionId = main.id;
+    const kept = await replacedShareEdits({
+      store,
+      workspaceId,
+      shareId,
+      versionId,
+      before: tracked,
+      unsent,
+    });
+    if (kept.length > 0) onKeptEdits?.(kept);
+  });
   return {
     ...outcome,
     ...setAsideCollisionRecord(captured),

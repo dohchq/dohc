@@ -45,6 +45,7 @@ import {
   type Guide,
 } from "./stageGeometry";
 import { useCardMotion } from "./cardMotion";
+import { usePeek } from "./peek";
 import type { Bounds, Camera, Move, MoveInput, Placement, Point } from "./types";
 import { widgetSize } from "./canvasPlacement";
 import { WidgetFrame } from "./WidgetSettings";
@@ -66,6 +67,8 @@ export interface CanvasStageHandle {
   reset(): void;
   fit(): void;
   center(): Point;
+  // Whether a pointer is moving the view or a widget right now.
+  moving(): boolean;
 }
 
 interface Props {
@@ -92,7 +95,7 @@ interface Props {
   // resizes, leaves or lands on it.
   // Moves that take time to save settle their promise either way, and the
   // widgets stay where they were dropped until then.
-  onMove?(moves: readonly Move[], input: MoveInput): void | Promise<void>;
+  onMove?(moves: readonly Move[], input: MoveInput): void | Promise<unknown>;
   // Which widgets onMove takes. Without it, onMove takes every one.
   canMove?(id: string): boolean;
   onReuse?(id: string, canvas: string): void;
@@ -292,7 +295,8 @@ function CanvasStageInner(props: Props) {
   const live = useRef(camera);
   const shown = useRef(camera);
   const given = useRef(camera);
-  const motion = useRef<{ course: CameraMotion; start?: number } | null>(null);
+  // `saved` marks the way back from a peek, which ends at the saved view however it is interrupted.
+  const motion = useRef<{ course: CameraMotion; start?: number; saved?: boolean } | null>(null);
   // Whether each of the last two presses stopped a flick, so catching one never makes a note.
   const caught = useRef<[boolean, boolean]>([false, false]);
   // The drawing editor moves with the stage, and moves the stage when someone
@@ -366,16 +370,59 @@ function CanvasStageInner(props: Props) {
     if (frame.current !== null) cancelAnimationFrame(frame.current);
     frame.current = null;
   }, []);
+  const peek = usePeek({
+    out() {
+      const bounds = allBounds();
+      if (!onPaper(stage.current) || !bounds.length) return false;
+      stage.current!.setAttribute("data-cv-peek", "");
+      // Never closer than now, so a peek always steps back.
+      const zoom = Math.min(1, live.current.zoom);
+      peeked.current = fitCamera(rect(), bounds, zoom, props.tabs);
+      show(peeked.current);
+      return true;
+    },
+    back: () => show(live.current, true),
+    go(id) {
+      const p = placements.find((item) => item.id === id);
+      if (p && active()) centerOn(p.bounds);
+      else show(live.current, true);
+    },
+    under(at) {
+      const { x, y } = world(shown.current, local(at));
+      let top: Placement | undefined;
+      // In the order they are painted, so the last of equals is on top.
+      for (const { p } of contents) {
+        const b = { ...p.bounds, ...cardMotion.at(p.id) };
+        const over = x >= b.x && y >= b.y && x <= b.x + b.width && y <= b.y + b.height;
+        if (over && p.z >= (top?.z ?? p.z)) top = p;
+      }
+      return top?.id;
+    },
+    mark(id) {
+      // As thick on screen however far out the canvas is.
+      const width = `${3 / peeked.current.zoom}px`;
+      for (const [key, { style }] of cardElements.current)
+        style.outline = key === id ? `${width} solid var(--cv-accent)` : "";
+    },
+    end: () => stage.current?.removeAttribute("data-cv-peek"),
+  });
+  // Where a peek is heading.
+  const peeked = useRef(camera);
+  const stopPeek = peek.stop;
   const land = useCallback(() => {
+    stopPeek();
     cancelFrame();
     motion.current = null;
     shown.current = live.current;
     paint(draftCamera.current ?? shown.current);
-  }, [cancelFrame, paint]);
+  }, [cancelFrame, paint, stopPeek]);
   useLayoutEffect(() => {
     land();
-    return cancelFrame;
-  }, [land, cancelFrame]);
+    return () => {
+      stopPeek();
+      cancelFrame();
+    };
+  }, [land, cancelFrame, stopPeek]);
   useLayoutEffect(() => {
     // Any render passes back the camera this stage last sent. That mustn't cut a motion short.
     if (camera === given.current) return;
@@ -484,6 +531,7 @@ function CanvasStageInner(props: Props) {
     position: CanvasPosition | null = chosen(next),
   ) {
     if (gesture.current) return;
+    peek.stop();
     // Save every input at once. Only the last one before a frame needs a paint.
     live.current = next;
     if (!course) shown.current = next;
@@ -504,12 +552,21 @@ function CanvasStageInner(props: Props) {
   });
   const glideTo = (next: Camera, position?: CanvasPosition | null) =>
     change(next, glide(shown.current, next), position);
+  // Moves only the picture. The saved view stays as it is.
+  function show(next: Camera, saved = false) {
+    const course = glide(shown.current, next);
+    if (!course) shown.current = next;
+    motion.current = course && { course, saved };
+    markMoving();
+    frame.current ??= requestAnimationFrame(step);
+  }
   // Stay where the screen is now.
   function halt() {
-    if (motion.current) change(shown.current);
+    if (motion.current?.saved) land();
+    else if (motion.current) change(shown.current);
   }
   function haltFlick() {
-    if (motion.current?.course.flick) halt();
+    if (motion.current?.saved || motion.current?.course.flick) halt();
   }
   const zoomBy = (factor: number) => glideTo(zoomAt(live.current, center(), factor));
   const reset = () =>
@@ -536,6 +593,7 @@ function CanvasStageInner(props: Props) {
           }
         : fitCamera(area, allBounds(), 1, props.tabs);
       if (how === "glide") return glideTo(next, position);
+      peek.stop();
       live.current = next;
       props.onCamera(next, position);
       cancelFrame();
@@ -567,6 +625,7 @@ function CanvasStageInner(props: Props) {
     reset,
     fit,
     center: () => world(live.current, center()),
+    moving: () => !!gesture.current,
   }));
 
   function applyCardStyle(id: string, bounds: Bounds | null) {
@@ -832,6 +891,7 @@ function CanvasStageInner(props: Props) {
   const wheel = useEffectEvent((event: WheelEvent) => {
     if (expandedId || !active() || event.defaultPrevented || !(event.target instanceof Element))
       return;
+    if (peek.shown()) return event.preventDefault();
     if (event.target.closest(".cv-draw") && !onDrawing(event.target)) return;
     const modified = event.ctrlKey || event.metaKey;
     if (event.target.closest('[role="menu"]') || (!modified && event.target.closest(".cv-body")))
@@ -865,10 +925,10 @@ function CanvasStageInner(props: Props) {
     const card = stage.current
       ?.querySelector(`webview[data-cv-view="${viewId}"]`)
       ?.closest<HTMLElement>(".cv-card");
-    if (card?.dataset.cvId !== placementId || card.inert) return;
+    if (card?.dataset.cvId !== placementId || card.inert || peek.shown()) return;
     // Scrolling or typing in a page never leaves a glide halfway, such as one showing an agent's new widget.
     if (phase === "stop") return haltFlick();
-    if (phase !== "move" && phase !== "end" && phase !== "zoom") halt();
+    if (motion.current?.saved || (phase !== "move" && phase !== "end" && phase !== "zoom")) halt();
     if (phase === "focus") {
       if (placementId !== activeId) props.onFocus(placementId);
     } else if (phase === "heading")
@@ -891,7 +951,7 @@ function CanvasStageInner(props: Props) {
   });
   const interruptFlick = useEffectEvent((event: Event) => {
     // Holding Space for the hand repeats its key.
-    if (event instanceof globalThis.KeyboardEvent && event.repeat) return;
+    if (event instanceof globalThis.KeyboardEvent && event.repeat && !motion.current?.saved) return;
     if (event.type === "pointerdown")
       caught.current = [caught.current[1], !!motion.current?.course.flick];
     haltFlick();
@@ -911,6 +971,7 @@ function CanvasStageInner(props: Props) {
       target === window) &&
     !expandedId &&
     !gesture.current &&
+    !peek.shown() &&
     !hand &&
     !props.ink?.active &&
     active();
@@ -955,7 +1016,10 @@ function CanvasStageInner(props: Props) {
       !(target instanceof HTMLElement && target.matches(".cv-grip"))
     )
       return;
-    if (event.code === "Space") setHand(true);
+    if (event.key.toLowerCase() === "z" && !event.shiftKey) {
+      if (event.repeat || hand || props.ink?.active) return;
+      peek.press(event);
+    } else if (event.code === "Space") setHand(true);
     else if (event.shiftKey && event.code === "Digit1") fit();
     else if (event.shiftKey && event.code === "Digit2") {
       const current = placements.find((p) => p.id === activeId);

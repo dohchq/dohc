@@ -14,6 +14,7 @@ import {
   createNamedLiveBrowserSessions,
   NAMED_SESSIONS_PER_ACCOUNT,
 } from "./namedLiveBrowserSessions";
+import { isServerBusy, privateBusy } from "./errors";
 import { hashRelayExchangeKey, verifyRelayExchangeKey } from "./linkSecurity";
 import type { SyncRelayStorage } from "./storage";
 
@@ -174,8 +175,8 @@ export function createNamedLiveBrowserHttp(options: {
         return new Response(body, {
           headers: { "content-type": "application/json", "cache-control": "private, no-store" },
         });
-      } catch {
-        return refusal();
+      } catch (error) {
+        return isServerBusy(error) ? privateBusy() : refusal();
       } finally {
         // A cancelled authentication still occupies its slot until it settles.
         pending--;

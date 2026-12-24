@@ -1,6 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { RelaySessionError } from "../mainChatIpcHandlers";
+import { isDatasetServerNotFound } from "../ipc/errorWords";
 import { createRelayShareJson, relayShareErrorCopy } from "./relayShareJson";
+import { retryAfterMs } from "./retryAfter";
 import { SERVER_SESSION_ENDED } from "./relayShareResponses";
 
 const credentials = {
@@ -44,6 +46,87 @@ describe("a relay-share JSON call the relay refuses as signed out", () => {
       message: "Your server session changed. Try again.",
       sessionWasCurrent: false,
     });
+  });
+});
+
+describe("the owner's Collection reads", () => {
+  function server() {
+    const waiting: Array<() => void> = [];
+    let most = 0;
+    const json = createRelayShareJson({
+      fetch: async () => {
+        await new Promise<void>((answer) => {
+          waiting.push(answer);
+          most = Math.max(most, waiting.length);
+        });
+        return new Response("{}", { headers: { "content-type": "application/json" } });
+      },
+      unauthorized: async () => false,
+      sessionEnded: () => false,
+    });
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+    return { json, waiting, most: () => most, settle };
+  }
+
+  const list = "/sync/w/datasets/00000000-0000-4000-8000-000000000001";
+
+  it("go 4 at a time, and nothing else waits for them", async () => {
+    const { json, waiting, most, settle } = server();
+    const reads = ["", "/history?limit=50", "/permissions", "/artifacts", "/approval"]
+      .concat("", "", "", "", "")
+      .map((read) => json(credentials, `${list}${read}`));
+    await settle();
+    expect(waiting).toHaveLength(4);
+    const others = [
+      json(credentials, `${list}/invoke`, { method: "POST", body: "{}" }),
+      json(credentials, `${list}/export`),
+      json(credentials, `${list}/imports/00000000-0000-4000-8000-000000000002`),
+      json(credentials, "/sync/shares/s/datasets"),
+      json(credentials, "/sync/w/shares"),
+    ];
+    await settle();
+    expect(waiting).toHaveLength(9);
+    for (const answer of waiting.splice(4)) answer();
+    await Promise.allSettled(others);
+    for (let left = 10; left > 0; left -= 1) {
+      expect(waiting).toHaveLength(Math.min(left, 4));
+      waiting.shift()!();
+      await settle();
+    }
+    await Promise.all(reads);
+    expect(most()).toBe(9);
+  });
+
+  it("stops one waiting its turn as soon as it is cancelled, and never sends it", async () => {
+    const { json, waiting, settle } = server();
+    const reads = Array.from({ length: 4 }, () => json(credentials, list));
+    const closing = new AbortController();
+    const cancelled = json(credentials, list, { signal: closing.signal });
+    closing.abort(new Error("closed"));
+    await expect(cancelled).rejects.toThrow("closed");
+    // Nobody is left to hear a second refusal, so one would end up unhandled and fail this run.
+    await expect(json(credentials, list, { signal: closing.signal })).rejects.toThrow("closed");
+    await settle();
+    for (const answer of waiting.splice(0)) answer();
+    await Promise.all(reads);
+    await settle();
+    expect(waiting).toHaveLength(0);
+  });
+
+  it("let the next one start when the server is slow to answer, and still get their answer", async () => {
+    vi.useFakeTimers();
+    try {
+      const { json, waiting } = server();
+      const reads = Array.from({ length: 5 }, () => json(credentials, list));
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(waiting).toHaveLength(4);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(waiting).toHaveLength(5);
+      for (const answer of waiting.splice(0)) answer();
+      await expect(Promise.all(reads)).resolves.toHaveLength(5);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -103,5 +186,42 @@ describe("a Resume the relay refuses for a document that moved", () => {
     expect(relayShareErrorCopy(409, { error: "refused", movedTo: "Notes/plan.md" })).toBe(
       "Live editing could not resume for Notes/plan.md. Check where it stands now, then try again.",
     );
+  });
+});
+
+describe("a Collection move's refusal", () => {
+  const move =
+    "/sync/w/datasets/00000000-0000-4000-8000-000000000001/imports/00000000-0000-4000-8000-000000000002";
+  const refusal = async (response: Response, path = move) => {
+    const json = createRelayShareJson({
+      fetch: async () => response,
+      unauthorized: async () => false,
+      sessionEnded: () => false,
+    });
+    return await json(credentials, path, { method: "POST" }).then(
+      () => null,
+      (error: unknown) => error,
+    );
+  };
+
+  it("keeps a proxy's status when its page isn't the server's answer", async () => {
+    const page = (status: number) => new Response("<html>Too large</html>", { status });
+    expect(await refusal(page(413))).toMatchObject({ status: 413 });
+    expect(await refusal(new Response(null, { status: 408 }))).toMatchObject({ status: 408 });
+    expect(await refusal(new Response(null, { status: 408 }), "/sync/w/datasets")).toMatchObject({
+      status: 408,
+    });
+  });
+
+  it("keeps how long the server asked to wait", async () => {
+    const busy = (after: string) =>
+      Response.json({ ok: false }, { status: 429, headers: { "retry-after": after } });
+    expect(retryAfterMs(await refusal(busy("7200")))).toBe(7_200_000);
+    expect(retryAfterMs(await refusal(busy("soon")))).toBeUndefined();
+  });
+
+  it("isn't taken for a Collection the server lost", async () => {
+    const missing = Response.json({ ok: false, code: "not_found" }, { status: 404 });
+    expect(isDatasetServerNotFound(await refusal(missing))).toBe(false);
   });
 });

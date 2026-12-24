@@ -75,7 +75,7 @@ afterEach(async () => {
   );
 });
 
-function hash(text: string): string {
+function hash(text: string | Uint8Array): string {
   return createHash("sha256").update(text).digest("hex");
 }
 
@@ -886,6 +886,56 @@ describe("a person's own file writes", () => {
     await writeFile(join(test.rootPath, "plan.txt"), "theirs\n");
     await save("first\n", "first\n");
     expect(capture.writes).toHaveLength(1);
+  });
+
+  it("refuses to save over a file that isn't UTF-8, with or without History", async () => {
+    const test = await harness();
+    const capture = recordingCapture(test.rootPath);
+    const path = join(test.rootPath, "names.csv");
+    const save = (bytes: Buffer, text: string) =>
+      test.owner.writeText(trustedEvent, {
+        workspaceId: test.workspace.workspaceId,
+        relativePath: "names.csv",
+        text,
+        expectedContentHash: hash(bytes),
+      });
+    const windows1252 = Buffer.from([0x6e, 0x0a, 0x4a, 0x6f, 0x73, 0xe9, 0x0a]);
+    const utf16 = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("n\nJosé\n", "utf16le")]);
+
+    for (const history of ["ready", "not ready", "none"] as const) {
+      test.setCapture(
+        history === "none"
+          ? null
+          : {
+              vacate: async () => () => undefined,
+              writeAuthoredFile: async (...args) => {
+                if (history === "not ready") throw new CaptureNotReadyError(new Error("Updating"));
+                return await capture.writeAuthoredFile(...args);
+              },
+            },
+      );
+      for (const bytes of [windows1252, utf16]) {
+        await writeFile(path, bytes);
+        await expect(save(bytes, `${bytes.toString("utf8")}Ana\n`)).rejects.toThrow("UTF-8");
+        expect(await readFile(path)).toEqual(bytes);
+      }
+      // An editor that read another version still gets the save's own conflict.
+      // The recording History above doesn't check hashes, so only the disk answers.
+      if (history !== "ready") {
+        await expect(save(Buffer.from("n\n"), "n\nAna\n")).resolves.toEqual({
+          status: "conflict",
+          currentContentHash: hash(utf16),
+        });
+        expect(await readFile(path)).toEqual(utf16);
+      }
+
+      const marked = Buffer.from("\uFEFFn\nJosé\n");
+      await writeFile(path, marked);
+      await expect(save(marked, "\uFEFFn\nJosé\nAna\n")).resolves.toMatchObject({
+        status: "written",
+      });
+      expect(await readFile(path)).toEqual(Buffer.from("\uFEFFn\nJosé\nAna\n"));
+    }
   });
 
   it("writes the disk itself where History does not record the path or capture is not ready", async () => {

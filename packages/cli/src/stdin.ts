@@ -1,3 +1,4 @@
+import { utf8Text } from "@dohc/workspace-contracts/file-text";
 import { DohcCliError } from "./errors";
 
 // Reads stdin whole, or stops at `limit` and refuses with its message, so a
@@ -20,7 +21,11 @@ export async function readStdinText(
     }
     chunks.push(bytes);
   }
-  return Buffer.concat(chunks).toString("utf8");
+  const text = utf8Text(Buffer.concat(chunks));
+  if (text === null) {
+    throw new DohcCliError("the piped text is not UTF-8. Convert it to UTF-8, then try again.");
+  }
+  return text;
 }
 
 const MAX_PASSWORD_BYTES = 1024;

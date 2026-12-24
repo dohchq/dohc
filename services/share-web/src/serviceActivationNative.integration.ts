@@ -12,7 +12,7 @@ import * as Y from "yjs";
 import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
 import { createLiveValidationExecutor } from "../../sync-relay/src/liveValidation.js";
 import { createEngineClient } from "../../../packages/workspace-engine-client/src/daemon/engineClient.js";
-import { serveFetchHandler } from "@dohc/service-http";
+import { closeServer, serveFetchHandler } from "@dohc/service-http";
 import { createWorkspaceAuth } from "@dohc/workspace-auth/betterAuth";
 import { createSessionActorResolver } from "@dohc/workspace-auth/session";
 import {
@@ -362,7 +362,7 @@ it("resumes a real configured service activation after a lost native adoption re
     });
     authHttp.listen(0, "127.0.0.1");
     await once(authHttp, "listening");
-    closes.push(() => new Promise<void>((done) => authHttp.close(() => done())));
+    closes.push(() => closeServer(authHttp, 0));
     const authUrl = `http://127.0.0.1:${(authHttp.address() as { port: number }).port}`;
     const configPath = join(root, "deployment.json");
     initializeRelayDeployment({
@@ -751,7 +751,7 @@ it("resumes a real configured service activation after a lost native adoption re
     });
     publicHttp.listen(0, "127.0.0.1");
     await once(publicHttp, "listening");
-    closes.push(() => new Promise<void>((done) => publicHttp.close(() => done())));
+    closes.push(() => closeServer(publicHttp, 0));
     closes.push(async () => gateway.close());
     const port = (publicHttp.address() as { port: number }).port;
     const signedIn = await browserRequest(port, "/api/account/sign-in", {

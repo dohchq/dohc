@@ -126,6 +126,22 @@ describe("owned database import", () => {
     expect(existsSync(join(rootPath, "data.sqlite"))).toBe(false);
   });
 
+  it("refuses a source that isn't UTF-8 instead of replacing its characters", async () => {
+    const rootPath = await createTestScratch("dohc-owned-db-encoding-");
+    await writeFile(join(rootPath, "names.csv"), Buffer.from("id,name\n1,José\n", "latin1"));
+    await expect(
+      importOwnedWorkspaceDatabase({
+        workspace: { workspaceId: "host-encoding", rootPath, shareMounts: [] },
+        files: { read: vi.fn() },
+        sourcePath: "names.csv",
+        databasePath: "names.sqlite",
+        tableName: "rows",
+      }),
+    ).rejects.toThrow("UTF-8");
+    expect(importDataInputs).toEqual([]);
+    expect(existsSync(join(rootPath, "names.sqlite"))).toBe(false);
+  });
+
   it("imports owner-store text instead of a hand-edited mount projection", async () => {
     const rootPath = await createTestScratch("dohc-owned-db-store-");
     const record = mount();

@@ -22,6 +22,7 @@ import { isContextMenuKey } from "../ui/keys";
 import { Menu, type MenuEntry } from "../ui/Menu";
 import { registerMenuCloser } from "../ui/useDismiss";
 import { importCanvasFiles } from "./canvasImport";
+import { useTabDrag } from "./tabDrag";
 import { holdTypeAhead, takeTypeAhead } from "./typeAhead";
 import { pageTitle, quoteExcerpt } from "./browserUrl";
 import type { CanvasContext, Point } from "./types";
@@ -209,13 +210,7 @@ export function CanvasFooter({
   }>();
   const target = menu && tabs.find((tab) => tab.id === menu.id);
   if (menu && !target) setMenu(undefined);
-  const [dragging, setDragging] = useState<string>();
-  const [over, setOver] = useState<string>();
-  const source = tabs.findIndex((tab) => tab.id === dragging);
-  function endDrag() {
-    setDragging(undefined);
-    setOver(undefined);
-  }
+  const drag = useTabDrag(tabs.map((tab) => tab.id + tab.pinned).join(), moveCanvas);
   useLayoutEffect(() => {
     current.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
     setOpen(false);
@@ -278,7 +273,6 @@ export function CanvasFooter({
         {picker}
         <nav className="cv-tabs" aria-label="Open canvases" ref={scrollTabsWithWheel}>
           {tabs.map((tab, index) => {
-            const canDrop = source !== index && tabs[source]?.pinned === tab.pinned;
             const movable =
               tabs[index - 1]?.pinned === tab.pinned || tabs[index + 1]?.pinned === tab.pinned;
             return (
@@ -292,35 +286,24 @@ export function CanvasFooter({
                 aria-description={
                   movable ? "Drag or press Alt plus Left or Right Arrow to move." : undefined
                 }
-                draggable={movable}
-                data-drop={
-                  canDrop && over === tab.id ? (source < index ? "after" : "before") : undefined
+                onPointerDown={(event) =>
+                  drag.press(
+                    event,
+                    [...event.currentTarget.parentElement!.children].filter(
+                      (_, i) => tabs[i]?.pinned === tab.pinned,
+                    ) as HTMLElement[],
+                  )
                 }
-                onDragStart={(event) => {
-                  event.dataTransfer.effectAllowed = "move";
-                  setDragging(tab.id);
-                }}
-                onDragOver={(event) => {
-                  if (!canDrop) return;
-                  event.preventDefault();
-                  setOver(tab.id);
-                }}
-                onDragLeave={(event) => {
-                  if (!event.currentTarget.contains(event.relatedTarget as Node | null))
-                    setOver(undefined);
-                }}
-                onDragEnd={endDrag}
-                onDrop={(event) => {
-                  if (!canDrop) return;
-                  event.preventDefault();
-                  endDrag();
-                  moveCanvas(tabs[source].id, tab.id);
-                }}
+                onPointerMove={drag.track}
+                onPointerUp={drag.track}
+                onPointerCancel={drag.track}
+                onLostPointerCapture={drag.track}
                 aria-haspopup="menu"
                 aria-expanded={target?.id === tab.id}
                 onContextMenu={(event) => {
                   event.preventDefault();
                   event.stopPropagation();
+                  drag.cancel();
                   event.currentTarget.focus({ preventScroll: true });
                   setMenu({
                     id: tab.id,
@@ -331,6 +314,7 @@ export function CanvasFooter({
                 onKeyDown={(event) => {
                   if (isContextMenuKey(event)) {
                     event.preventDefault();
+                    drag.cancel();
                     const box = event.currentTarget.getBoundingClientRect();
                     setMenu({ id: tab.id, at: { x: box.left, y: box.top }, keyboard: true });
                     return;
@@ -343,10 +327,12 @@ export function CanvasFooter({
                   moved.current = event.currentTarget;
                   moveCanvas(tab.id, next.id);
                 }}
-                onClick={() => {
+                onClick={(event) => {
+                  if (drag.dragged(event)) return;
                   if (expanded || tab.id !== id) select(tab.id);
                 }}
-                onDoubleClick={() => {
+                onDoubleClick={(event) => {
+                  if (drag.dragged(event)) return;
                   for (const entry of tab.actions())
                     if (typeof entry === "object" && "onSelect" in entry && entry.id === "rename")
                       entry.onSelect();

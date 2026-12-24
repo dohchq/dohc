@@ -17,6 +17,13 @@
     user-select:none;
     & .cv-card {pointer-events:none}
   }
+  /* A cover keeps the pointer off the widgets. Turning their pointer events off restyles
+     everything inside them, which drops a frame as the peek starts and ends. */
+  &[data-cv-peek] {
+    cursor: default;
+    &::after {content:"";position:absolute;inset:0}
+    & .cv-ink-tools {z-index:1}
+  }
   &[data-cv-panning],
   &[data-cv-panning] * {
     cursor: grabbing !important;

@@ -22,6 +22,7 @@ import {
   openProductionSync,
 } from "./namedLiveRoutes.test-helper";
 import { chatChannelCreate, chatMessageAppend, chatThreadCreate, sequenced } from "./testing";
+import { relayError } from "./errors";
 import { observeRelayWrites } from "./relayWriteChanges";
 import { type NamedFrameNativeHost } from "./namedLiveFrameHost.js";
 import type { LiveObjectBinding } from "@dohc/live-session-contract/live-object-binding";
@@ -108,6 +109,17 @@ it.each(["anonymous", "account=other"])(
     expect(await f.connect(minted.token).status).toBe(101);
   },
 );
+
+it("tells a browser to ask again when its sign-in can't be checked now", async () => {
+  const f = await fixture();
+  f.actor.mockRejectedValueOnce(relayError("server_busy"));
+  const response = await f.post("/sync/live/named-tickets", {
+    discriminator: f.discriminator,
+    objectId: binding.objectId,
+  });
+  expect([response.status, response.headers.get("retry-after")]).toEqual([503, "2"]);
+  expect(await response.json()).toMatchObject({ code: "server_busy" });
+});
 
 it.each<Record<string, string>>([{ "x-dohc-relay-exchange-key": "wrong" }])(
   "rejects untrusted forwarded route headers %j",

@@ -92,6 +92,121 @@ describe("restoring", () => {
       pendingSignOut: null,
     });
   });
+
+  it("isn't signed out while the token store refuses, and signs in once the app comes forward", async () => {
+    const { server, tokens, account } = setup();
+    const statuses: string[] = [];
+    account.subscribe(() => statuses.push(account.state().status));
+    tokens.failLoads(1);
+    await account.restore();
+    expect(account.state()).toEqual({ status: "unreadable", what: "sign-in" });
+    await account.restoreInFront();
+    expect(signedIn(account).userId).toBe(SAVED.userId);
+    expect(statuses).toEqual(["unreadable", "signed-in"]);
+
+    const { signIn } = account.state() as { signIn: unknown };
+    await account.restoreInFront();
+    expect(signedIn(account)).toBe(signIn);
+    expect(tokens.log).toEqual([]);
+    expect(server.calls).toEqual([]);
+  });
+
+  it("reads again when the app comes forward during a read that then fails", async () => {
+    const { tokens, account } = setup();
+    const release = tokens.holdLoads();
+    tokens.failLoads(1);
+    void account.restore();
+    const front = account.restoreInFront();
+    release();
+    await front;
+    expect(signedIn(account).userId).toBe(SAVED.userId);
+  });
+
+  it("ends the unreadable session when a person signs in again, and signs out of nothing before that", async () => {
+    const { server, tokens, account } = setup();
+    tokens.failLoads(3);
+    await account.restoreInFront();
+    expect(account.state()).toEqual({ status: "unreadable", what: "sign-in" });
+    await account.startOver();
+    expect(account.state()).toMatchObject({ status: "signed-out", origin: null, ended: false });
+    tokens.failLoads(0);
+    serveSignIn(server);
+    serveSessionEnd(server);
+    await expect(account.signIn(server.origin, vi.fn())).resolves.toBe("signed-in");
+    expect(tokens.current()?.token).toBe("tok-2");
+    await vi.waitFor(() =>
+      expect(server.calls.at(-1)).toMatchObject({
+        path: "/sync/account/sessions/s-phone/revoke",
+        headers: { authorization: `Bearer ${SAVED.token}` },
+      }),
+    );
+  });
+
+  it("keeps the saved sign-in when it can be read after all", async () => {
+    const { server, tokens, account } = setup();
+    tokens.failLoads(1);
+    await account.restore();
+    const release = tokens.holdLoads();
+    const front = account.restoreInFront();
+    const over = account.startOver();
+    release();
+    await Promise.all([front, over]);
+    expect(signedIn(account).userId).toBe(SAVED.userId);
+    expect(server.calls).toEqual([]);
+  });
+
+  it("leaves the saved sign-in and its session alone when the sign-in that would replace it is cancelled", async () => {
+    const { server, tokens, account } = setup();
+    tokens.failLoads(2);
+    await account.restore();
+    await account.startOver();
+    serveSignIn(server);
+    serveSessionEnd(server);
+    const release = tokens.holdLoads();
+    let replacing = false;
+    const load = tokens.store.load.bind(tokens.store);
+    tokens.store.load = () => {
+      replacing = true;
+      return load();
+    };
+    const signIn = account.signIn(server.origin, vi.fn());
+    await vi.waitFor(() => expect(replacing).toBe(true));
+    account.cancelSignIn();
+    release();
+    expect(await signIn).toBe("cancelled");
+    await vi.waitFor(() =>
+      expect(server.paths().filter((path) => path.endsWith("/revoke"))).toHaveLength(1),
+    );
+    expect(tokens.current()).toEqual(SAVED);
+    const ended = server.calls.filter((call) => call.path.endsWith("/revoke"));
+    expect(ended.map((call) => call.headers.authorization)).toEqual(["Bearer tok-2"]);
+  });
+
+  it("keeps a Sign out pending when the sign-in after it can't be saved", async () => {
+    const server = testServer();
+    const tokens = memoryStore(SAVED);
+    const { pending, rows } = memoryPending();
+    await pending.begin(SAVED);
+    const launch = (store = tokens.store) =>
+      createAccount({
+        store,
+        fetch: server.fetch,
+        pendingSignOuts: pending,
+        sleep: async () => {},
+      });
+    const refusing = { ...tokens.store, save: () => Promise.reject(new Error("keychain")) };
+    const account = launch(refusing);
+    tokens.failLoads(2);
+    await account.restore();
+    await account.startOver();
+    serveSignIn(server, { status: 200, body: { user: { id: "u-1", email: SAVED.email } } });
+    serveSessionEnd(server);
+    await expect(account.signIn(SAVED.origin, vi.fn())).rejects.toThrow("keychain");
+    expect(rows.size).toBe(1);
+    const next = launch();
+    await next.restore();
+    expect(next.state()).toMatchObject({ status: "signed-out" });
+  });
 });
 
 describe("signing in", () => {

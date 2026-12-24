@@ -2410,13 +2410,13 @@ export async function createEverydayDesktop(
       return { ok: true, recordId, recordPath };
     },
     collectionSetFields: async (args: Args) => {
-      const path = (await resolveWorkspacePath(root, String(args.path), "write")).normalized;
+      const path = (await resolveWorkspacePath(root, String(args.recordPath), "write")).normalized;
       const fields = (args.fields as Record<string, unknown>) ?? {};
       for (const rows of collections.values()) {
         const hit = rows.find((row) => row.path === path);
         if (hit) Object.assign(hit.values, fields);
       }
-      return { ok: true, path, updated: Object.keys(fields) };
+      return { ok: true, recordPath: path };
     },
     versionList: () => ({
       ok: true,

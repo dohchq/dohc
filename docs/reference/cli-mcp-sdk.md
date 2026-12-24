@@ -1059,13 +1059,14 @@ Returns `{ ok: true, conflicts: { conflictId, path, sourceVersionId, targetVersi
 
 ### `dohc_list_changes`
 
-List workspace history, newest first: workspace-engine moments (the recorder for this workspace). Each entry carries path/operation/versionId. Pass path, relative to the MCP server folder, to list only that file's changes across its renames, or pass pathPrefix, relative to the workspace root, to list changes inside a folder or App.
+List workspace history, newest first: workspace-engine moments (the recorder for this workspace). Each entry carries path/operation/versionId. Pass path, relative to the MCP server folder, to list only that file's changes across its renames, or pass pathPrefix, relative to the workspace root, to list changes inside a folder or App. When hasMore is true, older changes were left out: call again with the same arguments and before set to the last entry's id, until hasMore is false. To ask later what is new, pass the first answer's cursorMs as sinceMs.
 
 - `sinceMs`: `integer`
 - `limit`: `integer`
 - `includeFiles`: `boolean`
 - `path`: `string`
 - `pathPrefix`: `string`
+- `before`: `string`
 
 Returns `{ changes: { operationId?, id, recordedAtMs, source: "workspace-engine", operation, path, versionId, authors?, fileCount: 1, files? }[], count, totalAvailable, hasMore, cursorMs } | { ok: false, status: "policy-unreadable", unreadable, reason }`.
 
@@ -3626,6 +3627,7 @@ With a path, list that file's own changes, across its renames. With --path-prefi
 
 - `--path-prefix <folder>`: List only changes inside this workspace-relative folder or App.
 - `--limit <count>`: List at most this many changes. The default is 50, the most 500.
+- `--before <change>`: List the changes older than this one, by its ID.
 
 With `--json`, prints `{ schemaVersion, changes: { operationId?, id, recordedAtMs, source: "workspace-engine", operation, path, versionId, authors?, fileCount: 1, files? }[], count, totalAvailable, hasMore, cursorMs }` or `{ schemaVersion, ok: false, status: "policy-unreadable", unreadable, reason }`.
 

@@ -691,6 +691,7 @@ function buildCliRequest(
           limit: command.limit,
           ...(command.path ? { path: command.path } : {}),
           ...(command.pathPrefix !== undefined ? { pathPrefix: command.pathPrefix } : {}),
+          ...(command.before !== undefined ? { before: command.before } : {}),
         },
       };
     case "moment":

@@ -557,7 +557,7 @@ describe("CLI socket server", () => {
         return objectId === "object_tracked" ? "tracked.md" : null;
       },
       async listMoments() {
-        return [moments.summary];
+        return { changes: [moments.summary], more: false };
       },
       async readMoment(momentId) {
         return momentId === moments.detail.id ? moments.detail : null;
@@ -3231,6 +3231,15 @@ describe("CLI socket server", () => {
       await invokeAny("canvasRemove", { ...owner(), widgetId: list.id, revision });
       expect(writes).toBe(2);
       expect((await saved()).cards).toEqual([movedNote]);
+    });
+
+    it("refuses to change a canvas whose layout file isn't UTF-8", async () => {
+      const bytes = Buffer.from(JSON.stringify({ ...layout, title: "José" }), "latin1");
+      await writeFile(target, bytes);
+      const widget = { ...owner(), widgetId: list.id, revision: await revisionOf(list.id) };
+      await expect(invokeAny("canvasRemove", widget)).rejects.toThrow("UTF-8");
+      expect(writes).toBe(0);
+      expect(await readFile(target)).toEqual(bytes);
     });
 
     it("refuses a widget of another canvas, the Room, web pages and cards it does not know", async () => {
@@ -6773,7 +6782,7 @@ describe("CLI socket server", () => {
         return objectId === "object_scoped" ? "scoped.md" : null;
       },
       async listMoments() {
-        return [scopedMoments.summary];
+        return { changes: [scopedMoments.summary], more: false };
       },
       async readMoment(momentId) {
         return momentId === scopedMoments.detail.id ? scopedMoments.detail : null;
@@ -6793,15 +6802,14 @@ describe("CLI socket server", () => {
       "scoped.md",
     ]);
 
-    const listMomentsSpy = vi
-      .spyOn(scopedContext, "listMoments")
-      .mockImplementation(async (args) =>
-        [
-          scopedMoments.summary,
-          { ...scopedMoments.summary, id: "scoped-2", recordedAtMs: SERVER_NOW_MS },
-          { ...scopedMoments.summary, id: "scoped-3", recordedAtMs: SERVER_NOW_MS - 1 },
-        ].slice(0, args.limit),
-      );
+    const listMomentsSpy = vi.spyOn(scopedContext, "listMoments").mockResolvedValue({
+      changes: [
+        scopedMoments.summary,
+        { ...scopedMoments.summary, id: "scoped-3" },
+        { ...scopedMoments.summary, id: "scoped-2" },
+      ],
+      more: false,
+    });
     const limitedMoments = await invoke("moments", {
       cwd: scopedRoot,
       actor: "agent",
@@ -6817,6 +6825,35 @@ describe("CLI socket server", () => {
       totalAvailable: 3,
       hasMore: true,
     });
+    // Changes at one time keep History's order, so the last one is where the next answer starts.
+    listMomentsSpy.mockResolvedValue({
+      changes: [
+        { ...scopedMoments.summary, id: "scoped-3" },
+        { ...scopedMoments.summary, id: "scoped-2" },
+      ],
+      more: true,
+    });
+    const older = await invoke("moments", {
+      cwd: scopedRoot,
+      actor: "agent",
+      sinceMs: 5,
+      before: scopedMoments.summary.id,
+    });
+    expect(listMomentsSpy).toHaveBeenLastCalledWith({
+      limit: 500,
+      sinceMs: 5,
+      before: scopedMoments.summary.id,
+    });
+    expect(older).toMatchObject({
+      changes: [{ id: "scoped-3" }, { id: "scoped-2" }],
+      count: 2,
+      totalAvailable: 3,
+      hasMore: true,
+    });
+    listMomentsSpy.mockResolvedValue({ status: "before-unavailable" });
+    await expect(
+      invoke("moments", { cwd: scopedRoot, actor: "agent", before: "gone" }),
+    ).rejects.toThrow("can't continue from the change in before");
     await expect(
       invoke("moments", {
         cwd: scopedRoot,
@@ -8025,6 +8062,27 @@ describe("CLI socket server", () => {
       workspaceId: WORKSPACE_ID,
       objectId: "object_commented",
     });
+  });
+
+  it("reads every message of a conversation too long to show as one document", async () => {
+    const thread = await context.store.createThread({
+      workspaceId: WORKSPACE_ID,
+      linkedFile: { objectId: "object_commented", pathHint: "notes/commented.md" },
+    });
+    const bodies = ["a", "b", "c"].map((letter) => letter.repeat(20 * 1024));
+    for (const body of bodies) {
+      await context.store.sendMessage({
+        authorActorKey: null,
+        workspaceId: WORKSPACE_ID,
+        threadId: thread.id,
+        author: { kind: "human", displayName: "Sam" },
+        body,
+      });
+    }
+    const read = await invoke("chat", { cwd: workspaceRoot, actor: "agent", threadId: thread.id });
+    if (!read.ok || !("thread" in read)) throw new Error("expected a thread");
+    expect(read.messages.map((message) => message.body)).toEqual(bodies);
+    expect(read.projection.text).toContain("too long to show as one document");
   });
 
   it("joins the sync a read of the same target started, and starts its own for another target", async () => {
