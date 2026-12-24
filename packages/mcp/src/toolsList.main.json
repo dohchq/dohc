@@ -5293,7 +5293,7 @@
       "owner"
     ],
     "name": "dohc_merge_private_copy",
-    "description": "Ask the person at this computer to merge the private copy called name into the workspace. Only they can approve, in dohc. This call is how you ask, so say what changed and make it without a yes in chat first. It updates the copy first, then waits for their answer. If your client stops waiting, the question stays open, and dohc_review_private_copy lists no changes once the merge is done. Records never merge. Owner workspace only.",
+    "description": "Ask the person at this computer to merge the private copy called name into the workspace. Only they can approve, in dohc. This call is how you ask, so say what changed and make it without a yes in chat first. It updates the copy first, then waits for their answer. notApproved lists the files they left out, which stay in the copy. If your client stops waiting, the question stays open, and dohc_review_private_copy lists what the workspace still lacks. Records never merge. Owner workspace only.",
     "inputSchema": {
       "type": "object",
       "properties": {

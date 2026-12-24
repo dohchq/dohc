@@ -46,6 +46,11 @@ export function removeOverlay(id: symbol): void {
   for (const listener of [...closeListeners]) listener();
 }
 
+/** True while any overlay is open. */
+export function isOverlayOpen(): boolean {
+  return escapeStack.length > 0;
+}
+
 /** Answers a press on a backdrop for the overlay on top. */
 export function pressTopBackdrop(): void {
   const top = escapeStack[escapeStack.length - 1];

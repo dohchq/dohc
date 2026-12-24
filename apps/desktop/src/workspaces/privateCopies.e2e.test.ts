@@ -20,11 +20,13 @@ import { isInside } from "../security/pathContainment";
 import { collectionFiles } from "../testing/collectionFiles";
 import { unguardedCollections } from "../testing/collectionsHolder";
 import { createDatasetFixtureCompiler } from "../testing/datasetFixtureCompiler";
+import type { ReadPrivateCopyReviewResult } from "../ipc/privateCopyReviewOperations";
 import { createWorkspaceFolder, movableWorkspaceFolder } from "./createWorkspaceFolder";
 import { createLocalDatasetHost } from "./localDatasetHost";
-import { createPrivateCopies, type MergeQuestion } from "./privateCopies";
+import { createPrivateCopies } from "./privateCopies";
 import type { ApprovedFiles } from "./privateCopyFiles";
 import type { WorkspaceCollections } from "./privateCopyRecords";
+import { createPrivateCopyReviews } from "./privateCopyReviews";
 import { createTestScratch } from "./testTemp";
 import { engine, openNote, openRealCapture, RESTORER } from "./workspaceEngineCaptureRust.fixture";
 import { readLocalStateFrom } from "./workspaceLocalState";
@@ -60,13 +62,15 @@ async function onDisk(root: string, at = ""): Promise<Record<string, string>> {
 }
 
 // A workspace on its real engine, and dohc's private copies of it.
-async function open(files: Files, answer: (question: MergeQuestion) => Promise<boolean>) {
+// A person's answer to a review: whether to merge, or the files to leave out.
+type Answer = (review: ReadPrivateCopyReviewResult) => Promise<boolean | number[]>;
+async function open(files: Files, answer: Answer) {
   const home = await createTestScratch("dohc-copies-home-");
   const stateDir = join(home, "state");
   await mkdir(stateDir);
   const real = await openRealCapture("real");
   const trash: string[] = [];
-  const questions: MergeQuestion[] = [];
+  const questions: ReadPrivateCopyReviewResult[] = [];
   const world = {
     answer,
     write: (approved: ApprovedFiles): Promise<unknown> => real.capture.writeApprovedFiles(approved),
@@ -75,6 +79,25 @@ async function open(files: Files, answer: (question: MergeQuestion) => Promise<b
     records: null as WorkspaceCollections["local"],
   };
   readLocalStateFrom(real.sessions);
+  const seen = new Set<string>();
+  const reviews = createPrivateCopyReviews({
+    changed: (workspaceId) => {
+      for (const { reviewId } of reviews.list(workspaceId).reviews) {
+        if (seen.has(reviewId)) continue;
+        seen.add(reviewId);
+        void (async () => {
+          const review = await reviews.read(workspaceId, reviewId);
+          questions.push(review);
+          const said = await world.answer(review);
+          const decision = said === false ? "decline" : "merge";
+          const leaveOut = Array.isArray(said) ? said : undefined;
+          await reviews.settle({ workspaceId, reviewId, decision, leaveOut });
+        })();
+      }
+    },
+    show: async () => {},
+    now: () => 1,
+  });
   const make = () =>
     createPrivateCopies({
       file: () => join(stateDir, "private-copies.json"),
@@ -114,10 +137,7 @@ async function open(files: Files, answer: (question: MergeQuestion) => Promise<b
           await world.closed();
         }
       },
-      askToMerge: async (question) => {
-        questions.push(question);
-        return world.answer(question);
-      },
+      reviews,
       person: async () => RESTORER,
       trashItem: async (path) => {
         await rename(path, join(home, `trashed-${trash.length}`));
@@ -309,6 +329,31 @@ it.skipIf(engine.missing)(
     }
   },
 );
+
+it.skipIf(engine.missing)("merges only the files a person keeps", async () => {
+  const w = await open({ "a.txt": "a\n", "b.txt": "b\n", "c.txt": "c\n" }, async ({ files }) =>
+    files.flatMap(({ path }, index) => (path === "b.txt" ? [index] : [])),
+  );
+  try {
+    const copy = await w.create("work");
+    await copy.put({ "a.txt": "a2\n", "b.txt": "b2\n", "c.txt": null });
+    expect(await copy.merge()).toMatchObject({
+      ok: true,
+      changes: [
+        { path: "a.txt", change: "edited" },
+        { path: "c.txt", change: "deleted" },
+      ],
+      notApproved: ["b.txt"],
+    });
+    expect(await onDisk(w.real.root)).toEqual({ "a.txt": "a2\n", "b.txt": "b\n" });
+    // The copy keeps the rest, and can ask again.
+    expect(await copy.update()).toMatchObject({ updated: 0, conflicts: [] });
+    expect(await copy.changes()).toEqual(["edited b.txt"]);
+    expect(await copy.finish()).toMatchObject({ code: "unmerged", paths: ["b.txt"] });
+  } finally {
+    await w.real.stop();
+  }
+});
 
 it.skipIf(engine.missing)("finishes a merge that stopped partway", async () => {
   const w = await open({ "a.txt": "a\n", "b.txt": "b\n", "gone.txt": "gone\n" }, approve);
@@ -734,11 +779,12 @@ it.skipIf(engine.missing)("moves files into new folders and onto a folder's name
     expect(await copy.changes()).toContain("moved a.txt new/deep/a.txt");
     expect(await copy.merge()).toMatchObject({ ok: true, notMerged: [] });
     // The person sees that a moved file has new content too.
-    const { changes } = w.questions[0]!;
-    expect(changes).toContainEqual({ path: "new/deep/a.txt", change: "moved", from: "a.txt" });
-    expect(changes).toContainEqual({
+    const { files } = w.questions[0]!;
+    const moved = { path: "new/deep/a.txt", change: "moved", from: "a.txt" };
+    expect(files).toContainEqual({ ...moved, together: expect.any(Number) });
+    expect(files).toContainEqual({
       ...{ path: "new/b.md", change: "moved", from: "b.md" },
-      edited: true,
+      ...{ edited: true, together: expect.any(Number) },
     });
     expect(await onDisk(w.real.root)).toEqual(await onDisk(copy.root));
     expect(await copy.changes()).toEqual([]);
@@ -837,7 +883,7 @@ it.skipIf(engine.missing)("merges around files only one side tracks", async () =
     const left = [".env/nested.txt", "dist/app.js", "link"];
     expect(await copy.review()).toMatchObject({ changesTotal: 1, notMerged: left });
     expect(await copy.merge()).toMatchObject({ ok: true, changesTotal: 1, notMerged: left });
-    expect(w.questions[0]).toMatchObject({ notMerged: 3 });
+    expect(w.questions[0]).toMatchObject({ notMerged: left });
     expect((await onDisk(w.real.root))["dist/app.js"]).toBe("built here\n");
     expect(await copy.finish()).toMatchObject({ ok: false, code: "unmerged", paths: left });
 

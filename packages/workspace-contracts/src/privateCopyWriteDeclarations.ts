@@ -211,7 +211,7 @@ export const PRIVATE_COPY_WRITE_DECLARATIONS = {
       summary: "Ask to merge the copy's changes into the workspace.",
       operands: name,
       notes: [
-        "It updates the copy, then dohc asks the person at this computer. No command can answer for them. If you stop this command, the question stays open.",
+        "It updates the copy, then dohc shows the person at this computer each change. They can leave files out. No command can answer for them. If you stop this command, the question stays open.",
         "If a file changes after they approve, dohc merges nothing, or stops at that file if it had already started. Merge again to review what's left.",
         "To undo a merged file, restore it from History.",
       ],
@@ -223,7 +223,7 @@ export const PRIVATE_COPY_WRITE_DECLARATIONS = {
       input: NamedPrivateCopy,
       hints: "change",
       description:
-        "Ask the person at this computer to merge the private copy called name into the workspace. Only they can approve, in dohc. This call is how you ask, so say what changed and make it without a yes in chat first. It updates the copy first, then waits for their answer. If your client stops waiting, the question stays open, and dohc_review_private_copy lists no changes once the merge is done. Records never merge. Owner workspace only.",
+        "Ask the person at this computer to merge the private copy called name into the workspace. Only they can approve, in dohc. This call is how you ask, so say what changed and make it without a yes in chat first. It updates the copy first, then waits for their answer. notApproved lists the files they left out, which stay in the copy. If your client stops waiting, the question stays open, and dohc_review_private_copy lists what the workspace still lacks. Records never merge. Owner workspace only.",
     },
   },
   privateCopyFinish: {

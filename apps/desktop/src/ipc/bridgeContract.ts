@@ -10267,6 +10267,12 @@ export const windowEvents = {
     payload: CollectionCopyChangedEvent,
     audience: "workspace",
   },
+  // A private copy's merge started or stopped waiting for a person's answer.
+  privateCopyReviewsChanged: {
+    channel: "desktop:private-copy-reviews-changed",
+    payload: WorkspaceIdPayload,
+    audience: "workspace",
+  },
   localAppsChanged: {
     channel: "desktop:local-apps-changed",
     payload: WorkspaceIdPayload,

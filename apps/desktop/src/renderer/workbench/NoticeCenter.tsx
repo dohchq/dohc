@@ -12,6 +12,7 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  GitMerge,
   GitPullRequestArrow,
   Info,
   MessageSquare,
@@ -1270,6 +1271,9 @@ export function NoticeCenter(props: {
   // invent a title neither of them wrote.
   shareChangeNotices?: readonly { proposalId: string; sender: string }[];
   onReviewShareChanges?: (proposalId: string) => void;
+  // Merges of private copies that wait for this person's answer.
+  privateCopyReviews?: readonly { reviewId: string; name: string; files: number }[];
+  onReviewPrivateCopy?: (reviewId: string) => void;
   // A crash report waiting on this computer. Send report is absent when this
   // build has no report server; main owns the dialog it opens.
   crashReport?: CrashReportNotice | null;
@@ -1524,6 +1528,22 @@ export function NoticeCenter(props: {
             }
           : {}),
         Icon: GitPullRequestArrow,
+      });
+    }
+
+    for (const { reviewId, name, files } of props.privateCopyReviews ?? []) {
+      next.push({
+        id: `private-copy-${reviewId}`,
+        tone: "neutral",
+        title: `Merge “${name}”?`,
+        body:
+          files === 1 ? "1 file waits for your answer." : `${files} files wait for your answer.`,
+        ...(props.onReviewPrivateCopy
+          ? {
+              actions: [{ label: "Review", onClick: () => props.onReviewPrivateCopy?.(reviewId) }],
+            }
+          : {}),
+        Icon: GitMerge,
       });
     }
 

@@ -1170,13 +1170,13 @@ Returns `{ ok: true, name, path, conflicts } | { ok: false, code, reason, paths?
 
 ### `dohc_merge_private_copy`
 
-Ask the person at this computer to merge the private copy called name into the workspace. Only they can approve, in dohc. This call is how you ask, so say what changed and make it without a yes in chat first. It updates the copy first, then waits for their answer. If your client stops waiting, the question stays open, and dohc_review_private_copy lists no changes once the merge is done. Records never merge. Owner workspace only.
+Ask the person at this computer to merge the private copy called name into the workspace. Only they can approve, in dohc. This call is how you ask, so say what changed and make it without a yes in chat first. It updates the copy first, then waits for their answer. notApproved lists the files they left out, which stay in the copy. If your client stops waiting, the question stays open, and dohc_review_private_copy lists what the workspace still lacks. Records never merge. Owner workspace only.
 
 Private copies are the workspace owner's, so a shared view does not offer this tool.
 
 - `name`: `string`. Required.
 
-Returns `{ ok: true, name, workspace, changes: { path, change, from?, edited?: true }[], changesTotal, notMerged } | { ok: false, code, reason, paths? }`.
+Returns `{ ok: true, name, workspace, changes: { path, change, from?, edited?: true }[], changesTotal, notApproved, notMerged } | { ok: false, code, reason, paths? }`.
 
 ### `dohc_finish_private_copy`
 
@@ -1900,9 +1900,9 @@ dohc copy merge [name] [options]
 
 Ask to merge the copy's changes into the workspace.
 
-It updates the copy, then dohc asks the person at this computer. No command can answer for them. If you stop this command, the question stays open. If a file changes after they approve, dohc merges nothing, or stops at that file if it had already started. Merge again to review what's left. To undo a merged file, restore it from History.
+It updates the copy, then dohc shows the person at this computer each change. They can leave files out. No command can answer for them. If you stop this command, the question stays open. If a file changes after they approve, dohc merges nothing, or stops at that file if it had already started. Merge again to review what's left. To undo a merged file, restore it from History.
 
-With `--json`, prints `{ schemaVersion, ok: true, name, workspace, changes: { path, change, from?, edited?: true }[], changesTotal, notMerged }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
+With `--json`, prints `{ schemaVersion, ok: true, name, workspace, changes: { path, change, from?, edited?: true }[], changesTotal, notApproved, notMerged }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
 
 #### `dohc copy finish`
 

@@ -184,6 +184,8 @@ export const PrivateCopyMergeResult = answer({
   workspace: z.string().min(1),
   changes: z.array(PrivateCopyChange).max(PRIVATE_COPY_LISTED_FILES),
   changesTotal: Total,
+  // The person left these out, so they stay in the copy.
+  notApproved: Paths,
   // As review lists it.
   notMerged: Paths,
 });

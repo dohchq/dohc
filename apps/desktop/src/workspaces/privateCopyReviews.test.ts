@@ -1,0 +1,108 @@
+import { createHash } from "node:crypto";
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { expect, it, vi } from "vitest";
+import type { CopyStep, FileContent } from "./privateCopyFiles";
+import { createPrivateCopyReviews, type WaitingMerge } from "./privateCopyReviews";
+import { createTestScratch } from "./testTemp";
+
+const text = (value: string): FileContent => ({
+  kind: "text",
+  sha256: createHash("sha256").update(value).digest("hex"),
+});
+const picture: FileContent = { kind: "binary", sha256: "0".repeat(64) };
+
+async function folderWith(files: Record<string, string>): Promise<string> {
+  const root = await createTestScratch("dohc-review-");
+  for (const [path, value] of Object.entries(files)) {
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    await writeFile(join(root, path), value);
+  }
+  return root;
+}
+
+async function asked(show: () => Promise<void> = async () => {}) {
+  const workspaceRoot = await folderWith({
+    "plan.md": "Train at nine\n",
+    app: "old app\n",
+    "Guests/collection.yaml": "name: Guests\n",
+    "Guests/Mina.md": "Mina\n",
+  });
+  const copyRoot = await folderWith({
+    "plan.md": "Train at ten\n",
+    "app/index.ts": "new app\n",
+    "Guests/Mina.md": "Mina, two seats\n",
+  });
+  const edited = (path: string, before: string, after: string): CopyStep => ({
+    ...{ path, change: "edited" },
+    ...{ before: text(before), after: text(after) },
+  });
+  const steps: CopyStep[] = [
+    { path: "app", change: "deleted", before: text("old app\n") },
+    edited("plan.md", "Train at nine\n", "Train at ten\n"),
+    edited("Guests/Mina.md", "Mina\n", "Mina, two seats\n"),
+    { path: "app/index.ts", change: "added", after: text("new app\n") },
+    { path: "photo.png", change: "added", after: picture },
+  ];
+  const merge = vi.fn<WaitingMerge["merge"]>(async () => ({
+    ...{ ok: true, name: "work", workspace: "Trip", changes: [], changesTotal: 0 },
+    ...{ notApproved: [], notMerged: [] },
+  }));
+  const reviews = createPrivateCopyReviews({ changed: () => {}, show, now: () => 1 });
+  const answer = reviews.ask({
+    copy: { id: "copy", name: "work", rootPath: copyRoot },
+    workspace: { workspaceId: "trip", name: "Trip", rootPath: workspaceRoot },
+    steps,
+    notMerged: [".env"],
+    merge,
+  });
+  const reviewId = reviews.list("trip").reviews[0]!.reviewId;
+  return { reviews, reviewId, answer, merge, steps, copyRoot };
+}
+
+it("shows each file as the merge would write it, and writes only what a person keeps", async () => {
+  const { reviews, reviewId, answer, merge, steps, copyRoot } = await asked();
+  // Another workspace's window can't see it.
+  expect(reviews.list("other")).toEqual({ reviews: [] });
+  await expect(reviews.read("other", reviewId)).rejects.toThrow("isn't waiting");
+
+  const { files } = await reviews.read("trip", reviewId);
+  expect(files.map(({ path, together, records }) => [path, together, records])).toEqual([
+    ["app", 0, undefined],
+    ["plan.md", 1, undefined],
+    ["Guests/Mina.md", 2, "Guests"],
+    // It needs a folder where a file is, so it goes with the delete.
+    ["app/index.ts", 0, undefined],
+    ["photo.png", 4, undefined],
+  ]);
+  const read = (file: number) => reviews.readFile("trip", reviewId, file);
+  expect(await read(1)).toEqual({
+    ...{ state: "text", before: "Train at nine\n", after: "Train at ten\n" },
+  });
+  expect(await read(3)).toEqual({ state: "text", before: null, after: "new app\n" });
+  expect(await read(4)).toEqual({ state: "binary" });
+  // What the file became since is never shown as what dohc asked about.
+  await writeFile(join(copyRoot, "plan.md"), "Train at eleven\n");
+  expect(await read(1)).toEqual({ state: "changed" });
+
+  await reviews.settle({
+    ...{ workspaceId: "trip", reviewId, decision: "merge", leaveOut: [3] },
+  });
+  expect(merge).toHaveBeenCalledWith([steps[1], steps[2], steps[4]]);
+  expect(await answer).toMatchObject({ ok: true });
+  expect(reviews.isWaiting("copy")).toBe(false);
+});
+
+it("answers whoever asked when no window can, or when dohc closes", async () => {
+  const unseen = await asked(async () => {
+    throw new Error("no window");
+  });
+  expect(await unseen.answer).toMatchObject({ ok: false, code: "failed" });
+  const open = await asked();
+  open.reviews.close();
+  expect(await open.answer).toMatchObject({
+    code: "declined",
+    reason: expect.stringContaining("dohc closed"),
+  });
+  expect(open.merge).not.toHaveBeenCalled();
+});

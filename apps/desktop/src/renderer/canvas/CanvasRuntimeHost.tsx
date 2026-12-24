@@ -78,6 +78,7 @@ import { useActiveVersion, useBackToMain, type ActiveVersion } from "../shell/us
 import { useVersionRounds } from "../shell/useVersionRounds";
 import { useWorkLinkOpener } from "../shell/useWorkLinkOpener";
 import { reportInstallationFailure } from "../shell/installationNotices";
+import { usePrivateCopyReviews } from "../shell/usePrivateCopyReviews";
 import { useWorkspaceNotices, type WorkspaceNoticesHandle } from "../shell/WorkspaceNotices";
 import { toggleTheme } from "../theme";
 import { PrimaryButton, SecondaryButton } from "../ui/controls";
@@ -106,6 +107,7 @@ import {
   LazyCloudLogin,
   LazyConflictReviewDialog,
   LazyOpenSharedView,
+  LazyPrivateCopyReviewDialog,
   LazyProposalReviewDialog,
   LazyRelayShareDialog,
   LazyStopAndRestoreDialog,
@@ -804,6 +806,17 @@ export function CanvasRuntimeHost(props: {
     readCloudStatusAgainIfBusy,
   } = useCloudPresence(workspaceId, onCloudStatusUnavailable, ready);
 
+  const openPrivateCopyReview = useCallback(
+    (reviewId: string) => setDialog("privateCopyReview", reviewId),
+    [setDialog],
+  );
+  const privateCopyReviews = usePrivateCopyReviews({
+    session,
+    workspaceId,
+    ready: ready && !workspaceStopped,
+    open: openPrivateCopyReview,
+  });
+
   const { handle: notices, render: renderNotices } = useWorkspaceNotices({
     workspace,
     workspaces: props.workspaces,
@@ -834,6 +847,8 @@ export function CanvasRuntimeHost(props: {
     reviewingAccountDeletion: props.accountDeletion.reviewing,
     onChangePrivacy: changePrivacy,
     onOpenTarget: openNoticeTarget,
+    privateCopyReviews: privateCopyReviews.reviews,
+    onReviewPrivateCopy: openPrivateCopyReview,
     bellContainer: workspaceStopped ? null : bellSlot,
   });
   noticesRef.current = notices;
@@ -1862,6 +1877,22 @@ export function CanvasRuntimeHost(props: {
             onWorkspaceStateChanged();
           }}
           onClose={() => closeDialog("proposalReview")}
+        />
+      ) : null}
+
+      {dialog.privateCopyReview ? (
+        <LazyPrivateCopyReviewDialog
+          key={dialog.privateCopyReview}
+          workspaceId={workspaceId}
+          reviewId={dialog.privateCopyReview}
+          waiting={privateCopyReviews.isWaiting(dialog.privateCopyReview)}
+          onMerged={(message) =>
+            notices.showSuccess(message, undefined, undefined, {
+              label: "Open History",
+              run: () => openHomeHistory(),
+            })
+          }
+          onClose={() => closeDialog("privateCopyReview")}
         />
       ) : null}
 

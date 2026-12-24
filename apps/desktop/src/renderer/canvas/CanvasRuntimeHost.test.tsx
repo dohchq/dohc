@@ -639,6 +639,50 @@ describe("CanvasRuntimeHost", () => {
     expect(await screen.findByTestId("conflict-review-dialog")).toBeTruthy();
   });
 
+  it("opens a private copy's merge once no dialog is open, and keeps it in Notices", async () => {
+    const reviewId = "7c1e0f0a-3a52-4a44-9a0a-0d2c5f6b7e81";
+    let reviews: object[] = [];
+    let changed = (_event: { workspaceId: string }) => {};
+    const file = { path: "plan.md", change: "edited", together: 0 };
+    const review = { name: "Night train", workspace: "Trip", workspaceFolder: "/t", folder: "/c" };
+    setupBridge({
+      listPrivateCopyReviews: vi.fn(async () => ({ reviews })),
+      onPrivateCopyReviewsChanged: (listener: typeof changed) => {
+        changed = listener;
+        return () => undefined;
+      },
+      readPrivateCopyReview: vi.fn(async () => ({
+        ...{ ...review, files: [file], filesTotal: 1, notMerged: [], notMergedTotal: 0 },
+      })),
+    });
+    function Panel() {
+      const [open, setOpen] = useState(true);
+      return open ? (
+        <Overlay onClose={() => setOpen(false)}>
+          <p>Files</p>
+        </Overlay>
+      ) : null;
+    }
+    renderHost(vi.fn(), { desk: <Panel /> });
+    await screen.findByText("Files");
+    reviews = [{ reviewId, name: "Night train", files: 1, askedAtMs: 1 }];
+    await act(async () => changed({ workspaceId: WORKSPACE.workspaceId }));
+    expect(screen.queryByTestId("private-copy-review")).toBeNull();
+
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    await screen.findByRole("heading", { name: "Merge “Night train” into Trip?" });
+    fireEvent.click(screen.getByRole("button", { name: "Finish later" }));
+    await waitFor(() => expect(screen.queryByTestId("private-copy-review")).toBeNull());
+
+    fireEvent.click(screen.getByRole("button", { name: /Notices/u }));
+    const row = await screen.findByTestId(`notice-private-copy-${reviewId}`);
+    fireEvent.click(within(row).getByRole("button", { name: "Review" }));
+    await screen.findByTestId("private-copy-review");
+    reviews = [];
+    await act(async () => changed({ workspaceId: WORKSPACE.workspaceId }));
+    await waitFor(() => expect(screen.queryByTestId("private-copy-review")).toBeNull());
+  });
+
   it("renders WorkspaceFolderMissingCover at z-20, isolates inert canvas, closes desk sheets, and keeps open-workspace working", async () => {
     const pickWorkspaceRoot = vi.fn(async () => null);
     const closeSheets = vi.fn();

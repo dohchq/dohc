@@ -778,6 +778,7 @@ export function renderCliResult<Verb extends keyof CliResultByVerb>(
               `Merged ${counted(done.changesTotal, "file", "files")} into ${lineSafe(done.workspace)}:`,
               ...copyChanges(done),
             ]),
+        ...notMerged(done.notApproved, "The person left these out, so they stay in the copy:"),
         ...notMerged(done.notMerged, "The merge left these behind:"),
       ].join("\n");
     }
