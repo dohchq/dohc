@@ -152,6 +152,46 @@ export function initializePushDeviceSchema(db: SqliteDb): void {
   );
 }
 
+export const PUSH_ANDROID_DEVICES = "sync_relay_push_android_devices";
+const ANDROID_DEVICES_MARKER = "push-android-devices-v1";
+// One row per Android sign-in with alerts on. Its own table, so a relay from before it still opens the store: that one
+// checks the exact shape of the subscriptions table. `generation` comes from the counter every binding shares, and a
+// delivery with no installation belongs to whichever table holds its generation.
+const PUSH_ANDROID_SCHEMA = {
+  [PUSH_ANDROID_DEVICES]: `CREATE TABLE sync_relay_push_android_devices (
+  generation INTEGER NOT NULL PRIMARY KEY CHECK (generation BETWEEN 1 AND 9007199254740991),
+  account_user_id TEXT NOT NULL CHECK (length(CAST(account_user_id AS BLOB)) BETWEEN 1 AND 1024),
+  session_id TEXT NOT NULL UNIQUE CHECK (length(CAST(session_id AS BLOB)) BETWEEN 1 AND 1024),
+  endpoint TEXT NOT NULL UNIQUE CHECK (length(endpoint) BETWEEN 9 AND 2048 AND substr(endpoint, 1, 8) = 'https://'),
+  p256dh TEXT NOT NULL CHECK (length(p256dh) = 87 AND p256dh NOT GLOB '*[^A-Za-z0-9_-]*'),
+  auth TEXT NOT NULL CHECK (length(auth) = 22 AND auth NOT GLOB '*[^A-Za-z0-9_-]*'),
+  vapid_key_id TEXT NOT NULL CHECK (length(vapid_key_id) = 64 AND vapid_key_id NOT GLOB '*[^0-9a-f]*'),
+  created_at_ms INTEGER NOT NULL CHECK (created_at_ms BETWEEN 0 AND 9007199254740991),
+  updated_at_ms INTEGER NOT NULL CHECK (updated_at_ms BETWEEN created_at_ms AND 9007199254740991),
+  expires_at_ms INTEGER NOT NULL CHECK (expires_at_ms BETWEEN 0 AND 9007199254740991)
+) STRICT`,
+  idx_sync_relay_push_android_devices_account: `CREATE INDEX idx_sync_relay_push_android_devices_account
+  ON sync_relay_push_android_devices(account_user_id)`,
+} as const;
+
+export function initializeAndroidPushDeviceSchema(db: SqliteDb): void {
+  const held = (name: string) =>
+    db.prepare("SELECT sql FROM sqlite_schema WHERE name = ?").get(name)?.sql;
+  if (!marked(db, ANDROID_DEVICES_MARKER)) {
+    if (Object.keys(PUSH_ANDROID_SCHEMA).some((name) => held(name) !== undefined))
+      throw new Error("unmarked push subscription schema already exists");
+    for (const sql of Object.values(PUSH_ANDROID_SCHEMA)) db.exec(sql);
+    db.prepare(
+      "INSERT INTO sync_relay_migrations (migration_id, completed_at_ms) VALUES (?, ?)",
+    ).run(ANDROID_DEVICES_MARKER, Date.now());
+  }
+  for (const [name, sql] of Object.entries(PUSH_ANDROID_SCHEMA)) {
+    const found = held(name);
+    if (typeof found !== "string" || normalize(found) !== normalize(sql))
+      throw new Error("push subscription schema is missing or damaged");
+  }
+}
+
 export const PUSH_REVOKED_SESSIONS = "sync_relay_push_revoked_sessions";
 const REVOKED_MARKER = "push-revoked-sessions-v1";
 // One row per revoke attempt on a sign-in, written before the account

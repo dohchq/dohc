@@ -203,6 +203,7 @@ import {
   createLocalDatasetHost,
   localDatasetStoreExists,
   localDatasetStoreId,
+  readLocalAppApproval,
   readLocalAppApprovals,
   reconcileExistingLocalCollectionApps,
   type LocalDatasetHost,
@@ -349,7 +350,7 @@ import { canvasFileMoveOperations } from "./ipc/canvasFileMoveOperations";
 import { createCanvasFileMoves } from "./workspaces/canvasFileMoves";
 import { createShareChangeGate } from "./workspaces/shareChangeGate";
 import { createEditorDraftAsks } from "./window/editorDraftAsks";
-import { createWorkspaceFilesIpc } from "./ipc/workspaceFilesIpc";
+import { atOneVersion, createWorkspaceFilesIpc } from "./ipc/workspaceFilesIpc";
 import {
   removeEarlierMarkedCopies,
   removeMarkedCopies,
@@ -682,6 +683,7 @@ import {
   liveBuildIntervalIsClean,
   syncedLiveReloadRoster,
 } from "./workspaces/liveReloadPolicy";
+import { checkKeptRules } from "./workspaces/appApproval";
 import {
   CollectionAutomations,
   type CollectionAutomationsOptions,
@@ -1786,6 +1788,9 @@ const desktopWindows = createDesktopWindows({
   },
   get exitRounds() {
     return exitRounds;
+  },
+  get versionRounds() {
+    return versionRounds;
   },
 });
 const {
@@ -3785,35 +3790,37 @@ function engineForWorkspace(
       push: () => daemonRelay.push(),
       // Each page's files, once written, go to the Collection automation
       // executor: a pull need not leave a watcher batch.
-      pull: async (runBatch) => {
+      pull: async (runBatch, filesArriving) => {
         try {
-          const pulled = await daemonRelay.pull((apply) =>
-            runBatch((materializePage) =>
-              apply(async (changed) => {
-                await materializePage(changed);
-                if (downloaded) {
-                  for (const { path, operation } of changed) {
-                    if (operation === "delete") downloaded.delete(path);
-                    else downloaded.add(path);
+          const pulled = await daemonRelay.pull(
+            (apply) =>
+              runBatch((materializePage) =>
+                apply(async (changed) => {
+                  await materializePage(changed);
+                  if (downloaded) {
+                    for (const { path, operation } of changed) {
+                      if (operation === "delete") downloaded.delete(path);
+                      else downloaded.add(path);
+                    }
+                    windowEmit.homeDownloadProgress({
+                      workspaceId: workspace.workspaceId,
+                      files: downloaded.size,
+                    });
                   }
-                  windowEmit.homeDownloadProgress({
-                    workspaceId: workspace.workspaceId,
-                    files: downloaded.size,
-                  });
-                }
-                await withWorkspaceAttachmentAsync(workspace, (lease) =>
-                  workspaceActivity.handlePulledPaths(
-                    lease.state.activity,
-                    changed.map((change) => change.path),
-                  ),
-                ).catch((error) =>
-                  console.error(
-                    `[desktop] reload pulled file consumers for ${workspace.workspaceId}:`,
-                    error,
-                  ),
-                );
-              }),
-            ),
+                  await withWorkspaceAttachmentAsync(workspace, (lease) =>
+                    workspaceActivity.handlePulledPaths(
+                      lease.state.activity,
+                      changed.map((change) => change.path),
+                    ),
+                  ).catch((error) =>
+                    console.error(
+                      `[desktop] reload pulled file consumers for ${workspace.workspaceId}:`,
+                      error,
+                    ),
+                  );
+                }),
+              ),
+            filesArriving,
           );
           downloaded = null;
           return pulled;
@@ -8771,7 +8778,7 @@ const agentRunUndo = createAgentRunUndoActions<WebContents>({
 const workspaceVersions = createWorkspaceVersionActions({
   requireEngineCapture,
   // Created after the windows, so read when a version change runs.
-  versionRound: (workspaceId, change, announce) => versionRounds.run(workspaceId, change, announce),
+  versionRound: (...round) => versionRounds.run(...round),
   notifyRenderer,
   refreshPendingShare: (workspaceId) => ownerPendingShare.refresh(workspaceId),
   queueCloudSync: (workspaceId) => activity.queueCloudSync(workspaceId),
@@ -11535,7 +11542,7 @@ function registerIpcHandlers(): AgentDoors {
 
   const withWorkspaceVersionLock = async <T>(
     workspace: Pick<CreatedWorkspace, "workspaceId" | "rootPath">,
-    work: () => Promise<T>,
+    work: (changes?: number) => Promise<T>,
   ): Promise<T> => {
     const capture = activity.engineCaptureFor(workspace.workspaceId, workspace.rootPath);
     return capture ? await capture.withVersionLock(work) : await work();
@@ -11544,15 +11551,16 @@ function registerIpcHandlers(): AgentDoors {
     workspace: CreatedWorkspace,
     work: (activeVersionId: string | null) => Promise<T>,
   ): Promise<T> =>
-    withWorkspaceVersionLock(workspace, async () => {
-      const activeVersionId =
-        (
-          await withEngineAdapter(workspace, (adapter) =>
+    atOneVersion(
+      () =>
+        withWorkspaceVersionLock(workspace, async (changes) => {
+          const active = await withEngineAdapter(workspace, (adapter) =>
             adapter.getActiveVersion({ workspaceId: workspace.workspaceId }),
-          )
-        )?.id ?? null;
-      return await work(activeVersionId);
-    });
+          );
+          return { versionId: active?.id ?? null, changes };
+        }),
+      work,
+    );
 
   const captureNow = (workspace: RegistryEntry) =>
     withEngineAdapter(workspace, async (adapter) => {
@@ -12919,6 +12927,20 @@ function registerIpcHandlers(): AgentDoors {
     ...dryRunRuntime(),
     runBrowser: runAppFrontendBrowserVerification,
   });
+  // On this computer or the workspace's server, whichever keeps the Collections.
+  const listRulesOf = async (
+    workspace: DesktopRendererWorkspaceOperation["workspace"],
+    signal: AbortSignal,
+  ) => {
+    const data = await datasetDependencies.dataForWorkspace(workspace, signal);
+    return {
+      current: async (datasetId: string) => data.approvedArtifacts(datasetId),
+      saved: async (datasetId: string, revisionSha256: string) => {
+        if (!data.historyRevision) throw new Error("Collection history is unavailable.");
+        return data.historyRevision({ datasetId, revisionSha256 });
+      },
+    };
+  };
   const localPublication = createLocalOwnerAppPublicationHandler<
     DesktopRendererWorkspaceOperation["workspace"],
     {
@@ -12933,6 +12955,7 @@ function registerIpcHandlers(): AgentDoors {
     datasetForWorkspace: localDatasetHostFor,
     approvedArtifacts: async (workspace, datasetId, signal) =>
       (await datasetDependencies.dataForWorkspace(workspace, signal)).approvedArtifacts(datasetId),
+    listRules: listRulesOf,
     migrationAuthority: async (workspace, signal) => {
       const data = await datasetDependencies.dataForWorkspace(workspace, signal);
       return {
@@ -13783,14 +13806,11 @@ function registerIpcHandlers(): AgentDoors {
         work(operation.workspace, operation.signal, credentials),
       );
     },
-    reviewed: async (workspace, { appRoot, sourceRevision, sourcePaths }) =>
-      (await liveReloadAllowed(workspace.workspaceId, [appRoot, ...sourcePaths])) ||
-      (await readLocalAppApprovals(workspace.rootPath)).some(
-        (approval) =>
-          approval.appRoot === appRoot &&
-          approval.versionId === "main" &&
-          approval.sourceRevision === sourceRevision,
-      ),
+    approval: (workspace, appRoot) => readLocalAppApproval(workspace.rootPath, appRoot),
+    soleAuthor: (workspace, { appRoot, sourcePaths }) =>
+      liveReloadAllowed(workspace.workspaceId, [appRoot, ...sourcePaths]),
+    keptRules: (workspace, held, next, signal) =>
+      checkKeptRules(held, next, () => listRulesOf(workspace, signal)),
     admitted: async (workspace, credentials) => {
       if (credentials !== cachedCredentials || !(await sendsToPhones())) return false;
       const active = await withEngineAdapter(workspace, (adapter) =>
@@ -14676,6 +14696,7 @@ function registerIpcHandlers(): AgentDoors {
       authorNames: (workspaceId, event: IpcMainInvokeEvent) =>
         workspaceEngineIpc.authorNames(workspaceId, event.sender, () => []),
       onRefusalsChanged: notifyNoticesChanged,
+      windowOf: ({ sender }: IpcMainInvokeEvent) => sender.id,
       versions: workspaceVersions,
     }),
     rendererUsage.version,

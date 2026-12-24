@@ -172,6 +172,7 @@ export function createOwnerAppPublicationHandler<
     callerKey: string,
     operation: Operation,
     attribution: ApprovalAgent | null,
+    fromWindow: boolean,
   ): Promise<OwnerAppPublicationResult | null>;
   /** Verifies an app in a received share, offline, from the files the share holds. */
   sharedVerifyFrontend?(
@@ -274,7 +275,13 @@ export function createOwnerAppPublicationHandler<
         // Verifying names its target: a Personal app, or an app in the shared folder.
         const personal =
           !isUnlinkedPrepare(input) && isPersonalAppRequest(input)
-            ? await dependencies.personalPublication?.(input, callerKey, operation, agent)
+            ? await dependencies.personalPublication?.(
+                input,
+                callerKey,
+                operation,
+                agent,
+                dependencies.fromWindow === true,
+              )
             : null;
         operation.assertCurrent();
         operation.signal.throwIfAborted();

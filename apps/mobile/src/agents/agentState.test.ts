@@ -1,0 +1,333 @@
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { PhoneAgentRun } from "@dohc/workspace-contracts/chat-wakes";
+import { noticeRecord, type NoticeRecord } from "../server/notices";
+import { NO_QUESTIONS, type OpenQuestionList } from "../server/openQuestions";
+import type { OutboxState } from "../server/outbox";
+import { agentState, createAgentStates, spokenState, type AgentStates } from "./agentState";
+
+const NOW = 1_000_000_000;
+
+const run = (
+  runId: string,
+  threadId = "t-1",
+  agentName = "Nova",
+  agentId = agentName.toLowerCase(),
+): PhoneAgentRun => ({
+  runId,
+  threadId,
+  messageId: "m-1",
+  agentId,
+  agentName,
+  leaseMs: 30_000,
+});
+
+const ended = (runId: string, fields: Partial<NoticeRecord> = {}): NoticeRecord =>
+  noticeRecord({
+    noticeId: `agent-run:w1:${runId}`,
+    changeSeq: 1,
+    workspaceId: "w1",
+    recipientShareId: null,
+    kind: "agent-run",
+    senderKind: "agent",
+    senderLabel: "Ana",
+    title: "Nova replied",
+    body: "",
+    target: { thread: "t-1", run: runId },
+    createdAtMs: NOW,
+    readAtMs: null,
+    dismissedAtMs: null,
+    expiresAtMs: NOW * 2,
+    ...fields,
+  })!;
+
+const question = (messageId: string, threadId = "t-1", workspaceId = "w1") => ({
+  workspaceId,
+  threadId,
+  messageId,
+  askedAtMs: 1,
+});
+
+/** The parts the store reads, each changed by hand. */
+function world() {
+  const listeners = new Set<() => void>();
+  const subscribe = (listener: () => void) => {
+    listeners.add(listener);
+    return () => void listeners.delete(listener);
+  };
+  const publish = () => {
+    for (const listener of [...listeners]) listener();
+  };
+  let runs: readonly PhoneAgentRun[] = [];
+  let list: OpenQuestionList = { ...NO_QUESTIONS, confirmed: true, asOf: 1 };
+  let rows: readonly NoticeRecord[] = [];
+  let answers: OutboxState["records"] = [];
+  let reads = 1;
+  const create = (): AgentStates =>
+    createAgentStates({
+      workspaceId: "w1",
+      scope: { origin: "https://dohc.test", accountId: "ana" },
+      wakes: {
+        wantRuns: () => () => undefined,
+        runs: () => runs,
+        subscribe,
+      },
+      questions: {
+        state: () => list,
+        subscribe,
+        want: () => () => undefined,
+        reread: () => ++reads,
+      },
+      notices: {
+        state: () => ({
+          notices: rows.filter((row) => row.dismissedAtMs === null),
+          agentRuns: [...rows].sort((a, b) => b.createdAtMs - a.createdAtMs),
+          confirmed: true,
+          reads: { problem: null, failures: 0 },
+          marks: { problem: null, failures: 0 },
+        }),
+        subscribe,
+      },
+      outbox: {
+        state: () => ({ status: "ready", records: answers }) as unknown as OutboxState,
+        subscribe,
+      },
+    });
+  const states = create();
+  const changes = vi.fn();
+  states.subscribe(changes);
+  const end = states.start();
+  const leave = states.want();
+  return {
+    states,
+    changes,
+    leave,
+    end,
+    listening: () => listeners.size,
+    publish,
+    says(...threads: string[]) {
+      const state = agentState(states.facts(), threads.length ? threads : ["t-1"]);
+      return state && spokenState(state);
+    },
+    runs(...next: PhoneAgentRun[]) {
+      runs = next;
+      publish();
+    },
+    asks(questions: ReturnType<typeof question>[], fields: Partial<OpenQuestionList> = {}) {
+      list = { ...list, asOf: reads, questions, ...fields };
+      publish();
+    },
+    notices(...next: NoticeRecord[]) {
+      rows = next;
+      publish();
+    },
+    /** This phone's one answer to `messageId`, at a stage of the outbox, or none. */
+    answer(messageId: string, stage: string | null) {
+      this.answers(...(stage === null ? [] : [[messageId, stage] as const]));
+    },
+    /** All the answers the outbox holds, oldest first. */
+    answers(...held: (readonly [messageId: string, stage: string, fields?: object])[]) {
+      answers = held.map(([messageId, stage, fields], index) => ({
+        origin: "https://dohc.test",
+        accountId: "ana",
+        workspaceId: "w1",
+        operationId: `op-${index}`,
+        messageId: `m-answer-${index}`,
+        sequence: index + 1,
+        dependsOn: null,
+        target: { kind: "thread", id: "t-1" },
+        write: {
+          operation: "reply",
+          args: { threadId: "t-1", body: "Yes", resolves: { messageId } },
+        },
+        stage,
+        attempted: true,
+        withheld: false,
+        pendingSinceMs: null,
+        result: null,
+        ...fields,
+      })) as unknown as OutboxState["records"];
+      publish();
+    },
+    /** Another store over the same parts, wanted before it starts, as a screen wants it first. */
+    again() {
+      const next = create();
+      next.want();
+      return {
+        start: () => void next.start(),
+        says(...threads: string[]) {
+          const state = agentState(next.facts(), threads.length ? threads : ["t-1"]);
+          return state && spokenState(state);
+        },
+      };
+    },
+  };
+}
+
+beforeEach(() => void vi.useFakeTimers({ now: NOW }));
+afterEach(() => void vi.useRealTimers());
+
+it("says working, then that it needs you, of the chat's own threads only", () => {
+  const w = world();
+  w.asks([question("q-1", "t-2")]);
+  w.runs(run("r-1", "t-3"));
+  expect(w.says("t-1", "t-2", "t-3")).toBe("Nova is working");
+  expect(w.says("t-1", "t-2")).toBe("Needs you");
+  expect(w.says("t-1")).toBeNull();
+  w.runs(run("r-1", "t-3"), run("r-2", "t-2"));
+  expect(w.says("t-2", "t-3")).toBe("Nova is working");
+  w.runs(run("r-1", "t-3"), run("r-2", "t-2", "Ada"));
+  expect(w.says("t-2", "t-3")).toBe("2 agents working");
+  w.runs();
+  expect(w.says("t-3"), "a run that went says nothing of how").toBeNull();
+});
+
+it("stops a run the moment its Notice comes, whatever becomes of the Notice, and no other", () => {
+  const w = world();
+  w.runs(run("r-1"), run("r-2", "t-2", "Ada"));
+  w.notices(ended("r-1"));
+  expect(w.says("t-1", "t-2")).toBe("Ada is working");
+  w.notices(ended("r-1", { dismissedAtMs: NOW, readAtMs: NOW }));
+  expect(w.says()).toBeNull();
+  // Asked again, a new run works beside the old one's Notice.
+  w.runs(run("r-3"));
+  expect(w.says()).toBe("Nova is working");
+});
+
+it("tells two agents with one name apart, and counts one agent on two computers once", () => {
+  const w = world();
+  w.runs(run("r-1", "t-1", "Nova", "nova"), run("r-2", "t-2", "Nova", "nova-2"));
+  expect(w.says("t-1", "t-2")).toBe("2 agents working");
+  expect(agentState(w.states.facts(), ["t-2"])).toMatchObject({ agentId: "nova-2" });
+  w.runs(run("r-1", "t-1"), run("r-2", "t-2"));
+  expect(w.says("t-1", "t-2")).toBe("Nova is working");
+});
+
+it("knows of an answer sent before any list named its question, and with no screen asking", () => {
+  const w = world();
+  w.leave();
+  w.answer("q-1", "queued");
+  w.answer("q-1", "saved");
+  w.answer("q-1", null);
+  w.states.want();
+  // A read already on its way when the answer was saved.
+  w.asks([question("q-1")], { asOf: 2 });
+  expect(w.says()).toBeNull();
+  w.asks([question("q-1")]);
+  expect(w.says(), "a list from after it").toBe("Needs you");
+});
+
+it("takes this phone's answer off at once, until a list from after it can know", () => {
+  const w = world();
+  w.asks([question("q-1")]);
+  expect(w.says()).toBe("Needs you");
+  w.answer("q-1", "queued");
+  expect(w.says()).toBeNull();
+  w.asks([question("q-1")]);
+  expect(w.says(), "the server hasn't it yet").toBeNull();
+  w.answer("q-1", "saved");
+  expect(w.says()).toBeNull();
+  // Handed over to a read: the list from before it still names the question.
+  w.answer("q-1", null);
+  expect(w.says()).toBeNull();
+  w.asks([question("q-1"), question("q-2")]);
+  expect(w.says(), "asked again, or answered by nobody after all").toBe("Needs you");
+  w.asks([]);
+  expect(w.says()).toBeNull();
+});
+
+it("keeps asking for an answer that wasn't sent, and for another question beside an answered one", () => {
+  const w = world();
+  w.asks([question("q-1")]);
+  w.answer("q-1", "refused");
+  expect(w.says()).toBe("Needs you");
+  w.answer("q-1", "queued");
+  w.asks([question("q-1"), question("q-2")]);
+  expect(w.says()).toBe("Needs you");
+  w.asks([question("q-3", "t-1", "w2")]);
+  expect(w.says(), "another workspace's").toBeNull();
+  w.asks([question("q-2")], { confirmed: false });
+  expect(w.says(), "a failed read's").toBeNull();
+});
+
+it("tells screens only what changes, and nothing while none wants it", () => {
+  const w = world();
+  w.runs(run("r-1"));
+  const facts = w.states.facts();
+  w.changes.mockClear();
+  w.asks([]);
+  w.notices(ended("r-9", { workspaceId: "w2" }));
+  w.publish();
+  expect(w.changes).not.toHaveBeenCalled();
+  expect(w.states.facts()).toBe(facts);
+  w.leave();
+  w.runs(run("r-2", "t-2"));
+  expect(w.changes).not.toHaveBeenCalled();
+});
+
+it("listens only once started, and forgets an answer once a list knows of it", () => {
+  const w = world();
+  w.answer("q-1", "saved");
+  w.answer("q-1", null);
+  w.asks([]);
+  // Asked again under the same ID, as after another answer to it was undone.
+  w.asks([question("q-1")], { asOf: 2 });
+  expect(w.says()).toBe("Needs you");
+  w.leave();
+  expect(w.listening(), "only its outbox").toBe(1);
+  w.end();
+  expect(w.listening()).toBe(0);
+});
+
+it("trusts no list from before it started, as one kept through a workspace switch", () => {
+  const w = world();
+  w.asks([question("q-1")]);
+  expect(w.says()).toBe("Needs you");
+  // Answered, saved and handed over, then this store is made again over the same list.
+  w.end();
+  const again = w.again();
+  expect(again.says()).toBeNull();
+  again.start();
+  expect(again.says(), "the list is still the old one").toBeNull();
+  w.asks([question("q-2", "t-2")]);
+  expect(again.says("t-2")).toBe("Needs you");
+});
+
+it("counts an answer that went through after one that failed", () => {
+  const w = world();
+  w.asks([question("q-1")]);
+  w.answers(["q-1", "refused"]);
+  expect(w.says()).toBe("Needs you");
+  w.answers(["q-1", "refused"], ["q-1", "queued"]);
+  expect(w.says()).toBeNull();
+  w.answers(["q-1", "refused"], ["q-1", "saved"]);
+  expect(w.says()).toBeNull();
+  w.answers(["q-1", "refused"]);
+  expect(w.says(), "until a list from after it").toBeNull();
+  w.asks([]);
+  expect(w.says()).toBeNull();
+});
+
+it("stays quiet through a lost connection for any answer that may have gone, or goes by itself", () => {
+  const w = world();
+  w.asks([question("q-1")]);
+  const quiet = [
+    ["queued", { attempted: false }],
+    ["queued", { attempted: false, held: "offline" }],
+    ["sending", {}],
+    // The server saved it, and its answer was lost.
+    ["sending", { held: "offline" }],
+    ["stalled", { held: "busy" }],
+    ["sending", { withheld: true }],
+  ] as const;
+  for (const [stage, fields] of quiet) {
+    w.answers(["q-1", stage, fields]);
+    // A list read meanwhile may be from before the server had it.
+    w.asks([question("q-1")]);
+    expect(w.says(), `${stage} ${JSON.stringify(fields)}`).toBeNull();
+  }
+  // Never tried, and waiting for the person to send it.
+  const waiting = world();
+  waiting.asks([question("q-1")]);
+  waiting.answers(["q-1", "queued", { attempted: false, withheld: true }]);
+  expect(waiting.says()).toBe("Needs you");
+});

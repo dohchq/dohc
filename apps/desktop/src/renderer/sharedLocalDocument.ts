@@ -19,12 +19,15 @@ export type LocalDocumentSnapshot = {
 
 type WorkspaceTextWriteResult =
   | { status: "written"; contentHash: string }
-  | { status: "conflict"; currentContentHash: string | null; keptInHistory?: true };
+  | { status: "conflict"; currentContentHash: string | null; keptInHistory?: true }
+  | { status: "version-changed" };
 
 export type LocalDocumentWriteResult =
   | { status: "skipped"; body: string; contentHash: string | null }
   | { status: "no-baseline"; body: string }
   | ({ body: string; expectedContentHash: string } & WorkspaceTextWriteResult);
+
+export const VERSION_CHANGED = "The version changed before this was saved.";
 
 const buffers = new Map<string, SharedLocalDocument>();
 
@@ -255,6 +258,10 @@ export class SharedLocalDocument {
         const written = await writer(body, expectedContentHash);
         if (written.status === "conflict") {
           this.markError("The file changed on disk.", written.keptInHistory);
+          return { ...written, body, expectedContentHash };
+        }
+        if (written.status === "version-changed") {
+          this.markError(VERSION_CHANGED);
           return { ...written, body, expectedContentHash };
         }
         // A read that started before this write still carries the old body and

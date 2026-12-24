@@ -365,6 +365,38 @@ async function memberWorkspace() {
     if (published.kind !== "published") throw new Error("Not approved");
     return { prepared, publicationId: published.publicationId };
   };
+  /** The owner gives the list another name, and Ana keeps the same actions on it. */
+  const renameTrips = async () => {
+    const definition = { ...trips, name: "Journeys" };
+    const revision = describeDatasetRevision({
+      definition,
+      revision: 2,
+      schemaSql,
+      operationSource,
+    });
+    const list = { workspaceId: "w", datasetId: trips.datasetId };
+    const { candidateId, checkpointSha256 } = await host.prepareMigration(actor, {
+      workspaceId: "w",
+      expected: host.approvedArtifacts(actor, list).cursor,
+      revision,
+      schemaSql,
+      operationSource,
+      migrationSql: "SELECT 1;",
+    });
+    await host.approveMigration(actor, { ...list, candidateId, checkpointSha256 });
+    host.setDataGrant(actor, {
+      workspaceId: "w",
+      datasetId: trips.datasetId,
+      grantId: "ana-grant",
+      grant: {
+        revision: 2,
+        revisionSha256: revision.revisionSha256,
+        operationIds: [id(5), id(6), id(9), id(10), id(11)],
+        discover: true,
+      },
+    });
+    sources.set("trips/dataset.json", JSON.stringify(definition));
+  };
   const grantBudget = () =>
     host.setDataGrant(actor, {
       workspaceId: "w",
@@ -384,6 +416,7 @@ async function memberWorkspace() {
     workspace,
     propose,
     grantBudget,
+    renameTrips,
     sources,
     operationSource,
     memberCalls,
@@ -402,6 +435,22 @@ async function memberWorkspace() {
     sharedVerifyFrontend,
   };
 }
+
+it("lets an agent update a Personal app after the owner renames its list", async () => {
+  const m = await memberWorkspace();
+  await m.writeApp("trip", { operations: ["read"] });
+  const before = await m.approve("trip");
+  await m.renameTrips();
+  const after = await m.approve("trip");
+  expect(after.prepared.change).toEqual({
+    adds: [expect.stringMatching(/^use the changed rules of /)],
+    drops: [],
+  });
+  expect(after.publicationId).not.toBe(before.publicationId);
+  expect(await m.invoke({ action: "listLocal", appRoot: "trip" })).toMatchObject({
+    publications: [{ publicationId: after.publicationId, active: true }],
+  });
+});
 
 it("lets a member compile, approve, and launch a Personal app that runs a granted action as them", async () => {
   const m = await memberWorkspace();

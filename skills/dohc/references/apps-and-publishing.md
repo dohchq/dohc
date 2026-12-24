@@ -172,19 +172,30 @@ Every app runs in a sandboxed `srcdoc` iframe with an opaque origin (`window.ori
 
 ## Local approval, staging, and launch (`dohc_publish_app`)
 
+A person approves what an app reaches. From MCP or the CLI you can approve an app that stays within its active approval, and open a new app that uses no data. `approve` and `approveStaged` refuse these and change nothing:
+
+- a new app that uses data
+- an app that asks for another list, another action, more fields, or sign-in
+- an app whose approval was removed
+- an app that calls outside services, reads the work summary, or messages an agent
+
+Run `verifyFrontend`, tell the person what the app asks for and that it waits in dohc under **App access**, then stop. Don't retry, and don't look for another way to open it. `checkLocal` later shows whether they approved it. A private Room can still open its own new app over lists its run created.
+
+A list's changed rules don't need the person when the app's actions gained no field. An app on the owner's phone gets updates within the approval by itself, and waits with the rest otherwise.
+
 Pass `{ request: { action, ... } }` to `dohc_publish_app`:
 
 - **App-only local approval**:
-  1. `{ action: "prepareLocal", workspaceId, appRoot }` -> returns `approvalId`, `candidateDigest`. On Main, an app whose bound Collection is not set up yet answers `{ kind: "staged", stage }` instead: it saved a staged review, which `approveStaged` approves as below.
+  1. `{ action: "prepareLocal", workspaceId, appRoot }` -> returns `approvalId`, `candidateDigest`, and, for an app already approved, `change`: what the build adds to its access and drops from it. You can approve it when `change.adds` is empty. On Main, an app whose bound Collection is not set up yet answers `{ kind: "staged", stage }` instead: it saved a staged review. It creates the Collection, so it waits for the person.
   2. `{ action: "approve", workspaceId, approvalId, candidateDigest }` -> returns `publicationId`.
   3. `{ action: "launchLocal", workspaceId, publicationId }` -> returns a local `url` while dohc is open.
 - **Combined app + Collection staging** (creates or migrates bound Collections and approves the local app in one review):
   1. `{ action: "stage", workspaceId, appRoot, migrations?: { "<datasetPath>": "<migration.sql>" } }` -> returns `stage.stageId` and `stage.reviewDigest`. Omit a Collection's entry from `migrations` (or omit `migrations`) for operations-only updates without schema SQL changes.
-  2. `{ action: "approveStaged", workspaceId, stageId, reviewDigest }` -> applies Collection changes and activates the local app.
+  2. `{ action: "approveStaged", workspaceId, stageId, reviewDigest }` -> applies Collection changes and activates the local app. It works from here only when the app stays within its approval, no Collection is created, and none changes what the app reaches; otherwise the person approves the staged review in dohc.
 - **Rolling back a local approval**:
   1. `{ action: "listLocal", workspaceId, appRoot }` -> returns `publications` (active approval) and up to 3 earlier approved versions in `history` (newest first).
   2. `{ action: "reviewReactivation", workspaceId, publicationId }` -> prepares the stored earlier bundle for review (re-binding Collection operations if the Collection changed without removing or changing those operations) and returns `approvalId`, `candidateDigest`. Restoring changes only the approved bundle, not the source files on disk.
-  3. `{ action: "approve", workspaceId, approvalId, candidateDigest }` -> switches this device back to the restored version.
+  3. `{ action: "approve", workspaceId, approvalId, candidateDigest }` -> switches this device back to the restored version. A version that reaches more than the active approval is restored by the person: in dohc, they open the app, choose **App access**, then **Review** beside that version under **Earlier versions**.
 - **Iterating safely on a live app**:
   - Do not use a workspace Version to iterate on an app; non-Main versions run read-only previews and refuse Collection schema or rule changes.
   - For incremental edits, edit the app in place and rely on earlier versions in `listLocal` `history` to roll back if needed.
@@ -224,7 +235,7 @@ A Room agent can only `deploy` what the owner already shares with unchanged acce
 
 "Personal app" means a private local app on work someone else owns: a canvas someone shared with you by name. A named share qualifies until it ends. Copies opened from a share link don't build Personal apps, and neither do shares of a saved version. It does not apply to a workspace you own (`role: "owner"`), even if that workspace is named "Personal".
 
-You can build private Personal apps on this computer. `personalFolder` returns your Personal app folder on this computer. `prepareLocal`, `listLocal`, and `checkLocal` take one of its subfolders as `appRoot`, `verifyFrontend` takes it with `personal: true`, and `approve`, `cancel`, `launchLocal`, and `withdraw` work as they do in a workspace you own. A Personal app stays on this computer, never syncs, and runs only the Collection actions your own access allows.
+You can build private Personal apps on this computer. `personalFolder` returns your Personal app folder on this computer. `prepareLocal`, `listLocal`, and `checkLocal` take one of its subfolders as `appRoot`, `verifyFrontend` takes it with `personal: true`, and `approve`, `cancel`, `launchLocal`, and `withdraw` work as they do in a workspace you own, except that you can still approve what a Personal app asks for. A Personal app stays on this computer, never syncs, and runs only the Collection actions your own access allows.
 
 On a canvas shared with you, name a list the share includes by its `datasetId`, from `dohc_links_work` and the `dohc_collection_access` `describe`, which also lists the actions you can use:
 
@@ -251,7 +262,7 @@ When the person wants the canvas's owner to have the app, send it with `{ action
 Apps reach other devices in three distinct ways:
 
 - **Owner's other desktop**: syncs the workspace's files and approves the app locally (`boundApps` `scope: "local"`).
-- **Owner's phone**: dohc Desktop auto-publishes an `audience: "owner"` version to the server when the workspace is caught up. If someone else can edit the app, or could, it goes to the phone only after the owner approves that exact source on their computer. `app list` only lists `link` publications. For apps bound to a Collection, check `dataset permissions` `boundApps` for `scope: "owner"` and `status: "compatible"` (apps without Collection bindings have no `boundApps` entry, and phone launch checks approval separately). The owner gets every bound operation (`owner`, `helper`, and `link`).
+- **Owner's phone**: dohc Desktop auto-publishes an `audience: "owner"` version to the server when the workspace is caught up. The app must be approved on that computer, and reaches the phone only within that approval. If someone else can edit the app, or could, only the exact approved source goes. `app list` only lists `link` publications. For apps bound to a Collection, check `dataset permissions` `boundApps` for `scope: "owner"` and `status: "compatible"` (apps without Collection bindings have no `boundApps` entry, and phone launch checks approval separately). The owner gets every bound operation (`owner`, `helper`, and `link`).
 - **People you share it with**: publish it on a share link (above), or include it in a canvas you share with someone.
 
 ## Re-approving apps after a standalone Collection migration
@@ -261,4 +272,4 @@ Apps reach other devices in three distinct ways:
    A `"form"` entry is a form published from a List kept on this computer. It follows the List's changes by itself, so there is nothing to re-approve, and it has no `authorityRevision`. An `"incompatible"` form means the change would stop it and is refused when applied: keep what the form uses, or end its link in Settings → Published apps first.
 3. For `"incompatible"` apps, update the app's source or `app.publish.json` to match the changed actions or fields first.
 4. For older apps whose `app.publish.json` still pins `revision` and `revisionSha256`, remove those two fields once.
-5. Re-approve each affected local app with `prepareLocal` + `approve` (or `stage` + `approveStaged`), and each affected share-link app with `prepare` + `approve` using its `shareId` and `grantId`. Re-publishing a share-link app returns a new `appQuery` (`?app=<newPublicationId>`); withdraw the previous `publicationId` explicitly when ready.
+5. Re-approve each affected local app with `prepareLocal` + `approve`. When one of its actions gained a field, the person approves it instead, in dohc under App access. Re-approve each affected share-link app with `prepare` + `approve` using its `shareId` and `grantId`. Re-publishing a share-link app returns a new `appQuery` (`?app=<newPublicationId>`); withdraw the previous `publicationId` explicitly when ready.

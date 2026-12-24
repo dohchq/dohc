@@ -967,6 +967,296 @@ async fn markdown_recovery_does_not_ask_a_reader_that_crashed_twice_again() {
     fixture.close().await;
 }
 
+/// A workspace holding `count` notes sync set aside: each has an edit the
+/// Markdown reader must check before it goes to the note's file. The second
+/// note has two. The note `unsaved` also has an editor's save that came before
+/// its edit. The checks go to one reader, which `reader` starts.
+struct SetAsideNotes {
+    scratch: ScratchDir,
+    service: EngineService,
+    handle: WorkspaceHandle,
+    open: Arc<OpenWorkspace>,
+    resolver: Arc<reader_resolver::ReaderResolver>,
+    keys: Vec<DocKey>,
+}
+
+/// A note with an edit the reader must check, and its text without the edit.
+fn edited_note(index: usize) -> (Ydoc, String) {
+    let source = format!("Source {index}\n");
+    let doc = dohc_engine_collab::ydoc::empty_format_two_note_for_test();
+    doc.rewrite_content_to_markdown_preserving_source(ContentKind::Richdoc, &source)
+        .unwrap();
+    doc.richdoc_append_paragraph("Edit sync set aside");
+    (doc, source)
+}
+
+impl SetAsideNotes {
+    async fn new(
+        count: usize,
+        unsaved: Option<usize>,
+        reader: dohc_engine_reader::Config,
+        scratch: ScratchDir,
+    ) -> Self {
+        let mut store = connected_store(&scratch);
+        let mut keys = Vec::new();
+        for index in 0..count {
+            let key = DocKey::new("w", "main", format!("set-aside-{index}")).unwrap();
+            let path = format!("{}.md", key.object_id);
+            let (doc, source) = edited_note(index);
+            VersionedTextStore::new(&mut store)
+                .write_text(
+                    &WriteText {
+                        workspace_id: "w".into(),
+                        version_id: "main".into(),
+                        object_id: key.object_id.clone(),
+                        path: path.clone(),
+                        text: source.clone(),
+                        moment_id: format!("source-{index}"),
+                        metadata_origin: "test".into(),
+                        metadata_summary: None,
+                        metadata_correlation_id: None,
+                        author_json: None,
+                        now_ms: 2,
+                        request_id: None,
+                    },
+                    &NoFaults,
+                )
+                .unwrap();
+            std::fs::write(scratch.path().join(&path), &source).unwrap();
+            dohc_engine_collab::claim_base(
+                &mut store,
+                &key,
+                ContentKind::Richdoc,
+                &doc.encode_full_state(),
+                &NoFaults,
+                3,
+            )
+            .unwrap();
+            let claim = dohc_engine_collab::read_marker(&store, &key)
+                .unwrap()
+                .unwrap()
+                .lineage_claim_id
+                .unwrap();
+            store
+                .write_with(&NoFaults, |tx| {
+                    tx.execute(
+                        "UPDATE ydoc_docs SET path=?1 WHERE object_id=?2",
+                        [path.as_str(), key.object_id.as_str()],
+                    )
+                    .map_err(StorageError::persist_public)?;
+                    let owed = |operation_id: String, kind, path: &str, retry_inputs| Obligation {
+                        order: 0,
+                        key: key.clone(),
+                        lineage_claim_id: claim.clone(),
+                        operation_id,
+                        kind,
+                        path: path.into(),
+                        retry_inputs,
+                        held_checkpoint_sha256: (kind == Kind::SyncProjection)
+                            .then(|| "0".repeat(64)),
+                        held_head_sha256: Some(hex_sha256(source.as_bytes())),
+                        source_sha256: None,
+                        settled_head_sha256: None,
+                    };
+                    let mut writes = Vec::new();
+                    if unsaved == Some(index) {
+                        writes.push(owed("editor".into(), Kind::Session, &path, json!({})));
+                    }
+                    let edits = if index == 1 {
+                        vec![1, 101]
+                    } else {
+                        vec![index]
+                    };
+                    writes.extend(edits.into_iter().map(|seq| {
+                        // The note has moved since sync set the write aside.
+                        owed(
+                            format!("peer:{seq}"),
+                            Kind::SyncProjection,
+                            "old-name.md",
+                            json!({"originId":"peer","originSeq":seq,
+                                "provisionalAuthor":false,"actorOriginId":null,"attribution":null}),
+                        )
+                    }));
+                    for write in writes {
+                        dohc_engine_collab::markdown_write_obligations::record_in(tx, &write, 4)
+                            .map_err(|error| {
+                                StorageError::persist_public(
+                                    rusqlite::Error::ToSqlConversionFailure(Box::new(error)),
+                                )
+                            })?;
+                    }
+                    Ok::<_, StorageError>(())
+                })
+                .unwrap();
+            keys.push(key);
+        }
+        drop(store);
+        let service = EngineService::new();
+        let opened = service
+            .workspace_open(
+                &RequestContext::unbounded(),
+                json!({"rootDir":scratch.path(),"workspaceId":"w","captureMode":"none"}),
+            )
+            .await
+            .unwrap();
+        let handle: WorkspaceHandle = serde_json::from_value(opened["workspace"].clone()).unwrap();
+        let open = service.open(Some(&handle)).unwrap();
+        // The tests run recovery themselves.
+        open.shutdown_capture().await;
+        let resolver = Arc::new(reader_resolver::ReaderResolver::new(Arc::new(
+            dohc_engine_reader::Reader::new(Some(reader)),
+        )));
+        open.actor
+            .configure_reader_resolver(resolver.clone())
+            .await
+            .unwrap();
+        Self {
+            scratch,
+            service,
+            handle,
+            open,
+            resolver,
+            keys,
+        }
+    }
+
+    fn recover(
+        &self,
+    ) -> (
+        CancellationToken,
+        UnboundedReceiver<Vec<DocKey>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let cancel = CancellationToken::new();
+        let (send, passes) = tokio::sync::mpsc::unbounded_channel();
+        let task = tokio::spawn(run(
+            Arc::downgrade(&self.open),
+            self.handle.clone(),
+            self.service.sessions.clone(),
+            self.service.leases.scoped(&self.open.root),
+            self.service.self_writes.scoped(&self.open.root),
+            self.service.events.clone(),
+            cancel.clone(),
+            Some(send),
+        ));
+        self.open.actor.markdown_recovery_wake().notify_one();
+        (cancel, passes, task)
+    }
+
+    async fn waiting(&self) -> Vec<DocKey> {
+        self.open
+            .actor
+            .markdown_recovery_candidates("w".into())
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| row.obligation.key)
+            .collect()
+    }
+
+    /// Wait until recovery, woken by nothing here, leaves only `keys` waiting.
+    async fn wait_until_waiting(&self, keys: &[DocKey]) {
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            while self.waiting().await != keys {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("recovery tries a set-aside note again by itself");
+    }
+
+    fn head(&self, key: &DocKey) -> String {
+        let db = engine_db_path(&self.scratch).unwrap();
+        EngineStore::open_read_only(&db)
+            .unwrap()
+            .read_with(|conn| {
+                conn.query_row(
+                    "SELECT b.text FROM snapshots s JOIN blobs b ON b.sha256=s.blob_sha256 \
+                     WHERE s.object_id=?1",
+                    [&key.object_id],
+                    |row| row.get(0),
+                )
+            })
+            .unwrap()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn set_aside_notes_leave_room_for_other_note_checks() {
+    let scratch = ScratchDir::new().unwrap();
+    let reader = witness_reader(&scratch, "startup-hang");
+    // One more than the checks every open home shares.
+    let notes = SetAsideNotes::new(17, None, reader, scratch).await;
+    let (cancel, mut passes, task) = notes.recover();
+    assert_eq!(next_pass(&mut passes).await, notes.keys[..1]);
+    let notices = notes
+        .service
+        .sync_refusal_notices(
+            &RequestContext::unbounded(),
+            Some(notes.handle.clone()),
+            json!({"workspaceId":"w"}),
+        )
+        .await
+        .unwrap();
+    let named: Vec<_> = notices["notices"].as_array().unwrap().iter().collect();
+    assert_eq!(named.len(), notes.keys.len());
+    for notice in named {
+        let (path, id) = (&notice["document"]["path"], &notice["document"]["objectId"]);
+        assert_eq!(*path, format!("{}.md", id.as_str().unwrap()));
+    }
+    let (doc, _) = edited_note(99);
+    let open_note = DocKey::new("w", "main", "open-note").unwrap();
+    assert!(matches!(
+        notes
+            .resolver
+            .check_witness(&doc, &open_note, "open-note.md"),
+        Err(dohc_engine_collab::CollabError::MarkdownWitnessCheckPending { .. })
+    ));
+    cancel.cancel();
+    task.await.unwrap();
+    notes
+        .service
+        .workspace_close(Some(notes.handle.clone()))
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn set_aside_notes_are_written_once_the_reader_works_and_they_are_closed() {
+    let scratch = ScratchDir::new().unwrap();
+    // The reader crashes on every check at first, so each of them ends without
+    // an answer and only a later try by recovery itself can write the note.
+    let works_at = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+    let works_at_ms = works_at
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    let reader = witness_reader(&scratch, &format!("witness-crash-until-{works_at_ms}"));
+    let notes = SetAsideNotes::new(3, Some(2), reader, scratch).await;
+    let open_note = notes.keys[0].clone();
+    let lease = notes.service.leases.scoped(&notes.open.root);
+    let lease = lease.acquire(&open_note).unwrap();
+    let (cancel, _passes, task) = notes.recover();
+    notes
+        .wait_until_waiting(std::slice::from_ref(&open_note))
+        .await;
+    assert!(std::time::SystemTime::now() >= works_at);
+    assert_eq!(notes.head(&open_note), edited_note(0).1);
+    drop(lease);
+    notes.wait_until_waiting(&[]).await;
+    for (index, key) in notes.keys.iter().enumerate() {
+        let edited = edited_note(index).0.project(ContentKind::Richdoc).unwrap();
+        assert_eq!(notes.head(key), edited.content);
+    }
+    cancel.cancel();
+    task.await.unwrap();
+    notes
+        .service
+        .workspace_close(Some(notes.handle.clone()))
+        .await
+        .unwrap();
+}
+
 pub(crate) fn witness_reader(scratch: &ScratchDir, mode: &str) -> dohc_engine_reader::Config {
     let node = std::env::var_os("DOHC_READER_TEST_NODE").unwrap_or_else(|| "node".into());
     let output = std::process::Command::new(node).args(["-p", "JSON.stringify({path:process.execPath,version:process.versions.node,platform:process.platform,arch:process.arch,unicode:process.versions.unicode,icu:process.versions.icu})"]).output().unwrap();

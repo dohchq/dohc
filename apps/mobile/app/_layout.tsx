@@ -1,5 +1,6 @@
 import { accountWords } from "@dohc/interface-words/account";
 import { appWords } from "@dohc/interface-words/apps";
+import { confirmWords } from "@dohc/interface-words/confirmations";
 import { chatWords, noticesWords } from "@dohc/interface-words/notices";
 import { sharingWords } from "@dohc/interface-words/sharing";
 import { canvasWords, workspaceWords } from "@dohc/interface-words/workspace";
@@ -24,7 +25,7 @@ import {
   useAccount,
   useAccountStores,
 } from "../src/account/AccountProvider";
-import { useSheetOpen } from "../src/captureLink";
+import { captureShown, launchesCapture, useSheetOpen } from "../src/captureLink";
 import { demoMode } from "../src/demo";
 import { WorkspacesProvider } from "../src/chats/Workspaces";
 import { FeedNotice } from "../src/workspace/FeedNotice";
@@ -241,6 +242,7 @@ export default function RootLayout() {
           <Stack.Screen name="room" options={{ title: canvasWords.room }} />
           <Stack.Screen name="chats" options={{ headerShown: false }} />
           <Stack.Screen name="notices" options={utility} />
+          <Stack.Screen name="needs-you" options={utility} />
           <Stack.Screen name="home" options={utility} />
           <Stack.Screen name="sharing" options={utility} />
           <Stack.Screen name="received" options={utility} />
@@ -299,12 +301,31 @@ export default function RootLayout() {
             options={{ title: accountWords.agents, headerShadowVisible: false }}
           />
           <Stack.Screen name="search" options={{ title: workspaceWords.search }} />
+          <Stack.Screen
+            name="deleted-files"
+            options={{ ...utility, title: confirmWords.recentlyDeleted }}
+          />
           <Stack.Screen name="outbox" options={{ title: chatWords.messagesOnPhone }} />
           <Stack.Screen name="app-review" options={{ title: appWords.review }} />
           {/* A record's field, changed in a sheet with Cancel and Save in its header. */}
           <Stack.Screen name="collection-field" options={{ presentation: "modal" }} />
           {/* What the app icon's shortcut opens, in a sheet with Cancel and Add in its own bar. */}
-          <Stack.Screen name="capture" options={{ presentation: "modal", headerShown: false }} />
+          <Stack.Screen
+            name="capture"
+            options={() => ({
+              presentation: "modal",
+              headerShown: false,
+              // As the first thing on screen it has nothing to slide over. It still slides away.
+              animation: launchesCapture() ? "none" : "default",
+            })}
+            listeners={({ navigation }) => ({
+              transitionEnd: () => {
+                if (!launchesCapture()) return;
+                captureShown();
+                navigation.setOptions({ animation: "default" });
+              },
+            })}
+          />
           {/* The app runs under its own name, without the swipe back that the app's own swipes would meet. */}
           <Stack.Screen name="app-run" options={{ gestureEnabled: false }} />
           <Stack.Screen name="sketch" options={{ gestureEnabled: false }} />

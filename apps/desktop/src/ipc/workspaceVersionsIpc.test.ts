@@ -169,7 +169,8 @@ function harness(onRefusalsChanged?: Dependencies["onRefusalsChanged"]) {
   });
   const versions = createWorkspaceVersionActions({
     requireEngineCapture,
-    versionRound: () => Promise.reject(new Error("A window's change runs no version round.")),
+    // The other windows, which these tests don't open, would save here.
+    versionRound: (_workspaceId, change) => change(),
     notifyRenderer,
     refreshPendingShare: () => {
       steps.push("refresh");
@@ -204,6 +205,7 @@ function harness(onRefusalsChanged?: Dependencies["onRefusalsChanged"]) {
       }),
       onRefusalsChanged,
       activity: { queueCloudSync },
+      windowOf: () => 1,
       versions,
     }),
   );

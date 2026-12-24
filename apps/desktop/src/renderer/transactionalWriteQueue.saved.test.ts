@@ -15,7 +15,10 @@ import {
   valuesOf,
   windowOn,
   type Computer,
+  type Sent,
 } from "../testing/listWindow";
+import { makerOf } from "./canvas/ownWrites";
+import type { SeenWidget } from "./canvas/seen";
 import {
   holdsTable,
   resetWriteQueuesForTests,
@@ -52,6 +55,26 @@ describe("a change is on this computer before it leaves", () => {
     await vi.waitFor(() => expect(pc.disk.size).toBe(0));
     expect(queue.size).toBe(0);
     expect(tableChangesAtRisk()).toEqual([]);
+  });
+
+  it("goes out as its own widget's, and one from before a restart as no widget's", async () => {
+    const pc = computer(),
+      [one, other] = [{}, {}] as SeenWidget[];
+    const { queue, page, sent, close } = windowOn(pc, { widget: one! } as Partial<WriteQueueHost>);
+    queue.enqueue(create("Lisbon"), page);
+    const newer = windowOn(pc, { widget: other! } as Partial<WriteQueueHost>);
+    close();
+    await vi.waitFor(() => expect(newer.sent.length + sent.length).toBe(1));
+    const [{ request, answer }] = [...sent, ...newer.sent] as [Sent];
+    expect(makerOf(request, other!)).toBe(one);
+    answer.reject(new TypeError("fetch failed"));
+    await vi.waitFor(() => expect(seen(queue)).toEqual([["unconfirmed", "Lisbon"]]));
+    kill(pc);
+    const again = windowOn(pc, { widget: other! } as Partial<WriteQueueHost>);
+    const [item] = again.queue.attention();
+    if (item?.kind === "unconfirmed") again.queue.retry(item.write.id);
+    await vi.waitFor(() => expect(again.sent).toHaveLength(1));
+    expect(makerOf(again.sent[0]!.request, other!)).toBeNull();
   });
 
   it.each([

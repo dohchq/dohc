@@ -100,6 +100,17 @@ it.each(["../outside.md", ".dohc/secret.md"])(
   },
 );
 
+it("refuses a copy that files.toml leaves out under another spelling", async () => {
+  const f = await fixture();
+  f.engine.policy = {
+    ...f.engine.policy,
+    filesPolicy: [{ path: "SOURCE *", tracked: false }],
+    ignoresCase: true,
+  };
+  await expect(f.run()).rejects.toThrow("History cannot record the copy at this path.");
+  expect(f.events).toEqual(["settle"]);
+});
+
 it.each(["placed", "pending-placement", "not-committed"] as const)(
   "reconciles a lost reply before retrying Duplicate, state=%s",
   async (state) => {

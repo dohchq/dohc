@@ -6,6 +6,7 @@ use dohc_engine_collab::markdown_write_obligations::{Kind, Obligation};
 use dohc_engine_protocol::wire::WorkspaceHandle;
 use dohc_engine_runtime::{CancellationToken, NoFaults, RuntimeError};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 /// How long recovery waits before asking again after a reader failure that
@@ -15,6 +16,22 @@ use std::sync::{Arc, Mutex, Weak};
 const READER_RETRY_BACKOFF: std::time::Duration = std::time::Duration::from_secs(4);
 #[cfg(test)]
 const READER_RETRY_BACKOFF: std::time::Duration = std::time::Duration::ZERO;
+
+/// How long recovery waits before it asks the reader again about a note sync
+/// set aside, after `failures` earlier waits. A note that is open waits as
+/// long as after a first failure, however often it is found open.
+fn set_aside_backoff(failures: usize) -> std::time::Duration {
+    #[cfg(not(test))]
+    const WAITS: [std::time::Duration; 4] = [
+        std::time::Duration::from_secs(60),
+        std::time::Duration::from_secs(5 * 60),
+        std::time::Duration::from_secs(30 * 60),
+        std::time::Duration::from_secs(60 * 60),
+    ];
+    #[cfg(test)]
+    const WAITS: [std::time::Duration; 1] = [std::time::Duration::from_millis(50)];
+    WAITS[failures.min(WAITS.len() - 1)]
+}
 
 pub(super) struct MarkdownRecovery {
     cancel: CancellationToken,
@@ -83,6 +100,12 @@ async fn run(
     let mut attempted = HashMap::<i64, String>::new();
     // Attempts the reader answered retryable whose backoff has passed.
     let retries_due = Arc::new(Mutex::new(Vec::<(i64, String)>::new()));
+    // How often the reader failed each note's write sync set aside, as that
+    // write is now. A note's writes are tried in order, so one count serves all.
+    let mut set_aside_failures = HashMap::<Document, (String, usize)>::new();
+    // The home asks for one check of a set-aside write at a time. Every home's
+    // checks share a few places, which open notes and syncs need too.
+    let checking = Arc::new(AtomicBool::new(false));
     // A workspace that opens with nothing held has nothing to announce.
     let mut reported_holds = Vec::new();
     loop {
@@ -127,14 +150,34 @@ async fn run(
         }
         let present: HashSet<_> = candidates.iter().map(|row| row.obligation.order).collect();
         attempted.retain(|order, _| present.contains(order));
+        let documents: HashSet<_> = candidates
+            .iter()
+            .map(|row| document_of(&row.obligation))
+            .collect();
+        set_aside_failures.retain(|document, _| documents.contains(document));
+        // A save another computer's live note replaces is never tried here, and
+        // no other write waits behind it. Behind any other, a note's do.
+        let not_ours = |owed: &Obligation| {
+            owed.is_reopen_save() && (!open.is_local_owner() || open.projects_collections())
+        };
+        let mut waiting = HashSet::new();
         if candidates.iter().all(|candidate| {
-            attempted.get(&candidate.obligation.order)
-                == Some(&candidate_fingerprint(
-                    candidate,
-                    &sessions,
-                    &handle,
-                    open.actor.markdown_recovery_epoch(),
-                ))
+            let owed = &candidate.obligation;
+            let document = document_of(owed);
+            if waiting.contains(&document) && !candidate.resolved {
+                return true;
+            }
+            if !not_ours(owed) {
+                waiting.insert(document);
+            }
+            (owed.kind == Kind::SyncProjection && checking.load(Ordering::Acquire))
+                || attempted.get(&owed.order)
+                    == Some(&candidate_fingerprint(
+                        candidate,
+                        &sessions,
+                        &handle,
+                        open.actor.markdown_recovery_epoch(),
+                    ))
         }) {
             #[cfg(test)]
             if let Some(passes) = &passes {
@@ -154,7 +197,7 @@ async fn run(
             Ok(now) => now,
             Err(_) => continue,
         };
-        let candidates = match open
+        let mut candidates = match open
             .actor
             .markdown_recovery_candidates(open.workspace_id.clone())
             .await
@@ -165,10 +208,28 @@ async fn run(
                 continue;
             }
         };
+        // Set-aside writes take turns, so one the reader keeps failing cannot
+        // keep the check from the others. A note's writes keep their order.
+        candidates.sort_by_key(|candidate| {
+            let owed = &candidate.obligation;
+            let failures = set_aside_failures
+                .get(&document_of(owed))
+                .map_or(0, |row| row.1);
+            (
+                matches!(owed.kind, Kind::CollectionAdoption | Kind::RelationCleanup),
+                failures,
+            )
+        });
         #[cfg(test)]
         let mut pass_attempts = Vec::new();
         let mut blocked = HashSet::new();
         let mut reader_retries = Vec::new();
+        let mut set_aside = Vec::new();
+        let set_aside_documents: HashSet<_> = candidates
+            .iter()
+            .filter(|row| row.obligation.kind == Kind::SyncProjection)
+            .map(|row| document_of(&row.obligation))
+            .collect();
         for candidate in &candidates {
             if cancel.is_cancelled() {
                 return;
@@ -180,7 +241,7 @@ async fn run(
                 open.actor.markdown_recovery_epoch(),
             );
             let owed = candidate.obligation.clone();
-            if owed.is_reopen_save() && (!open.is_local_owner() || open.projects_collections()) {
+            if not_ours(&owed) {
                 attempted.insert(owed.order, fingerprint);
                 continue;
             }
@@ -190,9 +251,9 @@ async fn run(
                 }
                 continue;
             }
-            let document = (owed.key.version_id.clone(), owed.key.object_id.clone());
+            let document = document_of(&owed);
+            // Not tried, so it is still due once the write before it is done.
             if blocked.contains(&document) {
-                attempted.insert(owed.order, fingerprint);
                 continue;
             }
             let active = sessions
@@ -214,6 +275,11 @@ async fn run(
                 })
                 .pop();
             if attempted.get(&owed.order) == Some(&fingerprint) {
+                blocked.insert(document);
+                continue;
+            }
+            // The running check's end wakes recovery for the next write.
+            if owed.kind == Kind::SyncProjection && checking.load(Ordering::Acquire) {
                 blocked.insert(document);
                 continue;
             }
@@ -333,6 +399,50 @@ async fn run(
                     )
                     .await
             };
+            // A check a set-aside write waits for ends without the gates this
+            // pass holds. One the reader could not finish is asked for again
+            // later, as is a write whose note is open.
+            if owed.kind == Kind::SyncProjection {
+                if let Some(check) = dohc_engine_runtime::pending_reader_preparation(&outcome) {
+                    checking.store(true, Ordering::Release);
+                    let (checking, due, wake, cancel) = (
+                        checking.clone(),
+                        retries_due.clone(),
+                        wake.clone(),
+                        cancel.clone(),
+                    );
+                    tokio::spawn(async move {
+                        tokio::select! { biased;
+                            () = cancel.cancelled() => return,
+                            () = check.resolve() => {}
+                        }
+                        lock(&due).push((owed.order, fingerprint));
+                        checking.store(false, Ordering::Release);
+                        wake.notify_one();
+                    });
+                    blocked.insert(document);
+                    continue;
+                }
+                if matches!(outcome, Ok(false)) {
+                    set_aside.push((set_aside_backoff(0), (owed.order, fingerprint)));
+                    blocked.insert(document);
+                    continue;
+                }
+            }
+            // An earlier save of the note is asked again too, or the write
+            // behind it would never get its turn.
+            if set_aside_documents.contains(&document)
+                && matches!(&outcome, Err(error) if super::error::reader_unavailable(error))
+            {
+                let (failed, failures) = set_aside_failures.entry(document.clone()).or_default();
+                if *failed != fingerprint {
+                    (*failed, *failures) = (fingerprint.clone(), 0);
+                }
+                set_aside.push((set_aside_backoff(*failures), (owed.order, fingerprint)));
+                *failures += 1;
+                blocked.insert(document);
+                continue;
+            }
             match outcome {
                 Ok(true) => {
                     if owed.is_reopen_save() {
@@ -397,11 +507,30 @@ async fn run(
                 }
             });
         }
+        for (backoff, retry) in set_aside {
+            let (due, wake, cancel) = (retries_due.clone(), wake.clone(), cancel.clone());
+            tokio::spawn(async move {
+                tokio::select! { biased;
+                    () = cancel.cancelled() => {}
+                    () = tokio::time::sleep(backoff) => {
+                        lock(&due).push(retry);
+                        wake.notify_one();
+                    }
+                }
+            });
+        }
         #[cfg(test)]
         if let Some(passes) = &passes {
             let _ = passes.send(pass_attempts);
         }
     }
+}
+
+/// The version and object of the note a write is owed on.
+type Document = (String, String);
+
+fn document_of(owed: &Obligation) -> Document {
+    (owed.key.version_id.clone(), owed.key.object_id.clone())
 }
 
 fn candidate_fingerprint(

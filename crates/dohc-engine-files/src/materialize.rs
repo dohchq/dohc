@@ -136,8 +136,8 @@ use crate::policy::{
 };
 use dohc_engine_storage::{
     Displacement, DisplacementResolution, DisplacementSpec, DisplacementState, EngineStore,
-    FaultInjector, FaultPoint, JobStatus, MaterializationJob, MaterializationOperation, Preimage,
-    StorageError, hex_sha256,
+    FaultInjector, FaultPoint, JobStatus, MAX_ORDINARY_FILE_BYTES, MaterializationJob,
+    MaterializationOperation, Preimage, StorageError, hex_sha256,
 };
 use std::ffi::OsStr;
 use std::io::{ErrorKind, Read};
@@ -2316,21 +2316,18 @@ fn materialize_cross_volume(
     {
         dirs.insert(dir.to_owned());
     }
-    let recorded_preimage = match &job.preimage {
-        Preimage::Present(expected) => {
-            expected == &hex_sha256(b"") || store.holds_whole_content(expected)?
-        }
-        Preimage::Absent => true,
-    };
     let replaced = retry_while_locked(
         target,
         target,
         options.backoff,
         MAX_REPLACE_ATTEMPTS,
         || {
-            if !recorded_preimage
-                || !preimage_matches(&job.preimage, &read_current_no_follow(target)?)
-            {
+            if !may_replace(
+                target,
+                &job.preimage,
+                read_current_no_follow,
+                |sha256, is_large| Ok(store.holds_whole_content(sha256, is_large)?),
+            )? {
                 return Ok(Attempt::Done(false));
             }
             let result = match tmp {
@@ -2362,6 +2359,59 @@ fn materialize_cross_volume(
     }
     store.mark_materialization_complete(&job.job_id, options.now_ms)?;
     Ok(JobOutcome::Completed)
+}
+
+/// What tells the file at a path from another one saved there, without reading
+/// it. Holding the file open keeps its identity from being used again.
+fn seen_at(
+    target: &Path,
+) -> Result<Option<(same_file::Handle, u64, std::time::SystemTime)>, MaterializeError> {
+    let Ok(file) = open_current_no_follow(target)? else {
+        return Ok(None);
+    };
+    let seen = || {
+        let metadata = file.metadata()?;
+        let (length, time) = (metadata.len(), metadata.modified()?);
+        Ok::<_, std::io::Error>((same_file::Handle::from_file(file)?, length, time))
+    };
+    seen()
+        .map(Some)
+        .map_err(|err| terminal_lock_classification(err, target))
+}
+
+/// Whether the file at `target` is still the one `preimage` names, and History
+/// has it. `is_held` says the latter, given the hash and whether it is large.
+fn may_replace(
+    target: &Path,
+    preimage: &Preimage,
+    mut read: impl FnMut(&Path) -> Result<CurrentTarget, MaterializeError>,
+    is_held: impl FnOnce(&str, bool) -> Result<bool, MaterializeError>,
+) -> Result<bool, MaterializeError> {
+    let current = read(target)?;
+    if !preimage_matches(preimage, &current) {
+        return Ok(false);
+    }
+    let (Preimage::Present(expected), CurrentTarget::Present(bytes)) = (preimage, &current) else {
+        return Ok(true);
+    };
+    if bytes.is_empty() {
+        return Ok(true);
+    }
+    let is_large = bytes.len() > MAX_ORDINARY_FILE_BYTES;
+    // Not in memory beside the copy History reads.
+    drop(current);
+    if !is_held(expected, is_large)? {
+        return Ok(false);
+    }
+    if !is_large {
+        return Ok(true);
+    }
+    // Reading a large copy back takes long enough for another save, and so does
+    // reading the file here again.
+    let Some(seen) = seen_at(target)? else {
+        return Ok(false);
+    };
+    Ok(preimage_matches(preimage, &read(target)?) && Some(seen) == seen_at(target)?)
 }
 
 /// A staged file whose row is not yet resolved, with what its row expects.
@@ -3199,7 +3249,8 @@ fn inspect_displaced(
     let known = if bytes.is_empty() {
         expected == hex_sha256(b"")
     } else {
-        expected_bytes && store.holds_whole_content(&sha256)?
+        expected_bytes
+            && store.holds_whole_content(&sha256, bytes.len() > MAX_ORDINARY_FILE_BYTES)?
     };
     if known {
         Ok(Inspected::Known {
@@ -4724,6 +4775,17 @@ enum CurrentTarget {
 }
 
 fn read_current_no_follow(target: &Path) -> Result<CurrentTarget, MaterializeError> {
+    match open_current_no_follow(target)? {
+        Ok(file) => read_current_file(file, target),
+        Err(current) => Ok(current),
+    }
+}
+
+/// Open a target as [`read_current_no_follow`] reads it, or say what is there
+/// instead. A pipe opens at once and is no file to its readers.
+fn open_current_no_follow(
+    target: &Path,
+) -> Result<Result<std::fs::File, CurrentTarget>, MaterializeError> {
     #[cfg(unix)]
     let file = {
         use rustix::fs::{Mode, OFlags};
@@ -4740,7 +4802,8 @@ fn read_current_no_follow(target: &Path) -> Result<CurrentTarget, MaterializeErr
                     target.as_os_str(),
                     target,
                     err,
-                );
+                )
+                .map(Err);
             }
         }
     };
@@ -4756,7 +4819,7 @@ fn read_current_no_follow(target: &Path) -> Result<CurrentTarget, MaterializeErr
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
         match options.open(target) {
             Ok(file) => file,
-            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(CurrentTarget::Absent),
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(Err(CurrentTarget::Absent)),
             // A handle held without read sharing fails the preimage read
             // before the replace loop can classify it. Name the lock here
             // too: the job stays pending either way, and callers key
@@ -4768,11 +4831,11 @@ fn read_current_no_follow(target: &Path) -> Result<CurrentTarget, MaterializeErr
     #[cfg(not(any(unix, windows)))]
     let file = match std::fs::File::open(target) {
         Ok(file) => file,
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(CurrentTarget::Absent),
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(Err(CurrentTarget::Absent)),
         Err(err) => return Err(MaterializeError::io(target, &err)),
     };
 
-    read_current_file(file, target)
+    Ok(Ok(file))
 }
 
 fn read_current_file(

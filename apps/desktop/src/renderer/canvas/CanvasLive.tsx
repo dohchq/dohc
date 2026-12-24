@@ -22,7 +22,8 @@ import { LazyOwnerAppReviewDialog } from "./lazyModals";
 import { useReviewStatus } from "./useReviewStatus";
 import { useRoomAgentId } from "./CanvasRoom";
 import type { DateChoice } from "../collections/calendarDateChoice";
-import { savedView, tableView } from "./canvasPlacement";
+import { isMain } from "../../canvasLayout";
+import { appVersion, savedView, tableView } from "./canvasPlacement";
 import { WidgetMenuItems } from "./WidgetSettings";
 import type { CollectionTableView } from "../collectionTableViews";
 import type { CanvasContext, Placement } from "./types";
@@ -138,12 +139,14 @@ function appUses(lists: readonly AppDatasetCapability[]) {
 function OpenApp({
   ctx,
   appRoot,
+  versionId,
   title,
   details,
   opened,
 }: {
   ctx: CanvasContext;
   appRoot: string;
+  versionId?: string;
   title: string;
   details: () => void;
   opened: () => void;
@@ -161,6 +164,8 @@ function OpenApp({
     retry,
   } = useWorkspaceQuery(useWorkspaceSession(), {
     key: appRoot,
+    // Only Main's app opens from its widget. Another version's preview goes through App access.
+    manual: !isMain(versionId),
     load: async (signal) => {
       const result = await inspectApp(workspaceId, appRoot, () => !signal.aborted);
       if (!result) return null;
@@ -331,13 +336,14 @@ function CanvasApp({
   ctx,
   placement,
   appRoot,
+  versionId,
   openingApp,
   openRequest,
   cancelAppOpen,
   focused,
   visible,
   onTitle,
-}: LiveProps & { appRoot: string }) {
+}: LiveProps & { appRoot: string; versionId?: string }) {
   const { workspaceId, report } = ctx;
   const [review, setReview] = useState(false);
   function showReview() {
@@ -364,7 +370,7 @@ function CanvasApp({
   const view = useAppView({
     workspaceId,
     appRoot,
-    versionId: "main",
+    versionId: versionId ?? "main",
     canvasPlacementId: placement.id,
     agentId: roomAgentId,
     enabled: true,
@@ -399,12 +405,13 @@ function CanvasApp({
       return;
     }
     if (view.state.status === "temporary") openingApp.consume(view.openSession);
-    else if (view.state.status === "unapproved" && !view.state.ended)
+    else if (view.state.status === "unapproved" && !view.state.ended && isMain(versionId))
       openingApp.consume((current) => openStandaloneApp(workspaceId, appRoot, current));
     else openingApp.consume();
   }, [
     openingApp,
     appRoot,
+    versionId,
     visible,
     review,
     workspaceId,
@@ -426,6 +433,7 @@ function CanvasApp({
     workspaceId,
     appRoot,
     visible && !review && !liveReload && !temporary && view.state.status === "open",
+    versionId,
   );
   const canLiveReload = view.state.status === "open" && view.state.liveReload;
   const canVisitors = view.state.status === "open" && view.state.visitors;
@@ -538,6 +546,7 @@ function CanvasApp({
           <OpenApp
             ctx={ctx}
             appRoot={appRoot}
+            versionId={versionId}
             title={title}
             details={showReview}
             opened={() => changed((count) => count + 1)}
@@ -554,8 +563,10 @@ function CanvasApp({
       {review &&
         createPortal(
           <LazyOwnerAppReviewDialog
+            // A review belongs to one version's app. Another version starts over, and this one's is cancelled.
             workspaceId={workspaceId}
             appRoot={appRoot}
+            version={appVersion(versionId, ctx.openVersion)}
             title={title}
             reportError={report}
             onLocalChange={() => changed((count) => count + 1)}
@@ -578,6 +589,7 @@ const sameLive = (a: LiveProps, b: LiveProps) => {
   if (x?.kind === "app" && y?.kind === "app")
     return (
       x.path === y.path &&
+      x.versionId === y.versionId &&
       a.openingApp === b.openingApp &&
       a.openRequest === b.openRequest &&
       a.cancelAppOpen === b.cancelAppOpen &&
@@ -596,6 +608,7 @@ const sameLive = (a: LiveProps, b: LiveProps) => {
         "open",
         "openSettings",
         "openChat",
+        "openVersion",
       ])
     );
   if (x?.kind === "table" && y?.kind === "table")
@@ -643,7 +656,15 @@ export const CanvasLive = memo(function CanvasLive(props: LiveProps) {
   const openSettings = ctx.openSettings;
   const onOpenScheduleSettings = useCallback(() => openSettings("automations"), [openSettings]);
   if (source?.kind === "app")
-    return <CanvasApp key={placement.id} {...props} appRoot={source.path} />;
+    return (
+      // Another version's copy starts over, so no open, review or approval carries across.
+      <CanvasApp
+        key={JSON.stringify([placement.id, source.versionId])}
+        {...props}
+        appRoot={source.path}
+        versionId={source.versionId}
+      />
+    );
   if (source?.kind !== "table") return null;
   return (
     <div className="cv-live cv-live-table">

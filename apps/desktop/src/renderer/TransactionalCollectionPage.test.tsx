@@ -770,6 +770,24 @@ describe("a Data Collection's record panel and forms", () => {
 });
 
 describe("a Data Collection's reads", () => {
+  it("says why storage keeps the Collection closed, and reads again on Try again", async () => {
+    const words = "There isn't enough storage to open this Collection.";
+    let full = true;
+    setup({
+      invoke: async () => {
+        if (full)
+          throw new Error(
+            `Error invoking remote method 'desktop:dataset': DatasetStorageFullError [dataset_storage_full]: ${words}`,
+          );
+        return { result: page() };
+      },
+    });
+    await screen.findByText(words);
+    full = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await screen.findByText("Alice");
+  });
+
   it("reports malformed pages through Notices without rendering unapproved data", async () => {
     const { onError } = setup({
       invoke: async () => ({

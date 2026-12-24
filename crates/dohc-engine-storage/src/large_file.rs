@@ -21,6 +21,9 @@ use std::io::{Read, Write};
 /// same size, so a part can be sent as it is stored.
 pub const FILE_PART_BYTES: usize = 1024 * 1024;
 
+/// The size up to which every file is recorded. A longer one is a large file.
+pub const MAX_ORDINARY_FILE_BYTES: usize = 10 * 1024 * 1024;
+
 /// The tables a store has once large files are enabled.
 pub(crate) const LARGE_FILE_TABLES: &[&str] = &[
     "file_parts",
@@ -218,6 +221,23 @@ pub fn is_stored_in_parts(conn: &Connection, sha256: &str) -> Result<bool, Stora
     .map_err(StorageError::corrupt)
 }
 
+/// Whether the content stored under `sha256` is in parts, or longer than
+/// [`MAX_ORDINARY_FILE_BYTES`].
+pub fn is_large_content(conn: &Connection, sha256: &str) -> Result<bool, StorageError> {
+    let over_the_cap: bool = conn
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM binary_blobs WHERE sha256 = ?1 AND byte_length > ?2)",
+        )
+        .and_then(|mut select| {
+            select.query_row(
+                rusqlite::params![sha256, MAX_ORDINARY_FILE_BYTES as i64],
+                |row| row.get(0),
+            )
+        })
+        .map_err(StorageError::corrupt)?;
+    Ok(over_the_cap || is_stored_in_parts(conn, sha256)?)
+}
+
 fn damaged(sha256: &str) -> StorageError {
     StorageError::BlobIntegrity {
         sha256: sha256.to_owned(),
@@ -354,6 +374,12 @@ fn put_part(
     bytes: &[u8],
 ) -> Result<(), StorageError> {
     let sha256 = hex_sha256(bytes);
+    keep_part(tx, &sha256, bytes)?;
+    order_part(tx, file_sha256, ordinal, &sha256)
+}
+
+/// Store a part whose bytes hash to `sha256`.
+fn keep_part(tx: &Transaction<'_>, sha256: &str, bytes: &[u8]) -> Result<(), StorageError> {
     let added = tx
         .prepare_cached("INSERT OR IGNORE INTO file_parts (sha256, bytes) VALUES (?1, ?2)")
         .and_then(|mut insert| insert.execute(rusqlite::params![sha256, bytes]))
@@ -365,12 +391,131 @@ fn put_part(
             .and_then(|mut repair| repair.execute(rusqlite::params![sha256, bytes]))
             .map_err(StorageError::persist)?;
     }
+    Ok(())
+}
+
+fn order_part(
+    tx: &Transaction<'_>,
+    file_sha256: &str,
+    ordinal: i64,
+    part_sha256: &str,
+) -> Result<(), StorageError> {
     tx.prepare_cached(
         "INSERT INTO file_part_order (file_sha256, ordinal, part_sha256) VALUES (?1, ?2, ?3) \
          ON CONFLICT (file_sha256, ordinal) DO UPDATE SET part_sha256 = excluded.part_sha256 \
          WHERE part_sha256 <> excluded.part_sha256",
     )
-    .and_then(|mut insert| insert.execute(rusqlite::params![file_sha256, ordinal, sha256]))
+    .and_then(|mut insert| insert.execute(rusqlite::params![file_sha256, ordinal, part_sha256]))
+    .map(drop)
+    .map_err(StorageError::persist)
+}
+
+/// Keep one part of a file that is still arriving, so that an interrupted
+/// download goes on from it. [`put_file_from_parts`] uses it, and
+/// [`drop_unused_file_parts`] removes it if no file does.
+pub fn put_file_part(
+    tx: &Transaction<'_>,
+    claimed_sha256: &str,
+    bytes: &[u8],
+) -> Result<(), StorageError> {
+    if bytes.is_empty() || bytes.len() > FILE_PART_BYTES || hex_sha256(bytes) != claimed_sha256 {
+        return Err(damaged(claimed_sha256));
+    }
+    keep_part(tx, claimed_sha256, bytes)
+}
+
+/// Store a file whose parts are already here, in the order given. The answer
+/// lists the positions of parts that are missing or damaged, and then nothing
+/// changed. In a store without the large file tables every part is missing.
+/// When the answer is empty the file is stored whole. Parts that are each
+/// whole but don't make up the claimed file are
+/// [`StorageError::BlobIntegrity`].
+pub fn put_file_from_parts(
+    tx: &Transaction<'_>,
+    sha256: &str,
+    byte_length: u64,
+    parts: &[String],
+) -> Result<Vec<usize>, StorageError> {
+    if byte_length > MAX_BLOB_BYTES as u64 {
+        return Err(StorageError::BlobTooLarge {
+            actual: usize::try_from(byte_length).unwrap_or(usize::MAX),
+        });
+    }
+    let length = usize::try_from(byte_length).map_err(|_| damaged(sha256))?;
+    if length <= FILE_PART_BYTES || parts.len() != length.div_ceil(FILE_PART_BYTES) {
+        return Err(damaged(sha256));
+    }
+    if !has_large_file_tables(tx)? {
+        return Ok((0..parts.len()).collect());
+    }
+    let mut absent = Vec::new();
+    let mut whole = Sha256::new();
+    let mut select = tx
+        .prepare_cached("SELECT bytes FROM file_parts WHERE sha256 = ?1")
+        .map_err(StorageError::corrupt)?;
+    for (position, part) in parts.iter().enumerate() {
+        let expected = FILE_PART_BYTES.min(length - position * FILE_PART_BYTES);
+        let mut rows = select.query([part]).map_err(StorageError::corrupt)?;
+        let bytes = match rows.next().map_err(StorageError::corrupt)? {
+            Some(row) => row
+                .get_ref(0)
+                .map_err(StorageError::corrupt)?
+                .as_blob()
+                .map_err(StorageError::corrupt)?,
+            None => &[],
+        };
+        if bytes.is_empty() || hex_sha256(bytes) != *part {
+            absent.push(position);
+        } else if bytes.len() != expected {
+            return Err(damaged(sha256));
+        } else {
+            whole.update(bytes);
+        }
+    }
+    drop(select);
+    if !absent.is_empty() {
+        return Ok(absent);
+    }
+    if hex(&whole.finalize()) != sha256 {
+        return Err(damaged(sha256));
+    }
+    // Content already stored keeps its form, unless it is damaged.
+    match copy_binary_blob(tx, sha256, &mut std::io::sink()) {
+        Ok(Some(_)) => return Ok(absent),
+        Ok(None) | Err(StorageError::BlobIntegrity { .. }) => {}
+        Err(error) => return Err(error),
+    }
+    atomically(tx, || {
+        tx.execute(
+            "INSERT INTO binary_blobs (sha256, byte_length, bytes) VALUES (?1, ?2, X'') \
+             ON CONFLICT (sha256) DO UPDATE SET byte_length = excluded.byte_length, bytes = X''",
+            rusqlite::params![sha256, byte_length as i64],
+        )
+        .and_then(|_| {
+            tx.execute(
+                "DELETE FROM file_part_order WHERE file_sha256 = ?1",
+                [sha256],
+            )
+        })
+        .map_err(StorageError::persist)?;
+        for (position, part) in parts.iter().enumerate() {
+            order_part(tx, sha256, position as i64, part)?;
+        }
+        Ok(())
+    })?;
+    Ok(absent)
+}
+
+/// Remove the parts that no stored file uses. A download that is still under
+/// way fetches again what it loses here.
+pub fn drop_unused_file_parts(tx: &Transaction<'_>) -> Result<(), StorageError> {
+    if !has_large_file_tables(tx)? {
+        return Ok(());
+    }
+    tx.execute(
+        "DELETE FROM file_parts WHERE sha256 NOT IN (SELECT part_sha256 FROM file_part_order)",
+        [],
+    )
     .map(drop)
     .map_err(StorageError::persist)
 }

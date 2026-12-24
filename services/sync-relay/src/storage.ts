@@ -427,6 +427,7 @@ export function openSyncRelayStorage(
         pushConfigured: options.pushConfigured ?? false,
         apnsConfigured: options.apnsConfigured ?? false,
         directory: dirname(resolved),
+        androidVapidKeyId: options.androidVapidKeyId ?? "",
         workspaceQuotaBytes,
         accountLimits: options.accountLimits ?? UNLIMITED_ACCOUNT,
         blobGraceMs,
@@ -1232,6 +1233,25 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     pushDeviceStorage.removePushDevice(this, input);
   }
 
+  readAndroidPushDevice(input: {
+    userId: string;
+    sessionId: string;
+    vapidKeyId: string;
+    nowMs: number;
+  }): pushDeviceStorage.AndroidPushDeviceRow | null {
+    return this.readTx(() => pushDeviceStorage.readAndroidPushDevice(this, input));
+  }
+
+  bindAndroidPushDevice(
+    input: pushDeviceStorage.BindAndroidPushDeviceInput,
+  ): pushDeviceStorage.AndroidPushDeviceRow {
+    return pushDeviceStorage.bindAndroidPushDevice(this, input);
+  }
+
+  removeAndroidPushDevice(input: { userId: string; sessionId: string; generation: number }): void {
+    pushDeviceStorage.removeAndroidPushDevice(this, input);
+  }
+
   fencePushSession(input: pushDeviceStorage.PushSessionFence & { expiresAtMs: number }): void {
     pushDeviceStorage.fencePushSession(this, input);
   }
@@ -1601,6 +1621,10 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
 
   accountFeedFilePaths(workspaceId: string) {
     return accountFeedStorage.accountFeedFilePaths(this, workspaceId);
+  }
+
+  accountDeletedPageRows(input: { workspaceId: string; before: number; limit: number }) {
+    return accountFeedStorage.accountDeletedPageRows(this, input);
   }
 
   accountFeedJournalRows(input: {

@@ -18,7 +18,13 @@ function open(client: ReturnType<typeof createSampleClient>, path: string) {
     post: (message) => queueMicrotask(() => live?.receive(message)),
     changed: () => undefined,
   });
-  live = createPageLive({ client, workspaceId: "sample", path, post: adapter.receive });
+  live = createPageLive({
+    client,
+    workspaceId: "sample",
+    accountId: "user-1",
+    path,
+    post: adapter.receive,
+  });
   live.start();
   return { live, provider: () => adapter.provider()! };
 }

@@ -4,7 +4,11 @@ import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
-import { type AppDatasetBinding, type DatasetDefinition } from "@dohc/security-contract/dataset";
+import {
+  DATASET_STORAGE_FULL,
+  type AppDatasetBinding,
+  type DatasetDefinition,
+} from "@dohc/security-contract/dataset";
 import { resolveAppDatasetCapability } from "@dohc/security-contract/dataset-authorization";
 import { fixture as appFixture, limits, owner, pushFile } from "./datasetTestFixture";
 import type { AppBackendAuth } from "./appBackendAuthority";
@@ -16,6 +20,7 @@ import {
   type RelayDatasetHost,
   type RelayDatasetHostOptions,
 } from "./datasetHost";
+import { response } from "./datasetRoutes";
 import {
   ACCOUNT_STORAGE_BYTES_SQL,
   readAccountPlan,
@@ -1511,6 +1516,9 @@ it.each([
     message: `${row.words} Try again in 5 seconds.`,
     storageFull: row.words,
   });
+  const answer = await response(() => f.invoke(owner, id(6), {}, undefined, "third"));
+  expect([answer.status, answer.headers.get("retry-after")]).toEqual([503, "5"]);
+  expect(await answer.json()).toEqual({ code: DATASET_STORAGE_FULL, message: row.words });
   expect(usageOf(f)).toBe(used);
   expect(usageOf(f)).toBe(keptBytes(f));
 });

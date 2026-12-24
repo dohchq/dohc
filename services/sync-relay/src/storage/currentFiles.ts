@@ -351,6 +351,10 @@ function digest(value: unknown): string | null {
   return typeof value === "string" && /^[a-f0-9]{64}$/u.test(value) ? value : null;
 }
 
+/** What main took from a moment: the path a file left, and the one the moment's file is at now. */
+export type TakenOnMain = { left?: string; at?: string; objectId: string | null };
+
+/** Folds one op into the current files, and answers what main took. */
 export function applyCurrentFileOp(
   statements: CurrentFileStatements,
   workspaceId: string,
@@ -358,7 +362,7 @@ export function applyCurrentFileOp(
   payloadJson: string,
   relaySeq: number,
   replacesStoredFile: () => boolean = () => false,
-): void {
+): TakenOnMain | undefined {
   let parsed: unknown;
   try {
     parsed = JSON.parse(payloadJson);
@@ -393,6 +397,8 @@ export function applyCurrentFileOp(
   if (opKind !== "moment.append") return;
   const versionId = readableString(payload.versionId);
   if (!versionId) return;
+  const taken = (change: { left?: string; at?: string }) =>
+    versionId === "main" ? { ...change, objectId: readableString(payload.objectId) } : undefined;
   const operation = payload.operation;
   if (operation !== "write" && operation !== "rename" && operation !== "delete") return;
   const hasNoBefore =
@@ -416,14 +422,24 @@ export function applyCurrentFileOp(
     const current = statements.get.get(workspaceId, versionId, before.path);
     if (current?.blob_sha256 !== before.blobSha256) return;
     removeCurrentFile(statements, workspaceId, versionId, before.path);
-    return;
+    return taken({ left: before.path });
   }
 
   const afterPath = trackedPath(payload.payloadAfterPath);
+  // A file moved to a path the relay doesn't track, such as .env, is gone from where it was.
+  if (
+    operation === "rename" &&
+    before &&
+    typeof payload.payloadAfterPath === "string" &&
+    classifyEngineFilePath(payload.payloadAfterPath).kind !== "tracked" &&
+    statements.get.get(workspaceId, versionId, before.path)?.blob_sha256 === before.blobSha256
+  )
+    return taken({ left: before.path });
   const afterBlobSha256 = digest(payload.payloadAfterBlobSha256);
   if (!afterPath || !afterBlobSha256) return;
   if (!optionalPathAliasMatches(payload.path, afterPath)) return;
   if (before && before.path !== afterPath && operation !== "rename") return;
+  let left: string | undefined;
   if (hasNoBefore) {
     if (statements.get.get(workspaceId, versionId, afterPath) !== undefined) return;
   } else {
@@ -447,8 +463,10 @@ export function applyCurrentFileOp(
       ) {
         return;
       }
-      if (before.path !== afterPath)
+      if (before.path !== afterPath) {
         removeCurrentFile(statements, workspaceId, versionId, before.path);
+        left = before.path;
+      }
     } else if (statements.get.get(workspaceId, versionId, afterPath) !== undefined) {
       return;
     }
@@ -461,6 +479,7 @@ export function applyCurrentFileOp(
     contentKind: payload.payloadAfterContentKind === "binary" ? "binary" : "text",
     relaySeq,
   });
+  return taken({ left, at: afterPath });
 }
 
 function currentFileSelectorClause(
@@ -699,23 +718,47 @@ export function laterObjectMomentPaths(
     .map((row) => (typeof row.path === "string" ? row.path : null));
 }
 
-// Latest-wins: a rename is a later fact about the same object, and the share
-// must follow the file rather than its history.
-//
-// The relay_seq guard is defence in depth, and today it is unreachable: both
-// writers walk the log in relay order (appendLogBatch inserts under the write
-// lock and reads back the row it just took; the seed scans ORDER BY
-// relay_seq), so no upsert here can arrive out of order. currentFiles.test.ts
-// runs the SQL directly with out-of-order and repeated coordinates. The guard
-// stays because this table decides which chat a share serves, and a path moved
-// backwards by a future out-of-order writer would serve a file's discussion at
-// a path the relay can no longer prove.
+// Where main has each object: written only when the relay's files take a change to it. The guard
+// keeps an out-of-order writer from moving a file back to a place it left.
 export const OBJECT_PATH_UPSERT_SQL = `
   INSERT INTO sync_relay_object_paths (workspace_id, object_id, path, relay_seq)
   VALUES (?, ?, ?, ?)
   ON CONFLICT(workspace_id, object_id) DO UPDATE
     SET path = excluded.path, relay_seq = excluded.relay_seq
     WHERE excluded.relay_seq > sync_relay_object_paths.relay_seq`;
+// A file main has seen, for the lists of a home's files. It has no place until main takes a change.
+export const OBJECT_SEEN_SQL = `
+  INSERT INTO sync_relay_object_paths (workspace_id, object_id, path, relay_seq)
+  VALUES (?, ?, NULL, 0) ON CONFLICT DO NOTHING`;
+// Main holds one file at a path, or none, so whatever had its place there gives it up.
+export const OBJECT_PATH_LEFT_SQL =
+  "UPDATE sync_relay_object_paths SET path = NULL WHERE workspace_id = ? AND path = ?";
+
+const OBJECT_PLACES_MIGRATION_ID = "object-places-from-main-v1";
+/**
+ * Once: earlier servers also wrote other versions' paths and changes main didn't take. A file whose newest
+ * change on main isn't a current file may have left, so it has no place until main takes its next one.
+ */
+export function rebuildObjectPlaces(db: SqliteDb): void {
+  const done = db.prepare("SELECT 1 FROM sync_relay_migrations WHERE migration_id = ?");
+  if (done.get(OBJECT_PLACES_MIGRATION_ID)) return;
+  db.exec(`UPDATE sync_relay_object_paths SET path = NULL;
+    INSERT INTO sync_relay_object_paths (workspace_id, object_id, path, relay_seq)
+      SELECT f.workspace_id, m.object_id, f.path, f.state_relay_seq
+      FROM sync_relay_current_files f CROSS JOIN sync_relay_object_moments m
+        INDEXED BY idx_sync_relay_object_moments_path ON m.workspace_id = f.workspace_id
+          AND m.version_id = f.version_id AND m.path = f.path AND m.relay_seq = f.state_relay_seq
+      WHERE f.version_id = 'main' AND NOT EXISTS (
+        SELECT 1 FROM sync_relay_object_moments newer INDEXED BY idx_sync_relay_object_moments_latest
+        WHERE newer.workspace_id = m.workspace_id AND newer.version_id = 'main'
+          AND newer.object_id = m.object_id AND newer.relay_seq > m.relay_seq)
+      ON CONFLICT(workspace_id, object_id) DO UPDATE
+        SET path = excluded.path, relay_seq = excluded.relay_seq;`);
+  db.prepare("INSERT INTO sync_relay_migrations (migration_id, completed_at_ms) VALUES (?, ?)").run(
+    OBJECT_PLACES_MIGRATION_ID,
+    Date.now(),
+  );
+}
 
 export function readCurrentFileState(
   storage: StorageContext,

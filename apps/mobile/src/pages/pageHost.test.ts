@@ -29,6 +29,7 @@ function setup(scope: WorkspaceScope, pages: ScopedEnds, ...answers: Answer[]) {
       createPageLive({
         client: t.client,
         workspaceId: "ws-1",
+        accountId: "user-1",
         path: "notes/plan.md",
         post,
         sleep: async () => undefined,

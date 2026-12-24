@@ -86,7 +86,13 @@ function page(limits = liveLimits()) {
       toPage({ type: "frame", data: toBase64(lease.value) });
       lease.release();
     };
-    toPage({ type: "connect", limits, workspaceId: "ws-1", objectId: "obj-1" });
+    toPage({
+      type: "connect",
+      limits,
+      workspaceId: "ws-1",
+      objectId: "obj-1",
+      accountId: "user-1",
+    });
 
     return {
       toPage,
@@ -184,6 +190,7 @@ describe("the page's live connection", () => {
       LiveFrameBegin,
       { purpose: "submit-update" }
     >;
+    expect(sent.authorContext).toEqual({ kind: "account", accountId: "user-1" });
 
     first.lose();
     await settled();

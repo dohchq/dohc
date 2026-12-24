@@ -166,6 +166,7 @@ export interface RelayOptions {
     | "onWorkspaceCreated"
     | "billingUrl"
     | "apnsConfig"
+    | "androidPush"
     | "sendShareInvitationEmail"
     | "secretKeyring"
     | "appExternalTransport"

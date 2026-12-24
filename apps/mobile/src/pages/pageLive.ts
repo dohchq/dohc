@@ -92,6 +92,8 @@ const sameState = (a: PageLiveState, b: PageLiveState) =>
 export function createPageLive(options: {
   readonly client: ServerClient;
   readonly workspaceId: string;
+  /** The signed-in account, which the page's edits name as their author. */
+  readonly accountId: string;
   readonly path: string;
   readonly expectedObjectId?: string;
   /** Delivers a message to the web view, in order. */
@@ -244,6 +246,7 @@ export function createPageLive(options: {
         limits: answer.limits,
         workspaceId: options.workspaceId,
         objectId: answer.objectId,
+        accountId: options.accountId,
       });
     };
     socket.onmessage = (event) => {

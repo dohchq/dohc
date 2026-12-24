@@ -204,6 +204,8 @@ export type CaptureVersionedTextStore = VersionedTextStore & {
     nextCursor: HistoryCursor | null;
     latestMomentOrder: number;
   }>;
+  // Syncs every engine write so far, so a power cut can't undo it.
+  makeWritesDurable(): Promise<void>;
   // `signal` replaces the store's own cancel for this flush.
   flushCapture?(options?: { signal?: AbortSignal }): Promise<void>;
   reconcileCapture?(): Promise<void>;
@@ -979,6 +981,8 @@ export function createCaptureLiveStores(
     },
     ensureMainVersion: (input: { workspaceId: string }) =>
       runMutation(async (adapter) => await adapter.ensureMainVersion(input)),
+    makeWritesDurable: () =>
+      runMutation(async (adapter) => await adapter.makeAutomationWritesDurable()),
     getMainVersion: (input: { workspaceId: string }) =>
       runRead(async (adapter) => await adapter.getMainVersion(input)),
     getActiveVersion: (input: { workspaceId: string }) =>

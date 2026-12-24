@@ -618,15 +618,23 @@ async fn a_member_s_new_files_stay_where_they_can_still_edit() {
 /// and dohc never sends them. The rebuild leaves them where they are.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_file_dohc_does_not_track_stays_in_place() {
-    let copy = closed_copy_with("rpc-rebuild-untracked", true, false, |_, _, scratch| {
+    a_left_out_file_stays_in_place("rpc-rebuild-untracked", "private").await;
+}
+
+/// The same for a rule under another spelling, on a disk that ignores case.
+#[cfg(any(windows, target_os = "macos"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_file_left_out_under_another_spelling_stays_in_place() {
+    a_left_out_file_stays_in_place("rpc-rebuild-respelled", "Private").await;
+}
+
+async fn a_left_out_file_stays_in_place(workspace_id: &str, folder: &'static str) {
+    let copy = closed_copy_with(workspace_id, true, false, |_, _, scratch| {
         Box::pin(async move {
             let root = scratch.path();
             std::fs::write(
                 root.join(".dohc/files.toml"),
-                "[[rule]]
-path = \"private/**\"
-tracked = false
-",
+                format!("[[rule]]\npath = \"{folder}/**\"\ntracked = false\n"),
             )
             .expect("policy");
             std::fs::create_dir_all(root.join("private")).expect("private");

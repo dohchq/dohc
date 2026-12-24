@@ -1,3 +1,4 @@
+import { DATASET_STORAGE_FULL } from "@dohc/security-contract/dataset";
 import { RESERVED_WORKSPACE_ID_TITLE } from "@dohc/workspace-core";
 import type { DaemonErrorCode } from "@dohc/workspace-engine-client";
 import type { DatasetListRefusal } from "@dohc/cli/dataset";
@@ -678,6 +679,18 @@ export function readCollectionReopenWait(error: unknown): { words: string; waitM
     retryAfterMs !== undefined
     ? { words: message, waitMs: retryAfterMs }
     : null;
+}
+
+/** A Collection its server can't open because storage is full, with the server's words for whose and who can fix it. */
+export function collectionStorageFullError(words: string): Error {
+  return Object.assign(new Error(words), {
+    name: "DatasetStorageFullError",
+    code: DATASET_STORAGE_FULL,
+  });
+}
+export function readCollectionStorageFull(error: unknown): string | null {
+  const { code, message } = parse(error);
+  return code === DATASET_STORAGE_FULL ? message : null;
 }
 
 /**

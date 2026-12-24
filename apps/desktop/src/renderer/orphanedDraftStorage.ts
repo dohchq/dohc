@@ -18,6 +18,7 @@ type StoredOrphanedDraft = {
   text: string;
   capturedAtMs: number;
   recovery?: DraftRecoveryIdentity;
+  versionId?: string;
 };
 const files = new Map<string, string>();
 export function* draftFiles() {

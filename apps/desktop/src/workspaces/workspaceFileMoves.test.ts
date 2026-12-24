@@ -498,6 +498,141 @@ describe("agent move and delete admission", () => {
   });
 });
 
+describe.skipIf(process.platform === "linux")("a move into a folder files.toml leaves out", () => {
+  // The rule names the folder `private`, and the disk names it `Private`.
+  async function leftOutFixture() {
+    const f = await fixture();
+    await write(f.rootPath, ".dohc/files.toml", '[[rule]]\npath = "private/**"\ntracked = false\n');
+    await write(f.rootPath, "Private/there.md", "there");
+    await write(f.rootPath, "notes/a.md", "a");
+    return { ...f, seen: await f.start() };
+  }
+
+  it("refuses an agent's before anything moves", async () => {
+    const f = await leftOutFixture();
+    try {
+      for (const [from, to] of [
+        ["notes/a.md", "Private/a.md"],
+        ["notes", "Private/notes"],
+      ] as const) {
+        expect(await f.move(from, to)).toMatchObject({
+          ok: false,
+          reason: expect.stringContaining("History cannot record Private/"),
+        });
+      }
+      expect(await readFile(join(f.rootPath, "notes/a.md"), "utf8")).toBe("a");
+      expect(await f.added(f.seen)).toEqual([]);
+    } finally {
+      await f.engine().stop();
+    }
+  });
+
+  it("refuses an agent's change to a file there History doesn't have", async () => {
+    const f = await leftOutFixture();
+    try {
+      const refused = {
+        ok: false,
+        reason: expect.stringContaining("History cannot record Private/there.md"),
+      };
+      expect(await f.move("Private/there.md", "out.md")).toMatchObject(refused);
+      expect(await f.move("Private", "Elsewhere")).toMatchObject(refused);
+      expect(await f.move("notes/a.md", "Private/there.md", named, true)).toMatchObject(refused);
+      expect(await f.remove("Private/there.md")).toMatchObject(refused);
+      expect(await readFile(join(f.rootPath, "Private/there.md"), "utf8")).toBe("there");
+      expect(await readFile(join(f.rootPath, "notes/a.md"), "utf8")).toBe("a");
+      await f.settle();
+      expect(await f.added(f.seen)).toEqual([]);
+    } finally {
+      await f.engine().stop();
+    }
+  });
+
+  it("refuses an agent's move over a folder with such a file in it", async () => {
+    const f = await fixture();
+    await write(
+      f.rootPath,
+      ".dohc/files.toml",
+      '[[rule]]\npath = "docs/private/**"\ntracked = false\n',
+    );
+    await write(f.rootPath, "docs/Private/there.md", "there");
+    await write(f.rootPath, "notes/a.md", "a");
+    const seen = await f.start();
+    try {
+      expect(await f.move("notes", "docs", named, true)).toMatchObject({
+        ok: false,
+        reason: expect.stringContaining("History cannot record docs/Private/there.md"),
+      });
+      expect(await readFile(join(f.rootPath, "docs/Private/there.md"), "utf8")).toBe("there");
+      expect(await readFile(join(f.rootPath, "notes/a.md"), "utf8")).toBe("a");
+      expect(await f.added(seen)).toEqual([]);
+    } finally {
+      await f.engine().stop();
+    }
+  });
+
+  it("lets an agent replace, move and delete a file there History has", async () => {
+    const f = await fixture();
+    await write(f.rootPath, "Private/kept.md", "kept");
+    await write(f.rootPath, "notes/a.md", "a");
+    await f.start();
+    try {
+      await write(
+        f.rootPath,
+        ".dohc/files.toml",
+        '[[rule]]\npath = "private/**"\ntracked = false\n',
+      );
+      expect(await f.move("notes/a.md", "Private/kept.md", named, true)).toMatchObject({
+        ok: true,
+      });
+      expect(await readFile(join(f.rootPath, "Private/kept.md"), "utf8")).toBe("a");
+      expect(await f.move("Private/kept.md", "Private/moved.md")).toMatchObject({ ok: true });
+      expect(await f.remove("Private/moved.md")).toMatchObject({ ok: true });
+    } finally {
+      await f.engine().stop();
+    }
+  });
+
+  it("puts a file History has back there when an agent's move fails", async () => {
+    const f = await fixture({
+      beforeRequest: refusedFor(VERSIONED_METHOD.textRename, "Private/b.txt"),
+    });
+    await write(f.rootPath, "Private/a.txt", "a");
+    await write(f.rootPath, "Private/b.txt", "b");
+    await f.start();
+    const before = await f.reference("Private/a.txt");
+    try {
+      await write(
+        f.rootPath,
+        ".dohc/files.toml",
+        '[[rule]]\npath = "private/**"\ntracked = false\n',
+      );
+      expect(await f.move("Private", "Open")).toMatchObject({ ok: false });
+      await f.settle();
+      expect(await f.reference("Private/a.txt")).toEqual(before);
+      expect(await readFile(join(f.rootPath, "Private/a.txt"), "utf8")).toBe("a");
+    } finally {
+      await f.engine().stop();
+    }
+  });
+
+  it.each([
+    ["notes/a.md", "Private/a.md", "Private/a.md"],
+    ["notes", "Private/notes", "Private/notes/a.md"],
+  ])("takes a person's move of %s to %s out of History", async (from, to, moved) => {
+    const f = await leftOutFixture();
+    try {
+      await f.moveByHand(from, to);
+      await f.settle();
+      expect(await readFile(join(f.rootPath, moved), "utf8")).toBe("a");
+      expect((await f.added(f.seen)).map(({ operation, path }) => [operation, path])).toEqual([
+        ["delete", "notes/a.md"],
+      ]);
+    } finally {
+      await f.engine().stop();
+    }
+  });
+});
+
 describe("a person's delete", () => {
   const unreadableBuild = (request: Request) => {
     if (request.method === "capture.hold") faults.readdir = (path) => path.endsWith(`${sep}build`);

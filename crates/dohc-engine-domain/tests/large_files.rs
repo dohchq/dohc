@@ -470,7 +470,9 @@ fn a_merge_and_a_duplicate_are_tracked_at_any_size() {
         track_in(&mut store, "draft", &content(length, 1));
         let merged = merge(&mut store).unwrap();
         assert!(matches!(merged, MergeTextFileResult::BinaryWrite { .. }));
-        assert!(is_tracked(&store, "object-merge"));
+        let (object_id, _) = head(&mut store, "main", PATH);
+        assert_eq!(object_id, head(&mut store, "draft", PATH).0);
+        assert!(is_tracked(&store, &object_id));
         capture(&mut store, PATH, &content(LARGE, 2), 100).unwrap();
 
         store

@@ -1262,6 +1262,9 @@ it("live reload moves the owner's Main Widget to a new session for each clean bu
     launch: (await f.launch(undefined, "approved", {})) as never,
     ...(sourceRevision ? { sourceRevision } : {}),
   });
+  const read = () =>
+    liveLaunch.mock.lastCall![0].actions.onData!({ kind: "files", digest: `${builds.length}` });
+  const reads = () => sent().filter((event) => event.kind === "app-data");
   const attach = async (viewId: string, placed: boolean) => {
     const opened = (await f.open(viewId, placed ? viewId : undefined)) as {
       url: string;
@@ -1312,7 +1315,10 @@ it("live reload moves the owner's Main Widget to a new session for each clean bu
   expect(guest.loadURL).not.toHaveBeenCalled();
 
   // A save to a file the build read, even outside the app's folder, rebuilds once after the saves settle.
-  builds.push(() => launched("r2"));
+  builds.push(() => {
+    read();
+    return launched("r2");
+  });
   f.manager.filesChanged("w", ["elsewhere/notes.md"]);
   f.manager.filesChanged("w", ["shared/theme.ts"]);
   f.manager.filesChanged("w", ["app/main.tsx"]);
@@ -1322,11 +1328,20 @@ it("live reload moves the owner's Main Widget to a new session for each clean bu
   expect(guest.loadURL).toHaveBeenCalledWith(dev.url);
   expect(approved.stop).toHaveBeenCalledOnce();
   expect(sent()).toContainEqual({ kind: "live-reloaded", viewId: "tab" });
+  // What the new session read comes once the tab moves to it, and goes on from there.
+  expect(reads()).toHaveLength(1);
+  read();
+  expect(reads()).toHaveLength(2);
+  // The session it moved from can still end a read, which is not on screen.
+  const old = liveLaunch.mock.lastCall![0].actions.onData!;
   // The replaced session ended quietly.
   expect(sent().filter((event) => event.kind === "session-ended")).toEqual([]);
 
   // A build that needs more access, or fails, leaves the running app and says why.
-  builds.push(async () => ({ kind: "needs-review" }));
+  builds.push(async () => {
+    read();
+    return { kind: "needs-review" };
+  });
   f.manager.filesChanged("w", ["app/app.publish.json"]);
   await vi.advanceTimersByTimeAsync(300);
   builds.push(async () => {
@@ -1364,6 +1379,8 @@ it("live reload moves the owner's Main Widget to a new session for each clean bu
   expect(liveLaunch).toHaveBeenLastCalledWith(expect.objectContaining({ build: false }));
   expect(dev.stop).toHaveBeenCalledOnce();
   expect(guest.loadURL).toHaveBeenLastCalledWith(f.launches.at(-1)!.url);
+  old({ kind: "files", digest: "old" });
+  expect(reads()).toHaveLength(2);
   f.manager.filesChanged("w", ["app/main.tsx"]);
   await vi.advanceTimersByTimeAsync(300);
   expect(liveLaunch).toHaveBeenCalledTimes(8);

@@ -148,7 +148,7 @@ async function tripWorkspace(name: string) {
           assertCurrent() {},
         },
       );
-      return { host, published: await host.apps.activate(prepared, signal()) };
+      return { host, published: await host.apps.activate(prepared, signal(), { window: true }) };
     },
     async restartEngine() {
       await running.stop();

@@ -69,6 +69,8 @@ interface NoticesState {
    * reads its message, to offer Reply or Answer. Leaving Notices closes a row's answer.
    */
   see(ids: readonly string[] | null): void;
+  /** The question was answered: each Notice that names it is read. */
+  answered(question: Omit<MessageTarget, "answer">): void;
 }
 
 interface NoticesActions {
@@ -103,6 +105,7 @@ function useLocalNotices() {
 
 const NO_NOTICES: NoticeListState = {
   notices: [],
+  agentRuns: [],
   confirmed: false,
   reads: { problem: null, failures: 0 },
   marks: { problem: null, failures: 0 },
@@ -125,6 +128,7 @@ export function NoticesProvider({ children }: { children: ReactNode }) {
     reloadWorkspaces,
     outbox,
     wakes,
+    questions,
   } = useAccount();
   const relay = useSyncExternalStore(store?.subscribe ?? noSubscribe, store?.state ?? noState);
   const local = useLocalNotices();
@@ -249,18 +253,30 @@ export function NoticesProvider({ children }: { children: ReactNode }) {
     },
     [signIn, targets, open, store, chooseWorkspace, router],
   );
-  // Answer opens the row's own answer, once the latest list, sign-in and read still verify the question, and reads the
-  // Notice. It never opens or switches a workspace. When they no longer verify it, it opens the target as Open does.
+  // An answer the phone keeps reads the Notice. Opening the answer doesn't, so one begun and left still needs the person.
+  const answered = useCallback(
+    (question: Omit<MessageTarget, "answer">) => {
+      for (const record of latest.current.records) {
+        const named = record.readAtMs === null ? namedQuestion(record) : null;
+        if (
+          named?.workspaceId === question.workspaceId &&
+          named.threadId === question.threadId &&
+          named.messageId === question.messageId
+        )
+          void store?.mark(record.noticeId, "read");
+      }
+    },
+    [store],
+  );
+  // Answer opens the row's own answer, once the latest list, sign-in and read still verify the question. It never
+  // opens or switches a workspace. When they no longer verify it, it opens the target as Open does.
   const answer = useCallback(
     (record: NoticeRecord) => {
-      if (editor.open(`relay:${record.noticeId}`)) {
-        if (record.readAtMs === null) void store?.mark(record.noticeId, "read");
-        return;
-      }
+      if (editor.open(`relay:${record.noticeId}`)) return;
       const target = phoneTarget(record, latest.current.workspaces);
       if (target) open(record, target);
     },
-    [editor, store, open],
+    [editor, open],
   );
   const retryTarget = useCallback(
     (record: NoticeRecord) => {
@@ -359,19 +375,35 @@ export function NoticesProvider({ children }: { children: ReactNode }) {
               ...(target ? { open: () => open(record, target) } : {}),
             })
           : null;
+        const answering =
+          view && named
+            ? {
+                ...view,
+                submit: async (body: string, option?: string) => {
+                  const outcome = await view.submit(body, option);
+                  if (outcome.kind === "kept") answered(named);
+                  return outcome;
+                },
+              }
+            : view;
         const chosenWakes = chosen === null ? undefined : wakeView?.byMessage.get(chosen);
         // A failed read shows on the chosen answer even when no wake of it is known yet, with Try again.
         const withWakes =
-          view && asked && wakes && wakeView && chosen !== null && (chosenWakes || wakeView.failed)
+          answering &&
+          asked &&
+          wakes &&
+          wakeView &&
+          chosen !== null &&
+          (chosenWakes || wakeView.failed)
             ? {
-                ...view,
+                ...answering,
                 wakes: {
                   wakes: chosenWakes ?? [],
                   failed: wakeView.failed,
                   retry: () => wakes.refresh(asked.workspaceId),
                 },
               }
-            : view;
+            : answering;
         const row = withWakes ? { ...notice, answer: withWakes } : notice;
         presented.set(record, { read, answers, visit: editing, wakes: wakeView, notice: row });
         return row;
@@ -392,6 +424,7 @@ export function NoticesProvider({ children }: { children: ReactNode }) {
       visit,
       editor,
       answerActions,
+      answered,
       wakes,
       // The wakes' views change apart from the rows' records.
       wakeVersion,
@@ -519,10 +552,11 @@ export function NoticesProvider({ children }: { children: ReactNode }) {
   // messages and agents' questions.
   const refresh = useCallback(() => {
     const settled = store?.refresh() ?? Promise.resolve();
+    questions?.reread();
     reloadWorkspaces();
     targets.refresh();
     return settled;
-  }, [store, reloadWorkspaces, targets]);
+  }, [store, questions, reloadWorkspaces, targets]);
 
   const instance = store?.instance ?? 0;
   const cover = useCover(true);
@@ -549,6 +583,7 @@ export function NoticesProvider({ children }: { children: ReactNode }) {
       markAllRead,
       refresh,
       see,
+      answered,
     }),
     [
       notices,
@@ -561,6 +596,7 @@ export function NoticesProvider({ children }: { children: ReactNode }) {
       markAllRead,
       refresh,
       see,
+      answered,
     ],
   );
   const pollDrafts = useMemo(() => createPollDraftStore(), [signIn]);
