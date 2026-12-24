@@ -484,11 +484,12 @@ function momentSummaryFromWire(
 }
 
 function conflictFromWire(conflict: ConflictRecord): VersionedTextConflictRecord {
-  const { resolution, waitingVersion, ...record } = conflict;
+  const { resolution, waitingVersion, review, ...record } = conflict;
   return {
     ...record,
     // An older engine and a resolve answer send none.
     waitingVersion: waitingVersion ?? null,
+    review: review ?? null,
     base: conflictStateFromWire(conflict.base),
     current: conflictStateFromWire(conflict.current),
     incoming: conflictStateFromWire(conflict.incoming),
@@ -1425,6 +1426,7 @@ export function createCaptureLiveStores(
         | { kind: "keep-current" }
         | { kind: "apply-incoming" }
         | { kind: "apply-merged"; text: string };
+      reviewId?: string;
       metadata: ActorNeutralWriteMetadata;
     }) {
       const existing = await findOpenConflict(input.workspaceId, input.conflictId);
@@ -1438,6 +1440,7 @@ export function createCaptureLiveStores(
               ...(input.resolution.kind === "apply-merged"
                 ? { mergedText: input.resolution.text }
                 : {}),
+              ...(input.reviewId !== undefined ? { reviewId: input.reviewId } : {}),
               objectId: `object-${randomUUID()}`,
               writeMomentId: `moment-${randomUUID()}`,
               deleteMomentId: `moment-${randomUUID()}`,

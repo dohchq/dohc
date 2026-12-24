@@ -98,6 +98,7 @@ function fixture(
   >(() => undefined);
   const recentAgentWork = vi.fn((_workspaceId: string): RecentThreadWork[] => []);
   const forwardedThreadIds = vi.fn((_workspaceId: string): string[] => []);
+  const waitingThreadIds = vi.fn((_workspaceId: string): string[] => []);
   const storeMethods = {
     createThread: vi.fn<DesktopLinkedChatStore["createThread"]>(async () => thread),
     getThread: vi.fn<DesktopLinkedChatStore["getThread"]>(async () => ({
@@ -471,6 +472,7 @@ function fixture(
     liveRunForWorkspace,
     recentAgentWork,
     forwardedThreadIds,
+    waitingThreadIds,
     subscribeChatWrites: () => () => undefined,
   });
   async function invoke(channel: string, payload: unknown, event: Event = { sender }) {
@@ -482,6 +484,7 @@ function fixture(
     invoke,
     recentAgentWork,
     forwardedThreadIds,
+    waitingThreadIds,
     roomPostDelivery,
     workspace,
     message,
@@ -836,7 +839,12 @@ describe("what agents did in each Room", () => {
   const run = (id: string, endedAtMs: number) => ({ id, finished: true, endedAtMs });
   async function read(kind: ScopeKind, live?: string) {
     const h = fixture(kind, () => (live ? { runId: "now", threadId: live } : null));
-    h.storeMethods.listChannels.mockResolvedValue([row("busy"), row("forwarded"), row("still")]);
+    h.storeMethods.listChannels.mockResolvedValue([
+      row("busy"),
+      row("forwarded"),
+      row("waiting"),
+      row("still"),
+    ]);
     h.storeMethods.findThreadChannelId.mockImplementation(async ({ threadId }) =>
       threadId === "file" ? null : threadId.split("/")[0]!,
     );
@@ -846,16 +854,18 @@ describe("what agents did in each Room", () => {
       { threadId: "file", lastPost: { id: "n", atMs: 15 } },
     ]);
     h.forwardedThreadIds.mockReturnValue(["forwarded/a"]);
+    h.waitingThreadIds.mockReturnValue(["waiting/a"]);
     const { chats } = (await h.invoke(chatOperations.listChatUnread.channel, {
       workspaceId: "workspace",
     })) as { chats: { channelId: string; agentWork?: unknown }[] };
     return Object.fromEntries(chats.map(({ channelId, agentWork }) => [channelId, agentWork]));
   }
 
-  it("names the newest run and post of a Room's threads, and a forwarded message at work", async () => {
+  it("names the newest run and post of a Room's threads, and a forwarded message at work or waiting", async () => {
     expect(await read("local")).toEqual({
       busy: { forwarded: false, lastRun: run("new", 20), lastPost: { id: "m", atMs: 15 } },
       forwarded: { forwarded: true },
+      waiting: { forwarded: false, waiting: true },
       still: undefined,
     });
   });
@@ -871,6 +881,7 @@ describe("what agents did in each Room", () => {
     expect(await read("view", "busy/a")).toEqual({
       busy: undefined,
       forwarded: undefined,
+      waiting: undefined,
       still: undefined,
     });
   });

@@ -234,6 +234,7 @@ const REQUIRED_TABLES: &[&str] = &[
     "chat_feed_read_state",
     "chat_account_thread_read_state",
     "chat_account_read_seeds",
+    "chat_late_messages",
     "chat_joined_channels",
     "chat_bookmarks",
     "chat_bookmark_outbox",
@@ -298,6 +299,7 @@ const REQUIRED_COLUMNS: &[(&str, &str)] = &[
     ("replication_refused_ydoc_blobs", "stream_identity"),
     ("replication_refused_ydoc_blobs", "replayed"),
     ("replication_refused_ydoc_blobs", "counted"),
+    ("chat_account_thread_read_state", "keeps_late"),
 ];
 
 /// How an existing file was classified by the fingerprint fence.

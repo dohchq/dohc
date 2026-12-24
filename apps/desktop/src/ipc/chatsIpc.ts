@@ -295,6 +295,8 @@ export function registerChatsIpcHandlers<
   recentAgentWork(workspaceId: string): readonly RecentThreadWork[];
   // The chat threads whose forwarded message an agent's own thread is working on.
   forwardedThreadIds(workspaceId: string): readonly string[];
+  // The chat threads whose forwarded message is in an agent's own thread that waits on its person.
+  waitingThreadIds(workspaceId: string): readonly string[];
 }) {
   const {
     registerHandler,
@@ -1099,12 +1101,13 @@ export function registerChatsIpcHandlers<
     const agentWork = new Map<string, NonNullable<ChatUnreadRow["agentWork"]>>();
     if (kind === "workspace") {
       const forwarded = new Set(dependencies.forwardedThreadIds(workspaceId));
+      const waiting = new Set(dependencies.waitingThreadIds(workspaceId));
       const recent = new Map(
         dependencies.recentAgentWork(workspaceId).map((work) => [work.threadId, work]),
       );
       if (live && activeChannelId !== null)
         agentWork.set(activeChannelId, { runId: live.runId, forwarded: false });
-      for (const id of new Set([...forwarded, ...recent.keys()])) {
+      for (const id of new Set([...forwarded, ...waiting, ...recent.keys()])) {
         const channelId = await store.findThreadChannelId({ workspaceId, threadId: id });
         operation.assertCurrent();
         if (channelId === null) continue;
@@ -1113,6 +1116,7 @@ export function registerChatsIpcHandlers<
         agentWork.set(channelId, {
           ...was,
           forwarded: was?.forwarded || forwarded.has(id),
+          ...(waiting.has(id) ? { waiting: true } : {}),
           lastRun:
             (was?.lastRun?.endedAtMs ?? 0) > (lastRun?.endedAtMs ?? 0) ? was?.lastRun : lastRun,
           lastPost: (was?.lastPost?.atMs ?? 0) > (lastPost?.atMs ?? 0) ? was?.lastPost : lastPost,

@@ -68,6 +68,8 @@ export interface PushWorkspaceToRelayResult {
   originsPushed: string[];
   // Every decline that stands when the push ends, not only the ones it found.
   sharingDeclined: SharingDeclined[];
+  // One file is still on its way, so this push says nothing else. The next goes on.
+  fileSending?: true;
 }
 
 export interface CommitRelayCursorResult {

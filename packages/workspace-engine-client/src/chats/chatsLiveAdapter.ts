@@ -610,6 +610,7 @@ export class ChatsLiveAdapter {
     reader: ChatAgentReader;
     threadId: string;
     upTo: { createdAtMs: number; messageId: string };
+    lastArrivedMessageId?: string;
     expectedRevision?: number;
   }): Promise<ChatAgentReadState> {
     this.assertWorkspace(input.workspaceId);
@@ -617,6 +618,9 @@ export class ChatsLiveAdapter {
       reader: input.reader,
       threadId: input.threadId,
       upTo: input.upTo,
+      ...(input.lastArrivedMessageId !== undefined
+        ? { lastArrivedMessageId: input.lastArrivedMessageId }
+        : {}),
       ...(input.expectedRevision !== undefined ? { expectedRevision: input.expectedRevision } : {}),
     });
   }

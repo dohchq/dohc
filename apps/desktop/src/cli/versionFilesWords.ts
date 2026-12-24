@@ -72,6 +72,22 @@ function blockedWords(group: Files<"blocked">) {
   }
 }
 
+/**
+ * What a person or agent is told when sync waits for files it can't write, or
+ * null when closing a file or allowing changes to it wouldn't help.
+ */
+export function syncBlockedWords(outcome: VersionFilesOutcome): string | null {
+  if (outcome.kind !== "blocked") return null;
+  const group = outcome.files.find(({ reason }) => reason === "open" || reason === "denied");
+  if (!group) return null;
+  const { why, detail, fix } = blockedWords(group);
+  return [
+    `dohc could not sync this workspace because ${why}.`,
+    ...(detail ? [detail] : []),
+    `${fix}. dohc will keep trying to sync.`,
+  ].join(" ");
+}
+
 function unwrittenWords(group: Files<"unwritten">, to: string, from: string | null) {
   const one = group.count === 1;
   const names = list(

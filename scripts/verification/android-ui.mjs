@@ -22,7 +22,21 @@ const screens = [
   ["capture", null, 'content-desc="Note"'],
 ];
 
-const adb = (...args) => execFileSync("adb", args, { encoding: "utf8", maxBuffer: 64 << 20 });
+// adb can lose the emulator for a moment, as while it sends a long log. It then refuses a command without running it, so
+// that one is safe to run again once the emulator is back.
+const runAdb = (args, options) => {
+  const run = () => execFileSync("adb", args, { maxBuffer: 64 << 20, ...options });
+  try {
+    return run();
+  } catch (error) {
+    if (!String(error?.stderr).includes("adb: device offline")) throw error;
+    console.log(`  the emulator went offline before adb ${args[0]}; waiting for it`);
+    execFileSync("adb", ["wait-for-device"], { timeout: 60_000 });
+    return run();
+  }
+};
+const adb = (...args) => runAdb(args, { encoding: "utf8" });
+const screenshot = () => runAdb(["exec-out", "screencap", "-p"]);
 const shell = (command) => adb("shell", command);
 const alive = () => shell(`pidof ${app} || true`).trim() !== "";
 // The first line of what went wrong, preferring adb's own words over Node's "Command failed".
@@ -414,10 +428,7 @@ async function recordPage(tag) {
   writeFileSync(`${out}/${tag}-watch.txt`, `${lines.join("\n")}\n`);
   console.log(`  ${tag}-watch.txt:${lines.map((line) => `\n    ${line}`).join("")}`);
   try {
-    writeFileSync(
-      `${out}/${tag}-last.png`,
-      execFileSync("adb", ["exec-out", "screencap", "-p"], { maxBuffer: 64 << 20 }),
-    );
+    writeFileSync(`${out}/${tag}-last.png`, screenshot());
   } catch {
     // The record above is what matters.
   }
@@ -562,10 +573,7 @@ for (const mode of ["light", "dark"]) {
     // What the check last read, to see why a label it waited for was missing.
     if (missing && lastScreen) writeFileSync(`${out}/${name}-${mode}-ui.xml`, lastScreen);
     const shot = (suffix = "") =>
-      writeFileSync(
-        `${out}/${name}${suffix}-${mode}.png`,
-        execFileSync("adb", ["exec-out", "screencap", "-p"], { maxBuffer: 64 << 20 }),
-      );
+      writeFileSync(`${out}/${name}${suffix}-${mode}.png`, screenshot());
     shot();
     const back = name === "canvas" && !missing ? await backToCanvas(mode).catch(String) : "";
     const jumped =
@@ -611,11 +619,7 @@ async function wikilink() {
   // nodes that hold it hold the link's too: the smallest is the link's.
   const link =
     /(?:text|content-desc)="[^"]*The packing list[^"]*"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/gu;
-  const shot = (name) =>
-    writeFileSync(
-      `${out}/${name}.png`,
-      execFileSync("adb", ["exec-out", "screencap", "-p"], { maxBuffer: 64 << 20 }),
-    );
+  const shot = (name) => writeFileSync(`${out}/${name}.png`, screenshot());
   const missing = await waitFor(link);
   shot("wikilink");
   const ui = screenNow();
@@ -646,10 +650,7 @@ async function shareLink() {
       ` -n ${app}/app.dohc.captureshortcut.ShareTextActivity > /dev/null`,
   );
   const shown = await waitFor("example.com/stall-map");
-  writeFileSync(
-    `${out}/shared.png`,
-    execFileSync("adb", ["exec-out", "screencap", "-p"], { maxBuffer: 64 << 20 }),
-  );
+  writeFileSync(`${out}/shared.png`, screenshot());
   if (shown) return shown;
   tap('text="Add"');
   return (await waitFor("Saved to Incoming", 10_000)) || waitGone(noteField);

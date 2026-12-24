@@ -319,6 +319,7 @@ type ChatAgentReadMarkParams = ChatsJsonObject & {
   reader: ChatAgentReaderParams;
   threadId: string;
   upTo: ChatsJsonObject & { createdAtMs: number; messageId: string };
+  lastArrivedMessageId?: string;
   expectedRevision?: number;
 };
 type ChatOwnerParams = ChatsJsonObject & { ownerUserId: string };

@@ -864,7 +864,7 @@ fn read_position(
 
 /// [`read_position`] from an account's marks. A post counts once the account
 /// marked any of its messages read. A conversation counts its newest
-/// top-level message at or below the account's mark.
+/// top-level message at or below the account's mark that isn't late and unread.
 fn account_read_position(
     conn: &Connection,
     workspace_id: &str,
@@ -901,6 +901,10 @@ fn account_read_position(
                AND m.parent_message_id IS NULL \
                AND (m.created_at_ms, m.message_id) \
                    <= (a.last_read_created_at_ms, a.last_read_message_id) \
+               AND NOT EXISTS (SELECT 1 FROM chat_late_messages late \
+                 WHERE late.workspace_id = a.workspace_id AND late.reader_kind = 'account' \
+                   AND late.reader_id = a.account_user_id AND late.thread_id = a.thread_id \
+                   AND late.message_id = m.message_id AND late.read_here = 0) \
              ORDER BY m.created_at_ms DESC, m.message_id DESC LIMIT 1",
         )
         .map_err(DomainError::sql_corrupt)?;

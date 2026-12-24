@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import type { Card } from "@dohc/workspace-contracts/canvas";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type {
   VersionRoundMessage,
@@ -14,6 +14,7 @@ import {
   type WorkspaceActivityScope,
 } from "../../ipc/workspaceActivityBroadcast";
 import { createDesktopWorkspaceCallbacks } from "../../workspaces/desktopWorkspaceCallbacks";
+import type { NoticeTarget } from "../../notices/noticeTarget";
 import type { RegistryEntry } from "../../workspaces/registryStore";
 import { createWorkspaceAuthorityOwner } from "../../workspaces/workspaceAuthorityOwner";
 import { WorkspaceFileListingCache } from "../../workspaces/workspaceFileListingCache";
@@ -74,7 +75,7 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error, versionNam
       JSON.stringify(layout),
     ]),
   );
-  const reads = { layouts: 0, listings: 0, walks: 0, runs: 0, links: 0 };
+  const reads = { layouts: 0, listings: 0, walks: 0, runs: 0, links: 0, questions: 0 };
   const known = new Map<string, string>();
   const failing = new Set<string>();
   // The app at each reference, as the version open now has it.
@@ -87,7 +88,18 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error, versionNam
   const appOpens: string[] = [];
   const writes: { relativePath: string; text: string; expectedVersionId?: string }[] = [];
   let round: ((message: VersionRoundMessage) => void) | undefined;
-  const held: { lookup?: Promise<void>; activeRun?: boolean; lastRun?: object } = {};
+  const held: {
+    lookup?: Promise<void>;
+    activeRun?: boolean;
+    lastRun?: object;
+    // By Room, what an agent's own thread does with a message forwarded from it.
+    rooms?: Record<string, { forwarded: boolean; waiting?: true }>;
+    threads?: { canvasId: string; working: boolean; waiting?: true }[];
+    // By Room, who asked the question that has no answer there, and in which lane.
+    questions?: Record<string, { by: "agent" | "human" | "link"; lane: "chat" | "posts" }>;
+    // Holds back what a Room's conversations say.
+    conversations?: Promise<void> | undefined;
+  } = {};
   let finished = (_event: { workspaceId: string; channelId: string }) => {};
   const cache = new WorkspaceFileListingCache();
   const attachment = Symbol("home");
@@ -202,10 +214,40 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error, versionNam
           kind: "channel",
           unreadCount: 0,
           activeRun,
-          agentWork: { forwarded: false, lastRun },
+          agentWork: { forwarded: false, lastRun, ...held.rooms?.[roomId] },
         })),
       };
     },
+    listChannelThreads: async ({ channelId, lane }: { channelId: string; lane?: string }) => {
+      await held.conversations;
+      const question = held.questions?.[channelId];
+      const quiet = { id: "quiet-" + channelId, openDecisionCount: 0 };
+      return {
+        threads: [
+          quiet,
+          ...(question?.lane === lane ? [{ id: channelId, openDecisionCount: 1 }] : []),
+        ],
+      };
+    },
+    listChatMessages: async ({ threadId }: { threadId: string }) => {
+      reads.questions += 1;
+      const by = held.questions?.[threadId]?.by;
+      return {
+        messages: [
+          { id: "said", authorKind: "agent" },
+          // An agent signed in through a share link.
+          { id: "asked", authorKind: by, ...(by === "link" ? { linkAgent: true } : {}) },
+        ],
+      };
+    },
+    listChatThreadDecisions: async () => ({
+      decisions: [
+        { messageId: "said", state: "resolved" },
+        { messageId: "asked", state: "open" },
+      ],
+    }),
+    readCanvasThreadWork: async () =>
+      (held.threads ?? []).map((thread) => ({ linkId: thread.canvasId, runIds: [], ...thread })),
   };
   vi.stubGlobal(
     "dohcDesktop",
@@ -258,7 +300,7 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error, versionNam
     chatDispatchService: { scanWorkspace: async () => undefined },
     collectionAutomationsOf: () => ({ handleWatcherEvents: () => undefined }),
   });
-  render(
+  const shell = (activation?: { id: number; target: NoticeTarget }) => (
     <PendingSendsProvider workspaceId={HOME.workspaceId}>
       <ReactionStoreProvider workspaceId={HOME.workspaceId}>
         <CanvasShell
@@ -267,10 +309,12 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error, versionNam
           settings={null}
           accountDeletion={{ attach: () => () => undefined, reviewing: () => false } as never}
           refreshWorkspaceRegistry={async () => [HOME]}
+          {...(activation ? { activation } : {})}
         />
       </ReactionStoreProvider>
-    </PendingSendsProvider>,
+    </PendingSendsProvider>
   );
+  let view = render(shell());
   const settle = () => act(async () => void (await vi.advanceTimersByTimeAsync(3_000)));
   await waitFor(() => expect(reads.layouts).toBeGreaterThanOrEqual(layouts.length));
   // The desk reconciles every canvas once after it opens.
@@ -287,6 +331,7 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error, versionNam
       links: reads.links - before.links,
     };
   };
+  const questionReads = () => reads.questions;
   // An agent's version change, as main tells the window about it.
   const changeVersion = async (activeVersionId: string) => {
     act(() => round!({ kind: "begin", roundId: 1, workspaceId: HOME.workspaceId }));
@@ -302,9 +347,21 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error, versionNam
   };
   return {
     writes,
+    questionReads,
     clearCanvases,
     texts,
     folders: layouts.map((layout) => canvasFolder(layout.id)),
+    ids: layouts.map((layout) => layout.id),
+    /** Follows a Notice's link. */
+    follow: async (target: NoticeTarget) => {
+      view.rerender(shell({ id: 1, target }));
+      await settle();
+    },
+    restart: async () => {
+      view.unmount();
+      view = render(shell());
+      await settle();
+    },
     after,
     apps,
     open,
@@ -630,4 +687,237 @@ it("offers a canvas whose creation was interrupted only in the version it was st
   await home.changeVersion("main");
   expect(resume()).toEqual([]);
   expect(localStorage.getItem("dohc:canvas:home:pending:v1")).toBe(plan);
+});
+
+const tabs = () => [...document.querySelectorAll("[data-cv-tab]")].map((tab) => tab.textContent);
+const shownCanvas = () =>
+  document.querySelector("[data-current-canvas]")?.getAttribute("aria-label");
+const settledSign = () => screen.queryByRole("status", { name: "Settled canvas" });
+async function settleCanvas(title: string) {
+  fireEvent.contextMenu(screen.getByRole("button", { name: title }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Settle canvas", hidden: true }));
+}
+async function openSettled(title: string) {
+  fireEvent.click(screen.getByRole("button", { name: "All canvases" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Settled \d/ }));
+  fireEvent.click(screen.getByRole("button", { name: title }));
+  await waitFor(() => expect(shownCanvas()).toBe(title));
+}
+
+it("shows a settled canvas without bringing it back, until the person reopens it", async () => {
+  const home = await openHome([card]);
+  await settleCanvas("Fair");
+  expect(tabs()).not.toContain("Fair");
+  expect(settledSign()).toBeNull();
+
+  await openSettled("Fair");
+  expect(settledSign()?.textContent).toContain("Settled: Fair");
+  expect(tabs()).not.toContain("Fair");
+
+  // An edit saves and leaves it settled.
+  const widget = document.querySelector<HTMLElement>(
+    `[data-current-canvas] [data-cv-id="${card.id}"]`,
+  )!;
+  act(() => widget.querySelector<HTMLElement>(".cv-grip")!.focus());
+  fireEvent.keyDown(document.activeElement!, { key: "ArrowRight", code: "ArrowRight" });
+  await home.settle();
+  expect(home.writes.map((write) => write.relativePath)).toEqual([
+    `${home.folders[0]}/canvas.dohc.json`,
+  ]);
+  expect(settledSign()).not.toBeNull();
+
+  await home.restart();
+  expect(shownCanvas()).toBe("Fair");
+  expect(settledSign()).not.toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: "Shop" }));
+  await waitFor(() => expect(shownCanvas()).toBe("Shop"));
+  expect(settledSign()).toBeNull();
+  expect(tabs()).not.toContain("Fair");
+
+  await openSettled("Fair");
+  fireEvent.click(screen.getByRole("button", { name: "Reopen" }));
+  expect(shownCanvas()).toBe("Fair");
+  expect(settledSign()).toBeNull();
+  expect(tabs()).toContain("Fair");
+  // The keyboard goes on from the tab, not from a button that is gone.
+  expect(document.activeElement?.textContent).toBe("Fair");
+});
+
+it("leaves a canvas settled when a Notice about its Room opens it", async () => {
+  const home = await openHome([{ ...card, reference: "room" }]);
+  await settleCanvas("Fair");
+  await home.follow({ to: "chat-channel", channel: "room-0" });
+  expect(shownCanvas()).toBe("Fair");
+  expect(settledSign()).not.toBeNull();
+  expect(tabs()).not.toContain("Fair");
+});
+
+it("brings a canvas back with Undo right after settling it", async () => {
+  await openHome();
+  fireEvent.click(screen.getByRole("button", { name: "Fair" }));
+  await waitFor(() => expect(shownCanvas()).toBe("Fair"));
+  await settleCanvas("Fair");
+  expect(shownCanvas()).not.toBe("Fair");
+  fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+  expect(shownCanvas()).toBe("Fair");
+  expect(settledSign()).toBeNull();
+  expect(tabs()).toContain("Fair");
+});
+
+it("keeps a settled canvas settled when its deletion is undone", async () => {
+  const home = await openHome();
+  await settleCanvas("Fair");
+  fireEvent.click(screen.getByRole("button", { name: "All canvases" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Settled \d/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Delete Fair" }));
+  const said = await screen.findByText("Moved “Fair” to Deleted.");
+  const notice = said.closest<HTMLElement>('[data-testid="workspace-shell-notice"]')!;
+  fireEvent.click(within(notice).getByRole("button", { name: "Undo" }));
+  await waitFor(() => expect(shownCanvas()).toBe("Fair"));
+  await home.settle();
+  expect(settledSign()).not.toBeNull();
+  expect(tabs()).not.toContain("Fair");
+});
+
+it("says when agents go on, or wait for the person, on the canvas being settled", async () => {
+  const home = await openHome();
+  const [fair, shop, notes] = home.ids as [string, string, string];
+  home.held.rooms = {
+    "room-0": { forwarded: true },
+    "room-1": { forwarded: false, waiting: true },
+  };
+  home.held.threads = [
+    { canvasId: fair, working: false, waiting: true },
+    { canvasId: shop, working: false },
+    { canvasId: notes, working: true },
+  ];
+  await home.after(() => {
+    home.statusChanged(home.entry);
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  for (const [title, words] of [
+    ["Fair", "Canvas settled. Work is still going on there, and an agent is waiting for you."],
+    ["Shop", "Canvas settled. An agent there is waiting for you."],
+    ["Notes", "Canvas settled. An agent is still working there."],
+  ] as const) {
+    await settleCanvas(title);
+    const said = await screen.findByText(words);
+    const notice = said.closest<HTMLElement>('[data-testid="workspace-shell-notice"]')!;
+    expect(within(notice).getByRole("button", { name: "Undo" })).toBeTruthy();
+    // Nothing asks first.
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  }
+});
+
+/** Holds back what the Rooms say from now on. Returns what lets it through. */
+function holdRooms(home: Awaited<ReturnType<typeof openHome>>) {
+  let answer = () => {};
+  home.held.conversations = new Promise((resolve) => (answer = resolve));
+  return () => answer();
+}
+const noticeOf = (words: string) =>
+  screen.getByText(words).closest<HTMLElement>('[data-testid="workspace-shell-notice"]')!;
+
+it("says an agent waits when its question in the Room has no answer, also on a canvas out of sight", async () => {
+  const home = await openHome();
+  home.held.questions = {
+    "room-0": { by: "agent", lane: "chat" },
+    "room-1": { by: "human", lane: "chat" },
+    "room-2": { by: "link", lane: "posts" },
+  };
+  const waits = "Canvas settled. An agent there is waiting for you.";
+  expect(shownCanvas()).toBe("Notes");
+  await settleCanvas("Fair");
+  await screen.findByText(waits);
+  // One notice says it, and its Undo works.
+  expect(screen.queryByText("Canvas settled.")).toBeNull();
+  fireEvent.click(within(noticeOf(waits)).getByRole("button", { name: "Undo" }));
+  await waitFor(() => expect(tabs()).toContain("Fair"));
+
+  await settleCanvas("Notes");
+  await screen.findByText(waits);
+  // The person's own poll is no agent waiting.
+  await home.after(() => undefined);
+  await settleCanvas("Shop");
+  await home.after(() => undefined);
+  expect(noticeOf("Canvas settled.")).toBeTruthy();
+});
+
+it("offers Undo before the Room answers, and drops an answer that comes after Undo", async () => {
+  const home = await openHome();
+  home.held.questions = { "room-2": { by: "agent", lane: "chat" } };
+  const answer = holdRooms(home);
+  await settleCanvas("Notes");
+  await screen.findByText("Canvas settled.");
+  fireEvent.click(within(noticeOf("Canvas settled.")).getByRole("button", { name: "Undo" }));
+  await waitFor(() => expect(shownCanvas()).toBe("Notes"));
+  await home.after(answer);
+  expect(screen.queryByText(/waiting for you/)).toBeNull();
+  expect(home.questionReads()).toBe(0);
+  expect(tabs()).toContain("Notes");
+});
+
+it("never brings back a closed notice, or puts one over a newer one, when a Room answers late", async () => {
+  const home = await openHome();
+  home.held.questions = { "room-0": { by: "agent", lane: "chat" } };
+  const answer = holdRooms(home);
+  await settleCanvas("Fair");
+  await screen.findByText("Canvas settled.");
+  home.held.conversations = undefined;
+  await settleCanvas("Shop");
+  await waitFor(() => expect(tabs()).not.toContain("Shop"));
+  await act(async () => answer());
+  // The notice on screen, and its Undo, are still the newer canvas's.
+  fireEvent.click(within(noticeOf("Canvas settled.")).getByRole("button", { name: "Undo" }));
+  await waitFor(() => expect(tabs()).toContain("Shop"));
+  expect(tabs()).not.toContain("Fair");
+  expect(screen.queryByText(/waiting for you/)).toBeNull();
+
+  home.held.questions = { "room-1": { by: "agent", lane: "chat" } };
+  const late = holdRooms(home);
+  await settleCanvas("Shop");
+  await screen.findByText("Canvas settled.");
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss workspace notice" }));
+  await act(async () => late());
+  expect(screen.queryByTestId("workspace-shell-notice")).toBeNull();
+});
+
+it("files no new notice when a Room answers after its notice was removed from Notices", async () => {
+  const home = await openHome();
+  home.held.questions = { "room-0": { by: "agent", lane: "chat" } };
+  const answer = holdRooms(home);
+  await settleCanvas("Fair");
+  await screen.findByText("Canvas settled.");
+  fireEvent.click(screen.getByRole("button", { name: /^Notices/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Dismiss notice" }));
+  await waitFor(() => expect(screen.queryByText("Canvas settled.")).toBeNull());
+  await act(async () => answer());
+  expect(screen.queryByText(/^Canvas settled/)).toBeNull();
+});
+
+it("hears the Room for the latest settle, not for one that was undone", async () => {
+  const home = await openHome();
+  const first = holdRooms(home);
+  await settleCanvas("Fair");
+  await screen.findByText("Canvas settled.");
+  fireEvent.click(within(noticeOf("Canvas settled.")).getByRole("button", { name: "Undo" }));
+  await waitFor(() => expect(tabs()).toContain("Fair"));
+  const second = holdRooms(home);
+  await settleCanvas("Fair");
+  await screen.findByText("Canvas settled.");
+  await act(async () => first());
+  home.held.questions = { "room-0": { by: "agent", lane: "chat" } };
+  await act(async () => second());
+  expect(
+    await screen.findByText("Canvas settled. An agent there is waiting for you."),
+  ).toBeTruthy();
+});
+
+it("says only that the canvas is settled when no agent is at work there", async () => {
+  const home = await openHome();
+  home.held.rooms = { "room-1": { forwarded: true } };
+  await home.after(() => home.statusChanged(home.entry));
+  await settleCanvas("Fair");
+  expect(await screen.findByText("Canvas settled.")).toBeTruthy();
 });

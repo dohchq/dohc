@@ -50,8 +50,11 @@ interface Props {
   onReadInPlace(rows: readonly TransactionalRow[]): void;
   disabled: boolean;
   read(input: AppBackendJson, signal: AbortSignal): Promise<Answer>;
-  /** What the view shows now came from these answers, each cut to the part of it that shows. */
-  onShows(answers: readonly ViewAnswer[]): void;
+  /**
+   * What the view shows now came from these answers, each cut to the part of it that shows. `look`:
+   * the view, page and month they are for.
+   */
+  onShows(answers: readonly ViewAnswer[], look: string): void;
   onBusy(busy: boolean): void;
   /** A read failed; the page shows it and offers `retry`. */
   onError(message: string, error: unknown, retry: () => void): void;
@@ -143,17 +146,16 @@ function PagedView(props: Props & { navigation: ReturnType<typeof useCalendarNav
     const names = new Map(props.fields.map((field) => [field.fieldId, field.name]));
     return (fieldId: string) => names.get(fieldId) ?? fieldId;
   }, [fieldKey]);
-  const queryKey = JSON.stringify([
+  const look = JSON.stringify([
     props.view,
-    props.refresh,
     offset,
     groupAfter,
     positions,
     calendarPosition,
     month.getFullYear(),
     month.getMonth(),
-    attempt,
   ]);
+  const queryKey = JSON.stringify([look, props.refresh, attempt]);
   useLayoutEffect(
     () => () => {
       current.current++;
@@ -335,7 +337,7 @@ function PagedView(props: Props & { navigation: ReturnType<typeof useCalendarNav
             return;
           }
           setLoaded(next);
-          latest.current.onShows(next.answers);
+          latest.current.onShows(next.answers, look);
           latest.current.onLoaded();
           latest.current.onReadInPlace(
             next.calendar?.rows ?? next.columns.flatMap((column) => column.page.rows),
@@ -385,7 +387,7 @@ function PagedView(props: Props & { navigation: ReturnType<typeof useCalendarNav
         if (request !== current.current || abort.signal.aborted) return;
         rulesSeen.current = rules;
         setLoaded(next);
-        latest.current.onShows(next.answers);
+        latest.current.onShows(next.answers, look);
         latest.current.onLoaded();
         latest.current.onReadInPlace(
           next.calendar?.rows ?? next.columns.flatMap((column) => column.page.rows),

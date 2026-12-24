@@ -344,6 +344,8 @@ export interface VersionedTextConflictRecord {
   resolution?: VersionedTextConflictResolution;
   /** Read from conflict listings; `null` elsewhere. */
   waitingVersion: VersionedTextConflictWaitingVersion | null;
+  /** Names what a question from sync shows. An answer that carries the id is refused once that changed. */
+  review: { id: string } | null;
 }
 
 type VersionedTextMergeResult =
@@ -723,6 +725,7 @@ export interface VersionedTextStore {
       | { kind: "keep-current" }
       | { kind: "apply-incoming" }
       | { kind: "apply-merged"; text: string };
+    reviewId?: string;
     metadata: ActorNeutralWriteMetadata;
   }): Promise<VersionedTextConflictResolveResult>;
   renameTextFile(input: {
@@ -1484,6 +1487,9 @@ export interface LinkedChatStore {
     reader: ChatAgentReader;
     threadId: ChatThreadId;
     upTo: { createdAtMs: number; messageId: ChatMessageId };
+    // The last message to arrive of those the agent was shown. Late messages
+    // that arrived up to it are read too. Without it, only `upTo` is.
+    lastArrivedMessageId?: ChatMessageId;
     expectedRevision?: number;
   }): Promise<ChatAgentReadState>;
   listAgentUnreadThreads(

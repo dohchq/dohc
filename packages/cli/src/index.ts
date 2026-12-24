@@ -222,10 +222,12 @@ function buildCliRequest(
           cwd: common.cwd,
           actor: common.actor,
           conflictId: command.conflictId,
-          resolution:
-            command.keep === "combined"
-              ? { keep: "combined", text: stdinBody ?? command.text }
-              : { keep: command.keep },
+          resolution: {
+            ...(command.keep === "combined"
+              ? { keep: command.keep, text: stdinBody ?? command.text }
+              : { keep: command.keep }),
+            ...(command.review === undefined ? {} : { review: command.review }),
+          },
         },
       };
     case "fileDuplicate":

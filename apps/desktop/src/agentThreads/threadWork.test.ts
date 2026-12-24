@@ -28,11 +28,12 @@ const put = (threadId: string, more: Partial<Row> = {}) =>
 const ends = (threadId: string, status = "completed") =>
   put(threadId, { status, ended: now, updatedAtMs: now });
 function reader(pageSize = 100) {
-  const activity = vi.fn(async (input: { projectId: string; atWork: boolean; cursor?: number }) => {
+  const activity = vi.fn(async (input: { projectId: string; open: boolean; cursor?: number }) => {
     const all = [...rows.values()]
       .filter(({ projectId = "p", hidden }) => projectId === input.projectId && !hidden)
       .filter(
-        ({ status }) => !input.atWork || ["preparing", "starting", "running"].includes(status),
+        ({ status }) =>
+          !input.open || ["preparing", "starting", "running", "waiting"].includes(status),
       )
       .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
     const from = input.cursor ?? 0;
@@ -104,16 +105,58 @@ test("a subagent's work counts for the thread above it, through one that has end
 test("a thread that waits on the person isn't at work, and its end still counts", async () => {
   put("a", { status: "running", runId: "r1", prompt: true });
   const { read } = reader();
-  expect((await read("a")).get("a")).toEqual({ working: false, runIds: [] });
+  const waits = { working: false, runIds: [], waiting: true };
+  expect((await read("a")).get("a")).toEqual(waits);
   wait(15_000);
   put("a", { prompt: false });
   expect((await read("a")).get("a")).toEqual({ working: true, runIds: ["r1"] });
   wait();
   put("a", { status: "waiting", updatedAtMs: now });
-  expect((await read("a")).get("a")).toEqual({ working: false, runIds: [] });
+  expect((await read("a")).get("a")).toEqual(waits);
+  // Settled in T3 Code while it waits, so no list has it.
+  put("a", { hidden: true });
+  wait();
+  expect((await read("a")).get("a")).toEqual(waits);
+  wait(15_000);
+  ends("a");
+  expect((await read("a")).get("a")).toEqual({
+    working: false,
+    runIds: [],
+    lastRun: { id: "r1", finished: true, endedAtMs: now },
+  });
+});
+
+test("a thread that waited before dohc began to look, or whose subagent does, waits", async () => {
+  put("a", { status: "waiting", runId: "r1", updatedAtMs: 1 });
+  put("b", { status: "running", runId: "r2" });
+  put("sub", { subagentOf: "b", status: "running", runId: "r3", prompt: true });
+  put("c", { updatedAtMs: 1 });
+  put("old", { subagentOf: "c", status: "waiting", runId: "r4", updatedAtMs: 1 });
+  const { read } = reader();
+  const work = await read("a", "b", "c");
+  expect(work.get("a")).toEqual({ working: false, runIds: [], waiting: true });
+  expect(work.get("b")).toEqual({ working: true, runIds: ["r2"], waiting: true });
+  expect(work.get("c")).toEqual({ working: false, runIds: [], waiting: true });
+});
+
+test("a thread that leaves the lists as it stops waiting is asked at the next read", async () => {
+  put("a", { status: "waiting", runId: "r1" });
+  const { read, look } = reader();
+  expect((await read("a")).get("a")).toMatchObject({ waiting: true });
   wait();
   ends("a");
-  expect((await read("a")).get("a")).toMatchObject({ lastRun: { id: "r1", finished: true } });
+  put("a", { hidden: true });
+  expect((await read("a")).get("a")).toMatchObject({ lastRun: { id: "r1" } });
+  // One that still waits out of the lists is asked less often.
+  put("b", { status: "waiting", runId: "r2" });
+  await read("a", "b");
+  put("b", { hidden: true });
+  wait();
+  await read("a", "b");
+  look.mockClear();
+  wait();
+  expect((await read("a", "b")).get("b")).toMatchObject({ waiting: true });
+  expect(look).not.toHaveBeenCalled();
 });
 
 test("a busy project is read until the pages reach the last read, and no further", async () => {

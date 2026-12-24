@@ -61,7 +61,8 @@ export interface CanvasContext {
   notice: (
     message: string,
     undo?: () => void,
-    options?: { identity: string; warning?: true; onDismiss?(): void },
+    // `quiet` gives the notice of that identity new words where it stands.
+    options?: { identity: string; warning?: true; quiet?: boolean; onDismiss?(): void },
   ) => void;
   refresh: () => void;
   appEdits?: {

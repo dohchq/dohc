@@ -1842,6 +1842,7 @@ const SYNC_STATUS_BASE_FIELDS = {
         "limit-reached",
         "claim-refused",
         "workspace-unavailable",
+        "files-blocked",
         "unknown",
       ]),
       detail: z.string(),
@@ -3258,11 +3259,13 @@ export const ListChatUnreadResult = z.object({
       folderPath: PATH_STRING.optional(),
       activeRun: z.boolean().optional(),
       // What agents did in it in the last minute, and whether a thread the
-      // person linked is working on its message. Absent in a received share.
+      // person linked is working on its message or waits on them. Absent in a
+      // received share.
       agentWork: z
         .object({
           runId: z.string().min(1).optional(),
           forwarded: z.boolean(),
+          waiting: z.literal(true).optional(),
           lastRun: z
             .object({ id: z.string().min(1), finished: z.boolean(), endedAtMs: z.number() })
             .optional(),
@@ -3775,6 +3778,11 @@ export const WorkspaceVersionConflict = z.object({
     .strict()
     .nullable()
     .default(null),
+  // Where the incoming side has the file, when that is not `path`. Null when
+  // either side has no file.
+  incomingPath: PATH_STRING.nullable().default(null),
+  // Names what a sync conflict shows, for the answer to it.
+  review: z.object({ id: OPAQUE_ID }).nullable().default(null),
 });
 export type WorkspaceVersionConflict = z.infer<typeof WorkspaceVersionConflict>;
 
@@ -3808,6 +3816,7 @@ export const ResolveWorkspaceVersionConflictPayload = z.object({
     z.object({ kind: z.literal("keep-incoming") }),
     z.object({ kind: z.literal("keep-combined"), text: VERSION_TEXT }),
   ]),
+  reviewId: OPAQUE_ID.optional(),
   pair: VersionConflictPair.optional(),
 });
 export type ResolveWorkspaceVersionConflictPayload = z.infer<
@@ -8859,7 +8868,10 @@ export type CanvasThreadView = z.infer<typeof CanvasThreadView>;
 // What agents do in a linked thread, and in the subagents under it.
 export const CanvasThreadWork = z.strictObject({
   linkId: z.uuid(),
+  canvasId: z.uuid(),
   working: z.boolean(),
+  // One of them waits on the person, for an answer or an approval.
+  waiting: z.literal(true).optional(),
   runIds: z.array(z.string()),
   // The newest run seen to end since dohc began to look.
   lastRun: z

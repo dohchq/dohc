@@ -179,6 +179,8 @@ export function createTappedReplies(options: {
       const each = held.get(id);
       return each && each.owner === ownerOf(of) ? each.words : undefined;
     },
+    /** Whether a held reply's words aren't in a draft yet, so nothing else says whether Sign out would lose them. */
+    unplaced: () => waiting().some((each) => !each.recovered),
     /** Whether something keeps the reply's words from the disk, whether or not the person closed what said so. */
     stuck(id: string): boolean {
       const each = held.get(id);

@@ -667,15 +667,19 @@ const versionMergeArgsSchema = versionSwitchArgsSchema;
 const versionUpdateArgsSchema = versionSwitchArgsSchema;
 const versionArchiveArgsSchema = versionSwitchArgsSchema.extend({ restore: z.boolean() }).strict();
 // Keep one side of a conflict, or replace both with combined text. Combined
-// text replaces the file, so it has the file write limit.
+// text replaces the file, so it has the file write limit. `review` is the id
+// of the review the answer was chosen from. The answer is refused if the file
+// changed since.
+const conflictReviewId = z.string().min(1).max(200);
 export const versionResolutionSchema = z.discriminatedUnion("keep", [
-  z.object({ keep: z.enum(["current", "incoming"]) }).strict(),
+  z.object({ keep: z.enum(["current", "incoming"]), review: conflictReviewId.optional() }).strict(),
   z
     .object({
       keep: z.literal("combined"),
       text: z.string().refine((value) => fitsUtf8Bytes(value, MAX_FILE_WRITE_BYTES), {
         message: "Combined text is at most 10 MiB as UTF-8.",
       }),
+      review: conflictReviewId.optional(),
     })
     .strict(),
 ]);
@@ -2127,6 +2131,8 @@ const versionConflictsPage = {
       .object({
         conflictId: z.string().min(1),
         path: z.string().min(1),
+        // Where the incoming side has the file, when that is not at `path`.
+        incomingPath: z.string().min(1).optional(),
         sourceVersionId: z.string().min(1),
         targetVersionId: z.string().min(1),
         origin: z.enum(["merge", "sync"]),
@@ -2147,6 +2153,7 @@ const versionConflictsPage = {
           })
           .strict()
           .optional(),
+        review: z.object({ id: conflictReviewId }).optional(),
       })
       .strict(),
   ),
