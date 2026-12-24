@@ -38,6 +38,8 @@ pub struct EngineStore {
     database_path: PathBuf,
     passive: bool,
     completed_batch: CompletionBatch,
+    /// See [`EngineStore::ask_for_new_seed`].
+    new_seeds_asked: std::cell::Cell<u64>,
     flushes: crate::flush::Flushes,
     opening: u64,
     wal_pressure: Arc<crate::checkpoint::WalPressure>,
@@ -149,6 +151,7 @@ impl EngineStore {
             database_path: path.to_path_buf(),
             passive: true,
             completed_batch: Arc::default(),
+            new_seeds_asked: Default::default(),
             flushes,
             opening: next_opening(),
             wal_pressure: Arc::default(),
@@ -189,6 +192,7 @@ impl EngineStore {
             #[cfg(feature = "fault-injection")]
             harness_commits: 0,
             completed_batch: Arc::default(),
+            new_seeds_asked: Default::default(),
             flushes,
             opening: next_opening(),
             wal_pressure: Arc::default(),
@@ -217,6 +221,7 @@ impl EngineStore {
             harness_commits: 0,
             passive: false,
             completed_batch: Arc::default(),
+            new_seeds_asked: Default::default(),
             flushes,
             opening: next_opening(),
             wal_pressure: Arc::default(),
@@ -269,6 +274,7 @@ impl EngineStore {
             harness_commits: 0,
             passive,
             completed_batch: Arc::default(),
+            new_seeds_asked: Default::default(),
             flushes,
             opening: next_opening(),
             wal_pressure,
@@ -299,6 +305,7 @@ impl EngineStore {
             harness_commits: 0,
             passive: false,
             completed_batch: Arc::default(),
+            new_seeds_asked: Default::default(),
             flushes,
             opening: next_opening(),
             wal_pressure: Arc::default(),
@@ -371,6 +378,7 @@ impl EngineStore {
             harness_commits: 0,
             passive,
             completed_batch: Arc::default(),
+            new_seeds_asked: Default::default(),
             flushes: crate::flush::Flushes::read_only(),
             opening: next_opening(),
             wal_pressure: Arc::default(),
@@ -1067,7 +1075,20 @@ impl EngineStore {
         job_id: &str,
         now_ms: i64,
     ) -> Result<(), StorageError> {
+        self.ask_for_new_seed();
         materialize::mark_conflict(&self.conn, job_id, now_ms)
+    }
+
+    /// Have capture compare the whole home with History again before it trusts
+    /// what it last read. A job that ends in conflict asks by itself: it leaves
+    /// a file that History has otherwise, and that capture may count as known.
+    pub fn ask_for_new_seed(&self) {
+        self.new_seeds_asked.set(self.new_seeds_asked.get() + 1);
+    }
+
+    /// How often this store has asked for a new seed since it opened.
+    pub fn new_seeds_asked(&self) -> u64 {
+        self.new_seeds_asked.get()
     }
 
     /// Requeue one conflict whose external disk preimage was removed.
@@ -1114,6 +1135,9 @@ impl EngineStore {
         job: Option<(&str, JobStatus)>,
         now_ms: i64,
     ) -> Result<(), StorageError> {
+        if matches!(job, Some((_, JobStatus::Conflict))) {
+            self.ask_for_new_seed();
+        }
         materialize::resolve_displacement(&self.conn, displacement_id, resolution, job, now_ms)
     }
 

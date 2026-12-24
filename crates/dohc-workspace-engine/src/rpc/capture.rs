@@ -819,15 +819,16 @@ impl EngineService {
         let live = lock(&open.capture)
             .as_ref()
             .filter(|driver| !driver.stopped() && !driver.status().needs_new_seed())
-            .and_then(capture_driver::CaptureDriver::live_files);
-        let Some(files) = live else {
+            .and_then(|driver| Some((driver.live_files()?, driver.status().seeds_asked())));
+        let Some((files, seeds_asked)) = live else {
             return Ok(false);
         };
+        let root = open.root.clone();
         let self_writes = self.self_writes.scoped(&open.root);
         let workspace_id = open.workspace_id.clone();
         let written = open
             .actor
-            .between_writes_with_heads(open.workspace_id.clone(), move |head| {
+            .between_writes_with_heads(open.workspace_id.clone(), seeds_asked, move |head| {
                 let mut heads = BTreeMap::new();
                 let mut images = Vec::new();
                 for path in paths {
@@ -854,8 +855,15 @@ impl EngineService {
                     return Ok(None);
                 };
                 // The desktop writes a pulled image itself, which leaves no
-                // identity, and names it only once it is in place.
+                // identity. One that isn't where it belongs may never have
+                // been, so nothing says someone deleted it.
                 for (path, sha256) in images {
+                    let file = root.join(&path);
+                    if dohc_engine_files::ensure_target_symlink_free(&root, &file).is_err()
+                        || !file.is_file()
+                    {
+                        return Ok(None);
+                    }
                     written.entry(path).or_default().get_or_insert(sha256);
                 }
                 Ok(Some((written, others)))
@@ -1250,6 +1258,67 @@ mod tests {
         let status = service.watcher_status(Some(handle.clone())).await.unwrap();
         assert_eq!(status["degraded"], json!(false), "{status}");
         service.workspace_close(Some(handle)).await.unwrap();
+    }
+
+    /// A delete that gives up leaves a file capture may count as known, so the
+    /// next files a pull names are checked with the whole home, once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_delete_that_gives_up_has_the_whole_home_checked_once() {
+        let scratch = ScratchDir::new().unwrap();
+        for (path, text) in [("a.md", "first"), ("b.md", "second")] {
+            std::fs::write(scratch.path().join(path), text).unwrap();
+        }
+        let probe = capture_driver::CaptureApplyProbe::default();
+        let service = EngineService::with_capture_apply_probe_for_harness(probe.clone());
+        let handle = open_retry_workspace(&service, &scratch, "delete-gives-up").await;
+        let open = service.open(Some(&handle)).unwrap();
+        let starts = async |paths: serde_json::Value| {
+            let ctx = RequestContext::unbounded();
+            let before = probe.layer_start_count();
+            let mut result = service
+                .capture_reconcile(&ctx, Some(handle.clone()), paths)
+                .await
+                .unwrap();
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+            while result["settled"] != true {
+                assert!(tokio::time::Instant::now() < deadline, "{result}");
+                result = service
+                    .capture_flush(&ctx, Some(handle.clone()))
+                    .await
+                    .unwrap();
+            }
+            probe.layer_start_count() - before
+        };
+        starts(json!({})).await;
+        assert_eq!(starts(json!({"paths": ["a.md"]})).await, 0);
+
+        let db = rusqlite::Connection::open(open.actor.database_path()).unwrap();
+        db.execute(
+            "INSERT INTO materialization_jobs (job_id, target_path, content_sha256, \
+             preimage_present, preimage_sha256, target_generation, created_at_ms, operation, \
+             workspace_id) VALUES ('waiting', 'b.md', ?1, 1, ?1, 999, 0, 'delete', ?2)",
+            [
+                &dohc_engine_storage::hex_sha256(b"first"),
+                &open.workspace_id,
+            ],
+        )
+        .unwrap();
+        open.actor
+            .materialize_replay_pending(open.root.clone(), open.workspace_id.clone(), 1)
+            .await
+            .unwrap();
+        let status: String = db
+            .query_row(
+                "SELECT status FROM materialization_jobs WHERE job_id = 'waiting'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(status, "conflict");
+        assert!(scratch.path().join("b.md").exists());
+        assert_eq!(starts(json!({"paths": ["a.md"]})).await, 1);
+        assert_eq!(starts(json!({"paths": ["a.md"]})).await, 0);
+        service.workspace_close(Some(handle.clone())).await.unwrap();
     }
 
     #[cfg(unix)]

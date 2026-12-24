@@ -422,6 +422,58 @@ fn displacement_spec(job_id: &str, displaced_name: &str) -> DisplacementSpec {
     }
 }
 
+/// However a job ends in conflict, capture has to compare the home with
+/// History again. A job that completes doesn't ask.
+#[test]
+fn a_job_that_ends_in_conflict_asks_for_a_new_seed() {
+    let sc = Scratch::new("conflict-asks");
+    let mut store = EngineStore::open(&sc.db_path(), 1).expect("open");
+    let sha = store.put_binary_blob(b"content").expect("blob");
+    store
+        .write_with(&NoFaults, |tx| {
+            for (job_id, target_generation) in [("j1", 1), ("j2", 2), ("j3", 3), ("j4", 4)] {
+                enqueue_job(
+                    tx,
+                    &MaterializationJobSpec {
+                        job_id: job_id.to_owned(),
+                        workspace_id: "ws".to_owned(),
+                        target_path: format!("notes/{job_id}.md"),
+                        content_sha256: sha.clone(),
+                        preimage: Preimage::Absent,
+                        target_generation,
+                        now_ms: 1,
+                    },
+                )?;
+            }
+            Ok::<_, StorageError>(())
+        })
+        .expect("enqueue");
+    let resolve = |job_id: &str, status: JobStatus| {
+        let row = store
+            .open_displacement(&displacement_spec(job_id, &format!("{job_id}.0")))
+            .expect("open row");
+        store
+            .resolve_displacement(
+                row,
+                DisplacementResolution::Discard,
+                Some((job_id, status)),
+                2,
+            )
+            .expect("resolve");
+    };
+    store
+        .mark_materialization_complete("j1", 2)
+        .expect("complete");
+    resolve("j2", JobStatus::Complete);
+    assert_eq!(store.new_seeds_asked(), 0);
+    store
+        .mark_materialization_conflict("j3", 2)
+        .expect("conflict");
+    assert_eq!(store.new_seeds_asked(), 1);
+    resolve("j4", JobStatus::Conflict);
+    assert_eq!(store.new_seeds_asked(), 2);
+}
+
 /// A row moves open, then kept or deleted, and its job's status changes in
 /// the same transaction as the row's end. A row can also start kept.
 #[test]

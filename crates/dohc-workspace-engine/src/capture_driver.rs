@@ -915,6 +915,9 @@ pub(crate) struct DriverStatus {
     secret_key: std::sync::Mutex<SecretKeyStatus>,
     /// See [`DriverStatus::need_new_seed`].
     needs_new_seed: std::sync::atomic::AtomicBool,
+    /// How often the store had asked for a new seed when the running layer's
+    /// was read. See [`dohc_engine_storage::EngineStore::ask_for_new_seed`].
+    seeds_asked: std::sync::atomic::AtomicU64,
 }
 
 /// What capture knows about the workspace's secret key since it opened the
@@ -1022,6 +1025,10 @@ impl DriverStatus {
 
     pub(crate) fn needs_new_seed(&self) -> bool {
         self.needs_new_seed.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn seeds_asked(&self) -> u64 {
+        self.seeds_asked.load(Ordering::Acquire)
     }
 
     pub(crate) fn deferred_writes(&self) -> Vec<String> {
@@ -2958,6 +2965,10 @@ impl DriverEnv for RealEnv {
         drop(gate_wait);
         // Cleared before the seed is read, so a later change asks again.
         self.status.needs_new_seed.store(false, Ordering::Release);
+        match self.actor.new_seeds_asked().await {
+            Ok(asked) => self.status.seeds_asked.store(asked, Ordering::Release),
+            Err(_) => self.status.need_new_seed(),
+        }
         let _links_hold = self.actor.hold_link_drain();
         #[cfg(feature = "harness")]
         let actor_before = self

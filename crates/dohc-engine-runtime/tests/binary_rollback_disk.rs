@@ -7,12 +7,11 @@ use dohc_engine_files::{
     ScanManifest, Scanner,
 };
 use dohc_engine_runtime::{
-    CancellationToken, NoFaults, PostCommitMaterializeOutcome, RuntimeError, SelfWriteRecorder,
-    WorkspaceSupervisor,
+    CancellationToken, NoFaults, PostCommitMaterializeOutcome, RuntimeError, WorkspaceSupervisor,
 };
 use dohc_engine_storage::FaultPoint;
 use dohc_engine_testkit::{ScratchDir, ScriptedFaults, engine_db_path};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 const WORKSPACE: &str = "ws-binary-rollback-disk";
 const BYTES: &[u8] = &[0, 1, 2, 3, 0xff];
@@ -307,25 +306,10 @@ async fn rollback_replay_cannot_delete_another_workspaces_file() {
     supervisor.close(&db).expect("close actor");
 }
 
-/// The files dohc told capture it wrote, each with its hash.
-#[derive(Default)]
-struct Noted(Mutex<Vec<(String, String)>>);
-
-impl SelfWriteRecorder for Noted {
-    fn record(&self, _: &str, path: &str, sha256: &str) {
-        let note = (path.to_owned(), sha256.to_owned());
-        self.0.lock().expect("noted").push(note);
-    }
-    fn retract(&self, _: &str, path: &str, sha256: &str) {
-        let mut noted = self.0.lock().expect("noted");
-        noted.retain(|(p, sha)| p != path || sha != sha256);
-    }
-    fn forget(&self, _: &str, _: &str) {}
-}
-
 /// Another program saves `changed` while a rename waits to reach the disk. How
-/// many of the rename's two jobs then fail, and what capture was told.
-async fn waiting_rename_meets(changed: &str) -> (usize, Vec<(String, String)>) {
+/// many of the rename's two jobs then fail, and how many full checks that asks
+/// of capture.
+async fn waiting_rename_meets(changed: &str) -> (usize, u64) {
     let scratch = ScratchDir::new().expect("scratch");
     let db = engine_db_path(&scratch).expect("db");
     let supervisor = WorkspaceSupervisor::new();
@@ -366,12 +350,12 @@ async fn waiting_rename_meets(changed: &str) -> (usize, Vec<(String, String)>) {
     assert!(faults.fired());
     std::fs::write(scratch.path().join(changed), UPDATED_BYTES).expect("another file");
 
-    let noted = Arc::new(Noted::default());
+    let asked = actor.new_seeds_asked().await.expect("asked before");
     let replay = actor
         .materialize_replay_pending_for_fence(
             scratch.path().to_path_buf(),
             WORKSPACE.to_owned(),
-            noted.clone(),
+            Arc::new(()),
             30,
         )
         .await;
@@ -389,19 +373,18 @@ async fn waiting_rename_meets(changed: &str) -> (usize, Vec<(String, String)>) {
             expected
         );
     }
+    let asked = actor.new_seeds_asked().await.expect("asked after") - asked;
     supervisor.close(&db).expect("close actor");
-    let noted = noted.0.lock().expect("noted").clone();
-    (failed_jobs, noted)
+    (failed_jobs, asked)
 }
 
-/// Either file changing stops the old one's delete. That file stays, and
-/// capture gets a hash no file has for it, so it looks at the file again.
+/// Either file changing stops the old one's delete. That file stays, so capture
+/// is asked to compare the home with History again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_file_a_waiting_rename_left_behind_is_looked_at_again() {
-    let left = ("old.bin".to_owned(), String::new());
     for (changed, jobs) in [("new.bin", 2), ("old.bin", 1)] {
-        let (failed, noted) = waiting_rename_meets(changed).await;
-        assert_eq!((failed, noted.last()), (jobs, Some(&left)), "{changed}");
+        let (failed, asked) = waiting_rename_meets(changed).await;
+        assert_eq!((failed, asked > 0), (jobs, true), "{changed}");
     }
 }
 
@@ -423,7 +406,7 @@ async fn a_changed_file_a_delete_left_is_looked_at_again() {
         .await
         .expect("binary seed");
     std::fs::write(scratch.path().join("old.bin"), UPDATED_BYTES).expect("another program");
-    let noted = Arc::new(Noted::default());
+    let asked = actor.new_seeds_asked().await.expect("asked before");
     actor
         .versioned_text_delete(
             DeleteTextFile {
@@ -439,7 +422,7 @@ async fn a_changed_file_a_delete_left_is_looked_at_again() {
                 now_ms: 20,
             },
             scratch.path().to_path_buf(),
-            noted.clone(),
+            Arc::new(()),
             Arc::new(NoFaults),
             CancellationToken::new(),
         )
@@ -447,9 +430,6 @@ async fn a_changed_file_a_delete_left_is_looked_at_again() {
         .expect("committed delete");
     let kept = std::fs::read(scratch.path().join("old.bin")).expect("kept");
     assert_eq!(kept, UPDATED_BYTES);
-    assert_eq!(
-        *noted.0.lock().expect("noted"),
-        [("old.bin".to_owned(), String::new())]
-    );
+    assert!(actor.new_seeds_asked().await.expect("asked after") > asked);
     supervisor.close(&db).expect("close actor");
 }

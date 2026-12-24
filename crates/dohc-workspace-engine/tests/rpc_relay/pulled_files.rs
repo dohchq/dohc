@@ -4,6 +4,7 @@
 //! next edit is recorded as theirs, and it must not check the whole home.
 use super::folder_case::look;
 use super::large_files::{claim, device, push};
+use super::rebuild::{link_folder, remove_link};
 use super::*;
 use crate::capture_after_switch::{Home, WS, sha};
 use dohc_workspace_engine::CaptureApplyProbe;
@@ -293,13 +294,19 @@ async fn a_new_pulled_file_deleted_before_the_look_is_deleted() {
     assert_eq!(starts, 0, "capture started over");
 }
 
-/// A folder capture has no file in could be a new name for one it knows, so
-/// that page checks the whole home, unless the watcher has found it by then.
-/// The disk has the folder under a name a person gave it, and History its own.
+/// The disk has the folder under a name a person gave it, and History keeps its
+/// own, because a rule names a file in it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_file_in_a_folder_the_disk_names_otherwise_keeps_its_path() {
     let pair = Pair::new(&[(NOTE, OLD)]).await;
     let root = pair.here.root();
+    write_file(
+        root,
+        ".dohc/files.toml",
+        b"[[rule]]\npath = \"notes/private/**\"\ntracked = false\n",
+    );
+    write_file(root, "notes/private/journal.md", b"personal\n");
+    look(&pair.here).await;
     std::fs::rename(root.join("notes"), root.join("Notes")).unwrap();
     if !root.join("notes").exists() {
         return;
@@ -315,6 +322,8 @@ async fn a_file_in_a_folder_the_disk_names_otherwise_keeps_its_path() {
     assert_eq!(starts, 0, "capture started over");
 }
 
+/// A folder capture has no file in could be a new name for one it knows, so
+/// that page checks the whole home, unless the watcher has found it by then.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_file_in_a_new_folder_is_seen() {
     const FIRST: &str = "plans/first.md";
@@ -406,8 +415,10 @@ async fn a_new_pulled_image_is_seen_without_starting_over() {
     assert_eq!(pair.history(IMAGE), shas(&[pulled, mine]));
 }
 
+/// The image may have gone elsewhere if its folder was a link while it was
+/// written, so nothing says someone deleted it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_pulled_image_deleted_before_the_look_is_deleted() {
+async fn a_pulled_image_that_is_not_there_is_not_recorded_as_deleted() {
     let (old, pulled) = (b"\x89PNG\xff1", b"\x89PNG\xff22");
     for before in [&[(NOTE, OLD), (IMAGE, old)][..], &[(NOTE, OLD)]] {
         let pair = Pair::new(before).await;
@@ -415,9 +426,29 @@ async fn a_pulled_image_deleted_before_the_look_is_deleted() {
         let starts = pair
             .pull(|root| std::fs::remove_file(root.join(IMAGE)).unwrap())
             .await;
-        assert_eq!(pair.head(IMAGE), None);
-        assert_eq!(starts, 0, "capture started over");
+        assert_eq!(pair.head(IMAGE), Some(sha(pulled)));
+        assert_eq!(starts, 1);
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pulled_image_behind_a_link_checks_the_whole_home() {
+    const PICTURE: &str = "pics/a.png";
+    let (old, pulled) = (b"\x89PNG\xff1", b"\x89PNG\xff22");
+    let pair = Pair::new(&[(NOTE, OLD), (PICTURE, old)]).await;
+    pair.send(&[(PICTURE, Some(pulled))]).await;
+    let elsewhere = ScratchDir::new().unwrap();
+    let there = elsewhere.path().join("pics");
+    let starts = pair
+        .pull(|root| {
+            std::fs::rename(root.join("pics"), &there).unwrap();
+            link_folder(&root.join("pics"), &there);
+        })
+        .await;
+    assert_eq!(starts, 1);
+    remove_link(&pair.here.root().join("pics"));
+    look(&pair.here).await;
+    assert_eq!(pair.head(PICTURE), Some(sha(pulled)));
 }
 
 /// The watcher reports the files before the desktop asks about them.
