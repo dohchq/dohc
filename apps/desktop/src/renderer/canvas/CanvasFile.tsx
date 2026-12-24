@@ -63,8 +63,7 @@ function sameMarkdownFiles(a: readonly WorkspaceFileEntry[], b: readonly Workspa
     while (i < a.length && fileKindForPath(a[i]!.path).displayKind !== "markdown") i += 1;
     while (j < b.length && fileKindForPath(b[j]!.path).displayKind !== "markdown") j += 1;
     if (i === a.length || j === b.length) return i === a.length && j === b.length;
-    if (a[i]!.path !== b[j]!.path || a[i]!.kind !== b[j]!.kind || a[i]!.icon !== b[j]!.icon)
-      return false;
+    if (a[i]!.path !== b[j]!.path || a[i]!.kind !== b[j]!.kind) return false;
     i += 1;
     j += 1;
   }

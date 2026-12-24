@@ -177,13 +177,7 @@ describe("desktop workspace reads", () => {
     await test.disk("other/c.md", "unrelated");
     const port = test.reads.ownedWorkspaceReadsFor(test.attached);
     const listed = await port.listFiles({ path: "notes", recursive: false });
-    expect(listed.files).toEqual([
-      expect.objectContaining({
-        path: "notes/a.md",
-        icon: "🚀",
-        contentIdentity: expect.any(String),
-      }),
-    ]);
+    expect(listed.files).toEqual([{ path: "notes/a.md", kind: "file" }]);
     expect((await test.reads.listOwnedWorkspaceFilesFor(test.attached)).files).toHaveLength(3);
   });
 
