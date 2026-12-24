@@ -149,6 +149,8 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
   let following = false;
   let closed = true;
   let opening: string | null = null;
+  /** What changed in a widget's file is sliding in, so another tap opens nothing until the canvas shows again. */
+  let showingChange = false;
   /** Counts lookups as they start, for refreshes and taps together, and which one last answered each reference. */
   let lookups = 0;
   const latest = new Map<string, number>();
@@ -178,7 +180,7 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
       const source = sourceOf(to, host);
       targets.set(ref, to);
       shown.set(ref, source);
-      latestChanges.set(ref, to?.kind === "file" ? to.change : undefined);
+      latestChanges.set(ref, to?.kind === "file" ? to.currentChange : undefined);
       if (to === null) delete next[ref];
       else if ("name" in source && source.kind !== "browser") {
         const { kind, name } = source;
@@ -346,6 +348,38 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
       return host.push(fileRoute(source.kind, workspaceId, path, { objectId, instance }));
     }
   }
+  /** Opens what changed in a marked widget's file. The mark stays, so it can be opened again. */
+  async function openChange(cardId: string) {
+    const card = cards.get(cardId);
+    if (!card || isWeb(card) || !live() || showingChange) return;
+    const { reference } = card;
+    const since = host.changes.change(reference)?.since;
+    if (since === undefined) return;
+    const { id, signal } = taps.nextAbortable();
+    if (opening !== null) {
+      opening = null;
+      changed();
+    }
+    // A mark outlasts a visit to another screen, and the answer that says where its file is doesn't.
+    if (!targets.has(reference)) {
+      const lookup = ++lookups;
+      const found = await read([reference], signal);
+      if (!live() || !taps.isLatest(id)) return;
+      if (!found) {
+        const from = source(cardId);
+        return host.openFailed("name" in from ? from.name : "", () => void openChange(cardId));
+      }
+      // A file that is gone takes its mark with it, and its widget says so.
+      answered(found.references, [reference], lookup, found.cursor);
+      changed();
+    }
+    const to = targets.get(reference);
+    const from = source(cardId);
+    if (to?.kind !== "file" || !to.objectId || !("name" in from)) return;
+    const { path, objectId } = to;
+    showingChange = true;
+    return host.push(fileRoute("file-changes", workspaceId, path, { objectId, instance, since }));
+  }
   function source(cardId: string): Source {
     const card = cards.get(cardId);
     if (!card || !current()) return { kind: "unavailable" };
@@ -365,6 +399,7 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
     refresh,
     follow,
     open,
+    openChange,
     change(cardId: string) {
       const card = cards.get(cardId);
       return card && !isWeb(card) && current() ? host.changes.change(card.reference) : null;
@@ -395,6 +430,7 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
     source,
     start() {
       closed = false;
+      showingChange = false;
       changed();
       return () => {
         closed = true;
@@ -417,6 +453,7 @@ const inactive = {
   target: (_ref: string): ReturnType<Actions["target"]> => null,
   source: (_id: string): Source => ({ kind: "unavailable" }),
   open: (_id: string) => {},
+  openChange: (_id: string) => {},
   refresh: () => {},
   change: (_id: string): WidgetChange | null => null,
   saw: (_ids: readonly string[]) => {},
