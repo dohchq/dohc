@@ -123,7 +123,7 @@ async fn push(actor: &ActorHandle) {
     let relay = Arc::new(Mutex::new(Relay::default()));
     actor
         .relay_with_io(
-            false,
+            AnsweredBy::default(),
             push_operation(),
             LeaseRegistry::default(),
             CancellationToken::new(),
