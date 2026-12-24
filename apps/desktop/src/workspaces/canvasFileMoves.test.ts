@@ -10,6 +10,7 @@ import { deferred } from "../testing/deferred";
 import { createCanvasFileMoves } from "./canvasFileMoves";
 import { createShareChangeGate } from "./shareChangeGate";
 import { createTestScratch } from "./testTemp";
+import { withExclusiveWorkspaceOperation } from "./workspaceAssets";
 import { createWorkspaceFileMutationOwner } from "./workspaceFileMutationOwner";
 
 const CANVAS = "11111111-2222-4333-8444-555555555555";
@@ -382,10 +383,10 @@ describe("a file the owner moves into a canvas before sharing it", () => {
     it("is saved before the move waits for its turn", async () => {
       const h = await home();
       await h.move();
-      expect(h.asked.map(({ save, path }) => [save, path])).toEqual([
-        [true, "Trips/Menu.md"],
-        [false, "Trips/Menu.md"],
-      ]);
+      const [first, ...later] = h.asked;
+      expect(first).toMatchObject({ save: true, path: "Trips/Menu.md" });
+      expect(later.length).toBeGreaterThan(0);
+      expect(later.every(({ save }) => !save)).toBe(true);
     });
 
     it("keeps the file where it is when it can't be saved", async () => {
@@ -404,6 +405,37 @@ describe("a file the owner moves into a canvas before sharing it", () => {
       expect(await h.move()).toEqual({ stays: "unsaved" });
       expect(h.has("Trips/Menu.md")).toBe(true);
     });
+  });
+
+  it("holds up no other change in the home while a slow server is asked", async () => {
+    const h = await home();
+    const listed = deferred<RosterListing | null>();
+    h.sharesNow.mockImplementationOnce(() => listed.promise);
+    const moving = h.move();
+    await vi.waitFor(() => expect(h.sharesNow).toHaveBeenCalled());
+    await withExclusiveWorkspaceOperation(h.rootPath, async () => h.write("Notes.md"));
+    expect(h.has("Trips/Menu.md")).toBe(true);
+    listed.resolve(shares());
+    expect(await moving).toEqual({ path: `${folder}/Menu.md` });
+  });
+
+  it("doesn't use an answer that got old while the move waited for its turn", async () => {
+    const h = await home();
+    const turn = deferred<void>();
+    const busy = withExclusiveWorkspaceOperation(h.rootPath, () => turn.promise);
+    const now = vi.spyOn(Date, "now");
+    try {
+      const moving = h.move();
+      await vi.waitFor(() => expect(h.sharesNow).toHaveBeenCalled());
+      await new Promise((resolve) => setImmediate(resolve));
+      now.mockReturnValue(Date.now() + 6_000);
+      turn.resolve();
+      expect(await moving).toEqual({ stays: "unchecked" });
+      expect(h.has("Trips/Menu.md")).toBe(true);
+    } finally {
+      now.mockRestore();
+      await busy;
+    }
   });
 
   it("moves nothing once the dialog that asked closes", async () => {

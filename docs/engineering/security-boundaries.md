@@ -1114,14 +1114,14 @@ The tests are in [canvasShareCollections.test.ts](../../services/sync-relay/src/
 
 A canvas share reaches one folder. A file placed from elsewhere in the home stays outside it, and Share canvas names each one and says the other person won't see it. **Move here** moves that one file into the canvas's folder, and **Move back** returns it. A move grants nothing: the invitation the owner sends next does.
 
-The window asks and shows the answer. Main decides, with one rule for the buttons and for the click ([canvasFileMoves.ts](../../apps/desktop/src/workspaces/canvasFileMoves.ts)). For the click it holds the workspace's lock, and the file moves only when all of this is true:
+The window asks and shows the answer. Main decides, with one rule for the buttons and for the click ([canvasFileMoves.ts](../../apps/desktop/src/workspaces/canvasFileMoves.ts)). For the click it asks the server, then takes the workspace's lock and checks this computer again. The file moves only when all of this is true:
 
 - Main is the open version, and the widget's reference still names a file at the path the dialog showed.
 - The file isn't another person's, kept out of sharing, part of a list or app, another canvas's sketch or too large to sync. Neither is the place it lands on, and nothing is there.
 - No window holds unsaved text for it. Each window saves its own first.
 - A listing of the home's shares that started after the click shows nobody else can open the canvas, the file or the path it lands on. A share is kept by path and outlives its file, so the check reads the shares themselves and an empty path counts. No listing within the relay's timeout means no move.
 
-A share this computer sends meanwhile waits until the file has moved ([shareChangeGate.ts](../../apps/desktop/src/workspaces/shareChangeGate.ts)). A share made on another computer after the listing can't be seen, so the listing runs with the lock already held and the file moves right after it. The relay still decides what each share reaches.
+A share this computer sends meanwhile waits until the file has moved ([shareChangeGate.ts](../../apps/desktop/src/workspaces/shareChangeGate.ts)). A share made on another computer after the listing can't be seen, so the listing counts for five seconds. One this computer sent that timed out may still reach the server, and can't be seen either. The relay still decides what each share reaches.
 
 ## Canvas layouts in a share
 

@@ -26,6 +26,9 @@ type Place = { from: string; to: string };
 // A folder that holds one of these is a list or an app, and its files belong together.
 const OWNS_ITS_FILES = ["collection.yaml", "dataset.json", "app.publish.json", "index.html"];
 
+// How long the server's answer counts while the move waits for the workspace's lock.
+const ANSWER_GOOD_FOR_MS = 5_000;
+
 const folderOf = (path: string) => (path.includes("/") ? posix.dirname(path) : "");
 
 /** Why a path isn't one a file moves from or to for a canvas share, or null. */
@@ -83,8 +86,8 @@ function sharedStays(
 
 /**
  * Moves a file with a widget on a canvas into the canvas's folder before the owner shares it, and
- * back. One rule answers the Share dialog's buttons and, with the workspace's lock held, the
- * click: the file is still the one shown, and a listing made for this request says nobody else can
+ * back. One rule answers the Share dialog's buttons and the click, which checks this computer again
+ * with the workspace's lock held: the file is still the one shown, and a listing made for this request says nobody else can
  * open the canvas, the file or the path it lands on. Anything unknown means it stays.
  */
 export function createCanvasFileMoves<Event, W extends Workspace>(dependencies: {
@@ -175,7 +178,7 @@ export function createCanvasFileMoves<Event, W extends Workspace>(dependencies: 
       const { workspaceId, canvasId, moveId, file } = input;
       let why: CanvasFileStay | null = null;
       let stopped = false;
-      let cleared: Place | null = null;
+      let cleared: (Place & { atMs: number }) | null = null;
       // The move carries an error only as words, so the reason stays here.
       const refuse = (reason: CanvasFileStay | null) => {
         why = stopped ? "stopped" : reason;
@@ -199,20 +202,20 @@ export function createCanvasFileMoves<Event, W extends Workspace>(dependencies: 
             event,
             { workspaceId, fromPath: file.path, toPath: landing(canvasId, file) },
             {
+              // The server is asked before the lock, so a slow one holds up no save in this home.
               before: async (workspace) => {
-                await place(workspace as W);
+                const now = await place(workspace as W);
                 await saved(true);
+                const listing = await dependencies.sharesNow(workspaceId).catch(() => null);
+                refuse(sharedStays(listing, canvasId, now));
+                cleared = { ...now, atMs: Date.now() };
               },
               admit: async (workspace) => {
                 const now = await place(workspace as W);
-                if (cleared) {
-                  // Right before the disk changes: nothing here changed while the server was asked.
-                  if (now.from !== cleared.from || now.to !== cleared.to) refuse("changed");
-                  return saved(false);
-                }
-                const listing = await dependencies.sharesNow(workspaceId).catch(() => null);
-                refuse(sharedStays(listing, canvasId, now));
-                cleared = now;
+                // The answer is about these paths, and only while it is new.
+                if (now.from !== cleared?.from || now.to !== cleared.to) refuse("changed");
+                if (Date.now() - cleared!.atMs > ANSWER_GOOD_FOR_MS) refuse("unchecked");
+                return saved(false);
               },
             },
           ),
