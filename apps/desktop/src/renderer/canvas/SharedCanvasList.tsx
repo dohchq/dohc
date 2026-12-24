@@ -231,9 +231,8 @@ export function SharedCanvasList(props: Props) {
       // A read of one record leaves the others as they were.
       if ((input.input as { limit?: number }).limit !== 1) recordsReadAt.current = Date.now();
     }
-    const changes = value?.dataset.operations.some(
-      (item) => item.operationId === input.operationId && !item.readOnly,
-    );
+    // A change tried again after the list stopped taking its kind still goes for its account.
+    const changes = !reads;
     const api = changes ? ownWrites(makerOf(input, widget), bridge()) : bridge();
     const send = () => api.dataset({ ...input, action: "invoke", ...(changes && { account }) });
     const result = await (

@@ -37,14 +37,14 @@ function ScopedAction(props: CollectionActionDialogProps) {
   const offered = props.dataset.operations.find(
       (candidate) => candidate.operationId === props.operationId && candidate.kind === "action",
     ),
-    [opened] = useState(offered);
+    [ran, setRan] = useState(offered);
   const [input, setInput] = useState("{}"),
     [invalid, setInvalid] = useState<string | null>(null);
   const [busy, setBusy] = useState(false),
     [pending, setPending] = useState<TransactionalInvoke | null>(null),
     [result, setResult] = useState<{ result: AppBackendJson } | null>(null);
-  // Someone can remove the action while it runs. The window still shows how that run ended.
-  const operation = offered ?? (pending || result ? opened : undefined),
+  // Someone can rename or remove the action while it runs. The window still shows how that run ended.
+  const operation = pending || result ? ran : offered,
     profile = operation?.profile;
   const [cancelled, setCancelled] = useState(false),
     [cancelling, setCancelling] = useState(false),
@@ -133,6 +133,7 @@ function ScopedAction(props: CollectionActionDialogProps) {
       setInvalid(error instanceof AppBackendLimitError ? error.message : "Enter valid JSON.");
       return;
     }
+    setRan(operation);
     void execute({
       workspaceId: props.workspaceId,
       datasetId: props.dataset.datasetId,

@@ -631,68 +631,100 @@ it("drops a signed-out copy when an account signs in, shows none meanwhile, and 
   expect(screen.queryByLabelText("Collection view state")).toBeNull();
 });
 
+/** A page whose "Draw winner" action was run and may have finished. */
+async function loseAnAction() {
+  const heard = new Set<(event: { workspaceId: string; datasetId: string }) => void>();
+  backend.onCollectionRulesChanged.mockImplementation((listener) => {
+    heard.add(listener);
+    return () => void heard.delete(listener);
+  });
+  const [create] = dataset.operations,
+    draw = { ...create!, operationId: id(5), name: "draw", label: "Draw winner" };
+  const withAction = {
+    ...dataset,
+    operations: [create!, { ...draw, kind: "action" as const, fieldIds: [] }],
+  };
+  let described = async (): Promise<unknown> => ({ kind: "description", dataset: withAction });
+  const invoked: unknown[] = [];
+  backend.dataset.mockImplementation(async (input) => {
+    if (input.action === "describe") return described();
+    if (input.action === "invoke") invoked.push(input);
+    throw new Error("lost");
+  });
+  const readAgain = () =>
+    act(async () => {
+      for (const listener of heard) listener({ workspaceId: "workspace-a", datasetId: id(1) });
+    });
+  const onNotice = vi.fn();
+  render(
+    <ConnectedTransactionalCollection
+      workspaceId="workspace-a"
+      datasetPath="data/dataset.json"
+      tableId={id(2)}
+      onError={vi.fn()}
+      onFormCreated={vi.fn()}
+      onOpenFile={vi.fn()}
+      onOpenScheduleSettings={vi.fn()}
+      onNotice={onNotice}
+    />,
+  );
+  await screen.findByLabelText("Collection view state");
+  act(() => page.props!.onCustomAction!(id(5)));
+  fireEvent.click(screen.getByRole("button", { name: "Run action" }));
+  await screen.findByText("Action not confirmed");
+  return {
+    withAction,
+    invoked,
+    onNotice,
+    /** The page reads its Collection again, and this is what it finds. */
+    find: async (now: () => Promise<unknown>) => {
+      described = now;
+      await readAgain();
+    },
+  };
+}
+
 it.each(["archived", "out of reach"])(
   "closes the window of an action that may have run once its Collection is %s, and says so",
   async (how) => {
-    const heard = new Set<(event: { workspaceId: string; datasetId: string }) => void>();
-    backend.onCollectionRulesChanged.mockImplementation((listener) => {
-      heard.add(listener);
-      return () => void heard.delete(listener);
-    });
-    const [create] = dataset.operations,
-      draw = { ...create!, operationId: id(5), name: "draw", label: "Draw winner" };
-    const withAction = {
-      ...dataset,
-      operations: [create!, { ...draw, kind: "action" as const, fieldIds: [] }],
-    };
-    let described = async (): Promise<unknown> => ({ kind: "description", dataset: withAction });
-    const invoked: unknown[] = [];
-    backend.dataset.mockImplementation(async (input) => {
-      if (input.action === "describe") return described();
-      if (input.action === "invoke") invoked.push(input);
-      throw new Error("lost");
-    });
-    const readAgain = () =>
-      act(async () => {
-        for (const listener of heard) listener({ workspaceId: "workspace-a", datasetId: id(1) });
-      });
-    const onNotice = vi.fn();
-    render(
-      <ConnectedTransactionalCollection
-        workspaceId="workspace-a"
-        datasetPath="data/dataset.json"
-        tableId={id(2)}
-        onError={vi.fn()}
-        onFormCreated={vi.fn()}
-        onOpenFile={vi.fn()}
-        onOpenScheduleSettings={vi.fn()}
-        onNotice={onNotice}
-      />,
-    );
-    await screen.findByLabelText("Collection view state");
-    act(() => page.props!.onCustomAction!(id(5)));
-    fireEvent.click(screen.getByRole("button", { name: "Run action" }));
-    await screen.findByText("Action not confirmed");
-    const there = described;
-    described =
+    const { withAction, invoked, onNotice, find } = await loseAnAction();
+    await find(
       how === "archived"
         ? async () => ({ kind: "description", dataset: { ...withAction, archived: true } })
         : async () => {
             throw new Error(
               "Error invoking remote method 'desktop:dataset': CollectionsRefusalError [collections-replaced]: Not now",
             );
-          };
-    await readAgain();
+          },
+    );
     await waitFor(() => expect(screen.queryByLabelText("Collection view state")).toBe(null));
     expect(onNotice.mock.calls.map(([words]) => words)).toEqual([
       "This Collection closed while an action was open. If you ran the action, check the records before running it again.",
     ]);
-    described = there;
-    await readAgain();
+    await find(async () => ({ kind: "description", dataset: withAction }));
     await screen.findByLabelText("Collection view state");
     // Nothing offers it under a new key before the person opens it again.
     expect(screen.queryByRole("button", { name: "Run action" })).toBe(null);
     expect(invoked).toHaveLength(1);
+  },
+);
+
+it.each(["removed", "made one that only reads"])(
+  "tries an action again for the account that ran it after it was %s",
+  async (how) => {
+    const { withAction, invoked, find } = await loseAnAction();
+    const [create, draw] = withAction.operations;
+    const operations = how === "removed" ? [create!] : [create!, { ...draw!, readOnly: true }];
+    await find(async () => ({
+      kind: "description",
+      dataset: { ...withAction, revision: 2, revisionSha256: "b".repeat(64), operations },
+    }));
+    await waitFor(() => expect(page.props!.dataset.revision).toBe(2));
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(invoked).toHaveLength(2));
+    const { invocationId: _, ...first } = invoked[0] as { invocationId: string };
+    expect(first).toHaveProperty("account");
+    expect(invoked[1]).toMatchObject(first);
   },
 );
 
@@ -869,6 +901,25 @@ describe("keeping the owner's changes on this computer", () => {
       copyToken: undefined,
       change,
     });
+  });
+
+  it("sends a change for its account after the Collection stops taking changes of its kind", async () => {
+    let answers = 0;
+    const hear = (expired: boolean) =>
+      act(async () =>
+        hearListAccount(
+          { account: "A", expired, relay: "relay.example", changes: 1, answer: ++answers },
+          true,
+        ),
+      );
+    await hear(false);
+    await show({ place, dataset: { ...dataset, operations: [] } });
+    await create();
+    expect(sent()).toMatchObject([{ account: "A" }]);
+    // With the session out main answers at once. A read would wait here for the next sign-in.
+    await hear(true);
+    await create();
+    expect(sent()).toMatchObject([{ account: "A" }, { account: "A" }]);
   });
 
   it("still queues while offline after a change, whose answer says nothing of the copy", async () => {

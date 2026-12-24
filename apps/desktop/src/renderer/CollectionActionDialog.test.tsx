@@ -126,7 +126,8 @@ describe("CollectionActionDialog", () => {
       const invoke = vi
         .fn<CollectionActionDialogProps["invoke"]>()
         .mockImplementationOnce(() => first.promise)
-        .mockRejectedValue(refusal({}));
+        // The Collection answers a request for an action it no longer has with a plain error.
+        .mockRejectedValue(new Error("unknown operation"));
       const { props, rerender, onClose } = setup({ invoke });
       fireEvent.click(screen.getByRole("button", { name: "Run action" }));
       if (state === "unconfirmed") {
@@ -141,7 +142,8 @@ describe("CollectionActionDialog", () => {
       } else {
         expect(screen.getByText("Action not confirmed")).toBeTruthy();
         fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-        await screen.findByText(/This action is unavailable/);
+        await screen.findByText("unknown operation");
+        expect(screen.getByText("Action not confirmed")).toBeTruthy();
         expect(invoke.mock.calls[1]![0]).toEqual(invoke.mock.calls[0]![0]);
       }
       expect(screen.queryByRole("button", { name: "Run action" })).toBe(null);
@@ -149,6 +151,23 @@ describe("CollectionActionDialog", () => {
       expect(onClose).toHaveBeenCalledOnce();
     },
   );
+  it("names the action as it was when it ran", async () => {
+    const answer = deferred<{ result: AppBackendJson }>();
+    const { props, rerender } = setup({ invoke: vi.fn(() => answer.promise) });
+    const named = (label: string) => ({
+      ...changed,
+      operations: [{ ...dataset.operations[0]!, label }],
+    });
+    const title = () => screen.getByRole("heading").textContent;
+    rerender(<CollectionActionDialog {...props} dataset={named("Pick winner")} />);
+    expect(title()).toBe("Pick winner");
+    fireEvent.click(screen.getByRole("button", { name: "Run action" }));
+    rerender(<CollectionActionDialog {...props} dataset={named("Delete entries")} />);
+    expect(title()).toBe("Pick winner");
+    answer.resolve({ result: { winner: "Alice" } });
+    await screen.findByText("Action completed");
+    expect(title()).toBe("Pick winner");
+  });
   it.each([
     ["the first try, which dohc never sent", [refusal({ nothingSent: true })]],
     ["a retry the Collection refused", [new Error("lost"), refusal({})]],

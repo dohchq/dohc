@@ -127,6 +127,31 @@ it("reads and changes a granted list by its id through the share, never by a pat
   expect(JSON.stringify(backend.dataset.mock.calls)).not.toContain("datasetPath");
 });
 
+it("sends a change for its account after the list stops taking changes of its kind", async () => {
+  const hear = (expired: boolean, answer: number) =>
+    act(async () =>
+      hearListAccount({ account: "A", expired, relay: "relay.test", changes: 1, answer }, true),
+    );
+  await hear(false, 1);
+  backend.dataset.mockResolvedValue({
+    kind: "description",
+    dataset: { ...stock, datasetPath: null, operations: [operation(4, "read")] },
+  });
+  show(true);
+  await screen.findByTestId("records");
+  // With the session out main answers at once. A read would wait here for the next sign-in.
+  await hear(true, 2);
+  backend.dataset.mockResolvedValue({
+    kind: "refused",
+    code: "other_account",
+    message: "Sign in again to save this.",
+    nothingSent: true,
+  });
+  void page.props!.invoke(change, new AbortController().signal).catch(() => {});
+  await act(async () => {});
+  expect(backend.dataset).toHaveBeenLastCalledWith({ ...change, action: "invoke", account: "A" });
+});
+
 it("offers no changes on a share below Edit, even when the grant lists one", async () => {
   backend.dataset.mockResolvedValue({
     kind: "description",

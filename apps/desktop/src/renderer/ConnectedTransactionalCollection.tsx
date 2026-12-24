@@ -393,9 +393,11 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
           .catch(() => {});
     };
     if (invocationId) signal.addEventListener("abort", cancel, { once: true });
-    const changes = dataset?.operations.some(
-      (item) => item.operationId === input.operationId && !item.readOnly,
-    );
+    // Only what the Collection still lists as a read is one. A change or an action tried again
+    // after someone removed it, or made the action only read, goes for its account as before.
+    const changes =
+      (cancellableAction && input.revisionSha256 !== dataset?.revisionSha256) ||
+      !dataset?.operations.some((item) => item.operationId === input.operationId && item.readOnly);
     let result;
     let asked: number | undefined;
     try {
