@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { accountWords } from "@dohc/interface-words/account";
 import { deviceName } from "@dohc/interface-words/devices";
 import {
@@ -6,17 +6,15 @@ import {
   parseBrowserAccountDeviceRemoved,
   parseBrowserAccountDevices,
 } from "@dohc/security-contract/account-devices";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { accountUser, namedRequest } from "./namedRecipient";
 import { LaunchFailure } from "./OpenSharedApp";
 import { CopyMessage } from "./Toast";
 import { ACCOUNT_DEVICE_REMOVE_API, ACCOUNT_DEVICES_API, DEVICES_HASH } from "./workspacesWire";
 
-const DiscardDraft = lazy(() =>
-  import("./DiscardDraft").then((module) => ({ default: module.DiscardDraft })),
-);
-
-const LIST_FAILED = "dohc could not load your signed-in devices. Check your connection.";
-const OTHER_ACCOUNT = "This browser signed in to another account. Reload the page to see it.";
+// A server from before this list refuses it the same way each time.
+const LIST_FAILED =
+  "dohc could not load your signed-in devices. Check your connection. If that doesn't help, this server may need an update.";
 
 // The time tells two sign-ins of one kind of device apart.
 const signedInAt = (ms: number) =>
@@ -33,14 +31,17 @@ class OtherAccountError extends Error {}
 /** Where the account is signed in, so a lost device can be removed from this browser. */
 export function SignedInDevices({
   accountId,
+  settled,
   onSessionEnded,
+  onOtherAccount,
 }: {
   accountId: string;
+  /** What the page shows above this has loaded, so it no longer moves. */
+  settled: boolean;
   onSessionEnded(): void;
+  onOtherAccount(): void;
 }) {
-  const [devices, setDevices] = useState<BrowserAccountDevice[] | "loading" | "failed" | "other">(
-    "loading",
-  );
+  const [devices, setDevices] = useState<BrowserAccountDevice[] | "loading" | "failed">("loading");
   const [attempt, setAttempt] = useState(0);
   const [asking, setAsking] = useState<BrowserAccountDevice | null>(null);
   // One at a time, so an earlier removal's list can't replace a later one's.
@@ -58,10 +59,13 @@ export function SignedInDevices({
     },
     [accountId],
   );
-  /** What a failed read means: signed out, another account, or neither. */
+  /** What a failed read means. The page takes over once this account isn't the one signed in. */
   const settle = useCallback(
-    async (error: unknown, signal: AbortSignal): Promise<"other" | "failed" | null> => {
-      if (error instanceof OtherAccountError) return "other";
+    async (error: unknown, signal: AbortSignal): Promise<"failed" | null> => {
+      if (error instanceof OtherAccountError) {
+        onOtherAccount();
+        return null;
+      }
       // A refused list may only mean the session ended.
       const user = await namedRequest("/api/account/session", signal)
         .then(accountUser)
@@ -71,9 +75,13 @@ export function SignedInDevices({
         onSessionEnded();
         return null;
       }
-      return user && user.id !== accountId ? "other" : "failed";
+      if (user && user.id !== accountId) {
+        onOtherAccount();
+        return null;
+      }
+      return "failed";
     },
-    [accountId, onSessionEnded],
+    [accountId, onSessionEnded, onOtherAccount],
   );
 
   useEffect(() => {
@@ -89,11 +97,14 @@ export function SignedInDevices({
     return () => controller.abort();
   }, [read, settle, attempt]);
 
-  const loaded = devices !== "loading";
+  const placed = settled && devices !== "loading";
+  const shown = useRef(false);
   useEffect(() => {
     // The browser looked for this section before it was there.
-    if (loaded && location.hash === DEVICES_HASH) section.current?.scrollIntoView?.();
-  }, [loaded]);
+    if (!placed || shown.current) return;
+    shown.current = true;
+    if (location.hash === DEVICES_HASH) section.current?.scrollIntoView?.();
+  }, [placed]);
 
   const remove = async (device: BrowserAccountDevice) => {
     const signal = page.current!.signal,
@@ -118,11 +129,10 @@ export function SignedInDevices({
       if (signal.aborted) return;
       const failure = await settle(error, signal);
       if (signal.aborted || !failure) return;
-      if (failure === "other") setDevices("other");
       // The list on screen stays, without the device only if the server said it is gone.
-      else if (removed)
-        setDevices((shown) =>
-          Array.isArray(shown) ? shown.filter((row) => row.sessionId !== sessionId) : shown,
+      if (removed)
+        setDevices((listed) =>
+          Array.isArray(listed) ? listed.filter((row) => row.sessionId !== sessionId) : listed,
         );
       else setUnconfirmed(device);
     }
@@ -136,13 +146,6 @@ export function SignedInDevices({
         <p className="workspaces-empty" aria-busy="true">
           Loading your signed-in devices
         </p>
-      ) : devices === "other" ? (
-        <div className="load-failed" role="alert">
-          <p>{OTHER_ACCOUNT}</p>
-          <button type="button" onClick={() => location.reload()}>
-            Reload
-          </button>
-        </div>
       ) : devices === "failed" ? (
         <div className="load-failed" role="alert">
           <p>{LIST_FAILED}</p>
@@ -193,24 +196,22 @@ export function SignedInDevices({
         </>
       )}
       {asking && (
-        <Suspense fallback={null}>
-          <DiscardDraft
-            words={{
-              title: accountWords.removeDeviceTitle(deviceName(asking)),
-              body: [
-                accountWords.removeDeviceBody({
-                  kind: asking.kind,
-                  when: signedInAt(asking.createdAtMs),
-                  server: location.host,
-                }),
-              ],
-              keep: "Cancel",
-              discard: accountWords.removeDevice,
-            }}
-            cancel={() => setAsking(null)}
-            confirm={() => void remove(asking)}
-          />
-        </Suspense>
+        <ConfirmDialog
+          words={{
+            title: accountWords.removeDeviceTitle(deviceName(asking)),
+            body: [
+              accountWords.removeDeviceBody({
+                kind: asking.kind,
+                when: signedInAt(asking.createdAtMs),
+                server: location.host,
+              }),
+            ],
+            keep: "Cancel",
+            discard: accountWords.removeDevice,
+          }}
+          cancel={() => setAsking(null)}
+          confirm={() => void remove(asking)}
+        />
       )}
     </section>
   );

@@ -134,6 +134,11 @@ it.each([
   ["a device that isn't there", 404, () => Response.json({}, { status: 404 })],
   ["a busy relay", 503, () => Response.json({}, { status: 503 })],
   ["an answer it can't read", 503, () => Response.json({ ok: true, sessions: [] })],
+  [
+    "an answer cut short",
+    503,
+    () => new Response('{"ok":', { headers: { "content-type": "application/json" } }),
+  ],
   ["a redirect", 503, () => new Response(null, { status: 302, headers: { location: "/x" } })],
 ])("passes on %s as %i", async (_name, status, relay) => {
   expect((await client(relay).handle(request(LIST))).status).toBe(status);

@@ -186,8 +186,7 @@ export function createBrowserAccountDevicesRoute(
       throw notFound();
     });
     const removing = new URL(request.url).pathname === BROWSER_ACCOUNT_DEVICE_REMOVE_ROUTE;
-    if (!isRecord(input) || Object.keys(input).join() !== (removing ? "sessionId" : ""))
-      throw notFound();
+    if (!isRecord(input) || Object.keys(input).length !== (removing ? 1 : 0)) throw notFound();
     let body: BrowserAccountDevices | BrowserAccountDeviceRemoved;
     if (removing) {
       if (!isAccountSessionId(input.sessionId)) throw notFound();

@@ -200,6 +200,7 @@ describe("a browser's list of its account's devices", () => {
       ask(LIST, {}, undefined, {}, "GET"),
       ask(`${LIST}?accountId=ben`, {}),
       ask(LIST, { accountId: "ben" }),
+      ask(LIST, { "": "ben" }),
       ask(REMOVE, {}),
       ask(REMOVE, { sessionId: "ana-phone", accountId: "ben" }),
       ask(REMOVE, { sessionId: "ana phone" }),

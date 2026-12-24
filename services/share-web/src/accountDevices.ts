@@ -92,7 +92,10 @@ export function createAccountDevicesClient(options: {
       if (response.status === 404) return refuse();
       if (response.status !== 200 || contentType(response) !== "application/json")
         return unavailable();
-      const answer: unknown = await readBoundedJson(response, MAX_RESPONSE_BYTES, signal);
+      // An answer cut short or too long is the server's failure, not a refusal.
+      const answer: unknown = await readBoundedJson(response, MAX_RESPONSE_BYTES, signal).catch(
+        () => null,
+      );
       // Only the fields the page reads pass, whatever else the relay's answer holds.
       if (!removing) {
         const list = parseBrowserAccountDevices(answer);

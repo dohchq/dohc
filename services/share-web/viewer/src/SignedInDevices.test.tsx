@@ -43,6 +43,8 @@ let accountId: string;
 let removals: unknown[];
 // What the next requests answer instead: an HTTP status, by path.
 let broken: Record<string, number>;
+// Holds the workspaces back.
+let workspaces: Promise<void> | undefined;
 let onRemove: (sessionId: string) => Response | Promise<Response>;
 
 beforeEach(() => {
@@ -55,6 +57,7 @@ beforeEach(() => {
   devices = [phone, browser, laptop];
   removals = [];
   broken = {};
+  workspaces = undefined;
   onRemove = (sessionId) => {
     devices = devices.filter((device) => device.sessionId !== sessionId);
     return jsonResponse({ ok: true, accountId, sessionId });
@@ -83,6 +86,7 @@ beforeEach(() => {
         signedIn = "ana";
         return jsonResponse({ ok: true, user: { id: "ana", name: "Ana" } });
       case "/api/workspaces":
+        await workspaces;
         return jsonResponse({ ok: true, owned: [{ workspaceId: "home", name: "Home" }] });
       case "/api/account-devices":
         return jsonResponse({ ok: true, accountId, sessions: devices });
@@ -100,6 +104,7 @@ afterEach(() => {
   act(() => root.unmount());
   container.remove();
   history.replaceState(null, "", "/");
+  Reflect.deleteProperty(Element.prototype, "scrollIntoView");
   vi.unstubAllGlobals();
 });
 
@@ -204,11 +209,35 @@ it.each([
   expect(section()!.querySelector("[role=alert]") === null).toBe(confirmed);
 });
 
-it("shows nothing answered for another account", async () => {
-  accountId = "ben";
+it("shows nothing of either account once another one signs in, not even a way to sign it out", async () => {
   await open();
+  expect(container.textContent).toContain("Signed in as Ana");
+  onRemove = () => {
+    accountId = signedIn = "ben";
+    return jsonResponse({ ok: false }, 404);
+  };
+  await removePhone();
   expect(rows()).toEqual([]);
-  expect(section()!.textContent).toContain("signed in to another account");
+  expect(container.textContent).toContain("signed in to another account");
+  expect(container.textContent).not.toContain("Ana");
+  expect(container.textContent).not.toContain("Home");
+  expect([...container.querySelectorAll("button")].map((item) => item.textContent)).toEqual([
+    "Reload",
+  ]);
+});
+
+it("brings the devices into view once the workspaces above them are in", async () => {
+  const scrolled = vi.fn();
+  Element.prototype.scrollIntoView = scrolled;
+  let answer!: () => void;
+  workspaces = new Promise((resolve) => (answer = resolve));
+  await open("/workspaces#devices");
+  expect(rows()).toHaveLength(3);
+  expect(scrolled).not.toHaveBeenCalled();
+  await act(async () => answer());
+  await idle();
+  expect(scrolled).toHaveBeenCalledTimes(1);
+  expect(scrolled.mock.contexts[0]).toBe(section());
 });
 
 it("asks for a sign-in when this browser's own ended", async () => {
@@ -232,7 +261,7 @@ it("still lists the devices when the workspaces can't load", async () => {
 it("offers Try again when the devices can't load, and the workspaces stay", async () => {
   broken["/api/account-devices"] = 503;
   await open();
-  expect(section()!.textContent).toContain("dohc could not load your signed-in devices.");
+  expect(section()!.textContent).toContain("this server may need an update.");
   expect(container.textContent).toContain("Home");
   broken = {};
   await act(async () =>
