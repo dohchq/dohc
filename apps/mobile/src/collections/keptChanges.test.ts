@@ -1172,3 +1172,36 @@ it.each([false, true])(
     expect(list.names()).toEqual(["Maya", "Mia"]);
   },
 );
+
+it("asks before a change refused on Try again is entered again on a server that names no history", async () => {
+  const list = listServer(null);
+  const phone = await launch(keptDisk(), list);
+  list.next = "lose-request";
+  phone.edit("Maya");
+  await phone.settled();
+  list.next = "refuse";
+  await phone.collections.sendAgain(phone.unsent()[0]!.id, true);
+  expect(phone.unsent()[0]).toMatchObject({ state: "unconfirmed", check: true });
+  list.restore();
+  list.next = "save";
+  phone.collections.openRecord(phone.collections.view()!.rows[0]!);
+  // It may have saved, so the person reads the record again first.
+  expect(await phone.collections.reloadRecord()).toBe(true);
+  expect(phone.collections.reopen([...phone.collections.changes().values()][0]!)).toBe(true);
+  const editor = phone.collections.edit("f-name")!;
+  const sent = list.sent.length;
+  expect(await phone.collections.change(editor, "Maya")).toBe("unchecked");
+  expect(list.sent).toHaveLength(sent);
+  expect(await phone.collections.change({ ...editor, unchecked: false }, "Maya")).toBe("taken");
+  await until(() => phone.unsent().length === 0);
+
+  list.next = "lose-request";
+  await phone.add("Mia");
+  list.next = "refuse";
+  await phone.collections.sendAgain(phone.unsent()[0]!.id, true);
+  expect(phone.unsent()[0]).toMatchObject({ state: "unconfirmed", check: true });
+  list.next = "save";
+  const form = phone.collections.newRecord(phone.unsent()[0]!.id)!;
+  expect(await phone.collections.create(form, { "f-name": "Mia" })).toBe("unchecked");
+  expect(list.sent).toHaveLength(sent + 3);
+});

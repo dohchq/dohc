@@ -54,9 +54,9 @@ export const collectionWords = {
   addRestoredBody:
     "This Collection was restored, or its server changed, since you started this record. Check that the record still belongs in it.",
   saveUncheckedBody:
-    "dohc can't check whether this Collection was restored since it refused this change. Check that the change still belongs on this record.",
+    "dohc can't check whether this Collection was restored since you made this change. Check that the change still belongs on this record.",
   addUncheckedBody:
-    "dohc can't check whether this Collection was restored since it refused this record. Check that the record still belongs in it.",
+    "dohc can't check whether this Collection was restored since you started this record. Check that the record still belongs in it.",
   addAgain: "Add again",
   copy: "Copy",
   openRecordOf: "Open record",

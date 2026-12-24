@@ -83,7 +83,7 @@ export interface FieldEdit {
   readonly corrects: string | null;
   /** The list was restored since that change, and nothing has said so. Save asks first. */
   readonly restored: boolean;
-  /** The list refused that change, and its server can't say whether it was restored since. Save asks first. */
+  /** It starts from an unsent change, and the server can't say whether the list was restored since. Save asks first. */
   readonly unchecked: boolean;
 }
 
@@ -109,7 +109,7 @@ export interface RecordForm {
   readonly tableId: string;
   /** The history the person last saw the list, or this record, under. Another one asks before it's sent. */
   readonly history: string | undefined;
-  /** It corrects a record the list refused, and its server can't say whether the list was restored since. */
+  /** It corrects an unsent record, and the server can't say whether the list was restored since. */
   readonly unchecked: boolean;
 }
 
@@ -1141,7 +1141,7 @@ export function createWorkspaceCollections(
           kept !== undefined &&
           kept.why?.kind !== "historyChanged" &&
           kept.change.request.history !== description.history,
-        unchecked: kept?.state === "refused" && description.history === undefined,
+        unchecked: kept !== undefined && description.history === undefined,
       };
     },
     change(
@@ -1314,7 +1314,7 @@ export function createWorkspaceCollections(
           last && last.why?.kind !== "historyChanged"
             ? last.change.request.history
             : description.history,
-        unchecked: last?.state === "refused" && description.history === undefined,
+        unchecked: last !== undefined && description.history === undefined,
       };
     },
     async create(form, values, labels = {}) {
