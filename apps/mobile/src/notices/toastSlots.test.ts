@@ -58,6 +58,13 @@ it("keeps an unread refusal in Notices even when the owner has switched homes", 
   expect(captureFeedback({ ...home, kind: "queued" }, "other", list).toast?.title).toBe(
     "Waiting to send to Incoming in Print fair",
   );
+  // Being online isn't enough for a photo its server may not take.
+  for (const current of ["shop", "other"]) {
+    const body = (forPhotos: boolean) =>
+      captureFeedback({ ...home, kind: "queued", forPhotos }, current, list).toast?.body;
+    expect(body(true)).toContain("server says it can take them");
+    expect(body(false)).toContain("back online");
+  }
   const elsewhere = captureFeedback({ ...home, kind: "saved", ...saved }, "other", list, () => {});
   expect(elsewhere.toast).toMatchObject({
     title: "Paper bags",

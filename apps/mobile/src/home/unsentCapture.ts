@@ -11,9 +11,14 @@ export interface UnsentCapture {
   readonly note: string;
   readonly title: string;
   readonly link: string;
+  readonly photo: string | null;
   readonly home: CaptureHome | null;
   readonly request: string | null;
 }
+
+type Account = Pick<SignIn, "origin" | "userId">;
+
+const keyOf = ({ origin, userId }: Account) => JSON.stringify([origin, userId]);
 
 /** Each account's form, in memory. `clear` moves `epoch` on, so a form from before a Sign out keeps nothing. */
 export function createUnsentCaptures() {
@@ -35,9 +40,12 @@ export function createUnsentCaptures() {
     settle(account: string, tried: string) {
       if (forms.get(account)?.tried === tried) forms.delete(account);
     },
-    clear() {
+    get: (account: string) => forms.get(account),
+    /** Sign out's: the forms of the accounts it deleted, or every one when null, as when it deleted the whole file. */
+    clear(accounts: readonly Account[] | null) {
       store.epoch += 1;
-      forms.clear();
+      if (accounts) for (const account of accounts) forms.delete(keyOf(account));
+      else forms.clear();
     },
   };
   return store;
@@ -45,9 +53,6 @@ export function createUnsentCaptures() {
 export type UnsentCaptures = ReturnType<typeof createUnsentCaptures>;
 
 type Queue = Pick<CaptureQueue, "state">;
-type Account = Pick<SignIn, "origin" | "userId">;
-
-const keyOf = ({ origin, userId }: Account) => JSON.stringify([origin, userId]);
 const withholds = (queue: Queue, request: string | null) =>
   queue.state().items.some((item) => item.requestId === request && item.stage === "withheld");
 
@@ -72,6 +77,12 @@ export function takeUnsent(
   const unsent = forms.take(keyOf(account));
   return unsent?.request && !withholds(queue, unsent.request) ? null : unsent;
 }
+
+/** How many captures Sign out deletes with the account's form. One the queue holds, or has settled, isn't the form's. */
+export const countUnsent = (forms: UnsentCaptures, account: Account) => {
+  const form = forms.get(keyOf(account));
+  return form && form.request === null ? 1 : 0;
+};
 
 /** A try settled after its form went. The queue has its text now, unless it kept nothing. */
 export function settleUnsent(

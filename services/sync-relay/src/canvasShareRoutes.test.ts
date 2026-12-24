@@ -752,6 +752,23 @@ describe("sharing a canvas", () => {
     const again = await publish({ candidate: build, expectedCurrentPublicationId: publicationId });
     expect(again.status, await again.text()).toBe(409);
   });
+  it("doesn't let an update bring back list access the owner ended", async () => {
+    const { host, open, publish, candidate } = await sharedApp();
+    const capabilities = [
+      resolveAppDatasetCapability({ kind: "dataset", ...list([READ]) }, revision),
+    ];
+    const build = { ...candidate, capabilities };
+    const { publicationId } = await json(await publish({ candidate: build }));
+    host.unbindPublication(ownerAuth, { ...scope, publicationId: String(publicationId) });
+    const update = (next: object) =>
+      publish({ candidate: next, expectedCurrentPublicationId: publicationId });
+    const refused = await update(build);
+    expect(refused.status).toBe(409);
+    expect((await json(refused)).error).toContain("Remove the app from this share before");
+    expect((await open()).status).not.toBe(200);
+    // Without the list, the app can still be updated.
+    expect((await update(candidate)).status).toBe(200);
+  });
   it("lets an editor move an included list and app, only while each is open to them", async () => {
     const { h, host, storage, publish, shareId } = await sharedApp();
     const [appReference, listReference] = ["A".repeat(43), "L".repeat(43)];

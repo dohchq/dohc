@@ -13727,6 +13727,8 @@ function registerIpcHandlers(): AgentDoors {
     sharedVerifyFrontend,
     resolveDatasetRevision,
     resolveDatasetArtifacts,
+    keptRules: (workspace, held, next, signal) =>
+      checkKeptRules(held, next, () => listRulesOf(workspace, signal)),
     callerKey: (caller) => localOwnerCliCaller(caller.key),
     inRoom: (caller) => caller.room === true,
     withWorkspaceOperation: inAdmittedOperation,

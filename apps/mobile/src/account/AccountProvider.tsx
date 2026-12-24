@@ -1,3 +1,4 @@
+import { CryptoDigestAlgorithm, digestStringAsync } from "expo-crypto";
 import { accountWords } from "@dohc/interface-words/account";
 import { signInUserAgent } from "@dohc/interface-words/devices";
 import { fetch } from "expo/fetch";
@@ -193,6 +194,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   const [captureQueue] = useState(() =>
     createCaptureQueue({
       store: kept,
+      digest: (text) => digestStringAsync(CryptoDigestAlgorithm.SHA256, text),
       held: outbox.holding,
       onSaved: (workspaceId) => {
         const active = openRef.current?.state().data;
@@ -220,9 +222,9 @@ export function AccountProvider({ children }: { children: ReactNode }) {
         clearBinaryFileCache();
         await captureQueue.holdForSignOut();
         try {
-          await outbox.signOut(async () => {
+          await outbox.signOut(async (deleted) => {
             drafts.clear();
-            unsentCaptures.clear();
+            unsentCaptures.clear(deleted);
             await leave();
           }, ending);
         } finally {
@@ -273,8 +275,10 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   const workspaces = useSyncExternalStore((list ?? noList).subscribe, (list ?? noList).state);
   useEffect(() => {
     if (workspaces.status !== "ready") return;
+    const shown = workspaces.workspaces.filter((w) => w.showOnPhone && w.canOpen);
     captureQueue.workspaces(
-      workspaces.workspaces.filter((w) => w.showOnPhone && w.canOpen).map((w) => w.workspaceId),
+      shown.map((w) => w.workspaceId),
+      shown.filter((w) => w.photoCaptureAvailable).map((w) => w.workspaceId),
     );
   }, [captureQueue, workspaces]);
   useEffect(() => list?.reload(), [list]);

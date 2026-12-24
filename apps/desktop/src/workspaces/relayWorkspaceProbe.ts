@@ -10,6 +10,7 @@ import {
   type SyncRelayConnection,
 } from "@dohc/workspace-contracts/relay";
 import { relayRequest } from "./relayRequest";
+import { carryRetryAfter } from "./retryAfter";
 import { RELAY_FETCH_TIMEOUT_MS } from "./sharedChannels";
 
 const MAX_KEY_ENVELOPE_BYTES = 16 * 1024;
@@ -20,6 +21,29 @@ async function refusalCode(response: Response, signal: AbortSignal): Promise<unk
   )) as { code?: unknown } | null;
   return body?.code;
 }
+
+/**
+ * What a 502, 503 or 504 means to a request that waits for the relay. The relay names its own refusals with a code.
+ * Without one, a gateway answered for a relay that is `away`.
+ */
+export const gatewayErrors = (label: string, signal: AbortSignal) =>
+  Object.fromEntries(
+    [502, 503, 504].map((status) => [
+      status,
+      async (response: Response) =>
+        Object.assign(new Error(`${label} failed (${status})`), {
+          status,
+          away: typeof (await refusalCode(response, signal)) !== "string",
+        }),
+    ]),
+  );
+
+/** Whether nothing answered a request to the relay, or nothing in time, or a gateway answered for it. */
+export const relayIsAway = (error: unknown) =>
+  // A fetch that never reached the server rejects with a TypeError.
+  error instanceof TypeError ||
+  (error instanceof Error &&
+    (error.name === "TimeoutError" || ("away" in error && error.away === true)));
 
 export async function probeRelayWorkspace(input: {
   workspaceId: WorkspaceId;
@@ -38,6 +62,7 @@ export async function probeRelayWorkspace(input: {
           ? new RelayWorkspaceUnavailableError()
           : Object.assign(new Error("Relay request failed (404)"), { status: 404 }),
       409: () => new RelayConflictError(),
+      ...gatewayErrors("Relay request", signal),
     },
     label: "Relay request",
   });
@@ -61,8 +86,8 @@ export async function assertServerKeepsWorkspace(
     await probe(options.signal ? AbortSignal.any([options.signal, deadline]) : deadline);
   } catch (error) {
     if (options.signal?.aborted) throw error;
-    // A fetch that never reached the server rejects with a TypeError.
-    if (deadline.aborted || error instanceof TypeError) throw new RelayUnreachableError();
+    if (deadline.aborted || relayIsAway(error))
+      throw carryRetryAfter(error, new RelayUnreachableError());
     throw error;
   }
 }

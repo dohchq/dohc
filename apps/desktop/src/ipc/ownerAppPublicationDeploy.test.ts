@@ -3,13 +3,15 @@ import { describe, expect, it, vi } from "vitest";
 import {
   APP_PUBLICATION_MAX_REQUEST_BYTES,
   parseAppPublicationCandidate,
+  type AppPublicationCandidate,
 } from "@dohc/security-contract/app-publication";
-import { type DatasetDefinition } from "@dohc/security-contract/dataset";
+import { type AppDatasetCapability, type DatasetDefinition } from "@dohc/security-contract/dataset";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
 import { generateDatasetSchema } from "../workspaces/datasetGenerator";
 import { APP_PUBLICATION_LIMITS } from "../workspaces/ownerAppPublication";
+import { keptRule, type KeptRules } from "../workspaces/appApproval";
 import { compileClosedApp } from "../workspaces/closedAppCompiler";
 import { localOwnerCliCaller } from "./localOwnerAppPublication";
 import { createOwnerAppPublicationHandler } from "./ownerAppPublicationIpc";
@@ -188,9 +190,14 @@ function fakeRelay() {
       const head = live(body.grantId, candidate.appRoot);
       if ((head?.publicationId ?? null) !== body.expectedCurrentPublicationId)
         throw conflict("Someone shared another version of this app first.");
+      // As on the server, the same build on the same link is the same publication.
+      const publicationId = hash(JSON.stringify([body.shareId, body.grantId, candidate]));
+      const existing = publications.get(publicationId);
+      if (existing) return { ...existing, owner: owner(existing) };
+      clock++;
       const pending = datasetIds.length > 0 && body.requireActiveBindingsFrom !== undefined;
       const row: Publication = {
-        publicationId: hash(`${JSON.stringify(candidate)}:${++clock}`),
+        publicationId,
         candidate,
         active: false,
         ...(pending ? { pendingActivation: true as const } : {}),
@@ -213,7 +220,10 @@ function fakeRelay() {
       );
       if (body.requireActiveBindingsFrom) {
         const prior = bindings.get(body.requireActiveBindingsFrom);
-        if (datasetIds.some((datasetId) => !prior?.has(datasetId)))
+        if (
+          body.requireActiveBindingsFrom === id ||
+          datasetIds.some((datasetId) => !prior?.has(datasetId))
+        )
           throw conflict(
             "Collection access changed while deploying. Review and approve the app again.",
           );
@@ -223,6 +233,8 @@ function fakeRelay() {
       return { publicationId: id, authorityRevision: row.authorityRevision, datasetIds };
     }
     if (action === "collection-approval") {
+      if (body.requireActiveBindingsFrom)
+        expect(publications.get(body.requireActiveBindingsFrom)?.collectionCapability).toBeTruthy();
       row.collectionCapability = body.capability;
       return {
         publicationId: id,
@@ -269,38 +281,68 @@ function harness(
   const workspace = { workspaceId: "w", shareView: undefined as unknown };
   const adapter = sourceCaptureAdapter(source);
   const verify = vi.fn(async () => verified);
-  const handler = createOwnerAppPublicationHandler({
-    callerKey: localOwnerCliCaller,
-    ...(options.fromWindow ? { fromWindow: options.fromWindow } : {}),
-    inRoom: () => options.room === true,
-    withWorkspaceOperation: (_caller: string, _workspaceId, work) =>
-      work({ workspace, signal: controller.signal, scope: "cli", assertCurrent() {} }),
-    remoteForWorkspace: async () => ({
-      credentials: {
-        serverUrl: "https://account.example",
-        relayUrl: "https://relay.example",
-        userId: "owner",
-        token: "test-only",
-        email: "owner@example.test",
-      },
-      credentialGeneration: 1,
-    }),
-    currentCredentialGeneration: () => 1,
-    sharesChanged() {},
-    flushCapture: async () => ({ deferredWrites: [] }),
-    withAdapter: async (_workspace, work) => work(adapter),
-    compile: options.compile ?? compileClosedApp,
-    relayJson: server.relay,
-    relayJsonOrUnavailable: async (credentials, path, init) => ({
-      kind: "success",
-      body: await server.relay(credentials, path, init),
-    }),
-    upload: async () => {},
-    localPublication: async (input) =>
-      input.action === "verifyFrontend" ? OwnerAppPublicationResult.parse(await verify()) : null,
-  });
+  const keptRules = vi.fn(
+    async (
+      _workspace: unknown,
+      _held: AppPublicationCandidate,
+      _next: AppPublicationCandidate,
+    ): Promise<KeptRules> => ({ kept: new Set(), unread: [] }),
+  );
+  const create = (fromWindow?: true) =>
+    createOwnerAppPublicationHandler({
+      callerKey: localOwnerCliCaller,
+      ...(fromWindow ? { fromWindow } : { keptRules }),
+      inRoom: () => options.room === true,
+      withWorkspaceOperation: (_caller: string, _workspaceId, work) =>
+        work({ workspace, signal: controller.signal, scope: "cli", assertCurrent() {} }),
+      remoteForWorkspace: async () => ({
+        credentials: {
+          serverUrl: "https://account.example",
+          relayUrl: "https://relay.example",
+          userId: "owner",
+          token: "test-only",
+          email: "owner@example.test",
+        },
+        credentialGeneration: 1,
+      }),
+      currentCredentialGeneration: () => 1,
+      sharesChanged() {},
+      flushCapture: async () => ({ deferredWrites: [] }),
+      withAdapter: async (_workspace, work) => work(adapter),
+      compile: options.compile ?? compileClosedApp,
+      relayJson: server.relay,
+      relayJsonOrUnavailable: async (credentials, path, init) => ({
+        kind: "success",
+        body: await server.relay(credentials, path, init),
+      }),
+      upload: async () => {},
+      localPublication: async (input) =>
+        input.action === "verifyFrontend" ? OwnerAppPublicationResult.parse(await verify()) : null,
+    });
+  const handler = create(options.fromWindow);
   const call = async (input: object) =>
     OwnerAppPublicationResult.parse(await handler("w", { workspaceId: "w", ...input }));
+  const windowHandler = create(true);
+  const click = async (input: object) =>
+    OwnerAppPublicationResult.parse(await windowHandler("w", { workspaceId: "w", ...input }));
+  /** A person shares the app's current source in dohc's window, on its one link. */
+  const share = async (linkReads?: object) => {
+    const [link] = server.links;
+    const made =
+      link ?? (await click({ action: "createLink", appRoot: "app", operationId: randomUUID() }));
+    const { shareId, grantId } = made as { shareId: string; grantId: string };
+    const prepared = await click({ action: "prepare", appRoot: "app", shareId, grantId });
+    if (prepared.kind !== "prepared") throw new Error("not prepared");
+    const { approvalId, candidateDigest } = prepared;
+    const published = await click({
+      action: "approve",
+      approvalId,
+      candidateDigest,
+      ...(linkReads ? { linkReads } : {}),
+    });
+    if (published.kind !== "published") throw new Error("not published");
+    return published;
+  };
   const operationId = randomUUID();
   const deploy = (input: object = {}) =>
     call({ action: "deploy", appRoot: "app", operationId, ...input });
@@ -321,7 +363,19 @@ function harness(
     return published;
   };
   const edit = (text: string) => source.set("app/index.js", Buffer.from(text));
-  return { source, server, verify, call, deploy, confirm, publishFirst, edit, operationId };
+  return {
+    source,
+    server,
+    verify,
+    keptRules,
+    call,
+    deploy,
+    confirm,
+    share,
+    publishFirst,
+    edit,
+    operationId,
+  };
 }
 
 describe("deploy", () => {
@@ -436,45 +490,120 @@ describe("deploy", () => {
     expect(h.server.mutations()).toHaveLength(before);
   });
 
-  it("asks for review when an update widens the app's access", async () => {
-    const h = harness();
-    await h.publishFirst();
+  const useCollection = (h: ReturnType<typeof harness>) => {
     h.source.set("app/app.publish.json", manifest({ collection }));
     h.source.set(
       "app/responses/collection.yaml",
       Buffer.from("fields:\n  name:\n    type: text\n"),
     );
+  };
+  const ONLY_A_PERSON =
+    "Only a person can publish it, in dohc: open the app’s widget menu and choose Publish app.";
+  /** The other door: a link, then prepare and approve. */
+  const approveDirectly = async (h: ReturnType<typeof harness>) => {
+    const { shareId, grantId } = h.server.links[0]!;
+    const prepared = await h.call({ action: "prepare", appRoot: "app", shareId, grantId });
+    if (prepared.kind !== "prepared") throw new Error("not prepared");
+    const { approvalId, candidateDigest } = prepared;
+    return h.call({ action: "approve", approvalId, candidateDigest });
+  };
+
+  it("leaves the first version of an app that uses data to a person, and makes no link for it", async () => {
+    const h = harness();
+    useCollection(h);
+    await expect(h.deploy()).rejects.toThrow(
+      `This app asks to use more of app/responses, and no one has shared that yet. ${ONLY_A_PERSON}`,
+    );
+    expect(h.server.mutations()).toEqual([]);
+    await h.call({ action: "createLink", appRoot: "app", operationId: randomUUID() });
     const before = h.server.mutations().length;
-    const review = await h.deploy();
-    expect(review).toMatchObject({ kind: "deployReview", reason: "capabilitiesChanged" });
+    await expect(approveDirectly(h)).rejects.toThrow(ONLY_A_PERSON);
     expect(h.server.mutations()).toHaveLength(before);
-    expect(await h.confirm(review)).toMatchObject({ kind: "deployed", first: false });
-    expect(h.server.mutations().slice(before)).toEqual([
-      "POST /sync/w/app-publications",
-      expect.stringMatching(/collection-approval$/),
-    ]);
   });
 
-  it("asks for review when the owner revoked the live Collection approval, though the app is unchanged", async () => {
+  it("leaves wider access to a person, and updates within it once they gave it", async () => {
     const h = harness();
-    h.source.set("app/app.publish.json", manifest({ collection }));
-    h.source.set(
-      "app/responses/collection.yaml",
-      Buffer.from("fields:\n  name:\n    type: text\n"),
-    );
     const first = await h.publishFirst();
-    h.server.publications.get(first.publicationId)!.collectionCapability = null;
+    useCollection(h);
     const before = h.server.mutations().length;
-    expect(await h.deploy()).toMatchObject({
-      kind: "deployReview",
-      reason: "collectionAuthorityChanged",
-    });
+    const refusal = `This app asks to use more of app/responses, which the version people have now can't. ${ONLY_A_PERSON}`;
+    await expect(h.deploy()).rejects.toThrow(refusal);
+    await expect(approveDirectly(h)).rejects.toThrow(refusal);
+    expect(h.server.mutations()).toHaveLength(before);
+    expect(h.server.publications.get(first.publicationId)!.active).toBe(true);
+
+    const shared = await h.share();
     h.edit("document.body.textContent='v2';");
     expect(await h.deploy()).toMatchObject({
-      kind: "deployReview",
-      reason: "collectionAuthorityChanged",
+      kind: "deployed",
+      previousPublicationId: shared.publicationId,
     });
+    h.edit("document.body.textContent='v3';");
+    expect(await approveDirectly(h)).toMatchObject({ kind: "published" });
+    expect(
+      h.server.bodies.findLast(({ path }) => path.endsWith("/collection-approval"))?.body,
+    ).toHaveProperty("requireActiveBindingsFrom");
+  });
+
+  it("doesn't bring back Collection access its owner ended, though the app is unchanged", async () => {
+    const h = harness();
+    useCollection(h);
+    const first = await h.share();
+    h.server.publications.get(first.publicationId)!.collectionCapability = null;
+    const before = h.server.mutations().length;
+    await expect(h.deploy()).rejects.toThrow(ONLY_A_PERSON);
+    h.edit("document.body.textContent='v2';");
+    await expect(h.deploy()).rejects.toThrow(ONLY_A_PERSON);
+    await expect(approveDirectly(h)).rejects.toThrow(ONLY_A_PERSON);
     expect(h.server.mutations()).toHaveLength(before);
+  });
+
+  it("compares with the Collection access its owner narrowed", async () => {
+    const h = harness();
+    const using = (fields: string[]) => {
+      const narrowed = { ...collection, allowedFields: fields, readFields: fields };
+      h.source.set("app/app.publish.json", manifest({ collection: narrowed }));
+      return { ...narrowed, collectionPath: "app/responses" };
+    };
+    h.source.set(
+      "app/responses/collection.yaml",
+      Buffer.from("fields:\n  name:\n    type: text\n  note:\n    type: text\n"),
+    );
+    using(["name", "note"]);
+    const first = await h.share();
+    const row = h.server.publications.get(first.publicationId)!;
+    const live = row.collectionCapability as object;
+    row.collectionCapability = { ...live, allowedFields: ["name"], readFields: ["name"] };
+    h.edit("document.body.textContent='v2';");
+    await expect(h.deploy()).rejects.toThrow("asks to use more of app/responses");
+    using(["name"]);
+    const less = await h.deploy();
+    expect(less).toMatchObject({ kind: "deployReview", reason: "capabilitiesChanged" });
+    expect(await h.confirm(less)).toMatchObject({ kind: "deployed" });
+  });
+
+  it("leaves an app someone unpublished to a person, even one that uses no data", async () => {
+    const h = harness();
+    const first = await h.publishFirst();
+    h.server.publications.get(first.publicationId)!.active = false;
+    const before = h.server.mutations().length;
+    const refusal = `This app was unpublished from this link. ${ONLY_A_PERSON}`;
+    const { shareId, grantId } = h.server.links[0]!;
+    await expect(h.deploy({ shareId, grantId })).rejects.toThrow(refusal);
+    await expect(approveDirectly(h)).rejects.toThrow(refusal);
+    const stored = await h.call({
+      action: "reviewReactivation",
+      publicationId: first.publicationId,
+    });
+    if (stored.kind !== "prepared") throw new Error("not prepared");
+    const { approvalId, candidateDigest } = stored;
+    await expect(h.call({ action: "approve", approvalId, candidateDigest })).rejects.toThrow(
+      refusal,
+    );
+    expect(h.server.mutations()).toHaveLength(before);
+    await h.share();
+    h.edit("document.body.textContent='v2';");
+    expect(await h.deploy()).toMatchObject({ kind: "deployed" });
   });
 
   it("always asks for review of likely secrets", async () => {
@@ -505,7 +634,7 @@ describe("deploy", () => {
         },
       }),
     );
-    await expect(h.deploy()).rejects.toThrow("Share it in the dohc window");
+    await expect(h.deploy()).rejects.toThrow("Publish it in the dohc window");
     expect(h.server.mutations()).toEqual([]);
   });
 
@@ -517,13 +646,9 @@ describe("deploy", () => {
       "Another device or agent changed",
     );
     // Another device publishes between the review and its confirmation.
-    h.source.set("app/app.publish.json", manifest({ collection }));
-    h.source.set(
-      "app/responses/collection.yaml",
-      Buffer.from("fields:\n  name:\n    type: text\n"),
-    );
+    h.edit(`export const key = 'ghp_${"a".repeat(36)}';`);
     const review = await h.deploy({ expectedCurrentPublicationId: first.publicationId });
-    expect(review).toMatchObject({ kind: "deployReview", reason: "capabilitiesChanged" });
+    expect(review).toMatchObject({ kind: "deployReview", reason: "likelySecrets" });
     const live = h.server.publications.get(first.publicationId)!;
     h.server.publications.set("d".repeat(64), {
       ...live,
@@ -589,6 +714,28 @@ describe("rollback", () => {
     });
     expect(h.server.publications.get(v1.publicationId)!.active).toBe(true);
     expect(h.server.publications.get(v3.publicationId)!.active).toBe(false);
+  });
+});
+
+describe("rollback to an earlier version", () => {
+  it("leaves one that uses more than the live version to a person", async () => {
+    const h = harness();
+    h.source.set("app/app.publish.json", manifest({ collection }));
+    h.source.set(
+      "app/responses/collection.yaml",
+      Buffer.from("fields:\n  name:\n    type: text\n"),
+    );
+    await h.share();
+    h.source.set("app/app.publish.json", manifest());
+    // Using less needs no person, only the usual look.
+    const less = await h.deploy();
+    expect(less).toMatchObject({ kind: "deployReview", reason: "capabilitiesChanged" });
+    expect(await h.confirm(less)).toMatchObject({ kind: "deployed" });
+    const before = h.server.mutations().length;
+    await expect(h.call({ action: "rollback", appRoot: "app" })).rejects.toThrow(
+      "which the version people have now can't. Only a person can publish it",
+    );
+    expect(h.server.mutations()).toHaveLength(before);
   });
 });
 
@@ -733,47 +880,19 @@ describe("dataset linkReads, schema migrations, and binding authority", () => {
     };
   }
 
-  it("projects linkReads onto deployReview without dropping display or selectable fields, preserves them across updates, and drops stale inherited reads on schema migration", async () => {
+  it("keeps the link reads a person chose across updates, and drops stale ones on schema migration", async () => {
     const h = harness();
     const ds = setupDatasetApp(h, { revision: 1, includeRead: true, includeNameField: true });
     const chosenReads = [
       { operationId: ds.listId, fieldIds: [ds.idFieldId, ds.titleFieldId, ds.nameFieldId] },
     ];
 
-    // First deploy with linkReads returns deployReview preserving operation.display, selectable fields, and linkReads.
-    const review = await h.deploy({ linkReads: chosenReads });
-    if (review.kind !== "deployReview")
-      throw new Error(`expected deployReview, got ${review.kind}`);
-    expect(review.reason).toBe("firstPublish");
-    expect(h.server.mutations()).toEqual([]);
-    const reviewedCap = review.review.capabilities[0];
-    expect(reviewedCap).toMatchObject({
-      kind: "dataset",
-      datasetId: ds.datasetId,
-      linkReads: chosenReads,
-    });
-    if (!reviewedCap || reviewedCap.kind !== "dataset") throw new Error("expected dataset cap");
-    const listOp = reviewedCap.operations.find((op) => op.operationId === ds.listId);
-    expect(listOp?.display).toBeTruthy();
-    expect(listOp?.fields?.map((f) => f.fieldId)).toEqual(
-      expect.arrayContaining([ds.titleFieldId, ds.nameFieldId]),
+    // An agent can't open a list to people with the link, whichever reads it asks for.
+    await expect(h.deploy({ linkReads: chosenReads })).rejects.toThrow(
+      "This app asks to use Responses, and no one has shared that yet.",
     );
-
-    // Passing linkReads on confirmation is rejected.
-    await expect(
-      h.call({
-        action: "deploy",
-        appRoot: "app",
-        operationId: h.operationId,
-        approvalId: review.approvalId,
-        candidateDigest: review.candidateDigest,
-        linkReads: chosenReads,
-      }),
-    ).rejects.toThrow("Choose linkReads when starting deploy");
-
-    // Confirm publishes v1, binds dataset, and commits chosen linkReads.
-    const v1 = await h.confirm(review);
-    if (v1.kind !== "deployed") throw new Error(`expected deployed, got ${v1.kind}`);
+    expect(h.server.mutations()).toEqual([]);
+    const v1 = await h.share(chosenReads);
     const v1Row = h.server.publications.get(v1.publicationId)!;
     expect(v1Row.candidate.capabilities[0]).toMatchObject({
       kind: "dataset",
@@ -799,10 +918,30 @@ describe("dataset linkReads, schema migrations, and binding authority", () => {
       v2Calls.find((c) => c.method === "POST" && c.path.endsWith("/backend/activate"))?.body,
     ).toMatchObject({ requireActiveBindingsFrom: v1.publicationId });
 
-    // Schema migration dropping the selected Name field drops stale inherited linkReads instead of throwing,
-    // surfacing deployReview(capabilitiesChanged) with zero mutations.
-    setupDatasetApp(h, { revision: 2, includeRead: true, includeNameField: false });
     const mutationsBeforeMigration = h.server.mutations().length;
+    expect(await h.deploy({ linkReads: [] })).toMatchObject({
+      kind: "deployReview",
+      reason: "capabilitiesChanged",
+    });
+
+    // Changed list rules wait for a person, unless they give the app the same reach.
+    setupDatasetApp(h, { revision: 2, includeRead: true, includeNameField: false });
+    await expect(h.deploy()).rejects.toThrow("asks to use the changed rules of Responses");
+    h.keptRules.mockResolvedValueOnce({ kept: new Set(), unread: ["Responses"] });
+    await expect(h.deploy()).rejects.toThrow(
+      "dohc couldn't read the rules of Responses, so it can't tell whether this app asks for more than it has. Try again. Only a person can publish it",
+    );
+    h.keptRules.mockImplementation(async (_workspace, held, next) => ({
+      kept: new Set([
+        keptRule(
+          held.capabilities[0] as AppDatasetCapability,
+          next.capabilities[0] as AppDatasetCapability,
+        ),
+      ]),
+      unread: [],
+    }));
+    // The migration dropped the selected Name field, so the stale inherited linkReads go instead of throwing,
+    // surfacing deployReview(capabilitiesChanged) with zero mutations.
     const migrationReview = await h.deploy();
     expect(migrationReview).toMatchObject({
       kind: "deployReview",
@@ -822,11 +961,62 @@ describe("dataset linkReads, schema migrations, and binding authority", () => {
     expect(h.server.mutations()).toHaveLength(mutationsBeforeMigration);
   });
 
-  it("fails closed to collectionAuthorityChanged when datasetBindings are revoked or omitted by an older relay", async () => {
+  it("doesn't let an agent show a list's records to people with the link", async () => {
+    const h = harness();
+    const ds = setupDatasetApp(h);
+    await h.share();
+    const linkReads = [
+      { operationId: ds.listId, fieldIds: [ds.idFieldId, ds.titleFieldId, ds.nameFieldId] },
+    ];
+    const refusal = 'asks to show "list" in Responses to anyone with its link, which the version';
+    const before = h.server.mutations().length;
+    await expect(h.deploy({ linkReads })).rejects.toThrow(refusal);
+    const { shareId, grantId } = h.server.links[0]!;
+    const prepared = await h.call({ action: "prepare", appRoot: "app", shareId, grantId });
+    if (prepared.kind !== "prepared") throw new Error("not prepared");
+    const { approvalId, candidateDigest } = prepared;
+    await expect(
+      h.call({ action: "approve", approvalId, candidateDigest, linkReads }),
+    ).rejects.toThrow(refusal);
+    expect(h.server.mutations()).toHaveLength(before);
+  });
+
+  it("holds a direct approval to what is live, and to its access, as it publishes", async () => {
+    const h = harness();
+    setupDatasetApp(h);
+    const first = await h.share();
+    const { shareId, grantId } = h.server.links[0]!;
+    const prepare = async (text: string) => {
+      h.edit(text);
+      const prepared = await h.call({ action: "prepare", appRoot: "app", shareId, grantId });
+      if (prepared.kind !== "prepared") throw new Error("not prepared");
+      const { approvalId, candidateDigest } = prepared;
+      return () => h.call({ action: "approve", approvalId, candidateDigest });
+    };
+    await (
+      await prepare("document.body.textContent='v2';")
+    )();
+    expect(
+      h.server.bodies.findLast(({ path }) => path.endsWith("/backend/activate")),
+    ).toMatchObject({ body: { requireActiveBindingsFrom: first.publicationId } });
+    // The same build again changes nothing, and doesn't fail.
+    const published = await (await prepare("document.body.textContent='v2';"))();
+    expect(published).toMatchObject({ kind: "published", access: "view" });
+    if (published.kind !== "published") throw new Error("not published");
+    expect(h.server.publications.get(published.publicationId)!.active).toBe(true);
+    // A person shares another version between the agent's preparation and its approval.
+    const approve = await prepare("document.body.textContent='v3';");
+    h.edit("document.body.textContent='mine';");
+    await h.share();
+    const before = h.server.mutations().length;
+    await expect(approve()).rejects.toThrow("Someone shared another version of this app first.");
+    expect(h.server.mutations()).toHaveLength(before);
+  });
+
+  it("leaves the app to a person when datasetBindings are revoked or omitted by an older relay", async () => {
     const owner = harness();
     setupDatasetApp(owner, { revision: 1, includeRead: false });
-    const v1 = await owner.confirm(await owner.deploy());
-    if (v1.kind !== "deployed") throw new Error("expected deployed");
+    const v1 = await owner.share();
 
     const room = harness({ room: true, server: owner.server });
     setupDatasetApp(room, { revision: 1, includeRead: false });
@@ -835,27 +1025,18 @@ describe("dataset linkReads, schema migrations, and binding authority", () => {
     // Revoking the dataset binding forces owner review and blocks Room silent updates.
     owner.server.bindings.get(v1.publicationId)!.clear();
     const mutationsBefore = owner.server.mutations().length;
-    await expect(room.deploy()).rejects.toThrow(
-      "A Room agent can't publish this: collectionAuthorityChanged",
-    );
+    const refusal = "asks to use Responses, which the version people have now can't.";
+    await expect(room.deploy()).rejects.toThrow(refusal);
     expect(owner.server.mutations()).toHaveLength(mutationsBefore);
     owner.edit("document.body.textContent='v2';");
-    expect(await owner.deploy()).toMatchObject({
-      kind: "deployReview",
-      reason: "collectionAuthorityChanged",
-    });
+    await expect(owner.deploy()).rejects.toThrow(refusal);
     expect(owner.server.mutations()).toHaveLength(mutationsBefore);
 
     // Restoring binding, then simulating an older relay that omits datasetBindings also fails closed.
     owner.server.bindings.get(v1.publicationId)!.add(id(1));
     owner.server.setOmitDatasetBindings(true);
-    await expect(room.deploy()).rejects.toThrow(
-      "A Room agent can't publish this: collectionAuthorityChanged",
-    );
-    expect(await owner.deploy()).toMatchObject({
-      kind: "deployReview",
-      reason: "collectionAuthorityChanged",
-    });
+    await expect(room.deploy()).rejects.toThrow(refusal);
+    await expect(owner.deploy()).rejects.toThrow(refusal);
     expect(owner.server.mutations()).toHaveLength(mutationsBefore);
   });
 });
@@ -885,7 +1066,7 @@ describe("Room agents", () => {
     );
     const before = room.server.mutations().length;
     await expect(room.deploy()).rejects.toThrow(
-      "A Room agent can't publish this: capabilitiesChanged",
+      "which the version people have now can't. Only a person can publish it",
     );
     await expect(
       room.deploy({ approvalId: randomUUID(), candidateDigest: "a".repeat(64) }),
