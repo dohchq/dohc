@@ -24,6 +24,7 @@
 mod automations;
 mod capture;
 mod capture_move;
+pub use capture_move::{RespelledFolders, RespelledFoldersOutcome};
 mod recovery_import;
 mod store_root;
 mod switch_files;

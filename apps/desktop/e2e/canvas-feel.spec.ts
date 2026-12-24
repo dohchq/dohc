@@ -66,6 +66,7 @@ test("@canvas-feel a dragged widget lines up one gap beside its neighbor, except
         { steps: 12 },
       );
       await during();
+      await page.waitForTimeout(80); // Held still, so it isn't thrown.
       await page.mouse.up();
       await expect(guides).toHaveCount(0);
       const to = await placed(shed);
@@ -114,6 +115,7 @@ test("@canvas-feel the Undo and Redo keys take back moves and removals, and typi
     await page.mouse.move(x + 90, y + 60, { steps: 8 });
     // A press while a widget is held does nothing.
     await undo();
+    await page.waitForTimeout(80); // Held still, so it isn't thrown.
     await page.mouse.up();
     const dragged = await placed(garden);
     expect(dragged).not.toEqual(start);
@@ -259,6 +261,63 @@ test("@canvas-feel selected widgets move, tidy and go together, each with one Un
     await undo();
     await expect(garden).toContainText("Garden plan");
     expect(await places()).toEqual(start);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
+
+test("@canvas-feel a widget let go on the move slides on, and a held one stays", async () => {
+  const workspace = await createTempWorkspace();
+  let desktop: LaunchedDesktopApp | null = null;
+  try {
+    await writeWorkspaceFiles(workspace, [{ path: "Garden.md", contents: "# Garden plan\n" }]);
+    desktop = await launchDesktopApp({ workspace });
+    const { page } = desktop;
+    await openWorkspaceFromFirstRun(page, workspace);
+    await page.getByRole("button", { name: "New canvas", exact: true }).click();
+    const garden = await placeCanvasFile(page, "Garden.md");
+    await cameraStill(page);
+    await waitForVisibleAnimations(page);
+    const start = await placed(garden);
+    const zoom = (await garden.boundingBox())!.width / start.width;
+    // Each event says when it happened, so a slow computer can't turn a throw into a slow drag.
+    const input = await page.context().newCDPSession(page);
+    const toss = async (pause: number) => {
+      const grip = (await garden.locator(".cv-grip").boundingBox())!;
+      const x = grip.x + grip.width / 2;
+      const y = grip.y + grip.height / 2;
+      await page.mouse.move(x, y);
+      let at = Date.now();
+      const send = (
+        type: "mousePressed" | "mouseMoved" | "mouseReleased",
+        by: number,
+        wait: number,
+      ) =>
+        input.send("Input.dispatchMouseEvent", {
+          type,
+          x: x - by,
+          y,
+          button: "left",
+          buttons: type === "mouseReleased" ? 0 : 1,
+          clickCount: type === "mouseMoved" ? 0 : 1,
+          timestamp: (at += wait) / 1000,
+        });
+      await send("mousePressed", 0, 0);
+      for (let i = 1; i <= 4; i++) await send("mouseMoved", i * 30, 16);
+      await send("mouseReleased", 120, pause);
+    };
+    await toss(200);
+    const held = await placed(garden);
+    expect((held.x - start.x) * zoom).toBeCloseTo(-120, 0);
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(() => placed(garden)).toEqual(start);
+    await waitForVisibleAnimations(page);
+
+    await toss(8);
+    // The canvas saves only where it lands, so one Undo brings it back.
+    await expect.poll(async () => (await placed(garden)).x).toBeLessThan(held.x - 20 / zoom);
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(() => placed(garden)).toEqual(start);
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);
   }

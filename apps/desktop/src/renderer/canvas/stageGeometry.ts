@@ -162,6 +162,18 @@ export function adjust(b: Bounds, edge: Edge | undefined, dx: number, dy: number
   };
 }
 
+// Keeps a thrown widget in `view`, or no farther out than where it was let go. Null when it is larger than the view.
+export function landIn(view: Bounds, from: Bounds, to: Bounds): Bounds | null {
+  if (to.width > view.width || to.height > view.height) return null;
+  const right = view.x + view.width - to.width;
+  const bottom = view.y + view.height - to.height;
+  return {
+    ...to,
+    x: clamp(to.x, Math.min(view.x, from.x), Math.max(right, from.x)),
+    y: clamp(to.y, Math.min(view.y, from.y), Math.max(bottom, from.y)),
+  };
+}
+
 // Where a snapped widget lines up: the line `at` on the axis, `from` one end
 // of the two widgets `to` the other.
 export type Guide = { axis: "x" | "y"; at: number; from: number; to: number };

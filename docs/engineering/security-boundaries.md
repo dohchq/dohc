@@ -494,6 +494,18 @@ environment. [App compiler containment](app-compiler.md) states what each
 platform bounds. Arbitrary build scripts need a separate, credential-free sandbox before
 they can run.
 
+### dohc-dev runs a developer's own app
+
+`dohc-dev` stages, approves and launches one app through the desktop's own code, without the desktop.
+Whoever runs the command approves the app by running it, so nothing asks again.
+That approval lives in a private temporary folder with empty Collections. It never reaches a workspace, its records or its approvals.
+
+- The launch server listens on `127.0.0.1` and checks the exact `Host` and `Origin`, as for any local app.
+- The link's secret lasts until the command stops, so an open page can load each new build. Anyone who gets the link on that computer can use the app until then.
+- The page can't reach the network unless the command has `--allow-network`. With it, an app whose source seems to hold a secret key is refused.
+- An app that calls outside services is refused. Sign-in, agent messages and the work summary are off.
+- The compiler runs [without its process bounds](app-compiler.md#dohc-dev-compiles-without-an-owner).
+
 ## A named canvas recipient runs an approved build
 
 The relay accepts an explicit canvas publication from the owner's desktop for
@@ -1114,6 +1126,20 @@ A canvas share can include lists whose records are Markdown files. Their folders
 - The recipient's desktop keeps the folders with its copy and applies the same limits, but the relay decides. Files already delivered stay on the recipient's computer when access ends.
 
 The tests are in [canvasShareCollections.test.ts](../../services/sync-relay/src/canvasShareCollections.test.ts) and [canvasShareRecordEditing.test.ts](../../services/sync-relay/src/canvasShareRecordEditing.test.ts).
+
+## Share canvas moves a file in only when nobody's access changes
+
+A canvas share reaches one folder. A file placed from elsewhere in the home stays outside it, and Share canvas names each one and says the other person won't see it. **Move here** moves that one file into the canvas's folder, and **Move back** returns it. A move grants nothing: the invitation the owner sends next does.
+
+The window asks and shows the answer. Main decides, with one rule for the buttons and for the click ([canvasFileMoves.ts](../../apps/desktop/src/workspaces/canvasFileMoves.ts)). For the click it asks the server, then takes the workspace's lock and checks this computer again, right before the file moves. It moves only when all of this is true:
+
+- Main is the open version, the canvas still has the widget, and the widget's reference still names a file at the path the dialog showed.
+- The file isn't another person's, kept out of sharing, part of a list or app, another canvas's sketch or too large to sync. Neither is the place it lands on, and nothing is there. An app at the top of the home keeps only the files publishing would build it from.
+- No window holds text for it that isn't in the file. Each window first saves its drafts and sends its live page's edits. Text that only reached Recovery counts as unsaved.
+- The canvas's folder never held a list, as the server remembers it. A share leaves such a folder's files out, so the other person wouldn't get the file.
+- A listing of the home's shares that started after the click shows nobody else can open the canvas, the file or the path it lands on. A share is kept by path and outlives its file, so the check reads the shares themselves and an empty path counts. No listing within the relay's timeout means no move.
+
+A share this computer sends in that home meanwhile waits until the file has moved, and a move waits up to five seconds for one already sent ([shareChangeGate.ts](../../apps/desktop/src/workspaces/shareChangeGate.ts)). Ending someone's access never waits. A share made on another computer after the listing can't be seen, so the listing counts for five seconds from when it was asked. One this computer sent that timed out may still reach the server, and can't be seen either. The relay still decides what each share reaches.
 
 ## Canvas layouts in a share
 
