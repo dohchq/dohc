@@ -113,6 +113,7 @@ describe("a draft", () => {
     expect(shown(again)).toBe("Hello");
     // The composer draws, and its field reports the draft it shows, as the native one does.
     const field = chat(again);
+    expect(composer(field).initialText).toBe("Hello");
     composer(field).onText?.("Hello");
     composer(field).onText?.("Hello again");
     await saved();
