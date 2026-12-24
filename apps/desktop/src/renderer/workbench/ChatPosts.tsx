@@ -278,8 +278,11 @@ export function DecisionStatus(props: {
       setOtherError(null);
     }
   }, [inlinePoll, props.selectedOption]);
+  // Opening the box goes to it. One that comes back open, with words in it, takes no focus from elsewhere.
+  const otherWasOpen = useRef(otherOpen);
   useEffect(() => {
-    if (otherOpen) otherInputRef.current?.focus();
+    if (otherOpen && !otherWasOpen.current) otherInputRef.current?.focus();
+    otherWasOpen.current = otherOpen;
   }, [otherOpen]);
   if (props.decision.state === "resolved") {
     return (

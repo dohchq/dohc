@@ -268,6 +268,8 @@ it("keeps an unsent answer to a poll across Rooms, and only the person's part of
 
   view.rerender(room("Shop"));
   await waitFor(() => expect(other()?.value).toBe("One of ea"));
+  // Keys typed on the way back go where they were going.
+  expect(document.activeElement).not.toBe(other());
   view.rerender(room("Fair"));
   const send = await screen.findByTestId("chats-lane-poll-send");
   expect(screen.getByRole("button", { name: /Large box/ }).dataset.chosen).toBe("true");

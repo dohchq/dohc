@@ -55,6 +55,23 @@ function readAnswers(saved: string): z.infer<typeof UnsentAnswers> {
 const saveAnswers = (answers: TextDraft, next: z.infer<typeof UnsentAnswers>) =>
   answers.set(Object.keys(next).length > 0 ? JSON.stringify(next) : "");
 
+function openDrafts(
+  saved: string,
+  decisionsByMessage: ReadonlyMap<string, ChatDecisionRecord>,
+): Map<string, BatchPollDraft> {
+  const open = new Map<string, BatchPollDraft>();
+  for (const [messageId, { text, choice }] of Object.entries(readAnswers(saved))) {
+    const decision = decisionsByMessage.get(messageId);
+    if (decision?.state !== "open") continue;
+    const option = choice === undefined ? undefined : decision.options?.[choice];
+    open.set(
+      messageId,
+      option === undefined ? { mode: "other", text } : { mode: "option", option, text },
+    );
+  }
+  return open;
+}
+
 // Clears the answers a send took, once it saved. The Room may have closed and
 // opened again by then, so one written since stays.
 export function takeAnswers(answers: TextDraft, messageIds: readonly string[]): () => void {
@@ -311,19 +328,12 @@ export function useBatchPolls(input: {
   const { resetKey, answers, locked, messages, decisionsByMessage, isExcluded } = input;
   const [sticky, setSticky] = useState<StickyBatchAnchor | null>(null);
   const saved = useSyncExternalStore(answers.subscribe, answers.get, answers.get);
-  const drafts = useMemo(() => {
-    const open = new Map<string, BatchPollDraft>();
-    for (const [messageId, { text, choice }] of Object.entries(readAnswers(saved))) {
-      const decision = decisionsByMessage.get(messageId);
-      if (decision?.state !== "open") continue;
-      const option = choice === undefined ? undefined : decision.options?.[choice];
-      open.set(
-        messageId,
-        option === undefined ? { mode: "other", text } : { mode: "option", option, text },
-      );
-    }
-    return open;
-  }, [decisionsByMessage, saved]);
+  const drafts = useMemo(() => openDrafts(saved, decisionsByMessage), [decisionsByMessage, saved]);
+  // Two changes can come before the next render.
+  const latestDrafts = useCallback(
+    () => openDrafts(answers.get(), decisionsByMessage),
+    [answers, decisionsByMessage],
+  );
   const [activeId, setActiveId] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState(false);
   const prevIdsRef = useRef<readonly string[]>([]);
@@ -419,43 +429,44 @@ export function useBatchPolls(input: {
 
   const pickOption = useCallback(
     (messageId: string, option: string) => {
+      const drafts = latestDrafts();
       const previous = drafts.get(messageId);
       const wasAnswered = isBatchDraftAnswered(previous);
       const draft: BatchPollDraft = { mode: "option", option, text: previous?.text ?? "" };
-      const next = new Map(drafts).set(messageId, draft);
+      const next = drafts.set(messageId, draft);
       writeDraft(messageId, draft);
       setCollapsed(false);
       setActiveId(
         !wasAnswered ? (nextUnansweredPollId(polls, next, messageId) ?? messageId) : messageId,
       );
     },
-    [drafts, polls, writeDraft],
+    [latestDrafts, polls, writeDraft],
   );
 
   const selectOther = useCallback(
     (messageId: string) => {
-      const previous = drafts.get(messageId);
+      const previous = latestDrafts().get(messageId);
       const off = previous?.mode === "other" && previous.text.trim().length === 0;
       writeDraft(messageId, off ? undefined : { mode: "other", text: previous?.text ?? "" });
       setCollapsed(false);
       setActiveId(messageId);
     },
-    [drafts, writeDraft],
+    [latestDrafts, writeDraft],
   );
 
   const changeText = useCallback(
     (messageId: string, text: string) => {
-      writeDraft(messageId, { mode: "other", ...drafts.get(messageId), text });
+      writeDraft(messageId, { mode: "other", ...latestDrafts().get(messageId), text });
     },
-    [drafts, writeDraft],
+    [latestDrafts, writeDraft],
   );
 
   const selectSingleOption = useCallback(
     (messageId: string, option: string | undefined) => {
       if (option !== undefined) writeDraft(messageId, { mode: "option", option, text: "" });
-      else if (drafts.get(messageId)?.mode === "option") writeDraft(messageId, undefined);
+      else if (latestDrafts().get(messageId)?.mode === "option") writeDraft(messageId, undefined);
     },
-    [drafts, writeDraft],
+    [latestDrafts, writeDraft],
   );
 
   const changeSingleOtherText = useCallback(
@@ -471,7 +482,10 @@ export function useBatchPolls(input: {
     setActiveId(null);
   }, []);
 
-  const format = useCallback(() => formatBatchPollReply(polls, drafts), [drafts, polls]);
+  const format = useCallback(
+    () => formatBatchPollReply(polls, latestDrafts()),
+    [latestDrafts, polls],
+  );
 
   return {
     polls,
