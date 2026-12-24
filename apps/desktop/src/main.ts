@@ -12152,6 +12152,8 @@ function registerIpcHandlers(): AgentDoors {
             relayResponse: (credentials, path, init) =>
               relayShareResponseWithCredentials(credentials, path, init, true),
             cache,
+            onAccessChanged: () =>
+              windowEmit.collectionCopyChanged({ workspaceId: workspace.workspaceId }),
           },
         });
       } catch (error) {

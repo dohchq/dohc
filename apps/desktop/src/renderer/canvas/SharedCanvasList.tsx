@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { DatasetCopyStatus } from "@dohc/cli/dataset";
 import type { CanvasView } from "../../canvasLayout";
 import { tableView } from "./canvasPlacement";
@@ -8,6 +8,8 @@ import {
   type TransactionalInvoke,
 } from "../TransactionalCollectionPage";
 import { transactionalDescription } from "../transactionalCollectionModel";
+import { CanvasVisible } from "../ui/CanvasTopLayer";
+import { useWindowShown } from "../ui/useWindowShown";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import type { Report } from "./types";
@@ -27,19 +29,29 @@ type Props = {
   looked: number;
   // What the server last said this list gives this person. Undefined when it didn't say.
   grant: string | undefined;
+  // Whether this person can still read the list: their access lasts and they are signed in.
+  follows: boolean;
   report: Report;
   onTitle(title: string): void;
 };
 
 // Causes this close together, such as a Refresh that finds a changed level, share one read.
 const READ_SOON_MS = 150;
+// Nothing tells this computer that the owner changed a record, so a list someone sees reads its
+// records again this long after its last read. That is one request, and the owner's server gives
+// back 15 for the list in this time.
+const FOLLOW_MS = 30_000;
+// Lists on one canvas wait a little more or less, so they don't ask together.
+const FOLLOW_SPREAD_MS = 2_000;
+// How soon a read that had to wait looks again whether it may go. Looking asks the server nothing.
+const FOLLOW_HELD_MS = 2_000;
 
 // A list its owner granted this person through the share, by its id. The
 // relay lists and runs only the operations the grant holds.
 export function SharedCanvasList(props: Props) {
   const { workspaceId, datasetId, tableId, writable, report, onTitle } = props;
   // Each read of the list is numbered, and the page reads its rows again on a new answer.
-  const reads = useRef(0);
+  const descriptions = useRef(0);
   const [recordsChanged, setRecordsChanged] = useState(0);
   const soon = useRef<ReturnType<typeof setTimeout>>(undefined);
   const reading = useRef(0);
@@ -49,7 +61,7 @@ export function SharedCanvasList(props: Props) {
     key: `shared-list:${datasetId}`,
     manual: true,
     load: async () => {
-      const read = ++reads.current;
+      const read = ++descriptions.current;
       reading.current += 1;
       try {
         const result = await bridge().dataset({ workspaceId, datasetId, action: "describe" });
@@ -94,6 +106,35 @@ export function SharedCanvasList(props: Props) {
       }),
     [workspaceId, datasetId, readSoon],
   );
+  const box = useRef<HTMLDivElement>(null);
+  // Reads of records that are out, and when the page last read those it shows.
+  const readingRecords = useRef(0);
+  const recordsReadAt = useRef(0);
+  const canvasShown = useContext(CanvasVisible);
+  const windowShown = useWindowShown();
+  const follows = props.follows && canvasShown && windowShown;
+  useEffect(() => {
+    if (!follows) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const wait = () => Math.max(0, recordsReadAt.current + FOLLOW_MS - Date.now());
+    const plan = (ms: number) => {
+      timer = setTimeout(() => {
+        if (wait() > 0) return next();
+        const held =
+          soon.current !== undefined ||
+          reading.current + readingRecords.current > 0 ||
+          // New records can move or remove the cell an editor is open on.
+          !!box.current?.querySelector("[data-cell-editor]");
+        if (held) return plan(FOLLOW_HELD_MS);
+        recordsReadAt.current = Date.now();
+        setRecordsChanged((n) => n + 1);
+        next();
+      }, ms);
+    };
+    const next = () => plan(wait() + Math.random() * FOLLOW_SPREAD_MS);
+    next();
+    return () => clearTimeout(timer);
+  }, [follows]);
   const { revision, looked, grant } = props;
   const read = useRef({ revision, looked, grant });
   // A failed read may mean the owner removed the grant, so the last answer no longer shows.
@@ -137,7 +178,17 @@ export function SharedCanvasList(props: Props) {
     );
   const shown = value?.read;
   const invoke = async (input: TransactionalInvoke, signal: AbortSignal) => {
-    const result = await bridge().dataset({ ...input, action: "invoke" });
+    const reads = dataset.operations.find((op) => op.operationId === input.operationId)?.readOnly;
+    if (reads) {
+      readingRecords.current += 1;
+      // A read of one record leaves the others as they were.
+      if ((input.input as { limit?: number }).limit !== 1) recordsReadAt.current = Date.now();
+    }
+    const result = await bridge()
+      .dataset({ ...input, action: "invoke" })
+      .finally(() => {
+        if (reads) readingRecords.current -= 1;
+      });
     signal.throwIfAborted();
     if (result.kind === "refused")
       throw Object.assign(new Error(result.message), {
@@ -145,12 +196,12 @@ export function SharedCanvasList(props: Props) {
         refusal: { code: result.code, message: result.message },
       });
     if (result.kind !== "invoked") throw Error("dohc could not confirm the Collection action.");
-    if (shown !== undefined && shown === reads.current)
+    if (shown !== undefined && shown === descriptions.current)
       setAnswered({ read: shown, copy: result.copy });
     return result;
   };
   return (
-    <div className="cv-live cv-live-table">
+    <div ref={box} className="cv-live cv-live-table">
       <TransactionalCollectionPage
         workspaceId={workspaceId}
         dataset={dataset}

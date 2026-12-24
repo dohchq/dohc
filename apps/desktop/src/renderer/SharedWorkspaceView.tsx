@@ -373,6 +373,14 @@ function View(props: SharedWorkspaceViewProps) {
     await reloadDatasets();
     if (!admission.superseded) setLooked((n) => n + 1);
   }, LOOK_AGAIN_MS);
+  // An answer from the server came under another grant or other rules, for whichever list.
+  useEffect(
+    () =>
+      bridge().onCollectionCopyChanged((event) => {
+        if (event.workspaceId === workspaceId) void lookAgain();
+      }),
+    [workspaceId, lookAgain],
+  );
   const [refreshing, setRefreshing] = useState(false);
   const pressedRefresh = useRef(0);
   const [excluded, setExcluded] = useState<Parameters<typeof shareUnjournalableNotice>[0]>([]);
@@ -1300,6 +1308,7 @@ function View(props: SharedWorkspaceViewProps) {
                 checks={reopenKey + refreshed + signIns + looked}
                 listRevision={refreshed + signIns}
                 looked={looked}
+                signedIn={cloud.value?.connected !== false && !otherAccount}
                 listGrants={listGrants}
                 roomChecks={roomChecks}
                 refreshCauses={causes}

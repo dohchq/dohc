@@ -64,6 +64,8 @@ type Props = {
   listRevision: number;
   // Moves soon after files change. A list that couldn't be shown reads again.
   looked: number;
+  // Whether the owner's server knows this person now.
+  signedIn: boolean;
   // What the server last said each list gives this person, by its id. A list whose entry changes reads again.
   listGrants: ReadonlyMap<string, string>;
   // Moves when following the canvas's Room failed, or works again.
@@ -101,7 +103,7 @@ const LATER: Record<"room" | "browser", string> = {
 // widgets open to them by asking the server, which changes the owner's layout.
 export function SharedCanvas(props: Props) {
   const { workspaceId, canvasId, files, folders, revision, allowsFor, onOpenFile } = props;
-  const { checks, listRevision, looked, listGrants, roomChecks } = props;
+  const { checks, listRevision, looked, signedIn, listGrants, roomChecks } = props;
   const { refreshCauses, accessEnded, report, notice, changeReports } = props;
   const { canArrange, pull } = props;
   const { collectionFolders, renderCollection } = props;
@@ -354,6 +356,7 @@ export function SharedCanvas(props: Props) {
               revision={listRevision}
               looked={looked}
               grant={listGrants.get(list.datasetId)}
+              follows={signedIn && !accessEnded}
               report={report}
               onTitle={(title) =>
                 setTitles((old) => (old[id] === title ? old : { ...old, [id]: title }))
@@ -431,6 +434,7 @@ export function SharedCanvas(props: Props) {
       checks,
       listRevision,
       looked,
+      signedIn,
       listGrants,
       allowsFor,
       collectionAt,

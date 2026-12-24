@@ -7,9 +7,9 @@ import {
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
 } from "react";
 import { CanvasVisible } from "./ui/CanvasTopLayer";
+import { useWindowShown } from "./ui/useWindowShown";
 import { RecordButton } from "./collections/RecordButton";
 import { useAutomationButtons, useButtonStates } from "./collections/useAutomationButtons";
 import { buttonAutomation } from "./collections/automationDraft";
@@ -124,12 +124,6 @@ export interface ConnectedTransactionalCollectionProps {
 // How often an open page that shows this computer's copy of a Collection on a
 // server reads it again.
 const COPY_READ_MS = 10_000;
-const windowShown = () => document.visibilityState !== "hidden";
-const onWindowShown = (changed: () => void) => {
-  document.addEventListener("visibilitychange", changed);
-  return () => document.removeEventListener("visibilitychange", changed);
-};
-const useWindowShown = () => useSyncExternalStore(onWindowShown, windowShown);
 export function ConnectedTransactionalCollection(props: ConnectedTransactionalCollectionProps) {
   return (
     <ScopedCollection
