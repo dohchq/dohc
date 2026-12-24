@@ -2214,6 +2214,7 @@ function PublicationDialog(
                       {...(localCandidate
                         ? accessProps(localCandidate, activeAccess)
                         : { capabilities: null, approved: null })}
+                      workSummary={main && !!localCandidate?.workSummary}
                       change={compared}
                       onServer={externalRunHost}
                       failed={candidateFailed}

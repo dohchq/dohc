@@ -305,7 +305,11 @@ describe("owner app publication", () => {
     rows = [
       { ...approved, sourceRevision: "9".repeat(64), versionId: "draft" },
     ] as Checked["ended"];
-    for (const change of [undefined, { adds: [], drops: [] }]) {
+    for (const change of [
+      undefined,
+      { adds: [], drops: [] },
+      { adds: ["use the changed rules of Orders"], drops: [] },
+    ]) {
       api.publishOwnerApp.mockImplementation(async (request) =>
         request.action === "checkLocal"
           ? checkedAnswer("trip", rows, {
@@ -313,13 +317,22 @@ describe("owner app publication", () => {
               sourcePaths: ["trip/main.tsx"],
             })
           : request.action === "prepareLocal"
-            ? { ...prepared, local: true, versionId: "draft", change }
+            ? {
+                ...prepared,
+                local: true,
+                versionId: "draft",
+                capabilities: [approvedCollection],
+                workSummary: true,
+                change,
+              }
             : answer(request),
       );
       expect(await show(draft)).toContain("source changed since it was approved");
       const approve = screen.getByTestId<HTMLButtonElement>("app-publication-approve");
       await waitFor(() => expect(approve.disabled).toBe(false));
-      expect(screen.getByTestId("app-access-pending")).toBeTruthy();
+      const pending = screen.getByTestId("app-access-pending").textContent;
+      expect(pending).toContain("Adds records");
+      expect(pending).not.toMatch(/work summary|rules of Orders/i);
       expect(screen.queryByTestId("app-access-uncompared")).toBeNull();
       expect(screen.getByTestId("app-publication-dialog").textContent).not.toMatch(
         /nothing new|keeps running/,
