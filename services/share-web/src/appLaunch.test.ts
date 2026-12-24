@@ -460,6 +460,7 @@ it("keeps the launch page policy strict and its words free of link and workspace
 const exchangeKey = "e".repeat(43),
   userToken = "u".repeat(43),
   userCookie = `__Host-dohc-app-user-abcdefghijkl=${userToken}`,
+  accountCookie = `${getCookies({ baseURL: config.viewerOrigin }).sessionToken.name}=acct-session`,
   ada = { appUserId: "app-user-ada", email: "ada@example.test" };
 function signInFixture(key: string | undefined = exchangeKey) {
   const f = fixture(undefined, undefined, key),
@@ -628,7 +629,11 @@ describe("a sign-in that runs out of time or loses its app", () => {
   afterEach(() => void vi.useRealTimers());
 
   /** Leaves a sign-in waiting at one point. `finish` lets the relay answer there. */
-  async function waitingAt(point: "renewal" | "answer" | "body", late: "fails" | "busy" | "yes") {
+  async function waitingAt(
+    point: "renewal" | "answer" | "body",
+    late: "fails" | "busy" | "yes",
+    { step = "verify", status = 200 }: { step?: string; status?: number } = {},
+  ) {
     const f = signInFixture();
     let finish!: () => void;
     let arrived!: () => void;
@@ -649,18 +654,32 @@ describe("a sign-in that runs out of time or loses its app", () => {
       f.onSignIn(async () => {
         if (point === "answer") await wait();
         if (late === "busy") return new Response(null, { status: 503 });
+        if (step === "sign-out") return new Response(null, { status: 204 });
         const bytes = new TextEncoder().encode(JSON.stringify(verified));
         return new Response(
-          new ReadableStream({
-            async pull(controller) {
-              if (point === "body") await wait();
-              controller.enqueue(bytes);
-              controller.close();
+          new ReadableStream(
+            {
+              async pull(controller) {
+                if (point === "body") await wait();
+                controller.enqueue(bytes);
+                controller.close();
+              },
             },
-          }),
+            // Nothing is read before share-web asks for it.
+            { highWaterMark: 0 },
+          ),
+          { status },
         );
       });
-    const answer = f.signIn({ step: "verify", email: ada.email, code: "123456" });
+    const answer = f.signIn(
+      {
+        code: { step, email: ada.email },
+        verify: { step, email: ada.email, code: "123456" },
+        account: { step, expectedUserId: "user-ada" },
+        "sign-out": { step },
+      }[step]!,
+      { cookie: `viewer=session; ${userCookie}; ${accountCookie}` },
+    );
     await arrival;
     return {
       answer,
@@ -704,6 +723,67 @@ describe("a sign-in that runs out of time or loses its app", () => {
     },
   );
 
+  it.each(["code", "account", "sign-out"])(
+    "refuses the %s step when its app is deleted, before or after its time runs out",
+    async (step) => {
+      for (const outOfTime of [false, true])
+        for (const late of ["fails", "busy", "yes"] as const) {
+          const signIn = await waitingAt("answer", late, { step });
+          if (outOfTime) await signIn.outOfTime();
+          signIn.deleteApp();
+          signIn.finish();
+          const answer = await signIn.answer;
+          expect(answer.status).toBe(404);
+          expect(answer.headers.get("set-cookie")).toBeNull();
+        }
+    },
+  );
+
+  it.each(["code", "sign-out"])(
+    "refuses the %s step when its app is deleted while the relay's failed answer closes",
+    async (step) => {
+      const f = signInFixture();
+      let closing!: () => void, closed!: () => void;
+      const started = new Promise<void>((resolve) => (closing = resolve));
+      f.onSignIn(
+        async () =>
+          new Response(
+            new ReadableStream({
+              cancel: () => (closing(), new Promise<void>((resolve) => (closed = resolve))),
+            }),
+            { status: 500 },
+          ),
+      );
+      const answer = f.signIn(step === "code" ? { step, email: ada.email } : { step }, {
+        cookie: `viewer=session; ${userCookie}`,
+      });
+      await started;
+      f.handler.deleteAccount("deleted-owner", [], [publicationId]);
+      closed();
+      expect((await answer).status).toBe(404);
+    },
+  );
+
+  it.each([
+    ["verify", 200],
+    ["account", 200],
+    ["code", 400],
+    ["verify", 400],
+    ["account", 409],
+  ])("asks for another try when the relay's answer to %s (%i) is cut off", async (step, status) => {
+    const signIn = await waitingAt("body", "fails", { step, status });
+    signIn.finish();
+    const answer = await signIn.answer;
+    expect(answer.status).toBe(503);
+    expect(answer.headers.get("set-cookie")).toBeNull();
+  });
+
+  it.each([401, 403, 404])("still refuses when a %i is cut off", async (status) => {
+    const signIn = await waitingAt("body", "fails", { status });
+    signIn.finish();
+    expect((await signIn.answer).status).toBe(404);
+  });
+
   it.each([
     ["renewal", "fails"],
     ["answer", "fails"],
@@ -714,6 +794,44 @@ describe("a sign-in that runs out of time or loses its app", () => {
     signIn.finish();
     expect((await signIn.answer).status).toBe(503);
   });
+});
+
+it("gives a link that was refused the same answer as one that never existed", async () => {
+  const answerOf = async (response: Response) => ({
+    status: response.status,
+    headers: [...response.headers],
+    body: await response.text(),
+  });
+  for (const failing of [false, true]) {
+    const f = signInFixture();
+    f.onRenewal(async () => ({ ok: false, status: 404 }));
+    if (failing) f.breakRelay();
+    const refused = await answerOf(await f.signIn({ step: "code", email: ada.email }));
+    const madeUp = await answerOf(
+      await f.signIn({ step: "code", email: ada.email }, { cookie: null }),
+    );
+    expect(refused.status).toBe(404);
+    expect(refused).toEqual(madeUp);
+  }
+  const f = signInFixture();
+  f.onSignIn(async () => Response.json({ ok: false }, { status: 404 }));
+  const unknownApp = await answerOf(await f.signIn({ step: "code", email: ada.email }));
+  expect(unknownApp).toEqual(
+    await answerOf(await f.signIn({ step: "code", email: ada.email }, { cookie: null })),
+  );
+});
+
+it("refuses a sign-in that lacks something even when the link can't be renewed", async () => {
+  const renewal = async () => ({ ok: false, status: 503 }) as const;
+  const f = signInFixture(),
+    keyless = signInFixture("");
+  f.onRenewal(renewal);
+  keyless.onRenewal(renewal);
+  const code = { step: "code", email: ada.email };
+  expect((await keyless.signIn(code)).status).toBe(404);
+  expect((await f.signIn(code, { "x-dohc-share-web-client-ip": null })).status).toBe(404);
+  expect((await f.signIn({ step: "account", expectedUserId: "" })).status).toBe(404);
+  expect((await f.signIn(code)).status).toBe(503);
 });
 
 it("refuses a sign-in step from anywhere but the viewer, with any other shape, or without the visitor's address", async () => {
