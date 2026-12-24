@@ -15,7 +15,7 @@ import {
   RELAY_API_VERSION,
   RELAY_API_VERSION_HEADER,
 } from "@dohc/workspace-contracts/relay-values";
-import { chromium, expect, test, type Browser, type Page } from "@playwright/test";
+import { chromium, expect, test, type Browser, type Locator, type Page } from "@playwright/test";
 import { mailLinks } from "../../../../services/workspace-api/e2e/smtpCapture";
 import type { DohcDesktopBridge } from "../../src/ipc/bridgeContract";
 import { DOCUMENT_END } from "../helpers/keys";
@@ -357,6 +357,18 @@ async function askToConnect(pc: Computer, browserPage: Page) {
   const approval = `${server.origin}/device?user_code=${encodeURIComponent((await code.textContent())!.trim())}`;
   await browserPage.goto(approval);
 }
+
+/**
+ * Unfolds the password form. The page then moves the cursor to the form's first field, and text
+ * typed before that lands in the wrong one.
+ */
+async function openPasswordForm(page: Page, first: Locator) {
+  const fold = page.locator("details.password:not([open]) > summary");
+  if (!(await fold.isVisible())) return;
+  await fold.click();
+  await expect(first).toBeFocused();
+}
+
 async function signUp(page: Page, account: { email: string; password: string }) {
   const before = server.mail.length;
   // Said after a failure: the page itself shows only that it did not move on.
@@ -371,8 +383,7 @@ async function signUp(page: Page, account: { email: string; password: string }) 
   await expect(page).toHaveURL(/\/account\/sign-up/);
   // The form does nothing until the page's script has loaded.
   await page.waitForLoadState("load");
-  const fold = page.locator("details.password:not([open]) > summary");
-  if (await fold.isVisible()) await fold.click();
+  await openPasswordForm(page, page.getByLabel(/^name$/i));
   await page.getByLabel(/^name$/i).fill("Ana");
   await page.getByLabel(/^email$/i).fill(account.email);
   await page.getByLabel(/^password$/i).fill(account.password);
@@ -417,9 +428,9 @@ async function homeInChrome(account: { email: string; password: string }, title:
   const context = await chrome.newContext({ viewport: { width: 1280, height: 800 } });
   const page = await context.newPage();
   await page.goto(`${server.origin}/workspaces`);
-  const fold = page.locator("details.password:not([open]) > summary");
-  if (await fold.isVisible()) await fold.click();
-  await page.getByLabel("Email", { exact: true }).fill(account.email);
+  const email = page.getByLabel("Email", { exact: true });
+  await openPasswordForm(page, email);
+  await email.fill(account.email);
   await page.getByLabel("Password", { exact: true }).fill(account.password);
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await expect(page.locator(".cv-bar h1")).toHaveText(title, { timeout: 60_000 });

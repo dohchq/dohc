@@ -733,7 +733,7 @@ On Windows, Linux, and macOS, with fictional accounts, two copies of the app and
 Many lists start many requests at once, and the server can refuse some of them. The app then sometimes switches sync off. Until that is fixed, 22 lists would stop good releases.
 After the fix, and nine passes in a row, make 22 the required number and remove the report.
 
-Disconnect makes a computer forget its credential. It does not end that credential on the server, so step 1 checks only that files stop. Step 5 checks the server.
+Disconnect makes a computer forget its credential, then asks the server to end it. Step 1 checks only that files stop. `disconnect-ends-sign-in.spec.ts` checks the server's side in the cloud checks, and step 5 checks a removed device here.
 
 The server is the services' production build, run with Node on the runner, with Postgres and an HTTPS front on a `.test` name.
 It runs on GitHub's own runners, which accept no connections from outside, and no tunnel or public address leads to it.
