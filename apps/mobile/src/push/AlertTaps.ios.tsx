@@ -5,6 +5,7 @@ import { useRouter } from "expo-router";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useAccountStores } from "../account/AccountProvider";
 import { Toast } from "../notices/Toast";
+import { useKeyboardCover } from "../notices/useKeyboardCover";
 import { serverName } from "../server/origin";
 import { openTap, tapData, type AlertsState } from "./alerts";
 
@@ -19,6 +20,7 @@ export function AlertTaps() {
   const handled = useRef<string | null>(null);
   const [failed, setFailed] = useState<ServerProblemKind | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const keyboardHeight = useKeyboardCover();
 
   useEffect(() => {
     if (!response || response.actionIdentifier !== Notifications.DEFAULT_ACTION_IDENTIFIER) return;
@@ -60,6 +62,7 @@ export function AlertTaps() {
           onPress: () => setAttempt((count) => count + 1),
         },
       }}
+      keyboardHeight={keyboardHeight}
       onClose={() => setFailed(null)}
     />
   );

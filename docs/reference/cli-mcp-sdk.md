@@ -34,7 +34,7 @@ When an agent connects, the server sends short instructions and serves the skill
 
 | Category | Tools |
 | --- | --- |
-| **Core everyday building** | [`dohc_list_workspaces`](#dohc_list_workspaces), [`dohc_workspace_status`](#dohc_workspace_status), [`dohc_read_document`](#dohc_read_document), [`dohc_create_document`](#dohc_create_document), [`dohc_edit_document`](#dohc_edit_document), [`dohc_query_collection`](#dohc_query_collection), [`dohc_read_record`](#dohc_read_record), [`dohc_create_record`](#dohc_create_record), [`dohc_set_record_fields`](#dohc_set_record_fields), [`dohc_dataset`](#dohc_dataset), [`dohc_detect_apps`](#dohc_detect_apps), [`dohc_create_app`](#dohc_create_app), [`dohc_test_app`](#dohc_test_app), [`dohc_publish_app`](#dohc_publish_app), [`dohc_import_data`](#dohc_import_data), [`dohc_query_database`](#dohc_query_database), [`dohc_list_notices`](#dohc_list_notices), [`dohc_incoming_list`](#dohc_incoming_list), [`dohc_incoming_add`](#dohc_incoming_add), [`dohc_incoming_archive`](#dohc_incoming_archive), [`dohc_incoming_move`](#dohc_incoming_move), [`dohc_search_workspace`](#dohc_search_workspace), [`dohc_read_drawing`](#dohc_read_drawing), [`dohc_create_drawing`](#dohc_create_drawing), [`dohc_edit_drawing`](#dohc_edit_drawing) |
+| **Core everyday building** | [`dohc_list_workspaces`](#dohc_list_workspaces), [`dohc_workspace_status`](#dohc_workspace_status), [`dohc_read_document`](#dohc_read_document), [`dohc_create_document`](#dohc_create_document), [`dohc_edit_document`](#dohc_edit_document), [`dohc_query_collection`](#dohc_query_collection), [`dohc_read_record`](#dohc_read_record), [`dohc_create_record`](#dohc_create_record), [`dohc_set_record_fields`](#dohc_set_record_fields), [`dohc_call`](#dohc_call), [`dohc_dataset`](#dohc_dataset), [`dohc_detect_apps`](#dohc_detect_apps), [`dohc_create_app`](#dohc_create_app), [`dohc_test_app`](#dohc_test_app), [`dohc_publish_app`](#dohc_publish_app), [`dohc_import_data`](#dohc_import_data), [`dohc_query_database`](#dohc_query_database), [`dohc_list_notices`](#dohc_list_notices), [`dohc_incoming_list`](#dohc_incoming_list), [`dohc_incoming_add`](#dohc_incoming_add), [`dohc_incoming_archive`](#dohc_incoming_archive), [`dohc_incoming_move`](#dohc_incoming_move), [`dohc_search_workspace`](#dohc_search_workspace), [`dohc_read_drawing`](#dohc_read_drawing), [`dohc_create_drawing`](#dohc_create_drawing), [`dohc_edit_drawing`](#dohc_edit_drawing) |
 | **Workspace files and links** | [`dohc_list_files`](#dohc_list_files), [`dohc_read_file`](#dohc_read_file), [`dohc_search_files`](#dohc_search_files), [`dohc_write_file`](#dohc_write_file), [`dohc_create_directory`](#dohc_create_directory), [`dohc_duplicate_file`](#dohc_duplicate_file), [`dohc_move_path`](#dohc_move_path), [`dohc_delete_path`](#dohc_delete_path), [`dohc_place_widget`](#dohc_place_widget), [`dohc_browser_open`](#dohc_browser_open), [`dohc_browser_status`](#dohc_browser_status), [`dohc_browser_navigate`](#dohc_browser_navigate), [`dohc_browser_snapshot`](#dohc_browser_snapshot), [`dohc_browser_act`](#dohc_browser_act), [`dohc_browser_wait`](#dohc_browser_wait), [`dohc_browser_close`](#dohc_browser_close), [`dohc_link`](#dohc_link), [`dohc_links_edges`](#dohc_links_edges), [`dohc_links_connections`](#dohc_links_connections), [`dohc_links_in`](#dohc_links_in), [`dohc_links_resolve`](#dohc_links_resolve), [`dohc_links_work`](#dohc_links_work), [`dohc_list_canvases`](#dohc_list_canvases), [`dohc_read_canvas`](#dohc_read_canvas), [`dohc_update_widget`](#dohc_update_widget), [`dohc_remove_widget`](#dohc_remove_widget) |
 | **Chat and Groups** | [`dohc_list_groups`](#dohc_list_groups), [`dohc_create_group`](#dohc_create_group), [`dohc_read_chat`](#dohc_read_chat), [`dohc_start_group_chat`](#dohc_start_group_chat), [`dohc_reply_to_chat`](#dohc_reply_to_chat), [`dohc_react_to_chat`](#dohc_react_to_chat), [`dohc_delete_message`](#dohc_delete_message), [`dohc_list_file_chats`](#dohc_list_file_chats), [`dohc_start_file_chat`](#dohc_start_file_chat), [`dohc_wait_for_messages`](#dohc_wait_for_messages), [`dohc_chat_links`](#dohc_chat_links), [`dohc_chat_file_mentions`](#dohc_chat_file_mentions), [`dohc_retry_chat_run`](#dohc_retry_chat_run) |
 | **Automations and Buttons** | [`dohc_list_automations`](#dohc_list_automations), [`dohc_switch_automation`](#dohc_switch_automation), [`dohc_inspect_buttons`](#dohc_inspect_buttons), [`dohc_press_button`](#dohc_press_button), [`dohc_list_automation_runs`](#dohc_list_automation_runs), [`dohc_read_automation_run`](#dohc_read_automation_run), [`dohc_retry_automation_run`](#dohc_retry_automation_run), [`dohc_read_automation_host`](#dohc_read_automation_host), [`dohc_list_incoming_webhooks`](#dohc_list_incoming_webhooks), [`dohc_list_workspace_secrets`](#dohc_list_workspace_secrets), [`dohc_use_server_for_automations`](#dohc_use_server_for_automations), [`dohc_create_incoming_webhook`](#dohc_create_incoming_webhook), [`dohc_update_incoming_webhook`](#dohc_update_incoming_webhook), [`dohc_rotate_incoming_webhook`](#dohc_rotate_incoming_webhook), [`dohc_delete_incoming_webhook`](#dohc_delete_incoming_webhook), [`dohc_apply_automation_change`](#dohc_apply_automation_change) |
@@ -98,7 +98,7 @@ Returns `{ ok: true, path, changed, warning? } | { ok: false, reason }`.
 
 ### `dohc_query_collection`
 
-Query a Document Collection's indexed records (a folder of Markdown records with collection.yaml): filter, sort, group, and page. For a Data Collection (dataset.json), use dohc_dataset (dohc_collection_access on a canvas shared with you). Requires the workspace engine and the dohc app.
+Query a Document Collection's indexed records (a folder of Markdown records with collection.yaml): filter, sort, group, and page. For a Data Collection (dataset.json), use dohc_call (dohc_collection_access on a canvas shared with you). Requires the workspace engine and the dohc app.
 
 - `collectionPath`: `string`. Required.
 - `filter`: `{ field: string, operator: "equals" | "contains", value: any JSON }`
@@ -136,7 +136,7 @@ Returns `{ ok: true, recordId, recordPath, kept? } | { ok: false, reason, partia
 
 ### `dohc_set_record_fields`
 
-Set fields on a Document Collection record, or on any page, as the agent, e.g. fields: {"status": "done"}. A Data Collection changes only through its operations: dohc_dataset invoke, or dohc_collection_access invoke on a canvas shared with you. The change lands in the record's live frontmatter, open desktop views update, and record history attributes it to the agent.
+Set fields on a Document Collection record, or on any page, as the agent, e.g. fields: {"status": "done"}. A Data Collection changes only through its operations: dohc_call, or dohc_collection_access invoke on a canvas shared with you. The change lands in the record's live frontmatter, open desktop views update, and record history attributes it to the agent.
 
 Changes the workspace, so a shared view does not offer it.
 
@@ -145,9 +145,24 @@ Changes the workspace, so a shared view does not offer it.
 
 Returns `{ ok: true, recordPath } | { ok: false, reason }`.
 
+### `dohc_call`
+
+Read or change a Data Collection's records in the owning workspace, by running one of its approved operations by name. Address it with datasetPath, its dataset.json path relative to the MCP server folder, such as tasks/dataset.json. Use the names of its operations and fields, not their IDs. If you don't know them, call it with your best guess: where dohc made every operation, a wrong operation, field, or value changes nothing and answers with what the Collection takes. Where someone wrote the code for any of them, your input reaches it unchanged, so fields go by ID and a guess may save. Read that code first. Edits and deletes need the record's id, and its version as expectedVersion, from a read. Each change needs a new idempotencyKey. An answer with replayed: true means an earlier call with that key saved it, and this one changed nothing. For many records at once, use dohc_dataset action invokeMany.
+
+Changes the workspace, so a shared view does not offer it.
+
+- `workspaceId`: `string`
+- `datasetPath`: `string`. Required.
+- `expectedDatasetId`: `UUID`
+- `operation`: `string`. Required.
+- `input`: `any JSON`
+- `idempotencyKey`: `string`
+
+Returns what [`dohc dataset call`](#dohc-dataset) returns.
+
 ### `dohc_dataset`
 
-Create, prepare, approve, inspect, and use Data Collections in the owning workspace. A Data Collection keeps its records in a dataset: dataset.json, SQLite tables, and approved operations. For a Document Collection (a folder with collection.yaml), use dohc_query_collection. Address one with datasetPath, its dataset.json path relative to the MCP server folder, such as tracker/dataset.json, never a folder or datasetId; list returns these paths, and a move changes them. expectedDatasetId refuses the request when the path now names another Collection. create takes definition, a dataset.json descriptor object (formatVersion 1 or 2), and approves revision 1. prepare takes descriptorPath; approve takes its preparationId and revisionSha256. invoke runs an approved operation with its described revision and revisionSha256 and a stable idempotencyKey. Generated create operations take input { values: { <fieldId>: value } }, and edit operations add id and expectedVersion; field ids come from describe. For many records, use invokeMany with rows of { input, idempotencyKey }, and send not_run rows again. Apps bind to these Collections and have no separate store. export writes a private recovery archive, with private records and retry credentials, to an absolute savePath outside the workspace. dohc://guides/collections lists every action's fields, migrations, history restore, permissions, and recovery.
+Create, prepare, approve, inspect, and use Data Collections in the owning workspace. A Data Collection keeps its records in a dataset: dataset.json, SQLite tables, and approved operations. For a Document Collection (a folder with collection.yaml), use dohc_query_collection. Address one with datasetPath, its dataset.json path relative to the MCP server folder, such as tracker/dataset.json, never a folder or datasetId; list returns these paths, and a move changes them. expectedDatasetId refuses the request when the path now names another Collection. create takes definition, a dataset.json descriptor object (formatVersion 1 or 2), and approves revision 1. prepare takes descriptorPath; approve takes its preparationId and revisionSha256. To read or change records by name, without describe, use dohc_call. invoke runs an approved operation with its described revision and revisionSha256 and a stable idempotencyKey. Generated create operations take input { values: { <fieldId>: value } }, and edit operations add id and expectedVersion; field ids come from describe. For many records, use invokeMany with rows of { input, idempotencyKey }, and send not_run rows again. Apps bind to these Collections and have no separate store. export writes a private recovery archive, with private records and retry credentials, to an absolute savePath outside the workspace. dohc://guides/collections lists every action's fields, migrations, history restore, permissions, and recovery.
 
 Changes the workspace, so a shared view does not offer it.
 
@@ -205,7 +220,7 @@ Returns `{ ok: true, path, tableName, rowCount }`.
 
 ### `dohc_query_database`
 
-Run a single read-only SELECT against a standalone .sqlite file in the workspace, such as one dohc_import_data made (bounded rows). Never a Collection: read a Data Collection with dohc_dataset describe or invoke (dohc_collection_access on a canvas shared with you).
+Run a single read-only SELECT against a standalone .sqlite file in the workspace, such as one dohc_import_data made (bounded rows). Never a Collection: read a Data Collection with dohc_call (dohc_collection_access on a canvas shared with you).
 
 - `databasePath`: `string`. Required.
 - `sql`: `string`. Required.
@@ -2195,7 +2210,7 @@ dohc document set-fields <record> [options]
 
 Set fields on a Document Collection record or any page.
 
-The change lands in the record's frontmatter, and record history attributes it to the agent. A Data Collection changes only through its operations, with dohc dataset invoke.
+The change lands in the record's frontmatter, and record history attributes it to the agent. A Data Collection changes only through its operations, with dohc dataset call.
 
 - `--field <name=value>`: Set this field to this text. Repeat for more fields.
 - `--fields-json <json>`: Set fields from a JSON object, such as {"points":3,"done":true,"tags":["a"],"due":null}.
@@ -3187,9 +3202,24 @@ Set `revisionSha256` to `revisionSha256` from `approval`.
 
 Returns `{ kind: "approval", revisionSha256, approvedBy: { role, name, former, approvedAtMs } | null, needsOwnerConfirmation }`.
 
+#### `dohc dataset call`
+
+Run an approved operation by its name, with fields by their names.
+
+For example: {"workspaceId":"...","datasetPath":"tasks/dataset.json","operation":"createTask","input":{"values":{"Title":"Ship it"}},"idempotencyKey":"<new key>"}. It runs under the rules approved when it runs, so it needs no describe first. A wrong operation name changes nothing and answers with the ones there are. So does a wrong field or value, where dohc made every operation. Where someone wrote the code for any operation, input and answer stay as they are, so fields go by ID and a guess may save. Read that code first. Each change needs a new idempotencyKey. When no answer comes, send the same call with the same key and expectedDatasetId, and it saves once. replayed: true means an earlier call with this key saved it, and this one changed nothing. expectedDatasetId refuses the call when another Collection now has this path.
+
+- `workspaceId`: `string`. Required.
+- `datasetPath`: `string`. Required.
+- `expectedDatasetId`: `UUID`
+- `operation`: `string`. Required.
+- `input`: `any JSON`
+- `idempotencyKey`: `string`
+
+Returns `{ kind: "invoked", result, profile?: "bulk", revision, replayed, copy?: { offline, savedAtMs, coverage?: "saved-pages", host?, signedOut?: true, updateFailed?: true }, place?: { kind: "here" } | { kind: "server", host } }` or `{ kind: "refused", code, message }`.
+
 #### `dohc dataset invoke`
 
-Run an approved operation.
+Run an approved operation by its ID, under the revision you name.
 
 Use describe to find approved operation IDs and whether each operation is readOnly. Generated create operations take input: { values: { "<fieldId>": value } }; generated edit operations take input: { id, expectedVersion, values: { "<fieldId>": value } } (keyed by field UUIDs). When place.kind is server, writes (readOnly: false) commit directly on place.host at the returned revision and fail offline rather than queuing. When copy is present, the read ran on a local replica or saved copy; direct relay reads omit copy. Use history with limit 1 for the server's live headRevision. In a received canvas, use datasetId from links work. Changes require Edit and the specific operation. Retry an uncertain write with the same input and idempotencyKey. Send a fresh invocationId to allow cancelInvoke to stop this running request. Cancellation cannot undo committed changes. To change many records, use invokeMany.
 

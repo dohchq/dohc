@@ -6,6 +6,7 @@ import {
   appBackendChanges,
   appBackendPageRows,
 } from "@dohc/security-contract/app-backend";
+import { holdSource } from "@dohc/service-http";
 import { namedAccountCookie } from "./namedAccountCookie";
 
 type MaterialOptions = {
@@ -117,14 +118,17 @@ function relayFetcher(
     }
     request.signal.throwIfAborted();
     return options.fetchRelay(
-      new Request(new URL(path, relay), {
-        method: request.method,
-        body,
-        duplex: "half",
-        headers,
-        redirect: "manual",
-        signal: request.signal,
-      } as RequestInit),
+      holdSource(
+        new Request(new URL(path, relay), {
+          method: request.method,
+          body,
+          duplex: "half",
+          headers,
+          redirect: "manual",
+          signal: request.signal,
+        } as RequestInit),
+        request,
+      ),
     );
   };
 }

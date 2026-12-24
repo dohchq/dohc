@@ -6,10 +6,12 @@ import {
   type JsonValue,
 } from "@dohc/app-backend-runtime";
 import {
+  datasetColumnFields,
   type DatasetDefinition,
   type DatasetField,
   type DatasetOperation,
 } from "@dohc/security-contract/dataset";
+import { resolveNamedDatasetCall } from "@dohc/security-contract/dataset-call";
 import { generateDatasetSources } from "./datasetGenerator";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -164,6 +166,46 @@ describe("initial dataset source", { timeout: 60_000 }, () => {
     );
     await app.call("delete", { id: created.id, expectedVersion: 3 });
     expect((await app.call("read", {})).result).toMatchObject({ rows: [] });
+  });
+
+  it("runs every kind of generated operation by the names of its fields", async () => {
+    const definition = fixture();
+    for (const field of datasetColumnFields(definition.tables[0]!))
+      field.name = `The ${field.sqlColumn}`;
+    const app = await runtime(definition);
+    const byName = async (operation: string, input: JsonValue) => {
+      const call = resolveNamedDatasetCall(definition, { operation, input }, { generated: true });
+      if ("refused" in call) throw new Error(call.refused.message);
+      return call.result((await app.call(operation, call.input as JsonValue)).result);
+    };
+    const made = (await byName("submit", {
+      values: { "The name": "Alice", "The date": "2026-01-05", "The quantity": 2 },
+    })) as { id: string; version: number };
+    await byName("submit", { values: { "The name": "Bob", "The date": "2026-03-05" } });
+    expect(
+      await byName("edit", {
+        id: made.id,
+        expectedVersion: made.version,
+        values: { "The status": "Approved" },
+      }),
+    ).toEqual({ id: made.id, version: 2, priorValues: { "The status": "Pending" } });
+    const row = {
+      id: made.id,
+      version: 2,
+      values: expect.objectContaining({ "The name": "Alice", "The status": "Approved" }),
+    };
+    for (const input of <JsonValue[]>[
+      { filters: [{ field: "The status", value: "Approved" }] },
+      { sort: { field: "The name", direction: "asc" }, limit: 1 },
+      { search: "alice" },
+    ])
+      expect(await byName("read", input)).toMatchObject({ rows: [row] });
+    const range = { field: "The date", start: "2026-01-01", end: "2026-02-01" };
+    expect(await byName("read", { range })).toMatchObject({ rows: [row], range });
+    expect(await byName("delete", { id: made.id, expectedVersion: 2 })).toMatchObject({
+      id: made.id,
+      deleted: true,
+    });
   });
 
   it("derives access from the host caller and never filters or sorts hidden fields", async () => {

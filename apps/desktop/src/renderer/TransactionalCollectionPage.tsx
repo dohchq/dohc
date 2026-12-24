@@ -209,6 +209,8 @@ export interface TransactionalCollectionPageProps extends CollectionResources {
     value: CollectionTableView;
     change(view: CollectionTableView, defer?: DateChoice): void;
     offerHistory?(id: string, name: string, open: () => void): () => void;
+    /** Answers once whether a table just made here may start its first record. */
+    claimFirstRow?(): boolean;
   };
   icon?: string;
   onSetIcon?(icon: string | undefined): void;
@@ -2232,6 +2234,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       creatableKey: JSON.stringify([ids, defaults]),
     };
   }, [createFields, shownIds]);
+  const claimFirstRow = useRef(placement?.claimFirstRow);
+  claimFirstRow.current = placement?.claimFirstRow;
   // Built again only when the fields a new record takes change, so a queued change builds nothing in the table.
   const tableNewRecord = useMemo((): TableNewRecord => {
     const takes = new Set(creatableIds);
@@ -2240,6 +2244,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       defaults: rowDefaults,
       bind: (side) => {
         tableSide.current = side;
+        if (claimFirstRow.current?.()) side.start();
         return () => {
           if (tableSide.current === side) tableSide.current = null;
         };

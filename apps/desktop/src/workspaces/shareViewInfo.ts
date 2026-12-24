@@ -276,7 +276,7 @@ export async function fetchShareViewAccess(input: {
 
 /**
  * Whether a share still stands after the relay refused one of its reads. Every
- * refused read is the same 404, and below Edit so is a file the owner saved
+ * refused read is the same 404, and so can be a file the owner saved
  * again, so only the grant's own route tells the two apart. Throws when it
  * can't say, such as in an outage: that never ends a share.
  */

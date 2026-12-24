@@ -278,6 +278,10 @@ export function createAppLifecycle<Window, Workspace, Settings>(dependencies: {
   function collectOpenWorkspaceArgs(argv: string[]): string[] {
     const openWorkspaceArg = "--open-workspace";
     const paths: string[] = [];
+    // Scripts Electron preloads in an unpackaged run come before any path to
+    // open. A second instance's argv can hold other switches between -r and its
+    // script, so count the scripts instead of reading the next argument.
+    let preloads = argv.filter((arg) => arg === "-r" || arg === "--require").length;
     for (let index = 1; index < argv.length; index += 1) {
       const arg = argv[index] ?? "";
       if (arg === openWorkspaceArg) {
@@ -292,9 +296,12 @@ export function createAppLifecycle<Window, Workspace, Settings>(dependencies: {
         paths.push(arg.slice(openWorkspaceArg.length + 1));
         continue;
       }
-      if (arg.startsWith("--")) continue;
-      const portable = arg.replace(/\\/g, "/");
-      if (portable.endsWith("/dist/main/main.js")) continue;
+      if (arg.startsWith("-")) continue;
+      if (preloads > 0) {
+        preloads -= 1;
+        continue;
+      }
+      if (arg.replace(/\\/g, "/").endsWith("/dist/main/main.js")) continue;
       if (isAbsolute(arg) && arg !== runtime.execPath) paths.push(arg);
     }
     return [...new Set(paths)];

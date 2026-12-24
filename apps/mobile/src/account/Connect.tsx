@@ -17,6 +17,7 @@ import {
 } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useHoldsLinks } from "../captureLink";
 import { DohcMark } from "../DohcMark";
 import { ServerError } from "../server/client";
 import { checkServerAddress, serverName } from "../server/origin";
@@ -90,6 +91,8 @@ export function Connect() {
   );
   const [focused, setFocused] = useState(false);
   const field = useRef<TextInputInstance>(null);
+  // There is no screen yet for capture to open over: it would be the only one after sign-in, and fill the phone.
+  useHoldsLinks(true);
   // The scanner's sheet. Each opening is a new session, so it asks for the camera again and forgets earlier scans.
   const [scan, setScan] = useState({ open: false, session: 0 });
 
