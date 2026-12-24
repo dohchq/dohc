@@ -809,6 +809,19 @@ alert without the words says the reply may not have been sent.
 
 See the [alert reply tests](../../apps/mobile/src/push/alertReply.test.ts).
 
+## An Android alert goes only to Google's push service
+
+An Android sign-in names the address its alerts go to, so the relay doesn't trust it.
+`PUT /sync/push/android-devices` takes only `https://fcm.googleapis.com/fcm/send/<token>`, and the relay checks it again before each send, with the public-address check and without following redirects.
+The operator's `DOHC_RELAY_PUSH_HOSTS` can leave Google out, never widen this.
+
+- Each alert is encrypted to the phone's own key (RFC 8291). Google sees the address, the server's key and contact, each alert's time, size, urgency and lifetime, and nothing that names the chat.
+- The checks of an iPhone's alert apply, before and after the account server confirms the sign-in: the binding, the sign-in, Show on phone, the person's access, and their alert preferences.
+- Revoking the sign-in or deleting the account ends the binding and its queued alerts in the same transaction, and a registration already on its way can't bind after it. An alert Google has already taken can still reach the phone for up to 15 minutes.
+- A sign-in holds one binding, an iPhone's or an Android phone's.
+
+See the [Android alert tests](../../services/sync-relay/src/pushAndroid.test.ts).
+
 ## A phone shares a single file by link
 
 An owner's phone session may create or reuse a single-file `view` or `comment`

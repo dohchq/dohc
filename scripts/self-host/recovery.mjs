@@ -106,7 +106,8 @@ export function recoveryComposeArgs(options) {
   const settings = readSettings(options.envFile);
   if (options.action === "verify") {
     for (const name of Object.keys(settings))
-      if (name.startsWith("DOHC_RELAY_APNS_")) delete settings[name];
+      if (name.startsWith("DOHC_RELAY_APNS_") || name.startsWith("DOHC_RELAY_PUSH_"))
+        delete settings[name];
     delete settings.DOHC_EXTRA_COMPOSE_FILE;
     delete settings.DOHC_CADDY_ROUTES_DIR;
   }

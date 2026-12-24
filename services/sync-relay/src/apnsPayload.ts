@@ -3,6 +3,8 @@ import { scanChatLinks } from "@dohc/workspace-contracts/chat-mentions";
 import { hiddenFile } from "./accountFeed";
 
 export const APNS_PAYLOAD_MAX_BYTES = 4096;
+/** The most a Web Push message holds before encryption. A push service takes 4,096 bytes after it. */
+export const PUSH_CLEAR_MAX_BYTES = 3072;
 
 const SCHEME_URL = /[a-z][a-z0-9+.-]{0,31}:\/\/\S*/giu;
 const BARE_URL =
@@ -63,6 +65,37 @@ export function apnsText(message: string): string {
   return points.length > APNS_PAYLOAD_MAX_BYTES ? `${cleaned}…` : cleaned;
 }
 
+/** The payload whole, or with as much of its body as fits. */
+function fittingPayload(body: string, maxBytes: number, build: (body: string) => string): string {
+  const whole = build(body);
+  if (Buffer.byteLength(whole) <= maxBytes) return whole;
+  let room = maxBytes - Buffer.byteLength(build("…"));
+  let kept = "";
+  for (const point of body) {
+    room -= escapedJsonBytes(point);
+    if (room < 0) break;
+    kept += point;
+  }
+  const payload = build(`${kept}…`);
+  if (Buffer.byteLength(payload) > maxBytes) throw new RangeError("Phone alert too large");
+  return payload;
+}
+
+/** What the Android app shows and opens. `tag` and `seq` decide which alert replaces which. */
+export function androidPayload(input: {
+  title: string;
+  body: string;
+  tag: string;
+  seq: number;
+  sound: boolean;
+  data: Record<string, string | number>;
+}): string {
+  const { title, tag, seq, sound, data } = input;
+  return fittingPayload(input.body, PUSH_CLEAR_MAX_BYTES, (body) =>
+    JSON.stringify({ title, body, tag, seq, sound, ...data }),
+  );
+}
+
 export function apnsPayload(input: {
   title: string;
   body: string;
@@ -70,7 +103,7 @@ export function apnsPayload(input: {
   sound?: boolean;
   data: Record<string, string | number>;
 }): string {
-  const build = (body: string) =>
+  return fittingPayload(input.body, APNS_PAYLOAD_MAX_BYTES, (body) =>
     JSON.stringify({
       aps: {
         alert: { title: input.title, body },
@@ -78,18 +111,6 @@ export function apnsPayload(input: {
         "thread-id": input.threadKey,
       },
       ...input.data,
-    });
-  const whole = build(input.body);
-  if (Buffer.byteLength(whole) <= APNS_PAYLOAD_MAX_BYTES) return whole;
-  let room = APNS_PAYLOAD_MAX_BYTES - Buffer.byteLength(build("…"));
-  let body = "";
-  for (const point of input.body) {
-    room -= escapedJsonBytes(point);
-    if (room < 0) break;
-    body += point;
-  }
-  const payload = build(`${body}…`);
-  if (Buffer.byteLength(payload) > APNS_PAYLOAD_MAX_BYTES)
-    throw new RangeError("APNs payload too large");
-  return payload;
+    }),
+  );
 }

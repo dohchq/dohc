@@ -12,10 +12,10 @@ import {
   isPushP256Point,
   type ApnsEnvironment,
 } from "@dohc/workspace-contracts/push-subscriptions";
-import { DEFAULT_PUSH_HOSTS } from "./pushEndpoints";
+import { ANDROID_PUSH_HOST, DEFAULT_PUSH_HOSTS, pushHostAllowed } from "./pushEndpoints";
 
 /** A P-256 public key as browsers take it: base64url of the uncompressed point, which must lie on the curve. */
-function isP256PublicKey(value: unknown): value is string {
+export function isP256PublicKey(value: unknown): value is string {
   if (!isPushP256Point(value)) return false;
   const point = Buffer.from(value, "base64url");
   if (point.length !== 65 || point[0] !== 4) return false;
@@ -60,7 +60,8 @@ export function readPushConfig(env: Record<string, string | undefined>): PushCon
     "DOHC_RELAY_PUSH_VAPID_PRIVATE_KEY",
     "DOHC_RELAY_PUSH_VAPID_SUBJECT",
   ];
-  const configured = [...required, "DOHC_RELAY_PUSH_HOSTS"].some((name) => env[name] !== undefined);
+  // Compose passes a value nobody set as an empty one.
+  const configured = [...required, "DOHC_RELAY_PUSH_HOSTS"].some((name) => env[name]);
   if (!configured) return undefined;
   const missing = required.filter((name) => !env[name]);
   if (missing.length) throw new TypeError(`Missing push configuration: ${missing.join(", ")}.`);
@@ -86,7 +87,7 @@ export function readPushConfig(env: Record<string, string | undefined>): PushCon
     )
       throw Error();
     const hosts = new Set(
-      (env.DOHC_RELAY_PUSH_HOSTS ?? [...DEFAULT_PUSH_HOSTS].join(","))
+      (env.DOHC_RELAY_PUSH_HOSTS || [...DEFAULT_PUSH_HOSTS].join(","))
         .split(",")
         .map((host) => host.trim().toLowerCase()),
     );
@@ -116,6 +117,13 @@ export function readPushConfig(env: Record<string, string | undefined>): PushCon
   } catch {
     throw new TypeError("Invalid push sender configuration.");
   }
+}
+
+/** The key Android phones register with, unless the operator's own host list leaves Google's push service out. */
+export type AndroidPushConfig = Pick<PushConfig, "publicKey" | "keyId">;
+
+export function androidPushConfig(config: PushConfig | undefined): AndroidPushConfig | undefined {
+  return config && pushHostAllowed(ANDROID_PUSH_HOST, config.hosts) ? config : undefined;
 }
 
 export interface ApnsConfig {
