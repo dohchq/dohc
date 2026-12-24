@@ -88,14 +88,25 @@ function openedTimes(): Partial<Record<string, unknown>> {
     return {};
   }
 }
+// A time from before the draft was kept came from a clock that ran behind.
+function openedAfterCapture(
+  opened: Partial<Record<string, unknown>>,
+  key: string,
+  { capturedAtMs }: StoredOrphanedDraft,
+): number | undefined {
+  const at = opened[key];
+  return typeof at === "number" && at >= capturedAtMs ? at : undefined;
+}
 /** The person has the workspace open, so its drafts' time to be kept starts now. */
 export function startDraftRetention(workspaceId: string): void {
   const before = openedTimes();
-  const times: Record<string, unknown> = {};
+  const times: Record<string, number> = {};
   for (const [key, raw] of files) {
     const row = parse(raw);
     if (!valid(row) || unsupportedVersion(row)) continue;
-    const openedAtMs = before[key] ?? (row.workspaceId === workspaceId ? Date.now() : undefined);
+    const openedAtMs =
+      openedAfterCapture(before, key, row) ??
+      (row.workspaceId === workspaceId ? Date.now() : undefined);
     if (openedAtMs !== undefined) times[key] = openedAtMs;
   }
   try {
@@ -198,11 +209,8 @@ export function loadStoredDrafts(
     const capturedAtMs =
       Number.isFinite(row.capturedAtMs) && row.capturedAtMs > 0 ? row.capturedAtMs : nowMs;
     // Someone away for longer than this still finds the draft when they return.
-    const openedAtMs = opened[key];
-    if (
-      typeof openedAtMs === "number" &&
-      nowMs - Math.max(openedAtMs, capturedAtMs) >= ORPHANED_DRAFT_RETENTION_MS
-    ) {
+    const openedAtMs = openedAfterCapture(opened, key, row);
+    if (openedAtMs !== undefined && nowMs - openedAtMs >= ORPHANED_DRAFT_RETENTION_MS) {
       if (bind) removeIfCurrent(key, raw);
       continue;
     }
