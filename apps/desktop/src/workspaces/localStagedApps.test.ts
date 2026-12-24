@@ -6,7 +6,11 @@ import { JournalError } from "@dohc/app-backend-runtime/journal";
 import { compileClosedApp } from "./closedAppCompiler";
 import type { LocalAppExternal } from "./localAppExternal";
 import { createLocalDatasetHost, type LocalDatasetHost } from "./localDatasetHost";
-import { createLocalStagedApps, previewStagedApp } from "./localStagedApps";
+import {
+  createLocalStagedApps,
+  DatasetSchemaChangedError,
+  previewStagedApp,
+} from "./localStagedApps";
 import { createDryRunAppHost } from "./appFrontendVerifier";
 import { openedLocalState } from "../testing/preparedLocalState";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
@@ -278,7 +282,7 @@ describe("localStagedApps", () => {
         adapter: sourceCaptureAdapter(schemaChangedFiles),
         signal,
       }),
-    ).rejects.toThrow(/Provide a migration file/i);
+    ).rejects.toThrow(DatasetSchemaChangedError);
   }, 60_000);
 
   it("records durable per-step receipts for crash-safe idempotent resume and supports discard", async () => {

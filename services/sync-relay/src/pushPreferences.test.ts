@@ -87,7 +87,12 @@ async function routeRelay(options: { apns?: boolean; nowMs?: () => number } = {}
     list: async (userId) =>
       [...sessions.values()]
         .filter((s) => s.userId === userId)
-        .map(({ sessionId }) => ({ sessionId, createdAtMs: 0, userAgent: null })),
+        .map(({ sessionId }) => ({
+          sessionId,
+          createdAtMs: 0,
+          userAgent: null,
+          clientKind: "phone" as const,
+        })),
     revoke: async ({ userId, sessionId }) => {
       const target = [...sessions].find(
         ([, s]) => s.userId === userId && s.sessionId === sessionId,

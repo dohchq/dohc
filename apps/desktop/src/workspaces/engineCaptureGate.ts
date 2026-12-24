@@ -24,6 +24,7 @@ export function captureForWorkspace(
     | "openSettleGate"
     | "preserveUnsentState"
     | "discardUnsentState"
+    | "onTextKept"
     | "hasRetainedLiveDraft"
     | "writeTypingCheckpoint"
     | "writeTypingCheckpointSync"

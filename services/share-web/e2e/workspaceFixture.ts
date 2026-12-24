@@ -18,6 +18,7 @@ import { UnauthorizedError } from "@dohc/workspace-auth/session";
 import { openSyncRelayStorage } from "../../sync-relay/src/storage";
 import type { StorageContext } from "../../sync-relay/src/storage/context";
 import type { RelayDatasetHost } from "../../sync-relay/src/datasetHost";
+import type { ServerCopies } from "../../sync-relay/src/serverCopies";
 import { createSyncRelayHandler } from "../../sync-relay/src/server";
 import { DiscussionActivityHub } from "../../sync-relay/src/discussionActivity";
 import { createShareWebApplication } from "../src/server";
@@ -32,12 +33,14 @@ type Email = keyof typeof accounts;
 
 /**
  * Ana's workspace on the real share-web, relay handler and SQLite relay storage, over local HTTPS. Only account
- * identity is a fixture. `owner` calls the relay as Ana's desktop does. `lists` adds a host for data Collections.
+ * identity is a fixture. `owner` calls the relay as Ana's desktop does. `lists` adds a host for data Collections,
+ * `serverCopies` the server's own copy of the home, which search runs on.
  */
 export async function openWorkspaceFixture(
   browser: Browser,
   workspaceId: string,
   lists?: (storage: StorageContext, directory: string) => Promise<RelayDatasetHost>,
+  serverCopies?: () => ServerCopies | undefined,
 ) {
   const tls = await ensureLocalhostTls(),
     directory = mkdtempSync(join(tmpdir(), "dohc-workspace-"));
@@ -64,6 +67,7 @@ export async function openWorkspaceFixture(
   const relay = createSyncRelayHandler({
     storage,
     ...(datasetHost ? { datasetHost } : {}),
+    ...(serverCopies ? { serverCopies } : {}),
     discussionActivity: new DiscussionActivityHub(),
     shareWebOrigin: viewer,
     relayExchangeKey: exchangeKey,

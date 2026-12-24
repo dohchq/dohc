@@ -6,7 +6,9 @@ type Slide = { from: Point; at: Point; to: Bounds; start?: number };
 type Grow = { id: string; from: Bounds; to: Bounds; motion: Animation };
 
 const FRAME_MS = 1000 / 60;
-const settle = (progress: number) => 1 - (1 - progress) ** 4;
+// How much faster than its average a slide starts.
+export const SLIDE_START = 4;
+const settle = (progress: number) => 1 - (1 - progress) ** SLIDE_START;
 const between = (a: number, b: number, k: number) => a + (b - a) * k;
 const samePlace = (a: Point, b: Point) => Math.abs(a.x - b.x) < 0.01 && Math.abs(a.y - b.y) < 0.01;
 const translate = ({ x, y }: Point) => `translate(${x}px, ${y}px)`;

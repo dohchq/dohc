@@ -42,8 +42,8 @@ function setup(options: { fails?: Error; current?: () => void } = {}) {
   const deps: WorkspaceVersionActionDependencies = {
     requireEngineCapture: async () => ({ capture }),
     // The round as versionRounds runs it, recording what it tells the windows.
-    versionRound: async (_workspaceId, change, announce) => {
-      steps.push("round");
+    versionRound: async (_workspaceId, change, announce, asker) => {
+      steps.push(asker === undefined ? "round" : `round without ${asker}`);
       let told: VersionChange | undefined;
       try {
         const result = await change();
@@ -69,8 +69,8 @@ function setup(options: { fails?: Error; current?: () => void } = {}) {
 }
 
 describe("workspace version actions", () => {
-  it.each(["window", "agent"] as const)(
-    "writes nothing once the %s door's workspace has moved on",
+  it.each([{ window: 4 }, "agent"] as const)(
+    "writes nothing once the %j door's workspace has moved on",
     async (door) => {
       const h = setup({
         current: () => {
@@ -95,6 +95,17 @@ describe("workspace version actions", () => {
     await h.actions.switch(h.operation, { versionId: "draft" }, "agent");
     expect(h.steps.filter((step) => step !== "pending ws-1")).toEqual([
       "round",
+      "switch",
+      "repaint ws-1",
+      'told {"activeVersionId":"draft"}',
+    ]);
+  });
+
+  it("has every other window save before one window changes the version", async () => {
+    const h = setup();
+    await h.actions.switch(h.operation, { versionId: "draft" }, { window: 4 });
+    expect(h.steps.filter((step) => step !== "pending ws-1")).toEqual([
+      "round without 4",
       "switch",
       "repaint ws-1",
       'told {"activeVersionId":"draft"}',

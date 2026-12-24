@@ -334,6 +334,11 @@ describe("cloud device-flow login", () => {
       status: "complete",
       email: "ice@dohc.test",
     });
+    // The request that makes the session names the app and its system for the account's device list.
+    const token = calls.find(({ url }) => url.endsWith("/api/auth/device/token"))!;
+    expect(new Headers(token.init?.headers).get("user-agent")).toMatch(
+      /^dohc-desktop( \((Windows|Mac|Linux)\))?$/,
+    );
   });
 
   it("saves nothing when the person cancels at the warning, and can start again", async () => {

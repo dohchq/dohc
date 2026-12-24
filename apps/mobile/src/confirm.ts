@@ -11,19 +11,31 @@ export interface Choices {
   readonly title?: string;
   readonly message?: string;
   readonly options: readonly Choice[];
+  /** A menu even when only one choice is left, so `dismissChoices` can close it. */
+  readonly menu?: boolean;
   /** "Cancel", except "Go back" when leaving a screen would lose typed work, such as an unsent draft. */
   readonly cancel?: string;
 }
 
 type Sheet = (choices: Choices, answer: (index: number | null) => void) => void;
 let sheet: Sheet | null = null;
+let closeSheet: (() => void) | null = null;
 
 /** Android's menu sheet registers here while it's mounted (src/ChoiceSheet.tsx); the returned function unregisters. */
-export function showSheetWith(show: Sheet): () => void {
+export function showSheetWith(show: Sheet, close: () => void): () => void {
   sheet = show;
+  closeSheet = close;
   return () => {
-    if (sheet === show) sheet = null;
+    if (sheet !== show) return;
+    sheet = null;
+    closeSheet = null;
   };
+}
+
+/** Closes a menu whose screen has gone, as when a session ends under it. On iOS it then never answers. */
+export function dismissChoices() {
+  if (Platform.OS === "ios") ActionSheetIOS.dismissActionSheet();
+  else closeSheet?.();
 }
 
 // The platform's own sheet: an action sheet on iOS. On Android, a menu of two or more choices is a Material bottom
@@ -32,6 +44,7 @@ export function choose({
   title,
   message,
   options,
+  menu = false,
   cancel = confirmWords.cancel,
 }: Choices): Promise<number | null> {
   return new Promise((resolve) => {
@@ -49,7 +62,7 @@ export function choose({
       );
       return;
     }
-    if (options.length > 1 && sheet) {
+    if ((menu || options.length > 1) && sheet) {
       sheet({ title, message, options, cancel }, resolve);
       return;
     }

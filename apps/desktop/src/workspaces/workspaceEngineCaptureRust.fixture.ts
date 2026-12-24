@@ -153,10 +153,11 @@ export async function openRealCapture(
   workspaceId: string,
   options: Partial<WorkspaceEngineCaptureOptions> = {},
   existingRoot?: string,
+  maxRestarts = 0,
 ) {
   const root = existingRoot ?? (await createTestScratch(`dohc-${workspaceId}-`));
   const workspace = { workspaceId, rootPath: root, attachmentId: Symbol(workspaceId) };
-  const lifecycle = createRealDaemonLifecycle({ command: engine.require(), maxRestarts: 0 });
+  const lifecycle = createRealDaemonLifecycle({ command: engine.require(), maxRestarts });
   await lifecycle.start();
   const sessions = createRealDaemonWorkspaceSessions(lifecycle);
   const outcomes: WorkspaceEngineCaptureFailure[] = [];
@@ -200,6 +201,9 @@ export async function openRealCapture(
     withEngine,
     workspaceId,
     stopEngine: () => lifecycle.stop(),
+    // Kills the engine, so it cannot finish anything it still had to do. It
+    // starts again when the capture allows restarts.
+    killEngine: () => lifecycle.currentClient().closeUnresponsive?.(),
   };
 }
 

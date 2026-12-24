@@ -14,6 +14,8 @@ import { createUnsentCaptures } from "../home/unsentCapture";
 import { demoMode } from "../demo";
 import { createSampleNoticeStore } from "../notices/sample";
 import type { PageDrafts } from "../pages/pageDrafts";
+import { SharedText } from "../../modules/capture-shortcut";
+import { createSharedText } from "../home/sharedText";
 import { createScopedEnds } from "../pages/pageLive";
 import { createSampleRelay, samplePageOps } from "../pages/sample";
 import type { SignIn } from "../server/account";
@@ -86,6 +88,7 @@ const sampleStores = (): AccountStores => ({
   outbox: inert<Outbox>("outbox", { ...createSampleOutbox(demoMode), handoff: nothing }),
   // The phone's own queue and kept.db, so the sample's UI tests keep and send a capture as a person's phone does.
   captureQueue: createCaptureQueue({ store: createKeptDatabase() }),
+  sharedText: createSharedText(SharedText),
   data,
   notices: createSampleNoticeStore(demoMode),
   wakes: createSampleWakes(demoMode),
@@ -101,6 +104,8 @@ const sampleStores = (): AccountStores => ({
   sketchDrafts: inert<SketchDrafts>("unsaved sketches", {
     read: () => Promise.resolve(null),
     write: nothing,
+    current: (_signIn, _workspaceId, _objectId, kept) => kept,
+    onServer: nothing,
   }),
   pageDrafts: inert<PageDrafts>("unsaved page edits", {
     open: () => ({
@@ -121,11 +126,12 @@ const sampleStores = (): AccountStores => ({
 
 export function SampleAccount({ children }: { children: ReactNode }) {
   const [stores] = useState(sampleStores);
-  const { captureQueue } = stores;
-  useEffect(
-    () => captureQueue.follow({ state: () => status.state, subscribe: () => nothing }),
-    [captureQueue],
-  );
+  const { captureQueue, sharedText } = stores;
+  useEffect(() => {
+    const account = { state: () => status.state, subscribe: () => nothing };
+    const stops = [captureQueue.follow(account), sharedText.follow(account)];
+    return () => stops.forEach((stop) => stop());
+  }, [captureQueue, sharedText]);
   const { bottom } = useSafeAreaInsets();
   return (
     <AccountContexts stores={stores} status={status}>

@@ -112,6 +112,7 @@ import {
   type ChatDecision,
 } from "@dohc/workspace-operations/chat-writes";
 import {
+  keptPageLines,
   CLI_PROTOCOL_VERSION,
   CHAT_WATCH_TIMEOUT_MS,
   MAX_CLI_REQUEST_BYTES,
@@ -575,6 +576,14 @@ export type HistoryPolicyRefusal = {
 };
 export type HistoryReadRefusal = { status: "untracked" } | HistoryPolicyRefusal;
 
+function namingKeptPages(answer: unknown, keptPages: string[] = []): unknown {
+  if (keptPages.length === 0) return answer;
+  const { ok, reason = "" } = answer as { ok: boolean; reason?: string };
+  if (ok) return { ...(answer as object), keptPages };
+  const words = [reason.replace(/\.?$/, "."), ...keptPageLines(keptPages)].join(" ");
+  return { ...(answer as object), reason: words };
+}
+
 function historyPolicyUnreadable(refusal: HistoryPolicyRefusal, hidden = "History is hidden") {
   return {
     ok: false as const,
@@ -785,6 +794,9 @@ export interface CliWorkspaceContext extends CliRegistryWorkspace {
   ): Promise<CliResultByVerb["fileDelete"]>;
   // Absent in a shared view, which keeps no copies or versions of its own.
   versions?: CliVersionsPort;
+  // The pages whose edits this request's version changes kept in Notices, also
+  // when one of them then refused.
+  keptPages?: string[] | undefined;
   keptCopies?: CliKeptCopiesPort;
   agentRunUndo?: (
     agentRunId: string,
@@ -5545,9 +5557,10 @@ async function dispatchAdmitted(
       if (request.verb === "watch") return watchMessages(request, context, options, signal);
       if (request.verb === "browser")
         return roomBrowser(request.args.request, context, options, signal);
-      return withCallerPaths(request, context, (rebased) =>
+      const answer = await withCallerPaths(request, context, (rebased) =>
         dispatchWorkspace(rebased, context, options, completion),
       );
+      return namingKeptPages(answer, context.keptPages);
     }
   }
 }

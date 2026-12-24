@@ -20,9 +20,10 @@ export function useReviewStatus(
   workspaceId: string,
   appRoot: string,
   enabled: boolean,
+  versionId = "main",
 ): ReviewStatus {
   const { value, retry } = useWorkspaceQuery<ReviewStatus>(useWorkspaceSession(), {
-    key: `app-review-status:${workspaceId}:main:${appRoot}`,
+    key: `app-review-status:${workspaceId}:${versionId}:${appRoot}`,
     manual: true,
     // A failed check shows no status until a later check answers.
     load: async () => {
@@ -31,7 +32,7 @@ export function useReviewStatus(
           action: "checkLocal",
           workspaceId,
           appRoot,
-          versionId: "main",
+          versionId,
           sourceIfApproved: true,
         });
         if (checked.kind !== "localChecked") return null;

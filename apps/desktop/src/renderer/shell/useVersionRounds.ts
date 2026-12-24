@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { bridge } from "../bridge";
 import { ipcErrorMessage } from "../ipcError";
 
@@ -9,12 +9,13 @@ const LEFT_REASON =
 // main asks first (versionRounds.ts). The window saves its open edits and
 // holds Collection writes as it does before its own switch, then answers.
 // When the round ends, it moves to the version the change left active and
-// lets go.
+// lets go. Returns whether such a change is under way.
 export function useVersionRounds(
   workspaceId: string,
   beginLineageOperation: () => Promise<() => void>,
   onWorkspaceStateChanged: (activeVersionId?: string) => void,
-): void {
+): boolean {
+  const [changing, setChanging] = useState(false);
   const begin = useRef(beginLineageOperation);
   const changed = useRef(onWorkspaceStateChanged);
   begin.current = beginLineageOperation;
@@ -29,6 +30,7 @@ export function useVersionRounds(
         if (!holds.has(roundId)) return;
         const release = holds.get(roundId);
         holds.delete(roundId);
+        setChanging(holds.size > 0);
         if (message.changed) changed.current(message.activeVersionId);
         release?.();
         return;
@@ -40,6 +42,7 @@ export function useVersionRounds(
         return;
       }
       holds.set(roundId, null);
+      setChanging(true);
       void begin
         .current()
         .then(
@@ -51,6 +54,7 @@ export function useVersionRounds(
           },
           (error: unknown) => {
             holds.delete(roundId);
+            setChanging(holds.size > 0);
             const reason = ipcErrorMessage(
               error,
               "A dohc window could not save its open edits, so nothing changed.",
@@ -64,6 +68,10 @@ export function useVersionRounds(
         )
         .catch(() => undefined);
     });
+    // It can answer from here on, so main asks it.
+    void bridge()
+      .joinVersionRounds({ workspaceId })
+      .catch(() => undefined);
     // Leaving the workspace lets go of its holds, so a change still waiting
     // on this window must not run on its earlier ready: if the window came
     // back, it would edit without holding while the change ran.
@@ -76,6 +84,11 @@ export function useVersionRounds(
         release?.();
       }
       holds.clear();
+      setChanging(false);
+      void bridge()
+        .joinVersionRounds({ workspaceId: null })
+        .catch(() => undefined);
     };
   }, [workspaceId]);
+  return changing;
 }

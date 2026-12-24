@@ -2,7 +2,7 @@ use dohc_engine_storage::{EngineStore, FaultInjector, FaultPoint, TxnOutcome};
 use rusqlite::{OptionalExtension, Transaction, params};
 
 use crate::SyncError;
-use crate::model::{MAX_PULL_OPS, ReplicationEnvelope, bounded};
+use crate::model::{MAX_PULL_OPS, ReplicationEnvelope, bounded, push_op_bytes};
 
 fn relay_identity_component(value: &str, reason: &'static str) -> Result<(), SyncError> {
     bounded(value, reason)?;
@@ -777,6 +777,19 @@ pub fn list_replication_ops(
     after_seq: i64,
     limit: usize,
 ) -> Result<Vec<ReplicationEnvelope>, SyncError> {
+    list_replication_ops_within(store, workspace_id, origin_id, after_seq, limit, usize::MAX)
+}
+
+/// The ops after `after_seq` that go in one append of at most `max_bytes`,
+/// and at least one when any waits.
+pub(crate) fn list_replication_ops_within(
+    store: &EngineStore,
+    workspace_id: &str,
+    origin_id: &str,
+    after_seq: i64,
+    limit: usize,
+    max_bytes: usize,
+) -> Result<Vec<ReplicationEnvelope>, SyncError> {
     bounded(workspace_id, "workspace_id must be non-empty and bounded")?;
     bounded(origin_id, "origin_id must be non-empty and bounded")?;
     if !(-1..=crate::MAX_WIRE_INTEGER).contains(&after_seq) || limit == 0 || limit > MAX_PULL_OPS {
@@ -809,9 +822,14 @@ pub fn list_replication_ops(
             )
             .map_err(SyncError::corrupt)?;
         let mut out = Vec::with_capacity(limit);
+        let mut bytes = 0_usize;
         for row in rows {
             let (origin_seq, op_kind, payload_json, recorded_at_ms) =
                 row.map_err(SyncError::corrupt)?;
+            bytes = bytes.saturating_add(push_op_bytes(&op_kind, payload_json.len()));
+            if bytes > max_bytes && !out.is_empty() {
+                break;
+            }
             let payload =
                 serde_json::from_str(&payload_json).map_err(|_| SyncError::CoordinateDiverged)?;
             out.push(ReplicationEnvelope {

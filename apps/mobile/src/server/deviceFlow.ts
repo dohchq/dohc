@@ -32,6 +32,8 @@ interface Runtime {
   /** Waits, and rejects as cancelled once `signal` aborts. */
   readonly sleep: (ms: number, signal: AbortSignal) => Promise<void>;
   readonly reconnecting?: (active: boolean) => void;
+  /** Sent with the request that makes the session, which the server lists this phone by. */
+  readonly userAgent?: string;
 }
 
 /** Keep the current approval through a brief outage. Never start a new device code here. */
@@ -126,6 +128,7 @@ export async function waitForDeviceToken(
           device_code: start.deviceCode,
           client_id: DEVICE_CLIENT_ID,
         },
+        ...(runtime.userAgent ? { headers: { "user-agent": runtime.userAgent } } : {}),
         signal: runtime.signal,
         keepAnswer: true,
       });

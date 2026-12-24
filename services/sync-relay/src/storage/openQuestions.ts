@@ -23,6 +23,8 @@ const DECISION_BYTES = 2_048;
 /** The most open decisions one read looks up the message of, whoever asked, counted the same way. */
 export const OPEN_QUESTION_LOOKUPS = 1_000;
 const MESSAGE_BYTES = 16_384;
+/** The most decisions one question's alert reads, counted the same way. */
+export const QUESTION_DECISIONS = 1_000;
 
 const cost = (json: unknown, bytes: number) => 1 + Math.floor(String(json).length / bytes);
 
@@ -30,6 +32,11 @@ const cost = (json: unknown, bytes: number) => 1 + Math.floor(String(json).lengt
 export function initializeOpenQuestionIndex(db: SqliteDb): void {
   db.exec(`CREATE INDEX IF NOT EXISTS idx_sync_relay_log_decisions
     ON sync_relay_log(workspace_id, relay_seq) WHERE op_kind = 'chat.decision.set'`);
+  // One question's decisions, for its phone alert.
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_sync_relay_log_decision_messages
+    ON sync_relay_log(workspace_id, json_extract(payload_json, '$.messageId'),
+      json_extract(payload_json, '$.threadId'), relay_seq)
+    WHERE op_kind = 'chat.decision.set' AND json_valid(payload_json)`);
 }
 
 export interface Decision {
@@ -62,12 +69,63 @@ const copyTakes = (
   typeof message.body === "string" &&
   message.body.trim() !== "";
 
+/** The decision a log row holds, or null for one every copy refuses. */
+function readDecision(row: Record<string, unknown>): Decision | null {
+  const payload = parsed(row.payload_json);
+  if (!payload || !decisionApplies(payload)) return null;
+  return {
+    threadId: payload.threadId,
+    messageId: payload.messageId,
+    open: payload.state === "open",
+    atMs: payload.atMs,
+    originId: Buffer.from(String(row.origin_id)),
+    originSeq: Number(row.origin_seq),
+  };
+}
+
 /** Whether `a` stands over `b`, by the order `apply_decision` compares (dohc-engine-sync's apply.rs). */
 export const standsOver = (a: Decision, b: Decision) =>
   (a.atMs - b.atMs ||
     Number(b.open) - Number(a.open) ||
     a.originId.compare(b.originId) ||
     a.originSeq - b.originSeq) > 0;
+
+/**
+ * SQL for whether `alert`, a phone's queued alert, is of a question its owner's own agent asked, answered or not. The
+ * `+` drops a column's TEXT affinity, which would keep the index from finding the question.
+ */
+export const alertsOwnQuestion = (alert: string) =>
+  `(${alert}.sender_key = 'user:' || ${alert}.account_user_id AND EXISTS (
+    SELECT 1 FROM sync_relay_log q INDEXED BY idx_sync_relay_log_decision_messages
+    WHERE q.workspace_id = ${alert}.workspace_id AND q.op_kind = 'chat.decision.set' AND json_valid(q.payload_json)
+      AND json_extract(q.payload_json, '$.messageId') = +${alert}.message_id
+      AND json_extract(q.payload_json, '$.threadId') = +${alert}.thread_id AND q.relay_seq > ${alert}.relay_seq))`;
+
+/**
+ * Whether the question this message asks is open in every copy, or null when it asks none in its thread. A decision
+ * reaches the log after its message. Null too for one with more decisions than anyone's use makes, which then alerts as
+ * any other message does.
+ */
+export function questionIsOpen(
+  storage: StorageContext,
+  message: { workspaceId: string; threadId: string; messageId: string; relaySeq: number },
+): boolean | null {
+  let standing: Decision | null = null;
+  let used = 0;
+  for (const row of storage.db
+    .prepare(
+      `SELECT payload_json, origin_id, origin_seq FROM sync_relay_log INDEXED BY idx_sync_relay_log_decision_messages
+       WHERE workspace_id = ? AND op_kind = 'chat.decision.set' AND json_valid(payload_json)
+         AND json_extract(payload_json, '$.messageId') = ? AND relay_seq > ?`,
+    )
+    .iterate(message.workspaceId, message.messageId, message.relaySeq)) {
+    used += cost(row.payload_json, DECISION_BYTES);
+    if (used > QUESTION_DECISIONS) return null;
+    const decision = readDecision(row);
+    if (decision && (!standing || standsOver(decision, standing))) standing = decision;
+  }
+  return standing?.threadId === message.threadId ? standing.open : null;
+}
 
 /**
  * The open questions this account's own agents asked, in the workspaces it owns that show on its phone and can open:
@@ -116,16 +174,8 @@ export function listOpenQuestions(storage: StorageContext, userId: string): Open
             truncated = true;
             break;
           }
-          const payload = parsed(row.payload_json);
-          if (!payload || !decisionApplies(payload)) continue;
-          const decision: Decision = {
-            threadId: payload.threadId,
-            messageId: payload.messageId,
-            open: payload.state === "open",
-            atMs: payload.atMs,
-            originId: Buffer.from(String(row.origin_id)),
-            originSeq: Number(row.origin_seq),
-          };
+          const decision = readDecision(row);
+          if (!decision) continue;
           const last = latest.get(decision.messageId);
           if (!last || standsOver(decision, last)) latest.set(decision.messageId, decision);
         }

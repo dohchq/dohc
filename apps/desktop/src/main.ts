@@ -341,7 +341,11 @@ import { createIntakePublication, drainLocalIntakesBeforeSync } from "./ipc/inta
 import { createSharedChannelsIpc } from "./ipc/sharedChannelsIpc";
 import { createShareHandoffIpcHandlers, sendShareHandoffStatus } from "./ipc/shareHandoffIpc";
 import { createDesktopSharedChannelSync } from "./workspaces/desktopSharedChannelSync";
-import { createWorkspaceFilesIpc } from "./ipc/workspaceFilesIpc";
+import { canvasFileMoveOperations } from "./ipc/canvasFileMoveOperations";
+import { createCanvasFileMoves } from "./workspaces/canvasFileMoves";
+import { createShareChangeGate } from "./workspaces/shareChangeGate";
+import { createEditorDraftAsks } from "./window/editorDraftAsks";
+import { atOneVersion, createWorkspaceFilesIpc } from "./ipc/workspaceFilesIpc";
 import {
   removeEarlierMarkedCopies,
   removeMarkedCopies,
@@ -479,6 +483,7 @@ import {
   writtenOnlyBy,
 } from "./workspaces/backgroundLiveStart";
 import { createShowOnPhone } from "./workspaces/showOnPhone";
+import { createAccountDevices } from "./workspaces/accountDevices";
 import { readCloudAccountUsage } from "./workspaces/cloudAccountUsage";
 import { listCloudSyncedHomes, pendingJoinFor } from "./workspaces/cloudSyncedHomes";
 import { createIdleLiveHostingRelease } from "./workspaces/idleLiveHosting";
@@ -749,6 +754,7 @@ import {
   createAutomationWakeIntents,
 } from "./automations/automationWakeIntents";
 import { currentChatWakeAgent } from "./chatWakes/chatWakeAgent";
+import { createAgentRunReports } from "./chatWakes/agentRunReports";
 import { createChatWakeClient } from "./chatWakes/chatWakeClient";
 import {
   chatWakeThreadVisibility,
@@ -1013,7 +1019,7 @@ import {
 import {
   AgentIntegrationState,
   createAgentIntegration,
-  type AgentRunRecord,
+  type StartedAgentRun,
 } from "./agents/AgentIntegration";
 import {
   createChatDispatchService,
@@ -1766,6 +1772,9 @@ const desktopWindows = createDesktopWindows({
   get exitRounds() {
     return exitRounds;
   },
+  get versionRounds() {
+    return versionRounds;
+  },
 });
 const {
   workspaceWindows,
@@ -1890,6 +1899,13 @@ const chatRunners = createChatRunnerRoster({
   ledgerUnreadable: () => chatWakeNotices.ledgerUnreadable(),
   clearLedgerUnreadable: () => chatWakeNotices.clearLedgerUnreadable(),
   log: (error) => console.error("[desktop] chat runners:", error),
+});
+// The run this computer has going, for the owner's phone.
+const agentRunReports = createAgentRunReports({
+  session: () => chatWakeSession(cachedCredentials, credentialCacheGeneration),
+  workspaces: () => chatWakeWorkspaceIds(cachedCredentials),
+  client: (wakeSession) => createChatWakeClient({ relay: wakeSession.relay }),
+  log: (error) => console.error("[desktop] agent run report:", error),
 });
 const chatWakes = createChatWakeLifetime({
   intents: createChatWakeIntents(chatWakeIntentsFile()),
@@ -2400,7 +2416,8 @@ async function recordSyncedIfNeeded(workspace: RegistryEntry): Promise<void> {
 // legacy workspace-api). The token is the same signed-in session bearer and
 // only ever goes to the relay this machine signed in with.
 
-const relayShareFetch = relayFetchWithTimeout(RELAY_FETCH_TIMEOUT_MS);
+const shareChanges = createShareChangeGate(relayFetchWithTimeout(RELAY_FETCH_TIMEOUT_MS));
+const relayShareFetch = shareChanges.fetch;
 
 const relayShareUnauthorized = (credentials: RelayShareCredentials) =>
   handleRelayUnauthorized({
@@ -4049,6 +4066,8 @@ const workspaceActivity = createWorkspaceActivity(notifyRenderer, {
           ownerLive.ownerEditLanded(workspace.workspaceId);
           ownerLive.retryOwnerDelivery(workspace.workspaceId);
         },
+        onTextKept: (kept) =>
+          windowEmit.liveDraftRecoveryChanged({ workspaceId: workspace.workspaceId, kept }),
         waitForTypingRecovery: async () => {
           await testCaptureSeams().typingSessionRegistered?.();
           await recoverOutageTyping(workspace);
@@ -5429,6 +5448,7 @@ const chatDispatchService = createChatDispatchService({
     withWorkspaceAttachment(workspace, () => activity.hasAgentRun(workspace.workspaceId)) ?? false,
   hasPendingRunMessageLink: hasPendingCliRunMessageLink,
   publishPresence: publishAgentPresence,
+  reportRun: (run) => agentRunReports.report(run),
   requeueFailedTrigger: (input) => {
     const workspace = workspaceForDispatch(input.workspaceId);
     return workspace &&
@@ -5606,8 +5626,8 @@ async function openWorkspaceActivityUnderEngineStoreLock(
 async function startAgentRunWithWorkspaceActivity(
   workspace: CreatedWorkspace,
   agentId: string,
-): Promise<AgentRunRecord> {
-  let run: AgentRunRecord | undefined;
+): Promise<StartedAgentRun> {
+  let run: StartedAgentRun | undefined;
   await openWorkspaceActivity(workspace, {
     whileEngineStoreLockHeld: async () => {
       run = await agentIntegration.startAgentRun(workspace.workspaceId, agentId);
@@ -8700,7 +8720,7 @@ const agentRunUndo = createAgentRunUndoActions<WebContents>({
 const workspaceVersions = createWorkspaceVersionActions({
   requireEngineCapture,
   // Created after the windows, so read when a version change runs.
-  versionRound: (workspaceId, change, announce) => versionRounds.run(workspaceId, change, announce),
+  versionRound: (...round) => versionRounds.run(...round),
   notifyRenderer,
   refreshPendingShare: (workspaceId) => ownerPendingShare.refresh(workspaceId),
   queueCloudSync: (workspaceId) => activity.queueCloudSync(workspaceId),
@@ -9437,8 +9457,10 @@ const backgroundLiveStart = createBackgroundLiveStart({
   },
   showsOnPhone: (workspaceId) => showOnPhone.shows(workspaceId),
   catchUp: async (workspaceId, signal) => {
-    // A full server refuses the note too. It waits for the next upload that gets through.
-    if (activity.syncSnapshot(workspaceId)?.syncFailure?.cause === "limit-reached") return false;
+    // While sync fails, a catch-up does nothing. The note is set aside at once
+    // and waits for the next upload that gets through. One still waiting for
+    // its catch-up would keep the others from that retry.
+    if (activity.syncSnapshot(workspaceId)?.syncFailure) return false;
     await activity.catchUpCloudSync(workspaceId, signal);
     return !signal.aborted && !activity.cloudSyncOffline(workspaceId);
   },
@@ -9934,6 +9956,43 @@ const workspaceFileMutations = createWorkspaceFileMutationOwner({
   recordShareMove,
   shareViewEdited: (workspaceId) => shareDirectWrites?.shareViewEdited(workspaceId),
   logError: (message, error) => console.error(message, error),
+});
+const editorDraftAsks = createEditorDraftAsks({
+  windows: (workspaceId) =>
+    BrowserWindow.getAllWindows()
+      .filter((window) => !window.isDestroyed() && !window.webContents.isDestroyed())
+      .map((window) => window.webContents)
+      .filter(
+        (contents) => rendererWorkspaceSessions.current(contents)?.workspaceId === workspaceId,
+      )
+      .map((contents) => contents.id),
+  ask: (event) => windowEmit.editorDraftsAsked(event),
+});
+const describeFilesNow = createDescribeWorkReferencesHandler<
+  DesktopRendererWorkspaceOperation["workspace"],
+  { workspace: DesktopRendererWorkspaceOperation["workspace"]; signal: AbortSignal }
+>({ withEngineAdapter });
+const canvasFileMoves = createCanvasFileMoves<
+  IpcMainInvokeEvent,
+  DesktopRendererWorkspaceOperation["workspace"]
+>({
+  describe: async (workspace, references) => {
+    const signal = AbortSignal.timeout(RELAY_FETCH_TIMEOUT_MS);
+    const { workspaceId } = workspace;
+    return (
+      await describeFilesNow({ workspaceId, references }, { operation: { workspace, signal } })
+    ).links;
+  },
+  openVersion: async (workspace) =>
+    (
+      await withEngineAdapter(workspace, (adapter) =>
+        adapter.getActiveVersion({ workspaceId: workspace.workspaceId }),
+      )
+    )?.id ?? null,
+  sharesNow: (workspaceId) => shareRosters.sharesNow(workspaceId),
+  holdShares: shareChanges.hold,
+  draftsSaved: editorDraftAsks.saved,
+  movePath: workspaceFileMutations.movePath,
 });
 const ensureOwnedProjectionTargetCurrent = createOwnedProjectionRepairer(shareViewFiles);
 
@@ -11105,6 +11164,10 @@ function registerIpcHandlers(): AgentDoors {
     operationBoundary,
     serverAccountDeletion,
     () => readCloudAccountUsage(relayAccountSession),
+    createAccountDevices(async () => {
+      const session = await relayAccountSession();
+      return session && { ...session, sessionKey: chatShareSessionKey(session.credentials) };
+    }),
     async () => {
       const session = await relayAccountSession();
       if (!session) return [];
@@ -11421,7 +11484,7 @@ function registerIpcHandlers(): AgentDoors {
 
   const withWorkspaceVersionLock = async <T>(
     workspace: Pick<CreatedWorkspace, "workspaceId" | "rootPath">,
-    work: () => Promise<T>,
+    work: (changes?: number) => Promise<T>,
   ): Promise<T> => {
     const capture = activity.engineCaptureFor(workspace.workspaceId, workspace.rootPath);
     return capture ? await capture.withVersionLock(work) : await work();
@@ -11430,15 +11493,16 @@ function registerIpcHandlers(): AgentDoors {
     workspace: CreatedWorkspace,
     work: (activeVersionId: string | null) => Promise<T>,
   ): Promise<T> =>
-    withWorkspaceVersionLock(workspace, async () => {
-      const activeVersionId =
-        (
-          await withEngineAdapter(workspace, (adapter) =>
+    atOneVersion(
+      () =>
+        withWorkspaceVersionLock(workspace, async (changes) => {
+          const active = await withEngineAdapter(workspace, (adapter) =>
             adapter.getActiveVersion({ workspaceId: workspace.workspaceId }),
-          )
-        )?.id ?? null;
-      return await work(activeVersionId);
-    });
+          );
+          return { versionId: active?.id ?? null, changes };
+        }),
+      work,
+    );
 
   const captureNow = (workspace: RegistryEntry) =>
     withEngineAdapter(workspace, async (adapter) => {
@@ -11525,6 +11589,14 @@ function registerIpcHandlers(): AgentDoors {
     },
   });
   registerOperations(operationBoundary, workspaceFileOperations, workspaceFilesIpc);
+  registerOperations(operationBoundary, canvasFileMoveOperations, {
+    checkCanvasFileMoves: async (input, { operation }) => ({
+      stays: await canvasFileMoves.check(operation!.workspace, input),
+    }),
+    moveCanvasFile: (input, { event }) => canvasFileMoves.move(event, input),
+    stopCanvasFileMove: async ({ moveId }) => canvasFileMoves.stop(moveId),
+    answerEditorDrafts: async (input, { event }) => editorDraftAsks.answer(event.sender.id, input),
+  });
 
   const historyScopeIds = new WeakMap<object, string>();
   const workspaceEngineIpc = createWorkspaceEngineIpc<
@@ -14512,6 +14584,7 @@ function registerIpcHandlers(): AgentDoors {
       authorNames: (workspaceId, event: IpcMainInvokeEvent) =>
         workspaceEngineIpc.authorNames(workspaceId, event.sender, () => []),
       onRefusalsChanged: notifyNoticesChanged,
+      windowOf: ({ sender }: IpcMainInvokeEvent) => sender.id,
       versions: workspaceVersions,
     }),
     rendererUsage.version,

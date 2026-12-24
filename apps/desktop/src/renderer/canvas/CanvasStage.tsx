@@ -30,6 +30,7 @@ import {
   flick,
   glide,
   motionStart,
+  thrown,
   type CameraMotion,
   type PanSample,
 } from "./cameraMotion";
@@ -38,6 +39,7 @@ import {
   edges,
   fitCamera,
   footerRoom,
+  landIn,
   snapTo,
   viewport,
   world,
@@ -48,6 +50,7 @@ import {
 import { useCardMotion } from "./cardMotion";
 import { usePeek } from "./peek";
 import type { Bounds, Camera, Move, MoveInput, Placement, Point } from "./types";
+import { isMain } from "../../canvasLayout";
 import { overlaps, widgetSize } from "./canvasPlacement";
 import { isTypingAhead } from "./typeAhead";
 import { WidgetFrame } from "./WidgetSettings";
@@ -77,11 +80,13 @@ export interface CanvasStageHandle {
 
 interface Props {
   ref?: Ref<CanvasStageHandle>;
+  // Fills the stage under its widgets. It stays put as they pan and zoom.
+  background?: ReactNode;
   ink?: InkProps;
   onExitFocus?(): void;
   wheelZoom?: boolean;
   onShowRecords?(id: string): void;
-  onAppAccess?(appRoot: string): void;
+  onAppAccess?(appRoot: string, versionId?: string): void;
   onPublish?(appRoot: string): void;
   onRoomSettings?(): void;
   placements: readonly Placement[];
@@ -523,8 +528,9 @@ function CanvasStageInner(props: Props) {
       window.dispatchEvent(new Event(CANVAS_MOVED));
     },
   });
-  function move(moves: readonly Move[], input: MoveInput) {
-    for (const { id, to } of moves) cardMotion.place(id, to);
+  // Each widget is already on screen where it goes, except a thrown one, which is still at `from`.
+  function move(moves: readonly Move[], input: MoveInput, from?: Bounds) {
+    for (const { id, to } of moves) cardMotion.place(id, from ?? to);
     const saving = props.onMove?.(moves, input);
     const places = new Map(moves.map(({ id, to }) => [id, to]));
     const release = (anywhere: boolean) =>
@@ -876,7 +882,8 @@ function CanvasStageInner(props: Props) {
       props.onReuse?.(g.placement.id, tab);
       return;
     }
-    const next = preview(g, at, neighbors(g));
+    const near = neighbors(g);
+    const next = preview(g, at, near);
     if (next.camera) {
       if (at.x !== g.start.x || at.y !== g.start.y) {
         shown.current = next.camera;
@@ -885,16 +892,38 @@ function CanvasStageInner(props: Props) {
         change(course?.to ?? next.camera, course);
       } else if (hadPanDraft) paint(shown.current);
     }
-    if (!g.placement || !next.bounds || same(g.placement.bounds, next.bounds)) return;
-    if (g.saved && same(g.saved, next.bounds)) return;
+    if (!g.placement || !next.bounds) return;
+    const landing = landingOf(g, at, next.bounds, near, releasedAt);
+    const to = landing ?? next.bounds;
+    if (same(g.placement.bounds, to) || (g.saved && same(g.saved, to))) {
+      // Thrown back to where it's saved, it still slides there.
+      if (landing) cardMotion.place(g.placement.id, next.bounds);
+      return;
+    }
     // A click that slips on a sliding widget leaves it where it was heading.
     if (g.saved && travel.current <= CLICK_PX && !same(g.saved, g.placement.bounds)) return;
-    const moves = [...placesOf(g, next.bounds)].map(([id, to]) => ({
+    const moves = [...placesOf(g, to)].map(([id, to]) => ({
       id,
       from: g.group?.get(id)?.saved ?? g.saved!,
       to,
     }));
-    move(moves, g.edge ? "resize" : "drag");
+    move(moves, g.edge ? "resize" : "drag", landing ? next.bounds : undefined);
+  }
+
+  // Where a widget let go on the move ends up: where dragging it on that way would have put it, in view.
+  // It never lands on another widget.
+  function landingOf(g: Gesture, at: Point, from: Bounds, near: readonly Bounds[], when: number) {
+    if (g.edge || g.free || g.group?.size || travel.current <= CLICK_PX) return null;
+    const by = thrown(g.samples, when);
+    const to = by && preview(g, { x: at.x + by.x, y: at.y + by.y }, near).bounds;
+    if (!to) return null;
+    const { center, width, height } = viewport(rect(), props.tabs);
+    const { zoom } = g.camera;
+    const corner = world(g.camera, { x: center.x - width / 2, y: center.y - height / 2 });
+    const landing = landIn({ ...corner, width: width / zoom, height: height / zoom }, from, to);
+    if (!landing) return null;
+    const { id } = g.placement!;
+    return placements.some((p) => p.id !== id && overlaps(p.bounds, landing)) ? null : landing;
   }
 
   useLayoutEffect(() => {
@@ -991,7 +1020,7 @@ function CanvasStageInner(props: Props) {
         g.handle = event.currentTarget;
         g.pointerId = event.pointerId;
       }
-      if (!g.placement) addSample(g.samples, { ...pt, at: event.timeStamp });
+      addSample(g.samples, { ...pt, at: event.timeStamp });
       applyPreview(g, pt);
     }
   }
@@ -1403,21 +1432,22 @@ function CanvasStageInner(props: Props) {
           setDrop(null);
       }}
     >
+      {props.background}
       <div className="cv-plane" ref={plane}>
         {contents.map(({ p, body, title }) => {
           const expanded = expandedId === p.id;
           const b = p.bounds;
           const actions: MenuEntry[] = [];
           if (p.source?.kind === "app" && props.onAppAccess) {
-            const appRoot = p.source.path;
+            const { path: appRoot, versionId } = p.source;
             actions.push({
               id: "access",
               label: "App access",
               icon: <ShieldCheck size={15} />,
-              onSelect: () => props.onAppAccess?.(appRoot),
+              onSelect: () => props.onAppAccess?.(appRoot, versionId),
             });
           }
-          if (p.source?.kind === "app" && props.onPublish) {
+          if (p.source?.kind === "app" && isMain(p.source.versionId) && props.onPublish) {
             const appRoot = p.source.path;
             actions.push({
               id: "publish",

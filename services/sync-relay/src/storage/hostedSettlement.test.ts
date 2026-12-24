@@ -10,7 +10,8 @@ import {
 } from "./hostedSettlement.js";
 import { fileWalks } from "../testing/index.js";
 import type { StorageContext } from "./context.js";
-import { writeAccountPlan } from "./accountPlans.js";
+import { workspaceUsageBytes } from "./workspaces.js";
+import { assertReopenCopyQuota, writeAccountPlan } from "./accountPlans.js";
 import { SyncRelayQuotaExceededError } from "./errors.js";
 const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
 afterEach(() => logged.mockClear());
@@ -624,6 +625,15 @@ it("refuses new live updates when the account is full, while letting already-adm
         createdAtMs: 2,
       }),
     ).toThrow(SyncRelayQuotaExceededError);
+
+    // A Collection's copy that fits the workspace but passes the account's limit leaves that room to the edit.
+    const context = f.storage as StorageContext;
+    Object.assign(context.options, {
+      workspaceQuotaBytes: workspaceUsageBytes(context, "workspace") + 6 * 1024 * 1024,
+    });
+    expect(() => assertReopenCopyQuota(context, "workspace", 5 * 1024 * 1024, () => {})).toThrow(
+      SyncRelayQuotaExceededError,
+    );
 
     // Already-admitted unsettled edits can still upload their relay-verified settlement blobs and settle.
     expect(

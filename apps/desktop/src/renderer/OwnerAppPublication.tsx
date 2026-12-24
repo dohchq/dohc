@@ -1,4 +1,5 @@
 import { ISLAND_APP_ROOT } from "../ipc/bridgeConstants";
+import { isMain } from "../canvasLayout";
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
   AppWindow,
@@ -215,6 +216,8 @@ const More = ({ children }: { children: ReactNode }) => (
 type PublicationProps = {
   workspaceId: string;
   appRoot: string;
+  /** The version whose copy of the app this reviews. Main when left out. */
+  version?: { id: string; name?: string };
   title?: string;
   publishOnly?: boolean;
   reportError?: ReportPermissionError;
@@ -572,6 +575,9 @@ function PublicationDialog(
     setLocalReload((value) => value + 1);
     props.onLocalChange?.();
   };
+  const versionId = props.version?.id ?? "main";
+  // Publishing and the work summary are Main's, and only Main's app updates by itself.
+  const main = isMain(versionId);
   const folder = props.appRoot.split("/").pop() || props.appRoot;
   const title = props.title || folder;
   const closePreview = () => {
@@ -616,7 +622,9 @@ function PublicationDialog(
     };
   }, []);
 
+  // Links, publications and phones are Main's, so a version's review asks for none of them.
   useEffect(() => {
+    if (!main) return setLoading(false);
     let current = true;
     setLoading(true);
     setLoadError(null);
@@ -684,7 +692,7 @@ function PublicationDialog(
     return () => {
       current = false;
     };
-  }, [api, props.workspaceId, props.appRoot, reload]);
+  }, [api, props.workspaceId, props.appRoot, main, reload]);
   useEffect(
     () =>
       api.onLocalAppsChanged((event) => {
@@ -701,6 +709,7 @@ function PublicationDialog(
   const linksSignedOut =
     !!props.access && accessReasonForLane(props.access.context.facts, "granted") === "signed-out";
   useEffect(() => {
+    if (!main) return setPublicationsLoading(false);
     let current = true;
     setPublicationsLoading(true);
     setPublicationsError(null);
@@ -772,7 +781,7 @@ function PublicationDialog(
     return () => {
       current = false;
     };
-  }, [api, props.workspaceId, props.appRoot, publicationsReload, linksSignedOut]);
+  }, [api, props.workspaceId, props.appRoot, main, publicationsReload, linksSignedOut]);
 
   useEffect(() => {
     let current = true;
@@ -793,6 +802,7 @@ function PublicationDialog(
   const [phones, setPhones] = useState<Phones>(null);
   const [phonesReload, setPhonesReload] = useState(0);
   useEffect(() => {
+    if (!main) return;
     let current = true;
     void (async () => {
       const settings = await api.getUserSettings();
@@ -810,7 +820,7 @@ function PublicationDialog(
     return () => {
       current = false;
     };
-  }, [api, props.workspaceId, props.appRoot, phonesReload]);
+  }, [api, props.workspaceId, props.appRoot, main, phonesReload]);
   const retryPhones = async (appRoot: string | null) => {
     try {
       await api.retryPhoneApp({ workspaceId: props.workspaceId, appRoot });
@@ -843,7 +853,7 @@ function PublicationDialog(
         action: "checkLocal",
         workspaceId: props.workspaceId,
         appRoot: props.appRoot,
-        versionId: "main",
+        versionId,
       });
       if (!current) return;
       if (checked.kind !== "localChecked") throw new Error(checkFailed);
@@ -871,7 +881,7 @@ function PublicationDialog(
     return () => {
       current = false;
     };
-  }, [api, props.workspaceId, props.appRoot, props.publishOnly, localReload]);
+  }, [api, props.workspaceId, props.appRoot, versionId, props.publishOnly, localReload]);
 
   const review = localReview.status === "ready" ? localReview : null;
   const approval = review?.approval ?? null;
@@ -886,7 +896,7 @@ function PublicationDialog(
   const unchecked = review?.collectionsUnchecked === true;
   // Only a first review stages the island, which creates its Collections. A changed source prepares like any app, so an
   // island that now calls outside services can still be approved here.
-  const stageIsland = props.appRoot === ISLAND_APP_ROOT && !approval;
+  const stageIsland = props.appRoot === ISLAND_APP_ROOT && main && !approval;
   const needsCandidate = !!review && !staged && (!approval || changed);
 
   // A first review or changed source shows the exact candidate, so approval binds what the person read.
@@ -905,7 +915,7 @@ function PublicationDialog(
               action: "prepareLocal",
               workspaceId: props.workspaceId,
               appRoot: props.appRoot,
-              versionId: "main",
+              versionId,
             },
       );
       if (result.kind === "staged" && result.stage.appRoot === props.appRoot) {
@@ -1577,23 +1587,24 @@ function PublicationDialog(
   // What the app may use now is always its approval's, whatever its source or a staged review asks for.
   const activeAccess = approval && approvedAccess(approval);
   const askedAccess = staged ?? (needsCandidate ? localCandidate : null);
-  // Main compares the two as it does before it refuses an agent. Without its answer, the change shows.
-  const asksForNothingNew =
-    !!askedAccess?.change && !askedAccess.change.adds.length && !askedAccess.change.drops.length;
+  // Main compares the two as it does before it refuses an agent. Without its answer, the change shows. It compares
+  // with Main's approval, which is not the one a version's app has.
+  const compared = main ? askedAccess?.change : undefined;
+  const asksForNothingNew = !!compared && !compared.adds.length && !compared.drops.length;
   const uncomparedRow = (onRetry: () => void) => (
     <RetryRow testId="app-access-uncompared" disabled={checking || !!busy} onRetry={onRetry}>
       dohc couldn’t compare this with the access the app has now.
     </RetryRow>
   );
   const uncompared =
-    approval && askedAccess && !askedAccess.change
+    main && approval && askedAccess && !compared
       ? uncomparedRow(() => setLocalReload((value) => value + 1))
       : null;
   const candidateFailed = candidateState === "failed";
   const showsPending = !!approval && changed && (candidateFailed || !asksForNothingNew);
   const firstAccess = activeAccess ?? askedAccess;
   // The approved build keeps its access while changed source waits, so its switch stays too.
-  const shownSummary = approval?.workSummary;
+  const shownSummary = main ? approval?.workSummary : undefined;
   // Turning it on grants access, so the switch moves only once main confirms.
   const workSummarySwitch = shownSummary
     ? {
@@ -1645,6 +1656,7 @@ function PublicationDialog(
     return appLinkUrl(match?.url ?? created, publication.publicationId);
   };
   const showLinks =
+    main &&
     (props.publishOnly || !!review) &&
     synced === true &&
     !linksHidden &&
@@ -1910,6 +1922,11 @@ function PublicationDialog(
               <X size={14} aria-hidden />
             </IconButton>
             <div className="col-span-2 col-start-2 mt-1 flex min-w-0 items-center gap-3 text-[12px] text-muted empty:hidden">
+              {main ? null : (
+                <span className="min-w-0 truncate" title={props.version?.name}>
+                  {props.version?.name ? `Version: ${props.version.name}` : "Not Main"}
+                </span>
+              )}
               {nameWords(title) !== nameWords(folder) ? (
                 <span className="min-w-0 truncate" title={props.appRoot}>
                   {folder}
@@ -2089,7 +2106,7 @@ function PublicationDialog(
                     <StateLine
                       icon={CircleCheck}
                       tone={approval.active ? "text-success" : "text-muted"}
-                      text="Approved on this device"
+                      text={main ? "Approved on this device" : "Approved for this version"}
                     >
                       {approval.active ? null : <More>Inactive on this device</More>}
                       <ApproverLine approval={approval.accessApproval} />
@@ -2106,38 +2123,49 @@ function PublicationDialog(
                             : "dohc couldn’t check the Collections this app uses."
                       }
                     >
-                      <More>
-                        {!approval.active
-                          ? "The approved version has stopped. Approve the changes to use the app again."
-                          : unchecked
-                            ? changed
-                              ? "dohc couldn’t check whether the approved version still runs."
-                              : "The approved version may have stopped."
-                            : showsPending
-                              ? "The approved version keeps running until you approve the changes."
-                              : "It asks for nothing new."}
-                      </More>
-                      <ApproverLine approval={approval.accessApproval} />
-                      {unchecked ? (
-                        <SecondaryButton
-                          size="row"
-                          className="mt-2"
-                          disabled={checking}
-                          onClick={() => setLocalReload((value) => value + 1)}
-                        >
-                          Try again
-                        </SecondaryButton>
+                      {/* What dohc compares a changed app with is Main's approval. It says nothing about
+                        this version's, so a version's review never shows that comparison. */}
+                      {main ? (
+                        <>
+                          <More>
+                            {!approval.active
+                              ? "The approved version has stopped. Approve the changes to use the app again."
+                              : unchecked
+                                ? changed
+                                  ? "dohc couldn’t check whether the approved version still runs."
+                                  : "The approved version may have stopped."
+                                : showsPending
+                                  ? "The approved version keeps running until you approve the changes."
+                                  : "It asks for nothing new."}
+                          </More>
+                          <ApproverLine approval={approval.accessApproval} />
+                          {unchecked ? (
+                            <SecondaryButton
+                              size="row"
+                              className="mt-2"
+                              disabled={checking}
+                              onClick={() => setLocalReload((value) => value + 1)}
+                            >
+                              Try again
+                            </SecondaryButton>
+                          ) : null}
+                        </>
                       ) : null}
                     </StateLine>
                   ) : (
                     <StateLine
                       icon={CircleDashed}
                       tone="text-muted"
-                      text="Approve this app to run it on this device."
+                      text={
+                        main
+                          ? "Approve this app to run it on this device."
+                          : "Approve this app to preview it in this version."
+                      }
                     >
                       <More>
-                        In a private home, saved edits can appear here automatically with the same
-                        access.
+                        {main
+                          ? "In a private home, saved edits can appear here automatically with the same access."
+                          : "The preview is read-only. Main keeps its own approval."}
                       </More>
                     </StateLine>
                   )}
@@ -2173,6 +2201,7 @@ function PublicationDialog(
                       ? accessProps(firstAccess, null)
                       : { capabilities: null, approved: null })}
                     onServer={externalRunHost}
+                    workSummary={main && !!firstAccess?.workSummary}
                     workSummarySwitch={workSummarySwitch}
                     failed={localReview.status === "failed" || candidateFailed}
                     failure={showsPending ? null : localFailure}
@@ -2185,7 +2214,7 @@ function PublicationDialog(
                       {...(localCandidate
                         ? accessProps(localCandidate, activeAccess)
                         : { capabilities: null, approved: null })}
-                      change={localCandidate?.change}
+                      change={compared}
                       onServer={externalRunHost}
                       failed={candidateFailed}
                       failure={localFailure}
@@ -2324,7 +2353,7 @@ function PublicationDialog(
                 <p role="status" className="m-0 text-[13px] text-muted">
                   Preparing app…
                 </p>
-              ) : (props.publishOnly || review) && synced === false ? (
+              ) : main && (props.publishOnly || review) && synced === false ? (
                 <p data-testid="app-publish-unsynced" className="m-0 text-[12px] text-muted">
                   {publishGuidance}
                 </p>

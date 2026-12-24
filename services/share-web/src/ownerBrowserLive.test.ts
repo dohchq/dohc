@@ -294,6 +294,7 @@ async function owner() {
     limiter: new TokenBucketLimiter(1_000, 1_000, 4_096),
     feedWaits: createAccountFeedWaits(f.storage, hub),
     wakeWaits: createChatWakeWaits(f.storage, hub),
+    runs: { read: () => ({ digest: "0".repeat(32), active: [] }) },
     phonePages: () => pages,
     browser: {
       origin: audience,
