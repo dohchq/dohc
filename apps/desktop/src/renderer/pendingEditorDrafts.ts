@@ -1,3 +1,4 @@
+import { retainedOrphanedDraftPaths } from "./orphanedDrafts";
 import {
   hasPendingYDocDeliveries,
   sameFile,
@@ -62,7 +63,7 @@ export function pendingEditorDraftPaths(workspaceId: string): string[] {
 
 /**
  * Whether an editor in this window holds text for a file that isn't in it, once it has saved if
- * asked: a draft, or a live page's edits on their way to main.
+ * asked: a draft, a live page's edits on their way to main, or text set aside in Recovery.
  */
 export async function editorHoldsDraft({
   save,
@@ -75,7 +76,11 @@ export async function editorHoldsDraft({
     ]);
     if (!sent || !saved) return true;
   }
-  return hasPendingYDocDeliveries(file) || pendingDrafts(file.workspaceId, file.path).length > 0;
+  return (
+    hasPendingYDocDeliveries(file) ||
+    pendingDrafts(file.workspaceId, file.path).length > 0 ||
+    retainedOrphanedDraftPaths(file.workspaceId).some((path) => sameFile({ ...file, path }, file))
+  );
 }
 
 export function onPendingEditorDraftSettled(listener: () => void): () => void {

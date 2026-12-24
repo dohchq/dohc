@@ -181,6 +181,11 @@ describe("useAutosavedTextDraft", () => {
         expect.objectContaining({ text: "last words" }),
       ]),
     );
+    // The editor is gone by now, and the text is only in Recovery.
+    for (const save of [true, false])
+      expect(
+        await editorHoldsDraft({ workspaceId: "workspace", path: "trips/prices.CSV", save }),
+      ).toBe(true);
   });
 
   it("holds native unload until a pending text draft is saved", async () => {
