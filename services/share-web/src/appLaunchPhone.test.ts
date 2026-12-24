@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createAppLaunchHandler, type AppNamedBrowserMaterial } from "./appLaunch";
 import { createPhoneAppMaterialResolver } from "./namedAppMaterial";
 
@@ -158,6 +158,44 @@ it("keeps a browser launch's bootstrap to the viewer's Origin", async () => {
   const html = await page.text();
   expect(html).not.toContain("{openCollection:");
   expect(html).not.toContain("'/ended'");
+  expect(html).not.toContain("'/shown'");
+});
+
+it("tells the phone its app is on screen once the app's own document loads, and never of one that didn't", async () => {
+  const { html } = await fixture().open();
+  const [, script] = /<script>(.*)<\/script>/s.exec(html)!;
+  const launch = async (status: number) => {
+    const assign = vi.fn();
+    const answered = Promise.withResolvers<Response>();
+    const frame = Object.assign(new EventTarget(), { style: {}, remove: () => undefined });
+    const append = vi.fn();
+    const body = { dataset: { state: "opening" }, append };
+    const page = {
+      document: { createElement: () => frame, getElementById: () => ({}), body },
+      location: { assign },
+      history: { replaceState: () => undefined },
+      addEventListener: () => undefined,
+      fetch: () => answered.promise,
+      setTimeout: () => 0,
+      clearTimeout: () => undefined,
+    };
+    new Function(...Object.keys(page), script!)(...Object.values(page));
+    await new Promise(setImmediate);
+    expect(assign, "the bootstrap alone").not.toHaveBeenCalled();
+    answered.resolve(new Response("<p>Trip app</p>", { status }));
+    await vi.waitFor(() => expect(body.dataset.state).toBe(status === 200 ? "running" : "stopped"));
+    return { assign, append, frame };
+  };
+  const { assign, frame } = await launch(200);
+  expect(assign, "its document isn't in yet").not.toHaveBeenCalled();
+  frame.dispatchEvent(new Event("load"));
+  frame.dispatchEvent(new Event("load"));
+  expect(assign.mock.calls).toEqual([["/shown"]]);
+  for (const status of [409, 410, 500]) {
+    const failed = await launch(status);
+    expect(failed.append, String(status)).not.toHaveBeenCalled();
+    expect(failed.assign, String(status)).not.toHaveBeenCalledWith("/shown");
+  }
 });
 
 it("holds only the relay's launch ID for a phone, never the phone's sign-in", async () => {

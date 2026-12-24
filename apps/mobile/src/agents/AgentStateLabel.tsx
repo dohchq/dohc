@@ -3,6 +3,7 @@ import Animated, { Keyframe, ReduceMotion, useReducedMotion } from "react-native
 import { CircleCheck } from "../icons";
 import { useTheme } from "../theme";
 import type { AgentState } from "./agentState";
+import { useFinishBeat } from "./useAgentStates";
 
 // A dot that breathes while an agent works, and stays still under Reduce Motion.
 const BREATHE = {
@@ -23,16 +24,21 @@ const ARRIVE = new Keyframe({
   .reduceMotion(ReduceMotion.System);
 
 /** What a chat or Room card says of its agents. The row or card reads it to VoiceOver with its own name. */
-export function AgentStateLabel({ kind, name, text }: AgentState) {
+export function AgentStateLabel({ kind, name, text, finish }: AgentState) {
+  useFinishBeat(finish);
   const theme = useTheme();
   const reduced = useReducedMotion();
   const color = kind === "needs-you" ? theme.danger : kind === "done" ? theme.success : theme.ink;
   return (
     <View style={styles.label}>
       {kind === "working" ? (
-        <Animated.View style={[styles.dot, { backgroundColor: color }, !reduced && BREATHE]} />
+        <Animated.View
+          key="working"
+          style={[styles.dot, { backgroundColor: color }, !reduced && BREATHE]}
+        />
       ) : kind === "done" ? (
-        <Animated.View entering={ARRIVE}>
+        // Its own key, or it would take over the dot's view, which has already entered.
+        <Animated.View key="done" entering={ARRIVE}>
           <CircleCheck size={17} color={color} strokeWidth={2.2} />
         </Animated.View>
       ) : null}

@@ -624,7 +624,9 @@ request itself; its own load of the address does nothing. The phone has no
 History, so the bootstrap answers a History request false. The same way, when a
 phone launch's session ends with its app still there, the bootstrap loads
 `/ended`, and the phone launches the app again if it's still the running app and
-still launchable, as a tap on Open would. Active phone launches slide their
+still launchable, as a tap on Open would. Once the app's own document loads in
+its frame, the bootstrap loads `/shown`, which only plays the moment an app just
+approved has as it arrives. Active phone launches slide their
 thirty-minute idle window forward on authenticated `/status`, `/backend`, and
 `/file` activity (and align the launch cookie's `Max-Age` on every renewal) up to a hard
 12-hour cap, still enforcing revocation, sign-out, Show on phone, and authority

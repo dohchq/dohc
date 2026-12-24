@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useSyncExternalStore } from "react";
+import { AppState } from "react-native";
 import { useAccountStores } from "../account/AccountProvider";
+import { haptics } from "../haptics";
 import { agentState, NO_FACTS, type AgentState } from "./agentState";
 
 const noSubscribe = () => () => undefined;
@@ -19,8 +21,24 @@ export function useAgentStates(
   return useCallback((threadIds) => agentState(facts, threadIds), [facts]);
 }
 
-/** Watches the open workspace's agents while `visible`, for a screen that shows the reply itself: a job seen to finish there has its beat. */
-export function useWatchAgents(visible: boolean): void {
+/** Plays a finish's one beat, from whatever shows it. One that nothing on screen shows has none. */
+export function useFinishBeat(finish: number | undefined): void {
   const { agents } = useAccountStores();
-  useEffect(() => (visible ? agents?.want() : undefined), [visible, agents]);
+  useEffect(() => {
+    if (finish !== undefined && agents?.claim(finish) && AppState.currentState === "active")
+      haptics.finished();
+  }, [finish, agents]);
+}
+
+/** Watches the agents in a conversation's own threads while `visible`: the reply itself shows a job finish there. */
+export function useWatchAgents(visible: boolean, threadIds: ReadonlySet<string> | null): void {
+  const { agents } = useAccountStores();
+  useEffect(() => (visible ? agents?.watch() : undefined), [visible, agents]);
+  const finish = useSyncExternalStore(agents?.subscribe ?? noSubscribe, () => {
+    let newest: number | undefined;
+    for (const [thread, done] of agents?.facts().done ?? [])
+      if (threadIds?.has(thread) && done.finish > (newest ?? 0)) newest = done.finish;
+    return newest;
+  });
+  useFinishBeat(finish);
 }

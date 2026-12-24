@@ -1,14 +1,24 @@
 import { Stack, useIsFocused, useRouter } from "expo-router";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import { AppState, View } from "react-native";
 import { useKeyboardState } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { WebView } from "react-native-webview";
 import Animated, {
-  ReduceMotion,
   useAnimatedStyle,
+  useReducedMotion,
   useSharedValue,
+  withSequence,
   withSpring,
+  withTiming,
 } from "react-native-reanimated";
 import { AppWebView } from "../../modules/app-web-view";
 import { useAccountStores, useSignIn } from "../account/AccountProvider";
@@ -32,11 +42,12 @@ import { useAppRequests } from "./openFromApp";
 //   system itself;
 // - no window opens. A tapped link opens in Safari only when externalLink allows it and the person says so, since
 //   WebKit alone decides whether a tap was needed;
-// - nothing but its arrival's beat is decided from a load event or `navigationType`, which the app can fire.
+// - nothing is decided from a load event or `navigationType`, which the app can fire.
 const CHECK_MS = 15_000;
 const ANY_ORIGIN = ["*"];
 const ignore = () => undefined;
-/** A little past its size and home. */
+/** An arriving app gives a little, then comes home. */
+const GIVE = { scale: 0.97, duration: 110 } as const;
 const LAND = { duration: 320, dampingRatio: 0.62 } as const;
 
 export function AppRunScreen() {
@@ -116,8 +127,8 @@ export function AppRunScreen() {
 }
 
 /**
- * An app the person just approved grows into place with one rich beat the first time it shows, and never again. It is in
- * sight from the start, so an app that never says it loaded is only without the moment.
+ * An app the person just approved lands with one rich beat as its page says it's on screen, and never again. It is in
+ * sight from the start, so an app whose server is too old to say so is only without the moment.
  */
 function Arrival({
   approved,
@@ -127,16 +138,22 @@ function Arrival({
   children(onShown: () => void): ReactNode;
 }) {
   const arrived = useRef(!approved);
+  const reduced = useReducedMotion();
   const scale = useSharedValue(1);
-  const grow = useAnimatedStyle(() => ({ transform: [{ scale: scale.value }] }));
-  const onShown = () => {
-    if (arrived.current || AppState.currentState !== "active") return;
+  const land = useAnimatedStyle(() => ({ transform: [{ scale: scale.value }] }));
+  const onShown = useCallback(() => {
+    if (arrived.current) return;
+    // Out of sight, it arrives without the moment, which doesn't wait for the person to return.
     arrived.current = true;
+    if (AppState.currentState !== "active") return;
     haptics.finished();
-    scale.value = 0.95;
-    scale.value = withSpring(1, { ...LAND, reduceMotion: ReduceMotion.System });
-  };
-  return <Animated.View style={[{ flex: 1 }, grow]}>{children(onShown)}</Animated.View>;
+    if (!reduced)
+      scale.value = withSequence(
+        withTiming(GIVE.scale, { duration: GIVE.duration }),
+        withSpring(1, LAND),
+      );
+  }, [reduced, scale]);
+  return <Animated.View style={[{ flex: 1 }, approved && land]}>{children(onShown)}</Animated.View>;
 }
 
 function AppView({
@@ -153,9 +170,8 @@ function AppView({
   onStopped(): void;
 }) {
   const theme = useTheme();
-  const failed = useRef(false);
   const [allows] = useState(() => createNavigationRule(app.action));
-  const ask = useAppRequests(app, leaving);
+  const ask = useAppRequests(app, leaving, onShown);
   return (
     <WebView
       style={{ flex: 1, backgroundColor: theme.bg }}
@@ -179,12 +195,6 @@ function AppView({
         if (url) offerLink(url);
       }}
       onFileDownload={ignore}
-      onHttpError={() => {
-        failed.current = true;
-      }}
-      onLoad={() => {
-        if (!failed.current) onShown();
-      }}
       onContentProcessDidTerminate={onStopped}
       mediaCapturePermissionGrantType="deny"
       allowsLinkPreview={false}
@@ -210,7 +220,7 @@ function AndroidAppView({
   // field into sight.
   const keyboard = useKeyboardState((state) => (state.isVisible ? state.height : 0));
   const { bottom } = useSafeAreaInsets();
-  const ask = useAppRequests(app, leaving);
+  const ask = useAppRequests(app, leaving, onShown);
   if (!AppWebView) return null;
   return (
     <AppWebView
@@ -222,7 +232,6 @@ function AndroidAppView({
         if (url) offerLink(url);
       }}
       onAsk={(event) => void ask({ url: event.nativeEvent.url, isTopFrame: true })}
-      onShown={onShown}
       onEnd={onEnd}
     />
   );

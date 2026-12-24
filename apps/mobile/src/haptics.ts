@@ -38,7 +38,7 @@ export const haptics = {
   landed() {
     play(
       () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light),
-      androidSdk >= ANDROID_11 ? AndroidHaptics.Confirm : AndroidHaptics.Context_Click,
+      AndroidHaptics.Context_Click,
     );
   },
   /**

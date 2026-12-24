@@ -20,6 +20,15 @@ export interface AgentState {
   readonly name?: string;
   readonly agentId?: string;
   readonly text: string;
+  /** Which finish `done` shows, for its one beat. */
+  readonly finish?: number;
+}
+
+/** A job just seen to finish. Those heard of together share a number, and the newest has the highest. */
+interface Finish {
+  readonly agentId: string;
+  readonly name: string;
+  readonly finish: number;
 }
 
 /** By thread, what is known of the open workspace's agents. */
@@ -30,17 +39,21 @@ export interface AgentFacts {
   >;
   readonly asking: ReadonlySet<string>;
   /** The agent whose job was just seen to finish in it. */
-  readonly done: ReadonlyMap<string, { readonly agentId: string; readonly name: string }>;
+  readonly done: ReadonlyMap<string, Finish>;
 }
 
 export interface AgentStates {
   facts(): AgentFacts;
   /** Called only when the facts change. */
   subscribe(listener: () => void): () => void;
-  /** Called as a watched job of this person's finishes. */
-  onFinish(listener: () => void): () => void;
+  /** Reads runs until the returned function runs, for a screen that shows the replies themselves. */
+  watch(): () => void;
   /** Reads runs and open questions until the returned function runs. */
   want(): () => void;
+  /** Whether a finish on screen has its beat now: true once, and never for one older than another that had it. */
+  claim(finish: number): boolean;
+  /** The app left the foreground: what ends from here on ends unwatched, whenever its screens hear of it. */
+  pause(): void;
   /** Follows this phone's answers, whether or not a screen wants the rest, until the returned function runs. */
   start(): () => void;
 }
@@ -110,11 +123,9 @@ export function createAgentStates(options: {
       seenAt: number;
     }
   >();
-  const done = new Map<
-    string,
-    { readonly agentId: string; readonly name: string; readonly until: number }
-  >();
-  const finishers = new Set<() => void>();
+  const done = new Map<string, Finish & { readonly until: number }>();
+  let finishes = 0;
+  let claimed = 0;
   let fading: ReturnType<typeof setTimeout> | null = null;
   let facts = NO_FACTS;
   let key = "";
@@ -175,8 +186,8 @@ export function createAgentStates(options: {
         .map((notice) => [notice.target?.run, notice] as const),
     );
     const now = performance.now();
+    const finish = finishes + 1;
     const live = new Set(wakes.runs(workspaceId).map((run) => run.runId));
-    let finished = false;
     for (const [runId, run] of watched) {
       if (run.going) run.seenAt = now;
       run.going = live.has(runId);
@@ -187,8 +198,8 @@ export function createAgentStates(options: {
       if (!notice || now - seenAt > WATCHED_MS) continue;
       if (notice.runResult?.outcome !== "finished" || notice.runResult.askedBy !== "owner")
         continue;
-      finished = true;
-      done.set(threadId, { agentId, name, until: now + DONE_MS });
+      finishes = finish;
+      done.set(threadId, { agentId, name, finish, until: now + DONE_MS });
     }
     for (const [thread, { until }] of done) if (until <= now) done.delete(thread);
     if (fading !== null) clearTimeout(fading);
@@ -203,7 +214,7 @@ export function createAgentStates(options: {
       }
     const threads = asking();
     const landed = [...done].map(
-      ([thread, { agentId, name }]) => [thread, { agentId, name }] as const,
+      ([thread, { agentId, name, finish }]) => [thread, { agentId, name, finish }] as const,
     );
     const said = JSON.stringify([
       [...working].sort(([a], [b]) => (a < b ? -1 : 1)),
@@ -215,20 +226,41 @@ export function createAgentStates(options: {
       facts = { working, asking: new Set(threads), done: new Map(landed) };
       for (const listener of listeners) listener();
     }
-    if (finished) for (const finisher of finishers) finisher();
+  }
+
+  /** Looked away: what ends now ends unwatched. */
+  function lookAway() {
+    watched.clear();
+    done.clear();
+    if (fading !== null) clearTimeout(fading);
+    fading = null;
   }
 
   function leave() {
     for (const each of release) each();
     release = [];
-    // Looked away: what ends now ends unwatched.
-    watched.clear();
-    done.clear();
-    if (fading !== null) clearTimeout(fading);
-    fading = null;
+    lookAway();
     // Nothing follows it any more, so nothing it says holds.
     facts = NO_FACTS;
     key = "";
+  }
+
+  function watch() {
+    wants += 1;
+    if (wants === 1) {
+      release = [
+        ...[wakes, questions, notices].map((source) => source.subscribe(compute)),
+        wakes.wantRuns(workspaceId),
+      ];
+      compute();
+    }
+    let wanted = true;
+    return () => {
+      if (!wanted) return;
+      wanted = false;
+      wants -= 1;
+      if (wants === 0) leave();
+    };
   }
 
   return {
@@ -237,27 +269,23 @@ export function createAgentStates(options: {
       listeners.add(listener);
       return () => void listeners.delete(listener);
     },
-    onFinish(finisher) {
-      finishers.add(finisher);
-      return () => void finishers.delete(finisher);
-    },
+    watch,
     want() {
-      wants += 1;
-      if (wants === 1) {
-        release = [
-          ...[wakes, questions, notices].map((source) => source.subscribe(compute)),
-          wakes.wantRuns(workspaceId),
-          questions.want(),
-        ];
-        compute();
-      }
-      let wanted = true;
+      const unwatch = watch();
+      const unasked = questions.want();
       return () => {
-        if (!wanted) return;
-        wanted = false;
-        wants -= 1;
-        if (wants === 0) leave();
+        unwatch();
+        unasked();
       };
+    },
+    claim(finish) {
+      if (finish <= claimed) return false;
+      claimed = finish;
+      return true;
+    },
+    pause() {
+      lookAway();
+      compute();
     },
     start() {
       since = questions.reread();

@@ -42,7 +42,7 @@ class AppWebViewModule : Module() {
       for (view in activeViews.toList()) view.resume()
     }
     View(AppWebView::class) {
-      Events("onOpenLink", "onAsk", "onShown", "onEnd")
+      Events("onOpenLink", "onAsk", "onEnd")
       Prop("bootstrap") { view: AppWebView, value: String -> view.bootstrap = value }
       Prop("handoff") { view: AppWebView, value: String -> view.handoff = value }
       OnViewDidUpdateProps { view: AppWebView ->
@@ -67,14 +67,11 @@ class AppWebView(context: Context, appContext: AppContext) : ExpoView(context, a
   var handoff = ""
   private val onOpenLink by EventDispatcher()
   private val onAsk by EventDispatcher()
-  private val onShown by EventDispatcher()
   private val onEnd by EventDispatcher()
   private val main = Handler(Looper.getMainLooper())
   private var web: WebView? = null
   private var catcher: WebView? = null
   private var started = false
-  private var failed = false
-  private var shown = false
 
   init {
     val view = WebView(context)
@@ -95,13 +92,13 @@ class AppWebView(context: Context, appContext: AppContext) : ExpoView(context, a
     view.setBackgroundColor(Color.TRANSPARENT)
     CookieManager.getInstance().setAcceptThirdPartyCookies(view, false)
     view.webViewClient = object : WebViewClient() {
-      // Every load is refused. The bootstrap's own page loading /open-collection or /ended on its host asks the phone
-      // to show a table or open the app again, which src/apps/appNavigation.ts reads; the app's sandboxed frame can't
-      // load the page.
+      // Every load is refused. The bootstrap's own page loading /open-collection, /ended or /shown on its host asks the
+      // phone to show a table or open the app again, or says the app is on screen, which src/apps/appNavigation.ts
+      // reads; the app's sandboxed frame can't load the page.
       override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
         val url = request.url
         if (request.isForMainFrame && url.scheme == "https" && url.authority == Uri.parse(bootstrap).authority &&
-          (url.path == "/open-collection" || url.path == "/ended")
+          (url.path == "/open-collection" || url.path == "/ended" || url.path == "/shown")
         ) onAsk(mapOf("url" to url.toString()))
         return true
       }
@@ -116,14 +113,7 @@ class AppWebView(context: Context, appContext: AppContext) : ExpoView(context, a
         request: WebResourceRequest,
         errorResponse: WebResourceResponse,
       ) {
-        if (request.isForMainFrame) failed = true
         if (request.isForMainFrame && errorResponse.statusCode >= 500) fail()
-      }
-
-      override fun onPageFinished(view: WebView, url: String) {
-        if (failed || shown || url != bootstrap) return
-        shown = true
-        onShown(mapOf<String, Any>())
       }
 
       override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {

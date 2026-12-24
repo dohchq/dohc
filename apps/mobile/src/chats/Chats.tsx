@@ -251,7 +251,8 @@ export function ServerChats() {
 }
 
 /** An agent's own chat already names it, so its row says "Working" while only that agent works there. */
-function rowAgents(group: ChatGroup, { kind, name, agentId, text }: AgentState) {
+function rowAgents(group: ChatGroup, { kind, name, agentId, text, finish }: AgentState) {
+  const ends = finish !== undefined && { agentFinish: finish };
   if (
     agentId !== undefined &&
     group.channelWireId !== undefined &&
@@ -260,8 +261,14 @@ function rowAgents(group: ChatGroup, { kind, name, agentId, text }: AgentState) 
     return {
       agentKind: kind,
       agentText: kind === "done" ? agentStateWords.doneHere : agentStateWords.workingHere,
+      ...ends,
     };
-  return { agentKind: kind, agentText: text, ...(name !== undefined && { agentName: name }) };
+  return {
+    agentKind: kind,
+    agentText: text,
+    ...(name !== undefined && { agentName: name }),
+    ...ends,
+  };
 }
 
 const SECTIONS: readonly {

@@ -69,6 +69,7 @@ function world() {
   let rows: readonly NoticeRecord[] = [];
   let answers: OutboxState["records"] = [];
   let reads = 1;
+  const wantQuestions = vi.fn(() => () => undefined);
   const create = (): AgentStates =>
     createAgentStates({
       workspaceId: "w1",
@@ -81,7 +82,7 @@ function world() {
       questions: {
         state: () => list,
         subscribe,
-        want: () => () => undefined,
+        want: wantQuestions,
         reread: () => ++reads,
       },
       notices: {
@@ -103,13 +104,22 @@ function world() {
   const changes = vi.fn();
   const finishes = vi.fn();
   states.subscribe(changes);
-  states.onFinish(finishes);
+  // As a screen with each of these chats on it plays them.
+  let screen: string[][] = [["t-1"]];
+  states.subscribe(() => {
+    for (const threads of screen) {
+      const finish = agentState(states.facts(), threads)?.finish;
+      if (finish !== undefined && states.claim(finish)) finishes();
+    }
+  });
   const end = states.start();
   const leave = states.want();
   return {
     states,
     changes,
     finishes,
+    wantQuestions,
+    shows: (...chats: string[][]) => void (screen = chats),
     leave,
     end,
     listening: () => listeners.size,
@@ -374,6 +384,52 @@ it("has it when the Notice comes before the server's next word on runs", () => {
   expect(w.finishes).toHaveBeenCalledTimes(1);
   expect(w.says("t-1", "t-2"), "another still works in the chat").toBe("Ada is working");
   expect(w.says("t-1")).toBe("Nova is done");
+});
+
+it("has it only where the finish shows, and one for finishes heard of together", () => {
+  const w = world();
+  w.shows(["t-2"]);
+  w.runs(run("r-1"));
+  w.notices(ended("r-1", { runResult: mine }));
+  expect(w.finishes, "another chat's").not.toHaveBeenCalled();
+  // The chat says another agent still works, so it shows no finish.
+  w.shows(["t-1", "t-2"]);
+  w.runs(run("r-2"), run("r-3", "t-2", "Ada"));
+  w.notices(ended("r-2", { runResult: mine }));
+  expect(w.says("t-1", "t-2")).toBe("Ada is working");
+  expect(w.finishes).not.toHaveBeenCalled();
+  w.shows(["t-1"], ["t-2"]);
+  w.runs(run("r-4"), run("r-5", "t-2", "Ada"));
+  w.notices(ended("r-4", { runResult: mine }), ended("r-5", { runResult: mine }));
+  expect([w.says("t-1"), w.says("t-2")]).toEqual(["Nova is done", "Ada is done"]);
+  expect(w.finishes).toHaveBeenCalledTimes(1);
+});
+
+it("has no moment for a job that ends once the app is away, though no screen has heard", () => {
+  const w = world();
+  w.runs(run("r-1"));
+  // The held read ends first, then the app's own word comes, and the screen still wants the runs.
+  w.runs();
+  w.states.pause();
+  w.notices(ended("r-1", { runResult: mine }));
+  expect(w.finishes).not.toHaveBeenCalled();
+  expect(w.says()).toBeNull();
+  // One that runs on is watched again.
+  w.runs(run("r-2"));
+  w.notices(ended("r-2", { runResult: mine }));
+  expect(w.finishes).toHaveBeenCalledTimes(1);
+});
+
+it("asks for no open questions while only a conversation watches", () => {
+  const w = world();
+  w.leave();
+  w.wantQuestions.mockClear();
+  const unwatch = w.states.watch();
+  w.runs(run("r-1"));
+  expect(w.says()).toBe("Nova is working");
+  expect(w.wantQuestions).not.toHaveBeenCalled();
+  unwatch();
+  expect(w.says()).toBeNull();
 });
 
 it("has no moment for an automation's job, one that went wrong, or one an older computer reports", () => {
