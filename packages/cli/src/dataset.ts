@@ -646,6 +646,8 @@ const DATASET_REQUEST_OPTIONS = [
     action: z.literal("history"),
     beforeRevision: z.number().int().positive().optional(),
     limit: z.number().int().min(1).max(100).optional(),
+    // Adds each change's `tableIds`, for a Collection kept on this computer.
+    tables: z.boolean().optional(),
   }),
   DATASET_RULE_OPTIONS.list,
   DATASET_RULE_OPTIONS.describe,
@@ -1037,6 +1039,8 @@ export const DatasetHistoryPage = z
             approvedRevisionHash: sha256,
             changesetBytes: z.number().int().nonnegative(),
             attachmentCount: z.number().int().nonnegative(),
+            // The tables whose records it changed. Left out when nobody asked or it can't be told.
+            tableIds: z.array(z.string().min(1)).optional(),
             undo: DatasetHistoryUndo.optional(),
             // The automation that made the change. The desktop adds its name from the Collection's automations.yaml.
             automation: z

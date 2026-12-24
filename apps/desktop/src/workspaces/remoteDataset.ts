@@ -94,6 +94,8 @@ export interface OwnerDatasetData {
     beforeRevision?: number;
     limit?: number;
     metadataOnly?: boolean;
+    /** Only a Collection kept on this computer answers it. Older servers refuse a word they do not know. */
+    tables?: boolean;
     signal?: AbortSignal;
   }): Promise<DatasetHistoryPage & { place?: DatasetPlace }>;
   list(input: {

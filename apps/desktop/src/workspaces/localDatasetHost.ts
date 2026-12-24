@@ -1658,6 +1658,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
         beforeRevision?: number;
         limit?: number;
         metadataOnly?: boolean;
+        tables?: boolean;
         signal?: AbortSignal;
       }) {
         assertCurrent();

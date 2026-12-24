@@ -193,7 +193,26 @@ it("counts a change a person approved for an agent, and not one an automation ma
   expect(onList.mock.calls).toEqual([["l", "t1"]]);
 });
 
-it("reports no table when the list has several, and asks again once its fields change", async () => {
+it("reports every table an agent changed in a list with several, and none it left alone", async () => {
+  lists(
+    [
+      entry(5, agent, { tableIds: ["t1"] }),
+      entry(4, human, { tableIds: ["t3"] }),
+      entry(3, agent, { tableIds: [] }),
+      entry(2, agent, { tableIds: ["t2", "t1"] }),
+    ],
+    ["t1", "t2", "t3"],
+  );
+  changes.listChanged("l");
+  await vi.advanceTimersByTimeAsync(SOON);
+  expect(onList.mock.calls).toEqual([
+    ["l", "t1"],
+    ["l", "t2"],
+  ]);
+  expect(dataset).toHaveBeenCalledWith(expect.objectContaining({ tables: true }));
+});
+
+it("reports no table when the list has several and it can't be told, and asks again once its fields change", async () => {
   lists([entry(1)], ["t1", "t2"]);
   changes.listChanged("l");
   await vi.advanceTimersByTimeAsync(SOON);

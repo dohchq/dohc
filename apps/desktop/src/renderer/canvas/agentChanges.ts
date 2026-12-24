@@ -113,7 +113,9 @@ export function createAgentChanges(deps: {
     const last = revisions.get(datasetId) ?? 0;
     const since = listSince.get(datasetId) ?? 0;
     let head: number | undefined;
-    let byAgent = false;
+    const tableIds = new Set<string>();
+    // An agent's change that doesn't say its tables, such as one on a server.
+    let untold = false;
     let beforeRevision: number | undefined;
     do {
       const page = await api.dataset({
@@ -122,6 +124,7 @@ export function createAgentChanges(deps: {
         expectedDatasetId: datasetId,
         action: "history",
         limit: 50,
+        tables: true,
         ...(beforeRevision === undefined ? {} : { beforeRevision }),
       });
       if (stopped) return true;
@@ -136,19 +139,20 @@ export function createAgentChanges(deps: {
           counts(entry.recordedAtMs) &&
           !entry.automation &&
           (entry.by?.kind === "agent" || entry.approvalAgent)
-        )
-          byAgent = true;
+        ) {
+          if (entry.tableIds) for (const id of entry.tableIds) tableIds.add(id);
+          else untold = true;
+        }
       const oldest = page.entries.at(-1);
       // Revisions are in order and times are not, so a list read before goes back to where that read ended.
       const more =
-        oldest &&
-        (last > 0 ? oldest.revision > last + 1 : counts(oldest.recordedAtMs ?? 0)) &&
-        !byAgent;
+        oldest && (last > 0 ? oldest.revision > last + 1 : counts(oldest.recordedAtMs ?? 0));
       beforeRevision = more ? (page.nextBeforeRevision ?? undefined) : undefined;
     } while (beforeRevision !== undefined);
-    const tableId = byAgent ? await tableOf(datasetId, datasetPath) : null;
+    const only = untold ? await tableOf(datasetId, datasetPath) : null;
+    if (only !== null) tableIds.add(only);
     revisions.set(datasetId, Math.max(last, head));
-    if (tableId !== null && !stopped) deps.onList(datasetId, tableId);
+    if (!stopped) for (const id of tableIds) deps.onList(datasetId, id);
     return true;
   }
   const lists = new Map<string, () => void>();
