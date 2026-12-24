@@ -179,6 +179,12 @@ pub(crate) fn origin_refusal(origin_id: &str, op_kind: &str) -> Option<&'static 
         // only from it.
         return Some("only the relay's delete origin deletes a message");
     }
+    if OWNER_PRIVATE_KINDS.contains(&op_kind)
+        && !crate::owner_private::owner_device_origin(origin_id)
+    {
+        // The relay takes an account's own state only from its own devices.
+        return Some("an account's own state comes only from its own devices");
+    }
     None
 }
 

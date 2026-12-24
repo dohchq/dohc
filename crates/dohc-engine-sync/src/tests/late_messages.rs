@@ -45,6 +45,26 @@ fn apply(engine: &mut EngineStore, ops: impl IntoIterator<Item = ReplicationEnve
     }
 }
 
+fn second_thread() -> ReplicationEnvelope {
+    envelope(
+        "ana-desktop",
+        0,
+        "chat.thread.create",
+        json!({
+            "threadId": "thread-2",
+            "title": "Second thread",
+            "createdAtMs": 900,
+            "channelSlug": "imported",
+            "channelWireId": "channel-imported"
+        }),
+    )
+}
+
+fn in_thread(mut op: ReplicationEnvelope) -> ReplicationEnvelope {
+    op.payload["threadId"] = json!("thread-2");
+    op
+}
+
 /// One pulled page in relay order. Each record carries the time it was made,
 /// which is the order the page applies in.
 fn pull(engine: &mut EngineStore, ops: Vec<(i64, ReplicationEnvelope)>) {
@@ -109,6 +129,15 @@ fn unread(engine: &mut EngineStore) -> (i64, i64) {
         .unread_count;
     let place = store.read_state("ws", THREAD).expect("read state");
     (count, place.last_read_sequence)
+}
+
+/// A copy whose thread holds only its opening message, which nobody read.
+fn unread_thread() -> (ScratchDir, EngineStore) {
+    let (scratch, _path, mut engine) = open_store();
+    seed_identity(&mut engine);
+    seed_owner_account(&mut engine, "owner");
+    imported_chat_fixture(&mut engine, "peer");
+    (scratch, engine)
 }
 
 /// The owner's copy, with the opening message and `newer` read.
@@ -409,6 +438,46 @@ fn a_mark_from_before_the_update_is_renewed_once() {
     assert_eq!(records(&engine), [("newer".to_owned(), Vec::new())]);
 }
 
+/// A record this copy refused doesn't count as that renewal.
+#[test]
+fn a_refused_record_does_not_renew_a_mark() {
+    let ids: Vec<String> = (0..101).map(|n| format!("late-{n}")).collect();
+    let too_many: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let mut null_ids = read("my-desktop", 0, (2_000, "newer"), &[]);
+    null_ids.payload["lateMessageIds"] = json!(null);
+    for refused in [read("my-desktop", 0, (2_000, "newer"), &too_many), null_ids] {
+        let (_scratch, mut engine) = unread_thread();
+        apply(
+            &mut engine,
+            [
+                post("ana-phone", 0, "newer", 2_000),
+                thread_read_op("old-desktop", 0, THREAD, 2_000, "newer"),
+            ],
+        );
+        assert_invalid_refusal!(apply_chat_envelope(&mut engine, &refused, &NoFaults));
+        mark_here(&mut engine, 2, true, 5_000);
+        assert_eq!(records(&engine), [("newer".to_owned(), Vec::new())]);
+    }
+}
+
+/// Signed out, reading to where an older dohc left the mark publishes nothing,
+/// but from then on this copy keeps what arrives behind it.
+#[test]
+fn a_read_while_signed_out_keeps_later_arrivals_unread() {
+    let (_scratch, mut engine) = unread_thread();
+    apply(
+        &mut engine,
+        [
+            post("ana-phone", 0, "newer", 2_000),
+            thread_read_op("old-desktop", 0, THREAD, 2_000, "newer"),
+        ],
+    );
+    mark_here(&mut engine, 2, false, 5_000);
+    assert!(records(&engine).is_empty());
+    apply(&mut engine, [post("ana-laptop", 0, "late", 1_000)]);
+    assert_eq!(unread(&mut engine), (1, 2));
+}
+
 /// A thread where only a link holder posted. Reading a late message there
 /// tells the person's other copies.
 #[test]
@@ -538,26 +607,10 @@ fn a_page_whose_thread_applies_last_tells_a_read_message_from_a_late_one() {
         [read("my-laptop", 0, (20, "message-imported"), &[])],
     );
     assert_eq!(unread(&mut engine).0, 0);
-    let in_thread = |mut op: ReplicationEnvelope| {
-        op.payload["threadId"] = json!("thread-2");
-        op
-    };
-    let create = envelope(
-        "ana-desktop",
-        0,
-        "chat.thread.create",
-        json!({
-            "threadId": "thread-2",
-            "title": "Second thread",
-            "createdAtMs": 900,
-            "channelSlug": "imported",
-            "channelWireId": "channel-imported"
-        }),
-    );
     pull(
         &mut engine,
         vec![
-            (900, create),
+            (900, second_thread()),
             (300, in_thread(post("ana-laptop", 0, "seen", 1_000))),
             (100, in_thread(post("ana-phone", 0, "newer", 2_000))),
             (200, in_thread(read("my-laptop", 1, (2_000, "newer"), &[]))),
@@ -622,6 +675,8 @@ fn a_page_does_not_read_a_message_by_a_mark_that_does_not_apply() {
         read("my-desktop", 0, (3_000, "newest"), &too_many),
         read("my-desktop", 0, (2_500, "never-came"), &[]),
         read("relay:personal-agent:1", 0, (3_000, "newest"), &[]),
+        read("relay:share-member:1", 0, (3_000, "newest"), &[]),
+        read("service-host:1", 0, (3_000, "newest"), &[]),
         another,
     ] {
         let (_scratch, _path, mut engine) = open_store();
@@ -645,6 +700,156 @@ fn a_page_does_not_read_a_message_by_a_mark_that_does_not_apply() {
         );
         assert_eq!(unread(&mut engine).0, 2, "{mark:?}");
     }
+}
+
+/// A mark whose message this copy refuses waits for it, and has read nothing.
+#[test]
+fn a_page_does_not_read_a_message_by_a_mark_whose_message_is_refused() {
+    let (_scratch, mut engine) = unread_thread();
+    apply(
+        &mut engine,
+        [
+            post("ana-phone", 0, "newer", 2_000),
+            read("my-laptop", 0, (2_000, "newer"), &[]),
+        ],
+    );
+    let mut refused = post("ana-phone", 1, "newest", 3_000);
+    refused.payload["authorKind"] = json!("nobody");
+    pull(
+        &mut engine,
+        vec![
+            (300, post("ana-laptop", 0, "late", 1_000)),
+            (100, refused),
+            (200, read("my-desktop", 0, (3_000, "newest"), &[])),
+        ],
+    );
+    assert_eq!(
+        account_thread_mark(&engine, THREAD),
+        Some((2_000, "newer".to_owned()))
+    );
+    assert_eq!(unread(&mut engine).0, 1);
+}
+
+/// The message a mark names was deleted since, so a new copy gets only the
+/// line that replaced it.
+#[test]
+fn a_page_counts_a_mark_on_a_deleted_message() {
+    let (_scratch, mut engine) = unread_thread();
+    let deleted = envelope(
+        "ana-phone",
+        0,
+        "chat.message.tombstone",
+        json!({
+            "messageId": "newer",
+            "threadId": THREAD,
+            "authorKind": "human",
+            "authorDisplayName": "Ana",
+            "authorUserId": "ana",
+            "createdAtMs": 2_000,
+            "deletedAtMs": 2_500
+        }),
+    );
+    pull(
+        &mut engine,
+        vec![
+            (500, post("ana-laptop", 0, "seen", 1_000)),
+            (100, deleted),
+            (200, read("my-laptop", 0, (2_000, "newer"), &[])),
+            (150, post("cy-laptop", 0, "late", 1_200)),
+        ],
+    );
+    assert_eq!(unread(&mut engine).0, 1);
+    apply(
+        &mut engine,
+        [read("my-laptop", 1, (2_000, "newer"), &["late"])],
+    );
+    assert_eq!(unread(&mut engine).0, 0, "only the late one was unread");
+}
+
+/// An older dohc set the mark, then a dohc that keeps late messages marked the
+/// same place or a later one. What the relay took after that is late, even
+/// when it applies while the older mark stands.
+#[test]
+fn a_page_keeps_a_message_late_after_a_mark_that_replaces_an_older_dohcs() {
+    let old = || thread_read_op("old-desktop", 0, THREAD, 2_000, "newer");
+    let late = |made_at| (made_at, post("cy-laptop", 0, "late", 1_200));
+
+    let (_scratch, mut engine) = unread_thread();
+    pull(
+        &mut engine,
+        vec![
+            (100, post("ana-phone", 0, "newer", 2_000)),
+            (200, old()),
+            (300, read("my-laptop", 0, (2_000, "newer"), &[])),
+            late(250),
+        ],
+    );
+    assert_eq!(unread(&mut engine).0, 1, "both marks in one page");
+
+    for up_to in [(2_000, "newer"), (3_000, "newest")] {
+        let (_scratch, mut engine) = unread_thread();
+        apply(&mut engine, [post("ana-phone", 0, "newer", 2_000), old()]);
+        pull(
+            &mut engine,
+            vec![
+                (300, post("ana-phone", 1, "newest", 3_000)),
+                (400, read("my-laptop", 0, up_to, &[])),
+                late(50),
+            ],
+        );
+        let newest_unread = i64::from(up_to.1 == "newer");
+        assert_eq!(unread(&mut engine).0, 1 + newest_unread, "{up_to:?}");
+    }
+}
+
+/// Two records can carry one message id. Only the first to apply is stored, so
+/// the other one says nothing about who read the message.
+#[test]
+fn a_page_ignores_a_second_message_under_a_used_id() {
+    // In the same page as the message it repeats.
+    let (_scratch, mut engine) = unread_thread();
+    pull(
+        &mut engine,
+        vec![
+            (100, post("ana-laptop", 0, "seen", 1_000)),
+            (150, post("ana-phone", 0, "newer", 2_000)),
+            (300, read("my-laptop", 0, (2_000, "newer"), &[])),
+            (200, post("bob-laptop", 0, "seen", 1_000)),
+        ],
+    );
+    assert_eq!(unread(&mut engine).0, 0);
+
+    // On a later page than the message it repeats.
+    apply(&mut engine, [post("ana-phone", 1, "newest", 3_000)]);
+    pull(
+        &mut engine,
+        vec![
+            (500, read("my-laptop", 1, (3_000, "newest"), &[])),
+            (400, post("bob-laptop", 1, "newest", 3_000)),
+        ],
+    );
+    assert_eq!(unread(&mut engine).0, 0);
+
+    // In another thread, which the person read past it.
+    let (_scratch, mut engine) = unread_thread();
+    apply(
+        &mut engine,
+        [
+            post("ana-phone", 0, "newer", 2_000),
+            read("my-laptop", 0, (2_000, "newer"), &[]),
+            second_thread(),
+            in_thread(post("ana-phone", 1, "other", 900)),
+        ],
+    );
+    pull(
+        &mut engine,
+        vec![
+            (100, post("cy-laptop", 0, "late", 1_000)),
+            (200, in_thread(post("bob-laptop", 0, "late", 500))),
+            (300, in_thread(read("my-laptop", 1, (900, "other"), &[]))),
+        ],
+    );
+    assert_eq!(unread(&mut engine).0, 1);
 }
 
 /// The relay sends this copy's own mark back after a message this copy did
@@ -675,7 +880,7 @@ fn a_page_with_this_copys_own_mark_leaves_an_unseen_message_late() {
         (200, own),
     ]);
     let reads = crate::page_reads::of(&engine, "ws", &origin, &page).unwrap();
-    assert!(reads.read.is_empty(), "{reads:?}");
+    assert!(reads.marks.is_empty(), "{reads:?}");
 }
 
 /// Over two pages, the same messages come out the same.

@@ -4,9 +4,12 @@
 //! had the messages the relay took before it, and none it took after.
 
 use crate::apply::{ThreadReadSet, map_chat_rule, thread_read};
+use crate::relay::merge_by_origin;
 use crate::router::origin_refusal;
 use crate::{ReplicationEnvelope, SyncError};
-use dohc_engine_domain::{PageReads, ThreadReadResolution, resolve_thread_read_coordinate};
+use dohc_engine_domain::{
+    PageMark, PageReads, PageRecord, ThreadReadResolution, resolve_thread_read_coordinate,
+};
 use dohc_engine_storage::EngineStore;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -17,14 +20,16 @@ type Place = (i64, String);
 /// A page's records by origin and sequence.
 type Coordinates<'a> = HashSet<(&'a str, i64)>;
 
-enum Event {
+enum Event<'a> {
     Message(Place),
-    Mark(ThreadReadSet),
+    Mark(&'a ReplicationEnvelope, ThreadReadSet),
 }
 
 /// One account's place in a thread as the relay order moves it.
 struct Reader {
     place: Option<Place>,
+    /// Which of the account's marks set the place.
+    set_by: usize,
     keeps_late: bool,
     unread: Vec<Place>,
     late: BTreeSet<String>,
@@ -53,7 +58,7 @@ pub(crate) fn of(
             let accounts: BTreeSet<&str> = events
                 .iter()
                 .filter_map(|(_, event)| match event {
-                    Event::Mark(mark) => Some(mark.account_user_id.as_str()),
+                    Event::Mark(_, mark) => Some(mark.account_user_id.as_str()),
                     Event::Message(_) => None,
                 })
                 .collect();
@@ -66,28 +71,38 @@ pub(crate) fn of(
     })
 }
 
-/// Each thread's messages and the marks that will apply, in relay order.
+/// Each thread's messages and the marks that can apply, in relay order.
 fn threads<'a>(
     conn: &Connection,
     workspace_id: &str,
     page: &Coordinates<'_>,
     ops: &'a [ReplicationEnvelope],
-) -> Result<BTreeMap<&'a str, Vec<(i64, Event)>>, SyncError> {
-    let mut threads: BTreeMap<&str, Vec<(i64, Event)>> = BTreeMap::new();
+) -> Result<BTreeMap<&'a str, Vec<(i64, Event<'a>)>>, SyncError> {
+    let mut threads: BTreeMap<&str, Vec<(i64, Event<'_>)>> = BTreeMap::new();
     let mut messages: HashMap<&str, (&str, i64)> = HashMap::new();
-    for op in ops {
+    // Of records that share a message id, only the first to apply is stored.
+    for op in merge_by_origin(ops.iter().collect()) {
+        // A deleted message was read by nobody, but a mark can name it.
+        let deleted = match op.op_kind.as_str() {
+            "chat.message.append" => false,
+            "chat.message.tombstone" => true,
+            _ => continue,
+        };
         let text = |field: &str| op.payload[field].as_str();
-        if op.op_kind == "chat.message.append"
-            && let Some(relay_seq) = op.relay_seq
+        if let Some(relay_seq) = op.relay_seq
             && let Some(thread_id) = text("threadId")
             && let Some(id) = text("messageId")
             && let Some(created_at_ms) = op.payload["createdAtMs"].as_i64()
+            && !messages.contains_key(id)
+            && !repeats_a_stored_message(conn, workspace_id, op, id)?
         {
             messages.insert(id, (thread_id, created_at_ms));
-            threads
-                .entry(thread_id)
-                .or_default()
-                .push((relay_seq, Event::Message((created_at_ms, id.to_owned()))));
+            if !deleted {
+                threads
+                    .entry(thread_id)
+                    .or_default()
+                    .push((relay_seq, Event::Message((created_at_ms, id.to_owned()))));
+            }
         }
     }
     for op in ops {
@@ -109,13 +124,33 @@ fn threads<'a>(
             threads
                 .entry(thread_id)
                 .or_default()
-                .push((relay_seq, Event::Mark(mark)));
+                .push((relay_seq, Event::Mark(op, mark)));
         }
     }
     for events in threads.values_mut() {
         events.sort_by_key(|(relay_seq, _)| *relay_seq);
     }
     Ok(threads)
+}
+
+/// Whether this copy took the message under `id` from another record.
+fn repeats_a_stored_message(
+    conn: &Connection,
+    workspace_id: &str,
+    op: &ReplicationEnvelope,
+    id: &str,
+) -> Result<bool, SyncError> {
+    conn.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM chat_messages WHERE workspace_id = ?1 AND message_id = ?2) \
+           AND NOT EXISTS(SELECT 1 FROM replication_log \
+             WHERE workspace_id = ?1 AND origin_id = ?3 AND origin_seq = ?4)",
+    )
+    .map_err(SyncError::corrupt)?
+    .query_row(
+        params![workspace_id, id, op.origin_id, op.origin_seq],
+        |row| row.get(0),
+    )
+    .map_err(SyncError::corrupt)
 }
 
 /// Whether this copy holds the message a mark names, where the mark says.
@@ -172,6 +207,7 @@ fn place_before(
         .prepare(
             "SELECT origin_id, origin_seq, payload_json FROM replication_log \
              WHERE workspace_id = ?1 AND op_kind = 'chat.thread.read.set' \
+               AND apply_disposition = 'applied' \
                AND json_extract(payload_json, '$.accountUserId') = ?2 \
                AND json_extract(payload_json, '$.threadId') = ?3",
         )
@@ -221,16 +257,23 @@ fn follow(
     thread_id: &str,
     account: &str,
     start: Option<(Place, bool)>,
-    events: &[(i64, Event)],
+    events: &[(i64, Event<'_>)],
 ) {
+    let new_mark = |record| PageMark {
+        account_user_id: account.to_owned(),
+        thread_id: thread_id.to_owned(),
+        record,
+        read: BTreeSet::new(),
+    };
+    let mut marks = vec![new_mark(None)];
     let (place, keeps_late) = start.unzip();
     let mut reader = Reader {
         place,
+        set_by: 0,
         keeps_late: keeps_late.unwrap_or(true),
         unread: Vec::new(),
         late: BTreeSet::new(),
     };
-    let mut read = BTreeSet::new();
     for (_, event) in events {
         match event {
             Event::Message(at) => {
@@ -239,45 +282,49 @@ fn follow(
                 } else if reader.keeps_late {
                     reader.late.insert(at.1.clone());
                 } else {
-                    read.insert(at.1.clone());
+                    marks[reader.set_by].read.insert(at.1.clone());
                 }
             }
-            Event::Mark(mark) if mark.account_user_id != account => {}
-            Event::Mark(mark) => {
+            Event::Mark(_, mark) if mark.account_user_id != account => {}
+            Event::Mark(op, mark) => {
                 let place = (
                     mark.last_read_created_at_ms,
                     mark.last_read_message_id.clone(),
                 );
+                let mut set = new_mark(Some(PageRecord {
+                    origin_id: op.origin_id.clone(),
+                    origin_seq: op.origin_seq,
+                    created_at_ms: place.0,
+                    message_id: place.1.clone(),
+                }));
                 let named = mark.late_message_ids.as_deref();
                 if reader.place.as_ref().is_none_or(|current| place > *current) {
                     let (covered, unread): (Vec<Place>, Vec<Place>) =
                         reader.unread.drain(..).partition(|at| *at <= place);
                     reader.unread = unread;
-                    read.extend(covered.into_iter().map(|(_, id)| id));
+                    set.read.extend(covered.into_iter().map(|(_, id)| id));
                     // A dohc that names no late messages shows them read.
                     if named.is_none() {
-                        read.append(&mut reader.late);
+                        set.read.append(&mut reader.late);
                     }
                     reader.place = Some(place);
+                    reader.set_by = marks.len();
                     reader.keeps_late = named.is_some();
                 } else if reader.place.as_ref() == Some(&place) {
                     reader.keeps_late |= named.is_some();
                 }
                 for id in named.into_iter().flatten() {
                     if let Some(id) = reader.late.take(id) {
-                        read.insert(id);
+                        set.read.insert(id);
                     }
                 }
+                marks.push(set);
             }
         }
     }
-    for id in read.difference(&reader.late) {
-        reads
-            .read
-            .entry(id.clone())
-            .or_default()
-            .insert(account.to_owned());
-    }
+    reads
+        .marks
+        .extend(marks.into_iter().filter(|mark| !mark.read.is_empty()));
     if !reader.late.is_empty() {
         reads
             .late

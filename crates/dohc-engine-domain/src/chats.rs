@@ -42,7 +42,8 @@ pub use deleted::{
     record_message_delete,
 };
 pub use late::{
-    ArrivedMessage, MAX_LATE_MESSAGE_IDS, PageReads, apply_account_thread_read, record_late_message,
+    ArrivedMessage, MAX_LATE_MESSAGE_IDS, PageMark, PageReads, PageRecord,
+    apply_account_thread_read, record_late_message,
 };
 pub use pending_replay::{
     replay_pending_chat_coordinates_for_change, replay_ready_pending_chat_coordinates,
@@ -8624,28 +8625,41 @@ fn merge_account_thread_read(
     // A mark that loses the tie still says its coordinate's late messages
     // are named.
     if keeps_late {
-        tx.execute(
-            "UPDATE chat_account_thread_read_state SET keeps_late = 1 \
-             WHERE workspace_id = ?1 AND account_user_id = ?2 AND thread_id = ?3 \
-               AND last_read_created_at_ms = ?4 AND last_read_message_id = ?5 \
-               AND keeps_late = 0",
-            params![
-                cell.workspace_id,
-                cell.account_user_id,
-                cell.thread_id,
-                cell.created_at_ms,
-                cell.message_id
-            ],
-        )
-        .map_err(DomainError::sql_persist)?;
+        keep_late_messages_behind(
+            tx,
+            cell.workspace_id,
+            cell.account_user_id,
+            cell.thread_id,
+            (cell.created_at_ms, cell.message_id),
+        )?;
     }
+    Ok(())
+}
+
+/// From now on a message that arrives behind the account's mark stays unread,
+/// if the mark is at `place`.
+fn keep_late_messages_behind(
+    tx: &Transaction<'_>,
+    workspace_id: &str,
+    account_user_id: &str,
+    thread_id: &str,
+    place: (i64, &str),
+) -> Result<(), DomainError> {
+    tx.execute(
+        "UPDATE chat_account_thread_read_state SET keeps_late = 1 \
+         WHERE workspace_id = ?1 AND account_user_id = ?2 AND thread_id = ?3 \
+           AND last_read_created_at_ms = ?4 AND last_read_message_id = ?5 \
+           AND keeps_late = 0",
+        params![workspace_id, account_user_id, thread_id, place.0, place.1],
+    )
+    .map_err(DomainError::sql_persist)?;
     Ok(())
 }
 
 /// Whether the log already holds a read record for exactly this account,
 /// thread, and coordinate, from this copy or another, made by a dohc that
-/// names the late messages a read covers. It reads the record's
-/// kind and payload, never an origin sequence.
+/// names the late messages a read covers. A record this copy refused doesn't
+/// count. It reads the record's kind and payload, never an origin sequence.
 fn thread_read_journaled(
     tx: &Transaction<'_>,
     workspace_id: &str,
@@ -8657,11 +8671,12 @@ fn thread_read_journaled(
     tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM replication_log \
          WHERE workspace_id = ?1 AND op_kind = 'chat.thread.read.set' \
+           AND apply_disposition = 'applied' \
            AND json_extract(payload_json, '$.accountUserId') = ?2 \
            AND json_extract(payload_json, '$.threadId') = ?3 \
            AND json_extract(payload_json, '$.lastReadCreatedAtMs') = ?4 \
            AND json_extract(payload_json, '$.lastReadMessageId') = ?5 \
-           AND json_type(payload_json, '$.lateMessageIds') IS NOT NULL)",
+           AND json_type(payload_json, '$.lateMessageIds') = 'array')",
         params![
             workspace_id,
             account_user_id,
@@ -8724,6 +8739,17 @@ fn advance_account_thread_read(
     };
     if !reaches && late_message_ids.is_empty() {
         return Ok(false);
+    }
+    if reaches && !moves {
+        // This copy keeps late messages from now on, even when it may not
+        // publish: an older dohc may have set the mark.
+        keep_late_messages_behind(
+            tx,
+            workspace_id,
+            account_user_id,
+            thread_id,
+            (created_at_ms, &message_id),
+        )?;
     }
     // The newest coordinate at or below the place that the account's other
     // copies can hold. A message written while signed out never leaves this

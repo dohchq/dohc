@@ -791,6 +791,13 @@ where
     String::deserialize(deserializer).map(Some)
 }
 
+fn deserialize_present_strings<'de, D>(deserializer: D) -> Result<Option<Vec<String>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Vec::deserialize(deserializer).map(Some)
+}
+
 pub(crate) fn map_chat_rule(error: DomainError, reason: &'static str) -> SyncError {
     match error {
         DomainError::Storage(storage) => SyncError::Storage(storage),
@@ -996,8 +1003,9 @@ pub(crate) struct ThreadReadSet {
     pub(crate) last_read_created_at_ms: i64,
     pub(crate) last_read_message_id: String,
     at_ms: i64,
-    // The late messages this read covers. An older dohc leaves it out.
-    #[serde(default)]
+    // The late messages this read covers. An older dohc leaves it out; a
+    // present null is malformed.
+    #[serde(default, deserialize_with = "deserialize_present_strings")]
     pub(crate) late_message_ids: Option<Vec<String>>,
     #[serde(default, deserialize_with = "deserialize_present_string")]
     owner_private_account_id: Option<String>,

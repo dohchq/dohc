@@ -7,7 +7,10 @@
 //! A row's message is always at or before its reader's place: a row is made
 //! only there, and places move forward. So the two counts never overlap.
 
-use super::{AccountThreadReadCell, merge_account_thread_read};
+use super::{
+    AccountThreadReadCell, ThreadReadResolution, merge_account_thread_read,
+    resolve_thread_read_coordinate,
+};
 use crate::error::DomainError;
 use rusqlite::{OptionalExtension, Transaction, params};
 use std::collections::{BTreeSet, HashMap};
@@ -27,11 +30,30 @@ pub(super) const LEAVES_THIS_COPY: &str = "(m.author_user_id IS NOT NULL \
 /// as it arrives.
 #[derive(Debug, Default)]
 pub struct PageReads {
-    /// The accounts a later mark of the page read a message for, by message.
-    pub read: HashMap<String, BTreeSet<String>>,
+    /// The marks that read messages of the page.
+    pub marks: Vec<PageMark>,
     /// The messages the relay took after a mark that is past them, which no
     /// later mark read, by the mark's account and thread.
     pub late: HashMap<(String, String), BTreeSet<String>>,
+}
+
+/// One account's mark in one thread, and the page's messages it read.
+#[derive(Debug)]
+pub struct PageMark {
+    pub account_user_id: String,
+    pub thread_id: String,
+    /// The page's record that sets the mark. None for the mark before the page.
+    pub record: Option<PageRecord>,
+    pub read: BTreeSet<String>,
+}
+
+/// A read record's origin and sequence, and the message it names.
+#[derive(Debug)]
+pub struct PageRecord {
+    pub origin_id: String,
+    pub origin_seq: i64,
+    pub created_at_ms: i64,
+    pub message_id: String,
 }
 
 /// A message just stored in its thread.
@@ -50,8 +72,8 @@ pub struct ArrivedMessage<'a> {
 
 /// Keep a message that arrived behind a read place unread: for each account
 /// whose mark is past it, unless the message is the account's own, and, for a
-/// person's message, for each agent whose place is past it. An account that
-/// `page` says read it keeps nothing.
+/// person's message, for each agent whose place is past it. An account whose
+/// mark in `page` read it keeps nothing once that mark has applied.
 pub fn record_late_message(
     tx: &Transaction<'_>,
     message: &ArrivedMessage<'_>,
@@ -96,16 +118,50 @@ pub fn record_late_message(
         ])
         .map_err(DomainError::sql_persist)?;
     }
-    for account in page.read.get(message.message_id).into_iter().flatten() {
-        read_late_message(
-            tx,
-            message.workspace_id,
-            account,
-            message.thread_id,
-            message.message_id,
-        )?;
+    for mark in &page.marks {
+        if mark.thread_id == message.thread_id
+            && mark.read.contains(message.message_id)
+            && has_applied(tx, message.workspace_id, mark)?
+        {
+            read_late_message(
+                tx,
+                message.workspace_id,
+                &mark.account_user_id,
+                message.thread_id,
+                message.message_id,
+            )?;
+        }
     }
     Ok(())
+}
+
+/// Whether a page's mark is set here. One that this copy refused, or that
+/// still waits for the message it names, has read nothing.
+fn has_applied(
+    tx: &Transaction<'_>,
+    workspace_id: &str,
+    mark: &PageMark,
+) -> Result<bool, DomainError> {
+    let Some(record) = &mark.record else {
+        return Ok(true);
+    };
+    let taken: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM replication_log \
+             WHERE workspace_id = ?1 AND origin_id = ?2 AND origin_seq = ?3 \
+               AND apply_disposition = 'applied')",
+            params![workspace_id, record.origin_id, record.origin_seq],
+            |row| row.get(0),
+        )
+        .map_err(DomainError::sql_corrupt)?;
+    Ok(taken
+        && resolve_thread_read_coordinate(
+            tx,
+            workspace_id,
+            &mark.thread_id,
+            record.created_at_ms,
+            &record.message_id,
+        )? == ThreadReadResolution::Visible)
 }
 
 /// A deleted message is unread for nobody.
@@ -227,8 +283,9 @@ pub(super) fn take_covered_late_messages(
 /// it moves the mark forward, everything at or before it is read, as that dohc
 /// shows it.
 ///
-/// `page` names messages already stored here that the relay took after the
-/// record, so whoever made the mark had not seen them.
+/// `page` names the messages the record's mark read, some of which may already
+/// be stored here as late, and those the relay took after it, which whoever
+/// made the mark had not seen.
 ///
 /// Answers the first named message this copy does not hold yet. The caller
 /// parks the record on it and applies the record again when it arrives.
@@ -238,20 +295,35 @@ pub fn apply_account_thread_read(
     late_message_ids: Option<&[String]>,
     page: &PageReads,
 ) -> Result<Option<String>, DomainError> {
-    let before: Option<(i64, String)> = tx
+    let before: Option<((i64, String), bool)> = tx
         .query_row(
-            "SELECT last_read_created_at_ms, last_read_message_id \
+            "SELECT last_read_created_at_ms, last_read_message_id, keeps_late \
              FROM chat_account_thread_read_state \
              WHERE workspace_id = ?1 AND account_user_id = ?2 AND thread_id = ?3",
             params![cell.workspace_id, cell.account_user_id, cell.thread_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok(((row.get(0)?, row.get(1)?), row.get(2)?)),
         )
         .optional()
         .map_err(DomainError::sql_corrupt)?;
     merge_account_thread_read(tx, cell, late_message_ids.is_some())?;
-    let moved = before
-        .as_ref()
-        .is_none_or(|(at_ms, id)| (*at_ms, id.as_str()) < (cell.created_at_ms, cell.message_id));
+    let moved = before.as_ref().is_none_or(|((at_ms, id), _)| {
+        (*at_ms, id.as_str()) < (cell.created_at_ms, cell.message_id)
+    });
+    for mark in &page.marks {
+        if mark.record.as_ref().is_some_and(|record| {
+            record.origin_id == cell.origin_id && record.origin_seq == cell.origin_seq
+        }) {
+            for message_id in &mark.read {
+                read_late_message(
+                    tx,
+                    cell.workspace_id,
+                    cell.account_user_id,
+                    cell.thread_id,
+                    message_id,
+                )?;
+            }
+        }
+    }
     let Some(late_message_ids) = late_message_ids else {
         if moved {
             tx.execute(
@@ -264,9 +336,16 @@ pub fn apply_account_thread_read(
         }
         return Ok(None);
     };
-    if moved {
-        // One at or before the earlier mark already has its row, or was read.
-        let (after_at_ms, after_id) = before.unzip();
+    let renewed = before.as_ref().is_some_and(|((at_ms, id), keeps_late)| {
+        !keeps_late && (*at_ms, id.as_str()) == (cell.created_at_ms, cell.message_id)
+    });
+    if moved || renewed {
+        // One at or before a mark that kept late messages already has its
+        // row, or was read.
+        let (after_at_ms, after_id) = before
+            .filter(|(_, keeps_late)| *keeps_late)
+            .map(|(place, _)| place)
+            .unzip();
         let arrived_later = page
             .late
             .get(&(cell.account_user_id.to_owned(), cell.thread_id.to_owned()));
