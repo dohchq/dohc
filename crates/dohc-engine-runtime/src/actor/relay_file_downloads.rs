@@ -70,7 +70,7 @@ impl FileDownloads {
         }
     }
 
-    pub(super) fn clear(&mut self) {
+    fn clear(&mut self) {
         // Dropping a download stops it.
         self.running = JoinSet::new();
         self.files.clear();
@@ -161,11 +161,12 @@ impl FileDownloads {
     }
 
     /// The first files of `batch` that are here, up to one that failed, or None
-    /// if none is by `answer_by`. Whatever is still running goes on.
+    /// if none is by `answer_by`. Whatever is still running goes on until `stop`.
     pub(super) async fn receive<F, Fut>(
         &mut self,
         batch: &BlobDownloadBatchRequest,
         answer_by: Instant,
+        stop: &CancellationToken,
         execute_io: &F,
     ) -> Option<BlobDownloadBatchResponse>
     where
@@ -188,7 +189,7 @@ impl FileDownloads {
                 if self.files.iter().all(|started| started.request != *file)
                     && self.make_room(file, &asked)
                 {
-                    self.start(file.clone(), execute_io);
+                    self.start(file.clone(), stop, execute_io);
                 }
             }
             let now = Instant::now();
@@ -235,12 +236,16 @@ impl FileDownloads {
         self.files.len() < MAX_BLOB_DOWNLOAD_BATCH || *file == asked[0]
     }
 
-    fn start<F, Fut>(&mut self, request: BlobDownloadBatchRequest, execute_io: &F)
-    where
+    fn start<F, Fut>(
+        &mut self,
+        request: BlobDownloadBatchRequest,
+        stop: &CancellationToken,
+        execute_io: &F,
+    ) where
         F: Fn(RelayIoRequest, CancellationToken) -> Fut,
         Fut: Future<Output = Result<RelayIoResponse, RelayError>> + Send + 'static,
     {
-        let token = CancellationToken::new();
+        let token = stop.child_token();
         let download = execute_io(RelayIoRequest::DownloadFile(request.clone()), token.clone());
         self.files.push(FileDownload {
             request: request.clone(),
@@ -249,8 +254,13 @@ impl FileDownloads {
         let started = Instant::now();
         self.running.spawn(async move {
             // Its thread stops with this task.
-            let _stops = token.drop_guard();
-            let result = match download.await {
+            let _stops = token.clone().drop_guard();
+            let answer = tokio::select! {
+                biased;
+                () = token.cancelled() => Err(RelayError::Partitioned),
+                answer = download => answer,
+            };
+            let result = match answer {
                 Ok(RelayIoResponse::DownloadBlobs(mut response)) if response.results.len() == 1 => {
                     response.results.remove(0)
                 }
@@ -300,6 +310,19 @@ impl PullPermit {
     /// Stops every download. A handle to the store may outlive it.
     pub(in crate::actor) fn close(&self) {
         self.closed.cancel();
+        self.stop_downloads();
+    }
+
+    /// Cancelled when the downloads that begin now must stop.
+    pub(super) fn stop(&self) -> CancellationToken {
+        let stop = self.stop.lock();
+        stop.unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    pub(super) fn stop_downloads(&self) {
+        let stop = self.stop.lock();
+        std::mem::take(&mut *stop.unwrap_or_else(std::sync::PoisonError::into_inner)).cancel();
     }
 
     /// Drops what `downloads` holds once no fetch comes for it any more, or the

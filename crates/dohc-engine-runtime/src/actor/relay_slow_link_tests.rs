@@ -22,6 +22,8 @@ struct SlowLink {
     refused: Mutex<Option<usize>>,
     /// How many files download now, and the most that ever did.
     at_once: Mutex<(usize, usize)>,
+    /// How long the log takes to answer.
+    log_takes: Mutex<Duration>,
 }
 
 impl SlowLink {
@@ -42,6 +44,7 @@ impl SlowLink {
             carried: Mutex::default(),
             refused: Mutex::default(),
             at_once: Mutex::default(),
+            log_takes: Mutex::default(),
         })
     }
 
@@ -144,7 +147,11 @@ impl SlowLink {
 
     async fn answer(&self, request: RelayIoRequest) -> Result<RelayIoResponse, RelayError> {
         match request {
-            RelayIoRequest::Pull(_) => Ok(RelayIoResponse::Pull(self.page())),
+            RelayIoRequest::Pull(_) => {
+                let takes = *self.log_takes.lock().unwrap();
+                tokio::time::sleep(takes).await;
+                Ok(RelayIoResponse::Pull(self.page()))
+            }
             RelayIoRequest::DownloadBlobs(request) | RelayIoRequest::DownloadFile(request) => {
                 let mut results = Vec::new();
                 for blob in &request.blobs {
@@ -508,57 +515,83 @@ async fn files_that_arrived_stay_when_other_work_stores_one_of_them() {
     .await;
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_download_stops_when_the_server_refuses_a_push() {
-    let refused = async |actor: &ActorHandle| {
-        let push = actor.relay_with_io(
-            AnsweredBy::default(),
-            RelayOperation::Push {
-                workspace_id: "ws".into(),
-                now_ms: 1_200,
-                max_read_bytes: 0,
-            },
-            LeaseRegistry::default(),
-            CancellationToken::new(),
-            None,
-            |_request, _token| async { Err(RelayError::Unauthorized) },
-        );
-        let pushed = as_time_passes(actor, push).await;
-        assert!(
-            matches!(pushed, Err(RuntimeError::Relay(RelayError::Unauthorized))),
-            "{pushed:?}"
-        );
-    };
-    assert!(!goes_on_after(refused).await);
+/// When something happens that must stop a download.
+#[derive(Clone, Copy, Debug)]
+enum During {
+    /// No fetch runs.
+    BetweenFetches,
+    /// A fetch waits for the file.
+    ItsFetch,
+    /// The next fetch waits for the log.
+    TheNextLog,
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_download_stops_when_the_home_closes() {
-    // Between two fetches, and while one waits for it.
-    for arriving in [true, false] {
-        stops_when_the_home_closes(arriving).await;
-    }
-}
-
-async fn stops_when_the_home_closes(arriving: bool) {
+/// Whether a file still downloads after `then` ran.
+async fn goes_on_during(during: During, then: impl AsyncFnOnce(&ActorHandle, &dyn Fn())) -> bool {
     let _held = hold_clock();
     let (_scratch, path) = home();
     let supervisor = crate::WorkspaceSupervisor::new();
-    // This handle outlives the close.
+    // This handle outlives a close.
     let actor = supervisor.open(&path, 1_100).unwrap().actor;
     let link = SlowLink::new(1, 10 * KIB * KIB, 32 * KIB);
-    if arriving {
+    let token = CancellationToken::new();
+    if !matches!(during, During::ItsFetch) {
         let fetched = fetch(&actor, &link).await;
         assert!(
             matches!(fetched, Ok(RelayOperationOutcome::FilesArriving)),
             "{fetched:?}"
         );
-    } else {
-        begun(&actor, &link, &CancellationToken::new()).await;
     }
-    supervisor.close(&path).unwrap();
+    if !matches!(during, During::BetweenFetches) {
+        *link.log_takes.lock().unwrap() = match during {
+            During::TheNextLog => DEADLINE,
+            _ => Duration::ZERO,
+        };
+        begun(&actor, &link, &token).await;
+        as_time_passes(&actor, tokio::time::sleep(Duration::from_secs(1))).await;
+    }
+    let close = || {
+        supervisor.close(&path).unwrap();
+    };
+    then(&actor, &close).await;
     a_second_passes().await;
     let before = *link.carried.lock().unwrap();
     a_second_passes().await;
-    assert_eq!(*link.carried.lock().unwrap(), before);
+    *link.carried.lock().unwrap() > before
+}
+
+const DURING: [During; 3] = [During::BetweenFetches, During::ItsFetch, During::TheNextLog];
+
+#[tokio::test(start_paused = true)]
+async fn a_download_stops_when_the_server_refuses_a_push() {
+    for during in DURING {
+        let refused = async |actor: &ActorHandle, _close: &dyn Fn()| {
+            let push = actor.relay_with_io(
+                AnsweredBy::default(),
+                RelayOperation::Push {
+                    workspace_id: "ws".into(),
+                    now_ms: 1_200,
+                    max_read_bytes: 0,
+                },
+                LeaseRegistry::default(),
+                CancellationToken::new(),
+                None,
+                |_request, _token| async { Err(RelayError::Unauthorized) },
+            );
+            let pushed = as_time_passes(actor, push).await;
+            assert!(
+                matches!(pushed, Err(RuntimeError::Relay(RelayError::Unauthorized))),
+                "{pushed:?}"
+            );
+        };
+        assert!(!goes_on_during(during, refused).await, "{during:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_download_stops_when_the_home_closes() {
+    for during in DURING {
+        let closes = async |_actor: &ActorHandle, close: &dyn Fn()| close();
+        assert!(!goes_on_during(during, closes).await, "{during:?}");
+    }
 }

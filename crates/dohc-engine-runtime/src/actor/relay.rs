@@ -409,6 +409,8 @@ pub(super) struct PullPermit {
     held: Arc<tokio::sync::Mutex<FileDownloads>>,
     /// Cancelled when the store closes.
     closed: CancellationToken,
+    /// Stops the downloads that run now, whoever holds the permit.
+    stop: Arc<Mutex<CancellationToken>>,
     /// What the fetches of one page have read so far.
     whole_files: dohc_engine_sync::WholeFiles,
     /// Woken each time a pull finds the permit held.
@@ -1668,11 +1670,12 @@ impl ActorHandle {
                         {
                             self.pulls.watch(downloads);
                             downloads.take_back(&transport);
+                            let stop = self.pulls.stop();
                             let received = tokio::select! {
                                 biased;
                                 () = token.cancelled() => return Err(RuntimeError::Cancelled),
                                 () = self.pulls.closed.cancelled() => return Err(RuntimeError::ActorUnavailable),
-                                received = downloads.receive(batch, answer_by, &execute_io) => received,
+                                received = downloads.receive(batch, answer_by, &stop, &execute_io) => received,
                             };
                             let Some(received) = received else {
                                 return Ok(RelayOperationOutcome::FilesArriving);
@@ -1737,12 +1740,10 @@ impl ActorHandle {
         .await;
         if let Some(downloads) = downloads {
             downloads.fetch_ends(&answer, &transport);
-        } else if matches!(answer, Err(RuntimeError::Relay(RelayError::Unauthorized)))
-            && let Ok(mut downloads) = self.pulls.held.try_lock()
-        {
+        } else if matches!(answer, Err(RuntimeError::Relay(RelayError::Unauthorized))) {
             // The app stops syncing, so no fetch comes to hear it. Who may not
             // write may still read, so no other refusal stops the downloads.
-            downloads.clear();
+            self.pulls.stop_downloads();
         }
         if matches!(answer, Err(_) | Ok(RelayOperationOutcome::FilesArriving))
             && let Some(workspace_id) = fetching_workspace
