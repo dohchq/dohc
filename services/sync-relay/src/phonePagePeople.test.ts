@@ -83,10 +83,10 @@ it("names the others on a page as presence does, and never the owner on another 
   expect(await f.read()).toEqual(answer([]));
 });
 
-it("names 20 people and counts the rest", async () => {
-  const f = await page(Array.from({ length: 23 }, (_, at) => `guest-${at}`));
-  expect(await f.read()).toEqual(answer(Array(20).fill(null), 3));
-  expect(f.lookupPresenceName).toHaveBeenCalledTimes(20);
+it("names five people and counts the rest", async () => {
+  const f = await page(Array.from({ length: 8 }, (_, at) => `guest-${at}`));
+  expect(await f.read()).toEqual(answer(Array(5).fill(null), 3));
+  expect(f.lookupPresenceName).toHaveBeenCalledTimes(5);
 });
 
 it("answers only the owner's phone, for a page it shows, and otherwise as if the page didn't exist", async () => {

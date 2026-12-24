@@ -186,8 +186,8 @@ export const OpenQuestions = z.object({
 });
 export type OpenQuestions = z.output<typeof OpenQuestions>;
 
-/** How many people a page people read names. */
-export const PHONE_PAGE_PEOPLE_MAX = 20;
+/** How many people a page people read names, few enough to show whole on a small screen in large text. */
+export const PHONE_PAGE_PEOPLE_MAX = 5;
 
 export const PHONE_READS = {
   listFiles: z.discriminatedUnion("ok", [

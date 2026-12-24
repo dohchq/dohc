@@ -52,12 +52,15 @@ export function Mark({ markKey, theme }: { markKey: MarkKey; theme: Theme }) {
 }
 
 const FACES = 3;
+/** The most the header's two lines grow with the system's text size, so both fit the bar. */
+export const HEADER_TEXT_SCALE = 1.2;
 
 /** The others who have the page open, where a mark would be: an initial each, then the words. */
 export function OthersHere({ people, theme }: { people: PagePeople; theme: Theme }) {
+  const unnamed = Array<null>(Math.min(people.more, FACES)).fill(null);
   return (
-    <View style={pageStyles.mark}>
-      {people.names.slice(0, FACES).map((name, index) => (
+    <View style={[pageStyles.mark, pageStyles.others]}>
+      {[...people.names, ...unnamed].slice(0, FACES).map((name, index) => (
         <View
           key={index}
           style={[pageStyles.face, { backgroundColor: theme.panel2, borderColor: theme.outline }]}
@@ -74,6 +77,7 @@ export function OthersHere({ people, theme }: { people: PagePeople; theme: Theme
       <Text
         style={[pageStyles.markText, pageStyles.here, { color: theme.muted }]}
         numberOfLines={1}
+        maxFontSizeMultiplier={HEADER_TEXT_SCALE}
       >
         {documentWords.othersHere(people.names, people.more)}
       </Text>
@@ -146,6 +150,7 @@ export const pageStyles = StyleSheet.create({
   name: { fontSize: 17, fontWeight: "600" },
   mark: { flexDirection: "row", alignItems: "center", gap: 4 },
   markText: { fontSize: 12, fontWeight: "500" },
+  others: { maxWidth: "100%" },
   here: { flexShrink: 1 },
   face: {
     width: 16,
@@ -164,6 +169,7 @@ export const pageStyles = StyleSheet.create({
     borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
     padding: 12,
+    gap: 8,
     elevation: 6,
     shadowColor: "#1c1b18",
     shadowOpacity: 0.14,

@@ -24,7 +24,7 @@ import {
 import { chatChannelCreate, chatMessageAppend, chatThreadCreate, sequenced } from "./testing";
 import { relayError } from "./errors";
 import { observeRelayWrites } from "./relayWriteChanges";
-import { type NamedFrameNativeHost } from "./namedLiveFrameHost.js";
+import type { NamedFrameNativeHost, NamedFrameRoomHost } from "./namedLiveFrameHost.js";
 import type { LiveObjectBinding } from "@dohc/live-session-contract/live-object-binding";
 
 it("refuses desktop cross-account, scope, Origin, cookie, and host changes", async () => {
@@ -557,9 +557,38 @@ describe("who has a page open", () => {
           revokedAtMs: 1000,
         }),
     ],
+    [
+      "their grant is lowered to Comment",
+      (f) =>
+        f.storage.retuneNamedShareGrant({
+          shareId: scope.shareId,
+          grantId: scope.grantId,
+          access: "comment",
+          changedAtMs: 1000,
+          guard() {},
+        }),
+    ],
     ["the relay closes", (f) => f.routes.close()],
   ])("drops someone the moment %s", async (_, end) => {
-    const f = await fixture();
+    // A room answers for its editors' access from up to a second ago. This one never looks again.
+    const rooms = {
+      join: (host: NamedFrameRoomHost) => ({ ...host, assertCurrent() {} }),
+    } as unknown as LiveRooms;
+    const f = await fixture(
+      limits,
+      false,
+      undefined,
+      false,
+      false,
+      undefined,
+      0,
+      0,
+      false,
+      undefined,
+      undefined,
+      undefined,
+      rooms,
+    );
     const browser = f.connect((await f.mint()).token);
     expect(await browser.status).toBe(101);
     await vi.waitFor(() => expect(f.routes.peopleOnPage(page)).toEqual([scope.userId]));

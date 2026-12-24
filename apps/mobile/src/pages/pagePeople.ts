@@ -85,7 +85,7 @@ export function usePagePeople(
         read: (signal) => readPagePeople(signIn.client, data.workspaceId, objectId, signal),
         show: (people) =>
           setShown(
-            people && people.names.length > 0 && signIn.isCurrent() && data.isOpen()
+            people && people.names.length + people.more > 0 && signIn.isCurrent() && data.isOpen()
               ? { data, objectId, people }
               : null,
           ),

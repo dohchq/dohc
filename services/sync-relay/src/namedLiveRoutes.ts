@@ -356,11 +356,16 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
     validationBuffers = admission.validationBuffers(limits.maxBufferedBytes);
   // Each connection's stop, under the account, sign-in, and workspace it was opened for.
   const connectionScopes = new Map<() => void, ConnectionScope>();
-  // The invited people's open sockets from a browser, whose page is on screen in it. A desktop's socket isn't here: its
-  // command line and agents open pages the same way, with nothing on screen.
+  // The invited people's open sockets from a browser, which holds one while a page is open in it. A desktop's socket
+  // isn't here: its command line and agents open pages the same way, with no page open.
   const openPages = new Map<
     () => void,
-    { userId: string; document: { workspaceId: string; objectId: string }; assertCurrent(): void }
+    {
+      userId: string;
+      document: { workspaceId: string; objectId: string };
+      /** Throws once their connection or their Edit access has ended. Reads both afresh. */
+      assertCurrent(): void;
+    }
   >();
   const shutdown = new AbortController();
   const accountSessions =
@@ -810,7 +815,7 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
     let timer = setTimeout(stop, limits.upgradeTimeoutMs);
     let sessionExpiry: ReturnType<typeof setTimeout> | undefined;
     let keepalive: ReturnType<typeof setInterval> | undefined;
-    let invited: { userId: string; document: LiveObjectBinding } | undefined;
+    let invited: Parameters<typeof openPages.set>[1] | undefined;
     let trackedDesktop: { readonly userId: string; readonly session: OwnerSession } | undefined;
     async function release() {
       if (opening || !done) return;
@@ -1336,7 +1341,15 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
         host = options.rooms ? options.rooms.join(captured) : captured;
         host.assertCurrent();
         if (context.kind === "named" && !desktop)
-          invited = { userId: context.userId, document: ticket.binding };
+          invited = {
+            userId: context.userId,
+            document: ticket.binding,
+            // Not the room's check, which may answer from up to a second ago.
+            assertCurrent() {
+              captured.assertCurrent();
+              if (!namedReaches(context, ticket.binding)) throw new Error("Edit access ended.");
+            },
+          };
         membership = options.membership?.join({
           ticket,
           invalidated: host.invalidated,
@@ -1512,8 +1525,8 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
           touch();
           session!.receive(bytes);
         });
-        if (invited)
-          openPages.set(stop, { ...invited, assertCurrent: host!.assertCurrent.bind(host) });
+        // The session can have ended the connection as it began.
+        if (invited && !done) openPages.set(stop, invited);
         touch();
         socket.resume();
       });

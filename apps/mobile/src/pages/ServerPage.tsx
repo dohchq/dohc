@@ -86,6 +86,7 @@ import { propertySave } from "./propertySave";
 import {
   explanationOf,
   labelOf,
+  HEADER_TEXT_SCALE,
   Mark,
   OthersHere,
   PageLoading,
@@ -406,7 +407,9 @@ function PageScreen(props: {
   const others = usePagePeople(
     signIn,
     data,
-    visible && liveState.phase === "open" && liveShown ? (liveState.objectId ?? null) : null,
+    visible && !deleted && liveState.phase === "open" && liveShown
+      ? (liveState.objectId ?? null)
+      : null,
   );
   const lifecycle = useFileLifecycle(currentWorkspace?.name ?? "");
   const readObjectId = state.value?.kind === "page" ? (state.value.objectId ?? null) : null;
@@ -1174,9 +1177,19 @@ function PageScreen(props: {
               labelOf(markKey),
               ...(others ? [documentWords.othersHere(others.names, others.more)] : []),
             ].join(", ")}
-            accessibilityValue={{ text: explanationOf(markKey) }}
+            accessibilityValue={{
+              text: [
+                ...(others ? [documentWords.allOthersHere(others.names, others.more)] : []),
+                explanationOf(markKey),
+              ].join(" "),
+            }}
           >
-            <Text style={[styles.name, { color: theme.ink }]} numberOfLines={1}>
+            <Text
+              style={[styles.name, { color: theme.ink }]}
+              numberOfLines={1}
+              // Two lines have to fit the bar. The explanation has the same words at full size.
+              maxFontSizeMultiplier={others ? HEADER_TEXT_SCALE : undefined}
+            >
               {name}
             </Text>
             {others ? (

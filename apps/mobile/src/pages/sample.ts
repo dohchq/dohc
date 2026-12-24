@@ -140,9 +140,9 @@ export const samplePageOps: SampleOps = (name, args) =>
           }
         : { status: "refused", reason: "live-document-without-lineage" };
 
-/** Who has the packing list open, one more person at each read, from Sam alone to a person with no name. */
+/** Who has the packing list open: one more person at each read, so a test can tell how often it was read. */
 export function createSamplePeople(): SampleOps {
-  const people = [{ name: "Sam" }, { name: "Maya" }, { name: null }];
+  const people = ["Sam", "Maya", null, "Lee", "Ana"].map((name) => ({ name }));
   let reads = 0;
   return (name, args) =>
     name === "pagePeople" && args.objectId === OBJECT_ID

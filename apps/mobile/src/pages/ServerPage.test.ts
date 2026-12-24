@@ -72,6 +72,7 @@ vi.mock("react-native-teleport", () => ({
   },
 }));
 vi.mock("expo-file-system", () => ({ File: class {} }));
+vi.mock("../conversation/useVisible", () => ({ useVisible: () => true }));
 vi.mock("expo-router", () => {
   const Pass = ({ children }: { children?: ReactNode }) => h("div", null, children);
   const Nothing = () => null;

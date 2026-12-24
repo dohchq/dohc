@@ -1,7 +1,16 @@
+// @vitest-environment jsdom
 import { documentWords } from "@dohc/interface-words/documents";
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { SignIn } from "../server/account";
 import { ServerError } from "../server/client";
-import { PAGE_PEOPLE_EVERY_MS, watchPagePeople, type PagePeople } from "./pagePeople";
+import {
+  PAGE_PEOPLE_EVERY_MS,
+  usePagePeople,
+  watchPagePeople,
+  type PagePeople,
+} from "./pagePeople";
 
 const sam: PagePeople = { names: ["Sam"], more: 0 };
 
@@ -70,4 +79,49 @@ it.each<[(string | null)[], number, string, string]>([
 ])("says who has it open: %j and %i more", (names, more, short, full) => {
   expect(documentWords.othersHere(names, more)).toBe(short);
   expect(documentWords.allOthersHere(names, more)).toBe(full);
+});
+
+describe("on a page", () => {
+  it("shows nobody in the render that covers the page, or changes its workspace, and drops a late answer", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const answers: ((people: PagePeople) => void)[] = [];
+    const send = vi.fn(() => new Promise<PagePeople>((resolve) => answers.push(resolve)));
+    const signIn = { client: { send }, isCurrent: () => true } as unknown as SignIn;
+    const home = { workspaceId: "home", isOpen: () => true };
+    const other = { workspaceId: "other", isOpen: () => true };
+    const drawn: (PagePeople | null)[] = [];
+    function Page(props: { data: typeof home; objectId: string | null }) {
+      drawn.push(usePagePeople(signIn, props.data, props.objectId));
+      return null;
+    }
+    const root = createRoot(document.createElement("div"));
+    const draw = (data: typeof home, objectId: string | null) =>
+      act(async () => root.render(createElement(Page, { data, objectId })));
+    const wait = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+    // Launch never reaches the canvas here, so reads start after its fallback.
+    await draw(home, "page");
+    expect(send).not.toHaveBeenCalled();
+    await wait(800);
+    await act(async () => answers.shift()!(sam));
+    expect(drawn.at(-1)).toEqual(sam);
+
+    drawn.length = 0;
+    await draw(home, null);
+    expect(drawn.every((people) => people === null)).toBe(true);
+    await wait(5 * PAGE_PEOPLE_EVERY_MS);
+    expect(send).toHaveBeenCalledTimes(1);
+
+    await draw(home, "page");
+    await wait(800);
+    drawn.length = 0;
+    await draw(other, "page");
+    await act(async () => answers.shift()!(sam));
+    expect(drawn.every((people) => people === null)).toBe(true);
+
+    await wait(800);
+    await act(async () => answers.shift()!({ names: [], more: 1 }));
+    expect(drawn.at(-1)).toEqual({ names: [], more: 1 });
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  });
 });

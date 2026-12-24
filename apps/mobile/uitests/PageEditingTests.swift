@@ -147,8 +147,8 @@ final class PageEditingTests: XCTestCase {
                    "A tap on the status bar should scroll the page back to the top")
   }
 
-  // Others who have the page open show under its title, read with it, and by name in its explanation. They go while the
-  // app is in the background, and are asked for again when it comes back.
+  // Others who have the page open show under its title and are read with it, everyone by name. Each read brings one more
+  // person, so three after 25 seconds in the background means the phone asked once on coming back and never meanwhile.
   @MainActor
   func testOthersWithThePageOpenShowUnderItsTitle() {
     let app = XCUIApplication()
@@ -162,14 +162,14 @@ final class PageEditingTests: XCTestCase {
     XCTAssertTrue(title("Sam and Maya have this open").waitForExistence(timeout: 20), "A second person should join")
     keep(app, "06-two-others")
     XCUIDevice.shared.press(.home)
-    XCTAssertTrue(app.wait(for: .runningBackground, timeout: 15))
+    Thread.sleep(forTimeInterval: 25)
     app.activate()
     let three = title("3 people have this open")
     XCTAssertTrue(three.waitForExistence(timeout: 20), "Coming back should ask again")
     keep(app, "06-three-others")
+    let value = three.value as? String ?? ""
+    XCTAssertTrue(value.hasPrefix("Sam, Maya and someone else have this open."), "The title should name everyone: \(value)")
     three.tap()
-    let everyone = app.staticTexts["Sam, Maya and someone else have this open."]
-    XCTAssertTrue(everyone.waitForExistence(timeout: 15), "The title's explanation should name everyone")
     keep(app, "06-everyone")
   }
 
