@@ -210,7 +210,8 @@ export function runPhoneFileChanges(
         by: by.some((author) => author !== null) ? by : [],
       };
     }),
-    more: before === null || found.skipped || listed.length < moments.length,
+    more: before === null || listed.length < moments.length,
+    clashed: found.clashed,
     ...(before && before.path !== now.path ? { renamedFrom: before.path } : {}),
     comparison: compare(context, workspaceId, before, now),
   });

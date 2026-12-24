@@ -10,6 +10,7 @@ const found = {
   since: { atMs: 1 },
   changes: [{ id: "2", atMs: 2, by: [{ kind: "you" }] }],
   more: false,
+  clashed: false,
   comparison: { kind: "text", before: "a", after: "b" },
 };
 

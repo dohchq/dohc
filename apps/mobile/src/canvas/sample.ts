@@ -177,6 +177,7 @@ function sampleFileChanges(objectId: unknown, nova: object) {
         { id: "1a", atMs: at(12), by: [nova] },
       ],
       more: false,
+      clashed: false,
       comparison: {
         kind: "text",
         before: "# Budget\n\nFlights are booked.\n\n- Hotel: 480\n- Food: 200\n- Trams: 30\n",
@@ -191,6 +192,7 @@ function sampleFileChanges(objectId: unknown, nova: object) {
         since: { atMs: at(0) },
         changes: [{ id: "2", atMs: at(42), by: [] }],
         more: false,
+        clashed: false,
         comparison: { kind: "too-large", limitBytes: 512 * 1024, actualBytes: 2_400_000 },
       }
     : { ok: false, refusal: "missing" };

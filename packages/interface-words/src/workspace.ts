@@ -262,12 +262,14 @@ export const changeWords = {
     return first?.name ? all : all.charAt(0).toUpperCase() + all.slice(1);
   },
   times: (count: number, first: string, last: string) =>
-    count === 1 ? last : `${count} changes, ${first === last ? last : `${first} to ${last}`}`,
+    count === 1 ? last : `${count} saves, ${first === last ? last : `${first} to ${last}`}`,
   comparedWith: (when: string) => `Compared with the version saved ${when}`,
   /** The view starts at one saved version, and never says that nothing changed before it. */
   olderInHistory:
     "Only saved changes after that version are here. History on your computer has the rest.",
   more: "There are more changes than this list shows.",
+  /** Two computers saved at once, or from different versions. The server keeps one, and which isn't recorded. */
+  clashed: "Some of these saves may have clashed, so the file may not have every change.",
   sinceUnknown:
     "Your server no longer has the version you last saw, so only the latest change is listed.",
   renamedFrom: (path: string) => `It was “${path}” before.`,

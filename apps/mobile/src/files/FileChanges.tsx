@@ -219,6 +219,7 @@ function Changes({ answer }: { answer: FileChangesAnswer }) {
           ) : answer.more ? (
             <Text style={muted}>{words.more}</Text>
           ) : null}
+          {answer.clashed ? <Text style={muted}>{words.clashed}</Text> : null}
           {answer.renamedFrom ? (
             <Text style={muted}>{words.renamedFrom(answer.renamedFrom)}</Text>
           ) : null}

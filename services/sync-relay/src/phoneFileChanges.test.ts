@@ -127,6 +127,7 @@ describe("what changed in a file since the phone last showed it", () => {
         { id: "two", atMs: 1001, by: [{ kind: "agent", name: "Scout", yours: true }] },
       ],
       more: false,
+      clashed: false,
       comparison: { kind: "text", before: "Pack\n", after: "Pack\nBook it\nPay\n" },
     });
     expect(await read("plan", "four")).toMatchObject({ changes: [], more: false });
@@ -145,6 +146,7 @@ describe("what changed in a file since the phone last showed it", () => {
         since: null,
         changes: [{ id: "two", atMs: 1001, by: [] }],
         more: true,
+        clashed: false,
         comparison: { kind: "not-kept" },
       });
     await write("sketch", "s1", sketch, { path: "docs/map.excalidraw" });
@@ -182,141 +184,141 @@ describe("what changed in a file since the phone last showed it", () => {
     });
   });
 
-  it("follows the saves the file took, not one that lost to another", async () => {
+  it("lists every save, and says when one may not have been taken", async () => {
     const { storage, read, write } = await fixture();
     const marked = (path: string, objectId: string) =>
       phoneFileChange(storage, { workspaceId: ws, userId: "ana", path, objectId }).currentChange
         ?.id;
+    const nova = { ...scout, agentId: "b", agentName: "Nova" };
     await write("tasks", "a", "A\n", { path: "docs/tasks.txt" });
-    await write("tasks", "b", "B\n");
+    await write("tasks", "b", "B\n", { authors: [scout] });
+    expect(await read("tasks", "a")).toMatchObject({ changes: [{ id: "b" }], clashed: false });
     // Saved from A on another computer, and refused: the file still holds B. It claims a size and kind of its own.
     await write("tasks", "c", "C\n", {
       from: "A\n",
+      authors: [nova],
       payload: { payloadAfterContentKind: "binary", payloadAfterByteLength: 9_000_000 },
     });
     expect(marked("docs/tasks.txt", "tasks")).toBe("b");
     expect(await read("tasks", "a")).toMatchObject({
+      changes: [
+        { id: "c", by: [{ name: "Nova" }] },
+        { id: "b", by: [{ name: "Scout" }] },
+      ],
+      more: false,
+      clashed: true,
+      comparison: { kind: "text", before: "A\n", after: "B\n" },
+    });
+    // The refused save is newer than the one the file holds, so nothing can be told from it.
+    expect(await read("tasks", "c")).toMatchObject({
+      since: null,
       changes: [{ id: "b" }],
       more: true,
-      comparison: { kind: "text", before: "A\n", after: "B\n" },
     });
     await write("tasks", "d", "D\n");
     expect(await read("tasks", "b")).toMatchObject({
       since: { atMs: 1001 },
-      changes: [{ id: "d" }],
-      more: true,
+      changes: [{ id: "d" }, { id: "c" }],
+      clashed: true,
       comparison: { kind: "text", before: "B\n", after: "D\n" },
     });
     // A refused rename doesn't take the file away, or give it another name.
     await write("tasks", "stale-move", "C\n", { from: "C\n", path: "docs/other.txt" });
     expect(marked("docs/tasks.txt", "tasks")).toBe("d");
     expect(await read("tasks", "d")).toMatchObject({
-      ok: true,
       path: "docs/tasks.txt",
-      changes: [],
+      changes: [{ id: "stale-move" }],
+      clashed: true,
     });
     // The owner's page takes a save made from an older text, which replaces the one before it.
     await write("plan", "one", "A\n");
     await write("plan", "two", "B\n");
     await write("plan", "three", "C\n", { from: "A\n" });
     expect(marked("docs/plan.md", "plan")).toBe("three");
-    expect(await read("plan", "two")).toMatchObject({
-      changes: [{ id: "three" }],
-      more: false,
-      comparison: { kind: "text", before: "B\n", after: "C\n" },
-    });
     expect(await read("plan", "one")).toMatchObject({
       changes: [{ id: "three" }, { id: "two" }],
-      more: false,
+      clashed: true,
       comparison: { kind: "text", before: "A\n", after: "C\n" },
     });
   });
 
-  it("credits the save the file took when two computers saved the same thing", async () => {
-    const { read, write } = await fixture();
-    const nova = { ...scout, agentId: "b", agentName: "Nova" };
-    await write("tasks", "a", "A\n", { path: "docs/tasks.txt" });
-    await write("tasks", "b", "B\n", { authors: [scout] });
-    await write("tasks", "same", "B\n", { from: "A\n", authors: [nova] });
-    // The refused save is newer than the one the file holds, so nothing can be told from it.
-    expect(await read("tasks", "same")).toMatchObject({ since: null, more: true });
-    await write("tasks", "d", "D\n");
-    expect(await read("tasks", "a")).toMatchObject({
-      changes: [{ id: "d" }, { id: "b", by: [{ name: "Scout" }] }],
-      more: true,
-    });
-    expect(await read("tasks", "b")).toMatchObject({ changes: [{ id: "d" }], more: true });
-    // Nor does a stale save of the text the file is about to hold.
-    await write("list", "z", "Z\n", { path: "docs/list.txt" });
-    await write("list", "a2", "A\n");
-    await write("list", "stale", "B\n", { from: "Z\n", authors: [nova] });
-    await write("list", "b2", "B\n", { authors: [scout] });
-    await write("list", "d2", "D\n");
-    expect(await read("list", "a2")).toMatchObject({
-      changes: [{ id: "d2" }, { id: "b2", by: [{ name: "Scout" }] }],
-      more: true,
-    });
-    // The same text again after another is a change of its own, and so is a save that changed nothing.
-    await write("tasks", "back", "B\n");
-    await write("tasks", "again", "B\n");
-    await write("tasks", "e", "E\n");
-    expect(await read("tasks", "d")).toMatchObject({
-      changes: [{ id: "e" }, { id: "again" }, { id: "back" }],
-      more: false,
-    });
-  });
-
-  it.each([
-    { kind: "page", path: "docs/any.md" },
-    { kind: "text file", path: "docs/any.txt" },
-  ])(
-    "never lists a save of a $kind that the file didn't take, whatever the order",
-    async ({ kind, path }) => {
-      const { h, storage } = await fixture();
-      // A fixed sequence, so a failure repeats.
-      let seed = 7;
-      const pick = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
-      const texts = ["A\n", "B\n", "C\n"];
-      for (const text of texts) await putBlob(h, "ana", ws, text);
-      const holds = (objectId: string) =>
+  it("never says that saves didn't clash when one was refused, whatever the order", async () => {
+    const { h, storage } = await fixture();
+    // A fixed sequence, so a failure repeats.
+    let seed = 11;
+    const pick = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+    const texts = ["A\n", "B\n", "C\n"];
+    for (const text of texts) await putBlob(h, "ana", ws, text);
+    /** What the relay holds at every path, which is what a save it takes changes. */
+    const state = () =>
+      JSON.stringify(
         storage.db
           .prepare(
-            `SELECT m.moment_id FROM sync_relay_current_files f JOIN sync_relay_object_moments m
-             ON m.workspace_id = f.workspace_id AND m.relay_seq = f.state_relay_seq
-             WHERE m.workspace_id = ? AND m.object_id = ?`,
+            "SELECT path, state_relay_seq FROM sync_relay_current_files WHERE workspace_id = ? ORDER BY path",
           )
-          .get(ws, objectId)?.moment_id;
-      for (let file = 0; file < 40; file += 1) {
-        const objectId = `any-${file}`;
-        const at = path.replace("any", objectId);
-        const took: string[] = [];
-        for (let n = 0; n < 9; n += 1) {
-          const momentId = `${objectId}-${n}`;
-          await appendLog(h, "ana", ws, [
-            moment(at, texts[pick(3)]!, {
-              objectId,
-              momentId,
-              ...(n > 0 && { beforeContent: texts[pick(3)]!, beforePath: at }),
-            }),
-          ]);
-          if (holds(objectId) === momentId) took.push(momentId);
-        }
-        // From every version the file really held, as the phone would have remembered it.
-        for (const [index, since] of took.entries()) {
-          const args = { objectId, since };
-          const answer = runPhoneFileChanges(storage, { workspaceId: ws, userId: "ana", args });
-          if (!answer.ok) throw new Error("The file is there.");
-          const listed = answer.changes.map(({ id }) => id).reverse();
-          const truth = took.slice(index + 1);
-          expect(truth, `${objectId} since ${since}`).toEqual(expect.arrayContaining(listed));
-          expect(listed.at(-1)).toBe(truth.at(-1));
-          // Only a page can take a save made from an older text, so only a page's list can be unsure.
-          if (kind === "text file") expect(listed).toEqual(truth);
-          if (listed.length < truth.length) expect(answer.more).toBe(true);
+          .all(ws),
+      );
+    let clean = 0;
+    let clashed = 0;
+    for (let round = 0; round < 80; round += 1) {
+      const end = round % 2 ? "md" : "txt";
+      const paths = [`docs/${round}-one.${end}`, `docs/${round}-two.${end}`];
+      const objects = [`x-${round}`, `y-${round}`];
+      const refused = new Set<string>();
+      const all = new Map<string, string[]>(objects.map((each) => [each, []]));
+      const last = new Map<string, { path: string; text: string }>();
+      for (let n = 0; n < 12; n += 1) {
+        const objectId = objects[round % 4 < 2 ? 0 : pick(2)]!;
+        const momentId = `${objectId}-${n}`;
+        // Mostly from what this file's last save left, as a computer that is up to date saves.
+        const from =
+          pick(4) > 0
+            ? last.get(objectId)
+            : pick(3) === 0
+              ? undefined
+              : { path: paths[pick(2)]!, text: texts[pick(3)]! };
+        const deletes = from !== undefined && pick(5) === 0;
+        const path = deletes || (from && pick(5) > 0) ? from!.path : paths[pick(2)]!;
+        const text = texts[pick(3)]!;
+        const before = state();
+        await appendLog(h, "ana", ws, [
+          moment(path, text, {
+            objectId,
+            momentId,
+            operation: deletes ? "delete" : from && from.path !== path ? "rename" : "write",
+            ...(from && { beforeContent: from.text, beforePath: from.path }),
+            ...(deletes && { afterContent: null, afterPath: null }),
+          }),
+        ]);
+        if (state() === before) refused.add(momentId);
+        all.get(objectId)!.push(momentId);
+        if (deletes) last.delete(objectId);
+        else last.set(objectId, { path, text });
+        for (const each of objects) {
+          const path = storage.objectCurrentPath(ws, each);
+          const now =
+            path &&
+            phoneFileChange(storage, { workspaceId: ws, userId: "ana", path, objectId: each })
+              .currentChange;
+          if (!now) continue;
+          // From every save the phone could have been told of.
+          for (const since of all.get(each)!.filter((id) => !refused.has(id))) {
+            const args = { objectId: each, since };
+            const answer = runPhoneFileChanges(storage, { workspaceId: ws, userId: "ana", args });
+            if (!answer.ok || answer.since === null) continue;
+            const ids = answer.changes.map(({ id }) => id);
+            const later = all.get(each)!.slice(all.get(each)!.indexOf(since) + 1);
+            expect(ids.toReversed(), `${each} since ${since}`).toEqual(later);
+            const lost = later.filter((id) => refused.has(id));
+            if (!answer.clashed) expect(lost, `${each} since ${since}`).toEqual([]);
+            if (answer.clashed) clashed += 1;
+            else if (later.length > 0) clean += 1;
+          }
         }
       }
-    },
-  );
+    }
+    expect(Math.min(clean, clashed)).toBeGreaterThan(20);
+  });
 
   it("gives the size of a version stored in parts, which has no text of its own to read", async () => {
     const { read, write, storage } = await fixture();
@@ -400,7 +402,7 @@ describe("what changed in a file since the phone last showed it", () => {
     const across = await read("key", "shown");
     expect(across).toMatchObject({
       more: true,
-      changes: [{ id: "again" }, { id: "later" }],
+      changes: [{ id: "again" }, { id: "back" }, { id: "later" }],
     });
     expect(JSON.stringify(across)).not.toMatch(/token|\.env/u);
   });

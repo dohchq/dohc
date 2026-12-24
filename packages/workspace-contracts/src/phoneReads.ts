@@ -346,8 +346,8 @@ export const PHONE_READS = {
     references: z.record(z.string().regex(/^[A-Za-z0-9_-]{43}$/), WorkDestination),
   }),
   /**
-   * What changed in one file, at `path` now, since the change the phone last showed, newest first. `more` says the
-   * list leaves some out. `since` is when the version it had then was saved, or null when the server can't tell which
+   * Every save of one file, at `path` now, since the change the phone last showed, newest first. `more` says the list
+   * leaves some out, and `clashed` that the file may not have taken every one of them. `since` is when the version it had then was saved, or null when the server can't tell which
    * that was, and then only the latest change is listed.
    */
   fileChanges: z.discriminatedUnion("ok", [
@@ -357,6 +357,7 @@ export const PHONE_READS = {
       since: z.nullable(z.object({ atMs: count })),
       changes: z.array(RecordedChange).max(PHONE_FILE_CHANGES_MAX),
       more: z.boolean(),
+      clashed: z.boolean(),
       /** The file's path then, when it was another one. */
       renamedFrom: z.optional(text()),
       comparison: FileComparison,

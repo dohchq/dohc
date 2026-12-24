@@ -822,9 +822,9 @@ on the phone. Everyone else gets the answer for a workspace that isn't there.
 - A file at a hidden path reads as missing. If it was at one before, neither that
   path nor the text it held there is sent, and the list says it leaves some out.
 - Authors follow the rules above, but everyone a change records is listed.
-- It lists the saves that led to what the file holds now, back to the change it
-  starts from. One that lost to another save, or came before the workspace was
-  last restored, isn't listed.
+- It lists every save since the change it starts from. The log doesn't record
+  which ones the relay refused, so the answer says when one may have been. A save
+  from before the workspace was last restored isn't listed.
 - Each text is at most 512 KiB, and the relay checks a version's size before it
   reads any of it. The answer isn't kept on the phone.
 
