@@ -24,7 +24,6 @@ test("nothing publishes unless every packaged sync check passed", () => {
     // A skipped or tolerated failure would let a release through.
     assert.equal(release.jobs[job].if, undefined);
     assert.equal(release.jobs[job]["continue-on-error"], undefined);
-    assert.equal(release.jobs[job].with.report, undefined);
   }
   const steps = publish.steps.map((step) => step.name);
   const compare = steps.indexOf("Compare with what the sync check tested");
@@ -41,25 +40,8 @@ test("nothing publishes unless every packaged sync check passed", () => {
   );
 });
 
-test("the 22-list report can warn, but can't pass for the required check or stop a release", async () => {
-  const report = release.jobs["packaged-sync-report"];
-  assert.equal(report.with.report, true);
-  assert.ok(!release.jobs.publish.needs.includes("packaged-sync-report"));
-  const { on, jobs } = load(await source("packaged-sync.yml"));
-  assert.equal(on.workflow_call.inputs.report.default, false);
-  // The nightly job reads the whole run's result, so a failed report must not turn the run red.
-  assert.equal(jobs.sync["continue-on-error"], "${{ inputs.report }}");
-  const step = (name) => jobs.sync.steps.find((candidate) => candidate.name === name);
-  assert.equal(
-    step("Sync the packaged app").env.RELEASE_SYNC_LISTS,
-    "${{ inputs.report && 22 || 4 }}",
-  );
-  assert.equal(step("Upload what was tested").if, "${{ !inputs.report }}");
-  assert.match(step("Warn that the report failed").run, /::warning /);
-});
-
 test("the packaged sync checks hold no secret, release environment or write access, and tolerate no failure", async () => {
-  for (const job of [...Object.keys(gates), "packaged-sync-report"])
+  for (const job of Object.keys(gates))
     for (const key of ["secrets", "environment", "permissions"])
       assert.equal(release.jobs[job][key], undefined);
   for (const file of Object.values(gates)) {
@@ -68,8 +50,7 @@ test("the packaged sync checks hold no secret, release environment or write acce
     assert.deepEqual(Object.keys(workflow.on), ["workflow_call"]);
     assert.deepEqual(workflow.permissions, { contents: "read" });
     assert.doesNotMatch(text, /secrets\.|^\s*environment:|: write/mu);
-    const tolerated = text.match(/continue-on-error.*/gu) ?? [];
-    assert.ok(tolerated.every((line) => line === "continue-on-error: ${{ inputs.report }}"));
+    assert.doesNotMatch(text, /continue-on-error/u);
     for (const job of Object.values(workflow.jobs)) {
       assert.equal(job.permissions, undefined);
       for (const step of job.steps ?? [])

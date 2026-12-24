@@ -24,6 +24,7 @@ import { openLinkExternally } from "../linkActivation";
 import { textHash } from "../textHash";
 import type { MenuItem } from "../ui/Menu";
 import { cleanStartPageUrl, normalizeBrowserUrl, safeBrowserTitle } from "./browserUrl";
+import { usePageLight } from "./AgentLight";
 import { clipBrowserToNote } from "./CanvasFooter";
 import { appendRoomDraft } from "./CanvasRoom";
 import { useSeenWidget } from "./seen";
@@ -208,6 +209,15 @@ function LiveBrowser(props: Props) {
   latest.current = props;
   const url = blank(nav?.url) ? launch.url : nav!.url;
   const ready = !!opened && "partition" in opened;
+  const control = nav?.crashed ? "none" : nav?.control;
+  usePageLight(placement.id, control === "agent");
+  // An agent takes control only to act on the page, and nothing else says that the page changed.
+  const widget = useSeenWidget();
+  const before = useRef(control);
+  useEffect(() => {
+    if (before.current === "agent" && control === "none") widget?.markUnseen();
+    before.current = control;
+  }, [widget, control]);
   const here = useRef({ url, title: nav?.title, launch: launch.url, dead: true });
   here.current = { url, title: nav?.title, launch: launch.url, dead: !ready || !!nav?.crashed };
   useEffect(() => {

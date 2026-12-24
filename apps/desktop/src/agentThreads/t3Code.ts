@@ -1166,6 +1166,7 @@ const CanvasMessages = z.object({
     pendingRequestCount: z.number(),
     waitingForInput: z.boolean().nullish(),
   }),
+  recentRuns: z.array(z.object({ status: z.string(), completedAt: time.nullable() })),
   items: z.array(
     z.object({
       itemId: z.string(),
@@ -1181,7 +1182,7 @@ export async function canvasConversation(
   threadId: string,
   signal?: AbortSignal,
 ) {
-  const { thread, items } = shaped(
+  const { thread, recentRuns, items } = shaped(
     CanvasMessages,
     await session.call(
       "t3_thread_read",
@@ -1190,7 +1191,8 @@ export async function canvasConversation(
         view: "messages",
         limit: 10,
         maxCharsPerItem: 3000,
-        runLimit: 1,
+        // A finished run can already have others waiting behind it.
+        runLimit: 10,
       },
       signal,
     ),
@@ -1211,7 +1213,10 @@ export async function canvasConversation(
         },
       ];
     });
-  return { thread, messages };
+  const finishedAtMs = recentRuns.flatMap((run) =>
+    run.status === "completed" && run.completedAt !== null ? [run.completedAt] : [],
+  );
+  return { thread, messages, finishedAtMs };
 }
 const ChildPage = z.object({
   threads: z.array(
@@ -1256,5 +1261,107 @@ export async function canvasChildren(
         waiting: t.waitingForInput === true || t.status === "waiting",
       })),
     more: page.nextCursor !== null,
+  };
+}
+
+const ActivityPage = z.object({
+  threads: z.array(
+    z.object({
+      threadId: z.string(),
+      parentThreadId: z.string().nullish(),
+      relationshipToParent: z.string().nullish(),
+      status: z.string(),
+      latestRunId: z.string().nullish(),
+      waitingForInput: z.boolean().nullish(),
+      updatedAt: time,
+    }),
+  ),
+  nextCursor: z.number().nullable(),
+});
+export interface T3CodeThreadActivity {
+  threadId: string;
+  // The thread this one is a subagent of, or null.
+  subagentOf: string | null;
+  status: string;
+  runId: string | null;
+  waiting: boolean;
+  updatedAtMs: number;
+}
+const AT_WORK = ["preparing", "starting", "running"];
+/** One page of what a project's threads are doing, newest activity first. No titles leave this call. */
+export async function listT3CodeThreadActivity(
+  session: T3CodeSession,
+  input: { projectId: string; atWork: boolean; cursor?: number },
+  signal?: AbortSignal,
+): Promise<{ threads: T3CodeThreadActivity[]; nextCursor: number | null }> {
+  const page = shaped(
+    ActivityPage,
+    await session.call(
+      "t3_thread_list",
+      {
+        projectId: input.projectId,
+        includeSubagents: true,
+        limit: input.atWork ? 100 : 25,
+        ...(input.atWork ? { statuses: AT_WORK } : {}),
+        ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
+      },
+      signal,
+    ),
+  );
+  return {
+    threads: page.threads.map((thread) => ({
+      threadId: thread.threadId,
+      subagentOf:
+        thread.relationshipToParent === "subagent" ? (thread.parentThreadId ?? null) : null,
+      status: thread.status,
+      runId: thread.latestRunId ?? null,
+      waiting: thread.waitingForInput === true,
+      updatedAtMs: thread.updatedAt,
+    })),
+    nextCursor: page.nextCursor,
+  };
+}
+
+const LookRead = z.object({
+  thread: z.object({
+    threadId: z.string(),
+    projectId: z.string(),
+    parentThreadId: z.string().nullish(),
+    relationshipToParent: z.string().nullish(),
+    status: z.string(),
+    waitingForInput: z.boolean().nullish(),
+  }),
+  recentRuns: z.array(z.object({ runId: z.string(), completedAt: time.nullable() })),
+});
+export interface T3CodeThreadLook extends Omit<T3CodeThreadActivity, "updatedAtMs"> {
+  projectId: string;
+  /** When its newest run ended, or null while that one is open. */
+  endedAtMs: number | null;
+}
+/** Where one thread belongs and how its newest run stands. Its messages are not asked for. */
+export async function lookAtT3CodeThread(
+  session: T3CodeSession,
+  threadId: string,
+  signal?: AbortSignal,
+): Promise<T3CodeThreadLook> {
+  const { thread, recentRuns } = shaped(
+    LookRead,
+    await session.call(
+      "t3_thread_read",
+      // The least T3 Code gives: one character of one message.
+      { threadId, view: "messages", limit: 1, maxCharsPerItem: 1, runLimit: 1 },
+      signal,
+    ),
+  );
+  if (thread.threadId !== threadId)
+    throw new T3CodeError("unexpected", "T3 Code returned another thread.");
+  return {
+    threadId,
+    projectId: thread.projectId,
+    subagentOf: thread.relationshipToParent === "subagent" ? (thread.parentThreadId ?? null) : null,
+    status: thread.status,
+    runId: recentRuns[0]?.runId ?? null,
+    waiting: thread.waitingForInput === true,
+    endedAtMs: recentRuns[0]?.completedAt ?? null,
   };
 }

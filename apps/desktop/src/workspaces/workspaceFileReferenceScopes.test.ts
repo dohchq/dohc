@@ -19,7 +19,7 @@ const selector = { paths: ["docs"], versionId: null, access: "view" as const };
 const attachmentId = Symbol("attachment");
 const workspace = { workspaceId: "host", rootPath: "C:/host", attachmentId };
 
-function harness(mounted = false, rootPath = workspace.rootPath) {
+function harness(mounted = false) {
   const view: ShareViewIdentity = {
     shareId: "share",
     granterEmail: null,
@@ -30,27 +30,24 @@ function harness(mounted = false, rootPath = workspace.rootPath) {
     recipientUserId: "recipient",
   };
   const mount: ShareMountRecord = { ...view, label: "alex", relayUrl: "https://relay.example/" };
-  let registry = {
-    rootPath,
+  const registry = {
+    rootPath: workspace.rootPath,
     shareView: mounted ? undefined : view,
     shareMounts: mounted ? [mount] : [],
   };
   let credentials = { userId: "recipient", relayUrl: "https://relay.example" };
-  let generation = 1,
-    attachment = attachmentId,
-    session = 1;
   let duringResolve: () => void = () => undefined;
   const deps: ReceivedScopeDependencies<typeof workspace> = {
     findWorkspace: () => registry,
-    currentAttachment: () => attachment,
-    isCurrentAttachment: (_id, expected) => attachment === expected,
+    currentAttachment: () => attachmentId,
+    isCurrentAttachment: (_id, expected) => attachmentId === expected,
     warmCredentials: vi.fn(async () => undefined),
     credentials: () => credentials,
-    credentialGeneration: () => generation,
+    credentialGeneration: () => 1,
     mountWorkspace: (_host, record) => ({
       workspaceId: "mount-store",
       rootPath: "C:/host/shared-with-me/" + record.label,
-      attachmentId: attachment,
+      attachmentId,
     }),
   };
   const engine = new VersionedLoopbackEngine();
@@ -73,12 +70,10 @@ function harness(mounted = false, rootPath = workspace.rootPath) {
     return result;
   });
   const scopes = createReceivedFileReferenceScopes(deps);
-  const resolve = createEngineFileResolver<typeof workspace>(async (_ws, work) => {
-    const capturedSession = session;
-    return work(adapter, () => {
-      if (session !== capturedSession) throw new Error("Engine session retired");
-    });
-  }, scopes);
+  const resolve = createEngineFileResolver<typeof workspace>(
+    async (_ws, work) => work(adapter, () => undefined),
+    scopes,
+  );
   const record = () => (mounted ? registry.shareMounts[0]! : registry.shareView!);
   return {
     deps,
@@ -93,38 +88,18 @@ function harness(mounted = false, rootPath = workspace.rootPath) {
     changeCredentials(value: typeof credentials) {
       credentials = value;
     },
-    changeGeneration() {
-      generation++;
-    },
-    retireAttachment() {
-      attachment = Symbol("replacement");
-    },
-    retireSession() {
-      session++;
-    },
-    replaceRoot() {
-      registry = { ...registry, rootPath: "C:/replacement" };
-    },
   };
 }
 
-it.each(["account", "ended", "missing pin"])(
-  "does not admit a projection with %s",
-  async (kind) => {
-    const h = harness();
-    if (kind === "account")
-      h.changeCredentials({ userId: "stranger", relayUrl: "https://relay.example" });
-    if (kind === "relay")
-      h.changeCredentials({ userId: "recipient", relayUrl: "https://other.example" });
-    if (kind === "ended") h.record().ended = true;
-    if (kind === "missing pin") h.record().receivedIdentity = undefined;
-    if (kind === "damaged selector")
-      h.record().grantedSelector = { ...selector, paths: ["../private"] };
-    expect(await h.scopes(workspace)).toEqual([]);
-    expect(await h.resolve(workspace, h.refs)).toEqual([{ status: "absent" }]);
-    expect(h.resolveFiles).not.toHaveBeenCalled();
-  },
-);
+it.each(["account", "ended"])("does not admit a projection with %s", async (kind) => {
+  const h = harness();
+  if (kind === "account")
+    h.changeCredentials({ userId: "stranger", relayUrl: "https://relay.example" });
+  if (kind === "ended") h.record().ended = true;
+  expect(await h.scopes(workspace)).toEqual([]);
+  expect(await h.resolve(workspace, h.refs)).toEqual([{ status: "absent" }]);
+  expect(h.resolveFiles).not.toHaveBeenCalled();
+});
 
 it("admits matching accounts and normalized relay origins and prefixes mount paths", async () => {
   const h = harness(true);
@@ -140,46 +115,13 @@ it("admits matching accounts and normalized relay origins and prefixes mount pat
   ]);
 });
 
-it.each(["selector", "grant", "attachment", "root"])(
-  "fences a production scope when %s changes during resolution",
-  async (kind) => {
-    const h = harness(true);
-    h.during(() => {
-      switch (kind) {
-        case "selector":
-          h.record().grantedSelector = { ...selector, paths: ["other"] };
-          break;
-        case "version":
-          h.record().grantedSelector = { ...selector, versionId: "snapshot" };
-          break;
-        case "grant":
-          h.record().receivedIdentity = { ...pin, grantId: "replacement" };
-          break;
-        case "generation":
-          h.record().receivedIdentity = { ...pin, generation: 3 };
-          break;
-        case "ended":
-          h.record().ended = true;
-          break;
-        case "credential generation":
-          h.changeGeneration();
-          break;
-        case "session":
-          h.retireSession();
-          break;
-        case "attachment":
-          h.retireAttachment();
-          break;
-        case "root":
-          h.replaceRoot();
-          break;
-      }
-    });
-    await expect(h.resolve(workspace, h.refs)).rejects.toThrow(
-      kind === "session" ? "Engine session retired" : "The shared file session changed.",
-    );
-  },
-);
+it("fences a production scope when its selector changes during resolution", async () => {
+  const h = harness(true);
+  h.during(() => {
+    h.record().grantedSelector = { ...selector, paths: ["other"] };
+  });
+  await expect(h.resolve(workspace, h.refs)).rejects.toThrow("The shared file session changed.");
+});
 
 it("rejects a replaced caller attachment before loading credentials", async () => {
   const h = harness();

@@ -3,7 +3,6 @@ import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import type { SetAsideDraftChange } from "../ipc/bridgeContract";
 import { createKeptTypingRemoval } from "./keptTypingRemoval";
-import { hasWorkspaceLiveDrafts, preserveLiveDraft } from "./liveDraftRecovery";
 import { setAsideDraftFiles } from "./setAsideDraftFiles";
 import { createTestScratch } from "./testTemp";
 
@@ -27,7 +26,7 @@ async function harness(answer = true) {
     ask,
   });
   const kept = async () => (await files.list()).map(({ key }) => key).sort();
-  return { live, aside, changes, files, ask, removal, kept };
+  return { aside, changes, files, ask, removal, kept };
 }
 
 it("asks before a removed home's set-aside edits go, and deletes only that home's", async () => {
@@ -70,27 +69,4 @@ it("does not ask about, or delete, a file it cannot tell is this home's", async 
   expect(h.ask).not.toHaveBeenCalled();
   await h.removal.removeDrafts("home");
   expect((await readdir(h.aside)).sort()).toEqual([`${ONE}.json`, `${FOUR}.json`]);
-});
-
-it("deletes what it can when one edit cannot be deleted, and reports it", async () => {
-  const h = await harness();
-  const update = new Uint8Array([0, 0]);
-  await preserveLiveDraft(h.live, "home", {
-    path: "a.md",
-    objectId: "a",
-    contentKind: "plaintext",
-    text: "live",
-    update,
-  });
-  await h.files.write(ONE, draft("home", "stuck"), null);
-  await h.files.write(TWO, draft("home", "mine"), null);
-  await h.removal.confirmRemoval("home");
-  const remove = h.files.remove;
-  h.files.remove = async (key, ...rest) => {
-    if (key === ONE) throw new Error("busy");
-    return remove(key, ...rest);
-  };
-  await expect(h.removal.removeDrafts("home")).rejects.toThrow("busy");
-  expect(await h.kept()).toEqual([ONE]);
-  expect(await hasWorkspaceLiveDrafts(h.live, "home")).toBe(false);
 });

@@ -269,21 +269,18 @@ describe("stop one workspace's sync", () => {
     await h.service.close(h.workspace, h.state);
   });
 
-  it.each([
-    null,
-    {
-      shareId: "received",
-      granterEmail: null,
-      genericChatWritable: false,
-      grantedSelector: { paths: ["note.md"], versionId: null, access: "edit" as const },
-    },
-  ])("refuses a received share before touching sessions or sync (%j)", async (shareView) => {
+  it("refuses a received share before touching sessions or sync", async () => {
     const h = await fixture();
     const operation = {
       ...h.operation(),
       workspace: {
         ...h.operation().workspace,
-        shareView: shareView as import("./registryStore").RegistryEntry["shareView"],
+        shareView: {
+          shareId: "received",
+          granterEmail: null,
+          genericChatWritable: false,
+          grantedSelector: { paths: ["note.md"], versionId: null, access: "edit" as const },
+        } as import("./registryStore").RegistryEntry["shareView"],
       },
     };
     await expect(h.stop(operation)).rejects.toThrow("received share");

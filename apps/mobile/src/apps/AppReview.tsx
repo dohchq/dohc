@@ -17,7 +17,6 @@ import { replacingReview } from "../home/homeModel";
 import { useTheme } from "../theme";
 import { pressFill, ripple, TOUCH } from "../touch";
 import { HoldRow, ScreenFailure, useHeld } from "../workspace/ListStates";
-import { haptics } from "../haptics";
 import { useProblemText } from "../workspace/useView";
 import type { AppRunner, WorkspaceApps } from "./appStore";
 import { reviewControls, reviewStatus } from "./reviewControls";
@@ -211,8 +210,8 @@ function Review({
   };
   const actRef = useRef(act);
   actRef.current = act;
-  const launch = (app: AppReview) => {
-    const opening = apps.open({ ...app, name }, leaving.signal);
+  const launch = (app: AppReview, approved = false) => {
+    const opening = apps.open({ ...app, name }, leaving.signal, approved);
     if (!leaving.signal.aborted && apps.isLive()) router.push("/app-run");
     return opening;
   };
@@ -227,15 +226,14 @@ function Review({
           failed = app.restorable ? appWords.restoreFailed : appWords.approveFailed;
           await apps.approve(app);
           approved = true;
-          if (here()) haptics.landed();
         }
         failed = appWords.openFailed;
         setRunning("open");
-        await launch(app);
+        await launch(app, true);
       },
     );
   };
-  const open = () => act("open", appWords.openFailed, launch, false);
+  const open = () => act("open", appWords.openFailed, (app) => launch(app), false);
   // This app's web process died while it ran: the runner's screen has left, and Try again opens it again. The runner
   // forgets it when its sign-in or workspace ends.
   const stopped = useSyncExternalStore(runner.subscribe, runner.stopped);

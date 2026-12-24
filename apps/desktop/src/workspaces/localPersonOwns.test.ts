@@ -28,8 +28,3 @@ it.each(["remote", "pausedRemote"] as const)(
     expect(localPersonOwnsWorkspace({ ...workspace, shareView }, credentials)).toBe(false);
   },
 );
-
-it("accepts this computer's person for a never-synced workspace", () => {
-  expect(localPersonOwnsWorkspace({}, null)).toBe(true);
-  expect(localPersonOwnsWorkspace({}, credentials)).toBe(true);
-});

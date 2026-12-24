@@ -116,7 +116,8 @@ export function accountFeedLogRows(
                   storage.largeFiles.stored(input.workspaceId, [
                     String(row.before_sha256),
                     String(row.blob_sha256),
-                  ]).size === 0,
+                  ]).size === 0 &&
+                  !storage.largeFiles.replaced(Number(row.relay_seq)),
               }
             : null,
       })),

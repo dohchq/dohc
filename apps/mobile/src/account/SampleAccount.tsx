@@ -18,7 +18,7 @@ import type { PageDrafts } from "../pages/pageDrafts";
 import { SharedText } from "../../modules/capture-shortcut";
 import { createSharedText } from "../home/sharedText";
 import { createScopedEnds } from "../pages/pageLive";
-import { createSampleRelay, samplePageOps } from "../pages/sample";
+import { createSamplePeople, createSampleRelay, samplePageOps } from "../pages/sample";
 import type { SignIn } from "../server/account";
 import { createCaptureQueue } from "../server/captureQueue";
 import { createKeptDatabase } from "../server/keptDatabase";
@@ -48,6 +48,7 @@ const inert = <T extends object>(name: string, fields: Partial<T> = {}): T =>
 const nothing = () => undefined;
 
 const data = createSampleWorkspace(demoMode);
+const people = demoMode === "page-people" ? createSamplePeople() : null;
 
 const canvasOps = demoMode === "canvas-changes" ? changingCanvasOps(Date.now) : sampleCanvasOps;
 
@@ -57,8 +58,12 @@ const signIn: SignIn = {
   email: "you@sample.dohc.invalid",
   client: createSampleClient(
     sampleScope.origin,
-    (name, args) => data.ops(name, args) ?? samplePageOps(name, args) ?? canvasOps(name, args),
-    createSampleRelay(sampleScope.workspaceId),
+    (name, args) =>
+      data.ops(name, args) ??
+      people?.(name, args) ??
+      samplePageOps(name, args) ??
+      canvasOps(name, args),
+    createSampleRelay(sampleScope.workspaceId, demoMode === "page-arrivals"),
   ),
   accountName: () => Promise.resolve(chatWords.you),
   isCurrent: () => true,
@@ -75,6 +80,7 @@ const status: AccountStatus = {
         name: "Lisbon trip",
         canOpen: true,
         showOnPhone: true,
+        photoCaptureAvailable: true,
       },
     ],
     problem: null,
@@ -117,6 +123,7 @@ const sampleStores = (
   workspaceList: null,
   cacheRows: inert("cache"),
   drafts: createDraftStore(),
+  tappedReplies: inert("replies typed in alerts"),
   unsentCaptures: createUnsentCaptures(),
   sketchDrafts: inert<SketchDrafts>("unsaved sketches", {
     read: () => Promise.resolve(null),
@@ -149,6 +156,7 @@ export function SampleAccount({ children }: { children: ReactNode }) {
   useEffect(() => {
     const account = { state: () => status.state, subscribe: () => nothing };
     const stops = [captureQueue.follow(account), sharedText.follow(account)];
+    captureQueue.workspaces([sampleScope.workspaceId], [sampleScope.workspaceId]);
     return () => stops.forEach((stop) => stop());
   }, [captureQueue, sharedText]);
   const { bottom } = useSafeAreaInsets();

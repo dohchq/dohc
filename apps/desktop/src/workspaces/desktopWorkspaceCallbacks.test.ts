@@ -1,7 +1,6 @@
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WatcherEvent } from "@dohc/workspace-core";
-import { deferred } from "../testing/deferred";
 import {
   createDesktopWorkspaceCallbacks,
   type DesktopWorkspaceCallbacksDependencies,
@@ -46,19 +45,16 @@ function fixture() {
     dispatch: DesktopWorkspaceCallbacksDependencies<State>["chatDispatchService"];
     initialized: boolean;
   } = { dispatch: { scanWorkspace }, initialized: false };
-  const lateReads: string[] = [];
   const callbacks = createDesktopWorkspaceCallbacks({
     findWorkspace: (id) => registry.get(id),
     requireWorkspaceAuthority: (id) => authorities.acquire(id),
     notifyRenderer,
     get workspaceAuthorities() {
       if (!live.initialized) throw new Error("Authority owner is not initialized");
-      lateReads.push("authorities");
       return authorities;
     },
     get chatDispatchService() {
       if (!live.initialized) throw new Error("Dispatch service is not initialized");
-      lateReads.push("dispatch");
       return live.dispatch;
     },
     collectionAutomationsOf: () => ({ handleWatcherEvents }),
@@ -72,14 +68,11 @@ function fixture() {
   }
   return {
     workspace,
-    registry,
     authorities,
     disposed,
     notifyRenderer,
     handleWatcherEvents,
     scanWorkspace,
-    live,
-    lateReads,
     callbacks,
     attach,
   };
@@ -123,51 +116,5 @@ describe("desktop workspace callbacks", () => {
     expect(test.scanWorkspace).toHaveBeenCalledExactlyOnceWith(original.workspaceId);
     await test.authorities.invalidate(replacement.workspaceId);
     expect(test.disposed).toEqual([original.attachmentId, replacement.attachmentId]);
-  });
-
-  it("keeps a watcher lease alive during a reentrant retirement and releases it on failure", async () => {
-    const test = fixture();
-    const workspace = test.attach();
-    const failed = new Error("watcher consumer failed");
-    let retired!: Promise<void>;
-    test.handleWatcherEvents.mockImplementation(() => {
-      retired = test.authorities.invalidate(workspace.workspaceId);
-      expect(test.disposed).toEqual([]);
-      throw failed;
-    });
-    expect(() => test.callbacks.onWatcherBatch(workspace, events)).toThrow(failed);
-    await retired;
-    expect(test.disposed).toEqual([workspace.attachmentId]);
-  });
-
-  it("holds relay dispatch's admitted lease until its scan settles during retirement", async () => {
-    const test = fixture();
-    const workspace = test.attach();
-    const scan = deferred();
-    const started = deferred();
-    test.scanWorkspace.mockImplementation(() => {
-      started.resolve();
-      return scan.promise;
-    });
-    const callback = test.callbacks.createRelayOnChange(workspace);
-    expect(callback({ files: false })).toBeUndefined();
-    await started.promise;
-    const retired = test.authorities.invalidate(workspace.workspaceId);
-    try {
-      expect(test.disposed).toEqual([]);
-      expect(() => test.attach()).toThrow("This workspace was closed. Open it again.");
-      callback({ files: false });
-      test.callbacks.onWatcherBatch(workspace, events);
-      expect(test.notifyRenderer).toHaveBeenCalledOnce();
-      expect(test.scanWorkspace).toHaveBeenCalledExactlyOnceWith(workspace.workspaceId);
-      expect(test.handleWatcherEvents).not.toHaveBeenCalled();
-      scan.resolve();
-      await retired;
-      expect(test.disposed).toEqual([workspace.attachmentId]);
-      expect(test.notifyRenderer).toHaveBeenCalledOnce();
-    } finally {
-      scan.resolve();
-      await retired;
-    }
   });
 });

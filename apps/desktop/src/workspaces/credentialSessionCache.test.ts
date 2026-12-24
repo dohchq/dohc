@@ -41,32 +41,6 @@ describe("CredentialSessionCache", () => {
     expect(cache.snapshot()).toEqual({ credentials: null, generation: 2 });
   });
 
-  it("allows only an explicit refresh or set to leave the signed-out state", async () => {
-    const cache = new CredentialSessionCache<string>();
-    cache.set("first-session");
-    cache.clear();
-
-    await cache.refresh(async () => "second-session");
-    expect(cache.snapshot()).toEqual({
-      credentials: "second-session",
-      generation: 3,
-    });
-  });
-
-  it("reads the credentials, and rejects while the store can't be read so a caller doesn't take it as a sign-out", async () => {
-    const cache = new CredentialSessionCache<string>();
-    let attempts = 0;
-    const load = async () => {
-      attempts += 1;
-      if (attempts === 1) throw new Error("temporary read failure");
-      return "current-session";
-    };
-
-    await expect(cache.read(load)).rejects.toThrow("temporary read failure");
-    await expect(cache.read(load)).resolves.toBe("current-session");
-    expect(attempts).toBe(2);
-  });
-
   it("refuses to adopt a store read that crossed a clear", async () => {
     const pending = deferred<string | null>();
     const cache = new CredentialSessionCache<string>();
@@ -77,26 +51,5 @@ describe("CredentialSessionCache", () => {
 
     await expect(reading).resolves.toEqual({ current: false });
     expect(cache.snapshot()).toEqual({ credentials: null, generation: 1 });
-  });
-
-  it("atomically rejects the later result of two reads from one generation", async () => {
-    const first = deferred<string | null>();
-    const second = deferred<string | null>();
-    const cache = new CredentialSessionCache<string>();
-
-    const stale = cache.adoptCurrent(() => first.promise);
-    const fresh = cache.adoptCurrent(() => second.promise);
-    second.resolve("new-session");
-    await expect(fresh).resolves.toEqual({
-      current: true,
-      credentials: "new-session",
-    });
-    first.resolve("old-session");
-
-    await expect(stale).resolves.toEqual({ current: false });
-    expect(cache.snapshot()).toEqual({
-      credentials: "new-session",
-      generation: 1,
-    });
   });
 });

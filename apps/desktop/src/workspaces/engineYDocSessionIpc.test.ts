@@ -181,8 +181,10 @@ function harness(session = providerSession(), options: TestHarnessOptions = {}) 
   };
   const onError = vi.fn();
   const onLiveEditsPaused = vi.fn();
+  const onAgentEditShown = vi.fn();
   const ipc = createEngineYDocSessionIpc({
     onLiveEditsPaused,
+    onAgentEditShown,
     localPersonId: () => person,
     sessionFor: () =>
       retired
@@ -216,6 +218,7 @@ function harness(session = providerSession(), options: TestHarnessOptions = {}) 
     capture,
     onError,
     onLiveEditsPaused,
+    onAgentEditShown,
     session,
     capturedOpen: () => capturedOpen,
     setGeneration: (next: number) => {
@@ -1051,6 +1054,23 @@ describe("engine Y.Doc IPC adapter", () => {
       expect(payload).toMatchObject({ sessionId: openPayload.sessionId, lineageGeneration: 1 });
       Y.applyUpdate(editor, payload.update);
       expect(documentMarkdown(Y.encodeStateAsUpdate(editor))).toBe("# Plan\n\nBefore.\n\nAfter.\n");
+      await h.ipc.shutdown();
+    });
+
+    it("says an agent's edit reached an open editor, and not a person's or an unopened page's", async () => {
+      const h = harness(editableSession());
+      await h.ipc.editDocument(append);
+      expect(h.onAgentEditShown).not.toHaveBeenCalled();
+
+      await h.ipc.open(new FakeSender(7), openPayload);
+      await h.ipc.editDocument({
+        ...edit({ replacement: "Mine." }),
+        origin: { ...agentOrigin, attribution: { ...agentOrigin.attribution, actorKind: "human" } },
+      });
+      expect(h.onAgentEditShown).not.toHaveBeenCalled();
+
+      await h.ipc.editDocument(edit({ replacement: "Agent's." }));
+      expect(h.onAgentEditShown.mock.calls).toEqual([["workspace-1", "notes/a.md"]]);
       await h.ipc.shutdown();
     });
 

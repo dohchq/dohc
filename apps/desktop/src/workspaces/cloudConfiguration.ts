@@ -1,4 +1,4 @@
-const MAX_CLOUD_ORIGIN_LENGTH = 2048;
+export const MAX_CLOUD_ORIGIN_LENGTH = 2048;
 
 export const DRIVE_SERVER_ORIGIN = "https://drive.dohc.computer";
 

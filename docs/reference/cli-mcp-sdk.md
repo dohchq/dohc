@@ -200,7 +200,7 @@ Returns `{ ok, app, checks: { name, ok, message?, path? }[] }`. `ok` is true whe
 
 ### `dohc_publish_app`
 
-Verify, approve, launch, and publish a local app, a folder with app.publish.json or only an index.html, as its owner on this computer. verifyFrontend takes exactly one of appRoot or publicationId, then compiles and runs the app in dohc's offline sandbox against an empty ephemeral Collection without changing live data; run it before you approve or hand over an app. Local: prepareLocal, approve, then launchLocal, for an app that stays within its active approval or a new one that uses no data. A person approves any other access in dohc under App access; approve refuses it here, so say what is waiting and stop. Share link: deploy with a stable operationId verifies and publishes in one call, or returns deployReview for the owner to confirm by repeating the call with approvalId and candidateDigest; rollback restores the link's previous version. For a named canvas recipient, list with canvasGrantId, then prepare with shareId, grantId, appRoot and canvas {reference, generation, expectedCurrentPublicationId}. Use null for a first inclusion. Approve only the build the owner chose. Use withdraw to remove it. These need a workspace that syncs with a server (see dohc_workspace_status). A link URL is a bearer credential: keep its secret yourself, never send it to dohc, and append the returned appQuery before the URL's fragment. On a canvas shared with you by name, use dohc_publish_app for private Personal apps (verifyFrontend with personal: true); copies opened from a share link don't build them. dohc://guides/apps lists every action, staging with Collection changes, and Personal apps.
+Verify, approve, launch, and publish a local app, a folder with app.publish.json or only an index.html, as its owner on this computer. verifyFrontend takes exactly one of appRoot or publicationId, then compiles and runs the app in dohc's offline sandbox against an empty ephemeral Collection without changing live data; run it before you approve or hand over an app. Local: prepareLocal, approve, then launchLocal, for an app that stays within its active approval or a new one that uses no data. A person approves any other access in dohc under App access; approve refuses it here, so say what is waiting and stop. Share link: deploy with a stable operationId verifies and publishes in one call, or returns deployReview for the owner to confirm by repeating the call with approvalId and candidateDigest; rollback restores the link's previous version. Neither gives people more than the live version does: a person shares a first app that uses data, or wider access, in dohc. For a named canvas recipient, list with canvasGrantId, then prepare with shareId, grantId, appRoot and canvas {reference, generation, expectedCurrentPublicationId}. Use null for a first inclusion. Approve only the build the owner chose. Use withdraw to remove it. These need a workspace that syncs with a server (see dohc_workspace_status). A link URL is a bearer credential: keep its secret yourself, never send it to dohc, and append the returned appQuery before the URL's fragment. On a canvas shared with you by name, use dohc_publish_app for private Personal apps (verifyFrontend with personal: true); copies opened from a share link don't build them. dohc://guides/apps lists every action, staging with Collection changes, and Personal apps.
 
 - `request`: `{ action: "verifyFrontend", workspaceId?: string, appRoot?: string, publicationId?: SHA-256 hex, versionId?: string, expectStartupBackend?: ({ op?: "backend.invoke" | "backend.attempt" | "backend.upload" | "backend.file" | "backend.external" | "collection.list" | "collection.create" | "host.copy" | "host.print" | "host.notice" | "host.crashed" | "host.openCollection" | "host.workSummary" | "host.openAccess" | "host.askAgent" | "host.openFile" | "host.appUser" | "host.signIn" | "host.signOut" | "unknown", operation?: string, status?: integer, refusalCode?: string })[], steps?: ({ kind: "waitFor", selector: string, textIncludes?: string } | { kind: "fill", selector: string, value: string } | { kind: "click", selector: string, expectBackend?: { op?: "backend.invoke" | "backend.attempt" | "backend.upload" | "backend.file" | "backend.external" | "collection.list" | "collection.create" | "host.copy" | "host.print" | "host.notice" | "host.crashed" | "host.openCollection" | "host.workSummary" | "host.openAccess" | "host.askAgent" | "host.openFile" | "host.appUser" | "host.signIn" | "host.signOut" | "unknown", operation?: string, status?: integer, refusalCode?: string } })[], timeoutMs?: integer, seed?: ({ kind: "invoke", dataset?: string, operation: string, input?: any JSON } | { kind: "record", fields: { [key: string]: any JSON } })[], exampleData?: boolean, personal?: true } | { action: "createLink", workspaceId?: string, appRoot: string, paths?: string[], access?: "view" | "comment" | "edit", operationId: UUID, agentLabel?: string } | { action: "personalFolder", workspaceId?: string, open?: boolean } | { action: "offer", workspaceId?: string, appRoot: string, operationId: UUID } | { action: "listLocal", workspaceId?: string, appRoot: string, versionId?: string } | { action: "checkLocal", workspaceId?: string, appRoot: string, versionId?: string, sourceIfApproved?: boolean } | { action: "prepareLocal", workspaceId?: string, appRoot: string, versionId?: string } | { action: "stage", workspaceId?: string, appRoot: string, migrations?: { [key: string]: string }, agentLabel?: string } | { action: "listStaged", workspaceId?: string, appRoot?: string } | { action: "approveStaged", workspaceId?: string, stageId: UUID, reviewDigest: SHA-256 hex, approvalRevision?: integer, agentLabel?: string } | { action: "discardStaged", workspaceId?: string, stageId: UUID } | { action: "updateIsland", workspaceId?: string, check?: boolean } | { action: "launchLocal", workspaceId?: string, publicationId: SHA-256 hex } | { action: "list", workspaceId?: string, canvasGrantId?: string, appRoot?: string, cursor?: SHA-256 hex } | { action: "prepare", workspaceId?: string, appRoot: string, canvas?: { reference: string, generation: integer, expectedCurrentPublicationId: SHA-256 hex | null }, shareId: string, grantId: string } | { action: "approve", workspaceId?: string, approvalId: UUID, candidateDigest: SHA-256 hex, agentLabel?: string, linkReads?: ({ operationId: UUID, fieldIds: UUID[] })[] } | { action: "deploy", workspaceId?: string, appRoot: string, operationId: UUID, shareId?: string, grantId?: string, approvalId?: UUID, candidateDigest?: SHA-256 hex, expectedCurrentPublicationId?: SHA-256 hex, agentLabel?: string, linkReads?: ({ operationId: UUID, fieldIds: UUID[] })[] } | { action: "rollback", workspaceId?: string, appRoot: string, publicationId?: SHA-256 hex, shareId?: string, grantId?: string, approvalId?: UUID, candidateDigest?: SHA-256 hex, expectedCurrentPublicationId?: SHA-256 hex, agentLabel?: string } | { action: "cancel", workspaceId?: string, approvalId: UUID } | { action: "withdraw", workspaceId?: string, publicationId: SHA-256 hex, expectedAuthorityRevision: integer } | { action: "revokeCollection", workspaceId?: string, publicationId: SHA-256 hex, expectedAuthorityRevision: integer } | { action: "reviewReactivation", workspaceId?: string, publicationId: SHA-256 hex } | { action: "users", workspaceId?: string, shareId: string, afterAppUserId?: UUID, limit?: integer } | { action: "removeUser", workspaceId?: string, shareId: string, appUserId: UUID }`. Required.
 
@@ -1757,6 +1757,101 @@ Run dohc ended-copy preview first. The files stay in their folder. The copy's Hi
 
 With `--json`, prints `{ schemaVersion, ok: true, name, folder, warning? }` or `{ schemaVersion, ok: false, code, reason }`.
 
+### `dohc copy`
+
+Work on a private copy of a workspace, then ask a person to merge it.
+
+A copy is a folder with the workspace's files. The workspace changes only when a person approves a merge in dohc. In a copy's folder you can leave its name out. For code in git, use a git worktree instead. For you and agents you run only.
+
+#### `dohc copy create`
+
+```sh
+dohc copy create <name> [options]
+```
+
+Copy this workspace's files and records into a folder of their own.
+
+Run it in the workspace's folder. It prints the new folder. Work there with any tool. Each Collection's records come as a SQLite database, and dohc-dev runs an app in the copy on them. No merge takes them back. Files attached to records, chats, canvas layouts, automations, access rules, secrets and files dohc doesn't track stay in the workspace. The answer lists the files and records the copy leaves out.
+
+- `--empty`: Leave the records out, so Collections start empty in the copy.
+
+With `--json`, prints `{ schemaVersion, ok: true, name, workspace, folder, files, leftOut, leftOutTotal, records: { name, file, savedAtMs }[], recordsLeftOut: { name, reason }[] }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
+
+#### `dohc copy list`
+
+```sh
+dohc copy list [options]
+```
+
+List the private copies on this computer.
+
+With `--json`, prints `{ schemaVersion, ok: true, copies: { name, workspace, folder, createdAtMs, state, mergeStopped }[] }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
+
+#### `dohc copy update`
+
+```sh
+dohc copy update [name] [options]
+```
+
+Bring the workspace's changes and today's records into the copy.
+
+Changes to different lines combine. Where both sides changed the same lines, the copy keeps its file and dohc lists a conflict. Settle it with dohc copy resolve. The workspace's records replace the copy's. Where the answer says they didn't come, the copy keeps the ones it had. A copy made with --empty stays without them.
+
+With `--json`, prints `{ schemaVersion, ok: true, name, updated, conflicts, notUpdated, records: { name, file, savedAtMs }[], recordsLeftOut: { name, reason }[] }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
+
+#### `dohc copy review`
+
+```sh
+dohc copy review [name] [options]
+```
+
+List what the copy changed since its last update.
+
+It changes nothing. Compare the two folders it names to see each change.
+
+With `--json`, prints `{ schemaVersion, ok: true, name, workspace, folder, workspaceFolder, changes: { path, change, from?, edited?: true }[], changesTotal, conflicts, notMerged, mergeStopped }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
+
+#### `dohc copy resolve`
+
+```sh
+dohc copy resolve <path> [options]
+```
+
+Settle a file the workspace and the copy both changed.
+
+To combine both, edit the file in the copy's folder first. Then use --keep copy. Give the path as dohc copy update lists it.
+
+- `--keep <copy|workspace>`: Keep the copy's file as it is now, or take the workspace's. Required.
+- `--copy <name>`: The copy, when you aren't in its folder.
+
+With `--json`, prints `{ schemaVersion, ok: true, name, path, conflicts }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
+
+#### `dohc copy merge`
+
+```sh
+dohc copy merge [name] [options]
+```
+
+Ask to merge the copy's changes into the workspace.
+
+It updates the copy, then dohc asks the person at this computer. No command can answer for them. If you stop this command, the question stays open. If a file changes after they approve, dohc merges nothing, or stops at that file if it had already started. Merge again to review what's left. To undo a merged file, restore it from History.
+
+With `--json`, prints `{ schemaVersion, ok: true, name, workspace, changes: { path, change, from?, edited?: true }[], changesTotal, notMerged }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
+
+#### `dohc copy finish`
+
+```sh
+dohc copy finish [name] [options]
+```
+
+Move a copy's folder to the trash.
+
+It refuses while the copy has work the workspace doesn't have, even files a merge leaves behind, and lists it. Run it from another folder. The files stay in the trash until you empty it.
+
+- `--discard`: Finish it even if the workspace lacks some changes.
+
+With `--json`, prints `{ schemaVersion, ok: true, name, folder, trashed }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
+
 ### `dohc update`
 
 Check for, download, and restart into a dohc update.
@@ -2755,8 +2850,9 @@ Reads from the Collection's authority: when place.kind is server, headRevision i
 - `expectedDatasetId`: `UUID`
 - `beforeRevision`: `integer`
 - `limit`: `integer`
+- `tables`: `boolean`
 
-Returns `{ kind: "history", datasetId, name?, lineage?, olderRecordedAtMs?, archived?, headRevision, entries: { revision, operation, callerReference, recordedAtMs, approvedRevisionHash, changesetBytes, attachmentCount, undo?, automation?, approvalAgent?, actor?, by?, schema? }[], nextBeforeRevision, place?: { kind: "here" } | { kind: "server", host } }`.
+Returns `{ kind: "history", datasetId, name?, lineage?, olderRecordedAtMs?, archived?, headRevision, entries: { revision, operation, callerReference, recordedAtMs, approvedRevisionHash, changesetBytes, attachmentCount, tableIds?, undo?, automation?, approvalAgent?, actor?, by?, schema? }[], nextBeforeRevision, place?: { kind: "here" } | { kind: "server", host } }`.
 
 #### `dohc dataset historyRevision`
 
@@ -3443,7 +3539,7 @@ Returns `{ kind: "listed", publications: ({ operatorTakedown?, approvalProvenanc
 
 Prepare an app for a link or a canvas recipient.
 
-For a link, shareId and grantId come from createLink. Review the result, then approve. For one canvas recipient, use their shareId and grantId. Pass canvas with the app widget reference, generation from list and expectedCurrentPublicationId (null to include, current ID to update). Review canvasPrepared and approve the exact build. Only previously shared list actions run. Source access stays separate. Use withdraw to remove it.
+For a link, shareId and grantId come from createLink. Review the result, then approve. Outside dohc's window, people get only what the version they have now may use. A first version that uses data, one that asks for more, or a link whose app was unpublished waits for a person, who chooses Publish app in the app’s widget menu. Say what is waiting, then stop. For one canvas recipient, use their shareId and grantId. Pass canvas with the app widget reference, generation from list and expectedCurrentPublicationId (null to include, current ID to update). Review canvasPrepared and approve the exact build. Only previously shared list actions run. Source access stays separate. Use withdraw to remove it.
 
 - `workspaceId`: `string`. Required.
 - `appRoot`: `string`. Required.
@@ -3471,7 +3567,7 @@ Returns `{ kind: "published", publicationId, authorityRevision, local?: true, ap
 
 Verify an app and publish it on its share link in one step.
 
-Runs verifyFrontend, then prepares the app. An update with the same access and no likely secrets publishes at once and returns appQuery. An unchanged app returns unchanged true. Otherwise returns deployReview with its reason: firstPublish, capabilitiesChanged, likelySecrets, or collectionAuthorityChanged. Show the review to the owner. On their yes, call deploy again with the same operationId, the approvalId, and the candidateDigest. A first publication creates the link only after that yes. Reuse operationId on a retry so it returns the same link. appUrl is a bearer credential, returned only when deploy creates the link. Pass shareId and grantId when the app is live on more than one link. Pass expectedCurrentPublicationId from list to refuse if someone else updated the app first. linkReads defaults to the live version's. needsSync means the workspace doesn't sync with a server. An app that calls outside services with a workspace secret is shared only from the dohc window. agentLabel is an optional label supplied by the agent. With --as-agent, and always through MCP, agentLabel is recorded as agent-declared. Without it, no agent identity is recorded. Automation runs cannot approve or publish.
+Runs verifyFrontend, then prepares the app. An update with the same access and no likely secrets publishes at once and returns appQuery. An unchanged app returns unchanged true. Otherwise returns deployReview with its reason: firstPublish, capabilitiesChanged (it uses less or its lists changed), or likelySecrets. Show the review to the owner. On their yes, call deploy again with the same operationId, the approvalId, and the candidateDigest. Outside dohc's window, people get only what the version they have now may use. A first version that uses data, one that asks for more, or a link whose app was unpublished waits for a person, who chooses Publish app in the app’s widget menu. Say what is waiting, then stop. A first publication creates the link only after that yes. Reuse operationId on a retry so it returns the same link. appUrl is a bearer credential, returned only when deploy creates the link. Pass shareId and grantId when the app is live on more than one link. Pass expectedCurrentPublicationId from list to refuse if someone else updated the app first. linkReads defaults to the live version's. needsSync means the workspace doesn't sync with a server. An app that calls outside services with a workspace secret is shared only from the dohc window. agentLabel is an optional label supplied by the agent. With --as-agent, and always through MCP, agentLabel is recorded as agent-declared. Without it, no agent identity is recorded. Automation runs cannot approve or publish.
 
 - `workspaceId`: `string`. Required.
 - `appRoot`: `string`. Required.
@@ -3490,7 +3586,7 @@ Returns `{ kind: "deployed", first, unchanged?: true, publicationId, authorityRe
 
 Put an app link's previous version back live.
 
-Defaults to the newest version the live one replaced, skipping versions the server operator disabled. Pass publicationId from list to choose another. Always returns deployReview for owner confirmation, because the stored bundle was never scanned for likely secrets on this computer. Confirm it with rollback, the approvalId, and the candidateDigest. Unavailable to Room agents. Refused while the server operator holds your app publishing, and when another device or agent changed the live version first. agentLabel is an optional label supplied by the agent. With --as-agent, and always through MCP, agentLabel is recorded as agent-declared. Without it, no agent identity is recorded. Automation runs cannot approve or publish.
+Defaults to the newest version the live one replaced, skipping versions the server operator disabled. Pass publicationId from list to choose another. Always returns deployReview for owner confirmation, because the stored bundle was never scanned for likely secrets on this computer. Confirm it with rollback, the approvalId, and the candidateDigest. Unavailable to Room agents. An earlier version that uses more than the live one waits for a person, who publishes it from the app’s widget menu in dohc. Refused while the server operator holds your app publishing, and when another device or agent changed the live version first. agentLabel is an optional label supplied by the agent. With --as-agent, and always through MCP, agentLabel is recorded as agent-declared. Without it, no agent identity is recorded. Automation runs cannot approve or publish.
 
 - `workspaceId`: `string`. Required.
 - `appRoot`: `string`. Required.

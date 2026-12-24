@@ -7,6 +7,7 @@ import { ENDED_COPY_WRITE_DECLARATIONS } from "./endedCopyWriteDeclarations";
 import { INBOX_WRITE_DECLARATIONS } from "./inboxWriteDeclarations";
 import { LIVE_NOTE_WRITE_DECLARATIONS } from "./liveNoteWriteDeclarations";
 import { ENVELOPE_FIELDS } from "./operationDeclaration";
+import { PRIVATE_COPY_WRITE_DECLARATIONS } from "./privateCopyWriteDeclarations";
 import { PROTECTED_COPY_WRITE_DECLARATIONS } from "./protectedCopyWriteDeclarations";
 import { STOPPED_RUN_WRITE_DECLARATIONS } from "./stoppedRunWriteDeclarations";
 import { UPDATE_WRITE_DECLARATIONS } from "./updateWriteDeclarations";
@@ -26,6 +27,7 @@ export const WRITE_DECLARATION_FAMILIES = {
   agentSetup: AGENT_SETUP_WRITE_DECLARATIONS,
   update: UPDATE_WRITE_DECLARATIONS,
   endedCopy: ENDED_COPY_WRITE_DECLARATIONS,
+  privateCopy: PRIVATE_COPY_WRITE_DECLARATIONS,
   automationChange: AUTOMATION_CHANGE_WRITE_DECLARATIONS,
 } as const;
 

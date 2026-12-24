@@ -4,6 +4,8 @@ import {
   answerT3CodeQuestion,
   canvasConversation,
   canvasChildren,
+  listT3CodeThreadActivity,
+  lookAtT3CodeThread,
   listT3CodeModels,
   listT3CodeProjects,
   listT3CodeThreads,
@@ -27,6 +29,15 @@ import {
   type T3CodeThreadState,
 } from "./t3Code";
 import { T3CodeSignInNotKept, type T3CodeSignInStore } from "./t3CodeSignInStore";
+
+// What these say is about one thread, run or question, and not about the session.
+const ABOUT_ONE_THREAD: readonly string[] = [
+  "thread-gone",
+  "run-gone",
+  "needs-more-access",
+  "question-answered",
+  "question-closed",
+];
 
 // dohc's one connection to T3 Code on this computer: the kept sign-in, and a
 // session opened with it when a call needs one. A session ends on T3 Code's
@@ -67,6 +78,11 @@ export interface T3CodeConnection extends AgentThreadTool {
     parent: string,
     signal?: AbortSignal,
   ): ReturnType<typeof canvasChildren>;
+  activity(
+    input: Parameters<typeof listT3CodeThreadActivity>[1],
+    signal?: AbortSignal,
+  ): ReturnType<typeof listT3CodeThreadActivity>;
+  look(threadId: string, signal?: AbortSignal): ReturnType<typeof lookAtT3CodeThread>;
   startThread(input: Parameters<typeof startT3CodeThread>[1]): Promise<{ id: string }>;
   thread(threadId: string, signal?: AbortSignal): Promise<T3CodeThreadState>;
   /** Where one run of a thread stands, asked by its id. */
@@ -145,7 +161,9 @@ export function createT3CodeConnection(dependencies: {
     try {
       return await call(await current);
     } catch (error) {
-      if (opening === current) drop();
+      // Other calls may be using the session, so it ends only when it may be at fault.
+      const fine = error instanceof T3CodeError && ABOUT_ONE_THREAD.includes(error.problem);
+      if (opening === current && !fine) drop();
       // T3 Code no longer takes this sign-in, so dohc keeps it no longer.
       if (error instanceof T3CodeError && error.problem === "not-allowed" && made === changes)
         await change(() => store.clear());
@@ -199,6 +217,8 @@ export function createT3CodeConnection(dependencies: {
     conversation: (id, signal) => use((session) => canvasConversation(session, id, signal)),
     children: (projectId, parent, signal) =>
       use((session) => canvasChildren(session, projectId, parent, signal)),
+    activity: (input, signal) => use((session) => listT3CodeThreadActivity(session, input, signal)),
+    look: (threadId, signal) => use((session) => lookAtT3CodeThread(session, threadId, signal)),
     startThread: (input) => use((session) => startT3CodeThread(session, input)),
     thread: (threadId, signal) => use((session) => readT3CodeThread(session, threadId, signal)),
     run: (threadId, runId, signal) =>

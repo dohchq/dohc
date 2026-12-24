@@ -147,6 +147,64 @@ final class PageEditingTests: XCTestCase {
                    "A tap on the status bar should scroll the page back to the top")
   }
 
+  // Others who have the page open show under its title and are read with it, everyone by name. Each read brings one more
+  // person, so three after 25 seconds in the background means the phone asked once on coming back and never meanwhile.
+  @MainActor
+  func testOthersWithThePageOpenShowUnderItsTitle() {
+    let app = XCUIApplication()
+    app.launchArguments += ["-dohcTestRoute", "page", "-dohcDemo", "page-people"]
+    app.launch()
+    func title(_ words: String) -> XCUIElement {
+      app.buttons.matching(NSPredicate(format: "label == %@", "packing-list.md, Saved, \(words)")).firstMatch
+    }
+    XCTAssertTrue(title("Sam has this open").waitForExistence(timeout: 45), "One person should show under the title")
+    keep(app, "06-one-other")
+    XCTAssertTrue(title("Sam and Maya have this open").waitForExistence(timeout: 20), "A second person should join")
+    keep(app, "06-two-others")
+    XCUIDevice.shared.press(.home)
+    Thread.sleep(forTimeInterval: 25)
+    app.activate()
+    let three = title("3 people have this open")
+    XCTAssertTrue(three.waitForExistence(timeout: 20), "Coming back should ask again")
+    keep(app, "06-three-others")
+    let value = three.value as? String ?? ""
+    XCTAssertTrue(value.hasPrefix("Sam, Maya and someone else have this open."), "The title should name everyone: \(value)")
+    three.tap()
+    keep(app, "06-everyone")
+  }
+
+  // An edit made elsewhere comes in while the person types: its line changes and is tinted for a moment, and their
+  // keyboard, caret and words stay as they were. The tint shows only in the screenshots. The line is tapped twice, as
+  // the first tap can leave the caret at the top of the page, with or without the tint, which is a bug of its own.
+  @MainActor
+  func testAnEditFromElsewhereArrivesWithoutInterruptingTyping() {
+    let app = XCUIApplication()
+    app.launchArguments += ["-dohcTestRoute", "page", "-dohcDemo", "page-arrivals"]
+    app.launch()
+    let page = app.webViews.firstMatch
+    XCTAssertTrue(page.textViews.firstMatch.waitForExistence(timeout: 45), "The page's editable body should appear")
+    let line = page.staticTexts["Walking shoes, already broken in"]
+    XCTAssertTrue(line.waitForExistence(timeout: 15))
+    let end = line.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5))
+    end.tap()
+    let keyboard = app.keyboards.firstMatch
+    XCTAssertTrue(keyboard.waitForExistence(timeout: 15), "A tap should bring up the on-screen keyboard")
+    // Apart enough not to be a double tap, which selects a word.
+    Thread.sleep(forTimeInterval: 2)
+    end.tap()
+    Thread.sleep(forTimeInterval: 1)
+    app.typeText(" one")
+    let arrived = page.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "a washer and a dryer")).firstMatch
+    XCTAssertTrue(arrived.waitForExistence(timeout: 20), "The edit made elsewhere should reach the page")
+    keep(app, "05-edit-arrived")
+    XCTAssertTrue(keyboard.exists, "The keyboard should stay up when an edit arrives")
+    app.typeText(" two")
+    let typed = page.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", " one two")).firstMatch
+    XCTAssertTrue(typed.waitForExistence(timeout: 15), "Typing should go on where the caret was")
+    Thread.sleep(forTimeInterval: 3)
+    keep(app, "05-edit-arrived-settled")
+  }
+
   // Dragging a selection handle down onto the keyboard scrolls the page, so a selection can grow past what's in
   // view. The line sits just above the keyboard; its word's end handle is at the bottom of the line.
   @MainActor

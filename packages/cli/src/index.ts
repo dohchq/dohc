@@ -802,7 +802,9 @@ function refusal(verb: string, result: CliResultByVerb[keyof CliResultByVerb]): 
     return null;
   return "notice" in result && result.notice
     ? `${result.reason} ${result.notice.title}: ${result.notice.body}`
-    : result.reason;
+    : "paths" in result && result.paths
+      ? [result.reason, ...result.paths.map((path) => `  ${path}`)].join("\n")
+      : result.reason;
 }
 
 function jsonOutput(result: object | null): string {

@@ -305,6 +305,7 @@ interface DesktopCliServerDependencies<State> {
   onToolInvoked?: CliServerOptions["onToolInvoked"];
   serverAccount?: CliServerOptions["serverAccount"];
   endedCopies?: CliServerOptions["endedCopies"];
+  privateCopies?: CliServerOptions["privateCopies"];
   // Collections, app responses and app publication run in the operation the
   // call was admitted to.
   dataset?(
@@ -1646,6 +1647,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       onToolInvoked: dependencies.onToolInvoked,
       serverAccount: dependencies.serverAccount,
       endedCopies: dependencies.endedCopies,
+      privateCopies: dependencies.privateCopies,
       stateDir: stateDir(),
       listWorkspaces: () =>
         listWorkspaces().map(({ workspaceId, rootPath, shareView }) => ({

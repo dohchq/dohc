@@ -68,6 +68,22 @@ export const workspaceWords = {
   captureUnavailable: "You can’t add to this home right now. Copy your text before closing.",
   captureSave: "Add",
   capturing: "Adding…",
+  capturePhoto: "Photo",
+  captureAddPhoto: "Add a photo",
+  captureTakePhoto: "Take photo",
+  captureChoosePhoto: "Choose photo",
+  captureRemovePhoto: "Remove photo",
+  capturePhotoFailed: "dohc could not add this photo. Try another one.",
+  capturePhotoTooLarge:
+    "This photo is over 5 MB even after dohc made it smaller. Choose another one.",
+  captureCameraOff: "dohc can't use the camera. Allow it in Settings.",
+  capturePhotoLost: "dohc can't read this note's photo. Add it again, or remove it.",
+  capturePhotoOverServerLimit:
+    "This home's server doesn't take photos this large. Remove it, or add a smaller one.",
+  capturePhotoUnsupported: "This home's server can't take photos yet.",
+  capturePhotoWaiting: "Photos wait on this phone until this home's server says it can take them.",
+  capturePhotoWaitingFor: (title: string) =>
+    `Waiting on this phone until this home's server says it can take photos: "${title}"`,
   captureTitleLabel: "Title",
   captureTitlePlaceholder: "Optional",
   captureNoteLabel: "Note",
@@ -80,7 +96,7 @@ export const workspaceWords = {
   captureChooseHome: "Choose where it goes",
   captureSavedIn: (home: string) => `Saved to Incoming in ${home}`,
   captureQueuedIn: (home: string) => `Waiting to send to Incoming in ${home}`,
-  captureEmptyError: "Enter a title, note, or link.",
+  captureEmptyError: "Enter a title, note, or link, or add a photo.",
   captureInvalidLink: "Enter a link starting with http:// or https://.",
   captureTooLarge: "This note is too large to send. Shorten it and try again.",
   captureSaved: "Saved to Incoming",
@@ -94,6 +110,10 @@ export const workspaceWords = {
       : `${count} items waiting to send to Incoming`,
   captureFailed: (title: string) => `dohc could not send "${title}" to Incoming.`,
   captureCouldntKeep: "dohc could not save this note on this phone.",
+  captureCouldntDiscard:
+    "dohc could not discard this. It won't send it again, but it may already be in Incoming. Try again.",
+  captureMayStillSend:
+    "dohc could not discard this. It may already be in Incoming, or may be sent later. Try again.",
   edit: "Edit",
   discard: "Discard",
   uploadFile: "Upload file",
@@ -121,6 +141,10 @@ export const workspaceWords = {
   searchIncomplete: "Search could not finish all pages.",
   noSearchResults: (query: string) => `No pages match "${query}".`,
   searchFailed: "dohc could not search this workspace.",
+  searchPreparing:
+    "Your server is still getting this home ready to search. A large home can take several minutes. Keep search open and it will search by itself.",
+  searchUnprepared:
+    "Your server has not finished getting this home ready, so nothing was searched. Try again later.",
   // ChatMarkdown.tsx
   openFile: (name: string) => `Open ${name}`,
   // MentionComposer.tsx

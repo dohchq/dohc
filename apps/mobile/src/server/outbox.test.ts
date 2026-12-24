@@ -752,6 +752,43 @@ describe("a damaged kept.db", () => {
     await vi.waitFor(() => expect(requests(server, "post")).toHaveLength(1));
     second.stop();
   });
+
+  it("goes at Sign out only once the person has agreed to lose all of it", async () => {
+    const disk = keptDisk();
+    writeFileSync(disk.path, "not a database ".repeat(400));
+    const { outbox, stop } = launch(disk, testServer());
+    await vi.waitFor(() => expect(outbox.state().status).toBe("damaged"));
+    let left = 0;
+    const leave = async () => void (left += 1);
+    // They agreed to lose their own work, before the file was found damaged.
+    await expect(outbox.signOut(leave)).rejects.toEqual(new OutboxError("not-deleted"));
+    await vi.waitFor(() => expect(outbox.state().status).toBe("damaged"));
+    expect(left).toBe(0);
+    expect(readFileSync(disk.path, "utf8")).toContain("not a database");
+    outbox.agreeToDestroy();
+    await outbox.signOut(leave);
+    expect(left).toBe(1);
+    expect(outbox.state().status).toBe("ready");
+    stop();
+  });
+
+  it("goes only for the file the person agreed about, not one damaged later", async () => {
+    const disk = keptDisk();
+    writeFileSync(disk.path, "not a database ".repeat(400));
+    const { outbox, stop } = launch(disk, testServer());
+    await vi.waitFor(() => expect(outbox.state().status).toBe("damaged"));
+    outbox.agreeToDestroy();
+    await outbox.deleteDamaged();
+    await ready(outbox);
+    disk.damaged = true;
+    await expect(outbox.enqueue({ workspaceId: "ws-1", write: post("Kept") })).rejects.toThrow();
+    expect(outbox.state().status).toBe("damaged");
+    await expect(outbox.signOut(async () => undefined)).rejects.toEqual(
+      new OutboxError("not-deleted"),
+    );
+    expect(existsSync(disk.path)).toBe(true);
+    stop();
+  });
 });
 
 describe("Sign out on disk", () => {
@@ -796,6 +833,36 @@ describe("signing out", () => {
     await signingOut;
     expect(records(disk)).toEqual([]);
     expect(outbox.state()).toMatchObject({ status: "ready", records: [] });
+  });
+
+  it("says whose rows it deleted once a session has ended, and that a damaged file went whole", async () => {
+    const disk = keptDisk();
+    const outbox = createOutbox({ store: disk.launch(), sleep: waits().sleep });
+    const listeners = new Set<() => void>();
+    let state = { status: "signed-out" } as AccountState;
+    const become = (userId: string | null) => {
+      const signIn = userId && { origin: ORIGIN, userId, isCurrent: () => true };
+      state = (signIn ? { status: "signed-in", signIn } : { status: "signed-out" }) as AccountState;
+      for (const listener of listeners) listener();
+    };
+    const stop = outbox.follow({
+      state: () => state,
+      subscribe: (listener) => (listeners.add(listener), () => listeners.delete(listener)),
+    });
+    await ready(outbox);
+    // Ana's session ends, then Ben's does while Sign out asks, so the account is no longer known to its caller.
+    for (const userId of ["ana", null, "ben", null]) become(userId);
+    const deleted: unknown[] = [];
+    const leave = async (accounts: unknown) => void deleted.push(accounts);
+    await outbox.signOut(leave, null);
+    become("ana");
+    disk.damaged = true;
+    await expect(outbox.enqueue({ workspaceId: "ws-1", write: post("Kept") })).rejects.toThrow();
+    expect(outbox.state().status).toBe("damaged");
+    outbox.agreeToDestroy();
+    await outbox.signOut(leave, null);
+    expect(deleted).toEqual([[{ origin: ORIGIN, userId: "ben" }], null]);
+    stop();
   });
 });
 

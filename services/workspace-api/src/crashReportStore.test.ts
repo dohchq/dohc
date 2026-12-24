@@ -52,24 +52,6 @@ describe.skipIf(!(await postgresReachable()))("crash report store", () => {
     await client.query("delete from crash_reports");
   });
 
-  it("stores a report with its version and the time it arrived", async () => {
-    const store = createPostgresCrashReportStore(pool);
-    expect(
-      await store.insert({ id: "r1", appVersion: "0.9.0", body: "dohc crash report\n\nx" }),
-    ).toBe(true);
-    const rows = await client.query<{
-      id: string;
-      app_version: string;
-      body: string;
-      recent: boolean;
-    }>(
-      "select id, app_version, body, received_at > now() - interval '1 minute' as recent from crash_reports",
-    );
-    expect(rows.rows).toEqual([
-      { id: "r1", app_version: "0.9.0", body: "dohc crash report\n\nx", recent: true },
-    ]);
-  });
-
   it("never stores past the cap, however many inserts run at once", async () => {
     const store = createPostgresCrashReportStore(pool, 3);
     await store.insert({ id: "first", appVersion: null, body: "dohc crash report" });

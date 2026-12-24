@@ -422,8 +422,11 @@ who gave the access: an update within it leaves that unchanged.
 This limits apps, not agents. An agent you run still reads your Collections
 directly, and a process running as the same OS user can bypass dohc.
 
-The rule covers approvals for this computer and the owner's phones. Published
-links and canvas recipients keep their own review. Personal apps on a canvas
+Sharing follows the same rule, against the version its audience has now. Outside
+the window, a link or a canvas recipient gets no more than their live version may
+still use, so access its owner ended doesn't come back. A first version that uses
+data waits for a person, and so does a link whose app was unpublished. An app
+that moved keeps the access its links had. Personal apps on a canvas
 shared with you don't follow it yet: an agent can approve one. It runs only the
 actions your own access allows, and stays on this computer.
 
@@ -548,12 +551,13 @@ they can run.
 
 `dohc-dev` stages, approves and launches one app through the desktop's own code, without the desktop.
 Whoever runs the command approves the app by running it, so nothing asks again.
-That approval lives in a private temporary folder with empty Collections. It never reaches a workspace, its records or its approvals.
+That approval lives in a private temporary folder. Its Collections start empty, or with the records a [private copy](../how-to/build-with-agents.md#let-an-agent-work-on-a-copy) already holds in its own folder. It never reaches a workspace, its records or its approvals.
 
 - The launch server listens on `127.0.0.1` and checks the exact `Host` and `Origin`, as for any local app.
 - The link's secret lasts until the command stops, so an open page can load each new build. Anyone who gets the link on that computer can use the app until then.
-- The page can't reach the network unless the command has `--allow-network`. With it, an app whose source seems to hold a secret key is refused.
+- The page can't reach the network unless the command has `--allow-network`. With it, an app whose source seems to hold a secret key is refused, and so is one that would start with a private copy's records.
 - An app that calls outside services is refused. Sign-in, agent messages and the work summary are off.
+- The temporary folder is private to the person and goes when the command stops. If the command is killed, the next run removes it.
 - The compiler runs [without its process bounds](app-compiler.md#dohc-dev-compiles-without-an-owner).
 
 ## A named canvas recipient runs an approved build
@@ -691,7 +695,9 @@ request itself; its own load of the address does nothing. The phone has no
 History, so the bootstrap answers a History request false. The same way, when a
 phone launch's session ends with its app still there, the bootstrap loads
 `/ended`, and the phone launches the app again if it's still the running app and
-still launchable, as a tap on Open would. Active phone launches slide their
+still launchable, as a tap on Open would. Once the app's own document loads in
+its frame, the bootstrap loads `/shown`, which only plays the moment an app just
+approved has as it arrives. Active phone launches slide their
 thirty-minute idle window forward on authenticated `/status`, `/backend`, and
 `/file` activity (and align the launch cookie's `Max-Age` on every renewal) up to a hard
 12-hour cap, still enforcing revocation, sign-out, Show on phone, and authority
@@ -884,6 +890,8 @@ See the [open question tests](../../services/sync-relay/src/openQuestions.test.t
 
 An iPhone can send a reply typed in an alert, without opening dohc. iOS asks for the phone to be
 unlocked first, and the saved sign-in stays readable only while it is. The alert authorizes nothing.
+The relay offers Reply only in an alert that shows the words of an open question without choices, asked
+by the account's own agent. That mark only shows the field.
 The phone sends the reply only when the alert names its current sign-in's registration, and fresh
 reads show that the account still shows that workspace on its phone and that the exact message is
 still an open text question the account's own agent asks, which this phone hasn't answered. It then
@@ -896,7 +904,9 @@ reply is still sending after that, so it is true whenever the app ends. It never
 person typed. A tap keeps them as a draft of that chat and shows them, only to the account that wrote
 them, and only from an alert the phone made itself, never from a field in one a server sent.
 
-The end of a sign-in takes down every alert at once, and no words of a reply show after it. A Sign out
+The end of a sign-in takes down every alert at once, and no words of a reply show after it. While
+the phone can't read its sign-in, or whether a Sign out is pending, the alerts stay, and no reply is
+sent and no words are shown. A Sign out
 deletes a reply the outbox keeps, with the rest of the account's messages. When the server ended the
 session, the outbox keeps it for the next sign-in to that account, as it keeps any message, and an
 alert without the words says the reply may not have been sent.
@@ -915,6 +925,43 @@ The operator's `DOHC_RELAY_PUSH_HOSTS` can leave Google out, never widen this.
 - A sign-in holds one binding, an iPhone's or an Android phone's.
 
 See the [Android alert tests](../../services/sync-relay/src/pushAndroid.test.ts).
+
+## A phone sees who else has its owner's page open
+
+`POST /sync/:workspaceId/ops/pagePeople` takes a page's object ID and requires a
+phone Bearer session of the workspace's owner, with Show on phone on. The page's
+current path on `main` must be a page the phone shows. A hidden or deleted page,
+one that isn't a page, a desktop or browser session, another account and a
+workspace hidden from the phone all answer 404. The answer has
+`Cache-Control: no-store`.
+
+It names people from the relay's own open connections, never from what a client
+says: invited people whose browser has the page open for editing. Each one's
+Edit access is checked as the answer is made. The answer never counts the owner,
+whichever device they use. Names are looked up in between, so the sign-in, Show
+on phone, the page's path and the people are all checked again before it is
+sent. Someone who left meanwhile is left out.
+
+Each person is a name, or nothing when they have none or it holds an email
+address, as in presence. The answer carries no account, share, connection or
+session ID and no caret. At most five people are named and the rest are counted.
+
+Only the owner learns this. The connections are not published as presence, which
+View and Comment recipients can read. These people are left out, and the phone
+doesn't say so:
+
+- People on a share link's page, and anyone who can only view or comment. Someone
+  who accepted the link into their account is an invited person.
+- Someone with the page open in dohc on their computer. Its command line and
+  agents connect the same way, so a connection doesn't prove a page is on screen.
+- The owner's own agents.
+
+Removing or lowering someone's access takes them out of the answer at once. A
+browser that vanishes, or signs out, shows until the relay or share-web's gateway
+closes its connection.
+
+See the [page people tests](../../services/sync-relay/src/phonePagePeople.test.ts)
+and the [live route tests](../../services/sync-relay/src/namedLiveRoutes.test.ts).
 
 ## A phone shares a single file by link
 

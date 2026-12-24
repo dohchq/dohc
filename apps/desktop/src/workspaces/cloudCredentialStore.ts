@@ -1,6 +1,7 @@
 import { chmod, mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { atomicReplaceFile } from "../atomicReplaceFile";
 import { join } from "node:path";
+import { MAX_CLOUD_ORIGIN_LENGTH } from "./cloudConfiguration";
 
 // server session credentials for this desktop install. The token is
 // sealed with Electron safeStorage when the OS keychain is available, but
@@ -18,8 +19,15 @@ export interface CloudCredentials {
   token: string;
 }
 
-/** A sign-in Disconnect removed. It has no token when this computer couldn't read it, as with a locked keychain. */
-export type RemovedSignIn = Pick<CloudCredentials, "serverUrl" | "email"> & { token?: string };
+/**
+ * A sign-in Disconnect removed. It has no token when this computer couldn't read it, as with a locked keychain, and
+ * is "unreadable" when the file didn't even say whose it was.
+ */
+export type RemovedSignIn =
+  | (Pick<CloudCredentials, "serverUrl" | "email"> & { token?: string })
+  | "unreadable";
+/** Whose sign-in the file holds, with what else of it can be read. Null when there is no file. */
+export type SavedAccount = (DeletedAccount & { email?: string }) | "unreadable" | null;
 
 export interface DeletedAccount {
   serverUrl: string;
@@ -106,47 +114,49 @@ export function createCloudCredentialStore(options: { dir: string; cipher?: Toke
   const invalidFile = join(dir, INVALID_FILE_NAME);
   const deletedFile = join(dir, DELETED_FILE_NAME);
 
-  /** The saved record, with its token still sealed. */
+  /** The saved record, with its account checked and the rest as it is. Null when there is no file. */
   async function readRecord() {
     // Unlike the workspace registry, a missing, corrupt, or foreign
     // credential file is not data loss — it just means "logged out" — so
-    // this never throws; the worst outcome is signing in again.
+    // this never throws; the worst outcome is signing in again. Only
+    // Disconnect tells a missing file from one it can't read.
     let parsed: unknown;
     try {
       parsed = JSON.parse(await readFile(file, "utf8"));
       // Heal lax perms on existing installs: the file holds a full account
       // credential, so it must be owner-only. No-op/ignored on Windows.
       await chmod(file, 0o600).catch(() => undefined);
-    } catch {
-      return null;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === "ENOENT" ? null : "unreadable";
     }
     if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return null;
+      return "unreadable";
     }
     const obj = parsed as Record<string, unknown>;
-    if (obj.version !== 1) return null;
-    const { serverUrl, email, userId, token } = obj;
+    if (obj.version !== 1) return "unreadable";
+    const { serverUrl, userId } = obj;
     if (
       !nonEmptyString(serverUrl) ||
-      !isCloudCredentialEmail(email) ||
-      !nonEmptyString(userId) ||
-      !nonEmptyString(token)
+      serverUrl.length > MAX_CLOUD_ORIGIN_LENGTH ||
+      !nonEmptyString(userId)
     ) {
-      return null;
+      return "unreadable";
     }
-    return { ...obj, serverUrl, email, userId, token } as Record<string, unknown> &
-      Pick<CloudCredentials, "serverUrl" | "email" | "userId" | "token">;
+    return { ...obj, serverUrl, userId } as Record<string, unknown> & DeletedAccount;
   }
 
   return {
-    async loadAccount(): Promise<RemovedSignIn | null> {
+    async loadAccount(): Promise<SavedAccount> {
       const saved = await readRecord();
-      return saved && { serverUrl: saved.serverUrl, email: saved.email };
+      if (saved === null || saved === "unreadable") return saved;
+      const { serverUrl, userId, email } = saved;
+      return { serverUrl, userId, ...(isCloudCredentialEmail(email) ? { email } : {}) };
     },
 
     async load(): Promise<CloudCredentials | null> {
       const obj = await readRecord();
-      if (obj === null) return null;
+      if (obj === null || obj === "unreadable") return null;
+      if (!isCloudCredentialEmail(obj.email) || !nonEmptyString(obj.token)) return null;
       let token: string;
       if (obj.token.startsWith("enc:")) {
         // A token sealed on another machine, or orphaned by a keychain

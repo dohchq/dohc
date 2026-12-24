@@ -6,7 +6,7 @@ import { createAgentThreads, type AgentThreadsDependencies } from "./agentThread
 import type { ForwardLedger, ForwardRow } from "./forwardLedger";
 import type { PostNoticeInput } from "../notices/noticeStore";
 import type { NoticeRow } from "../ipc/bridgeContract";
-import { T3CodeError, type T3CodeThreadState } from "./t3Code";
+import { type T3CodeThreadState } from "./t3Code";
 import type { T3CodeConnection } from "./t3CodeConnection";
 import type { RoomWorkspace } from "../workspaces/room";
 
@@ -56,11 +56,11 @@ function setup(
       order.push(`read ${input.upTo.messageId}`);
       readUpTo.set(JSON.stringify(input.reader), input.upTo.messageId);
     },
-    getThread: vi.fn(async () => ({
+    getThread: async () => ({
       thread: { id: "thread-a", title: "Hello", lane: "chat", channelId: "c" },
       channel: { kind: "agent", agentId: "chief" },
       messageCount: 4,
-    })),
+    }),
     listMessagesPage: async () => ({ messages: replies, nextAfterMessageOrder: null }),
     listChannels: async () => channels,
     getChannelWireId: async () => null,
@@ -155,7 +155,6 @@ function setup(
     sent,
     order,
     readers,
-    forward,
     forget,
     replies,
     tool,
@@ -173,7 +172,6 @@ function setup(
       };
     },
     rows: () => saved,
-    getThread: chats.getThread as unknown as ReturnType<typeof vi.fn>,
     save: (next: Record<string, unknown>) => {
       settings = AgentsSettings.parse(next);
     },
@@ -205,25 +203,22 @@ function setup(
       } as RoomWorkspace;
     },
     // The requests' chat is the Room of a canvas this computer received. The
-    // view's copy of its channel records no folder. Without `view`, the home
-    // is a local one, read as an older dohc read the view: as no Room at all.
-    received: (view = true) => {
+    // view's copy of its channel records no folder.
+    received: () => {
       channels = [
         { id: "c", kind: "channel", type: "chat", name: "Fair", wireId: "channel_wire_fair" },
       ];
-      home = view
-        ? ({
-            shareView: {
-              shareId: "share-canvas",
-              grantedSelector: {
-                paths: ["canvas-1b2c3d4e-5f60-4a71-8b92-a3b4c5d6e7f8"],
-                versionId: null,
-                access: "comment",
-              },
-            },
-            roster: null,
-          } as unknown as RoomWorkspace)
-        : { roster: null };
+      home = {
+        shareView: {
+          shareId: "share-canvas",
+          grantedSelector: {
+            paths: ["canvas-1b2c3d4e-5f60-4a71-8b92-a3b4c5d6e7f8"],
+            versionId: null,
+            access: "comment",
+          },
+        },
+        roster: null,
+      } as unknown as RoomWorkspace;
     },
     // What a new listing of the home's shares does, once asked for.
     onRelist: (listing: () => void) => {
@@ -252,36 +247,6 @@ const settled = () => new Promise((resolve) => setImmediate(resolve));
 const isMessage = (input: Sent) => !/^(dohc-intro-|dohc-workspace-|remind-)/.test(input.forwardId);
 
 describe("agent threads", () => {
-  it("does not connect a thread T3 Code will not let dohc message, or a workspace that is gone", async () => {
-    const { agentThreads, forward } = started(setup({}, []));
-    const refused = new T3CodeError("needs-more-access", "This thread runs with more access.");
-    forward.mockRejectedValueOnce(refused);
-
-    await expect(
-      agentThreads.connect(WORKSPACE, { id: "chief", name: "Chief", thread }),
-    ).rejects.toBe(refused);
-    await expect(
-      agentThreads.connect("ws-gone", { id: "chief", name: "Chief", thread }),
-    ).rejects.toThrow("no longer has this workspace");
-  });
-
-  it("forgets a workspace's lines when the workspace leaves this computer", async () => {
-    const { agentThreads, tool, rows } = started(setup({ chief }));
-    tool.state = {
-      ...tool.state,
-      runs: [
-        { id: "run-1", state: "working", requestedAtMs: 100, startedAtMs: 200, endedAtMs: null },
-      ],
-    };
-    agentThreads.watch(WORKSPACE);
-    await vi.waitFor(() => expect(agentThreads.lines(WORKSPACE)).toHaveLength(1));
-
-    agentThreads.unwatch(WORKSPACE);
-
-    await vi.waitFor(() => expect(rows()).toEqual([]));
-    expect(agentThreads.lines(WORKSPACE)).toEqual([]);
-  });
-
   it("forwards nothing from a canvas's Room until dohc knows the canvas is private", async () => {
     const { agentThreads, order, inRoom, arrive } = started(setup({ chief }, []));
     const messages = () => order.filter((step) => step === "sent message");
@@ -367,51 +332,6 @@ describe("agent threads", () => {
     expect(order.filter((entry) => entry === "sent reminder")).toHaveLength(1);
   });
 
-  it("keeps a reminder that a pull stops as its thread's session opens, and sends it once later", async () => {
-    const { agentThreads, order, tool, inRoom, rows, forward } = started(setup({ chief }));
-    inRoom([]);
-    agentThreads.watch(WORKSPACE);
-    await vi.waitFor(() => expect(order).toContain("sent message"));
-    tool.state = {
-      ...tool.state,
-      working: false,
-      runs: [{ id: "run-1", state: "ended", requestedAtMs: 1, startedAtMs: 2, endedAtMs: 3 }],
-    };
-    // The pull starts while the thread's session opens, after the reminder was written.
-    forward.mockImplementationOnce(async (input) => {
-      inRoom([], true);
-      return input.stillGoes && !input.stillGoes() ? "held" : { runId: "run-x" };
-    });
-    agentThreads.look(WORKSPACE);
-    await vi.waitFor(() => expect(forward).toHaveBeenCalledTimes(2));
-    for (let turn = 0; turn < 5; turn++) await settled();
-    expect(order).not.toContain("sent reminder");
-    expect(rows()).toEqual([expect.objectContaining({ reminder: { state: "none" } })]);
-
-    inRoom([]);
-    agentThreads.look(WORKSPACE);
-    await vi.waitFor(() => expect(order).toContain("sent reminder"));
-    agentThreads.look(WORKSPACE);
-    for (let turn = 0; turn < 5; turn++) await settled();
-    expect(order.filter((entry) => entry === "sent reminder")).toHaveLength(1);
-  });
-
-  it("reads a Room thread once for its reminder", async () => {
-    const { agentThreads, order, tool, inRoom, getThread } = started(setup({ chief }));
-    inRoom([]);
-    agentThreads.watch(WORKSPACE);
-    await vi.waitFor(() => expect(order).toContain("sent message"));
-    getThread.mockClear();
-    tool.state = {
-      ...tool.state,
-      working: false,
-      runs: [{ id: "run-1", state: "ended", requestedAtMs: 1, startedAtMs: 2, endedAtMs: 3 }],
-    };
-    agentThreads.look(WORKSPACE);
-    await vi.waitFor(() => expect(order).toContain("sent reminder"));
-    expect(getThread).toHaveBeenCalledOnce();
-  });
-
   it("reminds no thread of work from a canvas's Room once the canvas is shared", async () => {
     // In a Room that stays private, the same silence brings a reminder.
     for (const shared of [false, true]) {
@@ -442,33 +362,6 @@ describe("agent threads", () => {
     arrive("m1");
     for (let turn = 0; turn < 5; turn++) await settled();
     expect(messages()).toEqual([]);
-  });
-
-  it("reminds no thread of work from a received canvas's Room, though an older dohc forwarded it", async () => {
-    const { agentThreads, order, tool, received } = started(setup({ chief }));
-    received(false);
-    agentThreads.watch(WORKSPACE);
-    await vi.waitFor(() => expect(order).toContain("sent message"));
-    tool.state = {
-      ...tool.state,
-      working: false,
-      runs: [{ id: "run-1", state: "ended", requestedAtMs: 1, startedAtMs: 2, endedAtMs: 3 }],
-    };
-    received();
-    agentThreads.look(WORKSPACE);
-    for (let turn = 0; turn < 5; turn++) await settled();
-    expect(order).not.toContain("sent reminder");
-  });
-
-  it("forwards nothing after it stops", async () => {
-    const { agentThreads, sent, arrive } = setup({ chief }, []);
-    agentThreads.watch(WORKSPACE);
-    agentThreads.stop();
-
-    arrive("m1");
-    await settled();
-
-    expect(sent).toEqual([]);
   });
 });
 

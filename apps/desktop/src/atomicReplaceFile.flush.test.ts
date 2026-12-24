@@ -61,13 +61,12 @@ beforeEach(async () => {
 const variants = [
   {
     name: "asynchronous",
-    replace: (options?: { flush?: boolean }) =>
-      atomicReplaceFile(destination, (temporary) => writeFile(temporary, "next"), options),
+    replace: () => atomicReplaceFile(destination, (temporary) => writeFile(temporary, "next")),
   },
   {
     name: "synchronous",
-    replace: async (options?: { flush?: boolean }) =>
-      atomicReplaceFileSync(destination, (temporary) => writeFileSync(temporary, "next"), options),
+    replace: async () =>
+      atomicReplaceFileSync(destination, (temporary) => writeFileSync(temporary, "next")),
   },
 ];
 
@@ -87,10 +86,4 @@ it.each(variants)("keeps the old file when the $name flush fails", async ({ repl
   await expect(replace()).rejects.toBe(disk.fail);
   expect(disk.events).toEqual([]);
   expect(readFileSync(destination, "utf8")).toBe("previous");
-});
-
-it.each(variants)("leaves the $name flush to a writer that asks", async ({ replace }) => {
-  await replace({ flush: false });
-  expect(disk.events).toHaveLength(1);
-  expect(disk.events[0]).toMatch(/^rename /u);
 });

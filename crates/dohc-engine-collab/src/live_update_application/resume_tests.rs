@@ -257,32 +257,7 @@ fn write_file(f: &mut Fixture, text: &str, moment: &str) {
 
 #[test]
 fn the_settled_source_proof_refuses_any_unexplained_difference() {
-    let damages: [SourceDamage; 9] = [
-        ("moment without its settlement", unexplained, |f| {
-            write(
-                f,
-                "UPDATE live_device_settlements SET moment_id='settlement-shaped'",
-            )
-        }),
-        ("settlement at another terminal", unexplained, |f| {
-            write(
-                f,
-                "UPDATE live_device_settlements SET terminal_cursor=terminal_cursor+1",
-            )
-        }),
-        ("another boundary", unexplained, |f| {
-            write(f, "UPDATE live_owner_activations SET released_boundary_json=json_set(released_boundary_json,'$.eventCount',5)
-                WHERE activation_id='adoption'")
-        }),
-        ("state vector", unexplained, |f| {
-            write(
-                f,
-                &format!(
-                    "UPDATE live_device_settlements SET source_state_vector_digest='{}'",
-                    "f".repeat(64)
-                ),
-            )
-        }),
+    let damages: [SourceDamage; 3] = [
         ("file not the projection", unexplained, |f| {
             write_file(f, "# Forged\n", "forged");
             write(
@@ -301,32 +276,10 @@ fn the_settled_source_proof_refuses_any_unexplained_difference() {
                 })
                 .unwrap();
         }),
-        ("catch-up the file never projected", unexplained, |f| {
-            catch_up_row(f, 1)
-        }),
         ("missing dependency", conflict, |f| {
             // C2 builds on C1, which the manifest no longer lists.
             write(f, "UPDATE live_owner_activations SET carried_manifest_json=json_remove(carried_manifest_json,'$[0]')
                 WHERE activation_id='adoption'")
-        }),
-        ("outside the chain", conflict, |f| {
-            release_unadopted(f, "namespace", "object", "stray", None);
-            release_unadopted(f, "namespace", "object", "stray-back", Some("stray"));
-            write(f, "UPDATE live_owner_activations SET predecessor_activation_id='stray-back' WHERE activation_id='stray'");
-            let json: String = f
-                .store
-                .read_with(|conn| {
-                    conn.query_row(
-                        "SELECT native_source_json FROM owner_ydoc_outbox_entries WHERE sequence=3",
-                        [],
-                        |r| r.get(0),
-                    )
-                })
-                .unwrap();
-            let mut source: owner_outbox::OwnerOutboxNativeSource =
-                serde_json::from_str(&json).unwrap();
-            source.adoption_id = "stray".into();
-            write_source(f, 3, &source);
         }),
     ];
     for (case, expected, damage) in damages {

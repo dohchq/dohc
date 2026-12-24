@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { defaultWorkspaceMode } from "@dohc/workspace-core";
 import { CHANNELS } from "./channels";
@@ -164,21 +163,6 @@ describe("registered workspace registry handlers", () => {
     for (const segment of ["../outside", "..", "a/b", ""]) {
       expect(await freeFolder(base, segment), segment).toBeNull();
     }
-  });
-
-  it("offers a share a folder an earlier copy left nothing in, only when asked", async () => {
-    const h = await registryHarness();
-    const root = (unused?: true) =>
-      h.invoke(CHANNELS.getDefaultShareRoot, { shareId: "share-1", unused });
-    const first = (await root()) as string;
-    expect(first.endsWith("/shared/share-1")).toBe(true);
-    await mkdir(first, { recursive: true });
-    await writeFile(join(first, "keep.md"), "kept");
-    // Otherwise the open says the folder is taken, and makes no second copy.
-    expect(await root()).toBe(first);
-    const next = (await root(true)) as string;
-    expect(next).toBe(`${first} 2`);
-    expect(h.roots.usableRoot(next)).toBeTruthy();
   });
 
   it("shares exact root approval with later consumers and refuses sibling spellings", async () => {

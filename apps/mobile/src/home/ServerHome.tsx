@@ -54,10 +54,10 @@ import { useWorkspaces } from "../chats/Workspaces";
 import { choose } from "../confirm";
 import { appState } from "../apps/reviewControls";
 import { useOpenApp } from "../apps/useOpenApp";
-import { defaultInboxCaptureTitle, INBOX_COLLECTION_PATH } from "@dohc/workspace-contracts/inbox";
+import { INBOX_COLLECTION_PATH } from "@dohc/workspace-contracts/inbox";
 import { OfflineBand } from "../notices/OfflineBand";
 import { shownProblem } from "../server/client";
-import type { QueuedCapture } from "../server/captureQueue";
+import { captureTitle, type QueuedCapture } from "../server/captureQueue";
 import { canWriteFiles, isLifecycleManagedPath } from "../server/fileWrites";
 import { appName, type PhoneApp } from "../server/phoneApps";
 import { createSketch } from "../server/phoneSketches";
@@ -340,14 +340,13 @@ function Files({
       ),
     [captureState.items, signIn.origin, signIn.userId, workspaceId],
   );
-  const pendingCaptures = useMemo(
-    () => workspaceCaptures.filter((i) => i.stage === "queued" || i.stage === "sending"),
-    [workspaceCaptures],
-  );
-  const refusedCaptures = useMemo(
-    () => workspaceCaptures.filter((i) => i.stage === "refused" || i.stage === "withheld"),
-    [workspaceCaptures],
-  );
+  // A photo this home's server can't take could wait for good, so it has a row with Discard.
+  const takesPhotos = captureState.photoHomes.has(workspaceId);
+  const [pendingCaptures, refusedCaptures] = useMemo(() => {
+    const goes = (item: QueuedCapture) =>
+      item.stage === "sending" || (item.stage === "queued" && (!item.photo || takesPhotos));
+    return [workspaceCaptures.filter(goes), workspaceCaptures.filter((item) => !goes(item))];
+  }, [workspaceCaptures, takesPhotos]);
   const { state: docCollectionsState, retry: retryDocCollections } = useView(
     views.documentCollections,
   );
@@ -611,13 +610,24 @@ function Files({
             <View
               style={[styles.captureRow, { backgroundColor: theme.panel, borderColor: theme.line }]}
             >
-              <Text style={[styles.captureText, { color: theme.danger }]} numberOfLines={2}>
-                {workspaceWords.captureFailed(defaultInboxCaptureTitle(capture))}{" "}
-                {capture.stage === "withheld"
-                  ? workspaceWords.captureCouldntKeep
-                  : (capture.reason ?? "")}
+              <Text
+                style={[
+                  styles.captureText,
+                  { color: capture.stage === "queued" ? theme.muted : theme.danger },
+                ]}
+                numberOfLines={capture.stage === "queued" ? 2 : 6}
+              >
+                {capture.stage === "queued"
+                  ? workspaceWords.capturePhotoWaitingFor(captureTitle(capture))
+                  : capture.stage === "withheld" && capture.reason
+                    ? // Its discard failed, which says nothing of whether it was sent.
+                      `${captureTitle(capture)}: ${capture.reason}`
+                    : `${workspaceWords.captureFailed(captureTitle(capture))} ${
+                        capture.reason ??
+                        (capture.stage === "withheld" ? workspaceWords.captureCouldntKeep : "")
+                      }`}
               </Text>
-              {canEditFiles ? (
+              {canEditFiles && capture.stage !== "queued" ? (
                 <SpringPressable
                   onPress={() => onEditCapture(capture)}
                   android_ripple={ripple(theme, true)}
@@ -630,7 +640,9 @@ function Files({
                 </SpringPressable>
               ) : null}
               <SpringPressable
-                onPress={() => void captureQueue.discard(capture.requestId)}
+                onPress={() =>
+                  void captureQueue.discard(capture.requestId).catch(() => haptics.refused())
+                }
                 android_ripple={ripple(theme, true)}
                 style={({ pressed }) => [styles.discardBtn, pressOpacity(pressed)]}
                 accessibilityRole="button"

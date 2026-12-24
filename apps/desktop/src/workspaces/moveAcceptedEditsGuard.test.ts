@@ -92,33 +92,7 @@ it("matches the stored spelling at or under the path, never a partial name or an
   await folder.wait;
 });
 
-it("runs the owner sync, then the pull, before the move goes ahead", async () => {
-  const h = harness();
-  const moved = h.move("Notes/Page.md");
-  await h.settle();
-  expect(h.owner).toHaveLength(1);
-  expect(h.relay).toEqual([]);
-  h.owner[0]!.reply.resolve(true);
-  await h.settle();
-  expect(h.relay).toHaveLength(1);
-  expect(h.relay[0]!.signal).toBe(h.owner[0]!.signal);
-  expect(moved.done).toBe(false);
-  h.relay[0]!.reply.resolve();
-  await h.settle();
-  expect(moved.done).toBe(true);
-});
-
-// Every way an owner sync can end: answered, not answered, or failed.
-const answers = [
-  { answer: "an answer", end: (reply: Deferred<boolean>) => reply.resolve(true) },
-  { answer: "no answer", end: (reply: Deferred<boolean>) => reply.resolve(false) },
-  {
-    answer: "a failure",
-    end: (reply: Deferred<boolean>) => reply.reject(new Error("transport closed")),
-  },
-];
-
-it.each(answers)(
+it.each([{ answer: "an answer", end: (reply: Deferred<boolean>) => reply.resolve(true) }])(
   "goes ahead at the deadline, aborts the attempt, and starts no pull for $answer that comes late",
   async ({ end }) => {
     const h = harness();

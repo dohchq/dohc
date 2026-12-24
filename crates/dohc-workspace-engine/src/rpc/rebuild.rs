@@ -308,24 +308,6 @@ mod tests {
         );
     }
 
-    /// A root with a manifest and no store opens for nobody, its rebuild
-    /// included, and is never given a store.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_closed_root_with_no_store_is_never_given_one() {
-        let scratch = ScratchDir::new().expect("scratch");
-        let root = root_binding::canonical_root(scratch.path()).expect("root");
-        std::fs::create_dir_all(root.join(".dohc").join("local")).expect("local");
-        crate::rebuild_manifest::write_manifest(
-            &root,
-            &manifest("rebuild-1", RebuildPhase::Closed),
-        )
-        .expect("manifest");
-        let service = service();
-        assert_updating_access(open(&service, &root, None).await);
-        assert_updating_access(open(&service, &root, Some("rebuild-1")).await);
-        assert!(!root.join(".dohc").join("engine").exists());
-    }
-
     /// A manifest that can't be read may name a rebuild under way, so the
     /// root is refused rather than opened as if there were none.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

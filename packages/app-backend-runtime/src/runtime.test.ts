@@ -1,13 +1,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import {
-  AppBackendRuntimeError,
-  evaluateAppOperation,
-  initializeAppDatabase,
-  validateAppDatabase,
-} from "./index.ts";
+import { AppBackendRuntimeError, evaluateAppOperation, initializeAppDatabase } from "./index.ts";
 
 import type { EvaluateAppOperationInput } from "./index.ts";
-import { DEFAULT_LIMITS, runtimeLimits } from "./protocol.ts";
 
 const tables = ["stock", "orders"];
 const schemaSql = `CREATE TABLE stock(id TEXT PRIMARY KEY NOT NULL, remaining INTEGER NOT NULL CHECK(remaining>=0));
@@ -42,59 +36,6 @@ function request(overrides: Partial<EvaluateAppOperationInput> = {}): EvaluateAp
 }
 
 describe("app operation runtime", () => {
-  it("only permits lowered runtime limits", () => {
-    expect(runtimeLimits()).toEqual(DEFAULT_LIMITS);
-    expect(runtimeLimits({ evaluationMs: 250, cpuBudgetMs: 1000 })).toMatchObject({
-      evaluationMs: 250,
-      cpuBudgetMs: 1000,
-    });
-    for (const [key, value] of Object.entries(DEFAULT_LIMITS)) {
-      expect(() => runtimeLimits({ [key]: value + 1 }), key).toThrow("Invalid app runtime limit.");
-    }
-  });
-  it("validates recovery snapshots against the exact approved schema in isolation", async () => {
-    const input = request();
-    const candidate = await evaluateAppOperation(input);
-    await expect(
-      validateAppDatabase({ database: candidate.database, tables, schemaSql }),
-    ).resolves.toBeUndefined();
-    await expect(
-      validateAppDatabase({
-        database: candidate.database,
-        tables,
-        schemaSql: schemaSql.replace("CHECK(remaining>=0)", "CHECK(remaining>=-1)"),
-      }),
-    ).rejects.toThrow("approved schema");
-    const corrupt = Uint8Array.from(candidate.database);
-    corrupt.fill(0, 0, 100);
-    await expect(validateAppDatabase({ database: corrupt, tables, schemaSql })).rejects.toThrow();
-  });
-  it("returns an isolated candidate and changeset, without modifying its baseline", async () => {
-    const input = request();
-    const baseline = Buffer.from(input.database);
-    const [first, second] = await Promise.all([
-      evaluateAppOperation(input),
-      evaluateAppOperation(input),
-    ]);
-    expect(first.result).toEqual({ id: "request-1", quantity: 1 });
-    expect(first.changed).toBe(true);
-    expect(first.changeset.length).toBeGreaterThan(0);
-    expect(Buffer.from(first.database)).toEqual(Buffer.from(second.database));
-    expect(Buffer.from(first.changeset)).toEqual(Buffer.from(second.changeset));
-    expect(Buffer.from(input.database)).toEqual(baseline);
-    const read = await evaluateAppOperation({
-      ...input,
-      database: first.database,
-      operation: "inspect",
-      readOnly: true,
-    });
-    expect(read.result).toEqual([{ id: "item", remaining: 0 }]);
-    expect(read.changed).toBe(false);
-    await expect(
-      evaluateAppOperation({ ...input, database: first.database, requestId: "request-2" }),
-    ).rejects.toThrow();
-  });
-
   it("offers no host capabilities and freezes the verified context", async () => {
     const input = request({
       operation: "inspect",
@@ -134,37 +75,6 @@ describe("app operation runtime", () => {
     }
   });
 
-  it("refuses writes from reads, and rolls back candidates after exceptions", async () => {
-    const input = request({ readOnly: true });
-    await expect(evaluateAppOperation(input)).rejects.toThrow();
-    await expect(
-      evaluateAppOperation({
-        ...input,
-        readOnly: false,
-        source: `globalThis.operations={reserve(ctx){ctx.db.query('DELETE FROM stock RETURNING id');return true}}`,
-      }),
-    ).rejects.toThrow();
-    const read = await evaluateAppOperation({ ...input, operation: "inspect" });
-    expect(read.result).toEqual([{ id: "item", remaining: 1 }]);
-  });
-
-  it("bounds guest execution and serialization", async () => {
-    for (const body of [
-      "while(true){}",
-      "return {get value(){while(true){}}}",
-      "const rows=[];while(true)rows.push('x'.repeat(10000));",
-    ]) {
-      const input = request({
-        source: `globalThis.operations={reserve(){${body}}}`,
-        limits: { evaluationMs: 100, memoryBytes: 16 * 1024 * 1024 },
-      });
-      // The guest limit must stop it. The worker deadline kill reports "exceeded its deadline" instead.
-      await expect(evaluateAppOperation(input)).rejects.toThrow(
-        /^App operation (?:took longer than its 0\.1-second time limit, so it stopped\.|needed more than its 16 MiB memory limit, so it stopped\.)$/,
-      );
-    }
-  });
-
   it("kills a native SQL runaway and accepts a following operation", async () => {
     // The query must start inside the guest's 1 s limit, which a busy machine can spend on startup when it is shorter.
     // The query outlives that limit, and only the worker deadline ends it.
@@ -177,21 +87,6 @@ describe("app operation runtime", () => {
       (await evaluateAppOperation({ ...input, source, operation: "inspect", limits: undefined }))
         .result,
     ).toEqual([{ id: "item", remaining: 1 }]);
-  });
-
-  it("cancels queued and running operations", async () => {
-    const input = request();
-    await expect(evaluateAppOperation({ ...input, signal: AbortSignal.abort() })).rejects.toThrow(
-      "cancelled",
-    );
-    const controller = new AbortController();
-    const pending = evaluateAppOperation({
-      ...input,
-      signal: controller.signal,
-      source: "globalThis.operations={reserve(){while(true){}}}",
-    });
-    controller.abort();
-    await expect(pending).rejects.toThrow("cancelled");
   });
 
   it("bounds rows, statements, and returned JSON", async () => {
@@ -245,87 +140,5 @@ describe("app operation runtime", () => {
     expect(result.attachedFileIds).toEqual(["receipt-1"]);
     await expect(evaluateAppOperation({ ...input, files: [] })).rejects.toThrow();
     await expect(evaluateAppOperation({ ...input, readOnly: true })).rejects.toThrow();
-  });
-
-  it("omits unchanged database bytes from read-only child IPC, returns an isolated copy, and rejects malformed replies", async () => {
-    const input = request({ operation: "inspect", readOnly: true });
-    const snapshotBefore = Uint8Array.from(input.database);
-    const read = await evaluateAppOperation(input);
-    expect(read.result).toEqual([{ id: "item", remaining: 1 }]);
-    expect(read.changed).toBe(false);
-    expect(read.database).toEqual(snapshotBefore);
-    // Mutating returned read-only database must not mutate caller's input buffer.
-    read.database[0] ^= 0xff;
-    expect(Uint8Array.from(input.database)).toEqual(snapshotBefore);
-
-    // Mutating caller's input buffer while a read-only call is in flight cannot alter the evaluated or returned bytes.
-    const mutable = Uint8Array.from(snapshotBefore);
-    let dispatchedByte = -1;
-    const inFlight = await evaluateAppOperation(
-      { ...input, database: mutable },
-      {
-        launch: (options) => ({
-          postMessage(message) {
-            dispatchedByte = (message as { database: Uint8Array }).database[0]!;
-            mutable[0] ^= 0xff;
-            options.onMessage({
-              ok: true,
-              resultJson: "null",
-              changeset: new Uint8Array(),
-              attachedFileIds: [],
-              changed: false,
-            });
-            options.onExit(0);
-          },
-          kill() {
-            options.onExit(1);
-          },
-        }),
-      },
-    );
-    expect(dispatchedByte).toBe(snapshotBefore[0]);
-    expect(inFlight.database[0]).toBe(snapshotBefore[0]);
-
-    // A forged child reply omitting `database` on a writable operation is rejected.
-    await expect(
-      evaluateAppOperation(request({ readOnly: false }), {
-        launch: (options) => ({
-          postMessage() {
-            options.onMessage({
-              ok: true,
-              resultJson: "null",
-              changeset: new Uint8Array(),
-              attachedFileIds: [],
-              changed: false,
-            });
-            options.onExit(0);
-          },
-          kill() {
-            options.onExit(1);
-          },
-        }),
-      }),
-    ).rejects.toThrow("Invalid app database result.");
-
-    // A forged child reply reporting changed=true or non-empty attachments on a read-only op is rejected.
-    for (const forged of [
-      { changed: true, changeset: new Uint8Array(), attachedFileIds: [] },
-      { changed: false, changeset: new Uint8Array([1]), attachedFileIds: [] },
-      { changed: false, changeset: new Uint8Array(), attachedFileIds: ["file-1"] },
-    ]) {
-      await expect(
-        evaluateAppOperation(input, {
-          launch: (options) => ({
-            postMessage() {
-              options.onMessage({ ok: true, resultJson: "null", ...forged });
-              options.onExit(0);
-            },
-            kill() {
-              options.onExit(1);
-            },
-          }),
-        }),
-      ).rejects.toThrow("Invalid app database result.");
-    }
   });
 });

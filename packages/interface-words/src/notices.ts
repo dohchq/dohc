@@ -121,6 +121,10 @@ export const phoneSyncBody: Record<keyof typeof syncProblemSentence, string> = {
 export const agentStateWords = {
   /** After the agent's name, which is cut short before this is. */
   isWorking: "is working",
+  /** For a moment, after its name, as a job the person watched finishes with the agent's reply. */
+  isDone: "is done",
+  /** The same on the agent's own chat. */
+  doneHere: "Done",
   manyWorking: (count: number) => `${count} agents working`,
   /** On an agent's own chat, whose name is already there. */
   workingHere: "Working",
@@ -191,6 +195,8 @@ export const chatWords = {
   notSent: "This message has not been sent.",
   /** The title of the alert about a reply typed in an alert that wasn't sent. A tap shows the reply. */
   replyNotSent: "Not sent",
+  /** Over the reply's words, once a tap on that alert shows them and the phone can't save them as a draft. */
+  replyNotKept: "dohc could not save your unsent reply on this phone.",
   /** As above, when the phone can't tell: it was being kept for sending as the app ended. */
   replyMaybeSent: "May not have been sent",
   /** As above, for a reply the phone keeps and the server may already have. dohc asks again when it opens. */
@@ -217,7 +223,7 @@ export const chatWords = {
     "dohc could not delete the messages waiting on this phone. Try again in Settings.",
   deleteDamagedTitle: "Delete messages waiting on this phone?",
   deleteDamagedBody:
-    "Messages and notes for Incoming that haven't been sent will be lost, and so will unsaved changes to sketches. Messages the server has stay in their chats.",
+    "Messages, notes and photos for Incoming that haven't been sent will be lost for every account on this phone, and so will unsaved changes to sketches and pages and unconfirmed changes to Collections. Messages the server has stay in their chats.",
   deleteDamagedConfirm: "Delete messages",
   /** The damaged file's delete failed: it stays, still damaged, with Try again. */
   deleteDamagedFailed: "dohc could not delete the damaged file.",

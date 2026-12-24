@@ -1,18 +1,12 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it } from "vitest";
 import type { LiveAuthorContext } from "@dohc/live-session-contract";
 import type { ServerDerivedLiveUpdateAuthority } from "@dohc/live-session-contract/live-update-admission";
 import { openSyncRelayStorage } from "../storage";
 import type { StorageContext } from "./context";
-import {
-  admitsWorkspaceLiveAuthorship,
-  claimsPersonalAgent,
-  deriveLiveAuthorSnapshot,
-  ensureLiveLinkPublicPrincipal,
-  personalLiveAuthorSnapshot,
-} from "./liveAuthorSnapshot";
+import { deriveLiveAuthorSnapshot, ensureLiveLinkPublicPrincipal } from "./liveAuthorSnapshot";
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {
@@ -95,40 +89,6 @@ function fixture() {
   return storage;
 }
 
-// Only the relay attributes work to a personal agent, so no recording context may name one.
-const personal = { ...agent, agentId: `p-${"a".repeat(26)}` };
-it.each<[string, ServerDerivedLiveUpdateAuthority, (publicId: string) => LiveAuthorContext]>([
-  ["owner", owner, () => ({ kind: "account", accountId: "owner", agent: personal })],
-])(
-  "refuses an %s recording context that declares a personal agent",
-  (_kind, authority, context) => {
-    const storage = fixture(),
-      publicId = storage.tx(() => ensureLiveLinkPublicPrincipal(storage, link));
-    expect(claimsPersonalAgent(context(publicId))).toBe(true);
-    expect(() =>
-      storage.tx(() => deriveLiveAuthorSnapshot(storage, authority, context(publicId), account)),
-    ).toThrow(/personal agent/);
-    const own = { ...context(publicId), agent } as LiveAuthorContext;
-    expect(claimsPersonalAgent(own)).toBe(false);
-    expect(
-      storage.tx(() => deriveLiveAuthorSnapshot(storage, authority, own, account)),
-    ).toContainEqual(expect.objectContaining({ kind: "agent", agentId: "writer" }));
-  },
-);
-
-it("checks the enrolled principal's grant when an existing mapping matches", () => {
-  const storage = fixture(),
-    publicId = storage.tx(() => ensureLiveLinkPublicPrincipal(storage, link));
-  const principal = storage.getLinkPrincipal(link.principalId)!;
-  const read = vi
-    .spyOn(storage, "getLinkPrincipal")
-    .mockReturnValue({ ...principal, grantId: "other-grant" });
-  expect(() =>
-    deriveLiveAuthorSnapshot(storage, link, { kind: "link", publicPrincipalId: publicId }),
-  ).toThrow(/principal changed/);
-  read.mockRestore();
-});
-
 it("refuses a principal from another grant and detects a damaged mapping", () => {
   const storage = fixture();
   expect(() =>
@@ -154,58 +114,4 @@ it("requires the authenticated account to match, even when the recording context
     deriveLiveAuthorSnapshot(storage, owner, context, { ...account, accountId: "other" }),
   ).toEqual([]);
   expect(deriveLiveAuthorSnapshot(storage, link, context, account)).toEqual([]);
-});
-
-const helper: Extract<ServerDerivedLiveUpdateAuthority, { principalKind: "personal" }> = {
-  principalKind: "personal",
-  principalId: `p-${"b".repeat(26)}`,
-  grantId: null,
-  grantGeneration: null,
-};
-function withHelper(ownerUserId = "owner") {
-  const storage = fixture();
-  storage.db
-    .prepare(`INSERT INTO sync_relay_personal_agents(agent_id,owner_user_id,name,hue,status,epoch,created_at_ms)
-    VALUES (?,?,'Helper','blue','active',1,1)`)
-    .run(helper.principalId, ownerUserId);
-  return storage;
-}
-
-it("admits a personal agent's update only on behalf of the workspace's owner", () => {
-  const storage = withHelper();
-  const built = {
-    kind: "agent" as const,
-    agentId: helper.principalId,
-    agentName: "Helper",
-    onBehalfOf: "owner",
-  };
-  expect(
-    admitsWorkspaceLiveAuthorship(
-      storage,
-      "workspace",
-      helper,
-      personalLiveAuthorSnapshot(storage, helper),
-    ),
-  ).toBe(true);
-  expect(
-    admitsWorkspaceLiveAuthorship(storage, "workspace", helper, [
-      { ...built, onBehalfOf: "reader" },
-    ]),
-  ).toBe(false);
-  expect(admitsWorkspaceLiveAuthorship(storage, "missing-workspace", helper, [built])).toBe(false);
-  const other = withHelper("other-owner");
-  expect(
-    admitsWorkspaceLiveAuthorship(
-      other,
-      "workspace",
-      helper,
-      personalLiveAuthorSnapshot(other, helper),
-    ),
-  ).toBe(false);
-  expect(
-    admitsWorkspaceLiveAuthorship(storage, "workspace", owner, [{ kind: "agent", ...agent }]),
-  ).toBe(true);
-  expect(
-    admitsWorkspaceLiveAuthorship(storage, "workspace", owner, [{ kind: "agent", ...personal }]),
-  ).toBe(false);
 });

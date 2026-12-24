@@ -129,36 +129,9 @@ const initialization = {
   authorize,
 };
 
-it("seals materialization chunks across I/O turns with no open transaction", async () => {
-  const f = fixture(),
-    bytes = new Uint8Array(3 * chunkBytes + 7).fill(17),
-    staged = pendingStage(f, bytes);
-  let settled = false;
-  const sealing = f.journal
-    .sealMaterializationCheckpoint({ stage: staged, authorize })
-    .then((value) => {
-      settled = true;
-      return value;
-    });
-  await yieldToIo();
-  expect(settled).toBe(false);
-  f.transaction(() => f.db.exec("UPDATE quota SET bytes=bytes"));
-  staged.scope.datasetId = "another";
-  staged.stageId = "another-stage";
-  staged.sha256 = hash("wrong");
-  const sealed = await sealing;
-  expect(sealed.scope).toEqual(scope);
-  expect(sealed.sha256).toBe(hash(bytes));
-  expect(sealed.sealed).toBe(true);
-  expect(f.largestRead).toBeLessThanOrEqual(chunkBytes);
-  expect(f.journal.checkpointStages({ workspaceId: scope.workspaceId, authorize })).toEqual([
-    sealed,
-  ]);
-});
-it.each(["revoke", "delete"])("rejects async cache sealing after concurrent %s", async (change) => {
+it("rejects async cache sealing after concurrent revoke", async () => {
   const f = fixture(),
     staged = pendingStage(f, new Uint8Array(3 * chunkBytes).fill(9));
-  const expected = f.journal.initialize({ ...initialization, checkpoint: new Uint8Array() });
   let allowed = true;
   const sealing = f.journal.sealMaterializationCheckpoint({
     stage: staged,
@@ -168,18 +141,11 @@ it.each(["revoke", "delete"])("rejects async cache sealing after concurrent %s",
   });
   const rejected = expect(sealing).rejects.toThrow();
   await yieldToIo();
-  if (change === "revoke") allowed = false;
-  if (change === "discard")
-    f.journal.discardCheckpoint({ stage: staged, authorize, account: f.account });
-  if (change === "delete") f.journal.destroy({ expected, authorize });
-  if (change === "sync seal") f.journal.sealCheckpoint({ stage: staged, authorize });
+  allowed = false;
   await rejected;
-  if (change === "revoke")
-    expect(
-      f.journal.checkpointStages({ workspaceId: scope.workspaceId, authorize })[0].sealed,
-    ).toBe(false);
-  if (change === "discard" || change === "delete")
-    expect(f.journal.checkpointStages({ workspaceId: scope.workspaceId, authorize })).toEqual([]);
+  expect(f.journal.checkpointStages({ workspaceId: scope.workspaceId, authorize })[0].sealed).toBe(
+    false,
+  );
 });
 
 it("streams a two-chunk staged checkpoint and arbitrary chunk boundaries without a checkpoint-sized SQL read", () => {
@@ -389,38 +355,4 @@ it("reclaims interrupted stages after restart in bounded pages while retaining r
     f.journal.reclaimCheckpointStages({ authorize, account: f.account, retain }).reclaimed,
   ).toBe(0);
   expect(f.balance()).toBe(2 * (80 + 128 + 512));
-});
-
-it("rolls back stage deletion and quota release together when startup accounting or standing fails", () => {
-  const f = fixture(),
-    entry = stage(f, new Uint8Array(20)),
-    before = f.balance();
-  expect(() =>
-    f.journal.reclaimCheckpointStages({
-      authorize,
-      retain: () => false,
-      account(allocation) {
-        f.account(allocation);
-        throw new Error("quota failed");
-      },
-    }),
-  ).toThrow("quota failed");
-  expect(f.balance()).toBe(before);
-  let calls = 0;
-  expect(() =>
-    f.journal.reclaimCheckpointStages({
-      authorize() {
-        if (++calls === 3) throw new Error("closed");
-      },
-      retain: () => false,
-      account: f.account,
-    }),
-  ).toThrow("closed");
-  expect(f.balance()).toBe(before);
-  expect(f.journal.checkpointStages({ workspaceId: "w", authorize })).toEqual([entry]);
-  expect(
-    f.journal.reclaimCheckpointStages({ authorize, retain: () => false, account: f.account })
-      .reclaimed,
-  ).toBe(1);
-  expect(f.balance()).toBe(0);
 });

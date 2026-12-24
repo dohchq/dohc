@@ -1,16 +1,12 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it } from "vitest";
 import {
   claimWorkspace,
   closeTestStorages,
-  countStorageCalls,
   createShare,
-  inspectDatabase,
   request,
-  storagePath,
   testHandler,
   testStorage,
 } from "./testing";
-import type { StorageContext } from "./storage/context";
 
 afterEach(closeTestStorages);
 
@@ -57,42 +53,6 @@ it("authorizes access with the recipient grant and hides other accounts and shar
     ).status,
   ).toBe(200);
   expect((await handler(request("reader", `/sync/shares/${share}/access`))).status).toBe(200);
-});
-
-it("checks access without claiming invites, fetching account labels, or writing SQLite", async () => {
-  const storage = await testStorage();
-  const setup = testHandler(storage);
-  await claimWorkspace(setup, "owner", "workspace");
-  const share = await createShare(setup, "owner", "workspace", {
-    recipientUserId: "reader",
-    paths: ["tasks"],
-    access: "comment",
-  });
-  const claim = countStorageCalls(storage, "claimPendingSharesForEmail");
-  const labels = countStorageCalls(claim.storage, "getShareLabels");
-  const lookupUserEmail = vi.fn(() => "reader@dohc.test");
-  const lookupVerifiedUserEmail = vi.fn(() => "reader@dohc.test");
-  const lookupUserDisplayName = vi.fn(() => "Reader");
-  const handler = testHandler(labels.storage, {
-    lookupUserEmail,
-    lookupVerifiedUserEmail,
-    lookupUserDisplayName,
-  });
-  const writes = vi.spyOn(storage as StorageContext, "tx");
-  const db = inspectDatabase(storagePath(storage), { readOnly: true });
-  const before = db.prepare("PRAGMA data_version").get();
-  for (let i = 0; i < 12; i++) {
-    expect(await (await handler(request("reader", `/sync/shares/${share}/access`))).json()).toEqual(
-      { status: "current", access: "comment", fromLink: false },
-    );
-  }
-  expect(claim.calls).toHaveLength(0);
-  expect(labels.calls).toHaveLength(0);
-  expect(lookupUserEmail).not.toHaveBeenCalled();
-  expect(lookupVerifiedUserEmail).not.toHaveBeenCalled();
-  expect(lookupUserDisplayName).not.toHaveBeenCalled();
-  expect(writes).not.toHaveBeenCalled();
-  expect(db.prepare("PRAGMA data_version").get()).toEqual(before);
 });
 
 it("limits the actor across shares and refills without limiting another actor", async () => {

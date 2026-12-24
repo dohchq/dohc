@@ -8,6 +8,7 @@ import { AppWebView } from "../../modules/app-web-view";
 import { useAccountStores, useSignIn } from "../account/AccountProvider";
 import { useTheme } from "../theme";
 import { HoldScreen } from "../workspace/ListStates";
+import { Arrival, type OnShown } from "./Arrival";
 import { createNavigationRule, externalLink } from "./appNavigation";
 import type { RunningApp } from "./appStore";
 import { offerLink } from "./offerLink";
@@ -77,22 +78,28 @@ export function AppRunScreen() {
   return (
     <View style={{ flex: 1, backgroundColor: theme.bg }}>
       <Stack.Screen options={options} />
-      {running && AppWebView ? (
-        <AndroidAppView
-          key={running.key}
-          app={running}
-          serverOrigin={origin}
-          leaving={leaving.signal}
-          onEnd={() => runner.stop()}
-        />
-      ) : running ? (
-        <AppView
-          key={running.key}
-          app={running}
-          serverOrigin={origin}
-          leaving={leaving.signal}
-          onStopped={() => runner.stop()}
-        />
+      {running ? (
+        <Arrival key={running.key} approved={running.approved}>
+          {(onShown) =>
+            AppWebView ? (
+              <AndroidAppView
+                app={running}
+                serverOrigin={origin}
+                leaving={leaving.signal}
+                onShown={onShown}
+                onEnd={() => runner.stop()}
+              />
+            ) : (
+              <AppView
+                app={running}
+                serverOrigin={origin}
+                leaving={leaving.signal}
+                onShown={onShown}
+                onStopped={() => runner.stop()}
+              />
+            )
+          }
+        </Arrival>
       ) : launching ? (
         <HoldScreen />
       ) : null}
@@ -104,16 +111,18 @@ function AppView({
   app,
   serverOrigin,
   leaving,
+  onShown,
   onStopped,
 }: {
   app: RunningApp;
   serverOrigin: string;
   leaving: AbortSignal;
+  onShown: OnShown;
   onStopped(): void;
 }) {
   const theme = useTheme();
   const [allows] = useState(() => createNavigationRule(app.action));
-  const ask = useAppRequests(app, leaving);
+  const ask = useAppRequests(app, leaving, onShown);
   return (
     <WebView
       style={{ flex: 1, backgroundColor: theme.bg }}
@@ -149,18 +158,20 @@ function AndroidAppView({
   app,
   serverOrigin,
   leaving,
+  onShown,
   onEnd,
 }: {
   app: RunningApp;
   serverOrigin: string;
   leaving: AbortSignal;
+  onShown: OnShown;
   onEnd(): void;
 }) {
   // Android draws under the keyboard and the system bar, so the app's view ends above both, and scrolls its focused
   // field into sight.
   const keyboard = useKeyboardState((state) => (state.isVisible ? state.height : 0));
   const { bottom } = useSafeAreaInsets();
-  const ask = useAppRequests(app, leaving);
+  const ask = useAppRequests(app, leaving, onShown);
   if (!AppWebView) return null;
   return (
     <AppWebView

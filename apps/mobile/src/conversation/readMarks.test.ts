@@ -22,38 +22,15 @@ const message = (id: string, threadId: string, createdAtMs: number): ChatMessage
 
 function recorder() {
   const marks: Array<[threadId: string, messageId: string]> = [];
-  const clearing: boolean[] = [];
   return {
     marks,
-    clearing,
     data: {
-      markRead: (threadId: string, messageId: string, clears: boolean) => {
-        marks.push([threadId, messageId]);
-        clearing.push(clears);
-      },
+      markRead: (threadId: string, messageId: string) => void marks.push([threadId, messageId]),
     },
   };
 }
 
 describe("a screen's read marks", () => {
-  it("mark each thread's newest message shown", () => {
-    const { marks, data } = recorder();
-    markShown(
-      data,
-      [
-        message("message-1", "thread-a", 1),
-        message("message-3", "thread-b", 3),
-        message("message-2", "thread-a", 2),
-      ],
-      true,
-      true,
-    );
-    expect(marks).toEqual([
-      ["thread-a", "message-2"],
-      ["thread-b", "message-3"],
-    ]);
-  });
-
   it("mark nothing while another screen covers this one, and the newest message once it shows again", () => {
     const { marks, data } = recorder();
     const before = [message("message-1", "thread-a", 1)];

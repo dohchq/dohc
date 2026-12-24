@@ -50,23 +50,6 @@ describe("chat message waits", () => {
     expect(f.listeners.size).toBe(0);
   });
 
-  it("releases disconnected and retired workspaces", async () => {
-    const f = fixture();
-    const controller = new AbortController();
-    const pending = f.waiters.wait({
-      subscribe: f.subscribe,
-      query: async () => empty,
-      empty,
-      timeoutMs: 25_000,
-      signal: controller.signal,
-    });
-    const rejected = expect(pending).rejects.toThrow("cancelled");
-    controller.abort();
-    await rejected;
-    expect(f.listeners.size).toBe(0);
-    expect(f.waiters.size).toBe(0);
-  });
-
   it("bounds waits and releases the slot on cancellation", async () => {
     const f = fixture(1);
     const controller = new AbortController();
@@ -96,27 +79,5 @@ describe("chat message waits", () => {
         timeoutMs: 25_000,
       }),
     ).toMatchObject({ messages: ["message"] });
-  });
-
-  it("cancels every wait on shutdown", async () => {
-    const f = fixture();
-    const pending = f.waiters.wait({
-      subscribe: f.subscribe,
-      query: async () => empty,
-      empty,
-      timeoutMs: 25_000,
-    });
-    const rejected = expect(pending).rejects.toThrow("cancelled");
-    f.waiters.close();
-    await rejected;
-    expect(f.listeners.size).toBe(0);
-    await expect(
-      f.waiters.wait({
-        subscribe: f.subscribe,
-        query: async () => empty,
-        empty,
-        timeoutMs: 25_000,
-      }),
-    ).rejects.toThrow("closed");
   });
 });

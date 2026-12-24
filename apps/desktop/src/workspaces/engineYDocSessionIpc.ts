@@ -191,6 +191,8 @@ interface EngineYDocSessionIpcOptions {
   onError: (message: string, error?: unknown) => void;
   /** dohc refused an edit to `path` because its queue for the server takes no more. */
   onLiveEditsPaused?: (workspaceId: string, path: string) => void;
+  /** An agent's edit reached an open editor. History has it only once the page settles. */
+  onAgentEditShown?: (workspaceId: string, path: string) => void;
   /** The server has paused live editing of this note until its owner resumes it. */
   livePaused?: (
     workspaceId: string,
@@ -424,6 +426,7 @@ export interface LiveSessionEditTarget {
   workspaceId: string;
   path: string;
   kind: LiveDocumentKind;
+  origin?: LiveDocumentEditOrigin;
   allowLossySourceSha256?: string;
   assertEditable?(path: string): Promise<void>;
 }
@@ -584,6 +587,7 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
   readonly #resolveDocumentPath: EngineYDocSessionIpcOptions["resolveDocumentPath"];
   readonly #onError: EngineYDocSessionIpcOptions["onError"];
   readonly #onLiveEditsPaused: EngineYDocSessionIpcOptions["onLiveEditsPaused"];
+  readonly #onAgentEditShown: EngineYDocSessionIpcOptions["onAgentEditShown"];
   readonly #livePaused: EngineYDocSessionIpcOptions["livePaused"];
   readonly #onOwnerOpened: EngineYDocSessionIpcOptions["onOwnerOpened"];
   readonly #onOwnerEdit: EngineYDocSessionIpcOptions["onOwnerEdit"];
@@ -613,6 +617,7 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
     this.#resolveDocumentPath = options.resolveDocumentPath;
     this.#onError = options.onError;
     this.#onLiveEditsPaused = options.onLiveEditsPaused;
+    this.#onAgentEditShown = options.onAgentEditShown;
     this.#livePaused = options.livePaused;
     this.#onOwnerOpened = options.onOwnerOpened;
     this.#onOwnerEdit = options.onOwnerEdit;
@@ -1547,7 +1552,13 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
     await input.assertEditable?.(path);
     const attachment = workspace.attachmentId;
     const held = this.#owner.documentSession(attachment, path);
-    if (held) return await this.#editHeld(held, path, apply);
+    if (held) {
+      const byAgent =
+        input.origin?.attribution.actorKind === "agent" && !this.#isSharedView(workspace);
+      return await this.#editHeld(held, path, apply, () => {
+        if (byAgent) this.#onAgentEditShown?.(workspace.workspaceId, path);
+      });
+    }
     try {
       return await this.#documentReservations.runMutation(
         attachment,
@@ -1583,6 +1594,7 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
     held: NonNullable<ReturnType<EngineYDocIpcSessionOwner["documentSession"]>>,
     path: string,
     apply: LiveSessionEdit<T>,
+    shown: () => void,
   ): Promise<T> {
     const owned = held.session;
     // Checked again once the edit is computed: an update computed against one
@@ -1606,7 +1618,10 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
       held: true,
       shared: false,
       assertSame,
-      show: owned.show,
+      show: (update) => {
+        owned.show(update);
+        shown();
+      },
     });
   }
 

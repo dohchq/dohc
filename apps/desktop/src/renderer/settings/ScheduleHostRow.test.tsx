@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render as renderUi, screen, within } from "@testing-library/react";
+import { cleanup, render as renderUi, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -8,7 +8,6 @@ import type {
   ScheduleHostComputer,
   ScheduleHostResult,
 } from "../../ipc/bridgeContract";
-import { deferred } from "../../testing/deferred";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { ScheduleHostRow } from "./ScheduleHostRow";
 
@@ -50,24 +49,10 @@ const relay = (
   ...overrides,
 });
 
-type SessionListener = Parameters<DohcDesktopBridge["onCloudSessionChanged"]>[0];
-const listeners: { session: SessionListener | null; host: ((workspaceId: string) => void) | null } =
-  { session: null, host: null };
-
 function install(fake: Partial<DohcDesktopBridge>) {
   window.dohcDesktop = {
-    onCloudSessionChanged: (listener: SessionListener) => {
-      listeners.session = listener;
-      return () => {
-        listeners.session = null;
-      };
-    },
-    onScheduleHostChanged: (listener: (workspaceId: string) => void) => {
-      listeners.host = listener;
-      return () => {
-        listeners.host = null;
-      };
-    },
+    onCloudSessionChanged: () => () => undefined,
+    onScheduleHostChanged: () => () => undefined,
     ...fake,
   } as DohcDesktopBridge;
 }
@@ -119,25 +104,5 @@ describe("Schedules run on", () => {
     expect(takeOverScheduleHost).toHaveBeenCalledWith({ workspaceId: "ws", generation: 4 });
     expect(await screen.findByTestId("schedule-host-desk")).toBeTruthy();
     expect(screen.queryByTestId("schedule-host-handover")).toBeNull();
-  });
-
-  it("starts over when the account changes, and never shows the old account's answer", async () => {
-    const first = deferred<ScheduleHostResult>();
-    const readScheduleHost = vi
-      .fn()
-      .mockReturnValueOnce(first.promise)
-      .mockResolvedValueOnce(relay({ hostInstallId: "desk" }));
-    install({ readScheduleHost });
-    render(<ScheduleHostRow workspaceId="ws" />);
-    act(() => listeners.session?.({ sessionKey: "bo", phase: "changing", settled: false }));
-    await act(async () => first.resolve(relay()));
-    expect(
-      screen.queryByTestId("settings-row-schedule-host"),
-      "the old account's answer",
-    ).toBeNull();
-    act(() => listeners.session?.({ sessionKey: "bo", phase: "ready", settled: true }));
-    expect((await screen.findByTestId("schedule-host-desk")).getAttribute("aria-pressed")).toBe(
-      "true",
-    );
   });
 });

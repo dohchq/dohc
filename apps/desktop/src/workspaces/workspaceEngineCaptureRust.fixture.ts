@@ -200,6 +200,7 @@ export async function openRealCapture(
     stop,
     withEngine,
     workspaceId,
+    attachmentId: workspace.attachmentId,
     stopEngine: () => lifecycle.stop(),
     // Kills the engine, so it cannot finish anything it still had to do. It
     // starts again when the capture allows restarts.

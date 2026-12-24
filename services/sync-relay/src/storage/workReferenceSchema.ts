@@ -90,7 +90,8 @@ export function indexWorkReferenceSnapshot(
       typeof snapshot.objectId !== "string" ||
       !snapshot.objectId ||
       typeof snapshot.path !== "string" ||
-      !snapshot.path
+      !snapshot.path ||
+      snapshot.forkBaseOnly === true
     )
       continue;
     insert.run(workspaceId, payload.versionId, snapshot.objectId, snapshot.path, relaySeq);

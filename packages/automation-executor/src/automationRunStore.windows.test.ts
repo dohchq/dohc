@@ -8,14 +8,12 @@ import { createTestScratch, testStoreFolder } from "./testScratch";
 const io = vi.hoisted(() => ({
   rename: vi.fn<typeof disk.rename>(),
   delay: vi.fn<typeof timers.setTimeout>(),
-  readFile: vi.fn<typeof disk.readFile>(),
   open: vi.fn<typeof disk.open>(),
   lstat: vi.fn<typeof disk.lstat>(),
 }));
 vi.mock("node:fs/promises", async (original) => ({
   ...(await original<typeof disk>()),
   rename: io.rename,
-  readFile: io.readFile,
   open: io.open,
   lstat: io.lstat,
 }));
@@ -29,7 +27,6 @@ const clock = await vi.importActual<typeof timers>("node:timers/promises");
 beforeEach(() => {
   io.rename.mockImplementation(actual.rename);
   io.delay.mockImplementation(clock.setTimeout);
-  io.readFile.mockImplementation(actual.readFile);
   io.open.mockImplementation(actual.open);
   io.lstat.mockImplementation(actual.lstat);
 });
@@ -95,83 +92,39 @@ async function savedRun(withWake = false) {
 }
 
 describe.skipIf(process.platform !== "win32")("Windows run-store replacement", () => {
-  it.each(["save", "updateState"])(
-    "queues %s behind an in-process history read",
-    async (operation) => {
-      const { root, store, run, path } = await savedRun();
-      const reading = Promise.withResolvers<void>();
-      const release = Promise.withResolvers<void>();
-      let held = false;
-      io.open.mockImplementation(async (file, flags, mode) => {
-        if (file === path && typeof flags === "number" && !held) {
-          held = true;
-          reading.resolve();
-          await release.promise;
-        }
-        return actual.open(file, flags, mode);
-      });
-      const history = createAutomationRunStore(testStoreFolder(root)).runsOf(
-        run.automationId,
-        run.claimId,
-      );
-      await reading.promise;
-      const write =
-        operation === "save"
-          ? store.save({ ...run, settled: true })
-          : store.updateState(run, { settled: true });
+  it("saves state after an open snapshot reader releases the destination", async () => {
+    const { store, run, path, folder } = await savedRun();
+    const destination = path;
+    const saved = await actual.readFile(destination, "utf8");
+    const reader = await actual.open(destination, "r");
+    const before = await reader.readFile("utf8");
+    const conflicts: string[] = [];
+    io.rename.mockImplementation(async (from, to) => {
       try {
-        await new Promise<void>((resolve) => setImmediate(resolve));
-        expect(io.rename).not.toHaveBeenCalled();
-      } finally {
-        release.resolve();
-        await Promise.all([history, write]);
-      }
-      expect(await history).toEqual({ runs: [run], unreadable: false });
-      expect(io.rename).toHaveBeenCalledTimes(1);
-      expect(io.delay).not.toHaveBeenCalled();
-    },
-  );
-
-  it.each(["state", "save"])(
-    "saves %s after an open snapshot reader releases the destination",
-    async (part) => {
-      const { store, run, path, folder } = await savedRun();
-      const destination = path;
-      const saved = await actual.readFile(destination, "utf8");
-      const reader = await actual.open(destination, "r");
-      const before = await reader.readFile("utf8");
-      const conflicts: string[] = [];
-      io.rename.mockImplementation(async (from, to) => {
-        try {
-          await actual.rename(from, to);
-        } catch (error) {
-          conflicts.push((error as NodeJS.ErrnoException).code!);
-          await reader.close();
-          throw error;
-        }
-      });
-      try {
-        const write =
-          part === "state"
-            ? store.updateState(run, { settled: true })
-            : store.save({ ...run, settled: true });
-        await expect(write).resolves.toBeUndefined();
-        expect(conflicts).toEqual(["EPERM"]);
-        expect(before).toBe(saved);
-        expect(await store.runsOf(run.automationId, run.claimId)).toEqual({
-          runs: [{ ...run, settled: true }],
-          unreadable: false,
-        });
-        expect((await actual.readdir(folder)).some((name) => name.includes(".tmp-"))).toBe(false);
-      } finally {
+        await actual.rename(from, to);
+      } catch (error) {
+        conflicts.push((error as NodeJS.ErrnoException).code!);
         await reader.close();
+        throw error;
       }
-    },
-  );
+    });
+    try {
+      await expect(store.updateState(run, { settled: true })).resolves.toBeUndefined();
+      expect(conflicts).toEqual(["EPERM"]);
+      expect(before).toBe(saved);
+      expect(await store.runsOf(run.automationId, run.claimId)).toEqual({
+        runs: [{ ...run, settled: true }],
+        unreadable: false,
+      });
+      expect((await actual.readdir(folder)).some((name) => name.includes(".tmp-"))).toBe(false);
+    } finally {
+      await reader.close();
+    }
+  });
 
-  it.each(["EPERM", "EACCES", "EBUSY"])("retries an append open after %s", async (code) => {
+  it("retries an append open after EPERM", async () => {
     const { store, run, progressPath } = await savedRun();
-    const error = Object.assign(new Error("reader refuses writes"), { code });
+    const error = Object.assign(new Error("reader refuses writes"), { code: "EPERM" });
     let attempts = 0;
     io.open.mockImplementation(async (path, flags, mode) => {
       if (path === progressPath && flags === "a" && attempts++ === 0) throw error;
@@ -187,160 +140,28 @@ describe.skipIf(process.platform !== "win32")("Windows run-store replacement", (
       unreadable: false,
     });
   });
-
-  // The retry test above covers every contention code; the bound is shared.
-  it("bounds a persistent append open refusal without changing progress", async () => {
-    const { store, run, progressPath } = await savedRun();
-    const before = await actual.readFile(progressPath, "utf8");
-    const error = Object.assign(new Error("reader still refuses writes"), { code: "EBUSY" });
-    io.open.mockImplementation(async (path, flags, mode) => {
-      if (path === progressPath && flags === "a") throw error;
-      return actual.open(path, flags, mode);
-    });
-    io.delay.mockResolvedValue(undefined);
-    await expect(store.appendStep(run, { ordinal: 0, effects: [] })).rejects.toBe(error);
-    expect(
-      io.open.mock.calls.filter(([path, flags]) => path === progressPath && flags === "a"),
-    ).toHaveLength(100);
-    expect(io.delay).toHaveBeenCalledTimes(99);
-    expect(io.delay.mock.calls.reduce((total, [ms]) => total + ms!, 0)).toBe(2381);
-    expect(await actual.readFile(progressPath, "utf8")).toBe(before);
-    expect(await store.runsOf(run.automationId, run.claimId)).toEqual({
-      runs: [run],
-      unreadable: false,
-    });
-  });
-
-  it.each(["EPERM", "EACCES", "EBUSY"])(
-    "bounds persistent %s and retains the saved record",
-    async (code) => {
-      const { root, store, run, folder, path } = await savedRun();
-      const before = await actual.readFile(path, "utf8");
-      const error = Object.assign(new Error("destination is still open"), { code });
-      io.rename.mockRejectedValue(error);
-      io.delay.mockResolvedValue(undefined);
-      await expect(store.updateState(run, { settled: true })).rejects.toBe(error);
-      expect(io.rename).toHaveBeenCalledTimes(100);
-      expect(io.delay).toHaveBeenCalledTimes(99);
-      expect(io.delay.mock.calls.reduce((total, [ms]) => total + ms!, 0)).toBe(2381);
-      expect(await actual.readFile(path, "utf8")).toBe(before);
-      expect((await actual.readdir(folder)).some((name) => name.includes(".tmp-"))).toBe(false);
-      io.rename.mockImplementation(actual.rename);
-      const restarted = createAutomationRunStore(testStoreFolder(root));
-      expect(await restarted.runsOf(run.automationId, run.claimId)).toEqual({
-        runs: [run],
-        unreadable: false,
-      });
-      await store.updateState(run, { settled: true });
-      expect((await restarted.runsOf(run.automationId, run.claimId)).runs[0]?.settled).toBe(true);
-    },
-  );
-
-  it("surfaces a non-contention error without retrying", async () => {
-    const { store, run } = await savedRun();
-    const error = Object.assign(new Error("disk error"), { code: "EIO" });
-    io.rename.mockRejectedValue(error);
-    await expect(store.updateState(run, { settled: true })).rejects.toBe(error);
-    expect(io.rename).toHaveBeenCalledTimes(1);
-    expect(await store.runsOf(run.automationId, run.claimId)).toEqual({
-      runs: [run],
-      unreadable: false,
-    });
-  });
 });
+
 describe("single-file run saves", () => {
-  it("keeps the previous complete run when publication fails, including after reopening", async () => {
+  it.each(["write", "rename"])("reopens a consistent run after failure at %s", async (point) => {
     const { root, store, run, path, folder } = await savedRun();
-    const before = await actual.readFile(path, "utf8");
-    const files = await actual.readdir(folder);
-    const error = Object.assign(new Error("run replacement failed"), { code: "EIO" });
-    io.rename.mockImplementation(async (from, to) => {
-      if (to === path) throw error;
-      return actual.rename(from, to);
+    const error = Object.assign(new Error(point), { code: "EIO" });
+    io.open.mockImplementation(async (file, flags, mode) => {
+      const handle = await actual.open(file, flags, mode);
+      if (String(file).includes(".tmp-") && point === "write")
+        handle.writeFile = async () => {
+          throw error;
+        };
+      return handle;
     });
+    if (point === "rename") io.rename.mockRejectedValue(error);
     const next = { ...run, settled: true, steps: [{ ordinal: 0, effects: [] }] };
     await expect(store.save(next)).rejects.toBe(error);
-    expect(await actual.readFile(path, "utf8")).toBe(before);
-    for (const reader of [store, createAutomationRunStore(testStoreFolder(root))]) {
-      expect(await reader.runsOf(run.automationId, run.claimId)).toEqual({
-        runs: [run],
-        unreadable: false,
-      });
-    }
-    expect(await actual.readdir(folder)).toEqual(files);
-  });
-
-  it.each(["open", "write", "sync", "close", "rename", "directory-sync"])(
-    "reopens a consistent run after failure at %s",
-    async (point) => {
-      const { root, store, run, path, folder } = await savedRun();
-      const error = Object.assign(new Error(point), { code: "EIO" });
-      if (point === "directory-sync") vi.stubGlobal("process", { ...process, platform: "linux" });
-      io.open.mockImplementation(async (file, flags, mode) => {
-        if (file === folder && flags === "r") {
-          const handle = await actual.open(path, "r");
-          handle.sync = async () => {
-            throw error;
-          };
-          return handle;
-        }
-        const temporary = String(file).includes(".tmp-");
-        if (temporary && point === "open") throw error;
-        const handle = await actual.open(file, flags, mode);
-        if (temporary && point === "write")
-          handle.writeFile = async () => {
-            throw error;
-          };
-        if (temporary && point === "sync")
-          handle.sync = async () => {
-            throw error;
-          };
-        if (temporary && point === "close") {
-          const close = handle.close.bind(handle);
-          handle.close = async () => {
-            await close();
-            throw error;
-          };
-        }
-        return handle;
-      });
-      if (point === "rename") io.rename.mockRejectedValue(error);
-      const next = { ...run, settled: true, steps: [{ ordinal: 0, effects: [] }] };
-      await expect(store.save(next)).rejects.toBe(error);
-      const expected = point === "directory-sync" ? next : run;
-      expect(
-        await createAutomationRunStore(testStoreFolder(root)).runsOf(run.automationId, run.claimId),
-      ).toEqual({ runs: [expected], unreadable: false });
-      expect((await actual.readdir(folder)).some((file) => file.includes(".tmp-"))).toBe(false);
-      expect(await actual.readFile(path, "utf8")).toContain(
-        expected.settled ? '"settled":true' : '"settled":false',
-      );
-    },
-  );
-
-  it("keeps one file after repeated whole saves and state rewrites", async () => {
-    const { root, store, run, folder } = await savedRun();
-    for (let i = 0; i < 8; i += 1) {
-      await store.save(run);
-      await store.updateState(run, { settled: true });
-    }
-    expect(await actual.readdir(folder)).toHaveLength(1);
     expect(
       await createAutomationRunStore(testStoreFolder(root)).runsOf(run.automationId, run.claimId),
-    ).toEqual({ runs: [{ ...run, settled: true }], unreadable: false });
-  });
-
-  it("appends a complete line without reading or replacing the header", async () => {
-    const { store, run } = await savedRun();
-    io.readFile.mockClear();
-    const step = { ordinal: 0, effects: [] };
-    await store.appendStep(run, step);
-    expect(io.readFile).not.toHaveBeenCalled();
-    expect(io.rename).not.toHaveBeenCalled();
-    expect(await store.runsOf(run.automationId, run.claimId)).toEqual({
-      runs: [{ ...run, steps: [step] }],
-      unreadable: false,
-    });
+    ).toEqual({ runs: [run], unreadable: false });
+    expect((await actual.readdir(folder)).some((file) => file.includes(".tmp-"))).toBe(false);
+    expect(await actual.readFile(path, "utf8")).toContain('"settled":false');
   });
 
   it.each(

@@ -34,6 +34,9 @@ export type OpenAppRequest = {
   consume: (start?: (current: () => boolean) => Promise<void>) => void;
 };
 
+// How long a source check waits for an app's automatic live reload to start.
+const LIVE_RELOAD_START_MS = 10_000;
+
 type LiveProps = {
   ctx: CanvasContext;
   placement: Placement;
@@ -420,18 +423,33 @@ function CanvasApp({
   ]);
   const temporary = view.state.status === "open" && view.state.temporary;
   const automatic = view.state.status === "open" && view.state.autoUpdate;
-  const launch = view.state.status === "open" ? view.state.launch : undefined;
-  const started = useRef<number | undefined>(undefined);
+  const launch = view.state.status === "open" ? view.state.launch : 0;
+  const started = useRef(0);
+  // The latest launch whose automatic live reload has answered or run out of time, whether it turned on or not. An
+  // earlier launch can answer after a later one has run out of time.
+  const [answered, setAnswered] = useState(0);
   const { framed, liveReload, toggleLiveReload } = view;
   useEffect(() => {
     if (!automatic || !framed || started.current === launch) return;
     started.current = launch;
-    if (!liveReload) void toggleLiveReload();
+    void (async () => {
+      if (!liveReload) await toggleLiveReload();
+      setAnswered((latest) => Math.max(latest, launch));
+    })();
   }, [automatic, framed, launch, liveReload, toggleLiveReload]);
+  // An app whose page never finishes loading never starts live reload, so its changes still need the check.
+  useEffect(() => {
+    if (!automatic) return;
+    const timer = setTimeout(() => setAnswered(launch), LIVE_RELOAD_START_MS);
+    return () => clearTimeout(timer);
+  }, [automatic, launch]);
+  // Live reload keeps its own watch on the source. A check while it starts would scan the whole home for nothing and
+  // hold up the other apps still opening.
+  const reloading = liveReload || (automatic && answered !== launch);
   const source = useReviewStatus(
     workspaceId,
     appRoot,
-    visible && !review && !liveReload && !temporary && view.state.status === "open",
+    visible && !review && !reloading && !temporary && view.state.status === "open",
     versionId,
   );
   const canLiveReload = view.state.status === "open" && view.state.liveReload;

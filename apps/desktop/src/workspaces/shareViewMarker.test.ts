@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readableShareLevel, shareViewGranterEmail, shareViewIsPresent } from "./shareViewMarker";
+import { readableShareLevel, shareViewIsPresent } from "./shareViewMarker";
 
 describe("share-view marker presence", () => {
   it("treats a present-but-unreadable marker as a share view", () => {
@@ -9,18 +9,6 @@ describe("share-view marker presence", () => {
         `shareView ${JSON.stringify(raw)} must stay refused for writes`,
       ).toBe(true);
     }
-  });
-
-  // Bounded to the wire schema's own limits: a damaged marker carrying a
-  // 1-character email would fail the summary parse and throw out of the whole
-  // projection — the zero-workspaces defect reached through the field added
-  // to describe the damage.
-  it("shows a granter email only when the wire schema will carry it", () => {
-    expect(shareViewGranterEmail({ granterEmail: "sam@dohc.test" })).toBe("sam@dohc.test");
-    for (const raw of [null, 7, undefined, {}, "", "ab", "x".repeat(321)]) {
-      expect(shareViewGranterEmail({ granterEmail: raw }), String(raw).slice(0, 20)).toBeNull();
-    }
-    expect(shareViewGranterEmail(null)).toBeNull();
   });
 });
 

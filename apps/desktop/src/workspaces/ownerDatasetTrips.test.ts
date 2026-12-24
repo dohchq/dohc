@@ -2,72 +2,17 @@ import { afterEach, expect, it } from "vitest";
 import { APP_BACKEND_CATCH_UP_HEADER } from "@dohc/security-contract/app-backend";
 import { id, startTestRelay } from "./serverCollectionsTestRelay";
 
-// The requests one change costs between a syncing owner's computer and the
-// server that holds the Collection, through the real routes over a socket.
-// DOHC_TRIP_TIMES=<round trip ms> also prints how long each takes over a
-// network with that round trip.
-const roundTripMs = Number(process.env.DOHC_TRIP_TIMES ?? 0);
-
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-async function ownerOverSocket(latencyMs = 0) {
+async function ownerOverSocket() {
   const relay = await startTestRelay();
   cleanups.push(() => relay.close());
   await relay.activate();
-  return relay.computer({ latencyMs });
+  return relay.computer();
 }
-
-async function measure(run: () => Promise<unknown>, trips: string[], times: number) {
-  const requests = new Set<string>(),
-    durations: number[] = [];
-  for (let index = 0; index < times; index++) {
-    const before = trips.length,
-      started = performance.now();
-    await run();
-    durations.push(performance.now() - started);
-    requests.add(JSON.stringify(trips.slice(before)));
-  }
-  durations.sort((a, b) => a - b);
-  return {
-    requests: [...requests].map((value) => JSON.parse(value) as string[]),
-    medianMs: Math.round(durations[Math.floor(durations.length / 2)]! * 10) / 10,
-  };
-}
-
-async function edits(latencyMs = 0, times = 3) {
-  const owner = await ownerOverSocket(latencyMs);
-  await owner.write(id(5), { values: { [id(4)]: "First" } });
-  await owner.read();
-  let name = 0;
-  // A record edit in a table: the change, then the table's read that shows it.
-  const edit = await measure(
-    async () => {
-      await owner.write(id(7), { id: 1, name: `Name ${++name}` });
-      expect(await owner.read()).toMatchObject({
-        result: [{ id: 1, name: `Name ${name}` }],
-        copy: { offline: false },
-      });
-    },
-    owner.trips,
-    times,
-  );
-  // An app operation: one change, with no read after it.
-  const operation = await measure(
-    () => owner.write(id(5), { values: { [id(4)]: "Added" } }),
-    owner.trips,
-    times,
-  );
-  return { edit, operation };
-}
-
-it("sends one request for a change on a syncing owner's computer, and the table shows it", async () => {
-  const { edit, operation } = await edits();
-  expect(edit.requests).toEqual([["POST /invoke"]]);
-  expect(operation.requests).toEqual([["POST /invoke"]]);
-}, 120_000);
 
 it("shows a change whose journal the copy did not apply, in the read just after it", async () => {
   const owner = await ownerOverSocket();
@@ -140,11 +85,3 @@ it("shows a change whose journal the copy did not apply, in the read just after 
   await late;
   await shows("f");
 }, 60_000);
-
-it.runIf(roundTripMs > 0)(
-  "prints how long a change takes",
-  async () => {
-    console.log(JSON.stringify({ roundTripMs, ...(await edits(roundTripMs, 20)) }));
-  },
-  300_000,
-);

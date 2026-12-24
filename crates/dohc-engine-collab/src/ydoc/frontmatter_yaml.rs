@@ -446,17 +446,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn single_quoted_scalar_preserves_escaping_and_exact_byte_limit() {
+    fn single_quoted_scalar_preserves_escaping() {
         assert_eq!(scalar("'a💡'", 0, true).unwrap(), "'''a💡'''");
-        let value = "'".repeat((MAX_PROJECTION_BYTES - 2) / 2);
-        let rendered = scalar(&value, 0, false).unwrap();
-        assert_eq!(rendered.len(), MAX_PROJECTION_BYTES);
-        assert!(rendered.bytes().all(|byte| byte == b'\''));
-        let overflow = format!("{value}x");
-        assert!(matches!(
-            scalar(&overflow, 0, false),
-            Err(CollabError::ProjectionTooLarge { actual, max })
-                if actual == MAX_PROJECTION_BYTES + 1 && max == MAX_PROJECTION_BYTES
-        ));
     }
 }

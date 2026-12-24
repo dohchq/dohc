@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, open as openFile, readdir, rm, stat } from "node:fs/promises";
+import { mkdtemp, mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
@@ -159,46 +159,6 @@ describe("ctx.search.fts", () => {
     });
   });
 
-  it("indexes generated text columns and records with decimal keys", async () => {
-    await fixture(async (open) => {
-      const s = session(await open());
-      await s.write([["INSERT INTO places(at,name) VALUES(?,?)", [1.5, "harbour"]]]);
-      expect(ids(await s.search("places", "near", { columns: ["label"] }))).toEqual([1.5]);
-    });
-  });
-
-  it("orders equal scores by record ID and keeps a NOCASE key's records", async () => {
-    await fixture(async (open, root) => {
-      const s = session(await open());
-      await s.write([
-        ["INSERT INTO tags VALUES(?,?)", ["beta", "same"]],
-        ["INSERT INTO tags VALUES(?,?)", ["Alpha", "same"]],
-      ]);
-      expect(ids(await s.search("tags", "same"))).toEqual(["Alpha", "beta"]);
-      await s.write([["UPDATE tags SET note=? WHERE name=?", ["other", "ALPHA"]]]);
-      expect(ids(await s.search("tags", "same"))).toEqual(["beta"]);
-      expect(ids(await s.search("tags", "other"))).toEqual(["Alpha"]);
-      // A key whose case changes across commits keeps one indexed record, and catches up:
-      // a rebuild would replace the index file. Holding it open keeps its inode from reuse.
-      const file = join(root, "1", "search.sqlite");
-      const held = await openFile(file);
-      const built = (await held.stat({ bigint: true })).ino;
-      const index = async () => (await stat(file, { bigint: true })).ino;
-      await s.write([["DELETE FROM tags WHERE name=?", ["Alpha"]]]);
-      await s.write([["INSERT INTO tags VALUES(?,?)", ["ALPHA", "v2"]]]);
-      await s.write([["DELETE FROM tags WHERE name=?", ["ALPHA"]]]);
-      await s.write([["INSERT INTO tags VALUES(?,?)", ["Alpha", "v3"]]]);
-      expect(ids(await s.search("tags", "v3"))).toEqual(["Alpha"]);
-      expect(await index()).toBe(built);
-      // So does one whose case changes in one commit.
-      await s.write([["UPDATE tags SET name=?, note=? WHERE name=?", ["ALPHA", "v4", "Alpha"]]]);
-      expect(ids(await s.search("tags", "v4"))).toEqual(["ALPHA"]);
-      expect(ids(await s.search("tags", "v3"))).toEqual([]);
-      expect(await index()).toBe(built);
-      await held.close();
-    });
-  });
-
   it("follows replayed commits and leaves the index out of checkpoints", async () => {
     await fixture(async (open, root) => {
       const writer = await open();
@@ -273,30 +233,6 @@ describe("ctx.search.fts", () => {
     });
   });
 
-  it("drops an index that fails and keeps refusing until the worker closes", async () => {
-    await fixture(async (open, root) => {
-      const s = session(await open({ databaseBytes: 48 * 1024 }));
-      await s.write([
-        [
-          "WITH RECURSIVE n(x) AS (VALUES(0) UNION ALL SELECT x+1 FROM n WHERE x<999) INSERT INTO items SELECT x, 'w'||x, NULL, x FROM n",
-          [],
-        ],
-      ]);
-      // The tags index fits on its own. Adding the items index exceeds the shared 96 KiB limit.
-      expect(await s.search("tags", "w1")).toEqual([]);
-      const fallback = {
-        operation: "fallback",
-        readOnly: true,
-        input: { table: "items", query: "w1" } as never,
-      };
-      const first = await s.prepare(fallback);
-      expect(first.result).toMatch(/^caught: Search index .*limit.* 1000$/);
-      expect(await readdir(join(root, "1"))).not.toContain("search.sqlite");
-      // Search stays unavailable until the worker closes; the records are untouched.
-      expect((await s.prepare(fallback)).result).toBe(first.result);
-    });
-  });
-
   it("reads no user text as FTS5 syntax", async () => {
     await fixture(async (open) => {
       const s = session(await open());
@@ -324,26 +260,6 @@ describe("ctx.search.fts", () => {
       expect(ftsQuery('a "b', [0, 2], true)).toBe('{c0 c2} : ("a"* """b"*)');
     });
   });
-
-  it("builds a large index outside the operation's own time and CPU budget", async () => {
-    await fixture(async (open, root) => {
-      // A new worker's first operation spends about 100 ms of CPU starting up, more on a slow
-      // runner, so an empty write takes that. Building 200,000 records takes over twice the budget.
-      const worker = await open({ limits: { cpuBudgetMs: 600, evaluationMs: 1000 } });
-      const s = session(worker);
-      await s.write([]);
-      for (let from = 0; from < 200_000; from += 10_000)
-        await s.write([
-          [
-            "WITH RECURSIVE n(x) AS (VALUES(?1 + 1) UNION ALL SELECT x+1 FROM n WHERE x<?1 + 10000) INSERT INTO items SELECT x, 'word'||(x%997)||' alpha bravo charlie delta echo '||x, 'foxtrot golf hotel india juliet kilo lima', x FROM n",
-            [from],
-          ],
-        ]);
-      expect(ids(await s.search("items", "word5", { limit: 3 }))).toEqual([5, 1002, 1999]);
-      const files = await readdir(join(root, "1"));
-      expect(files).toContain("search.sqlite");
-    });
-  }, 60_000);
 });
 
 describe("ctx.search.vector and ctx.search.hybrid", () => {

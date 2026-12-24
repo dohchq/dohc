@@ -1315,8 +1315,6 @@ const AutomationClaimMessageSchema = mutableStruct({
   authorUserId: Schema.optionalKey(Schema.NonEmptyString),
 });
 
-export type AutomationClaimMessage = typeof AutomationClaimMessageSchema.Type;
-
 const AutomationClaimSchema = mutableStruct({
   ...automationClaimFields,
   change: Schema.Union([
@@ -1737,10 +1735,6 @@ function decodeWorkspaceSchema<S extends Schema.ConstraintDecoder<unknown>>(
     throw new ProtocolShapeError(`${label}: ${decoded.failure.message}`);
   }
   return decoded.success;
-}
-
-export function decodeConflictRecord(value: JsonValue, label = "conflict"): ConflictRecord {
-  return decodeWorkspaceSchema(ConflictRecordSchema, value, label);
 }
 
 export function decodeCollectionBlobResult(value: JsonValue): CollectionBlobResult {

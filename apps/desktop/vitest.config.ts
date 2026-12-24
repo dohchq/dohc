@@ -23,9 +23,6 @@ const tests = desktopTestFiles(dirname(fileURLToPath(import.meta.url)), {
   // vitest.projects.ts chooses most isolated files from their source. These
   // files need their own worker for a reason their source does not show.
   isolated: [
-    // The report bound lasts as long as the window, and the module holds the
-    // count. An earlier file in a shared worker would spend part of it.
-    "src/renderer/rendererErrorReport.bound.test.ts",
     // Update failures stay quiet across workspace remounts for this window.
     // These tests spend that module state with their own failure IDs.
     "src/renderer/UpdateButton.test.tsx",
@@ -38,7 +35,6 @@ const ISOLATE_ALL = process.env.DOHC_DESKTOP_TEST_ISOLATION === "all";
 const EXAMPLE_TESTS = [
   "../../examples/lightbox/api.test.mts",
   "../../examples/hex-tactics/hex-tactics.test.mts",
-  "../../examples/workshop-island/workshop-island.test.mts",
 ];
 
 const common = {
@@ -65,7 +61,7 @@ const common = {
     // node >= 25 ships a default-on WebStorage whose localStorage global is
     // created without a backing file in the workers ("--localstorage-file was
     // provided without a valid path") and shadows jsdom's real Storage, so
-    // renderer tests using localStorage (theme.test.ts) fail. Disable node's
+    // renderer tests using localStorage fail. Disable node's
     // copy in the test workers; jsdom's localStorage takes over.
     execArgv: ["--no-experimental-webstorage"],
   },

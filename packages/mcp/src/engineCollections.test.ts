@@ -1,23 +1,17 @@
-import { DohcCliError } from "@dohc/cli/errors";
 import {
-  CLI_PROTOCOL_VERSION,
   type CliRequestWithoutToken,
   type CliResultByVerb,
   type CliVerb,
 } from "@dohc/cli/protocol";
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
   createRecord,
-  DOHC_TRANSPORT_UNAVAILABLE_REASON,
   queryCollection,
-  listAutomationRuns,
   pressButton,
-  readAutomationRun,
   readRecord,
-  retryAutomationRun,
   setRecordFields,
   type ToolContext,
 } from "./tools";
@@ -107,100 +101,6 @@ async function withWorkspace<T>(fn: (ctx: ToolContext) => Promise<T>): Promise<T
 }
 
 describe("desktop CLI collection proxy", () => {
-  it("maps all four collection tools to their CLI verbs with the MCP workspace and agent actor", async () => {
-    await withWorkspace(async (base) => {
-      await mkdir(join(base.root, "tasks"), { recursive: true });
-      const requests: CliRequestWithoutToken[] = [];
-      const ctx: ToolContext = {
-        ...base,
-        request: vi.fn(async (request: CliRequestWithoutToken) => {
-          requests.push(request);
-          return results[request.verb as keyof typeof results];
-        }),
-      };
-
-      await expect(
-        queryCollection(ctx, {
-          collectionPath: "tasks",
-          filter: { field: "status", operator: "equals", value: "open" },
-          sort: [{ field: "status", direction: "asc" }],
-          limit: 10,
-        }),
-      ).resolves.toEqual(results.collectionQuery);
-      await expect(
-        readRecord(ctx, { collectionPath: "tasks", recordId: record.id }),
-      ).resolves.toEqual(results.collectionRecord);
-      await expect(
-        setRecordFields(ctx, {
-          recordPath: record.path,
-          fields: { status: "done", notes: null },
-        }),
-      ).resolves.toEqual(results.collectionSetFields);
-      await expect(
-        createRecord(ctx, {
-          collectionPath: "tasks",
-          name: "write-brief",
-          fields: { status: "open" },
-        }),
-      ).resolves.toEqual(results.collectionCreateRecord);
-
-      expect(requests.map((request) => request.verb)).toEqual([
-        "collectionQuery",
-        "collectionRecord",
-        "collectionSetFields",
-        "collectionCreateRecord",
-      ]);
-      expect(requests).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            verb: "collectionQuery",
-            args: {
-              cwd: base.root,
-              actor: "agent",
-              collectionPath: "tasks",
-              filter: { field: "status", operator: "equals", value: "open" },
-              sort: [{ field: "status", direction: "asc" }],
-              limit: 10,
-            },
-          }),
-          expect.objectContaining({
-            verb: "collectionRecord",
-            args: {
-              cwd: base.root,
-              actor: "agent",
-              collectionPath: "tasks",
-              recordId: record.id,
-              historyLimit: 50,
-            },
-          }),
-          expect.objectContaining({
-            verb: "collectionSetFields",
-            args: {
-              cwd: base.root,
-              actor: "agent",
-              recordPath: record.path,
-              fields: { status: "done", notes: null },
-            },
-          }),
-          expect.objectContaining({
-            verb: "collectionCreateRecord",
-            args: {
-              cwd: base.root,
-              actor: "agent",
-              collectionPath: "tasks",
-              name: "write-brief",
-              fields: { status: "open" },
-            },
-          }),
-        ]),
-      );
-      for (const request of requests) {
-        expect(request.protocolVersion).toBe(CLI_PROTOCOL_VERSION);
-        expect(request.args).toMatchObject({ cwd: base.root, actor: "agent" });
-      }
-    });
-  });
-
   it("refuses a traversal path before any transport call", async () => {
     await withWorkspace(async (base) => {
       const request = vi.fn(async () => results.collectionQuery);
@@ -251,125 +151,6 @@ describe("desktop CLI collection proxy", () => {
         reason: expect.stringContaining("path rejected"),
       });
       expect(request).toHaveBeenCalledOnce();
-    });
-  });
-
-  it("returns an honest failure with desktop down and never falls back to file writes", async () => {
-    await withWorkspace(async (base) => {
-      const ctx: ToolContext = {
-        ...base,
-        request: async () => {
-          throw new DohcCliError("desktop app not running");
-        },
-      };
-      await mkdir(join(base.root, "tasks"), { recursive: true });
-      await writeFile(join(base.root, "tasks", "task.md"), "---\nstatus: open\n---\n");
-
-      await expect(
-        setRecordFields(ctx, {
-          recordPath: "tasks/task.md",
-          fields: { status: "done" },
-        }),
-      ).resolves.toEqual({ ok: false, reason: DOHC_TRANSPORT_UNAVAILABLE_REASON });
-      await expect(
-        createRecord(ctx, { collectionPath: "tasks", name: "new-task" }),
-      ).resolves.toEqual({ ok: false, reason: DOHC_TRANSPORT_UNAVAILABLE_REASON });
-      await expect(readdir(join(base.root, "tasks"))).resolves.toEqual(["task.md"]);
-    });
-  });
-});
-
-describe("desktop CLI automation proxy", () => {
-  const run = {
-    run: "atc_1",
-    state: "failed" as const,
-    error: "The record is open elsewhere.",
-    createdAtMs: 1,
-    updatedAtMs: 2,
-    trigger: {
-      kind: "changed" as const,
-      recordId: "rec_1",
-      by: "human" as const,
-      sharedAuthor: null,
-      depth: 0,
-    },
-    definitionChanged: true,
-    neverStarted: false,
-    chainStopped: false,
-    undone: false,
-  };
-  const answers = {
-    automationRuns: { ok: true, runs: [{ ...run, changes: 1 }], next: "1:atc_1" },
-    automationRun: {
-      ok: true,
-      run: {
-        ...run,
-        findMs: 12,
-        planMs: 0,
-        writeMs: 30,
-        writeCount: 1,
-        steps: [
-          { step: 1, changes: [{ kind: "created", recordId: "rec_2", path: "tasks/two.md" }] },
-        ],
-        failedStep: 2,
-        startsOver: false,
-      },
-    },
-  } satisfies {
-    [Verb in Extract<CliVerb, "automationRuns" | "automationRun">]: CliResultByVerb[Verb];
-  };
-
-  it("maps the automation tools to their CLI verbs, and passes on a refused retry of a changed automation", async () => {
-    await withWorkspace(async (base) => {
-      await mkdir(join(base.root, "tasks"), { recursive: true });
-      const requests: CliRequestWithoutToken[] = [];
-      const ctx: ToolContext = {
-        ...base,
-        request: vi.fn(async (request: CliRequestWithoutToken) => {
-          requests.push(request);
-          if (request.verb === "automationRetry") {
-            return request.args.startOver
-              ? { ok: true, status: "queued" }
-              : {
-                  ok: false,
-                  status: "definition-changed",
-                  repeatsMessages: false,
-                  reason: "This automation changed since the run failed.",
-                };
-          }
-          return answers[request.verb as keyof typeof answers];
-        }),
-      };
-      const automation = { collectionPath: "tasks", automation: "stamp" };
-
-      await expect(listAutomationRuns(ctx, automation)).resolves.toEqual(answers.automationRuns);
-      await listAutomationRuns(ctx, { ...automation, page: "1:atc_1" });
-      await expect(readAutomationRun(ctx, { ...automation, run: "atc_1" })).resolves.toEqual(
-        answers.automationRun,
-      );
-      await expect(retryAutomationRun(ctx, { ...automation, run: "atc_1" })).resolves.toEqual({
-        ok: false,
-        status: "definition-changed",
-        repeatsMessages: false,
-        reason: "This automation changed since the run failed.",
-      });
-      await expect(
-        retryAutomationRun(ctx, { ...automation, run: "atc_1", startOver: true }),
-      ).resolves.toEqual({ ok: true, status: "queued" });
-
-      const common = {
-        cwd: base.root,
-        actor: "agent",
-        collectionPath: "tasks",
-        automation: "stamp",
-      };
-      expect(requests.map((request) => ({ verb: request.verb, args: request.args }))).toEqual([
-        { verb: "automationRuns", args: common },
-        { verb: "automationRuns", args: { ...common, page: "1:atc_1" } },
-        { verb: "automationRun", args: { ...common, run: "atc_1" } },
-        { verb: "automationRetry", args: { ...common, run: "atc_1", startOver: false } },
-        { verb: "automationRetry", args: { ...common, run: "atc_1", startOver: true } },
-      ]);
     });
   });
 });

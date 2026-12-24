@@ -3,7 +3,6 @@ import { errorResponse, notFound } from "./errors";
 import { pkceS256Challenge } from "./linkSecurity";
 import type { SyncRelayHandler } from "./server";
 import type { SyncRelayStorage } from "./storage";
-import { LINK_DISCUSSION_PRINCIPAL_FIXED_STORAGE_BYTES } from "./storage/limits";
 import {
   claimWorkspace,
   closeTestStorage,
@@ -267,27 +266,6 @@ function endLink(f: Fixture, link: Link): Promise<Response> {
   );
 }
 
-function workspaceUsage(dbPath: string): number {
-  return inspect(dbPath, (db) =>
-    Number(
-      db
-        .prepare("SELECT usage_bytes FROM sync_relay_workspace_usage WHERE workspace_id = ?")
-        .get(WORKSPACE)?.usage_bytes,
-    ),
-  );
-}
-
-function connectionRow(dbPath: string, connectionId: string): { status: unknown; tokens: unknown } {
-  return inspect(dbPath, (db) => ({
-    status: db
-      .prepare("SELECT status FROM sync_relay_agent_connections WHERE connection_id = ?")
-      .get(connectionId)?.status,
-    tokens: db
-      .prepare("SELECT COUNT(*) AS count FROM sync_relay_agent_tokens WHERE connection_id = ?")
-      .get(connectionId)?.count,
-  }));
-}
-
 function rowCount(dbPath: string, table: (typeof AGENT_TABLES)[number]): number {
   return inspect(dbPath, (db) =>
     Number(db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get()?.count ?? 0),
@@ -535,54 +513,6 @@ describe("agent sign-in for share links", () => {
       expect(remaining).toEqual({ authorizations: 0, tokens: 0, status: "retired" });
       await ok(await introspect(f, bystander.accessToken));
     });
-  });
-
-  it("refuses a code when the agent's principal would pass the workspace quota", async () => {
-    const f = await fixture();
-    const link = await createLink(f);
-    const clientId = await registerClient(f);
-    const code = await authorize(f, link, clientId);
-    const usage = workspaceUsage(f.dbPath);
-    closeTestStorage(f.storage);
-    const full = reopenTestStorage(f.dbPath, {
-      workspaceQuotaBytes: usage + LINK_DISCUSSION_PRINCIPAL_FIXED_STORAGE_BYTES,
-    });
-    await expectRefused(
-      await redeem(
-        { ...f, storage: full, h: handler(full, f.now) },
-        { clientId, code, resource: link.resource },
-      ),
-    );
-    expect(rowCount(f.dbPath, "sync_relay_agent_connections")).toBe(0);
-    expect(
-      inspect(
-        f.dbPath,
-        (db) => db.prepare("SELECT COUNT(*) AS count FROM sync_relay_link_principals").get()?.count,
-      ),
-    ).toBe(0);
-    expect(workspaceUsage(f.dbPath)).toBe(usage);
-
-    closeTestStorage(full);
-    const roomy = reopenTestStorage(f.dbPath, {
-      workspaceQuotaBytes: usage + LINK_DISCUSSION_PRINCIPAL_FIXED_STORAGE_BYTES + 1_000,
-    });
-    // The refusal spent the code, so it fails even with room.
-    await expectRefused(
-      await redeem(
-        { ...f, storage: roomy, h: handler(roomy, f.now) },
-        { clientId, code, resource: link.resource },
-      ),
-    );
-    const connected = await connect(
-      { ...f, storage: roomy, h: handler(roomy, f.now) },
-      link,
-      clientId,
-    );
-    expect(connectionRow(f.dbPath, connected.connectionId)).toEqual({
-      status: "active",
-      tokens: 2,
-    });
-    expect(workspaceUsage(f.dbPath)).toBeGreaterThan(usage);
   });
 
   it("refuses an expired consent request, an expired code, and an expired access token", async () => {

@@ -439,6 +439,27 @@
     ],
     "endedCopyKeep": [
       "device.ended.copy.keep"
+    ],
+    "privateCopyCreate": [
+      "device.private.copy.create"
+    ],
+    "privateCopyList": [
+      "device.private.copy.list"
+    ],
+    "privateCopyUpdate": [
+      "device.private.copy.update"
+    ],
+    "privateCopyReview": [
+      "device.private.copy.review"
+    ],
+    "privateCopyResolve": [
+      "device.private.copy.resolve"
+    ],
+    "privateCopyMerge": [
+      "device.private.copy.merge"
+    ],
+    "privateCopyFinish": [
+      "device.private.copy.finish"
     ]
   },
   "public": {
@@ -627,6 +648,13 @@
     "canvas remove": "canvas.widget.remove",
     "ended-copy preview": "device.ended.copy.preview",
     "ended-copy trash": "device.ended.copy.trash",
-    "ended-copy keep": "device.ended.copy.keep"
+    "ended-copy keep": "device.ended.copy.keep",
+    "copy create": "device.private.copy.create",
+    "copy list": "device.private.copy.list",
+    "copy update": "device.private.copy.update",
+    "copy review": "device.private.copy.review",
+    "copy resolve": "device.private.copy.resolve",
+    "copy merge": "device.private.copy.merge",
+    "copy finish": "device.private.copy.finish"
   }
 }

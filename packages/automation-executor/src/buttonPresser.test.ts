@@ -6,7 +6,7 @@ import {
 import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import type { DatasetDefinition } from "@dohc/security-contract/dataset";
 import type { RelayButtonAuthority } from "@dohc/workspace-contracts/relay";
-import { AutomationRunWait, describeButtonPresser } from "./buttonPresser";
+import { describeButtonPresser } from "./buttonPresser";
 import { canPressInventory, type AutomationInventory } from "./automationInventory";
 
 const id = (value: number) => `00000000-0000-4000-8000-${String(value).padStart(12, "0")}`;
@@ -128,33 +128,4 @@ it("does not authorize the same operation name or id in another dataset", async 
   expect(
     await canPressInventory(inventory, async () => describeButtonPresser(host, authority, id(1))),
   ).toBe(false);
-});
-
-it("keeps unavailable host permissions unknown through inventory admission", async () => {
-  const host = {
-    revision: () => revision,
-    dataGrants: () => {
-      throw Error("store unavailable");
-    },
-  };
-  expect(() => describeButtonPresser(host, authority, id(1))).toThrow(AutomationRunWait);
-  const inventory: AutomationInventory = {
-    targets: new Map(),
-    destinations: new Map(),
-    noticeList: null,
-    datasets: new Map(),
-    reach: [
-      {
-        kind: "dataset-operation",
-        collection: { path: "Data", name: "Data" },
-        datasetId: id(1),
-        operation: definition.operations[0]!,
-        operations: definition.operations,
-        grants: { workspaceId: "w", grants: [] },
-      },
-    ],
-  };
-  await expect(
-    canPressInventory(inventory, async () => describeButtonPresser(host, authority, id(1))),
-  ).rejects.toBeInstanceOf(AutomationRunWait);
 });

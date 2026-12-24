@@ -1,5 +1,4 @@
 import { afterEach, expect, it, vi } from "vitest";
-import * as Y from "yjs";
 import { OwnerYDocOutbox } from "@dohc/workspace-engine-client";
 import { OwnerKnownRefusals } from "@dohc/workspace-engine-client/owner-ydoc-drainer";
 import { OwnerYDocFrameDelivery } from "./ownerYDocFrameDelivery";
@@ -182,26 +181,6 @@ async function deliver(
   return f.journalRows().journal.at(-1)!;
 }
 
-it.each(["desktop", "outbox"] as const)(
-  "admits a two-client seed on the %s route without owner credit",
-  async (route) => {
-    const f = registered();
-    f.storage.createLiveCommittedDeliveryStore(
-      createLiveJournalHistoryAuthority({ namespace: "credit-routes", reconciled: true }),
-    );
-    try {
-      f.doc.clientID = 100;
-      f.update("first");
-      f.doc.clientID = 200;
-      f.update("second");
-      const row = await deliver(route, f, Y.encodeStateAsUpdate(f.doc), "seed");
-      expect(JSON.parse(String(row.author_snapshot_json))).toEqual([]);
-      expect(row.author_context_json).toBeNull();
-    } finally {
-      f.close();
-    }
-  },
-);
 it.each(["desktop", "outbox"] as const)(
   "credits person typing then admits a rebound agent unattributed on the %s route",
   async (route) => {

@@ -60,8 +60,11 @@ type SourceAdapter = Pick<
 
 /** A Collection's schema.sql changed, and nothing says how its records move to the new tables. */
 export class DatasetSchemaChangedError extends Error {
-  constructor(name: string) {
-    super(`The schema for "${name}" changed. Provide a migration file in migrations.`);
+  constructor(
+    readonly collection: string,
+    readonly datasetPath: string,
+  ) {
+    super(`The schema for "${collection}" changed. Provide a migration file in migrations.`);
   }
 }
 
@@ -908,7 +911,7 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
         let migrationSql: string;
         if (migrationPath === null) {
           if (targetRevision.schemaSha256 !== existing.revision.schemaSha256)
-            throw new DatasetSchemaChangedError(definition.name);
+            throw new DatasetSchemaChangedError(definition.name, descriptorPath);
           migrationSql = "SELECT 1;";
         } else {
           migrationSql = readCaptured(migrationPath);

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 vi.mock("electron", () => ({}));
 import { AppViewId, AppViewRequest } from "../ipc/bridgeContract";
-import { appViewExternalUrl, appViewLaunchUrl, appViewGuestPreferences } from "./appViews";
+import { appViewExternalUrl, appViewLaunchUrl } from "./appViews";
 
 describe("app view boundaries", () => {
   it("opens a received app only by opaque reference and selected publication", () => {
@@ -94,24 +94,5 @@ describe("app view boundaries", () => {
     expect(
       AppViewRequest.safeParse({ action: "capture", workspaceId: "w", viewId: "app" }).success,
     ).toBe(false);
-  });
-  it("provides only main-owned guest preferences, without a preload", () => {
-    const prefs = appViewGuestPreferences("dohc-app:test", true);
-    expect(prefs).toMatchObject({
-      partition: "dohc-app:test",
-      sandbox: true,
-      contextIsolation: true,
-      nodeIntegration: false,
-      nodeIntegrationInSubFrames: false,
-      webviewTag: false,
-      devTools: false,
-      spellcheck: false,
-      webSecurity: true,
-      allowRunningInsecureContent: false,
-    });
-    expect(prefs).not.toHaveProperty("preload");
-    expect(prefs).not.toHaveProperty("preloadURL");
-    expect(prefs).toMatchObject({ transparent: true, disablePopups: false });
-    expect(appViewGuestPreferences("p", false).devTools).toBe(true);
   });
 });

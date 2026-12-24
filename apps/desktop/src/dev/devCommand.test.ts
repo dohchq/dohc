@@ -1,3 +1,5 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import {
   cp,
   mkdir,
@@ -13,9 +15,14 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { initializeAppDatabase } from "@dohc/app-backend-runtime";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { describeDevEvent, DevUsageError, parseDevArgs, runDevCommand } from "./devCommand";
-import type { DevEvent } from "./devRunner";
+import { openedLocalState } from "../testing/preparedLocalState";
+import { namedCollections } from "../workspaces/copyWorkspaceCollections";
+import { takeRecords } from "../workspaces/privateCopyRecords";
+import { removeLeftStores, type DevEvent } from "./devRunner";
 
 const EXAMPLE = resolve(import.meta.dirname, "../../../../examples/personal-control-tower");
 const TEA =
@@ -115,7 +122,7 @@ it("fails a check whose operation fails, and says what the code threw", async ()
   ]);
 }, 60_000);
 
-it("rebuilds on save at the same link, and starts empty only when the tables change", async () => {
+it("rebuilds on save at the same link, and starts over only when the tables change", async () => {
   const dev = start("personal-control-tower", "--json", "--call", TEA);
   const { url } = await dev.next("ready");
   const link = new URL(url),
@@ -132,7 +139,7 @@ it("rebuilds on save at the same link, and starts empty only when the tables cha
   expect(first).toBeTruthy();
 
   await edit("index.tsx", 'title="Control Tower"', 'title="Second build"');
-  expect(await dev.next("rebuilt")).not.toHaveProperty("emptied");
+  expect(await dev.next("rebuilt")).not.toHaveProperty("restarted");
   const second = await build();
   expect(second).not.toBe(first);
   expect(await page()).toContain("Second build");
@@ -150,7 +157,7 @@ it("rebuilds on save at the same link, and starts empty only when the tables cha
   await edit("expenses/schema.sql", "merchant TEXT NOT NULL", "merchant TEXT NOT NULL UNIQUE");
   // The Collection starts empty, so the operation runs again.
   expect(await dev.next("call")).toMatchObject({ operation: "expenses.addExpense", ok: true });
-  expect(await dev.next("rebuilt")).toMatchObject({ emptied: true });
+  expect(await dev.next("rebuilt")).toMatchObject({ restarted: { records: [] } });
 
   dev.stop.abort();
   expect(await dev.done).toBe(0);
@@ -284,8 +291,149 @@ it("refuses to let an app with a secret key in it reach the internet", async () 
   });
 }, 60_000);
 
+/** Makes the root a private copy that took these expenses from its workspace. */
+async function copyWithExpenses(...merchants: string[]) {
+  await mkdir(join(root, ".dohc"));
+  await writeFile(join(root, ".dohc", "manifest.json"), "{}");
+  const folder = "personal-control-tower/expenses";
+  const paths = ["dataset.json", "schema.sql", "operations.js"].map((name) => `${folder}/${name}`);
+  const [expenses] = await namedCollections(root, paths);
+  const { schemaSql } = expenses!.read!;
+  const file = join(root, "seed.sqlite");
+  await writeFile(
+    file,
+    await initializeAppDatabase({ schemaSql, tables: ["expenses"], journaled: true }),
+  );
+  const database = new DatabaseSync(file);
+  const add = database.prepare("INSERT INTO expenses VALUES (?, '2026-01-02', ?, 'Food', 4, NULL)");
+  for (const merchant of merchants) add.run(merchant, merchant);
+  database.close();
+  const bytes = await readFile(file);
+  await rm(file);
+  const copy = { workspaceId: "copy", rootPath: root };
+  await openedLocalState(copy);
+  const { records } = await takeRecords(
+    copy,
+    {
+      ...{ rootPath: root, paths },
+      collections: async () => ({
+        local: null,
+        synced: true,
+        server: async () => ({
+          ...{ revision: expenses!.describe(3)!, savedAtMs: 1, archived: false, unsent: 0 },
+          records: async () => ({ bytes, savedAtMs: Date.UTC(2026, 0, 3) }),
+        }),
+      }),
+    },
+    0,
+  );
+  return records[0]!.file;
+}
+const LIST = ["--call", "expenses.listExpenses"];
+const addPlace = async () => {
+  await edit("expenses/schema.sql", "note TEXT\n", "note TEXT,\n  place TEXT\n");
+  await edit(
+    "expenses/dataset.json",
+    '"sqlColumn": "note", "type": "text" }',
+    '"sqlColumn": "note", "type": "text" },\n        { "name": "Place", "sqlColumn": "place", "type": "text" }',
+  );
+};
+
+it("starts from a private copy's records without changing them", async () => {
+  const file = await copyWithExpenses("Bakery", "Market");
+  const before = await readFile(file);
+  const check = start("personal-control-tower", "--check", "--json", "--call", TEA, ...LIST);
+  expect(await check.done).toBe(0);
+  const [, listed, checked] = check.lines.map((line) => JSON.parse(line));
+  expect(listed.result.map(({ merchant }: { merchant: string }) => merchant).sort()).toEqual([
+    ...["Bakery", "Market", "Tea house"],
+  ]);
+  const records = [{ collection: "Expenses", savedAtMs: Date.UTC(2026, 0, 3) }];
+  expect(checked).toMatchObject({ event: "checked", records });
+  expect(describeDevEvent(checked)).toContain(
+    "Records from this private copy: Expenses as of 2026-01-03T00:00:00.000Z.",
+  );
+  expect(await readFile(file)).toEqual(before);
+  expect(await readdir(temporary)).toEqual([]);
+
+  const empty = start("personal-control-tower", "--check", "--json", "--empty", ...LIST);
+  expect(await empty.done).toBe(0);
+  expect(empty.lines.map((line) => JSON.parse(line))).toMatchObject([
+    { result: [] },
+    { event: "checked", records: [] },
+  ]);
+
+  // The page could send them anywhere.
+  const open = start("personal-control-tower", "--json", "--allow-network");
+  expect(await open.done).toBe(1);
+  expect(JSON.parse(open.lines.at(-1)!).message).toMatch(
+    /^This private copy holds the records of "Expenses".* Add --empty/u,
+  );
+}, 90_000);
+
+it("tries a migration on a private copy's records", async () => {
+  await copyWithExpenses("Bakery");
+  const migrate = (note: string) =>
+    writeFile(
+      join(root, "place.sql"),
+      `ALTER TABLE expenses ADD COLUMN place TEXT;\nUPDATE expenses SET note = '${note}';`,
+    );
+  await migrate("moved");
+  const migration = "personal-control-tower\\expenses\\dataset.json=place.sql";
+  const dev = start("personal-control-tower", "--json", "--migration", migration, ...LIST);
+  expect(await dev.next("failed")).toMatchObject({
+    message: expect.stringContaining("Expenses already matches these rules"),
+  });
+  await addPlace();
+  expect(await dev.next("failed")).toMatchObject({
+    message: expect.stringContaining('The migration must make the table "expenses" with the same'),
+  });
+  await edit("expenses/schema.sql", "note TEXT,\n  place TEXT\n", "note TEXT\n, place TEXT");
+  expect(await dev.next("call")).toMatchObject({ result: [{ merchant: "Bakery", note: "moved" }] });
+  await dev.next("ready");
+
+  await edit("index.tsx", 'title="Control Tower"', 'title="Second build"');
+  expect(await dev.next("rebuilt")).not.toHaveProperty("restarted");
+  await migrate("again");
+  expect(await dev.next("call")).toMatchObject({ result: [{ merchant: "Bakery", note: "again" }] });
+  expect(await dev.next("rebuilt")).toMatchObject({
+    restarted: { records: [{ collection: "Expenses" }] },
+  });
+}, 90_000);
+
+it("asks for a migration when new tables don't fit a private copy's records", async () => {
+  await copyWithExpenses("Bakery");
+  await addPlace();
+  const check = start("personal-control-tower", "--check");
+  expect(await check.done).toBe(1);
+  expect(check.lines[0]).toBe(
+    'Not built: The tables of "Expenses" changed, and this private copy holds records for them. Write the SQL that changes the old tables into the new ones in a file, and add --migration personal-control-tower/expenses/dataset.json=<file.sql>. Or add --empty to start without records.',
+  );
+}, 60_000);
+
+it("removes the records that a killed run left", async () => {
+  const ended = spawn(process.execPath, ["-e", ""]);
+  await once(ended, "exit");
+  const others = [`dohc-dev-${process.pid}-runner`, `dohc-dev-${ended.pid}-notes`, "someone-else"];
+  for (const name of [`dohc-dev-${ended.pid}-killed`, ...others])
+    await mkdir(join(temporary, name, ".dohc", "local"), { recursive: true });
+  // Named like one, but not something dohc-dev made.
+  others.push(`dohc-dev-${ended.pid}-photos`);
+  await mkdir(join(temporary, others.at(-1)!, "2026"), { recursive: true });
+  await removeLeftStores();
+  expect((await readdir(temporary)).sort()).toEqual([...others].sort());
+});
+
 it.each([
   [["one", "two"], "Choose one app folder, not 2."],
+  [
+    ["--migration", "orders.sql"],
+    "--migration needs a Collection and a file, for example --migration my-app/dataset.json=my-app/add-notes.sql.",
+  ],
+  [
+    ["--empty", "--migration", "orders=orders.sql"],
+    "--empty leaves no records to change, so it takes no --migration.",
+  ],
   [["--port", "70000"], '--port needs a number from 1024 to 65535, not "70000".'],
   [["--port", "80"], '--port needs a number from 1024 to 65535, not "80".'],
   [["--check", "--port", "4400"], "--check opens no link, so it takes no --port."],

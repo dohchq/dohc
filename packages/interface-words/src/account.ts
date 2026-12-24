@@ -62,9 +62,9 @@ export const accountWords = {
   signOut: "Sign out",
   signOutTitle: (server: string) => `Sign out of ${server}?`,
   /**
-   * Sign out's body: what it deletes from the phone, messages not sent and ones that may still send, notes for Incoming,
-   * unsaved sketches, unsaved page edits and changes to Collections that haven't been confirmed, or, when the phone can't
-   * read one of them, that it can't count them.
+   * Sign out's body: what it deletes from the phone, messages not sent and ones that may still send, notes and photos for
+   * Incoming, unsaved sketches, unsaved page edits and changes to Collections that haven't been confirmed, or, when the
+   * phone can't read one of them, that it can't count them.
    */
   signOutBody: (
     counts: { readonly unsent: number; readonly maySend: number } | null,
@@ -80,7 +80,7 @@ export const accountWords = {
       pages === null ||
       listChanges === null
     )
-      return "dohc could not check this phone for unsent messages, notes for Incoming, unsaved sketches, unsaved page edits or changes to Collections. Signing out deletes any it has.";
+      return "dohc could not check this phone for unsent messages, notes or photos for Incoming, unsaved sketches, unsaved page edits or changes to Collections. Signing out deletes any it has.";
     const { unsent, maySend } = counts;
     const lines = [
       unsent === 1
@@ -94,9 +94,9 @@ export const accountWords = {
           ? `${maySend} messages may still send.`
           : null,
       captures === 1
-        ? "1 note for Incoming hasn't been sent. Signing out deletes it."
+        ? "1 note or photo for Incoming hasn't been sent. Signing out deletes it."
         : captures > 1
-          ? `${captures} notes for Incoming haven't been sent. Signing out deletes them.`
+          ? `${captures} notes or photos for Incoming haven't been sent. Signing out deletes them.`
           : null,
       sketches === 1
         ? "1 sketch has unsaved changes. Signing out deletes them."
@@ -138,6 +138,8 @@ export const accountWords = {
   alertsDetail: "Mentions, direct messages, replies, and agent answers.",
   alertsUnavailable: (server: string) =>
     `${server} isn't set up to send alerts. Contact its administrator.`,
+  alertsNeedPlayServices: "Alerts on this phone need Google Play services.",
+  alertsNotRegistered: "Google did not register this phone for alerts. Try again.",
   alertsDenied: "dohc can't show alerts. Allow them in Settings.",
   alertsNotSaved: "dohc could not change alerts on this phone.",
   alertsAllow: "Allow alerts",
@@ -176,6 +178,11 @@ export const accountWords = {
   alertsShowPreviews: "Show message previews",
   alertsPreviewsOn: "Includes sender, chat, and message text in alerts sent through Apple Push.",
   alertsPreviewsOff: "Keeps sender, chat, and message text out of Apple Push and the lock screen.",
+  // The choice covers every phone on the account, and only Apple could read an iPhone's.
+  alertsPreviewsOnAndroid:
+    "Includes sender, chat, and message text. Google can't read it. Apple Push can, in alerts to your iPhones.",
+  alertsPreviewsOffAndroid:
+    "Keeps sender, chat, and message text off the lock screen, and out of Apple Push on your iPhones.",
   alertsSound: "Sound",
   alertsWorkspacesDetail: "Turn off a workspace to mute its alerts while keeping it on this phone.",
   alertsWorkspaceLabel: (workspace: string) => `Alerts for ${workspace}`,

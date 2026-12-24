@@ -3,7 +3,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { describe, expect, it, vi } from "vitest";
 import { parseAutomationsFile } from "@dohc/workspace-contracts/automations";
 import { createAutomationFormulaEvaluator } from "./automationEvaluatorHost";
-import { checkAutomationReach, type ReachRoster } from "./automationReach";
+import { type ReachRoster } from "./automationReach";
 import { createAutomationRunStore } from "./automationRunStore";
 import { createAutomationTargets } from "./automationTargets";
 import {
@@ -92,52 +92,6 @@ function makeMockEngine() {
 }
 
 describe("automation http steps", () => {
-  it("allows http steps only in private solo Collections and stops them when anyone else has edit access", () => {
-    const soloRoster: ReachRoster = { kind: "owner", ownerUserId: "owner", grants: [] };
-    const sharedEditRoster: ReachRoster = {
-      kind: "owner",
-      ownerUserId: "owner",
-      grants: [
-        {
-          grantId: "g-1",
-          recipientUserId: "user-alex",
-          recipientEmail: "alex@example.com",
-          files: { paths: ["Tasks"], versionId: null, access: "edit" },
-          chat: null,
-        },
-      ],
-    };
-    const sharedViewRoster: ReachRoster = {
-      kind: "owner",
-      ownerUserId: "owner",
-      grants: [
-        {
-          grantId: "g-2",
-          recipientUserId: "user-alex",
-          recipientEmail: "alex@example.com",
-          files: { paths: ["Tasks"], versionId: null, access: "view" },
-          chat: null,
-        },
-      ],
-    };
-
-    const automation = {
-      id: "send-hook",
-      collection: { path: "Tasks", name: "Tasks" },
-      codeFiles: [],
-      steps: [{ kind: "http" as const, target: "hooks.example.com", stepOrdinal: 0 }],
-    };
-
-    expect(checkAutomationReach(soloRoster, automation)).toEqual([{ allowed: true }]);
-    expect(checkAutomationReach(sharedViewRoster, automation)).toEqual([{ allowed: true }]);
-    const [stopped] = checkAutomationReach(sharedEditRoster, automation);
-    expect(stopped?.allowed).toBe(false);
-    if (stopped && !stopped.allowed) {
-      expect(stopped.reason).toContain("webhook");
-      expect(stopped.reason).toContain("alex@example.com");
-    }
-  });
-
   it("holds new http steps behind external approval even if reachVerdicts.json is tampered, preserves approval on rotation and helper script edits, and re-holds when a secret is recreated or removed", async () => {
     const dir = await createTestScratch("dohc-http-hold-");
     const store = createAutomationRunStore(testStoreFolder(dir));

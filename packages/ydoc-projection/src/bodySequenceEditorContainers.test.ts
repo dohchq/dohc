@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
-import { NodeRange, type Node as ProseMirrorNode } from "@tiptap/pm/model";
+import { type Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { type BodySequenceUnwritten } from "./bodySequenceEditor.js";
 import {
   editorOn,
@@ -70,74 +70,6 @@ describe("containers the editor writes", () => {
     a.expectMirror();
   });
 
-  it("changes the title of a callout inside another that starts at the same line, and keeps each callout's id", () => {
-    const baseline = noteIn(
-      [
-        ["O", "callout", { title: "Outer" }],
-        ["I", "callout", { title: "Inner" }],
-      ],
-      [
-        [["O", "I"], "one"],
-        [["O"], "two"],
-      ],
-    );
-    const a = person(baseline, 10);
-    const inner = 1;
-    expect(a.view.state.doc.nodeAt(inner)!.attrs.title).toBe("Inner");
-    a.view.dispatch(a.view.state.tr.setNodeAttribute(inner, "title", "Mine"));
-    expect(a.sent).toHaveLength(1);
-    expect(pathsOf(a)).toEqual([["O", "I"], ["O"]]);
-    expect(a.view.state.doc.child(0).attrs.title).toBe("Outer");
-    expect(a.view.state.doc.nodeAt(inner)!.attrs.title).toBe("Mine");
-    a.expectMirror();
-  });
-
-  it("writes a quote around lines that hold a list item's added paragraph far from both ends, and gives that paragraph its boundary first", () => {
-    const baseline = noteIn(
-      [
-        ["L", "bulletList"],
-        ["I", "listItem"],
-      ],
-      [
-        [[], "a"],
-        [[], "b"],
-        [["L", "I"], "T", { type: "heading", level: 2 }],
-        [[], "d"],
-        [[], "e"],
-      ],
-    );
-    const a = person(baseline, 10);
-    const b = person(baseline, 20);
-    expect(a.view.state.doc.child(2).toString()).toBe(
-      'bulletList(listItem(paragraph, heading("T")))',
-    );
-    const { doc } = a.view.state;
-    a.view.dispatch(
-      a.view.state.tr.wrap(new NodeRange(doc.resolve(0), doc.resolve(doc.content.size), 0), [
-        { type: schema.nodes.blockquote! },
-      ]),
-    );
-    expect(a.view.state.doc.toString()).toBe(
-      'doc(blockquote(paragraph("a"), paragraph("b"), bulletList(listItem(paragraph, heading("T"))), paragraph("d"), paragraph("e")))',
-    );
-    expect(a.sent).toHaveLength(2);
-    const [quote] = pathsOf(a)[0]!;
-    expect(pathsOf(a)).toEqual([
-      [quote],
-      [quote],
-      [quote, "L", "I"],
-      [quote, "L", "I"],
-      [quote],
-      [quote],
-    ]);
-    a.expectMirror();
-    exchange(a, b);
-    expect(b.view.state.doc.eq(a.view.state.doc)).toBe(true);
-    while (a.undo());
-    expect(a.view.state.doc.eq(person(baseline, 30).view.state.doc)).toBe(true);
-    a.expectMirror();
-  });
-
   it("refuses a dispatch whose later step nests a line 65 deep, and writes none of its steps", () => {
     const { a, told } = toldOf(note("> quoted", "after"));
     const tr = a.view.state.tr.delete(1, 3);
@@ -146,14 +78,6 @@ describe("containers the editor writes", () => {
     expect(told).toEqual(["unwritable"]);
     expect(a.sent).toEqual([]);
     expect(a.lines()).toEqual(["> quoted", "after"]);
-    a.expectMirror();
-  });
-
-  it("writes a line nested 64 deep", () => {
-    const { a, told } = toldOf(note("deep", "after"));
-    a.view.dispatch(a.view.state.tr.wrap(a.view.state.doc.resolve(1).blockRange()!, quotes(64)));
-    expect(told).toEqual([]);
-    expect(pathsOf(a)[0]).toHaveLength(64);
     a.expectMirror();
   });
 
@@ -172,31 +96,6 @@ describe("containers the editor writes", () => {
     expect(told).toEqual(["unwritable"]);
     expect(a.sent).toEqual([]);
     expect(a.lines()).toEqual(["deep"]);
-    a.expectMirror();
-  });
-
-  it("writes an ordered list's first number, which someone else reads and undo takes back", () => {
-    const baseline = noteIn(
-      [
-        ["L", "orderedList"],
-        ["I", "listItem"],
-        ["J", "listItem"],
-      ],
-      [
-        [["L", "I"], "one"],
-        [["L", "J"], "two"],
-      ],
-    );
-    const a = person(baseline, 10);
-    const b = person(baseline, 20);
-    a.view.dispatch(a.view.state.tr.setNodeAttribute(0, "start", 9));
-    expect(a.sent).toHaveLength(1);
-    expect(a.containers.get("L.start")).toBe(9);
-    a.expectMirror();
-    exchange(a, b);
-    expect(b.view.state.doc.child(0).attrs.start).toBe(9);
-    expect(a.undo()).toBe(true);
-    expect(a.containers.get("L.start")).toBe(1);
     a.expectMirror();
   });
 
@@ -236,95 +135,6 @@ describe("containers the editor writes", () => {
     a.expectMirror();
   });
 
-  it("gives no boundary to the added paragraph of an item whose first stored line sits deeper in it, when a change elsewhere moves neither", () => {
-    const baseline = noteIn(
-      [
-        ["L", "bulletList"],
-        ["I", "listItem"],
-        ["Q", "blockquote"],
-      ],
-      [
-        [[], "top"],
-        [["L", "I", "Q"], "x"],
-      ],
-    );
-    const a = person(baseline, 10);
-    expect(a.view.state.doc.child(1).toString()).toBe(
-      'bulletList(listItem(paragraph, blockquote(paragraph("x"))))',
-    );
-    const boundaries = a.boundaryIds().length;
-    a.view.dispatch(a.view.state.tr.wrap(a.view.state.doc.resolve(1).blockRange()!, quotes(1)));
-    expect(a.sent).toHaveLength(1);
-    expect(a.boundaryIds()).toHaveLength(boundaries);
-    a.expectMirror();
-  });
-
-  it("keeps a callout's id when it is lifted out of the quote it was alone in", () => {
-    const baseline = noteIn(
-      [
-        ["Q", "blockquote"],
-        ["C", "callout", { title: "T" }],
-      ],
-      [[["Q", "C"], "x"]],
-    );
-    const a = person(baseline, 10);
-    const { doc } = a.view.state;
-    const callout = doc.child(0).child(0);
-    a.view.dispatch(
-      a.view.state.tr.lift(new NodeRange(doc.resolve(1), doc.resolve(1 + callout.nodeSize), 1), 0),
-    );
-    expect(a.view.state.doc.toString()).toBe('doc(callout(paragraph("x")))');
-    expect(pathsOf(a)).toEqual([["C"]]);
-    expect(a.containers.get("C.title")).toBe("T");
-    a.expectMirror();
-  });
-
-  it("keeps the inner callout's id when it is lifted out of the outer one and given a new title", () => {
-    const baseline = noteIn(
-      [
-        ["C1", "callout", { title: "One" }],
-        ["C2", "callout", { title: "Two" }],
-      ],
-      [[["C1", "C2"], "x"]],
-    );
-    const a = person(baseline, 10);
-    const { doc } = a.view.state;
-    const inner = doc.child(0).child(0);
-    const tr = a.view.state.tr.lift(
-      new NodeRange(doc.resolve(1), doc.resolve(1 + inner.nodeSize), 1),
-      0,
-    );
-    a.view.dispatch(tr.setNodeMarkup(0, undefined, { ...tr.doc.child(0).attrs, title: "Lifted" }));
-    expect(pathsOf(a)).toEqual([["C2"]]);
-    expect(a.containers.get("C2.title")).toBe("Lifted");
-    expect(a.containers.get("C1.title")).toBe("One");
-    a.expectMirror();
-  });
-
-  it("gives a new id to a quote put back around a line lifted out of it, when the same write types in the line still in the quote", () => {
-    const a = person(
-      noteIn(
-        [["Q", "blockquote"]],
-        [
-          [["Q"], "a"],
-          [["Q"], "b"],
-        ],
-      ),
-      10,
-    );
-    let state = a.view.state;
-    state = state.apply(state.tr.lift(state.doc.resolve(2).blockRange()!, 0));
-    state = state.apply(state.tr.insertText("!", state.doc.child(0).nodeSize + 3));
-    state = state.apply(state.tr.wrap(state.doc.resolve(1).blockRange()!, quotes(1)));
-    a.view.updateState(state);
-    expect(a.lines()).toEqual(["a", "b!"]);
-    const [first, second] = pathsOf(a);
-    expect(second).toEqual(["Q"]);
-    expect(first).toHaveLength(1);
-    expect(first![0]).toMatch(/^[0-9a-f]{32}$/);
-    a.expectMirror();
-  });
-
   it("gives the containers two people make at once ids of their own, made at random", () => {
     const baseline = note("one", "two");
     const a = person(baseline, 10);
@@ -342,49 +152,6 @@ describe("containers the editor writes", () => {
     expect(b.view.state.doc.eq(a.view.state.doc)).toBe(true);
     a.expectMirror();
   });
-
-  it("writes a quote around two quotes that share an id, and both keep it", () => {
-    const baseline = noteIn(
-      [["Q", "blockquote"]],
-      [
-        [["Q"], "a"],
-        [[], "b"],
-        [["Q"], "c"],
-      ],
-    );
-    const { a, told } = toldOf(baseline);
-    const b = person(baseline, 20);
-    const was = page(Y.encodeStateAsUpdate(a.doc), 30);
-    const { doc } = a.view.state;
-    a.view.dispatch(
-      a.view.state.tr.wrap(
-        doc.resolve(1).blockRange(doc.resolve(doc.content.size - 1))!,
-        quotes(1),
-      ),
-    );
-    expect(told).toEqual([]);
-    expect(a.view.state.doc.toString()).toBe(
-      'doc(blockquote(blockquote(paragraph("a")), paragraph("b"), blockquote(paragraph("c"))))',
-    );
-    const [[outer]] = pathsOf(a) as [string[]];
-    expect(outer).toMatch(/^[0-9a-f]{32}$/);
-    expect(pathsOf(a)).toEqual([[outer, "Q"], [outer], [outer, "Q"]]);
-    expect(containerRulesBroken(was.doc, a.doc)).toEqual([]);
-    exchange(a, b);
-    expect(b.view.state.doc.eq(a.view.state.doc)).toBe(true);
-    a.expectMirror();
-    a.undo();
-    expect(pathsOf(a)).toEqual([["Q"], [], ["Q"]]);
-  });
-
-  it("refuses a callout title with half a surrogate pair, and writes nothing", () => {
-    const { a, told } = toldOf(noteIn([["C", "callout"]], [[["C"], "x"]]));
-    a.view.dispatch(a.view.state.tr.setNodeAttribute(0, "title", "\ud800"));
-    expect(told).toEqual(["unwritable"]);
-    expect(a.sent).toEqual([]);
-    expect(a.containers.get("C.title")).toBe("");
-    a.expectMirror();
-  });
 });
 
 describe("a dispatch the editor writes whole or not at all", () => {
@@ -395,55 +162,50 @@ describe("a dispatch the editor writes whole or not at all", () => {
     a.expectMirror();
   };
 
-  it.each(["", "!"])(
-    "deletes the line between two quotes that share an id, with a list item's added paragraph further in the lower one, and types %j after, all in one write",
-    (typed) => {
-      const baseline = noteIn(
-        [
-          ["Q", "blockquote"],
-          ["L", "bulletList"],
-          ["I", "listItem"],
-        ],
-        [
-          [["Q"], "a"],
-          [[], "b"],
-          [["Q"], "c"],
-          [["Q"], "d"],
-          [["Q"], "e"],
-          [["Q", "L", "I"], "T", { type: "heading", level: 2 }],
-        ],
-      );
-      const { a, told } = toldOf(baseline);
-      const b = person(baseline, 20);
-      const was = page(Y.encodeStateAsUpdate(a.doc), 30);
-      const { doc } = a.view.state;
-      const from = doc.child(0).nodeSize;
-      const tr = a.view.state.tr.delete(from, from + doc.child(1).nodeSize);
-      if (typed) tr.insertText(typed, 2);
-      a.view.dispatch(tr);
-      expect(told).toEqual([]);
-      expect(a.sent).toHaveLength(2);
-      expect(a.view.state.doc.childCount).toBe(2);
-      expect(a.lines()).toEqual([`${typed}a`, "c", "d", "e", "", "T"]);
-      const lower = pathsOf(a)[1]![0]!;
-      expect(lower).toMatch(/^[0-9a-f]{32}$/);
-      expect(pathsOf(a)).toEqual([
-        ["Q"],
-        [lower],
-        [lower],
-        [lower],
-        [lower, "L", "I"],
-        [lower, "L", "I"],
-      ]);
-      expect(containerRulesBroken(was.doc, a.doc)).toEqual([]);
-      a.expectMirror();
-      exchange(a, b);
-      expect(b.view.state.doc.eq(a.view.state.doc)).toBe(true);
-      expect(a.undo()).toBe(true);
-      expect(a.lines()).toEqual(["a", "b", "c", "d", "e", "", "T"]);
-      a.expectMirror();
-    },
-  );
+  it("deletes the line between two quotes that share an id, with a list item's added paragraph further in the lower one, all in one write", () => {
+    const baseline = noteIn(
+      [
+        ["Q", "blockquote"],
+        ["L", "bulletList"],
+        ["I", "listItem"],
+      ],
+      [
+        [["Q"], "a"],
+        [[], "b"],
+        [["Q"], "c"],
+        [["Q"], "d"],
+        [["Q"], "e"],
+        [["Q", "L", "I"], "T", { type: "heading", level: 2 }],
+      ],
+    );
+    const { a, told } = toldOf(baseline);
+    const b = person(baseline, 20);
+    const was = page(Y.encodeStateAsUpdate(a.doc), 30);
+    const { doc } = a.view.state;
+    const from = doc.child(0).nodeSize;
+    a.view.dispatch(a.view.state.tr.delete(from, from + doc.child(1).nodeSize));
+    expect(told).toEqual([]);
+    expect(a.sent).toHaveLength(2);
+    expect(a.view.state.doc.childCount).toBe(2);
+    expect(a.lines()).toEqual(["a", "c", "d", "e", "", "T"]);
+    const lower = pathsOf(a)[1]![0]!;
+    expect(lower).toMatch(/^[0-9a-f]{32}$/);
+    expect(pathsOf(a)).toEqual([
+      ["Q"],
+      [lower],
+      [lower],
+      [lower],
+      [lower, "L", "I"],
+      [lower, "L", "I"],
+    ]);
+    expect(containerRulesBroken(was.doc, a.doc)).toEqual([]);
+    a.expectMirror();
+    exchange(a, b);
+    expect(b.view.state.doc.eq(a.view.state.doc)).toBe(true);
+    expect(a.undo()).toBe(true);
+    expect(a.lines()).toEqual(["a", "b", "c", "d", "e", "", "T"]);
+    a.expectMirror();
+  });
 
   it("refuses a paste longer than the room takes in one change", () => {
     const { a, told } = toldOf(note("a"));

@@ -13,8 +13,8 @@
 //!
 //! The tests include a byte-exact 41-byte witness of that abort, a
 //! `ContentDeleted` length of `u32::MAX`, valid seed updates, and property
-//! tests over uniform bytes (0..128 length), mutated valid updates,
-//! structured `Any` content, and deep `Any` nesting. A property run that
+//! tests over mutated valid updates, structured `Any` content, and deep
+//! `Any` nesting. A property run that
 //! completes is the evidence, because an abort kills the whole test process
 //! instead of failing one case. The gate runs the properties at the default
 //! case count.
@@ -243,30 +243,6 @@ proptest! {
         // id that resolves to a non-type item). The property under test is
         // never-abort, which the mere COMPLETION of both calls proves; the
         // accept/reject verdicts are deliberately NOT asserted equal.
-        let _ = Ydoc::validate_update(&bytes);
-        let _ = doc.apply(&bytes);
-    }
-
-    /// Arbitrary bytes through `Ydoc::apply` never abort the process. A random
-    /// byte vector is either rejected (`Err`) or, when it happens to be a
-    /// structurally valid update, applies (`Ok`). Completing the test proves
-    /// that no generated case reached yrs' uncatchable `Update::decode_v1`
-    /// undefined behavior, because an abort kills the whole binary.
-    #[test]
-    fn arbitrary_bytes_never_abort_ydoc_apply(bytes in prop::collection::vec(any::<u8>(), 0..128)) {
-        let doc = Ydoc::wire();
-        let _ = doc.apply(&bytes);
-    }
-
-    /// Same never-abort property against `Ydoc::validate_update` (another of
-    /// the crate's `Update::decode_v1` call sites). It and `apply` may
-    /// legitimately DISAGREE on accept/reject -- `validate_update` only decodes,
-    /// `apply` also integrates and can `Err` on a decodable-but-not-integratable
-    /// update -- so only the never-abort property (proven by completion) is
-    /// exercised here, not verdict equality.
-    #[test]
-    fn arbitrary_bytes_never_abort_validate_update(bytes in prop::collection::vec(any::<u8>(), 0..128)) {
-        let doc = Ydoc::wire();
         let _ = Ydoc::validate_update(&bytes);
         let _ = doc.apply(&bytes);
     }

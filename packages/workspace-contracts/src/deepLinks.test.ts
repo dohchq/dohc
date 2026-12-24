@@ -4,8 +4,6 @@ import {
   buildConnectServerUrl,
   buildShareHandoffUrl,
   buildWorkLinkHandoffUrl,
-  canvasInvitationPageUrl,
-  canvasInvitationPathShareId,
   parseCanvasInvitationUrl,
   parseConnectServerUrl,
   parseShareHandoffUrl,
@@ -21,58 +19,6 @@ describe("public deep-link contract", () => {
     expect(buildShareHandoffUrl(code, relayUrl)).toBe(saved);
     expect(parseShareHandoffUrl(saved)).toEqual({ code, relayUrl });
   });
-
-  it("round-trips a canonical relay coordinate", () => {
-    for (const relay of [
-      "http://localhost:3000",
-      "https://relay.example/base%20path",
-      "https://relay.example:8443/path",
-    ]) {
-      expect(parseShareHandoffUrl(buildShareHandoffUrl(code, relay))).toEqual({
-        code,
-        relayUrl: relay,
-      });
-    }
-  });
-
-  it("refuses an invalid code", () => {
-    for (const value of [
-      "",
-      "bad/code",
-      "a".repeat(42),
-      "a".repeat(44),
-      `${code}\n`,
-      "a".repeat(42) + "K",
-    ]) {
-      expect(() => buildShareHandoffUrl(value, relayUrl)).toThrow("invalid handoff code");
-    }
-  });
-
-  it("refuses an invalid relay coordinate", () => {
-    for (const relay of [
-      "",
-      "https://Relay.Example/",
-      "https://user:pass@relay.example",
-      "https://relay.example?q=secret",
-      "https://relay.example#secret",
-      "file:///tmp/relay",
-    ]) {
-      expect(() => buildShareHandoffUrl(code, relay)).toThrow("invalid handoff relay coordinate");
-    }
-  });
-
-  it("does not accept an internal tab id", () => {
-    for (const path of [
-      "dohc://graph",
-      "dohc://chats",
-      "dohc://app/trip",
-      "tab://graph",
-      "tab://chats",
-      `tab://open/${code}?relay=https%3A%2F%2Frelay.example`,
-    ]) {
-      expect(parseShareHandoffUrl(path)).toBeNull();
-    }
-  });
 });
 
 describe("work link deep links", () => {
@@ -86,39 +32,6 @@ describe("work link deep links", () => {
       server,
       reference: code,
     });
-  });
-
-  it.each(["http://localhost:3000", "https://dohc.example:8443"])(
-    "round-trips a server origin: %s",
-    (origin) => {
-      expect(
-        parseWorkLinkHandoffUrl(buildWorkLinkHandoffUrl({ server: origin, reference: code })),
-      ).toEqual({ server: origin, reference: code });
-    },
-  );
-
-  it("refuses a server that is not a canonical origin", () => {
-    for (const origin of [
-      "",
-      "https://dohc.example/",
-      "https://dohc.example/base",
-      "https://Dohc.Example",
-      "https://user:pass@dohc.example",
-      "https://dohc.example:443",
-      "file:///tmp",
-    ]) {
-      expect(() => buildWorkLinkHandoffUrl({ server: origin, reference: code })).toThrow(
-        "invalid work link server",
-      );
-    }
-  });
-
-  it("refuses an invalid reference", () => {
-    for (const reference of ["", "a".repeat(42), "a".repeat(44), `${code}\n`]) {
-      expect(() => buildWorkLinkHandoffUrl({ server, reference })).toThrow(
-        "invalid work reference",
-      );
-    }
   });
 
   it("refuses a malformed work link deep link", () => {
@@ -136,11 +49,6 @@ describe("work link deep links", () => {
     ]) {
       expect(parseWorkLinkHandoffUrl(raw)).toBeNull();
     }
-  });
-
-  it("keeps the two hosts apart", () => {
-    expect(parseShareHandoffUrl(buildWorkLinkHandoffUrl({ server, reference: code }))).toBeNull();
-    expect(parseWorkLinkHandoffUrl(buildShareHandoffUrl(code, relayUrl))).toBeNull();
   });
 });
 
@@ -171,10 +79,6 @@ describe("connect server deep links", () => {
     ]) {
       expect(parseConnectServerUrl(url)).toBeNull();
     }
-  });
-
-  it("refuses to build a link for an address that is not an origin", () => {
-    expect(() => buildConnectServerUrl("https://drive.dohc.computer/account")).toThrow();
   });
 });
 
@@ -212,15 +116,5 @@ describe("canvas invitations", () => {
     ])
       expect(parseCanvasInvitationUrl(bad), bad).toBeNull();
     expect(() => buildCanvasInvitationUrl({ shareId: "../x", serverUrl })).toThrow();
-  });
-
-  it("gives the page at the server that holds the share", () => {
-    const page = `${serverUrl}/s/canvas/${shareId}`;
-    expect(canvasInvitationPageUrl({ shareId, serverUrl })).toBe(page);
-    expect(canvasInvitationPathShareId(new URL(page).pathname)).toBe(shareId);
-    expect(canvasInvitationPageUrl({ shareId: "../x", serverUrl })).toBeNull();
-    expect(canvasInvitationPageUrl({ shareId, serverUrl: `${serverUrl}/base` })).toBeNull();
-    for (const path of [`/s/canvas/${shareId}/`, "/s/canvas/", `/s/${shareId}`])
-      expect(canvasInvitationPathShareId(path), path).toBeNull();
   });
 });

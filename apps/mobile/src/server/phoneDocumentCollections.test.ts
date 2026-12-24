@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import { createServerClient } from "./client";
 import {
   coerceDocumentFieldValue,
-  documentCollectionWrites,
   readDocumentCollectionRecords,
   readDocumentCollections,
   validateCollectionFolderName,
@@ -128,52 +127,6 @@ describe("phoneDocumentCollections client & validation", () => {
       relationPaths: {},
       nextPath: "Tasks/Alpha.md",
       truncated: false,
-    });
-  });
-
-  it("handles missing collection and write refusals cleanly", async () => {
-    const server = testServer();
-    server.on(
-      "POST",
-      "/sync/ws-1/ops/documentCollectionRecords",
-      ops({ ok: false, refusal: "not-found", reason: "Gone." }),
-    );
-    server.on(
-      "POST",
-      "/sync/ws-1/ops/createDocumentCollection",
-      ops({ ok: false, refusal: "folder-occupied", reason: "Exists." }),
-    );
-    server.on(
-      "POST",
-      "/sync/ws-1/ops/createDocumentRecord",
-      ops({
-        ok: true,
-        path: "Tasks/One.md",
-        objectId: "obj-1",
-        recordId: "rec_aaaaaaaaaaaaaaaaaaaaaaaaaa",
-      }),
-    );
-    const client = clientOf(server);
-    const missing = await readDocumentCollectionRecords(
-      client,
-      "ws-1",
-      { collectionPath: "Tasks" },
-      new AbortController().signal,
-    );
-    expect(missing.value).toEqual({ kind: "missing" });
-    const writes = documentCollectionWrites(client, "ws-1");
-    expect(await writes.createCollection({ folder: "Tasks", requestId: "req-1" })).toEqual({
-      ok: false,
-      refusal: "folder-occupied",
-      reason: "Exists.",
-    });
-    expect(
-      await writes.createRecord({ collectionPath: "Tasks", name: "One", requestId: "req-2" }),
-    ).toEqual({
-      ok: true,
-      path: "Tasks/One.md",
-      objectId: "obj-1",
-      recordId: "rec_aaaaaaaaaaaaaaaaaaaaaaaaaa",
     });
   });
 

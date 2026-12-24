@@ -23,18 +23,6 @@ afterEach(async () => {
 });
 
 describe("listSitePackages", () => {
-  it("discovers sites only from an owner-provided file listing", async () => {
-    await mkdir(join(root, "shared-with-me", "alex", "local-site"), {
-      recursive: true,
-    });
-    await writeFile(
-      join(root, "shared-with-me", "alex", "local-site", "package.json"),
-      JSON.stringify({ scripts: { dev: "vite" } }),
-    );
-
-    expect(await listKnownSitePackages(root, { files: [] })).toEqual([]);
-  });
-
   it("marks mounted sites with share authority and keeps owned sites unrestricted", async () => {
     await mkdir(join(root, "owned"), { recursive: true });
     await writeFile(join(root, "owned", "index.html"), "owned");

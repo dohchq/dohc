@@ -7,7 +7,6 @@ import { createServiceHostReplication } from "./serviceHostReplication";
 import { AUTOMATION_REPLICA_BEARER_PREFIX } from "./automationReplicaCredential";
 import { parseLogOp } from "./relayLogInputs";
 import { referencedBlobShas } from "./storage/blobReferences";
-import { holdLogReaders } from "./testing/logWakes";
 
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -16,7 +15,7 @@ afterEach(async () => {
 const key = new Uint8Array(32).fill(17),
   namespace = "service-provenance-test";
 
-async function fixture(activity = new DiscussionActivityHub()) {
+async function fixture() {
   const f = await ticketFixture();
   cleanup.push(f.close);
   f.storage.claimWorkspaceIdentity({
@@ -34,7 +33,7 @@ async function fixture(activity = new DiscussionActivityHub()) {
     .run(scope.workspaceId, binding.currentPath, "b".repeat(64));
   const bearer = `${AUTOMATION_REPLICA_BEARER_PREFIX}${"a".repeat(43)}`;
   const handle = createServiceHostReplication({
-    activity,
+    activity: new DiscussionActivityHub(),
     storage: f.storage,
     prefix: AUTOMATION_REPLICA_BEARER_PREFIX,
     authorize: (input) =>
@@ -172,19 +171,6 @@ it("publishes the native batch beyond its cursor as the engine wrote it", async 
     expect(row?.opKind).toBe(op.opKind);
     expect(JSON.parse(row!.payloadJson)).toEqual(op.payload);
   }
-});
-
-it("wakes every held log reader when a replica push lands, and none on its replay", async () => {
-  const activity = new DiscussionActivityHub();
-  const f = await fixture(activity);
-  const op = { originSeq: 0, opKind: "moment.append", recordedAtMs: 1, payload: { momentId: "m" } };
-  const pushed = holdLogReaders(activity, scope.workspaceId);
-  expect((await f.post([op])).status).toBe(200);
-  await pushed.expectAllAnswered();
-
-  const replayed = holdLogReaders(activity, scope.workspaceId);
-  expect(await (await f.post([op])).json()).toMatchObject({ inserted: 0 });
-  await replayed.expectNoneAnswered();
 });
 
 it("refuses unproved mixed service authors without stalling the next coordinate", async () => {

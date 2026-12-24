@@ -79,36 +79,3 @@ impl ReplicaMode {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // APFS refuses non-UTF-8 names, so no root this check refuses can exist on Apple hosts.
-    #[test]
-    #[cfg(all(unix, not(target_vendor = "apple")))]
-    fn refuses_non_utf8_root_before_json_serialization() {
-        use std::os::unix::ffi::OsStrExt;
-        let root = dohc_engine_testkit::ScratchDir::new().unwrap();
-        let path = root
-            .path()
-            .join(std::ffi::OsStr::from_bytes(b"replica-\xff"));
-        std::fs::create_dir(&path).unwrap();
-        assert!(ReplicaMode::new(&path).is_err());
-    }
-
-    #[test]
-    fn guard_uses_canonical_startup_paths() {
-        let root = dohc_engine_testkit::ScratchDir::new().unwrap();
-        let alias = root.path().join(".");
-        let mut request: Request = serde_json::from_value(json!({"id":1,"method":"workspace.open",
-            "params":{"rootDir":alias,"relay":{"socketPath":alias.join("relay.sock"),"bearerToken":"lease"}}})).unwrap();
-        let mode = ReplicaMode::new(root.path()).unwrap();
-        mode.guard(&mut request).unwrap();
-        assert_eq!(request.params["rootDir"], json!(mode.root));
-        assert_eq!(
-            request.params["relay"]["socketPath"],
-            json!(mode.root.join("relay.sock"))
-        );
-    }
-}

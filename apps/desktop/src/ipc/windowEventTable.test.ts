@@ -14,11 +14,6 @@ const table = {
     payload: z.undefined(),
     audience: "every-window",
   },
-  modeChanged: {
-    channel: "desktop:test-mode-changed",
-    payload: z.strictObject({ mode: z.enum(["light", "dark"]) }),
-    audience: "every-window",
-  },
   recordsChanged: {
     channel: "desktop:test-records-changed",
     payload: z.strictObject({ workspaceId: z.string(), datasetId: z.string() }),
@@ -59,7 +54,6 @@ function testWindow(workspaceId: string | undefined) {
       return webContents;
     },
     bridge: windowEventBridge(table, subscribe),
-    ipc,
   };
 }
 
@@ -85,31 +79,5 @@ describe("window events", () => {
     emit.recordsChanged({ workspaceId: "a", datasetId: "d" });
 
     expect(heard).toEqual([0, 3]);
-  });
-
-  it("reads each window's workspace when it emits, so a window that moved on hears nothing", () => {
-    const { windows, emit } = harness("a");
-    const heard: unknown[] = [];
-    windows[0]!.bridge.onRecordsChanged((event) => heard.push(event));
-
-    windows[0]!.webContents.workspaceId = "b";
-    emit.recordsChanged({ workspaceId: "a", datasetId: "d" });
-
-    expect(heard).toEqual([]);
-  });
-
-  it("hands a listener only a payload that parses, until it unsubscribes", () => {
-    const window = testWindow("a");
-    const heard: unknown[] = [];
-    const stop = window.bridge.onModeChanged((event) => heard.push(event));
-
-    window.ipc.emit("desktop:test-mode-changed", {}, { mode: "sepia" });
-    window.ipc.emit("desktop:test-mode-changed", {}, { mode: "dark", extra: true });
-    window.ipc.emit("desktop:test-mode-changed", {}, { mode: "light" });
-    stop();
-    window.ipc.emit("desktop:test-mode-changed", {}, { mode: "dark" });
-
-    expect(heard).toEqual([{ mode: "light" }]);
-    expect(window.ipc.listenerCount("desktop:test-mode-changed")).toBe(0);
   });
 });

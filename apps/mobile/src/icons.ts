@@ -57,6 +57,7 @@ export { default as Pencil } from "lucide-react-native/icons/pencil";
 export { default as PenTool } from "lucide-react-native/icons/pen-tool";
 export { default as Play } from "lucide-react-native/icons/play";
 export { default as Plug } from "lucide-react-native/icons/plug";
+export { default as ImagePlus } from "lucide-react-native/icons/image-plus";
 export { default as Plus } from "lucide-react-native/icons/plus";
 export { default as Reply } from "lucide-react-native/icons/reply";
 export { default as ScanQrCode } from "lucide-react-native/icons/scan-qr-code";

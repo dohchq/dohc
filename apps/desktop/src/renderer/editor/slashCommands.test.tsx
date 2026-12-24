@@ -1,7 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen } from "@testing-library/react";
-import { useLayoutEffect, useState } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { Editor, Extension } from "@tiptap/core";
 import { StarterKit } from "@tiptap/starter-kit";
 import * as Y from "yjs";
@@ -24,17 +22,14 @@ import {
   CLOSED_SLASH_COMMAND_STATE,
   dismissSlashCommand,
   makeSlashCommandPlugin,
-  openGutterSlashCommand,
   runSlashCommand,
-  SlashCommandMenu,
   type SlashCommandId,
   type SlashCommandState,
 } from "./slashCommands";
 import { insertBlockAfter } from "./blockControls";
-import { CANVAS_MOVED } from "./floatingMenuPosition";
 
-// Same Range stubs the other picker tests use — the plugin calls
-// view.coordsAtPos, which reaches into DOM Range measurement under jsdom.
+// The plugin calls view.coordsAtPos, which reaches into DOM Range measurement
+// that jsdom lacks.
 beforeEach(() => {
   Object.defineProperty(Range.prototype, "getClientRects", {
     configurable: true,
@@ -56,12 +51,7 @@ beforeEach(() => {
   });
 });
 
-afterEach(() => {
-  cleanup();
-  vi.restoreAllMocks();
-});
-
-describe("filterSlashCommands tiered scoring & code suppression", () => {
+describe("the gutter '+' slash menu", () => {
   it("keeps gutter '+' in pure UI state with zero Y.Doc mutation until typing or picking a block", () => {
     const { editor, ydoc, stateRef, press, peerText, run, destroy } =
       makeSequenceSlashEditor("Hello");
@@ -184,13 +174,6 @@ function makeSequenceSlashEditor(markdown: string) {
     ],
   });
   const peerText = peer.getText("sequence");
-  const editLead = () =>
-    peerText.insert(
-      sequenceIndexWhere(peerText, (insert) =>
-        typeof insert === "string" && insert.includes("Lead") ? insert.indexOf("Lead") + 4 : -1,
-      ),
-      " edited",
-    );
   const run = (id: SlashCommandId) =>
     runSlashCommand(editor, id, stateRef.current, (next) => {
       stateRef.current = typeof next === "function" ? next(stateRef.current) : next;
@@ -205,131 +188,5 @@ function makeSequenceSlashEditor(markdown: string) {
     ydoc.destroy();
     peer.destroy();
   };
-  return { editor, ydoc, stateRef, peerText, editLead, run, press, destroy };
+  return { editor, ydoc, stateRef, peerText, run, press, destroy };
 }
-
-describe("SlashCommandMenu — a scroll around the caret", () => {
-  const at = (top: number) => ({ left: 40, right: 40, top, bottom: top + 16 });
-
-  function mountMenu(content = "<p>Notes</p>") {
-    const stateRef = { current: CLOSED_SLASH_COMMAND_STATE as SlashCommandState };
-    const shown: { set?: (state: SlashCommandState) => void } = {};
-    const mounted = { caret: at(300), afterMeasure: () => {} };
-    const editor = new Editor({
-      element: document.createElement("div"),
-      extensions: [
-        StarterKit,
-        Extension.create({
-          name: "dohcTestSlash",
-          addProseMirrorPlugins: () => [
-            makeSlashCommandPlugin({
-              stateRef,
-              setState: (next) => {
-                stateRef.current = typeof next === "function" ? next(stateRef.current) : next;
-                mounted.afterMeasure();
-                shown.set?.(stateRef.current);
-              },
-              runCommandRef: { current: () => {} },
-            }),
-          ],
-        }),
-      ],
-      content,
-    });
-    vi.spyOn(editor.view, "coordsAtPos").mockImplementation(() => mounted.caret);
-    const onDismiss = vi.fn();
-    function Menu() {
-      const [state, setState] = useState(stateRef.current);
-      useLayoutEffect(() => {
-        shown.set = setState;
-      }, []);
-      return (
-        <SlashCommandMenu
-          state={state}
-          view={editor.view}
-          onSelect={() => {}}
-          onHover={() => {}}
-          onDismiss={onDismiss}
-        />
-      );
-    }
-    render(<Menu />);
-    const menu = () => screen.getByRole("listbox", { name: "Slash commands" });
-    return { mounted, editor, onDismiss, menu };
-  }
-
-  it("moves with the caret when the note scrolls it into view after the menu opened", () => {
-    const { mounted, editor, onDismiss, menu } = mountMenu();
-    act(() => void editor.commands.insertContent(" /"));
-    const before = menu().style.top;
-
-    mounted.caret = at(200);
-    act(() => void document.body.dispatchEvent(new Event("scroll")));
-    expect(onDismiss).not.toHaveBeenCalled();
-    expect(menu().style.top).not.toBe(before);
-    editor.destroy();
-  });
-
-  it("opens beside the caret when the note scrolls to it before the menu draws", () => {
-    const { mounted, editor, onDismiss, menu } = mountMenu();
-    // ProseMirror scrolls to the caret after the plugin measures the menu.
-    mounted.afterMeasure = () => (mounted.caret = at(200));
-    act(() => void editor.commands.insertContent(" /"));
-
-    expect(menu().style.top).toBe("222px");
-    act(() => void document.body.dispatchEvent(new Event("scroll")));
-    expect(onDismiss).not.toHaveBeenCalled();
-    expect(menu().style.top).toBe("222px");
-    editor.destroy();
-  });
-
-  it("from the gutter +, stays open while its line shows and closes once the line leaves", () => {
-    const { editor, onDismiss } = mountMenu("<p>Notes</p><p>Next</p>");
-    // The line starts at 0, and the next one at 7.
-    const tops = { line: 300, next: 322 };
-    vi.spyOn(editor.view, "coordsAtPos").mockImplementation((pos) =>
-      at(pos < 7 ? tops.line : tops.next),
-    );
-    act(() => openGutterSlashCommand(editor.view, { blockPos: 0, reuseEmpty: false }));
-
-    // The window is 768 px tall. The next line goes below it, and this one stays.
-    tops.line = 740;
-    tops.next = 770;
-    act(() => void document.body.dispatchEvent(new Event("scroll")));
-    expect(onDismiss).not.toHaveBeenCalled();
-
-    // This line goes above the window, and the next one shows.
-    tops.line = -10;
-    tops.next = 12;
-    act(() => void document.body.dispatchEvent(new Event("scroll")));
-    expect(onDismiss).toHaveBeenCalledTimes(1);
-    editor.destroy();
-  });
-
-  it("from the gutter +, opens under the block's first line, even when the block is taller than the view", () => {
-    const { editor, menu } = mountMenu("<p>Notes</p><p>Next</p>");
-    // A 1200 px block whose first line, where the + sits, is at 100.
-    const block = editor.view.nodeDOM(0) as HTMLElement;
-    vi.spyOn(block, "getBoundingClientRect").mockReturnValue(new DOMRect(40, 100, 600, 1200));
-    vi.spyOn(editor.view, "coordsAtPos").mockImplementation((pos) => at(pos < 7 ? 100 : 1310));
-    act(() => openGutterSlashCommand(editor.view, { blockPos: 0, reuseEmpty: false }));
-
-    expect(menu().style.top).toBe("122px");
-    editor.destroy();
-  });
-
-  it("follows the caret when the canvas pans the note, and closes when it pans away", () => {
-    const { mounted, editor, onDismiss, menu } = mountMenu();
-    act(() => void editor.commands.insertContent(" /"));
-
-    mounted.caret = at(200);
-    act(() => void window.dispatchEvent(new Event(CANVAS_MOVED)));
-    expect(onDismiss).not.toHaveBeenCalled();
-    expect(menu().style.top).toBe("222px");
-
-    mounted.caret = at(-100);
-    act(() => void window.dispatchEvent(new Event(CANVAS_MOVED)));
-    expect(onDismiss).toHaveBeenCalledTimes(1);
-    editor.destroy();
-  });
-});

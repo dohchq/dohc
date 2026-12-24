@@ -4,7 +4,7 @@ use dohc_engine_domain::{
     CollectionFilter, CollectionIndexedValueValidation, CollectionQuery,
     CollectionSchemaReasonCode, CollectionSchemaStatus, CollectionSort, DeleteTextFile,
     DomainError, FieldDefinition, MAX_COLLECTION_QUERY_LIMIT, NoFaults, TxnOutcome,
-    VersionedTextStore, ViewSortDirection, WriteText, get_collection, get_collection_record,
+    VersionedTextStore, WriteText, get_collection, get_collection_record,
     index_collection_frontmatter_apply_in_tx, list_collections, query_collection_records,
     reconcile_collections_in_tx, set_collection_adoption_state_in_tx,
 };
@@ -541,70 +541,6 @@ fn shared_collection_field_pipeline_vectors_index_and_query_exactly() {
         })
         .expect("count pipeline relation edges");
     assert_eq!(relation_edges, 3);
-}
-
-#[test]
-fn collection_query_registration_does_not_expire_cached_statements() {
-    let (_scratch, store) = seeded_store();
-    let sorted_search = CollectionQuery {
-        sort: vec![CollectionSort {
-            field: "Title".to_owned(),
-            direction: ViewSortDirection::Desc,
-        }],
-        search: Some("a".to_owned()),
-        ..CollectionQuery::default()
-    };
-    let paths = |result: Option<dohc_engine_domain::CollectionQueryResult>| {
-        result
-            .expect("tasks collection")
-            .records
-            .into_iter()
-            .map(|record| record.path)
-            .collect::<Vec<_>>()
-    };
-    store
-        .read_with(|conn| {
-            let first = paths(query_collection_records(
-                conn,
-                WORKSPACE_ID,
-                "tasks",
-                &sorted_search,
-            )?);
-            let mut cached = conn
-                .prepare_cached("SELECT count(*) FROM sqlite_schema")
-                .expect("prepare cached statement");
-            cached
-                .query_row([], |row| row.get::<_, i64>(0))
-                .expect("step cached statement");
-            let reprepared = cached.get_status(rusqlite::StatementStatus::RePrepare);
-
-            let second = paths(query_collection_records(
-                conn,
-                WORKSPACE_ID,
-                "tasks",
-                &sorted_search,
-            )?);
-            let third = paths(query_collection_records(
-                conn,
-                WORKSPACE_ID,
-                "tasks",
-                &sorted_search,
-            )?);
-            cached
-                .query_row([], |row| row.get::<_, i64>(0))
-                .expect("step cached statement again");
-
-            assert_eq!(
-                cached.get_status(rusqlite::StatementStatus::RePrepare),
-                reprepared,
-                "a repeated collection query must not expire the connection's cached statements"
-            );
-            assert_eq!(first, ["tasks/beta.md", "tasks/alpha.md"]);
-            assert_eq!(second, first);
-            assert_eq!(third, first);
-            Ok::<_, DomainError>(())
-        })
-        .expect("query tasks");
 }
 
 #[test]

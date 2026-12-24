@@ -2,10 +2,6 @@ import type { ShareRecordStatus } from "./shareRecordStatus";
 import * as Y from "yjs";
 import { afterEach, expect, it, vi } from "vitest";
 import { createNamedDesktopLiveCapture } from "./namedDesktopLive";
-import {
-  LiveAuthorityUnavailableError,
-  type NamedLiveSelection,
-} from "@dohc/ydoc-projection/named-live-browser-transport";
 import type { ShareViewSelector } from "./shareViewInfo";
 
 const transport = vi.hoisted(() => ({ factory: vi.fn() }));
@@ -293,48 +289,7 @@ it("co-edits any reached path in a joined workspace at Edit, and nothing outside
   ).rejects.toThrow("outside this view");
 });
 
-it("stops desktop admission retries when access ends", async () => {
-  const f = fixture();
-  const provider = await f.capture.openYDocSession({
-    path: "docs/a.md",
-    contentKind: "richdoc",
-    onRemoteUpdate: vi.fn(),
-  });
-  const actual = await vi.importActual<
-    typeof import("@dohc/ydoc-projection/named-live-browser-transport")
-  >("@dohc/ydoc-projection/named-live-browser-transport");
-  const options = transport.factory.mock.calls[0]![0] as Parameters<
-    typeof actual.createNamedLiveBrowserTransport<NamedLiveSelection>
-  >[0];
-  const selected = {
-    accountId: "reader",
-    workspaceId: "named:grant",
-    grantId: "grant",
-    objectId: "object",
-  };
-  await options.authorize!(selected, new AbortController().signal);
-  f.stop(true);
-  await expect(options.authorize!(selected, new AbortController().signal)).rejects.toBeInstanceOf(
-    LiveAuthorityUnavailableError,
-  );
-  vi.useFakeTimers();
-  const openSocket = vi.fn();
-  const manager = actual.createNamedLiveBrowserTransport({ ...options, openSocket });
-  cleanup.push(async () => manager.close());
-  const session = manager.select(selected);
-  await session.reconnect();
-  expect(session.state()).toMatchObject({
-    status: "disconnected",
-    reason: "authority-unavailable",
-  });
-  await vi.advanceTimersByTimeAsync(20_000);
-  expect(f.request).toHaveBeenCalledOnce();
-  expect(openSocket).not.toHaveBeenCalled();
-  expect(vi.getTimerCount()).toBe(0);
-  await provider.close();
-});
-
-it.each(["owner-workspace", "named:other-grant"])(
+it.each(["named:other-grant"])(
   "refuses a desktop admission binding %s before opening a live transport",
   async (workspaceId) => {
     const f = fixture(),

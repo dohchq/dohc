@@ -2086,11 +2086,9 @@ async function detectSiteAt(
   // The conventional-names loop above only ever checks "dist"/"build"/
   // "out" — a configured output can be nested or custom-named
   // ("public/dist"), so it needs its own verification, independent of
-  // whether a conventional one was also found. workspace-core's
-  // preferredBuildOutput/presentBuildOutput (packages/workspace-core/src/
-  // sites.ts) give a real configured artifact priority over a real
-  // conventional one whenever both exist — this has to agree, or an agent
-  // building through the configured output sees MCP still reporting (and
+  // whether a conventional one was also found. A real configured artifact
+  // has priority over a real conventional one whenever both exist, or an
+  // agent building through the configured output sees MCP reporting (and
   // dohc_test_app acting on) a stale conventional artifact left
   // over from an earlier build. So this check is unconditional, and its
   // result overrides whatever the conventional loop already set.

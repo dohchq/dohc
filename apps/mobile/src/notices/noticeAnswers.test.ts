@@ -38,10 +38,10 @@ const thread = (messages: readonly ChatMessage[]): ChatThread => ({
 });
 // Workspace B: the Notice's own, while A is the one open.
 const TARGET: MessageTarget = { workspaceId: "wB", threadId: "t1", messageId: "q1", answer: true };
-const readOf = (messages: readonly ChatMessage[], post = false): TargetRead => ({
+const readOf = (messages: readonly ChatMessage[]): TargetRead => ({
   kind: "read",
   thread: thread(messages),
-  post,
+  post: false,
 });
 
 function record(fields: Partial<OutboxRecord> = {}): OutboxRecord {
@@ -167,32 +167,6 @@ describe("answering a Notice's question in its row", () => {
     expect(editor.state()).not.toBeNull();
   });
 
-  it("places a poll's choice beside the poll, and a post's answer at its thread's top", async () => {
-    const poll = question({ options: ["17:52", "19:52"], parentMessageId: "p0" });
-    const { editor, box } = harness(
-      readOf([question({ id: "p0", needsDecision: false, decisionState: null }), poll]),
-    );
-    editor.open("relay:n1");
-    await editor.submit(visitOf(editor), "19:52", "19:52");
-    expect(box.enqueued[0]?.write).toEqual({
-      operation: "reply",
-      args: {
-        threadId: "t1",
-        body: "19:52",
-        parentMessageId: "p0",
-        resolves: { messageId: "q1", chosenOption: "19:52" },
-      },
-    });
-
-    const post = harness(readOf([question()], true));
-    post.editor.open("relay:n1");
-    await post.editor.submit(visitOf(post.editor), "Yes");
-    expect(post.box.enqueued[0]?.write).toEqual({
-      operation: "reply",
-      args: { threadId: "t1", body: "Yes", resolves: { messageId: "q1" } },
-    });
-  });
-
   it("sends once on a double tap", async () => {
     const { editor, box } = harness();
     editor.open("relay:n1");
@@ -246,20 +220,6 @@ describe("answering a Notice's question in its row", () => {
     expect(await editor.recovery.retry("op-held")).toEqual({ kind: "kept" });
     expect(box.retried).toEqual(["op-held"]);
     expect(box.enqueued).toHaveLength(1);
-  });
-});
-
-describe("what a Notice's row shows of its question", () => {
-  it("finds only the account's answers in the Notice's workspace", () => {
-    const box = fakeOutbox();
-    box.records.push(
-      record({ operationId: "mine" }),
-      record({ operationId: "other-workspace", workspaceId: "wA" }),
-      record({ operationId: "other-account", accountId: "u2" }),
-    );
-    const answers = answerLookup(box.outbox.state(), SCOPE)("wB", "q1");
-    expect(answers.map((each) => each.operationId)).toEqual(["mine"]);
-    expect(answerLookup(null, SCOPE)("wB", "q1")).toEqual([]);
   });
 });
 

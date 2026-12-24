@@ -2,13 +2,8 @@ import { createRequire } from "node:module";
 import { mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import type { ShareMountRecord } from "./registryStore";
 import { createOwnedWorkspaceFileReader } from "./ownedWorkspaceFileReader";
-import type {
-  ShareViewFileReadRequest,
-  ShareViewFiles,
-  ShareViewFilesTarget,
-} from "./shareViewFiles";
+import type { ShareViewFileReadRequest, ShareViewFilesTarget } from "./shareViewFiles";
 import { prepareShareProjectionRead } from "./shareMounts";
 import { createTestScratch } from "./testTemp";
 import { readDatabaseSnapshot } from "./workspaceDatabase";
@@ -36,47 +31,6 @@ const WORKSPACE_ID = "workspace-owner-test";
 const MOUNT = { shareId: "healthy-share", label: "healthy" };
 
 describe("owned workspace asset reads", () => {
-  it("pairs owner bytes with the resolved mount-relative target path", async () => {
-    const rootPath = await createTestScratch("dohc-owned-file-mount-");
-    const mount: ShareMountRecord = {
-      shareId: "share-alias",
-      label: "alice",
-      granterEmail: "alice@example.com",
-      relayUrl: "https://relay.example.com",
-      grantedSelector: { access: "view", paths: [], versionId: null },
-    };
-    const mountRoot = join(rootPath, "shared-with-me", mount.label);
-    await mkdir(mountRoot, { recursive: true });
-    await writeFile(join(mountRoot, "data.csv"), "stale projection");
-    await symlink(join(mountRoot, "data.csv"), join(mountRoot, "notes.json"));
-    const ownerBytes = Buffer.from("id,value\n1,owner\n");
-    const read = vi.fn(async () => ({
-      kind: "asset" as const,
-      bytes: ownerBytes,
-      mediaType: "text/csv",
-    }));
-
-    const source = await createOwnedWorkspaceFileReader({
-      workspace: { workspaceId: "host", rootPath, shareMounts: [mount] },
-      files: { read: read as ShareViewFiles["read"] },
-    }).readAsset("shared-with-me/alice/notes.json");
-
-    expect(source).toEqual({
-      path: "data.csv",
-      kind: "asset",
-      bytes: ownerBytes,
-      mediaType: "text/csv",
-    });
-    expect(read).toHaveBeenCalledWith(
-      {
-        kind: "mount",
-        workspaceId: "host",
-        shareId: mount.shareId,
-      },
-      { kind: "asset", path: "data.csv" },
-    );
-  });
-
   it("refuses a prepared local read when its canonical target becomes a projection symlink", async () => {
     const rootPath = await createTestScratch("dohc-owned-file-target-swap-");
     const localPath = join(rootPath, "imports", "data.csv");

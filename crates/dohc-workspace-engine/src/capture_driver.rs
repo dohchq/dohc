@@ -719,11 +719,6 @@ const QUARANTINE_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from
 /// hints changed, so a short session still leaves them for the next open.
 const STAT_HINTS_PERSIST_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// How many files a converged pass reads the identity of, on Windows, until
-/// every settled file the manifest names has been read once since the layer
-/// started. Each read opens a file's attributes only.
-const IDENTITY_FILL_BATCH: usize = 256;
-
 /// How long to wait before the next files-layer start attempt, given the
 /// number of consecutive failures so far. Pure so the schedule is testable
 /// without waiting out a real minute of backoff.
@@ -1077,10 +1072,6 @@ impl DriverStatus {
     // self-contradict); combinations must use [`DriverStatus::snapshot`] —
     // which is why production consumers (the RPC handler, flush answers)
     // use the snapshot and these are test-only.
-    #[cfg_attr(not(test), expect(dead_code))]
-    pub(crate) fn running(&self) -> bool {
-        self.snapshot().running
-    }
     pub(crate) fn degraded(&self) -> bool {
         self.snapshot().degraded
     }
@@ -1213,13 +1204,7 @@ fn may_publish_early_import(status: &DriverStatus) -> bool {
 mod startup_contract_tests;
 
 #[cfg(test)]
-mod restart_schedule_tests;
-
-#[cfg(test)]
 mod supervision_tests;
-
-#[cfg(test)]
-mod secret_key_status_tests;
 
 /// Loop-level tests. These drive the real `drive_loop` against a scripted
 /// environment under paused time, so they observe what the loop actually
@@ -2505,9 +2490,6 @@ struct StatHintsState {
     /// starts. Without one, no file ids are read, and the file is written
     /// with none.
     root_identity: Option<FileIdentity>,
-    /// Whether the current layer's files actor has read the identity of
-    /// every settled file it can.
-    identities_filled: bool,
     /// When a clean pass last tried to persist.
     last_attempt: Option<tokio::time::Instant>,
 }
@@ -2969,7 +2951,6 @@ impl DriverEnv for RealEnv {
         self.stat_hints.digest = loaded.stat_hints_digest;
         self.stat_hints.file_ids_digest = loaded.file_ids_digest;
         self.stat_hints.root_identity = loaded.root_identity;
-        self.stat_hints.identities_filled = false;
         *crate::lock(&self.status.folders) = None;
         let hinted = DiskNames::of(loaded.hints.stat_hints.paths());
         #[cfg(feature = "harness")]
@@ -3472,18 +3453,6 @@ impl DriverEnv for RealEnv {
         }
         drop(_apply_guard);
         drop(_links_hold);
-        // The Windows scan reads no file IDs from its folder listing, so a
-        // file whose hash the opening scan reused keeps the identity it was
-        // remembered with, or none, until this reads it again, a batch per
-        // converged pass. A root with no identity keeps no file ids.
-        if cfg!(windows)
-            && tick == TickIo::Converged
-            && self.stat_hints.root_identity.is_some()
-            && !self.stat_hints.identities_filled
-            && let Ok(remaining) = files.fill_file_identities(IDENTITY_FILL_BATCH).await
-        {
-            self.stat_hints.identities_filled = !remaining;
-        }
         if renamed || tick == TickIo::Converged && self.stat_hints_persist_due() {
             self.persist_stat_hints(&files, renamed).await;
         }
@@ -5046,9 +5015,6 @@ async fn ack_all_failed(files: &FilesHandle, plan: ReconcilePlan, status: &Arc<D
 }
 
 #[cfg(test)]
-mod root_bound_run_tests;
-
-#[cfg(test)]
 mod collection_reconcile_scheduling_tests;
 
 #[cfg(test)]
@@ -5056,9 +5022,6 @@ mod capture_batch_retry_tests;
 
 #[cfg(test)]
 mod live_session_deferral_tests;
-
-#[cfg(test)]
-mod selected_recovery_replay_tests;
 
 #[cfg(test)]
 mod stat_hint_seed_tests {

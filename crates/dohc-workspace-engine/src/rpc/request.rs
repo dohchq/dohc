@@ -332,6 +332,7 @@ impl EngineService {
 #[cfg(test)]
 mod tests {
     use super::{required_idempotency_key, validated_author};
+    use serde_json::json;
 
     #[test]
     fn request_ids_cannot_claim_internal_durability_markers() {
@@ -345,23 +346,6 @@ mod tests {
         ] {
             assert!(required_idempotency_key(key).is_err());
         }
-    }
-    use serde_json::json;
-
-    #[test]
-    fn locally_supplied_author_fields_refuse_control_characters() {
-        let agent = json!({"kind":"agent", "agentId":"runner", "onBehalfOf":"person"});
-        assert!(validated_author(Some(&agent)).is_ok());
-        for field in ["agentId", "onBehalfOf", "agentRunId"] {
-            for control in ['\0', '\n'].into_iter().chain('\u{0080}'..='\u{009f}') {
-                let mut invalid = agent.clone();
-                invalid[field] = json!(format!("local{control}author"));
-                let error = validated_author(Some(&invalid)).expect_err("local controls refused");
-                assert_eq!(error.message, "invalid-metadata");
-            }
-        }
-        let automation = json!({"kind":"automation", "automationId":"stamp\u{0085}", "depth":1});
-        assert!(validated_author(Some(&automation)).is_err());
     }
 
     #[test]

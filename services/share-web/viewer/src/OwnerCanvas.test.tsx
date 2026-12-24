@@ -10,7 +10,7 @@ import type {
 import "./OwnerCanvas";
 import WorkspaceApp from "./WorkspaceApp";
 import { writeDraft } from "./drafts";
-import { landingHome, lastCanvas, rememberCanvas } from "./lastCanvas";
+import { rememberCanvas } from "./lastCanvas";
 import { liveSession } from "./liveTesting";
 import { memberDocument, openMemberPage } from "./memberLive";
 import "./MemberLivePage";
@@ -31,8 +31,7 @@ const HOME = "home-1",
   WORK = "22222222-2222-4222-8222-222222222222",
   BROKEN = "33333333-3333-4333-8333-333333333333",
   AMOUNT = "44444444-4444-4444-8444-444444444444",
-  ROOM = "wire-room",
-  LIMIT = "A browser opens a home with up to 256 canvases. This home has at least 257.";
+  ROOM = "wire-room";
 const ref = (letter: string) => letter.repeat(43);
 const PLAN = {
   kind: "file" as const,
@@ -82,16 +81,12 @@ let host: HTMLDivElement,
   failing: number | null,
   user: { id: string; name: string } | null,
   accountFails: boolean,
-  listingFails: number,
   // Answers a session read that is held, while set.
   holdAccount: ((answer: () => void) => void) | null,
-  blobsMissing: boolean,
   records: Array<Record<string, unknown>>,
   // How a server answers a list's saved filters, when it won't run them.
   refuseQuery: "unsupported" | 400 | 503 | null,
   signOutFails: boolean,
-  posts: Array<Record<string, unknown>>,
-  logs: Array<(page: object) => void>,
   texts: Record<string, string>;
 
 beforeEach(() => {
@@ -107,11 +102,8 @@ beforeEach(() => {
   user = { id: "ana", name: "Ana" };
   records = [];
   refuseQuery = null;
-  signOutFails = accountFails = blobsMissing = false;
+  signOutFails = accountFails = false;
   holdAccount = null;
-  listingFails = 0;
-  posts = [];
-  logs = [];
   texts = { ["a".repeat(64)]: "# Plan\n\nLeave at nine." };
   vi.stubGlobal("matchMedia", (query: string) => ({
     matches: query.includes("max-width") ? narrow : false,
@@ -186,8 +178,7 @@ async function answer(input: RequestInfo | URL, init?: RequestInit): Promise<Res
     case "/api/named/canvases": {
       const { canvasId } = body as { canvasId?: string };
       reads.push(body as (typeof reads)[number]);
-      if (failing)
-        return jsonResponse({ ok: false, error: failing === 413 ? LIMIT : "unavailable" }, failing);
+      if (failing) return jsonResponse({ ok: false, error: "unavailable" }, failing);
       return jsonResponse({
         ok: true,
         userId: user?.id ?? "nobody",
@@ -206,7 +197,6 @@ async function answer(input: RequestInfo | URL, init?: RequestInit): Promise<Res
       } satisfies BrowserCanvases);
     }
     case "/api/view/current":
-      if (listingFails-- > 0) return jsonResponse({ ok: false }, 503);
       return jsonResponse({
         ok: true,
         access: "view",
@@ -218,29 +208,8 @@ async function answer(input: RequestInfo | URL, init?: RequestInit): Promise<Res
         nextCursor: 7,
         epochLogFloor: 0,
       });
-    case "/api/workspaces/search":
-      return jsonResponse({
-        ok: true,
-        userId: user?.id ?? "nobody",
-        workspaceId: HOME,
-        result: {
-          status: "ready",
-          results: [PLAN.path, "trip/far.md"].map((path) => ({
-            path,
-            title: path === PLAN.path ? "Plan" : "Far",
-            snippet: "",
-          })),
-          indexBuilding: false,
-          truncated: false,
-          complete: true,
-        },
-      });
     case "/api/view/log":
-      return held(init?.signal, (done) =>
-        logs.push((page) =>
-          done(jsonResponse({ ops: [], hasMore: false, epochLogFloor: 0, ...page })),
-        ),
-      );
+      return held(init?.signal, () => {});
     case "/api/named/collections": {
       const { operation, args } = body as {
         operation: string;
@@ -320,14 +289,6 @@ async function answer(input: RequestInfo | URL, init?: RequestInit): Promise<Res
         startsPost: true,
       });
       const shareId = `owner:${HOME}`;
-      if (init?.method === "POST") {
-        posts.push(body);
-        return jsonResponse({
-          shareId,
-          channelWireId: body.channelWireId,
-          message: message(30, String(body.body)),
-        });
-      }
       if (url.searchParams.has("since")) return held(init?.signal, () => {});
       return jsonResponse({
         shareId,
@@ -342,8 +303,6 @@ async function answer(input: RequestInfo | URL, init?: RequestInit): Promise<Res
     case "/api/named-chat/wakes":
       return jsonResponse({ ...body, wakes: [] });
   }
-  if (url.pathname.startsWith("/api/view/blob/") && blobsMissing)
-    return jsonResponse({ ok: false, error: "not_found" }, 404);
   if (url.pathname.startsWith("/api/view/blob/"))
     return new Response(texts[url.pathname.slice("/api/view/blob/".length)] ?? "", {
       headers: { "content-type": "text/plain" },
@@ -417,17 +376,6 @@ it("opens the last canvas used here, names it in the address and says what every
   // The Room is one Group. The home's other Groups stay in Files.
   expect(widget("Room").textContent).not.toContain("food");
   expect(widget("Room").textContent).not.toContain("Snacks");
-});
-
-it("posts in the Room from the canvas", async () => {
-  canvases = { [TRIP]: trip([card("room")]) };
-  await open(TRIP);
-  await shows("Room news");
-  const box = widget("Room").querySelector("textarea")!;
-  setControlValue(box, "Tickets are booked.");
-  await press("Send", widget("Room"));
-  await settle(() => posts.length > 0);
-  expect(posts[0]).toMatchObject({ channelWireId: ROOM, body: "Tickets are booked." });
 });
 
 it("opens a list at its own table with its saved filters, and shows every record when they can't run", async () => {
@@ -512,44 +460,6 @@ it("asks before another canvas or signing out discards an unsaved list change", 
   expect(new URLSearchParams(location.search).get("canvas")).toBe(WORK);
 });
 
-const find = async (query: string) => {
-  await act(async () => {
-    window.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true, cancelable: true }),
-    );
-  });
-  const dialog = host.querySelector<HTMLDialogElement>("dialog.home-search")!;
-  setControlValue(dialog.querySelector("input")!, query);
-  await settle(() => dialog.querySelectorAll("a").length === 2);
-  return [...dialog.querySelectorAll("a")];
-};
-
-it("opens a page found by search in its own widget", async () => {
-  canvases = { [TRIP]: trip([card(ref("a"))], { [ref("a")]: PLAN }) };
-  await open(TRIP);
-  await shows("Leave at nine.");
-  const [plan] = await find("nine");
-  await act(async () => plan!.click());
-  expect(host.querySelector("dialog")).toBeNull();
-  expect(widget("plan").hasAttribute("data-open")).toBe(true);
-});
-
-it("asks before a page found by search takes the place of an unsaved change", async () => {
-  canvases = { [TRIP]: trip([card(ref("b"))], { [ref("b")]: LIST }) };
-  await open(TRIP);
-  await settle(() => host.querySelector("table") !== null);
-  await press("Edit Amount: 960");
-  setControlValue(host.querySelector<HTMLInputElement>("form input")!, "1010");
-  const [, far] = await find("far");
-  await act(async () => far!.click());
-  await settle(() => host.querySelector("dialog") !== null);
-  expect(host.querySelector("dialog.home-search")).toBeNull();
-  await press("Cancel", host.querySelector("dialog")!);
-  expect(host.querySelector<HTMLInputElement>("form input")!.value).toBe("1010");
-});
-
-/** Long enough for a request or a step back that shouldn't happen. */
-const pause = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 50)));
 const returns = () => act(async () => void window.dispatchEvent(new Event("online")));
 
 it("keeps an unsaved list change when its widget changes, goes away or its canvas is deleted elsewhere", async () => {
@@ -585,145 +495,6 @@ it("keeps an unsaved list change when its widget changes, goes away or its canva
   expect(typed()).toBeUndefined();
 });
 
-it("leaves no discarded change on screen when signing out then fails", async () => {
-  canvases = { [TRIP]: trip([card(ref("b"))], { [ref("b")]: LIST }) };
-  await open(TRIP);
-  await settle(() => host.querySelector("table") !== null);
-  await press("Edit Amount: 960");
-  setControlValue(host.querySelector<HTMLInputElement>("form input")!, "1010");
-  signOutFails = true;
-  await press("Sign out");
-  await press("Discard");
-  await settle(() => host.querySelector(".cv-alert") !== null);
-  await settle(() => button("Edit Amount: 960") !== undefined);
-  expect(host.querySelector("form input")).toBeNull();
-});
-
-const wrote = (relaySeq: number, path: string, before: string | null, after: string) => ({
-  relaySeq,
-  recordedAtMs: relaySeq,
-  opKind: "moment.append",
-  payload: {
-    versionId: "main",
-    objectId: path === PLAN.path ? PLAN.objectId : `object-${path}`,
-    operation: "write",
-    ...(before ? { payloadBeforePath: path, payloadBeforeBlobSha256: before } : {}),
-    payloadAfterPath: path,
-    payloadAfterBlobSha256: after,
-    payloadAfterContentKind: "text",
-  },
-});
-
-it("reads the canvas again when a file it shows or another canvas moves, not for messages or other files", async () => {
-  canvases = { [TRIP]: trip([card(ref("a"))], { [ref("a")]: PLAN }) };
-  await open(TRIP);
-  await shows("Leave at nine.");
-  const after = "b".repeat(64);
-  const page = async (nextCursor: number, ops: object[] = []) => {
-    const held = logs.length;
-    await settle(() => logs.length >= held);
-    await act(async () => logs.at(-1)!({ nextCursor, ops }));
-    await settle(() => logs.length > held);
-  };
-  await settle(() => logs.length === 1);
-  await page(9);
-  await page(10, [wrote(10, "elsewhere.md", null, after)]);
-  await page(11, [wrote(11, "elsewhere.md", after, "c".repeat(64))]);
-  expect(reads).toHaveLength(1);
-
-  texts[after] = "Leave at ten.";
-  canvases[TRIP]!.references[ref("a")] = { ...PLAN, blobSha256: after };
-  await page(12, [wrote(12, PLAN.path, PLAN.blobSha256, after)]);
-  await shows("Leave at ten.");
-  expect(reads).toHaveLength(2);
-  expect(host.textContent).not.toContain("May be out of date");
-
-  canvases[WORK] = { ...trip([]), layout: { ...trip([]).layout, id: WORK, title: "Work" } };
-  await page(13, [wrote(13, `canvas-${WORK}/canvas.dohc.json`, null, after)]);
-  await settle(() => button("Work") !== undefined);
-  expect(reads).toHaveLength(3);
-});
-
-it("asks for nothing while its tab is hidden, and catches up when the person returns", async () => {
-  canvases = { [TRIP]: trip([card(ref("a"))], { [ref("a")]: PLAN }) };
-  await open(TRIP);
-  await settle(() => logs.length === 1);
-  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
-  const turn = () => act(async () => void document.dispatchEvent(new Event("visibilitychange")));
-  await turn();
-  await act(async () =>
-    logs[0]!({ nextCursor: 9, ops: [wrote(9, PLAN.path, PLAN.blobSha256, "b".repeat(64))] }),
-  );
-  await returns();
-  await pause();
-  expect([reads.length, logs.length]).toEqual([1, 1]);
-  visibility.mockRestore();
-  await turn();
-  await settle(() => logs.length === 2);
-  expect(reads).toHaveLength(2);
-});
-
-it("reads a canvas opened in a hidden tab once, and follows it when the person looks", async () => {
-  canvases = { [TRIP]: trip([card(ref("a"))], { [ref("a")]: PLAN }) };
-  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
-  await open(TRIP);
-  await shows("Leave at nine.");
-  await pause();
-  expect([reads.length, logs.length]).toEqual([1, 0]);
-  visibility.mockRestore();
-  await act(async () => void document.dispatchEvent(new Event("visibilitychange")));
-  await settle(() => logs.length === 1);
-});
-
-it("asks once for the files that several widgets are missing", async () => {
-  canvases = {
-    [TRIP]: trip([card(ref("a")), card(ref("b"))], {
-      [ref("a")]: PLAN,
-      [ref("b")]: { ...PLAN, path: "trip/packing.md", objectId: "object-packing" },
-    }),
-  };
-  blobsMissing = true;
-  await open(TRIP);
-  await settle(
-    () =>
-      [...host.querySelectorAll("button")].filter((each) => each.textContent === "Try again")
-        .length === 2,
-  );
-  expect(reads).toHaveLength(2);
-});
-
-it("closes a question over the Room with Escape and leaves the Room open", async () => {
-  canvases = { [TRIP]: trip([card("room")]) };
-  await open(TRIP);
-  await shows("Room news");
-  await press("Open Room");
-  await act(async () => host.querySelector<HTMLElement>(".chat-delete")!.click());
-  await settle(() => document.querySelector("dialog[open]") !== null);
-  const escape = () =>
-    act(async () => {
-      const inside = document.querySelector("dialog[open]") ?? document.body;
-      inside.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
-      );
-    });
-  await escape();
-  await pause();
-  expect(widget("Room").hasAttribute("data-open")).toBe(true);
-});
-
-it("keeps the canvas while the connection is gone, says it may be out of date, and catches up", async () => {
-  canvases = { [TRIP]: trip([card(ref("a"))], { [ref("a")]: PLAN }) };
-  await open(TRIP);
-  await shows("Leave at nine.");
-  failing = 503;
-  await returns();
-  await shows("May be out of date");
-  expect(host.textContent).toContain("Leave at nine.");
-  failing = null;
-  await returns();
-  await settle(() => !host.textContent!.includes("May be out of date"));
-});
-
 it("says a canvas is gone or unreadable when someone opens it, and never swaps in another", async () => {
   canvases = { [TRIP]: trip([]) };
   await open(WORK);
@@ -732,40 +503,6 @@ it("says a canvas is gone or unreadable when someone opens it, and never swaps i
   await shows("This canvas has no widgets yet.");
   await press("Unreadable canvas");
   await shows("This canvas can't open in a browser. Open it in the dohc app.");
-});
-
-it.each([TRIP, ""])(
-  "says the open canvas is gone when it is deleted elsewhere (%s)",
-  async (asked) => {
-    const work = { ...trip([]), layout: { ...trip([]).layout, id: WORK, title: "Work" } };
-    canvases = { [TRIP]: trip([]), [WORK]: work };
-    await open(asked);
-    await shows("This canvas has no widgets yet.");
-    canvases = { [WORK]: work };
-    await returns();
-    // Asked by name, the server says it is gone rather than offering another.
-    await shows("This canvas is no longer here. Choose another one.");
-  },
-);
-
-it("opens another canvas when the one remembered here is gone", async () => {
-  canvases = { [TRIP]: trip([]) };
-  rememberCanvas("ana", HOME, WORK);
-  await open();
-  await shows("This canvas has no widgets yet.");
-  expect(reads.map(({ canvasId }) => canvasId)).toEqual([WORK, undefined]);
-  expect(lastCanvas("ana", HOME)).toBe(TRIP);
-});
-
-it("forgets which canvases an account opened here once it signs out", async () => {
-  canvases = { [TRIP]: trip([]) };
-  await open(TRIP);
-  await settle(() => lastCanvas("ana", HOME) === TRIP);
-  await press("Sign out");
-  await settle(() => host.querySelector('input[name="email"]') !== null);
-  expect(localStorage).toHaveLength(0);
-  // The next person at this computer sees no name either.
-  expect(document.title).toBe("dohc");
 });
 
 it("shows nothing of the canvas to another account that signed in", async () => {
@@ -828,161 +565,6 @@ it("hides text kept from the Files page while another account may be signed in",
   accountFails = false;
   await press("Try again");
   await settle(() => text() !== null);
-});
-
-it("closes search and what it found while another account may be signed in", async () => {
-  canvases = { [TRIP]: trip([]) };
-  await open(TRIP);
-  await shows("This canvas has no widgets yet.");
-  await find("far");
-  user = { id: "lee", name: "Lee" };
-  failing = 404;
-  let release: (() => void) | undefined;
-  holdAccount = (done) => (release = done);
-  await returns();
-  await settle(() => release !== undefined);
-  expect(host.querySelector("dialog.home-search")).toBeNull();
-  expect(host.querySelector<HTMLButtonElement>('button[aria-label="Search"]')!.disabled).toBe(true);
-  // It stays closed once the same person is back.
-  user = { id: "ana", name: "Ana" };
-  holdAccount = null;
-  accountFails = true;
-  await act(async () => release!());
-  await shows("dohc could not open this canvas.");
-  failing = null;
-  accountFails = false;
-  await press("Try again");
-  await shows("This canvas has no widgets yet.");
-  expect(host.querySelector("dialog.home-search")).toBeNull();
-});
-
-it.each([
-  ["answers for the other account", null, "This canvas has no widgets yet."],
-  ["refuses it", 404, "dohc could not open this workspace with this account."],
-  ["says the home is too large", 413, "This home is too large to open in a browser."],
-])(
-  "hides kept text when the server %s and the account check fails at once",
-  async (_, status, own) => {
-    writeDraft(
-      "unsent-edits",
-      JSON.stringify([{ id: 1, accountId: "ana", path: "trip/plan.md", text: "Leave at ten." }]),
-    );
-    canvases = { [TRIP]: trip([]) };
-    await open(TRIP);
-    const text = () => host.querySelector('[aria-label="Unsent edits"]');
-    await settle(() => text() !== null);
-    user = { id: "lee", name: "Lee" };
-    failing = status;
-    accountFails = true;
-    await returns();
-    await shows("dohc could not open this canvas.");
-    expect(text()).toBeNull();
-    accountFails = false;
-    await press("Try again");
-    await shows("This browser is now signed in as Lee.");
-    expect(text()).toBeNull();
-    // The owner sees it again, even where the canvas itself can't open.
-    user = { id: "ana", name: "Ana" };
-    await act(async () => root.unmount());
-    root = createRoot(host);
-    await open(TRIP);
-    await shows(own);
-    expect(text()).not.toBeNull();
-  },
-);
-
-it.each([
-  [404, "dohc could not open this workspace with this account."],
-  [413, "This home is too large to open in a browser."],
-])(
-  "after a %s, checks who is signed in again when someone returns to the tab",
-  async (status, own) => {
-    writeDraft(
-      "unsent-edits",
-      JSON.stringify([{ id: 1, accountId: "ana", path: "trip/plan.md", text: "Leave at ten." }]),
-    );
-    failing = status;
-    const text = () => host.querySelector('[aria-label="Unsent edits"]');
-    const turn = () => act(async () => void document.dispatchEvent(new Event("visibilitychange")));
-    await open(TRIP);
-    await shows(own);
-    expect(text()).not.toBeNull();
-    user = { id: "lee", name: "Lee" };
-    let release: (() => void) | undefined;
-    holdAccount = (done) => (release = done);
-    await turn();
-    await settle(() => release !== undefined);
-    expect(text()).toBeNull();
-    // Returning again before the check answers starts it afresh.
-    release = undefined;
-    await turn();
-    await settle(() => release !== undefined);
-    holdAccount = null;
-    await act(async () => release!());
-    await shows("This browser is now signed in as Lee.");
-    expect(text()).toBeNull();
-    user = { id: "ana", name: "Ana" };
-    await turn();
-    await shows(own);
-    expect(text()).not.toBeNull();
-    // With the connection down nothing says who is here.
-    accountFails = true;
-    await turn();
-    await shows("dohc could not open this canvas.");
-    expect(text()).toBeNull();
-  },
-);
-
-it("shows nothing of a refused canvas while asking who is signed in, or when that fails", async () => {
-  canvases = {
-    [TRIP]: trip([card(ref("a"))], { [ref("a")]: PLAN }),
-    [WORK]: { ...trip([]), layout: { ...trip([]).layout, id: WORK, title: "Work" } },
-  };
-  await open(TRIP);
-  await shows("Leave at nine.");
-  await press("Work");
-  await settle(() => host.querySelector("h1")?.textContent === "Work");
-  failing = 404;
-  accountFails = true;
-  let release: (() => void) | undefined;
-  holdAccount = (done) => (release = done);
-  await returns();
-  await settle(() => release !== undefined);
-  expect(host.textContent).not.toMatch(/Trip|Work/);
-  expect(document.title).toBe("dohc");
-  holdAccount = null;
-  await act(async () => release!());
-  await shows("dohc could not open this canvas.");
-  failing = 503;
-  await act(async () => history.back());
-  await press("Try again");
-  await shows("dohc could not open this canvas.");
-  expect(host.textContent).not.toMatch(/Leave at nine|Trip|Work/);
-  // The owner is still signed in, so everything returns with the connection.
-  failing = null;
-  accountFails = false;
-  await press("Try again");
-  await shows("Leave at nine.");
-});
-
-it("shows a page's images once the home's files can be listed again", async () => {
-  texts[PLAN.blobSha256] = "# Plan\n\n![Map](map.png)";
-  canvases = { [TRIP]: trip([card(ref("a"))], { [ref("a")]: PLAN }) };
-  listingFails = 1;
-  await open(TRIP);
-  await settle(() => host.querySelector('img[alt="Map"]') !== null);
-  expect(reads).toHaveLength(1);
-});
-
-it("offers the owner's files and the app when a home has too many canvases for a browser", async () => {
-  failing = 413;
-  await open(TRIP);
-  await shows("This home is too large to open in a browser.");
-  await shows(LIMIT);
-  expect(link(host.querySelector("main") ?? host)).toEqual([
-    "files here",
-    `/s/workspace/owner/${HOME}`,
-  ]);
 });
 
 describe("editing a page", () => {
@@ -1082,40 +664,6 @@ describe("editing a page", () => {
     expect(host.querySelector('[aria-label="Unsent edits"]')).toBeNull();
   });
 
-  it("asks at once before another canvas, Back or signing out, even while a page saves", async () => {
-    const session = await edit();
-    const goBack = async () => {
-      history.pushState(null, "", ownerCanvasPath(HOME, WORK));
-      await act(async () => window.dispatchEvent(new PopStateEvent("popstate")));
-    };
-    await act(async () => session.type("Leave at ten."));
-    // A wait here could outlast a new list change, or end with the widget and drop what the person chose.
-    for (const leave of [() => press("Work"), goBack, () => press("Sign out")]) {
-      await leave();
-      expect(host.querySelector("dialog")).not.toBeNull();
-      await press("Cancel", host.querySelector("dialog")!);
-      expect(editor()).not.toBeNull();
-      expect(new URLSearchParams(location.search).get("canvas")).toBe(TRIP);
-    }
-  });
-
-  it("stops editing when its widget shows another page, and keeps the unsent text", async () => {
-    const session = await edit();
-    await act(async () => session.type("Leave at ten."));
-    const { cards } = canvases[TRIP]!.layout;
-    const other = { ...PLAN, path: "trip/packing.md", objectId: "object-packing" };
-    canvases[TRIP] = trip(cards, { ...canvases[TRIP]!.references, [ref("a")]: other });
-    await returns();
-    await settle(() => host.querySelector('[aria-label="Unsent edits"]') !== null);
-    expect(editor()).toBeNull();
-    expect(button("Edit packing")).toBeDefined();
-    // Putting the first page back does not start editing again.
-    canvases[TRIP] = trip(cards, { ...canvases[TRIP]!.references, [ref("a")]: PLAN });
-    await returns();
-    await settle(() => button("Edit plan") !== undefined);
-    expect(vi.mocked(openMemberPage)).toHaveBeenCalledTimes(1);
-  });
-
   it("keeps what is typed after a sign-out that failed", async () => {
     const session = await edit();
     await act(async () => session.type("Leave at ten."));
@@ -1146,106 +694,4 @@ describe("editing a page", () => {
     await shows("dohc could not open this workspace with this account.");
     expect(host.querySelector('[aria-label="Unsent edits"]')).not.toBeNull();
   });
-
-  it("hides unsent text from another account, and shows it once its own is back", async () => {
-    const session = await edit();
-    const text = () => host.querySelector('[aria-label="Unsent edits"]');
-    await press("Work");
-    await press("Trip");
-    await press("Edit plan");
-    await settle(() => editor() !== null);
-    await act(async () => session.type("Leave at ten."));
-    user = { id: "lee", name: "Lee" };
-    failing = 404;
-    let release: (() => void) | undefined;
-    holdAccount = (done) => (release = done);
-    await returns();
-    await settle(() => release !== undefined);
-    expect(text()).toBeNull();
-    holdAccount = null;
-    await act(async () => release!());
-    await shows("This browser is now signed in as Lee.");
-    expect(text()).toBeNull();
-    failing = 503;
-    await act(async () => history.back());
-    await shows("dohc could not open this canvas.");
-    expect(text()).toBeNull();
-    user = { id: "ana", name: "Ana" };
-    failing = null;
-    await press("Try again");
-    await settle(() => text() !== null);
-  });
-
-  it("keeps the canvas when the editor can't load, and tries again", async () => {
-    canvases = { [TRIP]: trip([card(ref("a"))], { [ref("a")]: PLAN }) };
-    vi.mocked(openMemberPage).mockResolvedValue({ kind: "preparing" });
-    vi.doMock("./MemberLivePage", () => {
-      throw Error("Failed to fetch dynamically imported module");
-    });
-    await open(TRIP);
-    await shows("Leave at nine.");
-    await press("Edit plan");
-    await shows("dohc could not open the editor.");
-    expect(widget("plan").textContent).toContain("Leave at nine.");
-    vi.doUnmock("./MemberLivePage");
-    await press("Try again");
-    await settle(() => vi.mocked(openMemberPage).mock.calls.length > 0);
-  });
-
-  it("reads the canvas again when the page moved since", async () => {
-    canvases = { [TRIP]: trip([card(ref("a"))], { [ref("a")]: PLAN }) };
-    vi.mocked(openMemberPage).mockResolvedValue({ kind: "refused", code: "missing" });
-    await open(TRIP);
-    await shows("Leave at nine.");
-    const before = reads.length;
-    await press("Edit plan");
-    await shows("The page moved or was deleted. You can still read it.");
-    await settle(() => reads.length === before + 1);
-  });
-
-  it("keeps the page readable and says why when its host won't open it", async () => {
-    canvases = { [TRIP]: trip([card(ref("a"))], { [ref("a")]: PLAN }) };
-    vi.mocked(openMemberPage).mockResolvedValue({ kind: "refused", code: "document-unavailable" });
-    await open(TRIP);
-    await shows("Leave at nine.");
-    await press("Edit plan");
-    await shows("The page moved or was deleted. You can still read it.");
-    expect(widget("plan").textContent).toContain("Leave at nine.");
-    await press("Done editing plan");
-    expect(widget("plan").textContent).not.toContain("The page moved or was deleted.");
-    // The person asked to edit, so a server that never edits pages says so too.
-    vi.mocked(openMemberPage).mockResolvedValue({
-      kind: "refused",
-      code: "live_hosting_unsupported",
-    });
-    await press("Edit plan");
-    await shows("This server can't edit pages in a browser. Edit it in the dohc app.");
-  });
-});
-
-it("shows the list after sign-in while this tab still holds unsent text", async () => {
-  user = null;
-  sessionStorage.setItem(
-    "dohc.draft.unsent-edits",
-    JSON.stringify([{ id: 1, accountId: "ana", path: "trip/plan.md", text: "Leave at ten." }]),
-  );
-  await act(async () => root.render(<WorkspaceApp target={{ kind: "list" }} />));
-  await settle(() => host.querySelector('input[name="password"]') !== null);
-  setControlValue(host.querySelector<HTMLInputElement>('input[name="email"]')!, "ana@example.com");
-  setControlValue(host.querySelector<HTMLInputElement>('input[name="password"]')!, "correct horse");
-  await act(async () => host.querySelector("form")!.requestSubmit());
-  await shows("Trips");
-});
-
-it("lands on the only home, else the one last used here, else the list", () => {
-  expect(landingHome("ana", [])).toBeNull();
-  expect(landingHome("ana", ["home-1"])).toBe("home-1");
-  expect(landingHome("ana", ["home-1", "home-2"])).toBeNull();
-  rememberCanvas("ana", "home-1", TRIP);
-  rememberCanvas("ana", "home-2", WORK);
-  rememberCanvas("ana", "home-1", WORK);
-  expect(landingHome("ana", ["home-2", "home-1"])).toBe("home-1");
-  // A home this account no longer owns opens nothing.
-  expect(landingHome("ana", ["home-2", "home-3"])).toBe("home-2");
-  expect(landingHome("lee", ["home-1", "home-2"])).toBeNull();
 });

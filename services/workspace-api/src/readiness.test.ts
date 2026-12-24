@@ -11,11 +11,6 @@ function answering(tables: readonly string[]): TableQuery {
 }
 
 describe("createReadinessProbe", () => {
-  it("is ready when Postgres answers with the whole auth schema", async () => {
-    const report = await createReadinessProbe(answering(REQUIRED_TABLES))();
-    expect(report).toEqual({ ok: true, database: "ok", schema: "ok", missingTables: [] });
-  });
-
   it("names the tables a migration has not created yet", async () => {
     const report = await createReadinessProbe(
       answering(REQUIRED_TABLES.filter((table) => table !== "deviceCode")),

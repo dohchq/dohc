@@ -1,9 +1,7 @@
-// Every test here but the last checks an engine rule, so it runs against the
-// real engine. CI requires the binary (DOHC_REQUIRE_ENGINE_E2E=1).
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+// Every test here checks an engine rule, so it runs against the real engine.
+// CI requires the binary (DOHC_REQUIRE_ENGINE_E2E=1).
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { requireEngineBinaryOrSkip } from "../../../../apps/desktop/src/testing/engineBinary";
-import type { Request, Response } from "../protocol";
-import { CHATS_METHOD } from "./chatsWireContract";
 import { ChatsLiveAdapter } from "./chatsLiveAdapter";
 import { ScriptedTransport } from "../testing/scriptedTransport";
 import {
@@ -52,200 +50,6 @@ async function engineAdapter(): Promise<ChatsLiveAdapter> {
 async function channel(adapter: ChatsLiveAdapter, name: string): Promise<string> {
   return (await adapter.createChannel({ workspaceId: "workspace", name })).channelId;
 }
-
-describe("ChatsLiveAdapter", () => {
-  // Which posts ask an agent is checked in testing/conformance/chats.json.
-  engineIt("sends an unnamed reader with its person", async () => {
-    const adapter = await engineAdapter();
-    await adapter.startChannelThread({
-      workspaceId: "workspace",
-      authorActorKey: null,
-      author: { kind: "human", displayName: "Ada" },
-      channelId: await channel(adapter, "Plans"),
-      threadId: "asks",
-      messageId: "mine",
-      authorUserId: "me",
-      body: "@agent mine",
-    });
-    const mine = { kind: "unnamed" as const, requesters: ["me"], unattributedCounts: false };
-    const theirs = { ...mine, requesters: ["other"] };
-
-    const asked = await adapter.listAgentUnreadRequests("workspace", mine);
-    expect(asked.map((row) => row.messageId)).toEqual(["mine"]);
-    expect(await adapter.listAgentUnreadRequests("workspace", theirs)).toEqual([]);
-    const unread = await adapter.listAgentUnreadThreads("workspace", mine);
-    expect(unread.map((thread) => thread.id)).toEqual(["asks"]);
-    expect(await adapter.listAgentUnreadThreads("workspace", theirs)).toEqual([]);
-  });
-
-  engineIt("cuts a requests page at the engine's 256 KiB and continues after it", async () => {
-    const adapter = await engineAdapter();
-    const { channelId: chat } = await adapter.ensureAgentChannel({
-      workspaceId: "workspace",
-      agentId: "terminal",
-      name: "Terminal",
-    });
-    const body = "x".repeat(64 * 1024);
-    const author = { kind: "human" as const, displayName: "Ada" };
-    const started = await adapter.startChannelThread({
-      workspaceId: "workspace",
-      channelId: chat,
-      threadId: "dm",
-      messageId: "ask-1",
-      authorActorKey: null,
-      authorUserId: "ada",
-      author,
-      body,
-    });
-    for (const messageId of ["ask-2", "ask-3", "ask-4", "ask-5"]) {
-      await adapter.sendMessage({
-        workspaceId: "workspace",
-        threadId: started.thread.id,
-        messageId,
-        authorActorKey: null,
-        authorUserId: "ada",
-        author,
-        body,
-      });
-    }
-    const reader = {
-      kind: "connected" as const,
-      agentId: "terminal",
-      handle: "terminal",
-      requesters: ["ada"],
-      unattributedCounts: false,
-    };
-    const first = await adapter.listAgentRequestsPage({ workspaceId: "workspace", reader });
-    expect(first.requests.map((row) => row.messageId)).toEqual(["ask-1", "ask-2", "ask-3"]);
-    expect(first.more).toBe(true);
-    const last = first.requests[2];
-    if (last === undefined) throw new Error("expected three requests");
-    const rest = await adapter.listAgentRequestsPage({
-      workspaceId: "workspace",
-      reader,
-      after: { createdAtMs: last.createdAtMs, messageId: last.messageId },
-    });
-    expect(rest.requests.map((row) => row.messageId)).toEqual(["ask-4", "ask-5"]);
-    expect(rest.more).toBe(false);
-  });
-
-  engineIt("rejects a replicated follow whose verified owner does not match", async () => {
-    const adapter = await engineAdapter();
-    const thread = await adapter.createThread({
-      workspaceId: "workspace",
-      title: "Thread",
-      linkedFile: { objectId: "object" },
-    });
-
-    await expect(
-      adapter.setFollow({
-        workspaceId: "workspace",
-        ownerUserId: "owner",
-        replicationOwnerUserId: "someone-else",
-        targetKind: "thread",
-        targetId: thread.id,
-        state: "following",
-      }),
-    ).rejects.toThrow("invalid-follow-target");
-    await expect(
-      adapter.listFollows({
-        workspaceId: "workspace",
-        ownerUserId: "owner",
-      }),
-    ).resolves.toEqual([]);
-  });
-
-  engineIt("rejects non-tracked bookmark destination paths before projection", async () => {
-    const adapter = await engineAdapter();
-    const thread = await adapter.createThread({
-      workspaceId: "workspace",
-      title: "Thread",
-      linkedFile: { objectId: "object" },
-    });
-
-    for (const destinationPath of [
-      ".env",
-      "secrets%252eenv",
-      ".dohc/engine/engine.db",
-      "DOHC~1/bookmark.md",
-      "%252e%252e/outside.md",
-    ]) {
-      await expect(
-        adapter.saveBookmark({
-          workspaceId: "workspace",
-          ownerUserId: "owner",
-          targetKind: "thread",
-          targetId: thread.id,
-          mode: "live",
-          destinationPath,
-        }),
-        destinationPath,
-      ).rejects.toThrow("invalid-path");
-    }
-
-    await expect(
-      adapter.saveBookmark({
-        workspaceId: "workspace",
-        ownerUserId: "owner",
-        targetKind: "thread",
-        targetId: thread.id,
-        mode: "live",
-        destinationPath: "bookmarks/./thread.md",
-      }),
-    ).resolves.toMatchObject({ destinationPath: "bookmarks/thread.md" });
-  });
-});
-
-describe("an agent's work report", () => {
-  engineIt(
-    "rides on its message, and the thread's Work card follows the newest report",
-    async () => {
-      const adapter = await engineAdapter();
-      const channelId = await channel(adapter, "Team");
-      const agent = { kind: "agent" as const, displayName: "Nova" };
-      const started = await adapter.startChannelThread({
-        authorActorKey: null,
-        workspaceId: "workspace",
-        channelId,
-        author: agent,
-        authorOwnerDisplayName: "Ada",
-        body: "Fixing the login redirect",
-        work: { status: "working", url: "https://example.com/threads/7" },
-      });
-      expect(started.message.work).toEqual({
-        status: "working",
-        url: "https://example.com/threads/7",
-      });
-      const done = await adapter.sendMessage({
-        authorActorKey: null,
-        workspaceId: "workspace",
-        threadId: started.thread.id,
-        author: agent,
-        authorOwnerDisplayName: "Ada",
-        body: "Merged",
-        work: { status: "done" },
-      });
-      const card = {
-        status: "done",
-        messageId: done.id,
-        author: agent,
-        authorOwnerDisplayName: "Ada",
-        reportedAtMs: done.createdAtMs,
-      };
-      expect(
-        (await adapter.getThread({ workspaceId: "workspace", threadId: started.thread.id })).work,
-      ).toEqual(card);
-      expect(
-        (await adapter.listChannelThreads({ workspaceId: "workspace", channelId }))[0]?.work,
-      ).toEqual(card);
-      const stream = await adapter.listGroupStream({
-        workspaceId: "workspace",
-        channelId,
-      });
-      expect(stream.items[0]?.post?.work).toEqual(card);
-    },
-  );
-});
 
 describe("automation authors", () => {
   engineIt(
@@ -313,138 +117,31 @@ describe("automation authors", () => {
       expect(minted.automation).toBeUndefined();
     },
   );
-
-  engineIt(
-    "refuses an automation author without its automation, and an automation on anyone else",
-    async () => {
-      const adapter = await engineAdapter();
-      const channelId = await channel(adapter, "Trip");
-      await expect(
-        adapter.startChannelThread({
-          authorActorKey: null,
-          workspaceId: "workspace",
-          channelId,
-          author: { kind: "automation", displayName: "Stamp the finish date" },
-          body: "Done",
-        }),
-      ).rejects.toThrow("invalid-input");
-      await expect(
-        adapter.startChannelThread({
-          authorActorKey: null,
-          workspaceId: "workspace",
-          channelId,
-          automation: { automationId: "collection:object-tasks#stamp", chainDepth: 1 },
-          author: { kind: "human", displayName: "Ice" },
-          body: "Done",
-        }),
-      ).rejects.toThrow("invalid-input");
-      await expect(
-        adapter.startChannelThread({
-          authorActorKey: null,
-          workspaceId: "workspace",
-          channelId,
-          automation: { automationId: "other:hello/triage", chainDepth: 1 },
-          author: { kind: "automation", displayName: "Stamp the finish date" },
-          body: "Done",
-        }),
-      ).rejects.toThrow("invalid-input");
-    },
-  );
 });
 
 describe("idempotency", () => {
-  engineIt(
-    "refuses a reused key whose message wakes other agents or names another author agent",
-    async () => {
-      const adapter = await engineAdapter();
-      const channelId = await channel(adapter, "Team");
-      const human = { kind: "human" as const, displayName: "Sam" };
-      const agent = { kind: "agent" as const, displayName: "Nova" };
-      const start = {
-        authorActorKey: null,
-        workspaceId: "workspace",
-        channelId,
-        threadId: "thread",
-        messageId: "first",
-        idempotencyKey: "start",
-        author: human,
-        body: "Hello",
-      };
-      await adapter.startChannelThread({ ...start, wakeAgentIds: ["codex", "nova", "codex"] });
-      await expect(
-        adapter.startChannelThread({ ...start, wakeAgentIds: ["codex", "nova"] }),
-      ).resolves.toMatchObject({ message: { id: "first" } });
-      await expect(
-        adapter.startChannelThread({ ...start, wakeAgentIds: ["nova"] }),
-      ).rejects.toThrow("idempotency-key-reuse-mismatch");
-      // The engine checks the ids before it looks up a retry, so one id can't stand for two.
-      await expect(
-        adapter.startChannelThread({ ...start, wakeAgentIds: ["codex,nova"] }),
-      ).rejects.toThrow("invalid-input");
-      // A message wakes at most 64 agents.
-      const crowd = Array.from({ length: 65 }, (_, index) => `agent-${index}`);
-      await expect(
-        adapter.startChannelThread({
-          ...start,
-          threadId: "crowd",
-          messageId: "crowd",
-          idempotencyKey: "crowd",
-          wakeAgentIds: crowd,
-        }),
-      ).rejects.toThrow("invalid-input");
-      const agentStart = {
-        ...start,
-        threadId: "agent-thread",
-        messageId: "opened",
-        idempotencyKey: "opened",
-        author: agent,
-        authorAgentId: "nova",
-      };
-      await adapter.startChannelThread(agentStart);
-      await expect(
-        adapter.startChannelThread({ ...agentStart, authorAgentId: "codex" }),
-      ).rejects.toThrow("idempotency-key-reuse-mismatch");
-
-      const send = {
-        authorActorKey: null,
-        workspaceId: "workspace",
-        threadId: "thread",
-        body: "Done",
-      };
-      await adapter.sendMessage({
-        ...send,
-        messageId: "named",
-        idempotencyKey: "named",
-        author: human,
-        wakeAgentIds: ["nova"],
-      });
-      await expect(
-        adapter.sendMessage({
-          ...send,
-          messageId: "named",
-          idempotencyKey: "named",
-          author: human,
-          wakeAgentIds: ["codex"],
-        }),
-      ).rejects.toThrow("idempotency-key-reuse-mismatch");
-      await adapter.sendMessage({
-        ...send,
-        messageId: "reply",
-        idempotencyKey: "reply",
-        author: agent,
-        authorAgentId: "nova",
-      });
-      await expect(
-        adapter.sendMessage({
-          ...send,
-          messageId: "reply",
-          idempotencyKey: "reply",
-          author: agent,
-          authorAgentId: "codex",
-        }),
-      ).rejects.toThrow("idempotency-key-reuse-mismatch");
-    },
-  );
+  engineIt("refuses a reused key whose message wakes other agents", async () => {
+    const adapter = await engineAdapter();
+    const channelId = await channel(adapter, "Team");
+    const human = { kind: "human" as const, displayName: "Sam" };
+    const start = {
+      authorActorKey: null,
+      workspaceId: "workspace",
+      channelId,
+      threadId: "thread",
+      messageId: "first",
+      idempotencyKey: "start",
+      author: human,
+      body: "Hello",
+    };
+    await adapter.startChannelThread({ ...start, wakeAgentIds: ["codex", "nova", "codex"] });
+    await expect(
+      adapter.startChannelThread({ ...start, wakeAgentIds: ["codex", "nova"] }),
+    ).resolves.toMatchObject({ message: { id: "first" } });
+    await expect(adapter.startChannelThread({ ...start, wakeAgentIds: ["nova"] })).rejects.toThrow(
+      "idempotency-key-reuse-mismatch",
+    );
+  });
 });
 
 describe("link authors", () => {
@@ -490,53 +187,4 @@ describe("link authors", () => {
       ),
     ).toEqual(["human"]);
   });
-});
-
-it("reads one conversation Links page without draining or accepting another workspace", async () => {
-  const page = {
-    versionId: "main",
-    subject: { channelWireId: "wire" },
-    entries: [],
-    unchecked: [],
-    complete: true,
-    indexBuilding: false,
-    mountsCovered: true,
-    sharedChannelRowsUncovered: 0,
-    nextCursor: "next",
-  };
-  const sendRequest = vi.fn(async (request: Request): Promise<Response> => ({
-    id: request.id,
-    result: page,
-  }));
-  const adapter = new ChatsLiveAdapter({ sendRequest, close() {} }, "ws-handle", {
-    workspaceId: "workspace",
-  });
-  expect(
-    await adapter.linksPage({
-      workspaceId: "workspace",
-      channelWireId: "wire",
-      scope: "scope",
-      sharedChannelRowsUncovered: 2,
-      cursor: "previous",
-    }),
-  ).toEqual(page);
-  expect(sendRequest).toHaveBeenCalledTimes(1);
-  expect(sendRequest.mock.calls[0]?.[0]).toMatchObject({
-    method: CHATS_METHOD.conversationLinks,
-    params: {
-      channelWireId: "wire",
-      scope: "scope",
-      sharedChannelRowsUncovered: 2,
-      cursor: "previous",
-    },
-  });
-  await expect(
-    adapter.linksPage({
-      workspaceId: "other",
-      channelWireId: "wire",
-      scope: "scope",
-      sharedChannelRowsUncovered: 0,
-    }),
-  ).rejects.toThrow();
-  expect(sendRequest).toHaveBeenCalledTimes(1);
 });

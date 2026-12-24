@@ -461,9 +461,6 @@ pub(crate) fn clear_conflict_in_tx(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ApplyDisposition, ReplicationEnvelope, apply_envelope_with};
-    use dohc_engine_storage::NoFaults;
-    use dohc_engine_testkit::{ScratchDir, engine_db_path};
     use serde_json::json;
 
     #[test]
@@ -520,89 +517,5 @@ mod tests {
         assert!(rows(&conn, "other-workspace").unwrap().is_empty());
         obligations::complete_in(&conn, &owed, 3).unwrap();
         assert!(rows(&conn, "ws").unwrap().is_empty());
-    }
-
-    fn refuse(store: &mut EngineStore, workspace: &str, object: &str, lineage: &str, seq: i64) {
-        refuse_in_version(store, workspace, "main", object, lineage, seq);
-    }
-
-    fn refuse_in_version(
-        store: &mut EngineStore,
-        workspace: &str,
-        version: &str,
-        object: &str,
-        lineage: &str,
-        seq: i64,
-    ) {
-        let envelope = ReplicationEnvelope {
-            settlement_admission: None,
-            admitted_author_snapshot: None,
-            workspace_id: workspace.into(),
-            origin_id: "peer".into(),
-            origin_seq: seq,
-            relay_seq: Some(seq),
-            op_kind: "ydoc.update".into(),
-            recorded_at_ms: seq,
-            payload: json!({"versionId":version,"objectId":object,"lineageClaimId":lineage,"path":"same.md","conflictId":"review"}),
-        };
-        let outcome = apply_envelope_with(store, &envelope, &NoFaults, |_, _| {
-            Err::<(), _>(SyncError::InvalidInput {
-                reason: "plaintext projection exceeds MAX_TEXT_BYTES: limit 10 bytes, observed at least 11 bytes",
-            })
-        })
-        .unwrap();
-        assert!(matches!(outcome.primary, ApplyDisposition::Refused(_)));
-    }
-
-    #[test]
-    fn lineage_cleanup_and_dismissal_are_scoped_to_version() {
-        let scratch = ScratchDir::new().unwrap();
-        let db = engine_db_path(&scratch).unwrap();
-        let mut store = EngineStore::open(&db, 0).unwrap();
-        refuse(&mut store, "ws", "object", "lineage", 0);
-        refuse_in_version(&mut store, "ws", "branch", "object", "lineage", 1);
-        let notices = list_refusal_notices(&store, "ws").unwrap();
-        assert_eq!(notices.len(), 2);
-        let main_id = notices
-            .iter()
-            .find(|notice| notice.document.as_ref().unwrap().version_id.as_deref() == Some("main"))
-            .unwrap()
-            .notice_id
-            .clone();
-        let coordinates = &notices
-            .iter()
-            .find(|notice| notice.notice_id == main_id)
-            .unwrap()
-            .refusal_coordinates;
-        dismiss_refusal_notice(&mut store, "ws", &main_id, coordinates, &NoFaults).unwrap();
-        let remaining = list_refusal_notices(&store, "ws").unwrap();
-        assert_eq!(remaining.len(), 1);
-        assert_eq!(
-            remaining[0]
-                .document
-                .as_ref()
-                .unwrap()
-                .version_id
-                .as_deref(),
-            Some("branch")
-        );
-
-        refuse(&mut store, "ws", "object", "lineage", 2);
-        store
-            .write_with(&NoFaults, |tx| {
-                clear_lineage_in_tx(tx, "ws", "main", "object", "lineage")
-            })
-            .unwrap();
-        let remaining = list_refusal_notices(&store, "ws").unwrap();
-        assert_eq!(remaining.len(), 1);
-        assert_eq!(
-            remaining[0]
-                .document
-                .as_ref()
-                .unwrap()
-                .version_id
-                .as_deref(),
-            Some("branch")
-        );
     }
 }

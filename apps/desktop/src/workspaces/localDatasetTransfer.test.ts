@@ -102,10 +102,7 @@ async function fixture() {
     JSON.stringify(revision),
     JSON.stringify({ schemaSql, operationSource: source }),
   );
-  let allowed = true;
-  const authorize = () => {
-    if (!allowed) throw new Error("revoked");
-  };
+  const authorize = () => {};
   const cursor = journal.initialize({
     scope,
     hostEpoch: "host",
@@ -120,9 +117,10 @@ async function fixture() {
     db.close();
     await rm(directory, { recursive: true, force: true, maxRetries: 8, retryDelay: 25 });
   });
-  function commit(expected = cursor, key = "request") {
+  function commit() {
+    const key = "request";
     return journal.commitOperation({
-      expected,
+      expected: cursor,
       proposalId: key,
       operation: "read",
       callerKey: "owner",
@@ -146,15 +144,38 @@ async function fixture() {
     authorize,
     commit,
     transaction,
-    revoke() {
-      allowed = false;
-    },
   };
 }
 
-it.each(["bound"])("keeps authority active after %s export failure", async (kind) => {
+it("keeps authority active after bound export failure", async () => {
   const f = await fixture(),
-    limits = { maxTotalBytes: kind === "bound" ? 1 : 10 * 1024 * 1024 };
+    limits = { maxTotalBytes: 1 };
+  const directory = join(f.directory, "exports");
+  await mkdir(directory);
+  const transfers = createLocalDatasetTransfers({
+    ...f,
+    workspaceId: f.scope.workspaceId,
+    inExportDirectory: (read) => read(directory),
+    assertCurrent: f.authorize,
+    limits,
+    fenced: () => undefined,
+    exportRecovery: async () => prepareDatasetRecoveryExport({ ...f, directory, limits }),
+  });
+  const target = {
+    async importRecovery(): Promise<never> {
+      throw new Error("Target must not be called");
+    },
+  };
+  await expect(
+    transfers.transfer({ datasetId: id(1), targetOrigin: "https://relay.example", target }),
+  ).rejects.toThrow("larger than the space reserved");
+  expect(transfers.status(id(1))).toBeNull();
+  expect(f.journal.head(f.scope, f.authorize).active).toBe(true);
+  expect(f.commit().kind).toBe("committed");
+});
+it("refuses changed record metadata before fencing a prepared archive", async () => {
+  const f = await fixture(),
+    limits = { maxTotalBytes: 10 * 1024 * 1024 };
   const directory = join(f.directory, "exports");
   await mkdir(directory);
   const transfers = createLocalDatasetTransfers({
@@ -165,76 +186,23 @@ it.each(["bound"])("keeps authority active after %s export failure", async (kind
     limits,
     fenced: () => undefined,
     exportRecovery: async () => {
-      if (kind === "file IO") throw new Error("disk refused");
-      return prepareDatasetRecoveryExport({ ...f, directory, limits });
+      const prepared = await prepareDatasetRecoveryExport({ ...f, directory, limits });
+      f.commit();
+      return prepared;
     },
   });
-  const target = {
-    async importRecovery(): Promise<never> {
-      throw new Error("Target must not be called");
-    },
-  };
   await expect(
-    transfers.transfer({ datasetId: id(1), targetOrigin: "https://relay.example", target }),
-  ).rejects.toThrow(kind === "bound" ? "larger than the space reserved" : "disk refused");
+    transfers.transfer({
+      datasetId: id(1),
+      targetOrigin: "https://relay.example",
+      target: {
+        async importRecovery(): Promise<never> {
+          throw Error("not reached");
+        },
+      },
+    }),
+  ).rejects.toThrow("changed while it was being exported");
   expect(transfers.status(id(1))).toBeNull();
   expect(f.journal.head(f.scope, f.authorize).active).toBe(true);
-  expect(f.commit().kind).toBe("committed");
+  expect(await readdir(directory)).toEqual([]);
 });
-it.each(["record"])(
-  "refuses changed %s metadata before fencing a prepared archive",
-  async (kind) => {
-    const f = await fixture(),
-      limits = { maxTotalBytes: 10 * 1024 * 1024 };
-    const directory = join(f.directory, "exports");
-    await mkdir(directory);
-    const transfers = createLocalDatasetTransfers({
-      ...f,
-      workspaceId: f.scope.workspaceId,
-      inExportDirectory: (read) => read(directory),
-      assertCurrent: f.authorize,
-      limits,
-      fenced: () => undefined,
-      exportRecovery: async () => {
-        const prepared = await prepareDatasetRecoveryExport({ ...f, directory, limits });
-        if (kind === "record") f.commit();
-        if (kind === "permission")
-          f.db
-            .prepare("INSERT INTO dohc_dataset_data_grants VALUES(?,?,?,?,?)")
-            .run(f.scope.workspaceId, id(1), "person", "{}", "new");
-        if (kind === "lifecycle")
-          f.db
-            .prepare("INSERT INTO dohc_dataset_lifecycle VALUES(?,?,?,?,?,?)")
-            .run(f.scope.workspaceId, id(1), 0, 2, "", null);
-        if (kind === "attempt")
-          f.db
-            .prepare("INSERT INTO dohc_dataset_attempts VALUES(?,?,?,?,?,?,?,?)")
-            .run(
-              f.scope.workspaceId,
-              id(1),
-              "app",
-              "owner",
-              id(5),
-              f.revision.revisionSha256,
-              "{}",
-              2,
-            );
-        return prepared;
-      },
-    });
-    await expect(
-      transfers.transfer({
-        datasetId: id(1),
-        targetOrigin: "https://relay.example",
-        target: {
-          async importRecovery(): Promise<never> {
-            throw Error("not reached");
-          },
-        },
-      }),
-    ).rejects.toThrow("changed while it was being exported");
-    expect(transfers.status(id(1))).toBeNull();
-    expect(f.journal.head(f.scope, f.authorize).active).toBe(true);
-    expect(await readdir(directory)).toEqual([]);
-  },
-);

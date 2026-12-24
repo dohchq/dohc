@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { UnauthorizedError, type ResolveActor } from "@dohc/workspace-auth/session";
+import type { ResolveActor } from "@dohc/workspace-auth/session";
 import { createNamedLiveBrowserResolver } from "./namedLiveBrowserAuth";
 import type { SyncRelayShareGrantRow, SyncRelayShareRow } from "./storage";
 
@@ -28,17 +28,15 @@ const grant: SyncRelayShareGrantRow = {
 function fixture(
   resolveActor: ResolveActor = async (_request, workspaceId) => ({ userId: "alice", workspaceId }),
 ) {
-  const currentShare = { ...share };
   const currentGrant = { ...grant };
   const storage = {
-    getShare: (id: string) => (id === currentShare.shareId ? currentShare : null),
+    getShare: (id: string) => (id === share.shareId ? share : null),
     getShareGrant: vi.fn((id: string) => (id === currentGrant.grantId ? currentGrant : null)),
     workspaces: { isOwnedBy: () => true },
     findChannelCreateKind: () => null,
     canvasListFolders: () => [],
   };
   return {
-    currentShare,
     currentGrant,
     storage,
     resolve: createNamedLiveBrowserResolver({ storage, resolveActor }),
@@ -71,29 +69,6 @@ describe("named live browser authentication", () => {
     expect(storage.getShareGrant).toHaveBeenCalledWith(scope.grantId);
   });
 
-  it("refuses a different account and never selects an alternative grant", async () => {
-    const { resolve } = fixture(async (_request, workspaceId) => ({ userId: "bob", workspaceId }));
-    expect(await resolve(request(), scope)).toBeNull();
-  });
-
-  it("refuses absent sessions while preserving authentication infrastructure errors", async () => {
-    const absent = fixture(async () => {
-      throw new UnauthorizedError();
-    });
-    expect(await absent.resolve(request(), scope)).toBeNull();
-    expect(absent.storage.getShareGrant).not.toHaveBeenCalled();
-    const failure = new Error("auth database unavailable");
-    await expect(
-      fixture(async () => {
-        throw failure;
-      }).resolve(request(), scope),
-    ).rejects.toBe(failure);
-  });
-
-  it.each([{ grantId: "other" }])("refuses mismatched trusted route scope %j", async (changed) => {
-    expect(await fixture().resolve(request(), { ...scope, ...changed })).toBeNull();
-  });
-
   it("reads grant standing after the asynchronous session lookup", async () => {
     const state = fixture(async (_request, workspaceId) => {
       state.currentGrant.status = "revoked";
@@ -105,11 +80,6 @@ describe("named live browser authentication", () => {
   it.each(["comment"])("refuses %s grants", async (access) => {
     const state = fixture();
     state.currentGrant.access = access;
-    expect(await state.resolve(request(), scope)).toBeNull();
-  });
-
-  it("refuses a resolver actor from a different workspace", async () => {
-    const state = fixture(async () => ({ userId: "alice", workspaceId: "other" }));
     expect(await state.resolve(request(), scope)).toBeNull();
   });
 

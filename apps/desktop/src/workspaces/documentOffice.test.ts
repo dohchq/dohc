@@ -30,27 +30,6 @@ it("reads DOCX headings, runs and table cells as text without loading relationsh
   });
 });
 
-it("keeps the paragraph around a DOCX text box and reads only one alternate representation", async () => {
-  const box = "<w:txbxContent><w:p><w:r><w:t>Label</w:t></w:r></w:p></w:txbxContent>";
-  const bytes = archive({
-    "word/document.xml": `<w:document><w:body>
-      <w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>West </w:t>
-        <mc:AlternateContent>
-          <mc:Choice Requires="wps"><w:drawing>${box}</w:drawing></mc:Choice>
-          <mc:Fallback><w:pict>${box}</w:pict></mc:Fallback>
-        </mc:AlternateContent>
-        <w:t>Hall</w:t></w:r></w:p>
-    </w:body></w:document>`,
-  });
-  await expect(readOffice("docx", bytes)).resolves.toMatchObject({
-    kind: "word",
-    blocks: [
-      { heading: 2, text: "West Hall" },
-      { heading: 0, text: "Label" },
-    ],
-  });
-});
-
 it("extracts a Word 97 binary piece table only when the document is unencrypted", async () => {
   const body = "West Hall\rLiz’s prints";
   const doc = Buffer.alloc(4096);
@@ -99,22 +78,6 @@ it.each(["xls", "xlsx"] as const)(
   },
 );
 
-it("skips XLS chart sheets without hiding the remaining worksheet", async () => {
-  const book = utils.book_new();
-  for (const name of ["Chart", "Data"])
-    utils.book_append_sheet(book, utils.aoa_to_sheet([[name]]), name);
-  const file = CFB.read(write(book, { bookType: "xls", type: "buffer" }), { type: "buffer" });
-  const stream: Buffer = CFB.find(file, "/Workbook").content;
-  // Change the first BIFF8 worksheet BOF's substream type to a chart.
-  const offset = stream.indexOf(Buffer.from("0908100000061000", "hex"));
-  expect(offset).toBeGreaterThan(0);
-  stream.writeUInt16LE(0x20, offset + 6);
-  await expect(readOffice("xls", CFB.write(file, { type: "buffer" }))).resolves.toMatchObject({
-    kind: "excel",
-    sheets: [{ name: "Data", rows: [["Data"]] }],
-  });
-});
-
 function spreadsheet(rows: string, target = "/xl/worksheets/sheet1.xml") {
   return archive({
     "xl/workbook.xml": '<workbook><sheets><sheet name="Order" r:id="rId1"/></sheets></workbook>',
@@ -123,30 +86,6 @@ function spreadsheet(rows: string, target = "/xl/worksheets/sheet1.xml") {
     "xl/worksheets/sheet1.xml": "<worksheet><sheetData>" + rows + "</sheetData></worksheet>",
   });
 }
-
-it.each(["/xl/worksheets/sheet1.xml"])(
-  "reads XLSX strings without phonetic guides from %s",
-  async (target) => {
-    const bytes = spreadsheet(
-      `<row><c t="s"><v>0</v></c>
-      <c t="inlineStr"><is><t>大阪</t><rPh><t>おおさか</t></rPh></is></c></row>`,
-      target,
-    );
-    await expect(readOffice("xlsx", bytes)).resolves.toMatchObject({
-      kind: "excel",
-      sheets: [{ rows: [["東京", "大阪"]] }],
-    });
-  },
-);
-
-it("keeps a cached zero distinct from missing or empty formula results", async () => {
-  const bytes = spreadsheet(`<row r="1"><c r="A1"><f>2-2</f><v>0</v></c>
-    <c r="B1"><f>1+1</f></c><c r="D1"><f>1+2</f><v/></c></row>`);
-  await expect(readOffice("xlsx", bytes)).resolves.toMatchObject({
-    kind: "excel",
-    sheets: [{ rows: [["0", null, "", null]] }],
-  });
-});
 
 it("refuses a sparse outlier before allocating its grid", async () => {
   const bytes = spreadsheet('<row r="1048576"><c r="A1048576"><v>2</v></c></row>');

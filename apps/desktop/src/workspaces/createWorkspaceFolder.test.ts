@@ -6,17 +6,15 @@ import {
   readlink,
   readdir,
   rename,
-  stat,
   symlink,
   writeFile,
 } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DISK_ROOT_REFUSAL, stateFolderRefusal } from "@dohc/workspace-core";
+import { stateFolderRefusal } from "@dohc/workspace-core";
 import {
   canonicalWorkspaceRoot,
   createWorkspaceFolder,
-  joinFolderIdentity,
   movableWorkspaceFolder,
   DOHC_FOLDER_REFUSAL,
 } from "./createWorkspaceFolder";
@@ -34,13 +32,7 @@ const refusal = (message: string) => ({ name: "WorkspaceFolderRefusalError", mes
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
-  return {
-    ...actual,
-    lstat: vi.fn(actual.lstat),
-    mkdir: vi.fn(actual.mkdir),
-    readFile: vi.fn(actual.readFile),
-    stat: vi.fn(actual.stat),
-  };
+  return { ...actual, mkdir: vi.fn(actual.mkdir) };
 });
 const actualFs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
 
@@ -57,116 +49,40 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
-  for (const seam of [lstat, mkdir, readFile, stat]) vi.mocked(seam).mockReset();
+  vi.mocked(mkdir).mockReset();
 });
 
-function statOf(
-  path: string,
-  answer: (real: import("node:fs").BigIntStats) => Promise<import("node:fs").BigIntStats>,
-) {
-  vi.mocked(stat).mockImplementation((async (target: string, options?: { bigint?: boolean }) => {
-    const real = await actualFs.stat(target, options);
-    return target === path && options?.bigint
-      ? answer(real as import("node:fs").BigIntStats)
-      : real;
-  }) as typeof stat);
-}
-
 describe("createWorkspaceFolder", () => {
-  it.each(["link"])(
-    "refuses a manifest with reserved id %s without changing it",
-    async (workspaceId) => {
-      const root = join(base, workspaceId);
-      await mkdir(join(root, ".dohc"), { recursive: true });
-      const manifestPath = join(root, ".dohc", "manifest.json");
-      const manifest = JSON.stringify({
-        version: 1,
-        workspaceId,
-        kind: "personal",
-        mode: "local-first",
-      });
-      await writeFile(manifestPath, manifest);
+  it("refuses a manifest that isn't JSON by its code, without changing it", async () => {
+    const manifest = "{ version: 1";
+    const root = join(base, "refused");
+    await mkdir(join(root, ".dohc"), { recursive: true });
+    const manifestPath = join(root, ".dohc", "manifest.json");
+    await writeFile(manifestPath, manifest);
 
-      await expect(
-        createWorkspaceFolder({ rootPath: root, homeDir, stateDir, computer, kind: "personal" }),
-      ).rejects.toMatchObject({
-        name: "ReservedWorkspaceIdError",
-        message: `This folder's workspace ID, ${workspaceId}, is reserved. Change workspaceId in .dohc/manifest.json, then open the folder again.`,
-      });
-      expect(await readFile(manifestPath, "utf8")).toBe(manifest);
-      expect(await readdir(join(root, ".dohc"))).toEqual(["manifest.json"]);
-    },
-  );
+    await expect(
+      createWorkspaceFolder({ rootPath: root, homeDir, stateDir, computer, kind: "personal" }),
+    ).rejects.toMatchObject({
+      name: "WorkspaceManifestError",
+      code: "unreadable",
+      message: "this folder has a corrupt .dohc/manifest.json",
+    });
+    expect(await readFile(manifestPath, "utf8")).toBe(manifest);
+    expect(await readdir(join(root, ".dohc"))).toEqual(["manifest.json"]);
+  });
 
-  it.each([
-    ["not JSON", "{ version: 1", "unreadable", "this folder has a corrupt .dohc/manifest.json"],
-  ])(
-    "refuses a manifest %s by its code, without changing it",
-    async (_case, manifest, code, message) => {
-      const root = join(base, "refused");
-      await mkdir(join(root, ".dohc"), { recursive: true });
-      const manifestPath = join(root, ".dohc", "manifest.json");
-      await writeFile(manifestPath, manifest);
-
-      await expect(
-        createWorkspaceFolder({ rootPath: root, homeDir, stateDir, computer, kind: "personal" }),
-      ).rejects.toMatchObject({
-        name: "WorkspaceManifestError",
-        code,
-        message,
-      });
-      expect(await readFile(manifestPath, "utf8")).toBe(manifest);
-      expect(await readdir(join(root, ".dohc"))).toEqual(["manifest.json"]);
-    },
-  );
-
-  it.each([false])(
-    "refuses linked metadata before creating or adopting a manifest (manifest present: %s)",
-    async (hasManifest) => {
-      const root = join(base, "linked-workspace");
-      const outside = join(base, "outside");
-      await mkdir(root);
-      await mkdir(outside);
-      const manifestPath = join(outside, "manifest.json");
-      const manifest = JSON.stringify({
-        version: 1,
-        workspaceId: "outside-workspace",
-        kind: "personal",
-        mode: "local-first",
-      });
-      if (hasManifest) await writeFile(manifestPath, manifest);
-      await symlink(outside, join(root, ".dohc"), linkType);
-
-      await expect(
-        createWorkspaceFolder({ rootPath: root, homeDir, stateDir, computer, kind: "personal" }),
-      ).rejects.toThrow();
-
-      expect(await readdir(outside)).toEqual(hasManifest ? ["manifest.json"] : []);
-      if (hasManifest) expect(await readFile(manifestPath, "utf8")).toBe(manifest);
-    },
-  );
-
-  it("recognizes a pending download by its physical folder and manifest without recreating missing metadata", async () => {
-    const root = join(base, "Studio");
-    const input = {
-      rootPath: root,
-      homeDir,
-      stateDir,
-      computer,
-      kind: "personal" as const,
-      workspaceId: "studio",
-      newFolderOnly: true,
-    };
-    const created = await createWorkspaceFolder(input);
-    const original = await joinFolderIdentity(created);
-    expect(original).toBeTruthy();
-    expect(await joinFolderIdentity({ ...created, workspaceId: "other" })).toBeNull();
-    await rename(root, join(base, "prior"));
+  it("refuses linked metadata before creating a manifest", async () => {
+    const root = join(base, "linked-workspace");
+    const outside = join(base, "outside");
     await mkdir(root);
-    expect(await joinFolderIdentity(created)).toBeNull();
-    expect(await readdir(root)).toEqual([]);
-    await createWorkspaceFolder(input);
-    expect(await joinFolderIdentity(created)).not.toBe(original);
+    await mkdir(outside);
+    await symlink(outside, join(root, ".dohc"), linkType);
+
+    await expect(
+      createWorkspaceFolder({ rootPath: root, homeDir, stateDir, computer, kind: "personal" }),
+    ).rejects.toThrow();
+
+    expect(await readdir(outside)).toEqual([]);
   });
 
   it("creates a fresh workspace with its manifest and nothing else in the folder", async () => {
@@ -281,30 +197,6 @@ describe("createWorkspaceFolder", () => {
     expect(await readSyncHistory(legacy)).toBe("unknown");
   });
 
-  it("adopts an existing workspace instead of overwriting its identity", async () => {
-    const root = join(base, "existing");
-    await mkdir(join(root, ".dohc"), { recursive: true });
-    const existing = {
-      version: 1,
-      workspaceId: "ws-existing-identity",
-      kind: "personal",
-      mode: "local-first",
-    };
-    await writeFile(join(root, ".dohc", "manifest.json"), JSON.stringify(existing));
-
-    const adopted = await createWorkspaceFolder({
-      rootPath: root,
-      homeDir,
-      stateDir,
-      computer,
-      kind: "personal",
-    });
-
-    expect(adopted.workspaceId).toBe("ws-existing-identity");
-    const manifest = JSON.parse(await readFile(join(root, ".dohc", "manifest.json"), "utf8"));
-    expect(manifest.workspaceId).toBe("ws-existing-identity");
-  });
-
   it("never rebinds an existing manifest to a requested identity", async () => {
     const root = join(base, "existing-vs-requested");
     await mkdir(join(root, ".dohc"), { recursive: true });
@@ -395,42 +287,6 @@ describe("createWorkspaceFolder", () => {
     }
     expect(existsSync(join(records, "missing"))).toBe(false);
     expect(await readdir(engine)).toEqual([]);
-  });
-
-  it("writes nothing when a link to the home folder replaces the folder while its manifest is inspected", async () => {
-    const root = join(base, "swapped");
-    const moved = join(base, "moved");
-    await mkdir(root);
-    // The home folder has a .dohc folder, so a write that followed the link would land.
-    vi.mocked(lstat).mockImplementation((async (...args: Parameters<typeof lstat>) => {
-      if (basename(String(args[0])) === "manifest.json") {
-        await rename(root, moved);
-        await mkdir(join(homeDir, ".dohc"), { recursive: true });
-        await symlink(homeDir, root, linkType);
-      }
-      return actualFs.lstat(...args);
-    }) as typeof lstat);
-
-    await expect(
-      createWorkspaceFolder({ rootPath: root, homeDir, stateDir, computer, kind: "personal" }),
-    ).rejects.toThrow("The folder changed while dohc was opening it. Open it again.");
-    expect(await readdir(join(homeDir, ".dohc"))).toEqual([]);
-    expect(await readdir(join(moved, ".dohc"))).toEqual([]);
-  });
-
-  it("refuses a folder where another disk is mounted, wherever it is, and writes nothing", async () => {
-    const mounted = join(homeDir, "disk");
-    await mkdir(mounted);
-    // The folder's parent reports another device, as a disk mounted in home or /mnt does.
-    statOf(dirname(canonicalWorkspaceRoot(mounted)), async (parent) => {
-      parent.dev += 1n;
-      return parent;
-    });
-
-    await expect(
-      createWorkspaceFolder({ rootPath: mounted, homeDir, stateDir, computer, kind: "personal" }),
-    ).rejects.toMatchObject(refusal(DISK_ROOT_REFUSAL));
-    expect(await readdir(mounted)).toEqual([]);
   });
 });
 

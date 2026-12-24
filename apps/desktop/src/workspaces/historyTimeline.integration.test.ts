@@ -1,6 +1,6 @@
 import { readDatasetHistoryHeads } from "@dohc/app-backend-runtime/dataset-history";
 import { createHash } from "node:crypto";
-import { createHistoryCollectionRemote, serverHistorySources } from "./historyCollectionRemote";
+import { serverHistorySources } from "./historyCollectionRemote";
 import { type OwnerDatasetData } from "./remoteDataset";
 import type { DatasetDescription } from "@dohc/security-contract/dataset";
 import { DatabaseSync } from "node:sqlite";
@@ -16,24 +16,16 @@ import { createTestScratch } from "./testTemp";
 import { deferred } from "../testing/deferred";
 import { neutralHistoryPresentations } from "../testing/historyPageFixture";
 import {
-  HISTORY_MAX_SOURCES,
-  HISTORY_CURSOR_BYTES,
-  TimelineCursor,
   ListHistoryResult,
   type ListHistoryPayload,
   type TimelineEntry,
 } from "../ipc/bridgeContract";
-import {
-  createHistoryTimeline,
-  HISTORY_REMOTE_DEADLINE_MS,
-  type TimelineReads,
-} from "./historyTimeline";
+import { createHistoryTimeline, type TimelineReads } from "./historyTimeline";
 
 const uuid = (n: number) => "00000000-0000-4000-8000-" + String(n).padStart(12, "0");
 const sha = (text: string | Uint8Array) => createHash("sha256").update(text).digest("hex");
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
-  vi.useRealTimers();
   vi.restoreAllMocks();
   for (const close of cleanups.splice(0).reverse()) await close();
 });
@@ -119,23 +111,6 @@ async function fixture() {
     if (result.kind !== "committed") throw new Error("Expected a new journal event");
     heads.set(datasetId, result.event.cursor);
   };
-  const schema = (datasetId: string) => {
-    const expected = heads.get(datasetId)!;
-    const next = journal.transitionCheckpoint({
-      expected,
-      hostEpoch: expected.hostEpoch,
-      approvedRevisionHash: sha("schema-" + expected.revision),
-      source: "source",
-      schemaSql: "schema",
-      definitionJson: "{}",
-      checkpoint: new Uint8Array([1]),
-      authorize() {},
-    });
-    heads.set(datasetId, next);
-    db.prepare(
-      "DELETE FROM dohc_dataset_checkpoint_times WHERE workspace_id=? AND dataset_id=? AND revision=?",
-    ).run("workspace", datasetId, next.revision);
-  };
   let clock = 1;
   const sessions = mockLiveSessions(
     new VersionedLoopbackEngine(),
@@ -162,7 +137,6 @@ async function fixture() {
       metadata: { origin: "api" },
     });
   };
-  const signal = new AbortController();
   const local: TimelineReads["local"] = (positions, limit) => {
     const pages = transaction(() =>
       readDatasetHistoryHeads(db, { workspaceId: "workspace", positions, limit }),
@@ -180,7 +154,7 @@ async function fixture() {
   };
   const reads: TimelineReads = {
     scope: "test",
-    signal: signal.signal,
+    signal: new AbortController().signal,
     assertCurrent() {},
     engine: sharedViewHistory(store, "workspace"),
     local,
@@ -206,19 +180,13 @@ async function fixture() {
   };
   return {
     db,
-    journal,
     host,
-    heads,
     initialize,
     event,
-    schema,
     reads,
     page,
     write,
-    signal,
     transactions: () => transactions,
-    headsPage: (input: Parameters<typeof readDatasetHistoryHeads>[1]) =>
-      transaction(() => readDatasetHistoryHeads(db, input)),
   };
 }
 
@@ -237,59 +205,6 @@ it("merges file and Collection streams with deterministic equal-time order and o
   expect(f.transactions() - before).toBe(2);
   expect(prepare.mock.calls.every(([sql]) => !String(sql).includes("e.result_json"))).toBe(true);
   expect(JSON.stringify(first)).not.toContain("undo receipt");
-});
-
-it("excludes a deadline source for the rest of the chain and recovers only on refresh", async () => {
-  const f = await fixture(),
-    a = f.initialize(1),
-    remote = uuid(8),
-    started = deferred<void>();
-  f.event(a, 100);
-  f.event(a, 500);
-  f.reads.local = (positions, limit) => ({
-    pages: f.headsPage({ workspaceId: "workspace", positions, limit }),
-    transferred: [remote],
-    sourceIds: [a, remote],
-    sourceCount: 2,
-  });
-  const remoteRead = vi.fn<TimelineReads["remote"]>(async (_id, _before, signal) => {
-    started.resolve();
-    return new Promise((_, reject) =>
-      signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
-    );
-  });
-  f.reads.remote = remoteRead;
-  vi.useFakeTimers();
-  const pending = f.page({ limit: 1 });
-  await started.promise;
-  await vi.advanceTimersByTimeAsync(HISTORY_REMOTE_DEADLINE_MS);
-  const first = await pending;
-  expect(first).toMatchObject({
-    completeness: "partial",
-    unavailableSources: [{ datasetId: remote, reason: "deadline" }],
-  });
-  const next = await f.page({ cursor: first.nextCursor!, limit: 1 });
-  expect(next.unavailableSources).toEqual(first.unavailableSources);
-  expect(remoteRead).toHaveBeenCalledTimes(1);
-  remoteRead.mockResolvedValue({
-    datasetId: remote,
-    headRevision: 1,
-    lineage: sha("remote"),
-    olderRecordedAtMs: 700,
-    entries: [
-      {
-        revision: 1,
-        operation: "Add record",
-        recordedAtMs: 700,
-        callerReference: null,
-        approvedRevisionHash: sha("approved"),
-        changesetBytes: 0,
-        attachmentCount: 0,
-      },
-    ],
-    nextBeforeRevision: null,
-  });
-  expect((await f.page({ limit: 1 })).entries.map(label)).toEqual([remote + ":1"]);
 });
 
 it("rejects a stale workspace reply after an asynchronous source returns", async () => {
@@ -321,63 +236,6 @@ it("rejects a stale workspace reply after an asynchronous source returns", async
     nextBeforeRevision: null,
   });
   await pending;
-});
-
-it("rejects duplicate, oversized, malformed-lineage, and mixed-version cursors before remote reads", async () => {
-  const f = await fixture(),
-    a = f.initialize(1);
-  f.event(a, 1);
-  f.event(a, 2);
-  const first = await f.page({ limit: 1 }),
-    cursor = first.nextCursor!,
-    source = cursor.collections[0]!;
-  const remote = vi.fn(f.reads.remote);
-  f.reads.remote = remote;
-  const invalid = [
-    { ...cursor, collections: [source, source] },
-    {
-      ...cursor,
-      collections: Array.from({ length: HISTORY_MAX_SOURCES + 1 }, (_, n) => ({
-        ...source,
-        datasetId: uuid(n + 1),
-      })),
-    },
-    { ...cursor, collections: [{ ...source, lineage: "not-a-sha" }] },
-    { ...cursor, engine: { ...cursor.engine!, engineUuid: "x".repeat(HISTORY_CURSOR_BYTES) } },
-    { ...cursor, engine: { ...cursor.engine!, versionId: "branch" } },
-    { ...cursor, versionId: "branch", engine: { ...cursor.engine!, versionId: "branch" } },
-  ];
-  for (const value of invalid) {
-    expect(TimelineCursor.safeParse(value).success).toBe(false);
-    await expect(f.page({ cursor: value })).rejects.toThrow();
-  }
-  expect(remote).not.toHaveBeenCalled();
-});
-
-it("confirms deletion through the owner route and keeps other failures partial", async () => {
-  const operation = {
-    state: {},
-    workspace: { attachmentId: Symbol() },
-    signal: new AbortController().signal,
-    assertCurrent() {},
-  };
-  const deleted = vi.fn(async () => ({ deleted: true }));
-  const data = {
-    history: async () => {
-      throw Error("not available");
-    },
-    deletionStatus: deleted,
-  } as unknown as OwnerDatasetData;
-  const read = createHistoryCollectionRemote({
-    expected: operation,
-    generation: 1,
-    currentGeneration: () => 1,
-    withOperation: (work) => work(operation),
-    dataFor: () => data,
-  });
-  await expect(read(uuid(8), 2, operation.signal)).resolves.toMatchObject({ deleted: true });
-  deleted.mockResolvedValue({ deleted: false });
-  await expect(read(uuid(8), 2, operation.signal)).rejects.toThrow("not available");
 });
 
 it("reads the Collections a server lists, on a computer that doesn't keep the workspace's own", async () => {

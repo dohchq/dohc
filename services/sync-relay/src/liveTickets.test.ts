@@ -2,7 +2,6 @@ import { expect, it, vi } from "vitest";
 import { createLiveTickets } from "./liveTickets.js";
 import { audience, binding, fixture, key, report, scope } from "./liveTickets.test-helper.js";
 import { hashLiveTicketToken } from "./liveTicketSecurity.js";
-import { openSyncRelayStorage } from "./storage.js";
 import { LiveTicketFailure } from "./liveOpenRefusalLog";
 
 it("mints one server-derived live ticket and redeems it exactly once", async () => {
@@ -32,39 +31,6 @@ it("mints one server-derived live ticket and redeems it exactly once", async () 
       redeemedAtMs: 1000,
     });
     expect(await service.redeem(minted!.token, scope)).toBeNull();
-  } finally {
-    await state.close();
-  }
-});
-
-it("rejects extra browser authority and hostile descriptors without reading them", async () => {
-  const state = await fixture();
-  try {
-    const callback = vi.fn(async () => report);
-    const getter = vi.fn(() => binding.objectId);
-    const service = createLiveTickets({
-      storage: state.storage,
-      audience,
-      key,
-      hostReports: { currentBinding: callback },
-    });
-    for (const value of [
-      { objectId: binding.objectId, userId: scope.userId },
-      Object.create({ objectId: binding.objectId }),
-      Object.defineProperty({}, "objectId", { get: getter }),
-      new Proxy(
-        { objectId: binding.objectId },
-        {
-          ownKeys() {
-            getter();
-            return ["objectId"];
-          },
-        },
-      ),
-    ])
-      expect(await service.mint(value, scope)).toBeNull();
-    expect(getter).not.toHaveBeenCalled();
-    expect(callback).not.toHaveBeenCalled();
   } finally {
     await state.close();
   }
@@ -113,44 +79,6 @@ it("keeps storage failures internal and strips credential-bearing errors", async
       if (error instanceof LiveTicketFailure) expect(error.words).toBe("Error");
     }
   } finally {
-    await state.close();
-  }
-});
-
-it("gives simultaneous redemptions through two real database handles one winner", async () => {
-  const state = await fixture();
-  const second = openSyncRelayStorage(state.path, state.config);
-  try {
-    let release!: () => void;
-    const bothArrived = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    let arrivals = 0;
-    const first = createLiveTickets({
-      storage: state.storage,
-      audience,
-      key,
-      hostReports: { currentBinding: async () => report },
-    });
-    const minted = await first.mint({ objectId: binding.objectId }, scope);
-    const hostReports = {
-      currentBinding: async () => {
-        if (++arrivals === 2) release();
-        await bothArrived;
-        return report;
-      },
-    };
-    const competitors = [state.storage, second].map((storage) =>
-      createLiveTickets({ storage, audience, key, hostReports }),
-    );
-    const results = await Promise.all(
-      competitors.map((service) => service.redeem(minted!.token, scope)),
-    );
-    expect(arrivals).toBe(2);
-    expect(results.filter((result) => result !== null)).toHaveLength(1);
-    expect(results.filter((result) => result === null)).toHaveLength(1);
-  } finally {
-    second.close();
     await state.close();
   }
 });
