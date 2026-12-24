@@ -62,30 +62,37 @@ function world() {
   let rows: readonly NoticeRecord[] = [];
   let answers: OutboxState["records"] = [];
   let reads = 1;
-  const states: AgentStates = createAgentStates({
-    workspaceId: "w1",
-    scope: { origin: "https://dohc.test", accountId: "ana" },
-    wakes: {
-      wantRuns: () => () => undefined,
-      runs: () => runs,
-      subscribe,
-    },
-    questions: { state: () => list, subscribe, want: () => () => undefined, reread: () => ++reads },
-    notices: {
-      state: () => ({
-        notices: rows.filter((row) => row.dismissedAtMs === null),
-        agentRuns: [...rows].sort((a, b) => b.createdAtMs - a.createdAtMs),
-        confirmed: true,
-        reads: { problem: null, failures: 0 },
-        marks: { problem: null, failures: 0 },
-      }),
-      subscribe,
-    },
-    outbox: {
-      state: () => ({ status: "ready", records: answers }) as unknown as OutboxState,
-      subscribe,
-    },
-  });
+  const create = (): AgentStates =>
+    createAgentStates({
+      workspaceId: "w1",
+      scope: { origin: "https://dohc.test", accountId: "ana" },
+      wakes: {
+        wantRuns: () => () => undefined,
+        runs: () => runs,
+        subscribe,
+      },
+      questions: {
+        state: () => list,
+        subscribe,
+        want: () => () => undefined,
+        reread: () => ++reads,
+      },
+      notices: {
+        state: () => ({
+          notices: rows.filter((row) => row.dismissedAtMs === null),
+          agentRuns: [...rows].sort((a, b) => b.createdAtMs - a.createdAtMs),
+          confirmed: true,
+          reads: { problem: null, failures: 0 },
+          marks: { problem: null, failures: 0 },
+        }),
+        subscribe,
+      },
+      outbox: {
+        state: () => ({ status: "ready", records: answers }) as unknown as OutboxState,
+        subscribe,
+      },
+    });
+  const states = create();
   const changes = vi.fn();
   states.subscribe(changes);
   const end = states.start();
@@ -113,33 +120,44 @@ function world() {
       rows = next;
       publish();
     },
-    /** This phone's answer to `messageId`, at a stage of the outbox, or none. */
+    /** This phone's one answer to `messageId`, at a stage of the outbox, or none. */
     answer(messageId: string, stage: string | null) {
-      answers =
-        stage === null
-          ? []
-          : ([
-              {
-                origin: "https://dohc.test",
-                accountId: "ana",
-                workspaceId: "w1",
-                operationId: "op-1",
-                messageId: "m-answer",
-                sequence: 1,
-                dependsOn: null,
-                target: { kind: "thread", id: "t-1" },
-                write: {
-                  operation: "reply",
-                  args: { threadId: "t-1", body: "Yes", resolves: { messageId } },
-                },
-                stage,
-                attempted: true,
-                withheld: false,
-                pendingSinceMs: null,
-                result: null,
-              },
-            ] as unknown as OutboxState["records"]);
+      this.answers(...(stage === null ? [] : [[messageId, stage] as const]));
+    },
+    /** All the answers the outbox holds, oldest first. */
+    answers(...held: (readonly [messageId: string, stage: string])[]) {
+      answers = held.map(([messageId, stage], index) => ({
+        origin: "https://dohc.test",
+        accountId: "ana",
+        workspaceId: "w1",
+        operationId: `op-${index}`,
+        messageId: `m-answer-${index}`,
+        sequence: index + 1,
+        dependsOn: null,
+        target: { kind: "thread", id: "t-1" },
+        write: {
+          operation: "reply",
+          args: { threadId: "t-1", body: "Yes", resolves: { messageId } },
+        },
+        stage,
+        attempted: true,
+        withheld: false,
+        pendingSinceMs: null,
+        result: null,
+      })) as unknown as OutboxState["records"];
       publish();
+    },
+    /** Another store over the same parts, wanted before it starts, as a screen wants it first. */
+    again() {
+      const next = create();
+      next.want();
+      return {
+        start: () => void next.start(),
+        says(...threads: string[]) {
+          const state = agentState(next.facts(), threads.length ? threads : ["t-1"]);
+          return state && spokenState(state);
+        },
+      };
     },
   };
 }
@@ -191,7 +209,7 @@ it("knows of an answer sent before any list named its question, and with no scre
   w.answer("q-1", null);
   w.states.want();
   // A read already on its way when the answer was saved.
-  w.asks([question("q-1")], { asOf: 1 });
+  w.asks([question("q-1")], { asOf: 2 });
   expect(w.says()).toBeNull();
   w.asks([question("q-1")]);
   expect(w.says(), "a list from after it").toBe("Needs you");
@@ -251,10 +269,39 @@ it("listens only once started, and forgets an answer once a list knows of it", (
   w.answer("q-1", null);
   w.asks([]);
   // Asked again under the same ID, as after another answer to it was undone.
-  w.asks([question("q-1")], { asOf: 1 });
+  w.asks([question("q-1")], { asOf: 2 });
   expect(w.says()).toBe("Needs you");
   w.leave();
   expect(w.listening(), "only its outbox").toBe(1);
   w.end();
   expect(w.listening()).toBe(0);
+});
+
+it("trusts no list from before it started, as one kept through a workspace switch", () => {
+  const w = world();
+  w.asks([question("q-1")]);
+  expect(w.says()).toBe("Needs you");
+  // Answered, saved and handed over, then this store is made again over the same list.
+  w.end();
+  const again = w.again();
+  expect(again.says()).toBeNull();
+  again.start();
+  expect(again.says(), "the list is still the old one").toBeNull();
+  w.asks([question("q-2", "t-2")]);
+  expect(again.says("t-2")).toBe("Needs you");
+});
+
+it("counts an answer that went through after one that failed", () => {
+  const w = world();
+  w.asks([question("q-1")]);
+  w.answers(["q-1", "refused"]);
+  expect(w.says()).toBe("Needs you");
+  w.answers(["q-1", "refused"], ["q-1", "queued"]);
+  expect(w.says()).toBeNull();
+  w.answers(["q-1", "refused"], ["q-1", "saved"]);
+  expect(w.says()).toBeNull();
+  w.answers(["q-1", "refused"]);
+  expect(w.says(), "until a list from after it").toBeNull();
+  w.asks([]);
+  expect(w.says()).toBeNull();
 });

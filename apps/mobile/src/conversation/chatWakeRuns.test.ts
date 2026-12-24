@@ -94,6 +94,11 @@ it("asks for runs from the head, goes on from the last answer, and asks again be
   const shown = wakes.runs("w1");
   await vi.advanceTimersByTimeAsync(17_000);
   await waits[2]!.answer(answered("7", "b", run("r-1", 25_000)));
+  // All that wait may have passed since the server answered, so a short one proves the rest.
+  expect(waits[3]!.query.hold).toBe("3000");
+  await vi.advanceTimersByTimeAsync(3_000);
+  await waits[3]!.answer(answered("7", "b", run("r-1", 22_000)));
+  expect(waits[4]!.query.hold).toBe("14000");
   await vi.advanceTimersByTimeAsync(10_000);
   expect(wakes.runs("w1")).toBe(shown);
   expect(open()).toBe(1);
@@ -230,20 +235,18 @@ it("gives up on a server without this read", async () => {
   expect(waits).toHaveLength(1);
 });
 
-it("counts a wait a wake change ended early from when it was sent, though the runs are the same", async () => {
+it("takes all the time since it asked off a lease, however the answer looks", async () => {
   const { wakes, waits, ids } = setup();
   wakes.wantRuns("w1");
   await settle();
   await waits[0]!.answer(answered("7", "b", run("r-1", 30_000)));
-  expect(waits[1]!.query.hold).toBe("25000");
-  // The server answered after a second, with 20 s left, and the answer took 22 s to come.
-  await vi.advanceTimersByTimeAsync(23_000);
-  await waits[1]!.answer({ ...answered("8", "b", run("r-1", 20_000)), threads: ["thread-9"] });
-  expect(ids(), "its first lease still holds").toEqual(["r-1"]);
-  await vi.advanceTimersByTimeAsync(6_999);
+  // The server answered after 5 s, with nothing new to tell it from a wait held out, and the answer took 15 s to come.
+  await vi.advanceTimersByTimeAsync(20_000);
+  await waits[1]!.answer(answered("7", "b", run("r-1", 25_000)));
+  await vi.advanceTimersByTimeAsync(9_999);
   expect(ids()).toEqual(["r-1"]);
   await vi.advanceTimersByTimeAsync(1);
-  expect(ids()).toEqual([]);
+  expect(ids(), "30 s after the last proof").toEqual([]);
 });
 
 it("keeps a run whose lease already proved longer when another run's end answers a wait", async () => {

@@ -529,14 +529,14 @@ export function createChatWakes(options: {
   };
 
   /**
-   * Takes an answer's runs. A lease counts from when the server answered, which the phone can't see, so the time since
-   * the earliest that could be comes off it: `heldMs` for a wait that nothing ended early, and none for any other. A
-   * lease already proven to last longer stands. A run that may be past its lease isn't shown, and the next answer,
-   * asked for at once, decides.
+   * Takes an answer's runs. A lease counts from when the server answered, which the phone can't see, so all the time
+   * since it asked comes off. A lease already proven to last longer stands: after a long wait it does, and the short one
+   * that follows proves the rest. A run that may be past its lease isn't shown, and the next answer, asked for at once,
+   * decides.
    */
-  function takeRuns(runs: WorkspaceRuns, answer: PhoneAgentRuns, sentAt: number, heldMs: number) {
+  function takeRuns(runs: WorkspaceRuns, answer: PhoneAgentRuns, sentAt: number) {
     const now = performance.now();
-    const late = Math.max(0, now - sentAt - heldMs);
+    const late = now - sentAt;
     const until = new Map(
       answer.active.map((run) => [
         run.runId,
@@ -580,9 +580,8 @@ export function createChatWakes(options: {
     place.since = from ?? runs.cursor;
     place.holdsRuns = withRuns;
     const sentAt = performance.now();
-    const heldMs = withRuns ? runsHoldMs(runs) : holdMs;
     readWakeChanges(signIn.client, workspaceId, place.since, {
-      holdMs: heldMs,
+      holdMs: withRuns ? runsHoldMs(runs) : holdMs,
       signal: controller.signal,
       ...(withRuns && { runs: runs.digest }),
     }).then(
@@ -592,15 +591,8 @@ export function createChatWakes(options: {
         if (withRuns) {
           runs.failures = 0;
           runs.cursor = answer.cursor;
-          if (answer.runs) {
-            // Only a wait nothing ended early was held for the time it asked.
-            const heldOut =
-              answer.runs.digest === runs.digest &&
-              !answer.replace &&
-              answer.threads.length === 0 &&
-              answer.cursor === place.since;
-            takeRuns(runs, answer.runs, sentAt, heldOut ? heldMs : 0);
-          } else noRuns(runs);
+          if (answer.runs) takeRuns(runs, answer.runs, sentAt);
+          else noRuns(runs);
         }
         changed(workspaceId, answer);
       },

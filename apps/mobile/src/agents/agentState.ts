@@ -1,7 +1,5 @@
 import { agentStateWords } from "@dohc/interface-words/notices";
 import type { ChatWakes } from "../conversation/chatWakeState";
-import { answersStand } from "../notices/decisionStack";
-import { answerLookup } from "../notices/noticeAnswers";
 import type { NoticeStore } from "../server/noticeStore";
 import type { OpenQuestionStore } from "../server/openQuestions";
 import type { Outbox } from "../server/outbox";
@@ -78,6 +76,11 @@ export function createAgentStates(options: {
   const answered = new Map<string, number | null>();
   /** Those of them an answer the outbox holds now names. */
   let answers: ReadonlyMap<string, "sending" | "saved"> = new Map();
+  /**
+   * The first list to trust: one asked for since this store started. The list outlives a workspace switch, and answers
+   * settled before the switch may not be on it.
+   */
+  let since = Infinity;
   let facts = NO_FACTS;
   let key = "";
   let wants = 0;
@@ -87,18 +90,18 @@ export function createAgentStates(options: {
   function followAnswers() {
     const state = outbox.state();
     const next = new Map<string, "sending" | "saved">();
-    if (state?.status === "ready") {
-      const lookup = answerLookup(state, scope);
-      for (const { origin, accountId, workspaceId: at, write } of state.records) {
+    // One that wasn't sent answers nothing, but takes nothing from another that was.
+    if (state?.status === "ready")
+      for (const record of state.records) {
+        const { origin, accountId, workspaceId: at, write, stage } = record;
         if (origin !== scope.origin || accountId !== scope.accountId || at !== workspaceId)
           continue;
         if (write.operation !== "reply" || !write.args.resolves) continue;
+        if (stage === "refused" || record.withheld || record.held) continue;
         const { messageId } = write.args.resolves;
-        const stand = answersStand(lookup(workspaceId, messageId));
-        if (stand === "sending" || stand === "saved") next.set(messageId, stand);
-        else answered.delete(messageId);
+        if (stage === "saved" || next.get(messageId) !== "saved")
+          next.set(messageId, stage === "saved" ? "saved" : "sending");
       }
-    }
     answers = next;
     for (const [messageId, stand] of next)
       if (stand === "sending" || !answered.has(messageId)) answered.set(messageId, null);
@@ -113,7 +116,7 @@ export function createAgentStates(options: {
 
   function asking(): string[] {
     const list = questions.state();
-    if (!list.confirmed) return [];
+    if (!list.confirmed || list.asOf < since) return [];
     const threads = new Set<string>();
     for (const { workspaceId: at, threadId, messageId } of list.questions) {
       const from = answered.get(messageId);
@@ -129,7 +132,12 @@ export function createAgentStates(options: {
   function compute() {
     if (wants === 0) return;
     // A run is over once its Notice is here, even a dismissed one, whatever the last answer about runs said.
-    const over = new Set(notices.state().agentRuns.map((notice) => notice.target?.run));
+    const over = new Set(
+      notices
+        .state()
+        .agentRuns.filter((notice) => notice.workspaceId === workspaceId)
+        .map((notice) => notice.target?.run),
+    );
     const working = new Map<string, { agentId: string; name: string }[]>();
     for (const { runId, threadId, agentId, agentName } of wakes.runs(workspaceId))
       if (!over.has(runId))
@@ -175,6 +183,7 @@ export function createAgentStates(options: {
       };
     },
     start() {
+      since = questions.reread();
       followAnswers();
       compute();
       return outbox.subscribe(() => {
