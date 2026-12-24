@@ -7,7 +7,7 @@ description: Work in a local-first dohc workspace through MCP or the CLI. Use fo
 
 Keep the desktop app open for writes, Collections, apps, chat and Versions.
 
-Desktop MCP supplies `workspaceId` for `dohc_dataset`, `dohc_collection_access` and `dohc_publish_app`. For CLI requests use the ID from `dohc://workspace/info`, `dohc_list_workspaces` or `.dohc/manifest.json`. Never guess `local`.
+Desktop MCP supplies `workspaceId` for `dohc_call`, `dohc_dataset`, `dohc_collection_access` and `dohc_publish_app`. For CLI requests use the ID from `dohc://workspace/info`, `dohc_list_workspaces` or `.dohc/manifest.json`. Never guess `local`.
 
 ## Work with existing files
 
@@ -15,6 +15,7 @@ Desktop MCP supplies `workspaceId` for `dohc_dataset`, `dohc_collection_access` 
 - Use `dohc_create_document`, `dohc_read_document` and `dohc_edit_document` for live Markdown (`dohc document create|read|edit`). In your own workspace, use `dohc_write_file` for ordinary files so History credits you.
 - For `.excalidraw` use drawing tools (`dohc drawing create|read|edit`). Read before edits. Pass each element’s `version` as `expectedVersion`, reread on conflict and reuse `requestId` on retries. For a run dohc started, History’s Undo run skips newly agent-created and open drawings.
 - On a canvas you own, read it with `dohc_read_canvas`, then set widgets up yourself with `dohc_place_widget`, `dohc_update_widget` and `dohc_remove_widget` (`dohc canvas show|place|update|remove`) instead of telling the person what to click. Choose the view that answers their question, keep fields and words few, and set `bounds` that don’t overlap other widgets or `occupied`. If a `revision` is refused, someone changed that widget: read the canvas again before deciding. On a canvas someone shared with you with Edit, `dohc_update_widget` moves and resizes with `bounds` only, for everyone who sees that canvas.
+- To give a canvas its own background, write `canvas.background.svg` (or `.png`, `.webp`, `.jpg`) in the canvas folder. For a moving one, write `canvas.background.html` as one self-contained page up to 2 MB with no network, sound or input, and keep a picture beside it for people who prefer less motion. Keep it quiet behind widgets, in light and dark. Edit the same file to change it and delete it to remove it. It shows to everyone on the canvas. If someone chose another **Canvas style**, they pick **Custom** there to see it.
 - Never read or copy secret files such as `.env*` into workspace apps or databases.
 
 In a received canvas, use the desktop’s MCP file tools while you have access. At Edit, change existing Markdown pages with `dohc_edit_document`. For one existing ordinary text file, pass the `sha256` from `dohc_read_file` as `expectedSha256` to `dohc_write_file`. A `recipientCopy` result means you saved a local draft. Tell the recipient to use **Send changes** to request the owner’s review. Leave the layout, app source and list setup files alone. Use granted list operations for a Data Collection’s records. A Document Collection’s records are Markdown pages directly in its folder. `dohc_edit_document` changes their text. Ask the recipient to change field values and add or delete records in dohc.
@@ -24,7 +25,7 @@ In a received canvas, use the desktop’s MCP file tools while you have access. 
 Read [Collections and datasets](references/collections-and-datasets.md) before writing schemas, operations or migrations.
 
 - For Markdown records with typed fields use a Document Collection (`collection.yaml`). Query before creating. Update existing records with `dohc_set_record_fields` or `dohc document set-fields`.
-- For relations, rules, forms and dynamic apps use Data Collections (`dataset.json`, SQLite and approved operations). Apps use those records through bindings.
+- For relations, rules, forms and dynamic apps use Data Collections (`dataset.json`, SQLite and approved operations). Apps use those records through bindings. Read and change their records with `dohc_call` or `dohc dataset call`, by operation and field names. It needs no `describe` first.
 - For one-off CSV/JSON analysis use `dohc_import_data` and read-only `dohc_query_database` on standalone SQLite.
 
 With `dohc_dataset` or `dohc dataset <verb> '<JSON>'`, use `descriptorPath` for `prepare`, `datasetPath` for Collection actions and neither for workspace or approval actions. Paths end in `dataset.json`. Approve with `preparationId` and `revisionSha256` from `revision.revisionSha256`. For `approveMigration` include `approvalDigest`. Check migration previews’ `boundApps` for incompatible apps and forms or ones needing refresh.

@@ -1,17 +1,19 @@
+import { retainedOrphanedDraftPaths } from "./orphanedDrafts";
+import {
+  hasPendingYDocDeliveries,
+  sameFile,
+  settleYDocDeliveries,
+  type EditedFile,
+} from "./pendingYDocDeliveries";
 import type { DraftFlush } from "./useAutosavedTextDraft";
 
 export const EDITOR_WRITE_STALL_MS = 20_000;
-
-type PendingEditorDraftTarget = {
-  workspaceId: string;
-  path: string;
-};
 
 type PendingEditorDraft = {
   pending(): boolean;
   flush: DraftFlush;
   capture(): void;
-  target?: () => PendingEditorDraftTarget;
+  target?: () => EditedFile;
   saved?: () => boolean;
   retired: boolean;
 };
@@ -37,7 +39,7 @@ export function registerPendingEditorDraft(
   pending: () => boolean,
   flush: DraftFlush,
   capture: () => void,
-  target?: () => PendingEditorDraftTarget,
+  target?: () => EditedFile,
   saved?: () => boolean,
 ): () => void {
   const editor: PendingEditorDraft = { pending, flush, capture, target, saved, retired: false };
@@ -59,6 +61,28 @@ export function pendingEditorDraftPaths(workspaceId: string): string[] {
   return [...paths];
 }
 
+/**
+ * Whether an editor in this window holds text for a file that isn't in it, once it has saved if
+ * asked: a draft, a live page's edits on their way to main, or text set aside in Recovery.
+ */
+export async function editorHoldsDraft({
+  save,
+  ...file
+}: EditedFile & { save: boolean }): Promise<boolean> {
+  if (save) {
+    const [sent, saved] = await Promise.all([
+      settleYDocDeliveries(file),
+      saveShareDrafts(file.workspaceId, file.path).catch(() => false),
+    ]);
+    if (!sent || !saved) return true;
+  }
+  return (
+    hasPendingYDocDeliveries(file) ||
+    pendingDrafts(file.workspaceId, file.path).length > 0 ||
+    retainedOrphanedDraftPaths(file.workspaceId).some((path) => sameFile({ ...file, path }, file))
+  );
+}
+
 export function onPendingEditorDraftSettled(listener: () => void): () => void {
   settleListeners.add(listener);
   return () => {
@@ -69,13 +93,25 @@ export function hasPendingEditorDrafts(): boolean {
   return [...editors].some((editor) => editor.pending());
 }
 
-// A proposal can only carry a file saved to the share. Unlike closing a
-// window, capturing a recovery draft does not finish this operation.
-export async function saveShareDrafts(workspaceId: string): Promise<boolean> {
-  const pending = () =>
-    [...editors].filter(
-      (editor) => editor.target?.().workspaceId === workspaceId && editor.pending(),
+export function forgetPendingEditorDraftsForTests(): void {
+  editors.clear();
+}
+
+const pendingDrafts = (workspaceId: string, path?: string) =>
+  [...editors].filter((editor) => {
+    const target = editor.target?.();
+    return (
+      target?.workspaceId === workspaceId &&
+      (path === undefined || sameFile(target, { workspaceId, path })) &&
+      editor.pending()
     );
+  });
+
+// A proposal can only carry a file saved to the share, and a file main moves
+// takes only what is in it. Unlike closing a window, capturing a recovery
+// draft does not finish this operation. With `path`, only that file's drafts.
+export async function saveShareDrafts(workspaceId: string, path?: string): Promise<boolean> {
+  const pending = () => pendingDrafts(workspaceId, path);
   const drafts = pending();
   if (drafts.length === 0) return true;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -93,6 +129,40 @@ export async function saveShareDrafts(workspaceId: string): Promise<boolean> {
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * Saves the workspace's open edits before its version changes, or says what
+ * could not be saved. Failed text stays in its editor, still unsaved. A canvas
+ * layout, which has no target, can wait in its recovery copy instead: the copy
+ * names its version, which offers it again.
+ */
+export async function saveDraftsBeforeVersionChange(workspaceId: string): Promise<string | null> {
+  const waiting = () =>
+    [...editors].filter(
+      (editor) =>
+        editor.pending() && (!editor.target || editor.target().workspaceId === workspaceId),
+    );
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const stalled = new Promise<"stalled">((resolve) => {
+    timer = setTimeout(() => resolve("stalled"), EDITOR_WRITE_STALL_MS);
+  });
+  let failed: PendingEditorDraft | undefined;
+  // Someone can type while a save runs. An editor that can't write stays waiting however often it is asked.
+  for (let pass = 0; pass < 3 && !failed && waiting().length > 0; pass += 1) {
+    const saving = Promise.all(
+      waiting().map((editor) => editor.flush().catch(() => (failed ??= editor))),
+    );
+    if ((await Promise.race([saving, stalled])) !== "stalled") continue;
+    for (const editor of waiting()) if (!editor.target) editor.capture();
+    break;
+  }
+  clearTimeout(timer);
+  const left = failed ?? waiting()[0];
+  if (!left) return null;
+  if (!left.target) return "Open edits could not be saved before changing versions.";
+  const { path } = left.target();
+  return `“${path.slice(path.lastIndexOf("/") + 1)}” could not be saved. Save or close it, then try again.`;
 }
 
 export async function settlePendingEditorDrafts(): Promise<boolean> {

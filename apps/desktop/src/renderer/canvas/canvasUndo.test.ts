@@ -394,3 +394,24 @@ it("keeps the newest hundred steps", async () => {
   expect(undone).toBe(100);
   expect(xs()).toEqual({ a: 5 });
 });
+
+it("forgets every step, one waiting for a save too, and takes its notice away", async () => {
+  const { undo, move, back, forward, xs, canvas, layout } = setup();
+  const dismiss = vi.fn();
+  move("a", 50, { dismiss });
+  let saved = () => {};
+  const before = layout();
+  undo.record(
+    canvas,
+    { threads: [], cards: undo.changes(before, before) },
+    saves((done) => (saved = done)),
+  );
+  back();
+  undo.clear();
+  expect(dismiss).toHaveBeenCalledOnce();
+  saved();
+  await settled();
+  expect(back()).toBe(false);
+  expect(forward()).toBe(false);
+  expect(xs()).toEqual({ a: 50, b: 400 });
+});

@@ -4,6 +4,8 @@
   "access.sharing.read",
   "account.delete",
   "account.delete.preview",
+  "account.devices.list",
+  "account.devices.remove",
   "account.homes.list",
   "account.usage.read",
   "agent.ask.prepare",

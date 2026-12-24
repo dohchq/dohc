@@ -38,9 +38,15 @@ import {
 import { generateDatasetSources } from "../workspaces/datasetGenerator";
 import { writeDatasetTypes } from "../workspaces/datasetTypes";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
+import { hasGeneratedDatasetRevision } from "@dohc/security-contract/dataset-authorization";
+import { resolveNamedDatasetCall } from "@dohc/security-contract/dataset-call";
 import { generateDatasetFormSources } from "../workspaces/datasetFormGenerator";
 import { shareViewIsPresent } from "../workspaces/shareViewMarker";
-import { datasetOwnerOnlyError, FieldReviewRequiredError } from "./errorWords";
+import {
+  CollectionServerUnreachableError,
+  datasetOwnerOnlyError,
+  FieldReviewRequiredError,
+} from "./errorWords";
 import { isAppBackendRuntimeError } from "@dohc/app-backend-runtime";
 import { datasetRevisionsCompatibleWithSources } from "@dohc/app-backend-runtime/dataset-host";
 import type { OwnerDatasetData, RemoteDatasetData } from "../workspaces/remoteDataset";
@@ -647,6 +653,7 @@ export function createDatasetHandler<
             "trace",
             "createForm",
             "invoke",
+            "call",
             "invokeMany",
             "upload",
             "file",
@@ -1879,6 +1886,79 @@ export function createDatasetHandler<
               if (isAppBackendRuntimeError(error))
                 return { kind: "refused" as const, ...error.refusal };
               throw error;
+            }
+          }
+          if (input.action === "call") {
+            const byName = async (fromServer: boolean) => {
+              const revision = await data.approvedRevision(input.datasetId, {
+                current: fromServer,
+              });
+              current();
+              const call = resolveNamedDatasetCall(revision.definition, input, {
+                generated: hasGeneratedDatasetRevision(revision),
+              });
+              return { revision, call };
+            };
+            const idempotencyKey = input.idempotencyKey ?? randomUUID();
+            // A lost answer, a busy Collection and a used key can't be told apart here, so this holds for each.
+            const unfinished = (error: unknown) => {
+              const problem = error instanceof Error ? error.message : "This change did not finish";
+              return new Error(
+                `${problem.replace(/\.?$/, ".")} To try again, send the same call with idempotencyKey "${idempotencyKey}" and expectedDatasetId "${input.datasetId}", which never saves twice. Before you use a new key, read the records, because an earlier try may be saved.`,
+                { cause: error },
+              );
+            };
+            let named = await byName(false);
+            // This computer's copy can be behind a rename, and its server takes a change made under
+            // the old rules. So a change goes by the server's names, as does a name the copy lacks.
+            if (
+              "refused" in named.call ||
+              (!named.call.readOnly && input.idempotencyKey !== undefined)
+            )
+              try {
+                named = await byName(true);
+              } catch (error) {
+                current();
+                if (!("refused" in named.call)) throw unfinished(error);
+                if (!(error instanceof CollectionServerUnreachableError)) throw error;
+              }
+            const { revision, call } = named;
+            if ("refused" in call) return { kind: "refused" as const, ...call.refused };
+            // Only the caller can hold on to a key when an answer is lost, so a change brings its own.
+            if (!call.readOnly && input.idempotencyKey === undefined)
+              return {
+                kind: "refused" as const,
+                code: "idempotency_key_required",
+                message: `${input.operation} changes records, so send expectedDatasetId "${input.datasetId}" and an idempotencyKey you have never used, such as a short name and random characters. If no answer comes, send the same call with both again and it saves once.`,
+              };
+            try {
+              const { place, ...answer } = await data.invoke({
+                datasetId: input.datasetId,
+                operationId: call.operationId,
+                revision: revision.revision,
+                revisionSha256: revision.revisionSha256,
+                input: call.input,
+                idempotencyKey,
+                signal: operation.signal,
+                ...(agent === null ? {} : { agent }),
+              });
+              current();
+              const invoked = DatasetInvocationResult.parse(answer);
+              // The change is saved by now, so an answer that can't carry the names keeps the ids.
+              const translated = DatasetInvocationResult.safeParse({
+                ...invoked,
+                result: call.result(invoked.result),
+              });
+              return {
+                kind: "invoked" as const,
+                ...(translated.success ? translated.data : invoked),
+                ...(place ? { place } : {}),
+              };
+            } catch (error) {
+              current();
+              if (isAppBackendRuntimeError(error))
+                return { kind: "refused" as const, ...call.refusal(error.refusal) };
+              throw call.readOnly ? error : unfinished(error);
             }
           }
           if (input.action === "invokeMany") {

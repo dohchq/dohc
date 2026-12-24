@@ -171,14 +171,14 @@ export async function pullLinkedRoom(
   room: LinkedRoom,
   signal?: AbortSignal,
   onApplied?: () => void,
-): Promise<{ applied: number }> {
-  const { applied } = await client.pullSharedChannel({
+): Promise<{ applied: number; nextCursor: number }> {
+  const { applied, nextCursor } = await client.pullSharedChannel({
     shareId: room.roomShareId,
     channelWireId: room.channelWireId,
     signal,
     onApplied,
   });
-  return { applied };
+  return { applied, nextCursor };
 }
 
 /**

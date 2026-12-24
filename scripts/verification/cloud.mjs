@@ -324,9 +324,11 @@ export async function runJavascript(
     } else throw new Error(`Unknown task kind ${task.kind}.`);
     record.completed.push(task.id);
   }
-  // This test replaces the packaged runtime. Its readers finish first.
+  // These tests replace the packaged runtime. Its readers finish first.
   const runtime = groups.filter((group) =>
-    group.tasks.some((task) => task.id.includes("stage-app-backend-runtime.test.mjs")),
+    group.tasks.some((task) =>
+      /\/(?:stage-app-backend-runtime|build-dev-package)\.test\.mjs/u.test(task.id),
+    ),
   );
   await runBounded(
     groups.filter((group) => !runtime.includes(group)),

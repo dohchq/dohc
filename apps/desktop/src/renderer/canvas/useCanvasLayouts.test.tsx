@@ -7,7 +7,11 @@ import { draftFilesForTests } from "../orphanedDraftFiles.testHarness";
 import { clearStoredDrafts, loadDraftFiles } from "../orphanedDraftStorage";
 import { canRemoveField } from "../fieldRemoval";
 import { WorkspaceSessionProvider, useWorkspaceSession } from "../workspace/workspaceSession";
-import { hasPendingEditorDrafts, settlePendingEditorDrafts } from "../pendingEditorDrafts";
+import {
+  hasPendingEditorDrafts,
+  saveDraftsBeforeVersionChange,
+  settlePendingEditorDrafts,
+} from "../pendingEditorDrafts";
 import { canvasFolder, newCanvas, type CanvasRecord, type Layout } from "./canvasStore";
 import { useCanvasLayouts } from "./useCanvasLayouts";
 import { changeView, restoreCard } from "./canvasPlacement";
@@ -45,6 +49,10 @@ function fixture() {
     ...store.calls,
     platform: "win32",
     disk: layout as Layout,
+    versionId: "main",
+    async listWorkspaceVersions() {
+      return { versions: [], activeVersionId: this.versionId };
+    },
     async listChatChannels() {
       return { channels: [channel] };
     },
@@ -52,7 +60,11 @@ function fixture() {
       const text = JSON.stringify(this.disk);
       return { text, contentHash: text, truncated: false };
     },
-    async writeWorkspaceText(input: { text: string; expectedContentHash: string }) {
+    async writeWorkspaceText(input: {
+      text: string;
+      expectedContentHash: string;
+      expectedVersionId?: string;
+    }): Promise<{ status: string; contentHash?: string }> {
       if (JSON.stringify(this.disk) !== input.expectedContentHash) return { status: "conflict" };
       this.disk = JSON.parse(input.text);
       return { status: "written", contentHash: JSON.stringify(this.disk) };
@@ -61,8 +73,9 @@ function fixture() {
   vi.stubGlobal("dohcDesktop", desk);
   const report = vi.fn();
   const clear = vi.fn();
-  const open = (running: { key: string }[] = [], missing = false) =>
-    renderHook(
+  const open = (running: { key: string }[] = [], missing = false, versionId = "main") => {
+    desk.versionId = versionId;
+    return renderHook(
       () => ({
         session: useWorkspaceSession(),
         ...useCanvasLayouts(
@@ -73,6 +86,7 @@ function fixture() {
           missing ? [id] : [],
           running,
           clear,
+          versionId,
         ),
       }),
       {
@@ -81,6 +95,7 @@ function fixture() {
         ),
       },
     );
+  };
   const card = {
     id: crypto.randomUUID(),
     reference: "room" as const,
@@ -312,12 +327,122 @@ it("keeps exit blocked when disk and recovery storage fail, then drains on retry
   } finally {
     writes.mockRestore();
     store.fail(null);
-    await act(async () => {
-      await settlePendingEditorDrafts();
-    });
+    // Outside act: a test that times out inside one breaks every later render.
+    await settlePendingEditorDrafts();
   }
   expect(hasPendingEditorDrafts()).toBe(false);
   expect(store.rows()).toMatchObject([{ draft: { title: "In memory" } }]);
+});
+
+/** A layout whose save failed a while ago: only its recovery copy is left, and nothing is pending. */
+async function failedSave(versionId = "main") {
+  const f = fixture();
+  const view = f.open([], false, versionId);
+  const writes = vi.spyOn(f.desk, "writeWorkspaceText").mockRejectedValue(Error("disk full"));
+  act(() => void view.result.current.edit(f.id, (l) => ({ ...l, title: "Not saved" })));
+  await waitFor(() => expect(f.store.rows()).toHaveLength(1));
+  await waitFor(() => expect(hasPendingEditorDrafts()).toBe(false));
+  return { ...f, ...view, writes };
+}
+
+it.each([
+  ["", false],
+  [", also of a canvas that can't be read any more", true],
+])("lets the version change on a layout's recovery copy%s", async (_, unreadable) => {
+  const { desk, writes, result, store, marker } = await failedSave("draft");
+  if (unreadable) {
+    vi.spyOn(desk, "listChatChannels").mockResolvedValue({ channels: [] });
+    act(() => result.current.refreshLayouts([marker]));
+    await waitFor(() => expect(result.current.unavailable).toHaveLength(1));
+  }
+  await act(async () => expect(await saveDraftsBeforeVersionChange("home")).toBeNull());
+  expect(writes).toHaveBeenCalledOnce();
+  expect(store.rows()).toMatchObject([{ versionId: "draft", draft: { title: "Not saved" } }]);
+});
+
+it("lets the version change while a save hangs, once its recovery copy is stored", async () => {
+  vi.useFakeTimers();
+  try {
+    const { desk, id, open, store } = fixture();
+    const { result } = open([], false, "draft");
+    vi.spyOn(desk, "writeWorkspaceText").mockReturnValue(new Promise(() => {}));
+    act(() => void result.current.edit(id, (l) => ({ ...l, title: "Hanging" })));
+    const changing = saveDraftsBeforeVersionChange("home");
+    await act(async () => void (await vi.advanceTimersByTimeAsync(20_000)));
+    expect(await changing).toBeNull();
+    expect(store.rows()).toMatchObject([{ versionId: "draft", draft: { title: "Hanging" } }]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("stays in the version while a layout is neither saved nor kept", async () => {
+  const { desk, id, open, store } = fixture();
+  const { result } = open();
+  vi.spyOn(desk, "writeWorkspaceText").mockRejectedValue(Error("disk full"));
+  store.fail(Error("disk full"));
+  act(() => void result.current.edit(id, (l) => ({ ...l, title: "In memory" })));
+  await act(async () =>
+    expect(await saveDraftsBeforeVersionChange("home")).toContain("could not be saved"),
+  );
+  store.fail(null);
+  await act(async () => expect(await saveDraftsBeforeVersionChange("home")).toBeNull());
+});
+
+it("never offers or drops a layout draft over another version's layout", async () => {
+  const { desk, id, result, store, marker, writes } = await failedSave("draft");
+  const kept = [{ versionId: "draft", draft: { title: "Not saved" } }];
+  // Main opens and its layout is read before this desk is replaced.
+  const read = vi.spyOn(desk, "listWorkspaceVersions");
+  const other = async (act_: () => void) => {
+    read.mockClear();
+    act(act_);
+    await waitFor(() => expect(read).toHaveBeenCalled());
+    await act(async () => void (await new Promise((resolve) => setTimeout(resolve))));
+  };
+  const draftDisk = desk.disk;
+  desk.disk = { ...draftDisk, title: "Main's" };
+  desk.versionId = "main";
+  await other(() => result.current.refreshLayouts([marker]));
+  expect(result.current.recoveries).toEqual([]);
+
+  // A review opened in the draft still names the draft's layout when Main opens.
+  desk.versionId = "draft";
+  desk.disk = { ...draftDisk, cards: [] };
+  await other(() => result.current.refreshLayouts([marker]));
+  await waitFor(() => expect(result.current.recoveries).toHaveLength(1));
+  desk.versionId = "main";
+  await other(() => result.current.resolveDraft(result.current.recoveries[0]!, "discard"));
+  expect(store.rows()).toMatchObject(kept);
+  expect(result.current.records.find((r) => r.layout.id === id)!.layout.title).toBe("Not saved");
+  expect(writes).toHaveBeenCalledOnce();
+});
+
+it("offers a layout draft only in the version it was made in", async () => {
+  const { open, unmount } = await failedSave("draft");
+  unmount();
+  await loadDraftFiles();
+  const main = open([], false, "main");
+  expect(main.result.current.recoveries).toEqual([]);
+  main.unmount();
+  const draft = open([], false, "draft");
+  expect(draft.result.current.recoveries).toMatchObject([{ draft: { title: "Not saved" } }]);
+});
+
+it("never saves a layout into another version, and keeps it for its own", async () => {
+  const { desk, id, open, report, store } = fixture();
+  const { result } = open([], false, "draft");
+  const writes = vi
+    .spyOn(desk, "writeWorkspaceText")
+    .mockResolvedValue({ status: "version-changed" });
+  act(() => void result.current.edit(id, (l) => ({ ...l, title: "Moved late" })));
+  await waitFor(() =>
+    expect(report).toHaveBeenCalledWith(expect.stringContaining("belongs to the version you left")),
+  );
+  expect(writes).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ expectedVersionId: "draft" }),
+  );
+  expect(store.rows()).toMatchObject([{ versionId: "draft", draft: { title: "Moved late" } }]);
 });
 
 it("does not overwrite a conflicting title when a queued edit races an independent merge", async () => {

@@ -26,6 +26,7 @@ import {
   EngineYDocSaveStateEvent,
   ExitRoundAnswerPayload,
   ExitRoundMessage,
+  JoinVersionRoundsPayload,
   VersionRoundAnswerPayload,
   VersionRoundMessage,
   EditHistoryCommand,
@@ -362,6 +363,9 @@ const bridge: DohcDesktopBridge = {
   onVersionRound: (listener) => onEvent(CHANNELS.versionRound, VersionRoundMessage, listener),
   answerVersionRound: async (payload) => {
     await ipcRenderer.invoke(CHANNELS.versionRoundAnswer, VersionRoundAnswerPayload.parse(payload));
+  },
+  joinVersionRounds: async (payload) => {
+    await ipcRenderer.invoke(CHANNELS.versionRoundJoin, JoinVersionRoundsPayload.parse(payload));
   },
   holdQuit: async () => {
     await ipcRenderer.invoke(CHANNELS.holdQuit);

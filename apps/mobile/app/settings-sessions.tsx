@@ -1,13 +1,14 @@
 import { accountWords } from "@dohc/interface-words/account";
+import { deviceKind, deviceName, type DeviceKind } from "@dohc/interface-words/devices";
 import { Globe, Laptop, Smartphone, Tablet, type LucideIcon } from "../src/icons";
+import { useState } from "react";
 import { ScrollView } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useSignIn } from "../src/account/AccountProvider";
-import { deviceKind, deviceName, type DeviceKind } from "../src/account/deviceName";
 import { confirm } from "../src/confirm";
 import { ActionPill } from "../src/notices/ActionPill";
 import { signedInOnly } from "../src/sampleOnly";
-import { endSession, listSessions, type AccountSession } from "../src/server/api";
+import { listSessions, removeDevice, type AccountSession } from "../src/server/api";
 import { serverName } from "../src/server/origin";
 import {
   SettingsGroup,
@@ -27,13 +28,15 @@ const DEVICE_ICONS: Record<DeviceKind, LucideIcon> = {
   unknown: Globe,
 };
 
-const sessionName = (session: AccountSession) =>
-  (session.client === null ? null : deviceName(session.client)) ?? accountWords.unknownDevice;
-
-const signedInDate = (ms: number) =>
-  accountWords.signedInOn(
-    new Date(ms).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }),
-  );
+// The time tells two sign-ins of one kind of device apart.
+const signedInAt = (ms: number) =>
+  new Date(ms).toLocaleString(undefined, {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
 
 function SessionsScreen() {
   const theme = useTheme();
@@ -42,25 +45,34 @@ function SessionsScreen() {
   const server = serverName(signIn.origin);
   const sessions = useServerList(signIn, listSessions);
   const { pending, act } = useRowPending(signIn);
+  const [removing, setRemoving] = useState<string | null>(null);
 
-  const end = (session: AccountSession) =>
-    act(session.sessionId, async () => {
-      const device = sessionName(session);
+  const remove = (session: AccountSession) =>
+    // One at a time, so an earlier removal's list can't replace a later one's.
+    act("remove", async () => {
+      setRemoving(session.sessionId);
       if (
         !(await confirm({
-          title: accountWords.endSessionTitle(device),
-          message: accountWords.endSessionBody(server),
-          confirm: accountWords.endSession,
+          title: accountWords.removeDeviceTitle(deviceName(session)),
+          message: accountWords.removeDeviceBody({
+            kind: session.kind,
+            when: signedInAt(session.createdAtMs),
+            server,
+          }),
+          confirm: accountWords.removeDevice,
           destructive: true,
         })) ||
         !signIn.isCurrent()
       )
         return;
-      await endSession(signIn.client, session.sessionId).then(
-        () =>
-          sessions.update((list) => list.filter((entry) => entry.sessionId !== session.sessionId)),
-        sessions.fail,
-      );
+      const result = await removeDevice(signIn.client, session.sessionId);
+      if ("removed" in result) {
+        sessions.update((list) => list.filter((entry) => entry.sessionId !== session.sessionId));
+        return;
+      }
+      const { list, error } = result;
+      if (list) sessions.update(() => list);
+      if (error !== null) sessions.fail(error, list !== null);
     });
 
   return (
@@ -80,7 +92,7 @@ function SessionsScreen() {
                   <SettingsRow
                     lead={<SettingsIconWell icon={Smartphone} />}
                     title={accountWords.thisPhone}
-                    detail={signedInDate(current.createdAtMs)}
+                    detail={accountWords.signedInOn(signedInAt(current.createdAtMs))}
                   />
                 </SettingsGroup>
               ) : null}
@@ -89,20 +101,21 @@ function SessionsScreen() {
                   <EmptyLine text={accountWords.noOtherDevices} />
                 ) : (
                   others.map((session) => {
-                    const device = sessionName(session);
+                    const device = deviceName(session);
                     return (
                       <SettingsRow
                         key={session.sessionId}
-                        lead={<SettingsIconWell icon={DEVICE_ICONS[deviceKind(session.client)]} />}
+                        lead={<SettingsIconWell icon={DEVICE_ICONS[deviceKind(session)]} />}
                         title={device}
-                        detail={signedInDate(session.createdAtMs)}
+                        detail={accountWords.signedInOn(signedInAt(session.createdAtMs))}
                         trailing={
                           <ActionPill
-                            label={accountWords.endSession}
+                            label={accountWords.removeDevice}
                             destructive
-                            busy={pending.has(session.sessionId)}
-                            accessibilityLabel={`${accountWords.endSession}: ${device}`}
-                            onPress={() => void end(session)}
+                            disabled={pending.has("remove")}
+                            busy={pending.has("remove") && removing === session.sessionId}
+                            accessibilityLabel={`${accountWords.removeDevice}: ${device}`}
+                            onPress={() => void remove(session)}
                           />
                         }
                       />

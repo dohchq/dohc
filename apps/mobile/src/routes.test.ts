@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { describe, expect, it } from "vitest";
 
-// A link can open any route directly, so each route says which builds it serves (src/sampleOnly.tsx). The canvas, Chats, Notices, a chat, capture,
+// A link can open any route directly, so each route says which builds it serves (src/sampleOnly.tsx). The canvas, Chats, Notices, Needs you, a chat, capture,
 // a page and an agent's card serve both builds: each shows sample data only in a sample build.
 const ROOT = join(__dirname, "..");
 const APP = join(ROOT, "app");
@@ -14,6 +14,7 @@ const BOTH_BUILDS: Readonly<Record<string, string>> = {
   "capture.tsx": "export default CaptureScreen;",
   "chats.tsx": "export default demo ? ChatsFromSample : ServerChats;",
   "notices.tsx": "export default ServerNotices;",
+  "needs-you.tsx": "export default NeedsYou;",
   "chat/[id].tsx": "export default ServerConversation;",
   "page.tsx": "export default ServerPage;",
   "agent-card.tsx": `export default ${SAMPLE_TEST} ?`,

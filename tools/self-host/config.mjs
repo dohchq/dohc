@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createECDH, createHash } from "node:crypto";
 import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { isDeepStrictEqual, parseEnv } from "node:util";
 import { posix, resolve } from "node:path";
@@ -231,6 +231,26 @@ export function validateSettings(settings) {
     Number(settings.DOHC_SMTP_PORT) > 65535
   )
     errors.push("Set DOHC_SMTP_PORT to a valid port.");
+  if (androidAlerts(settings)) {
+    for (const name of androidAlertSettings)
+      if (!settings[name])
+        errors.push(
+          `Set ${name}, or clear every DOHC_RELAY_PUSH_VAPID_ value to turn off Android alerts.`,
+        );
+    if (!vapidPair(settings))
+      errors.push(
+        "Set DOHC_RELAY_PUSH_VAPID_PUBLIC_KEY and DOHC_RELAY_PUSH_VAPID_PRIVATE_KEY to one key pair, as docs/how-to/self-host.md makes it.",
+      );
+    const subject = settings.DOHC_RELAY_PUSH_VAPID_SUBJECT;
+    if (subject && !vapidContact(subject))
+      errors.push(
+        "Set DOHC_RELAY_PUSH_VAPID_SUBJECT to a contact, such as mailto:admin@example.com or an https address.",
+      );
+    if (settings.DOHC_RELAY_PUSH_HOSTS && !pushHosts(settings.DOHC_RELAY_PUSH_HOSTS))
+      errors.push(
+        "Set DOHC_RELAY_PUSH_HOSTS to host names separated by commas, such as fcm.googleapis.com, or clear it.",
+      );
+  }
   if (apnsAlerts(settings)) {
     for (const name of apnsSettings)
       if (!settings[name])
@@ -347,6 +367,49 @@ export function caddyRouteFiles(settings) {
     .filter((name) => name.endsWith(".caddy"))
     .sort()
     .map((name) => posix.join(directory, name));
+}
+
+/** As the relay reads it at startup (readPushConfig). */
+function vapidContact(subject) {
+  if (subject.length > 512 || /[\p{Cc}\s]/u.test(subject) || !URL.canParse(subject)) return false;
+  const contact = new URL(subject);
+  if (contact.username || contact.password || contact.hash) return false;
+  return (
+    contact.protocol === "https:" ||
+    (contact.protocol === "mailto:" && contact.pathname.includes("@"))
+  );
+}
+
+/** As the relay reads it at startup (readPushConfig). A leading dot takes a host's subdomains. */
+const pushHosts = (list) =>
+  list
+    .split(",")
+    .every((host) =>
+      /^\.?(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/.test(host.trim().toLowerCase()),
+    );
+
+const androidAlertSettings = [
+  "DOHC_RELAY_PUSH_VAPID_PUBLIC_KEY",
+  "DOHC_RELAY_PUSH_VAPID_PRIVATE_KEY",
+  "DOHC_RELAY_PUSH_VAPID_SUBJECT",
+];
+/** Android alerts need all three settings. With none of them set, the server sends no Android alerts. */
+const androidAlerts = (settings) => androidAlertSettings.some((name) => settings[name]);
+/** Whether the two keys belong together, or one is missing and already reported. */
+function vapidPair(settings) {
+  const {
+    DOHC_RELAY_PUSH_VAPID_PUBLIC_KEY: publicKey,
+    DOHC_RELAY_PUSH_VAPID_PRIVATE_KEY: privateKey,
+  } = settings;
+  if (!publicKey || !privateKey) return true;
+  if (!/^[A-Za-z0-9_-]{43}$/.test(privateKey)) return false;
+  try {
+    const pair = createECDH("prime256v1");
+    pair.setPrivateKey(Buffer.from(privateKey, "base64url"));
+    return pair.getPublicKey("base64url") === publicKey;
+  } catch {
+    return false;
+  }
 }
 
 const apnsSettings = [
@@ -666,6 +729,7 @@ export function composeArgs(envFile, settings, ...args) {
     ...(settings.DOHC_DATA_DIRECTORY ? ["-f", "tools/self-host/compose.data-disk.yml"] : []),
     ...(settings.DOHC_POSTGRES_HOST ? ["-f", "tools/self-host/compose.external-postgres.yml"] : []),
     ...(apnsAlerts(settings) ? ["-f", "tools/self-host/compose.apns.yml"] : []),
+    ...(androidAlerts(settings) ? ["-f", "tools/self-host/compose.android-alerts.yml"] : []),
     ...(settings.DOHC_BEHIND_CLOUDFLARE === "1"
       ? ["-f", "tools/self-host/compose.cloudflare.yml"]
       : []),

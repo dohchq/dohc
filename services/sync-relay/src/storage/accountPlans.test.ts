@@ -6,6 +6,7 @@ import { closeTestStorage, closeTestStorages, storagePath, testStorage } from ".
 import { fenceAccount, initializeAccountDeletion } from "./accountDeletion";
 import {
   ACCOUNT_LIMIT_MESSAGE,
+  assertReopenCopyQuota,
   readAccountUsage,
   writeAccountPlan,
   type AccountLimits,
@@ -161,6 +162,40 @@ describe("account plans", () => {
     expect(() => put("home", bytes("c", 10))).toThrow(SyncRelayQuotaExceededError);
     await storage.collectUnreferencedBlobs("work", { nowMs: Number.MAX_SAFE_INTEGER });
     expect(storage.getBlob("work", sha(bytes("b", 400)))).toBeNull();
+  });
+
+  it("lets a copy a Collection needs to open pass the account's limit by 2 GiB in all, never the workspace's", async () => {
+    const MiB = 1024 * 1024;
+    const { storage, plan } = await account();
+    const use = (workspaceId: string, used: number) =>
+      storage.db
+        .prepare("UPDATE sync_relay_workspace_usage SET usage_bytes=? WHERE workspace_id=?")
+        .run(used, workspaceId);
+    let diskChecks = 0;
+    const copy = (workspaceId: string, size: number) =>
+      assertReopenCopyQuota(storage, workspaceId, size, () => void diskChecks++);
+    plan("Small", { storageQuotaBytes: 100 * MiB }, 1);
+    use("home", 90 * MiB);
+    copy("home", 10 * MiB);
+    expect(diskChecks).toBe(0);
+    copy("home", 128 * MiB);
+    expect(diskChecks).toBe(1);
+
+    // The ceiling counts every workspace the account owns.
+    use("home", 1_000 * MiB);
+    use("work", 1_100 * MiB);
+    copy("work", 48 * MiB);
+    expect(refusal(() => copy("work", 48 * MiB + 1)).limit).toMatchObject({ scope: "account" });
+    // Giving room back always works.
+    copy("work", -1);
+
+    // A copy past the account's limit leaves the workspace room to settle edits already accepted.
+    use("work", 0);
+    use("home", 2_048 * MiB - 6 * MiB);
+    expect(refusal(() => copy("home", 2 * MiB)).limit).toMatchObject({ scope: "workspace" });
+    plan("Large", { storageQuotaBytes: 4_096 * MiB }, 2);
+    copy("home", 6 * MiB);
+    expect(refusal(() => copy("home", 6 * MiB + 1)).limit).toMatchObject({ scope: "workspace" });
   });
 
   it("refuses a workspace past the limit but lets a claim retry and intake workspaces through", async () => {

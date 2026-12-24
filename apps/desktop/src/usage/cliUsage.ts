@@ -8,7 +8,7 @@ import {
   type CliResultByVerb,
   type CliVerb,
 } from "@dohc/cli/protocol";
-import { DATASET_CAPABILITIES, type DatasetRequest } from "@dohc/cli/dataset";
+import { DATASET_CAPABILITIES, type CliDatasetRequest } from "@dohc/cli/dataset";
 import { BROWSER_CAPABILITIES, BROWSER_READS } from "@dohc/cli/browser";
 import { CAPABILITIES, type CapabilityId } from "@dohc/workspace-contracts/capabilities";
 import { USAGE_ACTION_IDS } from "@dohc/workspace-contracts/usage";
@@ -57,7 +57,7 @@ export function cliCapabilityId(request: CliRequest): CapabilityId {
           : CLI_CAPABILITIES[request.verb][0];
 }
 
-const DATASET_WRITE_ACTIONS: Readonly<Record<DatasetRequest["action"], boolean>> = {
+const DATASET_WRITE_ACTIONS: Readonly<Record<CliDatasetRequest["action"], boolean>> = {
   list: false,
   describe: false,
   types: true,
@@ -96,6 +96,7 @@ const DATASET_WRITE_ACTIONS: Readonly<Record<DatasetRequest["action"], boolean>>
   approval: false,
   confirmApproval: true,
   invoke: true,
+  call: true,
   invokeMany: true,
   cancelInvoke: true,
   sql: false,
@@ -225,7 +226,7 @@ const STATIC_LEGACY_WRITES: Readonly<Record<StaticLegacyVerb, boolean>> = {
 
 export function isDatasetWriteAction(action: string): boolean {
   return Object.hasOwn(DATASET_WRITE_ACTIONS, action)
-    ? DATASET_WRITE_ACTIONS[action as DatasetRequest["action"]]
+    ? DATASET_WRITE_ACTIONS[action as CliDatasetRequest["action"]]
     : false;
 }
 

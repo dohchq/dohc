@@ -1,4 +1,5 @@
 import { accountWords } from "@dohc/interface-words/account";
+import { signInUserAgent } from "@dohc/interface-words/devices";
 import { fetch } from "expo/fetch";
 import { StatusBar } from "expo-status-bar";
 import {
@@ -30,12 +31,14 @@ import { createUnsentCaptures, type UnsentCaptures } from "../home/unsentCapture
 import { DamagedKept } from "../conversation/DamagedKept";
 import { useOutboxState } from "../conversation/useOutbox";
 import { createPageDrafts, type PageDrafts } from "../pages/pageDrafts";
+import { SharedText } from "../../modules/capture-shortcut";
+import { createSharedText, type SharedTextStore } from "../home/sharedText";
 import { createScopedEnds, type ScopedEnds } from "../pages/pageLive";
 import { createAccount, type Account, type AccountState, type SignIn } from "../server/account";
 import { clearBinaryCacheOnSignInChange, clearBinaryFileCache } from "../server/binaryFiles";
 import { createCacheRows, type CacheRows } from "../server/cacheRows";
 import { createCaptureQueue, type CaptureQueue } from "../server/captureQueue";
-import { createCacheDatabase, createKeptDatabase } from "../server/keptDatabase";
+import { createCacheDatabase, createKeptDatabase, keptHasRoom } from "../server/keptDatabase";
 import { pictureFiles } from "../server/pictureFiles";
 import { openNow } from "../server/keptStore";
 import {
@@ -43,11 +46,13 @@ import {
   createNoticeStore,
   type NoticeStore,
 } from "../server/noticeStore";
+import { createOpenQuestions, type OpenQuestionStore } from "../server/openQuestions";
 import { createOpenWorkspace, type OpenWorkspaceState } from "../server/openWorkspace";
 import { createOutbox, type Outbox, type OutboxState } from "../server/outbox";
 import { pendingSignOuts } from "../server/pushRegistration";
 import { createAlerts, type Alerts } from "../push/alerts";
 import { clearAlertsAtSignOut, nativeAlerts } from "../push/nativeAlerts";
+import { useAlertReplies } from "../push/nativeReplies";
 import { cacheScope, createReadCache, views, type WorkspaceData } from "../server/workspaceData";
 import { pageTimings } from "../pages/pageTimings";
 import {
@@ -76,9 +81,13 @@ export interface AccountStores {
   /** Chat writes waiting for the server. Only the composer adds to it. */
   readonly outbox: Outbox;
   readonly captureQueue: CaptureQueue;
+  /** What other apps shared into dohc, waiting to be added. In memory only. */
+  readonly sharedText: SharedTextStore;
   readonly data: WorkspaceData | null;
   /** The account's Notices, whichever workspace is open. */
   readonly notices: NoticeStore | null;
+  /** The open questions the account's agents asked, in memory only. It reads while a screen wants it. */
+  readonly questions: OpenQuestionStore | null;
   /** The wakes of the conversations on screen, one sign-in's and open workspace's, in memory only. */
   readonly wakes: ChatWakes | null;
   /** The app running on the phone, in memory only. */
@@ -167,7 +176,9 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   const [outbox] = useState(() => createOutbox({ store: kept }));
   const [drafts] = useState(() => createDraftStore({ store: kept, held: outbox.holding }));
   const [unsentCaptures] = useState(createUnsentCaptures);
-  const [sketchDrafts] = useState(() => createSketchDrafts({ store: kept, held: outbox.holding }));
+  const [sketchDrafts] = useState(() =>
+    createSketchDrafts({ store: kept, held: outbox.holding, hasRoom: keptHasRoom }),
+  );
   const [pageDrafts] = useState(() => createPageDrafts({ store: kept, held: outbox.holding }));
   const openRef = useRef<ReturnType<typeof createOpenWorkspace> | null>(null);
   const [captureQueue] = useState(() =>
@@ -183,10 +194,19 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       },
     }),
   );
+  const [sharedText] = useState(() => createSharedText(SharedText));
   const [account] = useState(() =>
     createAccount({
       store: secureSignInStore,
       fetch,
+      userAgent: signInUserAgent(
+        "dohc-phone",
+        Platform.OS === "android"
+          ? "Android"
+          : Platform.OS === "ios" && Platform.isPad
+            ? "iPad"
+            : "iPhone",
+      ),
       onSignOut: teardown.signOut(async (leave, ending) => {
         clearBinaryFileCache();
         await captureQueue.holdForSignOut();
@@ -223,6 +243,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => outbox.follow(account), [account, outbox]);
   useEffect(() => captureQueue.follow(account), [account, captureQueue]);
+  useEffect(() => sharedText.follow(account), [account, sharedText]);
   const deletion = useSyncExternalStore(outbox.subscribe, () => outbox.state().deletion);
   useEffect(() => {
     // Only a return to the front tries again: going to the background asks for nothing iOS would end anyway.
@@ -354,6 +375,37 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     };
   }, [wakes]);
 
+  const questions = useMemo(() => (signIn ? createOpenQuestions({ signIn }) : null), [signIn]);
+  useEffect(() => {
+    if (!questions) return;
+    if (AppState.currentState === "background") questions.pause();
+    const subscription = AppState.addEventListener("change", (next) =>
+      next === "background" ? questions.pause() : questions.resume(),
+    );
+    // A Notice that arrives, or goes, can come with a question asked or answered. One only marked read can't.
+    const ids = () => JSON.stringify(notices?.state().notices.map((notice) => notice.noticeId));
+    let listed = ids();
+    const unfollow = notices?.subscribe(() => {
+      const now = ids();
+      if (now === listed) return;
+      listed = now;
+      questions.reread();
+    });
+    return () => {
+      subscription.remove();
+      unfollow?.();
+      questions.stop();
+    };
+  }, [questions, notices]);
+  // The list covers only the workspaces that show, so a change to them reads it again.
+  const showing =
+    workspaces.status === "ready"
+      ? JSON.stringify(
+          workspaces.workspaces.filter((w) => w.showOnPhone && w.canOpen).map((w) => w.workspaceId),
+        )
+      : null;
+  useEffect(() => void questions?.reread(), [questions, showing]);
+
   const alerts = useMemo(
     () =>
       signIn && Platform.OS === "ios"
@@ -387,6 +439,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     };
   }, [alerts]);
   useEffect(() => (Platform.OS === "ios" ? clearAlertsAtSignOut(account) : undefined), [account]);
+  useAlertReplies(account, signIn, alerts, outbox);
 
   // The actions keep one identity for the provider's life, so a screen that takes them doesn't render again with each
   // change here. Each reads the stores of the sign-in on screen, as the render it came from would; a stopped store
@@ -422,8 +475,10 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     signIn,
     outbox,
     captureQueue,
+    sharedText,
     data,
     notices,
+    questions,
     wakes,
     runner,
     apps,

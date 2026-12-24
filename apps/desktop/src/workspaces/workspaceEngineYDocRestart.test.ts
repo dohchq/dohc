@@ -41,6 +41,7 @@ import {
 } from "./workspaceEngineCapture";
 import {
   openRestartSafeRustYDocSession,
+  YDocSessionClosedError,
   YDOC_UNCERTAIN_FAILURE_BACKOFF_MS,
   type RestartSafeYDocSessionDeps,
   type RestartSafeYDocSessionInput,
@@ -4122,13 +4123,12 @@ it("checkpoints outage typing before quit and flushes edits queued behind reconn
   renderer.destroy();
 });
 
-it("upgrades a renderer close started before the outage checkpoint existed", async () => {
+it("finishes a renderer close at quit that started before the outage, and takes no typing meanwhile", async () => {
   const { rootPath, sessions, openProvider, state } = await daemonDeathCapture(
     "outage-late-close-",
     "outage-late-close",
   );
   const directory = join(rootPath, "recovery");
-  const writes = vi.fn((checkpoint) => writeTypingCheckpoint(directory, checkpoint));
   let closeStarted!: () => void;
   const started = new Promise<void>((resolve) => {
     closeStarted = resolve;
@@ -4157,7 +4157,7 @@ it("upgrades a renderer close started before the outage checkpoint existed", asy
       };
     },
     onError: () => undefined,
-    writeTypingCheckpoint: writes,
+    writeTypingCheckpoint: (checkpoint) => writeTypingCheckpoint(directory, checkpoint),
   });
   const session = await capture.openYDocSession({
     path: "note.md",
@@ -4167,22 +4167,18 @@ it("upgrades a renderer close started before the outage checkpoint existed", asy
   Y.applyUpdate(renderer, session.initialUpdate);
   typeInto(renderer, session, "base ");
   await session.settleNow();
-  expect(writes).not.toHaveBeenCalled();
   const closing = session.close();
   await started;
   state.daemonAlive = false;
-  typeInto(renderer, session, "OUTAGE_LATE_CLOSE");
+  // The window sets refused typing aside itself.
+  expect(() => typeInto(renderer, session, "OUTAGE_LATE_CLOSE")).toThrow(YDocSessionClosedError);
   notifyDeath(
     Object.assign(new Error("The engine client is closed: transport closed."), {
       code: "transport-error",
     }),
   );
-  await expect.poll(() => writes.mock.calls.length).toBeGreaterThan(0);
   capture.beginShutdown();
   await closing;
-  expect(
-    (await readTypingCheckpoints(directory, "outage-late-close"))[0]!.checkpoint.text,
-  ).toContain("OUTAGE_LATE_CLOSE");
   releaseClose();
   state.daemonAlive = true;
   await capture.stop();

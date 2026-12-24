@@ -1,7 +1,9 @@
 import { isIP } from "node:net";
 
+export const ANDROID_PUSH_HOST = "fcm.googleapis.com";
+
 export const DEFAULT_PUSH_HOSTS: ReadonlySet<string> = new Set([
-  "fcm.googleapis.com",
+  ANDROID_PUSH_HOST,
   "updates.push.services.mozilla.com",
   "web.push.apple.com",
   ".notify.windows.com",

@@ -573,7 +573,8 @@ fn enforce_share_view_thread_create(
 ///
 /// Unresolved denies at every hop. A thread this store does not have, a thread
 /// bound to no file, and a file whose object no longer sits at any path are all
-/// the same answer: the share does not cover this op.
+/// the same answer: the share does not cover this op. A shared file this store
+/// has yet to get is at the path its thread's create was checked by.
 fn enforce_share_view_chat_boundary(
     tx: &Transaction<'_>,
     boundary: &ShareBoundary,
@@ -779,7 +780,22 @@ fn thread_linked_path(
     let Some(object_id) = thread_linked_object(tx, workspace_id, thread_id)? else {
         return Ok(None);
     };
-    object_main_path(tx, workspace_id, &object_id)
+    let here = object_main_path(tx, workspace_id, &object_id)?;
+    if here.is_some() || !super::relay::received_object_token(&object_id) {
+        return Ok(here);
+    }
+    // The owner's log can hold a comment before the version of the file this
+    // copy is served. Until this copy first gets the file, the path its
+    // thread's create was checked by stands in. A file that has left does not.
+    tx.query_row(
+        "SELECT linked_path_hint FROM chat_threads WHERE workspace_id = ?1 AND thread_id = ?2 \
+           AND NOT EXISTS(SELECT 1 FROM file_objects WHERE workspace_id = ?1 AND object_id = ?3)",
+        params![workspace_id, thread_id, object_id],
+        |row| row.get(0),
+    )
+    .optional()
+    .map(Option::flatten)
+    .map_err(SyncError::corrupt)
 }
 
 /// Whether `thread_id` resolves to a channel carrying the granted wire id.

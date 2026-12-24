@@ -26,13 +26,16 @@ export function ChoiceSheetHost() {
   const activeRef = useRef<Asked | null>(null);
   // A second menu asked while one shows replaces it, and the first is cancelled.
   useEffect(() => {
-    const off = showSheetWith((choices, answer) => {
+    const replace = (next: Asked | null) => {
       const previous = activeRef.current;
-      const next: Asked = { choices, answer };
       activeRef.current = next;
       setAsked(next);
       previous?.answer(null);
-    });
+    };
+    const off = showSheetWith(
+      (choices, answer) => replace({ choices, answer }),
+      () => replace(null),
+    );
     return () => {
       off();
       const pending = activeRef.current;

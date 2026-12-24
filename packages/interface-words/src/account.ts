@@ -179,15 +179,38 @@ export const accountWords = {
   workspaces: "Workspaces",
   yourWorkspaces: "Your workspaces",
 
-  sessions: "Sessions",
+  // The devices themselves are named in devices.ts.
+  signedInDevices: "Signed-in devices",
   thisPhone: "This phone",
+  thisComputer: "This computer",
+  thisBrowser: "This browser",
   otherDevices: "Other devices",
   noOtherDevices: "No other devices are signed in.",
-  unknownDevice: "Unknown device",
-  signedInOn: (date: string) => `Signed in ${date}`,
-  endSession: "End session",
-  endSessionTitle: (device: string) => `End the session on ${device}?`,
-  endSessionBody: (server: string) => `It signs out of ${server}.`,
+  signedInOn: (when: string) => `Signed in ${when}`,
+  lostDevice: "Lost one? Remove it so it can't reach your work on this server.",
+  removeDevice: "Remove",
+  removeDeviceUnconfirmed: (device: string) =>
+    `dohc could not confirm that ${device} was removed. Check your connection, then try again.`,
+  removeDeviceTitle: (device: string) => `Remove ${device}?`,
+  /** What removing ends and what it leaves, for the kind of sign-in the server recorded. */
+  removeDeviceBody: (input: {
+    kind: "phone" | "desktop" | "browser" | null;
+    when: string;
+    server: string;
+  }): string => {
+    const signedIn = `It signed in ${input.when}.`;
+    const until = "until someone signs in on it again";
+    switch (input.kind) {
+      case "phone":
+        return `${signedIn} It stops getting alerts and can't open your work on ${input.server} ${until}. What it already saved can stay on it. Its browser may still be signed in, and can sign dohc back in. If you lost this phone, remove its browser too, or reset your password.`;
+      case "desktop":
+        return `${signedIn} It stops syncing and can't open your work on ${input.server} ${until}. Files already on it stay there. Agents you connected keep their own access.`;
+      case "browser":
+        return `${signedIn} It can't open your work on ${input.server} ${until}. A shared page already open in it can stay open for a few minutes, and apps you signed in to there from a shared link keep their own sign-in.`;
+      case null:
+        return `${signedIn} It can't open your work on ${input.server} ${until}. What it already saved can stay on it. If this is a phone, its browser may still be signed in, and can sign dohc back in. If you lost it, remove its browser too, or reset your password.`;
+    }
+  },
 
   agents: "Agents",
   noAgents: "No agents have signed in to this account.",

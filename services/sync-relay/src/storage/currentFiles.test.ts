@@ -212,7 +212,7 @@ function largeFileHome() {
         made.recordedAtMs,
       );
     const did = applyCurrentFileOp(statements, "ws", opKind, json, relaySeq, largeFiles);
-    if (did) recordLargeFileChangeInTransaction(storageDb, relaySeq, did);
+    if (did?.large) recordLargeFileChangeInTransaction(storageDb, relaySeq, did.large);
   };
   type State = { id: string; path: string; sha: string } | null;
   const change = (

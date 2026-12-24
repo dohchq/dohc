@@ -18,8 +18,8 @@ type VersionCapture = Pick<
 
 export type VersionOperation = { workspace: { workspaceId: string }; assertCurrent(): void };
 
-// Versions record no author and check no window, so a door is only its name.
-export type VersionDoor = "window" | "agent";
+// Versions record no author. A window that asks names itself, since it saved its own edits already.
+export type VersionDoor = { window: number } | "agent";
 
 type Announce<Result> = { done(result: Result): VersionChange; failed?: VersionChange };
 
@@ -28,7 +28,7 @@ export interface WorkspaceVersionActionDependencies {
     workspaceId: string,
     feature: "Versions",
   ): Promise<{ capture: VersionCapture }>;
-  /** Runs a change after the windows showing the workspace save their open edits (versionRounds.ts). */
+  /** Runs a change after the other windows showing the workspace save their open edits (versionRounds.ts). */
   versionRound: ReturnType<typeof createVersionRounds<unknown>>["run"];
   notifyRenderer(target: { workspaceId: string }): void;
   refreshPendingShare(workspaceId: string): void;
@@ -72,11 +72,15 @@ export function createWorkspaceVersionActions(deps: WorkspaceVersionActionDepend
       }
     };
     try {
-      // A window saved its own edits before it asked. An agent's change waits
-      // for the windows to save theirs, and a failed change still has them
-      // reopen on whichever version is active.
-      return door === "agent" && announce
-        ? await deps.versionRound(workspaceId, run, announce)
+      // The change waits for the windows to save their edits, and a failed
+      // change still has them reopen on whichever version is active.
+      return announce
+        ? await deps.versionRound(
+            workspaceId,
+            run,
+            announce,
+            door === "agent" ? undefined : door.window,
+          )
         : await run();
     } finally {
       // The active version decides which notes wait for the server.

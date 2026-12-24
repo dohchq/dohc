@@ -971,6 +971,24 @@ describe("access", () => {
     expect((await log("edit")).at(-1)).toEqual(["delete", clip, last, undefined]);
   });
 
+  it("has the comments of a large file where the server has the file", async () => {
+    const { storage, write, remove } = await shared();
+    const [clip, a, b] = ["docs/clip.mov", "docs/a.mov", "docs/b.mov"];
+    const { sha256 } = file;
+    const place = () => storage.objectCurrentPath(HOME, "clip");
+    await write(clip, sha256Hex("first"), sha256);
+    await write(a, sha256, sha256, "clip", clip);
+    expect(place()).toBe(a);
+    // The other computer's name for it is outdated until someone chooses it.
+    await write(b, sha256, sha256, "clip", clip);
+    expect(place()).toBe(a);
+    const answer = { beforeLatestMomentId: "moment-3", answersMomentId: "moment-2" };
+    await write(b, sha256, sha256, "clip", b, answer);
+    expect(place()).toBe(b);
+    await remove(clip, sha256, "clip", { beforeLatestMomentId: "moment-4" });
+    expect(place()).toBeNull();
+  });
+
   it("records no outdated edit between small files, which shares show as before", async () => {
     const { storage, write } = await shared();
     const [first, last] = ["first", "last"].map(sha256Hex) as [string, string];

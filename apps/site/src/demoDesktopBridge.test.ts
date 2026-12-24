@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_USER_SETTINGS } from "../../desktop/src/settings/userSettings";
 import {
   answerDemoJoinedLane,
@@ -7,6 +7,7 @@ import {
   demoExplorerMenu,
   demoLinkEdges,
   demoUserSettings,
+  resolveDemoWorkspaceAssetUrl,
   searchDemoDocuments,
   type DemoBridgeDocument,
 } from "./demoDesktopBridge";
@@ -164,6 +165,54 @@ describe("a delete's Undo", () => {
     await bridge.deleteWorkspacePath({ workspaceId, relativePath: "Budget.md" });
     await expect(undo()).resolves.toMatchObject({ ok: true });
     expect(restore).toHaveBeenCalledOnce();
+  });
+});
+
+describe("copying a picture", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("gives the copy the same bytes, and refuses a source that is not there", async () => {
+    const held = new Map<string, BlobPart[]>();
+    vi.stubGlobal(
+      "Blob",
+      class {
+        constructor(readonly parts: BlobPart[]) {}
+      },
+    );
+    vi.stubGlobal(
+      "URL",
+      Object.assign(class extends URL {}, {
+        createObjectURL: (blob: { parts: BlobPart[] }) => {
+          const url = `blob:demo/${held.size}`;
+          held.set(url, blob.parts);
+          return url;
+        },
+        revokeObjectURL: (url: string) => held.delete(url),
+      }),
+    );
+    vi.stubGlobal("fetch", async (url: string) => ({
+      arrayBuffer: async () => held.get(url)![0],
+    }));
+    configureDemoDesktopBridge({
+      documents: [],
+      folders: [],
+      fixedPaths: [],
+      createFile: () => undefined,
+      createFolder: () => undefined,
+      movePath: () => undefined,
+      deletePath: () => () => undefined,
+    });
+    const bridge = window.dohcDesktop!;
+    const workspaceId = "marketing-demo";
+    const bytes = new Uint8Array([1, 2, 3]);
+    await bridge.writeWorkspaceAsset({ workspaceId, relativePath: "a.png", bytes });
+    await bridge.writeWorkspaceAsset({ workspaceId, relativePath: "b.png", copyOf: "a.png" });
+
+    const copy = held.get(resolveDemoWorkspaceAssetUrl("b.png")!)![0] as ArrayBuffer;
+    expect([...new Uint8Array(copy)]).toEqual([1, 2, 3]);
+    await expect(
+      bridge.writeWorkspaceAsset({ workspaceId, relativePath: "c.png", copyOf: "gone.png" }),
+    ).rejects.toThrow("gone.png");
   });
 });
 

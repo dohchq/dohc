@@ -323,6 +323,23 @@ describe("WorkspaceNotices", () => {
     );
   });
 
+  it("names the page whose last edits a version change kept, once and for this home only", async () => {
+    const user = userEvent.setup();
+    render(<Owner />);
+    await waitFor(() => expect(draftsChanged).not.toBeNull());
+    answers.listLiveDraftRecovery = async () => [draftRecord("trip/plan.md", "kept text")];
+    act(() => draftsChanged?.({ workspaceId: HOME_B.workspaceId, kept: "other.md" }));
+    act(() => draftsChanged?.({ workspaceId: HOME_A.workspaceId }));
+    act(() => draftsChanged?.({ workspaceId: HOME_A.workspaceId, kept: "trip/plan.md" }));
+    const words = "“trip/plan.md” has edits that weren't saved to it. They are kept in Notices.";
+    expect(await screen.findAllByText(words)).toHaveLength(1);
+    expect(screen.queryByText(/other\.md/)).toBeNull();
+    const center = await openNotices(user);
+    expect(within(center).getByTestId("notice-set-aside-edits").textContent).toContain(
+      "trip/plan.md",
+    );
+  });
+
   it("keeps each home's notices and set-aside edits to that home across a switch", async () => {
     const user = userEvent.setup();
     const late = deferred<LiveDraftRecoveryRecord[]>();
@@ -491,8 +508,8 @@ describe("WorkspaceNotices", () => {
     const row = await within(await openNotices(user)).findByText(/may still be active there/);
     expect(row.textContent).toContain("files.example.test");
     expect(row.textContent).toContain("sam@example.test");
-    expect(row.textContent).toContain("Settings › Sessions");
-    expect(row.textContent).toContain("Unknown device");
+    expect(row.textContent).toContain("on your phone or another computer");
+    expect(row.textContent).toContain("Signed-in devices");
   });
 
   it("says so on a screen with no workspace shell, such as an unfinished download", async () => {

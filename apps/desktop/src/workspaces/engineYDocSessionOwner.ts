@@ -25,6 +25,8 @@ export interface EngineYDocSessionSignals<TEvent, TUpdate, TReplacement> {
   emit: (event: TEvent) => void;
   remoteUpdate: (update: TUpdate) => void;
   replaceLineage: (replacement: TReplacement) => void;
+  // The session was released without its owner, so a failed release is over.
+  released: () => void;
 }
 
 export type EngineYDocSessionOutboundMessage<TEvent, TUpdate, TReplacement> =
@@ -561,6 +563,9 @@ export class EngineYDocSessionOwner<
           return;
         }
         this.#installHandoff(record, replacement, []);
+      },
+      released: () => {
+        if (record.releaseFailure) this.#forget(record);
       },
     };
   }

@@ -1,0 +1,318 @@
+import { chatWords } from "@dohc/interface-words/notices";
+import { describe, expect, it, vi } from "vitest";
+import type { AccountState, SignIn } from "../server/account";
+import { createServerClient } from "../server/client";
+import { createDraftStore, draftPlace } from "../conversation/drafts";
+import { createOutbox } from "../server/outbox";
+import { keptDisk, type KeptDisk } from "../server/testKeptDisk";
+import { deferred, testServer, type Answer } from "../server/testServer";
+import type { ReplyAlert } from "../../modules/alert-reply";
+import { ownerOf, recoverReply, replyOf, sendAlertReply } from "./alertReply";
+
+const DATA = { generation: 4, workspaceId: "w1", threadId: "t1", messageId: "q1" };
+const REPLY = { id: "reply-1", text: "Tuesday", data: DATA };
+const { replyNotSent, replyMaybeSent, replyWaiting } = chatWords;
+
+const answered = (result: unknown): Answer => ({
+  status: 200,
+  body: { ok: true, cursor: "0.1.1", result },
+});
+const message = (id: string, extra: object = {}) => ({
+  id,
+  threadId: "t1",
+  authorKind: "agent",
+  authorDisplayName: "Nova",
+  authorUserId: "u-1",
+  body: "Tuesday or Friday?",
+  createdAtMs: 5,
+  attachments: [],
+  needsDecision: true,
+  decisionState: "open",
+  ...extra,
+});
+const thread = (...messages: unknown[]) =>
+  answered({
+    ok: true,
+    thread: { id: "t1", title: "Trip", createdAtMs: 1, updatedAtMs: 1 },
+    messages,
+  });
+const chats = answered({
+  ok: true,
+  groups: [{ id: "c1", name: "Trip", slug: "trip", kind: "group", threadCount: 0, threads: [] }],
+});
+const workspaces = (showOnPhone = true): Answer => ({
+  status: 200,
+  body: { ok: true, workspaces: [{ workspaceId: "w1", name: "Trip", canOpen: true, showOnPhone }] },
+});
+const saved = answered({ ok: true, state: "saved", threadId: "t1", messageId: "m1" });
+const READ = "/sync/w1/ops/chat";
+const WRITE = "/sync/w1/ops/reply";
+
+function serve() {
+  const server = testServer();
+  server.on("GET", "/sync/account/workspaces", workspaces());
+  server.on("POST", READ, thread(message("q1")));
+  server.on("POST", "/sync/w1/ops/groupsFull", chats);
+  server.on("POST", WRITE, saved);
+  return server;
+}
+type Server = ReturnType<typeof serve>;
+
+/** One run of the app over `disk`, and the reply's alert as iOS holds it: its words, or null once withdrawn. */
+async function phone(server: Server = serve(), disk: KeptDisk = keptDisk(), leftMs = 27_000) {
+  const session = new AbortController();
+  const signIn = {
+    origin: server.origin,
+    userId: "u-1",
+    client: createServerClient({
+      origin: server.origin,
+      token: "tok",
+      fetch: server.fetch,
+      signal: session.signal,
+    }),
+    isCurrent: () => !session.signal.aborted,
+  } as SignIn;
+  const outbox = createOutbox({ store: disk.launch(), sleep: () => new Promise(() => {}) });
+  const state: AccountState = { status: "signed-in", signIn };
+  outbox.follow({ state: () => state, subscribe: () => () => undefined });
+  await vi.waitFor(() => expect(outbox.state().status).toBe("ready"));
+  const until = Date.now() + leftMs;
+  const shown: ReplyAlert[] = [];
+  const finished = new Set<string>();
+  const alert = { says: replyNotSent as string | null, ended: false, refuses: false };
+  return {
+    server,
+    disk,
+    outbox,
+    alert,
+    shown,
+    signOut: () => session.abort(),
+    writes: () => server.calls.filter((call) => call.path === WRITE).map((call) => call.body),
+    send: (reply: typeof REPLY = REPLY, generation = 4) =>
+      sendAlertReply({
+        signIn,
+        outbox,
+        native: {
+          remaining: (id) => (finished.has(id) ? 0 : Math.max(0, until - Date.now())),
+          reword: async (_, instead) => {
+            const { title } = instead;
+            shown.push(instead);
+            if (alert.refuses) return false;
+            alert.says = title;
+            return true;
+          },
+          finish: async (id, instead) => {
+            finished.add(id);
+            if (instead) shown.push(instead);
+            alert.says = instead?.title ?? null;
+            alert.ended = true;
+          },
+        },
+        generation: async () => generation,
+        reply,
+      }),
+  };
+}
+
+describe("a reply typed in a question's alert", () => {
+  it("goes as the exact question's answer, under its own ID", async () => {
+    const f = await phone();
+    const first = message("first", { needsDecision: false, decisionState: undefined });
+    f.server.on("POST", READ, thread(first, message("q1", { parentMessageId: "first" })));
+    await f.send();
+    expect(f.alert.says).toBeNull();
+    expect(f.writes()).toEqual([
+      {
+        operationId: "reply-1",
+        threadId: "t1",
+        parentMessageId: "first",
+        body: "Tuesday",
+        resolves: { messageId: "q1" },
+      },
+    ]);
+  });
+
+  const asks = (extra: object, id = "q1") => ({ [READ]: thread(message(id, extra)) });
+  it.each<[string, Readonly<Record<string, Answer>>, object?, number?]>([
+    ["answered", asks({ decisionState: "resolved" })],
+    ["a poll", asks({ options: ["Tuesday", "Friday"] })],
+    ["a person's", asks({ authorKind: "human" })],
+    ["another person's agent's", asks({ authorUserId: "u-2" })],
+    ["deleted", asks({ deletedAtMs: 9 })],
+    ["gone", asks({}, "q2")],
+    ["in a workspace this phone doesn't show", { "/sync/account/workspaces": workspaces(false) }],
+    ["from an earlier sign-in's alerts", {}, DATA, 5],
+    ["not named by the alert", {}, { ...DATA, messageId: null }],
+    ["unreadable", { [READ]: "offline" }],
+  ])("isn't sent when the question is %s", async (_, answers, data = DATA, generation = 4) => {
+    const f = await phone();
+    for (const [path, answer] of Object.entries(answers))
+      f.server.on(path === READ ? "POST" : "GET", path, answer);
+    await f.send({ ...REPLY, data: data as typeof DATA }, generation);
+    expect(f.writes()).toEqual([]);
+    expect(f.outbox.state().records).toEqual([]);
+    expect(f.alert.says).toBe(replyNotSent);
+  });
+
+  it("isn't sent twice, nor when this phone has answered the question already", async () => {
+    const f = await phone();
+    await f.send();
+    await f.send({ ...REPLY, id: "reply-2", text: "Friday" });
+    expect(f.writes()).toHaveLength(1);
+  });
+
+  it("is never kept for sending once its alert has shown, or its sign-in has ended", async () => {
+    const late = deferred<Answer>();
+    const slow = await phone(serve(), keptDisk(), 3_100);
+    slow.server.on("POST", READ, () => late.promise);
+    await slow.send();
+    expect(slow.alert.says).toBe(replyNotSent);
+
+    const left = await phone();
+    left.server.on("POST", READ, () => {
+      left.signOut();
+      return thread(message("q1"));
+    });
+    await left.send();
+
+    // The end of the sign-in ends the alert, so the reply leaves it alone.
+    expect(left.alert.ended).toBe(false);
+
+    const refused = await phone();
+    refused.alert.refuses = true;
+    await refused.send();
+    expect(refused.alert.says).toBe(replyNotSent);
+
+    const suspended = await phone(serve(), keptDisk(), 2_000);
+    await suspended.send();
+    expect(suspended.server.calls).toEqual([]);
+
+    late.resolve(thread(message("q1")));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    for (const each of [slow, left, refused, suspended])
+      expect(each.outbox.state().records).toEqual([]);
+  });
+
+  // The app can end at any moment, and iOS then shows the alert as it was last worded.
+  it.each<[string, (f: Awaited<ReturnType<typeof phone>>) => void, string, number]>([
+    [
+      "while it reads",
+      (f) => f.server.on("POST", READ, () => new Promise<Answer>(() => {})),
+      replyNotSent,
+      0,
+    ],
+    ["while it keeps the reply", (f) => void f.disk.holdCommits(), replyMaybeSent, 0],
+    [
+      "when keeping it failed but stood",
+      (f) => (f.disk.failCommits = { match: /ON CONFLICT/, lands: true }),
+      replyMaybeSent,
+      1,
+    ],
+    [
+      "when keeping it failed",
+      (f) => (f.disk.failCommits = { match: /RETURNING/, lands: false }),
+      replyMaybeSent,
+      0,
+    ],
+    [
+      "while the server has it",
+      (f) => f.server.on("POST", WRITE, () => new Promise<Answer>(() => {})),
+      replyWaiting,
+      1,
+    ],
+  ])("has an alert that is true if the app ends %s", async (_, stop, says, sentLater) => {
+    const f = await phone();
+    stop(f);
+    void f.send();
+    await vi.waitFor(() => expect(f.alert.says).toBe(says));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(f.alert.says).toBe(says);
+    f.disk.crash();
+    f.disk.failCommits = null;
+
+    const server = serve();
+    const next = await phone(server, f.disk);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(next.writes()).toHaveLength(sentLater);
+  });
+
+  it("says it is still sending when the server doesn't answer in time, and not sent when it refuses", async () => {
+    const slow = await phone(serve(), keptDisk(), 3_300);
+    slow.server.on("POST", WRITE, "offline");
+    await slow.send();
+    expect(slow.alert.says).toBe(replyWaiting);
+
+    const refused = await phone();
+    refused.server.on("POST", WRITE, { status: 400 });
+    await refused.send();
+    expect(refused.alert.says).toBe(replyNotSent);
+  });
+
+  it("goes once when two replies to one question arrive together", async () => {
+    const f = await phone();
+    await Promise.all([f.send(), f.send({ ...REPLY, id: "reply-2", text: "Friday" })]);
+    expect(f.writes()).toMatchObject([{ operationId: "reply-1" }]);
+    expect(f.shown).toContainEqual(expect.objectContaining({ title: replyNotSent }));
+  });
+
+  it("is kept as its chat's draft by a tap, for the account that wrote it, unless the outbox keeps it", async () => {
+    const f = await phone();
+    const signIn = { origin: f.server.origin, userId: "u-1", isCurrent: () => true } as SignIn;
+    const drafts = createDraftStore({ store: f.disk.launch(), held: () => false });
+    await drafts.load(signIn);
+    const kept = () => f.disk.sql("SELECT workspace_id, chat_id, lane, text FROM message_drafts");
+    const recover = (data: object, id = "reply-9") =>
+      recoverReply({
+        signIn,
+        outbox: f.outbox,
+        drafts,
+        data: { ...DATA, ...data },
+        reply: { id, text: "Tuesday" },
+        generation: async () => 4,
+      });
+    await f.send();
+    await expect(recover({ owner: ownerOf(signIn) }, "reply-1")).resolves.toBeNull();
+    await expect(recover({ owner: ownerOf({ ...signIn, userId: "u-2" }) })).resolves.toBeNull();
+    await expect(recover({ generation: 3 })).resolves.toBeNull();
+    expect(kept()).toEqual([]);
+
+    // Beside what the person is typing there, and on disk by the time it's shown, so dohc can close.
+    const place = draftPlace(signIn, "w1", "t1", "reply");
+    drafts.edit({ place, epoch: drafts.epoch() }, "About lunch");
+    await expect(recover({ owner: ownerOf(signIn), generation: 3 })).resolves.toBe("Tuesday");
+    f.disk.crash();
+    expect(kept()).toEqual([
+      { workspace_id: "w1", chat_id: "t1", lane: "reply", text: "Tuesday\n\nAbout lunch" },
+    ]);
+  });
+
+  it("isn't shown by any of its alerts, which name the account a tap gives it back to", async () => {
+    const f = await phone(serve(), keptDisk(), 3_300);
+    f.server.on("POST", WRITE, "offline");
+    await f.send();
+    const other = await phone();
+    other.server.on("POST", READ, "offline");
+    await other.send();
+    const owner = ownerOf({ origin: f.server.origin, userId: "u-1" });
+    expect(f.shown.length + other.shown.length).toBeGreaterThan(3);
+    for (const each of [...f.shown, ...other.shown]) {
+      expect(each.owner).toBe(owner);
+      expect(JSON.stringify(each)).not.toContain(REPLY.text);
+    }
+  });
+
+  it("says so when a Sign out that then fails had closed the outbox", async () => {
+    const f = await phone();
+    const left = f.outbox.signOut(() => new Promise(() => {}));
+    await f.send();
+    expect(f.alert.says).toBe(replyNotSent);
+    void left;
+  });
+
+  it("comes back only from an alert this phone made, not from one a server sent", () => {
+    const content = { data: { ...DATA, reply: "Tuesday", replyId: "reply-1" } };
+    expect(replyOf({ content, trigger: null })).toEqual({ id: "reply-1", text: "Tuesday" });
+    expect(replyOf({ content, trigger: { type: "push" } })).toBeNull();
+    expect(replyOf({ content: { data: DATA }, trigger: null })).toBeNull();
+  });
+});
