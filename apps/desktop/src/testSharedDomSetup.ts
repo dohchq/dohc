@@ -1,6 +1,7 @@
 import { cleanup } from "@testing-library/react";
-import { afterAll } from "vitest";
+import { afterAll, afterEach } from "vitest";
 import { RESTORED_PROTOTYPES } from "../vitest.projects.ts";
+import { forgetPendingEditorDraftsForTests } from "./renderer/pendingEditorDrafts";
 import {
   restoreOwnProperties,
   saveOwnProperties,
@@ -49,3 +50,7 @@ function reset(): void {
 
 reset();
 afterAll(reset);
+
+// An editor whose save never answers stays registered after it unmounts, as it
+// must in the app. A later test in the worker would wait for it to save.
+afterEach(() => forgetPendingEditorDraftsForTests());
