@@ -132,6 +132,7 @@ export function hasPendingEditorDrafts(): boolean {
 
 export function forgetPendingEditorDraftsForTests(): void {
   editors.clear();
+  unsentWrites.clear();
 }
 
 const pendingDrafts = (workspaceId: string, path?: string) =>
