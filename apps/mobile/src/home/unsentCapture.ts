@@ -17,16 +17,23 @@ export interface UnsentCapture {
 
 /** Each account's form, in memory. `clear` moves `epoch` on, so a form from before a Sign out keeps nothing. */
 export function createUnsentCaptures() {
-  const forms = new Map<string, UnsentCapture>();
+  const forms = new Map<string, UnsentCapture & { readonly tried: string | null }>();
   const store = {
     epoch: 0,
-    take(account: string) {
-      const form = forms.get(account) ?? null;
+    take(account: string): UnsentCapture | null {
+      const form = forms.get(account);
       forms.delete(account);
-      return form;
+      if (!form) return null;
+      const { tried: _, ...unsent } = form;
+      return unsent;
     },
-    set(account: string, form: UnsentCapture, epoch: number) {
-      if (epoch === store.epoch) forms.set(account, form);
+    /** `tried`: the request ID of the form's last try, even one the queue hasn't answered yet. */
+    set(account: string, form: UnsentCapture, tried: string | null, epoch: number) {
+      if (epoch === store.epoch) forms.set(account, { ...form, tried });
+    },
+    /** Drops the form that made this try, and no newer one. */
+    settle(account: string, tried: string) {
+      if (forms.get(account)?.tried === tried) forms.delete(account);
     },
     clear() {
       store.epoch += 1;
@@ -53,7 +60,7 @@ export function keepUnsent(
   epoch: number,
 ) {
   const request = withholds(queue, unsent.request) ? unsent.request : null;
-  forms.set(keyOf(account), { ...unsent, request }, epoch);
+  forms.set(keyOf(account), { ...unsent, request }, unsent.request, epoch);
 }
 
 /** The form kept, once. One whose try has since been saved or discarded in All work is settled, and stays gone. */
@@ -74,5 +81,5 @@ export function settleUnsent(
   request: string,
   kept: boolean,
 ) {
-  if (kept || withholds(queue, request)) forms.take(keyOf(account));
+  if (kept || withholds(queue, request)) forms.settle(keyOf(account), request);
 }

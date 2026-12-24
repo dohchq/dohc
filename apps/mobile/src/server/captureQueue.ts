@@ -497,7 +497,8 @@ export function createCaptureQueue(options: {
     async discard(requestId) {
       const at = epoch;
       const item = items.get(requestId);
-      if (!item) return;
+      // Only the signed-in account's: another's row stays, whoever asks.
+      if (!item || item.origin !== session?.origin || item.accountId !== session.userId) return;
       for (const entry of active.values()) if (entry.requestId === requestId) entry.abort.abort();
       const ids = [requestId, ...(item.replaces ?? [])];
       const deletes = `DELETE FROM captures WHERE origin = ? AND account_id = ? AND request_id IN (${ids.map(() => "?").join(", ")})`;

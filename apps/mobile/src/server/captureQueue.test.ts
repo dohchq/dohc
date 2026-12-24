@@ -536,6 +536,8 @@ describe("captureQueue durability, offline retry, 401 hold, and Sign-out wipe", 
         .items.map((item) => item.requestId)
         .sort(),
     ).toEqual(["mine", "theirs"]);
+    await queue.discard("theirs");
+    expect(queue.state().items).toHaveLength(2);
     await queue.discard("mine");
     expect(disk.sql("SELECT request_id FROM captures")).toEqual([{ request_id: "theirs" }]);
     stop();

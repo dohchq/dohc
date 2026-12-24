@@ -64,3 +64,14 @@ it("drops the text once the try it was typed for is kept or withheld, and at Sig
   keepUnsent(forms, queue, ana, typed, epoch);
   expect(takeUnsent(forms, queue, ana)).toBeNull();
 });
+
+it("keeps a newer form when an older one's try is saved late", () => {
+  const forms = createUnsentCaptures();
+  const queue = queueOf();
+  keepUnsent(forms, queue, ana, typed, forms.epoch);
+  expect(takeUnsent(forms, queue, ana)).toMatchObject({ note: "Paper bags" });
+  const newer = { ...typed, note: "Stall map", request: null };
+  keepUnsent(forms, queue, ana, newer, forms.epoch);
+  settleUnsent(forms, queue, ana, "r-1", true);
+  expect(takeUnsent(forms, queue, ana)).toEqual(newer);
+});
