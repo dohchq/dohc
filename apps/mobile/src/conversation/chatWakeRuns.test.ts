@@ -152,7 +152,7 @@ it("stops asking a server older than runs, whichever way that server answers", a
     },
   };
   beside.server.on("POST", "/sync/w1/ops/chatContext", context);
-  beside.wakes.want("w1", { kind: "stream", groupId: "g-1" }, new Set(["thread-1"]));
+  const leave = beside.wakes.want("w1", { kind: "stream", groupId: "g-1" }, new Set(["thread-1"]));
   await settle();
   await vi.waitFor(() => expect(beside.waits).toHaveLength(1));
   expect(beside.waits[0]!.query).toEqual({ since: "5", hold: "25000" });
@@ -163,6 +163,8 @@ it("stops asking a server older than runs, whichever way that server answers", a
   await beside.waits.at(-1)!.answer({ cursor: "5", threads: [] });
   expect(beside.waits.at(-1)!.query).toEqual({ since: "5", hold: "25000" });
   expect(beside.open()).toBe(1);
+  leave();
+  expect(beside.open(), "nobody wants a wait that server can't use").toBe(0);
 });
 
 it("forgets runs in the background and once no screen wants them, but not between two screens", async () => {

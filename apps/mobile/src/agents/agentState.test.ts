@@ -108,11 +108,14 @@ function world() {
   });
   const changes = vi.fn();
   states.subscribe(changes);
+  const end = states.start();
   const leave = states.want();
   return {
     states,
     changes,
     leave,
+    end,
+    listening: () => listeners.size,
     publish,
     says(...threads: string[]) {
       const state = agentState(states.facts(), threads.length ? threads : ["t-1"]);
@@ -240,6 +243,72 @@ it("remembers a run it could only hear of, and which one came last of two", () =
   expect(w.says(), "r-1's Notice came last, not its run").toBe("Didn't finish");
   w.notices(ended("r-3", NOW + 9), ended("r-2", NOW, { outcome: "failed" }));
   expect(w.says(), "a whole run while the phone was away").toBe("Replied");
+});
+
+it("goes by the run that was going last when agents overlap in a chat, whichever began first", () => {
+  const w = world();
+  const [nova, scout] = [run("r-nova"), run("r-scout", "t-2", "Scout")];
+  w.runs(nova);
+  w.runs(nova, scout);
+  w.notices(ended("r-scout", NOW, finished, { thread: "t-2" }));
+  expect(w.says("t-1", "t-2")).toBe("Nova is working");
+  // Nova's computer went to sleep: Scout's reply isn't how it ended.
+  w.runs();
+  expect(w.says("t-1", "t-2")).toBeNull();
+  expect(w.says("t-2")).toBe("Replied");
+  w.notices(
+    ended("r-nova", NOW + 9, { outcome: "failed" }),
+    ended("r-scout", NOW, finished, { thread: "t-2", readAtMs: NOW }),
+  );
+  expect(w.says("t-1", "t-2")).toBe("Didn't finish");
+});
+
+it("says only what holds for all of the runs it last heard of together", () => {
+  const w = world();
+  w.runs(run("run_a", "t-1"), run("run_f", "t-2", "Scout"));
+  w.runs();
+  w.notices(ended("run_f", NOW, finished, { thread: "t-2" }));
+  expect(w.says("t-1", "t-2"), "run_a's end is unsaid").toBeNull();
+  const failed = ended("run_a", NOW + 5, { outcome: "failed" });
+  w.notices(failed, ended("run_f", NOW, finished, { thread: "t-2" }));
+  expect(w.says("t-1", "t-2")).toBeNull();
+  w.notices(ended("run_a", NOW + 5), ended("run_f", NOW, finished, { thread: "t-2" }));
+  expect(w.says("t-1", "t-2")).toBe("Replied");
+});
+
+it("keeps a run nobody heard of as the last, through a late Notice of one heard before it", () => {
+  const w = world();
+  w.runs(run("r-a"));
+  w.runs(run("r-b"));
+  w.runs();
+  const b = ended("r-b", NOW, { outcome: "failed" });
+  expect((w.notices(b), w.says())).toBe("Didn't finish");
+  expect((w.notices(ended("r-c", NOW + 1), b), w.says())).toBe("Replied");
+  expect((w.notices(ended("r-a", NOW + 2), ended("r-c", NOW + 1), b), w.says())).toBe("Replied");
+  // The server let r-b's Notice go: it's still over.
+  w.notices(ended("r-c", NOW + 1));
+  expect(w.says()).toBe("Replied");
+});
+
+it("listens only once started, and lets go of old runs and answers", () => {
+  const w = world();
+  for (let n = 0; n < 1_200; n += 1) {
+    w.runs(run(`r-${n}`));
+    if (n % 2) w.notices(ended(`r-${n}`, NOW + n));
+    w.answer(`q-${n}`, "saved");
+    w.answer(`q-${n}`, null);
+    w.asks([]);
+  }
+  w.runs();
+  w.notices();
+  expect(w.states.remembered()).toMatchObject({ answered: 0 });
+  const { heard, over } = w.states.remembered();
+  expect(heard).toBeLessThanOrEqual(501);
+  expect(over).toBeLessThanOrEqual(heard);
+  w.leave();
+  expect(w.listening(), "only its outbox").toBe(1);
+  w.end();
+  expect(w.listening()).toBe(0);
 });
 
 it("never sets an ended run working again, whatever becomes of its Notice", () => {

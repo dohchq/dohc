@@ -387,7 +387,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
         : null,
     [signIn, data, wakes, questions, notices, outbox],
   );
-  useEffect(() => () => agents?.stop(), [agents]);
+  useEffect(() => agents?.start(), [agents]);
   // The list covers only the workspaces that show, so a change to them reads it again.
   const showing =
     workspaces.status === "ready"

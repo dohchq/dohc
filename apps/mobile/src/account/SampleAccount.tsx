@@ -1,5 +1,5 @@
 import { chatWords } from "@dohc/interface-words/notices";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { sampleCanvasOps } from "../canvas/sample";
@@ -119,6 +119,7 @@ const sampleStores = (
 
 export function SampleAccount({ children }: { children: ReactNode }) {
   const [stores] = useState(() => sampleStores());
+  useEffect(() => stores.agents?.start(), [stores]);
   const { bottom } = useSafeAreaInsets();
   return (
     <AccountContexts stores={stores} status={status}>

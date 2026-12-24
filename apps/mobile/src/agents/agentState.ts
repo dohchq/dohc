@@ -13,11 +13,11 @@ import type { Outbox } from "../server/outbox";
 // agent is idle: dohc can't see agents it didn't start, and an older computer or server reports none.
 //
 // One store per open workspace, over the stores that read each part. It keeps two kinds of proof for as long as it
-// lives, through leases, screens and the background: the order it first heard of each run in, and which runs a Notice
-// ended. A time can't order runs, since a computer that was away posts its Notice late. So once the phone has heard of
-// a run in a chat, the last one it heard of must be over before the chat says how anything ended. One that went without
-// a Notice, as when its computer went to sleep, leaves the chat saying nothing until its Notice or a later run comes.
-// Runs that all began and ended unheard go by when the server took their Notices, the only order there is.
+// lives, through leases, screens and the background: when it last heard of each run going, against the others, and
+// which runs a Notice ended. A time can't order runs, since a computer that was away posts its Notice late. So once the
+// phone has heard of runs in a chat, those it heard of last must all be over before the chat says how anything ended.
+// One that went without a Notice, as when its computer went to sleep, leaves the chat saying nothing until its Notice or
+// a later run comes. Runs that ended unheard go by when the server took their Notices, the only order there is.
 
 export interface AgentState {
   readonly kind: "working" | "needs-you" | "ended";
@@ -32,8 +32,6 @@ interface Ending {
   readonly atMs: number;
   /** Null once it's read, dismissed or old, or when its computer never said. */
   readonly text: string | null;
-  /** The place of its run among those heard of, or null for one that ran unheard. */
-  readonly order: number | null;
 }
 
 /** By thread, what is known of the open workspace's agents. */
@@ -43,30 +41,38 @@ export interface AgentFacts {
     readonly { readonly agentId: string; readonly name: string }[]
   >;
   readonly asking: ReadonlySet<string>;
-  /** Its newest agent-run Notice's end. */
-  readonly ended: ReadonlyMap<string, Ending>;
-  /** The last run heard of in it, with its end once its Notice came. */
-  readonly last: ReadonlyMap<string, { readonly order: number; readonly end: Ending | null }>;
+  /** The newest end of a run that came and went unheard. */
+  readonly unheard: ReadonlyMap<string, Ending>;
+  /** The runs heard of last in it, together, each with its end, or null while none is known. */
+  readonly last: ReadonlyMap<
+    string,
+    { readonly order: number; readonly ends: readonly (Ending | null)[] }
+  >;
 }
 
 export interface AgentStates {
   facts(): AgentFacts;
+  /** How much it keeps, for its tests. */
+  remembered(): { readonly heard: number; readonly over: number; readonly answered: number };
   /** Called only when the facts change. */
   subscribe(listener: () => void): () => void;
   /** Reads runs and open questions, and follows Notices, until the returned function runs. */
   want(): () => void;
-  stop(): void;
+  /** Follows this phone's answers, whether or not a screen wants the rest, until the returned function runs. */
+  start(): () => void;
 }
 
 /** How long a run's end is news. Its Notice stays in Notices. */
 export const ENDED_SHOWN_MS = 24 * 60 * 60 * 1000;
 /** How far the server's clock may run ahead of the phone's before an end's age means nothing. */
 const CLOCK_SKEW_MS = 5 * 60 * 1000;
+/** How many runs it remembers before it lets go of the ones a later run in their thread has replaced. */
+const HEARD_MAX = 500;
 
 export const NO_FACTS: AgentFacts = {
   working: new Map(),
   asking: new Set(),
-  ended: new Map(),
+  unheard: new Map(),
   last: new Map(),
 };
 
@@ -100,18 +106,24 @@ export function agentState(facts: AgentFacts, threadIds: readonly string[]): Age
 
 /** How the chat's last run ended, or null when nothing proves which that was. */
 function lastEnd(facts: AgentFacts, threadIds: readonly string[]): Ending | null {
-  let last: { readonly order: number; readonly end: Ending | null } | null = null;
-  let newest: Ending | null = null;
+  let order = 0;
+  let ends: (Ending | null)[] = [];
+  let unheard: Ending | null = null;
   for (const thread of threadIds) {
-    const heard = facts.last.get(thread);
-    if (heard && (!last || last.order < heard.order)) last = heard;
-    const end = facts.ended.get(thread);
-    if (end && (!newest || newest.atMs < end.atMs)) newest = end;
+    const last = facts.last.get(thread);
+    if (last && last.order >= order) {
+      ends = last.order > order ? [...last.ends] : [...ends, ...last.ends];
+      order = last.order;
+    }
+    const end = facts.unheard.get(thread);
+    if (end && (!unheard || unheard.atMs < end.atMs)) unheard = end;
   }
-  if (!last) return newest;
-  if (!last.end) return null;
-  // An earlier run's Notice can come after the last one's.
-  return newest && (newest.order === null || newest.order >= last.order) ? newest : last.end;
+  const known = ends.filter((end) => end !== null);
+  if (known.length < ends.length) return null;
+  const { atMs } = unheard ?? { atMs: -Infinity };
+  if (known.every((end) => end.atMs < atMs)) return unheard;
+  // Of runs last heard of together, nothing says which ended last, so only what holds for all of them is said.
+  return known.every((end) => end.text === known[0]!.text) ? known[0]! : null;
 }
 
 /** All a label says, for VoiceOver. */
@@ -131,10 +143,13 @@ export function createAgentStates(options: {
 }): AgentStates {
   const { workspaceId, scope, wakes, questions, notices, outbox } = options;
   const listeners = new Set<() => void>();
-  /** Each run heard of: its thread, and its place among them. */
-  const heard = new Map<string, { readonly thread: string; readonly order: number }>();
+  /** Each run heard of: its thread, and where the last time it was heard going falls among the others'. */
+  const heard = new Map<string, { readonly thread: string; order: number }>();
   /** The runs a Notice ended, which a later failed read doesn't undo. */
   const over = new Set<string>();
+  /** The runs heard going now, and the count of times that changed. */
+  let going = "";
+  let order = 0;
   /**
    * The questions this phone answered, by ID: null while an answer is on its way, then the number of the first list to
    * know of it. Until that one, a list may still name the question.
@@ -145,7 +160,6 @@ export function createAgentStates(options: {
   let facts = NO_FACTS;
   let key = "";
   let wants = 0;
-  let stopped = false;
   let release: (() => void)[] = [];
   let expiry: ReturnType<typeof setTimeout> | null = null;
 
@@ -197,47 +211,62 @@ export function createAgentStates(options: {
       if (at !== workspaceId || answers.has(messageId) || from === null) continue;
       if (from === undefined || list.asOf >= from) threads.add(threadId);
     }
+    // This list knows of them, and so does any after it.
+    for (const [messageId, from] of answered)
+      if (from !== null && list.asOf >= from && !answers.has(messageId)) answered.delete(messageId);
     return [...threads].sort();
   }
 
   function compute() {
-    if (wants === 0 || stopped) return;
+    if (wants === 0) return;
     if (expiry !== null) clearTimeout(expiry);
     expiry = null;
     const now = Date.now();
     const { current, agentRuns } = notices.state();
-    for (const run of wakes.runsHeard(workspaceId))
-      if (!heard.has(run.runId)) heard.set(run.runId, { thread: run.threadId, order: heard.size });
-
     const ends = new Map<string, Ending>();
-    const ended = new Map<string, Ending>();
-    if (current)
-      for (const notice of agentRuns) {
-        const { thread, run } = notice.target ?? {};
-        if (notice.workspaceId !== workspaceId || thread === undefined) continue;
-        const order = (run !== undefined ? heard.get(run)?.order : undefined) ?? null;
-        const end = { atMs: notice.createdAtMs, text: endOf(notice, now), order };
-        if (run !== undefined) {
-          over.add(run);
-          ends.set(run, end);
-        }
-        // Newest first.
-        if (!ended.has(thread)) ended.set(thread, end);
-      }
+    const unheard = new Map<string, Ending>();
+    const mine = current
+      ? agentRuns.filter((notice) => notice.workspaceId === workspaceId && notice.target?.thread)
+      : [];
+    for (const notice of mine) {
+      const run = notice.target?.run;
+      if (run === undefined) continue;
+      over.add(run);
+      ends.set(run, { atMs: notice.createdAtMs, text: endOf(notice, now) });
+    }
+
+    // Each run is as late as the last time it was heard going, so one that outlasts another comes after it.
+    const active = wakes.runsHeard(workspaceId).filter((run) => !over.has(run.runId));
+    const ids = JSON.stringify(active.map((run) => run.runId).sort());
+    if (ids !== going) order += 1;
+    going = ids;
+    for (const { runId, threadId } of active) heard.set(runId, { thread: threadId, order });
 
     const working = new Map<string, { agentId: string; name: string }[]>();
     for (const { runId, threadId, agentId, agentName } of wakes.runs(workspaceId))
       if (!over.has(runId))
         working.set(threadId, [...(working.get(threadId) ?? []), { agentId, name: agentName }]);
-    const last = new Map<string, { order: number; end: Ending | null }>();
-    // In the order heard, so a thread keeps its last.
-    for (const [runId, { thread, order }] of heard)
-      last.set(thread, { order, end: ends.get(runId) ?? null });
+    const last = new Map<string, { order: number; ends: (Ending | null)[] }>();
+    for (const [runId, run] of heard) {
+      // One whose Notice the server has since let go is over, and that end is no longer news.
+      const end = ends.get(runId) ?? (over.has(runId) ? { atMs: 0, text: null } : null);
+      const known = last.get(run.thread);
+      if (!known || known.order < run.order)
+        last.set(run.thread, { order: run.order, ends: [end] });
+      else if (known.order === run.order) known.ends.push(end);
+    }
+    // Newest first.
+    for (const notice of mine) {
+      const { thread, run } = notice.target!;
+      if ((run === undefined || !heard.has(run)) && !unheard.has(thread!))
+        unheard.set(thread!, { atMs: notice.createdAtMs, text: endOf(notice, now) });
+    }
+    if (current) forget(ends, last);
 
     // Until the server has said which runs go now, one that does could have an older end shown for it.
     const known = current && wakes.runsKnown(workspaceId);
     if (known) {
-      const left = [...ends.values(), ...ended.values()]
+      const left = [...ends.values(), ...unheard.values()]
         .filter((end) => end.text !== null)
         .map((end) => end.atMs + ENDED_SHOWN_MS - now);
       if (left.length > 0) expiry = setTimeout(compute, Math.min(...left));
@@ -245,13 +274,13 @@ export function createAgentStates(options: {
     const next: AgentFacts = {
       working,
       asking: new Set(asking()),
-      ended: known ? ended : new Map(),
+      unheard: known ? unheard : new Map(),
       last: known ? last : new Map(),
     };
     const said = JSON.stringify([
       [...next.working].sort(byKey),
       [...next.asking],
-      [...next.ended].sort(byKey),
+      [...next.unheard].sort(byKey),
       [...next.last].sort(byKey),
     ]);
     if (said === key) return;
@@ -260,20 +289,30 @@ export function createAgentStates(options: {
     for (const listener of listeners) listener();
   }
 
-  const unfollow = outbox.subscribe(() => {
-    followAnswers();
-    compute();
-  });
-  followAnswers();
+  /** Lets go of what can no longer change an answer, so a workspace left open for weeks keeps little. */
+  function forget(
+    ends: ReadonlyMap<string, Ending>,
+    last: ReadonlyMap<string, { readonly order: number }>,
+  ) {
+    for (const [runId, { thread, order: at }] of heard) {
+      const replaced = at < last.get(thread)!.order;
+      // Its Notice came and went, or so many followed that one so late has nothing to say.
+      if (replaced && ((over.has(runId) && !ends.has(runId)) || heard.size > HEARD_MAX))
+        heard.delete(runId);
+    }
+    const listed = new Set(wakes.runs(workspaceId).map((run) => run.runId));
+    for (const runId of over)
+      if (!ends.has(runId) && !heard.has(runId) && !listed.has(runId)) over.delete(runId);
+  }
 
   return {
     facts: () => facts,
+    remembered: () => ({ heard: heard.size, over: over.size, answered: answered.size }),
     subscribe(listener) {
       listeners.add(listener);
       return () => void listeners.delete(listener);
     },
     want() {
-      if (stopped) return () => undefined;
       wants += 1;
       if (wants === 1) {
         release = [
@@ -288,15 +327,16 @@ export function createAgentStates(options: {
         if (!wanted) return;
         wanted = false;
         wants -= 1;
-        if (wants > 0 || stopped) return;
-        leave();
+        if (wants === 0) leave();
       };
     },
-    stop() {
-      stopped = true;
-      unfollow();
-      leave();
-      listeners.clear();
+    start() {
+      followAnswers();
+      compute();
+      return outbox.subscribe(() => {
+        followAnswers();
+        compute();
+      });
     },
   };
 
