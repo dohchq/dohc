@@ -34,8 +34,8 @@ fn method_requires_initial_capture_ready(method: &str) -> bool {
         || method.starts_with("ydoc.ownerDelivery.")
         || method.starts_with("ydoc.ownerStop.")
         // The main bootstrap is idempotent. The active version and the list are
-        // metadata no version operation can change while the import fences them,
-        // and the app reads both before it shows a home.
+        // metadata the app reads before it shows a home. While the import fences
+        // every version operation, only Main can appear in them.
         || (method.starts_with("versions.")
             && !matches!(
                 method,

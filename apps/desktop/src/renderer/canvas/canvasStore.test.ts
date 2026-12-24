@@ -496,8 +496,11 @@ it("opens a home with only what the engine answers during its first import", asy
         ]
       : [],
   );
-  await loadHome(home);
-  for (const spy of spies) spy.mockRestore();
+  try {
+    await loadHome(home);
+  } finally {
+    for (const spy of spies) spy.mockRestore();
+  }
   expect([...asked].sort()).toEqual([
     "listChatChannels",
     "listWorkspaceFiles",

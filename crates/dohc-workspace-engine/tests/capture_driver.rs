@@ -406,8 +406,10 @@ async fn fresh_import_opens_early_fences_partial_reads_and_preserves_foreign_hea
         )
         .await
         .expect("the app names the open version before it shows a home that is importing");
-    assert_eq!(versions.result["versions"][0]["versionId"], json!("main"));
-    assert_eq!(versions.result["versions"][0]["name"], json!("Main"));
+    let listed = versions.result["versions"].as_array().unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["versionId"], json!("main"));
+    assert_eq!(listed[0]["name"], json!("Main"));
 
     for (id, method) in [
         (5, "history.page"),
