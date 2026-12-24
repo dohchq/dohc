@@ -730,9 +730,9 @@ describe("a change and the account it was made in", () => {
 
   it("still runs a change to a list on this computer after another account signed in", async () => {
     const f = home("ben");
-    expect(
-      await f.handler("window", { ...change, account: "ana", onlyHere: true }),
-    ).toMatchObject({ kind: "invoked" });
+    expect(await f.handler("window", { ...change, account: "ana", onlyHere: true })).toMatchObject({
+      kind: "invoked",
+    });
     expect(f.invoke).toHaveBeenCalledOnce();
   });
 });
