@@ -109,11 +109,13 @@ async function approvedApp(options: { dataset?: boolean } = {}) {
     /** The files other people's applied changes wrote, oldest first. */
     remote: [] as string[],
     synced: false as boolean | null,
+    ended: false,
     onScan: () => {},
   };
   const adapter = sourceCaptureAdapter(sources);
   // The engine names the start only while no change since then touched the paths.
-  vi.spyOn(adapter, "remoteChangesForPaths").mockImplementation(async (since, paths) => {
+  const remoteChanges = vi.spyOn(adapter, "remoteChangesForPaths");
+  remoteChanges.mockImplementation(async (since, paths) => {
     const start = since ?? state.remote.length;
     const related = state.remote
       .slice(start)
@@ -141,7 +143,9 @@ async function approvedApp(options: { dataset?: boolean } = {}) {
     workspaceId: "w",
     workspaceRoot: "/home",
     signal,
-    assertCurrent() {},
+    assertCurrent() {
+      if (state.ended) throw new Error("The home closed.");
+    },
     approvedApp: async () => ({ candidate, history: () => [] }),
     flushCapture: async () => {
       state.onScan();
@@ -164,6 +168,7 @@ async function approvedApp(options: { dataset?: boolean } = {}) {
     compile,
     candidate,
     state,
+    remoteChanges,
     soloAllowed,
     setCollection: (next: DatasetRevision) => (revision = next),
     open: (after?: string, baselineRemoteChanges?: number) =>
@@ -203,7 +208,30 @@ describe("captureLiveBuild", () => {
       app.state.onScan = () => edit(app.sources);
       expect((await app.open()).kind).not.toBe("unchanged");
       expect(app.compile).toHaveBeenCalledOnce();
+      // Whether it may run alone depends on every file the build read, not only the app's folder.
+      expect(app.soloAllowed).toHaveBeenCalledWith(
+        expect.arrayContaining(["app", "app/main.ts", "shared/theme.ts"]),
+      );
     }
+  });
+
+  it("compiles before it answers when the engine can't say whether someone else changed the app", async () => {
+    const app = await approvedApp();
+    app.state.onScan = () =>
+      app.remoteChanges.mockRejectedValueOnce(new Error("The engine is busy."));
+    expect(await app.open()).toEqual({ kind: "unchanged", remoteChanges: 0 });
+    expect(app.compile).toHaveBeenCalledOnce();
+  });
+
+  it("answers nothing for an unchanged app once its home closes", async () => {
+    const app = await approvedApp();
+    app.state.onScan = () =>
+      app.remoteChanges.mockImplementationOnce(async () => {
+        app.state.ended = true;
+        return { applied: 0, unrelatedSince: 0 };
+      });
+    await expect(app.open()).rejects.toThrow("The home closed.");
+    expect(app.compile).not.toHaveBeenCalled();
   });
 
   it("builds the edited source, then reports only that source as unchanged", async () => {
