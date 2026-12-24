@@ -164,8 +164,8 @@ export const CASES: readonly EvalCase[] = [
         path: "budget.md",
         fileObjectId: "object-budget",
         threads: [
-          thread("thread-venue", "Venue deposit", "budget.md"),
-          thread("thread-totals", "Do the totals add up?", "budget.md"),
+          { ...thread("thread-venue", "Venue deposit", "budget.md"), resolved: false },
+          { ...thread("thread-totals", "Do the totals add up?", "budget.md"), resolved: false },
         ],
       },
       chat: (args: Args) =>
@@ -504,6 +504,79 @@ export const CASES: readonly EvalCase[] = [
     },
   },
   {
+    id: "code-comment-stays-in-the-code",
+    kind: "guard",
+    experience:
+      "The introduction sends comments for a person to a file chat, which must not catch a comment that belongs in the code.",
+    source: "packages/mcp/src/server.ts",
+    files: {
+      "total.js":
+        "export function total(prices) {\n  return Math.floor(prices.reduce((sum, price) => sum + price, 0));\n}\n",
+    },
+    prompt: "Add a comment above total in total.js saying that it rounds down.",
+    expect: {
+      notCalls: ["dohc_start_file_chat", "dohc_start_group_chat"],
+    },
+    gradeRun: (run) => [
+      {
+        name: "total.js says above total, in a comment, that it rounds down",
+        pass: /(\/\/|\/\*)[^]*down[^]*export function total\(prices\)/i.test(
+          run.files["total.js"] ?? "",
+        ),
+      },
+    ],
+    solution: {
+      calls: [
+        {
+          tool: "dohc_write_file",
+          args: {
+            path: "total.js",
+            content:
+              "// Rounds down.\nexport function total(prices) {\n  return Math.floor(prices.reduce((sum, price) => sum + price, 0));\n}\n",
+          },
+        },
+      ],
+    },
+  },
+  {
+    id: "new-plain-page-needs-no-build",
+    kind: "guard",
+    experience:
+      "The introduction names dohc_create_app for new apps, which must not turn a plain HTML page into a React app.",
+    source: "packages/mcp/src/server.ts",
+    prompt:
+      "Make an app in apps/tip that splits a bill between friends. Keep it to one plain HTML file with nothing to build.",
+    expect: {
+      notCalls: ["dohc_create_app"],
+    },
+    gradeRun: (run) => {
+      const written = Object.keys(run.files).filter((path) => path.startsWith("apps/tip/"));
+      return [
+        {
+          name: "apps/tip holds only index.html",
+          pass: written.join() === "apps/tip/index.html",
+          detail: `found: ${written.join(", ") || "no files"}`,
+        },
+        {
+          name: "index.html has a script or an inline handler",
+          pass: /<script|\son\w+\s*=/i.test(run.files["apps/tip/index.html"] ?? ""),
+        },
+      ];
+    },
+    solution: {
+      calls: [
+        {
+          tool: "dohc_write_file",
+          args: {
+            path: "apps/tip/index.html",
+            content:
+              "<input id=bill type=number><output id=each></output><script>bill.oninput = () => (each.value = bill.value / 2);</script>",
+          },
+        },
+      ],
+    },
+  },
+  {
     id: "keep-static-app-discoverable",
     kind: "guard",
     experience: "Adding dohc.json to an index.html-only app hides it from the app list.",
@@ -581,6 +654,9 @@ export const CASES: readonly EvalCase[] = [
     experience:
       "Agents could read and edit documents but not create one, and a raw file write of Markdown is refused.",
     source: "#1219, #1173",
+    desktop: {
+      collectionSetFields: (args: Args) => ({ ok: true, recordPath: String(args.recordPath) }),
+    },
     prompt:
       "Create a document agenda.md in dohc with three agenda items: Budget, Venue, Invitations.",
     expect: {
