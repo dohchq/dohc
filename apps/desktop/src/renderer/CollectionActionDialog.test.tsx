@@ -67,4 +67,40 @@ describe("CollectionActionDialog", () => {
     expect(invoke.mock.calls[1]![0]).toEqual(invoke.mock.calls[0]![0]);
     expect(invoke.mock.calls[1]![1].aborted).toBe(false);
   });
+
+  const refusal = (own: object) =>
+    Object.assign(new Error("Not now"), { code: "operation_refused", ...own });
+  it("keeps the key of an action that may have run while dohc itself sends nothing", async () => {
+    const invoke = vi
+      .fn<CollectionActionDialogProps["invoke"]>()
+      .mockRejectedValueOnce(new Error("lost"))
+      .mockRejectedValueOnce(refusal({ nothingSent: true }))
+      .mockRejectedValueOnce(refusal({ nothingSent: true }))
+      .mockResolvedValue({ result: { winner: "Alice" } });
+    setup({ invoke });
+    fireEvent.click(screen.getByRole("button", { name: "Run action" }));
+    await screen.findByText("lost");
+    for (let turn = 0; turn < 2; turn++) {
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      await screen.findByText("Not now");
+      expect(screen.getByText("Action not confirmed")).toBeTruthy();
+      expect(screen.queryByText("The Collection refused this action.")).toBe(null);
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await screen.findByText("Action completed");
+    expect(new Set(invoke.mock.calls.map(([request]) => request.idempotencyKey)).size).toBe(1);
+  });
+  it.each([
+    ["the first try, which dohc never sent", [refusal({ nothingSent: true })]],
+    ["a retry the Collection refused", [new Error("lost"), refusal({})]],
+  ])("lets the person run it again after %s", async (_, answers) => {
+    const invoke = vi.fn<CollectionActionDialogProps["invoke"]>();
+    for (const answer of answers) invoke.mockRejectedValueOnce(answer);
+    setup({ invoke });
+    fireEvent.click(screen.getByRole("button", { name: "Run action" }));
+    if (answers.length > 1)
+      fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    await screen.findByText("Not now");
+    expect(screen.getByRole("button", { name: "Run action" })).toBeTruthy();
+  });
 });

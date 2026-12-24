@@ -476,7 +476,9 @@ function waitingWords(write: QueuedWrite, reason: string): string {
       : write.kind === "delete"
         ? `The deletion of ${recordOf(write)}`
         : `A change to ${recordOf(write)}`;
-  return `${subject} is ${reason.charAt(0).toLowerCase()}${reason.slice(1)}.`;
+  return reason.startsWith("Waiting ")
+    ? `${subject} is w${reason.slice(1)}.`
+    : `${subject} is waiting. ${reason}.`;
 }
 /** A new record's values on one line, for its copy. */
 const recordText = (values: Readonly<Record<string, Typed>>) =>
@@ -1734,7 +1736,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     setFormRefusal(reason);
     return true;
   }
-  /** dohc could not confirm a change. A panel that sent it closes, and the page lists the change, with the queue's own Try again and Discard. */
+  /** dohc could not confirm a change, or someone let go of it. A panel that sent it closes, and the page lists one the queue still has. */
   function unconfirmed(write: QueuedWrite): void {
     if (awaitingRef.current === write.id) closeEditor();
   }

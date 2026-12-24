@@ -428,6 +428,40 @@ describe("while A's session has run out", () => {
     await waitFor(() => expect(main.ran).toMatchObject([{ onlyHere: true }]));
   });
 
+  it("a new record let go of in another place closes the panel that sent it, so nothing more is typed there", async () => {
+    const { main, at } = await open("server", "A", { panel: true, places: 2 });
+    const enter = async (name: string) => {
+      await at(0).startPanel();
+      for (const [field, value] of [
+        ["Name", name],
+        ["Hidden", "x"],
+      ] as const) {
+        const input = await at(0).editField(field);
+        type(input, value);
+        key(input, "Enter");
+      }
+      at(0).press("Create record", at(0).panel());
+    };
+    const slow = deferred<void>();
+    main.gate = ({ operationId }) => (operationId === "create" ? slow.promise : undefined);
+    await enter("Lisbon");
+    await waitFor(() => expect(main.asked).toHaveLength(1));
+    await expire(main);
+    main.gate = undefined;
+    slow.resolve();
+    const waits = "The new record “Lisbon” is waiting. Sign in again to save this.";
+    await waitFor(() => expect(onScreen(screen.getByTestId("place 1"))).toContain(waits));
+    at(1).press("Discard");
+    await quiet();
+    const place = within(screen.getByTestId("place 0"));
+    expect(place.queryByRole("complementary")).toBe(null);
+    await main.become("A");
+    await quiet();
+    expect(onScreen()).not.toContain("Lisbon");
+    await enter("Porto");
+    await waitFor(() => expect(names(main)).toEqual(["Porto"]));
+  });
+
   it.each(["describe", "read"])(
     "a %s already out that answers with the signed-out copy changes nothing on screen",
     async (what) => {

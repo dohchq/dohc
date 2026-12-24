@@ -911,13 +911,14 @@ export class WriteQueue {
     this.remove(write);
     this.changed();
   }
-  /** Takes a change out with no word to the person: they let go of it, or another window did. */
+  /** Takes a change out with no word to the person: they let go of it, or another window did. A panel that waits for it closes. */
   private remove(write: QueuedWrite): void {
     const at = this.writes.indexOf(write);
     if (at >= 0) this.writes.splice(at, 1);
     settle(write.key);
     this.retire(write.id);
     this.reports()?.onSettled?.(this.identity(write));
+    for (const page of this.pages) page.host?.unconfirmed(write);
   }
   private nextOrder(): number {
     return (this.lastOrder = Math.max(Date.now() * 1000, this.lastOrder + 1));
@@ -1236,7 +1237,7 @@ export class WriteQueue {
             ((sends && !waits) || (this.flight?.handed === true && this.flight.write === write));
         if (safe && !settling) return [];
         // A list that never leaves this computer has no file for its changes, and a lost deletion there loses nothing.
-        if (write.kind === "delete" && !rules?.onServer && !rules?.allowOfflineQueue) return [];
+        if (write.kind === "delete" && !this.onServer) return [];
         const what =
           write.kind === "delete"
             ? `Deletion of ${recordOf(write)}`
@@ -1364,7 +1365,6 @@ export class WriteQueue {
       if (this.flight?.write === write) this.flight = null;
       this.forget(write);
       this.remove(write);
-      for (const page of this.pages) page.host?.unconfirmed(write);
     }
     this.changed();
     this.pump();

@@ -423,6 +423,23 @@ describe("a list on this computer", () => {
     expect(onNotice).not.toHaveBeenCalled();
   });
 
+  it.each(["B signs in", "A stays"])(
+    "says at quitting that a deletion waits once its list turns out to have moved, when %s",
+    async (then) => {
+      const a = windowOn(computer(), here);
+      a.queue.enqueue({ ...edit(""), kind: "delete", operationId: "delete", values: {} });
+      expect(tableChangesAtRisk()).toEqual([]);
+      if (then === "B signs in") await become("B");
+      a.sent[0]!.answer.reject(turnedAway("moved"));
+      await tick();
+      if (then === "B signs in") expect(parkedWork()).toHaveLength(1);
+      else
+        expect(tableChangesAtRisk()).toEqual([
+          expect.objectContaining({ label: expect.stringMatching(/^Deletion of /) }),
+        ]);
+    },
+  );
+
   it("stops at once when it turns out to have moved, and goes on for its account", async () => {
     const a = windowOn(computer(), here);
     a.queue.enqueue(create("Lisbon"));

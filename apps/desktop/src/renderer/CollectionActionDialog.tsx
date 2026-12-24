@@ -61,6 +61,7 @@ function ScopedAction(props: CollectionActionDialogProps) {
   async function execute(request: TransactionalInvoke): Promise<void> {
     if (!alive.current || locked.current || (uncertain.current && uncertain.current !== request))
       return;
+    const again = uncertain.current === request;
     locked.current = true;
     uncertain.current = request;
     setPending(request);
@@ -90,7 +91,9 @@ function ScopedAction(props: CollectionActionDialogProps) {
         cause !== null &&
         typeof cause === "object" &&
         "code" in cause &&
-        cause.code === "operation_refused";
+        cause.code === "operation_refused" &&
+        // dohc sent nothing this time, but an earlier try may have run. Only the same request can tell.
+        !(again && "nothingSent" in cause && cause.nothingSent === true);
       if (refused) {
         uncertain.current = null;
         setPending(null);
