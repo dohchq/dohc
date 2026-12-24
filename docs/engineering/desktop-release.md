@@ -723,7 +723,7 @@ The journeys are in [`packaged-sync.spec.ts`](../../apps/desktop/e2e/release-syn
 
 On Windows, Linux, and macOS, with fictional accounts, two copies of the app and Chrome:
 
-1. A home that the newest stable release made and synced opens in the new package. It still syncs without another sign-in. Its second computer then disconnects. An edit on the first still reaches Chrome, and nothing travels to or from the second. The previous release is the newest stable one that has a package for that system.
+1. A home that the newest stable release made and synced opens in the new package. It still syncs without another sign-in. Its second computer then disconnects. The server refuses every credential that computer held, an edit on the first still reaches Chrome, and nothing travels to or from the second. The previous release is the newest stable one that has a package for that system.
 2. A home with notes, files, a canvas, and 4 lists with a row each signs in and turns on sync. Both computers then have every file, list, row, and widget position from before the sign-in. Edits to a page travel both ways, and a row added on the second computer reaches the first.
 3. The server becomes unreachable. Both computers keep working. After it returns, both have every earlier and offline edit once. The file they changed differently shows both versions as a conflict, and the version chosen there is on both.
 4. The home opens in Chrome, and an edit made there reaches both computers.
@@ -732,8 +732,6 @@ On Windows, Linux, and macOS, with fictional accounts, two copies of the app and
 `Packaged sync report` jobs run the same with 22 lists on Windows and Linux. A failure there adds a warning to the run and does not stop `Publish`.
 Many lists start many requests at once, and the server can refuse some of them. The app then sometimes switches sync off. Until that is fixed, 22 lists would stop good releases.
 After the fix, and nine passes in a row, make 22 the required number and remove the report.
-
-Disconnect makes a computer forget its credential, then asks the server to end it. Step 1 checks only that files stop. `disconnect-ends-sign-in.spec.ts` checks the server's side in the cloud checks, and step 5 checks a removed device here.
 
 The server is the services' production build, run with Node on the runner, with Postgres and an HTTPS front on a `.test` name.
 It runs on GitHub's own runners, which accept no connections from outside, and no tunnel or public address leads to it.
@@ -752,6 +750,7 @@ The job fails unless all of these are true:
 
 A new Rust or `webpki-roots` version that changes how the key is stored fails the job. It never skips the check.
 Fix [`test-ca.mjs`](../../tools/release-sync/test-ca.mjs) then.
+[`prepare.mts`](../../tools/release-sync/prepare.mts) also talks to the previous release's engine, with this commit's client and a fixed `protocolVersion` of 2. A later protocol change can fail the job there with nothing wrong in the product. Fix `prepare.mts` then.
 
 These are all the places where the test changes trust. The app needs no change for any of them:
 
