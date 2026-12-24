@@ -150,6 +150,7 @@ export function AlertTaps() {
             onPress: () => setAttempt((count) => count + 1),
           },
         }}
+        keyboardHeight={keyboardHeight}
         onClose={() => setUnread(false)}
       />
     );
