@@ -9,6 +9,8 @@ export const DATASET_MAX_TABLES = 64;
 export const DATASET_MAX_FIELDS = 128;
 export const DATASET_MAX_OPERATIONS = 128;
 export const APP_DATASET_MAX_BINDINGS = 16;
+/** The server's code when a Collection can't open because storage is full. Its message says whose, and who can fix it. */
+export const DATASET_STORAGE_FULL = "dataset_storage_full";
 
 export { parseDatasetPath } from "@dohc/workspace-contracts/dataset-path";
 import { parseDatasetPath } from "@dohc/workspace-contracts/dataset-path";
