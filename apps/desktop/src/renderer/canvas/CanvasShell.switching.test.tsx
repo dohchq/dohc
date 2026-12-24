@@ -118,6 +118,17 @@ async function openHome({ missing = false, emptyFair = false } = {}) {
       if (broken) Object.assign(broken, { kind: null, open: null });
       return { links };
     },
+    listSites: async () => ({
+      sites: [
+        {
+          root: "Library/Apps/till",
+          title: "Till",
+          authority: { kind: "workspace" },
+          sourceFiles: ["Library/Apps/till/index.html"],
+        },
+      ],
+    }),
+    makeWorkReference: async () => link("till"),
     listLargeFiles: async () => ({ paths: [] }),
     listCanvasThreads: async () => [],
     readT3CodeConnection: async () => ({ available: false }),
@@ -326,6 +337,23 @@ it("never opens a second canvas with a file hidden after its own read failed on 
   home.change(null, { paths: [".dohc/visibility.toml"], pathSetChanged: false });
   home.open("Copy");
   expect(home.headings()).not.toContain("Shop.txt");
+});
+
+it("keeps an app opened from the Library when its own read then fails", async () => {
+  const home = await openHome();
+  await home.ready();
+  const release = home.hold();
+  home.breakOne("till");
+  home.open("Shop");
+  fireEvent.click(screen.getByRole("button", { name: "Add" }));
+  fireEvent.click(
+    await vi.waitFor(() => screen.getByRole("button", { name: /^Open Till, app/u }), 20_000),
+  );
+  await home.pass(100);
+  const app = screen.getByTestId("app-view-checking");
+  release();
+  await home.pass(100);
+  expect(screen.queryByTestId("app-view-checking")).toBe(app);
 });
 
 it("never opens a canvas with an answer from before a file moved", async () => {
