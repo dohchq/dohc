@@ -7,6 +7,9 @@ import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import type { WorkspaceSession } from "../workspace/workspaceSession";
 
 const NONE: readonly StatusNotice[] = [];
+// The reviews whose toast someone closed or opened. Switching workspaces
+// starts the hook again, and must not bring those toasts back.
+let everSeen: ReadonlySet<string> = new Set();
 
 /**
  * The merges of private copies that wait for an answer, as rows in Notices.
@@ -33,12 +36,11 @@ export function usePrivateCopyReviews(input: {
     });
   }, [ready, workspaceId, retry]);
 
-  const [seen, setSeen] = useState<ReadonlySet<string>>(new Set());
-  const see = useCallback(
-    (reviewId: string) =>
-      setSeen((current) => (current.has(reviewId) ? current : new Set(current).add(reviewId))),
-    [],
-  );
+  const [seen, setSeen] = useState(everSeen);
+  const see = useCallback((reviewId: string) => {
+    if (!everSeen.has(reviewId)) everSeen = new Set(everSeen).add(reviewId);
+    setSeen(everSeen);
+  }, []);
   const reviews = value?.reviews;
   const notices = useMemo(
     () =>

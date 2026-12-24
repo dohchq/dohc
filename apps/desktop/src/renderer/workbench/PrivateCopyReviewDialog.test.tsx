@@ -93,12 +93,14 @@ it("counts and leaves out the files it can't list", async () => {
 });
 
 it("says why a merge failed, and closes when the question ends elsewhere", async () => {
-  const reason = "plan.md changed after you approved the merge. Merge again to review it.";
-  bridgeMock.settlePrivateCopyReview.mockResolvedValue({ ok: false, code: "changed", reason });
+  const reason = "6 files changed after dohc asked about Night train.";
+  bridgeMock.settlePrivateCopyReview.mockResolvedValue({
+    ...{ ok: false, code: "changed", reason, paths: ["a", "b", "c", "d", "e", "f"] },
+  });
   const user = userEvent.setup();
   const view = render(dialog());
   await user.click(await screen.findByRole("button", { name: "Merge 4 files" }));
-  expect((await screen.findByRole("alert")).textContent).toBe(reason);
+  expect((await screen.findByRole("alert")).textContent).toBe(`${reason}abcdeand more`);
   view.rerender(dialog(false));
   expect(onClose).not.toHaveBeenCalled();
   await user.click(screen.getByRole("button", { name: "Close" }));

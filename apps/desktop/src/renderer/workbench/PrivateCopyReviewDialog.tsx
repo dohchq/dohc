@@ -18,6 +18,7 @@ type Review = ReadPrivateCopyReviewResult;
 type ReviewFile = Review["files"][number] & { index: number };
 
 const DIFF_LINES = 800;
+const PROBLEM_PATHS = 5;
 const CHANGES = {
   added: "Added",
   edited: "Edited",
@@ -181,7 +182,7 @@ export function PrivateCopyReviewDialog(props: {
   // The files to leave in the copy, by what they merge together with.
   const [left, setLeft] = useState<ReadonlySet<number>>(new Set());
   const [settling, setSettling] = useState<"merge" | "decline" | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<{ text: string; paths?: string[] } | null>(null);
   const [answered, setAnswered] = useState(false);
   const live = useRequestSequence();
 
@@ -230,10 +231,10 @@ export function PrivateCopyReviewDialog(props: {
         );
       if (result.ok || decision === "decline") return onClose();
       setAnswered(true);
-      setProblem(result.reason);
+      setProblem({ text: result.reason, paths: result.paths });
     } catch (error) {
       if (!live.isCurrent(token)) return;
-      setProblem(ipcErrorMessage(error, "dohc could not record your answer."));
+      setProblem({ text: ipcErrorMessage(error, "dohc could not record your answer.") });
     }
     setSettling(null);
   };
@@ -242,7 +243,7 @@ export function PrivateCopyReviewDialog(props: {
     bridge()
       .showPrivateCopyFolder({ workspaceId, reviewId })
       .catch((error: unknown) =>
-        setProblem(ipcErrorMessage(error, "dohc could not show the copy’s folder.")),
+        setProblem({ text: ipcErrorMessage(error, "dohc could not show the copy’s folder.") }),
       );
 
   const disabled = settling !== null || over;
@@ -347,12 +348,24 @@ export function PrivateCopyReviewDialog(props: {
               ) : null}
             </>
           ) : null}
-          {problem !== null ? (
-            <p role="alert" className="m-0 text-xs leading-5 text-danger">
-              {problem}
-            </p>
-          ) : null}
         </div>
+
+        {problem !== null ? (
+          <div
+            role="alert"
+            className="border-t border-line px-4 py-2 text-xs leading-5 text-danger [overflow-wrap:anywhere]"
+          >
+            {plain(problem.text)}
+            {problem.paths?.length ? (
+              <ul className="m-0 list-none pl-3">
+                {problem.paths.slice(0, PROBLEM_PATHS).map((path) => (
+                  <li key={path}>{plain(path)}</li>
+                ))}
+                {problem.paths.length > PROBLEM_PATHS ? <li>and more</li> : null}
+              </ul>
+            ) : null}
+          </div>
+        ) : null}
 
         <footer className="flex justify-end gap-2 border-t border-line px-4 py-3">
           {over && settling === null ? (

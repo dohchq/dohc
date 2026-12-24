@@ -3363,7 +3363,8 @@ const privateCopyReviews = createPrivateCopyReviews({
       );
     const window = workspaceWindows.answering().find(shows);
     if (window) {
-      // Someone may be typing in another window or app, so it only asks to be seen.
+      // Someone may be typing somewhere else, so an open window only asks to
+      // be seen. A new one comes to the front, where no key press can approve.
       if (!window.isFocused()) window.flashFrame(true);
       return;
     }

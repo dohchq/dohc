@@ -43,6 +43,7 @@ import {
   settleConflict,
   startBase,
   staysBehind,
+  stepsTogether,
   workIn,
   type ApprovedFiles,
   type CopyConflict,
@@ -128,7 +129,7 @@ export interface PrivateCopiesDependencies {
     work: (engine: VersionedLiveAdapter, folder: LocalStateWorkspace) => Promise<T>,
   ): Promise<T>;
   /** Where a person answers. Nothing on the command line can. */
-  reviews: Pick<PrivateCopyReviews, "ask" | "isWaiting">;
+  reviews: Pick<PrivateCopyReviews, "ask" | "isWaiting" | "remind">;
   person(): Promise<MomentWriteAuthor>;
   trashItem(path: string): Promise<void>;
   now(): number;
@@ -352,13 +353,25 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
           `The workspace moved to ${workspace.rootPath} after dohc asked about ${row.name}, so nothing was merged. Merge again to review it.`,
         );
       const now = await beside(row, (folder) => changesIn(copy, folder));
-      const current = new Set(now.steps.map((step) => JSON.stringify(step)));
-      const changed = chosen.filter((step) => !current.has(JSON.stringify(step)));
-      if (changed.length > 0)
+      const key = (step: CopyStep) => JSON.stringify(step);
+      const picked = new Set(chosen.map(key));
+      const current = new Set(now.steps.map(key));
+      // Work since then may need one of these files to merge with another.
+      const together = stepsTogether(now.steps);
+      const groups = new Set(together.filter((_, index) => picked.has(key(now.steps[index]!))));
+      const changed = new Set(
+        [
+          ...chosen.filter((step) => !current.has(key(step))),
+          ...now.steps.filter(
+            (step, index) => groups.has(together[index]!) && !picked.has(key(step)),
+          ),
+        ].map(({ path }) => path),
+      );
+      if (changed.size > 0)
         throw refuse(
           "changed",
-          `${counted(changed.length)} changed after dohc asked about ${row.name}, so nothing was merged. Merge again to review what changed.`,
-          changed.map(({ path }) => path).sort(),
+          `${counted(changed.size)} changed after dohc asked about ${row.name}, so nothing was merged. Merge again to review what changed.`,
+          [...changed].sort(),
         );
       await patch(row.id, { merging: true });
       try {
@@ -631,8 +644,11 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
     ): Promise<PrivateCopyMergeResult> {
       const asked = await inCopy(input, caller, (row) =>
         inFolder(row, async (copy) => {
-          if (dependencies.reviews.isWaiting(row.id))
-            throw refuse("busy", `dohc is already asking about ${row.name}. Answer it there.`);
+          if (dependencies.reviews.remind(row.id))
+            throw refuse(
+              "busy",
+              `dohc is already asking about ${row.name}. A person answers in ${workspaceOf(row)}, under Notices.`,
+            );
           const { conflicts } = await update(row, copy);
           if (conflicts.length > 0)
             throw refuse(

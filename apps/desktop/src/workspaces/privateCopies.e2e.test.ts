@@ -346,6 +346,13 @@ it.skipIf(engine.missing)("merges only the files a person keeps", async () => {
     };
     expect(await copy.merge()).toMatchObject({ ok: false, code: "changed" });
     w.world.rootPath = w.real.root;
+    // The delete they approve now has to merge with a file they never saw.
+    w.world.answer = async (review) => {
+      await copy.put({ "c.txt/new.txt": "new\n" });
+      return answer(review);
+    };
+    expect(await copy.merge()).toMatchObject({ code: "changed", paths: ["c.txt/new.txt"] });
+    await copy.put({ "c.txt/new.txt": null });
     // Work on a file they leave out can go on meanwhile.
     w.world.answer = async (review) => {
       await copy.put({ "b.txt": "b3\n" });

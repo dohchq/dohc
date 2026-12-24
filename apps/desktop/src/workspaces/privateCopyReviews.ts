@@ -1,7 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, readFile, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { pathCollisionKey } from "@dohc/workspace-contracts/path-floor";
 import type {
   PrivateCopyChange,
   PrivateCopyMergeResult,
@@ -13,7 +12,7 @@ import {
   type ReadPrivateCopyReviewResult,
   type SettlePrivateCopyReviewPayload,
 } from "../ipc/privateCopyReviewOperations";
-import type { CopyStep, FileContent } from "./privateCopyFiles";
+import { stepsTogether, type CopyStep, type FileContent } from "./privateCopyFiles";
 import { WORKSPACE_TEXT_EDITOR_MAX_BYTES } from "./workspaceTextLimits";
 
 // Merges of private copies that wait for a person. A window that shows the
@@ -56,42 +55,12 @@ export const changeOf = (step: CopyStep): PrivateCopyChange => ({
     step.before.sha256 !== step.after.sha256 && { edited: true as const }),
 });
 
+const CLOSED = "dohc closed before anyone answered, so nothing was merged.";
 const declined = (reason: string): PrivateCopyMergeResult => ({
   ok: false,
   code: "declined",
   reason,
 });
-
-// A step that frees a name goes with the one that takes it, or that needs a
-// folder there. Merging only one of them would always fail.
-function stepsTogether(steps: readonly CopyStep[]): number[] {
-  const first = steps.map((_, index) => index);
-  const root = (index: number): number =>
-    first[index] === index ? index : (first[index] = root(first[index]!));
-  const join = (a: number, b: number) => {
-    const [low, high] = [root(a), root(b)].sort((x, y) => x - y);
-    first[high!] = low!;
-  };
-  const named = new Map<string, number>();
-  const names = steps.map((step) =>
-    [step.path, ...(step.change === "moved" ? [step.from] : [])].map(pathCollisionKey),
-  );
-  names.forEach((keys, index) => {
-    for (const key of keys) {
-      const other = named.get(key);
-      if (other === undefined) named.set(key, index);
-      else join(other, index);
-    }
-  });
-  names.forEach((keys, index) => {
-    for (const key of keys)
-      for (let at = key.lastIndexOf("/"); at > 0; at = key.lastIndexOf("/", at - 1)) {
-        const above = named.get(key.slice(0, at));
-        if (above !== undefined) join(above, index);
-      }
-  });
-  return steps.map((_, index) => root(index));
-}
 
 // What a person can read of one side, or why they can't.
 async function sideOf(
@@ -118,6 +87,7 @@ export type PrivateCopyReviews = ReturnType<typeof createPrivateCopyReviews>;
 
 export function createPrivateCopyReviews(dependencies: PrivateCopyReviewsDependencies) {
   const waiting = new Map<string, Review>();
+  let closed = false;
 
   function find(workspaceId: string, reviewId: string): Review {
     const review = waiting.get(reviewId);
@@ -130,6 +100,17 @@ export function createPrivateCopyReviews(dependencies: PrivateCopyReviewsDepende
     review.answer.resolve(answer);
     dependencies.changed(review.workspace.workspaceId);
     return answer;
+  }
+  function show(review: Review): void {
+    const { workspaceId, name } = review.workspace;
+    dependencies.show(workspaceId).catch(() => {
+      if (!waiting.has(review.id) || review.settling) return;
+      end(review, {
+        ok: false,
+        code: "failed",
+        reason: `dohc could not open a window to ask. Open ${name} in dohc, then merge again.`,
+      });
+    });
   }
   function endUnanswered(reason: string, workspaceId?: string): void {
     for (const review of waiting.values())
@@ -144,8 +125,16 @@ export function createPrivateCopyReviews(dependencies: PrivateCopyReviewsDepende
     isWaiting: (copyId: string): boolean =>
       [...waiting.values()].some(({ copy }) => copy.id === copyId),
 
+    /** Shows a copy's question again. False when it has none. */
+    remind(copyId: string): boolean {
+      const review = [...waiting.values()].find(({ copy }) => copy.id === copyId);
+      if (review && !review.settling) show(review);
+      return review !== undefined;
+    },
+
     /** Asks a person, who can take their time. The answer comes after the merge. */
     ask(merge: WaitingMerge): Promise<PrivateCopyMergeResult> {
+      if (closed) return Promise.resolve(declined(CLOSED));
       const review: Review = {
         ...merge,
         id: randomUUID(),
@@ -154,22 +143,15 @@ export function createPrivateCopyReviews(dependencies: PrivateCopyReviewsDepende
         answer: Promise.withResolvers(),
       };
       waiting.set(review.id, review);
-      const { workspaceId, name } = merge.workspace;
-      dependencies.changed(workspaceId);
-      dependencies.show(workspaceId).catch(() => {
-        if (!waiting.has(review.id) || review.settling) return;
-        end(review, {
-          ok: false,
-          code: "failed",
-          reason: `dohc could not open a window to ask. Open ${name} in dohc, then merge again.`,
-        });
-      });
+      dependencies.changed(merge.workspace.workspaceId);
+      show(review);
       return review.answer.promise;
     },
 
+    /** The ones a person can still answer. */
     list: (workspaceId: string): ListPrivateCopyReviewsResult => ({
       reviews: [...waiting.values()]
-        .filter(({ workspace }) => workspace.workspaceId === workspaceId)
+        .filter(({ workspace, settling }) => workspace.workspaceId === workspaceId && !settling)
         .map(({ id, copy, steps, askedAtMs }) => ({
           reviewId: id,
           name: copy.name,
@@ -269,6 +251,7 @@ export function createPrivateCopyReviews(dependencies: PrivateCopyReviewsDepende
         code: "failed",
         reason: `The merge failed: ${error instanceof Error ? error.message : String(error)}`,
       }));
+      dependencies.changed(workspaceId);
       return end(review, await review.settling);
     },
 
@@ -279,9 +262,13 @@ export function createPrivateCopyReviews(dependencies: PrivateCopyReviewsDepende
         workspaceId,
       ),
 
-    /** Before dohc quits. Resolves once the merges people approved are written. */
+    /**
+     * Before dohc quits. Resolves once the merges people approved are written.
+     * dohc quits without one that takes too long, and merging again finishes it.
+     */
     async close(): Promise<void> {
-      endUnanswered("dohc closed before anyone answered, so nothing was merged.");
+      closed = true;
+      endUnanswered(CLOSED);
       await Promise.all(
         [...waiting.values()].flatMap(({ settling }) => (settling ? [settling] : [])),
       );

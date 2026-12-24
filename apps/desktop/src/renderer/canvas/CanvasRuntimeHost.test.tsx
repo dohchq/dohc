@@ -683,6 +683,13 @@ describe("CanvasRuntimeHost", () => {
     reviews = reviews.slice(0, 1);
     await act(async () => changed({ workspaceId: WORKSPACE.workspaceId }));
     await waitFor(() => expect(screen.queryByTestId("private-copy-review")).toBeNull());
+
+    // Coming back to the workspace shows its row, not the toast again.
+    cleanup();
+    renderHost(vi.fn(), {});
+    fireEvent.click(await screen.findByRole("button", { name: /Notices/u }));
+    await screen.findByTestId(`notice-private-copy-${reviews[0]!.reviewId}`);
+    expect(screen.queryByTestId("private-copy-toast")).toBeNull();
   });
 
   it("renders WorkspaceFolderMissingCover at z-20, isolates inert canvas, closes desk sheets, and keeps open-workspace working", async () => {

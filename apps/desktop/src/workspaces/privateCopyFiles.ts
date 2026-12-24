@@ -87,6 +87,52 @@ const after = (step: CopyStep) => (step.change === "deleted" ? undefined : step.
 const same = (a: FileContent | undefined, b: FileContent | undefined) =>
   a === b || (a !== undefined && b !== undefined && a.kind === b.kind && a.sha256 === b.sha256);
 const content = ({ kind, sha256 }: FileContent): FileContent => ({ kind, sha256 });
+const EMPTY = createHash("sha256").digest("hex");
+
+/**
+ * For each step, the first of the steps it can only merge together with. One
+ * that frees a name goes with the one that takes it, or that needs a folder
+ * there: merging only one of them would always fail. One that removes a file's
+ * content goes with the one that puts it somewhere else, so it's never lost.
+ */
+export function stepsTogether(steps: readonly CopyStep[]): number[] {
+  const first = steps.map((_, index) => index);
+  const root = (index: number): number =>
+    first[index] === index ? index : (first[index] = root(first[index]!));
+  const join = (a: number, b: number) => {
+    const [low, high] = [root(a), root(b)].sort((x, y) => x - y);
+    first[high!] = low!;
+  };
+  const named = new Map<string, number>();
+  const names = steps.map((step) =>
+    [step.path, ...(step.change === "moved" ? [step.from] : [])].map(pathCollisionKey),
+  );
+  names.forEach((keys, index) => {
+    for (const key of keys) {
+      const other = named.get(key);
+      if (other === undefined) named.set(key, index);
+      else join(other, index);
+    }
+  });
+  names.forEach((keys, index) => {
+    for (const key of keys)
+      for (let at = key.lastIndexOf("/"); at > 0; at = key.lastIndexOf("/", at - 1)) {
+        const above = named.get(key.slice(0, at));
+        if (above !== undefined) join(above, index);
+      }
+  });
+  const gained = Map.groupBy(steps.keys(), (index) => {
+    const step = steps[index]!;
+    return same(before(step), after(step)) ? undefined : after(step)?.sha256;
+  });
+  steps.forEach((step, index) => {
+    const lost = same(before(step), after(step)) ? undefined : before(step)?.sha256;
+    // An empty file has nothing to lose.
+    if (lost !== undefined && lost !== EMPTY)
+      for (const other of gained.get(lost) ?? []) join(other, index);
+  });
+  return steps.map((_, index) => root(index));
+}
 
 interface ListedFile {
   path: string;
@@ -538,11 +584,11 @@ export async function settleConflict(
   return "settled";
 }
 
-/** The workspace no longer matches what the person approved. Nothing was written. */
+/** The workspace no longer has the files dohc asked about. Nothing was written. */
 export class ApprovedFilesChangedError extends Error {
   override name = "ApprovedFilesChangedError";
   constructor(readonly paths: string[]) {
-    super("The workspace changed after you approved the merge, so nothing was merged.");
+    super("The workspace changed after dohc asked, so nothing was merged.");
   }
 }
 

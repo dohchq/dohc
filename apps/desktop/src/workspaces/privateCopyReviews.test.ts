@@ -51,19 +51,20 @@ async function asked(show = async (): Promise<void> => {}, more: CopyStep[] = []
     ...{ notApproved: [], notApprovedTotal: 0, notMerged: [] },
   }));
   const reviews = createPrivateCopyReviews({ changed: () => {}, show, now: () => 1 });
-  const answer = reviews.ask({
+  const question: WaitingMerge = {
     copy: { id: "copy", name: "work", rootPath: copyRoot },
     workspace: { workspaceId: "trip", name: "Trip", rootPath: workspaceRoot },
-    steps,
-    notMerged: [".env"],
-    merge,
-  });
+    ...{ steps, notMerged: [".env"], merge },
+  };
+  const answer = reviews.ask(question);
   const reviewId = reviews.list("trip").reviews[0]!.reviewId;
-  return { reviews, reviewId, answer, merge, steps, copyRoot };
+  return { reviews, reviewId, question, answer, merge, steps, copyRoot };
 }
 
 it("shows each file as the merge would write it, and writes only what a person keeps", async () => {
-  const { reviews, reviewId, answer, merge, steps, copyRoot } = await asked();
+  const { reviews, reviewId, answer, merge, steps, copyRoot } = await asked(undefined, [
+    { path: "seats.md", change: "deleted", before: picture },
+  ]);
   // Another workspace's window can't see it.
   expect(reviews.list("other")).toEqual({ reviews: [] });
   await expect(reviews.read("other", reviewId)).rejects.toThrow("isn't waiting");
@@ -77,6 +78,8 @@ it("shows each file as the merge would write it, and writes only what a person k
     ["app/index.ts", 0, undefined],
     // Only the pages directly in the Collection's folder are its records.
     ["Trip/Guests/notes/seats.md", 4, undefined],
+    // Its content went there, so merging only the delete would lose it.
+    ["seats.md", 4, undefined],
   ]);
   const read = (file: number) => reviews.readFile("trip", reviewId, file);
   expect(await read(1)).toEqual({
@@ -91,7 +94,7 @@ it("shows each file as the merge would write it, and writes only what a person k
   await reviews.settle({
     ...{ workspaceId: "trip", reviewId, decision: "merge", leaveOut: [3] },
   });
-  expect(merge).toHaveBeenCalledWith([steps[1], steps[2], steps[4]]);
+  expect(merge).toHaveBeenCalledWith([steps[1], steps[2], steps[4], steps[5]]);
   expect(await answer).toMatchObject({ ok: true });
   expect(reviews.isWaiting("copy")).toBe(false);
 });
@@ -108,6 +111,8 @@ it("answers whoever asked when no window can, or when dohc closes", async () => 
     reason: expect.stringContaining("dohc closed"),
   });
   expect(open.merge).not.toHaveBeenCalled();
+  // An agent can still ask while dohc closes.
+  expect(await open.reviews.ask(open.question)).toMatchObject({ code: "declined" });
   const removed = await asked();
   removed.reviews.forget("other");
   expect(removed.reviews.isWaiting("copy")).toBe(true);
@@ -120,9 +125,12 @@ it("finishes a merge a person approved before dohc closes", async () => {
   const written = Promise.withResolvers<never>();
   merge.mockReturnValue(written.promise);
   const settled = reviews.settle({ workspaceId: "trip", reviewId, decision: "merge" });
+  // Nobody can answer it twice, and its copy stays busy.
+  expect(reviews.list("trip")).toEqual({ reviews: [] });
+  expect(reviews.remind("copy")).toBe(true);
   let closed = false;
   const closing = reviews.close().then(() => (closed = true));
-  await Promise.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
   expect(closed).toBe(false);
   written.reject(new Error("The disk is full."));
   await closing;
