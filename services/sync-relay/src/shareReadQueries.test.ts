@@ -30,7 +30,10 @@ function page(
     | "movedLayout"
     | "largeFiles"
   > = {
-    largeFiles: { present: false, holds: () => false } as unknown as SyncRelayStorage["largeFiles"],
+    largeFiles: {
+      holds: () => false,
+      asApplied: <Row>(row: Row) => row,
+    } as unknown as SyncRelayStorage["largeFiles"],
     movedLayout: () => false,
     readShareTx: (read) => read(),
     hasRefusedSettlement: () => false,
@@ -174,7 +177,7 @@ it("serves only relay-admitted settlement authors, keeps owner bytes, and advanc
     },
   ];
   const storage = {
-    largeFiles: { present: false, holds: () => false },
+    largeFiles: { holds: () => false, asApplied: <Row>(row: Row) => row },
     isCurrentFileState: () => true,
     movedLayout: () => false,
     readShareTx: <T>(read: () => T) => read(),
@@ -263,7 +266,7 @@ it("converts admitted automation to the ordinary moment format only for authenti
     settlementAdmission: { status: "accepted", settlementId: "automation" },
   };
   const storage = {
-    largeFiles: { present: false, holds: () => false },
+    largeFiles: { holds: () => false, asApplied: <Row>(row: Row) => row },
     movedLayout: () => false,
     readShareTx: <T>(read: () => T) => read(),
     fetchLogPage: () => ({ rows: [row], nextCursor: 1, hasMore: false }),

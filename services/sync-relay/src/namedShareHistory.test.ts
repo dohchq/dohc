@@ -11,6 +11,7 @@ import {
   logOp,
   moment,
   putBlob,
+  replayNamedShare,
   request,
   resetOpSeq,
   seedDependentGrant,
@@ -89,22 +90,6 @@ async function blobStatus(
   return { status: response.status, text: await response.text() };
 }
 
-// The recipient's file replay (`replay_share_view_op` in
-// crates/dohc-engine-sync/src/relay.rs): a write or rename places its after
-// content at its after path, a rename also removes its before path, and a
-// delete removes its path. Applied in order to a path→content-hash map.
-function replay(files: Map<string, string>, ops: readonly ServedOp[]): Map<string, string> {
-  for (const { opKind, payload } of ops) {
-    if (opKind !== "moment.append") continue;
-    const afterPath = (payload.payloadAfterPath ?? payload.path) as string;
-    if (payload.operation === "delete") files.delete(payload.path as string);
-    if (payload.operation === "rename") files.delete(payload.payloadBeforePath as string);
-    if (payload.operation === "write" || payload.operation === "rename")
-      files.set(afterPath, payload.payloadAfterBlobSha256 as string);
-  }
-  return files;
-}
-
 describe("named recipient History by access level", () => {
   for (const access of ["view"] as const) {
     it(`gives a ${access} recipient current files only, through the log and the blob door`, async () => {
@@ -118,13 +103,13 @@ describe("named recipient History by access level", () => {
       const first = await readLog(h, "reader", shareId);
       const served = JSON.stringify(first.body);
       for (const body of REPLACED) expect(served).not.toContain(sha256(body));
-      expect([...replay(new Map(), first.ops)]).toEqual(
+      expect([...replayNamedShare(new Map(), first.ops)]).toEqual(
         expect.arrayContaining([
           ["docs/plan.md", sha256("second draft")],
           ["docs/moved.md", sha256("moved body")],
         ]),
       );
-      expect(replay(new Map(), first.ops).size).toBe(2);
+      expect(replayNamedShare(new Map(), first.ops).size).toBe(2);
       for (const body of REPLACED) {
         const blob = await blobStatus(h, "reader", shareId, body);
         expect(blob.status).toBe(404);
@@ -152,14 +137,14 @@ describe("named recipient History by access level", () => {
       ]);
       const later = await readLog(h, "reader", shareId, first.nextCursor);
       expect(JSON.stringify(later.body)).not.toContain(sha256("second draft"));
-      expect(replay(replay(new Map(), first.ops), later.ops)).toEqual(
+      expect(replayNamedShare(replayNamedShare(new Map(), first.ops), later.ops)).toEqual(
         new Map([
           ["docs/plan.md", sha256("third draft")],
           ["docs/renamed.md", sha256("moved body")],
         ]),
       );
       // A recipient that never read the first page reaches the same files.
-      expect(replay(new Map(), (await readLog(h, "reader", shareId)).ops)).toEqual(
+      expect(replayNamedShare(new Map(), (await readLog(h, "reader", shareId)).ops)).toEqual(
         new Map([
           ["docs/plan.md", sha256("third draft")],
           ["docs/renamed.md", sha256("moved body")],
@@ -335,7 +320,7 @@ describe("a file moved across the edge of a named share", () => {
     async (access) => {
       const { h, shareId } = await sharedDocs(access);
       const first = await readLog(h, "reader", shareId);
-      const copy = replay(new Map(), first.ops);
+      const copy = replayNamedShare(new Map(), first.ops);
       expect([...copy.keys()].sort()).toEqual(["docs/b.md", "docs/c.md"]);
 
       await appendLog(h, GRANTER, WORKSPACE, [
@@ -348,7 +333,7 @@ describe("a file moved across the edge of a named share", () => {
         ["docs/c.md", sha256("staying")],
       ]);
       expect(moved.ops.map((op) => op.payload.operation)).toEqual(["write", "delete"]);
-      expect(replay(copy, moved.ops)).toEqual(expected);
+      expect(replayNamedShare(copy, moved.ops)).toEqual(expected);
       expect(await blobStatus(h, "reader", shareId, "arriving")).toEqual({
         status: 200,
         text: "arriving",
@@ -356,7 +341,7 @@ describe("a file moved across the edge of a named share", () => {
 
       // A copy opened after the move reaches the same files.
       const whole = await readLog(h, "reader", shareId);
-      expect(replay(new Map(), whole.ops)).toEqual(expected);
+      expect(replayNamedShare(new Map(), whole.ops)).toEqual(expected);
       for (const { body } of [moved, whole]) expect(JSON.stringify(body)).not.toContain("private");
 
       // Later changes to the file that arrived follow it. The other's don't.
@@ -375,7 +360,7 @@ describe("a file moved across the edge of a named share", () => {
         }),
       ]);
       const later = await readLog(h, "reader", shareId, moved.nextCursor);
-      expect(replay(copy, later.ops).get("docs/a.md")).toBe(sha256("arrived, edited"));
+      expect(replayNamedShare(copy, later.ops).get("docs/a.md")).toBe(sha256("arrived, edited"));
       expect(JSON.stringify(later.body)).not.toContain(sha256("left, edited"));
       expect((await blobStatus(h, "reader", shareId, "left, edited")).status).toBe(404);
       expect((await blobStatus(h, "reader", shareId, "arriving")).status).toBe(404);
@@ -391,7 +376,7 @@ describe("a file moved across the edge of a named share", () => {
         rename("private/a.md", "docs/a.md", "object-a", "arriving", "changed as it moved"),
       ]);
       const { ops, body } = await readLog(h, "reader", shareId);
-      expect(replay(new Map(), ops).get("docs/a.md")).toBe(sha256("changed as it moved"));
+      expect(replayNamedShare(new Map(), ops).get("docs/a.md")).toBe(sha256("changed as it moved"));
       expect(JSON.stringify(body)).not.toContain(sha256("arriving"));
       expect((await blobStatus(h, "reader", shareId, "changed as it moved")).status).toBe(200);
       expect((await blobStatus(h, "reader", shareId, "arriving")).status).toBe(404);
@@ -407,7 +392,7 @@ describe("a file moved across the edge of a named share", () => {
         rename("docs/b.md", "private/b.md", "object-b", "leaving", "changed as it left"),
       ]);
       const { ops, body } = await readLog(h, "reader", shareId);
-      expect(replay(new Map(), ops).has("docs/b.md")).toBe(false);
+      expect(replayNamedShare(new Map(), ops).has("docs/b.md")).toBe(false);
       expect(JSON.stringify(body)).not.toContain(sha256("changed as it left"));
       expect((await blobStatus(h, "reader", shareId, "changed as it left")).status).toBe(404);
     },
@@ -418,7 +403,7 @@ describe("a file moved across the edge of a named share", () => {
     async (access) => {
       const { h, shareId } = await sharedDocs(access);
       const first = await readLog(h, "reader", shareId);
-      const copy = replay(new Map(), first.ops);
+      const copy = replayNamedShare(new Map(), first.ops);
       await putBlob(h, GRANTER, WORKSPACE, "leaving, edited");
       await appendLog(h, GRANTER, WORKSPACE, [
         moment("docs/b.md", "leaving, edited", {
@@ -437,9 +422,9 @@ describe("a file moved across the edge of a named share", () => {
         ["docs/c.md", sha256("staying")],
       ]);
       const next = await readLog(h, "reader", shareId, first.nextCursor);
-      expect(replay(copy, next.ops)).toEqual(expected);
+      expect(replayNamedShare(copy, next.ops)).toEqual(expected);
       const whole = await readLog(h, "reader", shareId);
-      expect(replay(new Map(), whole.ops)).toEqual(expected);
+      expect(replayNamedShare(new Map(), whole.ops)).toEqual(expected);
       expect(JSON.stringify(whole.body)).not.toContain(sha256("arriving"));
       expect((await blobStatus(h, "reader", shareId, "arriving")).status).toBe(404);
       expect((await blobStatus(h, "reader", shareId, "leaving, edited")).status).toBe(200);
@@ -459,7 +444,7 @@ describe("a file moved across the edge of a named share", () => {
         rename("docs/c.md", "docs/b.md", "object-c", "staying"),
       ]);
       const { ops, body } = await readLog(h, "reader", shareId);
-      expect(replay(new Map(), ops)).toEqual(
+      expect(replayNamedShare(new Map(), ops)).toEqual(
         new Map([
           ["docs/kept.md", sha256("arriving")],
           ["docs/back.md", sha256("leaving")],
@@ -525,7 +510,7 @@ describe("a file moved across the edge of a named share", () => {
       moment("docs/a.md", "staying", { objectId: "object-later" }),
     ]);
     const { ops, body } = await readLog(h, "reader", shareId);
-    expect(replay(new Map(), ops).get("docs/a.md")).toBe(sha256("staying"));
+    expect(replayNamedShare(new Map(), ops).get("docs/a.md")).toBe(sha256("staying"));
     expect(JSON.stringify(body)).not.toContain(sha256("arriving"));
     expect((await blobStatus(h, "reader", shareId, "arriving")).status).toBe(404);
   });
@@ -540,7 +525,7 @@ describe("a file moved across the edge of a named share", () => {
       rename(layout, "docs/backup.json", "object-layout", raw),
     ]);
     const { ops, body } = await readLog(h, "reader", shareId);
-    expect(replay(new Map(), ops).has("docs/backup.json")).toBe(true);
+    expect(replayNamedShare(new Map(), ops).has("docs/backup.json")).toBe(true);
     expect(JSON.stringify(body)).not.toContain(sha256(raw));
     expect((await blobStatus(h, "reader", shareId, raw)).status).toBe(404);
   });

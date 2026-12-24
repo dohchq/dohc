@@ -820,3 +820,22 @@ export function keyEnvelopeHistory(
       })),
   );
 }
+
+// A named recipient's file replay (`replay_share_view_op` in
+// crates/dohc-engine-sync/src/relay.rs): a write or rename places its after
+// content at its after path, a rename also removes its before path, and a
+// delete removes its path. Applied in order to a path→content-hash map.
+export function replayNamedShare(
+  files: Map<string, string>,
+  ops: readonly { opKind: string; payload: Record<string, unknown> }[],
+): Map<string, string> {
+  for (const { opKind, payload } of ops) {
+    if (opKind !== "moment.append") continue;
+    const afterPath = (payload.payloadAfterPath ?? payload.path) as string;
+    if (payload.operation === "delete") files.delete(payload.path as string);
+    if (payload.operation === "rename") files.delete(payload.payloadBeforePath as string);
+    if (payload.operation === "write" || payload.operation === "rename")
+      files.set(afterPath, payload.payloadAfterBlobSha256 as string);
+  }
+  return files;
+}
