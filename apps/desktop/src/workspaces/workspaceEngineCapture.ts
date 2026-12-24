@@ -7461,7 +7461,7 @@ export function createWorkspaceEngineCapture(
                   ).moments[0];
                   if (
                     latest?.objectId !== current.objectId ||
-                    latest.path !== path ||
+                    latest.path !== current.path ||
                     latest.operation !== "write" ||
                     latest.metadata.correlationId !== operationId
                   )

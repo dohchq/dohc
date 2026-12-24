@@ -89,6 +89,7 @@ fn reconcile_settles_deferred_and_raced_paths_without_degrading() {
         retained_unread: Vec::new(),
         unconfirmed_removed: Vec::new(),
         respelled_retires: Default::default(),
+        respelled_folders: Vec::new(),
         moves: Default::default(),
         removed_sha256: Default::default(),
         file_identities: Default::default(),

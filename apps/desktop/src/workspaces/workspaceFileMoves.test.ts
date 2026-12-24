@@ -301,6 +301,45 @@ describe("agent moves and deletes", () => {
   });
 });
 
+describe("a person's folder rename that changes only its case", () => {
+  it("records each file at its new name and keeps its identity", async () => {
+    const f = await fixture();
+    await write(f.rootPath, "docs/a.md", "a");
+    await write(f.rootPath, "docs/sub/b.txt", "b");
+    const seen = await f.start();
+    const before = await f.reference("docs/a.md");
+
+    expect(await f.moveByHand("docs", "Docs")).toMatchObject({ path: "Docs" });
+    await f.settle();
+
+    expect(await f.added(seen)).toEqual([
+      { operation: "rename", path: "Docs/a.md", agentId: undefined },
+      { operation: "rename", path: "Docs/sub/b.txt", agentId: undefined },
+    ]);
+    expect(await f.reference("Docs/a.md")).toEqual(before);
+    expect(await readdir(f.rootPath)).toContain("Docs");
+    await f.engine().stop();
+  });
+
+  it("puts the folder's name back when History refuses a file", async () => {
+    const f = await fixture({
+      beforeRequest: refusedFor(VERSIONED_METHOD.textRename, "docs/b.txt"),
+    });
+    await write(f.rootPath, "docs/a.txt", "a");
+    await write(f.rootPath, "docs/b.txt", "b");
+    await f.start();
+    const before = await f.reference("docs/a.txt");
+
+    await expect(f.moveByHand("docs", "Docs")).rejects.toThrow();
+    await f.settle();
+
+    expect(await f.reference("docs/a.txt")).toEqual(before);
+    expect(await readdir(f.rootPath)).toContain("docs");
+    expect(await readFile(join(f.rootPath, "docs/b.txt"), "utf8")).toBe("b");
+    await f.engine().stop();
+  });
+});
+
 describe("a folder with a live page", () => {
   const refusal = [
     `dohc cannot move "notes" while a page in it has live editing on`,

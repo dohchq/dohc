@@ -267,6 +267,8 @@ export function useChatThreadView(input: {
   onThreadRead?: () => void;
   // A question this view showed open, now answered.
   onResolved?: (decision: ChatDecisionRecord) => void;
+  // An answer sent from here, as it shows.
+  onAnswered?: (messageId: string) => void;
 }): ChatThreadView {
   const { workspaceId, onError, scope } = input;
   const open = scope !== null;
@@ -284,6 +286,7 @@ export function useChatThreadView(input: {
     onError,
     onThreadRead: input.onThreadRead,
     onResolved: input.onResolved,
+    onAnswered: input.onAnswered,
   };
   const latest = useRef(callbacks);
   latest.current = callbacks;
@@ -698,6 +701,7 @@ export function useChatThreadView(input: {
           { message: result.message, decisions: result.decision ? [result.decision] : [] },
           result.resolved ?? [],
         );
+        latest.current.onAnswered?.(result.message.id);
       }
       const chosen = new Map(send.resolves?.map((each) => [each.messageId, each.chosenOption]));
       const stillOpen = (result.resolveFailures ?? []).map(({ messageId }) => {

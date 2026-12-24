@@ -1,3 +1,4 @@
+import { NOT_UTF8_IMPORT, utf8Text } from "@dohc/workspace-contracts/file-text";
 import type { ShareViewFiles } from "./shareViewFiles";
 import type { ShareViewFilesWorkspaceRecord } from "./shareViewFilesTarget";
 import { createOwnedWorkspaceFileReader } from "./ownedWorkspaceFileReader";
@@ -16,9 +17,11 @@ export async function importOwnedWorkspaceDatabase(input: {
     workspace: input.workspace,
     files: input.files,
   }).readAsset(input.sourcePath);
+  const body = utf8Text(source.bytes);
+  if (body === null) throw new Error(NOT_UTF8_IMPORT);
   return importToDatabase(
     input.workspace.rootPath,
-    { path: source.path, body: source.bytes.toString("utf8") },
+    { path: source.path, body },
     input.databasePath,
     input.tableName,
     { signal: input.signal },

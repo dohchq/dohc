@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ComponentProps } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { deferred } from "../../testing/deferred";
 import { bridgeMock, channel, message, thread } from "./chatBridgeMock.testHarness";
 import { RoomLane } from "./ChatLane.testHarness";
@@ -60,6 +60,35 @@ function send(body: string) {
   const composer = screen.getByTestId("chats-lane-composer");
   fireEvent.change(composer, { target: { value: body } });
   fireEvent.keyDown(composer, { key: "Enter" });
+}
+/** The text of each message that settled, in order, however briefly it did. */
+function watchSettles(container: HTMLElement) {
+  const settled: (string | null)[] = [];
+  const note = (row: Element) =>
+    settled.push(row.querySelector("[data-testid$=message-body]")?.textContent ?? null);
+  new MutationObserver((changes) => {
+    for (const { target, oldValue, addedNodes } of changes) {
+      // A sent message can arrive already settling.
+      for (const added of addedNodes)
+        if (added instanceof Element)
+          for (const row of [added, ...added.querySelectorAll(".dohc-settle")])
+            if (row.classList.contains("dohc-settle")) note(row);
+      if (
+        oldValue !== null &&
+        target instanceof Element &&
+        target.classList.contains("dohc-settle") &&
+        !oldValue.includes("dohc-settle")
+      )
+        note(target);
+    }
+  }).observe(container, {
+    subtree: true,
+    childList: true,
+    attributes: true,
+    attributeFilter: ["class"],
+    attributeOldValue: true,
+  });
+  return settled;
 }
 beforeEach(() => {
   onError.mockReset();
@@ -156,6 +185,30 @@ describe("ChatLane", () => {
       }),
     );
     expect(screen.queryByTestId("chats-lane-pending")).toBeNull();
+  });
+
+  it("settles a message once it is sent, and not one from someone else or one that failed", async () => {
+    const { container } = render(lane());
+    await screen.findByText("Old message");
+    const settled = watchSettles(container);
+    bridgeMock.getChatThreadRevision.mockResolvedValue({ revision: 1 });
+    bridgeMock.listChatMessages.mockResolvedValue({
+      messages: [message({ body: "Old message" }), message({ id: "remote", body: "From Bo" })],
+    });
+    await act(async () => activity({ workspaceId: "workspace-a" }));
+    await screen.findByText("From Bo");
+    expect(settled).toEqual([]);
+    bridgeMock.sendChatMessage.mockRejectedValueOnce(new Error("Offline"));
+    send("Lost");
+    await waitFor(() => expect(bridgeMock.sendChatMessage).toHaveBeenCalledOnce());
+    await act(async () => undefined);
+    expect(settled).toEqual([]);
+    bridgeMock.sendChatMessage.mockImplementationOnce(async ({ messageId }) => ({
+      message: message({ id: messageId!, body: "On my way" }),
+    }));
+    send("On my way");
+    await waitFor(() => expect(settled).toEqual(["On my way"]));
+    await waitFor(() => expect(container.querySelector(".dohc-settle")).toBeNull());
   });
 
   it("does not let an older activity snapshot erase a completed send", async () => {
@@ -408,11 +461,19 @@ describe("ChatLane", () => {
       resolvedByMessageId: "answer",
     };
     bridgeMock.listChatThreadDecisions.mockResolvedValue({ decisions: [decision] });
-    bridgeMock.sendChatMessage.mockResolvedValue({
-      message: message({ id: "answer", body: "Monday" }),
-      resolveFailures: [
-        { messageId: "message-1", failure: "Error: Your server session changed. Try again." },
-      ],
+    const answered = message({
+      id: "answer",
+      body: "Monday",
+      createdAtMs: message().createdAtMs + 1,
+    });
+    bridgeMock.sendChatMessage.mockImplementation(async () => {
+      bridgeMock.listChatMessages.mockResolvedValue({ messages: [message(), answered] });
+      return {
+        message: answered,
+        resolveFailures: [
+          { messageId: "message-1", failure: "Error: Your server session changed. Try again." },
+        ],
+      };
     });
     const refusal = new Error("Your server session changed. Try again.");
     bridgeMock.resolveChatDecision
@@ -423,14 +484,16 @@ describe("ChatLane", () => {
         return { resolved };
       });
     const notices = () => onError.mock.calls.filter(([said]) => said === words);
-    render(lane());
+    const { container } = render(lane());
     const sendButton = (await screen.findByTestId("chats-lane-poll-send")) as HTMLButtonElement;
+    const settled = watchSettles(container);
     expect(sendButton.disabled).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "Monday" }));
     expect(bridgeMock.sendChatMessage).not.toHaveBeenCalled();
     expect(sendButton.disabled).toBe(false);
     fireEvent.click(sendButton);
     await waitFor(() => expect(notices()).toHaveLength(1));
+    await waitFor(() => expect(settled).toEqual(["Monday"]));
     expect(notices()[0]?.[1]).toBe("Error: Your server session changed. Try again.");
     expect(notices()[0]?.[2], "Try again on the choice's toast").toEqual(expect.any(Function));
     expect(screen.queryByTestId("chats-lane-decision-resolved")).toBeNull();
@@ -802,6 +865,88 @@ describe("ChatLane", () => {
     bridgeMock.chatDispatchStateForThread.mockResolvedValue(idle);
     await act(async () => activity({ workspaceId: "workspace-a" }));
     await waitFor(() => expect(screen.getByTestId("chats-run-exit-code").textContent).toBe("0"));
+  });
+
+  it.each([
+    { name: "settles the last message of a run that finished here", exitCode: 0, seen: true },
+    { name: "leaves a failed run's message still", exitCode: 1, seen: true },
+    { name: "leaves a run that ended before the Room opened still", exitCode: 0, seen: false },
+    { name: "leaves a run that ends while the window is away still", exitCode: 0, away: true },
+  ])("$name", async ({ exitCode, seen = true, away = false }) => {
+    const settles = seen && exitCode === 0 && !away;
+    bridgeMock.listChatMessages.mockResolvedValue({
+      messages: [
+        message({ id: "ask", body: "Plan the trip" }),
+        message({ id: "step", body: "Looking", authorKind: "agent" }),
+        message({
+          id: "reply",
+          body: "Here is a plan",
+          authorKind: "agent",
+          createdAtMs: message().createdAtMs + 1,
+        }),
+      ],
+    });
+    const run = {
+      runId: "run-1",
+      threadId: "thread-1",
+      triggerMessageId: "ask",
+      command: "nova reply",
+      startedAtMs: 1_000,
+    };
+    const ended = { ...run, endedAtMs: 2_000, exitCode };
+    bridgeMock.chatRunRecordsForThread.mockResolvedValue({
+      runs: seen ? { step: run, reply: run } : { step: ended, reply: ended },
+    });
+    bridgeMock.chatDispatchStateForThread.mockResolvedValue(seen ? working : idle);
+    const { container } = render(lane("room-chat", "workspace-a"));
+    await screen.findByText("Here is a plan");
+    const settled = watchSettles(container);
+    expect(container.querySelector(".dohc-settle")).toBeNull();
+    if (away) {
+      const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+      onTestFinished(() => hidden.mockRestore());
+    }
+    bridgeMock.chatRunRecordsForThread.mockResolvedValue({ runs: { step: ended, reply: ended } });
+    bridgeMock.chatDispatchStateForThread.mockResolvedValue(idle);
+    bridgeMock.getChatThreadRevision.mockResolvedValue({ revision: 1 });
+    await act(async () => activity({ workspaceId: "workspace-a" }));
+    await waitFor(() => expect(settled).toEqual(settles ? ["Here is a plan"] : []));
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 300)));
+    expect(settled).toHaveLength(settles ? 1 : 0);
+    expect(container.querySelector(".dohc-settle")).toBeNull();
+  });
+
+  it("settles a message once when its thread is open beside it, even if the thread closes and opens again at once", async () => {
+    bridgeMock.listChatMessages.mockResolvedValue({
+      messages: [message({ id: "reply", body: "Here is a plan", authorKind: "agent" })],
+    });
+    const run = {
+      runId: "run-1",
+      threadId: "thread-1",
+      triggerMessageId: "ask",
+      command: "nova reply",
+      startedAtMs: 1_000,
+    };
+    bridgeMock.chatRunRecordsForThread.mockResolvedValue({ runs: { reply: run } });
+    bridgeMock.chatDispatchStateForThread.mockResolvedValue(working);
+    const { container } = render(lane("room-chat", "workspace-a"));
+    await screen.findByText("Here is a plan");
+    fireEvent.click(screen.getByTestId("chats-lane-reply-in-thread"));
+    await waitFor(() => expect(screen.getAllByText("Here is a plan")).toHaveLength(2));
+    const settled = watchSettles(container);
+    bridgeMock.chatRunRecordsForThread.mockResolvedValue({
+      runs: { reply: { ...run, endedAtMs: 2_000, exitCode: 0 } },
+    });
+    bridgeMock.chatDispatchStateForThread.mockResolvedValue(idle);
+    bridgeMock.getChatThreadRevision.mockResolvedValue({ revision: 1 });
+    await act(async () => activity({ workspaceId: "workspace-a" }));
+    await waitFor(() => expect(settled).toEqual(["Here is a plan"]));
+    fireEvent.click(screen.getByRole("button", { name: "Close thread" }));
+    await waitFor(() => expect(screen.getAllByText("Here is a plan")).toHaveLength(1));
+    fireEvent.click(screen.getByTestId("chats-lane-reply-in-thread"));
+    await waitFor(() => expect(screen.getAllByText("Here is a plan")).toHaveLength(2));
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 300)));
+    expect(settled).toHaveLength(1);
   });
 
   it("offers Undo run in Run details once the run ends, for the run and agent the reply came from", async () => {

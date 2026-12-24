@@ -207,6 +207,7 @@ No setting limits how much one account stores, so the disk check warns the opera
 Every hour, `drive.mjs disk-watch` pings the disk check while the volume is less than 70% full.
 When the volume is 70% full or more, or is not mounted, it reports a failure, and Healthchecks.io alerts the operator at once.
 Missing pings show a watch that stopped.
+If the volume does fill, syncing stops until there is room, and `sync-relay` then restarts by itself. See [When the relay stops syncing after a failed write](../how-to/self-host.md#when-the-relay-stops-syncing-after-a-failed-write).
 
 ### App certificate
 

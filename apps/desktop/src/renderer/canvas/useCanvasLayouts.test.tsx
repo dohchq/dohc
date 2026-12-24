@@ -398,7 +398,7 @@ it("reports a canvas unreadable at launch once, again on Try again, and takes it
   await waitFor(() => expect(report).toHaveBeenCalledTimes(1));
   const [message, , retry, identity] = report.mock.calls[0]!;
   expect(message).toBe(
-    `Couldn’t read the canvas in ${canvasFolder(id)}. Check the layout file and its Room, then try again.`,
+    `Couldn’t read the canvas in ${canvasFolder(id)}. It may need a newer dohc. If dohc is up to date, check the layout file and its Room, then try again.`,
   );
   expect(identity).toBe("canvas-unreadable:" + id);
   act(() => result.current.refreshLayouts());

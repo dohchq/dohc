@@ -401,6 +401,17 @@ table {
   animation: dohc-landed var(--dohc-duration-move) var(--dohc-ease-settle) backwards;
 }
 
+/* A message that was just sent, or that ends an agent's run, settles into place. */
+@keyframes dohc-settle {
+  from {
+    transform: translateY(6px);
+  }
+}
+
+.dohc-settle {
+  animation: dohc-settle var(--dohc-duration-move) var(--dohc-ease-settle) backwards;
+}
+
 @keyframes dohc-arrive {
   from {
     opacity: 0;

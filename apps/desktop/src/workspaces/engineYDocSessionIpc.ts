@@ -2006,16 +2006,19 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
    * document, and an editor that opens meanwhile waits for the change.
    */
   async withLiveEditingChange<T>(
-    authorityId: symbol,
+    workspace: EngineYDocWorkspace,
     path: string,
     change: () => Promise<T>,
   ): Promise<T> {
+    // An editor has the disk's name for the file's folder, which can differ
+    // from History's.
+    const held = (await this.#resolveDocumentPath(workspace, path, "read")) ?? path;
     try {
-      return await this.#fileMutationPort.withDocumentUnowned(authorityId, path, change);
+      return await this.#fileMutationPort.withDocumentUnowned(workspace.attachmentId, held, change);
     } catch (error) {
       if (!(error instanceof LiveDocumentOwnedError)) throw error;
       throw new Error(
-        `${path} is open in an editor in dohc, where someone may be typing. dohc won't change its live editing while it's open. Ask the person using dohc to close it, then try again.`,
+        `${held} is open in an editor in dohc, where someone may be typing. dohc won't change its live editing while it's open. Ask the person using dohc to close it, then try again.`,
         { cause: error },
       );
     }

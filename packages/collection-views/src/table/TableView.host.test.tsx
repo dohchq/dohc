@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { CollectionRecord } from "@dohc/workspace-contracts";
 import {
   TableView,
@@ -411,5 +411,73 @@ describe("what the host allows and has not confirmed", () => {
     fireEvent.click(cell(0, 1));
     press("Enter");
     expect(editor()).toBeNull();
+  });
+
+  it("lands a box once when the save of a tick made here is confirmed, and at no other time", () => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    const { store, set } = statusStore({ "rec-b:done": { state: "pending", value: true } });
+    const { grid, cell, press } = setup({ cellStatuses: store });
+    const box = (row: number) => within(cell(row, 2)).getByRole("checkbox");
+    const landed = () => grid.querySelectorAll(".dohc-landed").length;
+    const pending = (value: boolean): TableCellStatus => ({ state: "pending", value });
+    // A save nobody made here, such as one still out when the table opened.
+    set({});
+    expect(landed()).toBe(0);
+
+    fireEvent.click(box(0));
+    set({ "rec-a:done": pending(true) });
+    expect(landed()).toBe(0);
+    set({});
+    expect(box(0).classList.contains("dohc-landed")).toBe(true);
+    expect(landed()).toBe(1);
+    vi.advanceTimersByTime(300);
+    expect(landed()).toBe(0);
+
+    // The same cell saving again, for an edit that was not a tick.
+    set({ "rec-a:done": pending(true) });
+    set({});
+    expect(landed()).toBe(0);
+
+    fireEvent.click(cell(1, 2));
+    press(" ");
+    set({ "rec-b:done": pending(true) });
+    set({});
+    expect(box(1).classList.contains("dohc-landed")).toBe(true);
+    vi.advanceTimersByTime(300);
+    expect(landed()).toBe(0);
+
+    // A tick undone before the table read it back, and one that waited offline and was discarded.
+    fireEvent.click(box(0));
+    set({ "rec-a:done": pending(true) });
+    set({ "rec-a:done": pending(false) });
+    set({});
+    fireEvent.click(box(0));
+    set({ "rec-a:done": { state: "waiting", value: true, reason: "Offline" } });
+    set({});
+    set({ "rec-a:done": pending(true) });
+    set({});
+    expect(landed()).toBe(0);
+
+    // A tick that failed, even once a retry saves it.
+    fireEvent.click(box(0));
+    set({ "rec-a:done": pending(true) });
+    set({
+      "rec-a:done": { state: "unconfirmed", value: true, reason: "Save failed", retry: vi.fn() },
+    });
+    set({ "rec-a:done": pending(true) });
+    set({});
+    expect(landed()).toBe(0);
+  });
+
+  it("does not land a box for each row a bulk edit saves", () => {
+    const { store, set } = statusStore();
+    const { grid } = setup({ cellStatuses: store });
+    set({
+      "rec-a:done": { state: "pending", value: true },
+      "rec-b:done": { state: "pending", value: true },
+    });
+    set({});
+    expect(grid.querySelectorAll(".dohc-landed")).toHaveLength(0);
   });
 });

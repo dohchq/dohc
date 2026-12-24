@@ -1,3 +1,4 @@
+import { NOT_UTF8_IMPORT, utf8Text } from "@dohc/workspace-contracts/file-text";
 import { HistoryOperationId } from "@dohc/workspace-contracts/history-operation";
 import { STDIO_DEFAULT_MAX_BUFFER_SIZE } from "@modelcontextprotocol/sdk/shared/stdio.js";
 import {
@@ -2463,7 +2464,8 @@ export async function importData(
     };
   }
 
-  const body = await readFile(sourceRel.absolute, "utf8");
+  const body = utf8Text(await readFile(sourceRel.absolute));
+  if (body === null) return { ok: false as const, reason: NOT_UTF8_IMPORT };
   const { createSqliteEngine } = await import("@dohc/sqlite-worker");
   const engine = await createSqliteEngine();
   const result = await engine.materializeImport({
