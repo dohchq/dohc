@@ -882,7 +882,15 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
     if (!live.child.hasExited()) return false;
     await live.endMemory();
     await markRunLogEnded(live.logPath, nowMs()).catch(reportError);
-    await clearLiveAttribution(live);
+    try {
+      await clearLiveAttribution(live);
+    } catch (error) {
+      // The run's last changes aren't recorded yet, as while a home imports.
+      // It stays their author, and keeps its slot, until they are.
+      reportError(error);
+      scheduleRecoveryScan(live.workspace);
+      return false;
+    }
     liveRuns.delete(live.workspace.workspaceId);
     // Try again waits for the process to exit, so read the run again.
     notifyRunUpdated(live.workspace);

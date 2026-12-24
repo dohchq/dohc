@@ -205,7 +205,7 @@ export const canvasWords = {
   widgetFailed: (name: string) => `dohc could not open “${name}”. Reconnect and try again.`,
   empty: "No connected canvases here yet.",
   disconnected: "Choose a connected home to open its canvases.",
-  invalid: "dohc could not read this canvas.",
+  invalid: "dohc could not read this canvas. It may need a newer version of dohc.",
   roomUnavailable: "This canvas’s Room is unavailable.",
   changedRoom: "This Room is no longer available. Go back to the canvas to check what changed.",
   page: "Page",

@@ -2,6 +2,8 @@ use crate::common;
 
 #[path = "rpc_relay/artifact_recovery.rs"]
 mod artifact_recovery;
+#[path = "rpc_relay/folder_case.rs"]
+mod folder_case;
 #[path = "rpc_relay/large_files.rs"]
 mod large_files;
 #[path = "rpc_relay/rebuild.rs"]
@@ -881,6 +883,21 @@ fn publish_pushed_ops(relay: &FakeRelay, workspace_id: &str, source: &ScratchDir
                     .into_bytes(),
             };
             state.workspace_blobs.insert(sha256.to_owned(), bytes);
+        }
+        // A protected file is sent encrypted, as the device stores it.
+        if op["opKind"] == "secret.file.put" {
+            let stored: String = db
+                .query_row(
+                    "SELECT after_ciphertext_base64 FROM secret_moments \
+                     WHERE after_iv_base64=?1 LIMIT 1",
+                    [op["payload"]["ivBase64"].as_str().expect("nonce")],
+                    |row| row.get(0),
+                )
+                .expect("read protected file");
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(stored)
+                .expect("protected file");
+            state.workspace_blobs.insert(hex_sha256(&bytes), bytes);
         }
         let relay_seq = i64::try_from(state.workspace_ops.len()).expect("relay seq") + 1;
         state.workspace_ops.push(json!({

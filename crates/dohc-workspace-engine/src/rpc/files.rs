@@ -14,7 +14,7 @@ struct ChangesParams {
     cursor: Option<ObservationCursor>,
 }
 
-const MAX_RESOLVE_TARGETS: usize = 128;
+pub(super) const MAX_RESOLVE_TARGETS: usize = 128;
 const MAX_RESOLVE_BYTES: usize = 48 * 1024;
 
 #[derive(Deserialize)]

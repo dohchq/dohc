@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
-import { lstat, readFile, writeFile, unlink } from "node:fs/promises";
+import { lstat, mkdir, readFile, rename, writeFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import * as Y from "yjs";
@@ -117,34 +117,23 @@ it.skipIf(engine.missing)(
       const interrupted = await withinDeadline("duplicate before Undo", () =>
         duplicateWorkspaceFile(operation, "source.md", author, capture),
       );
-      const receiptPath = join(
-        rootPath,
-        ".dohc/local/duplicate-pending",
-        createHash("sha256").update("source.md").digest("hex") + ".json",
-      );
-      await writeFile(
-        receiptPath,
-        JSON.stringify({
-          workspaceId,
-          source: "source.md",
-          path: interrupted.path,
-          operationId: interrupted.operationId,
-        }),
-      );
+      // The receipt of a Duplicate whose answer never came.
+      const leaveReceipt = (source: string, copy: { path: string; operationId: string }) =>
+        writeFile(
+          join(
+            rootPath,
+            ".dohc/local/duplicate-pending",
+            createHash("sha256").update(source).digest("hex") + ".json",
+          ),
+          JSON.stringify({ workspaceId, source, path: copy.path, operationId: copy.operationId }),
+        );
+      await leaveReceipt("source.md", interrupted);
       const recovered = await withinDeadline("recover committed Duplicate", () =>
         duplicateWorkspaceFile(operation, "source.md", author, capture),
       );
       expect(recovered.operationId).toBe(interrupted.operationId);
       expect(recovered.path).toBe(interrupted.path);
-      await writeFile(
-        receiptPath,
-        JSON.stringify({
-          workspaceId,
-          source: "source.md",
-          path: interrupted.path,
-          operationId: interrupted.operationId,
-        }),
-      );
+      await leaveReceipt("source.md", interrupted);
       const undone = await withinDeadline("Undo RPC", () =>
         sessions.run({ workspaceId, rootPath, attachmentId }, async (binding) => {
           const adapter = new VersionedLiveAdapter(binding.client, binding.workspace, {
@@ -197,6 +186,22 @@ it.skipIf(engine.missing)(
       expect(await readFile(join(rootPath, repeated.path), "utf8")).toBe(
         editor.getText("plainText").toString(),
       );
+      // On a disk that ignores case, History keeps the folder's earlier name.
+      await mkdir(join(rootPath, "papers"));
+      await writeFile(join(rootPath, "papers/plan.md"), "plan");
+      await withinDeadline("folder capture", () =>
+        waitForPathMoments(capture, "papers/plan.md", 1),
+      );
+      await rename(join(rootPath, "papers"), join(rootPath, "Papers"));
+      const duplicatePlan = () =>
+        duplicateWorkspaceFile(operation, "Papers/plan.md", author, capture);
+      const copied = await withinDeadline("duplicate in a renamed folder", duplicatePlan);
+      // The receipt names the copy as the disk does.
+      const path = copied.path.replace("papers/", "Papers/");
+      await leaveReceipt("Papers/plan.md", { ...copied, path });
+      const again = await withinDeadline("recover it", duplicatePlan);
+      expect(again).toMatchObject({ path, operationId: copied.operationId });
+
       const binary = await withinDeadline("binary duplicate", () =>
         duplicateWorkspaceFile(operation, "source.png", author, capture),
       );
