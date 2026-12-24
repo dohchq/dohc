@@ -1438,6 +1438,39 @@
               "truncated": false
             }
           }
+        },
+        {
+          "method": "chats.threads.start",
+          "params": {
+            "channelId": "channel-1",
+            "threadId": "thread-long",
+            "messageId": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+            "authorKind": "agent",
+            "authorDisplayName": "Nova",
+            "body": "Ship it?",
+            "needsDecision": true,
+            "nowMs": 5
+          }
+        },
+        {
+          "method": "chats.decisions.listOpen",
+          "params": {
+            "ownerUserId": null
+          },
+          "expect": {
+            "result": {
+              "questions": [
+                {
+                  "threadId": "thread-local",
+                  "messageId": "local",
+                  "askedAtMs": 1,
+                  "channelId": "channel-1",
+                  "lane": "posts"
+                }
+              ],
+              "truncated": true
+            }
+          }
         }
       ]
     }

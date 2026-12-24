@@ -8,7 +8,8 @@
 //! doesn't check it again. A name never counts.
 //!
 //! A question left out by a rule here isn't counted as missing. Only a limit,
-//! or a question whose IDs or time the answer can't hold, sets `truncated`.
+//! or a question whose IDs the desktop can't open or whose time the answer can't
+//! hold, sets `truncated`.
 
 use super::{
     ChatThreadLane, LinkedChatStore, normalize_author_user_id, persisted_nonnegative_safe,

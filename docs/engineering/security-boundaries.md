@@ -901,7 +901,7 @@ resolved.
 Each read walks at most 100,000 of the workspace's decisions, looks up at most
 10,000 open ones, reads 50,000 rows of file paths and lists 200. Past any of these it
 says its list is cut short, as it does when it leaves out a question whose IDs
-or time the answer can't hold.
+the desktop can't open (over 200 characters) or whose time the answer can't hold.
 
 The CLI and MCP don't offer this list. Their chat reads already show the open
 questions in the chats an agent reads, and a list across a home would tell any

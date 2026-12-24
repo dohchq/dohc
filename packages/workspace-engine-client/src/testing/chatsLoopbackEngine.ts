@@ -46,6 +46,8 @@ import {
 const INBAND_CONTENT_CAP_BYTES = 48 * 1024;
 const MAX_PAGE_LIMIT = 500;
 const DEFAULT_PAGE_LIMIT = 200;
+// The longest ID the desktop opens a thread or message by, as the engine counts it.
+const DESKTOP_ID_MAX = 200;
 
 interface WorkspaceState {
   channels: Map<string, ChatChannel & { wireId: string | null }>;
@@ -2485,8 +2487,13 @@ export class ChatsLoopbackEngine implements EngineTransport {
       .sort(
         (left, right) => right.createdAtMs - left.createdAtMs || compareText(right.id, left.id),
       );
+    const openable = asked.filter((message) =>
+      [message.id, message.threadId, state.threads.get(message.threadId)?.channelId ?? ""].every(
+        (id) => id.length <= DESKTOP_ID_MAX,
+      ),
+    );
     return jsonResult({
-      questions: asked.slice(0, OPEN_QUESTIONS_MAX).map((message) => {
+      questions: openable.slice(0, OPEN_QUESTIONS_MAX).map((message) => {
         const thread = state.threads.get(message.threadId);
         return {
           threadId: message.threadId,
@@ -2496,7 +2503,7 @@ export class ChatsLoopbackEngine implements EngineTransport {
           lane: thread?.lane ?? "posts",
         };
       }),
-      truncated: asked.length > OPEN_QUESTIONS_MAX,
+      truncated: openable.length < asked.length || openable.length > OPEN_QUESTIONS_MAX,
     });
   }
 
