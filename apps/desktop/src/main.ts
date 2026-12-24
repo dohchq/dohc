@@ -752,6 +752,7 @@ import {
   createAutomationWakeIntents,
 } from "./automations/automationWakeIntents";
 import { currentChatWakeAgent } from "./chatWakes/chatWakeAgent";
+import { createAgentRunReports } from "./chatWakes/agentRunReports";
 import { createChatWakeClient } from "./chatWakes/chatWakeClient";
 import {
   chatWakeThreadVisibility,
@@ -1893,6 +1894,13 @@ const chatRunners = createChatRunnerRoster({
   ledgerUnreadable: () => chatWakeNotices.ledgerUnreadable(),
   clearLedgerUnreadable: () => chatWakeNotices.clearLedgerUnreadable(),
   log: (error) => console.error("[desktop] chat runners:", error),
+});
+// The run this computer has going, for the owner's phone.
+const agentRunReports = createAgentRunReports({
+  session: () => chatWakeSession(cachedCredentials, credentialCacheGeneration),
+  workspaces: () => chatWakeWorkspaceIds(cachedCredentials),
+  client: (wakeSession) => createChatWakeClient({ relay: wakeSession.relay }),
+  log: (error) => console.error("[desktop] agent run report:", error),
 });
 const chatWakes = createChatWakeLifetime({
   intents: createChatWakeIntents(chatWakeIntentsFile()),
@@ -5435,6 +5443,7 @@ const chatDispatchService = createChatDispatchService({
     withWorkspaceAttachment(workspace, () => activity.hasAgentRun(workspace.workspaceId)) ?? false,
   hasPendingRunMessageLink: hasPendingCliRunMessageLink,
   publishPresence: publishAgentPresence,
+  reportRun: (run) => agentRunReports.report(run),
   requeueFailedTrigger: (input) => {
     const workspace = workspaceForDispatch(input.workspaceId);
     return workspace &&

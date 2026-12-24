@@ -49,6 +49,7 @@ import {
   runPhoneDocumentCollectionWrite,
 } from "./phoneDocumentCollections";
 import { bearerAccountSession } from "./accountWorkspaceRoutes";
+import type { ActiveRuns } from "./activeRuns";
 import type { ChatWakeWaits } from "./chatWakeRoutes";
 import { badRequest, isServerBusy, notFound, RelayError, relayError } from "./errors";
 import type { PhonePages } from "./phonePages";
@@ -221,7 +222,7 @@ export function parseAccountOperationRoute(parts: readonly string[]): AccountOpe
  * workspace it owns, through this server's copy of it, while it shows on the
  * phone; its published apps (phoneApps.ts); its transactional Collections
  * (phoneCollections.ts); its change feed, at `GET .../ops/changes?since=&hold=`;
- * and its wake changes there, at `GET .../ops/wakeChanges?since=&hold=`. Only
+ * and its wake changes there, at `GET .../ops/wakeChanges?since=&hold=&runs=`. Only
  * a Bearer session reaches them, except a page open or a search share-web forwards for the
  * owner's browser.
  * The route checks the operation and the owner before it
@@ -245,6 +246,8 @@ export function createAccountOperationRoute(options: {
   feedWaits: AccountFeedWaits;
   /** The account's wake reads, which wake changes park in. */
   wakeWaits: Pick<ChatWakeWaits, "wait">;
+  /** The agents the account's computers say are running, which wake changes answer when asked. */
+  runs: Pick<ActiveRuns, "read">;
   /** The account's name, which a write's author takes. */
   lookupUserDisplayName?: LookupUserDisplayName;
   refreshMentionAccountNames?: RefreshMentionAccountNames;
@@ -458,12 +461,16 @@ export function createAccountOperationRoute(options: {
     if (wakeFeed) {
       const url = new URL(request.url);
       const hold = url.searchParams.get("hold");
+      // Only the account's phone reads which agents run. Its other sign-ins read wakes as before.
+      const runs = url.searchParams.get("runs");
+      if (runs !== null && caller.clientKind !== "phone") throw notFound();
       // It checks access last, then judges the threads it answers, with nothing awaited between.
-      const answer = await readWakeChanges(storage, options.wakeWaits, {
+      const answer = await readWakeChanges(storage, options.wakeWaits, options.runs, {
         workspaceId: route.workspaceId,
         accountId: caller.userId,
         sessionId: caller.sessionId,
         since: url.searchParams.get("since"),
+        runs,
         holdMs: hold === null ? 0 : parseLogHold(hold),
         signal: request.signal,
         authorize,

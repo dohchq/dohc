@@ -78,6 +78,7 @@ async function home() {
     limiter: new TokenBucketLimiter(1_000, 1_000, 4_096),
     feedWaits: createAccountFeedWaits(f.storage, hub),
     wakeWaits: createChatWakeWaits(f.storage, hub),
+    runs: { read: () => ({ digest: "0".repeat(32), active: [] }) },
     browser: {
       origin: SHARE_WEB,
       hasExchangeKey: (request) =>

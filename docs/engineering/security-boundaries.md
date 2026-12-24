@@ -799,6 +799,37 @@ the account's own, a reach names only workspaces the account owns, and a reach c
 `Show on phone` on for any of its account's workspaces, so the reach rules don't depend on it.
 See the [personal agent tests](../../services/sync-relay/src/personalAgents.test.ts).
 
+## A phone sees which of its account's agents are running
+
+A computer reports the agent run it has going with `PUT /sync/workspaces/:workspaceId/runs`. That
+takes a desktop Bearer session: a phone, a browser session and a cookie are refused. The relay takes the account from the session, checks that it owns
+the workspace now, and keeps the run only for an agent that computer declares there. The phone gets
+the agent's name from that declaration, never from the report. A report names the agent, run, thread
+and starting message by ID and carries no words, and the relay keeps it in memory for 30 seconds. It
+is never written to storage. Anything else a report could be wrong about, such as a run that isn't
+going, misleads only the account that sent it.
+
+Only the account's own phone session reads runs, in the wake changes it already holds open, with that
+read's checks: the session, ownership and Show on phone again after each wait and before the answer.
+A run in a thread on a hidden file, or in a thread the log can't place, is left out of the answer and
+its digest. When a computer goes from a shown run to a hidden one, the phone sees only that the
+shown run is over. No share recipient, link holder, browser or personal
+agent gets any of it.
+
+While a workspace's sync is paused, its computer reports nothing, as it keeps the run's Notice to
+itself. A run ends when its `agent-run` Notice is in the account's list, and no report starts that run
+again while the list holds the Notice. One whose reports stop lapses, and the relay doesn't say how it went. An
+absent run never means an agent is idle: dohc can't see agents it didn't start, and an older
+desktop reports none.
+
+The Notice also carries how the run ended, which is `finished` only when the agent replied in the
+thread it was asked in, and whether the owner or an automation asked for it. The
+owner's own computer says so, only for a Notice to themselves. It is for display and authorizes
+nothing.
+
+See the [run report tests](../../services/sync-relay/src/activeRuns.test.ts) and the
+[desktop report tests](../../apps/desktop/src/chatWakes/agentRunReports.test.ts).
+
 ## A personal agent stays out of a shared Room
 
 A canvas's Room is a Group whose folder is the canvas folder. While anyone else can read it, the
