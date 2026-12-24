@@ -17,7 +17,9 @@
 }
 
 /* The part of the light that travels. A frame-shaped mask keeps it off the widget,
-   and only a turn moves it, so nothing is painted again on the way round. */
+   and only a turn moves it, so nothing is painted again on the way round. It turns
+   in 20 small steps a second: a smooth turn draws the window on every frame of the
+   screen for as long as the agent works, which costs about four times as much. */
 .cv-light-path {
   --band: calc(5px * var(--cv-light-scale, 1));
   position: absolute;
@@ -38,8 +40,8 @@
     width: 150cqmax;
     height: 150cqmax;
     translate: -50% -50%;
-    background: conic-gradient(transparent 60%, var(--dohc-agent) 92%, transparent);
-    animation: cv-light-turn 8s linear infinite;
+    background: conic-gradient(transparent 50%, var(--dohc-agent) 80%, transparent);
+    animation: cv-light-turn 12s steps(240) infinite;
   }
 }
 @keyframes cv-light-turn {

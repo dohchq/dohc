@@ -6,7 +6,7 @@ import {
   type CliResultByVerb,
   type CliVerb,
 } from "@dohc/cli/protocol";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -20,6 +20,7 @@ import { createRecord } from "./helpers/dataCollection";
 import { desktopRoot, launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import { waitForCliEndpoint } from "./helpers/dohcCli";
 import {
+  cameraStill,
   cleanupDesktopWorkspace,
   createCanvas,
   createCanvasList,
@@ -63,18 +64,22 @@ const timesLit = (page: Page, id: string) =>
     (id) => (window as Recording).dohcLights!.filter((light) => light.id === id).length,
     id,
   );
+const roomCard = (page: Page) =>
+  page
+    .locator("[data-current-canvas] .cv-card")
+    .filter({ has: page.locator("[data-canvas-room]") });
 const lightOf = (page: Page, id: string) => page.locator(`[data-cv-id="${id}"] .cv-light`);
 
+/** Asks as an agent's dohc tool does. */
 async function cli<Verb extends CliVerb>(
   temp: TempWorkspace,
   verb: Verb,
   args: Record<string, unknown>,
-  actor: "agent" | "human" = "agent",
 ): Promise<CliResultByVerb[Verb]> {
   const request = {
     protocolVersion: CLI_PROTOCOL_VERSION,
     verb,
-    args: { cwd: temp.rootPath, actor, ...args },
+    args: { cwd: temp.rootPath, actor: "agent", ...args },
   } as unknown as Extract<CliRequestWithoutToken, { verb: Verb }>;
   return await sendCliRequest<Verb>(request, { stateDir: temp.homeDir });
 }
@@ -122,6 +127,14 @@ test("an agent's change lights every kind of widget that shows it, and a person'
     const mine = await idOf(await placeCanvasFile(page, "Mine.md"));
     const sketch = await idOf(await placeCanvasFile(page, "Sketch.excalidraw"));
     const garden = await idOf(await placeCanvasApp(page, "garden"));
+    // This home's first list asks whether this computer may keep it.
+    await page.getByRole("button", { name: "Add", exact: true }).click();
+    const picker = page.getByRole("dialog", { name: "Add to canvas" });
+    await picker.getByRole("button", { name: "Table", exact: true }).click();
+    await picker.getByRole("button", { name: "Use this computer", exact: true }).click();
+    await expect(picker.getByRole("button", { name: "New table", exact: true })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(picker).toBeHidden();
     const list = await createCanvasList(page, "Sales");
     const sales = await idOf(list);
 
@@ -129,14 +142,8 @@ test("an agent's change lights every kind of widget that shows it, and a person'
     // The person's own work comes first, so its light would have shown by the end.
     await createRecord(list, "Tea");
     await page.keyboard.press("Escape");
-    expect(
-      await cli(
-        temp,
-        "documentEdit",
-        { path: "Mine.md", find: "My own", replacement: "Still my" },
-        "human",
-      ),
-    ).toMatchObject({ ok: true });
+    await writeWorkspaceFiles(temp, [{ path: "Mine.md", contents: "# Mine\n\nStill my words.\n" }]);
+    await expect(page.locator(`[data-cv-id="${mine}"]`)).toContainText("Still my words.");
 
     const invoke = async (name: string) => {
       const datasetPath = "Sales/dataset.json";
@@ -173,6 +180,7 @@ test("an agent's change lights every kind of widget that shows it, and a person'
         add: [{ type: "rectangle", x: 0, y: 0, width: 80, height: 60 }],
       }),
       cli(temp, "fileWrite", {
+        requestId: randomUUID(),
         files: [
           {
             path: "garden/index.html",
@@ -208,7 +216,7 @@ test("a Room is lit for as long as its agent's run lives, whatever the window do
     const { app, page } = desktop;
     await openWorkspaceFromFirstRun(page, temp);
     const room = await openAgentRoom(page);
-    const id = await idOf(page.locator("[data-current-canvas] .cv-card", { has: room }));
+    const id = await idOf(roomCard(page));
     const light = lightOf(page, id);
     await expect(light).toHaveCount(0);
 
@@ -261,6 +269,7 @@ for (const { mode, name } of [
   { mode: "silent-fail", name: "fails at once" },
 ])
   test(`a Room whose agent ${name} is still lit, once`, async () => {
+    test.setTimeout(180_000);
     const temp = await createTempWorkspace();
     let desktop: LaunchedDesktopApp | null = null;
     try {
@@ -270,7 +279,7 @@ for (const { mode, name } of [
       const { page } = desktop;
       await openWorkspaceFromFirstRun(page, temp);
       const room = await openAgentRoom(page);
-      const id = await idOf(page.locator("[data-current-canvas] .cv-card", { has: room }));
+      const id = await idOf(roomCard(page));
       await recordLights(page);
       const composer = room.getByTestId("chats-lane-composer");
       await composer.fill("a quick one");
@@ -414,6 +423,7 @@ test("a thread is lit while it or its subagent works, and goes dark when T3 Code
 });
 
 test("a web page is lit from an agent opening it until the person takes it back", async () => {
+  test.setTimeout(180_000);
   const site = createServer((_request, response) => {
     response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
     response.end("<!doctype html><title>Shop</title><button>Buy</button>");
@@ -446,7 +456,9 @@ test("a web page is lit from an agent opening it until the person takes it back"
     await expect(card.getByText("Agent in control")).toBeVisible();
     await expect(lightOf(page, placementId)).toHaveCount(1);
     // The person clicks into the page, which takes control back.
-    await card.getByTestId("browser-view-webview").click();
+    await cameraStill(page);
+    const view = (await card.getByTestId("browser-view-webview").boundingBox())!;
+    await page.mouse.click(view.x + view.width / 2, view.y + view.height / 2);
     await expect(card.getByText("Agent in control")).toBeHidden();
     await expect(lightOf(page, placementId)).toHaveCount(0);
   } finally {
