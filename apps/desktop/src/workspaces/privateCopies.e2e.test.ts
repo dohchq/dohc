@@ -389,57 +389,60 @@ it.skipIf(engine.missing)("keeps what a copy undoes after taking it in", async (
   }
 });
 
-it.skipIf(engine.missing)("carries a file that becomes a folder, another kind or another case", async () => {
-  const w = await open(
-    {
-      shop: "a file\n",
-      "site/index.html": "<p>\n",
-      "data.txt": "text\n",
-      "logo.bin": Buffer.of(0),
-      "readme.md": "# Shop\n",
-    },
-    approve,
-  );
-  try {
-    const copy = await w.create("work");
-    await copy.put({ shop: null, "site/index.html": null });
-    await rm(join(copy.root, "site"), { recursive: true });
-    await copy.put({
-      "shop/a.txt": "in a folder\n",
-      site: "a file now\n",
-      "data.txt": Buffer.of(0, 1, 2),
-      "logo.bin": "text now\n",
-    });
-    await rename(join(copy.root, "readme.md"), join(copy.root, "README.md"));
-    expect(await copy.merge()).toMatchObject({ ok: true });
-    expect(await onDisk(w.real.root)).toEqual(await onDisk(copy.root));
-    expect(await copy.changes()).toEqual([]);
+it.skipIf(engine.missing)(
+  "carries a file that becomes a folder, another kind or another case",
+  async () => {
+    const w = await open(
+      {
+        shop: "a file\n",
+        "site/index.html": "<p>\n",
+        "data.txt": "text\n",
+        "logo.bin": Buffer.of(0),
+        "readme.md": "# Shop\n",
+      },
+      approve,
+    );
+    try {
+      const copy = await w.create("work");
+      await copy.put({ shop: null, "site/index.html": null });
+      await rm(join(copy.root, "site"), { recursive: true });
+      await copy.put({
+        "shop/a.txt": "in a folder\n",
+        site: "a file now\n",
+        "data.txt": Buffer.of(0, 1, 2),
+        "logo.bin": "text now\n",
+      });
+      await rename(join(copy.root, "readme.md"), join(copy.root, "README.md"));
+      expect(await copy.merge()).toMatchObject({ ok: true });
+      expect(await onDisk(w.real.root)).toEqual(await onDisk(copy.root));
+      expect(await copy.changes()).toEqual([]);
 
-    // Back again, from the workspace this time.
-    await put(w.real.root, { "shop/a.txt": null, site: null });
-    await rm(join(w.real.root, "shop"), { recursive: true });
-    await put(w.real.root, {
-      shop: "a file\n",
-      "site/index.html": "<p>\n",
-      "data.txt": "text\n",
-      "logo.bin": Buffer.of(0),
-    });
-    expect(await copy.update()).toMatchObject({ ok: true, conflicts: [] });
-    expect(await onDisk(copy.root)).toEqual(await onDisk(w.real.root));
+      // Back again, from the workspace this time.
+      await put(w.real.root, { "shop/a.txt": null, site: null });
+      await rm(join(w.real.root, "shop"), { recursive: true });
+      await put(w.real.root, {
+        shop: "a file\n",
+        "site/index.html": "<p>\n",
+        "data.txt": "text\n",
+        "logo.bin": Buffer.of(0),
+      });
+      expect(await copy.update()).toMatchObject({ ok: true, conflicts: [] });
+      expect(await onDisk(copy.root)).toEqual(await onDisk(w.real.root));
 
-    // The copy already has a folder where the workspace adds a file.
-    await copy.put({ "plans/a.txt": "mine\n" });
-    await put(w.real.root, { plans: "theirs\n" });
-    expect(await copy.update()).toMatchObject({ ok: true, updated: 0, conflicts: ["plans"] });
-    const take = () => w.copies.resolve({ file: "plans", keep: "workspace" }, copy.here);
-    expect(await take()).toMatchObject({ ok: false, reason: expect.stringContaining("plans") });
-    await rename(join(copy.root, "plans"), join(copy.root, "my plans"));
-    expect(await take()).toMatchObject({ ok: true, conflicts: [] });
-    expect(await copy.changes()).toEqual(["added my plans/a.txt"]);
-  } finally {
-    await w.real.stop();
-  }
-});
+      // The copy already has a folder where the workspace adds a file.
+      await copy.put({ "plans/a.txt": "mine\n" });
+      await put(w.real.root, { plans: "theirs\n" });
+      expect(await copy.update()).toMatchObject({ ok: true, updated: 0, conflicts: ["plans"] });
+      const take = () => w.copies.resolve({ file: "plans", keep: "workspace" }, copy.here);
+      expect(await take()).toMatchObject({ ok: false, reason: expect.stringContaining("plans") });
+      await rename(join(copy.root, "plans"), join(copy.root, "my plans"));
+      expect(await take()).toMatchObject({ ok: true, conflicts: [] });
+      expect(await copy.changes()).toEqual(["added my plans/a.txt"]);
+    } finally {
+      await w.real.stop();
+    }
+  },
+);
 
 it.skipIf(engine.missing)("merges into a note that is open, keeping typing it can't", async () => {
   const w = await open({ "note.md": "# Note\n\nOld line\n" }, approve);

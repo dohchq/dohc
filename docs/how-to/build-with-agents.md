@@ -45,6 +45,22 @@ Check the result in **History** under **Guests**. Expand the edit to see what ch
 
 Try adding an arrival date next. Review the changes before you approve them.
 
+## Let an agent work on a copy
+
+For a change that touches many files, give your agent a private copy. It's a folder of its own with your workspace's files. Your workspace stays as it is until you approve a merge. Several agents can work at the same time, each in its own copy.
+
+1. In the workspace's folder, run `dohc copy create faster-checkout`. It prints the new folder and what it left out.
+2. Start your agent in that folder. It can use its own tools there.
+3. Run `dohc copy review` in the copy's folder to list the changed files. Compare the two folders to see each change.
+4. Run `dohc copy merge`, or let your agent run it. dohc brings in what changed in your workspace since, then asks you to approve the files it lists. No command can approve for you.
+5. Run `dohc copy finish faster-checkout` from another folder to move the copy to the trash.
+
+If your workspace and the copy changed the same lines, dohc lists the file and waits for you to choose with `dohc copy resolve`. To undo a merged file, restore it from History.
+
+A copy holds files only. Collections come without the records dohc keeps for them, so test an app that needs records in your workspace. Canvas layouts, automations and secrets such as `.env` stay in your workspace too.
+
+For code in git, use a git worktree.
+
 ## Ask about work on a shared canvas
 
 Suppose the printer says there are 18 shirts left and the draft order is for 20. You can check the order yourself or ask your own agent.

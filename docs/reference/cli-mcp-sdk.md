@@ -1757,6 +1757,99 @@ Run dohc ended-copy preview first. The files stay in their folder. The copy's Hi
 
 With `--json`, prints `{ schemaVersion, ok: true, name, folder, warning? }` or `{ schemaVersion, ok: false, code, reason }`.
 
+### `dohc copy`
+
+Work on a private copy of a workspace, then ask a person to merge it.
+
+A copy is a folder with the workspace's files. The workspace changes only when a person approves a merge in dohc. In a copy's folder you can leave its name out. For code in git, use a git worktree instead. For you and agents you run only.
+
+#### `dohc copy create`
+
+```sh
+dohc copy create <name> [options]
+```
+
+Copy this workspace's files into a folder of their own.
+
+Run it in the workspace's folder. It prints the new folder. Work there with any tool. Records, chats, canvas layouts, automations, access rules, secrets and files dohc doesn't track stay in the workspace. The answer lists what the copy leaves out.
+
+With `--json`, prints `{ schemaVersion, ok: true, name, workspace, folder, files, leftOut, leftOutTotal, recordsLeftOut }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
+
+#### `dohc copy list`
+
+```sh
+dohc copy list [options]
+```
+
+List the private copies on this computer.
+
+With `--json`, prints `{ schemaVersion, ok: true, copies: { name, workspace, folder, createdAtMs, state, mergeStopped }[] }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
+
+#### `dohc copy update`
+
+```sh
+dohc copy update [name] [options]
+```
+
+Bring the workspace's changes into the copy.
+
+Changes to different lines combine. Where both sides changed the same lines, the copy keeps its file and dohc lists a conflict. Settle it with dohc copy resolve.
+
+With `--json`, prints `{ schemaVersion, ok: true, name, updated, conflicts }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
+
+#### `dohc copy review`
+
+```sh
+dohc copy review [name] [options]
+```
+
+List what the copy changed since its last update.
+
+It changes nothing. Compare the two folders it names to see each change.
+
+With `--json`, prints `{ schemaVersion, ok: true, name, workspace, folder, workspaceFolder, changes: { path, change, from? }[], changesTotal, conflicts, notMerged, mergeStopped }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
+
+#### `dohc copy resolve`
+
+```sh
+dohc copy resolve <path> [options]
+```
+
+Settle a file the workspace and the copy both changed.
+
+To combine both, edit the file in the copy's folder first. Then use --keep copy. Give the path as dohc copy update lists it.
+
+- `--keep <copy|workspace>`: Keep the copy's file as it is now, or take the workspace's. Required.
+- `--copy <name>`: The copy, when you aren't in its folder.
+
+With `--json`, prints `{ schemaVersion, ok: true, name, path, conflicts }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
+
+#### `dohc copy merge`
+
+```sh
+dohc copy merge [name] [options]
+```
+
+Ask to merge the copy's changes into the workspace.
+
+It updates the copy, then dohc asks the person at this computer. No command can answer for them. If you stop this command, the question stays open. If a file changes after they approve, nothing is merged. Merge again to review it. To undo a merged file, restore it from History.
+
+With `--json`, prints `{ schemaVersion, ok: true, name, workspace, changes: { path, change, from? }[], changesTotal }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
+
+#### `dohc copy finish`
+
+```sh
+dohc copy finish [name] [options]
+```
+
+Move a copy's folder to the trash.
+
+It refuses while the copy has changes the workspace doesn't have, and lists them. Run it from another folder. The files stay in the trash until you empty it.
+
+- `--discard`: Finish it even if the workspace lacks some changes.
+
+With `--json`, prints `{ schemaVersion, ok: true, name, folder, trashed }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
+
 ### `dohc update`
 
 Check for, download, and restart into a dohc update.
