@@ -9,6 +9,7 @@ import {
   errorResponse,
   notFound,
   RELAY_ERRORS,
+  isServerBusy,
   relayError,
   RelayError,
 } from "./errors";
@@ -672,8 +673,8 @@ export function createDiscussionRoutes(
         return privateRefused();
       }
       actorUserId = actor.userId;
-    } catch {
-      return privateRefused();
+    } catch (error) {
+      return isServerBusy(error) ? privateErrorResponse(error) : privateRefused();
     }
     let action: DiscussionModerationAction;
     let workspaceId: string;

@@ -33,6 +33,7 @@ import {
 } from "@dohc/workspace-auth/appAuth";
 import { DEV_POSTGRES_URL } from "@dohc/workspace-auth/devPostgres";
 import { accountStoreGuard } from "@dohc/workspace-auth/accountStore";
+import { createSignInTurns } from "@dohc/workspace-auth/signInTurns";
 import { createSmtpSender, smtpSettingsFromEnv } from "@dohc/workspace-auth/smtp";
 import { SHARE_INVITATION_EMAIL_TIMEOUT_MS } from "./shareInvitationEmail";
 import { tmpdir } from "node:os";
@@ -109,6 +110,7 @@ import {
   type RelayServerWork,
   type RelayServerWorkHost,
 } from "./relay";
+import { relayError } from "./errors";
 import { serverLogLine } from "./serverLogWords";
 import { createStartTimeline } from "./startTimeline";
 import { resealWorkspaceSecrets, workspaceSecretKeyring } from "./workspaceSecretCrypto";
@@ -503,11 +505,20 @@ const accountResolvers: {
         secret,
       });
       const credentialFence = createPostgresCredentialFence(pool);
+      const turns = createSignInTurns({
+        pool,
+        sessionCookie: (await auth.$context).authCookies.sessionToken.name,
+        busy(cause) {
+          if (cause !== undefined)
+            console.error("[sync-relay] A sign-in check could not finish.", serverLogLine(cause));
+          return relayError("server_busy");
+        },
+      });
       return {
-        actor: createSessionActorResolver(auth),
-        session: createAccountSessionResolver(auth),
-        phoneCapableSession: createPhoneCapableAccountSessionResolver(auth),
-        sessions: createPostgresAccountSessions(pool),
+        actor: createSessionActorResolver(auth, turns),
+        session: createAccountSessionResolver(auth, turns),
+        phoneCapableSession: createPhoneCapableAccountSessionResolver(auth, turns),
+        sessions: createPostgresAccountSessions(pool, turns),
         credentialFence,
       };
     })();

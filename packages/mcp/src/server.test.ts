@@ -520,6 +520,23 @@ describe("share-level tool profiles", () => {
     expect(instructions).not.toContain("keep progress and questions");
   });
 
+  // Agents that load tools on demand start with this text and the tool names only.
+  it("names the tools for comments and new apps, to agents that have them", async () => {
+    const introduction = async (...access: string[]) => {
+      const { client } = await connectedToolNames(
+        parseArgs(["--workspace", "/w", "--home", "/h", ...access]),
+      );
+      return client.getInstructions() ?? "";
+    };
+    const owner = await introduction();
+    expect(owner).toContain("To leave someone a comment about a file, use dohc_start_file_chat");
+    expect(owner).toContain("Start a new app with dohc_create_app.");
+    const comment = await introduction("--share-access", "comment");
+    expect(comment).toContain("dohc_start_file_chat");
+    expect(comment).not.toContain("dohc_create_app");
+    expect(await introduction("--share-access", "view")).not.toContain("dohc_start_file_chat");
+  });
+
   it.each(["view", "comment", "edit"] as const)(
     "offers the %s profile the read tools and only its permitted changes",
     async (shareAccess) => {

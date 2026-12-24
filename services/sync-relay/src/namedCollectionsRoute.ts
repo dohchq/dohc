@@ -2,7 +2,7 @@ import { readBoundedJson, type TokenBucketLimiter } from "@dohc/service-http";
 import { parseLiveUpdateIdentifier } from "@dohc/live-session-contract/live-update-admission";
 import { APP_BACKEND_REQUEST_BYTES } from "@dohc/security-contract/app-backend";
 import type { AccountSession, ResolveAccountSession } from "@dohc/workspace-auth/session";
-import { notFound, RelayError } from "./errors";
+import { isServerBusy, notFound, RelayError } from "./errors";
 import type { PhoneCollections } from "./phoneCollections";
 import { parseWorkspaceId } from "./requestInputs";
 import { authorizeShareGrantAction } from "./shareAuthorization";
@@ -65,8 +65,8 @@ export async function admitBrowserCaller(
       .resolveAccountSession(
         new Request(request.url, { headers: { cookie }, signal: request.signal }),
       )
-      .catch(() => {
-        throw notFound();
+      .catch((error: unknown) => {
+        throw isServerBusy(error) ? error : notFound();
       });
   const caller = await session();
   if (caller.clientKind !== "browser" || accountIsFenced(options.storage, caller.userId)) {

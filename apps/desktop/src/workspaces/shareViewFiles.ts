@@ -57,6 +57,7 @@ import {
   type StandaloneShareViewRefreshOutcome,
   withShareViewRefreshLifecycleLock,
 } from "./sharedView";
+import type { KeptShareEdit } from "./shareViewKeptEdits";
 import {
   assertHeldSpellingsUnchanged,
   assertShareChangesJournalable,
@@ -268,6 +269,8 @@ export interface ShareViewFiles {
     request: ShareViewReconcileRequest,
     // Internal pull scheduling state; never part of the refresh result.
     onPullCommitted?: (pulled: ShareViewPullCommitted) => void,
+    // Told which unsent edits the pull replaced. A mount has none.
+    onKeptEdits?: (edits: readonly KeptShareEdit[]) => void,
   ): Promise<ShareViewReconcileOutcome>;
   unmount(
     lease: WorkspaceOperationLease,
@@ -969,6 +972,8 @@ export function createShareViewFiles(dependencies: ShareViewFilesDependencies): 
     request: ShareViewReconcileRequest,
     owner: ShareViewFilesOwnerCapability,
     onPullCommitted?: (pulled: ShareViewPullCommitted) => void,
+    // Told which unsent edits the pull replaced. A mount has none.
+    onKeptEdits?: (edits: readonly KeptShareEdit[]) => void,
   ): Promise<ShareViewReconcileOutcome> {
     const lifecycle = createShareViewLifecycle(owner);
     if (target.kind === "mount") {
@@ -1084,6 +1089,7 @@ export function createShareViewFiles(dependencies: ShareViewFilesDependencies): 
                   captured: recovered,
                   preservedPaths: target.unsavedPaths,
                   onPullCommitted,
+                  onKeptEdits,
                 })
               : await lifecycle.refreshCaptured({
                   rootDir: target.rootPath,
@@ -1565,13 +1571,13 @@ export function createShareViewFiles(dependencies: ShareViewFilesDependencies): 
       });
     },
 
-    async reconcile(lease, requested, request, onPullCommitted) {
+    async reconcile(lease, requested, request, onPullCommitted, onKeptEdits) {
       assertLease(lease);
       return withCurrentTarget(requested, async (target) => {
         assertLease(lease, target);
         assertActiveTarget(target);
         const outcome = await withOwnerCapability(lease, target, (owner) =>
-          reconcileWithOwner(lease, target, request, owner, onPullCommitted),
+          reconcileWithOwner(lease, target, request, owner, onPullCommitted, onKeptEdits),
         );
         const settled = outcome.kind === "refresh" ? outcome.outcome : outcome;
         if ("unjournalablePaths" in settled) {

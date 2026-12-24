@@ -20,6 +20,7 @@ import {
   ensurePhoneAppApproval,
   issuePhoneAppGrant,
   phoneAppApproval,
+  phoneAppGrant,
   phoneAppLaunch,
   redeemPhoneAppGrant,
   renewPhoneAppLaunch,
@@ -223,16 +224,21 @@ export function createPhoneApps(options: {
     if (!storage.workspaces.isOwnedBy(workspaceId, userId)) throw notFound();
     return publication(userId, workspaceId, id, phone, running, allowRestorable);
   };
-  // The sign-in, read from the session table, then the rest after that wait, and the publication in full.
-  async function recheck(binding: PhoneAppBinding, launchHash: string): Promise<void> {
-    const { userId, sessionId, workspaceId } = binding;
-    if (!(await options.sessions?.phoneSessionIsCurrent({ userId, sessionId }))) {
-      end({ userId, sessionId });
-      throw notFound();
-    }
+  // The sign-in, read from the session table. One that ended ends its grants and launches.
+  async function signedIn(
+    { userId, sessionId }: Pick<PhoneAppBinding, "userId" | "sessionId">,
+    request: Request,
+  ): Promise<void> {
+    if (await options.sessions?.phoneSessionIsCurrent({ userId, sessionId }, request)) return;
+    end({ userId, sessionId });
+    throw notFound();
+  }
+  // The rest of what a launch is bound to, and the publication in full.
+  function current(binding: PhoneAppBinding, launchHash: string): void {
+    const { userId, workspaceId } = binding;
     holds(binding, launchHash);
-    const current = app(userId, workspaceId, binding.publicationId, true, true);
-    if (current.authorityRevision !== binding.authorityRevision) throw notFound();
+    const row = app(userId, workspaceId, binding.publicationId, true, true);
+    if (row.authorityRevision !== binding.authorityRevision) throw notFound();
   }
 
   return {
@@ -548,11 +554,16 @@ export function createPhoneApps(options: {
         !LAUNCH_HOST.test(launchHost)
       )
         throw notFound();
+      // A grant works once, so a server too busy to check the sign-in answers before using it up.
+      const grantHash = sha(grant);
+      const issued = phoneAppGrant(storage, grantHash);
+      if (!issued) throw notFound();
+      await signedIn(issued, request);
       const launchId = secret(),
         launchHash = sha(launchId),
         now = options.nowMs();
       const binding = redeemPhoneAppGrant(storage, {
-        grantHash: sha(grant),
+        grantHash,
         launchHash,
         launchHost,
         workspaceId: route.workspaceId,
@@ -561,7 +572,7 @@ export function createPhoneApps(options: {
         expiresAtMs: now + PHONE_APP_LAUNCH_MS,
       });
       if (!binding) throw notFound();
-      await recheck(binding, launchHash);
+      current(binding, launchHash);
       for (const [key, cap] of launchMaxExpiry) if (cap <= now) launchMaxExpiry.delete(key);
       launchMaxExpiry.set(launchHash, now + PHONE_APP_MAX_LAUNCH_MS);
       return Response.json({
@@ -576,6 +587,7 @@ export function createPhoneApps(options: {
      * only, and the guard its request carries while it works.
      */
     async authorizeLaunch(
+      request: Request,
       launchId: string,
       route: { workspaceId: string; publicationId: string },
     ): Promise<{ userId: string; guard: PhoneAppLaunchGuard }> {
@@ -590,7 +602,10 @@ export function createPhoneApps(options: {
         throw notFound();
       const guard: PhoneAppLaunchGuard = {
         authorizeOperation: () => holds(binding, launchHash),
-        recheck: () => recheck(binding, launchHash),
+        async recheck() {
+          await signedIn(binding, request);
+          current(binding, launchHash);
+        },
       };
       await guard.recheck();
       const now = options.nowMs();

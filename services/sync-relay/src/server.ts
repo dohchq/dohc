@@ -205,7 +205,14 @@ import {
   type AuthorizedShareAction,
   type ShareAction,
 } from "./shareAuthorization";
-import { errorResponse, invalidLinkCapability, notFound, RelayError, relayError } from "./errors";
+import {
+  errorResponse,
+  invalidLinkCapability,
+  isServerBusy,
+  notFound,
+  RelayError,
+  relayError,
+} from "./errors";
 import { MAX_LOG_PAGE_SIZE } from "./wireLimits";
 import { serverLogLine } from "./serverLogWords";
 
@@ -1933,7 +1940,7 @@ export function createSyncRelayHandler({
           }
           // A phone launch reaches its own app's bundle and backend, never activation or the share summary.
           if (route.action === "activate" || route.action === "summary") throw notFound();
-          const { userId, guard } = await phoneApps.authorizeLaunch(launchId!, scope);
+          const { userId, guard } = await phoneApps.authorizeLaunch(request, launchId!, scope);
           limitAppEvents(route, userId);
           // The guard goes with the request: rechecked after its body, and inside each commit.
           const answer = await respondToDatasetApp(
@@ -1986,7 +1993,10 @@ export function createSyncRelayHandler({
           !!sessionResolver &&
           (await bearerAccountSession(storage, sessionResolver, actorRequest).then(
             (session) => session.clientKind === "desktop" && session.userId === actor.userId,
-            () => false,
+            (error: unknown) => {
+              if (isServerBusy(error)) throw error;
+              return false;
+            },
           ));
         const auth = {
           kind: "named" as const,
@@ -2144,7 +2154,8 @@ export function createSyncRelayHandler({
           const owner = await callers.desktopOwner(request, route.workspaceId);
           if (owner.session.userId !== actor.userId) throw notFound();
           recheckDesktopHttpApproval = owner.recheck;
-        } catch {
+        } catch (error) {
+          if (isServerBusy(error)) throw error;
           recheckDesktopHttpApproval = undefined;
         }
       }

@@ -3898,7 +3898,8 @@ function recoverOutageTyping(
   if (existing) return existing;
   const pending = (async () => {
     await testCaptureSeams().beforeTypingImport?.();
-    return importTypingCheckpoints(
+    let unread = false;
+    await importTypingCheckpoints(
       join(stateDir(), "live-draft-recovery"),
       workspace.workspaceId,
       async (input) => {
@@ -3917,6 +3918,7 @@ function recoverOutageTyping(
         return result;
       },
       (failure) => {
+        if (!failure.checkpointId) unread = true;
         if (current()) reportTypingRecoveryFailure(workspace.workspaceId, failure);
       },
       (path, checkpointId, result) => {
@@ -3927,6 +3929,13 @@ function recoverOutageTyping(
         }
       },
     );
+    // Every file could be read this time, so an earlier failure to read one ends.
+    if (
+      !unread &&
+      current() &&
+      typingRecoveryFailures.get(workspace.workspaceId)?.delete("import:")
+    )
+      notifyRenderer({ workspaceId: workspace.workspaceId });
   })()
     .catch((error) => {
       if (current())
@@ -6037,7 +6046,11 @@ async function watchRecordedSchedules(): Promise<void> {
   for (const { workspaceId, record } of await scheduleRecords.readAll()) {
     const workspace = findWorkspace(workspaceId);
     if (workspace === null || workspace.shareView !== undefined)
-      await scheduleRecords.save(workspaceId, null);
+      await scheduleRecords
+        .save(workspaceId, null)
+        .catch((error: unknown) =>
+          console.warn(`[desktop] Schedules: remove the record of "${workspaceId}":`, error),
+        );
     else automationScheduler.watch(workspaceId, record);
   }
   await refreshDispatchTray();
@@ -6265,9 +6278,13 @@ function resumeRunNow(): void {
       );
       if (note !== null) console.warn(`[desktop] Run now for "${intent.notice.noticeId}": ${note}`);
     }
-  })().finally(() => {
-    resumingRunNow = null;
-  });
+  })()
+    .catch((error: unknown) =>
+      console.warn("[desktop] Run now: read what was left unfinished:", error),
+    )
+    .finally(() => {
+      resumingRunNow = null;
+    });
 }
 
 // The last window closed and dohc stays in the tray for its schedules: a
@@ -6653,7 +6670,10 @@ async function readWorkspaceSecrets(
     return {
       kind: "unavailable",
       storage: "server",
-      message: "This server is not configured for workspace secrets.",
+      message:
+        (listed.body as { code?: unknown } | null)?.code === "server_busy"
+          ? "Your server is busy. Try again later."
+          : "This server is not configured for workspace secrets.",
     };
   }
   if (listed.status !== 200) {
@@ -7764,6 +7784,8 @@ function transferSession(workspace: RegistryEntry, signal: AbortSignal) {
     currentCredentialGeneration: () => credentialCacheGeneration,
     relayStream: relayShareJsonWithCredentials,
     signal,
+    holdAnnouncements: () =>
+      collectionAutomationsOf(workspace.workspaceId)?.holdMoveAnnouncements(),
   };
 }
 // The automations panel, buttons and presses ask here. None of them waits for an unfinished move or resumes a stopped
@@ -8260,8 +8282,8 @@ const localDatasetHostFor = async (
           automations?.notifyClaimed();
           if (failed) automations?.failuresChanged();
         },
-        onDatasetsChanged: () => {
-          collectionAutomationsOf(workspace.workspaceId)?.datasetsChanged();
+        onDatasetsChanged: (change) => {
+          collectionAutomationsOf(workspace.workspaceId)?.datasetsChanged(change);
           phoneAppSender?.datasetsChanged(workspace.workspaceId);
         },
         onAppsChanged: () => {
@@ -9847,10 +9869,8 @@ shareViewFiles = {
     withShareViewFilesOperation(target, (files) => files.list(target, options)),
   projectionStatus: (target) =>
     withShareViewFilesOperation(target, (files) => files.projectionStatus(target)),
-  reconcile: (lease, target, request, onPullCommitted) =>
-    withShareViewFilesOperation(target, (files) =>
-      files.reconcile(lease, target, request, onPullCommitted),
-    ),
+  reconcile: (lease, target, ...rest) =>
+    withShareViewFilesOperation(target, (files) => files.reconcile(lease, target, ...rest)),
   unmount: (lease, target) =>
     withShareViewFilesOperation(target, (files) => files.unmount(lease, target)),
 };

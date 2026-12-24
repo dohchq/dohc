@@ -78,7 +78,11 @@ export interface SignIn {
 
 export type AccountState =
   | { readonly status: "loading" }
-  | { readonly status: "unreadable" }
+  /**
+   * The phone couldn't read what it saved, so it doesn't know whether it is signed in: `sign-in` when the token store
+   * refused, as a locked phone's does, and `sign-out` when a saved sign-in may have a Sign out pending.
+   */
+  | { readonly status: "unreadable"; readonly what: "sign-in" | "sign-out" }
   /**
    * `origin` is the last server, to sign in to again; `ended` when the server ended the session. `forgetFailed` while
    * a token this phone signed out of is still in the store, because deleting it failed. `pendingSignOut` while a
@@ -100,6 +104,10 @@ export interface Account {
   subscribe(listener: () => void): () => void;
   /** Reads the saved sign-in at launch, and again after `unreadable`. */
   restore(): Promise<void>;
+  /** As the app comes forward, reads the saved sign-in again if it hasn't been read yet. */
+  restoreInFront(): Promise<void>;
+  /** Reads an unreadable sign-in once more, and if it still can't, shows signed out, to sign in again. */
+  startOver(): Promise<void>;
   /**
    * Signs in to `origin` through the device flow, superseding any sign-in in progress. `onCode` gets the code and the
    * approval page while the sign-in is still current. `approved` runs once the code is spent, before the account is
@@ -240,9 +248,14 @@ export function createAccount(options: {
     });
   }
 
-  /** Deletes the token, then ends its session on the server, trying again through a short outage. Never rejects. */
+  /** Deletes the token, then ends its session. Never rejects. */
   async function endToken(origin: string, token: string): Promise<void> {
     await forget(origin, token);
+    await endTokenSession(origin, token);
+  }
+
+  /** Ends the token's session on the server, trying again through a short outage. Never rejects. */
+  async function endTokenSession(origin: string, token: string): Promise<void> {
     const runtime = { signal: new AbortController().signal, now, sleep: options.sleep ?? sleep };
     await retryConnection(runtime, Infinity, REVOKE_TIMEOUT_MS, () => revoke(origin, token)).catch(
       () => undefined,
@@ -379,7 +392,11 @@ export function createAccount(options: {
   let restoring: Promise<void> | null = null;
   async function readSaved(): Promise<void> {
     const current = { id: generation, signal: controller.signal };
-    const loaded = await write(() => store.load()).catch(() => null);
+    let refused = false;
+    const loaded = await write(() => store.load()).catch(() => {
+      refused = true;
+      return null;
+    });
     // A token this phone already signed out of is never signed in with again.
     const stored = loaded && "token" in loaded && !unforgotten.has(loaded.token) ? loaded : null;
     if (stored) options.onSaved?.(stored);
@@ -392,7 +409,8 @@ export function createAccount(options: {
       if (stored) void endToken(stored.origin, stored.token);
       return;
     }
-    if (pending === null) return setState({ status: "unreadable" });
+    if (refused) return setState({ status: "unreadable", what: "sign-in" });
+    if (pending === null) return setState({ status: "unreadable", what: "sign-out" });
     if (pending && stored) {
       unrevoked = stored;
       setState(signedOut(stored.origin, false));
@@ -404,6 +422,12 @@ export function createAccount(options: {
     setState(signedOut(previous?.origin ?? null, previous !== null));
   }
 
+  const unread = () => state.status === "loading" || state.status === "unreadable";
+  function restore(): Promise<void> {
+    restoring ??= readSaved().finally(() => (restoring = null));
+    return restoring;
+  }
+
   return {
     state: () => state,
     subscribe(listener) {
@@ -411,9 +435,23 @@ export function createAccount(options: {
       return () => listeners.delete(listener);
     },
 
-    restore() {
-      restoring ??= readSaved().finally(() => (restoring = null));
-      return restoring;
+    restore,
+
+    async restoreInFront() {
+      // A read already running may have begun while the phone was locked, so its failure doesn't count.
+      if (unread()) await restoring;
+      if (unread()) await restore();
+    },
+
+    async startOver() {
+      const refused = () => state.status === "unreadable" && state.what === "sign-in";
+      if (!refused()) return;
+      // No read is left running, so none can find the saved token after this gives up on it.
+      do await restore();
+      while (restoring);
+      if (!refused()) return;
+      advance();
+      setState(signedOut(null, false));
     },
 
     async signIn(origin, onCode, reconnecting, approved) {
@@ -456,10 +494,18 @@ export function createAccount(options: {
           userId: account.userId,
           email: account.email,
         };
-        await options.pendingSignOuts?.end(stored).catch(() => undefined);
         await write(async () => {
-          if (isCurrent()) await store.save(stored);
+          if (!isCurrent()) return;
+          // A sign-in this phone couldn't read before may still be there, so its session ends too.
+          const replaced = await store.load().catch(() => null);
+          if (!isCurrent()) return;
+          await store.save(stored);
+          if (replaced && "token" in replaced && replaced.token !== stored.token)
+            void endTokenSession(replaced.origin, replaced.token);
         });
+        if (!isCurrent()) throw new ServerError("cancelled");
+        // Only once the token it marks is replaced: a Sign out still pending never signs in with that token again.
+        await options.pendingSignOuts?.end(stored).catch(() => undefined);
         if (!isCurrent()) throw new ServerError("cancelled");
         setState({ status: "signed-in", signIn: signedIn(stored, attempt, account.name) });
         return "signed-in";

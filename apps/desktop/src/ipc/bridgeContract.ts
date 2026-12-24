@@ -7098,8 +7098,22 @@ const UnjournalableSharePaths = z.array(
   }),
 );
 
+// The person's own newest version of a file, which the share's replaced. It
+// is kept in History under this change. A file moved, deleted or no longer
+// shared is `removed`. History can't show a `binary` file.
+const KeptShareEdits = z.array(
+  z.object({
+    path: z.string(),
+    momentId: z.string(),
+    removed: z.literal(true).optional(),
+    binary: z.literal(true).optional(),
+  }),
+);
+export type KeptShareEdit = z.infer<typeof KeptShareEdits>[number];
+
 const RefreshSharedViewSuccessResult = z.object({
   ok: z.literal(true),
+  keptEdits: KeptShareEdits.optional(),
   probed: z.literal(true).optional(),
   // "ended" means the granter revoked the share: the local view stays
   // readable but stops refreshing, and the UI says so honestly.
@@ -7129,6 +7143,9 @@ export const SHARE_EDITING_NOT_READY_MESSAGE =
 
 const RefreshSharedViewFailureResult = z.object({
   ok: z.literal(false),
+  // Each page of a pull is saved as it arrives, so one that fails can still
+  // have replaced some.
+  keptEdits: KeptShareEdits.optional(),
   probed: z.literal(true).optional(),
   errorKind: z.enum(["unauthorized", "transient", "collision-record"]).optional(),
   // Capture runs before the pull. A failed pull can still leave repaired
@@ -8739,7 +8756,15 @@ export const canvasThreadOperations = {
     capabilityId: "agent.thread.canvas.manage",
     scope: "workspace",
     channel: "desktop:move-canvas-thread",
-    payload: z.strictObject({ ...CanvasThreadScope, linkId: z.uuid(), bounds: CanvasThreadBounds }),
+    payload: z.strictObject({
+      ...CanvasThreadScope,
+      linkId: z.uuid(),
+      bounds: CanvasThreadBounds,
+      // With this, the thread moves only while it is still here where that move left it.
+      from: CanvasThreadBounds.optional(),
+    }),
+    // False when `from` no longer holds.
+    result: z.boolean(),
 
     guard: "active-workspace",
     inactiveMessage: "Open this home to use its agent threads.",
@@ -8748,8 +8773,14 @@ export const canvasThreadOperations = {
     capabilityId: "agent.thread.canvas.manage",
     scope: "workspace",
     channel: "desktop:unlink-canvas-thread",
-    result: z.strictObject({ undoUntil: z.number() }),
-    payload: z.strictObject({ ...CanvasThreadScope, linkId: z.uuid() }),
+    // Null when `from` no longer holds.
+    result: z.strictObject({ undoUntil: z.number() }).nullable(),
+    payload: z.strictObject({
+      ...CanvasThreadScope,
+      linkId: z.uuid(),
+      // With this, the thread goes only while it still lies here.
+      from: CanvasThreadBounds.optional(),
+    }),
 
     guard: "active-workspace",
     inactiveMessage: "Open this home to use its agent threads.",

@@ -1678,15 +1678,20 @@ it("enrolls a first-time link participant only once its upload is admitted", asy
   const f = await attachmentsFixture(definition, { appBackendAdmissionLimits: { maxUploads: 1 } });
   await f.bind(true);
   const held = heldBody(png.subarray(0, 4));
-  const first = f.named("upload", { ...upload, bytes: held.bytes, byteLength: png.byteLength });
+  const first = f.app("upload", { ...upload, bytes: held.bytes, byteLength: png.byteLength });
   await held.reading;
   const participants = () =>
     f.storage.db.prepare("SELECT count(*) AS n FROM sync_relay_dataset_participants").get()!.n;
-  expect((await f.app("upload", { ...upload, idempotencyKey: "refused" })).status).toBe(429);
-  expect(participants()).toBe(0);
+  const second = { ...f.publicHeaders, "x-dohc-link-profile-secret": "Q".repeat(43) };
+  expect((await f.app("upload", upload, second)).status).toBe(429);
+  expect(participants()).toBe(1);
+  // Visitors' uploads leave the owner's place free.
+  expect((await f.named("upload", upload)).status).toBe(200);
   held.controller().enqueue(png.subarray(4));
   held.controller().close();
   expect((await first).status).toBe(200);
+  expect((await f.app("upload", upload, second)).status).toBe(200);
+  expect(participants()).toBe(2);
 });
 
 const receiptForLinks = {

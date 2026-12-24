@@ -114,6 +114,28 @@ describe("fileChats", () => {
 });
 
 describe("chat", () => {
+  it("gives every message of a thread too long to show as one document", async () => {
+    const store = new MemoryChatStore();
+    store.addThread({ id: "thread-long" });
+    store.addMessage({ id: "message-1", threadId: "thread-long", body: "The first" });
+    store.addMessage({ id: "message-2", threadId: "thread-long", body: "The last" });
+    const host = memoryHost(store);
+    store.failing.set("getThreadProjection", new Error("projection-exceeds-inband-limit"));
+
+    const read = await readChat(host, { threadId: "thread-long" });
+    if (!read.ok || !("thread" in read)) throw new Error("expected a thread");
+    expect(read.messages.map((message) => message.body)).toEqual(["The first", "The last"]);
+    expect(read.projection).toEqual({
+      path: ".dohc/chats/thread-long.md",
+      readOnly: true,
+      text: "This conversation is too long to show as one document. Read `messages` instead.",
+    });
+
+    // Any other refusal still fails the read.
+    store.failing.set("getThreadProjection", new Error("thread-not-found"));
+    expect(await readChat(host, { threadId: "thread-long" })).toMatchObject({ ok: false });
+  });
+
   it("reads a thread with its decisions, dispatch state and projection under engine ids", async () => {
     const store = new MemoryChatStore();
     const thread = store.addThread({

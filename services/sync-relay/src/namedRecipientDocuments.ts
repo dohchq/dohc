@@ -1,4 +1,4 @@
-import { RelayError, relayError } from "./errors";
+import { isServerBusy, privateBusy, RelayError, relayError } from "./errors";
 import { readBoundedJson } from "@dohc/service-http";
 import { parseLiveUpdateIdentifier } from "@dohc/live-session-contract/live-update-admission";
 import { visibleSharePath } from "@dohc/security-contract/share-selector";
@@ -175,7 +175,7 @@ export function createNamedRecipientDocuments(options: {
             { status: error.statusCode, headers: { "cache-control": "private, no-store" } },
           );
         }
-        return refuse();
+        return isServerBusy(error) ? privateBusy() : refuse();
       } finally {
         pending--;
         clearTimeout(timer);

@@ -275,13 +275,24 @@ function toolArg(value: string | undefined): McpToolName {
 // read, and a dropped check unguards a write.
 function strictArguments<Shape extends z.ZodRawShape>(shape: Shape) {
   const names = Object.keys(shape);
-  return z.strictObject(shape, {
+  const schema = z.strictObject(shape, {
     error: (issue) => {
       if (issue.code !== "unrecognized_keys") return undefined;
       const unknown = issue.keys.map((key) => JSON.stringify(key)).join(", ");
       return `Unknown argument${issue.keys.length === 1 ? "" : "s"} ${unknown}. This tool takes ${names.join(", ") || "no arguments"}.`;
     },
   });
+  // An agent reads the whole schema of each tool it loads, and a UUID's pattern is long and only
+  // repeats `format: "uuid"`. So the list leaves it out. Calls are still checked in full.
+  schema._zod.toJSONSchema = () =>
+    z.toJSONSchema(z.strictObject(shape), {
+      target: "draft-7",
+      io: "input",
+      override: ({ jsonSchema }) => {
+        if (jsonSchema.pattern === z.regexes.uuid().source) delete jsonSchema.pattern;
+      },
+    });
+  return schema;
 }
 
 function text(structuredContent: Record<string, unknown> | null) {
@@ -369,9 +380,14 @@ function buildInstructions(exposes: (name: keyof typeof MCP_TOOL_CAPABILITIES) =
   return [
     "dohc serves one workspace folder: files, live Markdown documents, Collections, apps, automations, and chat, with History and Versions.",
     "- Markdown files are live documents. Create them with dohc_create_document, read them with dohc_read_document, and change them with dohc_edit_document. dohc_write_file writes every other file and refuses Markdown.",
+    ...(exposes("dohc_start_file_chat")
+      ? [
+          "- To leave someone a comment about a file, use dohc_start_file_chat instead of editing the file.",
+        ]
+      : []),
     "- .excalidraw files are live drawings: dohc_create_drawing, dohc_read_drawing, and dohc_edit_drawing.",
     `- A Collection holds typed records and is one of two kinds. A Document Collection is a folder of Markdown records with collection.yaml: use dohc_query_collection, dohc_read_record, dohc_create_record, and dohc_set_record_fields. A Data Collection keeps its records in a dataset, defined by dataset.json, with SQLite tables and approved operations${dataTool}.${exposes("dohc_query_database") ? " dohc_query_database reads a standalone .sqlite file, never a Collection." : ""}`,
-    "- An app is a folder with app.publish.json, or with only an index.html and nothing to build, which gets no workspace data. In a workspace you own, dohc_publish_app action verifyFrontend compiles and runs it in dohc's sandbox; dohc_test_app only checks the folder. In a private Room, verify and place the app. Use prepareLocal then approve only for new apps with no data or only lists created in this run. Save edits directly. Let the owner allow other access in the widget. Outside a Room, prepareLocal, approve, then launchLocal.",
+    `- ${exposes("dohc_create_app") ? "Start a new app with dohc_create_app. " : ""}An app is a folder with app.publish.json, or with only an index.html and nothing to build, which gets no workspace data. In a workspace you own, dohc_publish_app action verifyFrontend compiles and runs it in dohc's sandbox; dohc_test_app only checks the folder. In a private Room, verify and place the app. Use prepareLocal then approve only for new apps with no data or only lists created in this run. Save edits directly. Let the owner allow other access in the widget. Outside a Room, prepareLocal, approve, then launchLocal.`,
     "- dohc_dataset, dohc_collection_access, and dohc_publish_app fill in workspaceId for this workspace when you leave it out.",
     '- Give each page, Collection, and app you create an emoji icon: a page\'s frontmatter icon (dohc_set_record_fields after dohc_create_document), a Document Collection\'s icon in collection.yaml, a Data Collection\'s "icon" in collection-views/<datasetId>/<tableId>.json (never dataset.json), and an app\'s "icon" (plus an optional short single-line "summary") in its folder\'s dohc.json. A folder with only index.html takes no dohc.json, or it stops being an app.',
     ...(chat ? [chat] : []),
