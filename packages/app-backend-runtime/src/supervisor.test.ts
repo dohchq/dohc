@@ -49,6 +49,7 @@ async function fixture(
     onMaintenanceError?: DatasetSupervisorOptions["onMaintenanceError"];
     workerRoot?: string;
     accountOf?: DatasetSupervisorOptions["accountOf"];
+    replayCacheMs?: number;
   } = {},
 ) {
   const approvedSchema = options.schemaSql ?? schemaSql,
@@ -111,6 +112,7 @@ async function fixture(
     queueMs: options.queueMs,
     onMaintenanceError: options.onMaintenanceError,
     accountOf: options.accountOf,
+    replayCacheMs: options.replayCacheMs,
   });
   cleanups.push(async () => {
     await supervisor.close();
@@ -946,6 +948,42 @@ it(
     expect((await other).result).toEqual([]);
     expect(order.slice(0, 2)).toEqual(["answered", "stopped"]);
     expect(await f.items()).toEqual([{ id: "first", value: "saved" }]);
+  },
+);
+
+it(
+  "reopens a Collection each turn while its account has no room to save a copy of it",
+  // It opens a worker five times.
+  { timeout: 5 * DEFAULT_LIMITS.deadlineMs },
+  async () => {
+    let refused = 0;
+    const f = await fixture({
+      maxWorkers: 1,
+      accountOf: ({ workspaceId }) => workspaceId,
+      // Every replay counts as costly.
+      replayCacheMs: 0,
+      nowMs: () => 0,
+      maintenanceStorage: {
+        authorize() {},
+        account({ scope, bytes }) {
+          if (scope.workspaceId !== "workspace" || bytes <= 0) return;
+          refused++;
+          throw Error("Storage is full.");
+        },
+      },
+    });
+    f.initialize("theirs", "another");
+    await f.invoke({ id: "one", value: "saved" });
+    for (let turn = 0; turn < 2; turn++) {
+      // The only worker goes to the other account, so the next read reopens this one.
+      await f.invoke(
+        {},
+        { scope: { workspaceId: "another", datasetId: "theirs" }, readOnly: true },
+      );
+      const before = refused;
+      expect(await f.items()).toEqual([{ id: "one", value: "saved" }]);
+      expect(refused).toBeGreaterThan(before);
+    }
   },
 );
 

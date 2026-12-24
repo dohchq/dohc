@@ -483,9 +483,8 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
   const maintenance = new Map<string, { cancel: AbortController; done: Promise<void> }>();
   const candidates = new Map<string, Candidate>();
   const candidateCleanup = new Set<Promise<void>>();
-  // A failed reopen or uncached replay would repeat the same work, so each
-  // doubles the wait before the next reopen. The count starts over
-  // once the longest wait has passed since the last wait ended.
+  // A failed reopen would repeat the same work, so each doubles the wait before the next one.
+  // The count starts over once the longest wait has passed since the last wait ended.
   const reopenWaits = new Map<string, { failures: number; untilMs: number }>();
   function recordReopenWait(scope: DatasetScope): number {
     if (!reopenWaitCapMs) return 0;
@@ -583,12 +582,12 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     lane: Lane,
     reason: "ordinary" | "replay-checkpoint" | "replay-tail" = "ordinary",
     signal?: AbortSignal,
-  ): Promise<boolean> {
+  ): Promise<void> {
     const afterCostlyReplay = reason !== "ordinary";
     const storage = options.maintenanceStorage,
       worker = lane.worker;
     const key = JSON.stringify(lane.scope);
-    if (!storage || !worker || closed) return true;
+    if (!storage || !worker || closed) return;
     const notSaved = (cause?: unknown) =>
       Object.assign(
         new PersistentRuntimeError(
@@ -617,7 +616,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     }
     if (blockedMaintenance.has(key) || maintenance.has(key) || full()) {
       if (reason === "replay-checkpoint") throw notSaved();
-      return false;
+      return;
     }
     const expected = { ...worker.cursor },
       cancel = new AbortController();
@@ -625,7 +624,6 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     let path: string | undefined,
       directory: string | undefined,
       captured = false,
-      installed = false,
       failure: unknown;
     let releaseCapture!: () => void;
     const captureReady = new Promise<void>((resolve) => (releaseCapture = resolve));
@@ -738,7 +736,6 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
                 bytes: allocation.bytes - allocation.stagedCreditBytes - allocation.releasedBytes,
               }),
           });
-          installed = true;
           reopenWaits.delete(key);
           maintenanceWarnings.delete(JSON.stringify(lane.scope));
           reservations.pop();
@@ -781,16 +778,9 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     maintenance.set(key, { cancel, done });
     // Ordinary maintenance lets foreground work continue once its snapshot is
     // captured. Admitted replay maintenance waits until its cache is installed.
-    if (!afterCostlyReplay) {
-      await captureReady;
-      return true;
-    }
+    if (!afterCostlyReplay) return captureReady;
     await done;
-    if (failure !== undefined) {
-      if (reason === "replay-checkpoint") throw notSaved(failure);
-      return installed;
-    }
-    return true;
+    if (failure !== undefined && reason === "replay-checkpoint") throw notSaved(failure);
   }
   async function cancelMaintenance(scope: DatasetScope): Promise<void> {
     const task = maintenance.get(JSON.stringify(scope));
@@ -1081,14 +1071,15 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
       await stopWorker(lane, true);
     // Waiting for a worker slot is admission, not reopening, so it earns no wait.
     const previousWorker = lane.worker;
-    const reopen = { admitted: Boolean(previousWorker), uncachedTail: false };
+    const reopen = { admitted: Boolean(previousWorker) };
     try {
       const worker = await reopenAndReplay(lane, input, current.cursor, reopen);
-      if (reopen.uncachedTail) recordReopenWait(lane.scope);
-      // Reusing a recovered worker must not clear its next-reopen wait.
-      else if (worker !== previousWorker) reopenWaits.delete(JSON.stringify(lane.scope));
-      // A replacement starts a new turn. A Collection's tables change only with its rules, so it cannot keep doing this.
-      if (worker !== previousWorker) worker.readyAt = performance.now();
+      // A new worker clears earlier failures and starts a new turn. A Collection's tables change only with its rules, so
+      // it cannot keep replacing its worker.
+      if (worker !== previousWorker) {
+        reopenWaits.delete(JSON.stringify(lane.scope));
+        worker.readyAt = performance.now();
+      }
       return worker;
     } catch (error) {
       if (!reopen.admitted || !reopenFailed(lane, input, current.cursor)) throw error;
@@ -1112,7 +1103,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     lane: Lane,
     input: DatasetAccess,
     target: DatasetCursor,
-    reopen: { admitted: boolean; uncachedTail: boolean },
+    reopen: { admitted: boolean },
   ): Promise<Worker> {
     const worker = lane.worker ?? (await openWorker(lane, input, reopen));
     if (worker.cursor.revision > target.revision)
@@ -1162,9 +1153,10 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         checkpointIntervalMs = Math.max(replayCacheMs, 4 * (replayStart - checkpointStart));
       }
     }
-    // Cache a completed replay when capacity allows; its journal remains authoritative.
+    // Cache a completed replay when capacity allows; its journal remains authoritative. Without a cache the next reopen
+    // repeats this replay, which is bounded: with more left after the interval, it had to save above.
     if (replayedSinceCheckpoint && performance.now() - replayStarted >= replayCacheMs) {
-      reopen.uncachedTail = !(await maintainMaterialization(lane, "replay-tail", input.signal));
+      await maintainMaterialization(lane, "replay-tail", input.signal);
       if (!lane.worker)
         throw new PersistentRuntimeError(
           "replay_not_saved",
