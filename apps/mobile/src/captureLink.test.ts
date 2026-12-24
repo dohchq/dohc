@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { holdLinks, routedLink } from "./captureLink";
+import { captureShown, holdLinks, launchedWith, launchesCapture, routedLink } from "./captureLink";
 
 it("leaves an open sheet in place when the capture shortcut is picked", () => {
   expect(routedLink("dohc://capture")).toBe("dohc://capture");
@@ -11,4 +11,13 @@ it("leaves an open sheet in place when the capture shortcut is picked", () => {
   expect(routedLink("dohc://capture")).toBe("");
   ends[1]!();
   expect(routedLink("dohc://capture")).toBe("dohc://capture");
+});
+
+it("knows the app started into capture until the form has shown", () => {
+  launchedWith("dohc:///notices");
+  expect(launchesCapture()).toBe(false);
+  launchedWith("dohc://capture");
+  expect(launchesCapture()).toBe(true);
+  captureShown();
+  expect(launchesCapture()).toBe(false);
 });

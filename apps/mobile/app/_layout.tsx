@@ -24,7 +24,7 @@ import {
   useAccount,
   useAccountStores,
 } from "../src/account/AccountProvider";
-import { useSheetOpen } from "../src/captureLink";
+import { captureShown, launchesCapture, useSheetOpen } from "../src/captureLink";
 import { demoMode } from "../src/demo";
 import { WorkspacesProvider } from "../src/chats/Workspaces";
 import { FeedNotice } from "../src/workspace/FeedNotice";
@@ -304,7 +304,22 @@ export default function RootLayout() {
           {/* A record's field, changed in a sheet with Cancel and Save in its header. */}
           <Stack.Screen name="collection-field" options={{ presentation: "modal" }} />
           {/* What the app icon's shortcut opens, in a sheet with Cancel and Add in its own bar. */}
-          <Stack.Screen name="capture" options={{ presentation: "modal", headerShown: false }} />
+          <Stack.Screen
+            name="capture"
+            options={() => ({
+              presentation: "modal",
+              headerShown: false,
+              // As the first thing on screen it has nothing to slide over. It still slides away.
+              animation: launchesCapture() ? "none" : "default",
+            })}
+            listeners={({ navigation }) => ({
+              transitionEnd: () => {
+                if (!launchesCapture()) return;
+                captureShown();
+                navigation.setOptions({ animation: "default" });
+              },
+            })}
+          />
           {/* The app runs under its own name, without the swipe back that the app's own swipes would meet. */}
           <Stack.Screen name="app-run" options={{ gestureEnabled: false }} />
           <Stack.Screen name="sketch" options={{ gestureEnabled: false }} />
