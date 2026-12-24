@@ -12,7 +12,7 @@ import {
   Table2,
 } from "../icons";
 import { AgentStateLabel } from "../agents/AgentStateLabel";
-import type { AgentState } from "../agents/agentState";
+import { spokenState, type AgentState } from "../agents/agentState";
 import { useTheme } from "../theme";
 import { pressOpacity, ripple, TOUCH } from "../touch";
 import type { useCanvasSources } from "./sources/useCanvasSources";
@@ -100,7 +100,7 @@ export function Widget({
     <SpringPressable
       give={compact ? 0 : WIDE_GIVE}
       accessibilityRole="button"
-      accessibilityLabel={[name, caption, agents?.text].filter(Boolean).join(", ")}
+      accessibilityLabel={[name, caption, agents && spokenState(agents)].filter(Boolean).join(", ")}
       accessibilityHint={kind === "unavailable" ? canvasWords.retryWidget : (type ?? undefined)}
       disabled={disabled}
       accessibilityState={{ busy: kind === "loading", disabled }}
@@ -124,7 +124,7 @@ export function Widget({
         {!compact && type ? (
           <Text style={[styles.kind, { color: theme.muted }]}>{type}</Text>
         ) : null}
-        {agents ? <AgentStateLabel kind={agents.kind} text={agents.text} /> : null}
+        {agents ? <AgentStateLabel {...agents} /> : null}
       </View>
       <View style={{ flexShrink: 1 }}>
         <Text style={[styles.name, { color: kind === "unavailable" ? theme.muted : theme.ink }]}>

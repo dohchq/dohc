@@ -8,7 +8,12 @@ import { sampleScope } from "../conversation/sample";
 import type { WriteOutbox } from "../conversation/conversationWrites";
 import type { NoticeRecord } from "../server/notices";
 import type { OpenQuestionList, OpenQuestionStore } from "../server/openQuestions";
-import { applyMark, type NoticeListState, type NoticeStore } from "../server/noticeStore";
+import {
+  applyMark,
+  latestRuns,
+  type NoticeListState,
+  type NoticeStore,
+} from "../server/noticeStore";
 
 // Sample Notices for design review only, as the relay sends them to the phone, in a store in memory that the server's
 // Notices reads as it reads the account's. Their threads are the conversation sample's (src/conversation/sample.ts).
@@ -185,6 +190,7 @@ export function createSampleNoticeStore(demo: string | null): NoticeStore {
   }));
   const shown = (): NoticeListState => ({
     notices: rows.filter((row) => row.dismissedAtMs === null),
+    latestRuns: latestRuns(rows),
     confirmed: true,
     reads: NONE,
     marks: NONE,

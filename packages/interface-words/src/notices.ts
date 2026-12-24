@@ -119,8 +119,9 @@ export const phoneSyncBody: Record<keyof typeof syncProblemSentence, string> = {
  * server says it runs now. The rest say how the last run ended, and only "Replied" means the agent answered.
  */
 export const agentStateWords = {
-  working: (names: readonly string[]) =>
-    names.length === 1 ? `${names[0]} is working` : `${names.length} agents working`,
+  /** After the agent's name, which is cut short before this is. */
+  isWorking: "is working",
+  manyWorking: (count: number) => `${count} agents working`,
   /** On an agent's own chat, whose name is already there. */
   workingHere: "Working",
   needsYou: "Needs you",

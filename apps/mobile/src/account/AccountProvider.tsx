@@ -24,6 +24,7 @@ import {
   createWorkspaceCollections,
   type WorkspaceCollections,
 } from "../collections/collectionStore";
+import { createAgentStates, type AgentStates } from "../agents/agentState";
 import { createChatWakes, type ChatWakes } from "../conversation/chatWakeState";
 import { createDraftStore, type DraftStore } from "../conversation/drafts";
 import { DamagedKept } from "../conversation/DamagedKept";
@@ -82,6 +83,8 @@ export interface AccountStores {
   readonly questions: OpenQuestionStore | null;
   /** The wakes of the conversations on screen, one sign-in's and open workspace's, in memory only. */
   readonly wakes: ChatWakes | null;
+  /** What the open workspace's chats say of their agents, in memory only. It reads while a screen wants it. */
+  readonly agents: AgentStates | null;
   /** The app running on the phone, in memory only. */
   readonly runner: AppRunner;
   /** The open workspace's published apps. */
@@ -370,6 +373,21 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       questions.stop();
     };
   }, [questions, notices]);
+  const agents = useMemo(
+    () =>
+      signIn && data && wakes && questions && notices
+        ? createAgentStates({
+            workspaceId: data.workspaceId,
+            scope: { origin: signIn.origin, accountId: signIn.userId },
+            wakes,
+            questions,
+            notices,
+            outbox,
+          })
+        : null,
+    [signIn, data, wakes, questions, notices, outbox],
+  );
+  useEffect(() => () => agents?.stop(), [agents]);
   // The list covers only the workspaces that show, so a change to them reads it again.
   const showing =
     workspaces.status === "ready"
@@ -451,6 +469,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     notices,
     questions,
     wakes,
+    agents,
     runner,
     apps,
     collections,

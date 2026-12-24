@@ -5,6 +5,7 @@ import { memo } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { AgentMark } from "../AgentMark";
 import { AgentStateLabel } from "../agents/AgentStateLabel";
+import { spokenState } from "../agents/agentState";
 import { markColor, useTheme, type Theme } from "../theme";
 import { chatWords, countText } from "./chatLabels";
 import type { ChatRowData } from "./types";
@@ -38,7 +39,7 @@ export const ChatRow = memo(function ChatRow({
       android_ripple={ripple(theme)}
       style={[styles.row, press.pressed && { backgroundColor: theme.panel2 }]}
       accessibilityRole="button"
-      accessibilityLabel={`${name}${row.kind === "agent" ? (row.connected ? ", connected agent" : ", agent") : ""}${row.unread ? ", unread" : ""}${row.count ? `, ${row.count} new` : ""}${row.agentText ? `, ${row.agentText}` : ""}${row.muted ? ", muted" : ""}${row.unsent ? `, ${messageWords.unsentInChat}` : ""}`}
+      accessibilityLabel={`${name}${row.kind === "agent" ? (row.connected ? ", connected agent" : ", agent") : ""}${row.unread ? ", unread" : ""}${row.count ? `, ${row.count} new` : ""}${row.agentKind && row.agentText ? `, ${spokenState({ kind: row.agentKind, name: row.agentName, text: row.agentText })}` : ""}${row.muted ? ", muted" : ""}${row.unsent ? `, ${messageWords.unsentInChat}` : ""}`}
     >
       <Leading row={row} theme={theme} pressed={press.pressed} />
       <Text
@@ -49,7 +50,7 @@ export const ChatRow = memo(function ChatRow({
       </Text>
       {row.agentKind && row.agentText ? (
         <View style={styles.agent}>
-          <AgentStateLabel kind={row.agentKind} text={row.agentText} />
+          <AgentStateLabel kind={row.agentKind} name={row.agentName} text={row.agentText} />
         </View>
       ) : null}
       {row.unsent ? (

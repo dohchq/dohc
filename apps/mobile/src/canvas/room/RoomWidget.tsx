@@ -1,15 +1,16 @@
-import { useCallback, useMemo, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useSyncExternalStore, type ComponentProps } from "react";
 import { useAccountStores } from "../../account/AccountProvider";
 import type { AgentState } from "../../agents/agentState";
 import { useAgentStates } from "../../agents/useAgentStates";
 import { views } from "../../server/workspaceData";
 import type { ReadyCanvas } from "../connected/widget";
+import { Widget } from "../Widget";
 import { roomGroup } from "./room";
 
 const noSubscribe = () => undefined;
 
 /** What the agents in the shown canvas's Room are doing, once the server has confirmed the canvas and its Room. */
-export function useRoomAgents(
+function useRoomAgents(
   canvas: ReadyCanvas | null,
   workspaceId: string | null,
   instance: number | null,
@@ -37,4 +38,21 @@ export function useRoomAgents(
     );
     return group && agentsIn(group.threadIds);
   }, [canvas, workspaceId, instance, data, groups, agentsIn]);
+}
+
+/** A canvas's Room card. It follows its agents itself, so a change to them draws only this card again. */
+export function RoomWidget({
+  canvas,
+  workspaceId,
+  instance,
+  visible,
+  ...widget
+}: Omit<ComponentProps<typeof Widget>, "agents"> & {
+  canvas: ReadyCanvas | null;
+  workspaceId: string | null;
+  instance: number | null;
+  visible: boolean;
+}) {
+  const agents = useRoomAgents(canvas, workspaceId, instance, visible);
+  return <Widget {...widget} agents={widget.source.kind === "room" ? agents : null} />;
 }

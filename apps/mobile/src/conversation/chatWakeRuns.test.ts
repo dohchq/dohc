@@ -174,7 +174,7 @@ it("forgets runs in the background and once no screen wants them, but not betwee
   await vi.advanceTimersByTimeAsync(500);
   const leaveChats = wakes.wantRuns("w1");
   await vi.advanceTimersByTimeAsync(5_000);
-  expect([ids(), open(), waits.length]).toEqual([["r-1"], 1, 2]);
+  expect([ids(), open(), waits.length]).toEqual([["r-1"], 1, 3]);
 
   wakes.pause();
   expect([ids(), open()]).toEqual([[], 0]);
@@ -186,6 +186,54 @@ it("forgets runs in the background and once no screen wants them, but not betwee
   await waits.at(-1)!.answer(answered("7", "b", run("r-1")));
 
   leaveChats();
+  expect([ids(), open()], "the wait goes at once, for another workspace's").toEqual([["r-1"], 0]);
   await vi.advanceTimersByTimeAsync(1_000);
   expect([ids(), open()]).toEqual([[], 0]);
+});
+
+it("forgets at once a screen left in the background, and asks nothing for it on return", async () => {
+  const { wakes, waits, open } = setup();
+  const leave = wakes.wantRuns("w1");
+  await settle();
+  wakes.pause();
+  leave();
+  wakes.resume();
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect([waits.length, open()]).toEqual([1, 0]);
+});
+
+it("counts a lease from the earliest the server can have answered, on a clock nobody can set", async () => {
+  const { wakes, waits, ids } = setup();
+  wakes.wantRuns("w1");
+  await settle();
+  await vi.advanceTimersByTimeAsync(12_000);
+  await waits[0]!.answer(answered("7", "b", run("r-1", 10_000)));
+  expect(ids(), "it may have ended on the way").toEqual([]);
+  expect(waits[1]!.query.runs, "so it asks again at once").toBe("");
+  await waits[1]!.answer(answered("7", "b", run("r-1", 10_000)));
+  expect(ids()).toEqual(["r-1"]);
+  vi.setSystemTime(Date.now() - 60 * 60 * 1000);
+  await vi.advanceTimersByTimeAsync(9_999);
+  expect(ids()).toEqual(["r-1"]);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(ids()).toEqual([]);
+});
+
+it("knows what runs only once the server says, and gives up on one without this read", async () => {
+  const { wakes, waits } = setup();
+  wakes.wantRuns("w1");
+  await settle();
+  expect(wakes.runsKnown("w1")).toBe(false);
+  await waits[0]!.answer(answered("7", "a"));
+  expect(wakes.runsKnown("w1")).toBe(true);
+  wakes.pause();
+  expect(wakes.runsKnown("w1")).toBe(false);
+  wakes.stop();
+
+  const older = setup();
+  older.wakes.wantRuns("w1");
+  await settle();
+  await older.waits[0]!.answer({ ok: false, error: "not found", code: "not_found" }, 404);
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect([older.waits.length, older.wakes.runsKnown("w1")]).toEqual([1, true]);
 });

@@ -48,13 +48,14 @@ export function useDemoSheet() {
 }
 
 /** What each sample chat says of its agents in `agents-live`; the rest say nothing. */
-const agents: Readonly<Record<string, Pick<ChatRowData, "agentKind" | "agentText">>> = {
-  "g-food": { agentKind: "working", agentText: agentStateWords.working(["Scout"]) },
-  "g-general": { agentKind: "ended", agentText: agentStateWords.replied },
-  "g-announcements": { agentKind: "ended", agentText: agentStateWords.unfinished },
-  "a-nova": { agentKind: "needs-you", agentText: agentStateWords.needsYou },
-  "a-scout": { agentKind: "working", agentText: agentStateWords.workingHere },
-};
+const agents: Readonly<Record<string, Pick<ChatRowData, "agentKind" | "agentName" | "agentText">>> =
+  {
+    "g-food": { agentKind: "working", agentName: "Scout", agentText: agentStateWords.isWorking },
+    "g-general": { agentKind: "ended", agentText: agentStateWords.replied },
+    "g-announcements": { agentKind: "ended", agentText: agentStateWords.unfinished },
+    "a-nova": { agentKind: "needs-you", agentText: agentStateWords.needsYou },
+    "a-scout": { agentKind: "working", agentText: agentStateWords.workingHere },
+  };
 
 /** The sample's chats, with their agents' states in `agents-live`. */
 export const demoSections = (sections: readonly ChatSection[]): readonly ChatSection[] =>

@@ -115,6 +115,11 @@ export interface NoticeFailure {
 export interface NoticeListState {
   /** The Notices this phone shows, newest first, with its waiting marks applied. */
   readonly notices: readonly NoticeRecord[];
+  /**
+   * Each thread's newest agent-run Notice, one that was dismissed among them, so dismissing how a run ended never makes
+   * the run before it the last one.
+   */
+  readonly latestRuns: readonly NoticeRecord[];
   /** The latest read from the server, this run, caught up with the list: an empty one means there are none. */
   readonly confirmed: boolean;
   readonly reads: NoticeFailure;
@@ -147,7 +152,23 @@ export interface NoticeStore {
 }
 
 const NONE: NoticeFailure = { problem: null, failures: 0 };
-const EMPTY: NoticeListState = { notices: [], confirmed: false, reads: NONE, marks: NONE };
+const EMPTY: NoticeListState = {
+  notices: [],
+  latestRuns: [],
+  confirmed: false,
+  reads: NONE,
+  marks: NONE,
+};
+
+/** Each thread's first agent-run Notice of a list, newest first. */
+export function latestRuns(newestFirst: readonly NoticeRecord[]): readonly NoticeRecord[] {
+  const threads = new Set<string>();
+  return newestFirst.filter(({ kind, workspaceId, target }) => {
+    if (kind !== "agent-run" || workspaceId === null || target?.thread === undefined) return false;
+    const thread = JSON.stringify([workspaceId, target.thread]);
+    return !threads.has(thread) && threads.add(thread) !== undefined;
+  });
+}
 
 /** The row as `mark` leaves it, at `atMs`. */
 export function applyMark(row: NoticeRecord, mark: NoticeMark, atMs: number): NoticeRecord {
@@ -384,16 +405,17 @@ export function createNoticeStore(options: {
       if (found) found.push(mark);
       else waiting.set(mark.noticeId, [mark]);
     }
-    const notices: NoticeRecord[] = [];
+    const all: NoticeRecord[] = [];
     for (const row of rows.values()) {
       const shown = (waiting.get(row.noticeId) ?? []).reduce(
         (held, mark) => applyMark(held, mark.mark, mark.atMs),
         row,
       );
-      if (shown.dismissedAtMs === null) notices.push(shown);
+      all.push(shown);
     }
-    notices.sort((a, b) => b.createdAtMs - a.createdAtMs || (a.noticeId < b.noticeId ? -1 : 1));
-    state = { notices, confirmed, reads, marks: markFailure };
+    all.sort((a, b) => b.createdAtMs - a.createdAtMs || (a.noticeId < b.noticeId ? -1 : 1));
+    const notices = all.filter((row) => row.dismissedAtMs === null);
+    state = { notices, latestRuns: latestRuns(all), confirmed, reads, marks: markFailure };
     for (const listener of listeners) listener();
     armExpiry();
   }

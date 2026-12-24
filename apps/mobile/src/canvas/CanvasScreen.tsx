@@ -47,7 +47,7 @@ import { useFailureReport, useKeptContentProblem } from "../workspace/useView";
 import { useCanvasSession } from "./CanvasSession";
 import { shownCards, type DrawnCanvas } from "./connected";
 import { canvasRows, gap, selectedCanvas } from "./overview";
-import { useRoomAgents } from "./room/useRoomAgents";
+import { RoomWidget } from "./room/RoomWidget";
 import { useCanvasSources } from "./sources/useCanvasSources";
 import { useChatsUnread } from "./useChatsUnread";
 import { AddWidget } from "./AddWidget";
@@ -426,7 +426,6 @@ function Overview() {
       </Pressable>
     ) : null;
   const room = { kind: taps.waiting === "room" ? "loading" : "room" } as const;
-  const roomAgents = useRoomAgents(canvas, workspaceId, instance, visible);
   const library = (
     <ScrollView contentContainerStyle={styles.list}>
       {sheet === "library" ? captureRow : null}
@@ -549,12 +548,23 @@ function Overview() {
                       marginTop: Math.min(32, delta / 3),
                     }}
                   >
-                    <Widget
-                      source={isRoom ? room : sources.source(card.id)}
-                      sticky={card.sticky}
-                      agents={isRoom ? roomAgents : null}
-                      onPress={() => (isRoom ? taps.tap("room") : open(card.id))}
-                    />
+                    {isRoom ? (
+                      <RoomWidget
+                        canvas={canvas}
+                        workspaceId={workspaceId}
+                        instance={instance}
+                        visible={visible}
+                        source={room}
+                        sticky={card.sticky}
+                        onPress={() => taps.tap("room")}
+                      />
+                    ) : (
+                      <Widget
+                        source={sources.source(card.id)}
+                        sticky={card.sticky}
+                        onPress={() => open(card.id)}
+                      />
+                    )}
                   </View>
                 );
               })}

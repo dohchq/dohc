@@ -37,5 +37,10 @@ final class AgentStatesTests: XCTestCase {
     let app = open(nil)
     XCTAssertTrue(app.buttons["Room, Nova is working"].waitForExistence(timeout: 45), "The Room card didn't say Nova is working")
     shot(app, "canvas")
+    // Arranging hides the card that follows its agents, and closing it brings the card back.
+    app.buttons["Arrange widgets"].tap()
+    XCTAssertTrue(app.buttons["Room, Nova is working"].waitForNonExistence(timeout: 15), "Arrange didn't open")
+    XCTAssertEqual(app.state, .runningForeground)
+    shot(app, "arranging")
   }
 }

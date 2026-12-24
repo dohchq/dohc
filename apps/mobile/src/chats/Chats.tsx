@@ -12,6 +12,7 @@ import {
   type NativeSyntheticEvent,
 } from "react-native";
 import { useAccount, useSignIn } from "../account/AccountProvider";
+import type { AgentState } from "../agents/agentState";
 import { useAgentStates } from "../agents/useAgentStates";
 import { unsentChats } from "../conversation/outboxMessages";
 import { useOutboxState } from "../conversation/useOutbox";
@@ -182,13 +183,7 @@ export function ServerChats() {
       return keepRow({
         ...chatRow(group),
         ...(marked.has(group.id) && { unsent: true }),
-        ...(agents && {
-          agentKind: agents.kind,
-          agentText:
-            group.kind === "agent" && agents.kind === "working"
-              ? agentStateWords.workingHere
-              : agents.text,
-        }),
+        ...(agents && rowAgents(group, agents)),
       });
     };
     const workspaceSections = groups
@@ -252,6 +247,13 @@ export function ServerChats() {
       refresh={data ? { refreshing: pulling, onRefresh: refresh } : undefined}
     />
   );
+}
+
+/** An agent's own chat already names it, so its row says "Working" while only that agent works there. */
+function rowAgents(group: ChatGroup, { kind, name, text }: AgentState) {
+  if (group.kind === "agent" && name !== undefined && name === group.name)
+    return { agentKind: kind, agentText: agentStateWords.workingHere };
+  return { agentKind: kind, agentText: text, ...(name !== undefined && { agentName: name }) };
 }
 
 const SECTIONS: readonly {

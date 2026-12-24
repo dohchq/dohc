@@ -1,12 +1,22 @@
-import { expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { PhoneAgentRun } from "@dohc/workspace-contracts/chat-wakes";
 import type { AgentRunResult } from "@dohc/workspace-contracts/relay";
+import { latestRuns } from "../server/noticeStore";
 import { noticeRecord, type NoticeRecord } from "../server/notices";
-import { agentFacts, agentState, ENDED_SHOWN_MS } from "./agentState";
+import { NO_QUESTIONS, type OpenQuestionList } from "../server/openQuestions";
+import type { OutboxState } from "../server/outbox";
+import {
+  agentState,
+  createAgentStates,
+  ENDED_SHOWN_MS,
+  spokenState,
+  type AgentStates,
+} from "./agentState";
 
 const NOW = 1_000_000_000;
+const finished: AgentRunResult = { outcome: "finished", askedBy: "owner" };
 
-const run = (runId: string, threadId: string, agentName = "Nova"): PhoneAgentRun => ({
+const run = (runId: string, threadId = "t-1", agentName = "Nova"): PhoneAgentRun => ({
   runId,
   threadId,
   messageId: "m-1",
@@ -16,13 +26,13 @@ const run = (runId: string, threadId: string, agentName = "Nova"): PhoneAgentRun
 });
 
 const ended = (
-  threadId: string,
+  runId: string,
   createdAtMs: number,
-  runResult: unknown,
-  fields: Partial<NoticeRecord> = {},
+  runResult: unknown = finished,
+  { thread = "t-1", ...fields }: Partial<NoticeRecord> & { thread?: string } = {},
 ): NoticeRecord =>
   noticeRecord({
-    noticeId: `agent-run:w1:${threadId}-${createdAtMs}`,
+    noticeId: `agent-run:w1:${runId}`,
     changeSeq: 1,
     workspaceId: "w1",
     recipientShareId: null,
@@ -31,73 +41,259 @@ const ended = (
     senderLabel: "Ana",
     title: "Nova replied",
     body: "",
-    target: { thread: threadId, run: "r-1" },
+    target: { thread, run: runId },
     createdAtMs,
     readAtMs: null,
     dismissedAtMs: null,
     expiresAtMs: NOW * 2,
-    ...(runResult === undefined ? {} : { runResult }),
+    runResult,
     ...fields,
   })!;
 
-const question = (threadId: string, workspaceId = "w1") => ({
+const question = (messageId: string, threadId = "t-1", workspaceId = "w1") => ({
   workspaceId,
   threadId,
-  messageId: "q-1",
+  messageId,
   askedAtMs: 1,
 });
-const finished: AgentRunResult = { outcome: "finished", askedBy: "owner" };
 
-const says = (
-  input: {
-    runs?: PhoneAgentRun[];
-    questions?: ReturnType<typeof question>[];
-    confirmed?: boolean;
-    notices?: NoticeRecord[];
-  },
-  threads = ["t-1", "t-2"],
-) =>
-  agentState(
-    agentFacts(
-      "w1",
-      input.runs ?? [],
-      { questions: input.questions ?? [], confirmed: input.confirmed ?? true },
-      input.notices ?? [],
-    ),
-    threads,
-    NOW,
-  )?.text ?? null;
+/** The parts the store reads, each changed by hand. */
+function world() {
+  const listeners = new Set<() => void>();
+  const subscribe = (listener: () => void) => {
+    listeners.add(listener);
+    return () => void listeners.delete(listener);
+  };
+  const publish = () => {
+    for (const listener of [...listeners]) listener();
+  };
+  let runs: readonly PhoneAgentRun[] = [];
+  let known = true;
+  let list: OpenQuestionList = { ...NO_QUESTIONS, confirmed: true, asOf: 1 };
+  let rows: readonly NoticeRecord[] = [];
+  let confirmed = true;
+  let answers: OutboxState["records"] = [];
+  let reads = 1;
+  const states: AgentStates = createAgentStates({
+    workspaceId: "w1",
+    scope: { origin: "https://dohc.test", accountId: "ana" },
+    wakes: { wantRuns: () => () => undefined, runs: () => runs, runsKnown: () => known, subscribe },
+    questions: { state: () => list, subscribe, want: () => () => undefined, reread: () => ++reads },
+    notices: {
+      state: () => ({
+        notices: rows.filter((row) => row.dismissedAtMs === null),
+        latestRuns: latestRuns([...rows].sort((a, b) => b.createdAtMs - a.createdAtMs)),
+        confirmed,
+        reads: { problem: null, failures: 0 },
+        marks: { problem: null, failures: 0 },
+      }),
+      subscribe,
+    },
+    outbox: {
+      state: () => ({ status: "ready", records: answers }) as unknown as OutboxState,
+      subscribe,
+    },
+  });
+  const changes = vi.fn();
+  states.subscribe(changes);
+  const leave = states.want();
+  return {
+    states,
+    changes,
+    leave,
+    publish,
+    says(...threads: string[]) {
+      const state = agentState(states.facts(), threads.length ? threads : ["t-1"]);
+      return state && spokenState(state);
+    },
+    runs(...next: PhoneAgentRun[]) {
+      runs = next;
+      publish();
+    },
+    known(next: boolean) {
+      known = next;
+      publish();
+    },
+    asks(questions: ReturnType<typeof question>[], fields: Partial<OpenQuestionList> = {}) {
+      list = { ...list, asOf: reads, questions, ...fields };
+      publish();
+    },
+    notices(...next: NoticeRecord[]) {
+      rows = next;
+      publish();
+    },
+    confirmed(next: boolean) {
+      confirmed = next;
+      publish();
+    },
+    /** This phone's answer to `messageId`, at a stage of the outbox, or none. */
+    answer(messageId: string, stage: string | null) {
+      answers =
+        stage === null
+          ? []
+          : ([
+              {
+                origin: "https://dohc.test",
+                accountId: "ana",
+                workspaceId: "w1",
+                operationId: "op-1",
+                messageId: "m-answer",
+                sequence: 1,
+                dependsOn: null,
+                target: { kind: "thread", id: "t-1" },
+                write: {
+                  operation: "reply",
+                  args: { threadId: "t-1", body: "Yes", resolves: { messageId } },
+                },
+                stage,
+                attempted: true,
+                withheld: false,
+                pendingSinceMs: null,
+                result: null,
+              },
+            ] as unknown as OutboxState["records"]);
+      publish();
+    },
+  };
+}
+
+beforeEach(() => void vi.useFakeTimers({ now: NOW }));
+afterEach(() => void vi.useRealTimers());
 
 it("says working, then that it needs you, then how the last run ended, of the chat's own threads only", () => {
-  const notices = [ended("t-1", NOW - 10, finished)];
-  const questions = [question("t-2")];
-  expect(says({ runs: [run("r-2", "t-1")], questions, notices })).toBe("Nova is working");
-  expect(says({ runs: [run("r-2", "t-other")], questions, notices })).toBe("Needs you");
-  expect(says({ notices })).toBe("Replied");
-  expect(says({ runs: [run("r-2", "t-1")], questions, notices }, ["t-9"])).toBeNull();
-  expect(says({ runs: [run("a", "t-1"), run("b", "t-2")] })).toBe("Nova is working");
-  expect(says({ runs: [run("a", "t-1"), run("b", "t-2", "Ada")] })).toBe("2 agents working");
+  const w = world();
+  w.notices(ended("r-0", NOW - 10));
+  w.asks([question("q-1", "t-2")]);
+  w.runs(run("r-1", "t-3"));
+  expect(w.says("t-1", "t-2", "t-3")).toBe("Nova is working");
+  expect(w.says("t-1", "t-2")).toBe("Needs you");
+  expect(w.says("t-1")).toBe("Replied");
+  expect(w.says("t-9")).toBeNull();
+  w.runs(run("r-1", "t-3"), run("r-2", "t-2"));
+  expect(w.says("t-2", "t-3")).toBe("Nova is working");
+  w.runs(run("r-1", "t-3"), run("r-2", "t-2", "Ada"));
+  expect(w.says("t-2", "t-3")).toBe("2 agents working");
 });
 
-it("never says an agent needs you from another workspace, or from a list the phone can't confirm", () => {
-  expect(says({ questions: [question("t-1", "w2")] })).toBeNull();
-  expect(says({ questions: [question("t-1")], confirmed: false })).toBeNull();
+it("never shows an older run's end for a newer run that went without one", () => {
+  const w = world();
+  w.notices(ended("r-1", NOW - 10), ended("r-0", NOW - 5, finished, { thread: "t-2" }));
+  expect(w.says()).toBe("Replied");
+  w.runs(run("r-2"));
+  // Its lease ran out: nobody said how it ended, here or in another thread of the same chat.
+  w.runs();
+  expect(w.says()).toBeNull();
+  expect(w.says("t-1", "t-2")).toBeNull();
+  expect(w.says("t-2"), "a chat without that run").toBe("Replied");
+  // Another screen, or the background, forgets no more than the runs.
+  w.leave();
+  expect(w.says()).toBeNull();
+  w.states.want();
+  expect(w.says()).toBeNull();
+  // Its own end, or a later run's, counts again.
+  w.notices(ended("r-1", NOW - 10), ended("r-2", NOW + 1, { outcome: "failed" }));
+  expect(w.says("t-1", "t-2")).toBe("Didn't finish");
+});
+
+it("ends a run the moment its Notice comes, before the server's next word on runs", () => {
+  const w = world();
+  w.runs(run("r-1"));
+  w.notices(ended("r-1", NOW, { outcome: "stopped", askedBy: "owner" }));
+  expect(w.says()).toBe("Stopped");
+});
+
+it("keeps to the newest run when its Notice is read, dismissed, old, or says nothing", () => {
+  const w = world();
+  const older = ended("r-1", NOW - 100);
+  for (const fields of [{ readAtMs: NOW }, { dismissedAtMs: NOW }]) {
+    w.notices(older, ended("r-2", NOW, { outcome: "failed" }, fields));
+    expect(w.says(), JSON.stringify(fields)).toBeNull();
+  }
+  w.notices(older, ended("r-2", NOW, null));
+  expect(w.says(), "an older desktop's").toBeNull();
+  w.notices(older, ended("r-2", NOW, { outcome: "ascended" }));
+  expect(w.says(), "a newer one's").toBeNull();
+  w.notices(ended("r-2", NOW, finished, { workspaceId: "w2" }));
+  expect(w.says(), "another workspace's").toBeNull();
+});
+
+it("says an end only from Notices the server confirmed, once it has said what runs, and for a day", async () => {
+  const w = world();
+  w.known(false);
+  w.notices(ended("r-1", NOW));
+  expect(w.says(), "a run could be going").toBeNull();
+  w.known(true);
+  expect(w.says()).toBe("Replied");
+  w.confirmed(false);
+  expect(w.says()).toBeNull();
+  w.confirmed(true);
+  await vi.advanceTimersByTimeAsync(ENDED_SHOWN_MS - 1);
+  expect(w.says()).toBe("Replied");
+  await vi.advanceTimersByTimeAsync(1);
+  expect(w.says(), "nothing else changed").toBeNull();
+  w.notices(ended("r-1", Date.now() + 2 * ENDED_SHOWN_MS));
+  expect(w.says(), "from days ahead").toBeNull();
+  w.notices(ended("r-1", Date.now() + 1_000));
+  expect(w.says(), "a server clock a second ahead").toBe("Replied");
+});
+
+it("takes this phone's answer off at once, until a list from after it can know", () => {
+  const w = world();
+  w.asks([question("q-1")]);
+  expect(w.says()).toBe("Needs you");
+  w.answer("q-1", "queued");
+  expect(w.says()).toBeNull();
+  w.asks([question("q-1")]);
+  expect(w.says(), "the server hasn't it yet").toBeNull();
+  w.answer("q-1", "saved");
+  expect(w.says()).toBeNull();
+  // Handed over to a read: the list from before it still names the question.
+  w.answer("q-1", null);
+  expect(w.says()).toBeNull();
+  w.asks([question("q-1"), question("q-2")]);
+  expect(w.says(), "asked again, or answered by nobody after all").toBe("Needs you");
+  w.asks([]);
+  expect(w.says()).toBeNull();
+});
+
+it("keeps asking for an answer that wasn't sent, and for another question beside an answered one", () => {
+  const w = world();
+  w.asks([question("q-1")]);
+  w.answer("q-1", "refused");
+  expect(w.says()).toBe("Needs you");
+  w.answer("q-1", "queued");
+  w.asks([question("q-1"), question("q-2")]);
+  expect(w.says()).toBe("Needs you");
+  w.asks([question("q-3", "t-1", "w2")]);
+  expect(w.says(), "another workspace's").toBeNull();
+  w.asks([question("q-2")], { confirmed: false });
+  expect(w.says(), "a failed read's").toBeNull();
+});
+
+it("tells screens only what changes, and nothing while none wants it", () => {
+  const w = world();
+  w.runs(run("r-1"));
+  const facts = w.states.facts();
+  w.changes.mockClear();
+  w.asks([]);
+  w.notices(ended("r-9", NOW, finished, { workspaceId: "w2" }));
+  w.publish();
+  expect(w.changes).not.toHaveBeenCalled();
+  expect(w.states.facts()).toBe(facts);
+  w.leave();
+  w.runs(run("r-2", "t-2"));
+  expect(w.changes).not.toHaveBeenCalled();
 });
 
 it("says a run replied only when its computer said so", () => {
+  const w = world();
   const words = Object.fromEntries(
     (
-      [
-        "finished",
-        "no-reply",
-        "timed-out",
-        "failed",
-        "not-started",
-        "restarted",
-        "quit",
-        "stopped",
-      ] as const
-    ).map((outcome) => [outcome, says({ notices: [ended("t-1", NOW, { outcome })] })]),
+      ["finished", "no-reply", "timed-out", "failed", "not-started", "restarted", "quit"] as const
+    ).map((outcome) => {
+      w.notices(ended("r-1", NOW, { outcome }));
+      return [outcome, w.says()];
+    }),
   );
   expect(words).toEqual({
     finished: "Replied",
@@ -107,31 +303,11 @@ it("says a run replied only when its computer said so", () => {
     "not-started": "Didn't start",
     restarted: "Didn't finish",
     quit: "Didn't finish",
-    stopped: "Stopped",
   });
-  expect(says({ notices: [ended("t-1", NOW, undefined)] }), "an older desktop's").toBeNull();
-  expect(
-    says({ notices: [ended("t-1", NOW, { outcome: "ascended" })] }),
-    "a newer one's",
-  ).toBeNull();
-});
-
-it("goes by the newest run, and says nothing of it once it's read, old, or says nothing itself", () => {
-  const older = ended("t-1", NOW - 100, finished);
-  expect(says({ notices: [ended("t-2", NOW, { outcome: "stopped" }), older] })).toBe("Stopped");
-  expect(says({ notices: [older, ended("t-2", NOW, undefined)] })).toBeNull();
-  expect(says({ notices: [older, ended("t-1", NOW, finished, { readAtMs: NOW })] })).toBeNull();
-  expect(says({ notices: [ended("t-1", NOW - ENDED_SHOWN_MS - 1, finished)] })).toBeNull();
-  expect(
-    says({ notices: [ended("t-1", NOW, finished, { workspaceId: "w2" })] }),
-    "another workspace's",
-  ).toBeNull();
 });
 
 it("keeps a run's result through the phone's saved list, and only on an agent-run Notice", () => {
-  const notice = ended("t-1", NOW, finished);
+  const notice = ended("r-1", NOW);
   expect(noticeRecord(JSON.parse(JSON.stringify(notice)))).toEqual(notice);
-  expect(noticeRecord({ ...notice, kind: "mention", runResult: finished })).not.toHaveProperty(
-    "runResult",
-  );
+  expect(noticeRecord({ ...notice, kind: "mention" })).not.toHaveProperty("runResult");
 });

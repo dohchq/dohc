@@ -2,6 +2,7 @@ import { chatWords } from "@dohc/interface-words/notices";
 import {
   PHONE_CONTEXT_MESSAGES_MAX,
   type PhoneAgentRun,
+  type PhoneAgentRuns,
   type PhoneChatWake,
   type PhoneMentionCandidate,
 } from "@dohc/workspace-contracts/chat-wakes";
@@ -50,7 +51,7 @@ export const RUNS_AHEAD_MS = 5_000;
 const RUNS_WAIT_MIN_MS = 1_000;
 const RUNS_RETRY_MS = 2_000;
 const RUNS_RETRY_MAX_MS = 30_000;
-/** How long runs outlive the last screen that wanted them, so moving between two that do clears nothing. */
+/** How long what's known of runs outlives the last screen that wanted it, so moving between two clears nothing. */
 const RUNS_LINGER_MS = 1_000;
 const NO_RUNS: readonly PhoneAgentRun[] = [];
 
@@ -110,6 +111,8 @@ export interface ChatWakes {
   wantRuns(workspaceId: string): () => void;
   /** The agents known to run in the workspace now. The same object until they change. None isn't proof that none does. */
   runs(workspaceId: string): readonly PhoneAgentRun[];
+  /** The server has answered which run since a screen began to want them, or never will. */
+  runsKnown(workspaceId: string): boolean;
   /** The conversation's lines' Try again states, by wake ID. The same object until one changes. */
   retries(workspaceId: string, target: WakeTarget): ReadonlyMap<string, WakeRetry>;
   /**
@@ -245,10 +248,12 @@ interface WorkspaceRuns {
   wanted: number;
   /** The server doesn't answer runs, and won't while the app is open. */
   unsupported: boolean;
+  /** An answer came since a screen began to want them. */
+  known: boolean;
   /** The digest of the last answer still in force, or empty. */
   digest: string;
   active: readonly PhoneAgentRun[];
-  /** When each shown run's lease ends, by its ID. */
+  /** When each shown run's lease ends, by its ID, on a clock nobody can set. */
   until: ReadonlyMap<string, number>;
   /** Where a wait with no context to follow goes on from. */
   cursor: string | null;
@@ -347,6 +352,7 @@ export function createChatWakes(options: {
         runs: {
           wanted: 0,
           unsupported: false,
+          known: false,
           digest: "",
           active: NO_RUNS,
           until: new Map(),
@@ -498,13 +504,24 @@ export function createChatWakes(options: {
     runs.until = new Map();
     runs.cursor = null;
     runs.failures = 0;
+    if (runs.known) {
+      runs.known = false;
+      notify();
+    }
     showRuns(runs, NO_RUNS);
+  };
+
+  /** The server doesn't say which agents run: nothing asks it again. */
+  const noRuns = (runs: WorkspaceRuns) => {
+    forgetRuns(runs);
+    runs.unsupported = true;
+    notify();
   };
 
   /** Drops the runs whose lease ended, and comes back for the next to end. */
   function lapse(runs: WorkspaceRuns) {
     clearTimer(runs, "lapse");
-    const now = Date.now();
+    const now = performance.now();
     const left = runs.active.filter((run) => (runs.until.get(run.runId) ?? 0) > now);
     // The server may still hold one that ended here, as after a stretch offline, so its next answer comes at once.
     if (left.length < runs.active.length) runs.digest = "";
@@ -514,14 +531,32 @@ export function createChatWakes(options: {
     runs.lapse = setTimeout(() => lapse(runs), next - now);
   }
 
-  const wantsRuns = (runs: WorkspaceRuns) => runs.wanted > 0 || runs.leaving !== null;
-
   /** The longest a wait that also hears of runs may take: one that would outlast a shown run's lease asks sooner. */
   const runsHoldMs = (runs: WorkspaceRuns) => {
     if (runs.active.length === 0) return holdMs;
     const next = Math.min(...runs.active.map((run) => runs.until.get(run.runId)!));
-    return Math.min(holdMs, Math.max(RUNS_WAIT_MIN_MS, next - Date.now() - RUNS_AHEAD_MS));
+    const left = Math.floor(next - performance.now() - RUNS_AHEAD_MS);
+    return Math.min(holdMs, Math.max(RUNS_WAIT_MIN_MS, left));
   };
+
+  /**
+   * Takes an answer's runs. A lease counts from when the server answered, which the phone can't see, so the time since
+   * the earliest that could be comes off it: a wait with nothing new lasts as long as it asked, and any other may have
+   * been answered at once. A run that may already be past its lease waits for the next answer, asked for at once.
+   */
+  function takeRuns(runs: WorkspaceRuns, answer: PhoneAgentRuns, sentAt: number, heldMs: number) {
+    const now = performance.now();
+    const late = Math.max(0, now - sentAt - (answer.digest === runs.digest ? heldMs : 0));
+    const active = answer.active.filter((run) => run.leaseMs > late);
+    runs.digest = active.length === answer.active.length ? answer.digest : "";
+    runs.until = new Map(active.map((run) => [run.runId, now + run.leaseMs - late]));
+    if (!runs.known) {
+      runs.known = true;
+      notify();
+    }
+    showRuns(runs, active);
+    lapse(runs);
+  }
 
   /**
    * Waits for the workspace's wake changes from the earliest cursor its wanted contexts read, and for its running
@@ -535,7 +570,7 @@ export function createChatWakes(options: {
       if (entry.wanted > 0 && entry.cursor !== null)
         from = from === null ? entry.cursor : earlierWakeCursor(from, entry.cursor);
     const { runs } = place;
-    const withRuns = wantsRuns(runs) && !runs.unsupported;
+    const withRuns = runs.wanted > 0 && !runs.unsupported;
     if (
       place.hold &&
       place.holdsRuns === withRuns &&
@@ -552,8 +587,10 @@ export function createChatWakes(options: {
     place.hold = controller;
     place.since = from ?? runs.cursor;
     place.holdsRuns = withRuns;
+    const sentAt = performance.now();
+    const heldMs = withRuns ? runsHoldMs(runs) : holdMs;
     readWakeChanges(signIn.client, workspaceId, place.since, {
-      holdMs: withRuns ? runsHoldMs(runs) : holdMs,
+      holdMs: heldMs,
       signal: controller.signal,
       ...(withRuns && { runs: runs.digest }),
     }).then(
@@ -563,31 +600,23 @@ export function createChatWakes(options: {
         if (withRuns) {
           runs.failures = 0;
           runs.cursor = answer.cursor;
-          if (answer.runs) {
-            const now = Date.now();
-            runs.digest = answer.runs.digest;
-            runs.until = new Map(answer.runs.active.map((run) => [run.runId, now + run.leaseMs]));
-            showRuns(runs, answer.runs.active);
-            lapse(runs);
-          } else runs.unsupported = true;
+          if (answer.runs) takeRuns(runs, answer.runs, sentAt, heldMs);
+          else noRuns(runs);
         }
         changed(workspaceId, answer);
       },
       (error: unknown) => {
         if (place.hold !== controller || !live()) return;
         place.hold = null;
-        // A server older than runs refuses a wait with no cursor, which only runs ask for. Nothing on screen says so.
-        if (
-          withRuns &&
-          place.since === null &&
-          error instanceof ServerError &&
-          error.status === 400
-        ) {
-          runs.unsupported = true;
-          return hold(workspaceId);
+        // A server older than runs refuses a wait with no cursor, which only runs ask for, and one older than wakes has
+        // no such wait. Nothing on screen says so.
+        const status = withRuns && error instanceof ServerError ? error.status : null;
+        if (status === 404 || (status === 400 && place.since === null)) {
+          noRuns(runs);
+          if (from === null) return;
         }
         if (shownProblem(error) === null) return;
-        if (withRuns) {
+        if (withRuns && !runs.unsupported) {
           // Quietly: the runs shown go as their leases end.
           const waitMs = Math.min(RUNS_RETRY_MS * 2 ** runs.failures, RUNS_RETRY_MAX_MS);
           runs.failures += 1;
@@ -611,7 +640,12 @@ export function createChatWakes(options: {
       entry.cursor = answer.replace ? answer.cursor : laterWakeCursor(entry.cursor, answer.cursor);
       // A stream's read may join a context read already on its way, as its lanes' read after the same message. One
       // that answers from before the change gives an older wake cursor, so the wait reports the change again.
-      if (named === null || [...entry.threads].some((thread) => named.has(thread)))
+      // One that failed is read again too: this wait worked, as a wait for runs tries again on its own.
+      if (
+        named === null ||
+        entry.view?.failed ||
+        [...entry.threads].some((thread) => named.has(thread))
+      )
         read(workspaceId, entry);
     }
     hold(workspaceId);
@@ -723,7 +757,7 @@ export function createChatWakes(options: {
         drop(wanted);
         if (
           ![...place.entries.values()].some((each) => each.wanted > 0) &&
-          !wantsRuns(place.runs)
+          place.runs.wanted === 0
         ) {
           place.hold?.abort();
           place.hold = null;
@@ -742,14 +776,21 @@ export function createChatWakes(options: {
         released = true;
         runs.wanted -= 1;
         if (runs.wanted > 0 || stopped) return;
+        if (paused) return forgetRuns(runs);
+        clearTimer(runs, "retry");
+        // The wait goes at once, since a sign-in may hold only two and another workspace's may need it.
+        hold(workspaceId);
         runs.leaving = setTimeout(() => {
           runs.leaving = null;
           forgetRuns(runs);
-          hold(workspaceId);
         }, RUNS_LINGER_MS);
       };
     },
     runs: (workspaceId) => workspaces.get(workspaceId)?.runs.active ?? NO_RUNS,
+    runsKnown(workspaceId) {
+      const runs = workspaces.get(workspaceId)?.runs;
+      return runs !== undefined && (runs.known || runs.unsupported);
+    },
     view: (workspaceId, target) =>
       workspaces.get(workspaceId)?.entries.get(wakeKey(target))?.view ?? null,
     version: () => changes,
@@ -762,7 +803,7 @@ export function createChatWakes(options: {
       place.hold?.abort();
       place.hold = null;
       restart(workspaceId);
-      if (wantsRuns(place.runs)) hold(workspaceId);
+      if (place.runs.wanted > 0) hold(workspaceId);
     },
     retries: (workspaceId, target) =>
       workspaces.get(workspaceId)?.entries.get(wakeKey(target))?.retries ?? NO_RETRIES,
@@ -833,7 +874,7 @@ export function createChatWakes(options: {
       paused = false;
       for (const [workspaceId, place] of workspaces) {
         restart(workspaceId);
-        if (wantsRuns(place.runs)) hold(workspaceId);
+        if (place.runs.wanted > 0) hold(workspaceId);
       }
     },
     stop() {

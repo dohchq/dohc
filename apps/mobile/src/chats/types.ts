@@ -23,6 +23,7 @@ export interface ChatRowData {
   readonly unsent?: boolean;
   /** What the agents in it are doing, or how the last run ended. */
   readonly agentKind?: AgentState["kind"];
+  readonly agentName?: string;
   readonly agentText?: string;
   /** Other-workspace cached chat row: tapping switches workspace and opens this chat. */
   readonly workspaceId?: string;
