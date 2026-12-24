@@ -1,4 +1,5 @@
-import { markDatasetServerNotFound } from "../ipc/errorWords";
+import { DATASET_STORAGE_FULL } from "@dohc/security-contract/dataset";
+import { collectionStorageFullError, markDatasetServerNotFound } from "../ipc/errorWords";
 import { liveStopHostCopy, liveStopRelayError } from "../ipc/liveEditingStop";
 import { publicationListUnavailable } from "../ipc/ownerAppPublicationIpc";
 import { datasetResponseAction, readDatasetResponse } from "../ipc/readDatasetResponse";
@@ -238,6 +239,9 @@ export function createRelayShareJson(dependencies: {
         : relayShareErrorCopy(response.status, data);
       const failure =
         liveStopRelayError(data) ??
+        (datasetRoute && data?.code === DATASET_STORAGE_FULL && typeof data.message === "string"
+          ? collectionStorageFullError(data.message)
+          : null) ??
         Object.assign(new Error(words), {
           status: response.status,
         });

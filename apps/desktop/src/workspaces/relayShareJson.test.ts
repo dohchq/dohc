@@ -1,6 +1,12 @@
+import { DATASET_STORAGE_FULL } from "@dohc/security-contract/dataset";
 import { describe, expect, it, vi } from "vitest";
 import { RelaySessionError } from "../mainChatIpcHandlers";
-import { isDatasetServerNotFound } from "../ipc/errorWords";
+import {
+  ipcWireError,
+  isDatasetServerNotFound,
+  readCollectionStorageFull,
+  withErrorWords,
+} from "../ipc/errorWords";
 import { createRelayShareJson, relayShareErrorCopy } from "./relayShareJson";
 import { retryAfterMs } from "./retryAfter";
 import { SERVER_SESSION_ENDED } from "./relayShareResponses";
@@ -223,5 +229,34 @@ describe("a Collection move's refusal", () => {
   it("isn't taken for a Collection the server lost", async () => {
     const missing = Response.json({ ok: false, code: "not_found" }, { status: 404 });
     expect(isDatasetServerNotFound(await refusal(missing))).toBe(false);
+  });
+});
+
+describe("a Collection the relay can't open", () => {
+  const refused = (body: object) =>
+    createRelayShareJson({
+      fetch: async () =>
+        new Response(JSON.stringify(body), { status: 503, headers: { "retry-after": "5" } }),
+      unauthorized: async () => false,
+      sessionEnded: () => false,
+    })(credentials, "/sync/w/datasets/00000000-0000-4000-8000-000000000001/invoke", {
+      method: "POST",
+      body: "{}",
+    }).catch((caught: unknown) => new Error(String(ipcWireError(caught))));
+
+  it("says that storage is full in the server's words, after the error crosses to the window", async () => {
+    const message =
+      "This Collection can't open because this workspace has reached its storage limit. Its owner can permanently delete a Collection they don't need, or ask whoever runs the server for more room.";
+    const error = await refused({ code: DATASET_STORAGE_FULL, message });
+    expect(readCollectionStorageFull(error)).toBe(message);
+    expect(withErrorWords("dohc could not load People.", error)).toBe(
+      `dohc could not load People. ${message}`,
+    );
+  });
+
+  it("keeps the plain words for any other cause", async () => {
+    const error = await refused({ code: "worker_stopped", message: "internal text" });
+    expect(readCollectionStorageFull(error)).toBeNull();
+    expect(withErrorWords("dohc could not load People.", error)).not.toContain("internal text");
   });
 });

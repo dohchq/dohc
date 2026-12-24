@@ -13,7 +13,7 @@ import {
   parseAppBackendUploadMeta,
   type AppBackendJson,
 } from "@dohc/security-contract/app-backend";
-import type { DatasetDescription } from "@dohc/security-contract/dataset";
+import { DATASET_STORAGE_FULL, type DatasetDescription } from "@dohc/security-contract/dataset";
 import { supportsDatasetSort } from "@dohc/security-contract/dataset-sort";
 import { CollectionTableView } from "@dohc/workspace-contracts/canvas";
 import { DRAIN_TIMEOUT_HEADER, jsonResponse } from "@dohc/service-http";
@@ -1337,7 +1337,9 @@ export function createPhoneCollections(options: {
       } catch (error) {
         if (isDatasetReopenWaitError(error) || isDatasetWorkerFailure(error))
           return jsonResponse(
-            { ok: false, error: RELAY_ERROR_MESSAGES.server_busy, code: "server_busy" },
+            error.storageFull
+              ? { ok: false, error: error.storageFull, code: DATASET_STORAGE_FULL }
+              : { ok: false, error: RELAY_ERROR_MESSAGES.server_busy, code: "server_busy" },
             503,
             error.retryAfterMs
               ? { "retry-after": String(Math.ceil(error.retryAfterMs / 1000)) }

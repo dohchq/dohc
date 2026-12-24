@@ -74,7 +74,7 @@ import type {
 } from "@dohc/workspace-contracts";
 import type { CollectionTableView } from "./collectionTableViews";
 import { filterFields, QuickFilter, useColumnTools } from "./collections/QuickFilter";
-import { readCollectionReopenWait } from "../ipc/errorWords";
+import { readCollectionReopenWait, readCollectionStorageFull } from "../ipc/errorWords";
 import { EmptyState, FieldError, IconButton, PrimaryButton, SecondaryButton } from "./ui/controls";
 import { CopyButton } from "./ui/CopyButton";
 import { Menu, type MenuEntry, type MenuItem } from "./ui/Menu";
@@ -941,7 +941,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   function failLoad(words: string, cause: unknown, retry: () => void): void {
     const wait = readCollectionReopenWait(cause);
     setFailure({
-      words: wait?.words ?? words,
+      words: wait?.words ?? readCollectionStorageFull(cause) ?? words,
       retry,
       wait: wait && { ms: wait.waitMs, ended: false },
     });

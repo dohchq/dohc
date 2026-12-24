@@ -119,6 +119,18 @@ function pages(server: ReturnType<typeof testServer>) {
 }
 
 describe("a Collection's records", () => {
+  it("says when storage is full, and keeps other failures as they were", async () => {
+    const { server, collections } = setup();
+    const failed = async (code: string) => {
+      server.on("POST", `${OPS}/collectionRecords`, { status: 503, body: { ok: false, code } });
+      await collections.open(D);
+      await collections.reload();
+      return collections.view()?.problem;
+    };
+    expect(await failed("dataset_storage_full")).toEqual({ cause: "storage-full", more: false });
+    expect(await failed("server_busy")).toEqual({ cause: "server-busy", more: false });
+  });
+
   it.each(["ready", "missing", "no-read"])(
     "keeps All work’s selected table separate from a widget query (%s)",
     async (result) => {
