@@ -918,6 +918,8 @@ pub(crate) struct DriverStatus {
     /// How often the store had asked for a new seed when the running layer's
     /// was read. See [`dohc_engine_storage::EngineStore::ask_for_new_seed`].
     seeds_asked: std::sync::atomic::AtomicU64,
+    /// See [`DriverStatus::expect_images`].
+    expected_images: std::sync::Mutex<BTreeSet<String>>,
 }
 
 /// What capture knows about the workspace's secret key since it opened the
@@ -1029,6 +1031,27 @@ impl DriverStatus {
 
     pub(crate) fn seeds_asked(&self) -> u64 {
         self.seeds_asked.load(Ordering::Acquire)
+    }
+
+    /// The next pass must find these images, which the desktop wrote for a
+    /// pull. Nothing says one ever was where it belongs, so a missing one is
+    /// no deletion: a new layer starts instead.
+    pub(crate) fn expect_images(&self, paths: Vec<String>) {
+        crate::lock(&self.expected_images).extend(paths);
+    }
+
+    /// Whether `run` looked at the disk and didn't find every expected image.
+    fn misses_an_image(&self, run: &ReconcileRun) -> bool {
+        let ReconcileRun::Completed(plan) = run else {
+            return false;
+        };
+        let mut missing = std::mem::take(&mut *crate::lock(&self.expected_images));
+        for op in &plan.ops {
+            if let CaptureOp::Ingest { path, .. } = op {
+                missing.remove(path);
+            }
+        }
+        !missing.is_empty()
     }
 
     pub(crate) fn deferred_writes(&self) -> Vec<String> {
@@ -2965,6 +2988,7 @@ impl DriverEnv for RealEnv {
         drop(gate_wait);
         // Cleared before the seed is read, so a later change asks again.
         self.status.needs_new_seed.store(false, Ordering::Release);
+        crate::lock(&self.status.expected_images).clear();
         match self.actor.new_seeds_asked().await {
             Ok(asked) => self.status.seeds_asked.store(asked, Ordering::Release),
             Err(_) => self.status.need_new_seed(),
@@ -3354,6 +3378,11 @@ impl DriverEnv for RealEnv {
         );
         if completed && let Some(probe) = &self.apply_probe {
             probe.pause_if_armed().await;
+        }
+        if let Ok(found) = &run
+            && self.status.misses_an_image(&found.run)
+        {
+            return TickIo::RefreshRequired;
         }
         if let Ok(found) = &run
             && self

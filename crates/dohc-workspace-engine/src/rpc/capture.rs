@@ -823,7 +823,6 @@ impl EngineService {
         let Some((files, seeds_asked)) = live else {
             return Ok(false);
         };
-        let root = open.root.clone();
         let self_writes = self.self_writes.scoped(&open.root);
         let workspace_id = open.workspace_id.clone();
         let written = open
@@ -855,24 +854,22 @@ impl EngineService {
                     return Ok(None);
                 };
                 // The desktop writes a pulled image itself, which leaves no
-                // identity. One that isn't where it belongs may never have
-                // been, so nothing says someone deleted it.
+                // identity.
+                let mut expected = Vec::new();
                 for (path, sha256) in images {
-                    let file = root.join(&path);
-                    if dohc_engine_files::ensure_target_symlink_free(&root, &file).is_err()
-                        || !file.is_file()
-                    {
-                        return Ok(None);
-                    }
+                    expected.push(path.clone());
                     written.entry(path).or_default().get_or_insert(sha256);
                 }
-                Ok(Some((written, others)))
+                Ok(Some((written, others, expected)))
             })
             .await
             .map_err(map_runtime)?;
-        let Some((written, others)) = written else {
+        let Some((written, others, images)) = written else {
             return Ok(false);
         };
+        if let Some(driver) = lock(&open.capture).as_ref() {
+            driver.status().expect_images(images);
+        }
         Ok(files.expect_pulled(written, others).await.unwrap_or(false))
     }
 

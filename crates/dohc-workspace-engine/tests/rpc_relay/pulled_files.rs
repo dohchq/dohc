@@ -534,6 +534,36 @@ async fn a_version_switch_before_the_look_keeps_both_versions() {
     assert_eq!(pair.here.disk(NOTE).as_deref(), Some(PULLED));
 }
 
+/// The draft doesn't have the file, which is away while the switch looks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_file_put_back_after_a_version_switch_is_recorded() {
+    let pair = Pair::new(&[(NOTE, OLD), (BESIDE, b"first\n")]).await;
+    let draft = pair.here.create_version("Draft").await;
+    let file = pair.here.root().join(BESIDE);
+    std::fs::remove_file(&file).unwrap();
+    look(&pair.here).await;
+    pair.here.switch("main").await.unwrap();
+    look(&pair.here).await;
+    pair.send(&[(NOTE, Some(PULLED))]).await;
+
+    let elsewhere = ScratchDir::new().unwrap();
+    let away = elsewhere.path().join("away.md");
+    pair.probe.pause_next_version_commit();
+    let (switched, ()) = tokio::join!(pair.here.switch(&draft), async {
+        pair.probe.wait_until_version_commit_paused().await;
+        std::fs::rename(&file, &away).unwrap();
+        pair.probe.release_version_commit();
+    });
+    std::fs::rename(&away, &file).unwrap();
+    switched.unwrap();
+    let starts = pair.pull(|_| {}).await;
+    assert_eq!(
+        pair.here.head(&draft, BESIDE).map(|(sha256, _)| sha256),
+        Some(sha(b"first\n"))
+    );
+    assert_eq!(starts, 1);
+}
+
 /// dohc stops after the page's files are written and before the look. The page
 /// is served again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
