@@ -8,6 +8,7 @@ Reuse `@dohc/interface-words`.
 - The phone opens homes the account owns and canvases received by a named invitation (`app/received*.tsx`, [receivedCanvases.ts](src/server/receivedCanvases.ts)). Keep the two apart: a received canvas never opens a home's store or offers its owner's controls.
 - Open only approved apps. Keep Kotlin navigation in `modules/app-web-view` aligned with `src/apps/appNavigation.ts` and `AppRunner.tsx`.
 - Send iOS push directly through APNs using the raw token from `expo-notifications`.
+- Send Android push as Web Push through `modules/android-alerts`, without Firebase. Never load `expo-notifications` there.
 
 ## State
 
