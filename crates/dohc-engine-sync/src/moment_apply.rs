@@ -1215,6 +1215,7 @@ fn apply_moment_append(
     if content_fast_forward && payload.operation == "delete" {
         ensure_file_object(tx, &envelope.workspace_id, payload)?;
         insert_moment(tx, &envelope.workspace_id, payload, &remote_before, true)?;
+        large_files::close_lost_claims_in_tx(tx, &envelope.workspace_id, payload)?;
         // No durable CRDT state remains; remove a possible empty marker so a
         // later base starts a fresh lineage.
         if mode.ordinary() {
@@ -1745,7 +1746,8 @@ fn apply_moment_append(
 }
 
 /// Show `current` in a question about this file's two names. A question about
-/// an older version of this machine's own file can't be answered.
+/// an older version of this machine's own file can't be answered. For a large
+/// file, [`large_files::show_file_here_in_tx`] does it.
 fn show_this_name_in_tx(
     tx: &Transaction<'_>,
     workspace_id: &str,
@@ -1753,6 +1755,11 @@ fn show_this_name_in_tx(
     current: &ConflictSide,
     now_ms: i64,
 ) -> Result<(), SyncError> {
+    if let Some(object_id) = current.object_id.as_deref()
+        && dohc_engine_storage::is_large_file(tx, workspace_id, object_id)?
+    {
+        return Ok(());
+    }
     // This file may be asked about once for each other name it has.
     let asked = tx
         .prepare(

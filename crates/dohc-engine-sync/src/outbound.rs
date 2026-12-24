@@ -402,7 +402,7 @@ fn sent_fork_moment_in_tx(
             crate::large_file_send::was_large_here_sql!("m"),
             " OR EXISTS (SELECT 1 FROM replication_log r WHERE r.workspace_id=m.workspace_id \
                  AND r.op_kind='moment.append' AND r.apply_disposition='applied' \
-                 AND json_extract(r.payload_json,'$.momentId')=m.moment_id)) \
+                 AND json_extract(r.payload_json,'$.momentId')=+m.moment_id)) \
              ORDER BY m.moment_order DESC LIMIT 1"
         ),
         [workspace_id, moment_id],

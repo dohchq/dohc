@@ -41,6 +41,16 @@ pub fn has_large_file_tables(conn: &Connection) -> Result<bool, StorageError> {
     .map_err(StorageError::corrupt)
 }
 
+/// Whether the store has content in parts.
+pub fn holds_large_files(conn: &Connection) -> Result<bool, StorageError> {
+    if !has_large_file_tables(conn)? {
+        return Ok(false);
+    }
+    conn.prepare_cached("SELECT EXISTS(SELECT 1 FROM file_part_order)")
+        .and_then(|mut select| select.query_row([], |row| row.get(0)))
+        .map_err(StorageError::corrupt)
+}
+
 /// The length of the content a `binary_blobs` row holds, for a metadata read
 /// that compares it with `byte_length`. Content in parts reports the recorded
 /// length, because only reading it can show that the parts are whole. A store

@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use dohc_engine_domain::{
     CaptureIngestBinary, CaptureRetire, CreateNamedVersion, DomainError, RenameTextFile,
-    ResolveConflictKind, ResolveTextConflict, capture_ingest_binary_in_tx, capture_retire_in_tx,
-    rename_text_in_tx,
+    ResolveConflictKind, ResolveTextConflict, RollbackTextFileMutation,
+    capture_ingest_binary_in_tx, capture_retire_in_tx, rename_text_in_tx,
 };
 use dohc_engine_storage::{FILE_PART_BYTES, MAX_ORDINARY_FILE_BYTES, StorageError, hex_sha256};
 
@@ -335,10 +335,14 @@ impl Computer {
     }
 
     fn rename(&mut self, from: &str, to: &str) {
+        self.rename_in("main", from, to);
+    }
+
+    fn rename_in(&mut self, version: &str, from: &str, to: &str) {
         self.change(|tx, now_ms, moment_id| {
             let input = RenameTextFile {
                 workspace_id: "ws".into(),
-                version_id: "main".into(),
+                version_id: version.into(),
                 from_path: from.into(),
                 to_path: to.into(),
                 moment_id,
@@ -354,16 +358,16 @@ impl Computer {
     }
 
     fn delete(&mut self, path: &str) {
-        self.delete_and(path, "");
+        self.delete_and("main", path, "");
     }
 
     /// Delete `path` and run `sql` before the delete can be sent. `{newest}` in
     /// it is the delete.
-    fn delete_and(&mut self, path: &str, sql: &str) {
+    fn delete_and(&mut self, version: &str, path: &str, sql: &str) {
         self.change(|tx, now_ms, _| {
             let input = CaptureRetire {
                 workspace_id: "ws".into(),
-                version_id: "main".into(),
+                version_id: version.into(),
                 path: path.into(),
                 metadata_summary: None,
                 metadata_correlation_id: None,
@@ -381,12 +385,41 @@ impl Computer {
         });
     }
 
+    /// Take back the last change, which was to `path`.
+    fn roll_back(&mut self, path: &str) {
+        let input = RollbackTextFileMutation {
+            workspace_id: "ws".into(),
+            version_id: "main".into(),
+            path: path.into(),
+            mutation_moment_id: self
+                .text("SELECT moment_id FROM moments ORDER BY moment_order DESC LIMIT 1"),
+            request_id: None,
+            metadata_origin: "api".into(),
+            author_json: None,
+        };
+        VersionedTextStore::new(&mut self.engine)
+            .rollback_text_file_mutation_with(
+                &input,
+                &NoFaults,
+                |_, _| Ok(()),
+                |tx, _, _, moment, _| {
+                    journal_moment_append_in_tx(tx, "ws", moment).unwrap();
+                    Ok(())
+                },
+            )
+            .unwrap();
+    }
+
     fn fork(&mut self) {
+        self.fork_as("draft");
+    }
+
+    fn fork_as(&mut self, version: &str) {
         self.next += 1;
         let input = CreateNamedVersion {
             workspace_id: "ws".into(),
-            new_version_id: "draft".into(),
-            name: "Draft".into(),
+            new_version_id: version.into(),
+            name: version.into(),
             from_version_id: "main".into(),
             now_ms: self.next,
             request_id: None,
@@ -994,22 +1027,80 @@ fn a_film_that_shrank_in_every_version_is_an_ordinary_file() {
     assert_eq!(relay.uploads(), [2 * FILE_PART_BYTES]);
 }
 
+/// Every draft began with another small state of the film.
+#[test]
+fn a_film_that_shrank_goes_to_any_number_of_drafts() {
+    let relay = Relay::default();
+    let mut desk = Computer::new("desk", &relay);
+    let mut laptop = Computer::new("laptop", &relay);
+    desk.syncs = false;
+    desk.save("film.mov", 1);
+    desk.save("film.mov", 0);
+    for number in 0..35 {
+        desk.fork_as(&format!("draft{number}"));
+        let (from, to) = [("film.mov", "cut.mov"), ("cut.mov", "film.mov")][number % 2];
+        desk.rename(from, to);
+    }
+    desk.syncs = true;
+    desk.sync();
+    assert_eq!(desk.tracks("main", "cut.mov"), Some(false));
+    settle(&relay, &mut [&mut desk, &mut laptop]);
+    assert_everywhere(&[&mut desk, &mut laptop], "cut.mov 0");
+    for number in 0..35 {
+        let files = ["film.mov 0", "cut.mov 0"][number % 2];
+        assert_eq!(
+            laptop.files_in(&format!("draft{number}")),
+            files,
+            "{number}"
+        );
+    }
+}
+
+/// The film shrank and became an ordinary file. Someone takes that back.
+#[test]
+fn a_film_that_is_large_again_is_sent() {
+    let relay = Relay::default();
+    let mut desk = Computer::new("desk", &relay);
+    let mut laptop = Computer::new("laptop", &relay);
+    desk.save("film.mov", 1);
+    desk.save("film.mov", 0);
+    settle(&relay, &mut [&mut desk, &mut laptop]);
+    assert_eq!(desk.tracks("main", "film.mov"), Some(false));
+    desk.roll_back("film.mov");
+    assert_eq!(desk.tracks("main", "film.mov"), Some(true));
+    desk.save("note.pdf", 0);
+    settle(&relay, &mut [&mut desk, &mut laptop]);
+    assert_everywhere(&[&mut desk, &mut laptop], "film.mov 1, note.pdf 0");
+}
+
 /// A home that starts to sync again goes through all its changes. Those from
 /// when the film was large still can't go as they were made.
 #[test]
 fn a_film_that_is_ordinary_again_sends_none_of_its_large_changes() {
-    for then_deleted in [false, true] {
+    let then: [&dyn Fn(&mut Computer); 3] = [
+        &|desk| {
+            desk.save("film.mov", 2);
+            desk.save("film.mov", 0);
+        },
+        &|desk| {
+            desk.save("film.mov", 2);
+            desk.save("film.mov", 0);
+            desk.delete("film.mov");
+        },
+        // The first of these follows a change that is sent.
+        &|desk| {
+            desk.rename("film.mov", "cut.mov");
+            desk.rename("cut.mov", "end.mov");
+        },
+    ];
+    for then in then {
         let relay = Relay::default();
         let mut desk = Computer::new("desk", &relay);
         desk.syncs = false;
         desk.save("film.mov", 1);
         desk.save("film.mov", 0);
         desk.fork();
-        desk.save("film.mov", 2);
-        desk.save("film.mov", 0);
-        if then_deleted {
-            desk.delete("film.mov");
-        }
+        then(&mut desk);
         let order = "FROM moments ORDER BY moment_order";
         let moments: Vec<String> = desk
             .text(&format!("SELECT group_concat(moment_id) {order}"))
@@ -1087,6 +1178,81 @@ fn a_draft_can_begin_with_a_small_film_nobody_was_sent() {
         assert_eq!(computer.files(), "cut.mov 0");
         assert_eq!(computer.files_in("draft"), "film.mov 0");
         assert_eq!(computer.questions(), 0);
+    }
+}
+
+/// The draft moves on from the film it began with before anyone was sent that,
+/// and another file takes the name.
+#[test]
+fn a_draft_can_move_on_from_a_film_nobody_was_sent() {
+    for is_small in [false, true] {
+        for is_deleted in [false, true] {
+            let relay = Relay::default();
+            let mut desk = Computer::new("desk", &relay);
+            let mut laptop = Computer::new("laptop", &relay);
+            desk.syncs = false;
+            desk.save("film.mov", 1);
+            if is_small {
+                desk.save("film.mov", 0);
+            }
+            desk.syncs = true;
+            desk.fork();
+            let mut files = "film.mov 0".to_owned();
+            if is_deleted {
+                desk.delete_and("draft", "film.mov", "");
+            } else {
+                desk.rename_in("draft", "film.mov", "cut.mov");
+                files = format!("cut.mov {}, {files}", u8::from(!is_small));
+            }
+            desk.save_in("draft", "film.mov", 0);
+            settle(&relay, &mut [&mut desk, &mut laptop]);
+            for computer in [&desk, &laptop] {
+                assert_eq!(computer.files_in("draft"), files, "{}", computer.name);
+                assert_eq!(computer.questions(), 0, "{}", computer.name);
+            }
+        }
+    }
+}
+
+/// The film is small by the time it is sent, after its draft. The laptop uses
+/// that draft, and has or had something at the film's name.
+#[test]
+fn a_small_film_that_comes_after_its_draft_is_new_there() {
+    for name_is_taken in [false, true] {
+        let relay = Relay::default();
+        let mut desk = Computer::new("desk", &relay);
+        let mut laptop = Computer::new("laptop", &relay);
+        desk.syncs = false;
+        desk.save("film.mov", 1);
+        desk.save("film.mov", 0);
+        desk.syncs = true;
+        desk.fork();
+        desk.push();
+        laptop.pull();
+        assert_eq!(laptop.files_in("draft"), "");
+        set(
+            &mut laptop,
+            "INSERT OR REPLACE INTO active_versions VALUES ('ws','draft')",
+        );
+        if name_is_taken {
+            laptop.save_in("draft", "film.mov", 2);
+        }
+        desk.send().unwrap();
+        desk.push();
+        laptop.pull();
+        assert_eq!(laptop.questions(), usize::from(name_is_taken));
+        let to_disk = laptop.text(
+            "SELECT group_concat(payload_hash) FROM engine_requests \
+             WHERE kind='sync-materialization' AND payload_hash LIKE '%\"draft\"%'",
+        );
+        assert_eq!(to_disk.contains("film.mov"), !name_is_taken, "{to_disk}");
+        if name_is_taken {
+            laptop.choose(ResolveConflictKind::KeepCurrent);
+        }
+        settle(&relay, &mut [&mut desk, &mut laptop]);
+        let film = if name_is_taken { 2 } else { 0 };
+        assert_eq!(laptop.files_in("draft"), format!("film.mov {film}"));
+        assert_eq!(laptop.questions(), 0);
     }
 }
 
@@ -1184,7 +1350,7 @@ fn a_film_that_is_missing_or_kept_aside_here_is_left_alone_elsewhere() {
            target_generation,created_at_ms,operation,workspace_id) \
          VALUES('restore-delete-mat_{newest}','film.mov', \
            (SELECT MIN(sha256) FROM binary_blobs),1,1,1,'delete','ws')";
-    desk.delete_and("film.mov", job);
+    desk.delete_and("main", "film.mov", job);
     assert!(!desk.send().unwrap().has_changes);
     set(desk, "DELETE FROM materialization_jobs");
     desk.sync();
@@ -1448,6 +1614,78 @@ fn a_question_can_be_answered_after_a_change_while_the_home_did_not_sync() {
         settle(&relay, &mut [desk, laptop]);
         assert_everywhere(&[desk, laptop], kept);
     }
+}
+
+/// Someone who still looks at the question from before can't answer this one.
+#[test]
+fn a_question_that_shows_another_film_is_another_question() {
+    let (relay, mut computers) = with_a_film(&["desk", "laptop"]);
+    let [desk, laptop] = &mut computers[..] else {
+        unreachable!()
+    };
+    desk.save("film.mov", 2);
+    laptop.save("film.mov", 3);
+    laptop.sync();
+    desk.sync();
+    let asked = |desk: &Computer| {
+        assert_eq!(desk.questions(), 1);
+        desk.text("SELECT conflict_id FROM conflicts WHERE status='open'")
+    };
+    let mut seen = vec![asked(desk)];
+    desk.sync();
+    assert_eq!(asked(desk), seen[0]);
+    for number in [4, 2] {
+        desk.save("film.mov", number);
+        let now = asked(desk);
+        assert!(!seen.contains(&now));
+        seen.push(now);
+    }
+    desk.choose(ResolveConflictKind::KeepCurrent);
+    settle(&relay, &mut [desk, laptop]);
+    assert_everywhere(&[desk, laptop], "film.mov 2");
+}
+
+/// Nothing is left to ask about a name that the other film gave up.
+#[test]
+fn a_question_about_a_name_closes_when_the_new_film_is_deleted() {
+    let relay = Relay::default();
+    let mut desk = Computer::new("desk", &relay);
+    let mut laptop = Computer::new("laptop", &relay);
+    laptop.save("cut.mov", 3);
+    laptop.send().unwrap();
+    laptop.push();
+    desk.save("film.mov", 1);
+    desk.rename("film.mov", "cut.mov");
+    desk.send().unwrap();
+    desk.push();
+    laptop.pull();
+    assert_eq!(laptop.questions(), 1);
+    desk.delete("cut.mov");
+    desk.send().unwrap();
+    desk.push();
+    laptop.pull();
+    assert_everywhere(&[&mut laptop], "cut.mov 3");
+}
+
+/// The file that has the name is an ordinary one, deleted on a third computer.
+#[test]
+fn a_question_about_a_name_follows_an_ordinary_file() {
+    let relay = Relay::default();
+    let [mut desk, mut laptop, mut studio] =
+        ["desk", "laptop", "studio"].map(|name| Computer::new(name, &relay));
+    laptop.save("cut.mov", 0);
+    settle(&relay, &mut [&mut laptop, &mut studio]);
+    desk.save("film.mov", 1);
+    desk.rename("film.mov", "cut.mov");
+    desk.send().unwrap();
+    desk.push();
+    laptop.pull();
+    assert_eq!(laptop.questions(), 1);
+    studio.delete("cut.mov");
+    studio.push();
+    laptop.pull();
+    laptop.choose(ResolveConflictKind::ApplyIncoming);
+    assert_eq!(laptop.files(), "cut.mov 1");
 }
 
 /// An answer goes with the next push, without a pass over all large files.

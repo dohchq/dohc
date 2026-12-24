@@ -1736,6 +1736,19 @@ impl PushWorkspaceProgress {
         true
     }
 
+    /// The same, for content that this push's transport uploaded.
+    pub fn confirm_blob_upload(
+        &mut self,
+        workspace: &str,
+        epoch: &str,
+        stream: &str,
+        sha256: String,
+    ) -> bool {
+        let confirmed = self.confirm_blob_presence(workspace, epoch, stream, [sha256]);
+        self.relay_content.has_sent |= confirmed;
+        confirmed
+    }
+
     /// Sticky across I/O continuations, including failed enrollment work.
     pub fn writer_cache_reset_required(&self) -> bool {
         self.writer_cache_reset_required
@@ -3791,9 +3804,12 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 .map_err(local)?;
             let local_head =
                 local_max_origin_seq(store, workspace_id, &identity.origin_id).map_err(local)?;
-            Ok::<_, RelayError>((unadmitted, complete, local_head))
+            let has_large_files = store
+                .read_with(dohc_engine_storage::holds_large_files)
+                .map_err(|error| local(error.into()))?;
+            Ok::<_, RelayError>((unadmitted, complete, local_head, has_large_files))
         })();
-        let (unadmitted, bootstrap_complete, local_head) = match prepared_state {
+        let (unadmitted, bootstrap_complete, local_head, has_large_files) = match prepared_state {
             Ok(state) => state,
             Err(error) => {
                 held_ops.truncate(fetched);
@@ -3801,10 +3817,19 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             }
         };
         prepared.apply_began.store(true, Ordering::SeqCst);
-        let ops = std::mem::take(&mut *held_ops);
+        let mut ops = std::mem::take(&mut *held_ops);
         drop(held_ops);
         let pull_token = prepared.pull_token().to_owned();
-        let ordered = merge_by_origin(ops);
+        let ordered = if has_large_files {
+            // By their clocks, a delete can come before the write it deletes,
+            // and a large file would come back. The relay got a change after
+            // the ones it follows. Operations held back before come first.
+            ops.rotate_left(fetched);
+            ops.sort_by_key(|op| op.relay_seq);
+            ops
+        } else {
+            merge_by_origin(ops)
+        };
         let progress = Self::begin_apply(
             ordered.len(),
             durable_origins,
@@ -8451,24 +8476,8 @@ fn hosted_scope_documents(scope: &HostedScope) -> Result<BTreeMap<String, String
     Ok(documents)
 }
 
-/// Order a page by when each change was made, keeping each origin's own order.
-///
-/// The clocks of two computers can differ, so a change also waits for the ones
-/// in the page that it follows. A delete that came before the write it deletes
-/// would leave the file here.
 fn merge_by_origin(ops: Vec<ReplicationEnvelope>) -> Vec<ReplicationEnvelope> {
-    fn change_id(op: &ReplicationEnvelope, field: &str) -> Option<String> {
-        let id = op
-            .payload
-            .get(field)
-            .filter(|_| op.op_kind == "moment.append")?;
-        id.as_str().map(str::to_owned)
-    }
     let total = ops.len();
-    let mut to_come: BTreeSet<String> = ops
-        .iter()
-        .filter_map(|op| change_id(op, "momentId"))
-        .collect();
     let mut by_origin = std::collections::HashMap::<String, usize>::new();
     let mut queues = Vec::<Vec<ReplicationEnvelope>>::new();
     for op in ops {
@@ -8525,35 +8534,16 @@ fn merge_by_origin(ops: Vec<ReplicationEnvelope>) -> Vec<ReplicationEnvelope> {
         }
     }
     let mut merged = Vec::with_capacity(total);
-    let mut waiting = BTreeMap::<String, Vec<OriginHead>>::new();
-    loop {
-        let Some(head) = heap.pop() else {
-            if waiting.is_empty() {
-                return merged;
-            }
-            // They wait for each other, which no computer writes.
-            to_come.clear();
-            heap.extend(std::mem::take(&mut waiting).into_values().flatten());
-            continue;
-        };
-        let follows = ["beforeLatestMomentId", "answersMomentId"]
-            .into_iter()
-            .filter_map(|field| change_id(&head.op, field))
-            .find(|id| to_come.contains(id));
-        if let Some(id) = follows {
-            waiting.entry(id).or_default().push(head);
-            continue;
-        }
-        let OriginHead { op, queue_idx } = head;
-        if let Some(id) = change_id(&op, "momentId") {
-            to_come.remove(&id);
-            heap.extend(waiting.remove(&id).into_iter().flatten());
-        }
+    while let Some(OriginHead { op, queue_idx }) = heap.pop() {
         merged.push(op);
-        if let Some(op) = queues[queue_idx].pop() {
-            heap.push(OriginHead { op, queue_idx });
+        if let Some(next_op) = queues[queue_idx].pop() {
+            heap.push(OriginHead {
+                op: next_op,
+                queue_idx,
+            });
         }
     }
+    merged
 }
 
 /// The origins with operations this store wrote, which a push may send.
@@ -12011,43 +12001,6 @@ mod wave2_relay_tests {
         let expected = reference_merge_by_origin(ops.clone());
         let actual = merge_by_origin(ops);
         assert_eq!(actual, expected);
-    }
-
-    #[test]
-    fn a_change_from_a_slow_clock_waits_for_the_one_it_follows() {
-        let change = |origin: &str, seq, at, id: &str, before: &str, answers: &str| {
-            let mut op = test_envelope(origin, seq, at, 0);
-            op.op_kind = "moment.append".to_owned();
-            op.payload = serde_json::json!({
-                "momentId": id, "beforeLatestMomentId": before, "answersMomentId": answers,
-            });
-            op
-        };
-        let order = |ops: Vec<ReplicationEnvelope>| -> Vec<String> {
-            let ids = merge_by_origin(ops).into_iter();
-            ids.map(|op| op.payload["momentId"].as_str().unwrap().to_owned())
-                .collect()
-        };
-        assert_eq!(
-            order(vec![
-                change("a", 0, 100, "a0", "older", ""),
-                change("a", 1, 101, "a1", "a0", ""),
-                change("b", 0, 10, "b0", "a1", ""),
-                change("b", 1, 11, "b1", "older", ""),
-                change("c", 0, 5, "c0", "a0", "b1"),
-                change("d", 0, 50, "d0", "", ""),
-            ]),
-            ["d0", "a0", "a1", "b0", "b1", "c0"]
-        );
-        // Changes that wait for each other all come, by their times.
-        assert_eq!(
-            order(vec![
-                change("a", 0, 2, "a0", "b0", ""),
-                change("b", 0, 1, "b0", "a0", ""),
-                change("c", 0, 3, "c0", "c0", ""),
-            ]),
-            ["b0", "a0", "c0"]
-        );
     }
 
     struct SteppingHydrationTransport {

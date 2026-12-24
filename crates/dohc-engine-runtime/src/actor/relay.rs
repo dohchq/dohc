@@ -568,11 +568,11 @@ impl DeferredRelayTransport {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let confirmed = uploads.iter().all(|upload| {
-                progress.confirm_blob_presence(
+                progress.confirm_blob_upload(
                     &upload.workspace_id,
                     &upload.replication_epoch,
                     &upload.stream_identity,
-                    [upload.sha256.clone()],
+                    upload.sha256.clone(),
                 )
             });
             debug_assert!(

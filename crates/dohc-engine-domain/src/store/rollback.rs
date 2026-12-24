@@ -381,6 +381,14 @@ impl<'a> VersionedTextStore<'a> {
                 )
                 .map_err(DomainError::sql_persist)?;
                 upsert_snapshot(tx, before)?;
+                // It can have become an ordinary file since.
+                if let Some(sha256) = &before.binary_sha256
+                    && dohc_engine_storage::is_stored_in_parts(tx, sha256)
+                        .map_err(DomainError::Storage)?
+                {
+                    dohc_engine_storage::track_large_file(tx, ws, &before.object_id)
+                        .map_err(DomainError::Storage)?;
+                }
             }
 
             dohc_engine_storage::capture_file_holds::clear_orphaned_in(

@@ -141,8 +141,8 @@ fn is_known_elsewhere(
                  OR EXISTS(SELECT 1 FROM path_aliases a JOIN replication_log r \
                    ON r.workspace_id=a.workspace_id AND r.op_kind='moment.append' \
                    AND r.apply_disposition='applied' \
-                   AND json_extract(r.payload_json,'$.versionId')=a.version_id \
-                   AND json_extract(r.payload_json,'$.objectId')=a.object_id \
+                   AND json_extract(r.payload_json,'$.versionId')=+a.version_id \
+                   AND json_extract(r.payload_json,'$.objectId')=+a.object_id \
                  WHERE a.workspace_id=?1 AND a.version_id=?2 AND a.path=?3 \
                    AND ",
                 crate::moment_apply::large_files::not_of_a_refused_resolve_sql!(),

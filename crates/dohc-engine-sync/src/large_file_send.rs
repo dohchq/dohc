@@ -213,13 +213,6 @@ fn is_small_everywhere_here(conn: &Connection, file: &LargeFile) -> Result<bool,
     .map_err(corrupt)
 }
 
-/// Whether other computers know `file` as an ordinary one, and it became one
-/// here before any of its large content was sent. Nothing would tell them that
-/// it was large, so it follows the ordinary rules here too.
-fn is_ordinary_again(conn: &Connection, file: &LargeFile) -> Result<bool, SyncError> {
-    Ok(is_small_everywhere_here(conn, file)? && !is_large_elsewhere(conn, file)?)
-}
-
 /// What to do next about `file`. `uploaded` is content a relay has though no
 /// change in the log names it yet.
 pub(crate) fn next(
@@ -251,7 +244,9 @@ pub(crate) fn next(
         is_small_here &= !goes_in_parts(length.max(0) as u64);
     }
     if is_small_here && !is_large_elsewhere(conn, file)? {
-        return Ok(if is_ordinary_again(conn, file)? {
+        // Nothing would tell other computers that it was large, so it follows
+        // the ordinary rules here too.
+        return Ok(if is_small_everywhere_here(conn, file)? {
             Next::Ordinary
         } else {
             Next::Later
@@ -262,10 +257,7 @@ pub(crate) fn next(
         if begun_with.known_as.is_none() && uploaded != Some(sha256) {
             return Ok(Next::Upload(sha256.clone()));
         }
-        let was_kept = here
-            .as_ref()
-            .is_some_and(|here| here.left.is_some() || here.is_delete);
-        if begun_with.known_as.is_none() && was_kept {
+        if begun_with.known_as.is_none() && now.as_ref() == Some(&begun_with.left) {
             return Ok(Next::Change(begun_with.as_change()));
         }
         return Ok(Next::Begin(begun_with.row(now.as_ref())));
@@ -323,14 +315,20 @@ pub(crate) fn next(
 /// goes with the push, and the change here is the one other computers get, so
 /// that its next one follows it there.
 fn next_as_ordinary(conn: &Connection, file: &LargeFile) -> Result<Next, SyncError> {
-    if let Some(begun_with) = unsent_fork_row(conn, file)? {
+    let here = here(conn, file)?;
+    let now = here.as_ref().and_then(|here| here.left.as_ref());
+    // Once the version has moved on, its own changes say what the file is. An
+    // older dohc would take the row for the file even if it said otherwise.
+    if let Some(begun_with) =
+        unsent_fork_row(conn, file)?.filter(|begun_with| now == Some(&begun_with.left))
+    {
         return Ok(Next::Begin(ForkRow {
             moment_id: begun_with.moment_id,
             base_only: false,
         }));
     }
     let sent = last_sent_changes(conn, &file.workspace_id, &file.version_id, &file.object_id)?;
-    let Some(mut here) = here(conn, file)? else {
+    let Some(mut here) = here else {
         return Ok(Next::Nothing);
     };
     if !is_sent(conn, &file.workspace_id, &here.moment_id)?
@@ -393,12 +391,17 @@ fn unsent_start_of_a_version(
 /// Send `file` as the ordinary file it is in every version, and stop tracking
 /// it.
 fn send_as_ordinary_in_tx(tx: &Transaction<'_>, file: &LargeFile) -> Result<(), SyncError> {
-    for version_id in version_ids(tx, &file.workspace_id)? {
+    let version_ids = version_ids(tx, &file.workspace_id)?;
+    // A version sends what it began with, what each other one began with from
+    // it, and what it has now. A file that is no longer tracked never goes on
+    // from here, so all of it goes at once.
+    let most = version_ids.len() + 2;
+    for version_id in version_ids {
         let file = LargeFile {
             version_id,
             ..file.clone()
         };
-        for _ in 0..MAX_CHANGES_AT_ONCE {
+        for _ in 0..most {
             let next = next_as_ordinary(tx, &file)?;
             if next == Next::Nothing {
                 break;
@@ -581,6 +584,7 @@ pub(crate) fn send_in_tx(
 /// Whether the change `moment_id` can't be sent as it was made, because it
 /// belongs to a large file, or to one that was large before it was first sent.
 /// Such a file's earlier changes were never sent, and its first one is built.
+/// Neither is one that a later change already went without.
 pub(crate) fn is_built_to_send(
     conn: &Connection,
     file: &LargeFile,
@@ -595,7 +599,14 @@ pub(crate) fn is_built_to_send(
         " AND (EXISTS(SELECT 1 FROM file_part_order p WHERE p.file_sha256=m.after_binary_sha256) \
              OR NOT EXISTS(SELECT 1 FROM replication_log r WHERE r.workspace_id=m.workspace_id \
                AND r.op_kind='moment.append' AND r.apply_disposition='applied' \
-               AND json_extract(r.payload_json,'$.momentId')=m.before_latest_moment_id)) \
+               AND json_extract(r.payload_json,'$.momentId')=+m.before_latest_moment_id) \
+             OR EXISTS(SELECT 1 FROM moments n JOIN replication_log r \
+               ON r.workspace_id=n.workspace_id AND r.op_kind='moment.append' \
+                 AND r.apply_disposition='applied' \
+                 AND json_extract(r.payload_json,'$.momentId')=+n.moment_id \
+               WHERE n.workspace_id=m.workspace_id AND n.version_id=m.version_id \
+                 AND n.object_id=m.object_id AND n.moment_order>m.moment_order \
+                 AND COALESCE(n.sync_record_only,0)=0)) \
          FROM moments m WHERE m.workspace_id=?1 AND m.moment_id=?2"
     ))
     .and_then(|mut select| select.query_row([&file.workspace_id, moment_id], |row| row.get(0)))

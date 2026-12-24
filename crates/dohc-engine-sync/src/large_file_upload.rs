@@ -27,7 +27,7 @@ pub(crate) struct RelayContent {
     file: Option<FileUpload>,
     /// Something was uploaded, so the next call goes on from more than this one
     /// did, however slow the connection is.
-    has_sent: bool,
+    pub(crate) has_sent: bool,
 }
 
 /// A file on its way to the relay.

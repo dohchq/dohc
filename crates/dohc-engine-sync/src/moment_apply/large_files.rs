@@ -360,20 +360,24 @@ pub(crate) fn holder_of(
     .map_err(SyncError::corrupt)
 }
 
-/// Show the file `object_id` as it is here now in every open question about it.
-/// A question about an older one can't be answered, and until it is, nothing
-/// about the file is sent. It closes when the other side is the same file.
+/// Show the file `object_id` as it is here now in every open question about it
+/// that has a large file on a side. A question about an older one can't be
+/// answered, and until it is, nothing about the file is sent. It closes when
+/// the other side is the same file.
+///
+/// A question that comes to show another file gets another id, so that an
+/// answer to the one someone saw can't be taken for this one.
 pub(crate) fn show_file_here_in_tx(
     tx: &Transaction<'_>,
     workspace_id: &str,
     version_id: &str,
     object_id: &str,
 ) -> Result<(), SyncError> {
-    if !is_large_file(tx, workspace_id, object_id)? {
+    if !dohc_engine_storage::has_large_file_tables(tx)? {
         return Ok(());
     }
     // The question, whether it is about this file, the name it is about, the
-    // file each side is, and the change that the side here shows.
+    // file each side is, and the change and the file that the side here shows.
     type Shown = (
         String,
         bool,
@@ -381,18 +385,23 @@ pub(crate) fn show_file_here_in_tx(
         Option<String>,
         Option<String>,
         Option<String>,
+        Left,
     );
     let shown: Vec<Shown> = tx
         .prepare_cached(
             "WITH asked AS (SELECT *, \
                CASE incoming_exists WHEN 1 THEN incoming_path ELSE current_path END AS name \
-               FROM conflicts WHERE workspace_id=?1 AND target_version_id=?2 \
-                 AND status='open' AND metadata_origin='sync') \
+               FROM conflicts c WHERE workspace_id=?1 AND target_version_id=?2 \
+                 AND status='open' AND metadata_origin='sync' \
+                 AND EXISTS(SELECT 1 FROM large_files l WHERE l.workspace_id=c.workspace_id \
+                   AND l.object_id IN (c.current_object_id,c.incoming_object_id,c.base_object_id))) \
              SELECT conflict_id, \
                COALESCE(?3 IN (current_object_id,incoming_object_id,base_object_id),0),name, \
                CASE current_exists WHEN 1 THEN current_object_id END, \
                CASE incoming_exists WHEN 1 THEN incoming_object_id END, \
-               CASE current_exists WHEN 1 THEN current_latest_moment_id END \
+               CASE current_exists WHEN 1 THEN current_latest_moment_id END, \
+               current_exists,current_path, \
+               COALESCE(current_binary_sha256,current_blob_sha256) \
              FROM asked",
         )
         .and_then(|mut select| {
@@ -405,12 +414,13 @@ pub(crate) fn show_file_here_in_tx(
                         row.get(3)?,
                         row.get(4)?,
                         row.get(5)?,
+                        read_left(row, 6)?,
                     ))
                 })?
                 .collect()
         })
         .map_err(SyncError::corrupt)?;
-    for (conflict_id, is_about_it, name, current, incoming, shown) in shown {
+    for (mut conflict_id, is_about_it, name, current, incoming, shown, shown_file) in shown {
         let holder = match holder_of(tx, workspace_id, version_id, &name)? {
             Some(holder) => select_snapshot_by_object(tx, workspace_id, version_id, &holder)?,
             None => None,
@@ -449,6 +459,24 @@ pub(crate) fn show_file_here_in_tx(
                 &side,
                 crate::relay::now_ms(),
             )?;
+            let file = side
+                .exists
+                .then(|| Some((side.path.clone(), side.digest.clone()?)));
+            if file.flatten() != shown_file || side.object_id != current {
+                let id = sync_conflict_id(
+                    workspace_id,
+                    version_id,
+                    &conflict_id,
+                    side.latest_moment_id.as_deref(),
+                    None,
+                );
+                tx.execute(
+                    "UPDATE conflicts SET conflict_id=?3 WHERE workspace_id=?1 AND conflict_id=?2",
+                    params![workspace_id, conflict_id, id],
+                )
+                .map_err(SyncError::persist)?;
+                conflict_id = id;
+            }
         }
         // The question is about the file here. A delete says the name the file
         // had elsewhere, and another file can have that name here.
@@ -472,6 +500,36 @@ pub(crate) fn show_file_here_in_tx(
         .map_err(SyncError::persist)?;
     }
     Ok(())
+}
+
+/// Close each question about a name between a file here and the one that
+/// `payload` deletes, which never got that name here.
+pub(super) fn close_lost_claims_in_tx(
+    tx: &Transaction<'_>,
+    workspace_id: &str,
+    payload: &MomentAppendPayload,
+) -> Result<(), SyncError> {
+    if !is_large_file(tx, workspace_id, &payload.object_id)? {
+        return Ok(());
+    }
+    tx.execute(
+        "UPDATE conflicts SET status='resolved',updated_at_ms=?6, \
+           chosen_from='current',resolution='kept-current' \
+         WHERE workspace_id=?1 AND target_version_id=?2 AND status='open' \
+           AND metadata_origin='sync' AND incoming_exists=1 AND incoming_object_id=?3 \
+           AND incoming_latest_moment_id IN (?4,?5) \
+           AND current_exists=1 AND current_object_id<>?3",
+        params![
+            workspace_id,
+            payload.version_id,
+            payload.object_id,
+            payload.before_latest_moment_id,
+            payload.answers_moment_id,
+            payload.recorded_at_ms,
+        ],
+    )
+    .map(drop)
+    .map_err(SyncError::persist)
 }
 
 /// The incoming side of an open question that `payload` goes on from or
