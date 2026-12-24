@@ -123,7 +123,7 @@ function FileChanges(props: { workspaceId: string; objectId: string; since: stri
   if (load.status === "failed")
     return (
       <Shown>
-        <ScreenFailure text={words.failed} cause={problemText(load.problem)} onRetry={reload} />
+        <ScreenFailure text={words.failed} cause={problemText(load.problem)} onRetry={ask} />
       </Shown>
     );
   if (load.value.status !== "found")
@@ -142,7 +142,7 @@ function FileChanges(props: { workspaceId: string; objectId: string; since: stri
           icon="failed"
           text={words.outOfDate}
           action={noticesWords.tryAgain}
-          onAction={reload}
+          onAction={ask}
         />
       ) : null}
       <Changes answer={load.value.answer} />

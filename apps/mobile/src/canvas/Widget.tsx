@@ -143,7 +143,7 @@ export function Widget({
         )}
         {label ? (
           // Holds the label's place. The one that shows lies over the card, so a tap and a screen reader find it.
-          <View style={[styles.change, styles.unseen]}>{label}</View>
+          <View style={[styles.change, onShowChange && styles.unseen]}>{label}</View>
         ) : !compact && type ? (
           <Text style={[styles.kind, { color: theme.muted }]}>{type}</Text>
         ) : null}
