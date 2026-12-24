@@ -579,6 +579,39 @@ it("has a drawing that came while its canvas was hidden ready when it is shown",
   expect(shownDrawing()).toBe(true);
 });
 
+it("keeps a drawing on screen when a look that began before its canvas opened again ends", async () => {
+  const home = await openDuringSecondRead();
+  home.texts.set(inkPath(canvasFolder(home.layouts[1]!.id)), "{}");
+  await home.after(() => showCanvas(2));
+  await home.after(() => showCanvas(3));
+  let end = () => {};
+  home.held.file = new Promise<void>((resolve) => (end = resolve));
+  // Two canvases stay open, so this one closes the second.
+  await home.after(() => showCanvas(1));
+  await home.after(() => showCanvas(2));
+  expect(shownDrawing()).toBe(true);
+  home.held.file = new Promise(() => {});
+  await home.after(end);
+  expect(shownDrawing()).toBe(true);
+});
+
+it("lets go of a drawing deleted while its canvas was hidden, so the one replacing it opens", async () => {
+  const home = await openHome([], undefined, { drawings: true });
+  await home.after(() => showCanvas(2));
+  const drawing = shownFile();
+  const layer = shownCanvas().querySelector("[data-testid=drawing]")!;
+  await home.after(() => showCanvas(1));
+  expect(layer.isConnected).toBe(true);
+  const changed = () => home.notifyRenderer({ workspaceId: HOME.workspaceId });
+  home.texts.delete(drawing);
+  await home.after(changed);
+  expect(layer.isConnected).toBe(false);
+  home.texts.set(drawing, "{}");
+  await home.after(changed);
+  await home.after(() => showCanvas(2));
+  expect(shownDrawing()).toBe(true);
+});
+
 it("shows a drawing as soon as a notice names it, before the files are read again", async () => {
   const home = await openHome();
   const drawing = shownFile();
