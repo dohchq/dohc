@@ -185,14 +185,6 @@ const ANDROID_PUSH_ENDPOINT =
 // 16 bytes in base64url, whose last character holds only two bits.
 const PUSH_AUTH_SECRET = /^[A-Za-z0-9_-]{21}[AQgw]$/u;
 
-export interface AndroidPushDevice {
-  readonly endpoint: string;
-  readonly p256dh: string;
-  readonly auth: string;
-  /** The server key the phone made this address with. Google refuses alerts signed by any other. */
-  readonly vapidPublicKey: string;
-}
-
 export function isAndroidPushEndpoint(value: unknown): value is string {
   return typeof value === "string" && ANDROID_PUSH_ENDPOINT.test(value);
 }
