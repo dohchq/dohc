@@ -8,7 +8,7 @@ Place `app.publish.json` inside the app folder. Modern manifests omit `inputs`, 
 
 ```json
 {
-  "version": 5,
+  "version": 6,
   "entryPath": "src/App.tsx",
   "dataset": {
     "kind": "dataset",
@@ -20,7 +20,7 @@ Place `app.publish.json` inside the app folder. Modern manifests omit `inputs`, 
 
 Rules:
 
-- Always include `"version": 5` and `"entryPath"` (relative to the app folder, no leading `/`). `version` is the app level: the oldest dohc the app runs on. 5 is the current level. When you write or change an app's code, set `version` to 5 if it is lower, because the code may use what older levels lack. Never lower it. When dohc says an app "needs a newer version of dohc", check with `dohc_check_for_update` (`dohc update check`). If an update is available, start it with `dohc_download_update` (`dohc update download`), then check again until `status` is `"ready"` before telling the person **Restart to update** is ready; if the check or download fails, is refused, or no update is available yet, report the reason or ask the person to update dohc. Do not edit the app.
+- Always include `"version": 6` and `"entryPath"` (relative to the app folder, no leading `/`). `version` is the app level: the oldest dohc the app runs on. 6 is the current level. When you write or change an app's code, set `version` to 6 if it is lower, because the code may use what older levels lack. Never lower it. When dohc says an app "needs a newer version of dohc", check with `dohc_check_for_update` (`dohc update check`). If an update is available, start it with `dohc_download_update` (`dohc update download`), then check again until `status` is `"ready"` before telling the person **Restart to update** is ready; if the check or download fails, is refused, or no update is available yet, report the reason or ask the person to update dohc. Do not edit the app.
 - `inputs` is optional. When omitted, dohc discovers the app folder's source files automatically. When provided, every path is relative to the app folder and must include `entryPath`.
 - `packageMap` is optional and defaults to `{}`.
 - `dataset.datasetPath` is relative to the workspace root and ends in `dataset.json`.
