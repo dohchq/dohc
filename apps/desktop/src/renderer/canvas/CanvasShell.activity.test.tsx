@@ -52,7 +52,7 @@ afterEach(() => {
 });
 
 /** A home of three canvases behind main's real activity path: callbacks, listing cache, batching and payload. */
-async function openHome(cards: Card[] = [], firstLookupError?: Error) {
+async function openHome(cards: Card[] = [], firstLookupError?: Error, versionName?: string) {
   const layouts = ["Fair", "Shop", "Notes"].map((title, index) => ({
     ...newCanvas(title),
     roomId: `room-${index}`,
@@ -124,6 +124,12 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error) {
         }),
       };
     },
+    ...(versionName && {
+      listWorkspaceVersions: async () => ({
+        versions: [{ id: "v1", name: versionName, kind: "named", createdAtMs: 1 }],
+        activeVersionId: "v1",
+      }),
+    }),
     listChatUnread: async () => {
       reads.runs += 1;
       return { chats: [] };
@@ -244,6 +250,12 @@ it("looks again for a widget's missing file on a status change, until it is foun
   home.known.set(reference, "Notes/late.md");
   expect(await home.after(() => home.sync({ files: false }))).toMatchObject(looked);
   expect(await home.after(() => home.sync({ files: false }))).toMatchObject({ links: 0 });
+});
+
+it("says a widget's missing page is not in the open version", async () => {
+  await openHome([card], undefined, "Cheaper trip");
+  expect(await screen.findByText("Not in the version “Cheaper trip”.")).toBeTruthy();
+  expect(screen.queryByText(/A file over 10 MB/)).toBeNull();
 });
 
 it("looks again for a widget's missing file when a save elsewhere shares the status change's batch", async () => {
