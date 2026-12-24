@@ -316,7 +316,7 @@ it("stays quiet through a lost connection for any answer that may have gone, or 
     ["sending", {}],
     // The server saved it, and its answer was lost.
     ["sending", { held: "offline" }],
-    ["stalled", { held: "server-unavailable" }],
+    ["stalled", { held: "busy" }],
     ["sending", { withheld: true }],
   ] as const;
   for (const [stage, fields] of quiet) {
