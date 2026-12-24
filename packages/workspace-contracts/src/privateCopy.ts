@@ -44,8 +44,9 @@ export const PrivateCopyChange = z
   .object({
     path: z.string().min(1),
     change: z.enum(["added", "edited", "deleted", "moved"]),
-    // Where a moved file was.
+    // Where a moved file was, and whether its content changed as well.
     from: z.string().min(1).optional(),
+    edited: z.literal(true).optional(),
   })
   .strict();
 export type PrivateCopyChange = z.infer<typeof PrivateCopyChange>;

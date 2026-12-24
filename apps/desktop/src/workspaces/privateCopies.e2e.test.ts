@@ -48,6 +48,7 @@ async function open(files: Files, answer: (question: MergeQuestion) => Promise<b
   const world = {
     answer,
     write: (approved: ApprovedFiles): Promise<unknown> => real.capture.writeApprovedFiles(approved),
+    closed: async (): Promise<void> => {},
   };
   const make = () =>
     createPrivateCopies({
@@ -80,6 +81,7 @@ async function open(files: Files, answer: (question: MergeQuestion) => Promise<b
           );
         } finally {
           await real.sessions.closeWorkspace(folder);
+          await world.closed();
         }
       },
       askToMerge: async (question) => {
@@ -141,6 +143,7 @@ async function open(files: Files, answer: (question: MergeQuestion) => Promise<b
   };
 }
 const approve = async () => true;
+const UNTRACKED_DIST = '[[rule]]\npath = "dist/**"\ntracked = false\n';
 
 it.skipIf(engine.missing)(
   "merges what two copies changed, and keeps a clash in the copy until someone chooses",
@@ -507,6 +510,20 @@ it.skipIf(engine.missing)("ends or refuses a copy it can't use, and never opens 
     w.restart();
     expect(await w.copies.list()).toMatchObject({ copies: [{ state: "incomplete" }] });
     expect(await copy.merge()).toMatchObject({ code: "failed" });
+    expect(await copy.finish()).toMatchObject({ code: "unmerged" });
+    await writeFile(file, saved);
+    w.restart();
+
+    // Another folder takes its place as dohc finishes it.
+    w.world.closed = async () => {
+      w.world.closed = async () => {};
+      await rename(copy.root, `${copy.root} aside`);
+      await put(copy.root, { "other.txt": "other\n" });
+    };
+    expect(await copy.finish()).toMatchObject({ code: "failed" });
+    expect(await onDisk(copy.root)).toEqual({ "other.txt": "other\n" });
+    await rm(copy.root, { recursive: true });
+    await rename(`${copy.root} aside`, copy.root);
 
     // Someone moved the folder away, then put another in its place.
     await rename(copy.root, `${copy.root} moved`);
@@ -572,6 +589,15 @@ it.skipIf(engine.missing)(
       });
       expect((await onDisk(w.real.root))["photo.bin"]).toHaveLength(LARGE);
       expect(w.questions).toHaveLength(1);
+
+      // The copy's file outgrows it while the person decides.
+      await copy.put({ "keep.txt": null });
+      w.world.answer = async () => {
+        await copy.put({ "keep.txt": Buffer.alloc(LARGE, "k\n") });
+        return true;
+      };
+      expect(await copy.merge()).toMatchObject({ ok: false, code: "changed" });
+      expect((await onDisk(w.real.root))["keep.txt"]).toBe("k2\n");
     } finally {
       await w.real.stop();
     }
@@ -591,6 +617,7 @@ it.skipIf(engine.missing)("moves files into new folders and onto a folder's name
     await mkdir(join(copy.root, "new/deep"), { recursive: true });
     await rename(join(copy.root, "a.txt"), join(copy.root, "new/deep/a.txt"));
     await rename(join(copy.root, "b.md"), join(copy.root, "new/b.md"));
+    expect(await copy.changes()).toContain("moved b.md new/b.md");
     await copy.put({ "new/b.md": "\uFEFF# B\n\nMore\n" });
     await rename(join(copy.root, "guide/index"), join(copy.root, "index"));
     await rm(join(copy.root, "guide"), { recursive: true });
@@ -603,6 +630,13 @@ it.skipIf(engine.missing)("moves files into new folders and onto a folder's name
     await rename(join(copy.root, "a1.txt"), join(copy.root, "b2.txt"));
     expect(await copy.changes()).toContain("moved a.txt new/deep/a.txt");
     expect(await copy.merge()).toMatchObject({ ok: true, notMerged: [] });
+    // The person sees that a moved file has new content too.
+    const { changes } = w.questions[0]!;
+    expect(changes).toContainEqual({ path: "new/deep/a.txt", change: "moved", from: "a.txt" });
+    expect(changes).toContainEqual({
+      ...{ path: "new/b.md", change: "moved", from: "b.md" },
+      edited: true,
+    });
     expect(await onDisk(w.real.root)).toEqual(await onDisk(copy.root));
     expect(await copy.changes()).toEqual([]);
   } finally {
@@ -648,6 +682,11 @@ it.skipIf(engine.missing)("stops at a file that changes while it merges", async 
       write({ ...approved, read: async () => "x".repeat(17 * 1024 * 1024) });
     expect(await copy.merge()).toMatchObject({ ok: false, code: "stopped" });
     expect(await onDisk(w.real.root)).toMatchObject({ "moved.txt": "b\n" });
+    // Trying again fails before it writes anything, so the first one is still unfinished.
+    w.world.write = async () => {
+      throw new Error("The workspace is busy.");
+    };
+    expect(await copy.merge()).toMatchObject({ ok: false, code: "failed" });
     expect(await w.copies.list()).toMatchObject({ copies: [{ mergeStopped: true }] });
     w.world.write = write;
     expect(await copy.changes()).toEqual(["edited moved.txt"]);
@@ -686,7 +725,7 @@ it.skipIf(engine.missing)("merges around files only one side tracks", async () =
     expect(await copy.review()).toMatchObject({ changes: [], notMerged: [] });
 
     await put(w.real.root, {
-      ".dohc/files.toml": '[[rule]]\npath = "dist/**"\ntracked = false\n',
+      ".dohc/files.toml": UNTRACKED_DIST,
       "dist/app.js": "built here\n",
       ".env": "TOKEN=1\n",
     });
@@ -703,6 +742,40 @@ it.skipIf(engine.missing)("merges around files only one side tracks", async () =
     await put(w.real.root, { "link/new.txt": "new\n", "b.txt": "b2\n" });
     expect(await copy.update()).toMatchObject({ updated: 1, conflicts: ["link/new.txt"] });
     expect(await readdir(w.stateDir)).not.toContain("new.txt");
+  } finally {
+    await w.real.stop();
+  }
+});
+
+it.skipIf(engine.missing)("leaves a change behind with the one it depends on", async () => {
+  const files = { app: "app\n", "a.txt": "a\n", "b.txt": "b\n", "c.txt": "c\n", x: "x\n" };
+  const w = await open(files, approve);
+  try {
+    const copy = await w.create("work");
+    await put(w.real.root, { ".dohc/files.toml": UNTRACKED_DIST });
+    const move = (from: string, to: string) => rename(join(copy.root, from), join(copy.root, to));
+    await mkdir(join(copy.root, "dist"));
+    // The workspace can't take this one, so its old name stays taken.
+    await move("app", "dist/app");
+    expect(await copy.review()).toMatchObject({ changes: [], notMerged: ["dist/app"] });
+    await copy.put({ "app/index.ts": "new\n", "a.txt": "a2\n" });
+    await move("c.txt", "app/c.txt");
+    const left = ["app/c.txt", "app/index.ts", "dist/app"];
+    // Where capitals tell names apart, a link can have nearly a file's name.
+    const separate = process.platform === "linux";
+    if (separate) {
+      await symlink(w.stateDir, join(w.real.root, "X"));
+      await copy.put({ x: null });
+      await mkdir(join(copy.root, "X"));
+      await move("b.txt", "X/b.txt");
+      left.push("X/b.txt", "x");
+    }
+    const merged = { ok: true, changesTotal: 1, notMerged: left.sort() };
+    expect(await copy.review()).toMatchObject(merged);
+    expect(await copy.merge()).toMatchObject(merged);
+    if (separate) await rm(join(w.real.root, "X"));
+    expect(await onDisk(w.real.root)).toEqual({ ...files, "a.txt": "a2\n" });
+    expect(await readdir(w.stateDir)).not.toContain("b.txt");
   } finally {
     await w.real.stop();
   }

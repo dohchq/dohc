@@ -92,7 +92,9 @@ test("@canvas-cutover-home an agent's private copy merges once a person approves
     await app.evaluate(({ app: dohc }, path) => {
       dohc.emit("open-file", { preventDefault: () => {} }, path);
     }, folder);
-    await expect(page.getByText(/This folder is Night train, a private copy of/)).toBeVisible();
+    await expect(
+      page.getByText(/This folder belongs to Night train, a private copy of/),
+    ).toBeVisible();
 
     await runDohcCli(temp, ["copy", "finish", "Night train"]);
     await expect(access(folder)).rejects.toThrow();

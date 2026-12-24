@@ -138,7 +138,7 @@ interface Side {
 }
 
 async function sideOf({ engine, workspaceId, rootPath }: OpenFolder): Promise<Side> {
-  await indexFolder(engine);
+  await indexFolder(engine, undefined, rootPath);
   const heads = await headsOf(engine, workspaceId, MAIN);
   const source = await readCopySource(rootPath, { leave: new Set() });
   // Some disks spell a name's accents another way than History does.
@@ -151,8 +151,9 @@ async function sideOf({ engine, workspaceId, rootPath }: OpenFolder): Promise<Si
 }
 
 /**
- * What turns `before` into `after`. Files keep their identity between a
- * store's Versions, so a file at a new path with its old one gone was moved.
+ * What turns `before` into `after`, in no order. Files keep their identity
+ * between a store's Versions, so a file at a new path with its old one gone was
+ * moved.
  */
 function stepsBetween(before: Heads, after: Heads): CopyStep[] {
   const goneByObject = new Map(
@@ -185,12 +186,12 @@ function stepsBetween(before: Heads, after: Heads): CopyStep[] {
   for (const [path, head] of before)
     if (!after.has(path) && !movedFrom.has(path))
       steps.push({ change: "deleted", path, before: content(head) });
-  return inWriteOrder(untangled(steps));
+  return steps;
 }
 
 // A move that needs another move's old name, or a folder in its place, can't
 // run in any order. It becomes a delete and an add, which do.
-function untangled(steps: CopyStep[]): CopyStep[] {
+function untangled(steps: readonly CopyStep[]): CopyStep[] {
   const above = (key: string) =>
     key.split("/").flatMap((_, index, names) => (index ? [names.slice(0, index).join("/")] : []));
   const left = new Map<string, number>();
@@ -219,8 +220,8 @@ function untangled(steps: CopyStep[]): CopyStep[] {
 // ignores capitals too. Edits come before moves, so a link the copy already
 // updated has nothing left for the engine to rewrite when its target moves.
 const ORDER = { deleted: 0, edited: 1, moved: 2, added: 3 } as const;
-const inWriteOrder = (steps: CopyStep[]) =>
-  steps.sort(
+const inWriteOrder = (steps: readonly CopyStep[]) =>
+  untangled(steps).sort(
     (a, b) => ORDER[a.change] - ORDER[b.change] || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0),
   );
 
@@ -315,7 +316,7 @@ const baseOf = (copy: OpenCopy) => headsOf(copy.engine, copy.workspaceId, copy.b
 async function behind(copy: OpenCopy, workspace: OpenFolder) {
   const [theirs, mine] = await Promise.all([sideOf(workspace), sideOf(copy)]);
   const base = await baseOf(copy);
-  const steps = stepsBetween(base, inBaseIdentities(theirs.heads, base, mine.heads));
+  const steps = inWriteOrder(stepsBetween(base, inBaseIdentities(theirs.heads, base, mine.heads)));
   const outgrown = (step: CopyStep) => step.change === "deleted" && theirs.isApart(step.path);
   return {
     mine: mine.heads,
@@ -384,15 +385,19 @@ async function combine(
   return merged.status === "merged" ? { value: merged.text } : "clash";
 }
 
-// Whether a file can go at a path, once the merge has taken away the files in
-// `freed`. History leaves some files alone, and some disks ignore capitals, so
-// this looks at the disk: a file or a link where the path needs a folder is in
-// the way, and a folder that holds no files is not.
-async function isFree(
+// Files by the name a disk that ignores capitals gives them.
+type Named = ReadonlyMap<string, readonly string[]>;
+const byName = (paths: Iterable<string>): Named => Map.groupBy(paths, pathCollisionKey);
+
+// What has to go before a file can be at a path: some of `leaving`, or null for
+// anything else. History leaves some files alone, and some disks ignore
+// capitals, so this looks at the disk: a file or a link where the path needs a
+// folder is in the way, and a folder that holds no files is not.
+async function inTheWay(
   rootPath: string,
   path: string,
-  freed: ReadonlySet<string> = new Set(),
-): Promise<boolean> {
+  leaving: Named = new Map(),
+): Promise<readonly string[] | null> {
   const names = path.split("/");
   for (let depth = 1; depth <= names.length; depth++) {
     const at = names.slice(0, depth).join("/");
@@ -400,13 +405,24 @@ async function isFree(
       if (error.code === "ENOENT") return null;
       throw error;
     });
-    if (!found) return true;
-    if (!found.isDirectory()) return freed.has(pathCollisionKey(at));
+    if (!found) return [];
+    if (found.isDirectory()) continue;
+    if (!found.isFile()) return null;
+    // Where capitals tell files apart, another file can have nearly the name.
+    for (const file of leaving.get(pathCollisionKey(at)) ?? [])
+      if (file === at || (await isSameFile(join(rootPath, file), join(rootPath, at))))
+        return [file];
+    return null;
   }
-  for (const name of await readdir(join(rootPath, path)))
-    if (!(await isFree(rootPath, `${path}/${name}`, freed))) return false;
-  return true;
+  const inside: string[] = [];
+  for (const name of await readdir(join(rootPath, path))) {
+    const files = await inTheWay(rootPath, `${path}/${name}`, leaving);
+    if (!files) return null;
+    inside.push(...files);
+  }
+  return inside;
 }
+const isFree = async (...at: Parameters<typeof inTheWay>) => (await inTheWay(...at)) !== null;
 
 // Makes way for a file. rmdir refuses a folder that holds anything.
 async function removeEmptyFolder(absolute: string): Promise<void> {
@@ -434,6 +450,9 @@ export async function workIn(copy: OpenCopy): Promise<{ steps: CopyStep[]; mine:
   return { steps: stepsBetween(await baseOf(copy), mine.heads), mine };
 }
 
+const leaves = (step: CopyStep) =>
+  step.change === "deleted" ? [step.path] : step.change === "moved" ? [step.from] : [];
+
 /** What a merge would write, and what it would leave in the copy. */
 export async function changesIn(
   copy: OpenCopy,
@@ -446,23 +465,35 @@ export async function changesIn(
   const writable = (path: string) =>
     tracked(path) && validateUserMaterializePath(path, { platform: process.platform }).ok;
   // The next update sorts out what History holds, so only the rest is in the way.
-  const held = new Set([...theirs.heads.keys()].map(pathCollisionKey));
-  const fits = async (step: CopyStep) => {
-    if (step.change === "deleted" && mine.isApart(step.path)) return false;
+  const held = byName(theirs.heads.keys());
+  // The files that have to go first, or null for a change that can't be merged.
+  const needs = async (step: CopyStep) => {
+    if (step.change === "deleted" && mine.isApart(step.path)) return null;
     if (step.change !== "added" && theirs.isApart(step.change === "moved" ? step.from : step.path))
-      return false;
-    if (step.change === "deleted") return true;
-    return (
-      writable(step.path) && (step.change === "edited" || (await isFree(rootPath, step.path, held)))
-    );
+      return null;
+    if (step.change === "deleted") return [];
+    if (!writable(step.path)) return null;
+    return step.change === "edited" ? [] : inTheWay(rootPath, step.path, held);
   };
-  const steps: CopyStep[] = [];
-  const left = new Set(mine.apart);
+  const able = new Map<CopyStep, readonly string[]>();
   for (const step of all) {
-    if (await fits(step)) steps.push(step);
-    else left.add(step.path);
+    const files = await needs(step);
+    if (files) able.set(step, files);
   }
-  return { all, steps, notMerged: [...left].sort() };
+  // A file whose own change stays behind keeps its name, so what needs that name
+  // stays behind too.
+  for (let count = -1; count !== able.size;) {
+    count = able.size;
+    const staying = new Set(all.flatMap((step) => (able.has(step) ? [] : leaves(step))));
+    for (const [step, files] of able)
+      if (files.some((file) => staying.has(file))) able.delete(step);
+  }
+  const left = all.filter((step) => !able.has(step)).map(({ path }) => path);
+  return {
+    all,
+    steps: inWriteOrder([...able.keys()]),
+    notMerged: [...new Set([...mine.apart, ...left])].sort(),
+  };
 }
 
 /** Records that these steps are in the workspace now, so they stop being changes. */
@@ -544,15 +575,7 @@ export async function writeApprovedFiles(
 ): Promise<void> {
   const heads = await headsOf(engine, workspaceId, versionId);
   // A name this merge frees first may still be on disk.
-  const freed = new Set(
-    steps.flatMap((step) =>
-      step.change === "deleted"
-        ? [pathCollisionKey(step.path)]
-        : step.change === "moved"
-          ? [pathCollisionKey(step.from)]
-          : [],
-    ),
-  );
+  const freed = byName(steps.flatMap(leaves));
   const changed: string[] = [];
   for (const step of steps) {
     const path = step.change === "moved" ? step.from : step.path;
@@ -621,12 +644,14 @@ async function moveFile(
   try {
     newFolder = await mkdir(dirname(target), { recursive: true });
     // The engine moves whatever is there, so check that it's what they approved.
-    if (
+    const found = await lstat(source);
+    const approved =
+      found.isFile() &&
+      found.size <= MAX_VERSIONED_BINARY_FILE_BYTES &&
       createHash("sha256")
         .update(await readFile(source))
-        .digest("hex") !== before.sha256
-    )
-      throw new Error(`${from} changed after you approved the merge.`);
+        .digest("hex") === before.sha256;
+    if (!approved) throw new Error(`${from} changed after you approved the merge.`);
     const outcome = await moveFileUnderHold.call(engine, { holdId, fromPath: from, toPath: path });
     if (!outcome.moved) {
       // A Mac says a file's own name in other capitals is taken, and some disks

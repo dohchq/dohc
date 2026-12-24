@@ -165,7 +165,7 @@ export const PRIVATE_COPY_WRITE_DECLARATIONS = {
       operands: name,
       notes: [
         "It updates the copy, then dohc asks the person at this computer. No command can answer for them. If you stop this command, the question stays open.",
-        "If a file changes after they approve, nothing is merged. Merge again to review it.",
+        "If a file changes after they approve, the merge stops there. Merge again to review what's left.",
         "To undo a merged file, restore it from History.",
       ],
       example: [sample],

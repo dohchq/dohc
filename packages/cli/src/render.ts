@@ -145,8 +145,10 @@ function copyChanges({
   changesTotal,
 }: Pick<CopyAnswer<"privateCopyReview">, "changes" | "changesTotal">): string[] {
   return listOf(
-    changes.map(({ change, path, from }) =>
-      from === undefined ? `${change} ${path}` : `${change} ${from} to ${path}`,
+    changes.map(({ change, path, from, edited }) =>
+      from === undefined
+        ? `${change} ${path}`
+        : `${change}${edited ? " and edited" : ""} ${from} to ${path}`,
     ),
     changesTotal,
   );
@@ -183,7 +185,7 @@ function renderCopyCreate(made: CopyAnswer<"privateCopyCreate">): string {
 
 const COPY_STATES = {
   ready: "",
-  incomplete: ". dohc stopped while making it. Finish it and create it again",
+  incomplete: ". dohc stopped while making it. Finish it with --discard, then create it again",
   missing: ". Its folder is gone. Finish it to take it off this list",
 } as const;
 
@@ -725,7 +727,7 @@ export function renderCliResult<Verb extends keyof CliResultByVerb>(
       const done = result as CopyAnswer<"privateCopyUpdate">;
       return [
         done.updated === 0
-          ? `${lineSafe(done.name)} already has the workspace's ${done.conflicts.length > 0 ? "other " : ""}changes.`
+          ? `${lineSafe(done.name)} already has the workspace's ${done.conflicts.length + done.notUpdated.length > 0 ? "other " : ""}changes.`
           : `Brought ${counted(done.updated, "changed file", "changed files")} into ${lineSafe(done.name)}.`,
         ...copyConflicts(done.conflicts),
         ...(done.notUpdated.length > 0
