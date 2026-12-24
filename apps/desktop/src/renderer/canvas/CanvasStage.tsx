@@ -1315,11 +1315,7 @@ function CanvasStageInner(props: Props) {
                 <ToastClearanceEnabled value={expanded}>
                   <ErrorBoundary
                     scope="widget"
-                    resetKeys={[
-                      p.source?.kind,
-                      p.source && "path" in p.source && p.source.path,
-                      props.ink?.ctx.versionEpoch,
-                    ]}
+                    resetKeys={[p.source?.kind, p.source && "path" in p.source && p.source.path]}
                     recoveryMessage="The rest of the canvas keeps working."
                   >
                     {body}

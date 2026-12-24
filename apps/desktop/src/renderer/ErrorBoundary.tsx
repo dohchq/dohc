@@ -91,7 +91,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
       <div
         data-testid={`error-boundary-${this.props.scope}`}
         role="alert"
-        className={`flex min-h-0 min-w-0 flex-1 flex-col items-center justify-center-safe gap-2 overflow-auto bg-bg px-6 py-8 text-center${
+        className={`flex min-h-0 min-w-0 flex-1 flex-col items-center justify-center-safe gap-2 overflow-auto bg-bg px-6 py-4 text-center${
           this.props.fallbackClassName ? ` ${this.props.fallbackClassName}` : ""
         }`}
       >

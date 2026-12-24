@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { preloadableDialog } from "./DialogBoundary";
 
@@ -32,6 +32,8 @@ it("shows a dialog that failed to load as a dialog to close or try again", async
   expect(screen.getByText("The canvas")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Close" }));
   expect(onClose).toHaveBeenCalledOnce();
+  // The dialog listens for Escape just after it shows.
+  await act(async () => {});
   fireEvent.keyDown(dialog, { key: "Escape" });
   expect(onClose).toHaveBeenCalledTimes(2);
 
