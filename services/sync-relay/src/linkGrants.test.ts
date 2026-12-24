@@ -24,6 +24,7 @@ import {
   interceptStorage,
   json,
   jsonBody,
+  putBlob,
   LINK_KEY,
   linkSecret,
   reopenTestStorage,
@@ -1426,7 +1427,7 @@ describe("named share origin isolation", () => {
         recordedAtMs: 1,
         operation: "write",
         payloadAfterPath: "docs/a.md",
-        payloadAfterBlobSha256: null,
+        payloadAfterBlobSha256: await putBlob(h, OWNER, WORKSPACE, "a page"),
       },
     };
     expect(

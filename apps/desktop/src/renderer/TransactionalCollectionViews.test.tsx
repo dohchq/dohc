@@ -381,6 +381,35 @@ it("offers Undo in a widget's head only after an edit", async () => {
   expect(await screen.findByRole("button", { name: "Undo last edit" })).toBeTruthy();
 });
 
+it("moves a card between related records where the page offers no picker for them", async () => {
+  const moved: AppBackendJson[] = [];
+  const invoke = async ({
+    operationId,
+    input,
+  }: TransactionalInvoke): Promise<{ result: AppBackendJson }> => {
+    if (operationId === "edit") moved.push(input);
+    const { group, groupBy } = input as Record<string, AppBackendJson>;
+    if (groupBy) return { result: { groupBy, groups: ["Todo", "Done"], nextGroupCursor: null } };
+    const todo = (group as { value: AppBackendJson }).value === "Todo";
+    const rows = [{ id: 1, version: 1, values: { name: "Rose", status: "Todo" } }];
+    return { result: { ...empty, group: group!, rows: todo ? rows : [] } };
+  };
+  const [tasks] = dataset.tables;
+  const related = {
+    ...tasks!.fields[1]!,
+    type: "relation" as const,
+    options: undefined,
+    relation: { tableId: "table", labelField: "name", many: false },
+  } as unknown as (typeof tasks)["fields"][number];
+  widgetList(board, {
+    dataset: { ...dataset, tables: [{ ...tasks!, fields: [tasks!.fields[0]!, related] }] },
+    invoke,
+  });
+  await enabled("Move 1");
+  fireEvent.click(screen.getByRole("button", { name: "Move 1" }));
+  await waitFor(() => expect(moved).toMatchObject([{ id: 1, values: { status: "Done" } }]));
+});
+
 const text = { type: "text", required: false, unique: false } as const;
 const notes = {
   owner: true,

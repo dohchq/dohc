@@ -80,6 +80,25 @@ test("the packaged sync checks hold no secret, release environment or write acce
   }
 });
 
+test("installing dohc-dev from npm can't reach the installers, a secret or the file Publish takes", () => {
+  const { publish, "dohc-dev": job } = release.jobs;
+  assert.ok(publish.needs.includes("dohc-dev"));
+  for (const key of ["environment", "permissions", "if", "continue-on-error"])
+    assert.equal(job[key], undefined);
+  assert.doesNotMatch(JSON.stringify(job), /secrets\./);
+  assert.equal(job.steps[0].with["persist-credentials"], false);
+  const at = (matches) => job.steps.findIndex(matches);
+  const upload = at((step) => step.uses?.startsWith("actions/upload-artifact@"));
+  const install = at((step) =>
+    /\bnpm (?:install|ci|exec)\b|\bnpx\b/.test(step.run?.replaceAll("pnpm", "")),
+  );
+  assert.ok(upload >= 0 && upload < install, "the upload comes before the install");
+  assert.equal(job.steps[upload].with.name, "desktop-dohc-dev");
+  for (const name of ["build", "publish"])
+    for (const { run = "" } of release.jobs[name].steps)
+      assert.doesNotMatch(run.replaceAll("pnpm", ""), /\bnpm (?:install|ci|exec)\b|\bnpx\b/);
+});
+
 test("the check uploads only hashes and screenshots, and publish reads only release packages", async () => {
   const uploads = load(await source("packaged-sync.yml")).jobs.sync.steps.filter((step) =>
     step.uses?.startsWith("actions/upload-artifact@"),

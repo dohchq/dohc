@@ -131,6 +131,40 @@ export async function saveShareDrafts(workspaceId: string, path?: string): Promi
   }
 }
 
+/**
+ * Saves the workspace's open edits before its version changes, or says what
+ * could not be saved. Failed text stays in its editor, still unsaved. A canvas
+ * layout, which has no target, can wait in its recovery copy instead: the copy
+ * names its version, which offers it again.
+ */
+export async function saveDraftsBeforeVersionChange(workspaceId: string): Promise<string | null> {
+  const waiting = () =>
+    [...editors].filter(
+      (editor) =>
+        editor.pending() && (!editor.target || editor.target().workspaceId === workspaceId),
+    );
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const stalled = new Promise<"stalled">((resolve) => {
+    timer = setTimeout(() => resolve("stalled"), EDITOR_WRITE_STALL_MS);
+  });
+  let failed: PendingEditorDraft | undefined;
+  // Someone can type while a save runs. An editor that can't write stays waiting however often it is asked.
+  for (let pass = 0; pass < 3 && !failed && waiting().length > 0; pass += 1) {
+    const saving = Promise.all(
+      waiting().map((editor) => editor.flush().catch(() => (failed ??= editor))),
+    );
+    if ((await Promise.race([saving, stalled])) !== "stalled") continue;
+    for (const editor of waiting()) if (!editor.target) editor.capture();
+    break;
+  }
+  clearTimeout(timer);
+  const left = failed ?? waiting()[0];
+  if (!left) return null;
+  if (!left.target) return "Open edits could not be saved before changing versions.";
+  const { path } = left.target();
+  return `“${path.slice(path.lastIndexOf("/") + 1)}” could not be saved. Save or close it, then try again.`;
+}
+
 export async function settlePendingEditorDrafts(): Promise<boolean> {
   for (;;) {
     const pending = [...editors].filter((editor) => editor.pending());

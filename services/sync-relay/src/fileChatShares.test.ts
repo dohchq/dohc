@@ -11,7 +11,9 @@ import {
   createShare as mint,
   json,
   jsonBody,
+  putBlob,
   request,
+  sha256,
   testHandler,
   testStorage,
 } from "./testing";
@@ -38,6 +40,7 @@ function handler(storage: SyncRelayStorage): SyncRelayHandler {
 const GRANTER = "granter";
 const RECIPIENT = "recipient";
 const WORKSPACE = "workspace-a";
+const CONTENT = "what each file says";
 
 interface OwnerOp {
   originSeq: number;
@@ -68,10 +71,7 @@ class OwnerLog {
       operation: "write",
       payloadBeforeBlobSha256: null,
       payloadBeforePath: null,
-      // No blob: the relay validates every referenced sha against its own
-      // store, and none of these cases is about content. The one case that IS
-      // about a blob uploads a real one.
-      payloadAfterBlobSha256: null,
+      payloadAfterBlobSha256: sha256(CONTENT),
       payloadAfterPath: path,
       metadata: { origin: "user" },
       beforePresent: "null",
@@ -85,6 +85,7 @@ class OwnerLog {
     return this.moment(objectId, after, {
       operation: "rename",
       payloadBeforePath: before,
+      payloadBeforeBlobSha256: sha256(CONTENT),
       beforePath: before,
       payloadAfterPath: after,
     });
@@ -93,6 +94,8 @@ class OwnerLog {
   delete(objectId: string, path: string): OwnerOp {
     return this.moment(objectId, path, {
       operation: "delete",
+      payloadBeforePath: path,
+      payloadBeforeBlobSha256: sha256(CONTENT),
       payloadAfterBlobSha256: null,
       payloadAfterPath: null,
     });
@@ -136,6 +139,7 @@ class OwnerLog {
 
 async function claimWorkspace(h: SyncRelayHandler): Promise<void> {
   await claim(h, GRANTER, WORKSPACE);
+  await putBlob(h, GRANTER, WORKSPACE, CONTENT);
 }
 
 async function createShare(

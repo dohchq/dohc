@@ -49,7 +49,7 @@ import { initializeChatAgentListSchema, initializeChatWakeSchema } from "./chatW
 import { initializeCanvasListFolderSchema } from "./canvasListFolders";
 import { initializeCanvasShareSchema } from "./canvasShares";
 import { initializeSharedCollectionSchema } from "./sharedCollections";
-import { initializeCurrentFileKeySchema } from "./currentFiles";
+import { initializeCurrentFileKeySchema, rebuildObjectPlaces } from "./currentFiles";
 import {
   initializePushDeviceSchema,
   initializePushRevokedSessionSchema,
@@ -1522,17 +1522,11 @@ export function initializeSyncRelaySchema(db: SqliteDb): void {
 
       ${NORMALIZED_SHARE_SCHEMA_SQL}
 
-      -- Where every object the relay has ever seen sits RIGHT NOW,
-      -- maintained at insert time by appendLogBatch. The file-chat share
-      -- filter resolves a thread's object to its current path and tests that
-      -- path against the selector, so this lookup is on the share read path
-      -- and must be a primary-key read. A LIKE scan cannot serve it:
-      -- moment.append rows are most of a busy log, so the partial-index trick
-      -- above would confine nothing.
-      --
-      -- The path column is NULL when the object's latest moment deletes it,
-      -- or when that moment names no readable path. Both read as "deny" — the
-      -- filter fails closed on NULL exactly as it does on an absent row.
+      -- Where main has every object now, written by appendLogBatch only when
+      -- the current files take a change on main. Another version, or a change
+      -- the relay refused, writes nothing here. File-chat shares resolve a
+      -- thread's object through it, so it is a primary-key read. The path is
+      -- NULL once the object left main's files, and shares fail closed on it.
       CREATE TABLE IF NOT EXISTS sync_relay_object_paths (
         workspace_id TEXT NOT NULL,
         object_id    TEXT NOT NULL,
@@ -1591,10 +1585,8 @@ export function initializeSyncRelaySchema(db: SqliteDb): void {
           workspace_id, version_id, object_id, relay_seq DESC
         );
       -- WHICH object sits at a path IN ONE VERSION. sync_relay_object_paths
-      -- answers the same question across every version at once, latest-wins,
-      -- so a path last touched in a side version resolves to the wrong object
-      -- for a share that exposes another one. The proposal lane asks this
-      -- instead, and it must not scan.
+      -- answers for main alone. The proposal lane asks this instead, and it
+      -- must not scan.
       CREATE INDEX IF NOT EXISTS idx_sync_relay_object_moments_path
         ON sync_relay_object_moments(workspace_id, version_id, path, relay_seq);
 
@@ -1777,6 +1769,7 @@ export function initializeSyncRelaySchema(db: SqliteDb): void {
   initializePhoneAppSchema(db);
   initializeOwnerAppSendFailureSchema(db);
   initializeShareInvitationEmailSchema(db);
+  rebuildObjectPlaces(db);
   initializeAccountNames(db);
   initializeOwnerAppPublications(db);
   initializeOwnerAppRollback(db);

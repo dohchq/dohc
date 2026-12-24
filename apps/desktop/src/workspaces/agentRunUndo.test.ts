@@ -197,7 +197,7 @@ describe("planUndoAgentRun and undoAgentRun", () => {
     }
   });
 
-  it("skips only drawings by their path, not other files that hold a drawing's JSON", async () => {
+  it("skips only drawings and their pictures by path, not other files like them", async () => {
     const root = await createTestScratch("dohc-agent-run-undo-drawing-");
     const loopback = new VersionedLoopbackEngine();
     const engine = createCapture(root, loopback);
@@ -207,12 +207,18 @@ describe("planUndoAgentRun and undoAgentRun", () => {
       const scene = '{"type":"excalidraw","version":2,"elements":[]}';
       await engine.writeAuthoredFile(join(root, "notes/sketch.excalidraw"), scene, run);
       await engine.writeAuthoredFile(join(root, "notes/export.json"), scene, run);
+      const folder = `assets/excalidraw/${"b".repeat(64)}`;
+      const picture = `${folder}/${"a".repeat(64)}.png`;
+      await engine.writeAuthoredFile(join(root, picture), new Uint8Array([0, 1]), run);
+      await engine.writeAuthoredFile(join(root, `${folder}/notes.txt`), "Notes\n", run);
 
       const plan = await engine.planUndoAgentRun("run-drawing");
       expect(plan.skipped.map((item) => [item.path, item.reason])).toEqual([
+        [picture, "drawing"],
         ["notes/sketch.excalidraw", "drawing"],
       ]);
       expect(plan.restorable.map((item) => [item.path, item.action])).toEqual([
+        [`${folder}/notes.txt`, "delete"],
         ["notes/export.json", "delete"],
       ]);
     } finally {

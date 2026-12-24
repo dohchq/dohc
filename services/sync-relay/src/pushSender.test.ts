@@ -20,6 +20,9 @@ import {
   sequenced,
   testStorage,
   closeTestStorages,
+  testHandler,
+  moment,
+  putBlob,
 } from "./testing";
 
 type TestHttpsOptions = {
@@ -143,6 +146,44 @@ async function fixture(kind: "channel" | "dm" = "channel") {
       ]);
     },
   };
+}
+
+async function fileChatFixture() {
+  const f = await fixture();
+  await putBlob(testHandler(f.storage), "owner", workspaceId, "plan");
+  f.storage.createShare({
+    share: {
+      shareId: "file-share",
+      workspaceId,
+      granterUserId: "owner",
+      createdAtMs: 1,
+      selectorJson: JSON.stringify({ paths: ["docs"], versionId: null }),
+      labels: { subjectName: "Docs" },
+    },
+    grant: {
+      grantId: "file-grant",
+      shareId: "file-share",
+      principalKind: "user",
+      principalUserId: "alice",
+      principalEmail: null,
+      access: "view",
+      generation: 1,
+      status: "active",
+      createdAtMs: 1,
+      revokedAtMs: null,
+      parentGrantId: null,
+    },
+  });
+  f.append([
+    moment("docs/plan.md", "plan", { objectId: "plan" }),
+    chatThreadCreate("file-thread", "", {
+      channelWireId: null,
+      channelSlug: null,
+      linkedObjectId: "plan",
+      linkedAtMs: 2,
+    }),
+  ]);
+  return f;
 }
 
 afterEach(async () => {
@@ -394,4 +435,37 @@ it("pins HTTPS to the validated destination, bounds the response, and returns a 
     "Push response too large",
   );
   expect(lookup).toHaveBeenCalledTimes(1);
+});
+
+it("alerts the owner about a comment on a file Main doesn't have, and nobody it is shared with", async () => {
+  const f = await fileChatFixture();
+  f.bind({
+    installationId: "installation-000000002",
+    userId: "owner",
+    sessionId: "session-owner",
+    endpoint: "https://push.example.test/send/owner",
+    accountName: "Owner",
+  });
+  const thread = (id: string, linkedObjectId: string) =>
+    chatThreadCreate(id, "", {
+      channelWireId: null,
+      channelSlug: null,
+      linkedObjectId,
+      linkedAtMs: 2,
+    });
+  const say = (id: string, threadId: string) =>
+    f.append(
+      [chatMessageAppend(id, threadId, "@Owner @Alice", { authorUserId: "bob" })],
+      `bob-${id}`,
+    );
+  f.append([
+    moment("docs/draft.md", "plan", { objectId: "draft", versionId: "side" }),
+    moment("docs/.env", "plan", { objectId: "secret", versionId: "side" }),
+    thread("on-draft", "draft"),
+    thread("on-secret", "secret"),
+  ]);
+  say("m-draft", "on-draft");
+  say("m-secret", "on-secret");
+  const queued = rows(f.storage).map((row) => [row.account_user_id, row.message_id]);
+  expect(queued).toEqual([["owner", "m-draft"]]);
 });

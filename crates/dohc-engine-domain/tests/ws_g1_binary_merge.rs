@@ -268,3 +268,31 @@ fn differing_bytes_open_a_conflict_resolvable_by_side() {
     );
     assert_eq!(binary_head_sha(&store, "main", "logo.png"), feat_sha);
 }
+
+#[test]
+fn a_new_binary_file_keeps_its_identity_when_it_merges() {
+    let (_scratch, mut store) = open();
+    fork(&mut store);
+    write_binary(&mut store, "feat", "photo.png", b"\0photo", "photo", "made");
+    VersionedTextStore::new(&mut store)
+        .merge_text_file_from_version_with(
+            &merge_input("photo.png", "merged", "unused", "another-id"),
+            &NO_FAULTS,
+            |_, _| Ok(()),
+        )
+        .expect("merge");
+    let ids: Vec<(String, String)> = store
+        .read_with(|conn| {
+            conn.prepare("SELECT version_id, object_id FROM snapshots ORDER BY version_id")?
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<Result<_, _>>()
+        })
+        .expect("ids");
+    assert_eq!(
+        ids,
+        [
+            ("feat".to_owned(), "photo".to_owned()),
+            ("main".to_owned(), "photo".to_owned())
+        ]
+    );
+}
