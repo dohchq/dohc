@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { CanvasThreadView } from "../../ipc/bridgeContract";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
@@ -344,6 +345,99 @@ it("shows a child that needs an answer, and says whose thread a message goes to"
   expect(await screen.findByLabelText("Message Review the launch")).toBeTruthy();
   pick("menuitemradio", "Check shipping");
   expect(await screen.findByLabelText("Message Check shipping")).toBeTruthy();
+});
+
+const asks: CanvasThreadView = { ...main, status: "waiting", waiting: true, questionId: "q" };
+const box = () => screen.queryByRole<HTMLTextAreaElement>("textbox");
+
+it("keeps the message someone is writing when the thread asks something, and sends it after", async () => {
+  thread();
+  const composer = await screen.findByRole<HTMLTextAreaElement>("textbox");
+  act(() => composer.focus());
+  fireEvent.change(composer, { target: { value: "Use the blue" } });
+  await reads(asks);
+  expect(screen.getByRole("button", { name: "Answer question" })).toBeTruthy();
+  expect(box()).toBe(composer);
+  expect(document.activeElement).toBe(composer);
+  fireEvent.change(composer, { target: { value: "Use the blue one" } });
+
+  // It can't go while the thread waits.
+  const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send to thread" });
+  expect(send.disabled).toBe(true);
+  fireEvent.keyDown(composer, { key: "Enter" });
+  await act(async () => undefined);
+  expect(bridgeMock.sendCanvasThread).not.toHaveBeenCalled();
+
+  // Unsent text keeps the box without focus too.
+  act(() => composer.blur());
+  expect(box()?.value).toBe("Use the blue one");
+
+  await reads(main);
+  expect(screen.queryByRole("button", { name: "Answer question" })).toBeNull();
+  expect(box()).toBe(composer);
+  fireEvent.keyDown(composer, { key: "Enter" });
+  await waitFor(() =>
+    expect(bridgeMock.sendCanvasThread).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "Use the blue one" }),
+    ),
+  );
+});
+
+it("keeps an empty message box only while it has focus when the thread asks something", async () => {
+  thread();
+  await screen.findByRole("textbox");
+  await reads(asks);
+  expect(box()).toBeNull();
+  await reads(main);
+
+  const composer = box()!;
+  act(() => composer.focus());
+  await reads(asks);
+  expect(box()).toBe(composer);
+  expect(document.activeElement).toBe(composer);
+  act(() => composer.blur());
+  expect(box()).toBeNull();
+});
+
+it("returns focus to the card when a question is left unanswered", async () => {
+  const user = userEvent.setup();
+  thread();
+  await screen.findByRole("textbox");
+  const leave = async () => {
+    await user.click(screen.getByRole("button", { name: "Answer question" }));
+    expect(screen.getByTestId("agent-thread-answer-dialog")).toBeTruthy();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByTestId("agent-thread-answer-dialog")).toBeNull();
+  };
+  const button = () => screen.getByRole("button", { name: "Answer question" });
+
+  await reads(asks);
+  await leave();
+  expect(document.activeElement).toBe(button());
+
+  // The press leaves an empty box where it is, so the click lands.
+  await reads(main);
+  await user.click(box()!);
+  await reads(asks);
+  await user.pointer({ keys: "[MouseLeft>]", target: button() });
+  expect(document.activeElement).toBe(box());
+  await user.pointer({ keys: "[/MouseLeft]" });
+  expect(box()).toBeNull();
+  await user.keyboard("{Escape}");
+  expect(document.activeElement).toBe(button());
+
+  // Someone part way through a message goes back to it.
+  await reads(main);
+  await user.type(box()!, "Use the ");
+  await reads(asks);
+  await leave();
+  expect(document.activeElement).toBe(box());
+  await user.keyboard("blue one");
+  expect(box()!.value).toBe("Use the blue one");
+
+  await reads({ ...asks, readOnly: true, questionId: null });
+  expect(box()).toBeNull();
+  expect(screen.getByRole("button", { name: /Open in T3 Code/ })).toBeTruthy();
 });
 
 it("keeps the way back when a child can't be read", async () => {
