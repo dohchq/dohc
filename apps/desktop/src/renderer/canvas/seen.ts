@@ -25,6 +25,7 @@ import {
   type ListAsk,
   type ListWrite,
 } from "./listReads";
+import type { Sparks } from "./sparks";
 
 // What each widget last showed this person, kept on this device. It holds short fingerprints and
 // ids, never names, paths or contents. A widget whose content differs from it is due a mark.
@@ -122,6 +123,8 @@ export class SeenCanvas {
    * comes from a restored one. Anywhere else it can come from a copy that is behind.
    */
   local = false;
+  /** Hears which saves apps made here, and which revisions changed what lists show. */
+  sparks?: Pick<Sparks, "saved" | "shown">;
 
   /** Without a home nothing is compared, saved or lit, until `takeOver` hands on what it heard. */
   constructor(home: string | null, canvas: string) {
@@ -363,6 +366,7 @@ export class SeenCanvas {
         if (!saved) return;
         if (!saved.replayed) this.appBack(widget, saved, true);
         ownWrite((widget.app ??= {}), saved.dataset, saved.revision);
+        if (!saved.replayed) this.sparks?.saved(id, saved.dataset, saved.revision);
       });
     } else {
       const read = "token" in event ? event : { ...event, back: this.appBack(widget, event) };
@@ -379,6 +383,7 @@ export class SeenCanvas {
       const due = listRead((widget.list ??= noReads()), ask, answer, back);
       // What changed is taken over here, so only this says that a mark is still due.
       if (due) widget.unseen = true;
+      this.sparks?.shown(id, answer.revision, due);
       return due;
     });
   }

@@ -1,0 +1,138 @@
+import { useEffect, useRef, type RefObject } from "react";
+import { bridge } from "../bridge";
+import { prefersReducedMotion } from "../reducedMotion";
+import type { Placement } from "./types";
+import type { SeenCanvas } from "./seen";
+import { createSparks } from "./sparks";
+import "./widgetSpark.css";
+
+const LEAVE_MS = 200;
+const TRAVEL_MS = 300;
+const ARRIVE_MS = 180;
+/** Without motion, both edges are lit this long instead. */
+const STILL_MS = 500;
+/** The spark's own length, in screen pixels. */
+const LENGTH = 56;
+/** A widget has a bar of this height above its box, which the lights leave out. */
+const BAR = 46;
+/** How much of a widget has to be on screen, in pixels each way. */
+const IN_VIEW = 24;
+
+type Box = { x: number; y: number; width: number; height: number };
+
+/** The nearest points of two stretches of one axis. Where they overlap, the middle of that. */
+function nearest(a: number, aSize: number, b: number, bSize: number): [number, number] {
+  if (a + aSize < b) return [a + aSize, b];
+  if (b + bSize < a) return [a, b + bSize];
+  const middle = (Math.max(a, b) + Math.min(a + aSize, b + bSize)) / 2;
+  return [middle, middle];
+}
+
+function inView(card: Element, stage: DOMRect): boolean {
+  const box = card.getBoundingClientRect();
+  return (
+    Math.min(box.right, stage.right) - Math.max(box.left, stage.left) >= IN_VIEW &&
+    Math.min(box.bottom, stage.bottom) - Math.max(box.top, stage.top) >= IN_VIEW
+  );
+}
+
+/**
+ * A light that leaves one widget's edge and arrives at another's. It lies behind every widget, so it
+ * never covers one, and it goes by itself. Nothing is drawn unless both widgets can be seen.
+ */
+export function drawSpark(plane: HTMLElement, from: string, to: string): void {
+  const card = (id: string) =>
+    plane.querySelector<HTMLElement>(`:scope > .cv-card[data-cv-id="${CSS.escape(id)}"]`);
+  const [source, target] = [card(from), card(to)];
+  const stage = plane.parentElement?.getBoundingClientRect();
+  if (!source || !target || !stage || document.hidden) return;
+  if (plane.querySelector(":scope > [data-cv-expanded]")) return;
+  if (!inView(source, stage) || !inView(target, stage)) return;
+  if (typeof plane.animate !== "function") return;
+
+  const origin = plane.getBoundingClientRect();
+  const scale = origin.width / plane.offsetWidth || 1;
+  const boxOf = (element: HTMLElement): Box => {
+    const box = element.getBoundingClientRect();
+    return {
+      x: (box.left - origin.left) / scale,
+      y: (box.top - origin.top) / scale + BAR,
+      width: box.width / scale,
+      height: box.height / scale - BAR,
+    };
+  };
+  const [a, b] = [boxOf(source), boxOf(target)];
+  const add = (className: string, box: Box, frames: Keyframe[], timing: EffectTiming) => {
+    const light = document.createElement("div");
+    light.className = className;
+    light.ariaHidden = "true";
+    light.style.cssText = `left:${box.x}px;top:${box.y}px;width:${box.width}px;height:${box.height}px;--cv-spark-scale:${1 / scale}`;
+    plane.append(light);
+    const animation = light.animate(frames, timing);
+    animation.onfinish = animation.oncancel = () => light.remove();
+  };
+  if (prefersReducedMotion()) {
+    for (const box of [a, b])
+      add("cv-spark-edge", box, [{ opacity: 1 }, { opacity: 1 }], { duration: STILL_MS });
+    return;
+  }
+  add("cv-spark-edge", a, [{ opacity: 1 }, { opacity: 0 }], { duration: LEAVE_MS });
+  add("cv-spark-edge", b, [{ opacity: 0 }, { opacity: 1, offset: 0.3 }, { opacity: 0 }], {
+    delay: TRAVEL_MS,
+    duration: ARRIVE_MS,
+  });
+  const [x1, x2] = nearest(a.x, a.width, b.x, b.width);
+  const [y1, y2] = nearest(a.y, a.height, b.y, b.height);
+  const distance = Math.hypot(x2 - x1, y2 - y1);
+  // Touching widgets have nothing between them to cross. Their edges say it.
+  if (distance === 0) return;
+  const length = LENGTH / scale;
+  const thick = 4 / scale;
+  // It starts and ends behind the widgets, so it comes out of one and goes into the other.
+  const [dx, dy] = [((x2 - x1) / distance) * (length / 2), ((y2 - y1) / distance) * (length / 2)];
+  const turn = `rotate(${Math.atan2(y2 - y1, x2 - x1)}rad)`;
+  add(
+    "cv-spark",
+    { x: x1 - dx - length / 2, y: y1 - dy - thick / 2, width: length, height: thick },
+    [
+      { transform: turn },
+      { transform: `translate(${x2 - x1 + 2 * dx}px, ${y2 - y1 + 2 * dy}px) ${turn}` },
+    ],
+    { duration: TRAVEL_MS, easing: "ease-in-out" },
+  );
+}
+
+/** Draws a spark on the canvas inside `root` when an app on it changes a list on it. */
+export function useSparks(
+  root: RefObject<HTMLElement | null>,
+  seen: SeenCanvas,
+  workspaceId: string,
+  placements: readonly Placement[],
+  visible: boolean,
+): void {
+  const now = useRef(placements);
+  now.current = placements;
+  useEffect(() => {
+    if (!visible) return;
+    // A widget is kept under another id where the canvas shows a version.
+    const cardOf = (id: string) => now.current.find((p) => (p.seenAs ?? p.id) === id)?.id;
+    const sparks = createSparks({
+      api: bridge(),
+      workspaceId,
+      lists: () =>
+        now.current.flatMap(({ id, seenAs, source }) =>
+          source?.kind === "table" ? [{ ...source, id: seenAs ?? id }] : [],
+        ),
+      draw: (from, to) => {
+        const plane = root.current?.querySelector<HTMLElement>(".cv-plane");
+        const [source, target] = [cardOf(from), cardOf(to)];
+        if (plane && source && target) drawSpark(plane, source, target);
+      },
+    });
+    seen.sparks = sparks;
+    return () => {
+      sparks.clear();
+      if (seen.sparks === sparks) delete seen.sparks;
+    };
+  }, [root, seen, workspaceId, visible]);
+}
