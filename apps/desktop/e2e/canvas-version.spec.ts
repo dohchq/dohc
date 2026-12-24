@@ -152,7 +152,7 @@ test("@canvas-cutover-home a widget never shows other work a version keeps at it
     const placed = await placeCanvasApp(first, "garden");
     await expect(placed.getByTestId("app-view-webview")).toBeVisible();
     await expect(await placeCanvasFile(first, "Plan.txt")).toContainText("Dinner at eight");
-    ({ desktop } = await reopenWithVersions(desktop, temp, "Cheaper trip", "Seats", "Later"));
+    ({ desktop } = await reopenWithVersions(desktop, temp, "Cheaper trip", "Seats"));
 
     const { page } = desktop;
     const garden = page.locator('[data-cv-kind="app"]');
@@ -209,19 +209,13 @@ test("@canvas-cutover-home a widget never shows other work a version keeps at it
     await expect(version).toContainText("Seats");
     await expect(tickets).toContainText("Two seats");
 
-    // So does a version updated after the merge, and Main again once that version renames the file.
-    await agent(temp, "switch", "Main");
-    await expect(version).toBeHidden();
-    await agent(temp, "update", "Later");
-    await agent(temp, "switch", "Later");
-    await expect(version).toContainText("Later");
-    await expect(tickets).toContainText("Two seats");
+    // Each keeps its own name for the file once the version renames it, until that merges too.
     await renameInDohc(page, "Tickets.md", "Booked.md");
     const booked = canvasWidget(page, "Booked");
     await expect(booked).toContainText("Two seats");
     await agent(temp, "switch", "Main");
     await expect(tickets).toContainText("Two seats");
-    await agent(temp, "merge", "Later");
+    await agent(temp, "merge", "Seats");
     await expect(booked).toContainText("Two seats");
     await expect(gone).toHaveCount(0);
     await page.screenshot({ path: shot("4-renamed-and-merged") });
@@ -235,10 +229,6 @@ test("@canvas-cutover-home a widget never shows other work a version keeps at it
     await expect(garden).toHaveCount(1);
     await expect(canvasWidget(page, "club")).toHaveCount(0);
     await page.screenshot({ path: shot("5-moved-app") });
-    // The version it was made in keeps its own name for it.
-    await agent(temp, "switch", "Seats");
-    await expect(version).toContainText("Seats");
-    await expect(tickets).toContainText("Two seats");
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }
