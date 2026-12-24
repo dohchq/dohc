@@ -1668,7 +1668,7 @@ function notifyRenderer(scope?: WorkspaceActivityScope): void {
 function sendRendererActivity(scope?: WorkspaceActivityScope): void {
   if ((scope?.paths ?? scope?.namedPaths)?.some((path) => path.endsWith("/canvas.dohc.json"))) {
     cachedAgentThreads?.canvasLinksChanged();
-    cachedThreadWaits?.resume();
+    void cachedThreadWaits?.resume();
   }
   broadcastWorkspaceActivity({
     windows: BrowserWindow.getAllWindows(),
@@ -2010,7 +2010,7 @@ async function canvasTitleOf(scope: {
   canvasId: string;
 }): Promise<string | null> {
   const workspace = findWorkspace(scope.workspaceId);
-  if (!workspace || workspace.shareView) return null;
+  if (!workspace || shareViewIsPresent(workspace.shareView)) return null;
   try {
     const record = await readCanvasLayout(workspace.rootPath, "canvas-" + scope.canvasId);
     return record && !record.layout.deleted ? record.layout.title : null;
@@ -2028,7 +2028,8 @@ function threadWaits() {
       if (await localPersonOwns(workspaceId)) return true;
       // Signed out, dohc can't tell whose a synced home is.
       const workspace = findWorkspace(workspaceId);
-      return workspace && !workspace.shareView && cachedCredentials === null ? null : false;
+      const synced = workspace && !shareViewIsPresent(workspace.shareView);
+      return synced && cachedCredentials === null ? null : false;
     },
     canvasTitle: canvasTitleOf,
     rooms: (workspaceId) => agentThreads().waits(workspaceId),
@@ -9772,7 +9773,7 @@ const desktopEngine = createDesktopEngine({
     // A window's reads that came before this open, such as its settings, read again.
     notifyRenderer({ workspaceId });
     agentThreads().watch(workspaceId);
-    threadWaits().resume();
+    void threadWaits().resume();
     if (workspace)
       void withWorkspaceAttachment({ workspaceId }, (lease) =>
         recoverOutageTyping(canonicalWorkspaceFor(lease)),

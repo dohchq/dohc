@@ -87,18 +87,22 @@ const STATUS_READ_MS = 10_000;
 const FAILED_LOOKS_BEFORE_UNCHECKED = 2;
 const PAGE = 200;
 
-function bounded<T>(read: (signal: AbortSignal) => Promise<T>): Promise<T> {
+/** What `read` gives, or a refusal once T3 Code has taken too long. */
+export function bounded<T>(
+  read: (signal: AbortSignal) => Promise<T>,
+  ms = STATUS_READ_MS,
+): Promise<T> {
   const stop = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       const error = new T3CodeError(
         "not-running",
-        `T3 Code did not answer within ${STATUS_READ_MS / 1_000} seconds.`,
+        `T3 Code did not answer within ${ms / 1_000} seconds.`,
       );
       reject(error);
       stop.abort(error);
-    }, STATUS_READ_MS);
+    }, ms);
     timer.unref?.();
   });
   return Promise.race([read(stop.signal), late]).finally(() => clearTimeout(timer));
@@ -122,9 +126,9 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
   const read = new Map<string, number>();
   const lastAnswer = new Map<string, { atMs: number; failedLooks: number }>();
   // What waits on the person in each row's thread, and since when dohc has seen it wait.
-  const asks = new Map<string, { what: string; sinceMs: number }>();
-  // The rows whose last look failed.
-  const unheard = new Set<string>();
+  const asks = new Map<string, { what: string; questionId: string | null; sinceMs: number }>();
+  // The rows whose thread the last look heard about.
+  const heard = new Set<string>();
   const answeredThisLook = new Map<string, number | false>();
   let stopped = false;
   let ready = false;
@@ -165,7 +169,7 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
     read.delete(key);
     lastAnswer.delete(key);
     asks.delete(key);
-    unheard.delete(key);
+    heard.delete(key);
     void write(() => ledger.remove(row)).catch(() => undefined);
     return true;
   };
@@ -297,9 +301,10 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
   async function follow(row: ForwardRow, thread: T3CodeThreadState): Promise<void> {
     const { reminder } = row;
     const key = keyOf(row);
-    const what = thread.questionId ?? thread.waitingItemId ?? "";
+    const { questionId } = thread;
+    const what = questionId ?? thread.waitingItemId ?? "";
     if (!thread.waitingOnPerson) asks.delete(key);
-    else if (asks.get(key)?.what !== what) asks.set(key, { what, sinceMs: nowMs() });
+    else if (asks.get(key)?.what !== what) asks.set(key, { what, questionId, sinceMs: nowMs() });
     // What the thread waits on, for a message whose work waits or is in line behind work that does.
     const waiting = thread.waitingOnPerson
       ? { on: true, questionId: thread.questionId }
@@ -386,7 +391,7 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
       const key = keyOf(first);
       const before = lines.get(key);
       const asked = asks.get(key);
-      const wasUnheard = unheard.delete(key);
+      const wasHeard = heard.has(key);
       const settled = before?.state === "silent";
       const chatChanged = scope.all || scope.workspaces.has(first.workspaceId);
       try {
@@ -400,7 +405,13 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
             threads.set(first.toolThreadId, thread);
           }
           const state = await status(first, thread);
-          if (isCurrent(first)) await follow(first, state);
+          if (isCurrent(first)) {
+            await follow(first, state);
+            // A reminder puts another row in place for the same message.
+            const { messageId, toolThreadId } = rows.get(key) ?? {};
+            if (messageId === first.messageId && toolThreadId === first.toolThreadId)
+              heard.add(key);
+          }
         }
       } catch (error) {
         if (error instanceof T3CodeError && error.problem === "thread-gone") {
@@ -409,7 +420,7 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
             if (row.toolThreadId === first.toolThreadId && drop(row)) changed.add(row.workspaceId);
         } else {
           anyFailed = true;
-          if (rows.has(key)) unheard.add(key);
+          heard.delete(key);
           failed(error);
         }
       }
@@ -417,7 +428,7 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
       if (
         lines.get(key) !== before ||
         asks.get(key) !== asked ||
-        unheard.has(key) !== wasUnheard ||
+        heard.has(key) !== wasHeard ||
         !rows.has(key)
       )
         changed.add(first.workspaceId);
@@ -492,19 +503,21 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
         const had = rows.get(key);
         if (had?.messageId === row.messageId && had.toolThreadId === row.toolThreadId) return;
         const next: ForwardRow = { ...row, reminder: { state: "none" } };
-        const shown = lines.delete(key);
+        lines.delete(key);
+        asks.delete(key);
+        heard.delete(key);
         read.delete(key);
         lastAnswer.delete(key);
         rows.delete(key);
         rows.set(key, next);
         void write(() => ledger.put(next)).catch(() => undefined);
         // More rows than the ledger keeps: the oldest give way.
-        const gone = new Set<string>(shown ? [row.workspaceId] : []);
+        const changed = new Set([row.workspaceId]);
         for (const oldest of rows.values()) {
           if (rows.size <= maxRows) break;
-          if (drop(oldest)) gone.add(oldest.workspaceId);
+          if (drop(oldest)) changed.add(oldest.workspaceId);
         }
-        for (const workspaceId of gone) changedNow(workspaceId);
+        for (const workspaceId of changed) changedNow(workspaceId);
         wantsPoll = true;
         void run();
       });
@@ -540,11 +553,10 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
     async followed() {
       await loaded;
       if (!ready) return null;
-      return [...rows].flatMap(([key, { workspaceId, toolThreadId }]) => {
+      return [...rows].flatMap(([key, row]) => {
         const line = lines.get(key);
         if (line?.state === "silent") return [];
-        const heard = line !== undefined && !unheard.has(key);
-        return [{ workspaceId, toolThreadId, line, asks: asks.get(key), heard }];
+        return [{ ...row, line, asks: asks.get(key), heard: heard.has(key) }];
       });
     },
     /** Forgets every row that matches, such as a workspace's when it leaves this computer or an agent's when it is removed. */

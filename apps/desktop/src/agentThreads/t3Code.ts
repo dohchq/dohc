@@ -885,6 +885,7 @@ const ThreadRead = z.object({
     title: z.string(),
     activeRunId: z.string().nullable(),
     pendingRequestCount: z.number(),
+    waitingForInput: z.boolean().nullish(),
     archived: z.boolean(),
     settled: z.boolean(),
   }),
@@ -913,7 +914,7 @@ const ThreadRead = z.object({
 const ACTIVITY_READ = 20;
 
 // What waits on the person among a thread's activity.
-const ASKS = ["secret_request", "approval_request", "user_input_request"];
+const ASKS = ["secret_request", "approval_request", "user_input_request", "link_request"];
 
 // T3 Code's words for a run that is over, whatever way it ended.
 const ENDED = ["completed", "interrupted", "failed", "cancelled", "rolled_back"];
@@ -1019,11 +1020,15 @@ function closedQuestion(error: unknown): "already-answered" | "closed" | null {
 }
 
 /** T3 Code's ids for the questions that wait on the person in a thread. */
-async function listT3CodeQuestions(session: T3CodeSession, threadId: string): Promise<string[]> {
+async function listT3CodeQuestions(
+  session: T3CodeSession,
+  threadId: string,
+  signal?: AbortSignal,
+): Promise<string[]> {
   try {
     return shaped(
       QuestionIds,
-      await session.call("t3_pending_request", { action: "list", threadId }),
+      await session.call("t3_pending_request", { action: "list", threadId }, signal),
     ).requestIds;
   } catch (error) {
     // A T3 Code that refuses to list questions still says what the thread is doing.
@@ -1128,7 +1133,7 @@ export async function readT3CodeThread(
   // the chat cannot show.
   const questions =
     thread.pendingRequestCount > 0 && !privateBoxWaits
-      ? await listT3CodeQuestions(session, threadId)
+      ? await listT3CodeQuestions(session, threadId, signal)
       : [];
   const first = questions[0];
   const questionId =
@@ -1141,13 +1146,17 @@ export async function readT3CodeThread(
     (item) =>
       ASKS.includes(item.type) &&
       item.status === "waiting" &&
-      (thread.activeRunId === null || item.runId === thread.activeRunId),
+      // A request to link something can outlive its run.
+      (thread.activeRunId === null ||
+        item.runId === thread.activeRunId ||
+        item.type === "link_request"),
   )?.itemId;
   return {
     title: thread.title,
     working: thread.activeRunId !== null,
     activeRunId: thread.activeRunId,
-    waitingOnPerson: thread.pendingRequestCount > 0 || privateBoxWaits,
+    waitingOnPerson:
+      thread.pendingRequestCount > 0 || privateBoxWaits || thread.waitingForInput === true,
     questionId,
     ...(waitingItemId ? { waitingItemId } : {}),
     closed: thread.archived || thread.settled,
@@ -1307,12 +1316,17 @@ export interface T3CodeThreadActivity {
   waiting: boolean | null;
   updatedAtMs: number;
 }
-// A run that waits on background work, or has more work in line, can also wait on the person.
-const OPEN_NOW = ["preparing", "queued", "starting", "running", "waiting"];
-/** One page of what threads are doing, newest activity first. A null project reads every project's. No titles leave this call. */
+const AT_WORK = ["preparing", "starting", "running"];
+/**
+ * One page of what threads are doing, newest activity first: a project's, or
+ * with a null project every thread that isn't settled. No titles leave this call.
+ */
 export async function listT3CodeThreadActivity(
   session: T3CodeSession,
-  input: { projectId: string | null; atWork: boolean; cursor?: number },
+  input: { cursor?: number } & (
+    | { projectId: string; atWork: boolean }
+    | { projectId: null; atWork?: undefined }
+  ),
   signal?: AbortSignal,
 ): Promise<{ threads: T3CodeThreadActivity[]; nextCursor: number | null }> {
   const page = shaped(
@@ -1320,10 +1334,12 @@ export async function listT3CodeThreadActivity(
     await session.call(
       "t3_thread_list",
       {
-        ...(input.projectId === null ? { allProjects: true } : { projectId: input.projectId }),
+        ...(input.projectId === null
+          ? { allProjects: true, settled: false }
+          : { projectId: input.projectId }),
         includeSubagents: true,
-        limit: input.atWork ? 100 : 25,
-        ...(input.atWork ? { statuses: OPEN_NOW } : {}),
+        limit: input.projectId === null || input.atWork ? 100 : 25,
+        ...(input.atWork ? { statuses: AT_WORK } : {}),
         ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
       },
       signal,

@@ -344,9 +344,9 @@ export function createAgentThreads(dependencies: AgentThreadsDependencies) {
       const { agents } = await dependencies.readSettings();
       const followed = (await states.followed())?.filter((row) => row.workspaceId === workspaceId);
       const waiting = new Map<string, RoomWaits["waiting"][number]>();
-      for (const { toolThreadId, line, asks } of followed ?? []) {
-        if (!line?.threadWaiting || !asks) continue;
-        const { agentId, chatThreadId, questionId: requestId } = line;
+      for (const { toolThreadId, agentId, chatThreadId, asks } of followed ?? []) {
+        if (!asks) continue;
+        const requestId = asks.questionId;
         const id = waitId(
           workspaceId,
           agentId,
@@ -366,13 +366,14 @@ export function createAgentThreads(dependencies: AgentThreadsDependencies) {
         complete: followed?.every((row) => row.heard) ?? false,
       };
     },
-    /** The threads with a message from any workspace's chats in hand, and those whose question has its own Notice. */
+    /** The threads with a message from any workspace's chats in hand, and the questions that have a Notice from here. */
     async roomThreads(): Promise<RoomThreads> {
       const followed = (await states.followed()) ?? [];
-      const telling = followed.filter(({ line }) => line?.threadWaiting && line.questionId);
       return {
         following: new Set(followed.map((row) => row.toolThreadId)),
-        telling: new Set(telling.map((row) => row.toolThreadId)),
+        telling: new Set(
+          followed.flatMap(({ line }) => (line?.threadWaiting && line.questionId) || []),
+        ),
       };
     },
     /** Asks the tool now what a workspace's agent threads are doing, as after the person answered a thread's question. */

@@ -417,7 +417,7 @@ it("gives what a Room agent's thread waits on, under its Notice's id, and says w
     },
   ]);
   expect(question.waiting[0]!.id).not.toBe(approval.waiting[0]!.id);
-  expect((await agentThreads.roomThreads()).telling).toEqual(new Set([thread.id]));
+  expect((await agentThreads.roomThreads()).telling).toEqual(new Set(["q-1"]));
   expect((await agentThreads.waits("another-home")).waiting).toEqual([]);
 
   unreadable.add(thread.id);

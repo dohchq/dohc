@@ -209,6 +209,50 @@ describe("what an agent thread is doing with a forwarded message", () => {
     states.stop();
   });
 
+  it("hasn't heard about a thread again until a retry has succeeded, or since a newer message", async () => {
+    const { states, tool, read, changes } = setup();
+    states.forwarded(forwarded());
+    const working = thread([run("run-1", "working")]);
+    tool(working);
+    await states.check();
+    read.mockRejectedValueOnce(new Error("T3 Code is not answering."));
+    await states.check();
+    let answer = (_state: T3CodeThreadState) => {};
+    read.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    const asked = read.mock.calls.length;
+    const retry = states.check();
+    await vi.waitFor(() => expect(read.mock.calls.length).toBe(asked + 1));
+    expect(await states.followed()).toMatchObject([{ heard: false }]);
+    answer(working);
+    await retry;
+    expect(await states.followed()).toMatchObject([{ heard: true }]);
+
+    // The next message goes out while the thread is read for the one before.
+    read.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    const during = states.check();
+    await vi.waitFor(() => expect(read.mock.calls.length).toBe(asked + 2));
+    const before = changes.length;
+    states.forwarded(forwarded({ messageId: "message-2" }));
+    await Promise.resolve();
+    expect(changes.length).toBe(before + 1);
+    read.mockRejectedValueOnce(new Error("T3 Code is not answering."));
+    answer(working);
+    await during;
+    expect(await states.followed()).toMatchObject([{ messageId: "message-2", heard: false }]);
+    states.stop();
+  });
+
+  it("says what a thread waits on while the reminder for its ended work can't go", async () => {
+    const row: ForwardRow = { ...forwarded(), reminder: { state: "none" } };
+    const { states, tool } = setup({ reminder: async () => "later" }, [row]);
+    // The message's own work is over, and other work in the thread asks.
+    tool(thread([run("run-1", "ended")], { waitingOnPerson: true, questionId: "q-1" }));
+    await states.check();
+    expect(line(states)).toBeNull();
+    expect(await states.followed()).toMatchObject([{ asks: { questionId: "q-1" }, heard: true }]);
+    states.stop();
+  });
+
   it("never sends a second reminder after a restart between recording it and sending it", async () => {
     const stopped: ForwardRow = { ...forwarded(), reminder: { state: "recorded", atMs: 3_000 } };
     const { states, tool, forward } = setup({}, [stopped]);
