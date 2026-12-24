@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { X } from "lucide-react";
+import { History as HistoryIcon, X } from "lucide-react";
 import { z } from "zod";
 import { joinComposerDraft, splitComposerDraft } from "@dohc/workspace-contracts/chat-draft";
 import {
@@ -504,6 +504,37 @@ type EarlierProps = {
   initialMessage?: string;
 };
 
+function useEarlier(workspaceId: string) {
+  return useWorkspaceQuery(useWorkspaceSession(), {
+    key: "earlier:" + workspaceId,
+    load: () => bridge().listChatChannels({ workspaceId, localOnly: true }),
+  });
+}
+
+// A home from before canvases can hold chats that no Room shows.
+export function EarlierChatsButton({
+  workspaceId,
+  revision,
+  open,
+}: {
+  workspaceId: string;
+  revision: number;
+  open: () => void;
+}) {
+  const { value, retry } = useEarlier(workspaceId);
+  useEffect(() => {
+    if (revision) void retry();
+  }, [revision, retry]);
+  if (!value?.fileThreads.length && !value?.channels.some((entry) => entry.threadCount > 0))
+    return null;
+  return (
+    <button className="cv-btn" onClick={open}>
+      <HistoryIcon size={15} />
+      Earlier chats
+    </button>
+  );
+}
+
 export function EarlierChats(props: EarlierProps) {
   return (
     <History
@@ -525,10 +556,7 @@ function History({
   const [source, setSource] = useState(initialSource);
   const [thread, setThread] = useState(initialThread);
   const transcriptRef = useRef<HTMLDivElement>(null);
-  const listed = useWorkspaceQuery(session, {
-    key: "earlier:" + workspaceId,
-    load: () => bridge().listChatChannels({ workspaceId, localOnly: true }),
-  });
+  const listed = useEarlier(workspaceId);
   const channelId = source.startsWith("chat:") ? source.slice(5) : "";
   const threads = useWorkspaceQuery(session, {
     key: JSON.stringify([workspaceId, channelId]),

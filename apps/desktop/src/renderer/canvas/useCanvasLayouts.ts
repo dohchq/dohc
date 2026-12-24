@@ -282,7 +282,7 @@ export function useCanvasLayouts(
         if (!unreadable.current.has(id)) {
           unreadable.current.add(id);
           report(
-            `Couldn’t read ${before ? before.layout.title : `the canvas in ${canvasFolder(id)}`}. Check the layout file and its Room, then try again.`,
+            `Couldn’t read ${before ? before.layout.title : `the canvas in ${canvasFolder(id)}`}. It may need a newer dohc. If dohc is up to date, check the layout file and its Room, then try again.`,
             undefined,
             () => {
               unreadable.current.delete(id);

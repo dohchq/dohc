@@ -115,6 +115,7 @@ export function ThreadedChat(props: {
   listRef: RefObject<ChatMessageListHandle | null>;
   firstUnreadMessageId?: string | null;
   flashMessageId?: string | null;
+  settledMessageId?: string | null;
   asking?: boolean;
   onAskAgent?: (message: ChatMessageRecord, revealRoom: () => void) => void;
   canAskAgent?: (message: ChatMessageRecord) => boolean;
@@ -169,6 +170,12 @@ export function ThreadedChat(props: {
   const threads = useMemo(() => splitThreads(props.messages), [props.messages]);
   const stream = threads.top;
   const streamShown = !(narrow && openRootId !== null);
+  // Opening or closing a thread ends the motion for good, so no copy ever plays it again.
+  const settling = useRef({ id: props.settledMessageId, openRootId, ended: false });
+  if (settling.current.id !== props.settledMessageId)
+    settling.current = { id: props.settledMessageId, openRootId, ended: false };
+  else if (settling.current.openRootId !== openRootId) settling.current.ended = true;
+  const settledMessageId = settling.current.ended ? null : props.settledMessageId;
 
   const chatIds = props.chatIds?.join("\n") ?? "";
   useEffect(() => {
@@ -509,6 +516,8 @@ export function ThreadedChat(props: {
             mentionCandidates={mentionCandidates}
             onOpenPath={props.onOpenPath}
             flashMessageId={props.flashMessageId}
+            // An open thread shows its first message too, and that copy settles.
+            settledMessageId={settledMessageId === openRootId ? null : settledMessageId}
             reactionControls={props.reactionControls}
             renderMessageFooter={renderStreamFooter}
             rowActions={streamActions}
@@ -570,6 +579,7 @@ export function ThreadedChat(props: {
           rowActions={threadActions}
           listRef={threadListRef}
           flashMessageId={props.flashMessageId}
+          settledMessageId={settledMessageId}
           working={working && workingRootId === openRootId ? working : null}
           banner={
             streamShown ? undefined : (

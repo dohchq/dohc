@@ -1895,7 +1895,7 @@ export interface SyncRelayStorage {
     limit: number;
   }): Array<string | null>;
   /** False, with nothing written, when the recipient account is being deleted. */
-  createShare(input: { share: SyncRelayShareRow; grant: SyncRelayShareGrantRow }): boolean;
+  createShare(input: Parameters<typeof import("./shares").createShare>[1]): boolean;
   readLinkCreation(
     workspaceId: string,
     operationId: string,
@@ -2085,6 +2085,9 @@ export interface SyncRelayStorage {
   canvasRoomShareId(shareId: string): string | null;
   /** The Document Collections a canvas share includes, or null when it has none. */
   sharedCollections(shareId: string): import("./sharedCollections").SharedCollections | null;
+  namedShareRecipient(
+    shareId: string,
+  ): ReturnType<typeof import("./canvasShares").namedShareRecipient>;
   canvasShareRecipient(
     shareId: string,
   ): ReturnType<typeof import("./canvasShares").canvasShareRecipient>;

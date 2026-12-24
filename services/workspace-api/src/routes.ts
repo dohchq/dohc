@@ -79,6 +79,15 @@ const EMAIL_ROUTES = new Set([
 
 const PAGE_ROUTES: ReadonlySet<string> = new Set(PAGE_PATTERNS);
 
+/** Pages whose forms the page script submits. */
+const FORM_PAGES: ReadonlySet<string> = new Set([
+  "/account/sign-in",
+  "/account/sign-up",
+  "/account/verify-email",
+  "/account/forgot-password",
+  "/account/reset-password",
+]);
+
 const PAGE_HEADERS: Record<string, string> = {
   "content-type": "text/html; charset=utf-8",
   "cache-control": "no-store",
@@ -161,6 +170,16 @@ export function createRouter(options: RouterOptions): (request: Request) => Prom
     if (path === "/account/magic-link" && request.method === "POST") {
       mark("/account/magic-link");
       return spendMagicLink(request, url);
+    }
+
+    // The browser posts a form here only when the page script hasn't loaded.
+    // Nothing uses what was typed. The person gets the same page again, with its
+    // reset token or next page, and a reload doesn't send the form twice.
+    if (request.method === "POST" && FORM_PAGES.has(path)) {
+      mark(path as (typeof PAGE_PATTERNS)[number]);
+      // An unread body stalls the next request on this connection.
+      const read = await withBodyAtMost(request, AUTH_BODY_MAX_BYTES);
+      return redirect(path + url.search, 303, read ? {} : { connection: "close" });
     }
 
     if (path === CRASH_REPORT_PATH && options.crashReports) {
@@ -460,8 +479,15 @@ function asset(body: string | Uint8Array<ArrayBuffer>, contentType: string): Res
   });
 }
 
-function redirect(location: string): Response {
-  return new Response(null, { status: 302, headers: { location, "cache-control": "no-store" } });
+function redirect(
+  location: string,
+  status: 302 | 303 = 302,
+  extra: Record<string, string> = {},
+): Response {
+  return new Response(null, {
+    status,
+    headers: { location, "cache-control": "no-store", ...extra },
+  });
 }
 
 function json(data: unknown, status = 200, extra: Record<string, string> = {}): Response {
