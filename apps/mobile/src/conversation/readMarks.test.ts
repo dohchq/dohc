@@ -47,16 +47,25 @@ describe("a screen's read marks", () => {
 });
 
 describe("a mark", () => {
-  it("says how many of the thread's messages the screen shows, so one that arrives late is marked too", () => {
-    const shown: number[] = [];
+  it("says which of the thread's messages the screen shows, so one that arrives late is marked too", () => {
+    const shown: (readonly string[])[] = [];
     const data = {
-      markRead: (_thread: string, _message: string, _clears: boolean, count = 1) =>
-        void shown.push(count),
+      markRead: (
+        _thread: string,
+        _message: string,
+        _clears: boolean,
+        ids: readonly string[] = [],
+      ) => void shown.push(ids),
     };
     const before = [message("message-2", "thread-a", 2), message("message-3", "thread-b", 3)];
     markShown(data, before, true, true);
     markShown(data, [message("message-1", "thread-a", 1), ...before], true, true);
-    expect(shown).toEqual([1, 1, 2, 1]);
+    expect(shown).toEqual([
+      ["message-2"],
+      ["message-3"],
+      ["message-1", "message-2"],
+      ["message-3"],
+    ]);
   });
 });
 

@@ -19,22 +19,21 @@ use dohc_engine_domain::{
     AGENT_CHANNEL_NAME, AccountThreadReadCell, ArrivedMessage, CHAT_THREAD_HEADER_MESSAGE_ID,
     ChannelGroup, ChatActorKind, ChatChannelKind, ChatChannelType, ChatThreadLane, DomainError,
     FeedCoordinateResolution, FollowTargetKind, FollowTargetResolution, GENERAL_CHANNEL_WIRE_ID,
-    MAX_LATE_MESSAGE_IDS, ReplicatedMessageAuthor, ThreadMessageResolution, ThreadReadResolution,
-    apply_account_thread_read, attachment_id_for, channel_slug_for_name,
+    MAX_LATE_MESSAGE_IDS, PageReads, ReplicatedMessageAuthor, ThreadMessageResolution,
+    ThreadReadResolution, apply_account_thread_read, attachment_id_for, channel_slug_for_name,
     encode_poll_option_details, encode_poll_options, has_projection_control_char, is_js_trim_ws,
     is_reaction_emoji_verbatim, normalize_agent_owner_name, normalize_author_user_id,
     normalize_body, normalize_channel_group, normalize_channel_name, normalize_display_name,
     normalize_feed_identity, normalize_poll_option_details, normalize_poll_options,
     normalize_reaction_agent_id, normalize_reaction_author_id, normalize_replicated_chat_id,
-    parse_mention_handles, read_late_message, record_late_message,
-    replay_ready_pending_chat_coordinates, resolve_feed_coordinate, resolve_follow_target,
-    resolve_thread_message, resolve_thread_read_coordinate, validate_addressable_plaintext_path,
+    parse_mention_handles, record_late_message, replay_ready_pending_chat_coordinates,
+    resolve_feed_coordinate, resolve_follow_target, resolve_thread_message,
+    resolve_thread_read_coordinate, validate_addressable_plaintext_path,
     validate_replicated_link_author,
 };
 
 use crate::error::local_corruption;
 use crate::journal::{advance_ack_tx, crashes, read_ack_tx};
-use crate::page_reads::PageReads;
 use crate::{ReplicationEnvelope, SyncError};
 
 pub(crate) const DIRECT_RPC_REFUSAL_REPORT_ID: &str = "direct-rpc";
@@ -792,7 +791,7 @@ where
     String::deserialize(deserializer).map(Some)
 }
 
-fn map_chat_rule(error: DomainError, reason: &'static str) -> SyncError {
+pub(crate) fn map_chat_rule(error: DomainError, reason: &'static str) -> SyncError {
     match error {
         DomainError::Storage(storage) => SyncError::Storage(storage),
         hard @ (DomainError::StateCorrupt { .. } | DomainError::Crypto(_)) => {
@@ -991,15 +990,15 @@ struct FeedReadSet {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ThreadReadSet {
-    account_user_id: String,
-    thread_id: String,
-    last_read_created_at_ms: i64,
-    last_read_message_id: String,
+pub(crate) struct ThreadReadSet {
+    pub(crate) account_user_id: String,
+    pub(crate) thread_id: String,
+    pub(crate) last_read_created_at_ms: i64,
+    pub(crate) last_read_message_id: String,
     at_ms: i64,
     // The late messages this read covers. An older dohc leaves it out.
     #[serde(default)]
-    late_message_ids: Option<Vec<String>>,
+    pub(crate) late_message_ids: Option<Vec<String>>,
     #[serde(default, deserialize_with = "deserialize_present_string")]
     owner_private_account_id: Option<String>,
 }
@@ -1045,7 +1044,7 @@ fn apply_chat_in_page_tx(
     page: &PageReads,
 ) -> Result<ChatApply, SyncError> {
     let mut automation_claims = apply_chat_mutation(tx, op, page)?;
-    let replay = replay_ready_pending_chat_coordinates(tx, &op.workspace_id)
+    let replay = replay_ready_pending_chat_coordinates(tx, &op.workspace_id, page)
         .map_err(|error| map_chat_rule(error, "pending chat coordinate replay failed"))?;
     automation_claims.extend(replay.automation_claims);
     Ok(ChatApply {
@@ -2064,18 +2063,9 @@ fn apply_message(
             author_user_id: author_user_id.as_deref(),
             written_here: false,
         },
+        page,
     )
     .map_err(|error| map_chat_rule(error, "late chat message could not be stored"))?;
-    for account in page.read_by(&payload.message_id) {
-        read_late_message(
-            tx,
-            &op.workspace_id,
-            account,
-            &payload.thread_id,
-            &payload.message_id,
-        )
-        .map_err(|error| map_chat_rule(error, "late chat message could not be read"))?;
-    }
     read_own_replicated_message(
         tx,
         &op.workspace_id,
@@ -2555,16 +2545,8 @@ fn apply_feed_read(
     Ok(())
 }
 
-// An account's read mark in one thread. Unlike a feed mark, any thread
-// qualifies, DMs included. The message must sit in the named thread at the
-// named time, and the later coordinate wins. A late message the record names
-// that isn't here yet holds the record, which applies again once it arrives.
-fn apply_thread_read(
-    tx: &Transaction<'_>,
-    op: &ReplicationEnvelope,
-    p: ThreadReadSet,
-    page: &PageReads,
-) -> Result<(), SyncError> {
+/// Whether a read record is one this build applies, beside where its message is.
+fn check_thread_read(p: &ThreadReadSet) -> Result<(), SyncError> {
     if p.thread_id.is_empty()
         || p.thread_id.encode_utf16().count() > 256
         || p.last_read_message_id.is_empty()
@@ -2591,6 +2573,27 @@ fn apply_thread_read(
             reason: "chat thread read account is invalid",
         });
     }
+    Ok(())
+}
+
+/// A record's read mark, when it is one [`check_thread_read`] takes.
+pub(crate) fn thread_read(payload: &serde_json::Value) -> Option<ThreadReadSet> {
+    decode::<ThreadReadSet>(payload)
+        .ok()
+        .filter(|p| check_thread_read(p).is_ok())
+}
+
+// An account's read mark in one thread. Unlike a feed mark, any thread
+// qualifies, DMs included. The message must sit in the named thread at the
+// named time, and the later coordinate wins. A late message the record names
+// that isn't here yet holds the record, which applies again once it arrives.
+fn apply_thread_read(
+    tx: &Transaction<'_>,
+    op: &ReplicationEnvelope,
+    p: ThreadReadSet,
+    page: &PageReads,
+) -> Result<(), SyncError> {
+    check_thread_read(&p)?;
     let resolution = resolve_thread_read_coordinate(
         tx,
         &op.workspace_id,
@@ -2614,7 +2617,7 @@ fn apply_thread_read(
         tx,
         &AccountThreadReadCell {
             workspace_id: &op.workspace_id,
-            account_user_id: &account_user_id,
+            account_user_id: &p.account_user_id,
             thread_id: &p.thread_id,
             created_at_ms: p.last_read_created_at_ms,
             message_id: &p.last_read_message_id,
@@ -2623,7 +2626,7 @@ fn apply_thread_read(
             origin_seq: op.origin_seq,
         },
         p.late_message_ids.as_deref(),
-        page.late_for(&account_user_id, &p.thread_id),
+        page,
     )
     .map_err(|error| map_chat_rule(error, "chat thread read could not be stored"))?;
     match missing {

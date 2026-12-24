@@ -3753,7 +3753,8 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             let local_head =
                 local_max_origin_seq(store, workspace_id, &identity.origin_id).map_err(local)?;
             let page_reads =
-                crate::page_reads::PageReads::of(store, workspace_id, &held_ops).map_err(local)?;
+                crate::page_reads::of(store, workspace_id, &identity.origin_id, &held_ops)
+                    .map_err(local)?;
             Ok::<_, RelayError>((unadmitted, complete, local_head, page_reads))
         })();
         let (unadmitted, bootstrap_complete, local_head, page_reads) = match prepared_state {
@@ -8364,7 +8365,7 @@ struct ApplyProgress {
     /// after every base this pass holds, as its empty push showed.
     unadmitted_bases: crate::ydoc_apply::UnadmittedBases,
     /// What the page's relay order says about its read marks.
-    page_reads: crate::page_reads::PageReads,
+    page_reads: dohc_engine_domain::PageReads,
     /// What the pass's recoveries learned from the reader.
     reader: crate::moment_apply::open_artifacts::ReaderWait,
     /// Whether the reader failed a check of a note this pass applied.

@@ -77,6 +77,9 @@ pub struct RebuildCarried {
     /// Each table's rows for the workspace, in `CARRIED` order, every column
     /// in the table's own order.
     rows: Vec<Vec<Vec<rusqlite::types::Value>>>,
+    /// The people's messages the old store held in the threads an agent has a
+    /// place in. Any other one behind that place, the agent has not seen.
+    held_messages: Vec<String>,
 }
 
 /// Each carried table, with which of its old rows the new store takes: a
@@ -90,7 +93,8 @@ const CARRIED: [(&str, &str); 7] = [
     (
         "chat_late_messages",
         "c.reader_kind = 'agent' AND EXISTS (SELECT 1 FROM main.chat_messages m \
-         WHERE m.workspace_id = c.workspace_id AND m.thread_id = c.thread_id AND m.message_id = c.message_id)",
+         WHERE m.workspace_id = c.workspace_id AND m.thread_id = c.thread_id \
+         AND m.message_id = c.message_id AND m.deleted_at_ms IS NULL)",
     ),
     (
         "chat_bookmarks",
@@ -117,6 +121,21 @@ const CARRIED: [(&str, &str); 7] = [
 
 const HELD_THREAD: &str = "EXISTS (SELECT 1 FROM main.chat_threads t \
          WHERE t.workspace_id = c.workspace_id AND t.thread_id = c.thread_id)";
+
+const HELD_MESSAGES: &str = "SELECT m.message_id FROM chat_messages m \
+     WHERE m.workspace_id = ?1 AND m.author_kind = 'human' AND EXISTS ( \
+       SELECT 1 FROM chat_agent_read_state r \
+       WHERE r.workspace_id = m.workspace_id AND r.thread_id = m.thread_id)";
+
+const KEEP_UNHELD_MESSAGES: &str = "INSERT OR IGNORE INTO main.chat_late_messages \
+     (workspace_id, reader_kind, reader_id, thread_id, message_id, created_at_ms) \
+     SELECT r.workspace_id, 'agent', r.agent_id, r.thread_id, m.message_id, m.created_at_ms \
+     FROM main.chat_agent_read_state r JOIN main.chat_messages m \
+       ON m.workspace_id = r.workspace_id AND m.thread_id = r.thread_id \
+     WHERE m.author_kind = 'human' AND m.deleted_at_ms IS NULL \
+       AND (m.created_at_ms, m.message_id) \
+         <= (r.last_read_created_at_ms, r.last_read_message_id) \
+       AND NOT EXISTS (SELECT 1 FROM temp.held WHERE held.message_id = m.message_id)";
 
 // Any push position but a membership's also counts ops sent without an
 // answer, which this reads as sent. Only a whole-workspace share is rebuilt,
@@ -307,6 +326,14 @@ impl ActorHandle {
                         .rows
                         .push(rows.collect::<Result<_, _>>().map_err(corrupt)?);
                 }
+                carried.held_messages = conn
+                    .prepare(HELD_MESSAGES)
+                    .and_then(|mut statement| {
+                        statement
+                            .query_map([&workspace_id], |row| row.get(0))?
+                            .collect()
+                    })
+                    .map_err(corrupt)?;
                 Ok::<_, RuntimeError>(carried)
             })
         })
@@ -338,6 +365,18 @@ impl ActorHandle {
                     ))
                     .map_err(corrupt)?;
                 }
+                tx.execute_batch("CREATE TEMP TABLE held (message_id TEXT PRIMARY KEY) WITHOUT ROWID")
+                    .map_err(corrupt)?;
+                {
+                    let mut hold = tx
+                        .prepare("INSERT OR IGNORE INTO temp.held VALUES (?1)")
+                        .map_err(corrupt)?;
+                    for message_id in &carried.held_messages {
+                        hold.execute([message_id]).map_err(corrupt)?;
+                    }
+                }
+                tx.execute(KEEP_UNHELD_MESSAGES, []).map_err(corrupt)?;
+                tx.execute_batch("DROP TABLE temp.held").map_err(corrupt)?;
                 Ok::<_, StorageError>(())
             })?;
             match outcome {

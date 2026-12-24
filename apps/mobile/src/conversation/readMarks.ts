@@ -3,13 +3,13 @@ import type { ChatMessage, GroupStream } from "../server/workspaceReads";
 
 /** The store's mark, which the screen sends without waiting for it. */
 type Marks = {
-  markRead(threadId: string, messageId: string, clears: boolean, shown?: number): void;
+  markRead(threadId: string, messageId: string, clears: boolean, shown?: readonly string[]): void;
 };
 
 /**
  * Marks each thread of `messages` read at its newest message, while `visible`. `clears`: each is its thread's newest,
  * on a screen the server has answered. A message that arrives late leaves the newest as it was, so the mark also says
- * how many messages the screen shows.
+ * which messages the screen shows.
  */
 export function markShown(
   data: Marks | null,
@@ -18,13 +18,12 @@ export function markShown(
   clears: boolean,
 ): void {
   if (!data || !messages || !visible) return;
-  const threads = new Map<string, { newest: ChatMessage; shown: number }>();
+  const threads = new Map<string, { newest: ChatMessage; shown: string[] }>();
   for (const message of messages) {
-    const known = threads.get(message.threadId);
-    threads.set(message.threadId, {
-      newest: !known || compareMessageOrder(message, known.newest) > 0 ? message : known.newest,
-      shown: (known?.shown ?? 0) + 1,
-    });
+    const known = threads.get(message.threadId) ?? { newest: message, shown: [] };
+    if (compareMessageOrder(message, known.newest) > 0) known.newest = message;
+    known.shown.push(message.id);
+    threads.set(message.threadId, known);
   }
   for (const { newest, shown } of threads.values())
     data.markRead(newest.threadId, newest.id, clears, shown);

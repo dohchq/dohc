@@ -1,6 +1,6 @@
 use super::{
     AccountThreadReadCell, ArrivedMessage, DeletedMessageLine, FeedCoordinateResolution,
-    FollowTargetKind, FollowTargetResolution, PENDING_CHAT_WORKSPACE_EXISTS_SQL,
+    FollowTargetKind, FollowTargetResolution, PENDING_CHAT_WORKSPACE_EXISTS_SQL, PageReads,
     PendingChatRefusal, PendingChatReplay, ReplicatedMessageAuthor, ThreadMessageResolution,
     ThreadReadResolution, apply_account_thread_read, bump_chat_conversation_revision,
     deleted_message, erase_deleted_message, index_replicated_chat_message_search_rows,
@@ -153,6 +153,7 @@ pub fn replay_pending_chat_coordinates_for_change(
                 tx,
                 workspace_id,
                 &operation,
+                &PageReads::default(),
                 &mut automation_claims,
             )? {
                 PendingReplayOutcome::Applied => {
@@ -180,9 +181,11 @@ pub fn replay_pending_chat_coordinates_for_change(
 /// Re-evaluate every parked coordinate in one workspace against the committed
 /// row state visible in the caller's transaction. Domain write boundaries use
 /// this after their mutation, so non-journal writers cannot omit a wake-up.
+/// `page` is the pulled page the caller applies, whose records may be parked.
 pub fn replay_ready_pending_chat_coordinates(
     tx: &Transaction<'_>,
     workspace_id: &str,
+    page: &PageReads,
 ) -> Result<PendingChatReplay, DomainError> {
     let has_pending: bool = tx
         .query_row(PENDING_CHAT_WORKSPACE_EXISTS_SQL, [workspace_id], |row| {
@@ -202,6 +205,7 @@ pub fn replay_ready_pending_chat_coordinates(
                 tx,
                 workspace_id,
                 &operation,
+                page,
                 &mut replay.automation_claims,
             )? {
                 PendingReplayOutcome::Deferred => {}
@@ -371,6 +375,7 @@ fn replay_pending_chat_operation(
     tx: &Transaction<'_>,
     workspace_id: &str,
     operation: &PendingChatOperation,
+    page: &PageReads,
     automation_claims: &mut Vec<AutomationClaim>,
 ) -> Result<PendingReplayOutcome, DomainError> {
     match operation.op_kind.as_str() {
@@ -523,7 +528,7 @@ fn replay_pending_chat_operation(
                             origin_seq: operation.origin_seq,
                         },
                         payload.late_message_ids.as_deref(),
-                        &[],
+                        page,
                     )?;
                     let Some(missing) = missing else {
                         return Ok(PendingReplayOutcome::Applied);
@@ -660,6 +665,7 @@ fn replay_pending_chat_operation(
                 payload,
                 author_reported,
                 work,
+                page,
                 automation_claims,
             )
         }
@@ -787,6 +793,7 @@ fn pending_work_report(payload: &PendingMessageAppend) -> Option<Option<super::C
 
 /// Stores a parked message whose thread exists. A stored message adds its
 /// Group automation claims to `automation_claims`.
+#[allow(clippy::too_many_arguments)]
 fn apply_pending_message(
     tx: &Transaction<'_>,
     workspace_id: &str,
@@ -794,6 +801,7 @@ fn apply_pending_message(
     payload: PendingMessageAppend,
     author_reported: Option<super::ChatReportedAgent>,
     work: Option<super::ChatWorkReport>,
+    page: &PageReads,
     automation_claims: &mut Vec<AutomationClaim>,
 ) -> Result<PendingReplayOutcome, DomainError> {
     // An older build parked names that this build refuses.
@@ -1020,6 +1028,7 @@ fn apply_pending_message(
             author_user_id: author_user_id.as_deref(),
             written_here: false,
         },
+        page,
     )?;
     super::read_own_replicated_message(
         tx,
@@ -1058,9 +1067,11 @@ fn park_pending_chat_operation(
     dependency_id: &str,
 ) -> Result<(), DomainError> {
     tx.execute(
-        "INSERT OR IGNORE INTO chat_pending_replication \
+        "INSERT INTO chat_pending_replication \
          (workspace_id,origin_id,origin_seq,dependency_kind,dependency_id) \
-         VALUES (?1,?2,?3,?4,?5)",
+         VALUES (?1,?2,?3,?4,?5) \
+         ON CONFLICT(workspace_id,origin_id,origin_seq) DO UPDATE SET \
+           dependency_kind=excluded.dependency_kind,dependency_id=excluded.dependency_id",
         params![
             workspace_id,
             operation.origin_id,

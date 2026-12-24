@@ -5,6 +5,7 @@ use super::chat::{
     DELETE_ORIGIN, account_thread_mark, imported_chat_fixture, message_delete, seed_owner_account,
     thread_read_op,
 };
+use super::ordinary_pull_progress::CrashAt;
 use super::*;
 use dohc_engine_domain::chats::{AgentReader, MarkAccountThreadRead, MarkThreadRead};
 
@@ -47,13 +48,30 @@ fn apply(engine: &mut EngineStore, ops: impl IntoIterator<Item = ReplicationEnve
 /// One pulled page in relay order. Each record carries the time it was made,
 /// which is the order the page applies in.
 fn pull(engine: &mut EngineStore, ops: Vec<(i64, ReplicationEnvelope)>) {
-    let ops: Vec<_> = ops
-        .into_iter()
-        .map(|(made_at_ms, mut op)| {
+    let outcome = pull_with(engine, ops, &NoFaults).unwrap();
+    assert!(
+        matches!(outcome, SyncPassOutcome::Complete { .. }),
+        "{outcome:?}"
+    );
+}
+
+fn in_relay_order(ops: Vec<(i64, ReplicationEnvelope)>) -> Vec<ReplicationEnvelope> {
+    (0..)
+        .zip(ops)
+        .map(|(relay_seq, (made_at_ms, mut op))| {
+            op.relay_seq = Some(relay_seq);
             op.recorded_at_ms = made_at_ms;
             op
         })
-        .collect();
+        .collect()
+}
+
+fn pull_with(
+    engine: &mut EngineStore,
+    ops: Vec<(i64, ReplicationEnvelope)>,
+    faults: &dyn dohc_engine_storage::FaultInjector,
+) -> Result<SyncPassOutcome, RelayError> {
+    let ops = in_relay_order(ops);
     let cursor = i64::try_from(ops.len()).unwrap();
     let relay = PagedRelay::new([(
         0,
@@ -68,21 +86,15 @@ fn pull(engine: &mut EngineStore, ops: Vec<(i64, ReplicationEnvelope)>) {
     )]);
     let client = RelaySyncClient::new(relay);
     let page = client.fetch_pull(engine, "ws", &NoFaults).unwrap();
-    let outcome = client
-        .apply_pull(
-            engine,
-            &mut Default::default(),
-            "ws",
-            &page,
-            &NoFaults,
-            &NoLiveLeases,
-            2_000,
-        )
-        .unwrap();
-    assert!(
-        matches!(outcome, SyncPassOutcome::Complete { .. }),
-        "{outcome:?}"
-    );
+    client.apply_pull(
+        engine,
+        &mut Default::default(),
+        "ws",
+        &page,
+        faults,
+        &NoLiveLeases,
+        2_000,
+    )
 }
 
 /// The unread count and the arrival place of the earliest unread message.
@@ -368,6 +380,79 @@ fn an_older_dohcs_mark_reads_late_messages_as_it_shows_them() {
     assert_eq!(unread(&mut engine), (1, 5));
 }
 
+/// The mark of a dohc from before this has no late messages to name. The first
+/// read after the update writes one that does, so other copies keep them.
+#[test]
+fn a_mark_from_before_the_update_is_renewed_once() {
+    let (_scratch, _path, mut engine) = open_store();
+    seed_owner_account(&mut engine, "owner");
+    imported_chat_fixture(&mut engine, "peer");
+    apply(
+        &mut engine,
+        [
+            post("ana-phone", 0, "newer", 2_000),
+            thread_read_op("my-laptop", 0, THREAD, 2_000, "newer"),
+        ],
+    );
+    engine
+        .write_with(&NoFaults, |tx| {
+            // What the update gives every stored mark.
+            tx.execute(
+                "UPDATE chat_account_thread_read_state SET keeps_late = 1",
+                [],
+            )
+            .map_err(SyncError::persist)
+        })
+        .expect("the update");
+    mark_here(&mut engine, 2, true, 5_000);
+    mark_here(&mut engine, 2, true, 5_001);
+    assert_eq!(records(&engine), [("newer".to_owned(), Vec::new())]);
+}
+
+/// A thread where only a link holder posted. Reading a late message there
+/// tells the person's other copies.
+#[test]
+fn a_late_message_from_a_link_is_read_on_every_copy() {
+    let guest = |seq: i64, id: &str, at_ms: i64| {
+        envelope(
+            "relay:share-link:principal-1",
+            seq,
+            "chat.message.append",
+            json!({
+                "messageId": id,
+                "threadId": THREAD,
+                "authorKind": "link",
+                "authorDisplayName": "Guest",
+                "linkGrantId": "grant-1",
+                "linkPrincipalId": "principal-1",
+                "body": id,
+                "createdAtMs": at_ms
+            }),
+        )
+    };
+    let (_scratch, _path, mut engine) = open_store();
+    seed_owner_account(&mut engine, "owner");
+    imported_chat_fixture(&mut engine, "peer");
+    apply(
+        &mut engine,
+        [
+            guest(0, "link-message:newer", 2_000),
+            read("my-laptop", 0, (2_000, "link-message:newer"), &[]),
+            guest(1, "link-message:late", 1_000),
+        ],
+    );
+    assert_eq!(unread(&mut engine), (1, 2));
+    mark_here(&mut engine, 3, true, 5_000);
+    assert_eq!(unread(&mut engine), (0, 3));
+    assert_eq!(
+        records(&engine),
+        [(
+            "link-message:newer".to_owned(),
+            vec!["link-message:late".to_owned()]
+        )]
+    );
+}
+
 /// Two copies read to the same place, one of them an older dohc. Whichever
 /// record comes first, a later arrival is late.
 #[test]
@@ -420,6 +505,177 @@ fn a_page_tells_a_read_message_from_a_late_one_by_the_relays_order() {
         );
         assert_eq!(unread(&mut engine).0, 0, "only the late one was unread");
     }
+}
+
+/// A mark made by a clock behind the message it names applies first and waits
+/// for it. The page's order still says which message came after the mark.
+#[test]
+fn a_page_whose_mark_waits_for_its_message_keeps_the_late_one_unread() {
+    let (_scratch, _path, mut engine) = open_store();
+    seed_identity(&mut engine);
+    seed_owner_account(&mut engine, "owner");
+    imported_chat_fixture(&mut engine, "peer");
+    pull(
+        &mut engine,
+        vec![
+            (400, post("ana-phone", 0, "newer", 2_000)),
+            (300, read("my-laptop", 0, (2_000, "newer"), &[])),
+            (200, post("cy-laptop", 0, "late", 1_200)),
+        ],
+    );
+    assert_eq!(unread(&mut engine).0, 1);
+}
+
+/// Every record of a thread waits when the thread's own record applies last.
+#[test]
+fn a_page_whose_thread_applies_last_tells_a_read_message_from_a_late_one() {
+    let (_scratch, _path, mut engine) = open_store();
+    seed_identity(&mut engine);
+    seed_owner_account(&mut engine, "owner");
+    imported_chat_fixture(&mut engine, "peer");
+    apply(
+        &mut engine,
+        [read("my-laptop", 0, (20, "message-imported"), &[])],
+    );
+    assert_eq!(unread(&mut engine).0, 0);
+    let in_thread = |mut op: ReplicationEnvelope| {
+        op.payload["threadId"] = json!("thread-2");
+        op
+    };
+    let create = envelope(
+        "ana-desktop",
+        0,
+        "chat.thread.create",
+        json!({
+            "threadId": "thread-2",
+            "title": "Second thread",
+            "createdAtMs": 900,
+            "channelSlug": "imported",
+            "channelWireId": "channel-imported"
+        }),
+    );
+    pull(
+        &mut engine,
+        vec![
+            (900, create),
+            (300, in_thread(post("ana-laptop", 0, "seen", 1_000))),
+            (100, in_thread(post("ana-phone", 0, "newer", 2_000))),
+            (200, in_thread(read("my-laptop", 1, (2_000, "newer"), &[]))),
+            (400, in_thread(post("cy-laptop", 0, "late", 1_200))),
+        ],
+    );
+    assert_eq!(unread(&mut engine).0, 1);
+    apply(
+        &mut engine,
+        [in_thread(read("my-laptop", 2, (2_000, "newer"), &["late"]))],
+    );
+    assert_eq!(unread(&mut engine).0, 0, "only the late one was unread");
+}
+
+/// dohc stops after a page's mark applied and before an earlier message did.
+/// The page applies again from its start, and the mark still read that one.
+#[test]
+fn a_page_that_stopped_partway_comes_out_the_same() {
+    let page = || {
+        vec![
+            (400, post("ana-laptop", 0, "seen", 1_000)),
+            (150, post("ana-phone", 0, "newer", 2_000)),
+            (300, read("my-laptop", 1, (2_000, "newer"), &[])),
+            (500, post("cy-laptop", 0, "late", 1_200)),
+        ]
+    };
+    for applied in 0..=3 {
+        let (_scratch, path, mut engine) = open_store();
+        seed_identity(&mut engine);
+        seed_owner_account(&mut engine, "owner");
+        imported_chat_fixture(&mut engine, "peer");
+        apply(
+            &mut engine,
+            [read("my-laptop", 0, (20, "message-imported"), &[])],
+        );
+        let stop = CrashAt {
+            point: FaultPoint::SyncBeforeApplyCommit,
+            nth: applied,
+            seen: AtomicUsize::new(0),
+        };
+        assert!(pull_with(&mut engine, page(), &stop).is_err());
+        drop(engine);
+        let mut engine = EngineStore::open(&path, 3_000).unwrap();
+        pull(&mut engine, page());
+        assert_eq!(unread(&mut engine).0, 1, "stopped after {applied}");
+        apply(
+            &mut engine,
+            [read("my-laptop", 2, (2_000, "newer"), &["late"])],
+        );
+        assert_eq!(unread(&mut engine).0, 0, "stopped after {applied}");
+    }
+}
+
+/// A mark this copy refuses, or whose message never came, reads nothing.
+#[test]
+fn a_page_does_not_read_a_message_by_a_mark_that_does_not_apply() {
+    let ids: Vec<String> = (0..101).map(|n| format!("late-{n}")).collect();
+    let too_many: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let mut another = read("my-desktop", 0, (3_000, "newest"), &[]);
+    another.payload["ownerPrivateAccountId"] = json!("someone-else");
+    for mark in [
+        read("my-desktop", 0, (3_000, "newest"), &too_many),
+        read("my-desktop", 0, (2_500, "never-came"), &[]),
+        read("relay:personal-agent:1", 0, (3_000, "newest"), &[]),
+        another,
+    ] {
+        let (_scratch, _path, mut engine) = open_store();
+        seed_identity(&mut engine);
+        seed_owner_account(&mut engine, "owner");
+        imported_chat_fixture(&mut engine, "peer");
+        apply(
+            &mut engine,
+            [
+                post("ana-phone", 0, "newer", 2_000),
+                read("my-laptop", 0, (2_000, "newer"), &[]),
+            ],
+        );
+        pull(
+            &mut engine,
+            vec![
+                (300, post("ana-laptop", 0, "late", 1_000)),
+                (100, post("ana-phone", 1, "newest", 3_000)),
+                (200, mark.clone()),
+            ],
+        );
+        assert_eq!(unread(&mut engine).0, 2, "{mark:?}");
+    }
+}
+
+/// The relay sends this copy's own mark back after a message this copy did
+/// not hold when it marked.
+#[test]
+fn a_page_with_this_copys_own_mark_leaves_an_unseen_message_late() {
+    let (_scratch, mut engine) = read_through_newer();
+    apply(&mut engine, [post("ana-phone", 1, "newest", 3_000)]);
+    mark_here(&mut engine, 3, true, 5_000);
+    let (origin, payload): (String, String) = engine
+        .read_with(|conn| {
+            conn.query_row(
+                "SELECT origin_id, payload_json FROM replication_log \
+                 WHERE op_kind = 'chat.thread.read.set' AND imported = 0",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+        })
+        .unwrap();
+    let own = envelope(
+        &origin,
+        0,
+        "chat.thread.read.set",
+        serde_json::from_str(&payload).unwrap(),
+    );
+    let page = in_relay_order(vec![
+        (300, post("ana-laptop", 0, "late", 1_000)),
+        (200, own),
+    ]);
+    let reads = crate::page_reads::of(&engine, "ws", &origin, &page).unwrap();
+    assert!(reads.read.is_empty(), "{reads:?}");
 }
 
 /// Over two pages, the same messages come out the same.
@@ -500,8 +756,12 @@ fn nova() -> AgentReader {
 }
 
 fn requests(engine: &mut EngineStore) -> Vec<String> {
+    requests_of(engine, &nova())
+}
+
+fn requests_of(engine: &mut EngineStore, reader: &AgentReader) -> Vec<String> {
     LinkedChatStore::new(engine)
-        .list_agent_unread_requests("ws", &nova(), None, 10)
+        .list_agent_unread_requests("ws", reader, None, 10)
         .expect("requests")
         .into_iter()
         .map(|request| request.message_id)
@@ -589,4 +849,37 @@ fn a_thread_shown_before_a_late_message_leaves_it_unread_for_the_agent() {
     );
     agent_marks(&mut engine, (3_000, "shown"), Some("shown"));
     assert_eq!(requests(&mut engine), ["late"]);
+}
+
+/// A reply with no mention asks an agent that posted in the thread, late or
+/// not, named or not.
+#[test]
+fn a_late_reply_in_a_thread_the_agent_posted_in_is_unread_for_it() {
+    let unnamed = AgentReader::Unnamed {
+        requesters: vec!["ana".to_owned()],
+        unattributed_counts: false,
+    };
+    let reply = |origin: &str, id: &str, at_ms: i64| {
+        let mut op = post(origin, 0, id, at_ms);
+        op.payload["body"] = json!(id);
+        op
+    };
+    for (reader, agent_id) in [(nova(), Some("nova")), (unnamed, None)] {
+        let (_scratch, _path, mut engine) = open_store();
+        imported_chat_fixture(&mut engine, "peer");
+        let mut own = reply("ana-desktop", "agent-post", 500);
+        own.payload["authorKind"] = json!("agent");
+        if let Some(agent_id) = agent_id {
+            own.payload["authorAgentId"] = json!(agent_id);
+        }
+        apply(&mut engine, [own, reply("ana-phone", "newer", 2_000)]);
+        assert_eq!(requests_of(&mut engine, &reader), ["newer"]);
+        LinkedChatStore::new(&mut engine)
+            .mark_thread_read_by_agent(
+                "ws", &reader, THREAD, 2_000, "newer", None, None, 5_000, &NoFaults,
+            )
+            .expect("the agent's mark");
+        apply(&mut engine, [reply("ana-laptop", "late", 1_000)]);
+        assert_eq!(requests_of(&mut engine, &reader), ["late"], "{reader:?}");
+    }
 }

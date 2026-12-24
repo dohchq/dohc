@@ -155,6 +155,7 @@ struct ChatAgentReadMarkParams {
     reader: ChatAgentReaderParams,
     thread_id: String,
     up_to: ChatAgentReadCoordinateParams,
+    #[serde(default, deserialize_with = "deserialize_optional_non_null")]
     last_arrived_message_id: Option<String>,
     expected_revision: Option<i64>,
 }

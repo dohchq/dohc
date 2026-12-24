@@ -140,6 +140,48 @@ pub fn apply_replication_envelope(
     )
 }
 
+/// Why a record of this kind may not come from this origin, if it may not.
+pub(crate) fn origin_refusal(origin_id: &str, op_kind: &str) -> Option<&'static str> {
+    use dohc_engine_domain::chats;
+    let source = chats::replicated_source_origin(origin_id);
+    if origin_id.starts_with(crate::moment_apply::COLLECTION_FILE_ORIGIN_PREFIX)
+        && op_kind != "moment.append"
+    {
+        // Only a moment.append passes the direct-write author's path check, so no
+        // other operation, such as a conflict resolution, may use this origin.
+        return Some("relay collection-file origin carries only moment.append");
+    }
+    if origin_id.starts_with(crate::moment_apply::PERSONAL_COLLECTION_ORIGIN_PREFIX)
+        && op_kind != "moment.append"
+    {
+        // A personal agent's Collection writes are moments only; moment apply
+        // checks each one's author and path against the origin.
+        return Some("relay personal-collection origin carries only moment.append");
+    }
+    if source.starts_with(chats::PERSONAL_AGENT_ORIGIN_PREFIX)
+        && !matches!(
+            op_kind,
+            "chat.channel.create"
+                | "chat.thread.create"
+                | "chat.message.append"
+                | "chat.message.tombstone"
+        )
+    {
+        // A personal agent's origin carries only its DM, its new threads and
+        // its posts, which the relay can delete; chat apply checks each of
+        // those against the origin.
+        return Some("personal agent origin carries only its chat");
+    }
+    if source.starts_with(chats::MESSAGE_DELETE_ORIGIN_PREFIX)
+        != (op_kind == chats::MESSAGE_DELETE_OP_KIND)
+    {
+        // The relay's delete origin carries only deletes, and a delete comes
+        // only from it.
+        return Some("only the relay's delete origin deletes a message");
+    }
+    None
+}
+
 /// `relay_namespace` names the feed a pull read `envelope` from, when the
 /// pull's trusted configuration names one. `unadmitted` holds the pull's
 /// documents whose base the relay can admit only after `envelope`, and
@@ -154,83 +196,14 @@ pub(crate) fn apply_replication_envelope_in_batch(
     batch_inactive: bool,
     relay_namespace: Option<&str>,
     unadmitted: &crate::ydoc_apply::UnadmittedBases,
-    page_reads: &crate::page_reads::PageReads,
+    page_reads: &dohc_engine_domain::PageReads,
 ) -> Result<ApplyOutcome<RoutedApply>, SyncError> {
-    if envelope
-        .origin_id
-        .starts_with(crate::moment_apply::COLLECTION_FILE_ORIGIN_PREFIX)
-        && envelope.op_kind != "moment.append"
-    {
-        // Only a moment.append passes the direct-write author's path check, so no
-        // other operation, such as a conflict resolution, may use this origin.
+    if let Some(reason) = origin_refusal(&envelope.origin_id, &envelope.op_kind) {
         return plain(crate::apply_envelope_with(
             store,
             envelope,
             faults,
-            |_tx, _op| {
-                Err(SyncError::InvalidInput {
-                    reason: "relay collection-file origin carries only moment.append",
-                })
-            },
-        ));
-    }
-    if envelope
-        .origin_id
-        .starts_with(crate::moment_apply::PERSONAL_COLLECTION_ORIGIN_PREFIX)
-        && envelope.op_kind != "moment.append"
-    {
-        // A personal agent's Collection writes are moments only; moment apply
-        // checks each one's author and path against the origin.
-        return plain(crate::apply_envelope_with(
-            store,
-            envelope,
-            faults,
-            |_tx, _op| {
-                Err(SyncError::InvalidInput {
-                    reason: "relay personal-collection origin carries only moment.append",
-                })
-            },
-        ));
-    }
-    if dohc_engine_domain::chats::replicated_source_origin(&envelope.origin_id)
-        .starts_with(dohc_engine_domain::chats::PERSONAL_AGENT_ORIGIN_PREFIX)
-        && !matches!(
-            envelope.op_kind.as_str(),
-            "chat.channel.create"
-                | "chat.thread.create"
-                | "chat.message.append"
-                | "chat.message.tombstone"
-        )
-    {
-        // A personal agent's origin carries only its DM, its new threads and
-        // its posts, which the relay can delete; chat apply checks each of
-        // those against the origin.
-        return plain(crate::apply_envelope_with(
-            store,
-            envelope,
-            faults,
-            |_tx, _op| {
-                Err(SyncError::InvalidInput {
-                    reason: "personal agent origin carries only its chat",
-                })
-            },
-        ));
-    }
-    if dohc_engine_domain::chats::replicated_source_origin(&envelope.origin_id)
-        .starts_with(dohc_engine_domain::chats::MESSAGE_DELETE_ORIGIN_PREFIX)
-        != (envelope.op_kind == dohc_engine_domain::chats::MESSAGE_DELETE_OP_KIND)
-    {
-        // The relay's delete origin carries only deletes, and a delete comes
-        // only from it.
-        return plain(crate::apply_envelope_with(
-            store,
-            envelope,
-            faults,
-            |_tx, _op| {
-                Err(SyncError::InvalidInput {
-                    reason: "only the relay's delete origin deletes a message",
-                })
-            },
+            |_tx, _op| Err(SyncError::InvalidInput { reason }),
         ));
     }
     let Some(route) = OWNED_OP_ROUTES

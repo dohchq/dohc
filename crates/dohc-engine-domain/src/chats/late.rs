@@ -10,10 +10,29 @@
 use super::{AccountThreadReadCell, merge_account_thread_read};
 use crate::error::DomainError;
 use rusqlite::{OptionalExtension, Transaction, params};
+use std::collections::{BTreeSet, HashMap};
 
 /// The most late messages one read record names. A read that covers more
 /// writes further records.
 pub const MAX_LATE_MESSAGE_IDS: usize = 100;
+
+/// A message, under the alias `m`, that the account's other copies can hold.
+/// One written while signed out never leaves this copy.
+pub(super) const LEAVES_THIS_COPY: &str = "(m.author_user_id IS NOT NULL \
+     OR m.link_grant_id IS NOT NULL OR m.personal_agent_connection_id IS NOT NULL)";
+
+/// What the relay's order says about a pulled page's read marks. A page
+/// applies in the order its records were made, which no longer shows whether
+/// the relay took a mark or a message first. Empty where each record applies
+/// as it arrives.
+#[derive(Debug, Default)]
+pub struct PageReads {
+    /// The accounts a later mark of the page read a message for, by message.
+    pub read: HashMap<String, BTreeSet<String>>,
+    /// The messages the relay took after a mark that is past them, which no
+    /// later mark read, by the mark's account and thread.
+    pub late: HashMap<(String, String), BTreeSet<String>>,
+}
 
 /// A message just stored in its thread.
 #[derive(Debug, Clone, Copy)]
@@ -31,10 +50,12 @@ pub struct ArrivedMessage<'a> {
 
 /// Keep a message that arrived behind a read place unread: for each account
 /// whose mark is past it, unless the message is the account's own, and, for a
-/// person's message, for each agent whose place is past it.
+/// person's message, for each agent whose place is past it. An account that
+/// `page` says read it keeps nothing.
 pub fn record_late_message(
     tx: &Transaction<'_>,
     message: &ArrivedMessage<'_>,
+    page: &PageReads,
 ) -> Result<(), DomainError> {
     let human = message.author_kind == "human";
     tx.prepare_cached(
@@ -75,6 +96,15 @@ pub fn record_late_message(
         ])
         .map_err(DomainError::sql_persist)?;
     }
+    for account in page.read.get(message.message_id).into_iter().flatten() {
+        read_late_message(
+            tx,
+            message.workspace_id,
+            account,
+            message.thread_id,
+            message.message_id,
+        )?;
+    }
     Ok(())
 }
 
@@ -93,7 +123,7 @@ pub(super) fn forget_late_message(
 }
 
 /// Drop one account's row for a message, if it has one.
-pub fn read_late_message(
+fn read_late_message(
     tx: &Transaction<'_>,
     workspace_id: &str,
     account_user_id: &str,
@@ -142,9 +172,8 @@ pub(super) fn take_covered_late_messages(
         }
     };
     let covered: Vec<(String, bool)> = tx
-        .prepare_cached(
-            "SELECT l.message_id, m.author_user_id IS NOT NULL OR m.link_grant_id IS NOT NULL \
-               OR m.personal_agent_connection_id IS NOT NULL \
+        .prepare_cached(&format!(
+            "SELECT l.message_id, {LEAVES_THIS_COPY} \
              FROM chat_late_messages l \
              JOIN chat_messages m ON m.workspace_id = l.workspace_id \
                AND m.message_id = l.message_id \
@@ -153,7 +182,7 @@ pub(super) fn take_covered_late_messages(
                AND (l.read_here = 1 OR m.message_order < ?4 \
                  OR (l.created_at_ms, l.message_id) <= (?5, ?6)) \
              ORDER BY l.created_at_ms, l.message_id",
-        )
+        ))
         .map_err(DomainError::sql_corrupt)?
         .query_map(
             params![
@@ -198,8 +227,8 @@ pub(super) fn take_covered_late_messages(
 /// it moves the mark forward, everything at or before it is read, as that dohc
 /// shows it.
 ///
-/// `arrived_later` holds messages already stored here that the relay took
-/// after the record, so whoever made the mark had not seen them.
+/// `page` names messages already stored here that the relay took after the
+/// record, so whoever made the mark had not seen them.
 ///
 /// Answers the first named message this copy does not hold yet. The caller
 /// parks the record on it and applies the record again when it arrives.
@@ -207,7 +236,7 @@ pub fn apply_account_thread_read(
     tx: &Transaction<'_>,
     cell: &AccountThreadReadCell<'_>,
     late_message_ids: Option<&[String]>,
-    arrived_later: &[String],
+    page: &PageReads,
 ) -> Result<Option<String>, DomainError> {
     let before: Option<(i64, String)> = tx
         .query_row(
@@ -238,7 +267,10 @@ pub fn apply_account_thread_read(
     if moved {
         // One at or before the earlier mark already has its row, or was read.
         let (after_at_ms, after_id) = before.unzip();
-        for message_id in arrived_later {
+        let arrived_later = page
+            .late
+            .get(&(cell.account_user_id.to_owned(), cell.thread_id.to_owned()));
+        for message_id in arrived_later.into_iter().flatten() {
             tx.prepare_cached(
                 "INSERT OR IGNORE INTO chat_late_messages \
                  (workspace_id, reader_kind, reader_id, thread_id, message_id, created_at_ms) \
@@ -362,10 +394,12 @@ pub(super) fn read_late_messages_by_agent(
          WHERE workspace_id = ?1 AND reader_kind = 'agent' AND reader_id = ?2 \
            AND thread_id = ?3 \
            AND (message_id = ?4 \
-             OR message_id IN (SELECT m.message_id FROM chat_messages m \
-               WHERE m.workspace_id = ?1 AND m.thread_id = ?3 AND m.message_order <= ?5) \
-             OR message_id IN (SELECT d.trigger_message_id FROM chat_dispatch_ledger d \
-               WHERE d.workspace_id = ?1 AND d.agent_id = ?2 AND d.run_id = ?6))",
+             OR EXISTS (SELECT 1 FROM chat_messages m \
+               WHERE m.workspace_id = ?1 AND m.message_id = chat_late_messages.message_id \
+                 AND m.message_order <= ?5) \
+             OR EXISTS (SELECT 1 FROM chat_dispatch_ledger d \
+               WHERE d.workspace_id = ?1 AND d.agent_id = ?2 AND d.run_id = ?6 \
+                 AND d.trigger_message_id = chat_late_messages.message_id))",
         params![
             workspace_id,
             reader,

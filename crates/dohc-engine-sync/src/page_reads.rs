@@ -3,34 +3,23 @@
 //! message no longer show which the relay took first. Whoever made a mark
 //! had the messages the relay took before it, and none it took after.
 
+use crate::apply::{ThreadReadSet, map_chat_rule, thread_read};
+use crate::router::origin_refusal;
 use crate::{ReplicationEnvelope, SyncError};
+use dohc_engine_domain::{PageReads, ThreadReadResolution, resolve_thread_read_coordinate};
 use dohc_engine_storage::EngineStore;
-use rusqlite::{OptionalExtension, params};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use rusqlite::{Connection, OptionalExtension, params};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+const READ_SET: &str = "chat.thread.read.set";
 
 type Place = (i64, String);
-
-/// Empty for anything but a pulled page, where each record applies as it
-/// arrives.
-#[derive(Debug, Default)]
-pub(crate) struct PageReads {
-    /// Messages a later mark of the page read, by message, with the accounts.
-    read: HashMap<String, BTreeSet<String>>,
-    /// Messages the relay took after a mark that is past them, by the mark's
-    /// account and thread.
-    late: HashMap<(String, String), Vec<String>>,
-}
+/// A page's records by origin and sequence.
+type Coordinates<'a> = HashSet<(&'a str, i64)>;
 
 enum Event {
-    Message {
-        id: String,
-        created_at_ms: i64,
-    },
-    Mark {
-        account: String,
-        place: Place,
-        late_message_ids: Option<Vec<String>>,
-    },
+    Message(Place),
+    Mark(ThreadReadSet),
 }
 
 /// One account's place in a thread as the relay order moves it.
@@ -38,160 +27,260 @@ struct Reader {
     place: Option<Place>,
     keeps_late: bool,
     unread: Vec<Place>,
-    late: Vec<String>,
+    late: BTreeSet<String>,
 }
 
-impl PageReads {
-    pub(crate) fn of(
-        store: &EngineStore,
-        workspace_id: &str,
-        ops: &[ReplicationEnvelope],
-    ) -> Result<PageReads, SyncError> {
-        let marks = |op: &ReplicationEnvelope| op.op_kind == "chat.thread.read.set";
-        if !ops.iter().any(marks) {
-            return Ok(PageReads::default());
-        }
-        let mut threads: BTreeMap<&str, Vec<(i64, Event)>> = BTreeMap::new();
-        for op in ops {
-            let text = |field: &str| op.payload[field].as_str();
-            let (Some(relay_seq), Some(thread_id)) = (op.relay_seq, text("threadId")) else {
-                continue;
-            };
-            let event = match op.op_kind.as_str() {
-                "chat.message.append" => text("messageId")
-                    .zip(op.payload["createdAtMs"].as_i64())
-                    .map(|(id, created_at_ms)| Event::Message {
-                        id: id.to_owned(),
-                        created_at_ms,
-                    }),
-                "chat.thread.read.set" => text("accountUserId")
-                    .zip(text("lastReadMessageId"))
-                    .zip(op.payload["lastReadCreatedAtMs"].as_i64())
-                    .map(|((account, id), created_at_ms)| Event::Mark {
-                        account: account.to_owned(),
-                        place: (created_at_ms, id.to_owned()),
-                        late_message_ids: op.payload["lateMessageIds"].as_array().map(|ids| {
-                            ids.iter()
-                                .filter_map(|id| id.as_str().map(str::to_owned))
-                                .collect()
-                        }),
-                    }),
-                _ => None,
-            };
-            if let Some(event) = event {
-                threads
-                    .entry(thread_id)
-                    .or_default()
-                    .push((relay_seq, event));
-            }
-        }
-        let mut reads = PageReads::default();
-        for (thread_id, mut events) in threads {
-            events.sort_by_key(|(relay_seq, _)| *relay_seq);
-            let accounts: BTreeSet<String> = events
+/// Reads one page. `local_origin` is this copy's own, whose marks were set
+/// here: the place stored here already holds them, and the relay's order
+/// says nothing about what this copy had seen.
+pub(crate) fn of(
+    store: &EngineStore,
+    workspace_id: &str,
+    local_origin: &str,
+    ops: &[ReplicationEnvelope],
+) -> Result<PageReads, SyncError> {
+    let mut reads = PageReads::default();
+    if !ops.iter().any(|op| op.op_kind == READ_SET) {
+        return Ok(reads);
+    }
+    store.read_with(|conn| {
+        let page: Coordinates<'_> = ops
+            .iter()
+            .filter(|op| op.op_kind == READ_SET && op.origin_id != local_origin)
+            .map(|op| (op.origin_id.as_str(), op.origin_seq))
+            .collect();
+        for (thread_id, events) in threads(conn, workspace_id, &page, ops)? {
+            let accounts: BTreeSet<&str> = events
                 .iter()
                 .filter_map(|(_, event)| match event {
-                    Event::Mark { account, .. } => Some(account.clone()),
-                    Event::Message { .. } => None,
+                    Event::Mark(mark) => Some(mark.account_user_id.as_str()),
+                    Event::Message(_) => None,
                 })
                 .collect();
             for account in accounts {
-                let stored: Option<(i64, String, bool)> = store.read_with(|conn| {
-                    conn.query_row(
-                        "SELECT last_read_created_at_ms, last_read_message_id, keeps_late \
-                         FROM chat_account_thread_read_state \
-                         WHERE workspace_id = ?1 AND account_user_id = ?2 AND thread_id = ?3",
-                        params![workspace_id, account, thread_id],
-                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                    )
-                    .optional()
-                    .map_err(SyncError::corrupt)
-                })?;
-                reads.follow(thread_id, &account, stored, &events);
+                let start = place_before(conn, workspace_id, account, thread_id, &page)?;
+                follow(&mut reads, thread_id, account, start, &events);
             }
         }
         Ok(reads)
-    }
+    })
+}
 
-    /// Walk one thread in relay order with one account's place in it.
-    fn follow(
-        &mut self,
-        thread_id: &str,
-        account: &str,
-        stored: Option<(i64, String, bool)>,
-        events: &[(i64, Event)],
-    ) {
-        let mut reader = Reader {
-            keeps_late: stored.as_ref().is_none_or(|(_, _, keeps)| *keeps),
-            place: stored.map(|(created_at_ms, id, _)| (created_at_ms, id)),
-            unread: Vec::new(),
-            late: Vec::new(),
+/// Each thread's messages and the marks that will apply, in relay order.
+fn threads<'a>(
+    conn: &Connection,
+    workspace_id: &str,
+    page: &Coordinates<'_>,
+    ops: &'a [ReplicationEnvelope],
+) -> Result<BTreeMap<&'a str, Vec<(i64, Event)>>, SyncError> {
+    let mut threads: BTreeMap<&str, Vec<(i64, Event)>> = BTreeMap::new();
+    let mut messages: HashMap<&str, (&str, i64)> = HashMap::new();
+    for op in ops {
+        let text = |field: &str| op.payload[field].as_str();
+        if op.op_kind == "chat.message.append"
+            && let Some(relay_seq) = op.relay_seq
+            && let Some(thread_id) = text("threadId")
+            && let Some(id) = text("messageId")
+            && let Some(created_at_ms) = op.payload["createdAtMs"].as_i64()
+        {
+            messages.insert(id, (thread_id, created_at_ms));
+            threads
+                .entry(thread_id)
+                .or_default()
+                .push((relay_seq, Event::Message((created_at_ms, id.to_owned()))));
+        }
+    }
+    for op in ops {
+        let (Some(relay_seq), Some(thread_id)) = (op.relay_seq, op.payload["threadId"].as_str())
+        else {
+            continue;
         };
-        let mut read = Vec::new();
-        for (_, event) in events {
-            match event {
-                Event::Message { id, created_at_ms } => {
-                    let at = (*created_at_ms, id.clone());
-                    if reader.place.as_ref().is_none_or(|place| at > *place) {
-                        reader.unread.push(at);
-                    } else if reader.keeps_late {
-                        reader.late.push(at.1);
-                    } else {
-                        read.push(at.1);
-                    }
+        if !page.contains(&(op.origin_id.as_str(), op.origin_seq))
+            || origin_refusal(&op.origin_id, &op.op_kind).is_some()
+        {
+            continue;
+        }
+        let Some(mark) = thread_read(&op.payload) else {
+            continue;
+        };
+        let arrives = messages.get(mark.last_read_message_id.as_str())
+            == Some(&(thread_id, mark.last_read_created_at_ms));
+        if arrives || names_a_message(conn, workspace_id, &mark)? {
+            threads
+                .entry(thread_id)
+                .or_default()
+                .push((relay_seq, Event::Mark(mark)));
+        }
+    }
+    for events in threads.values_mut() {
+        events.sort_by_key(|(relay_seq, _)| *relay_seq);
+    }
+    Ok(threads)
+}
+
+/// Whether this copy holds the message a mark names, where the mark says.
+fn names_a_message(
+    conn: &Connection,
+    workspace_id: &str,
+    mark: &ThreadReadSet,
+) -> Result<bool, SyncError> {
+    resolve_thread_read_coordinate(
+        conn,
+        workspace_id,
+        &mark.thread_id,
+        mark.last_read_created_at_ms,
+        &mark.last_read_message_id,
+    )
+    .map(|found| matches!(found, ThreadReadResolution::Visible))
+    .map_err(|error| map_chat_rule(error, "chat thread read coordinate is invalid"))
+}
+
+/// The account's place in a thread before this page, and whether a message
+/// behind it stays unread. A page that stopped partway may have set the
+/// stored place itself. Then the log's other marks say what it was.
+fn place_before(
+    conn: &Connection,
+    workspace_id: &str,
+    account: &str,
+    thread_id: &str,
+    page: &Coordinates<'_>,
+) -> Result<Option<(Place, bool)>, SyncError> {
+    let stored: Option<((Place, bool), String, i64)> = conn
+        .query_row(
+            "SELECT last_read_created_at_ms, last_read_message_id, keeps_late, \
+               origin_id, origin_seq \
+             FROM chat_account_thread_read_state \
+             WHERE workspace_id = ?1 AND account_user_id = ?2 AND thread_id = ?3",
+            params![workspace_id, account, thread_id],
+            |row| {
+                Ok((
+                    ((row.get(0)?, row.get(1)?), row.get(2)?),
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(SyncError::corrupt)?;
+    let Some((place, origin_id, origin_seq)) = stored else {
+        return Ok(None);
+    };
+    if !page.contains(&(origin_id.as_str(), origin_seq)) {
+        return Ok(Some(place));
+    }
+    let mut statement = conn
+        .prepare(
+            "SELECT origin_id, origin_seq, payload_json FROM replication_log \
+             WHERE workspace_id = ?1 AND op_kind = 'chat.thread.read.set' \
+               AND json_extract(payload_json, '$.accountUserId') = ?2 \
+               AND json_extract(payload_json, '$.threadId') = ?3",
+        )
+        .map_err(SyncError::corrupt)?;
+    let records = statement
+        .query_map(params![workspace_id, account, thread_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })
+        .map_err(SyncError::corrupt)?;
+    let mut before: Option<(Place, bool)> = None;
+    for record in records {
+        let (origin_id, origin_seq, payload) = record.map_err(SyncError::corrupt)?;
+        if page.contains(&(origin_id.as_str(), origin_seq))
+            || origin_refusal(&origin_id, READ_SET).is_some()
+        {
+            continue;
+        }
+        let Some(mark) = serde_json::from_str(&payload)
+            .ok()
+            .and_then(|payload| thread_read(&payload))
+        else {
+            continue;
+        };
+        if !names_a_message(conn, workspace_id, &mark)? {
+            continue;
+        }
+        let keeps_late = mark.late_message_ids.is_some();
+        let place = (mark.last_read_created_at_ms, mark.last_read_message_id);
+        if before.as_ref().is_none_or(|(known, _)| *known < place) {
+            before = Some((place, keeps_late));
+        } else if let Some((known, keeps)) = &mut before
+            && *known == place
+        {
+            *keeps |= keeps_late;
+        }
+    }
+    Ok(before)
+}
+
+/// Walk one thread in relay order with one account's place in it.
+fn follow(
+    reads: &mut PageReads,
+    thread_id: &str,
+    account: &str,
+    start: Option<(Place, bool)>,
+    events: &[(i64, Event)],
+) {
+    let (place, keeps_late) = start.unzip();
+    let mut reader = Reader {
+        place,
+        keeps_late: keeps_late.unwrap_or(true),
+        unread: Vec::new(),
+        late: BTreeSet::new(),
+    };
+    let mut read = BTreeSet::new();
+    for (_, event) in events {
+        match event {
+            Event::Message(at) => {
+                if reader.place.as_ref().is_none_or(|place| at > place) {
+                    reader.unread.push(at.clone());
+                } else if reader.keeps_late {
+                    reader.late.insert(at.1.clone());
+                } else {
+                    read.insert(at.1.clone());
                 }
-                Event::Mark { account: by, .. } if by != account => {}
-                Event::Mark {
-                    place,
-                    late_message_ids,
-                    ..
-                } => {
-                    if reader.place.as_ref().is_none_or(|current| place > current) {
-                        let (covered, unread) = reader.unread.drain(..).partition(|at| at <= place);
-                        reader.unread = unread;
-                        let covered: Vec<Place> = covered;
-                        read.extend(covered.into_iter().map(|(_, id)| id));
-                        // A dohc that names no late messages shows them read.
-                        if late_message_ids.is_none() {
-                            read.append(&mut reader.late);
-                        }
-                        reader.place = Some(place.clone());
-                        reader.keeps_late = late_message_ids.is_some();
-                    } else if reader.place.as_ref() == Some(place) {
-                        reader.keeps_late |= late_message_ids.is_some();
+            }
+            Event::Mark(mark) if mark.account_user_id != account => {}
+            Event::Mark(mark) => {
+                let place = (
+                    mark.last_read_created_at_ms,
+                    mark.last_read_message_id.clone(),
+                );
+                let named = mark.late_message_ids.as_deref();
+                if reader.place.as_ref().is_none_or(|current| place > *current) {
+                    let (covered, unread): (Vec<Place>, Vec<Place>) =
+                        reader.unread.drain(..).partition(|at| *at <= place);
+                    reader.unread = unread;
+                    read.extend(covered.into_iter().map(|(_, id)| id));
+                    // A dohc that names no late messages shows them read.
+                    if named.is_none() {
+                        read.append(&mut reader.late);
                     }
-                    let named = late_message_ids.iter().flatten();
-                    for id in named {
-                        if let Some(index) = reader.late.iter().position(|late| late == id) {
-                            read.push(reader.late.swap_remove(index));
-                        }
+                    reader.place = Some(place);
+                    reader.keeps_late = named.is_some();
+                } else if reader.place.as_ref() == Some(&place) {
+                    reader.keeps_late |= named.is_some();
+                }
+                for id in named.into_iter().flatten() {
+                    if let Some(id) = reader.late.take(id) {
+                        read.insert(id);
                     }
                 }
             }
         }
-        for id in read {
-            self.read.entry(id).or_default().insert(account.to_owned());
-        }
-        if !reader.late.is_empty() {
-            self.late
-                .insert((account.to_owned(), thread_id.to_owned()), reader.late);
-        }
     }
-
-    /// The accounts a later mark of the page read `message_id` for.
-    pub(crate) fn read_by(&self, message_id: &str) -> impl Iterator<Item = &str> {
-        self.read
-            .get(message_id)
-            .into_iter()
-            .flatten()
-            .map(String::as_str)
+    for id in read.difference(&reader.late) {
+        reads
+            .read
+            .entry(id.clone())
+            .or_default()
+            .insert(account.to_owned());
     }
-
-    /// The page's messages in the thread that no mark of the account's covers,
-    /// though one is past them.
-    pub(crate) fn late_for(&self, account: &str, thread_id: &str) -> &[String] {
-        self.late
-            .get(&(account.to_owned(), thread_id.to_owned()))
-            .map_or(&[], Vec::as_slice)
+    if !reader.late.is_empty() {
+        reads
+            .late
+            .insert((account.to_owned(), thread_id.to_owned()), reader.late);
     }
 }
