@@ -622,14 +622,20 @@ it("asks a visitor to try signing in again when the relay is down, never for a n
   expect((await f.issue()).status).toBe(404);
 });
 
-it("refuses a sign-in whose app is deleted while the relay checks it", async () => {
+it.each([
+  ["stops waiting", null],
+  ["still hears it is busy", () => new Response(null, { status: 503 })],
+  ["still hears yes", () => Response.json({ ok: true })],
+])("refuses a sign-in whose app is deleted while the relay checks it, and %s", async (_, late) => {
   const f = signInFixture();
   let asked!: () => void;
   const asking = new Promise<void>((resolve) => (asked = resolve));
   f.onSignIn(
     (_step, request) =>
-      new Promise((_resolve, reject) => {
-        request.signal.addEventListener("abort", () => reject(request.signal.reason));
+      new Promise((resolve, reject) => {
+        request.signal.addEventListener("abort", () =>
+          late ? resolve(late()) : reject(request.signal.reason),
+        );
         asked();
       }),
   );
