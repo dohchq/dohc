@@ -29,6 +29,7 @@ interface Handed {
   readonly fresh: boolean;
   readonly draft: SketchDraft | null;
   readonly turn: number | null;
+  readonly elements: readonly Stroke[];
 }
 
 /** The page inside the web view: what the screen handed it, what was drawn, and what it says back. */
@@ -52,7 +53,7 @@ class Page {
     this.handed = handed;
     this.strokes = handed.draft?.elements ?? [];
     this.say({ kind: "painted" });
-    this.say({ kind: "dirty", dirty: this.strokes.length > 0, conflicts: 0 });
+    this.say({ kind: "dirty", dirty: this.strokes.length > 0, conflicts: [] });
   }
   draft(): SketchDraft {
     return {
@@ -85,7 +86,7 @@ const world = vi.hoisted(() => ({
   pages: [] as unknown[],
   prompts: [] as { text: string; onPress?: () => void }[][],
   guard: { on: false, ask: (_event: { repeat(): void }) => {} },
-  focus: () => {},
+  focus: (): void | (() => void) => {},
   save: null as (() => void) | null,
   retry: null as (() => void) | null,
 }));
@@ -125,7 +126,7 @@ vi.mock("expo-router", () => {
   const Menu = Object.assign(() => null, {});
   return {
     Stack: { Screen: () => null, Toolbar: Object.assign(Pass, { Button, Menu, View: Pass }) },
-    useFocusEffect: (effect: () => void) => (world.focus = effect),
+    useFocusEffect: (effect: typeof world.focus) => (world.focus = effect),
     useLocalSearchParams: () => ({
       path: "Plan.excalidraw",
       workspace: "home",
@@ -189,6 +190,7 @@ let server: {
   readOnly?: true;
   slow?: Promise<void>;
   down?: boolean;
+  elements: Stroke[];
   lost: string[];
   saved: string[][];
   saving?: Promise<void>;
@@ -215,7 +217,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   disk = keptDisk();
-  server = { objectId: "sketch", lost: [], saved: [] };
+  server = { objectId: "sketch", elements: [], lost: [], saved: [] };
   world.objectId = undefined;
   world.pages = [];
   world.prompts = [];
@@ -240,7 +242,7 @@ async function launch(load = true): Promise<Page> {
         ok: true,
         path: "Plan.excalidraw",
         objectId: server.objectId,
-        elements: [],
+        elements: server.elements,
         appState: {},
         files: {},
         missingAssets: 0,
@@ -452,6 +454,64 @@ it("checks them against the server's sketch when it opened over the phone's copy
   await settle();
   expect(again.refreshed).toMatchObject({ fresh: true, turn: again.handed!.turn });
   expect(again.ids()).toEqual(["stroke"]);
+});
+
+const theirs = (id: string, version: number) =>
+  ({ id, type: "freedraw", version, versionNonce: 80, isDeleted: false }) as Stroke;
+/** Another device changes the sketch, and the feed says so. */
+async function editElsewhere(...elements: Stroke[]) {
+  server.elements = elements;
+  await act(async () => openWorkspace().state().data!.invalidate(views.sketch("Plan.excalidraw")));
+  await settle();
+}
+
+it("gives the open canvas each newer read, also over unsaved changes and after a Save", async () => {
+  const open = await launch();
+  await draw(open, "stroke");
+  await editElsewhere(theirs("theirs", 8));
+  expect(open.refreshed).toMatchObject({ fresh: true, elements: [{ id: "theirs", version: 8 }] });
+  expect(open.ids()).toEqual(["stroke"]);
+  await save();
+  await editElsewhere(theirs("theirs", 9));
+  expect(open.refreshed).toMatchObject({ fresh: true, elements: [{ id: "theirs", version: 9 }] });
+});
+
+it("never puts a read from before a Save over what was saved", async () => {
+  const open = await launch();
+  await draw(open, "stroke");
+  let answer = () => {};
+  server.saving = new Promise((resolve) => (answer = resolve));
+  await live(() => world.save?.());
+  await editElsewhere(theirs("before", 1));
+  server.elements = [theirs("after", 1)];
+  answer();
+  await settle();
+  expect(open.refreshed?.elements.map((e) => e.id)).toEqual(["after"]);
+});
+
+it("gives a canvas under another screen its newer reads once it's in front again", async () => {
+  const open = await launch();
+  let cover: void | (() => void);
+  await act(async () => (cover = world.focus()));
+  await act(async () => cover?.());
+  await editElsewhere(theirs("theirs", 8));
+  expect(open.refreshed).toBeNull();
+  await act(async () => world.focus());
+  await settle();
+  expect(open.refreshed).toMatchObject({ elements: [{ id: "theirs" }] });
+});
+
+it("says that someone changed the same element before a Save replaces their edit", async () => {
+  const open = await launch();
+  await draw(open, "shape");
+  // No feed answer has told the phone yet.
+  server.elements = [theirs("shape", 8)];
+  await save();
+  expect(server.saved).toEqual([]);
+  expect(screen.textContent).toContain(workspaceWords.sketchSaveConflict(1));
+  expect(kept()).toEqual([["sketch", ["shape"]]]);
+  await save();
+  expect(server.saved).toEqual([["shape"]]);
 });
 
 it("shows the file that replaced the sketch once nothing is unsaved", async () => {

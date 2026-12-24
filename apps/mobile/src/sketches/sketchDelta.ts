@@ -57,14 +57,18 @@ export function draftOf(
 }
 
 /**
- * How many of the draft's elements someone else changed or deleted since the draft changed them. One the server already
+ * The draft's elements that someone else changed or deleted since the draft changed them, by ID. One the server already
  * holds as the draft has it was saved, though this phone never heard so.
  */
-export const changedElsewhere = (draft: SketchDraft, server: ReadonlyMap<string, string>): number =>
-  draft.elements.filter((e) => {
+export const changedElsewhere = (
+  draft: SketchDraft,
+  server: ReadonlyMap<string, string>,
+): string[] =>
+  draft.elements.flatMap((e) => {
     const now = server.get(e.id) ?? null;
-    return now !== (draft.base[e.id] ?? null) && now !== (e.isDeleted ? null : serverKey(e));
-  }).length;
+    const same = now === (draft.base[e.id] ?? null) || now === (e.isDeleted ? null : serverKey(e));
+    return same ? [] : [e.id];
+  });
 
 /**
  * The server's elements with the draft's in their place, in Excalidraw's own order: out of order, it would raise the

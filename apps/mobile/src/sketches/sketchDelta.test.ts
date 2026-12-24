@@ -63,17 +63,17 @@ describe("a sketch's unsaved changes", () => {
     ["the new one was saved and then changed", [...server, element("c", 9)], 1],
     ["the deleted one is gone from the server too", [server[0]!], 0],
   ])("count what changed elsewhere when %s", (_case, now, count) => {
-    expect(changedElsewhere(mine, serverRevisions(now))).toBe(count);
+    expect(changedElsewhere(mine, serverRevisions(now))).toHaveLength(count);
   });
 
   it("count an edited element that was deleted elsewhere", () => {
     const edited = drawn([element("a", 2)], server);
-    expect(changedElsewhere(edited, serverRevisions([]))).toBe(1);
+    expect(changedElsewhere(edited, serverRevisions([]))).toEqual(["a"]);
   });
 
   it("keep where a change started once they are shown over newer work", () => {
     const newer = [server[0]!, element("b", 5)];
     const again = draftOf(mine.elements, serverRevisions(newer), mine);
-    expect(changedElsewhere(again, serverRevisions(newer))).toBe(1);
+    expect(changedElsewhere(again, serverRevisions(newer))).toEqual(["b"]);
   });
 });

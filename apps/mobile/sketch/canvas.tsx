@@ -119,14 +119,31 @@ function prepare(payload: SketchPayload) {
       if (e.isDeleted && from && !base.has(e.id)) base.set(e.id, from);
     }
   const elements = withDraft(scene.elements, kept);
-  const changed = collectDelta(elements, base);
+  // Only what still isn't saved: a later edit to the rest starts from this server copy.
+  const unsaved = draftOf(collectDelta(elements, base), server, kept);
   return {
     scene: { ...scene, elements: [...elements] },
-    saved: { base, server, kept, turn: payload.turn },
-    dirty: changed.length > 0,
-    conflicts: payload.fresh ? changedElsewhere(draftOf(changed, server, kept), server) : 0,
+    saved: { base, server, kept: unsaved, turn: payload.turn },
+    dirty: unsaved.elements.length > 0,
+    conflicts: payload.fresh ? changedElsewhere(unsaved, server) : [],
   };
 }
+
+/** Whether someone is in the middle of a change. Excalidraw finishes it from the elements it started with, and only then
+ * puts it in the undo history. */
+const midChange = (s: AppState) =>
+  !!(
+    s.newElement ||
+    s.multiElement ||
+    s.resizingElement ||
+    s.isResizing ||
+    s.isRotating ||
+    s.selectedElementsAreBeingDragged ||
+    s.selectedLinearElement?.isDragging ||
+    s.selectedLinearElement?.isEditing ||
+    s.editingTextElement ||
+    s.isCropping
+  );
 
 type Loaded = {
   mount: number;
@@ -148,7 +165,12 @@ function SketchCanvas() {
   const apiMountRef = useRef(0);
   const mountRef = useRef(0);
   const shownMountRef = useRef(0);
-  const savedRef = useRef<Saved>({ base: new Map(), server: new Map(), kept: null, turn: null });
+  const savedRef = useRef<Saved>({
+    base: new Map(),
+    server: new Map(),
+    kept: { elements: [], base: {} },
+    turn: null,
+  });
   const loadedFileIdsRef = useRef<Set<string>>(new Set());
   const appStateRef = useRef("");
   const lastElementsRef = useRef<readonly ElementSnapshot[] | null>(null);
@@ -158,6 +180,11 @@ function SketchCanvas() {
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const draftedRef = useRef<{ elements: readonly ElementSnapshot[]; sum: number } | null>(null);
   const paintedMountRef = useRef(0);
+  /** Fingers on the page. */
+  const pressedRef = useRef(new Set<number>());
+  /** The newest scene the host sent while someone was in the middle of a change. */
+  const waitingRef = useRef<SketchPayload | null>(null);
+  const waitingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const readOnlyRef = useRef(true);
   readOnlyRef.current = loaded?.readOnly ?? true;
 
@@ -168,7 +195,7 @@ function SketchCanvas() {
   };
 
   /** Tells the host how a scene it handed over stands, once per scene: the host holds what the last one left. */
-  const loadedAs = (dirty: boolean, conflicts?: number) => {
+  const loadedAs = (dirty: boolean, conflicts?: readonly string[]) => {
     dirtyRef.current = dirty;
     post("dirty", { dirty, conflicts });
     keepDraft();
@@ -189,7 +216,7 @@ function SketchCanvas() {
 
   const currentDraft = (elements: readonly ElementSnapshot[] | null): SketchDraft => {
     const { base, server, kept } = savedRef.current;
-    if (!elements) return kept ?? { elements: [], base: {} };
+    if (!elements) return kept;
     return draftOf(collectDelta(elements, base), server, kept);
   };
 
@@ -214,11 +241,16 @@ function SketchCanvas() {
     }, DRAFT_MS);
   };
 
-  /** The server's elements plus a new text box still open here: empty, it isn't a change yet, but what's typed next needs it. */
-  const withOpenText = (elements: readonly ElementSnapshot[], base: Saved["base"]) => {
-    const id = apiRef.current?.getAppState().editingTextElement?.id;
-    const open = canvasElements()?.find((e) => e.id === id && !e.isDeleted && !base.has(e.id));
-    return withDraft(elements, open ? { elements: [open], base: {} } : null);
+  const busy = () =>
+    pressedRef.current.size > 0 || (!!apiRef.current && midChange(apiRef.current.getAppState()));
+
+  /** Shows the scene that waited, once Excalidraw has finished with the change it waited for. */
+  const showWaiting = () => {
+    if (!waitingRef.current || waitingTimerRef.current !== null) return;
+    waitingTimerRef.current = setTimeout(() => {
+      waitingTimerRef.current = null;
+      if (waitingRef.current && !busy()) host.__dohcSketchRefresh?.(waitingRef.current);
+    }, 0);
   };
 
   /** The spare has the window's size until a sketch shows it, which can be after the scene opened. What is in the
@@ -247,14 +279,30 @@ function SketchCanvas() {
   }, [theme]);
 
   useEffect(() => {
-    const touched = () => (touchedRef.current = true);
-    window.addEventListener("pointerdown", touched, true);
-    return () => window.removeEventListener("pointerdown", touched, true);
+    const pressed = (event: PointerEvent) => {
+      touchedRef.current = true;
+      // A first finger means none is left from before, even if the page never heard it lift.
+      if (event.isPrimary) pressedRef.current.clear();
+      pressedRef.current.add(event.pointerId);
+    };
+    const lifted = (event: PointerEvent) => {
+      pressedRef.current.delete(event.pointerId);
+      showWaiting();
+    };
+    window.addEventListener("pointerdown", pressed, true);
+    window.addEventListener("pointerup", lifted, true);
+    window.addEventListener("pointercancel", lifted, true);
+    return () => {
+      window.removeEventListener("pointerdown", pressed, true);
+      window.removeEventListener("pointerup", lifted, true);
+      window.removeEventListener("pointercancel", lifted, true);
+    };
   }, []);
 
   useEffect(() => {
     const load = (next: SketchPayload) => {
       const { scene, saved, dirty, conflicts } = prepare(next);
+      waitingRef.current = null;
       setSaved(saved);
       loadedFileIdsRef.current = fileIds(scene.files);
       appStateRef.current = JSON.stringify(exportableAppState(scene.appState));
@@ -269,21 +317,22 @@ function SketchCanvas() {
     };
     host.__dohcSketchLoad = load;
     host.__dohcSketchRefresh = (next) => {
-      // Unsaved changes stay on the canvas they were made on, unless the server turns out to have them all.
+      waitingRef.current = null;
+      // Everything is the server's but what isn't saved: that stays as it is here.
       const edited = dirtyRef.current;
-      if (edited) {
-        const { dirty, conflicts } = prepare({ ...next, draft: currentDraft(canvasElements()) });
-        if (dirty) {
-          post("dirty", { dirty, conflicts });
-          setTheme(next.theme);
-          return;
-        }
+      const elements = canvasElements();
+      const merged = edited ? { ...next, draft: currentDraft(elements) } : next;
+      const { scene, saved, dirty, conflicts } = prepare(merged);
+      const otherMode = next.readOnly !== readOnlyRef.current;
+      if (dirty && otherMode) {
+        post("dirty", { dirty, conflicts });
+        setTheme(next.theme);
+        return;
       }
-      if (mountRef.current === 0 || next.readOnly !== readOnlyRef.current) {
+      if (mountRef.current === 0 || otherMode) {
         load(next);
         return;
       }
-      const { scene, saved } = prepare(next);
       const appState = exportableAppState(scene.appState);
       const appStateKey = JSON.stringify(appState);
       const filesKnown = Object.values(scene.files).every((f) =>
@@ -291,35 +340,49 @@ function SketchCanvas() {
       );
       // The same scene again keeps the canvas as it is, pan and zoom included (even before `onExcalidrawAPI` fires).
       if (
-        !edited &&
+        edited === dirty &&
         filesKnown &&
         appStateKey === appStateRef.current &&
         sameBase(saved.base, savedRef.current.base)
       ) {
+        if (dirty) post("dirty", { dirty, conflicts });
         setTheme(next.theme);
         return;
       }
       const api = apiRef.current;
-      if (!api || apiMountRef.current !== mountRef.current) {
-        load(next);
+      if (!api || apiMountRef.current !== mountRef.current || (edited && !elements)) {
+        load(merged);
         return;
       }
       setTheme(next.theme);
-      const elements = withOpenText(scene.elements, savedRef.current.base);
+      if (busy()) {
+        waitingRef.current = next;
+        if (dirty) post("dirty", { dirty, conflicts });
+        return;
+      }
+      const drafted =
+        elements !== null &&
+        draftedRef.current?.elements === elements &&
+        draftedRef.current.sum === versionSum(elements);
       setSaved(saved);
-      if (edited) loadedAs(false);
+      if (dirty) post("dirty", { dirty, conflicts });
+      else if (edited) loadedAs(false);
       appStateRef.current = appStateKey;
       addNewFiles(api, scene.files);
       api.updateScene({
-        elements: elements as unknown as UpdateScene["elements"],
+        elements: scene.elements as unknown as UpdateScene["elements"],
         appState: appState as unknown as UpdateScene["appState"],
         captureUpdate: CaptureUpdateAction.NEVER,
       });
-      api.history.clear();
+      // Changes already posted aren't posted again: the same sketch open above this one may have kept more since.
+      const shown = canvasElements();
+      if (dirty && drafted && shown)
+        draftedRef.current = { elements: shown, sum: versionSum(shown) };
     };
     host.__dohcSketchTheme = (next) => setTheme(next);
     host.__dohcSketchApplySaved = (next) => {
       const { scene, saved, dirty } = prepare(next);
+      waitingRef.current = null;
       setSaved(saved);
       // The answer to the Save said how many changes it didn't take.
       loadedAs(dirty);
@@ -396,6 +459,7 @@ function SketchCanvas() {
           shownMountRef.current = loaded.mount;
           if (readOnlyRef.current) return;
           keepDraft();
+          showWaiting();
           const list = elements as unknown as readonly ElementSnapshot[];
           const { base } = savedRef.current;
           const witness = dirtyWitnessRef.current;
