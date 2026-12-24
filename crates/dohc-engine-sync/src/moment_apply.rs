@@ -1746,8 +1746,7 @@ fn apply_moment_append(
 }
 
 /// Show `current` in a question about this file's two names. A question about
-/// an older version of this machine's own file can't be answered. For a large
-/// file, [`large_files::show_file_here_in_tx`] does it.
+/// an older version of this machine's own file can't be answered.
 fn show_this_name_in_tx(
     tx: &Transaction<'_>,
     workspace_id: &str,
@@ -1755,11 +1754,6 @@ fn show_this_name_in_tx(
     current: &ConflictSide,
     now_ms: i64,
 ) -> Result<(), SyncError> {
-    if let Some(object_id) = current.object_id.as_deref()
-        && dohc_engine_storage::is_large_file(tx, workspace_id, object_id)?
-    {
-        return Ok(());
-    }
     // This file may be asked about once for each other name it has.
     let asked = tx
         .prepare(
