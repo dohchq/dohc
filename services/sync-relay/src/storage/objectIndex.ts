@@ -663,7 +663,12 @@ export function mainFileChanges(
     .prepare(
       `SELECT m.relay_seq, m.moment_id, m.path, m.blob_sha256, m.byte_length, m.recorded_at_ms, ${MOMENT_AUTHORS_SQL},
            CASE WHEN json_valid(l.payload_json) THEN json_extract(l.payload_json, '$.payloadBeforePath') END AS before_path,
-           CASE WHEN json_valid(l.payload_json) THEN json_extract(l.payload_json, '$.payloadBeforeBlobSha256') END AS before_blob
+           CASE WHEN json_valid(l.payload_json) THEN json_extract(l.payload_json, '$.payloadBeforeBlobSha256') END AS before_blob,
+           json_valid(l.payload_json)
+             AND COALESCE(json_extract(l.payload_json, '$.beforePath'), json_extract(l.payload_json, '$.payloadBeforePath'))
+               IS json_extract(l.payload_json, '$.payloadBeforePath')
+             AND COALESCE(json_extract(l.payload_json, '$.path'), json_extract(l.payload_json, '$.payloadAfterPath'))
+               IS json_extract(l.payload_json, '$.payloadAfterPath') AS paths_agree
          FROM sync_relay_object_moments m LEFT JOIN sync_relay_log l ON l.relay_seq = m.relay_seq
          WHERE m.workspace_id = ? AND m.object_id = ? AND m.version_id = 'main' AND m.relay_seq > ?
          ORDER BY m.relay_seq DESC LIMIT ?`,
@@ -696,8 +701,9 @@ export function mainFileChanges(
 /**
  * Whether the file took every one of these saves, newest first, since the one that left it at `held`. True only when
  * nothing can have come between them: each starts from what the one before left, at the path the file had all along, and
- * no other object has been at that path since. Then the file held just that each time, and the relay takes a save that
- * starts from it. The newest can also move the file, as it's the one the file holds now.
+ * no other object, nor a snapshot of main, has put a file at that path since. Then the file held just that each time, and
+ * the relay takes a save that starts from it and names its paths alike. The newest can also move the file, as it's the
+ * one the file holds now.
  */
 function surelyTaken(
   storage: StorageContext,
@@ -710,17 +716,23 @@ function surelyTaken(
   if (Number((rows[0] ?? since).relay_seq) !== input.currentSeq) return false;
   let at: FileVersion | null = held;
   for (const row of rows.toReversed()) {
-    if (!sameVersion(versionOf(row.before_path, row.before_blob), at)) return false;
+    if (row.paths_agree !== 1 || !sameVersion(versionOf(row.before_path, row.before_blob), at))
+      return false;
     at = versionOf(row.path, row.blob_sha256);
     if (at?.path !== held.path && row !== rows[0]) return false;
   }
+  const sinceSeq = Number(since.relay_seq);
   return (
     storage.db
       .prepare(
         `SELECT 1 FROM sync_relay_object_moments
-           WHERE workspace_id = ? AND version_id = 'main' AND path = ? AND relay_seq > ? AND object_id <> ? LIMIT 1`,
+           WHERE workspace_id = ?1 AND version_id = 'main' AND path = ?2 AND relay_seq > ?3 AND object_id <> ?4
+         UNION ALL
+         SELECT 1 FROM sync_relay_version_snapshot_blobs
+           WHERE workspace_id = ?1 AND version_id = 'main' AND relay_seq > ?3
+         LIMIT 1`,
       )
-      .get(input.workspaceId, held.path, Number(since.relay_seq), input.objectId) === undefined
+      .get(input.workspaceId, held.path, sinceSeq, input.objectId) === undefined
   );
 }
 const sizeOf = (row: Record<string, unknown> | undefined) =>

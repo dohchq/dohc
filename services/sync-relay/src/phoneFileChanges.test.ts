@@ -21,6 +21,7 @@ import {
   moment,
   putBlob,
   resetOpSeq,
+  sha256,
   testHandler,
   testStorage,
 } from "./testing";
@@ -243,21 +244,51 @@ describe("what changed in a file since the phone last showed it", () => {
   });
 
   it("warns of a refused save that the ones around it don't give away", async () => {
-    const { read, write } = await fixture();
+    const { h, read, write } = await fixture();
     // Y keeps its name when its stale move is refused, so X can't take that name until Y is gone.
     await write("y", "y1", "Same\n", { path: "docs/b.txt" });
     await write("y", "y2", "Older\n", { from: "Older\n", path: "docs/c.txt" });
     await write("x", "x1", "Same\n", { path: "docs/a.txt" });
     await write("x", "x2", "Same\n", { path: "docs/b.txt" });
     await write("x", "x3", "New\n");
-    const moved = await read("x", "x1");
-    if (moved.ok) expect(moved.clashed).toBe(true);
+    expect(await read("x", "x1")).toMatchObject({ clashed: true });
     // The relay doesn't take a file back from a name it doesn't track.
     await write("key", "k1", "Text\n", { path: "docs/key.txt" });
     await write("key", "k2", "Text\n", { path: "docs/.env" });
     await write("key", "k3", "Text\n", { path: "docs/key.txt" });
     await write("key", "k4", "More\n");
     expect(await read("key", "k1")).toMatchObject({ clashed: true, more: true });
+    // The relay refuses a save whose two names for where it started differ.
+    await write("odd", "o1", "One\n");
+    await write("odd", "o2", "Two\n", { payload: { beforePath: "docs/elsewhere.md" } });
+    await write("odd", "o3", "Three\n");
+    expect(await read("odd", "o1")).toMatchObject({ clashed: true });
+    // A snapshot of main can put a file where another object's move left a gap, with no save of its own.
+    await write("gap", "g1", "One\n", { path: "docs/gap.txt" });
+    await write("mover", "m1", "Mine\n", { path: "docs/mine.txt" });
+    await write("mover", "m2", "One\n", {
+      path: "docs/away.txt",
+      payload: { payloadBeforePath: "docs/gap.txt", payloadBeforeBlobSha256: sha256("One\n") },
+    });
+    await putBlob(h, "ana", ws, "Two\n");
+    const fork = { path: "docs/gap.txt", blobSha256: sha256("Two\n"), contentKind: "text" };
+    await appendLog(
+      h,
+      "ana",
+      ws,
+      [
+        {
+          originSeq: 0,
+          opKind: "version.create",
+          recordedAtMs: 1,
+          payload: { versionId: "main", forkSnapshots: [fork] },
+        },
+      ],
+      { originId: "fork-device" },
+    );
+    await write("gap", "g2", "Two\n");
+    await write("gap", "g3", "Three\n");
+    expect(await read("gap", "g1")).toMatchObject({ clashed: true });
     // One move that the file still shows was taken, and so was everything before it.
     await write("plan", "p1", "One\n");
     await write("plan", "p2", "Two\n");
