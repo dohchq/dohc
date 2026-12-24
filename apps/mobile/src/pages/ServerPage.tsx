@@ -25,7 +25,16 @@ import {
   useSyncExternalStore,
 } from "react";
 import { Check, EllipsisVertical, MessageSquare } from "../icons";
-import { Alert, PixelRatio, Platform, Pressable, StyleSheet, Text, View } from "react-native";
+import {
+  Alert,
+  PixelRatio,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from "react-native";
 import { KeyboardController, useKeyboardState } from "react-native-keyboard-controller";
 import { PortalHost } from "react-native-teleport";
 import { PageScrollTop } from "../../modules/page-scroll-top";
@@ -35,6 +44,7 @@ import { useBackCloses } from "../backCloses";
 import { choose } from "../confirm";
 import { useShownWorkspaces } from "../chats/Workspaces";
 import { PropertyEditorSheet } from "../collections/DocumentCollectionScreens";
+import { useVisible } from "../conversation/useVisible";
 import { copyText, useCopiedMark } from "../copy";
 import { useFileLifecycle } from "../home/FileNameSheet";
 import { pageTitle } from "../home/homeModel";
@@ -78,13 +88,16 @@ import {
   type PageLiveState,
 } from "./pageLive";
 import { unwrittenText } from "./pageNotices";
+import { usePagePeople } from "./pagePeople";
 import { resolvePageLink } from "./pageLinks";
 import { pageTimings, timingOwner } from "./pageTimings";
 import { propertySave } from "./propertySave";
 import {
   explanationOf,
   labelOf,
+  HEADER_TEXT_SCALE,
   Mark,
+  OthersHere,
   PageLoading,
   pageStyles as styles,
   Strip,
@@ -399,6 +412,14 @@ function PageScreen(props: {
   useEffect(() => {
     if (liveShown) timing?.("live");
   }, [liveShown, timing]);
+  const visible = useVisible();
+  const others = usePagePeople(
+    signIn,
+    data,
+    visible && !deleted && liveState.phase === "open" && liveShown
+      ? (liveState.objectId ?? null)
+      : null,
+  );
   const lifecycle = useFileLifecycle(currentWorkspace);
   const readObjectId = state.value?.kind === "page" ? (state.value.objectId ?? null) : null;
   const displayedReadObjectId = holding ? (sentObjectIdTo(mount) ?? readObjectId) : readObjectId;
@@ -1161,13 +1182,34 @@ function PageScreen(props: {
             android_ripple={ripple(theme)}
             style={({ pressed }) => [styles.headerTitle, styles.titleTarget, pressOpacity(pressed)]}
             accessibilityRole="button"
-            accessibilityLabel={`${name}, ${labelOf(markKey)}`}
-            accessibilityValue={{ text: explanationOf(markKey) }}
+            accessibilityLabel={[
+              name,
+              labelOf(markKey),
+              ...(others ? [documentWords.othersHere(others.names, others.more)] : []),
+            ].join(", ")}
+            accessibilityValue={{
+              text: [
+                // One or two are already named in the label.
+                ...(others && others.names.length + others.more > 2
+                  ? [documentWords.allOthersHere(others.names, others.more)]
+                  : []),
+                explanationOf(markKey),
+              ].join(" "),
+            }}
           >
-            <Text style={[styles.name, { color: theme.ink }]} numberOfLines={1}>
+            <Text
+              style={[styles.name, { color: theme.ink }]}
+              numberOfLines={1}
+              // Two lines have to fit the bar. The explanation has the same words at full size.
+              maxFontSizeMultiplier={others ? HEADER_TEXT_SCALE : undefined}
+            >
               {name}
             </Text>
-            <Mark markKey={markKey} theme={theme} />
+            {others ? (
+              <OthersHere people={others} theme={theme} />
+            ) : (
+              <Mark markKey={markKey} theme={theme} />
+            )}
           </Pressable>
         ) : (
           <Text
@@ -1210,7 +1252,7 @@ function PageScreen(props: {
               )
           : undefined,
     }),
-    [name, theme, showsText, markKey, typing, deleted, copied, headerActions],
+    [name, theme, showsText, markKey, others, typing, deleted, copied, headerActions],
   );
   const headerToolbar = useMemo(
     () =>
@@ -1312,20 +1354,32 @@ function PageScreen(props: {
         </>
       )}
       {explaining ? (
-        <Pressable
-          style={StyleSheet.absoluteFill}
-          onPress={() => setExplaining(false)}
-          accessibilityElementsHidden
-        >
+        <>
+          {/* Behind the words, not around them, so a drag that scrolls them never closes them. */}
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={() => setExplaining(false)}
+            accessibilityElementsHidden
+          />
           <View
+            accessibilityElementsHidden
             style={[
               styles.popover,
               { top: 4, backgroundColor: theme.raised, borderColor: theme.raisedLine },
             ]}
           >
-            <Text style={[styles.popoverText, { color: theme.ink }]}>{explanationOf(markKey)}</Text>
+            <ScrollView style={styles.popoverScroll} contentContainerStyle={styles.popoverContent}>
+              {others ? (
+                <Text style={[styles.popoverText, { color: theme.ink }]}>
+                  {documentWords.allOthersHere(others.names, others.more)}
+                </Text>
+              ) : null}
+              <Text style={[styles.popoverText, { color: theme.ink }]}>
+                {explanationOf(markKey)}
+              </Text>
+            </ScrollView>
           </View>
-        </Pressable>
+        </>
       ) : null}
       {lifecycle.sheet}
       <FileCommentsSheet
