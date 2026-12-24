@@ -125,6 +125,11 @@ function world() {
       runs = heard = next;
       publish();
     },
+    /** Every lease ran out, with no new answer. */
+    lapse() {
+      runs = [];
+      publish();
+    },
     /** An answer named these, too late to say they still run. */
     heard(...next: PhoneAgentRun[]) {
       heard = next;
@@ -251,6 +256,8 @@ it("goes by the run that was going last when agents overlap in a chat, whichever
   w.runs(nova);
   w.runs(nova, scout);
   w.notices(ended("r-scout", NOW, finished, { thread: "t-2" }));
+  // The server's next answer has only Nova.
+  w.runs(nova);
   expect(w.says("t-1", "t-2")).toBe("Nova is working");
   // Nova's computer went to sleep: Scout's reply isn't how it ended.
   w.runs();
@@ -287,6 +294,49 @@ it("keeps a run nobody heard of as the last, through a late Notice of one heard 
   expect((w.notices(ended("r-a", NOW + 2), ended("r-c", NOW + 1), b), w.says())).toBe("Replied");
   // The server let r-b's Notice go: it's still over.
   w.notices(ended("r-c", NOW + 1));
+  expect(w.says()).toBe("Replied");
+});
+
+it("moves no run ahead because another's Notice came, without a new answer about runs", () => {
+  const w = world();
+  w.runs(run("r-a"), run("r-b", "t-2", "Scout"));
+  w.lapse();
+  const b = ended("r-b", NOW, { outcome: "failed" }, { thread: "t-2" });
+  w.notices(b);
+  w.runs();
+  w.notices(ended("r-a", NOW + 5), b);
+  expect(w.says("t-1", "t-2"), "either may have ended last").toBeNull();
+});
+
+it("keeps a replaced run apart from an unheard one, however many runs follow and whatever the server lets go", () => {
+  const w = world();
+  w.runs(run("r-a"));
+  w.runs(run("r-b"));
+  const rows = [ended("r-a", NOW + 1), ended("r-b", NOW, { outcome: "failed" })];
+  w.notices(...rows);
+  expect(w.says()).toBe("Didn't finish");
+  for (let n = 0; n < 600; n += 1) w.runs(run(`r-${n}`, "t-2"));
+  expect(w.says()).toBe("Didn't finish");
+  // An unread end from before the last run stays old once that run's own Notice is read and let go.
+  const old = ended("r-old", NOW - 100);
+  w.notices(old, ended("r-b", NOW, { outcome: "failed" }, { readAtMs: NOW }));
+  expect(w.says()).toBeNull();
+  w.notices(old);
+  expect(w.says()).toBeNull();
+  // The same for a newer run nobody heard of.
+  const u = world();
+  u.notices(ended("r-new", NOW, { outcome: "failed" }, { readAtMs: NOW }), old);
+  u.notices(old);
+  expect(u.says()).toBeNull();
+});
+
+it("keeps a run over while the last answer still names it, though its Notice is gone", () => {
+  const w = world();
+  w.runs(run("r-1"));
+  w.notices(ended("r-1", NOW, finished, { readAtMs: NOW }));
+  w.runs(run("r-1"), run("r-2"));
+  w.notices();
+  w.notices(ended("r-2", NOW + 1));
   expect(w.says()).toBe("Replied");
 });
 
@@ -378,10 +428,12 @@ it("says an end only from Notices the server confirmed, once it has said what ru
   expect(w.says()).toBe("Replied");
   await vi.advanceTimersByTimeAsync(1);
   expect(w.says(), "nothing else changed").toBeNull();
-  w.notices(ended("r-1", Date.now() + 2 * ENDED_SHOWN_MS));
-  expect(w.says(), "from days ahead").toBeNull();
-  w.notices(ended("r-1", Date.now() + 1_000));
-  expect(w.says(), "a server clock a second ahead").toBe("Replied");
+  const ahead = world();
+  ahead.notices(ended("r-1", Date.now() + 2 * ENDED_SHOWN_MS));
+  expect(ahead.says(), "from days ahead").toBeNull();
+  const near = world();
+  near.notices(ended("r-1", Date.now() + 1_000));
+  expect(near.says(), "a server clock a second ahead").toBe("Replied");
 });
 
 it("takes this phone's answer off at once, until a list from after it can know", () => {
