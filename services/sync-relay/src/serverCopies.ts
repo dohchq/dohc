@@ -394,6 +394,8 @@ export async function startServerCopies(options: ServerCopiesOptions) {
     hold,
     /** The open copy of this workspace, or undefined. */
     replica: (workspaceId: string) => replicas.replica(workspaceId),
+    /** Whether a copy a visit waits for is still being filled, so asking again will find it further along. */
+    filling: (workspaceId: string) => replicas.filling(workspaceId),
     /** Ask for a pass; a visit can retry its workspace immediately. */
     reconcile: (workspaceId?: string) => replicas.reconcile(workspaceId),
     /** Ends this account's hold on the copy. Another account's hold keeps it. */

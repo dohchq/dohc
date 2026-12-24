@@ -97,6 +97,8 @@ const REQUEST_DEADLINE_MS = 30_000;
 // A pass pushes and pulls each copy at most this many rounds, so one busy
 // workspace cannot hold the pass; the next pass carries on where it stopped.
 const ROUNDS_PER_PASS = 4;
+// A copy that failed this many times in a row, with no page of the workspace kept between, is not filling.
+const FAILURES_WHILE_FILLING = 5;
 const RETRY_FIRST_MS = 2_000;
 const RETRY_MAX_MS = 60_000;
 // A busy engine asks a copy to try again after a backoff, as when every copy
@@ -194,10 +196,18 @@ export async function startAutomationReplicas(options: {
   const idle = Latch.makeUnsafe(false);
   let retryMs = RETRY_FIRST_MS;
   let reconciled = false;
+  // Unlike `reconciled`, not set while the first pass runs, which can be filling a copy for minutes.
+  let passFailed = false;
   // The workspaces whose part of the last pass failed, with why.
   const failedSyncs = new Map<string, unknown>();
   // How many busy answers in a row each workspace in failedSyncs got.
   const busyRefusals = new Map<string, number>();
+  // How many times in a row each workspace's copy failed since it last kept a page. A busy engine is no failure here.
+  const failuresSincePage = new Map<string, number>();
+  const failedToFill = (workspaceId: string, error: unknown) => {
+    if (!isBusy(error))
+      failuresSincePage.set(workspaceId, (failuresSincePage.get(workspaceId) ?? 0) + 1);
+  };
   // Sync failures wait on elapsed time, independently of retention's nowMs clock.
   const syncRetries = new Map<string, { at: number; delay: number; incarnation: number }>();
   let relayAnswered = options.relayAnswers === undefined;
@@ -642,6 +652,7 @@ export async function startAutomationReplicas(options: {
           pullMore = (
             await replication.pull(callerSignal, (page) => {
               replica.holdsWork = page.holdsWork;
+              failuresSincePage.delete(row.workspaceId);
               applied += page.applied;
               options.onPulled?.(row.workspaceId, page.changedPaths);
             })
@@ -692,6 +703,7 @@ export async function startAutomationReplicas(options: {
         // A caller that gave up, as at a request's deadline, leaves the copy's sync as it was.
         if (!replicaSignal.aborted && !callerSignal?.aborted) {
           failedSyncs.set(row.workspaceId, error);
+          failedToFill(row.workspaceId, error);
           const previous = syncRetries.get(row.workspaceId);
           const delay = previous ? Math.min(previous.delay * 2, RETRY_MAX_MS) : RETRY_FIRST_MS;
           syncRetries.set(row.workspaceId, {
@@ -792,8 +804,10 @@ export async function startAutomationReplicas(options: {
         retry.delay = Math.min(retry.delay * 2, RETRY_MAX_MS);
         retry.at = now + retry.delay;
       }
+      // A sync that failed was counted as it did.
+      if (failedSyncs.get(workspaceId) !== error) failedToFill(workspaceId, error);
       failedSyncs.set(workspaceId, error);
-      const busy = error instanceof EngineRequestError && error.wireError?.retry === "afterBackoff";
+      const busy = isBusy(error);
       const refusals = busy ? (busyRefusals.get(workspaceId) ?? 0) + 1 : 0;
       busyRefusals.set(workspaceId, refusals);
       if (!busy || refusals >= BUSY_REFUSALS_REPORTED)
@@ -998,6 +1012,7 @@ export async function startAutomationReplicas(options: {
       if (!rowIds.has(workspaceId) && !wanted.has(workspaceId)) {
         failedSyncs.delete(workspaceId);
         busyRefusals.delete(workspaceId);
+        failuresSincePage.delete(workspaceId);
         syncRetries.delete(workspaceId);
       }
     // A folder no row names may still hold phone writes to settle.
@@ -1196,6 +1211,7 @@ export async function startAutomationReplicas(options: {
             Effect.result(Effect.tryPromise({ try: pass, catch: (error) => error })),
           );
           reconciled = Result.isSuccess(result);
+          passFailed = !reconciled;
           if (Result.isSuccess(result)) observe(() => options.onReconciled?.());
           else if (!signal.aborted) observe(() => options.onError?.(result.failure));
           let retry = retryMs;
@@ -1237,6 +1253,7 @@ export async function startAutomationReplicas(options: {
       Effect.tapCause((cause) =>
         Effect.sync(() => {
           reconciled = false;
+          passFailed = true;
           if (!Cause.hasInterruptsOnly(cause))
             console.error(
               "[automation-replicas] Passes stopped.",
@@ -1316,6 +1333,7 @@ export async function startAutomationReplicas(options: {
         await replicas.get(id)?.close();
         failedSyncs.delete(id);
         busyRefusals.delete(id);
+        failuresSincePage.delete(id);
         syncRetries.delete(id);
         publicationRetries.delete(id);
         try {
@@ -1348,6 +1366,19 @@ export async function startAutomationReplicas(options: {
     },
     replica(workspaceId: string): AutomationReplica | undefined {
       return replicas.get(workspaceId);
+    },
+    /**
+     * Whether a copy someone waits for has yet to catch up with the relay since it opened, as a workspace's first
+     * copy has, and still gets somewhere. A copy that keeps failing is not filling.
+     */
+    filling(workspaceId: string): boolean {
+      const copy = replicas.get(workspaceId);
+      return (
+        !signal.aborted &&
+        !passFailed &&
+        (copy === undefined || copy.pulledHead === 0) &&
+        (failuresSincePage.get(workspaceId) ?? 0) < FAILURES_WHILE_FILLING
+      );
     },
     /** Ask for a pass; an owner's action can retry its workspace immediately. */
     reconcile(workspaceId?: string): void {
@@ -1404,6 +1435,10 @@ async function writeEngineConfig(root: string): Promise<string> {
   });
   return configPath;
 }
+
+// The engine asks for another try after a backoff.
+const isBusy = (error: unknown) =>
+  error instanceof EngineRequestError && error.wireError?.retry === "afterBackoff";
 
 // The work's answer, or its caller's abort reason as soon as the caller gives up.
 function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {

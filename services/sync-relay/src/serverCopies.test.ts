@@ -89,6 +89,7 @@ async function copies(storage: SyncRelayStorage, automations?: CopyAutomations) 
         reconcile: () => queueMicrotask(pass),
         deleteWorkspaces: async () => undefined,
         failedSyncs: () => new Map(),
+        filling: () => false,
         settled: async () => undefined,
         close: async () => undefined,
       };
@@ -230,6 +231,7 @@ describe("the copies the phone's unsent writes keep", () => {
           reconcile: () => undefined,
           deleteWorkspaces: async () => undefined,
           failedSyncs: () => new Map(),
+          filling: () => false,
           settled: async () => undefined,
           close: async () => undefined,
         };

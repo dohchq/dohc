@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChatsLiveAdapter, type JsonValue, type Request } from "@dohc/workspace-engine-client";
+import { EngineRequestError } from "@dohc/workspace-engine-client/daemon";
 import { ChatsLoopbackEngine } from "@dohc/workspace-engine-client/testing";
 import { phoneWriteIds, publicationStages, type WriteCommand } from "./accountChatWrites";
 import {
@@ -767,6 +768,69 @@ describe("the automation replicas", () => {
     freshCopy(running, raw, sentinel);
     expect(relayOpens()).toBe(opens + 1);
     expect(readdirSync(folder), "only the fresh incarnation").toEqual(["1"]);
+  });
+
+  it("still fills after the engine is busy and the copy opens again, and stops saying so when it keeps failing", async () => {
+    const { storage, log } = await relay();
+    // One write at the relay, so a copy that caught up has pulled something.
+    log(1);
+    const engine = fakeEngine();
+    const busy = new EngineRequestError(1, {
+      code: "OVERLOADED",
+      message: "engine-store-busy",
+      retry: "afterBackoff",
+    });
+    engine.failPush(busy);
+    const { running, pass } = await stepped(storage, () => automation([WORKSPACE]), {
+      onError: () => {},
+    });
+    for (let tries = 0; tries < 8; tries++) await pass(WORKSPACE);
+    expect(running.replica(WORKSPACE), "closed each time").toBeUndefined();
+    expect(count(engine, "workspace.open")).toBeGreaterThan(8);
+    expect(running.filling(WORKSPACE), "a busy engine is only slow").toBe(true);
+    engine.failPush(true);
+    for (let tries = 0; tries < 4; tries++) await pass(WORKSPACE);
+    expect(running.filling(WORKSPACE)).toBe(true);
+    await pass(WORKSPACE);
+    expect(running.filling(WORKSPACE), "it keeps failing").toBe(false);
+    engine.failPush(false);
+    await pass(WORKSPACE);
+    expect(running.replica(WORKSPACE)?.pulledHead).toBeGreaterThan(0);
+    expect(running.filling(WORKSPACE), "filled").toBe(false);
+  });
+
+  it("fills during the first pass after the server starts, and not without an engine", async () => {
+    const { storage, log } = await relay();
+    log(1);
+    const start = async () => {
+      const root = await mkdtemp(join(tmpdir(), "automation-replicas-"));
+      const running = await startAutomationReplicas({
+        storage,
+        root,
+        engineExecutable: process.execPath,
+        relayOrigin: "https://relay.example",
+        key,
+        namespace,
+        wanted: () => automation([WORKSPACE]),
+        onError: () => {},
+      });
+      cleanup.push(async () => {
+        await running.close();
+        await rm(root, { recursive: true, force: true });
+      });
+      return running;
+    };
+    const gate = fakeEngine().holdPulls();
+    const running = await start();
+    await gate.reached;
+    expect(running.unavailable, "no pass has ended yet").toBe(true);
+    expect(running.filling(WORKSPACE)).toBe(true);
+    gate.release();
+    await vi.waitFor(() => expect(running.filling(WORKSPACE)).toBe(false));
+    expect(running.replica(WORKSPACE)).toBeDefined();
+    spawn.mockRejectedValue(new Error("the engine won't start"));
+    const broken = await start();
+    await vi.waitFor(() => expect(broken.filling(WORKSPACE)).toBe(false));
   });
 
   it("holds work until a pull says it applied everything", async () => {

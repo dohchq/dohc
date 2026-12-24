@@ -115,6 +115,8 @@ export function accountOperationMaxBodyBytes(operation: string): number {
         ? SAVE_SKETCH_MAX_BODY_BYTES
         : ACCOUNT_OPERATION_MAX_BODY_BYTES;
 }
+// How long a browser's search waits for a copy still being filled before it says so. The browser asks again.
+const FILLING_WAIT_MS = 5_000;
 // How long the arguments take to arrive.
 const BODY_RECEIPT_MS = 10_000;
 const SAVE_SKETCH_BODY_RECEIPT_MS = 30_000;
@@ -782,13 +784,17 @@ export function createAccountOperationRoute(options: {
       return jsonResponse({ ok: true, result, cursor });
     }
     if (browser) {
+      const filling = new AbortController();
+      const timer = setTimeout(() => {
+        if (copies.filling(route.workspaceId)) filling.abort();
+      }, FILLING_WAIT_MS);
       const found = await runPhoneSearch(
         { storage, copies },
         {
           owner,
           workspaceId: route.workspaceId,
           args,
-          visitor,
+          visitor: { ...visitor, signal: AbortSignal.any([visitor.signal, filling.signal]) },
           authorize,
           opens: () => {
             const shown = fileSideOf({
@@ -810,12 +816,16 @@ export function createAccountOperationRoute(options: {
             };
           },
         },
-      ).catch((error: unknown) => {
-        if (error instanceof SearchNeedsTextError) return null;
-        throw error;
-      });
-      if (!found)
-        return browserSearchAnswer(caller.userId, route.workspaceId, { status: "needs-text" });
+      )
+        .catch(async (error: unknown) => {
+          if (error instanceof SearchNeedsTextError) return "needs-text" as const;
+          if (!filling.signal.aborted || visitor.signal.aborted) throw error;
+          await authorize();
+          return "preparing" as const;
+        })
+        .finally(() => clearTimeout(timer));
+      if (typeof found === "string")
+        return browserSearchAnswer(caller.userId, route.workspaceId, { status: found });
       const { results, indexBuilding, truncated, complete } = found.result;
       return browserSearchAnswer(caller.userId, route.workspaceId, {
         status: "ready",

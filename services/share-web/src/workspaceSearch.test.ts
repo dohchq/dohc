@@ -117,6 +117,13 @@ it.each([
   expect(await response.json()).toEqual({ ok: false, code: "unavailable" });
 });
 
+it("passes on that the server is still preparing the home", async () => {
+  const preparing = { ...answer, result: { status: "preparing" } };
+  const response = await client(() => Response.json(preparing)).search(request());
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual(preparing);
+});
+
 it("passes the relay's refusal on, and says it is busy when full", async () => {
   expect((await client(() => new Response(null, { status: 404 })).search(request())).status).toBe(
     404,
