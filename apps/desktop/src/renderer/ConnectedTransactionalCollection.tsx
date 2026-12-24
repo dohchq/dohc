@@ -69,6 +69,8 @@ import { DatasetTransferDialog } from "./DatasetTransferDialog";
 import type { OfflineCollectionWritesRead } from "../ipc/offlineCollectionWritesContract";
 import { verifyOfflineCollectionReplay } from "./offlineCollectionReplay";
 import type { CanvasContext } from "./canvas/types";
+import { makerOf, ownWrites } from "./canvas/ownWrites";
+import { useSeenFields, useSeenWidget } from "./canvas/seen";
 import { canRemoveField, useFieldRemovalBlocker } from "./fieldRemoval";
 import { addCalendarDate, readableCalendarDate } from "./collections/calendarDate";
 import { finishDate, retiredDate, useCalendarDate } from "./collections/calendarDateChoice";
@@ -224,6 +226,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
   // A failed field change that Try again prepares once the page read the Collection again.
   const [fieldRetry, setFieldRetry] = useState<{ change: DatasetSchemaChange } | null>(null);
   const [customizing, setCustomizing] = useState(false);
+  const widget = useSeenWidget();
   const [customAction, setCustomAction] = useState<string | null>(null);
   const [managingAccess, setManagingAccess] = useState(false);
   const [exportingRecovery, setExportingRecovery] = useState(false);
@@ -351,8 +354,13 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
     };
     if (invocationId) signal.addEventListener("abort", cancel, { once: true });
     let result;
+    const asked = performance.now();
+    const writes = dataset?.operations.some(
+      (item) => item.operationId === input.operationId && !item.readOnly,
+    );
     try {
-      result = await bridge().dataset({
+      const api = writes ? ownWrites(makerOf(input, widget), bridge()) : bridge();
+      result = await api.dataset({
         ...addressInput(input),
         action: "invoke",
         ...(invocationId ? { invocationId } : {}),
@@ -368,16 +376,16 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
       });
     if (result.kind !== "invoked") throw Error("dohc could not confirm the Collection action.");
     if (sequence === request.current && !signal.aborted) setCopy(result.copy);
-    if (
-      dataset?.operations.some((item) => item.operationId === input.operationId && !item.readOnly)
-    )
-      setWrites((value) => value + 1);
-    return result;
+    if (writes) setWrites((value) => value + 1);
+    return { ...result, asked };
   };
   const invokeMany: CsvInvokeMany = async (input, signal) => {
     const sequence = request.current;
     signal.throwIfAborted();
-    const result = await bridge().dataset({ ...addressInput(input), action: "invokeMany" });
+    const result = await ownWrites(widget, bridge()).dataset({
+      ...addressInput(input),
+      action: "invokeMany",
+    });
     signal.throwIfAborted();
     if (result.kind !== "invoked-many") throw Error("dohc could not confirm the save.");
     if (sequence === request.current) setCopy(undefined);
@@ -435,6 +443,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
     }
     const token = request.current;
     void addCalendarDate({
+      api: ownWrites(widget, bridge()),
       session,
       workspaceId,
       dataset,
@@ -456,6 +465,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
   // Button fields: what each shows, and presses in flight from this window.
   // A table with none asks main nothing.
   const table = dataset?.tables.find((candidate) => candidate.tableId === tableId);
+  useSeenFields(table, dataset?.revisionSha256);
   useLayoutEffect(() => {
     if (!date || !dataset || dataset.revision <= date.revision) return;
     finishDate(session, datasetId, date, readableCalendarDate(dataset, date));
@@ -879,7 +889,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
     (failure?: string, then?: () => void): CollectionMigrationReviewDialogProps["onApprove"] =>
     async (input, signal) => {
       signal.throwIfAborted();
-      await approveCollectionChange(bridge(), input, failure);
+      await approveCollectionChange(ownWrites(widget, bridge()), input, failure);
       if (!pageOpen.current) throw new DOMException("The Collection closed.", "AbortError");
       then?.();
       await refresh();
@@ -1317,6 +1327,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
                 };
               }),
               hasMore: page.nextCursor !== null,
+              revision: response.revision,
             };
           }}
           invoke={invoke}
@@ -1480,7 +1491,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
                   // Keep this dialog busy on its original revision until it answers.
                   setRemovingFrom(dataset);
                   try {
-                    const result = await changeEmptyField(bridge(), {
+                    const result = await changeEmptyField(ownWrites(widget, bridge()), {
                       workspaceId,
                       datasetPath,
                       prepared,

@@ -14,6 +14,7 @@ import { Keyboard, ScrollView, StyleSheet, Text, TextInput } from "react-native"
 import Animated, { FadeIn } from "react-native-reanimated";
 import { pressOpacity, ripple, TOUCH } from "../touch";
 import { useAccountStatus, useAccountStores } from "../account/AccountProvider";
+import { captureShown } from "../captureLink";
 import { workspaceName } from "../chats/workspaceName";
 import { useShowing } from "../conversation/useVisible";
 import { ChevronDown, Plus } from "../icons";
@@ -84,6 +85,8 @@ export function CaptureScreen() {
     });
   });
   useEffect(() => leaving?.(), [leaving]);
+  // It can go before it has finished opening, as when the session ends.
+  useEffect(() => captureShown, []);
   // Going back asks first when something is typed.
   return <SheetFrame {...form} onClose={leave} />;
 }

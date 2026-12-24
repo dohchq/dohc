@@ -90,3 +90,14 @@ it("refuses a path that escapes the workspace", async () => {
   await expect(f.run("../outside.md")).rejects.toThrow();
   expect(f.engine.duplicateFile).not.toHaveBeenCalled();
 });
+
+it("refuses a copy that files.toml leaves out under another spelling", async () => {
+  const f = await fixture();
+  f.engine.policy = {
+    ...f.engine.policy,
+    filesPolicy: [{ path: "SOURCE *", tracked: false }],
+    ignoresCase: true,
+  };
+  await expect(f.run()).rejects.toThrow("History cannot record the copy at this path.");
+  expect(f.events).toEqual(["settle"]);
+});

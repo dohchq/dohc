@@ -13,6 +13,7 @@ import {
 import { MESSAGE_DELETE_FAILED } from "@dohc/security-contract/message-delete";
 import type { ChatMessageRecord } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
+import { useSeenWidget } from "../canvas/seen";
 import { ipcErrorMessage } from "../ipcError";
 import { Overlay } from "../Overlay";
 import { DangerButton, FieldError, SecondaryButton } from "../ui/controls";
@@ -131,6 +132,7 @@ function MessageDeleteDialog(props: {
   onClose: () => void;
 }) {
   const id = useId();
+  const widget = useSeenWidget();
   const [deleting, setDeleting] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const alive = useRef(true);
@@ -152,6 +154,7 @@ function MessageDeleteDialog(props: {
     if (deleting) return;
     setDeleting(true);
     setFailure(null);
+    const end = widget?.writing();
     try {
       // Nothing here changes until the relay answers.
       await bridge().deleteMessage({
@@ -159,6 +162,7 @@ function MessageDeleteDialog(props: {
         threadId: props.message.threadId,
         messageId: props.message.id,
       });
+      widget?.mine(props.message.id);
       props.onDeleted(props.message.id);
       if (alive.current) props.onClose();
     } catch (cause) {
@@ -169,6 +173,8 @@ function MessageDeleteDialog(props: {
         words.startsWith(MESSAGE_DELETE_FAILED) ? words : `${MESSAGE_DELETE_FAILED} ${words}`,
       );
       setDeleting(false);
+    } finally {
+      end?.([]);
     }
   }
 

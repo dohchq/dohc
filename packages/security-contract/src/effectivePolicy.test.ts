@@ -2,7 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   parseFilesPolicy,
   parseVisibilityPolicy,
+  policyAdmitsNewFile,
+  policyHidesFile,
   policyGlobMatches,
+  policyShowsInSearch,
   resolveEffectivePolicy,
   validatePolicyGlob,
   type FilesPolicyRule,
@@ -180,5 +183,45 @@ describe("workspace engine effective policy precedence", () => {
       visibility: "visible",
       export: "included",
     });
+  });
+});
+
+describe("rules on a disk that ignores case", () => {
+  it.each([
+    ["docs/private/a.md", "docs/private/**", false],
+    ["Docs/private/a.md", "docs/private/**", false],
+    ["docs/private/a.md", "Docs/PRIVATE/**", false],
+    ["docs/open/a.md", "Docs/PRIVATE/**", true],
+    ["caf\u00e9/a.md", "CAFE\u0301/*.MD", false],
+  ])("lets a new file at %s in under a rule for %s: %s", (path, rule, admitted) => {
+    const filesPolicy = [{ path: rule, tracked: false }];
+    expect(policyAdmitsNewFile({ path, filesPolicy, ignoresCase: true })).toBe(admitted);
+  });
+
+  it("never lets in more under another spelling", () => {
+    const filesPolicy = [
+      { path: "**", tracked: false },
+      { path: "Notes/**", tracked: true },
+    ];
+    const admits = (path: string) => policyAdmitsNewFile({ path, filesPolicy, ignoresCase: true });
+    expect(admits("Notes/a.md")).toBe(true);
+    expect(admits("notes/a.md")).toBe(false);
+  });
+
+  it("keeps two folders apart on a disk that does", () => {
+    const rules = {
+      path: "Docs/private/a.md",
+      filesPolicy: [{ path: "docs/private/**", tracked: false, searchable: false }],
+    };
+    expect(policyAdmitsNewFile({ ...rules, ignoresCase: false })).toBe(true);
+    expect(policyShowsInSearch({ ...rules, ignoresCase: false })).toBe(true);
+    expect(policyShowsInSearch({ ...rules, ignoresCase: true })).toBe(false);
+    const visibilityPolicy = [{ path: "docs/Hidden/**", visibility: "hidden" as const }];
+    const hides = (path: string, ignoresCase: boolean) =>
+      policyHidesFile({ path, visibilityPolicy, ignoresCase });
+    expect(hides("docs/Hidden/a.md", false)).toBe(true);
+    expect(hides("docs/hidden/a.md", false)).toBe(false);
+    expect(hides("docs/hidden/a.md", true)).toBe(true);
+    expect(hides("docs/open/a.md", true)).toBe(false);
   });
 });

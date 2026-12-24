@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { CanvasThreadView } from "../../ipc/bridgeContract";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { CanvasThread, CanvasThreadPicker } from "./CanvasThreads";
+import { SeenWidgetProvider } from "./ChangeGlow";
+import { SeenCanvas } from "./seen";
 import { WidgetFrame } from "./WidgetSettings";
 
 const canvasId = "22222222-2222-4222-8222-222222222222";
@@ -32,6 +34,8 @@ const bridgeMock = {
     childId ? views.child : views.main,
   ),
   sendCanvasThread: vi.fn(async () => undefined),
+  readCanvasThreadQuestion: vi.fn(),
+  answerCanvasThreadQuestion: vi.fn(),
   openCanvasThread: vi.fn(async () => undefined),
   linkCanvasThread: vi.fn(async () => link),
   readT3CodeConnection: vi.fn(async () => ({
@@ -185,4 +189,156 @@ it("starts a thread from a first message, with the model and effort someone pick
       }),
     ),
   );
+});
+
+let canvases = 0;
+/** The thread on a canvas that keeps what each widget showed. */
+function seenThread() {
+  const seen = new SeenCanvas("home", `threads-${(canvases += 1)}`);
+  const ui = () => (
+    <WorkspaceSessionProvider workspaceId="home">
+      <WidgetFrame title="Thread" actions={[]}>
+        <SeenWidgetProvider seen={seen} id="a">
+          <CanvasThread workspaceId="home" canvasId={canvasId} link={link} drafts={new Map()} />
+        </SeenWidgetProvider>
+      </WidgetFrame>
+    </WorkspaceSessionProvider>
+  );
+  const pass = () => act(async () => void (await new Promise((done) => setTimeout(done, 20))));
+  return {
+    open: async () => {
+      const view = render(ui());
+      await pass();
+      return view;
+    },
+    look: async (next: Partial<CanvasThreadView>) => {
+      views.main = { ...views.main, ...next };
+      fireEvent.focus(window);
+      await pass();
+    },
+    lit: () => seen.beat("a") > 0,
+    shown: () => seen.seen("a"),
+  };
+}
+const says = (id: string, author: "user" | "agent", text: string) => ({
+  id,
+  author,
+  text,
+  truncated: false,
+});
+
+it("marks a reply once its run is over, whoever asked for it", async () => {
+  const { open, look, lit } = seenThread();
+  await open();
+  await look({ title: "Renamed", model: "Other" });
+  expect(lit()).toBe(false);
+  const asked = [...main.messages, says("3", "user", "And the cart?")];
+  await look({ status: "running", messages: [...asked, says("4", "agent", "Looking")] });
+  // While it runs, the agent's own light says so.
+  expect(lit()).toBe(false);
+  await look({
+    status: "completed",
+    messages: [...asked, says("4", "agent", "The cart is fine.")],
+  });
+  expect(lit()).toBe(true);
+});
+
+it("marks a reply that came while the thread was closed, even one that says the same", async () => {
+  const { open, look, lit, shown } = seenThread();
+  const view = await open();
+  view.unmount();
+  // Only the newest messages come, so the oldest have gone.
+  views.main = {
+    ...main,
+    messages: [says("3", "user", "Review the shop"), says("4", "agent", "The shop is ready.")],
+  };
+  await open();
+  expect(lit()).toBe(true);
+  shown();
+  await look({});
+  expect(lit()).toBe(false);
+});
+
+it("marks a thread that needs you, also while it is at work", async () => {
+  const { open, look, lit, shown } = seenThread();
+  await open();
+  await look({ status: "running", waiting: true, questionId: "q" });
+  expect(lit()).toBe(true);
+  shown();
+  await look({
+    waiting: false,
+    questionId: null,
+    children: [{ id: "research", title: "Shipping", status: "waiting", waiting: true }],
+  });
+  expect(lit()).toBe(true);
+});
+
+it("stays quiet for a message sent here", async () => {
+  const { open, look, lit } = seenThread();
+  await open();
+  bridgeMock.sendCanvasThread.mockImplementationOnce(async () => {
+    // An older message leaves as this one comes.
+    views.main = { ...main, messages: [main.messages[1]!, says("3", "user", "How much?")] };
+    return undefined;
+  });
+  fireEvent.change(screen.getByLabelText("Message Review the launch"), {
+    target: { value: "How much? " },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Send to thread" }));
+  await look({});
+  expect(screen.getByText("How much?")).toBeTruthy();
+  expect(lit()).toBe(false);
+  await look({ messages: [...views.main.messages, says("4", "agent", "Ten.")] });
+  expect(lit()).toBe(true);
+});
+
+it("marks what a thread ends with when it was at work the first time it was opened", async () => {
+  const { open, look, lit } = seenThread();
+  views.main = { ...main, status: "running" };
+  await open();
+  expect(lit()).toBe(false);
+  await look({ status: "completed", messages: [...main.messages, says("3", "agent", "Done.")] });
+  expect(lit()).toBe(true);
+});
+
+it("marks each question a thread asks, and not the answer given here", async () => {
+  const { open, look, lit, shown } = seenThread();
+  await open();
+  await look({ waiting: true, questionId: "q1" });
+  expect(lit()).toBe(true);
+  shown();
+  // Someone answered it in T3 Code, and the agent asks again.
+  await look({ questionId: "q2" });
+  expect(lit()).toBe(true);
+  shown();
+  bridgeMock.readCanvasThreadQuestion.mockResolvedValue({
+    status: "open",
+    requestId: "q2",
+    questions: [
+      {
+        id: "size",
+        header: "Size",
+        question: "Which size?",
+        required: false,
+        multiSelect: false,
+        options: [],
+        allowCustomAnswer: true,
+      },
+    ],
+  });
+  let answered!: (value: { status: string }) => void;
+  bridgeMock.answerCanvasThreadQuestion.mockImplementation(
+    () => new Promise((done) => (answered = done)),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Answer question" }));
+  await look({});
+  fireEvent.submit(screen.getByTestId("agent-thread-answer-dialog"));
+  // T3 Code shows the answer before it says that it took it.
+  await look({ waiting: false, questionId: null });
+  expect(lit()).toBe(false);
+  await act(async () => answered({ status: "answered" }));
+  await look({});
+  expect(lit()).toBe(false);
+  await look({ waiting: true, questionId: "q3" });
+  expect(lit()).toBe(true);
 });

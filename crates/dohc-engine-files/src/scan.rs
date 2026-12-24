@@ -24,7 +24,6 @@ use crate::identity::FileIdentity;
 use crate::media::media_type_for_path;
 use crate::search_policy::{
     PathFloor, SearchPolicySnapshot, classify_engine_file_path, read_engine_search_policy,
-    resolve_effective_policy,
 };
 use std::borrow::Cow;
 use std::io::ErrorKind;
@@ -863,18 +862,14 @@ impl Scanner {
     }
 }
 
-/// Whether `.dohc/files.toml` stops the engine tracking `path`. A policy
-/// capture cannot read counts as narrowing, since capture holds until it can.
-/// The secret floor is never narrowed.
+/// Whether `.dohc/files.toml` stops the engine tracking `path`, which no prior
+/// scan has. A policy capture cannot read counts as narrowing, since capture
+/// holds until it can. The secret floor is never narrowed.
 fn policy_narrows(policy: &SearchPolicySnapshot, path: &str) -> bool {
     if policy.holds_file_capture() {
         return true;
     }
-    let Some(rules) = &policy.files_policy else {
-        return false;
-    };
-    classify_engine_file_path(path) == PathFloor::Tracked
-        && !resolve_effective_policy(path, Some(rules), None).tracked
+    classify_engine_file_path(path) == PathFloor::Tracked && !policy.admits_new_file(path)
 }
 
 struct Candidate {

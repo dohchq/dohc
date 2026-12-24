@@ -76,9 +76,10 @@ function fixture() {
     send,
   };
   const onCrash = vi.fn();
+  const onData = vi.fn();
   const launch = async () => {
     const selected = await receivedCanvasApp(input);
-    const session = await selected!.launch(onCrash);
+    const session = await selected!.launch(onCrash, onData);
     launches.push(session);
     const { origin, hash } = new URL(session.url);
     const post = (route: string, body: unknown, proof?: string) =>
@@ -94,7 +95,7 @@ function fixture() {
     const enter = () => post("/session", { handoff: hash.slice(1) });
     return { session, origin, post, enter };
   };
-  return { manifest, view, input, send, launch, onCrash };
+  return { manifest, view, input, send, launch, onCrash, onData };
 }
 
 it("rejects another account, relay, ended grant, membership and changed share before reading", async () => {
@@ -119,7 +120,7 @@ it("rejects another account, relay, ended grant, membership and changed share be
   expect(f.send).not.toHaveBeenCalled();
   const selected = await receivedCanvasApp(f.input);
   f.view.shareId = "two";
-  await expect(selected!.launch(f.onCrash)).rejects.toThrow();
+  await expect(selected!.launch(f.onCrash, f.onData)).rejects.toThrow();
   expect(f.send).toHaveBeenCalledOnce();
 });
 
@@ -127,7 +128,7 @@ it("rejects a damaged built file and rechecks a selected build at the one-use ha
   const f = fixture();
   const selected = await receivedCanvasApp(f.input);
   f.send.mockResolvedValueOnce(new Response(Buffer.alloc(source.length)));
-  await expect(selected!.launch(f.onCrash)).rejects.toThrow("digest mismatch");
+  await expect(selected!.launch(f.onCrash, f.onData)).rejects.toThrow("digest mismatch");
   const { enter, session } = await f.launch();
   f.manifest.accessRevision = "d".repeat(64);
   expect((await enter()).status).toBe(404);
@@ -216,6 +217,54 @@ it.each([[403, 404]] as const)(
     expect(await response.text()).not.toContain("private server detail");
   },
 );
+
+it.each([
+  ["read", ["write", "wrote", "read"], undefined],
+  ["write", ["write", "wrote"], { dataset: "", revision: 1 }],
+  // An older server doesn't say, so the answer is compared and never counted as this app's own.
+  [null, ["write", "wrote", "read"], undefined],
+])("reports an action the server calls %s", async (operation, kinds, saved) => {
+  const f = fixture();
+  const { enter, post } = await f.launch();
+  const { proof } = (await (await enter()).json()) as { proof: string };
+  expect(f.onData.mock.calls).toEqual([
+    [{ kind: "files", digest: expect.stringMatching(/^[a-f0-9]{16}$/) }],
+  ]);
+  f.onData.mockClear();
+  f.send.mockResolvedValueOnce(
+    Response.json(
+      { result: "private answer", revision: 1, replayed: false },
+      operation ? { headers: { "x-dohc-app-operation": operation } } : {},
+    ),
+  );
+  expect((await post("/backend", invoke, proof)).ok).toBe(true);
+  const events = f.onData.mock.calls.map(([event]) => event);
+  expect(events.map(({ kind }) => kind)).toEqual(kinds);
+  expect(events[1].saved).toEqual(saved);
+  expect(JSON.stringify(events)).not.toContain("private answer");
+});
+
+it("names a Collection as the app did, or not at all", async () => {
+  const f = fixture();
+  const { enter, post } = await f.launch();
+  const { proof } = (await (await enter()).json()) as { proof: string };
+  f.onData.mockClear();
+  const ask = (kind: string, body: object) => {
+    f.send.mockResolvedValueOnce(
+      Response.json(
+        { result: "ok", revision: 1, replayed: false },
+        { headers: { "x-dohc-app-operation": kind } },
+      ),
+    );
+    return post("/backend", body, proof);
+  };
+  const { dataset: _, ...unnamed } = invoke as typeof invoke & { dataset?: string };
+  await ask("read", unnamed);
+  await ask("write", { ...unnamed, dataset: "trips" });
+  const events = f.onData.mock.calls.map(([event]) => event);
+  expect(events.find(({ kind }) => kind === "read").dataset).toBe("");
+  expect(events.at(-1).saved).toEqual({ dataset: "trips", revision: 1 });
+});
 
 it("keeps a list's correction message distinct from a retryable failure", async () => {
   const f = fixture();

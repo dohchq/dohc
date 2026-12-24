@@ -187,6 +187,63 @@ fn a_new_spelling_waits_for_what_will_settle() {
     }
 }
 
+/// A file History has stays in it under its new spelling when a rule for
+/// another spelling leaves out new files.
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn a_new_spelling_stays_in_history_under_a_rule_for_another() {
+    let scratch = ScratchDir::new().expect("scratch");
+    let supervisor = WorkspaceSupervisor::new();
+    let (db, sink, _, mut to) = respelled(&scratch, &supervisor, b"alpha");
+    drop(sink);
+    to.seen_sha256 = None;
+    write_file(
+        scratch.path(),
+        ".dohc/files.toml",
+        b"[[rule]]\npath = \"*.MD\"\ntracked = false\n",
+    );
+    write_file(scratch.path(), "new.md", b"new");
+    let mut sink = sink_for(&scratch, &supervisor).1;
+    assert_eq!(
+        sink.retire_respelled("a.md", &to),
+        Ok(RespelledRetire::Retired)
+    );
+    ingest(&mut sink, "A.md").expect("the new spelling");
+    ingest(&mut sink, "new.md").expect("a new file");
+    assert_eq!(object_at(&db, "a.md"), None);
+    assert!(object_at(&db, "A.md").is_some());
+    assert_eq!(object_at(&db, "new.md"), None);
+}
+
+/// A rule for another spelling still covers a file whose bytes are not those
+/// History has under the old name, which stays.
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn a_new_spelling_with_other_bytes_stays_out_under_a_rule_for_another() {
+    let scratch = ScratchDir::new().expect("scratch");
+    let supervisor = WorkspaceSupervisor::new();
+    let (db, sink, object, mut to) = respelled(&scratch, &supervisor, b"edited");
+    drop(sink);
+    to.seen_sha256 = None;
+    Connection::open(&db)
+        .expect("open the store")
+        .execute_batch("UPDATE snapshots SET metadata_origin = 'api'")
+        .expect("a file from elsewhere");
+    write_file(
+        scratch.path(),
+        ".dohc/files.toml",
+        b"[[rule]]\npath = \"*.MD\"\ntracked = false\n",
+    );
+    let mut sink = sink_for(&scratch, &supervisor).1;
+    assert_eq!(
+        sink.retire_respelled("a.md", &to),
+        Ok(RespelledRetire::Retired)
+    );
+    ingest(&mut sink, "A.md").expect("the new spelling");
+    assert_eq!(object_at(&db, "a.md"), Some(object));
+    assert_eq!(object_at(&db, "A.md"), None);
+}
+
 /// A head capture does not count as on disk stays, and so does what is held or
 /// waits for its file: renamed only in case, the file is still there.
 #[cfg(any(windows, target_os = "macos"))]

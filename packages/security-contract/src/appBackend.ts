@@ -75,6 +75,8 @@ export const DATASET_BATCH_REQUEST_BYTES = APP_BACKEND_BULK_LIMITS.requestBytes;
 export const DATASET_BATCH_RESPONSE_BYTES =
   APP_BACKEND_RESULT_BYTES + APP_BACKEND_BULK_LIMITS.resultBytes + 512 * 1024;
 export const APP_BACKEND_PROFILE_HEADER = "x-dohc-dataset-profile";
+/** On an app's answer: "read" or "write", as the operation the app was approved for does. */
+export const APP_OPERATION_HEADER = "x-dohc-app-operation";
 
 export function appBackendLimit(
   label: string,

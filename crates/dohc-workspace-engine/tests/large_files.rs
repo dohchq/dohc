@@ -112,6 +112,8 @@ async fn tracking_a_large_file_changes_the_store_once_it_can_be_kept() {
         ("synced.mov", true, "large-file-replaces-synced"),
         (".env/film.mov", true, "large-file-excluded"),
         ("renders/film.mov", true, "large-file-excluded"),
+        #[cfg(windows)]
+        ("Renders/film.mov", true, "large-file-excluded"),
         ("film.mov.1.conflict", true, "large-file-excluded"),
     ] {
         let refused = refusal(&home, path, upgrade).await;

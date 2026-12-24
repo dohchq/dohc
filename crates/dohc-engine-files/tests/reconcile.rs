@@ -279,11 +279,15 @@ fn evicted_scanner(paths: &'static [&'static str]) -> Scanner {
 
 #[test]
 fn an_untracked_evicted_file_the_policy_narrows_is_never_read() {
+    an_evicted_file_is_never_read("private");
+    #[cfg(any(windows, target_os = "macos"))]
+    an_evicted_file_is_never_read("Private");
+}
+
+fn an_evicted_file_is_never_read(folder: &str) {
     let ws = Scratch::new();
-    ws.write(
-        ".dohc/files.toml",
-        b"version = 1\n[[rule]]\npath = \"private/**\"\ntracked = false\n",
-    );
+    let rule = format!("version = 1\n[[rule]]\npath = \"{folder}/**\"\ntracked = false\n");
+    ws.write(".dohc/files.toml", rule.as_bytes());
     ws.write("private/photo.bin", b"cloud only");
     #[cfg(unix)]
     {

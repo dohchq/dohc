@@ -578,6 +578,7 @@ describe("CanvasRuntimeHost", () => {
       await act(async () => runtime!.openVersion!.backToMain());
       await waitFor(() => expect(runtime!.openVersion!.switching).toBe(false));
       expect(switchWorkspaceVersion).not.toHaveBeenCalled();
+      expect(runtime!.versionChanging).toBe(false);
       expect(pending).toBe(true);
       const begin = async (roundId: number) =>
         act(async () => {
@@ -598,10 +599,12 @@ describe("CanvasRuntimeHost", () => {
       );
       // An agent's change is under way, so Back to Main waits for it.
       expect(runtime!.openVersion!.switching).toBe(true);
+      expect(runtime!.versionChanging).toBe(true);
       await act(async () => {
         emitVersionRound({ kind: "end", roundId: 8, changed: false });
       });
       expect(runtime!.openVersion!.switching).toBe(false);
+      expect(runtime!.versionChanging).toBe(false);
     } finally {
       pending = false;
       unregister();

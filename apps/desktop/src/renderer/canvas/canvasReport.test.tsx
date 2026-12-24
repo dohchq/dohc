@@ -46,4 +46,10 @@ describe("a widget without a source", () => {
     expect(step("a", { value: first, pending: true, error: null })).toBe(true);
     expect(step("a", answer(new Map()))).toBe(false);
   });
+
+  it("is opening before the lookup has started", () => {
+    const step = opening("a", { value: undefined, pending: false, error: null });
+    expect(step("a", { value: undefined, pending: false, error: null })).toBe(true);
+    expect(step("a,b", { value: undefined, pending: false, error: null })).toBe(true);
+  });
 });

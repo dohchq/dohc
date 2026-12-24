@@ -47,6 +47,8 @@ import {
   type Edge,
   type Guide,
 } from "./stageGeometry";
+import { ChangeGlow, SeenWidgetProvider } from "./ChangeGlow";
+import type { SeenCanvas } from "./seen";
 import { useCardMotion } from "./cardMotion";
 import { usePeek } from "./peek";
 import { flyToTab } from "./tabFlight";
@@ -97,6 +99,8 @@ interface Props {
   visible?: boolean;
   // True until every widget here has loaded. Late ones appear without a motion.
   loading?: boolean;
+  // What each widget last showed. Left out: widgets never light up for a change.
+  seen?: SeenCanvas;
   activeId: string | null;
   expandedId: string | null;
   onCamera(camera: Camera, position: CanvasPosition | null): void;
@@ -269,7 +273,7 @@ const InkOverlay = memo(function InkOverlay(props: {
 });
 
 function CanvasStageInner(props: Props) {
-  const { activeId, expandedId, camera, zoomLabel, renderBody, renderTitle } = props;
+  const { activeId, expandedId, camera, zoomLabel, renderBody, renderTitle, seen } = props;
   // Where widgets were dropped, until their moves are saved.
   const [held, setHeld] = useState<ReadonlyMap<string, Bounds>>(() => new Map());
   const placements = useMemo(
@@ -481,10 +485,14 @@ function CanvasStageInner(props: Props) {
         .toSorted((a, b) => (order.get(a.id) ?? order.size) - (order.get(b.id) ?? order.size))
         .map((p) => ({
           p,
-          body: renderBody(p),
+          body: (
+            <SeenWidgetProvider seen={seen} id={p.seenAs ?? p.id}>
+              {renderBody(p)}
+            </SeenWidgetProvider>
+          ),
           title: renderTitle(p),
         })),
-    [placements, order, renderBody, renderTitle],
+    [placements, order, renderBody, renderTitle, seen],
   );
   const inkPlacements = useMemo(() => placements.filter((p) => !p.privateThread), [placements]);
   const shownPlacements = useRef(inkPlacements);
@@ -1576,6 +1584,13 @@ function CanvasStageInner(props: Props) {
                   </ErrorBoundary>
                 </ToastClearanceEnabled>
               </WidgetFrame>
+              {seen && (
+                <ChangeGlow
+                  seen={seen}
+                  id={p.seenAs ?? p.id}
+                  open={props.visible !== false && (!expandedId || expanded)}
+                />
+              )}
               {!expanded &&
                 onMove &&
                 edges.map((edge) => (

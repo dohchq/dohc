@@ -31,6 +31,7 @@ import type { LocalAppLaunchBackend, LocalAppLaunchHost } from "./localAppLaunch
 import { datasetTypes, DATASET_TYPES_FOLDER } from "./datasetTypes";
 import { createLocalAppStore } from "./localAppStore";
 import {
+  approvedOperation,
   datasetCapabilitiesOf,
   localDatasetAppStorage,
   selectDatasetCapability,
@@ -505,6 +506,8 @@ export function createPersonalApps(options: {
       void apps.current(publicationId, authorityRevision),
     request: (publicationId, action, input, signal, activated) =>
       apps.request(publicationId, action, input, signal, activated),
+    operation: (publicationId, authorityRevision, name, alias) =>
+      approvedOperation(store.row(publicationId, authorityRevision).candidate, name, alias),
     readBrowserFile: (publicationId, input, signal) =>
       apps.readBrowserFile(publicationId, input, signal),
   };

@@ -1,10 +1,12 @@
-import { rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { TextFileSnapshot } from "@dohc/workspace-contracts/engine";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createTestScratch } from "./testTemp";
 import {
   historyExcludesSubtree,
+  policyAdmitsNewPath,
   readWorkspaceEnginePolicy,
   resolveEngineSearchPolicy,
   type WorkspaceEnginePolicySnapshot,
@@ -47,7 +49,41 @@ function fileSnapshot(path: string): TextFileSnapshot {
   };
 }
 
+describe("policyAdmitsNewPath", () => {
+  const rules = { filesPolicy: [{ path: "docs/private/**", tracked: false }] };
+
+  it("applies a rule under any spelling where the disk ignores case", () => {
+    const admits = (path: string, from?: string) =>
+      policyAdmitsNewPath(snapshot({ ...rules, ignoresCase: true }), path, from);
+    expect(admits("docs/private/a.md")).toBe(false);
+    expect(admits("Docs/Private/a.md")).toBe(false);
+    expect(admits("Docs/a.md")).toBe(true);
+    // Into the folder, inside it, and out of it.
+    expect(admits("Docs/Private/a.md", "Docs/a.md")).toBe(false);
+    expect(admits("Docs/Private/b.md", "Docs/Private/a.md")).toBe(true);
+    expect(admits("Docs/a.md", "Docs/Private/a.md")).toBe(true);
+  });
+
+  it("keeps two folders apart where the disk does", () => {
+    expect(policyAdmitsNewPath(snapshot(rules), "Docs/private/a.md")).toBe(true);
+    expect(policyAdmitsNewPath(snapshot(rules), "docs/private/a.md")).toBe(false);
+  });
+});
+
 describe("resolveEngineSearchPolicy", () => {
+  it.each([
+    { filesPolicy: [{ path: "docs/private/**", searchable: false }] },
+    { visibilityPolicy: [{ path: "docs/private/**", visibility: "hidden" as const }] },
+  ])("hides a file under any spelling where the disk ignores case", (rules) => {
+    const shows = (ignoresCase: boolean, path: string) => {
+      const decision = resolveEngineSearchPolicy(snapshot({ ...rules, ignoresCase }));
+      return decision.kind === "search" && decision.fileVisibility(fileSnapshot(path)).searchable;
+    };
+    expect(shows(true, "Docs/private/a.md")).toBe(false);
+    expect(shows(true, "Docs/a.md")).toBe(true);
+    expect(shows(false, "Docs/private/a.md")).toBe(true);
+  });
+
   it("resolves searchability from clean policies (searchable/hidden/secret floor)", () => {
     const decision = resolveEngineSearchPolicy(
       snapshot({
@@ -93,5 +129,17 @@ describe("readWorkspaceEnginePolicy + resolveEngineSearchPolicy (fail closed end
     expect(policy.errors.length).toBeGreaterThan(0);
     expect(policy.unreadable).toEqual([".dohc/files.toml"]);
     expect(resolveEngineSearchPolicy(policy).kind).toBe("blocked");
+  });
+
+  it("asks the disk whether it ignores case once there are rules", async () => {
+    expect(await readWorkspaceEnginePolicy(root)).not.toHaveProperty("ignoresCase");
+    const rule = '[[rule]]\npath = "private/**"\ntracked = false\n';
+    await writeFile(join(root, ".dohc", "files.toml"), rule);
+    const { ignoresCase } = await readWorkspaceEnginePolicy(root);
+    expect(ignoresCase).toBe(existsSync(join(root, ".DOHC")));
+    if (!ignoresCase) return;
+    // However the disk spells the folder the rules are in.
+    await rename(join(root, ".dohc"), join(root, ".DOHC"));
+    expect(await readWorkspaceEnginePolicy(root)).toMatchObject({ ignoresCase: true });
   });
 });
