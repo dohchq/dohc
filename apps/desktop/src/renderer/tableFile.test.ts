@@ -30,7 +30,7 @@ import {
   openCollectionChangeShell,
 } from "./collectionChangeShells";
 import { listAccount, parkedWork, resetListAccountForTests } from "./listAccount";
-import { SAVE_WAIT_MS, tableFiles } from "./tableFile";
+import { letGoElsewhere, SAVE_WAIT_MS, tableFiles } from "./tableFile";
 import {
   hasWriteQueueForTests,
   resetWriteQueuesForTests,
@@ -111,7 +111,6 @@ const disk = (pc: Computer) => {
   const calls: Call[] = [];
   const saveChanges = (change: OfflineCollectionWritesChange) => {
     const answer = deferred<OfflineCollectionWritesSaved>();
-    for (const key of change.remove) pc.removed.add(key);
     const end = async (how: () => unknown) => {
       call.ended = true;
       await how();
@@ -149,7 +148,8 @@ const opened = async (rows: string[] = [], rules: Partial<WriteQueueHost> = {}) 
     pc = computer();
   let slow: Disk | null = null;
   const save = (change: OfflineCollectionWritesChange) => (slow?.saveChanges ?? pc.save)(change);
-  const a = windowOn(pc, { ...rules, ...pageReports(), saveChanges: save });
+  const saveChanges = vi.fn(save),
+    a = { ...windowOn(pc, { ...rules, ...pageReports(), saveChanges }), saveChanges };
   for (const row of rows) {
     a.queue.enqueue(create(row));
     await pass();
@@ -834,6 +834,111 @@ it("asks through A's own open list while the session is out, before another wind
   expect(pc.entries().map(valuesOf)).toEqual(["Porto"]);
 });
 
+describe("a discard reaches main and the file whatever else is refused with it", () => {
+  /** Main refuses a whole request when anything in it is wrong, before it takes anything from it. */
+  const strictly =
+    (pc: Computer, wrong: (change: OfflineCollectionWritesChange) => boolean) =>
+    async (change: OfflineCollectionWritesChange) => {
+      if (wrong(change)) throw new Error("refused");
+      return pc.save(change);
+    };
+  it("next to a value that no request may carry", async () => {
+    const { a, pc, keys } = await opened(["Lisbon"]);
+    const big = "x".repeat(100);
+    a.saveChanges.mockImplementation(
+      strictly(pc, ({ put }) => put.some((entry) => valuesOf(entry) === big)),
+    );
+    a.queue.enqueue(create(big));
+    discard(a.queue, "Lisbon");
+    await pass();
+    expect(pc.removed.has(keys.Lisbon!)).toBe(true);
+    expect(pc.entries().map(valuesOf)).not.toContain("Lisbon");
+  });
+
+  it("next to a save that failed, once the session is out", async () => {
+    const { a, pc, keys, slowly } = await opened(["Lisbon"]);
+    const file = slowly();
+    a.queue.enqueue(create("Porto"));
+    await pass();
+    a.saveChanges.mockImplementation(strictly(pc, ({ put }) => put.length > 0));
+    await file.puts("Porto")[0]!.fails();
+    await turn(stay("A", { expired: true }));
+    discard(a.queue, "Lisbon");
+    await pass();
+    expect(pc.removed.has(keys.Lisbon!)).toBe(true);
+    expect(pc.entries().map(valuesOf)).not.toContain("Lisbon");
+  });
+
+  it("with a disk that never answers, or nobody signed in", async () => {
+    const { a, pc, keys, slowly, copy } = await opened(["Lisbon", "Porto"]);
+    slowly();
+    discard(a.queue, "Lisbon");
+    expect(pc.removed.has(keys.Lisbon!)).toBe(true);
+    await turn(become(null));
+    copy().discard("Porto");
+    expect(pc.removed.has(keys.Porto!)).toBe(true);
+  });
+
+  it("while main takes no request for its workspace", async () => {
+    const pc = computer(),
+      { queue, sent } = windowOn(pc);
+    queue.enqueue(create("Lisbon"));
+    await pass();
+    sent[0]!.answer.reject(new Error("lost"));
+    await pass();
+    closeCollectionChangeShellsForTests();
+    discard(queue, "Lisbon");
+    expect([...pc.removed]).toEqual([sent[0]!.request.idempotencyKey]);
+  });
+
+  it("and one that is confirmed, or handed back and then cleared or shown by its page", async () => {
+    const { a, pc } = await opened(),
+      told = () => pc.removed.has(a.sent.at(-1)!.request.idempotencyKey);
+    a.queue.enqueue(create("Lisbon"));
+    await pass();
+    a.sent.at(-1)!.answer.resolve({ result: { id: 9 } });
+    await pass();
+    expect(told()).toBe(true);
+    const handBack = async (row: string, revision: number) => {
+      a.queue.enqueue(create(row));
+      await pass();
+      a.sent.at(-1)!.answer.reject(new Error("lost"));
+      await pass();
+      a.page.sync({ ...a, revision, revisionSha256: `${revision}`.repeat(64) });
+      a.queue.rulesChanged();
+      await pass();
+    };
+    await handBack("Porto", 2);
+    expect(told()).toBe(false);
+    discard(a.queue, "Porto");
+    expect(told()).toBe(true);
+    a.dropped.mockReturnValue(true);
+    await handBack("Faro", 3);
+    expect(told()).toBe(true);
+  });
+
+  it("again with the next one when main did not take it", async () => {
+    const { a, pc, keys } = await opened(["Lisbon", "Porto"]);
+    pc.letGoOfListChanges.mockRejectedValueOnce(new Error("full"));
+    discard(a.queue, "Lisbon");
+    await pass();
+    expect(pc.removed.has(keys.Lisbon!)).toBe(false);
+    discard(a.queue, "Porto");
+    await pass();
+    expect([...pc.removed].sort()).toEqual([keys.Lisbon!, keys.Porto!].sort());
+    expect(pc.letGoOfListChanges).toHaveBeenCalledTimes(2);
+  });
+
+  it("without asking main again for what another window let go of", async () => {
+    const { a, pc, keys } = await opened(["Lisbon"]);
+    pc.removed.add(keys.Lisbon!);
+    a.queue.enqueue(create("Porto"));
+    letGoElsewhere([keys.Lisbon!]);
+    await pass();
+    expect(pc.letGoOfListChanges).not.toHaveBeenCalled();
+  });
+});
+
 it("says nothing of A's once signed out again, though a copy was open before A came back", async () => {
   const { a, slowly, copy, keys } = await opened(["Lisbon"]);
   await turn(stay("A", { expired: true }));
@@ -877,7 +982,7 @@ it("asks for more than one request may carry in parts, and for each removal once
   for (let at = 0; at < 401; at++) a.queue.enqueue(create(`row ${at}`));
   discard(a.queue, "Lisbon");
   await pass();
-  expect(file.calls.map(({ change }) => change.put.length)).toEqual([1, 200, 200]);
+  expect(file.calls.map(({ change }) => change.put.length)).toEqual([1, 0, 200, 200]);
   expect(file.removals(keys.Lisbon!)).toHaveLength(1);
   await file.recovers();
   expect(pc.disk.size).toBe(200);
@@ -1136,7 +1241,7 @@ it("says a list needs the person though its file has everything", async () => {
   expect([tableDelivery("w"), tableChangesAtRisk()]).toEqual(["attention", []]);
 });
 
-it("offers Discard at quitting only while main can be told of it, as another window may still send the change", async () => {
+it("offers Discard at quitting only while the file can be told of it, as a restart would bring the change back", async () => {
   const pc = computer(),
     { queue, sent, close } = windowOn(pc),
     discards = () =>

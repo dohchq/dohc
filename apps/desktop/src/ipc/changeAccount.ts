@@ -13,6 +13,11 @@ export const LET_GO: AppOperationRefusal = {
   code: "let_go",
   message: "This change was discarded in another window, or is settled.",
 };
+/** `known`: how many changes main remembers as let go of. Past its limit it can't tell of another, so it sends none. */
+export const tooManyLetGo = (known: number, limit: number): AppOperationRefusal => ({
+  code: "let_go_full",
+  message: `dohc remembers at most ${limit} finished list changes until it closes, and it has ${known}. Close dohc and open it again to go on.`,
+});
 
 /** Whose change a window's request is, and whether its page takes the Collection for one on this computer alone. */
 export interface MadeBy {

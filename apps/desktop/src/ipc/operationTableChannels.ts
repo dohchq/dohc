@@ -96,6 +96,7 @@ export const OPERATION_TABLE_CHANNELS = {
   keepOutsideChange: "desktop:keep-outside-change",
   leaveRelayShare: "desktop:leave-relay-share",
   leaveSharedChannel: "desktop:leave-shared-channel",
+  letGoOfListChanges: "desktop:let-go-of-list-changes",
   linkCanvasThread: "desktop:link-canvas-thread",
   linksConnections: "desktop:links-connections",
   linksEdges: "desktop:links-edges",

@@ -58,9 +58,15 @@ export function computer() {
     puts: PersistedOfflineWrite[][] = [];
   let saving: (() => Promise<unknown>) | undefined;
   let notKept: (entry: PersistedOfflineWrite) => string | undefined = () => undefined;
+  /** What main hears of each change a window is done with, apart from any save. */
+  const letGoOfListChanges = vi.fn(async ({ keys }: { keys: string[] }) => {
+    for (const key of keys) removed.add(key);
+  });
+  vi.stubGlobal("window", { dohcDesktop: { letGoOfListChanges } });
   return {
     disk,
     removed,
+    letGoOfListChanges,
     puts,
     entries: () => [...disk.values()],
     /** What each save waits for before it reaches the file. */
@@ -70,7 +76,6 @@ export function computer() {
       put,
       remove,
     }: OfflineCollectionWritesChange): Promise<OfflineCollectionWritesSaved> {
-      for (const key of remove) removed.add(key);
       await saving?.();
       puts.push(put);
       const left: OfflineCollectionWritesSaved["notKept"] = [];

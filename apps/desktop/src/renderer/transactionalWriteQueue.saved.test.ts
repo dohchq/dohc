@@ -594,7 +594,7 @@ describe("a change goes at most once", () => {
     for (const item of opened.queue.attention())
       if (item.kind === "unconfirmed") opened.queue.retry(item.write.id);
     await vi.waitFor(() => expect(opened.sent).toHaveLength(3));
-    await pc.save({ put: [], remove: [opened.sent[1]!.request.idempotencyKey] });
+    await pc.letGoOfListChanges({ keys: [opened.sent[1]!.request.idempotencyKey] });
     opened.sent[2]!.answer.resolve({ result: { id: 9 } });
     await vi.waitFor(() => expect(opened.queue.size).toBe(0));
     expect(opened.sent).toHaveLength(3);
@@ -869,6 +869,7 @@ describe("a change goes at most once", () => {
     const [key] = [...pc.disk.keys()];
     first.sent[0]!.answer.reject(new Error("lost"));
     await vi.waitFor(() => expect(first.queue.attention()).toHaveLength(1));
+    await pc.letGoOfListChanges({ keys: [key!] });
     await pc.save({ put: [], remove: [key!] });
     first.checkChanges.mockResolvedValueOnce({ serverOnline: true, otherEpoch: [], gone: [key!] });
     first.queue.retry(id);

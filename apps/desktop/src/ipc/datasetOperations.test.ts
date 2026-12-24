@@ -32,7 +32,9 @@ function fixture() {
     gone: [],
   }));
   const saveOfflineCollectionWrites = vi.fn(async () => ({ notKept: [], gone: [] }));
+  const letGoOfListChanges = vi.fn(() => undefined);
   registerOperations(boundary, datasetOperations, {
+    letGoOfListChanges,
     dataset: handler,
     keepCollectionsHere: keep,
     readOfflineCollectionWrites,
@@ -42,7 +44,9 @@ function fixture() {
     listeners.get(datasetOperations.dataset.channel)!(event, payload);
   const keepHere = (event: { sender: string }, payload: unknown) =>
     listeners.get(datasetOperations.keepCollectionsHere.channel)!(event, payload);
-  return { handler, keep, boundary, invoke, keepHere };
+  const letGo = (event: { sender: string }, payload: unknown) =>
+    listeners.get(datasetOperations.letGoOfListChanges.channel)!(event, payload);
+  return { handler, keep, boundary, invoke, keepHere, letGo, letGoOfListChanges };
 }
 
 it("refuses an untrusted sender before parsing or calling the dataset handler", async () => {
@@ -71,4 +75,17 @@ it("keeps a workspace's Collections here only inside the sender's open workspace
     expect.any(Function),
   );
   expect(f.keep).not.toHaveBeenCalled();
+});
+
+it("hears which list changes a window is done with from any of dohc's own windows, and answers nothing", async () => {
+  const f = fixture(),
+    keys = [crypto.randomUUID()];
+  await expect(f.letGo({ sender: "untrusted" }, { keys })).rejects.toThrow("Untrusted IPC sender.");
+  const many = Array.from({ length: 5001 }, () => keys[0]!);
+  for (const payload of [{ keys: [] }, { keys: ["x"] }, { keys: many }, { keys, extra: 1 }])
+    await expect(f.letGo({ sender: "window" }, payload)).rejects.toThrow();
+  expect(f.letGoOfListChanges).not.toHaveBeenCalled();
+  expect(await f.letGo({ sender: "window" }, { keys })).toBeUndefined();
+  expect(f.letGoOfListChanges).toHaveBeenCalledOnce();
+  expect(f.boundary.withActiveWorkspace).not.toHaveBeenCalled();
 });

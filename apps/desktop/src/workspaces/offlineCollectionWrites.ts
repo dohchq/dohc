@@ -3,7 +3,9 @@ import { randomUUID } from "node:crypto";
 import { readdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
+import { AppBackendRuntimeError } from "@dohc/app-backend-runtime";
 import { atomicReplaceFile, renameWithRetry } from "../atomicReplaceFile";
+import { tooManyLetGo } from "../ipc/changeAccount";
 import {
   KeptOfflineWriteSchema,
   MAX_OFFLINE_WRITES_BYTES,
@@ -164,20 +166,28 @@ const bytesOf = (value: unknown) => Buffer.byteLength(JSON.stringify(value), "ut
 
 // What main has heard of each change since dohc started, whichever window said it and however often its copy
 // opened. It holds with a disk that hangs, and before the copy opens.
+/** The most settled or discarded changes main remembers, at about 100 bytes each. A change a second takes 11 days to get there. */
+export const MAX_LET_GO = 1_000_000;
 /** The changes a window settled or discarded. */
 const removed = new Set<string>();
-export const wasLetGo = (key: string): boolean => removed.has(key);
+/** Throws once main remembers too many to say, so it never sends one it had to forget. */
+export function wasLetGo(key: string): boolean {
+  if (removed.has(key)) return true;
+  if (removed.size < MAX_LET_GO) return false;
+  throw new AppBackendRuntimeError(tooManyLetGo(removed.size, MAX_LET_GO));
+}
+/** Nothing sends or saves these again from this computer, whichever window has them. */
+export function letGoOf(keys: readonly string[]): void {
+  for (const key of keys) if (!wasLetGo(key)) removed.add(key);
+}
 /** The epoch of each change when main first heard of it. The file's own wins, as it came first. */
 const epochs = new Map<string, string | null>();
 let arrivals = 0;
 /** The file work under way in each folder. A copy that reopens waits for what the closed one left. */
 const working = new Map<string, Promise<unknown>>();
 
-/** Call as a window's change arrives, before anything waits: a removal wins over every save of the same change, and a later save over an earlier one, however long each takes to reach the disk. */
-export function listChangeArrived(change: OfflineCollectionWritesChange): number {
-  for (const key of change.remove) removed.add(key);
-  return ++arrivals;
-}
+/** Call as a window's request arrives, before anything waits: a later save wins over an earlier one, however long each takes to reach the disk. */
+export const listChangeArrived = (): number => ++arrivals;
 
 /**
  * Owner-bound durable store for the list changes a server has not confirmed,
@@ -306,13 +316,15 @@ export function createOfflineCollectionWriteStore(options: {
         limit = before ? MAX_OFFLINE_WRITES_FILE_BYTES : MAX_OFFLINE_WRITES_BYTES;
       const total = bytes + size - (before ? bytesOf(before) + 1 : 0);
       const reason =
-        removeOnly && JSON.stringify(before) !== JSON.stringify(entry)
-          ? "Sign in to your server before adding Collection changes."
-          : !before && kept.size >= MAX_OFFLINE_WRITES_PER_TABLE
-            ? `dohc keeps at most ${MAX_OFFLINE_WRITES_PER_TABLE} unsaved changes per table on this computer, and it already has ${kept.size}.`
-            : total > limit
-              ? `dohc keeps at most ${limit} bytes of unsaved changes per Collection on this computer, and this would make ${total} bytes.`
-              : null;
+        removed.size >= MAX_LET_GO
+          ? tooManyLetGo(removed.size, MAX_LET_GO).message
+          : removeOnly && JSON.stringify(before) !== JSON.stringify(entry)
+            ? "Sign in to your server before adding Collection changes."
+            : !before && kept.size >= MAX_OFFLINE_WRITES_PER_TABLE
+              ? `dohc keeps at most ${MAX_OFFLINE_WRITES_PER_TABLE} unsaved changes per table on this computer, and it already has ${kept.size}.`
+              : total > limit
+                ? `dohc keeps at most ${limit} bytes of unsaved changes per Collection on this computer, and this would make ${total} bytes.`
+                : null;
       if (reason !== null) {
         saved.notKept.push({ key: next.key, reason });
         continue;
@@ -363,7 +375,7 @@ export function createOfflineCollectionWriteStore(options: {
       change: OfflineCollectionWritesChange,
       {
         removeOnly = false,
-        arrival = listChangeArrived(change),
+        arrival = listChangeArrived(),
       }: { removeOnly?: boolean; arrival?: number } = {},
     ): Promise<OfflineCollectionWritesSaved> {
       const epoch = options.hostEpoch();

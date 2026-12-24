@@ -117,11 +117,17 @@ export const KeptOfflineWriteSchema = OrderedWriteSchema.extend({
 
 export type KeptOfflineWrite = z.infer<typeof KeptOfflineWriteSchema>;
 
+/** The most changes a window asks main to forget, or says it is done with, at once. */
+export const MAX_LET_GO_AT_ONCE = 5000;
+export const LetGoOfListChanges = z
+  .object({ keys: z.array(z.string().uuid()).min(1).max(MAX_LET_GO_AT_ONCE) })
+  .strict();
+
 /** What changed since the window last told main. */
 export const OfflineCollectionWritesDelta = z
   .object({
     put: z.array(PersistedOfflineWriteSchema).max(MAX_OFFLINE_WRITES_PER_TABLE),
-    remove: z.array(z.string().uuid()).max(5000),
+    remove: z.array(z.string().uuid()).max(MAX_LET_GO_AT_ONCE),
   })
   .strict();
 

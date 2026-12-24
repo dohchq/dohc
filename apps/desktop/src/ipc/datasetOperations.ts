@@ -6,6 +6,7 @@ import {
 } from "@dohc/cli/dataset";
 import { WorkspaceIdPayload } from "./bridgeContract";
 import {
+  LetGoOfListChanges,
   OfflineCollectionWritesDelta,
   OfflineCollectionWritesReadResult,
   OfflineCollectionWritesSaveResult,
@@ -70,5 +71,14 @@ export const datasetOperations = {
     guard: "active-workspace",
     scope: "workspace",
     inactiveMessage: "Open this workspace to save queued Collection changes.",
+  },
+  // Only stops main from sending these from this computer. It needs no account or open workspace, removes
+  // nothing, and answers nothing. An app's page is no trusted sender and has no bridge.
+  letGoOfListChanges: {
+    capabilityId: "dataset.offline.writes.settle",
+    channel: "desktop:let-go-of-list-changes",
+    payload: LetGoOfListChanges,
+    guard: "trusted-sender",
+    scope: "device",
   },
 } as const satisfies OperationTable;

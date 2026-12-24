@@ -247,6 +247,7 @@ import {
 } from "./workspaces/ownerDatasetCopyRegistry";
 import {
   createUnpersistedOfflineWritesTracker,
+  letGoOf,
   listChangeArrived,
 } from "./workspaces/offlineCollectionWrites";
 import {
@@ -12898,6 +12899,7 @@ function registerIpcHandlers(): AgentDoors {
         ...(copyToken && opened.ownerKey ? { copyToken, copyOf: opened.ownerKey } : {}),
       };
     },
+    letGoOfListChanges: ({ keys }) => letGoOf(keys),
     saveOfflineCollectionWrites: async (
       { datasetId, tableId, account, copyToken, change },
       { event, operation },
@@ -12910,13 +12912,13 @@ function registerIpcHandlers(): AgentDoors {
         removes: change.put.length === 0,
         owner: owner && datasetCopyOwnerKey(owner),
       };
-      // Before this counts a change or marks a removal, and again once the copy is open.
+      // Before this counts a change, and again once the copy is open.
       const assertTheirs = () => {
         if (!windowAccount.takesSave(save, signedInAccount()))
           throw new Error("These changes were made in another account.");
       };
       assertTheirs();
-      const arrival = listChangeArrived(change);
+      const arrival = listChangeArrived();
       const senderId = event.sender.id;
       // Counted before anything can wait, so an account switch never misses a change dohc has heard of.
       if (owner) {

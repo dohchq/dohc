@@ -24,6 +24,7 @@ import {
   queues,
   renewTableFiles,
   resetTableFilesForTests,
+  settle,
   settledKeys,
   tableFile,
   tableFiles,
@@ -914,7 +915,7 @@ export class WriteQueue {
   private remove(write: QueuedWrite): void {
     const at = this.writes.indexOf(write);
     if (at >= 0) this.writes.splice(at, 1);
-    settledKeys.add(write.key);
+    settle(write.key);
     this.retire(write.id);
     this.reports()?.onSettled?.(this.identity(write));
   }
@@ -1221,7 +1222,7 @@ export class WriteQueue {
       reason,
       settling,
       ...(safe ? { safe: true as const } : {}),
-      // Another window could still send one that main can't be told of, as it takes requests only for the open workspace.
+      // The file takes requests only for the open workspace, so one let go of elsewhere would come back after a restart.
       ...(discardable && (!rules?.saveChanges || collectionChangesAdmitted(rules.workspaceId))
         ? { discard: () => this.letGo(id) }
         : {}),
@@ -1332,8 +1333,7 @@ export class WriteQueue {
     if (this.kept.size === 0) return;
     const cells = [...this.held.values()].flatMap((fields) => [...fields.values()]),
       here = new Set([...cells, ...this.records, ...this.deletions].map(({ key }) => key));
-    for (const key of this.kept.keys())
-      if (!here.has(key) && this.kept.delete(key)) settledKeys.add(key);
+    for (const key of this.kept.keys()) if (!here.has(key) && this.kept.delete(key)) settle(key);
   }
   /** The ones to save now. */
   toSave(): Map<string, PersistedOfflineWrite> {
@@ -1872,7 +1872,7 @@ export class WriteQueue {
     const rules = this.rules!;
     const at = this.writes.indexOf(write);
     if (at >= 0) this.writes.splice(at, 1);
-    settledKeys.add(write.key);
+    settle(write.key);
     this.outcome();
     if (write.record) {
       const version = receiptVersion(write, receipt);
@@ -2204,7 +2204,7 @@ export class WriteQueue {
       doubted = !ranNothing && write.doubted === true;
     const at = this.writes.indexOf(write);
     if (at >= 0) this.writes.splice(at, 1);
-    if (!entry) settledKeys.add(write.key);
+    if (!entry) settle(write.key);
     this.retire(write.id);
     // Its Try again in Notices has nothing left to send.
     this.reports()?.onSettled?.(this.identity(write));
@@ -2216,7 +2216,7 @@ export class WriteQueue {
         ? maker.host?.dropped(write, reason, refused, listed)
         : [...this.pages].some((page) => page.host?.dropped(write, reason, refused, listed))
     )
-      return void settledKeys.add(write.key);
+      return settle(write.key);
     if (entry) this.kept.set(write.key, entry);
     if (write.kind === "delete") {
       // A deletion leaves no value behind, so one that did not happen stays for the person: one never sent, or one the host did not run.

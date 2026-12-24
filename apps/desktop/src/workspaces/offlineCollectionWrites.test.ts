@@ -127,6 +127,7 @@ describe("the list changes kept on this computer", () => {
   it("don't come back once another window discarded them", async () => {
     const store = open();
     await store.save("t", put(write(1)));
+    main.letGoOf([keyOf(1)]);
     await store.save("t", remove(1));
     expect(await store.save("t", put(sent(1)))).toEqual({
       notKept: [],
@@ -137,8 +138,9 @@ describe("the list changes kept on this computer", () => {
 
   it("don't come back when a save that arrived before the removal ends after it", async () => {
     const early = put(write(1)),
-      arrival = main.listChangeArrived(early);
+      arrival = main.listChangeArrived();
     const store = open();
+    main.letGoOf([keyOf(1)]);
     await store.save("t", remove(1));
     expect(await store.save("t", early, { arrival })).toEqual({ notKept: [], gone: [keyOf(1)] });
     expect(await ids()).toEqual([]);
@@ -146,21 +148,39 @@ describe("the list changes kept on this computer", () => {
 
   it("keep the later state when an earlier save ends last", async () => {
     const early = put(write(1)),
-      arrival = main.listChangeArrived(early);
+      arrival = main.listChangeArrived();
     const store = open();
     await store.save("t", put(sent(1)));
     await store.save("t", early, { arrival });
     expect(await open().read("t", signal)).toMatchObject([{ uncertain: true }]);
   });
 
-  it("say which are gone without the disk, once a window asked to forget them", async () => {
+  it("say which are gone without the disk, once a window let go of them", async () => {
     const store = open({
       authorize: () => {
         throw new Error("disk hangs");
       },
     });
-    await expect(store.save("t", remove(1))).rejects.toThrow("disk hangs");
+    main.letGoOf([keyOf(1)]);
     expect(store.check([keyOf(1)], "epoch-a")).toEqual({ gone: [keyOf(1)], otherEpoch: [] });
+  });
+
+  it("are neither sent nor kept once main remembers too many to know one it let go of", async () => {
+    const store = open();
+    await store.save("t", put(write(1), write(2)));
+    const known = Array.from({ length: main.MAX_LET_GO }, (_, at) => `${at}`);
+    main.letGoOf(known.slice(1));
+    expect(main.wasLetGo(keyOf(1))).toBe(false);
+    main.letGoOf(["0"]);
+    const full = `at most ${main.MAX_LET_GO} finished list changes until it closes, and it has ${main.MAX_LET_GO}`;
+    expect(() => main.letGoOf([keyOf(1)])).toThrow(full);
+    expect(() => main.wasLetGo(keyOf(1))).toThrow(full);
+    main.letGoOf(["0"]);
+    expect(main.wasLetGo("0")).toBe(true);
+    const { notKept, gone } = await store.save("t", put(sent(1)));
+    expect([notKept[0]!.reason, gone]).toEqual([expect.stringContaining(full), []]);
+    await store.save("t", remove(1));
+    expect(await ids()).toEqual([2]);
   });
 
   it("are written again whole when the file is damaged while dohc runs", async () => {
@@ -258,7 +278,7 @@ describe("the limits", () => {
         if (broken) throw new Error("disk full");
       },
     });
-    const [first, second, third] = [1, 2, 3].map(() => main.listChangeArrived(put()));
+    const [first, second, third] = [1, 2, 3].map(() => main.listChangeArrived());
     await store.save("t", put(write(1, "second")), { arrival: second! });
     broken = true;
     await expect(store.save("t", put(write(1, "third")), { arrival: third! })).rejects.toThrow(

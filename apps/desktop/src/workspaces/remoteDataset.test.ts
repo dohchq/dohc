@@ -9,7 +9,7 @@ import {
   resolveRemoteDatasetRevision,
   routeEachDataset,
 } from "./remoteDataset";
-import { listChangeArrived } from "./offlineCollectionWrites";
+import { letGoOf } from "./offlineCollectionWrites";
 import type { OwnerDatasetData } from "./remoteDataset";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -160,7 +160,7 @@ describe("remote Collection authority", () => {
     const f = fixture(),
       discarded = { ...invocation, idempotencyKey: crypto.randomUUID() };
     const home = routeEachDataset(async () => {
-      listChangeArrived({ put: [], remove: [discarded.idempotencyKey] });
+      letGoOf([discarded.idempotencyKey]);
       return f.data;
     }, f.data.list);
     await expect(home.invoke(discarded)).rejects.toMatchObject({ refusal: { code: "let_go" } });

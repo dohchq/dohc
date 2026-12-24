@@ -1,9 +1,11 @@
 import {
+  MAX_LET_GO_AT_ONCE,
   MAX_OFFLINE_WRITES_PER_TABLE,
   type OfflineCollectionWritesSaved,
   type PersistedOfflineWrite,
 } from "../ipc/offlineCollectionWritesContract";
 import { accountReports } from "./accountNotices";
+import { bridge } from "./bridge";
 import { collectionChangeShell } from "./collectionChangeShells";
 import { accountIsOpen, listAccount } from "./listAccount";
 import type {
@@ -15,7 +17,6 @@ import type {
 
 /** How long a change waits for its save before it goes without it. */
 export const SAVE_WAIT_MS = 2000;
-const MAX_REMOVALS = 5000;
 
 /** The queue of each table with a page open or changes to keep, for each account that has any. */
 export const queues = new Set<WriteQueue>();
@@ -24,6 +25,16 @@ export const queues = new Set<WriteQueue>();
  * and a read of the file from before that never brings one back.
  */
 export const settledKeys = new Set<string>();
+/** The ones main didn't take. They go again with the next. */
+let untold: string[] = [];
+/** Main hears of one at once, apart from the file and whatever else is wrong, so that no window sends it. */
+export function settle(key: string): void {
+  if (settledKeys.has(key)) return;
+  settledKeys.add(key);
+  const keys = [key, ...untold.splice(0, MAX_LET_GO_AT_ONCE - 1)];
+  const tell = async () => bridge().letGoOfListChanges({ keys });
+  tell().catch(() => untold.push(...keys));
+}
 
 /** One request about a change. `json`: what it saves, or null when it removes the change. */
 type Request = { json: string | null; call: number; slow: boolean; ready: Promise<void> };
@@ -148,7 +159,7 @@ export class TableFile {
     if (!this.shows || !this.current) return null;
     const keeping = this.desks().filter((queue) => queue.rules?.saveChanges),
       desks = keeping.filter((queue) => !queue.waitsForAccount),
-      // Letting go needs no session, and main says whose it is. Another window may send the change until main hears of it.
+      // Letting go needs no session, and main says whose it is. Until the file has, a restart brings the change back.
       save = (desks[0]?.rules ?? this.rules)?.saveChanges;
     return save ? { save, desks } : null;
   }
@@ -183,12 +194,10 @@ export class TableFile {
         if (due && json !== note?.unfit) put.push(entry);
       }
       const remove = this.owed().flatMap(({ key, out }) => (out?.json === null ? [] : key));
-      for (let at = 0; at === 0 || at < put.length; at += MAX_OFFLINE_WRITES_PER_TABLE)
-        this.ask(
-          asker.save,
-          put.slice(at, at + MAX_OFFLINE_WRITES_PER_TABLE),
-          at === 0 ? remove.slice(0, MAX_REMOVALS) : [],
-        );
+      // Main refuses a request whole, so what it should let go of never shares one with a save.
+      this.ask(asker.save, [], remove.slice(0, MAX_LET_GO_AT_ONCE));
+      for (let at = 0; at < put.length; at += MAX_OFFLINE_WRITES_PER_TABLE)
+        this.ask(asker.save, put.slice(at, at + MAX_OFFLINE_WRITES_PER_TABLE), []);
     }
     this.report(cause);
   }
@@ -491,6 +500,7 @@ export function tellTableChanges(): void {
 export function resetTableFilesForTests(): void {
   queues.clear();
   settledKeys.clear();
+  untold = [];
   files.clear();
   address = null;
 }
