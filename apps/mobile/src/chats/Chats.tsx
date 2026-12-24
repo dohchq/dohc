@@ -1,3 +1,4 @@
+import { agentStateWords } from "@dohc/interface-words/notices";
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import { LegendList } from "@legendapp/list/react-native";
 import { haptics } from "../haptics";
@@ -11,8 +12,10 @@ import {
   type NativeSyntheticEvent,
 } from "react-native";
 import { useAccount, useSignIn } from "../account/AccountProvider";
+import { useAgentStates } from "../agents/useAgentStates";
 import { unsentChats } from "../conversation/outboxMessages";
 import { useOutboxState } from "../conversation/useOutbox";
+import { useVisible } from "../conversation/useVisible";
 import { ActionPill } from "../notices/ActionPill";
 import { OfflineBand } from "../notices/OfflineBand";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -170,14 +173,24 @@ export function ServerChats() {
           .join("\n")
       : "";
   const keepRow = useKeptRows();
+  const agentsIn = useAgentStates(useVisible());
   const sections = useMemo(() => {
     if (!current) return [];
     const marked = new Set(unsent ? unsent.split("\n") : []);
-    const row = (group: ChatGroup) =>
-      keepRow({
+    const row = (group: ChatGroup) => {
+      const agents = agentsIn(group.threadIds);
+      return keepRow({
         ...chatRow(group),
         ...(marked.has(group.id) && { unsent: true }),
+        ...(agents && {
+          agentKind: agents.kind,
+          agentText:
+            group.kind === "agent" && agents.kind === "working"
+              ? agentStateWords.workingHere
+              : agents.text,
+        }),
       });
+    };
     const workspaceSections = groups
       ? SECTIONS.map((section) => ({
           ...section,
@@ -185,7 +198,7 @@ export function ServerChats() {
         })).filter((section) => section.rows.length > 0)
       : null;
     return workspaceSections;
-  }, [current, groups, unsent, keepRow]);
+  }, [current, groups, unsent, keepRow, agentsIn]);
   const otherSections = useMemo(
     () =>
       !current || choosingWorkspace || workspaces.status !== "ready" || !signIn.isCurrent()

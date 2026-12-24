@@ -47,6 +47,7 @@ import { useFailureReport, useKeptContentProblem } from "../workspace/useView";
 import { useCanvasSession } from "./CanvasSession";
 import { shownCards, type DrawnCanvas } from "./connected";
 import { canvasRows, gap, selectedCanvas } from "./overview";
+import { useRoomAgents } from "./room/useRoomAgents";
 import { useCanvasSources } from "./sources/useCanvasSources";
 import { useChatsUnread } from "./useChatsUnread";
 import { AddWidget } from "./AddWidget";
@@ -425,6 +426,7 @@ function Overview() {
       </Pressable>
     ) : null;
   const room = { kind: taps.waiting === "room" ? "loading" : "room" } as const;
+  const roomAgents = useRoomAgents(canvas, workspaceId, instance, visible);
   const library = (
     <ScrollView contentContainerStyle={styles.list}>
       {sheet === "library" ? captureRow : null}
@@ -550,6 +552,7 @@ function Overview() {
                     <Widget
                       source={isRoom ? room : sources.source(card.id)}
                       sticky={card.sticky}
+                      agents={isRoom ? roomAgents : null}
                       onPress={() => (isRoom ? taps.tap("room") : open(card.id))}
                     />
                   </View>

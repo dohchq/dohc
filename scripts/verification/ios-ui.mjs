@@ -19,6 +19,7 @@ export const IOS_UI_CLASSES = [
   "ConversationWakeTests",
   "NoticesAnswerTests",
   "NeedsYouTests",
+  "AgentStatesTests",
   "NoticesActionsTests",
   "NoticesAccessibilityTests",
   "NoticesScrollTests",

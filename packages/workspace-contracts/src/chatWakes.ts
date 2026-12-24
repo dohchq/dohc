@@ -264,6 +264,8 @@ const PhoneAgentRun = z.strictObject({
   leaseMs: z.number().int().min(1).max(AGENT_RUN_LEASE_MS),
 });
 
+export type PhoneAgentRun = z.infer<typeof PhoneAgentRun>;
+
 /**
  * Every run the relay knows of in the workspace that the phone may see. An absent run isn't proof that an agent is idle:
  * dohc can't see agents it didn't start, an older desktop reports none, and a paused workspace keeps its runs on the

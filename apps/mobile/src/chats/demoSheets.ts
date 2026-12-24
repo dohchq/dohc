@@ -1,7 +1,9 @@
+import { agentStateWords } from "@dohc/interface-words/notices";
 import { confirmWords } from "@dohc/interface-words/confirmations";
 import { useEffect, useRef } from "react";
 import { confirm } from "../confirm";
 import { demoMode, waitingToSend } from "../demo";
+import type { ChatRowData, ChatSection } from "./types";
 import { useForgetWorkspace, useWorkspaceMenu } from "./workspaceMenu";
 import { useWorkspaces } from "./Workspaces";
 
@@ -44,3 +46,21 @@ export function useDemoSheet() {
     return () => clearTimeout(timer);
   }, [forget, lisbon, menu]);
 }
+
+/** What each sample chat says of its agents in `agents-live`; the rest say nothing. */
+const agents: Readonly<Record<string, Pick<ChatRowData, "agentKind" | "agentText">>> = {
+  "g-food": { agentKind: "working", agentText: agentStateWords.working(["Scout"]) },
+  "g-general": { agentKind: "ended", agentText: agentStateWords.replied },
+  "g-announcements": { agentKind: "ended", agentText: agentStateWords.unfinished },
+  "a-nova": { agentKind: "needs-you", agentText: agentStateWords.needsYou },
+  "a-scout": { agentKind: "working", agentText: agentStateWords.workingHere },
+};
+
+/** The sample's chats, with their agents' states in `agents-live`. */
+export const demoSections = (sections: readonly ChatSection[]): readonly ChatSection[] =>
+  demoMode === "agents-live"
+    ? sections.map((section) => ({
+        ...section,
+        rows: section.rows.map((row) => ({ ...row, ...agents[row.id] })),
+      }))
+    : sections;

@@ -11,6 +11,8 @@ import {
   PenTool,
   Table2,
 } from "../icons";
+import { AgentStateLabel } from "../agents/AgentStateLabel";
+import type { AgentState } from "../agents/agentState";
 import { useTheme } from "../theme";
 import { pressOpacity, ripple, TOUCH } from "../touch";
 import type { useCanvasSources } from "./sources/useCanvasSources";
@@ -67,11 +69,14 @@ export function Widget({
   source,
   sticky,
   compact,
+  agents,
   onPress,
 }: {
   source: Source;
   sticky?: boolean;
   compact?: boolean;
+  /** What the agents in a Room are doing, where other cards name their kind. */
+  agents?: AgentState | null;
   onPress(): void;
 }) {
   const theme = useTheme();
@@ -95,7 +100,7 @@ export function Widget({
     <SpringPressable
       give={compact ? 0 : WIDE_GIVE}
       accessibilityRole="button"
-      accessibilityLabel={caption ? name + ", " + caption : name}
+      accessibilityLabel={[name, caption, agents?.text].filter(Boolean).join(", ")}
       accessibilityHint={kind === "unavailable" ? canvasWords.retryWidget : (type ?? undefined)}
       disabled={disabled}
       accessibilityState={{ busy: kind === "loading", disabled }}
@@ -119,6 +124,7 @@ export function Widget({
         {!compact && type ? (
           <Text style={[styles.kind, { color: theme.muted }]}>{type}</Text>
         ) : null}
+        {agents ? <AgentStateLabel kind={agents.kind} text={agents.text} /> : null}
       </View>
       <View style={{ flexShrink: 1 }}>
         <Text style={[styles.name, { color: kind === "unavailable" ? theme.muted : theme.ink }]}>
