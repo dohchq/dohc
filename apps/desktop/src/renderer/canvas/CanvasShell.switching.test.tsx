@@ -71,7 +71,7 @@ async function openHome({ missing = false } = {}) {
   );
   const calls: string[] = [];
   const lookups: string[][] = [];
-  const lookup: { answer?: Promise<void> } = {};
+  const lookup: { answer?: Promise<void>; unreadable?: string } = {};
   const listeners = new Set<(event: WorkspaceActivityEvent) => void>();
   const named: Record<string, unknown> = {
     platform: "win32",
@@ -108,6 +108,11 @@ async function openHome({ missing = false } = {}) {
         return { reference, kind: open && "file", label: "", open };
       });
       await lookup.answer;
+      const broken = links.find(
+        (l) => lookup.unreadable && l.reference === link(lookup.unreadable),
+      );
+      if (broken && links.length === 1) throw new Error("unreadable");
+      if (broken) Object.assign(broken, { kind: null, open: null });
       return { links };
     },
     listLargeFiles: async () => ({ paths: [] }),
@@ -165,6 +170,10 @@ async function openHome({ missing = false } = {}) {
     ready: async () => {
       release();
       await pass(0);
+    },
+    /** Fails the read of one widget, while the others on its canvas answer. */
+    breakOne: (name: string) => {
+      lookup.unreadable = name;
     },
     fail: () => {
       lookup.answer = Promise.reject(new Error("restarting"));
@@ -299,6 +308,19 @@ it("never opens a second canvas with a file hidden while the first one waits", a
   home.change(null, { paths: [".dohc/visibility.toml"], pathSetChanged: false });
   home.open("Copy");
   expect(home.headings()).toEqual(["Opening…"]);
+});
+
+it("never opens a second canvas with a file hidden after its own read failed on the first", async () => {
+  const home = await openHome();
+  await home.ready();
+  home.breakOne("Shop");
+  home.open("Shop");
+  expect(home.headings()[0]).toBe("Shop.txt");
+  await home.pass(100);
+  home.hold();
+  home.change(null, { paths: [".dohc/visibility.toml"], pathSetChanged: false });
+  home.open("Copy");
+  expect(home.headings()).not.toContain("Shop.txt");
 });
 
 it("never opens a canvas with an answer from before a file moved", async () => {

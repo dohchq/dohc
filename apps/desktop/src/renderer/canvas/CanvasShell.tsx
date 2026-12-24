@@ -1223,7 +1223,10 @@ function Desk({
     load: async () => {
       statusChanged.current = false;
       const asOf = fileActivity.current;
-      return { asOf, ...(await resolveCardsReporting(workspaceId, references, sources.current)) };
+      // A failed read keeps what an earlier answer found, never what is only shown from `known`.
+      const kept = new Map(sources.current);
+      for (const reference of seeded.current) kept.delete(reference);
+      return { asOf, ...(await resolveCardsReporting(workspaceId, references, kept)) };
     },
   });
   const opening = useSourcesOpening(references.join(","), lookup);
@@ -1241,8 +1244,7 @@ function Desk({
     if (!lookup.value) return;
     const { asOf, sources: found, unread } = lookup.value;
     sources.current = new Map(found);
-    for (const reference of seeded.current)
-      if (!unread.has(reference)) seeded.current.delete(reference);
+    seeded.current.clear();
     remember(
       asOf,
       references.filter((reference) => !unread.has(reference)),
