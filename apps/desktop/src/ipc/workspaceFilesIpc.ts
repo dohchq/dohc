@@ -3,10 +3,12 @@ import { CHANNELS } from "./channels";
 import { peekVersionMismatchError } from "./errorWords";
 import { ListWorkspaceHeadingsPayload, ListWorkspaceHeadingsResult } from "./bridgeContract";
 import { extractWorkspaceHeadings, workspaceHeadingRecords } from "../workspaces/workspaceHeadings";
+import { createFileTokens } from "../workspaces/fileTokens";
 import { documentPreviews } from "../workspaces/documentPreviews";
 import { canvasSizeSkip, staysHere } from "../workspaces/largeFiles";
 import { basename, isAbsolute } from "node:path";
 import { validateUserReadPath } from "@dohc/workspace-core";
+import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
 import { prepareVisibilityPolicy } from "@dohc/security-contract/visibility-policy";
 import { classifyEngineFilePathForRead } from "@dohc/security-contract/engine-path-floor";
 import type { OperationHandlers } from "./operationTable";
@@ -173,6 +175,7 @@ export function createWorkspaceFilesIpc<
     importAsPerson = (_workspace, copy) => copy(),
   } = dependencies;
   const previews = documentPreviews<Sender>();
+  const fileTokens = createFileTokens();
   // Native dialogs cannot be driven by Playwright, so every dialog-backed IPC
   // gets one seam of the same shape: a DOHC_TEST_* env var holding a JSON array
   // of absolute paths, honored only in an unpackaged test build. Shared so the
@@ -623,6 +626,17 @@ export function createWorkspaceFilesIpc<
         );
       }
       return ReadWorkspaceTextResult.parse(await read());
+    },
+
+    fileTokens: async (input, { operation }) => {
+      const { workspace } = operation;
+      const shared = (path: string) =>
+        shareViewIsPresent(workspace.shareView) || isSharedWithMePath(path)
+          ? dependencies.readOwnedWorkspaceAssetFor(workspace, path).then(({ bytes }) => bytes)
+          : null;
+      const tokens = await fileTokens(workspace.rootPath, input.paths, shared);
+      operation.assertCurrent();
+      return { tokens };
     },
 
     readDocumentPreview: (input, { event, operation }) =>

@@ -55,6 +55,9 @@ import { SharedRoomPanel } from "./SharedRoomPanel";
 import { readError } from "../../ipc/errorWords";
 import { RetryRow } from "../ui/controls";
 import { bridge } from "../bridge";
+import { keepSeenCanvases, seenShare, useSeenCanvas, useStandIns } from "./seen";
+import { useSeenStart } from "./CanvasBrowser";
+import { SeenFolder } from "./seenFile";
 import type { Camera, Placement, Report, Source } from "./types";
 import { CanvasHistory } from "./CanvasHistory";
 import { useSharedMoves } from "./useSharedMoves";
@@ -66,6 +69,8 @@ type Props = {
   canvasId: string;
   files: readonly WorkspaceFileEntry[];
   folders: readonly string[];
+  // Who the share is for. Null while it shows a saved version, which says nothing about changes.
+  viewer: string | undefined | null;
   // Moves when a pull or a version change may have changed what the canvas shows.
   revision: number;
   // Moves on every manual Refresh, sign-in and changed level, and soon after files change: the Room
@@ -115,11 +120,17 @@ const LATER: Record<"room" | "browser", string> = {
 // A received canvas. It reads the layout and looks up the widgets' sources in the
 // share's copy, and writes to neither. A person with Edit moves and resizes the
 // widgets open to them by asking the server, which changes the owner's layout.
+/** A web page in a received canvas shows only its address. */
+function SharedAddress({ source }: { source: { url: string; profile: string } }) {
+  useSeenStart(source);
+  return <p className="wrap-anywhere select-text">{source.url}</p>;
+}
+
 export function SharedCanvas(props: Props) {
   const { workspaceId, canvasId, files, folders, revision, allowsFor, onOpenFile } = props;
   const { checks, listRevision, listSince, looked, signedIn, listGrants, roomChecks } = props;
   const { refreshCauses, accessEnded, report, notice, changeReports } = props;
-  const { canArrange, pull } = props;
+  const { canArrange, pull, viewer } = props;
   const { collectionFolders, renderCollection } = props;
   const collectionAt = useCallback(
     (path: string) => {
@@ -215,6 +226,15 @@ export function SharedCanvas(props: Props) {
   useLayoutEffect(() => {
     onScreen.current = placements;
   }, [placements]);
+  const seenIn = viewer === null ? null : seenShare(workspaceId, viewer);
+  const seen = useSeenCanvas(workspaceId, seenIn, canvasId);
+  useStandIns(workspaceId, seenIn);
+  useEffect(() => {
+    keepSeenCanvases(workspaceId, new Set([canvasId]));
+  }, [workspaceId, canvasId]);
+  useEffect(() => {
+    if (value) seen.keep(new Set(value.layout.cards.map((card) => card.id)));
+  }, [seen, value]);
   const [available, setAvailable] = useState(new Map<string, string>());
   const mark = useCallback((id: string, reference: string | null) => {
     setAvailable((previous) => {
@@ -420,7 +440,18 @@ export function SharedCanvas(props: Props) {
           );
       }
       const collection = source?.kind === "file" ? collectionAt(source.path) : null;
-      if (collection !== null) return <div className="cv-file">{renderCollection(collection)}</div>;
+      if (source?.kind === "file" && collection !== null)
+        return (
+          <div className="cv-file">
+            <SeenFolder
+              workspaceId={workspaceId}
+              schemaPath={source.path}
+              files={files}
+              revision={refreshCauses}
+            />
+            {renderCollection(collection)}
+          </div>
+        );
       return source?.kind === "file" ? (
         <div className="cv-file">
           <CanvasFile
@@ -439,7 +470,7 @@ export function SharedCanvas(props: Props) {
               ? LATER[source.kind]
               : "This item isn't part of this share."}
           </p>
-          {source?.kind === "browser" && <p className="wrap-anywhere select-text">{source.url}</p>}
+          {source?.kind === "browser" && <SharedAddress source={source} />}
         </div>
       );
     },
@@ -544,6 +575,7 @@ export function SharedCanvas(props: Props) {
           ref={stage}
           background={background}
           placements={placements}
+          seen={seen}
           camera={camera.current}
           zoomLabel={zoomLabel}
           activeId={active}

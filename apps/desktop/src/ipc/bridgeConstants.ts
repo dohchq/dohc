@@ -4,6 +4,8 @@ import type { EngineStoreRefusal } from "@dohc/workspace-engine-client";
 // demo without loading the Zod IPC schemas in bridgeContract.ts.
 
 export const WRITE_ASSET_MAX_BYTES = 20 * 1024 * 1024;
+// The most files one check may name.
+export const MAX_FILE_TOKENS = 256;
 export const ISLAND_APP_ROOT = "workshop-island";
 export const ENGINE_STORE_BACKUP_DIR = ".dohc/engine/pre-v2-backup";
 export const ENGINE_STORE_UPDATE_NEXT_STEP = "Update dohc to continue. Your files are unchanged.";

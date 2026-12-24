@@ -110,6 +110,7 @@ import {
   LazyRelayShareDialog,
   LazyStopAndRestoreDialog,
 } from "./lazyModals";
+import { leaveSeenNotes } from "./seenFile";
 import { useStopAndRestore } from "./useStopAndRestoreState";
 import type { Report } from "./types";
 
@@ -176,6 +177,8 @@ export interface CanvasRuntimeHandle {
   syncStatus: SyncStatusResult | null;
   mountContentEpoch: number;
   versionEpoch: number;
+  /** Whether the open version, or what it holds, is being changed. */
+  versionChanging: boolean;
   /** The version open instead of Main, or null. `switching` while any version change is under way. */
   openVersion: (ActiveVersion & { switching: boolean; backToMain: () => void }) | null;
   workspaceStopped: boolean;
@@ -939,7 +942,10 @@ export function CanvasRuntimeHost(props: {
   );
 
   // Lineage gate + version rounds (CLI / MCP version switches).
+  const [versionChanges, setVersionChanges] = useState(0);
   const beginLineageOperation = useCallback(async () => {
+    setVersionChanges((n) => n + 1);
+    const ended = () => setVersionChanges((n) => n - 1);
     const release = await beginCollectionLineageOperation(workspaceId, async () => {
       // An open document's typing reaches main as Y.Doc updates, apart from
       // the drafts; both must land before the version changes under them.
@@ -947,17 +953,25 @@ export function CanvasRuntimeHost(props: {
         throw new Error("Open edits could not be saved before changing versions.");
       const refusal = await saveDraftsBeforeVersionChange(workspaceId);
       if (refusal !== null) throw new Error(refusal);
+    }).catch((error: unknown) => {
+      ended();
+      throw error;
     });
     let resume: () => void;
     try {
       resume = await closeHiddenEngineDocs(workspaceId);
+      await leaveSeenNotes(workspaceId);
     } catch (error) {
       release();
+      ended();
       throw error;
     }
+    let open = true;
     return () => {
       resume();
       release();
+      if (open) ended();
+      open = false;
     };
   }, [workspaceId]);
 
@@ -1411,6 +1425,7 @@ export function CanvasRuntimeHost(props: {
       syncStatus,
       mountContentEpoch: notices.shareMounts.mountContentEpoch,
       versionEpoch,
+      versionChanging: versionChanges > 0,
       openVersion,
       workspaceStopped,
       statusBar,
@@ -1459,6 +1474,7 @@ export function CanvasRuntimeHost(props: {
       accessContext,
       syncStatus,
       versionEpoch,
+      versionChanges,
       openVersion,
       workspaceStopped,
       statusBar,

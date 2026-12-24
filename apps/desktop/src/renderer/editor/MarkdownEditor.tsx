@@ -75,6 +75,7 @@ import {
 } from "./urlPaste";
 import { UrlPasteOffer } from "./UrlPasteOffer";
 import { bridge } from "../bridge";
+import { useSeenWidget } from "../canvas/seen";
 import { FindReplaceBar } from "./FindReplaceBar";
 import { findReplaceExtension, runFindCommand } from "./findReplace";
 import { onEditorMenuCommand } from "./editorMenuCommands";
@@ -1087,6 +1088,30 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
       if (!editor || editor.isDestroyed) return;
       editor.view.dispatch(editor.state.tr.setMeta(wikilinkPluginKey, true));
     }, [editor, knownFilesMap]);
+
+    // The links this note shows, for the mark its widget gets when one of them changes.
+    const seen = useSeenWidget();
+    useEffect(() => {
+      if (!seen || !editor || editor.isDestroyed || knownFilesMap.size === 0) return;
+      let last: string | undefined;
+      const report = () => {
+        const previews = wikilinkPluginKey.getState(editor.state)?.previews ?? [];
+        const now = previews.map((link) => [link.target, link.display, link.resolved].join("\n"));
+        // A document that is still loading is empty, so it says nothing of its links yet.
+        if ((last === undefined && editor.isEmpty) || now.join("\n\n") === last) return;
+        last = now.join("\n\n");
+        const links = previews.map(({ target, display, resolved }) => {
+          const file = knownFilesMap.get(target) ?? knownFilesMap.get(`${target}.md`);
+          const own = file !== undefined && file.path === path;
+          const looks = JSON.stringify([display, resolved]);
+          return [target, { looks, file: file?.path, own }] as const;
+        });
+        seen.links(new Map(links));
+      };
+      report();
+      editor.on("transaction", report);
+      return () => void editor.off("transaction", report);
+    }, [seen, editor, knownFilesMap, path]);
 
     useEffect(() => {
       setChromeReady(false);

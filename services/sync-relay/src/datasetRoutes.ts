@@ -24,6 +24,7 @@ import { parseDatasetAttemptRequest } from "@dohc/security-contract/dataset-atte
 import {
   APP_BACKEND_BULK_LIMITS,
   APP_BACKEND_PROFILE_HEADER,
+  APP_OPERATION_HEADER,
   APP_BACKEND_REQUEST_BYTES,
   AppBackendLimitError,
   DATASET_BATCH_REQUEST_BYTES,
@@ -375,14 +376,21 @@ export async function response(run: () => unknown, deadline?: AbortSignal): Prom
   }
 }
 
-function invocationResponse({
-  profile,
-  ...result
-}: Awaited<ReturnType<RelayDatasetHost["invoke"]>> & {
-  catchUp?: ReturnType<typeof journalAfter>;
-}): Response {
+function invocationResponse(
+  {
+    profile,
+    ...result
+  }: Awaited<ReturnType<RelayDatasetHost["invoke"]>> & {
+    catchUp?: ReturnType<typeof journalAfter>;
+  },
+  app: Record<string, string> = {},
+): Response {
   return Response.json(result, {
-    headers: profile === "bulk" ? { ...headers, [APP_BACKEND_PROFILE_HEADER]: profile } : headers,
+    headers: {
+      ...headers,
+      ...app,
+      ...(profile === "bulk" ? { [APP_BACKEND_PROFILE_HEADER]: profile } : {}),
+    },
   });
 }
 
@@ -1460,6 +1468,7 @@ export function createDatasetAppRoutes(
             ...(readOnly ? { pageRows, changes } : {}),
             signal,
           }),
+          { [APP_OPERATION_HEADER]: operation.readOnly ? "read" : "write" },
         );
       }, deadline);
     } finally {

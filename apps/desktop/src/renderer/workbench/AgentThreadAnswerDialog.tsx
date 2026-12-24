@@ -73,6 +73,8 @@ export function AgentThreadAnswerDialog(
     // False once no line carries this question, as when someone answered it in the tool.
     asked: boolean;
     onOpenInTool: () => void;
+    // An answer is on its way. What this returns is told whether it was taken.
+    onAnswering?: () => (answered: boolean) => void;
     onClose: () => void;
   },
 ) {
@@ -154,6 +156,8 @@ export function AgentThreadAnswerDialog(
     busyRef.current = true;
     setBusy(true);
     setFailure(null);
+    const done = props.onAnswering?.();
+    let answered = false;
     try {
       const { status } = props.canvasTarget
         ? await bridge().answerCanvasThreadQuestion({
@@ -168,6 +172,7 @@ export function AgentThreadAnswerDialog(
             requestId: box.requestId,
             answers,
           });
+      answered = status === "answered";
       if (!sends.isCurrent(token)) return;
       // The line changes when main next looks at the thread.
       if (status === "answered") return props.onClose();
@@ -175,6 +180,8 @@ export function AgentThreadAnswerDialog(
     } catch (cause) {
       if (!sends.isCurrent(token)) return;
       setFailure(withErrorWords("dohc could not send your answer.", cause));
+    } finally {
+      done?.(answered);
     }
     busyRef.current = false;
     setBusy(false);

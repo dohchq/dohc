@@ -26,6 +26,7 @@ import {
   type ChatMessageListHandle,
   type ChatReactionControls,
 } from "./chatMessages";
+import { useSeenWidget } from "../canvas/seen";
 import { RetryRow } from "../ui/controls";
 import { FailedRunLine, failedRunEnd, WaitingLine, type ChatWorking } from "./ChatThreadPanel";
 import { isWorkspaceGroup } from "@dohc/security-contract/chat-wire-ids";
@@ -277,6 +278,7 @@ export function ChatLane(props: {
   }, [liveRunId, messages, runs]);
 
   const pending = usePendingSends();
+  const widget = useSeenWidget();
   const conversation = `group:${channelId}`;
   const onLocalPost = room.onLocalPost;
   const send = useCallback(() => {
@@ -286,7 +288,7 @@ export function ChatLane(props: {
     const options = asked ? pollChoicesToSend(asked) : null;
     if (asked && !options) return;
     const references = extractChatFileReferences(body);
-    pending.send({
+    const id = pending.send({
       conversation,
       ...(threadId ? { threadId } : { start: { channelId, lane: "chat" } }),
       body,
@@ -297,11 +299,23 @@ export function ChatLane(props: {
         ? { to: "chat", thread: threadId, channel: channelId }
         : { to: "chat-channel", channel: channelId },
     });
+    widget?.mine(id);
     onLocalPost?.();
     text.set("");
     setPoll(null);
     listRef.current?.scrollToEnd();
-  }, [channelId, conversation, pending, poll, setPoll, text, threadId, routing, onLocalPost]);
+  }, [
+    channelId,
+    conversation,
+    pending,
+    poll,
+    setPoll,
+    text,
+    threadId,
+    routing,
+    onLocalPost,
+    widget,
+  ]);
   usePendingSaved((saved) => {
     const rootId = saved.conversation.startsWith("reply:") ? saved.conversation.slice(6) : null;
     if (saved.conversation !== conversation && !messages.some((each) => each.id === rootId)) return;
@@ -350,7 +364,7 @@ export function ChatLane(props: {
       const target = root ?? threadId;
       if (!target) return false;
       const references = extractChatFileReferences(body);
-      pending.send({
+      const id = pending.send({
         conversation: `reply:${rootId}`,
         queue: conversation,
         threadId: target,
@@ -359,9 +373,10 @@ export function ChatLane(props: {
         ...(references.length > 0 ? { fileReferences: references } : {}),
         target: { to: "chat", thread: target, channel: channelId },
       });
+      widget?.mine(id);
       return true;
     },
-    [answerInReply, channelId, conversation, messages, pending, postThreadIds, threadId],
+    [answerInReply, channelId, conversation, messages, pending, postThreadIds, threadId, widget],
   );
 
   const sendPollAnswers = useCallback(
