@@ -66,6 +66,7 @@ import {
   runPhoneShareFileLink,
   type PhoneShareLinksConfig,
 } from "./phoneShareLinks";
+import { PHONE_FILE_CHANGES, runPhoneFileChanges } from "./phoneFileChanges";
 import { PHONE_WORK_REFERENCES, runPhoneWorkReferences } from "./phoneWorkReferences";
 import { listRosterGrants, type RosterListing } from "@dohc/automation-executor/roster-listing";
 import { accountIsFenced } from "./storage/accountDeletion";
@@ -152,6 +153,7 @@ const COMPRESSIBLE_READ_OPS: ReadonlySet<string> = new Set([
   "chatContext",
   "searchWorkspace",
   "deletedFiles",
+  "fileChanges",
   "apps",
   "appReview",
   "appSource",
@@ -353,6 +355,8 @@ export function createAccountOperationRoute(options: {
         : session(request, browser);
     const caller = await checkSignIn();
     if (page && !browser && caller.clientKind !== "phone") throw notFound();
+    // Only the owner's phone is told that a placed file changed, so only it reads what did.
+    if (route.operation === PHONE_FILE_CHANGES && caller.clientKind !== "phone") throw notFound();
     if (
       !limiter.allow(caller.sessionId, options.nowMs()) ||
       // An open can enroll a page, so the account's sign-ins also share one pace for it.
@@ -373,6 +377,7 @@ export function createAccountOperationRoute(options: {
     const write = isPhoneWriteOperation(route.operation);
     const deletedFiles = route.operation === "deletedFiles";
     const workReferences = route.operation === PHONE_WORK_REFERENCES;
+    const fileChanges = route.operation === PHONE_FILE_CHANGES;
     const shareFileLink =
       options.phoneShareLinks !== undefined && route.operation === PHONE_SHARE_FILE_LINK;
     if (
@@ -388,6 +393,7 @@ export function createAccountOperationRoute(options: {
       !docCollectionRead &&
       !docCollectionWrite &&
       !workReferences &&
+      !fileChanges &&
       !shareFileLink &&
       // The owner's browser learns that search is off for this home before it learns the server has no copies.
       !(browser && search) &&
@@ -418,6 +424,7 @@ export function createAccountOperationRoute(options: {
         search ||
         deletedFiles ||
         workReferences ||
+        fileChanges ||
         shareFileLink ||
         sketch ||
         mark ||
@@ -619,6 +626,15 @@ export function createAccountOperationRoute(options: {
           args,
           authorize,
         })),
+      });
+    if (fileChanges)
+      return jsonResponse({
+        ok: true,
+        result: runPhoneFileChanges(storage, {
+          workspaceId: route.workspaceId,
+          userId: caller.userId,
+          args,
+        }),
       });
     if (shareFileLink) {
       const result = runPhoneShareFileLink(storage, options.phoneShareLinks!, {
@@ -899,6 +915,7 @@ export function createAccountOperationRoute(options: {
         (isAccountOperation(route.operation) ||
           route.operation === "searchWorkspace" ||
           route.operation === "deletedFiles" ||
+          route.operation === PHONE_FILE_CHANGES ||
           route.operation === PHONE_WORK_REFERENCES)
       )
         return await withAccountReadDeadline(request.signal, (signal) =>

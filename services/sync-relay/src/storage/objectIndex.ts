@@ -570,6 +570,10 @@ export function objectMoment(
   return row ? rowToObjectMomentRow(row) : null;
 }
 
+const MOMENT_AUTHORS_SQL = `COALESCE(l.admitted_author_snapshot_json,
+           CASE WHEN json_valid(l.payload_json) THEN json_extract(l.payload_json, '$.authors') END) AS authors,
+           l.admitted_author_snapshot_json IS NOT NULL AS admitted`;
+
 /**
  * The object's latest moment in main, with the authors its log row records. `admitted` says they are the relay's own
  * record of who wrote it, not what the row's writer sent.
@@ -581,15 +585,16 @@ export function latestMainMoment(
 ): { momentId: string; path: string | null; authors: unknown; admitted: boolean } | null {
   const row = storage.db
     .prepare(
-      `SELECT m.moment_id, m.path, COALESCE(l.admitted_author_snapshot_json,
-           CASE WHEN json_valid(l.payload_json) THEN json_extract(l.payload_json, '$.authors') END) AS authors,
-           l.admitted_author_snapshot_json IS NOT NULL AS admitted
+      `SELECT m.moment_id, m.path, ${MOMENT_AUTHORS_SQL}
          FROM sync_relay_object_moments m LEFT JOIN sync_relay_log l ON l.relay_seq = m.relay_seq
          WHERE m.workspace_id = ? AND m.object_id = ? AND m.version_id = 'main'
          ORDER BY m.relay_seq DESC LIMIT 1`,
     )
     .get(workspaceId, objectId);
-  if (!row) return null;
+  return row ? authoredMoment(row) : null;
+}
+
+function authoredMoment(row: Record<string, unknown>) {
   let authors: unknown = null;
   try {
     authors = typeof row.authors === "string" ? JSON.parse(row.authors) : null;
@@ -600,6 +605,38 @@ export function latestMainMoment(
     authors,
     admitted: row.admitted === 1,
   };
+}
+
+/** One of the object's moments in main, with where it stands in the log, or null when the relay has no such moment. */
+export function mainMoment(
+  storage: StorageContext,
+  input: { workspaceId: string; objectId: string; momentId: string },
+): (ObjectMomentRow & { relaySeq: number }) | null {
+  const row = storage.db
+    .prepare(
+      `SELECT moment_id, version_id, path, blob_sha256, content_kind, byte_length, recorded_at_ms, relay_seq
+         FROM sync_relay_object_moments
+         WHERE workspace_id = ? AND object_id = ? AND version_id = 'main' AND moment_id = ?
+         ORDER BY relay_seq DESC LIMIT 1`,
+    )
+    .get(input.workspaceId, input.objectId, input.momentId);
+  return row ? { ...rowToObjectMomentRow(row), relaySeq: Number(row.relay_seq) } : null;
+}
+
+/** The object's moments in main after a place in the log, newest first, each with the authors its log row records. */
+export function mainMomentsAfter(
+  storage: StorageContext,
+  input: { workspaceId: string; objectId: string; relaySeq: number; limit: number },
+) {
+  return storage.db
+    .prepare(
+      `SELECT m.moment_id, m.path, m.recorded_at_ms, ${MOMENT_AUTHORS_SQL}
+         FROM sync_relay_object_moments m LEFT JOIN sync_relay_log l ON l.relay_seq = m.relay_seq
+         WHERE m.workspace_id = ? AND m.object_id = ? AND m.version_id = 'main' AND m.relay_seq > ?
+         ORDER BY m.relay_seq DESC LIMIT ?`,
+    )
+    .all(input.workspaceId, input.objectId, input.relaySeq, input.limit)
+    .map((row) => ({ ...authoredMoment(row), recordedAtMs: Number(row.recorded_at_ms) }));
 }
 
 export function hostedSeedSource(

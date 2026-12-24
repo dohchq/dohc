@@ -647,6 +647,11 @@ function Overview() {
                     source={isRoom ? room : sources.source(card.id)}
                     sticky={card.sticky}
                     change={change}
+                    onShowChange={() => {
+                      if (!visible || !current) return;
+                      taps.cancel();
+                      sources.openChange(card.id);
+                    }}
                     onPress={() => (isRoom ? taps.tap("room") : open(card.id))}
                   />
                 );

@@ -83,7 +83,19 @@ function setup(cards: Canvas["cards"] = [{ id: "one", reference: ref(1) }], andr
     void actions.refresh();
     return stop;
   };
-  return { ...actions, start, changed, browser, ...host, host, held, server, session, runner };
+  return {
+    ...actions,
+    start,
+    actionsStart: actions.start,
+    changed,
+    browser,
+    ...host,
+    host,
+    held,
+    server,
+    session,
+    runner,
+  };
 }
 
 it("shows loading before the first lookup returns, including on return to the canvas", () => {
@@ -814,4 +826,30 @@ it("hears the sheet under a web page close while the canvas is locked, and count
   expect(back.change("one")).toMatchObject({ landed: true });
   expect(s.held.get("widgetsSeen")).toEqual({ [ref(1)]: "m2" });
   close();
+});
+
+it("opens what changed in a marked file from the change last seen, and keeps the mark", async () => {
+  const s = setup();
+  s.held.set("widgetsSeen", { [ref(1)]: "m1" });
+  const changed = { ...note, change: { id: "m2" } };
+  s.server.on("POST", path, reply({ [ref(1)]: changed }));
+  // Nothing is marked yet, so there is nothing to open.
+  void s.openChange("one");
+  const close = s.start();
+  await vi.waitFor(() => expect(s.change("one")).toMatchObject({ since: "m1" }));
+  expect(s.push).not.toHaveBeenCalled();
+  void s.openChange("one");
+  const route = {
+    pathname: "/file-changes",
+    params: { ...scope, path: note.path, objectId: "original", heading: "Price", since: "m1" },
+  };
+  expect(s.push).toHaveBeenLastCalledWith(route);
+  expect(s.change("one")).not.toBeNull();
+  close();
+  // Back on the canvas, before it has asked again where the file is.
+  s.server.on("POST", path, reply({ [ref(1)]: changed }), reply({ [ref(1)]: null }));
+  const stop = s.actionsStart();
+  await s.openChange("one");
+  expect(s.push).toHaveBeenCalledTimes(2);
+  stop();
 });

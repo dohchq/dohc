@@ -3,6 +3,7 @@ import { canvasWords } from "@dohc/interface-words/workspace";
 import { ActivityIndicator, StyleSheet, Text, View, useColorScheme } from "react-native";
 import {
   AppWindow,
+  ChevronRight,
   CircleAlert,
   File,
   FileText,
@@ -70,6 +71,7 @@ export function Widget({
   compact,
   change,
   onPress,
+  onShowChange,
 }: {
   source: Source;
   sticky?: boolean;
@@ -77,6 +79,8 @@ export function Widget({
   /** Its file changed since this person last looked. It takes the kind's place, so the widget keeps its height. */
   change?: WidgetChange | null;
   onPress(): void;
+  /** Opens what changed, from the label that says it did. */
+  onShowChange?(): void;
 }) {
   const theme = useTheme();
   const dark = useColorScheme() === "dark";
@@ -96,7 +100,16 @@ export function Widget({
     list?.presentation ??
     ("name" in source ? (note ? canvasWords.note : canvasWords[source.kind]) : null);
   const changed = change && "name" in source ? canvasWords.changedSince(change.by) : null;
-  return (
+  const label = changed && !compact && (
+    <>
+      <View style={[styles.dot, { backgroundColor: ink }]} />
+      <Text numberOfLines={2} style={[styles.kind, styles.changed, { color: theme.ink }]}>
+        {changed}
+      </Text>
+      <ChevronRight size={16} strokeWidth={2.2} color={theme.muted} />
+    </>
+  );
+  const card = (
     <SpringPressable
       give={compact ? 0 : WIDE_GIVE}
       accessibilityRole="button"
@@ -117,17 +130,13 @@ export function Widget({
     >
       <View style={styles.heading}>
         {Icon ? (
-          <Icon size={compact ? 22 : 24} strokeWidth={1.8} color={ink} />
+          <Icon size={compact ? 22 : ICON} strokeWidth={1.8} color={ink} />
         ) : (
           <ActivityIndicator color={theme.muted} />
         )}
-        {changed && !compact ? (
-          <>
-            <View style={[styles.dot, { backgroundColor: ink }]} />
-            <Text numberOfLines={2} style={[styles.kind, styles.changed, { color: theme.ink }]}>
-              {changed}
-            </Text>
-          </>
+        {label ? (
+          // Holds the label's place. The one that shows lies over the card, so a tap and a screen reader find it.
+          <View style={[styles.change, styles.unseen]}>{label}</View>
         ) : !compact && type ? (
           <Text style={[styles.kind, { color: theme.muted }]}>{type}</Text>
         ) : null}
@@ -140,15 +149,40 @@ export function Widget({
       </View>
     </SpringPressable>
   );
+  if (compact) return card;
+  return (
+    <View style={styles.holder}>
+      {card}
+      {label ? (
+        <View pointerEvents="box-none" style={styles.over}>
+          <View style={styles.iconRoom} />
+          <SpringPressable
+            accessibilityRole="button"
+            accessibilityLabel={canvasWords.showChange(changed!, name)}
+            onPress={onShowChange}
+            // A full touch target that stays in the card's top half, so a tap on its middle still opens the work.
+            hitSlop={{ top: PAD, bottom: 8, left: 6, right: PAD }}
+            style={({ pressed }) => [styles.change, pressOpacity(pressed, 0.7)]}
+          >
+            {label}
+          </SpringPressable>
+        </View>
+      ) : null}
+    </View>
+  );
 }
 
+const PAD = 16;
+const ICON = 24;
+
 const styles = StyleSheet.create({
+  holder: { flexGrow: 1 },
   widget: {
     flexGrow: 1,
     justifyContent: "space-between",
     minHeight: 112,
     gap: 26,
-    padding: 16,
+    padding: PAD,
     borderRadius: 19,
     borderWidth: StyleSheet.hairlineWidth,
     overflow: "hidden",
@@ -164,6 +198,26 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   heading: { flexDirection: "row", alignItems: "center", gap: 9 },
+  // The heading again, over the card: the icon's place, then the label.
+  over: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 9,
+    padding: PAD,
+  },
+  iconRoom: { width: ICON, height: ICON },
+  change: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 9,
+    flexShrink: 1,
+    minHeight: ICON,
+  },
+  unseen: { opacity: 0 },
   kind: { fontSize: 15, flexShrink: 1 },
   // A second line reaches into the gaps around the heading, so the cards below stay where they are.
   changed: { fontWeight: "600", marginVertical: -6 },

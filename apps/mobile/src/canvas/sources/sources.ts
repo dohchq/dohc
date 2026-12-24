@@ -346,6 +346,39 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
       return host.push(fileRoute(source.kind, workspaceId, path, { objectId, instance }));
     }
   }
+  /** Opens what changed in a marked widget's file. The mark stays, so it can be opened again. */
+  async function openChange(cardId: string) {
+    const card = cards.get(cardId);
+    if (!card || isWeb(card) || !live()) return;
+    const { reference } = card;
+    const change = host.changes.change(reference);
+    if (!change) return;
+    const { id, signal } = taps.nextAbortable();
+    if (opening !== null) {
+      opening = null;
+      changed();
+    }
+    // A mark outlasts a visit to another screen, and the answer that says where its file is doesn't.
+    let to = targets.get(reference);
+    if (!to) {
+      const found = await read([reference], signal);
+      if (!live() || !taps.isLatest(id)) return;
+      to = found?.references[reference] ?? null;
+    }
+    const from = source(cardId);
+    const name = "name" in from ? from.name : "";
+    if (to?.kind !== "file" || !to.objectId)
+      return host.openFailed(name, () => void openChange(cardId));
+    const { path, objectId } = to;
+    host.push(
+      fileRoute("file-changes", workspaceId, path, {
+        objectId,
+        heading: name,
+        instance,
+        since: change.since,
+      }),
+    );
+  }
   function source(cardId: string): Source {
     const card = cards.get(cardId);
     if (!card || !current()) return { kind: "unavailable" };
@@ -365,6 +398,7 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
     refresh,
     follow,
     open,
+    openChange,
     change(cardId: string) {
       const card = cards.get(cardId);
       return card && !isWeb(card) && current() ? host.changes.change(card.reference) : null;
@@ -417,6 +451,7 @@ const inactive = {
   target: (_ref: string): ReturnType<Actions["target"]> => null,
   source: (_id: string): Source => ({ kind: "unavailable" }),
   open: (_id: string) => {},
+  openChange: (_id: string) => {},
   refresh: () => {},
   change: (_id: string): WidgetChange | null => null,
   saw: (_ids: readonly string[]) => {},

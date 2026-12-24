@@ -57,6 +57,21 @@ it("shows a change until it has been on screen, and lands it once", () => {
   expect(s.seen()).toMatchObject({ a: "3" });
 });
 
+it("tells what changed from the change last seen, however many follow while the mark shows", () => {
+  const s = setup({ a: "1" });
+  s.take({ a: { id: "2" } });
+  expect(s.change("a")).toMatchObject({ since: "1" });
+  s.saw(["a"]);
+  s.rest();
+  s.take({ a: { id: "3" } });
+  s.saw(["a"]);
+  expect(s.change("a")).toMatchObject({ id: "3", since: "1" });
+  // The next visit starts from what this one showed.
+  s.left();
+  s.take({ a: { id: "4" } });
+  expect(s.change("a")).toMatchObject({ since: "3" });
+});
+
 it("starts afresh after the app leaves, but for what was never on screen", () => {
   const s = setup({ a: "1", b: "1" });
   s.take({ a: { id: "2" }, b: { id: "2" } });

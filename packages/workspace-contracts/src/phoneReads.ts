@@ -154,6 +154,34 @@ const FileChangeBy = z.discriminatedUnion("kind", [
 const FileChange = z.object({ id, by: z.optional(FileChangeBy).catch(undefined) });
 export type FileChange = z.output<typeof FileChange>;
 
+/** The most changes one `fileChanges` read lists. */
+export const PHONE_FILE_CHANGES_MAX = 50;
+/** The most text it sends for each of the two versions it compares, in bytes. */
+export const PHONE_FILE_CHANGES_TEXT_MAX_BYTES = 512 * 1024;
+/**
+ * One saved change to a file. `by` lists everyone it names, with null for each one that wasn't recorded, or that a newer
+ * server names in a way this phone doesn't know. `atMs` is the clock of the computer that saved it: display only.
+ */
+const RecordedChange = z.object({
+  id,
+  atMs: count,
+  by: z.array(z.nullable(FileChangeBy).catch(null)).max(64),
+});
+/**
+ * The file's text then and now, or why it can't be compared: dohc draws no comparison for its kind, one of the two is
+ * too large, isn't text, or wasn't kept.
+ */
+const FileComparison = z
+  .discriminatedUnion("kind", [
+    z.object({ kind: z.literal("text"), before: z.string(), after: z.string() }),
+    z.object({ kind: z.literal("unsupported") }),
+    z.object({ kind: z.literal("too-large") }),
+    z.object({ kind: z.literal("binary") }),
+    z.object({ kind: z.literal("not-kept") }),
+  ])
+  .catch({ kind: "unsupported" });
+export type FileComparison = z.output<typeof FileComparison>;
+
 /**
  * Where a work reference, `@[work:REF]`, opens on the phone: a file by its path, a document Collection by its folder,
  * a transactional Collection's table, a thread at a message, or a chat it names but the phone can't open by reference.
@@ -316,6 +344,22 @@ export const PHONE_READS = {
     ok: z.literal(true),
     references: z.record(z.string().regex(/^[A-Za-z0-9_-]{43}$/), WorkDestination),
   }),
+  /**
+   * What changed in one file since the change the phone last showed, newest first. `more` says the list leaves some
+   * out. `since` is that change, or null when the server no longer has it, and then only the latest one is listed.
+   */
+  fileChanges: z.discriminatedUnion("ok", [
+    z.object({
+      ok: z.literal(true),
+      since: z.nullable(z.object({ atMs: count })),
+      changes: z.array(RecordedChange).max(PHONE_FILE_CHANGES_MAX),
+      more: z.boolean(),
+      /** The file's path then, when it was another one. */
+      renamedFrom: z.optional(text()),
+      comparison: FileComparison,
+    }),
+    refused("missing"),
+  ]),
   documentRead: z.discriminatedUnion("ok", [
     z.object({ ok: z.literal(true), markdown: z.string(), objectId: z.optional(id) }),
     refused("missing", "too-large"),

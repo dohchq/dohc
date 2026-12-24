@@ -811,6 +811,19 @@ other accounts and received canvases don't.
 - The phone keeps the last change ID it showed for each reference in its cache,
   which sign-out deletes. It decides only what is marked, never what opens.
 
+`POST /sync/:workspaceId/ops/fileChanges` tells the same phone what changed in
+one file since a change it names: who, when, and the file's text then and now.
+Only a phone sign-in of the workspace's owner reads it, while the workspace shows
+on the phone. Everyone else gets the answer for a workspace that isn't there.
+
+- The file is named by its object ID and has to be the one at its path on `main`
+  now. The change it starts from has to be that object's own, so an ID from
+  another file or workspace compares nothing.
+- A file at a hidden path reads as missing. If it was at one before, neither that
+  path nor the text it held there is sent, and the list says it leaves some out.
+- Authors follow the rules above, but everyone a change records is listed.
+- Each text is at most 512 KiB. The answer isn't kept on the phone.
+
 The phone's page edits name its signed-in account as their author, as the
 owner's browser's do. The relay records it only when it matches the account that
 opened the connection, and refuses an edit from either that names an agent.

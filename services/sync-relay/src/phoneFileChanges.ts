@@ -1,8 +1,25 @@
+import { isFolderMarkerPath } from "@dohc/security-contract/access-rules";
 import { accountDisplayNameOf } from "@dohc/security-contract/share-discussion";
-import type { FileChange } from "@dohc/workspace-contracts/phone-reads";
+import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
+import {
+  PHONE_FILE_CHANGES_MAX,
+  PHONE_FILE_CHANGES_TEXT_MAX_BYTES,
+  phoneWire,
+  type FileChange,
+  type FileComparison,
+} from "@dohc/workspace-contracts/phone-reads";
+import { pathShown } from "./accountFeed";
+import { badRequest } from "./errors";
+import type { SyncRelayStorage } from "./storage";
 import { accountName } from "./storage/accountNames";
 import type { StorageContext } from "./storage/context";
-import { latestMainMoment } from "./storage/objectIndex";
+import {
+  latestMainMoment,
+  mainMoment,
+  mainMomentsAfter,
+  objectMoment,
+} from "./storage/objectIndex";
+import type { ObjectMomentRow } from "./storage/types";
 
 type By = NonNullable<FileChange["by"]>;
 type Entry = Record<string, unknown>;
@@ -101,4 +118,108 @@ export function phoneFileChange(
   if (authors.size > 1) authors.delete(input.userId);
   const [by] = authors.values();
   return { change: { id: moment.momentId, ...(authors.size === 1 && by ? { by } : {}) } };
+}
+
+export const PHONE_FILE_CHANGES = "fileChanges";
+
+function parseArgs(args: unknown): { objectId: string; since: string } {
+  const fields = args !== null && typeof args === "object" && !Array.isArray(args) ? args : {};
+  const { objectId, since } = fields as { objectId?: unknown; since?: unknown };
+  const isId = (value: unknown): value is string =>
+    typeof value === "string" && value.length > 0 && value.length <= 256;
+  if (!isId(objectId) || !isId(since) || Object.keys(fields).length !== 2)
+    throw badRequest(
+      "A file changes read takes one file's `objectId` and the change ID it is `since`.",
+    );
+  return { objectId, since };
+}
+
+/** A path a phone read shows. A deletion has none, which hides nothing. */
+const shown = (path: string | null) =>
+  path === null || (pathShown(path) && !isFolderMarkerPath(path));
+
+function compare(
+  storage: SyncRelayStorage,
+  workspaceId: string,
+  before: ObjectMomentRow | null,
+  after: ObjectMomentRow & { path: string },
+): FileComparison {
+  if (
+    fileKindForPath(after.path).displayKind === "drawing" ||
+    /(?:^|\/)collection\.yaml$/u.test(after.path)
+  )
+    return { kind: "unsupported" };
+  const sides = [before, after];
+  if (sides.some((side) => side?.contentKind != null && side.contentKind !== "text"))
+    return { kind: "binary" };
+  if (sides.some((side) => (side?.byteLength ?? 0) > PHONE_FILE_CHANGES_TEXT_MAX_BYTES))
+    return { kind: "too-large" };
+  const texts: string[] = [];
+  for (const side of sides) {
+    const bytes = side?.blobSha256 ? storage.getBlob(workspaceId, side.blobSha256) : null;
+    if (!bytes) return { kind: "not-kept" };
+    if (bytes.byteLength > PHONE_FILE_CHANGES_TEXT_MAX_BYTES) return { kind: "too-large" };
+    try {
+      texts.push(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes));
+    } catch {
+      return { kind: "binary" };
+    }
+  }
+  return { kind: "text", before: texts[0]!, after: texts[1]! };
+}
+
+/**
+ * The phone's `fileChanges` read: every saved change to one file on main since the change it last showed, with everyone
+ * the log records for each, and the file's text then and now. The caller has checked the sign-in, the owner and Show on
+ * phone. It reads the relay's tables alone, with nothing awaited, so what that check allowed still holds. A hidden path
+ * reads as a missing file, and one the file had before as a version that isn't there.
+ */
+export function runPhoneFileChanges(
+  storage: SyncRelayStorage,
+  input: { workspaceId: string; userId: string; args: unknown },
+) {
+  const { workspaceId, userId } = input;
+  const { objectId, since } = parseArgs(input.args);
+  const context = storage as StorageContext;
+  const now = objectMoment(context, { workspaceId, objectId, versionId: "main" });
+  const path = now?.path ?? null;
+  // The file has to be the one at its path, with the text the latest moment gave it.
+  if (
+    now === null ||
+    path === null ||
+    !shown(path) ||
+    storage.currentFileObjectId({ workspaceId, versionId: "main", path }) !== objectId
+  )
+    return phoneWire("fileChanges", { ok: false, refusal: "missing" });
+  // What the file holds now, even when the log's latest moment lost to another one.
+  const blobSha256 =
+    storage.currentFileBlobSha256({ workspaceId, versionId: "main", path }) ?? null;
+  const found = mainMoment(context, { workspaceId, objectId, momentId: since });
+  const then = found && shown(found.path) ? found : null;
+  const limit = then ? PHONE_FILE_CHANGES_MAX : 1;
+  const later = mainMomentsAfter(context, {
+    workspaceId,
+    objectId,
+    relaySeq: then?.relaySeq ?? -1,
+    limit: limit + 1,
+  });
+  const listed = later.slice(0, limit).filter((moment) => shown(moment.path));
+  return phoneWire("fileChanges", {
+    ok: true,
+    since: then && { atMs: then.recordedAtMs },
+    changes: listed.map((moment) => {
+      const recorded = Array.isArray(moment.authors) ? moment.authors : [];
+      const authors = new Map(
+        authorsOf(context, userId, recorded, moment.admitted).map(({ who, by }) => [who, by]),
+      );
+      return {
+        id: moment.momentId,
+        atMs: moment.recordedAtMs,
+        by: [...authors.values()].slice(0, 64),
+      };
+    }),
+    more: then === null || later.length > limit || listed.length < Math.min(later.length, limit),
+    ...(then?.path && then.path !== path ? { renamedFrom: then.path } : {}),
+    comparison: compare(storage, workspaceId, then, { ...now, path, blobSha256 }),
+  });
 }
