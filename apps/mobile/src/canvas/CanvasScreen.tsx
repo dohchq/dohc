@@ -235,13 +235,21 @@ function Overview() {
   // Subscribing opens a cold inventory. Recheck it on every return to the overview.
   const shown = useRef(false);
   useEffect(() => {
-    if (!visible) {
-      setSheet(null);
-      return;
-    }
+    if (!visible) return;
     if (shown.current) void recheck();
     shown.current = true;
   }, [visible, recheck]);
+  // A sheet closes as the canvas leaves the screen, but for one with a web page over it, which would close the page too.
+  const keepsSheet = visible || sources.browsing();
+  useEffect(() => {
+    if (!keepsSheet) setSheet(null);
+  }, [keepsSheet]);
+  const latestSources = useLatest(sources);
+  const sheetOpen = sheet !== null;
+  useEffect(
+    () => (sheetOpen ? () => latestSources.current.sheetClosed() : undefined),
+    [sheetOpen, latestSources],
+  );
   const retry = () => {
     void refresh();
     sources.refresh();
@@ -741,8 +749,8 @@ function Overview() {
         </View>
       ) : null}
       {captureFrom === "picker" ||
-      (visible && writable && adding !== null) ||
-      (visible && writable && picker && (loadingId === picker.id || matches(picker, canvas))) ? (
+      (keepsSheet && writable && adding !== null) ||
+      (keepsSheet && writable && picker && (loadingId === picker.id || matches(picker, canvas))) ? (
         <AddWidget
           checking={adding !== null || loadingId === picker?.id}
           captureRow={captureRow}
@@ -757,7 +765,7 @@ function Overview() {
         captureSheet
       ) : (
         <SheetModal
-          open={visible && typeof sheet === "string"}
+          open={keepsSheet && typeof sheet === "string"}
           title={sheet === "canvases" ? words.canvases : words.library}
           closeLabel={documentWords.close}
           onClose={closeSheet}

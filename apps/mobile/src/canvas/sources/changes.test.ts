@@ -101,6 +101,25 @@ it("never marks this person's own change, and drops one that is gone or was open
   expect(s.seen()).toEqual({ a: "3", b: "1", c: "2", d: "1" });
 });
 
+it("counts a web page as closed with the sheet it came from, though it never says so", async () => {
+  const s = setup({ a: "1" });
+  s.take({ a: { id: "2" } });
+  let settle = () => {};
+  const page = s.browse(() => new Promise<void>((resolve) => void (settle = resolve)));
+  expect(s.browsing()).toBe(true);
+  expect(s.saw(["a"])).toBe(false);
+  s.sheetClosed();
+  expect(s.browsing()).toBe(false);
+  // The next page is its own: the first one's late answer doesn't close it.
+  const next = s.browse(() => new Promise<void>(() => {}));
+  settle();
+  await page;
+  expect(s.browsing()).toBe(true);
+  s.sheetClosed();
+  expect(s.saw(["a"])).toBe(true);
+  void next;
+});
+
 it("keeps the 2,000 marks set last", () => {
   const s = setup(Object.fromEntries(Array.from({ length: 2000 }, (_, i) => [`r${i}`, "1"])));
   s.take({ r0: { id: "2", by: { kind: "you" } }, fresh: { id: "1" } });

@@ -19,6 +19,7 @@ const inactive = {
   change: (_id: string): WidgetChange | null => null,
   saw: (_ids: readonly string[]) => {},
   browsing: () => false,
+  sheetClosed: () => {},
 };
 /**
  * Pass null unless an owner canvas is drawn. Keep the input stable while the same layout is drawn. Behind an alert or

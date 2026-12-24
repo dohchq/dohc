@@ -381,6 +381,7 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
       if (host.changes.saw(refs)) changed();
     },
     browsing: () => host.changes.browsing(),
+    sheetClosed: () => host.changes.sheetClosed(),
     target(reference: string) {
       return live() ? (targets.get(reference) ?? null) : null;
     },

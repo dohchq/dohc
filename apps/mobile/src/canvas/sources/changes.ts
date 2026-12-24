@@ -18,7 +18,7 @@ const MAX_SEEN = 2000;
  */
 export function widgetChanges(data: Pick<WorkspaceData, "state" | "save">, notify = () => {}) {
   const shown = new Map<string, Shown>();
-  let browsers = 0;
+  const browsers = new Set<symbol>();
   const marks = () => data.state(views.widgetsSeen).value ?? {};
 
   function remember(ids: ReadonlyMap<string, string>) {
@@ -56,7 +56,7 @@ export function widgetChanges(data: Pick<WorkspaceData, "state" | "save">, notif
     unseen: (reference: string) => shown.get(reference)?.seen === false,
     /** These widgets show their changes on screen, so those count as looked at. Says whether any lands now. */
     saw(references: Iterable<string>): boolean {
-      if (browsers > 0) return false;
+      if (browsers.size > 0) return false;
       const ids = new Map<string, string>();
       let landing = false;
       for (const reference of references) {
@@ -78,16 +78,22 @@ export function widgetChanges(data: Pick<WorkspaceData, "state" | "save">, notif
      * again meanwhile, for another app or a new layout, with the page still over it.
      */
     async browse(open: () => Promise<unknown>) {
-      browsers += 1;
+      const page = Symbol();
+      browsers.add(page);
       notify();
       try {
         await open();
       } finally {
-        browsers -= 1;
-        notify();
+        if (browsers.delete(page)) notify();
       }
     },
-    browsing: () => browsers > 0,
+    browsing: () => browsers.size > 0,
+    /** The sheet a web page was opened from closed, which takes the page with it. iOS never says that the page closed. */
+    sheetClosed() {
+      if (browsers.size === 0) return;
+      browsers.clear();
+      notify();
+    },
     /** The canvas stops drawing. What it marks stays marked, and a newer change lands again. */
     rest() {
       for (const [reference, now] of shown) shown.set(reference, { ...now, landed: false });
