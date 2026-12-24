@@ -88,6 +88,15 @@ it("leaves out hidden files", async () => {
   );
 });
 
+it("leaves a dataset.json that the app does not use unread", async () => {
+  await mkdir(join(root, "app", "backup"));
+  await writeFile(join(root, "app", "dataset.json"), "{}");
+  await writeFile(join(root, "app", "backup", "dataset.json"), "{}");
+  const build = sources();
+  await list(build, "app");
+  expect(await list(build)).toEqual(["app/dataset.json"]);
+});
+
 it("refuses to read through a link", async () => {
   const outside = join(root, "outside");
   await mkdir(outside);
@@ -107,6 +116,11 @@ it("refuses to read through a link", async () => {
   await expect(capture(shared, "shared/stock/dataset.json")).rejects.toThrow("is a link.");
   expect(await shared.folders()).toContain(root);
   expect(await shared.folders()).not.toContain(join(root, "shared", "stock"));
+
+  // The same for the app's own folder.
+  await rm(join(root, "app"), { recursive: true });
+  await symlink(outside, join(root, "app"), "junction");
+  expect(await listed.folders()).toEqual([root]);
 });
 
 it("says how large the app is when it is too large", async () => {

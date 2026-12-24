@@ -91,9 +91,10 @@ export function createDevSources(input: {
   /** The names in the app folder. `problem` says why they are not all of them, which only a build needs. */
   async function walk() {
     const names: string[] = [],
-      folders = [at(appRoot)];
+      folders: string[] = [];
     let link: string | undefined, problem: Error | undefined;
     const visit = async (folder: string): Promise<void> => {
+      folders.push(at(folder));
       const entries = await readdir(at(folder), { withFileTypes: true }).catch((error: unknown) => {
         if (!missing(error)) problem ??= error as Error;
         return [];
@@ -103,14 +104,13 @@ export function createDevSources(input: {
         const path = `${folder}/${entry.name}`;
         if (entry.name.startsWith(".") || !isShareablePath(path) || isSharedWithMePath(path))
           continue;
-        if (entry.isDirectory()) {
-          folders.push(at(path));
-          await visit(path);
-        } else if (entry.isFile()) names.push(path);
+        if (entry.isDirectory()) await visit(path);
+        else if (entry.isFile()) names.push(path);
         else if (entry.isSymbolicLink()) link ??= path;
       }
     };
-    await visit(appRoot);
+    // The app's own folder can be gone, or a link by now.
+    if ((await folderAbove(manifestPath)) === at(appRoot)) await visit(appRoot);
     if (names.length > maxFiles)
       problem = new Error(
         `${appRoot} has more than ${maxFiles} files. dohc-dev reads an app folder of up to ${maxFiles} files. Move what the app does not use out of it.`,
@@ -135,12 +135,11 @@ export function createDevSources(input: {
   }
 
   const inApp = (path: string) => path.startsWith(`${appRoot}/`);
-  // Preparation uses the names, and the digest of each dataset.json.
-  const entry = async (path: string) => ({
+  const entry = async (path: string, readsIt: boolean) => ({
     path,
     objectId: path,
     contentKind: "text" as const,
-    sha256: isDatasetDescriptor(path) ? (await read(path)).sha256 : "",
+    sha256: readsIt ? (await read(path)).sha256 : "",
     byteLength: null,
     binarySha256: null,
     updatedAtMs: 0,
@@ -155,11 +154,15 @@ export function createDevSources(input: {
       async listTextFileMetadata({ under }) {
         // Only Collection addresses ask about the whole workspace, after the build read each one it names.
         if (under === undefined)
-          return Promise.all([...files.keys()].filter(isDatasetDescriptor).map(entry));
+          return Promise.all(
+            [...files.keys()].filter(isDatasetDescriptor).map((path) => entry(path, true)),
+          );
         const { names, problem, key } = await walk();
         listed ??= key;
         if (problem) throw problem;
-        return Promise.all(names.map(entry));
+        // Preparation uses the names, and this one file's digest. Reading a copy of it elsewhere would make
+        // the copy a Collection of the app.
+        return Promise.all(names.map((path) => entry(path, path === `${appRoot}/dataset.json`)));
       },
       async captureSourceMetadata({ workspaceId, versionId, paths, bounds }) {
         const sorted = [...new Set(paths)].sort();
@@ -207,7 +210,7 @@ export function createDevSources(input: {
     async folders() {
       // The folder that holds the app says when the app's own folder is replaced.
       const above = [appRoot, ...[...seen.keys()].filter((path) => !inApp(path))].map(folderAbove);
-      return [...new Set([...(await walk()).folders, ...(await Promise.all(above))])];
+      return [...new Set([root, ...(await Promise.all(above)), ...(await walk()).folders])];
     },
     async stale() {
       for (const [path, stamp] of seen) if ((await stampOf(path)).stamp !== stamp) return true;

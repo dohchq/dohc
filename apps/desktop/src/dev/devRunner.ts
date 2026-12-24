@@ -228,14 +228,14 @@ function createDevApp(options: DevAppOptions) {
       adapter: sources.adapter,
       signal,
     });
+    // Files read on both sides of a save fit no version of the app.
+    if (await sources.stale())
+      throw new Error("A file changed while dohc-dev was reading the app. Run it again.");
     for (const message of limits(summary, allowNetwork)) {
       if (warned.has(message)) continue;
       warned.add(message);
       report({ event: "warning", message });
     }
-    // Files read on both sides of a save fit no version of the app.
-    if (await sources.stale())
-      throw new Error("A file changed while dohc-dev was reading the app. Run it again.");
     const { publicationId, authorityRevision } = await store.staged.approve({
       stageId: summary.stageId,
       reviewDigest: summary.reviewDigest,
@@ -404,7 +404,7 @@ export async function watchApp(options: DevAppOptions & { port?: number }): Prom
     }
   }
 
-  const watchers = new Map<string, { watcher: FSWatcher; inode: bigint }>();
+  const watchers = new Map<string, { watcher: FSWatcher; identity: string }>();
   let wake = Promise.withResolvers<void>();
   const woken = () => wake.resolve();
   signal.addEventListener("abort", woken, { once: true });
@@ -415,10 +415,11 @@ export async function watchApp(options: DevAppOptions & { port?: number }): Prom
   async function watchFolders(folders: readonly string[]) {
     for (const folder of watchers.keys()) if (!folders.includes(folder)) unwatch(folder);
     for (const folder of folders) {
-      const inode = (await lstat(folder, { bigint: true }).catch(() => null))?.ino;
-      // On Linux a watcher stays with the folder it opened, also after another takes its name.
-      if (watchers.has(folder) && watchers.get(folder)!.inode !== inode) unwatch(folder);
-      if (inode === undefined || watchers.has(folder)) continue;
+      const stats = await lstat(folder, { bigint: true }).catch(() => null);
+      // On Linux a watcher stays with the folder it opened, also after another takes its name and its inode.
+      const identity = stats?.isDirectory() ? `${stats.ino}:${stats.birthtimeNs}` : undefined;
+      if (watchers.get(folder)?.identity !== identity) unwatch(folder);
+      if (identity === undefined || watchers.has(folder)) continue;
       try {
         const watcher = watch(folder, woken);
         // A folder that went away. The one above it reports that, and the next look drops this one.
@@ -426,7 +427,7 @@ export async function watchApp(options: DevAppOptions & { port?: number }): Prom
           if (watchers.get(folder)?.watcher === watcher) unwatch(folder);
           woken();
         });
-        watchers.set(folder, { watcher, inode });
+        watchers.set(folder, { watcher, identity });
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
         throw new DevStoppedError(
@@ -435,6 +436,8 @@ export async function watchApp(options: DevAppOptions & { port?: number }): Prom
         );
       }
     }
+    if (!watchers.size)
+      throw new DevStoppedError(`${options.root} is gone, so there is nothing left to watch.`);
   }
 
   try {

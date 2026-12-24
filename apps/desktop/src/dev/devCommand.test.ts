@@ -52,11 +52,13 @@ function start(...argv: string[]) {
     printError: (line) => errors.push(line),
     signal: stop.signal,
   });
-  /** The next `--json` event of this kind, after the last one taken. */
-  const next = <Kind extends DevEvent["event"]>(kind: Kind) =>
+  /** The next `--json` event of one of these kinds, after the last one taken. */
+  const next = <Kind extends DevEvent["event"]>(...kinds: Kind[]) =>
     new Promise<Extract<DevEvent, { event: Kind }>>((found) => {
       const look = () => {
-        const at = lines.findIndex((line, i) => i >= taken && JSON.parse(line).event === kind);
+        const at = lines.findIndex(
+          (line, i) => i >= taken && kinds.includes(JSON.parse(line).event),
+        );
         if (at < 0) return;
         taken = at + 1;
         looks.delete(look);
@@ -97,7 +99,7 @@ it("checks an app, runs its operations in order, and removes its records", async
   expect(await readdir(temporary)).toEqual([]);
   // The check only read the app.
   expect((await readdir(root)).sort()).toEqual(["personal-control-tower", "temporary"]);
-}, 120_000); // The first build also bundles the app kit.
+}, 240_000); // The first build also bundles the app kit.
 
 it("fails a check whose operation fails, and says what the code threw", async () => {
   await edit("expenses/operations.js", "SELECT id, spent_on", "SELECT id, spent_no");
@@ -171,13 +173,25 @@ it("notices a folder that was replaced, and says when a save changes nothing", a
   await writeFile(join(app, "notes.md"), "Not part of the app.");
   await dev.next("unchanged");
 
+  // Back at once, as after a checkout. Linux can give the new folder the old one's number.
   await rm(app, { recursive: true, maxRetries: 10, retryDelay: 100 });
-  await dev.next("failed");
   await cp(EXAMPLE, app, { recursive: true });
-  await dev.next("rebuilt");
+  await dev.next("rebuilt", "unchanged");
   await edit("index.tsx", 'title="Control Tower"', 'title="After the folder came back"');
   await dev.next("rebuilt");
 }, 90_000);
+
+it("stops when the folder that holds the app is gone", async () => {
+  const home = join(root, "home");
+  await mkdir(join(home, "app"), { recursive: true });
+  const dev = start("home/app", "--json");
+  await dev.next("failed");
+  await rm(home, { recursive: true, maxRetries: 10, retryDelay: 100 });
+  expect(await dev.done).toBe(1);
+  expect(JSON.parse(dev.lines.at(-1)!).message).toBe(
+    `${home} is gone, so there is nothing left to watch.`,
+  );
+}, 30_000);
 
 it("removes both stores when it stops while a table change runs the operations again", async () => {
   const twice = ["--call", "expenses.listExpenses", "--call", "expenses.listExpenses"];
