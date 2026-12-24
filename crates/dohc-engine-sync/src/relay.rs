@@ -849,6 +849,8 @@ pub trait RelayTransport {
             .into_iter()
             .try_for_each(|request| self.upload_blob(request))
     }
+    /// Answers every blob, in order. Files take their time, so for a batch that
+    /// is not `likely_small` this may answer only the first ones, at least one.
     fn download_blobs(
         &self,
         req: BlobDownloadBatchRequest,
@@ -6918,7 +6920,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         let files = BlobUses::of(ops)?.files;
         let pending = collect_missing_blobs(store, &blob_refs, &files, &WholeFiles::default())?;
         for chunk in pending.chunks(MAX_BLOB_DOWNLOAD_BATCH) {
-            let (_, arriving) = self.hydrate_missing_blob_chunk(
+            let received = self.hydrate_missing_blob_chunk(
                 store,
                 workspace_id,
                 identity,
@@ -6927,7 +6929,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 faults,
             )?;
             // The hosted feed serves no document that ever held a large file.
-            if !arriving.is_empty() {
+            if received.blobs != chunk.len() || !received.arriving.is_empty() {
                 return Err(RelayError::InvalidResponse);
             }
         }
@@ -6960,7 +6962,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 && chunk
                     .iter()
                     .all(|blob| state.uses.typed_updates.contains(&blob.sha256));
-            let (largest, arriving) = self.hydrate_missing_blob_chunk(
+            let received = self.hydrate_missing_blob_chunk(
                 store,
                 workspace_id,
                 identity,
@@ -6968,14 +6970,15 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 likely_small,
                 faults,
             )?;
-            if !arriving
+            if !received
+                .arriving
                 .iter()
                 .all(|file| state.uses.files.contains(&file.sha256))
             {
                 return Err(RelayError::InvalidResponse);
             }
-            state.arriving = arriving;
-            state.last_batch_small = largest <= SMALL_BLOB_BYTES;
+            state.arriving = received.arriving;
+            state.last_batch_small = received.largest <= SMALL_BLOB_BYTES;
             let after_chunk = store_mutation_stamp(store)?;
             // Our own chunk writes only advance `total_changes`; a changed
             // `opening` or `PRAGMA data_version` means another connection wrote
@@ -6986,7 +6989,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             {
                 state.look_again(store, &self.continuation.6)?;
             } else {
-                state.next_blob_index = end;
+                state.next_blob_index += received.blobs;
                 state.stamp.total_changes = after_chunk.total_changes;
             }
         }
@@ -7098,8 +7101,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         Ok(())
     }
 
-    /// Stores one batch. Returns the length of its largest blob and the files
-    /// that the relay holds in parts, which are still to download.
+    /// Stores what the relay answers of one batch.
     fn hydrate_missing_blob_chunk(
         &self,
         store: &mut EngineStore,
@@ -7108,7 +7110,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         chunk: &[MissingBlob],
         likely_small: bool,
         faults: &dyn FaultInjector,
-    ) -> Result<(usize, Vec<ArrivingFile>), RelayError> {
+    ) -> Result<ReceivedBlobs, RelayError> {
         let first = chunk.first().ok_or(RelayError::InvalidResponse)?;
         let response = self
             .transport
@@ -7127,7 +7129,8 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     .collect(),
             })
             .map_err(|error| relabel_ceiling(error, first.constraint, first.limit_bytes))?;
-        if response.results.len() != chunk.len() {
+        let blobs = response.results.len();
+        if blobs == 0 || blobs > chunk.len() || likely_small && blobs != chunk.len() {
             return Err(RelayError::InvalidResponse);
         }
 
@@ -7187,8 +7190,21 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 }
             }
         }
-        Ok((largest, arriving))
+        Ok(ReceivedBlobs {
+            blobs,
+            largest,
+            arriving,
+        })
     }
+}
+
+/// What the relay answered of one batch.
+struct ReceivedBlobs {
+    blobs: usize,
+    /// The length of the largest one.
+    largest: usize,
+    /// The files that the relay holds in parts, which are still to download.
+    arriving: Vec<ArrivingFile>,
 }
 
 /// How often stored parts of one file may go missing before its download

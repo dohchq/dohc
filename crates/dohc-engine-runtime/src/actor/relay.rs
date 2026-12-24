@@ -22,6 +22,10 @@ use dohc_engine_sync_http::HttpRelayTransport;
 use std::sync::{Arc, Mutex};
 use tokio_util::sync::CancellationToken;
 
+#[path = "relay_file_downloads.rs"]
+mod relay_file_downloads;
+use relay_file_downloads::FileDownloads;
+
 // A build watches folders as well as individual files. Include a change
 // replacing an ancestor, and aliases on a case-insensitive disk.
 fn disjoint_paths(inputs: &[String], changed: &[String]) -> bool {
@@ -305,7 +309,7 @@ enum Replicas {
 
 const RELAY_IO_PENDING: &str = "relay-io-pending";
 
-/// How long one fetch downloads large files before it answers, so that its
+/// How long one fetch downloads files before it answers, so that its
 /// caller's deadline, 30 seconds in the app, never cuts it off, and local work
 /// is sent between fetches.
 const MAX_FILES_FETCH: std::time::Duration = std::time::Duration::from_secs(15);
@@ -329,6 +333,8 @@ enum RelayIoRequest {
     UploadBlob(BlobUploadRequest),
     UploadBlobs(Vec<BlobUploadRequest>),
     DownloadBlobs(BlobDownloadBatchRequest),
+    /// One file of such a batch, for as long as it keeps arriving.
+    DownloadFile(BlobDownloadBatchRequest),
     UploadKeyEnvelope(KeyEnvelopeRequest),
     DownloadKeyEnvelope(KeyEnvelopeDownloadRequest),
     SharedChannelPull(SharedChannelRequest),
@@ -351,6 +357,7 @@ impl RelayIoRequest {
                 | RelayIoRequest::Probe(_)
                 | RelayIoRequest::BlobsHave(_)
                 | RelayIoRequest::DownloadBlobs(_)
+                | RelayIoRequest::DownloadFile(_)
                 | RelayIoRequest::DownloadKeyEnvelope(_)
                 | RelayIoRequest::SharedChannelPull(_)
                 | RelayIoRequest::ShareViewPull(_)
@@ -399,7 +406,7 @@ struct DeferredRelayState {
 /// would reclaim the owner settlements this one's report already owns.
 #[derive(Clone, Default)]
 pub(super) struct PullPermit {
-    held: Arc<tokio::sync::Mutex<()>>,
+    held: Arc<tokio::sync::Mutex<FileDownloads>>,
     /// What the fetches of one page have read so far.
     whole_files: dohc_engine_sync::WholeFiles,
     /// Woken each time a pull finds the permit held.
@@ -413,7 +420,7 @@ impl PullPermit {
     async fn acquire(
         &self,
         token: &CancellationToken,
-    ) -> Result<tokio::sync::OwnedMutexGuard<()>, RuntimeError> {
+    ) -> Result<tokio::sync::OwnedMutexGuard<FileDownloads>, RuntimeError> {
         if let Ok(held) = Arc::clone(&self.held).try_lock_owned() {
             return Ok(held);
         }
@@ -898,6 +905,10 @@ mod relay_hosted_origin_tests;
 #[cfg(test)]
 #[path = "relay_large_file_tests.rs"]
 mod relay_large_file_tests;
+
+#[cfg(test)]
+#[path = "relay_slow_link_tests.rs"]
+mod relay_slow_link_tests;
 
 #[cfg(test)]
 #[path = "relay_share_comment_tests.rs"]
@@ -1421,6 +1432,9 @@ impl ActorHandle {
         if token.is_cancelled() {
             return Err(RuntimeError::Cancelled);
         }
+        if matches!(operation, RelayOperation::FetchPull { .. }) {
+            self.pulls.acquire(&token).await?.of(&configuration);
+        }
         let http_transport = build_http_transport(configuration)?;
         // A hosted replica reads and writes only the session host's scoped
         // feed, and so does the operation that creates one.
@@ -1489,14 +1503,14 @@ impl ActorHandle {
     ) -> Result<RelayOperationOutcome, RuntimeError>
     where
         F: Fn(RelayIoRequest, CancellationToken) -> Fut,
-        Fut: std::future::Future<Output = Result<RelayIoResponse, RelayError>>,
+        Fut: Future<Output = Result<RelayIoResponse, RelayError>> + Send + 'static,
     {
         let transport = DeferredRelayTransport {
             native_settlements,
             continuation: dohc_engine_sync::PullContinuation::after(&self.pulls.whole_files),
             ..DeferredRelayTransport::default()
         };
-        let _pull = match &operation {
+        let mut pull = match &operation {
             RelayOperation::FetchPull { .. }
             | RelayOperation::ApplyPull { .. }
             | RelayOperation::PullHosted { .. } => Some(self.pulls.acquire(&token).await?),
@@ -1506,6 +1520,10 @@ impl ActorHandle {
             RelayOperation::FetchPull { workspace_id, .. } => Some(workspace_id.clone()),
             _ => None,
         };
+        let mut downloads = pull.as_mut().filter(|_| fetching_workspace.is_some());
+        if let Some(downloads) = &mut downloads {
+            downloads.fetch_begins();
+        }
         let started = tokio::time::Instant::now();
         let answer = async {
             // Each step and each effect-free read stops on cancellation until a
@@ -1592,6 +1610,24 @@ impl ActorHandle {
                         {
                             return Ok(RelayOperationOutcome::FilesArriving);
                         }
+                        if let RelayIoRequest::DownloadBlobs(batch) = &request
+                            && let Some(downloads) = &mut downloads
+                            && !batch.likely_small
+                            && batch.blobs.iter().all(|blob| blob.part.is_none())
+                        {
+                            self.pulls.watch(downloads);
+                            let answer_by = started + MAX_FILES_FETCH;
+                            let received = tokio::select! {
+                                biased;
+                                () = token.cancelled() => return Err(RuntimeError::Cancelled),
+                                received = downloads.receive(batch, answer_by, &execute_io) => received,
+                            };
+                            let Some(received) = received else {
+                                return Ok(RelayOperationOutcome::FilesArriving);
+                            };
+                            transport.complete(request, Ok(RelayIoResponse::DownloadBlobs(received)));
+                            continue;
+                        }
                         let io_token = if request.changes_relay() {
                             let uncancellable = CancellationToken::new();
                             if fetching_workspace.is_none() {
@@ -1647,6 +1683,9 @@ impl ActorHandle {
             }
         }
         .await;
+        if let Some(downloads) = downloads {
+            downloads.fetch_ends(matches!(answer, Ok(RelayOperationOutcome::FilesArriving)));
+        }
         if matches!(answer, Err(_) | Ok(RelayOperationOutcome::FilesArriving))
             && let Some(workspace_id) = fetching_workspace
         {
@@ -1779,6 +1818,14 @@ async fn execute_http_request(
         let download_transport = Arc::clone(&transport);
         return execute_blob_download_batch(request, token, move |request, worker_token| {
             download_transport.download_blobs_cancellable(request, || worker_token.is_cancelled())
+        })
+        .await
+        .map(RelayIoResponse::DownloadBlobs);
+    }
+    if let RelayIoRequest::DownloadFile(request) = request {
+        let download_transport = Arc::clone(&transport);
+        return execute_blob_download_batch(request, token, move |request, worker_token| {
+            download_transport.download_file_cancellable(request, || worker_token.is_cancelled())
         })
         .await
         .map(RelayIoResponse::DownloadBlobs);
@@ -1972,7 +2019,7 @@ fn execute_blocking_request<T: RelayTransport + ?Sized>(
         RelayIoRequest::UploadBlob(request) => transport
             .upload_blob(request)
             .map(|()| RelayIoResponse::UploadBlob),
-        RelayIoRequest::DownloadBlobs(request) => transport
+        RelayIoRequest::DownloadBlobs(request) | RelayIoRequest::DownloadFile(request) => transport
             .download_blobs(request)
             .map(RelayIoResponse::DownloadBlobs),
         RelayIoRequest::UploadKeyEnvelope(request) => transport

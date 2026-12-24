@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+mod quiet_limit;
 #[cfg(unix)]
 mod unix_socket;
 
@@ -26,6 +27,7 @@ use dohc_engine_sync::{
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use ureq::http::{Response, Uri};
+use ureq::unversioned::transport::{Connector as _, DefaultConnector};
 use ureq::{Agent, Body};
 
 const MAX_LOG_ROW_RESPONSE_OVERHEAD_BYTES: usize = 16 * 1024;
@@ -50,6 +52,14 @@ const CANCELLABLE_BODY_READ_POLL_INTERVAL: Duration = Duration::from_millis(25);
 /// limit matches the runtime's concurrency for that kind of read and is
 /// shared by every workspace in the process, so those readers stay bounded.
 const MAX_CANCELLABLE_BODY_READ_WORKERS: usize = 4;
+/// Files that take longer than a request may have readers of their own, so that
+/// they keep none of the readers above from another workspace.
+const MAX_FILE_READ_WORKERS: usize = 4;
+/// A request that has moved no byte for this long fails. Any but a file's
+/// download also fails when it takes this long in all.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// The slowest link a file is still downloaded over.
+const SLOWEST_FILE_BYTES_A_SECOND: usize = 16 * 1024;
 /// Blobs that are likely small have their own readers. One that turns out larger
 /// than `SMALL_BLOB_BYTES` waits for one of the readers above before it goes on,
 /// so no more large bodies are read together.
@@ -214,6 +224,7 @@ fn map_body_read_error(error: std::io::Error, overflow: &RelayError) -> RelayErr
     // the typed limit variant used by the caller.
     match ureq::Error::from(error) {
         ureq::Error::BodyExceedsLimit(_) => overflow.clone(),
+        ureq::Error::Timeout(_) => RelayError::Partitioned,
         _ => RelayError::InvalidResponse,
     }
 }
@@ -221,6 +232,8 @@ fn map_body_read_error(error: std::io::Error, overflow: &RelayError) -> RelayErr
 type ReadWorkerBudget = (std::sync::Mutex<usize>, std::sync::Condvar);
 
 static CANCELLABLE_BODY_READ_WORKERS: std::sync::LazyLock<ReadWorkerBudget> =
+    std::sync::LazyLock::new(|| (std::sync::Mutex::new(0), std::sync::Condvar::new()));
+static FILE_READ_WORKERS: std::sync::LazyLock<ReadWorkerBudget> =
     std::sync::LazyLock::new(|| (std::sync::Mutex::new(0), std::sync::Condvar::new()));
 static CANCELLABLE_SMALL_BODY_READ_WORKERS: std::sync::LazyLock<ReadWorkerBudget> =
     std::sync::LazyLock::new(|| (std::sync::Mutex::new(0), std::sync::Condvar::new()));
@@ -242,26 +255,33 @@ impl Drop for ReadWorkerPermit {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BodyReader {
+    Small,
+    Full,
+    /// For a file that may take longer than a request.
+    File,
+}
+
 fn acquire_body_read_worker<C>(
-    likely_small: bool,
+    reader: BodyReader,
     cancelled: &C,
 ) -> Result<ReadWorkerPermit, RelayError>
 where
     C: Fn() -> bool + ?Sized,
 {
-    if likely_small {
-        acquire_read_worker(
+    let (workers, limit) = match reader {
+        BodyReader::Small => (
             &CANCELLABLE_SMALL_BODY_READ_WORKERS,
             MAX_CANCELLABLE_SMALL_BODY_READ_WORKERS,
-            cancelled,
-        )
-    } else {
-        acquire_read_worker(
+        ),
+        BodyReader::Full => (
             &CANCELLABLE_BODY_READ_WORKERS,
             MAX_CANCELLABLE_BODY_READ_WORKERS,
-            cancelled,
-        )
-    }
+        ),
+        BodyReader::File => (&FILE_READ_WORKERS, MAX_FILE_READ_WORKERS),
+    };
+    acquire_read_worker(workers, limit, cancelled)
 }
 
 fn acquire_read_worker<C>(
@@ -332,7 +352,7 @@ impl HttpRelayTransport {
             let endpoint_key = format!("unix:{}", socket_path.to_string_lossy());
             let relay_accepts_gzip_request = touch_relay_gzip_flag(&endpoint_key, None);
             let config = Agent::config_builder()
-                .timeout_global(Some(Duration::from_secs(30)))
+                .timeout_global(Some(REQUEST_TIMEOUT))
                 .http_status_as_error(false)
                 .https_only(false)
                 .max_redirects(0)
@@ -348,7 +368,8 @@ impl HttpRelayTransport {
                 relay_accepts_gzip_request,
                 agent: Agent::with_parts(
                     config,
-                    unix_socket::UnixConnector(socket_path.into()),
+                    unix_socket::UnixConnector(socket_path.into())
+                        .chain(quiet_limit::QuietLimit(REQUEST_TIMEOUT)),
                     unix_socket::UnixResolver,
                 ),
             })
@@ -403,7 +424,7 @@ impl HttpRelayTransport {
             .root_certs(ureq::tls::RootCerts::new_with_certs(&[ca]))
             .build();
         transport.agent = configured_agent(
-            Duration::from_secs(30),
+            REQUEST_TIMEOUT,
             false,
             Some(tls_config),
             &transport.endpoint_key,
@@ -440,7 +461,7 @@ impl HttpRelayTransport {
             base_url,
             token,
             agent: configured_agent(
-                Duration::from_secs(30),
+                REQUEST_TIMEOUT,
                 allow_insecure_loopback,
                 None,
                 &endpoint_key,
@@ -544,6 +565,36 @@ impl HttpRelayTransport {
     where
         C: Fn() -> bool,
     {
+        let reader = if req.likely_small {
+            BodyReader::Small
+        } else {
+            BodyReader::Full
+        };
+        self.download_blobs_with(req, reader, cancelled)
+    }
+
+    /// [`Self::download_blobs_cancellable`], with time that grows with the size
+    /// a blob may have. It fails sooner once nothing arrives any more.
+    pub fn download_file_cancellable<C>(
+        &self,
+        req: BlobDownloadBatchRequest,
+        cancelled: C,
+    ) -> Result<BlobDownloadBatchResponse, RelayError>
+    where
+        C: Fn() -> bool,
+    {
+        self.download_blobs_with(req, BodyReader::File, cancelled)
+    }
+
+    fn download_blobs_with<C>(
+        &self,
+        req: BlobDownloadBatchRequest,
+        reader: BodyReader,
+        cancelled: C,
+    ) -> Result<BlobDownloadBatchResponse, RelayError>
+    where
+        C: Fn() -> bool,
+    {
         if req.blobs.is_empty() || req.blobs.len() > MAX_BLOB_DOWNLOAD_BATCH {
             return Err(RelayError::InvalidResponse);
         }
@@ -574,14 +625,19 @@ impl HttpRelayTransport {
                 if cancelled() {
                     return Err(cancelled_relay_request());
                 }
-                let request = self
+                let mut request = self
                     .agent
                     .get(&url)
                     .header("authorization", &self.authorization());
+                if reader == BodyReader::File {
+                    let seconds = blob.limit_bytes / SLOWEST_FILE_BYTES_A_SECOND;
+                    let limit = REQUEST_TIMEOUT + Duration::from_secs(seconds as u64);
+                    request = request.config().timeout_global(Some(limit)).build();
+                }
                 // A cancelled synchronous ureq read can remain blocked until
                 // its transport timeout, so header and body reads share the
                 // same bounded worker budget.
-                let permit = acquire_body_read_worker(req.likely_small, &cancelled)?;
+                let permit = acquire_body_read_worker(reader, &cancelled)?;
                 let (response_tx, response_rx) = std::sync::mpsc::channel();
                 let worker = std::thread::Builder::new()
                     .name("dohc-relay-header-read".to_owned())
@@ -632,7 +688,7 @@ impl HttpRelayTransport {
                     RequestContext::Blob,
                     read_limit_bytes,
                     overflow,
-                    req.likely_small,
+                    reader,
                     &cancelled,
                 )?;
                 if lists_parts {
@@ -845,7 +901,14 @@ impl HttpRelayTransport {
         read_limit_bytes: usize,
         overflow: RelayError,
     ) -> Result<(Vec<u8>, Option<String>), RelayError> {
-        self.bytes_with_cancellation(response, context, read_limit_bytes, overflow, false, None)
+        self.bytes_with_cancellation(
+            response,
+            context,
+            read_limit_bytes,
+            overflow,
+            BodyReader::Full,
+            None,
+        )
     }
 
     fn bytes_cancellable<C>(
@@ -854,7 +917,7 @@ impl HttpRelayTransport {
         context: RequestContext,
         read_limit_bytes: usize,
         overflow: RelayError,
-        likely_small: bool,
+        body_reader: BodyReader,
         cancelled: &C,
     ) -> Result<(Vec<u8>, Option<String>), RelayError>
     where
@@ -865,7 +928,7 @@ impl HttpRelayTransport {
             context,
             read_limit_bytes,
             overflow,
-            likely_small,
+            body_reader,
             Some(cancelled),
         )
     }
@@ -876,7 +939,7 @@ impl HttpRelayTransport {
         context: RequestContext,
         read_limit_bytes: usize,
         overflow: RelayError,
-        likely_small: bool,
+        body_reader: BodyReader,
         cancelled: Option<&dyn Fn() -> bool>,
     ) -> Result<(Vec<u8>, Option<String>), RelayError> {
         let response = response.map_err(map_transport_error)?;
@@ -892,7 +955,7 @@ impl HttpRelayTransport {
                 response,
                 MAX_ERROR_RESPONSE_BYTES,
                 RelayError::InvalidResponse,
-                likely_small,
+                body_reader,
                 cancelled,
             );
             if cancelled.is_some_and(|cancelled| cancelled()) {
@@ -916,7 +979,7 @@ impl HttpRelayTransport {
             response,
             read_limit_bytes as u64,
             overflow,
-            likely_small,
+            body_reader,
             cancelled,
         )
         .map(|bytes| (bytes, etag))
@@ -927,7 +990,7 @@ fn read_response_body(
     response: Response<Body>,
     read_limit_bytes: u64,
     overflow: RelayError,
-    likely_small: bool,
+    body_reader: BodyReader,
     cancelled: Option<&dyn Fn() -> bool>,
 ) -> Result<Vec<u8>, RelayError> {
     let mut reader = BoundedReader(
@@ -951,13 +1014,13 @@ fn read_response_body(
         }
     };
 
-    let mut permit = acquire_body_read_worker(likely_small, cancelled)?;
+    let mut permit = acquire_body_read_worker(body_reader, cancelled)?;
     let (message_tx, message_rx) = std::sync::mpsc::channel();
     let (full_reader_tx, full_reader_rx) = std::sync::mpsc::channel();
     let worker = std::thread::Builder::new()
         .name("dohc-relay-body-read".to_owned())
         .spawn(move || {
-            let mut small = likely_small;
+            let mut small = body_reader == BodyReader::Small;
             let mut bytes = Vec::new();
             let mut chunk = [0_u8; 64 * 1024];
             loop {
@@ -1002,7 +1065,7 @@ fn read_response_body(
                 tests::signal_body_read_progress();
             }
             Ok(BodyReadWorkerMessage::Larger) => {
-                let _ = full_reader_tx.send(acquire_body_read_worker(false, cancelled)?);
+                let _ = full_reader_tx.send(acquire_body_read_worker(BodyReader::Full, cancelled)?);
             }
             Ok(BodyReadWorkerMessage::Finished(result)) => {
                 worker.join().map_err(|_| RelayError::InvalidResponse)?;
@@ -1054,7 +1117,11 @@ fn configured_agent(
     } else {
         builder
     };
-    builder.build().into()
+    Agent::with_parts(
+        builder.build(),
+        DefaultConnector::default().chain(quiet_limit::QuietLimit(timeout)),
+        ureq::unversioned::resolver::DefaultResolver::default(),
+    )
 }
 
 fn relay_middleware(
@@ -1369,7 +1436,7 @@ impl RelayTransport for HttpRelayTransport {
             response,
             MAX_KEY_ENVELOPE_ACK_BYTES,
             RelayError::InvalidResponse,
-            false,
+            BodyReader::Full,
             None,
         )?;
         Ok(KeyEnvelopeResponse { etag })
@@ -2583,7 +2650,7 @@ mod tests {
         let still = Duration::from_millis(300);
         let running = || Arc::new(AtomicBool::new(false));
         let mut large_bodies = (0..MAX_CANCELLABLE_BODY_READ_WORKERS)
-            .map(|_| acquire_body_read_worker(false, &|| false).expect("a free reader"))
+            .map(|_| acquire_body_read_worker(BodyReader::Full, &|| false).expect("a free reader"))
             .collect::<Vec<_>>();
 
         let key = downloading(SMALL_BLOB_BYTES, true, running());
@@ -2609,7 +2676,7 @@ mod tests {
         let deadline = std::time::Instant::now() + patience;
         let late = || std::time::Instant::now() > deadline;
         let small_readers = (0..MAX_CANCELLABLE_SMALL_BODY_READ_WORKERS)
-            .map(|_| acquire_body_read_worker(true, &late))
+            .map(|_| acquire_body_read_worker(BodyReader::Small, &late))
             .collect::<Result<Vec<_>, _>>();
         assert!(small_readers.is_ok(), "a small reader was never returned");
     }

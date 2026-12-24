@@ -158,7 +158,7 @@ impl Relay {
     async fn answer(&self, request: RelayIoRequest) -> Result<RelayIoResponse, RelayError> {
         match request {
             RelayIoRequest::Pull(request) => Ok(RelayIoResponse::Pull(self.pull(request.cursor))),
-            RelayIoRequest::DownloadBlobs(request) => {
+            RelayIoRequest::DownloadBlobs(request) | RelayIoRequest::DownloadFile(request) => {
                 tokio::time::advance(self.delay).await;
                 let busy = self.busy.lock().unwrap().clone();
                 if let Some(actor) = busy {
@@ -194,6 +194,7 @@ async fn run(
     relay: &Arc<Relay>,
     operation: RelayOperation,
 ) -> Result<RelayOperationOutcome, RuntimeError> {
+    let _held = relay_slow_link_tests::hold_clock();
     let relay = Arc::clone(relay);
     actor
         .relay_with_io(
@@ -377,19 +378,27 @@ async fn a_long_download_answers_in_time_and_the_next_fetch_goes_on() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_fetch_never_stops_before_it_stored_a_part() {
+async fn a_film_arrives_however_slow_the_list_of_its_parts() {
     let (_scratch, path) = home();
     let supervisor = crate::WorkspaceSupervisor::new();
     let actor = supervisor.open(&path, 1_100).unwrap().actor;
     // Even the list of parts takes longer than a fetch may.
     let relay = Relay::new(MAX_FILES_FETCH * 2);
     for part in 0..3 {
-        let fetched = run(&actor, &relay, fetch()).await;
-        assert!(
-            matches!(fetched, Ok(RelayOperationOutcome::FilesArriving)),
-            "{fetched:?}"
-        );
-        assert_eq!(relay.asked(), [part]);
+        // One fetch may answer with only the list on its way.
+        let mut asked = Vec::new();
+        for _ in 0..2 {
+            let fetched = run(&actor, &relay, fetch()).await;
+            assert!(
+                matches!(fetched, Ok(RelayOperationOutcome::FilesArriving)),
+                "{fetched:?}"
+            );
+            asked = relay.asked();
+            if !asked.is_empty() {
+                break;
+            }
+        }
+        assert_eq!(asked, [part]);
     }
     supervisor.close(&path).unwrap();
 }
