@@ -196,12 +196,26 @@ fn decision_payload(state: &str, at_ms: i64, resolver: Option<&str>) -> serde_js
     payload
 }
 
+fn refuse_larger_push<'a>(
+    largest: &Option<(usize, RelayError)>,
+    payloads: impl Iterator<Item = &'a serde_json::Value>,
+) -> Result<(), RelayError> {
+    let sent: usize = payloads.map(|payload| payload.to_string().len()).sum();
+    match largest {
+        Some((bytes, error)) if sent > *bytes => Err(error.clone()),
+        _ => Ok(()),
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct FakeRelay {
     refuse_oversized_proofs: bool,
     unprovable_dataset: Option<String>,
     reference_bindings: Mutex<BTreeMap<String, WorkReferenceMapping>>,
     push_budget_limit: Option<usize>,
+    /// The largest request the way to the relay carries, and what a larger
+    /// one ends with: no answer in time on a slow link, or a refusal.
+    pub(crate) largest_push: Option<(usize, RelayError)>,
     pushes: Mutex<Vec<PushRequest>>,
     seed_claims: Mutex<Vec<SeedClaimRequest>>,
     pub(crate) pull: Mutex<Option<PullResponse>>,
@@ -235,6 +249,7 @@ impl RelayTransport for FakeRelay {
         Ok(results)
     }
     fn push(&self, req: PushRequest) -> Result<PushResponse, RelayError> {
+        refuse_larger_push(&self.largest_push, req.ops.iter().map(|op| &op.payload))?;
         self.pushes.lock().expect("push lock").push(req.clone());
         let mut settlement_refusals = Vec::new();
         if self.refuse_oversized_proofs
@@ -706,6 +721,8 @@ struct PagedShareRelay {
     lose_next_answer: std::sync::atomic::AtomicBool,
     /// The next push fails with this before the relay stores anything.
     fail_next_push: Mutex<Option<RelayError>>,
+    /// As in [`FakeRelay`].
+    largest_push: Option<(usize, RelayError)>,
 }
 
 impl PagedShareRelay {
@@ -738,6 +755,7 @@ impl PagedShareRelay {
             share_logs: Mutex::new(BTreeMap::new()),
             lose_next_answer: std::sync::atomic::AtomicBool::new(false),
             fail_next_push: Mutex::new(None),
+            largest_push: None,
         }
     }
 
@@ -841,6 +859,7 @@ impl RelayTransport for PagedShareRelay {
     }
 
     fn share_log_push(&self, req: ShareLogPushRequest) -> Result<PushResponse, RelayError> {
+        refuse_larger_push(&self.largest_push, req.ops.iter().map(|op| &op.payload))?;
         if let Some(error) = self.fail_next_push.lock().expect("next push").take() {
             return Err(error);
         }

@@ -7,6 +7,9 @@ struct PausedRelay(
     std::sync::atomic::AtomicBool,
     std::sync::atomic::AtomicUsize,
     std::sync::atomic::AtomicUsize,
+    /// Each append is answered only when it is asked for again, as in the runtime.
+    std::sync::atomic::AtomicBool,
+    std::sync::Mutex<Option<PushRequest>>,
 );
 
 macro_rules! delegate {
@@ -18,7 +21,17 @@ macro_rules! delegate {
 }
 
 impl RelayTransport for PausedRelay {
-    delegate!(push, PushRequest, PushResponse);
+    fn push(&self, request: PushRequest) -> Result<PushResponse, RelayError> {
+        if self.4.load(std::sync::atomic::Ordering::SeqCst) {
+            let mut asked = self.5.lock().unwrap();
+            if asked.as_ref() != Some(&request) {
+                *asked = Some(request);
+                return Err(RelayError::Local("append-test-pause".into()));
+            }
+            *asked = None;
+        }
+        self.0.push(request)
+    }
     delegate!(pull, PullRequest, PullResponse);
     delegate!(
         lookup_log_coordinate,
@@ -187,12 +200,10 @@ fn prepared_owner_prefix_rechecks_a_restore_after_upload_progress() {
     );
 }
 
-#[test]
-fn prepared_push_keeps_private_owner_bytes_pending_admission() {
-    let (_scratch, mut store, observed, checkpoint) = crate::tests::owner_publication::fixture();
-    acknowledge_seed(&mut store);
+/// Queues an edit of the owner's page that its document doesn't hold.
+fn journal_an_update_not_admitted(store: &mut EngineStore, lineage: &str, checkpoint: &[u8]) {
     let doc = dohc_engine_collab::Ydoc::wire();
-    doc.apply(&checkpoint).unwrap();
+    doc.apply(checkpoint).unwrap();
     let update = doc.richdoc_append_paragraph("not admitted");
     let TxnOutcome::Committed(sha) = store
         .write_with(&NoFaults, |tx| {
@@ -202,9 +213,9 @@ fn prepared_push_keeps_private_owner_bytes_pending_admission() {
     else {
         panic!("unexpected crash");
     };
-    let payload = serde_json::json!({"versionId":"main","objectId":"owner","path":"owner.md","contentKind":"richdoc","lineageClaimId":observed.binding.lineage_claim_id,"updateBlobSha256":sha});
+    let payload = serde_json::json!({"versionId":"main","objectId":"owner","path":"owner.md","contentKind":"richdoc","lineageClaimId":lineage,"updateBlobSha256":sha});
     crate::journal_local_replication_op(
-        &mut store,
+        store,
         "ws",
         "local",
         "epoch-1",
@@ -215,6 +226,13 @@ fn prepared_push_keeps_private_owner_bytes_pending_admission() {
         &NoFaults,
     )
     .unwrap();
+}
+
+#[test]
+fn prepared_push_keeps_private_owner_bytes_pending_admission() {
+    let (_scratch, mut store, observed, checkpoint) = crate::tests::owner_publication::fixture();
+    acknowledge_seed(&mut store);
+    journal_an_update_not_admitted(&mut store, &observed.binding.lineage_claim_id, &checkpoint);
     let client = RelaySyncClient::new(PausedRelay::default());
     let result = client
         .push_workspace(
@@ -284,4 +302,168 @@ fn a_page_first_edited_while_a_pull_waits_opens_again_before_its_edit_is_sent() 
         })
         .unwrap();
     assert_eq!((lineage, unsent), (other_sha, 1));
+}
+
+fn say(store: &mut EngineStore, messages: usize, letters: usize) {
+    for index in 0..messages {
+        crate::journal_local_replication_op(
+            store,
+            "ws",
+            "local",
+            "epoch-1",
+            "stream-1",
+            "chat.message.append",
+            &serde_json::json!({"messageId": format!("m-{index}"), "body": "a".repeat(letters)}),
+            10,
+            &NoFaults,
+        )
+        .unwrap();
+    }
+}
+
+fn over(largest_push: usize, error: RelayError) -> RelaySyncClient<PausedRelay> {
+    let mut relay = PausedRelay::default();
+    relay.0.largest_push = Some((largest_push, error));
+    relay.1.store(true, std::sync::atomic::Ordering::SeqCst);
+    RelaySyncClient::new(relay)
+}
+
+/// The log positions the relay took, in the order it took them.
+fn taken(client: &RelaySyncClient<PausedRelay>) -> Vec<i64> {
+    client
+        .transport()
+        .0
+        .pushed_requests()
+        .iter()
+        .flat_map(|request| request.ops.iter().map(|op| op.origin_seq))
+        .collect()
+}
+
+#[test]
+fn a_push_over_a_slow_link_sends_no_more_than_the_link_carries_in_time() {
+    // What 0.5 Mbit/s carries in the 30 seconds one request may take.
+    let carried = 500_000 / 8 * 30;
+    let (_scratch, mut store, _, _) = crate::tests::owner_publication::fixture();
+    acknowledge_seed(&mut store);
+    say(&mut store, 40, 100_000);
+    let client = over(carried, RelayError::Partitioned);
+    for _ in 0..40 {
+        let pushed = resume(&client, &mut store, &mut PushWorkspaceProgress::default())
+            .expect("a slow link still carries a push");
+        if matches!(
+            pushed,
+            SyncPassOutcome::Complete {
+                has_more: false,
+                ..
+            }
+        ) {
+            break;
+        }
+    }
+    assert_eq!(taken(&client), (1..=40).collect::<Vec<_>>());
+    assert_eq!(crate::read_pushed_seq(&store, "ws", "local").unwrap(), 40);
+}
+
+#[test]
+fn a_batch_the_way_there_refuses_as_too_large_goes_in_smaller_ones() {
+    let (_scratch, mut store, _, _) = crate::tests::owner_publication::fixture();
+    acknowledge_seed(&mut store);
+    say(&mut store, 20, 20_000);
+    say(&mut store, 1, 80_000);
+    say(&mut store, 1, 10);
+    let client = over(64 * 1024, RelayError::PayloadTooLarge);
+    assert!(matches!(
+        resume(&client, &mut store, &mut PushWorkspaceProgress::default()),
+        Err(RelayError::PayloadTooLarge)
+    ));
+    assert_eq!(
+        taken(&client),
+        (1..=20).collect::<Vec<_>>(),
+        "only the one record too large on its own is left, with those after it"
+    );
+    assert_eq!(crate::read_pushed_seq(&store, "ws", "local").unwrap(), 20);
+}
+
+/// A push whose second append is on its way when the time to start another
+/// has passed.
+fn second_append_out_late(
+    client: &RelaySyncClient<PausedRelay>,
+    store: &mut EngineStore,
+) -> PushWorkspaceProgress {
+    client
+        .transport()
+        .4
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut progress = PushWorkspaceProgress::default();
+    for answered in [0, 5] {
+        assert!(resume(client, store, &mut progress).is_err());
+        assert_eq!(progress.acknowledged, answered);
+    }
+    progress.started -= PUSH_PRE_APPEND_BUDGET;
+    progress
+}
+
+#[test]
+fn an_answer_that_arrives_after_the_time_to_start_another_append_is_still_read() {
+    let (_scratch, mut store, _, _) = crate::tests::owner_publication::fixture();
+    acknowledge_seed(&mut store);
+    say(&mut store, 12, 100_000);
+    let client = over(usize::MAX, RelayError::Partitioned);
+    let mut progress = second_append_out_late(&client, &mut store);
+    let outcome = resume(&client, &mut store, &mut progress).unwrap();
+    assert!(
+        matches!(
+            outcome,
+            SyncPassOutcome::Complete {
+                pushed: 5,
+                has_more: true,
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+    assert_eq!(taken(&client), (1..=10).collect::<Vec<_>>());
+    assert_eq!(crate::read_pushed_seq(&store, "ws", "local").unwrap(), 10);
+}
+
+#[test]
+fn an_append_refused_as_too_large_after_that_time_waits_for_the_next_push() {
+    let (_scratch, mut store, _, _) = crate::tests::owner_publication::fixture();
+    acknowledge_seed(&mut store);
+    say(&mut store, 5, 100_000);
+    say(&mut store, 2, 255_500);
+    let client = over(510_000, RelayError::PayloadTooLarge);
+    let mut progress = second_append_out_late(&client, &mut store);
+    let outcome = resume(&client, &mut store, &mut progress)
+        .expect("the push ends without starting a smaller append");
+    assert!(
+        matches!(outcome, SyncPassOutcome::Complete { has_more: true, .. }),
+        "{outcome:?}"
+    );
+    assert_eq!(taken(&client), (1..=5).collect::<Vec<_>>());
+    client
+        .transport()
+        .4
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    resume(&client, &mut store, &mut PushWorkspaceProgress::default()).unwrap();
+    assert_eq!(taken(&client), (1..=7).collect::<Vec<_>>());
+}
+
+#[test]
+fn an_edit_not_admitted_is_reported_once_however_the_records_before_it_go() {
+    let (_scratch, mut store, observed, checkpoint) = crate::tests::owner_publication::fixture();
+    acknowledge_seed(&mut store);
+    say(&mut store, 2, 1_000);
+    journal_an_update_not_admitted(&mut store, &observed.binding.lineage_claim_id, &checkpoint);
+    let client = over(1_500, RelayError::PayloadTooLarge);
+    let outcome = resume(&client, &mut store, &mut PushWorkspaceProgress::default()).unwrap();
+    assert_eq!(taken(&client), [1, 2]);
+    assert!(
+        matches!(
+            outcome,
+            SyncPassOutcome::Complete { ref owner_admission_pending, .. }
+                if owner_admission_pending.len() == 1
+        ),
+        "{outcome:?}"
+    );
 }

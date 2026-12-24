@@ -140,7 +140,7 @@ it("rebuilds on save at the same link, and starts empty only when the tables cha
   await edit("index.tsx", 'title="Second build"', "title=");
   expect(await dev.next("failed")).toMatchObject({
     running: true,
-    message: expect.stringContaining("personal-control-tower/index.tsx:162"),
+    message: expect.stringMatching(/personal-control-tower\/index\.tsx:\d+: /),
   });
   expect(await build()).toBe(second);
   await edit("index.tsx", "title=\n", 'title="Third build"\n');

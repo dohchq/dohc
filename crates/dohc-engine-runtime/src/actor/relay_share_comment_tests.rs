@@ -473,3 +473,42 @@ fn a_room_push_that_fails_part_way_says_where_each_post_stands() {
     );
     assert_eq!((outcome.pushed, outcome.set_aside), (1, 1));
 }
+
+/// The way to the relay may take less at once than dohc's relay does. The
+/// comments then go one at a time, on their first send and on a resend.
+#[test]
+fn comments_refused_together_as_too_large_go_one_at_a_time() {
+    for unanswered in [false, true] {
+        let (_scratch, mut store) = received_canvas();
+        let mut relay = Relay::default();
+        for (index, message) in ["c1", "c2", "c3"].into_iter().enumerate() {
+            comment_on(&mut store, "t-plan", message, 2_000 + index as i64);
+        }
+        if unanswered {
+            let lost = run_request(
+                &mut store,
+                push_at(ShareAccess::Comment),
+                &mut relay,
+                |_| Some(Err(RelayError::Partitioned)),
+            );
+            assert!(lost.is_err());
+            assert!(recorded_unanswered(&store));
+        }
+        let outcome = pushed(run_request(
+            &mut store,
+            push_at(ShareAccess::Comment),
+            &mut relay,
+            |push| (push.ops.len() > 1).then_some(Err(RelayError::PayloadTooLarge)),
+        ));
+        assert_eq!((outcome.pushed, outcome.set_aside), (3, 0));
+        assert_eq!(
+            relay.held(),
+            [
+                (0, "c1".to_owned()),
+                (1, "c2".to_owned()),
+                (2, "c3".to_owned())
+            ]
+        );
+        assert!(!recorded_unanswered(&store));
+    }
+}
