@@ -209,6 +209,7 @@ it("tells the phone its app is on screen once the app's own document loads, and 
       },
       fails: () =>
         heard.get("message")!({ source: frame.contentWindow, data: { kind: "dohc-app-error" } }),
+      wait: (ms: number) => void (now += ms),
       settle: () => timers.filter(([, ms]) => ms === 150).forEach(([run]) => run()),
     };
   };
@@ -236,6 +237,19 @@ it("tells the phone its app is on screen once the app's own document loads, and 
   slow.draw();
   slow.settle();
   expect(slow.assign, "in use by the time it loaded").not.toHaveBeenCalled();
+  // Loaded in time, then drawn too late.
+  for (const [drawnAfterMs, calls] of [
+    [179, 1],
+    [180, 0],
+  ] as const) {
+    const late = await launch(200);
+    late.load(2_820);
+    late.draw();
+    late.draw();
+    late.wait(drawnAfterMs);
+    late.settle();
+    expect(late.assign, String(drawnAfterMs)).toHaveBeenCalledTimes(calls);
+  }
   for (const status of [409, 410, 500]) {
     const failed = await launch(status);
     expect(failed.append, String(status)).not.toHaveBeenCalled();

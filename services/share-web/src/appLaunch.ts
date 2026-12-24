@@ -123,10 +123,10 @@ const APP_STOPPED_WORKING = "This app stopped working. Tell the person who share
 // The phone has no History, so a request for it answers false.
 // When a phone launch's session ends with its app still there, the page asks the phone to open it again the same way.
 const PHONE_ENDED = "if(!over)location.assign('/ended');";
-// The app is on screen, for the phone's one moment as an app it just approved arrives. Its document can load well before
-// it's drawn, and the second frame after comes only once the first is out. An app whose first render threw says so just
-// after its load, so this waits that out. One that took long, as with a slow picture, may be in use already, so its
-// moment has passed.
+// The app should be on screen by now, for the phone's one moment as an app it just approved arrives. Its document can load
+// well before it's drawn, so this gives it two frames, which is likely enough but no promise, and an app that fills
+// itself in later is still empty. One whose first render threw says so just after its load, so this waits that out. One
+// that took long, as with a slow picture, may be in use already, so its moment has passed.
 const PHONE_SHOWN =
   "const from=Date.now(),drawn=requestAnimationFrame;frame.addEventListener('load',()=>drawn(()=>drawn(()=>setTimeout(()=>{if(!stopped&&Date.now()-from<3000)location.assign('/shown');},150))),{once:true});";
 const PHONE_HOST_ACTIONS = `,undefined,undefined,{openCollection:async r=>{if(r.history)return false;const q=new URLSearchParams({table:r.table});if(r.dataset)q.set('dataset',r.dataset);if(r.record!==undefined)q.set('record',JSON.stringify(r.record));location.assign('/open-collection?'+q);return true;}}`;
