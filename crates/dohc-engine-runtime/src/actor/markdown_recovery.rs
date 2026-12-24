@@ -388,9 +388,11 @@ impl ActorHandle {
         self.run(move |store, cache| {
             let pending = store.read_with(|conn| obligations::pending_in(conn, &workspace))?;
             let mut candidates = Vec::new();
-            for obligation in pending {
+            for index in 0..pending.len() {
+                let mut obligation = pending[index].clone();
+                let marker = dohc_engine_collab::read_marker(store, &obligation.key)?;
+                obligation.path = current_target(&pending, &obligation, marker.as_ref());
                 let key = &obligation.key;
-                let marker = dohc_engine_collab::read_marker(store, key)?;
                 let head = store.read_with(|conn| {
                     conn.prepare_cached(
                         "SELECT object_id,blob_sha256,binary_sha256 FROM snapshots \
@@ -425,7 +427,7 @@ impl ActorHandle {
                     obligation.retry_inputs.clone()
                 };
                 let fingerprint = hex_sha256(serde_json::json!({
-                    "head": head,
+                    "head": head, "path": obligation.path,
                     "marker": marker.map(|marker| (marker.lineage_claim_id, marker.path, marker.head_update_seq)),
                     "restore": restore, "resolver": resolver, "inputs": inputs,
                     "refreshHead": obligation.settled_head_sha256,
@@ -437,6 +439,8 @@ impl ActorHandle {
         }).await
     }
 
+    /// A write sync set aside answers that its check is pending instead of
+    /// waiting for it, so the caller can wait with no gate held.
     #[allow(clippy::too_many_arguments)]
     pub async fn recover_markdown_write(
         &self,
@@ -448,28 +452,38 @@ impl ActorHandle {
         now_ms: i64,
         token: CancellationToken,
     ) -> Result<bool, RuntimeError> {
-        self.run_with_reader_retry(move |store, cache| {
+        let set_aside = owed.kind == Kind::SyncProjection;
+        let recover = move |store: &mut EngineStore, cache: &mut WriterDocCache| {
             if token.is_cancelled() {
                 return Err(RuntimeError::Cancelled);
             }
-            let key = &owed.key;
-            if !store
-                .read_with(|conn| obligations::pending_in(conn, &key.workspace_id))?
-                .iter()
-                .any(|current| current.order == owed.order)
-            {
+            let pending =
+                store.read_with(|conn| obligations::pending_in(conn, &owed.key.workspace_id))?;
+            if !pending.iter().any(|current| current.order == owed.order) {
                 return Ok(true);
             }
-            let marker = dohc_engine_collab::read_marker(store, key)?;
+            let marker = dohc_engine_collab::read_marker(store, &owed.key)?;
+            let owed = Obligation {
+                path: current_target(&pending, &owed, marker.as_ref()),
+                ..owed.clone()
+            };
+            let key = &owed.key;
             if marker
                 .as_ref()
                 .and_then(|marker| marker.lineage_claim_id.as_deref())
                 .unwrap_or("")
                 != owed.lineage_claim_id
             {
-                match store
-                    .write_with(&NoFaults, |tx| obligations::complete_in(tx, &owed, now_ms))?
-                {
+                match store.write_with(&NoFaults, |tx| -> Result<(), RuntimeError> {
+                    obligations::complete_in(tx, &owed, now_ms)?;
+                    // The history this change was held in is gone, and its notice with it.
+                    dohc_engine_sync::clear_markdown_hold_refusals_in_tx(
+                        tx,
+                        key,
+                        &owed.lineage_claim_id,
+                    )?;
+                    Ok(())
+                })? {
                     TxnOutcome::Committed(()) => return Ok(true),
                     TxnOutcome::Crashed { .. } => return Err(RuntimeError::OperationCrashed),
                 }
@@ -478,7 +492,9 @@ impl ActorHandle {
             if owed.is_reopen_save() && unwritten_local_seq(store, &owed)?.is_none() {
                 return Ok(false);
             }
-            if marker.path.as_deref() != Some(owed.path.as_str()) {
+            // A note that arrived whole has no path until its first write.
+            let unwritten = owed.kind == Kind::SyncProjection && marker.path.is_none();
+            if !unwritten && marker.path.as_deref() != Some(owed.path.as_str()) {
                 return Err(DomainError::ConflictStaleTarget.into());
             }
             if owed.kind == Kind::WitnessRefresh {
@@ -593,7 +609,38 @@ impl ActorHandle {
                 }
             }
             Ok(true)
-        })
-        .await
+        };
+        if set_aside {
+            self.run(recover).await
+        } else {
+            self.run_with_reader_retry(recover).await
+        }
     }
+}
+
+/// The file an obligation is written to now. A write sync set aside follows
+/// its note when the note is renamed. A note that has no file yet goes where
+/// its newest waiting write puts it.
+fn current_target(
+    pending: &[Obligation],
+    owed: &Obligation,
+    marker: Option<&dohc_engine_collab::Marker>,
+) -> String {
+    if owed.kind != Kind::SyncProjection {
+        return owed.path.clone();
+    }
+    marker
+        .and_then(|marker| marker.path.clone())
+        .or_else(|| {
+            pending
+                .iter()
+                .rev()
+                .find(|row| {
+                    row.kind == Kind::SyncProjection
+                        && row.key == owed.key
+                        && row.lineage_claim_id == owed.lineage_claim_id
+                })
+                .map(|row| row.path.clone())
+        })
+        .unwrap_or_else(|| owed.path.clone())
 }

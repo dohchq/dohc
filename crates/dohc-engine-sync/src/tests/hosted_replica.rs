@@ -660,6 +660,85 @@ fn pass(
     }
 }
 
+#[tokio::test]
+async fn a_hosted_pull_goes_on_from_where_a_note_check_stopped_it() {
+    use dohc_engine_collab::{ContentKind, reader_resolver::ReaderResolver};
+    let (_scratch, _path, mut store) = hosted_store();
+    let doc = dohc_engine_collab::ydoc::empty_format_two_note_for_test();
+    doc.rewrite_content_to_markdown_preserving_source(ContentKind::Richdoc, "Source text\n")
+        .unwrap();
+    doc.richdoc_append_paragraph("An edit the source lacks");
+    let base = doc.encode_full_state();
+    let sha = dohc_engine_storage::hex_sha256(&base);
+    let feed = HostedFeed::new();
+    feed.append(envelope("owner", 0, "workspace.init", json!({})));
+    feed.blobs.lock().unwrap().insert(sha.clone(), base);
+    feed.append(envelope(
+        "owner",
+        1,
+        "ydoc.update",
+        json!({
+            "versionId": "main", "objectId": "doc-a", "path": "a.md",
+            "contentKind": "richdoc", "updateBlobSha256": sha,
+            "lineageClaimId": sha, "isBaseState": true,
+        }),
+    ));
+    feed.share("doc-a", "a.md");
+    let client = RelaySyncClient::new(feed);
+    let mut cache = WriterDocCache::new();
+    cache.reader_resolver = Some(std::sync::Arc::new(ReaderResolver::new(
+        std::sync::Arc::new(dohc_engine_reader::Reader::new(None)),
+    )));
+    let mut pull = || {
+        client.pull_hosted_workspace(
+            &mut store,
+            &mut cache,
+            "ws",
+            "relay",
+            &NoFaults,
+            &NoLiveLeases,
+        )
+    };
+    assert!(pull().unwrap().has_more, "the first pass adopts the scope");
+    pull().unwrap_err();
+    let pending = client
+        .take_pending_preparation()
+        .expect("the note is checked before its file is written");
+    let fetched = client.transport().pulls.lock().unwrap().len();
+    pending.resolve().await;
+    let outcome = pull().unwrap();
+    assert_eq!(client.transport().pulls.lock().unwrap().len(), fetched);
+    assert!(outcome.pending_cursor.is_some());
+
+    // The owner deletes the note. A hosted replica can't write the recovery
+    // copy the owner's computers make, and the delete still goes through.
+    assert_eq!(count(&store, "SELECT COUNT(*) FROM ydoc_docs"), 1);
+    assert!(commit(&client, &mut store, &outcome));
+    for text in ["Source text\n", ""] {
+        let blobs = &client.transport().blobs;
+        blobs.lock().unwrap().insert(text_sha(text), text.into());
+    }
+    client.transport().append(envelope(
+        "owner",
+        2,
+        "moment.append",
+        json!({
+            "momentId":"delete-a", "versionId":"main", "objectId":"doc-a",
+            "objectCreatedAtMs":1, "path":"a.md", "recordedAtMs":1_002, "operation":"delete",
+            "payloadBeforeBlobSha256":text_sha("Source text\n"), "payloadBeforePath":"a.md",
+            "payloadAfterBlobSha256":text_sha(""), "payloadAfterPath":"a.md",
+            "metadata":{"origin":"sync","summary":"peer"}, "beforePresent":"present",
+            "beforeObjectId":"doc-a", "beforeVersionId":"main", "beforePath":"a.md",
+            "beforeBlobSha256":text_sha("Source text\n"), "beforeUpdatedAtMs":1,
+            "beforeLatestMomentId":"source", "beforeMetadata":{"origin":"api"},
+        }),
+    ));
+    sync(&client, &mut store);
+    assert_eq!(count(&store, "SELECT COUNT(*) FROM ydoc_docs"), 0);
+    let refused = recorded_refusals(&store);
+    assert!(refused.iter().all(|row| row.1 != 2), "{refused:?}");
+}
+
 fn commit(
     client: &RelaySyncClient<HostedFeed>,
     store: &mut EngineStore,
