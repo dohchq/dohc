@@ -2322,9 +2322,12 @@ fn materialize_cross_volume(
         options.backoff,
         MAX_REPLACE_ATTEMPTS,
         || {
-            if !may_replace(target, &job.preimage, |sha256, is_large| {
-                Ok(store.holds_whole_content(sha256, is_large)?)
-            })? {
+            if !may_replace(
+                target,
+                &job.preimage,
+                read_current_no_follow,
+                |sha256, is_large| Ok(store.holds_whole_content(sha256, is_large)?),
+            )? {
                 return Ok(Attempt::Done(false));
             }
             let result = match tmp {
@@ -2358,14 +2361,32 @@ fn materialize_cross_volume(
     Ok(JobOutcome::Completed)
 }
 
+/// What tells the file at a path from another one saved there, without reading
+/// it. Holding the file open keeps its identity from being used again.
+fn seen_at(
+    target: &Path,
+) -> Result<Option<(same_file::Handle, u64, std::time::SystemTime)>, MaterializeError> {
+    let seen = || {
+        let file = same_file::Handle::from_path(target)?;
+        let metadata = file.as_file().metadata()?;
+        Ok::<_, std::io::Error>((file, metadata.len(), metadata.modified()?))
+    };
+    match seen() {
+        Ok(seen) => Ok(Some(seen)),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(terminal_lock_classification(err, target)),
+    }
+}
+
 /// Whether the file at `target` is still the one `preimage` names, and History
 /// has it. `is_held` says the latter, given the hash and whether it is large.
 fn may_replace(
     target: &Path,
     preimage: &Preimage,
+    mut read: impl FnMut(&Path) -> Result<CurrentTarget, MaterializeError>,
     is_held: impl FnOnce(&str, bool) -> Result<bool, MaterializeError>,
 ) -> Result<bool, MaterializeError> {
-    let current = read_current_no_follow(target)?;
+    let current = read(target)?;
     if !preimage_matches(preimage, &current) {
         return Ok(false);
     }
@@ -2381,8 +2402,13 @@ fn may_replace(
     if !is_held(expected, is_large)? {
         return Ok(false);
     }
-    // Reading a large copy back takes long enough for another save.
-    Ok(!is_large || preimage_matches(preimage, &read_current_no_follow(target)?))
+    if !is_large {
+        return Ok(true);
+    }
+    // Reading a large copy back takes long enough for another save, and so does
+    // reading the file here again.
+    let seen = seen_at(target)?;
+    Ok(preimage_matches(preimage, &read(target)?) && seen == seen_at(target)?)
 }
 
 /// A staged file whose row is not yet resolved, with what its row expects.

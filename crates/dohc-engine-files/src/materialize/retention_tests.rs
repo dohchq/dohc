@@ -213,14 +213,66 @@ fn a_large_file_saved_while_history_is_read_is_not_replaced() {
     let preimage = Preimage::Present(hex_sha256(&film));
     for saved in [None, Some(b"a newer save")] {
         std::fs::write(&target, &film).unwrap();
-        let may = may_replace(&target, &preimage, |sha256, is_large| {
-            assert!(is_large && sha256 == hex_sha256(&film));
-            if let Some(saved) = saved {
-                std::fs::write(&target, saved).unwrap();
-            }
-            Ok(true)
-        });
+        let may = may_replace(
+            &target,
+            &preimage,
+            read_current_no_follow,
+            |sha256, is_large| {
+                assert!(is_large && sha256 == hex_sha256(&film));
+                if let Some(saved) = saved {
+                    std::fs::write(&target, saved).unwrap();
+                }
+                Ok(true)
+            },
+        );
         assert_eq!(may.unwrap(), saved.is_none());
+    }
+}
+
+#[test]
+fn a_large_file_saved_while_it_is_checked_again_is_not_replaced() {
+    let scratch = ScratchDir::new_named("large-saved-in-check").unwrap();
+    let target = scratch.path().join("film.mov");
+    let film = vec![7; MAX_ORDINARY_FILE_BYTES + 1];
+    let preimage = Preimage::Present(hex_sha256(&film));
+    let edited = vec![8; film.len()];
+    let swap = |saved: &[u8]| {
+        let new = scratch.path().join("film.new");
+        std::fs::write(&new, saved).unwrap();
+        // As a save that keeps the time does.
+        let times = std::fs::metadata(&target).unwrap().modified().unwrap();
+        let file = std::fs::File::options().write(true).open(&new).unwrap();
+        file.set_modified(times).unwrap();
+        drop(file);
+        std::fs::rename(&new, &target).unwrap();
+    };
+    let save = |saved: &[u8]| std::fs::write(&target, saved).unwrap();
+    let saves: [Option<&dyn Fn()>; 4] = [
+        None,
+        Some(&|| swap(&edited)),
+        Some(&|| save(b"a newer save")),
+        Some(&|| std::fs::remove_file(&target).unwrap()),
+    ];
+    for save_now in saves {
+        std::fs::write(&target, &film).unwrap();
+        let mut reads = 0;
+        let may = may_replace(
+            &target,
+            &preimage,
+            |target| {
+                let read = read_current_no_follow(target);
+                reads += 1;
+                if reads == 2
+                    && let Some(save_now) = save_now
+                {
+                    save_now();
+                }
+                read
+            },
+            |_, _| Ok(true),
+        );
+        assert_eq!(may.unwrap(), save_now.is_none());
+        assert_eq!(reads, 2);
     }
 }
 
