@@ -412,6 +412,20 @@ const newAccount = () => ({
   password: randomBytes(24).toString("base64url"),
 });
 
+/** Signs in to the home in Chrome, which has its own sign-in beside the account's pages. */
+async function homeInChrome(account: { email: string; password: string }, title: string) {
+  const context = await chrome.newContext({ viewport: { width: 1280, height: 800 } });
+  const page = await context.newPage();
+  await page.goto(`${server.origin}/workspaces`);
+  const fold = page.locator("details.password:not([open]) > summary");
+  if (await fold.isVisible()) await fold.click();
+  await page.getByLabel("Email", { exact: true }).fill(account.email);
+  await page.getByLabel("Password", { exact: true }).fill(account.password);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(page.locator(".cv-bar h1")).toHaveText(title, { timeout: 60_000 });
+  return page;
+}
+
 /** Opens a page on the home's canvas in Chrome and answers with its text, for reading and typing. */
 async function pageInChrome(chromePage: Page, name: string, text: string) {
   // The canvas opens on the middle of a tall stack of lists, and a widget loads once it is near the view.
@@ -517,9 +531,11 @@ test("a home synced by the previous release still syncs after the update", async
   await createRecord(await createCanvasList(page, "Packing"), "Row tent");
   await page.keyboard.press("Escape");
   await listsOn(two, home.workspaceId, [{ name: "Packing", rows: ["Row tent"] }]);
-  await person.goto(`${server.origin}/workspaces`);
-  await expect(person.locator(".cv-bar h1")).toHaveText(title, { timeout: 60_000 });
-  const inChrome = await pageInChrome(person, "Trip", "Written after the update.");
+  const inChrome = await pageInChrome(
+    await homeInChrome(account, title),
+    "Trip",
+    "Written after the update.",
+  );
   // Disconnect makes this computer forget its credential, so nothing travels to or from it.
   await openCanvasSyncSettings(two.page);
   await two.page.getByTestId("cloud-disconnect").click();
@@ -535,7 +551,6 @@ test("a home synced by the previous release still syncs after the update", async
   expect(read(join(home.rootPath, "After disconnect.md"))).toBe("");
   expect(read(join(home.other, "Trip.md"))).toContain("Written after the update.");
   expect(read(join(home.other, "Trip.md"))).not.toContain("Still syncing.");
-  await person.context().close();
   expect([...updated.errors, ...two.errors]).toEqual([]);
 });
 
@@ -733,16 +748,7 @@ test("a home with work syncs, survives an outage, and stops on a removed compute
   });
 
   const inChrome = await test.step("it opens in a browser, and edits there come back", async () => {
-    const page = await (
-      await chrome.newContext({ viewport: { width: 1280, height: 800 } })
-    ).newPage();
-    await page.goto(`${server.origin}/workspaces`);
-    const fold = page.locator("details.password:not([open]) > summary");
-    if (await fold.isVisible()) await fold.click();
-    await page.getByLabel("Email", { exact: true }).fill(account.email);
-    await page.getByLabel("Password", { exact: true }).fill(account.password);
-    await page.getByRole("button", { name: "Sign in", exact: true }).click();
-    await expect(page.locator(".cv-bar h1")).toHaveText(title, { timeout: 60_000 });
+    const page = await homeInChrome(account, title);
     const editor = await pageInChrome(page, "Lisbon plan", "Land at 10:40.");
     await editor.getByText("Land at 10:40.").click();
     await page.keyboard.press(DOCUMENT_END);
