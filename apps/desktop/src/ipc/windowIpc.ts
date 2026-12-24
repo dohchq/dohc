@@ -7,6 +7,7 @@ import {
   OpenExternalUrlPayload,
   ReloadRendererRequestPayload,
   SetTitlebarThemePayload,
+  JoinVersionRoundsPayload,
   VersionRoundAnswerPayload,
 } from "./bridgeContract";
 import { CHANNELS } from "./channels";
@@ -46,7 +47,7 @@ export function createWindowIpc<
   rememberChromeTheme: typeof RememberChromeTheme;
   titleBarOverlayOptions: typeof TitleBarOverlayOptions;
   exitRounds: Pick<ReturnType<typeof createExitRounds<unknown>>, "answer">;
-  versionRounds: Pick<ReturnType<typeof createVersionRounds<unknown>>, "answer">;
+  versionRounds: Pick<ReturnType<typeof createVersionRounds<unknown>>, "answer" | "join">;
   quitGuard: Pick<ReturnType<typeof createQuitGuard>, "hold" | "resume">;
   isTrustedFrame(url: string): boolean;
   launchMarks: Pick<
@@ -151,6 +152,11 @@ export function createWindowIpc<
       const answer = VersionRoundAnswerPayload.safeParse(payload);
       if (!answer.success) return;
       versionRounds.answer(event.sender.id, answer.data.roundId, answer.data);
+    });
+    registerHandler(CHANNELS.versionRoundJoin, (event, payload: unknown) => {
+      assertTrustedSender(event);
+      const joined = JoinVersionRoundsPayload.safeParse(payload);
+      if (joined.success) versionRounds.join(event.sender.id, joined.data.workspaceId);
     });
 
     registerHandler(CHANNELS.holdQuit, (event) => {

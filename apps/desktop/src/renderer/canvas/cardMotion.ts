@@ -3,6 +3,7 @@ import { MOTION, animate, prefersReducedMotion } from "../reducedMotion";
 import type { Bounds, Camera, Placement, Point } from "./types";
 
 type Slide = { from: Point; at: Point; to: Bounds; start?: number };
+type Jump = { id: string; by: Point; motion: Animation };
 type Grow = { id: string; from: Bounds; to: Bounds; motion: Animation };
 
 const FRAME_MS = 1000 / 60;
@@ -53,6 +54,7 @@ export function useCardMotion(options: Options) {
     undefined,
   );
   const grown = useRef<Grow>(undefined);
+  const jumps = useRef<Jump[]>([]);
   useEffect(
     () => () => {
       if (frame.current !== null) cancelAnimationFrame(frame.current);
@@ -138,12 +140,18 @@ export function useCardMotion(options: Options) {
     grown.current = motion ? { id, from, to, motion } : undefined;
   }
 
+  function endJumps() {
+    for (const { motion } of jumps.current) motion.cancel();
+    jumps.current = [];
+  }
+
   // Expanding turns the plane's transform off, so both ends are measured on the stage.
   function resize(still: boolean) {
     const { cards, placements, expandedId } = options;
     const before = expanded.current;
     if (before?.id === expandedId || (!before && !expandedId)) return;
     expanded.current = undefined;
+    endJumps();
     const id = expandedId ?? before!.id;
     const element = cards.current.get(id);
     const bounds = placements.find((p) => p.id === id)?.bounds;
@@ -171,12 +179,25 @@ export function useCardMotion(options: Options) {
 
   return {
     // Where a sliding widget is on screen.
-    at: (id: string) => slides.current.get(id)?.at,
+    at(id: string): Point | undefined {
+      const slide = slides.current.get(id)?.at;
+      const place = slide ?? known.current?.get(id);
+      const left = jumps.current.filter((j) => j.id === id && j.motion.playState === "running");
+      if (!place || !left.length) return slide;
+      let { x, y } = place;
+      for (const { by, motion } of left) {
+        const k = 1 - (motion.effect?.getComputedTiming().progress ?? 1);
+        x += by.x * k;
+        y += by.y * k;
+      }
+      return { x, y };
+    },
     sliding: () => slides.current as ReadonlyMap<string, Slide>,
     // Ends a restore and says how far a slide still has to go, to measure where the widget will be.
     // Until its first frame, a slide leaves the widget at the end, where the render put it.
     ahead(id: string): Point {
       if (grown.current?.id === id) grown.current.motion.cancel();
+      endJumps();
       const slide = slides.current.get(id);
       if (slide?.start === undefined) return { x: 0, y: 0 };
       return { x: slide.to.x - slide.at.x, y: slide.to.y - slide.at.y };
@@ -185,6 +206,17 @@ export function useCardMotion(options: Options) {
     stop(id: string) {
       slides.current.delete(id);
       if (grown.current?.id === id) grown.current.motion.cancel();
+      endJumps();
+    },
+    // Slides a dragged widget over a jump the stage just made with it. Added to its place, so
+    // the drag goes on and another jump can turn it around at any frame.
+    jump(id: string, from: Point, to: Point) {
+      const element = options.cards.current.get(id);
+      if (!element || samePlace(from, to)) return;
+      const by = { x: from.x - to.x, y: from.y - to.y };
+      const frames = [{ transform: translate(by) }, { transform: "translate(0px, 0px)" }];
+      const motion = animate(element, frames, "move", { composite: "add" });
+      if (motion) jumps.current.push({ id, by, motion });
     },
     // The stage shows this place itself, so arriving there isn't a move.
     place: (id: string, bounds: Bounds) => void known.current?.set(id, bounds),

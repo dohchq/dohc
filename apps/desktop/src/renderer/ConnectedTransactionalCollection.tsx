@@ -8,6 +8,8 @@ import {
   useRef,
   useState,
 } from "react";
+import { CanvasVisible } from "./ui/CanvasTopLayer";
+import { useWindowShown } from "./ui/useWindowShown";
 import { RecordButton } from "./collections/RecordButton";
 import { useAutomationButtons, useButtonStates } from "./collections/useAutomationButtons";
 import { buttonAutomation } from "./collections/automationDraft";
@@ -539,6 +541,13 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
   const retryQuietly = quiet.retry,
     quietBusy = useRef(false),
     quietAgain = useRef(false);
+  // Whether anyone can see the page: its window, and its canvas in it.
+  const canvasShown = useContext(CanvasVisible),
+    shown = useWindowShown() && canvasShown,
+    inView = useRef(shown),
+    missedChange = useRef(false),
+    copyAway = useRef(false);
+  copyAway.current = copy?.offline === true;
   const readQuietly = useCallback(
     function read(records: boolean) {
       if (sessionChanging.current) return;
@@ -695,8 +704,12 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
   useEffect(
     () =>
       bridge().onCollectionCopyChanged((event) => {
-        if (event.workspaceId === workspaceId && event.datasetId === describedId.current)
-          readQuietly(true);
+        if (event.workspaceId !== workspaceId || event.datasetId !== describedId.current) return;
+        // A page no one sees reads when it shows again. Its reads would keep
+        // the copy asking. Changes made offline wait for the server to return,
+        // so a page that shows it away still reads.
+        if (inView.current || copyAway.current) readQuietly(true);
+        else missedChange.current = true;
       }),
     [workspaceId, readQuietly],
   );
@@ -736,12 +749,18 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
       onNotice?.("The Collection changed. Check which records were added before pasting again.");
   }, [mayTransfer, pasteChanged, onNotice]);
   useEffect(() => {
-    if (!showsCopy) return;
-    const timer = setInterval(() => {
-      if (document.visibilityState !== "hidden") readQuietly(false);
-    }, COPY_READ_MS);
+    if (!showsCopy || !shown) return;
+    const timer = setInterval(() => readQuietly(false), COPY_READ_MS);
     return () => clearInterval(timer);
-  }, [showsCopy, readQuietly]);
+  }, [showsCopy, shown, readQuietly]);
+  useEffect(() => {
+    const was = inView.current;
+    inView.current = shown;
+    if (!shown || was) return;
+    const missed = missedChange.current;
+    missedChange.current = false;
+    if (missed || showsCopy) readQuietly(missed);
+  }, [shown, showsCopy, readQuietly]);
   const buttonColumns = useMemo(
     (): TransactionalButtons | undefined =>
       buttons === null || buttonFields.length === 0

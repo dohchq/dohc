@@ -16,6 +16,9 @@ interface AccountAuthOptions extends AccountAuthConfig {
   timeoutMs: number;
 }
 
+/** As much of a browser's user agent as the list of devices shows. */
+const MAX_USER_AGENT_CHARS = 256;
+
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -150,6 +153,9 @@ export function createAccountAuthHandler(options: AccountAuthOptions) {
           )
             return refuse(404);
           body = JSON.stringify({ email: input.email, password: input.password });
+          // The account's list of devices names this browser by it.
+          const agent = request.headers.get("user-agent");
+          if (agent) headers.set("user-agent", agent.slice(0, MAX_USER_AGENT_CHARS));
         } else {
           if (Object.keys(input).length !== 0) return refuse(404);
           body = "{}";

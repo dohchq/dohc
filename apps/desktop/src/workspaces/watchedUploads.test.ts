@@ -168,9 +168,11 @@ it("expires the watch on a held-read failure and detaches on expired sign-in", a
   f.answer(true);
   await vi.advanceTimersByTimeAsync(0);
   expect(f.listeners.size).toBe(1);
+  expect(f.sync.snapshot().anotherListens).toBe(true);
   f.fail(new Error("capacity"));
   await vi.advanceTimersByTimeAsync(0);
   expect(f.listeners.size).toBe(0);
+  expect(f.sync.snapshot()).not.toHaveProperty("anotherListens");
   await vi.advanceTimersByTimeAsync(5000);
   f.answer(true);
   await vi.advanceTimersByTimeAsync(0);

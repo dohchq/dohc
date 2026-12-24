@@ -955,7 +955,7 @@ async fn relay_enabled_mutations_emit_payloads_that_apply_to_a_clean_peer() {
         store
             .read_with(|conn| {
                 conn.prepare(
-                    "SELECT version_id,path,content_kind,COALESCE(binary_sha256,blob_sha256) \
+                    "SELECT version_id,path,content_kind,COALESCE(binary_sha256,blob_sha256),object_id \
                      FROM snapshots WHERE workspace_id=?1 ORDER BY version_id,path",
                 )?
                 .query_map([workspace_id], |row| {
@@ -964,6 +964,7 @@ async fn relay_enabled_mutations_emit_payloads_that_apply_to_a_clean_peer() {
                         row.get::<_, String>(1)?,
                         row.get::<_, String>(2)?,
                         row.get::<_, String>(3)?,
+                        row.get::<_, String>(4)?,
                     ))
                 })?
                 .collect::<Result<Vec<_>, _>>()
@@ -1012,10 +1013,18 @@ async fn relay_enabled_mutations_emit_payloads_that_apply_to_a_clean_peer() {
     let origin_snapshots = snapshot_heads(&source_store);
     let peer_snapshots = snapshot_heads(&peer_store);
     assert_eq!(peer_snapshots, origin_snapshots);
-    assert!(peer_snapshots.iter().any(|(version, path, kind, _)| {
-        version == "main" && path == "notes/merged.md" && kind == "text"
-    }));
-    assert!(!peer_snapshots.iter().any(|(version, path, _, _)| {
+    // A merge brings the file itself to Main, so it is one file in both versions on both devices.
+    assert!(
+        peer_snapshots
+            .iter()
+            .any(|(version, path, kind, _, object)| {
+                version == "main"
+                    && path == "notes/merged.md"
+                    && kind == "text"
+                    && object == "object-merged-source"
+            })
+    );
+    assert!(!peer_snapshots.iter().any(|(version, path, _, _, _)| {
         version == "main"
             && matches!(
                 path.as_str(),

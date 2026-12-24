@@ -126,6 +126,306 @@ describe("a received canvas's Room", () => {
   });
 });
 
+describe("a pull that waits at the relay", () => {
+  const payload = { workspaceId: "existing" };
+  type Harness = Awaited<ReturnType<typeof harness>>;
+  const pull = (h: Harness) =>
+    h.invoke(sharedViewAccessOperations.refreshSharedView.channel, { ...payload, trigger: "held" });
+  // As the relay parks a held read until news or the reader leaves.
+  async function waiting() {
+    const h = await harness();
+    h.reconcile.mockImplementation(async (_lease, _target, _request, onPullCommitted) => {
+      onPullCommitted?.({ cursor: 42, changes: [] });
+      return { kind: "refresh", outcome: { ...outcome, changedPaths: 0, refusedOps: 0 } };
+    });
+    await pull(h);
+    const parked: { shareId: string; hold?: number; signal: AbortSignal }[] = [];
+    h.probeLog.mockImplementation(({ shareId, hold, signal }) => {
+      if (!hold) return Promise.resolve({ unchanged: true });
+      parked.push({ shareId, hold, signal: signal! });
+      return new Promise((_, reject) =>
+        signal!.addEventListener("abort", () => reject(signal!.reason), { once: true }),
+      );
+    });
+    return { h, parked };
+  }
+
+  it("also waits on the canvas's Room, and answers once a message there is pulled in", async () => {
+    const { h, parked } = await waiting();
+    const message = Promise.withResolvers<boolean>();
+    h.followRoom.mockImplementationOnce(async (_workspaceId, wait) => {
+      void wait("room-share", 7, () => undefined).catch(() => undefined);
+      return await message.promise;
+    });
+    const pulled = pull(h);
+    await vi.waitFor(() =>
+      expect(parked.map(({ shareId }) => shareId).sort()).toEqual(["room-share", "share"]),
+    );
+    message.resolve(true);
+    expect(await pulled).toMatchObject({ ok: true, status: "unchanged", held: true });
+    expect(parked.every(({ signal }) => signal.aborted)).toBe(true);
+  });
+
+  it("keeps waiting when work outside the share moves the log, and next waits from there", async () => {
+    const { h } = await waiting();
+    const from: number[] = [];
+    h.probeLog.mockImplementation(async ({ since, signal }) => {
+      from.push(since);
+      // A Room message moved the log to 44, and none of it is in this share.
+      if (since < 44) return { unchanged: true, nextCursor: 44 };
+      return await new Promise((_, reject) =>
+        signal!.addEventListener("abort", () => reject(signal!.reason), { once: true }),
+      );
+    });
+    for (const expected of [
+      [42, 44],
+      [42, 44, 44],
+    ]) {
+      const pulled = pull(h);
+      await vi.waitFor(() => expect(from).toEqual(expected));
+      await h.invoke(sharedViewAccessOperations.endSharedViewWait.channel, payload);
+      expect(await pulled).toMatchObject({ ok: true, held: true });
+    }
+  });
+
+  const parkedUntil = (signal?: AbortSignal) =>
+    new Promise<never>((_, reject) =>
+      signal!.addEventListener("abort", () => reject(signal!.reason), { once: true }),
+    );
+
+  it("ends when the server session changes", async () => {
+    const { h, parked } = await waiting();
+    const pulled = pull(h);
+    await vi.waitFor(() => expect(parked).toHaveLength(1));
+    h.cache.set({ ...credentials, token: "next" });
+    expect(await pulled).toMatchObject({ ok: true, status: "unchanged", held: true });
+    expect(parked[0]!.signal.aborted).toBe(true);
+  });
+
+  // The Room's wait as the sync runs it: news reads the Room.
+  function room(h: Harness, since = 7) {
+    const read = vi.fn();
+    const at = { since };
+    h.followRoom.mockImplementation(async (_workspaceId, wait) => {
+      const news = await wait("room-share", at.since, (reached) => (at.since = reached));
+      if (news) read();
+      return news;
+    });
+    return { read, at };
+  }
+
+  it("still reads the Room, at the ordinary pace, when the relay has no room for its wait", async () => {
+    const { h } = await waiting();
+    const { read } = room(h);
+    h.probeLog.mockImplementation(async ({ shareId, hold, signal }) => {
+      if (shareId === "share") return hold ? await parkedUntil(signal) : { unchanged: true };
+      if (hold) throw Object.assign(new Error("Share request failed (429)"), { status: 429 });
+      return { unchanged: false, hasOps: true };
+    });
+    const answer = await pull(h);
+    expect(read).toHaveBeenCalledOnce();
+    expect(answer).toMatchObject({ ok: true, status: "unchanged" });
+  });
+
+  it("asks about the Room again when its wait fails, and once more when it works again", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const { h } = await waiting();
+      room(h);
+      let broken = true;
+      h.probeLog.mockImplementation(async ({ shareId }) => {
+        if (shareId === "room-share" && broken) throw new Error("Share request failed (503)");
+        return { unchanged: true };
+      });
+      const once = async () => {
+        const pulled = pull(h);
+        await vi.advanceTimersByTimeAsync(30_000);
+        return await pulled;
+      };
+      expect(await once()).toMatchObject({ ok: true, askRoom: true });
+      broken = false;
+      expect(await once()).toMatchObject({ ok: true, askRoom: true });
+      expect(await once()).not.toHaveProperty("askRoom");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("next waits on the Room from where the last wait got to, asking a busy log only now and then", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const { h } = await waiting();
+      const { at } = room(h);
+      let log = 100;
+      const asked = { share: 0, "room-share": 0 };
+      h.probeLog.mockImplementation(async ({ shareId }) => {
+        asked[shareId as keyof typeof asked]++;
+        // Work outside this share keeps moving the log.
+        return { unchanged: true, nextCursor: ++log };
+      });
+      const pulled = pull(h);
+      await vi.advanceTimersByTimeAsync(35_000);
+      expect(await pulled).toMatchObject({ ok: true, held: true });
+      expect(asked.share).toBeLessThanOrEqual(12);
+      expect(asked["room-share"]).toBeLessThanOrEqual(12);
+      expect(at.since).toBeGreaterThan(100);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  const full429 = () => Object.assign(new Error("Share request failed (429)"), { status: 429 });
+  const linked = (roomShareId: string) =>
+    ({ roomShareId, channelWireId: "w", access: "read-write", recipientUserId: "u" }) as never;
+  const openRoom = (h: Harness) => h.invoke(sharedViewAccessOperations.sharedRoom.channel, payload);
+
+  it("ends when the window opens a Room it isn't waiting on, and not for the one it is", async () => {
+    const { h, parked } = await waiting();
+    const first = pull(h);
+    await vi.waitFor(() => expect(parked).toHaveLength(1));
+    // The Room's first read came after the wait began.
+    h.readRoom.mockResolvedValue(linked("room-share"));
+    await openRoom(h);
+    expect(await first).toMatchObject({ ok: true, held: true });
+
+    room(h);
+    const second = pull(h);
+    await vi.waitFor(() => expect(parked).toHaveLength(3));
+    await openRoom(h);
+    expect(parked.slice(1).some(({ signal }) => signal.aborted)).toBe(false);
+    // The owner's canvas has another Room now.
+    h.readRoom.mockResolvedValue(linked("room-next"));
+    await openRoom(h);
+    expect(await second).toMatchObject({ ok: true, held: true });
+  });
+
+  it("says at once that the Room's wait failed or works again, and otherwise keeps waiting", async () => {
+    const { h, parked } = await waiting();
+    room(h);
+    let broken = true;
+    const park = h.probeLog.getMockImplementation()!;
+    h.probeLog.mockImplementation(async (input) => {
+      if (input.shareId === "room-share" && broken) throw new Error("Share request failed (503)");
+      return await park(input);
+    });
+    expect(await pull(h)).toMatchObject({ ok: true, held: true, askRoom: true });
+    // Still broken, so there is nothing new to say until the share itself has news.
+    const second = pull(h);
+    await vi.waitFor(() => expect(parked).toHaveLength(2));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(parked[1]!.signal.aborted).toBe(false);
+    await h.invoke(sharedViewAccessOperations.endSharedViewWait.channel, payload);
+    expect(await second).not.toHaveProperty("askRoom");
+    broken = false;
+    expect(await pull(h)).toMatchObject({ ok: true, held: true, askRoom: true });
+  });
+
+  it("doesn't take a log that answers for a Room it can read again", async () => {
+    const { h, parked } = await waiting();
+    let broken = true;
+    const read = vi.fn(async () => {
+      if (broken) throw new Error("Room request failed (503)");
+    });
+    h.followRoom.mockImplementation(async (_workspaceId, wait) => {
+      if (!(await wait("room-share", 7, () => undefined))) return false;
+      await read();
+      return true;
+    });
+    const park = h.probeLog.getMockImplementation()!;
+    h.probeLog.mockImplementation(async (input) =>
+      input.shareId === "room-share" ? { unchanged: false, hasOps: true } : await park(input),
+    );
+    expect(await pull(h)).toMatchObject({ ok: true, held: true, askRoom: true });
+    // The message can't be read yet, so the next wait waits on the share, and asks for it once.
+    const second = pull(h);
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(parked.at(-1)!.signal.aborted).toBe(false);
+    await h.invoke(sharedViewAccessOperations.endSharedViewWait.channel, payload);
+    expect(await second).not.toHaveProperty("askRoom");
+    broken = false;
+    expect(await pull(h)).toMatchObject({ ok: true, held: true, askRoom: true });
+  });
+
+  it("still asks about the Room when it works again as the share's files change", async () => {
+    const { h } = await waiting();
+    room(h);
+    h.probeLog.mockImplementation(async ({ shareId }) => {
+      if (shareId === "room-share") throw new Error("Share request failed (503)");
+      return await new Promise(() => undefined);
+    });
+    expect(await pull(h)).toMatchObject({ ok: true, askRoom: true });
+    h.probeLog.mockImplementation(async ({ shareId, hold, signal }) => {
+      if (shareId === "share") return { unchanged: false, hasOps: true };
+      return hold ? await parkedUntil(signal) : { unchanged: true };
+    });
+    // Whichever comes first, the window hears of the Room once.
+    const answers = [await pull(h), await pull(h)];
+    expect(answers.filter((answer) => "askRoom" in (answer as object))).toHaveLength(1);
+  });
+
+  it("ends when anything else refreshes the view, and the next one repeats nothing", async () => {
+    const { h, parked } = await waiting();
+    const held = pull(h);
+    await vi.waitFor(() => expect(parked).toHaveLength(1));
+    const slow = Promise.withResolvers<void>();
+    const apply = h.reconcile.getMockImplementation()!;
+    h.reconcile.mockClear();
+    h.reconcile.mockImplementationOnce(async (...args) => {
+      await slow.promise;
+      return apply(...args);
+    });
+    const manual = h.invoke(sharedViewAccessOperations.refreshSharedView.channel, {
+      ...payload,
+      trigger: "manual",
+    });
+    expect(await held).toMatchObject({ ok: true, held: true });
+    const next = pull(h);
+    slow.resolve();
+    await manual;
+    await vi.waitFor(() => expect(parked).toHaveLength(2));
+    expect(h.reconcile).toHaveBeenCalledOnce();
+    await h.invoke(sharedViewAccessOperations.endSharedViewWait.channel, payload);
+    await next;
+  });
+
+  it("reads the files again right after the Room's wait when only theirs had no room", async () => {
+    const { h } = await waiting();
+    const { read } = room(h);
+    h.probeLog.mockImplementation(async ({ shareId, hold }) => {
+      if (shareId === "share" && hold) throw full429();
+      return shareId === "share" ? { unchanged: true } : { unchanged: false, hasOps: true };
+    });
+    expect(await pull(h)).toMatchObject({ ok: true, held: true });
+    expect(read).toHaveBeenCalledOnce();
+    // With no room for either, the next pull comes at the ordinary pace.
+    h.probeLog.mockImplementation(async ({ hold }) => {
+      if (hold) throw full429();
+      return { unchanged: true };
+    });
+    expect(await pull(h)).not.toHaveProperty("held");
+  });
+
+  it("ends when the window asks for something else", async () => {
+    const { h, parked } = await waiting();
+    const pulled = pull(h);
+    await vi.waitFor(() => expect(parked).toHaveLength(1));
+    await h.invoke(sharedViewAccessOperations.endSharedViewWait.channel, payload);
+    expect(await pulled).toMatchObject({ ok: true, status: "unchanged", held: true });
+  });
+
+  it("reads once, at the ordinary pace, when the relay has no room for another wait", async () => {
+    const { h } = await waiting();
+    h.probeLog.mockImplementation(async ({ hold }) => {
+      if (hold) throw Object.assign(new Error("Share request failed (429)"), { status: 429 });
+      return { unchanged: true };
+    });
+    const answer = await pull(h);
+    expect(answer).toMatchObject({ ok: true, status: "unchanged" });
+    expect(answer).not.toHaveProperty("held");
+  });
+});
+
 it("sends a move of this canvas's widgets and says when one changed", async () => {
   const h = await harness();
   const bounds = { x: 0, y: 0, width: 400, height: 300 };
@@ -350,6 +650,7 @@ describe("registered received-view handlers", () => {
     expect([...h.handlers.keys()]).toEqual([
       sharedViewAccessOperations.openSharedView.channel,
       sharedViewAccessOperations.refreshSharedView.channel,
+      sharedViewAccessOperations.endSharedViewWait.channel,
       sharedViewAccessOperations.retryShareViewRebuild.channel,
       sharedViewAccessOperations.dismissShareCaptureNotice.channel,
       sharedViewAccessOperations.dismissAccessSavedNotice.channel,

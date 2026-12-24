@@ -74,6 +74,8 @@ export function workspaceVersionHandlers<Event = unknown>(dependencies: {
   ): Promise<{ capture: VersionOperations }>;
   notifyRenderer(target: { workspaceId: string }): void;
   activity: { queueCloudSync(workspaceId: string): void };
+  /** The id of the window an event came from. */
+  windowOf(event: Event): number;
   /** The version changes, shared with agents. */
   versions: WorkspaceVersionActions;
 }): OperationHandlers<typeof workspaceVersionOperations, Event, VersionOperation> {
@@ -120,15 +122,17 @@ export function workspaceVersionHandlers<Event = unknown>(dependencies: {
       };
     },
 
-    async createWorkspaceVersion(input, { operation }) {
-      const snapshot = await versions.create(operation, input, "window");
+    async createWorkspaceVersion(input, { event, operation }) {
+      const door = { window: dependencies.windowOf(event) };
+      const snapshot = await versions.create(operation, input, door);
       return {
         versions: snapshot.versions.map(workspaceVersionForIpc),
         activeVersionId: snapshot.activeVersionId,
       };
     },
 
-    switchWorkspaceVersion: (input, { operation }) => versions.switch(operation, input, "window"),
+    switchWorkspaceVersion: (input, { event, operation }) =>
+      versions.switch(operation, input, { window: dependencies.windowOf(event) }),
 
     async listKeptCopies(input) {
       const capture = await requireVersionOperations(input.workspaceId);
@@ -166,7 +170,7 @@ export function workspaceVersionHandlers<Event = unknown>(dependencies: {
       };
     },
 
-    async resolveWorkspaceVersionConflict(input, { operation }) {
+    async resolveWorkspaceVersionConflict(input, { event, operation }) {
       const resolution =
         input.resolution.kind === "keep-current"
           ? ({ kind: "keep-current" } as const)
@@ -176,7 +180,7 @@ export function workspaceVersionHandlers<Event = unknown>(dependencies: {
       const outcome = await versions.resolve(
         operation,
         { conflictId: input.conflictId, resolution, pair: input.pair },
-        "window",
+        { window: dependencies.windowOf(event) },
       );
       return {
         conflicts: outcome.remaining.conflicts.map(versionConflictForIpc),

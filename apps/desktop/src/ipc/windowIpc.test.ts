@@ -110,7 +110,7 @@ async function harness(isPackaged = false) {
     desktopMarks,
     logLaunchMarksOnce,
     app: { isPackaged },
-    versionRounds: { answer: vi.fn() },
+    versionRounds: { answer: vi.fn(), join: vi.fn() },
   });
   return {
     ...capability,
