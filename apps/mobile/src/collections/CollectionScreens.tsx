@@ -13,7 +13,15 @@ import {
   Trash2,
   Undo2,
 } from "../icons";
-import { memo, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   Alert,
   ActivityIndicator,
@@ -184,6 +192,8 @@ function Records({
   const unread = useSyncExternalStore(collections.subscribe, collections.unsentUnread);
   const [searchInput, setSearchInput] = useState(target?.search ?? "");
   const [form, setForm] = useState<RecordForm | null>(null);
+  // What the person last asked to enter, so an earlier one that waited for its table never takes its place.
+  const entering = useRef(0);
   useEffect(() => {
     void collections.open(datasetId, target);
     return () => collections.close(datasetId);
@@ -240,19 +250,23 @@ function Records({
   };
   /** Opens the form on the unsent record `id`, or on a new one. A table without fields to fill adds it at once. */
   const startRecord = async (fields: boolean, id?: string) => {
+    entering.current += 1;
     const next = collections.newRecord(id);
     if (!next) return;
     if (fields) setForm(next);
     else added((await addRecord(collections, next)) === "opened");
   };
   const enterAgain = async ({ id, change }: KeptChange) => {
+    const asked = ++entering.current;
     if (change.kind === "edit") {
       const done = await collections.openUnsent(id);
+      if (entering.current !== asked) return;
       if (done === "gone") Alert.alert(collectionWords.changedRecordGone);
       return added(done === "opened");
     }
     if (collections.view()?.tableId !== change.request.tableId)
       await collections.chooseTable(change.request.tableId);
+    if (entering.current !== asked || !navigation.isFocused()) return;
     const now = collections.view();
     const into = now?.description?.tables.find((table) => table.tableId === now.tableId);
     if (into?.tableId !== change.request.tableId || !into.canCreate || !entersAgain(change, into))

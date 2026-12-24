@@ -84,14 +84,22 @@ export function FieldEditorScreen() {
       initialFiles={fileNames}
       onSave={async (next, nextLabels, nextFiles) => {
         const taken = await store.change(edit, next, nextLabels, nextFiles);
-        if (taken !== "restored") return taken;
+        if (taken !== "restored" && taken !== "unchecked") return taken;
         const agreed = await confirm({
           title: collectionWords.saveRestoredTitle,
-          message: collectionWords.saveRestoredBody,
+          message:
+            taken === "restored"
+              ? collectionWords.saveRestoredBody
+              : collectionWords.saveUncheckedBody,
           confirm: collectionWords.save,
         });
         return agreed
-          ? store.change({ ...edit, restored: false }, next, nextLabels, nextFiles)
+          ? store.change(
+              { ...edit, restored: false, unchecked: false },
+              next,
+              nextLabels,
+              nextFiles,
+            )
           : taken;
       }}
     />
@@ -171,7 +179,7 @@ function Editor(props: {
       if (done !== "taken") {
         sent.current = false;
         // The person was asked, and said no.
-        if (done === "restored") return;
+        if (done === "restored" || done === "unchecked") return;
         haptics.refused();
         Alert.alert(
           done === "gone"

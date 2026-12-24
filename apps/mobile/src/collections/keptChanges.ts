@@ -98,6 +98,8 @@ export interface Place {
   readonly workspaceId: string;
 }
 
+/** Why a try sent nothing, if the phone can say. `check`: trying again can't settle the change. */
+export type Stop = { readonly why: Why | null; readonly check: boolean };
 export type Send = (change: Submission) => Promise<Answer>;
 export type Outcome =
   | { readonly kind: "saved"; readonly answer: Answer }
@@ -113,12 +115,10 @@ export interface KeptChanges {
   loaded(place: Place): "loading" | "read" | "unread";
   /** Keeps a new change, under `id` when given one no change has, then sends it. */
   submit(place: Place, change: Submission, send: Send, id?: string): Promise<Outcome>;
-  /** Sends the change again, exactly as it was. */
-  again(place: Place, id: string, send: Send): Promise<Outcome>;
+  /** Sends the change again, exactly as it was, unless `stops` says why not. Nothing else takes it meanwhile. */
+  again(place: Place, id: string, send: Send, stops?: () => Promise<Stop | null>): Promise<Outcome>;
   /** Replaces the change with `change`, which has its own key, then sends that. */
   replace(place: Place, id: string, change: Submission, send: Send): Promise<Outcome>;
-  /** Says why a try sent nothing. `check`: trying again can't settle the change. */
-  explain(place: Place, id: string, why: Why, check: boolean): void;
   /** Deletes the change. False when the phone's copy may still be there, and then it still shows. */
   discard(place: Place, id: string): Promise<boolean>;
   /**
@@ -542,13 +542,17 @@ export function createKeptChanges({
       return run(place, entry, send);
     },
 
-    async again(place, id, send) {
+    async again(place, id, send, stops) {
       const entry = free(place, id);
       if (!entry || entry.state !== "unconfirmed" || entry.check) return KEPT;
       entry.busy = true;
       entry.why = null;
       emit();
-      if (await secure(place, entry, entry.change)) return run(place, entry, send);
+      const stop = (await stops?.()) ?? null;
+      if (stop) {
+        entry.why = stop.why;
+        entry.check = stop.check;
+      } else if (await secure(place, entry, entry.change)) return run(place, entry, send);
       entry.busy = false;
       emit();
       return KEPT;
@@ -572,14 +576,6 @@ export function createKeptChanges({
       entry.tries = 0;
       emit();
       return run(place, entry, send);
-    },
-
-    explain(place, id, why, check) {
-      const entry = free(place, id);
-      if (!entry) return;
-      entry.check ||= check;
-      entry.why = why;
-      emit();
     },
 
     async discard(place, id) {

@@ -34,6 +34,7 @@ import {
   type Outcome,
   type Place,
   type Send,
+  type Stop,
   type Submission,
 } from "./keptChanges";
 
@@ -82,6 +83,8 @@ export interface FieldEdit {
   readonly corrects: string | null;
   /** The list was restored since that change, and nothing has said so. Save asks first. */
   readonly restored: boolean;
+  /** The list refused that change, and its server can't say whether it was restored since. Save asks first. */
+  readonly unchecked: boolean;
 }
 
 /** What came of Save in a field's editor. Only `taken` keeps the change; after any other the editor stays. */
@@ -93,6 +96,8 @@ export type Taken =
   | "earlier"
   /** The list was restored since the change the editor started from: the person must agree first. */
   | "restored"
+  /** The same, where nothing can tell whether it was. */
+  | "unchecked"
   /** The phone couldn't replace its copy, so it sent nothing. */
   | "notReplaced";
 
@@ -104,13 +109,16 @@ export interface RecordForm {
   readonly tableId: string;
   /** The history the person last saw the list, or this record, under. Another one asks before it's sent. */
   readonly history: string | undefined;
+  /** It corrects a record the list refused, and its server can't say whether the list was restored since. */
+  readonly unchecked: boolean;
 }
 
 /**
  * `restored`: the list is of another history than the form, so nothing was sent and the person must agree first.
+ * `unchecked`: the same, where nothing can tell whether it is.
  * `busy`: another new record of the table is still saving, so nothing was sent.
  */
-export type Created = "opened" | "saved" | "kept" | "restored" | "busy";
+export type Created = "opened" | "saved" | "kept" | "restored" | "unchecked" | "busy";
 
 /** A new record per table, or a deletion per record; a saved deletion stays until its record shows again. */
 export type RecordAction = (
@@ -361,6 +369,8 @@ export function createWorkspaceCollections(
   let stopped = false;
   const viewReads = requestGenerations();
   const recordReads = requestGenerations();
+  /** The new records that saved, by their form's ID, so a form still open never adds its record again. */
+  const added = new Set<string>();
   // Which record the person last asked for. Unlike `recordReads`, reading a restored list again doesn't end it.
   const recordAsks = requestGenerations();
   const listeners = new Set<() => void>();
@@ -653,6 +663,7 @@ export function createWorkspaceCollections(
         void read("refresh", true);
       return "kept";
     }
+    added.add(id);
     const recordId = outcome.answer.id;
     const landing = actions.get(key);
     const done = (opened: boolean) => {
@@ -1130,9 +1141,15 @@ export function createWorkspaceCollections(
           kept !== undefined &&
           kept.why?.kind !== "historyChanged" &&
           kept.change.request.history !== description.history,
+        unchecked: kept?.state === "refused" && description.history === undefined,
       };
     },
-    change({ field, from, names, corrects, restored }, value, relationLabels, fileNames) {
+    change(
+      { field, from, names, corrects, restored, unchecked },
+      value,
+      relationLabels,
+      fileNames,
+    ) {
       const key = recordKey(from.datasetId, from.tableId, from.recordId);
       const last = all().changes.get(key)?.kept;
       if (isLive() && last && last.id !== corrects) return "earlier";
@@ -1141,6 +1158,7 @@ export function createWorkspaceCollections(
       // The list was restored, or its server stopped or started naming its history, since the editor opened.
       if (now?.description && now.description.history !== from.history) return "gone";
       if (last && restored) return "restored";
+      if (last && unchecked) return "unchecked";
       const submission: Submission = {
         kind: "edit",
         request: { ...from, value, idempotencyKey: crypto.randomUUID() },
@@ -1296,9 +1314,11 @@ export function createWorkspaceCollections(
           last && last.why?.kind !== "historyChanged"
             ? last.change.request.history
             : description.history,
+        unchecked: last?.state === "refused" && description.history === undefined,
       };
     },
     async create(form, values, labels = {}) {
+      if (added.has(form.id)) return "saved";
       if (kept.loaded(place) === "loading") await kept.load(place);
       const now = view;
       const description = now?.description;
@@ -1314,6 +1334,7 @@ export function createWorkspaceCollections(
       // The rules may take no values any more. Adding it without them would drop what the person entered.
       if (last?.change.kind === "create" && last.change.request.values && !values) return "kept";
       if (form.history !== description.history) return "restored";
+      if (form.unchecked) return "unchecked";
       const submission: Submission = {
         kind: "create",
         request: {
@@ -1388,29 +1409,29 @@ export function createWorkspaceCollections(
           ? recordKey(datasetId, tableId, entry.change.request.recordId)
           : null;
       if (record && busy(record)) return "kept";
-      if (history === undefined) {
-        if (!agreed) return "ask";
-      } else if (
-        view?.datasetId !== datasetId ||
-        described !== datasetId ||
-        view.description?.history !== history
-      ) {
-        // The list isn't on screen, or was of another history when it was read.
+      if (history === undefined && !agreed) return "ask";
+      // Whether the list is still of the change's history, unless the one on screen says so.
+      const stops = async (): Promise<Stop | null> => {
+        if (
+          history === undefined ||
+          (view?.datasetId === datasetId &&
+            described === datasetId &&
+            view.description?.history === history)
+        )
+          return null;
         try {
           const now = await operations.describe(datasetId);
-          if (!isLive()) return "kept";
-          if (now.history !== history) {
-            kept.explain(place, id, { kind: "historyChanged" }, true);
-            return "kept";
-          }
+          if (!isLive()) return { why: null, check: false };
+          return now.history === history ? null : { why: { kind: "historyChanged" }, check: true };
         } catch (error) {
-          const problem = shownProblem(error);
-          if (isLive() && problem)
-            kept.explain(place, id, { kind: "problem", problem }, problem === "refused");
-          return "kept";
+          const problem = isLive() ? shownProblem(error) : null;
+          return {
+            why: problem && { kind: "problem", problem },
+            check: problem === "refused",
+          };
         }
-      }
-      const sending = kept.again(place, id, sender());
+      };
+      const sending = kept.again(place, id, sender(), stops);
       if (entry.change.kind === "edit") return (await sending).kind;
       return land(id, entry.change.request, sending);
     },

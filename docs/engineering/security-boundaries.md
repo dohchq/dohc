@@ -722,7 +722,8 @@ other. When the phone holds a change from another history, or an earlier server
 stops naming one, it sends nothing. The person checks the list, then enters the
 change again or discards it. An editor or new-record form also remembers the
 history it opened under, and asks before sending to a list restored since. When
-a change names no history, Try again asks first.
+a change names no history, Try again asks first, and so does entering a refused
+change again.
 
 An unsent change shows on its own list and record. Home keeps a row for a list
 the server no longer names while the phone holds an unsent change to it.

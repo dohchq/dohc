@@ -1113,3 +1113,62 @@ it("says so when an unsent edit's record is gone, or another new record is still
   expect(await collections.create(collections.newRecord()!, { "f-name": "Mina" })).toBe("busy");
   await first;
 });
+
+it("holds an unsent record while Try again checks the list, and never adds it again from an old form", async () => {
+  const disk = keptDisk();
+  const list = listServer();
+  const before = await launch(disk, list);
+  list.next = "lose-request";
+  await before.add("Maya");
+  disk.crash();
+  const { collections, unsent } = await launch(disk, list);
+  const form = collections.newRecord(unsent()[0]!.id)!;
+  collections.close(D);
+  void collections.open(D);
+  list.next = "save";
+  const sending = collections.sendAgain(form.id);
+  expect(unsent()).toMatchObject([{ state: "saving" }]);
+  await sending;
+  await until(() => collections.view()?.reading === null);
+  expect(await collections.create(form, { "f-name": "Maya" })).toBe("saved");
+  expect(list.names()).toEqual(["a0", "Maya"]);
+});
+
+it.each([false, true])(
+  "asks before a refused change is entered again on a server that names no history (app restarted: %s)",
+  async (restarts) => {
+    const disk = keptDisk();
+    const list = listServer(null);
+    let phone = await launch(disk, list);
+    const again = async () => {
+      if (!restarts) return;
+      await until(() => disk.sql("SELECT refusal FROM list_changes")[0]?.refusal != null);
+      disk.crash();
+      phone = await launch(disk, list);
+    };
+    list.next = "refuse";
+    phone.edit("Maya");
+    await phone.settled();
+    await again();
+    list.restore();
+    list.next = "save";
+    phone.collections.openRecord(phone.collections.view()!.rows[0]!);
+    const editor = phone.collections.edit("f-name")!;
+    expect(await phone.collections.change(editor, "Maya")).toBe("unchecked");
+    expect(list.sent).toHaveLength(1);
+    expect(await phone.collections.change({ ...editor, unchecked: false }, "Maya")).toBe("taken");
+    await until(() => phone.unsent().length === 0);
+
+    list.next = "refuse";
+    await phone.add("Mia");
+    await again();
+    list.next = "save";
+    const form = phone.collections.newRecord(phone.unsent()[0]!.id)!;
+    expect(await phone.collections.create(form, { "f-name": "Mia" })).toBe("unchecked");
+    expect(list.sent).toHaveLength(3);
+    expect(await phone.collections.create({ ...form, unchecked: false }, { "f-name": "Mia" })).toBe(
+      "opened",
+    );
+    expect(list.names()).toEqual(["Maya", "Mia"]);
+  },
+);

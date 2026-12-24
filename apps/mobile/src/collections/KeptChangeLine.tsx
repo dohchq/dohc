@@ -74,7 +74,7 @@ export async function tryAgain(collections: WorkspaceCollections, id: string): P
   return agreed ? collections.sendAgain(id, true) : "kept";
 }
 
-/** Adds the form's record, first asking when the list was restored since the form opened. */
+/** Adds the form's record, first asking when the list was, or may have been, restored since. */
 export async function addRecord(
   collections: WorkspaceCollections,
   form: RecordForm,
@@ -84,15 +84,16 @@ export async function addRecord(
 ): Promise<Created> {
   const added = await collections.create(form, values, shown);
   if (added === "busy") Alert.alert(collectionWords.otherRecordSaving);
-  if (added !== "restored") return added;
+  if (added !== "restored" && added !== "unchecked") return added;
   const history = collections.view()?.description?.history;
   const agreed = await confirm({
     title: collectionWords.addRestoredTitle,
-    message: collectionWords.addRestoredBody,
+    message:
+      added === "restored" ? collectionWords.addRestoredBody : collectionWords.addUncheckedBody,
     confirm: collectionWords.create,
   });
-  if (!agreed) return "restored";
-  const next = { ...form, history };
+  if (!agreed) return added;
+  const next = { ...form, history, unchecked: false };
   onAgreed?.(next);
   // Restored once more while it asked, it asks again.
   return addRecord(collections, next, values, shown, onAgreed);

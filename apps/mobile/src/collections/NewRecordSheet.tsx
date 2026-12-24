@@ -145,7 +145,7 @@ export function NewRecordSheet(props: {
     setLabels({ ...kept?.change.relationLabels });
     setFileNames({ ...kept?.change.fileNames });
     setPickingId(null);
-  }, [open, table.tableId, other]);
+  }, [open, form?.id, table.tableId, other]);
 
   const picking =
     !locked && pickingId ? (table.createFields.find((f) => f.fieldId === pickingId) ?? null) : null;
