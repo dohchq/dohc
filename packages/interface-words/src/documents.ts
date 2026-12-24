@@ -83,7 +83,7 @@ export const documentWords = {
   versionUnavailable: "This version is no longer available.",
   versionsChanged: "This page changed, so nothing was restored. Here are its latest versions.",
   refusedLiveShared:
-    "Other people can edit this page live, so an earlier version can't be restored on your phone. Use dohc on your computer.",
+    "Other people can edit this page live, so an earlier version can't be restored. Open the version you want and copy its text into the page.",
   restoredVersion: (when: string) => `Restored the version from ${when}`,
   couldntUndoRestore: "dohc could not undo this restore.",
   undoRestoreChanged:
