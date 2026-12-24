@@ -80,12 +80,17 @@ export function createTappedReplies(options: {
   async function recover(each: Tapped, at: SignIn) {
     if (each.running || each.words !== undefined) return;
     each.running = true;
-    // A read or a write that never ends keeps the words from the disk as surely as one that fails. They show only once
-    // they are known to be this account's.
-    const slow = setTimeout(() => {
-      each.problem ??= each.recovered ? "unsaved" : "unread";
-      changed();
-    }, againMs);
+    // A read or a write that never ends keeps the words from the disk as surely as one that fails. The words show only
+    // once they are known to be this account's, so what comes after that has its own time.
+    let slow: ReturnType<typeof setTimeout> | undefined;
+    const within = (problem: "unread" | "unsaved") => {
+      clearTimeout(slow);
+      slow = setTimeout(() => {
+        each.problem = problem;
+        changed();
+      }, againMs);
+    };
+    within(each.recovered ? "unsaved" : "unread");
     try {
       // Added to the draft once, however often it is saved again.
       each.recovered ??= await recoverReply({
@@ -95,6 +100,7 @@ export function createTappedReplies(options: {
         drafts,
         generation: () => generation(at),
       });
+      within("unsaved");
       const saved = each.recovered === null || (await each.recovered.save());
       if (signIn !== at || !at.isCurrent()) return;
       each.problem = saved ? null : "unsaved";

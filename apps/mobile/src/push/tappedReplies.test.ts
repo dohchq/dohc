@@ -172,3 +172,26 @@ it("shows no words while it can't tell whose they are, however long that takes",
   expect(said.filter(Boolean)).toEqual([]);
   expect(f.kept()).toEqual({});
 });
+
+it("shows the words when saving them stalls after a slow look at whose they are", async () => {
+  const f = await launch();
+  let whose!: (generation: number) => void;
+  const read = new Promise<number>((resolve) => (whose = resolve));
+  const tapped = createTappedReplies({
+    outbox: f.outbox,
+    drafts: f.drafts,
+    generation: () => read,
+    againMs: 30,
+  });
+  onTestFinished(tapped.follow(f.account));
+  tapped.hold(alert("r1", "t1", "Tuesday"));
+  await vi.waitFor(() => expect(tapped.state()).toEqual({ unread: ["r1"], unsaved: null }));
+  const release = f.disk.holdCommits();
+  whose(4);
+  await vi.waitFor(() =>
+    expect(tapped.state()).toEqual({ unread: [], unsaved: { id: "r1", text: "Tuesday" } }),
+  );
+  release();
+  await vi.waitFor(() => expect(f.kept()).toEqual({ t1: "Tuesday" }));
+  expect(tapped.state()).toEqual({ unread: [], unsaved: null });
+});
