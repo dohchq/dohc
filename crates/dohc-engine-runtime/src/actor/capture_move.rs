@@ -211,25 +211,31 @@ fn follow_respelled_folders_on_store(
         return refuse(CaptureMoveRefusal::NotTrackable);
     }
     let ws = input.workspace_id.as_str();
-    let (version_id, files, not_captures) = store.read_with(|conn| {
+    let (version_id, files) = store.read_with(|conn| {
         let version_id = dohc_engine_domain::store::get_active_version_in(conn, ws)?.version_id;
-        let mut files = Vec::new();
-        let mut not_captures = Vec::new();
-        for (file, object_id, is_captures) in
-            files_below(conn, ws, &version_id, &outermost.history)?
-        {
-            if !is_captures {
-                let kind = if captures_large_file(conn, ws, &version_id, &file)? {
+        let files = files_below(conn, ws, &version_id, &outermost.history)?;
+        Ok::<_, DomainError>((version_id, files))
+    })?;
+    // An open page keeps its folder waiting, so most tries end here, before the
+    // work on each file.
+    for (_, object_id, _) in &files {
+        if leases.is_held(&DocKey::new(ws, &version_id, object_id)?) {
+            return refuse(CaptureMoveRefusal::LiveSession);
+        }
+    }
+    let not_captures = store.read_with(|conn| {
+        let others = files.iter().filter(|(_, _, is_captures)| !is_captures);
+        others
+            .map(|(file, _, _)| {
+                let kind = if captures_large_file(conn, ws, &version_id, file)? {
                     ProjectionTargetKind::LargeFile
                 } else {
                     ProjectionTargetKind::Plaintext
                 };
-                let counted = head_on_disk_at(conn, ws, &version_id, &file)?;
-                not_captures.push((file.clone(), kind, counted));
-            }
-            files.push((file, object_id));
-        }
-        Ok::<_, DomainError>((version_id, files, not_captures))
+                let counted = head_on_disk_at(conn, ws, &version_id, file)?;
+                Ok((file.clone(), kind, counted))
+            })
+            .collect::<Result<Vec<_>, DomainError>>()
     })?;
     // The rename makes each file capture's, and capture records its own file as
     // deleted once it can't take in the content.
@@ -246,37 +252,30 @@ fn follow_respelled_folders_on_store(
         .collect();
     let on_disk = heads_on_disk(root_dir, &uncounted);
     let on_disk: HashMap<&String, String> = on_disk.into_iter().collect();
-    let mut renames: Vec<(CaptureMove, DocKey)> = files
+    let mut renames: Vec<CaptureMove> = files
         .into_iter()
-        .map(|(from, object_id)| {
-            let file = CaptureMove {
-                workspace_id: input.workspace_id.clone(),
-                version_id: version_id.clone(),
-                to_path: path_on_disk(&input.folders, &from),
-                sha256: on_disk.get(&from).cloned().unwrap_or_default(),
-                from_path: from,
-                kind: CaptureMoveKind::WithFolder,
-                metadata_correlation_id: Some(input.correlation_id.clone()),
-                author_json: input.author_json.clone(),
-                now_ms: input.now_ms,
-            };
-            Ok((file, DocKey::new(ws, &version_id, &object_id)?))
+        .map(|(from, _, _)| CaptureMove {
+            workspace_id: input.workspace_id.clone(),
+            version_id: version_id.clone(),
+            to_path: path_on_disk(&input.folders, &from),
+            sha256: on_disk.get(&from).cloned().unwrap_or_default(),
+            from_path: from,
+            kind: CaptureMoveKind::WithFolder,
+            metadata_correlation_id: Some(input.correlation_id.clone()),
+            author_json: input.author_json.clone(),
+            now_ms: input.now_ms,
         })
-        .collect::<Result<_, RuntimeError>>()?;
+        .collect();
     // In the order every other step sends a folder's files.
-    renames.sort_by_key(|(file, _)| dohc_engine_files::marker_step_order(&file.to_path, false));
-    // An open page keeps its folder waiting, so most tries end here.
-    if renames.iter().any(|(_, document)| leases.is_held(document)) {
-        return refuse(CaptureMoveRefusal::LiveSession);
-    }
+    renames.sort_by_key(|file| dohc_engine_files::marker_step_order(&file.to_path, false));
     let refused = Refused::default();
     let outcome = store.write_with(faults, |tx| {
         // Ask for every file before renaming any. A try that is refused then
         // has no renames to undo, which can hold up saves for seconds.
-        for (file, _) in &renames {
+        for file in &renames {
             admit_in_tx(tx, file, &refused)?;
         }
-        for (file, _) in &renames {
+        for file in &renames {
             rename_in_tx(tx, file, root_dir, leases, &refused)?;
         }
         Ok(())
@@ -285,7 +284,7 @@ fn follow_respelled_folders_on_store(
         Ok(TxnOutcome::Committed(())) => Ok(RespelledFoldersOutcome::Recorded(
             renames
                 .into_iter()
-                .map(|(file, _)| (file.from_path, file.to_path))
+                .map(|file| (file.from_path, file.to_path))
                 .collect(),
         )),
         Ok(TxnOutcome::Crashed { .. }) => Err(RuntimeError::OperationCrashed),
