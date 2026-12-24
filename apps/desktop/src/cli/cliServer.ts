@@ -1955,11 +1955,14 @@ class RunMessageLinkRecoveryQueue {
           createdAtMs,
         })),
       ];
-      atomicReplaceFileSync(path, (temporaryPath) =>
-        writeFileSync(temporaryPath, `${JSON.stringify(stored)}\n`, {
-          encoding: "utf8",
-          mode: 0o600,
-        }),
+      atomicReplaceFileSync(
+        path,
+        (temporaryPath) =>
+          writeFileSync(temporaryPath, `${JSON.stringify(stored)}\n`, {
+            encoding: "utf8",
+            mode: 0o600,
+          }),
+        { flush: false },
       );
       return true;
     } catch (error) {

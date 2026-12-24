@@ -1,9 +1,10 @@
+import { preloadableDialog } from "../DialogBoundary";
 import { preloadableLazy } from "../preloadableLazy";
 
-export const LazyCanvasAdd = preloadableLazy(() =>
+export const LazyCanvasAdd = preloadableDialog(() =>
   import("./CanvasAdd").then((mod) => mod.CanvasAdd),
 );
-export const LazyCanvasHistory = preloadableLazy(() =>
+export const LazyCanvasHistory = preloadableDialog(() =>
   import("./CanvasHistory").then((mod) => mod.CanvasHistory),
 );
 export const LazyCanvasPublish = preloadableLazy(() =>
@@ -12,7 +13,7 @@ export const LazyCanvasPublish = preloadableLazy(() =>
 export const LazyCanvasSyncedPublishedApps = preloadableLazy(() =>
   import("./CanvasPublish").then((mod) => mod.CanvasSyncedPublishedApps),
 );
-export const LazyOwnerAppReviewDialog = preloadableLazy(() =>
+export const LazyOwnerAppReviewDialog = preloadableDialog(() =>
   import("../OwnerAppPublication").then((mod) => mod.OwnerAppReviewDialog),
 );
 export const LazyCanvasAgents = preloadableLazy(() =>
@@ -36,7 +37,7 @@ export const LazyWorkspaceWebhooksSettings = preloadableLazy(() =>
 export const LazySharingView = preloadableLazy(() =>
   import("../workbench/SharingView").then((mod) => mod.SharingView),
 );
-export const LazyCanvasSyncSheet = preloadableLazy(() =>
+export const LazyCanvasSyncSheet = preloadableDialog(() =>
   import("./CanvasSyncSheet").then((mod) => mod.CanvasSyncSheet),
 );
 export const LazyCloudLogin = preloadableLazy(() =>
@@ -48,24 +49,24 @@ export const LazyOpenSharedView = preloadableLazy(() =>
 export const LazyRelayShareDialog = preloadableLazy(() =>
   import("../RelayShareDialog").then((mod) => mod.RelayShareDialog),
 );
-export const LazyStopAndRestoreDialog = preloadableLazy(() =>
+export const LazyStopAndRestoreDialog = preloadableDialog(() =>
   import("../StopAndRestoreDialog").then((mod) => mod.StopAndRestoreDialog),
 );
-export const LazyConflictReviewDialog = preloadableLazy(() =>
+export const LazyConflictReviewDialog = preloadableDialog(() =>
   import("../workbench/ConflictReviewDialog").then((mod) => mod.ConflictReviewDialog),
 );
-export const LazyProposalReviewDialog = preloadableLazy(() =>
+export const LazyProposalReviewDialog = preloadableDialog(() =>
   import("../workbench/ProposalReviewDialog").then((mod) => mod.ProposalReviewDialog),
 );
-export const LazyCanvasFileModal = preloadableLazy(() =>
+export const LazyCanvasFileModal = preloadableDialog(() =>
   import("./CanvasFileModal").then((mod) => mod.CanvasFileModal),
 );
-export const LazyCanvasHomeFilesModal = preloadableLazy(() =>
+export const LazyCanvasHomeFilesModal = preloadableDialog(() =>
   import("./CanvasHomeFilesModal").then((mod) => mod.CanvasHomeFilesModal),
 );
-export const LazyCanvasHomeHistoryModal = preloadableLazy(() =>
+export const LazyCanvasHomeHistoryModal = preloadableDialog(() =>
   import("./CanvasHomeHistoryModal").then((mod) => mod.CanvasHomeHistoryModal),
 );
-export const LazyAgentRunUndoDialog = preloadableLazy(() =>
+export const LazyAgentRunUndoDialog = preloadableDialog(() =>
   import("../workbench/AgentRunUndoDialog").then((mod) => mod.AgentRunUndoDialog),
 );

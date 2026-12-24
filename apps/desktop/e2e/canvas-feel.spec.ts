@@ -160,6 +160,110 @@ test("@canvas-feel the Undo and Redo keys take back moves and removals, and typi
   }
 });
 
+test("@canvas-feel selected widgets move, tidy and go together, each with one Undo, and typing keeps its keys", async () => {
+  const workspace = await createTempWorkspace();
+  let desktop: LaunchedDesktopApp | null = null;
+  try {
+    await writeWorkspaceFiles(workspace, [
+      { path: "Garden.md", contents: "# Garden plan\n" },
+      { path: "Shed.md", contents: "# Shed plan\n" },
+      { path: "demo/index.html", contents: "<!doctype html><title>Demo</title><main>Demo</main>" },
+    ]);
+    desktop = await launchDesktopApp({ workspace });
+    const { page } = desktop;
+    await openWorkspaceFromFirstRun(page, workspace);
+    await page.getByRole("button", { name: "New canvas", exact: true }).click();
+    const garden = await placeCanvasFile(page, "Garden.md");
+    const shed = await placeCanvasFile(page, "Shed.md");
+    const demo = await placeCanvasApp(page, "demo");
+    await expect(demo.getByTestId("app-view-webview")).toBeVisible();
+    await page.getByRole("button", { name: "Fit to canvas", exact: true }).click();
+    await cameraStill(page);
+    await waitForVisibleAnimations(page);
+    const all = [garden, shed, demo];
+    const places = () => Promise.all(all.map(placed));
+    const selected = page.locator("[data-current-canvas] [data-cv-selected]");
+    const undo = () => page.keyboard.press("ControlOrMeta+z");
+    const start = await places();
+
+    // A box from the empty corner below the first note reaches only the two notes.
+    const [first, second, third] = await Promise.all(
+      all.map(async (w) => (await w.boundingBox())!),
+    );
+    const reach = { x: second!.x + 30, y: first!.y + 40 };
+    expect(first!.y).toBe(second!.y);
+    expect(third!.y + third!.height).toBeLessThan(first!.y);
+    await page.keyboard.down("Shift");
+    await page.mouse.move(first!.x - 12, first!.y + first!.height + 12);
+    await page.mouse.down();
+    await page.mouse.move(reach.x, reach.y, { steps: 8 });
+    await expect(page.locator("[data-current-canvas] .cv-box")).toBeVisible();
+    await page.mouse.up();
+    await page.keyboard.up("Shift");
+    await expect(selected).toHaveCount(2);
+
+    const grip = (await garden.locator(".cv-grip").boundingBox())!;
+    await page.mouse.move(grip.x + 20, grip.y + grip.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(grip.x + 60, grip.y + grip.height / 2 + 70, { steps: 8 });
+    await page.mouse.up();
+    const moved = await places();
+    const by = { x: moved[0]!.x - start[0]!.x, y: moved[0]!.y - start[0]!.y };
+    expect(by.y).toBeGreaterThan(0);
+    expect(moved[1]!.x - start[1]!.x).toBeCloseTo(by.x, 3);
+    expect(moved[1]!.y - start[1]!.y).toBeCloseTo(by.y, 3);
+    expect(moved[2]).toEqual(start[2]);
+    await undo();
+    await expect.poll(places).toEqual(start);
+
+    // Arrows move what is selected, not the title bar last pressed. Tidy moves only the two selected.
+    const bar = garden.locator(".cv-grip");
+    await bar.click({ modifiers: ["Shift"] });
+    await expect(selected).toHaveCount(1);
+    for (let i = 0; i < 4; i++) await page.keyboard.press("ArrowDown");
+    const uneven = await places();
+    expect(uneven[0]).toEqual(start[0]);
+    expect(uneven[1]!.y).toBeGreaterThan(start[1]!.y);
+    await bar.click({ modifiers: ["Shift"] });
+    await expect(selected).toHaveCount(2);
+    await page
+      .getByRole("navigation", { name: "Open canvases" })
+      .getByRole("button", { name: "Canvas", exact: true })
+      .click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Tidy widgets" }).click();
+    await expect.poll(async () => (await places())[1]).not.toEqual(uneven[1]);
+    expect((await places())[2]).toEqual(start[2]);
+    await undo();
+    await expect.poll(places).toEqual(uneven);
+    await undo();
+    await expect.poll(places).toEqual(start);
+
+    // Everything is selected, and the app in use stays.
+    await page.keyboard.press("ControlOrMeta+a");
+    await expect(selected).toHaveCount(3);
+    await page.keyboard.press("Delete");
+    await expect(garden).toHaveCount(0);
+    await expect(shed).toHaveCount(0);
+    await expect(demo.getByTestId("app-view-webview")).toBeVisible();
+    await undo();
+    await expect.poll(places).toEqual(start);
+
+    await page.keyboard.press("Escape");
+    await expect(selected).toHaveCount(0);
+    await garden.getByTestId("markdown-editor").getByText("Garden plan").click();
+    await page.keyboard.press("ControlOrMeta+a");
+    await expect(selected).toHaveCount(0);
+    await page.keyboard.press("Delete");
+    await expect(garden).not.toContainText("Garden plan");
+    await expect(shed).toContainText("Shed plan");
+    await undo();
+    await expect(garden).toContainText("Garden plan");
+    expect(await places()).toEqual(start);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
+
 test("@canvas-feel an app and a web page keep running while Tidy, Undo, expand and restore move them", async () => {
   test.setTimeout(120_000);
   const server = createServer((_request, response) => {

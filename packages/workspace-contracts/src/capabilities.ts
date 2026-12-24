@@ -847,7 +847,7 @@ const LISTED_CAPABILITIES = {
     mcp: { owner: ["dohc_dataset"] },
   }),
   "dataset.operation.invoke": capability("Run an approved operation.", {
-    mcp: { owner: ["dohc_dataset"], ...SHARED_COLLECTION_ACCESS },
+    mcp: { owner: ["dohc_dataset", "dohc_call"], ...SHARED_COLLECTION_ACCESS },
   }),
   "dataset.operation.batch": capability("Run an approved operation on many records.", {
     mcp: { owner: ["dohc_dataset"] },

@@ -25,6 +25,7 @@ export { readBoundedBytes, readBoundedJson } from "./readBoundedJson";
 export { canonicalIpAddress } from "./canonicalIpAddress";
 export { clientAddress, senderAddressKey } from "./clientAddress";
 export { closeServer, fatal, installShutdown, parseGracePeriodMs } from "./process";
+export { holdSource } from "./holdSource";
 export { withConnectRetry, type ConnectRetryOptions } from "./connectRetry";
 export { createDeviceControlRequestParser, refuseDeviceControl } from "./deviceControlRequest";
 export { BoundedSendQueue } from "./boundedSendQueue";

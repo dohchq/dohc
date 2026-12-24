@@ -336,7 +336,7 @@ describe("workshopIslandUpdateRefusal", () => {
 
     deps.activeVersion.mockResolvedValueOnce("draft");
     await expect(workshopIslandUpdateRefusal(deps as never, { workspace: {} })).resolves.toMatch(
-      /Switch to Main/,
+      /switch to Main/,
     );
 
     deps.appCompilerRefusal.mockResolvedValueOnce("no compiler");

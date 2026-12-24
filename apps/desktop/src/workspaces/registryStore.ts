@@ -388,27 +388,6 @@ function fsyncAndClose(fd: number): void {
   }
 }
 
-function writeAndSync(path: string, data: Buffer): void {
-  const fd = openSync(path, "w");
-  let writeFailed = false;
-  try {
-    writeFileSync(fd, data);
-  } catch (error) {
-    writeFailed = true;
-    throw error;
-  } finally {
-    if (writeFailed) {
-      try {
-        closeSync(fd);
-      } catch {
-        // Keep the write failure.
-      }
-    } else {
-      fsyncAndClose(fd);
-    }
-  }
-}
-
 interface RegistryFile {
   version: 1;
   workspaces: RegistryEntry[];
@@ -516,14 +495,14 @@ export function createRegistryStore(
   function write(registry: RegistryFile): void {
     const directory = dirname(registryFile);
     mkdirSync(directory, { recursive: true });
-    // Flush the complete temp file before the atomic replacement. On POSIX,
-    // flush the directory entry too before publishing the new cache value.
+    // The replacement flushes the complete temp file first. On POSIX, flush
+    // the directory entry too before publishing the new cache value.
     // Node/libuv cannot fsync directory handles on Windows, where it returns
     // EPERM, so the flushed file plus atomic rename is the strongest Node API.
     let replaced = false;
     try {
       atomicReplaceFileSync(registryFile, (tmp) =>
-        writeAndSync(tmp, Buffer.from(`${JSON.stringify(registry, null, 2)}\n`)),
+        writeFileSync(tmp, `${JSON.stringify(registry, null, 2)}\n`),
       );
       replaced = true;
       if (process.platform !== "win32") {

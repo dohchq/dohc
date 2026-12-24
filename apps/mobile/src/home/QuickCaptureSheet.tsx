@@ -1,12 +1,22 @@
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import { MAX_INBOX_TITLE_CHARS, validateInboxUrl } from "@dohc/workspace-contracts/inbox";
 import { haptics } from "../haptics";
-import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { ScrollView, StyleSheet, Text, TextInput } from "react-native";
-import { TOUCH } from "../touch";
-import { useAccountStores } from "../account/AccountProvider";
-import { useWorkspaces } from "../chats/Workspaces";
+import { usePreventRemove, useRouter } from "expo-router";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ComponentProps,
+} from "react";
+import { Keyboard, ScrollView, StyleSheet, Text, TextInput } from "react-native";
+import Animated, { FadeIn } from "react-native-reanimated";
+import { pressOpacity, ripple, TOUCH } from "../touch";
+import { useAccountStatus, useAccountStores } from "../account/AccountProvider";
+import { workspaceName } from "../chats/workspaceName";
 import { useShowing } from "../conversation/useVisible";
+import { Plus } from "../icons";
 import { useLatest } from "../useLatest";
 import {
   CAPTURE_MAX_BODY_BYTES,
@@ -14,11 +24,22 @@ import {
   type QueuedCapture,
 } from "../server/captureQueue";
 import { canWriteFiles, newFileRequestId } from "../server/fileWrites";
+import { askDiscardEdits } from "../confirm";
+import { ENTER_MS } from "../motion";
+import { sampleBuild } from "../sampleBuild";
+import { SpringPressable } from "../SpringPressable";
 import { useTheme } from "../theme";
-import { SheetModal } from "./FileNameSheet";
+import { captureFields } from "./captureFields";
+import { SheetFrame, SheetModal } from "./FileNameSheet";
+import {
+  keepUnsent,
+  settleUnsent,
+  takeUnsent,
+  type CaptureHome,
+  type UnsentCapture,
+} from "./unsentCapture";
 
 const noSubscribe = () => () => {};
-
 interface CaptureProps {
   readonly open: boolean;
   readonly draft?: QueuedCapture | null;
@@ -31,44 +52,118 @@ export function QuickCaptureSheet(props: CaptureProps) {
 
 // Return the sheet itself so the canvas picker can change content inside the same native modal.
 export function useQuickCaptureSheet(props: CaptureProps) {
+  const form = useCaptureForm(props);
+  return form && <SheetModal open {...form} />;
+}
+
+/** Capture on its own, as the app icon's shortcut opens it (app/capture.tsx). */
+export function CaptureScreen() {
+  const router = useRouter();
+  const [leaving, setLeaving] = useState<(() => void) | null>(null);
+  const leave = () => {
+    // Android leaves the keyboard up over the screen that comes back.
+    Keyboard.dismiss();
+    if (router.canGoBack()) router.back();
+    else router.replace("/");
+  };
+  const form = useCaptureForm({ open: true, onClose: () => setLeaving(() => leave) })!;
+  usePreventRemove((form.dirty || form.saving) && !leaving, ({ repeat }) => {
+    if (form.saving) return;
+    void askDiscardEdits().then((discard) => {
+      if (discard) setLeaving(() => repeat);
+    });
+  });
+  useEffect(() => leaving?.(), [leaving]);
+  // Going back asks first when something is typed.
+  return <SheetFrame {...form} onClose={leave} />;
+}
+
+type CaptureForm = Omit<ComponentProps<typeof SheetModal>, "open"> & {
+  readonly dirty: boolean;
+  readonly saving: boolean;
+};
+
+function useCaptureForm(props: CaptureProps): CaptureForm | null {
   const { open, onClose } = props;
   const draft = open ? props.draft : null;
   const theme = useTheme();
-  const { data, signIn, captureQueue } = useAccountStores();
-  const { current } = useWorkspaces();
+  const { data, signIn, captureQueue, unsentCaptures } = useAccountStores();
+  const { workspaces, currentWorkspaceId, choosingWorkspace } = useAccountStatus();
+  const current =
+    workspaces.status === "ready"
+      ? workspaces.workspaces.find((w) => w.workspaceId === currentWorkspaceId && w.showOnPhone)
+      : undefined;
   const showing = useShowing(open);
   // A 404 stops the store even when the workspace stays selected until Retry.
   const live = useSyncExternalStore(
     open && data ? data.subscribeFeed : noSubscribe,
     () => !!(open && data?.isOpen()),
   );
+  const [note, setNote] = useState("");
+  const [title, setTitle] = useState("");
+  const [link, setLink] = useState("");
+  const dirty =
+    note !== (draft?.body ?? "") || title !== (draft?.title ?? "") || link !== (draft?.url ?? "");
+  const [details, setDetails] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // One form is one capture, under one request ID.
+  const [request, setRequest] = useState<string | null>(null);
+  // It stays with the home it was typed for, whichever home opens meanwhile.
+  const [home, setHome] = useState<CaptureHome | null>(null);
+  if (
+    open &&
+    current &&
+    current.workspaceId !== home?.id &&
+    (draft ? current.workspaceId === draft.workspaceId : !home || !(dirty || request))
+  )
+    setHome({ id: current.workspaceId, name: workspaceName(current) });
   const writable =
     live &&
     signIn?.isCurrent() &&
     !!data &&
-    current?.id === data.workspaceId &&
-    canWriteFiles(data, current);
+    current?.workspaceId === data.workspaceId &&
+    home?.id === data.workspaceId &&
+    (sampleBuild || canWriteFiles(data, current));
   const allowed = useLatest(writable);
-  const [note, setNote] = useState("");
-  const [title, setTitle] = useState("");
-  const [link, setLink] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const requestId = useRef<string | null>(null);
+  // From a cold launch the note can be typed before the phone has read which home is open.
+  const opening = workspaces.status === "loading" || choosingWorkspace;
 
+  const typed = useLatest<UnsentCapture | null>(
+    dirty ? { note, title, link, home, request } : null,
+  );
   const pending = useRef(false);
+  const queued = useRef(false);
   useLayoutEffect(() => {
     pending.current = false;
+    queued.current = false;
     // Clear on dismissal so the next native input mounts blank and editable for autofocus.
-    setNote(draft?.body ?? "");
-    setTitle(draft?.title ?? "");
-    setLink(draft?.url ?? "");
+    const kept = open && !draft && signIn ? takeUnsent(unsentCaptures, captureQueue, signIn) : null;
+    const start: UnsentCapture = kept ?? {
+      note: draft?.body ?? "",
+      title: draft?.title ?? "",
+      link: draft?.url ?? "",
+      home: null,
+      request: draft?.stage === "withheld" ? draft.requestId : null,
+    };
+    setNote(start.note);
+    setTitle(start.title);
+    setLink(start.link);
+    setDetails(!!(start.title || start.link));
     setSaving(false);
+    setHome(start.home);
     setError(
       draft?.stage === "withheld" ? workspaceWords.captureCouldntKeep : (draft?.reason ?? null),
     );
-    requestId.current = draft?.stage === "withheld" ? draft.requestId : null;
-  }, [open, draft]);
+    setRequest(start.request);
+    if (!open || draft || !signIn) return;
+    const { epoch } = unsentCaptures;
+    return () => {
+      // The server ending the session takes the form down without asking. The same account finds its note again.
+      if (!signIn.isCurrent() && !queued.current && typed.current)
+        keepUnsent(unsentCaptures, captureQueue, signIn, typed.current, epoch);
+    };
+  }, [open, draft, signIn, unsentCaptures, captureQueue, typed]);
 
   if (!open) return null;
 
@@ -82,52 +177,46 @@ export function useQuickCaptureSheet(props: CaptureProps) {
   };
 
   const submit = async () => {
-    if (
-      pending.current ||
-      !allowed.current ||
-      !data?.isOpen() ||
-      !signIn?.isCurrent() ||
-      (draft && draft.workspaceId !== data.workspaceId)
-    )
-      return;
+    if (pending.current || !allowed.current || !data?.isOpen() || !signIn?.isCurrent()) return;
     const stillOpen = showing();
     if (!stillOpen()) return;
-    const trimmedTitle = title.trim();
-    const trimmedNote = note.trim();
-    const trimmedLink = link.trim();
-    if (!trimmedTitle && !trimmedNote && !trimmedLink)
-      return fail(workspaceWords.captureEmptyError);
-    if (trimmedLink) {
+    const fields = captureFields({ note, title, link });
+    if (!fields) return fail(workspaceWords.captureEmptyError);
+    if (fields.url) {
       try {
-        validateInboxUrl(trimmedLink);
+        validateInboxUrl(fields.url);
       } catch {
         return fail(workspaceWords.captureInvalidLink);
       }
     }
-    const payload = {
-      workspaceId: draft?.workspaceId ?? data.workspaceId,
-      ...(trimmedTitle ? { title: trimmedTitle } : {}),
-      ...(trimmedNote ? { body: note } : {}),
-      ...(trimmedLink ? { url: trimmedLink } : {}),
-      kind: (trimmedLink ? "link" : "note") as "note" | "link",
-    };
     if (
-      trimmedTitle.length > MAX_INBOX_TITLE_CHARS * 2 ||
-      capturePayloadBytes(payload) > CAPTURE_MAX_BODY_BYTES
+      (fields.title ?? "").length > MAX_INBOX_TITLE_CHARS * 2 ||
+      capturePayloadBytes(fields) > CAPTURE_MAX_BODY_BYTES
     )
       return fail(workspaceWords.captureTooLarge);
-    const sentId = (requestId.current ??= newFileRequestId());
+    const requestId = request ?? newFileRequestId();
+    setRequest(requestId);
     pending.current = true;
+    // Saving turns the field off, and Android then has nothing to close the keyboard by.
+    Keyboard.dismiss();
     setSaving(true);
     setError(null);
     try {
-      await captureQueue.enqueue({ ...payload, requestId: sentId });
-      if (draft && draft.requestId !== sentId) void captureQueue.discard(draft.requestId);
+      await captureQueue.enqueue({
+        ...fields,
+        workspaceId: data.workspaceId,
+        requestId,
+        ...(draft ? { replaces: [draft.requestId] } : {}),
+      });
+      queued.current = true;
+      if (!stillOpen() && !draft)
+        settleUnsent(unsentCaptures, captureQueue, signIn, requestId, true);
       if (!stillOpen() || !signIn.isCurrent()) return;
-      requestId.current = null;
       haptics.landed();
       onClose();
     } catch {
+      if (!stillOpen() && !draft)
+        settleUnsent(unsentCaptures, captureQueue, signIn, requestId, false);
       if (!stillOpen() || !signIn.isCurrent()) return;
       pending.current = false;
       setSaving(false);
@@ -140,30 +229,26 @@ export function useQuickCaptureSheet(props: CaptureProps) {
     { color: theme.ink, backgroundColor: theme.panel, borderColor: theme.line },
   ];
 
-  return (
-    <SheetModal
-      open={open}
-      title={workspaceWords.quickCapture}
-      saving={saving}
-      savingLabel={workspaceWords.capturing}
-      actionLabel={workspaceWords.captureSave}
-      dirty={
-        note !== (draft?.body ?? "") ||
-        title !== (draft?.title ?? "") ||
-        link !== (draft?.url ?? "")
-      }
-      avoidKeyboard
-      onClose={onClose}
-      onAction={writable ? () => void submit() : undefined}
-    >
+  return {
+    title: workspaceWords.quickCapture,
+    saving,
+    savingLabel: workspaceWords.capturing,
+    actionLabel: workspaceWords.captureSave,
+    dirty,
+    avoidKeyboard: true,
+    onClose,
+    onAction: writable ? () => void submit() : undefined,
+    children: (
       <ScrollView
         contentContainerStyle={styles.form}
         keyboardShouldPersistTaps="handled"
         automaticallyAdjustKeyboardInsets
       >
-        <Text style={[styles.label, { color: theme.muted }]}>
-          {workspaceWords.captureNoteLabel}
-        </Text>
+        {home ? (
+          <Text style={[styles.to, { color: theme.muted }]}>
+            {workspaceWords.captureTo(home.name)}
+          </Text>
+        ) : null}
         <TextInput
           value={note}
           onChangeText={edit(setNote)}
@@ -176,48 +261,79 @@ export function useQuickCaptureSheet(props: CaptureProps) {
           accessibilityLabel={workspaceWords.captureNoteLabel}
           style={[inputStyle, styles.multiline]}
         />
-        <Text style={[styles.label, { color: theme.muted }]}>
-          {workspaceWords.captureTitleLabel}
-        </Text>
-        <TextInput
-          value={title}
-          onChangeText={edit(setTitle)}
-          placeholder={workspaceWords.captureTitlePlaceholder}
-          placeholderTextColor={theme.subtle}
-          editable={!saving}
-          returnKeyType="next"
-          accessibilityLabel={workspaceWords.captureTitleLabel}
-          style={inputStyle}
-        />
-        <Text style={[styles.label, { color: theme.muted }]}>
-          {workspaceWords.captureLinkLabel}
-        </Text>
-        <TextInput
-          value={link}
-          onChangeText={edit(setLink)}
-          placeholder={workspaceWords.captureLinkPlaceholder}
-          placeholderTextColor={theme.subtle}
-          editable={!saving}
-          keyboardType="url"
-          autoCapitalize="none"
-          autoCorrect={false}
-          returnKeyType="done"
-          onSubmitEditing={() => void submit()}
-          accessibilityLabel={workspaceWords.captureLinkLabel}
-          style={inputStyle}
-        />
-        {!writable || error ? (
+        {details ? (
+          <Animated.View entering={FadeIn.duration(ENTER_MS)} style={styles.details}>
+            <Text style={[styles.label, { color: theme.muted }]}>
+              {workspaceWords.captureTitleLabel}
+            </Text>
+            <TextInput
+              value={title}
+              onChangeText={edit(setTitle)}
+              placeholder={workspaceWords.captureTitlePlaceholder}
+              placeholderTextColor={theme.subtle}
+              editable={!saving}
+              returnKeyType="next"
+              accessibilityLabel={workspaceWords.captureTitleLabel}
+              style={inputStyle}
+            />
+            <Text style={[styles.label, { color: theme.muted }]}>
+              {workspaceWords.captureLinkLabel}
+            </Text>
+            <TextInput
+              value={link}
+              onChangeText={edit(setLink)}
+              placeholder={workspaceWords.captureLinkPlaceholder}
+              placeholderTextColor={theme.subtle}
+              editable={!saving}
+              keyboardType="url"
+              autoCapitalize="none"
+              autoCorrect={false}
+              returnKeyType="done"
+              onSubmitEditing={() => void submit()}
+              accessibilityLabel={workspaceWords.captureLinkLabel}
+              style={inputStyle}
+            />
+          </Animated.View>
+        ) : (
+          <SpringPressable
+            onPress={() => setDetails(true)}
+            disabled={saving}
+            android_ripple={ripple(theme)}
+            style={({ pressed }) => [styles.more, pressOpacity(pressed)]}
+            accessibilityRole="button"
+          >
+            <Plus size={18} color={theme.muted} strokeWidth={2} />
+            <Text style={[styles.moreText, { color: theme.muted }]}>
+              {workspaceWords.captureAddDetails}
+            </Text>
+          </SpringPressable>
+        )}
+        {error || !(writable || opening) ? (
           <Text style={[styles.error, { color: theme.danger }]} accessibilityRole="alert">
-            {writable ? error : workspaceWords.captureUnavailable}
+            {writable || opening ? error : workspaceWords.captureUnavailable}
           </Text>
         ) : null}
       </ScrollView>
-    </SheetModal>
-  );
+    ),
+  };
 }
 
 const styles = StyleSheet.create({
   form: { padding: 16, gap: 10, paddingBottom: 48 },
+  details: { gap: 10 },
+  more: {
+    flexDirection: "row",
+    alignItems: "center",
+    alignSelf: "flex-start",
+    gap: 8,
+    maxWidth: "100%",
+    minHeight: TOUCH,
+    paddingRight: 12,
+    borderRadius: 8,
+    overflow: "hidden",
+  },
+  moreText: { fontSize: 17, flexShrink: 1 },
+  to: { fontSize: 15, lineHeight: 20 },
   label: { fontSize: 13, fontWeight: "600", marginTop: 4 },
   input: {
     fontSize: 17,

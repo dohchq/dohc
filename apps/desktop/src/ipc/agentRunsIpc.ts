@@ -25,7 +25,7 @@ import { registerOperations } from "./operationTable";
 import { AgentToolsResult } from "../agents/agentToolCatalog";
 import type { RegistryEntry } from "../workspaces/registryStore";
 import type { DesktopLinkedChatStore } from "../workspaces/liveLinkedChatStore";
-import type { AgentIntegration, AgentRunRecord } from "../agents/AgentIntegration";
+import type { AgentIntegration, StartedAgentRun } from "../agents/AgentIntegration";
 import type { ChatDispatchService } from "../agents/chatDispatchService";
 import { MIN_RUN_LOG_AGE_MS } from "../agents/runLogRetention";
 import type { LiveAgentDispatchStoreHandle } from "../agents/liveAgentDispatchStore";
@@ -59,7 +59,7 @@ export function createAgentRunsIpc<
   startAgentRunWithWorkspaceActivity(
     workspace: Workspace,
     agentId: string,
-  ): Promise<AgentRunRecord>;
+  ): Promise<StartedAgentRun>;
   // The agent you run with this id, read from settings now, or null.
   agentYouRun(agentId: string): Promise<{ id: string } | null>;
   agentIntegration: Pick<AgentIntegration, "endAgentRun" | "getAgentRunStatus">;

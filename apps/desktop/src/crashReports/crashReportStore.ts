@@ -143,8 +143,10 @@ export function createCrashReportStore(deps: {
   function save(report: Omit<PendingReport, "revision">): void {
     const next = { ...report, revision: load().revision + 1 };
     mkdirSync(dirname(deps.path), { recursive: true });
-    atomicReplaceFileSync(deps.path, (temporary) =>
-      writeFileSync(temporary, JSON.stringify(next), { mode: 0o600 }),
+    atomicReplaceFileSync(
+      deps.path,
+      (temporary) => writeFileSync(temporary, JSON.stringify(next), { mode: 0o600 }),
+      { flush: false },
     );
     cached = next;
   }

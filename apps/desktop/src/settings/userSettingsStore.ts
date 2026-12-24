@@ -1,7 +1,10 @@
 import { lstat, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { atomicReplaceFile } from "../atomicReplaceFile";
+import { runLogKeepDays } from "../agents/runLogRetention";
 import { AGENT_ID_TAKEN_ERROR } from "../ipc/errorWords";
+import { privacyInEffect } from "../telemetry/telemetry";
 import { join, resolve } from "node:path";
+import { setTimeout as wait } from "node:timers/promises";
 import { hasPreferredNameControlCharacters } from "@dohc/workspace-contracts/chat-identity-values";
 import { AGENT_HUES } from "@dohc/workspace-contracts/agent-hues";
 import {
@@ -65,15 +68,47 @@ export async function agentColorsForPresentation(
   return () => presentationColors.get(root);
 }
 
-function unusable(path: string, text: string | null, problem: string): UserSettingsSnapshot {
+// The settings with every value dohc could not read at its safe side, so that
+// saving them never turns reports on or lets a run log go.
+function settingsInEffect(result: StoredUserSettingsResult): StoredUserSettings {
+  return {
+    ...result.settings,
+    privacy: privacyInEffect(result),
+    agentRunLogs: { keepDays: runLogKeepDays(result) },
+  };
+}
+
+const UNREAD_USER_SETTINGS = settingsInEffect({
+  settings: DEFAULT_USER_SETTINGS,
+  source: "recovered",
+});
+
+// A power cut or a full disk can leave a file with no text, or only zeros.
+// It has nothing to lose, so a save may replace it.
+function isBlank(text: string | null): boolean {
+  return text !== null && /^[\s\0]*$/u.test(text);
+}
+
+// What a file that stopped working leaves in effect. An empty file already
+// holds that. Any other file dohc could not use may have been an edit.
+function settingsKept({ text, result }: UserSettingsSnapshot): StoredUserSettings {
+  return isBlank(text) ? result.settings : settingsInEffect(result);
+}
+
+function unusable(
+  path: string,
+  text: string | null,
+  problem: string,
+  fix = "Fix the file, then try again.",
+): UserSettingsSnapshot {
   return {
     text,
     problem,
     raw: null,
     result: {
-      settings: DEFAULT_USER_SETTINGS,
+      settings: UNREAD_USER_SETTINGS,
       source: "recovered",
-      warning: `dohc could not use ${path}: ${problem}. Fix the file, then try again.`,
+      warning: `dohc could not use ${path}: ${problem}. ${fix}`,
     },
   };
 }
@@ -104,6 +139,14 @@ function agentProblems(raw: Record<string, unknown>, settings: StoredUserSetting
 }
 
 function snapshotOfText(path: string, text: string): UserSettingsSnapshot {
+  if (isBlank(text)) {
+    return unusable(
+      path,
+      text,
+      "it is empty",
+      "Change a setting such as the theme to save a new file.",
+    );
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -248,6 +291,7 @@ async function commitUserSettings(
 // An editor that saves over and over can outrun a merge; dohc stops rather
 // than write over an edit it did not read.
 const SAVE_ATTEMPTS = 5;
+const EDITOR_WRITE_MS = 200;
 
 /**
  * Saves a change into the file as it is now. `change` gets the settings the
@@ -256,7 +300,8 @@ const SAVE_ATTEMPTS = 5;
  * did not change, stay as the person wrote them. When the file changes
  * during the save, the change is merged again onto the new file. A file dohc
  * cannot use is refused rather than replaced: it may be an edit in progress.
- * So is a change to an agent entry dohc could not use.
+ * So is a change to an agent entry dohc could not use. An empty file gets the
+ * settings in effect, with the change.
  */
 export async function updateUserSettingsFile(
   dir: string,
@@ -266,10 +311,16 @@ export async function updateUserSettingsFile(
   const path = settingsPath(root);
   for (let attempt = 0; attempt < SAVE_ATTEMPTS; attempt += 1) {
     const onDisk = await loadUserSettings(path);
-    if (onDisk.problem !== null) {
+    const blank = isBlank(onDisk.text);
+    if (onDisk.problem !== null && !blank) {
       throw new Error(`dohc did not save settings. ${onDisk.result.warning}`);
     }
-    const current = onDisk.result.settings;
+    if (blank) {
+      // An editor can empty the file just before it writes the new text.
+      await wait(EDITOR_WRITE_MS);
+      if ((await textOnDisk(path)) !== onDisk.text) continue;
+    }
+    const current = blank ? settingsKept(await snapshotFor(root)) : onDisk.result.settings;
     const changed = change(current);
     // `current` leaves out the agents dohc could not use, so one in the
     // change would be written over what the person wrote there.
@@ -292,7 +343,7 @@ export async function updateUserSettingsFile(
       );
     }
     const next = StoredUserSettings.parse(changed);
-    if (settingsDeepEqual(next, current)) {
+    if (settingsDeepEqual(next, current) && !blank) {
       snapshots.set(root, Promise.resolve(rememberColors(root, onDisk)));
       return onDisk.result;
     }
@@ -367,6 +418,10 @@ export async function orderUserSettingsAgents(
   const path = settingsPath(root);
   for (let attempt = 0; attempt < SAVE_ATTEMPTS; attempt += 1) {
     const onDisk = await loadUserSettings(path);
+    if (isBlank(onDisk.text)) {
+      await updateUserSettingsFile(root, (current) => current);
+      continue;
+    }
     if (onDisk.problem !== null) {
       throw new Error(`dohc did not save settings. ${onDisk.result.warning}`);
     }
@@ -441,7 +496,7 @@ export async function reloadUserSettingsFile(
   }
   const snapshot =
     previous && loaded.problem !== null
-      ? { ...loaded, result: { ...loaded.result, settings: previous.result.settings } }
+      ? { ...loaded, result: { ...loaded.result, settings: settingsKept(previous) } }
       : loaded;
   snapshots.set(root, Promise.resolve(rememberColors(root, snapshot)));
   return snapshot.result;

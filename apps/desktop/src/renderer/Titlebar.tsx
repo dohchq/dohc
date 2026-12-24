@@ -183,6 +183,7 @@ export function Titlebar(props: {
   const rightInset = isMac
     ? "12px"
     : "calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100vw - 140px)))";
+  const showsSwitcher = !!(props.workspace && props.workspaces && props.onSwitchWorkspace);
   const hasRightGroup = props.update !== undefined || props.primarySidebar !== undefined;
 
   return (
@@ -204,7 +205,8 @@ export function Titlebar(props: {
           >
             dohc
           </span>
-          {props.workspace && <span className="ml-1 text-muted/60 max-[1100px]:hidden">/</span>}
+          {/* It leads to the workspace's name, which a received share's window doesn't show here. */}
+          {showsSwitcher && <span className="ml-1 text-muted/60 max-[1100px]:hidden">/</span>}
         </span>
         {/* Every packaged 0.x release is an alpha, so the build says so beside the mark. */}
         {window.dohcDesktop?.isAlpha ? (
@@ -213,7 +215,7 @@ export function Titlebar(props: {
           </span>
         ) : null}
 
-        {props.workspace && props.workspaces && props.onSwitchWorkspace ? (
+        {props.workspace && props.workspaces && showsSwitcher ? (
           <div
             ref={switcherRef}
             className="titlebar-no-drag relative flex min-w-0 items-center gap-0.5"

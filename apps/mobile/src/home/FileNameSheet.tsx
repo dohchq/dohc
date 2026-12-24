@@ -17,6 +17,7 @@ import {
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccountStores, useSignIn } from "../account/AccountProvider";
+import { useHoldsLinks } from "../captureLink";
 import { useBackCloses } from "../backCloses";
 import type { PhoneWorkspace } from "../chats/types";
 import { askDiscardEdits, choose, confirm } from "../confirm";
@@ -481,11 +482,8 @@ export function useFileLifecycle(
   };
 }
 
-export function SheetModal(props: {
-  readonly open: boolean;
+interface SheetFrameProps {
   readonly title: string;
-  /** Holds typed work, so a swipe, Back or Cancel asks before closing. */
-  readonly dirty?: boolean;
   readonly closeLabel?: string;
   readonly saving?: boolean;
   readonly allowDismissWhileSaving?: boolean;
@@ -493,22 +491,31 @@ export function SheetModal(props: {
   readonly actionLabel?: string;
   readonly onClose: () => void;
   readonly onAction?: () => void;
-  readonly onShow?: () => void;
   readonly avoidKeyboard?: boolean;
   readonly children: ReactNode;
-}) {
+}
+
+const canDismiss = (props: Pick<SheetFrameProps, "saving" | "allowDismissWhileSaving">) =>
+  props.saving !== true || props.allowDismissWhileSaving === true;
+
+export function SheetModal(
+  props: SheetFrameProps & {
+    readonly open: boolean;
+    /** Holds typed work, so a swipe, Back or Cancel asks before closing. */
+    readonly dirty?: boolean;
+    readonly onShow?: () => void;
+  },
+) {
   const theme = useTheme();
-  const insets = useSafeAreaInsets();
-  const saving = props.saving === true;
-  const canDismiss = !saving || props.allowDismissWhileSaving === true;
   const close = () => {
-    if (!canDismiss) return;
-    if (!props.dirty || saving) return props.onClose();
+    if (!canDismiss(props)) return;
+    if (!props.dirty || props.saving) return props.onClose();
     void askDiscardEdits().then((discard) => {
       if (discard) props.onClose();
     });
   };
   useBackCloses(props.open, close);
+  useHoldsLinks(props.open);
   return (
     <Modal
       visible={props.open}
@@ -520,66 +527,69 @@ export function SheetModal(props: {
       onShow={props.onShow}
       onRequestClose={close}
     >
-      {props.open ? (
-        <View
-          style={[
-            styles.sheet,
-            {
-              backgroundColor: theme.bg,
-              paddingTop: Platform.OS === "ios" ? 8 : insets.top + 8,
-              paddingBottom: insets.bottom,
-            },
-          ]}
-        >
-          <View style={[styles.header, { borderColor: theme.line }]}>
-            <SpringPressable
-              onPress={close}
-              disabled={!canDismiss}
-              android_ripple={ripple(theme)}
-              style={({ pressed }) => [styles.btn, styles.side, pressOpacity(pressed)]}
-              accessibilityRole="button"
-            >
-              <Text style={[styles.btnText, { color: !canDismiss ? theme.subtle : theme.ink }]}>
-                {props.closeLabel ?? confirmWords.cancel}
-              </Text>
-            </SpringPressable>
-            <Text style={[styles.title, { color: theme.ink }]} numberOfLines={1}>
-              {props.title}
-            </Text>
-            {saving ? (
-              <View style={[styles.btn, styles.side, styles.right]}>
-                <ActivityIndicator accessibilityLabel={props.savingLabel} />
-              </View>
-            ) : props.actionLabel && props.onAction ? (
-              <SpringPressable
-                onPress={props.onAction}
-                android_ripple={ripple(theme)}
-                style={({ pressed }) => [
-                  styles.btn,
-                  styles.side,
-                  styles.right,
-                  pressOpacity(pressed),
-                ]}
-                accessibilityRole="button"
-              >
-                <Text style={[styles.btnText, styles.strong, { color: theme.ink }]}>
-                  {props.actionLabel}
-                </Text>
-              </SpringPressable>
-            ) : (
-              <View style={styles.side} />
-            )}
-          </View>
-          {props.avoidKeyboard && Platform.OS === "android" ? (
-            <KeyboardAvoidingView style={styles.sheet} behavior="padding" automaticOffset>
-              {props.children}
-            </KeyboardAvoidingView>
-          ) : (
-            props.children
-          )}
-        </View>
-      ) : null}
+      {props.open ? <SheetFrame {...props} onClose={close} /> : null}
     </Modal>
+  );
+}
+
+/** A sheet's bar, with Cancel and its action, over its content. SheetModal and a modal screen both draw it. */
+export function SheetFrame(props: SheetFrameProps) {
+  const theme = useTheme();
+  const insets = useSafeAreaInsets();
+  const dismissible = canDismiss(props);
+  return (
+    <View
+      style={[
+        styles.sheet,
+        {
+          backgroundColor: theme.bg,
+          paddingTop: Platform.OS === "ios" ? 8 : insets.top + 8,
+          paddingBottom: insets.bottom,
+        },
+      ]}
+    >
+      <View style={[styles.header, { borderColor: theme.line }]}>
+        <SpringPressable
+          onPress={props.onClose}
+          disabled={!dismissible}
+          android_ripple={ripple(theme)}
+          style={({ pressed }) => [styles.btn, styles.side, pressOpacity(pressed)]}
+          accessibilityRole="button"
+        >
+          <Text style={[styles.btnText, { color: !dismissible ? theme.subtle : theme.ink }]}>
+            {props.closeLabel ?? confirmWords.cancel}
+          </Text>
+        </SpringPressable>
+        <Text style={[styles.title, { color: theme.ink }]} numberOfLines={1}>
+          {props.title}
+        </Text>
+        {props.saving ? (
+          <View style={[styles.btn, styles.side, styles.right]}>
+            <ActivityIndicator accessibilityLabel={props.savingLabel} />
+          </View>
+        ) : props.actionLabel && props.onAction ? (
+          <SpringPressable
+            onPress={props.onAction}
+            android_ripple={ripple(theme)}
+            style={({ pressed }) => [styles.btn, styles.side, styles.right, pressOpacity(pressed)]}
+            accessibilityRole="button"
+          >
+            <Text style={[styles.btnText, styles.strong, { color: theme.ink }]}>
+              {props.actionLabel}
+            </Text>
+          </SpringPressable>
+        ) : (
+          <View style={styles.side} />
+        )}
+      </View>
+      {props.avoidKeyboard && Platform.OS === "android" ? (
+        <KeyboardAvoidingView style={styles.sheet} behavior="padding" automaticOffset>
+          {props.children}
+        </KeyboardAvoidingView>
+      ) : (
+        props.children
+      )}
+    </View>
   );
 }
 
