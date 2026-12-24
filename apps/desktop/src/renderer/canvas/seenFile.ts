@@ -116,7 +116,8 @@ const notes = new Set<{ workspaceId: string; leave: () => Promise<void> }>();
  * time. After it, the same path is the other version's file.
  */
 export async function leaveSeenNotes(workspaceId: string): Promise<void> {
-  await Promise.all([...notes].map((note) => note.workspaceId === workspaceId && note.leave()));
+  const here = [...notes].filter((note) => note.workspaceId === workspaceId);
+  await Promise.all(here.map((note) => note.leave()));
 }
 
 /**
@@ -166,7 +167,11 @@ export function useSeenDoc(doc: Y.Doc | null, workspaceId: string, path: string)
     const note = {
       workspaceId,
       leave: () => {
-        left ??= open && !seen.typed() ? Promise.resolve() : read();
+        // Its file is written a moment after the last edit, which is too late here.
+        left ??=
+          open && !seen.typed()
+            ? Promise.resolve()
+            : bridge().retryEngineYDocSave({ workspaceId, path }).then(read, read);
         return open ? left : left.finally(end);
       },
     };

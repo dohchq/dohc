@@ -19,8 +19,14 @@ import {
 let token: string | null = "1";
 // Files with tokens of their own.
 let own: Record<string, string | null> = {};
+// What a file holds once the edits still on their way to it are saved.
+let unsaved: string | undefined;
 vi.mock("../bridge", () => ({
   bridge: () => ({
+    retryEngineYDocSave: async () => {
+      token = unsaved ?? token;
+      return "settled";
+    },
     fileTokens: async ({ paths }: { paths: string[] }) => ({
       tokens: paths.map((path) => (path in own ? own[path] : token)),
     }),
@@ -33,6 +39,7 @@ beforeEach(() => {
   localStorage.clear();
   token = "1";
   own = {};
+  unsaved = undefined;
   seen = new SeenCanvas("home", "canvas");
 });
 afterEach(() => {
@@ -286,7 +293,8 @@ it.each([true, false])(
     const { view } = await open(doc);
     act(() => view.getByText("Type").focus());
     await type(doc, "mine");
-    token = "2";
+    if (closed) token = "2";
+    else unsaved = "2";
     if (closed) view.unmount();
     await leaveSeenNotes("other");
     await leaveSeenNotes("w");
