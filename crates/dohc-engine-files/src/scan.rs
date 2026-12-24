@@ -792,8 +792,7 @@ impl Scanner {
                     #[cfg(windows)]
                     let file_identity = resolved_root
                         .as_ref()
-                        .and_then(|root| FileIdentity::of_regular_file(&root.join(relative)))
-                        .map(|(identity, ..)| identity);
+                        .and_then(|root| FileIdentity::of_regular_file(&root.join(relative)));
                     #[cfg(not(windows))]
                     let file_identity = walk_identity(&m);
                     files.push(Candidate {

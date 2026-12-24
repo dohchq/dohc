@@ -106,54 +106,27 @@ impl FileIdentity {
     }
 
     /// The folder `root` names, in the form [`Self::of_regular_file`] takes
-    /// paths under it: on Windows through any links, as Windows names an
-    /// open handle's path. `None` when it can't be opened.
+    /// paths under it: through any links, as Windows names an open handle's
+    /// path. `None` when it can't be opened.
+    #[cfg(windows)]
     pub(crate) fn resolve_root(root: &std::path::Path) -> Option<std::path::PathBuf> {
-        #[cfg(windows)]
-        {
-            dohc_windows_files::in_place::root(root).ok()
-        }
-        #[cfg(not(windows))]
-        {
-            Some(root.to_path_buf())
-        }
+        dohc_windows_files::in_place::root(root).ok()
     }
 
-    /// The identity, size and mtime of the regular file at `path`, read
-    /// together from its metadata. A link at `path` is not followed and the
-    /// file's content is not opened. On Windows a file reached through a
-    /// link on the way to `path` is refused too, and so is every `path` not
-    /// under a [`Self::resolve_root`] form. `None` for anything but a
-    /// regular file, or when the system cannot give an identity.
-    pub(crate) fn of_regular_file(path: &std::path::Path) -> Option<(Self, u64, i64)> {
-        #[cfg(windows)]
-        let (identity, metadata) = {
-            // Opens a symbolic link or junction as itself, which `is_file`
-            // then refuses, and refuses a handle that is not at `path`. A
-            // cloud file is a reparse point but no link, and opening it for
-            // its attributes does not download it.
-            let (file, _) = dohc_windows_files::in_place::open_entry(path).ok()?;
-            let metadata = file.metadata().ok()?;
-            if !metadata.is_file() {
-                return None;
-            }
-            (Self::of_file(&file)?, metadata)
-        };
-        #[cfg(unix)]
-        let (identity, metadata) = {
-            let metadata = std::fs::symlink_metadata(path).ok()?;
-            if !metadata.is_file() {
-                return None;
-            }
-            (Self::of_metadata(&metadata)?, metadata)
-        };
-        #[cfg(not(any(windows, unix)))]
-        {
-            let _ = path;
-            return None;
-        }
-        #[cfg(any(windows, unix))]
-        Some((identity, metadata.len(), crate::hash::mtime_ms(&metadata)))
+    /// The identity of the regular file at `path`, read without opening its
+    /// content. A link at `path` is not followed, a file reached through a
+    /// link on the way is refused, and so is every `path` not under a
+    /// [`Self::resolve_root`] form. `None` for anything but a regular file,
+    /// or when the system cannot give an identity.
+    #[cfg(windows)]
+    pub(crate) fn of_regular_file(path: &std::path::Path) -> Option<Self> {
+        // Opens a symbolic link or junction as itself, which `is_file` then
+        // refuses, and refuses a handle that is not at `path`. A cloud file is
+        // a reparse point but no link, and opening it for its attributes does
+        // not download it.
+        let (file, _) = dohc_windows_files::in_place::open_entry(path).ok()?;
+        file.metadata().ok()?.is_file().then_some(())?;
+        Self::of_file(&file)
     }
 
     /// All zeros or all ones is no file ID.
@@ -321,66 +294,51 @@ mod tests {
         assert_ne!(identity(&moved), Some(before), "a file made again");
     }
 
-    /// Reading a file's metadata gives the identity a read of its content
-    /// gives, with its size and mtime, and only for a regular file.
     #[test]
-    fn a_metadata_read_names_a_regular_file_and_a_folder_read_names_the_folder() {
-        let scratch = ScratchDir::new_named("file-identity-metadata").unwrap();
+    fn a_folder_has_an_identity_of_its_own() {
+        let scratch = ScratchDir::new_named("folder-identity").unwrap();
+        let root = scratch.path();
+        std::fs::create_dir(root.join("folder")).unwrap();
+        std::fs::write(root.join("note.md"), b"note").unwrap();
+        let folder = FileIdentity::of_dir(&root.join("folder")).expect("a folder");
+        assert_eq!(FileIdentity::of_dir(&root.join("folder")), Some(folder));
+        assert_ne!(FileIdentity::of_dir(root), Some(folder));
+        assert_eq!(FileIdentity::of_dir(&root.join("note.md")), None);
+    }
+
+    /// Reading a file by its path gives the identity a read of its content
+    /// gives, and only for a regular file that no link leads to.
+    #[cfg(windows)]
+    #[test]
+    fn a_read_by_path_names_only_a_regular_file() {
+        let scratch = ScratchDir::new_named("file-identity-path").unwrap();
         let root = &FileIdentity::resolve_root(scratch.path()).expect("a root");
         std::fs::create_dir(root.join("folder")).unwrap();
         let note = root.join("folder").join("note.md");
         std::fs::write(&note, b"note").unwrap();
+        let read = |path: &std::path::Path| FileIdentity::of_regular_file(path);
+        assert!(read(&note).is_some());
+        assert_eq!(read(&note), identity(&note));
+        assert_eq!(read(&root.join("folder")), None);
+        assert_eq!(read(&root.join("missing.md")), None);
 
-        let (read, size, mtime_ms) = FileIdentity::of_regular_file(&note).expect("a regular file");
-        assert_eq!(Some(read), identity(&note));
-        assert_eq!(size, 4);
-        assert_eq!(
-            mtime_ms,
-            crate::hash::mtime_ms(&std::fs::metadata(&note).unwrap())
-        );
-        assert_eq!(FileIdentity::of_regular_file(&root.join("folder")), None);
-        assert_eq!(
-            FileIdentity::of_regular_file(&root.join("missing.md")),
-            None
-        );
-
-        let folder = FileIdentity::of_dir(&root.join("folder")).expect("a folder");
-        assert_eq!(FileIdentity::of_dir(&root.join("folder")), Some(folder));
-        assert_ne!(FileIdentity::of_dir(root), Some(folder));
-        assert_ne!(Some(folder), Some(read));
-        assert_eq!(FileIdentity::of_dir(&note), None);
-
-        // A link at the path is not followed.
         let link = root.join("link.md");
-        #[cfg(unix)]
-        let linked = std::os::unix::fs::symlink(&note, &link).is_ok();
-        #[cfg(windows)]
-        let linked = std::os::windows::fs::symlink_file(&note, &link).is_ok();
-        if linked {
-            assert_eq!(FileIdentity::of_regular_file(&link), None);
+        if std::os::windows::fs::symlink_file(&note, &link).is_ok() {
+            assert_eq!(read(&link), None);
         } else {
             eprintln!("skipped the link: this account cannot create file symlinks");
         }
-
-        // On Windows neither is a junction on the way to the file, nor a
-        // path not in the form `resolve_root` gives.
-        #[cfg(windows)]
-        {
-            let made = std::process::Command::new("cmd")
-                .args(["/C", "mklink", "/J"])
-                .arg(scratch.path().join("through"))
-                .arg(scratch.path().join("folder"))
-                .output()
-                .unwrap();
-            assert!(made.status.success(), "{made:?}");
-            assert_eq!(
-                FileIdentity::of_regular_file(&root.join("through").join("note.md")),
-                None
-            );
-            let unresolved = scratch.path().join("folder").join("note.md");
-            if unresolved != note {
-                assert_eq!(FileIdentity::of_regular_file(&unresolved), None);
-            }
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(scratch.path().join("through"))
+            .arg(scratch.path().join("folder"))
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        assert_eq!(read(&root.join("through").join("note.md")), None);
+        let unresolved = scratch.path().join("folder").join("note.md");
+        if unresolved != note {
+            assert_eq!(read(&unresolved), None);
         }
     }
 }
