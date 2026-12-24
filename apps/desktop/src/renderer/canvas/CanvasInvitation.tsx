@@ -161,8 +161,7 @@ function widgetRows(
     }
   }
   // Include selects reads across the list, even for tables with no placement.
-  // Keep these rows in place when Include changes the grant, so it doesn't
-  // slide a different list's button under the pointer.
+  // Keep these rows in place when Include changes the grant.
   const extra = [];
   for (const dataset of lists) {
     const selected = picks.get(dataset.datasetId);
@@ -242,22 +241,25 @@ export function CanvasInvitation({ paths, access, lists, included, collections }
             : access === "comment"
               ? "Read and comment"
               : "Read only"}
-          . This includes synced files here, even those added later or never placed on the canvas.
-          Current and former list folders stay out, except the records of a list you include.
+          . Every synced file in this canvas, now or later, placed or not. List folders stay out,
+          past ones too, except records you include.
         </p>
         <p className="m-0">
           <strong className="font-medium text-ink">Room</strong> ·{" "}
-          {access === "view" ? "Read" : "Read and post"}. They get the whole history, including
-          quotes from work you leave out. They can open the Room on the canvas through its widget.
+          {access === "view" ? "Read" : "Read and post"}. The whole history, including quotes from
+          work you leave out. It opens from its widget.
         </p>
         <p className="m-0">
-          <strong className="font-medium text-ink">Layout</strong> · You control the arrangement.
-          Updated servers leave out web widgets, saved searches and filters. Older servers and
-          existing copies may still show them. People can see all records their access allows.
+          <strong className="font-medium text-ink">Layout</strong> ·{" "}
+          {access === "edit"
+            ? "They can move and resize the widgets open to them."
+            : "Only you arrange it."}{" "}
+          Web widgets, saved searches and filters stay out, by email or link. Older servers and
+          existing copies may still show them. People see every record their access allows.
         </p>
         <p className="m-0">
-          Only selected lists are shared. After inviting, use Manage apps to include a built app.
-          Other shares stay the same.
+          <strong className="font-medium text-ink">Apps</strong> · Left out until you include one in
+          Manage apps, after inviting. Other shares stay the same.
         </p>
       </div>
     </section>

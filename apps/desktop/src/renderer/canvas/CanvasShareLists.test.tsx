@@ -894,13 +894,21 @@ describe("Share canvas", () => {
     expect(row(stock).textContent).toContain("Not shared");
     expect(screen.queryAllByRole("checkbox")).toHaveLength(0);
     const preview = screen.getByRole("region", { name: "What this invitation includes" });
-    expect(preview.textContent).toContain("Room · Read. They get the whole history");
+    expect(preview.textContent).toContain("Room · Read. The whole history");
     expect(preview.textContent).toContain("quotes from work you leave out");
-    expect(preview.textContent).toContain("open the Room on the canvas through its widget");
+    expect(preview.textContent).toContain("It opens from its widget");
+    // What the owner can do comes before what it all means, and each fact is said once.
+    const follows = (a: Element, b: Element) =>
+      !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(follows(screen.getByTestId("share-create"), row(stock))).toBe(true);
+    expect(follows(row(stock), preview)).toBe(true);
+    expect(preview.textContent!.match(/Older servers/g)).toHaveLength(1);
+    expect(preview.textContent).toContain("Only you arrange it");
     await choose(u, "comment");
     expect(preview.textContent).toContain("Room · Read and post.");
     await choose(u, "edit");
     expect(preview.textContent).toContain("Room · Read and post.");
+    expect(preview.textContent).toContain("They can move and resize the widgets open to them");
   });
 
   it("does not change another list's actions when Leave out moves a label under a second click", async () => {

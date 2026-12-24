@@ -359,13 +359,6 @@ export function EmailShareForm(props: {
             onMoving={setMoving}
             onMoved={lists.retry}
           />
-          <CanvasInvitation
-            paths={props.target.paths}
-            lists={lists}
-            access={access}
-            included={included}
-            collections={collections}
-          />
           {overLimit ? (
             <p role="alert" className="m-0 text-[12px] text-ink">
               You included {includedCount} lists. Include up to {MAX_CANVAS_SHARE_LISTS} per
@@ -408,6 +401,13 @@ export function EmailShareForm(props: {
                 }),
               )
             }
+          />
+          <CanvasInvitation
+            paths={props.target.paths}
+            lists={lists}
+            access={access}
+            included={included}
+            collections={collections}
           />
         </div>
       ) : null}

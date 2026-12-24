@@ -3200,9 +3200,7 @@ export function useRelayShareLinkPane(props: {
         </SectionLabel>
         {props.target.kind === "paths" && props.target.canvas ? (
           <p data-testid="canvas-share-link-terms" className="m-0 text-[12px] leading-4 text-muted">
-            A link shares the canvas files and layout without the Room or lists. Updated servers
-            leave out web widgets, saved searches and filters. Older servers and existing copies may
-            still show them.
+            A link shares the canvas files and layout without the Room or lists.
           </p>
         ) : null}
 
