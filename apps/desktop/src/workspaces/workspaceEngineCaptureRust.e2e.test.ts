@@ -186,7 +186,9 @@ it.skipIf(engine.missing)(
       expect(moments.some((moment) => moment.protected)).toBe(true);
       const expected = moments.filter((moment) => !moment.protected).map(({ id }) => id);
       expect(expected.length).toBeGreaterThanOrEqual(3);
-      const objectId = (await capture.readMoment(expected[0]!))!.moment.objectId;
+      const newest = await capture.readMoment(expected[0]!);
+      if (!newest || newest.protected) throw new Error("The note's change can't be read.");
+      const { objectId } = newest.moment;
       for (const scope of [{}, { objectId }]) {
         const listed: string[] = [];
         for (let more = true; more;) {
