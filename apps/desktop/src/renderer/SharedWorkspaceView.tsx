@@ -1223,6 +1223,7 @@ function View(props: SharedWorkspaceViewProps) {
                 key={canvasId}
                 workspaceId={workspaceId}
                 canvasId={canvasId}
+                viewer={savedVersion ? null : view.recipientUserId}
                 files={allFiles}
                 folders={files.value?.folders ?? NO_FOLDERS}
                 revision={reopenKey + epoch}

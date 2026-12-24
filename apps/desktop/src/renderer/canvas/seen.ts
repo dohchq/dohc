@@ -36,11 +36,17 @@ type Widget = Entry & {
   // waits for. Comparing one says whether a mark is due.
   writes: Set<string>;
   held: { compare(): boolean; waits: Set<string> }[];
+  // The messages each conversation here showed last, and what this widget did to them since.
+  items: Map<string, Items>;
+  mine: Set<string>;
   // Its live editors. One that has reported an edit reports all of them.
   editors: number;
   reports: boolean;
   elsewhere?: { at: number; later?: ReturnType<typeof setTimeout> };
 };
+
+/** Fingerprints by message id. What hangs from a message has its id and a slash in front. */
+export type Items = Readonly<Record<string, string>>;
 
 const APP_SAVE_MS = 250;
 // Edits closer together than this are one change, such as a person typing on another computer.
@@ -175,6 +181,36 @@ export class SeenCanvas {
     });
   }
 
+  /**
+   * A conversation in this widget now shows these messages. It is quiet when every difference was
+   * made here. `slides`: it shows only the newest few, so older ones leave as new ones come.
+   */
+  items(id: string, part: string, items: Items, slides = false): void {
+    const widget = this.widget(id);
+    this.answer(id, widget, () => {
+      const last = widget.items.get(part);
+      widget.items.set(part, items);
+      const value = textHash(JSON.stringify(Object.entries(items).sort())).toString(36);
+      const came = Object.keys(items).filter((key) => items[key] !== last?.[key]);
+      const gone = Object.keys(last ?? {}).filter((key) => !(key in items));
+      const changed = slides && came.length ? came : [...came, ...gone];
+      const names = changed.map((key) => [key, key.split("/")[0]!, items[key] ?? ""]);
+      const own =
+        !!last && !!names.length && names.every((all) => all.some((n) => widget.mine.has(n)));
+      if (last) for (const name of names.flat()) widget.mine.delete(name);
+      // An earlier change that has not been on screen yet stays due.
+      if (own && widget.next.has(part)) widget.next.set(part, value);
+      else this.show(id, part, value, own);
+      return false;
+    });
+  }
+
+  /** This widget is changing these messages, named by their id or their fingerprint. */
+  mine(id: string, names: readonly string[]): void {
+    const { mine } = this.widget(id);
+    for (const name of names) mine.add(name);
+  }
+
   /** A list in this widget started a write. Call what this returns once it ends, with what it saved. */
   writing(id: string): (saved: readonly ListWrite[]) => void {
     const widget = this.widget(id);
@@ -266,6 +302,8 @@ export class SeenCanvas {
         saving: false,
         writes: new Set(),
         held: [],
+        items: new Map(),
+        mine: new Set(),
         editors: 0,
         reports: false,
       };
@@ -341,6 +379,16 @@ export function keepSeenCanvases(home: string, canvases: ReadonlySet<string>): v
   forget((key) => key.startsWith(prefix) && !canvases.has(key.slice(prefix.length).split(":")[0]!));
 }
 
+/** Drops what is kept for homes and received shares no longer on this device. */
+export function keepSeenHomes(homes: readonly string[]): void {
+  const kept = homes.flatMap((home) => [`${PREFIX}${home}:`, `${PREFIX}${home}@`]);
+  forget((key) => key.startsWith(PREFIX) && !kept.some((prefix) => key.startsWith(prefix)));
+}
+
+/** What a received share is kept under. Another account on this device starts its own. */
+export const seenShare = (workspaceId: string, viewer: string | undefined) =>
+  `${workspaceId}@${viewer ?? ""}`;
+
 const canvases = new Map<string, SeenCanvas>();
 
 /** The one record of a canvas in this window, whether or not it is on screen. */
@@ -358,6 +406,8 @@ export interface SeenWidget {
   list(ask: ListAsk, answer: ListAnswer): void;
   fields(fields: string, rules: string): void;
   writing(): (saved: readonly ListWrite[]) => void;
+  items(part: string, items: Items, slides?: boolean): void;
+  mine(...names: string[]): void;
   editing(): () => void;
   edited(here: boolean): void;
   /** Whether an edit made in this window was made in this widget: the person is in no other one. */

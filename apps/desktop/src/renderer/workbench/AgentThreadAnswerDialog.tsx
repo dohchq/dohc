@@ -73,6 +73,8 @@ export function AgentThreadAnswerDialog(
     // False once no line carries this question, as when someone answered it in the tool.
     asked: boolean;
     onOpenInTool: () => void;
+    // The answer was taken, just before this closes.
+    onAnswered?: () => void;
     onClose: () => void;
   },
 ) {
@@ -170,7 +172,10 @@ export function AgentThreadAnswerDialog(
           });
       if (!sends.isCurrent(token)) return;
       // The line changes when main next looks at the thread.
-      if (status === "answered") return props.onClose();
+      if (status === "answered") {
+        props.onAnswered?.();
+        return props.onClose();
+      }
       setRefused(status);
     } catch (cause) {
       if (!sends.isCurrent(token)) return;

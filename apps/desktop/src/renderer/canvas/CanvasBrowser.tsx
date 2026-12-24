@@ -21,10 +21,12 @@ import {
 import { bridge } from "../bridge";
 import { ipcErrorMessage } from "../ipcError";
 import { openLinkExternally } from "../linkActivation";
+import { textHash } from "../textHash";
 import type { MenuItem } from "../ui/Menu";
 import { cleanStartPageUrl, normalizeBrowserUrl, safeBrowserTitle } from "./browserUrl";
 import { clipBrowserToNote } from "./CanvasFooter";
 import { appendRoomDraft } from "./CanvasRoom";
+import { useSeenWidget } from "./seen";
 import { WidgetActions } from "./WidgetSettings";
 import type { CanvasContext, Placement, Source } from "./types";
 
@@ -143,10 +145,29 @@ function SignIn(props: { auth: NonNullable<NavState["auth"]>; answer(login: Logi
   );
 }
 
+const startOf = (url: string, profile: string) =>
+  textHash(JSON.stringify([url, profile])).toString(36);
+
 /** A web page on the canvas. A saved one waits behind its address until someone opens it. */
 export function CanvasBrowser(props: Props) {
-  const { source } = props;
-  if (props.running) return <LiveBrowser {...props} />;
+  const { source, running } = props;
+  const widget = useSeenWidget();
+  // An open page does not move to a start page saved elsewhere, which shows the next time.
+  const start = startOf(source.url, source.profile);
+  const [shown, setShown] = useState(start);
+  if (!running && shown !== start) setShown(start);
+  useEffect(() => widget?.show("start", shown), [widget, shown]);
+  if (running)
+    return (
+      <LiveBrowser
+        {...props}
+        onSaveStart={(url, title) => {
+          const saved = cleanStartPageUrl(url);
+          if (saved) widget?.show("start", startOf(saved, source.profile), true);
+          props.onSaveStart(url, title);
+        }}
+      />
+    );
   return (
     <div className="cv-empty cv-browser-cover">
       <WidgetActions items={menu(props, { url: source.url, title: source.title })} />

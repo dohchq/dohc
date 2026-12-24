@@ -6,6 +6,8 @@ import { appViewLimitError, type BrowserViewEvent } from "../../ipc/bridgeContra
 import type { MenuEntry, MenuItem } from "../ui/Menu";
 import { CanvasBrowser } from "./CanvasBrowser";
 import type { CanvasContext } from "./types";
+import { SeenWidgetProvider } from "./ChangeGlow";
+import { SeenCanvas } from "./seen";
 import { WidgetFrame } from "./WidgetSettings";
 
 const menu = vi.hoisted(() => ({ items: [] as readonly MenuEntry[] }));
@@ -492,4 +494,45 @@ it("asks only the person to sign in, and shows when an agent is using the page",
   expect(outside).toHaveBeenCalledOnce();
   act(() => state("https://example.com/"));
   expect(screen.queryByRole("form")).toBeNull();
+});
+
+it("marks a start page changed elsewhere once it shows, and not one set here", async () => {
+  const seen = new SeenCanvas("home", "browser");
+  const lit = () => seen.beat("a") > 0;
+  const at = (url: string, running: boolean) => (
+    <SeenWidgetProvider seen={seen} id="a">
+      {browser(context(), { running, source: { kind: "browser", url, profile: "default" } })}
+    </SeenWidgetProvider>
+  );
+  const view = render(at("https://example.com/", false));
+  view.rerender(at("https://example.com/", true));
+  await act(async () => {});
+  // The open page stays where it is.
+  view.rerender(at("https://example.com/new", true));
+  expect(lit()).toBe(false);
+  view.rerender(at("https://example.com/new", false));
+  expect(lit()).toBe(true);
+  seen.seen("a");
+
+  view.rerender(at("https://example.com/new", true));
+  await act(async () => {});
+  const viewId = browserView.mock.calls.at(-1)![0].viewId;
+  act(() =>
+    emit({
+      kind: "state",
+      viewId,
+      url: "https://example.com/mine",
+      title: "Mine",
+      loading: false,
+      canGoBack: true,
+      canGoForward: false,
+    } as BrowserViewEvent),
+  );
+  const start = menu.items.find(
+    (item) => item !== "separator" && "label" in item && item.label === "Set start page",
+  );
+  act(() => (start as MenuItem).onSelect());
+  view.rerender(at("https://example.com/mine", true));
+  view.rerender(at("https://example.com/mine", false));
+  expect(lit()).toBe(false);
 });

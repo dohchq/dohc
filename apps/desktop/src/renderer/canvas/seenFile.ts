@@ -33,6 +33,12 @@ export function useSeenFile(workspaceId: string, path: string, revision: unknown
   }, [seen, workspaceId, path, revision]);
 }
 
+/** The same, for a widget whose content is drawn by something that is also used off the canvas. */
+export function SeenFile(props: { workspaceId: string; path: string; revision: unknown }): null {
+  useSeenFile(props.workspaceId, props.path, props.revision);
+  return null;
+}
+
 /** A widget's source is missing, which it says in place of its content. */
 export function SeenGone(): null {
   const seen = useSeenWidget();

@@ -27,6 +27,8 @@ export function SeenWidgetProvider(props: { seen: SeenCanvas; id: string; childr
       list: (ask, answer) => seen.list(id, ask, answer),
       fields: (fields, rules) => seen.fields(id, fields, rules),
       writing: () => seen.writing(id),
+      items: (part, items, slides) => seen.items(id, part, items, slides),
+      mine: (...names) => seen.mine(id, names),
       editing: () => seen.editing(id),
       edited: (here) => seen.edited(id, here),
       here: () => {

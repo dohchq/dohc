@@ -43,6 +43,8 @@ import { SharedRoomPanel } from "./SharedRoomPanel";
 import { readError } from "../../ipc/errorWords";
 import { RetryRow } from "../ui/controls";
 import { bridge } from "../bridge";
+import { seenCanvas, seenShare } from "./seen";
+import { SeenFile } from "./seenFile";
 import type { Camera, Placement, Report, Source } from "./types";
 import { CanvasHistory } from "./CanvasHistory";
 import { useSharedMoves } from "./useSharedMoves";
@@ -54,6 +56,8 @@ type Props = {
   canvasId: string;
   files: readonly WorkspaceFileEntry[];
   folders: readonly string[];
+  // Who the share is for. Null while it shows a saved version, which says nothing about changes.
+  viewer: string | undefined | null;
   // Moves when a pull or a version change may have changed what the canvas shows.
   revision: number;
   // Moves with it, and on every manual Refresh, so a list reads its grant again.
@@ -92,7 +96,7 @@ const LATER: Record<"room" | "browser", string> = {
 export function SharedCanvas(props: Props) {
   const { workspaceId, canvasId, files, folders, revision, allowsFor, onOpenFile } = props;
   const { listRevision, refreshCauses, accessEnded, report, notice, changeReports } = props;
-  const { canArrange, pull } = props;
+  const { canArrange, pull, viewer } = props;
   const { collectionFolders, renderCollection } = props;
   const collectionAt = useCallback(
     (path: string) => {
@@ -188,6 +192,10 @@ export function SharedCanvas(props: Props) {
   useLayoutEffect(() => {
     onScreen.current = placements;
   }, [placements]);
+  const seen = viewer === null ? undefined : seenCanvas(seenShare(workspaceId, viewer), canvasId);
+  useEffect(() => {
+    if (value) seen?.keep(new Set(value.layout.cards.map((card) => card.id)));
+  }, [seen, value]);
   const [available, setAvailable] = useState(new Map<string, string>());
   const mark = useCallback((id: string, reference: string | null) => {
     setAvailable((previous) => {
@@ -389,7 +397,13 @@ export function SharedCanvas(props: Props) {
           );
       }
       const collection = source?.kind === "file" ? collectionAt(source.path) : null;
-      if (collection !== null) return <div className="cv-file">{renderCollection(collection)}</div>;
+      if (source?.kind === "file" && collection !== null)
+        return (
+          <div className="cv-file">
+            <SeenFile workspaceId={workspaceId} path={source.path} revision={refreshCauses} />
+            {renderCollection(collection)}
+          </div>
+        );
       return source?.kind === "file" ? (
         <div className="cv-file">
           <CanvasFile
@@ -461,6 +475,7 @@ export function SharedCanvas(props: Props) {
         <CanvasStage
           ref={stage}
           placements={placements}
+          {...(seen ? { seen } : {})}
           camera={camera.current}
           zoomLabel={zoomLabel}
           activeId={active}
