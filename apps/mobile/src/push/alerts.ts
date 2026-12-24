@@ -1,10 +1,7 @@
 import type { ServerProblemKind } from "@dohc/interface-words/account";
 import {
-  isApnsDeviceToken,
   isInQuietHours,
   nextQuietHoursChangeMs,
-  type ApnsEnvironment,
-  type PushDeviceStatus,
   type PushNotificationPreferences,
   type PushNotificationPreferencesPatch,
 } from "@dohc/workspace-contracts/push-subscriptions";
@@ -14,33 +11,46 @@ import { requestGenerations, ServerError, shownProblem } from "../server/client"
 import type { KeptStore } from "../server/keptStore";
 import type { WorkspaceListStore } from "../server/workspaceList";
 import {
-  bindPushDevice,
   patchPushPreferences,
-  readPushDevice,
   readPushPreferences,
-  removePushDevice,
+  type PhoneStatus,
+  type PushDevices,
 } from "../server/pushDevices";
 import { readGeneration, readRegistration, saveRegistration } from "../server/pushRegistration";
 
 export type Permission = "granted" | "denied" | "undetermined";
 
 export interface NativeAlerts {
-  permission(): Promise<Permission>;
-  ask(): Promise<Permission>;
-  token(): Promise<string>;
+  /** Android can block alerts with sound and without it apart. `sound` is null until the choice is known. */
+  permission(sound: boolean | null): Promise<Permission>;
+  ask(sound: boolean | null): Promise<Permission>;
+  /** What the server alerts this phone by. Android makes it for one sign-in and server key, and `reuse` keeps the last. */
+  token(request: TokenRequest): Promise<string>;
   onToken(listener: (token: string) => void): () => void;
+  /** Ends what alerts this phone could still take, before the server knows: those turned off, or not allowed. */
+  release?(): void;
 }
+
+export interface TokenRequest {
+  readonly owner: string;
+  readonly serverKey: string | undefined;
+  readonly reuse: boolean;
+  readonly live: () => boolean;
+}
+
+/** Google's push service didn't register this phone. The server and the phone's own storage are fine. */
+export class NotRegisteredError extends Error {}
 
 export type AlertsState =
   | { readonly status: "loading" }
-  | { readonly status: "unavailable" }
+  | { readonly status: "unavailable"; readonly needsPlayServices?: true }
   | {
       readonly status: "ready";
       readonly on: boolean;
       readonly confirmed: boolean;
       readonly denied: boolean;
       readonly busy: boolean;
-      readonly problem: ServerProblemKind | "kept" | null;
+      readonly problem: ServerProblemKind | "kept" | "not-registered" | null;
       readonly preferences: PushNotificationPreferences | null;
       readonly clockOffsetMs: number;
       readonly preferencesBusy: ReadonlySet<string>;
@@ -133,10 +143,10 @@ export function createAlerts(options: {
   readonly signIn: SignIn;
   readonly store: KeptStore;
   readonly native: NativeAlerts;
-  readonly environment: ApnsEnvironment;
+  readonly devices: PushDevices;
   readonly onWorkspaceMissing?: () => void;
 }): Alerts {
-  const { signIn, store, native } = options;
+  const { signIn, store, native, devices } = options;
   const owner = { origin: signIn.origin, userId: signIn.userId };
   const controller = new AbortController();
   const listeners = new Set<() => void>();
@@ -159,8 +169,17 @@ export function createAlerts(options: {
   let running = false;
   let again = false;
   let choosing = false;
+  /** Whether this sync has registered again for a changed server key, which it does once. */
+  let keyChanged = false;
   let prefWriteQueue: Promise<void> = Promise.resolve();
   const live = () => !controller.signal.aborted && signIn.isCurrent();
+  const sound = () => preferences?.sound ?? null;
+
+  /** Ends what this phone could still take, at once and also offline. An address from before it is no use any more. */
+  function release() {
+    native.release?.();
+    pushed = null;
+  }
 
   function set(next: AlertsState) {
     if (!live()) return;
@@ -219,34 +238,70 @@ export function createAlerts(options: {
       wanted = row?.alerts ?? false;
       generation = row?.generation ?? null;
     }
-    const permission = await native.permission();
+    let permission = await native.permission(sound());
     if (!live()) return;
     lastPermission = permission;
-    let status: PushDeviceStatus = await readPushDevice(signIn.client, controller.signal);
+    if (!wanted || permission !== "granted") release();
+    let status: PhoneStatus = await devices.read(signIn.client, controller.signal);
     if (!live()) return;
-    if (!status.available) return set({ status: "unavailable" });
+    if (!status.available)
+      return set({
+        status: "unavailable",
+        ...(status.needsPlayServices ? { needsPlayServices: true } : {}),
+      });
     if (!(await loadPreferences()) || !live()) return;
+    // Read again, now that the sound choice is known.
+    permission = await native.permission(sound());
+    if (!live()) return;
+    lastPermission = permission;
     const want = wanted && permission === "granted";
+    // Turned off, or no longer allowed, since this sync began. The choice syncs again after it.
+    const stillWanted = () => wanted === true && live();
+    if (!want) release();
     if (want) {
+      // Google may have announced one made with a server key that has changed since.
+      if (pushed !== null && status.serverKey && !devices.valid(pushed, status.serverKey))
+        pushed = null;
       fetching = pushed === null;
-      const token = pushed ?? (await native.token().finally(() => (fetching = false)));
+      // A binding the server no longer holds may have ended because its token no longer works.
+      const { serverKey } = status;
+      const request: TokenRequest = {
+        owner: `${owner.origin} ${owner.userId}`,
+        serverKey,
+        reuse: status.enabled && status.generation === generation,
+        live: stillWanted,
+      };
+      const token = pushed ?? (await native.token(request).finally(() => (fetching = false)));
       pushed = null;
-      if (!live()) return;
+      if (!stillWanted()) return;
       latest = token;
-      if (!isApnsDeviceToken(token)) throw new ServerError("invalid");
+      if (!devices.valid(token, serverKey)) throw new ServerError("invalid");
       // A return to the front sends nothing when the server still holds the token bound last, at the saved generation.
       if (token !== bound || !status.enabled || status.generation !== generation) {
         bound = null;
-        status = await bindPushDevice(
-          signIn.client,
-          { token, environment: options.environment },
-          controller.signal,
-        );
+        try {
+          status = await devices.bind(signIn.client, token, controller.signal);
+        } catch (error) {
+          // The server took a new key since this sync read it, so the address made with the old one is refused.
+          if (
+            error instanceof ServerError &&
+            error.code === "conflict" &&
+            serverKey &&
+            !keyChanged
+          ) {
+            const now = await devices.read(signIn.client, controller.signal);
+            if (now.available && now.serverKey !== serverKey) {
+              keyChanged = again = true;
+              return;
+            }
+          }
+          throw error;
+        }
         if (status.available && status.enabled) bound = token;
       }
-    } else if (status.enabled) {
+    } else if (status.enabled && status.generation !== null) {
       bound = null;
-      status = await removePushDevice(signIn.client, status.generation, controller.signal);
+      status = await devices.remove(signIn.client, status.generation, controller.signal);
     }
     if (!live() || choosing) return;
     await save(wanted, status.available && status.enabled ? status.generation : null);
@@ -264,13 +319,19 @@ export function createAlerts(options: {
       return;
     }
     running = true;
+    keyChanged = false;
     try {
       do {
         again = false;
         try {
           await reconcile();
         } catch (error) {
-          const problem = error instanceof ServerError ? shownProblem(error) : "kept";
+          const problem =
+            error instanceof ServerError
+              ? shownProblem(error)
+              : error instanceof NotRegisteredError
+                ? "not-registered"
+                : "kept";
           if (problem !== null) {
             const on =
               lastPermission !== null
@@ -299,11 +360,13 @@ export function createAlerts(options: {
     ready({ busy: true });
     try {
       if (requested !== null) {
-        if (requested) await native.ask().catch(() => undefined);
+        if (requested) await native.ask(sound()).catch(() => undefined);
         if (!live()) return;
         choosing = true;
         await save(requested, generation).finally(() => (choosing = false));
         if (!live()) return;
+        // A sync already under way could hold up the one that would do this.
+        if (!requested) release();
         requested = null;
       }
     } catch {
@@ -326,6 +389,8 @@ export function createAlerts(options: {
         clockOffsetMs = answer.serverNowMs - Date.now();
         if (retryPatches.size === 0) preferencesProblem = null;
         ready({ preferences, clockOffsetMs, preferencesProblem });
+        // Alerts with sound and without it can be blocked apart.
+        if (patch.sound !== undefined && native.release) void sync();
       } catch (error) {
         if (!live()) return;
         if (error instanceof ServerError && error.problem === "not-found") {

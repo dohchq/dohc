@@ -8,6 +8,7 @@ import type { AccountState, SignIn } from "../server/account";
 import { createDraftStore } from "../conversation/drafts";
 import { createServerClient } from "../server/client";
 import { createOutbox } from "../server/outbox";
+import { appleDevices } from "../server/pushDevices";
 import { readGeneration, saveRegistration } from "../server/pushRegistration";
 import { keptDisk, type KeptDisk } from "../server/testKeptDisk";
 import { deferred, testServer, type Answer } from "../server/testServer";
@@ -91,7 +92,7 @@ async function openFrom(
   const alerts: Alerts = createAlerts({
     signIn,
     store,
-    environment: "production",
+    devices: appleDevices("production"),
     native: {
       permission: async () => "granted",
       ask: async () => "granted",

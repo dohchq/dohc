@@ -1,0 +1,23 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'app.dohc.androidalerts'
+version = '1.0.0'
+
+android {
+  namespace "app.dohc.androidalerts"
+  defaultConfig {
+    versionCode 1
+    versionName '1.0.0'
+  }
+}
+
+dependencies {
+  implementation 'androidx.core:core:1.17.0'
+  // Google's push service without a Firebase project. The connector keeps each registration's keys and decrypts, and
+  // the embedded distributor registers with Google Play services.
+  implementation 'org.unifiedpush.android:connector:3.3.6'
+  runtimeOnly 'org.unifiedpush.android:embedded-fcm-distributor:3.1.0'
+}

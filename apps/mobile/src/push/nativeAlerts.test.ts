@@ -18,6 +18,7 @@ vi.mock("../../modules/alert-reply", () => ({
     },
   }),
 }));
+vi.stubGlobal("__DEV__", false);
 
 const { clearAlertsAtSignOut } = await import("./nativeAlerts.ios");
 
