@@ -53,6 +53,7 @@ export function useCardMotion(options: Options) {
     undefined,
   );
   const grown = useRef<Grow>(undefined);
+  const jumps = useRef<Animation[]>([]);
   useEffect(
     () => () => {
       if (frame.current !== null) cancelAnimationFrame(frame.current);
@@ -138,12 +139,18 @@ export function useCardMotion(options: Options) {
     grown.current = motion ? { id, from, to, motion } : undefined;
   }
 
+  function endJumps() {
+    for (const jump of jumps.current) jump.cancel();
+    jumps.current = [];
+  }
+
   // Expanding turns the plane's transform off, so both ends are measured on the stage.
   function resize(still: boolean) {
     const { cards, placements, expandedId } = options;
     const before = expanded.current;
     if (before?.id === expandedId || (!before && !expandedId)) return;
     expanded.current = undefined;
+    endJumps();
     const id = expandedId ?? before!.id;
     const element = cards.current.get(id);
     const bounds = placements.find((p) => p.id === id)?.bounds;
@@ -177,6 +184,7 @@ export function useCardMotion(options: Options) {
     // Until its first frame, a slide leaves the widget at the end, where the render put it.
     ahead(id: string): Point {
       if (grown.current?.id === id) grown.current.motion.cancel();
+      endJumps();
       const slide = slides.current.get(id);
       if (slide?.start === undefined) return { x: 0, y: 0 };
       return { x: slide.to.x - slide.at.x, y: slide.to.y - slide.at.y };
@@ -185,6 +193,17 @@ export function useCardMotion(options: Options) {
     stop(id: string) {
       slides.current.delete(id);
       if (grown.current?.id === id) grown.current.motion.cancel();
+      endJumps();
+    },
+    // Slides a dragged widget over a jump the stage just made with it. Added to its place, so
+    // the drag goes on and another jump can turn it around at any frame.
+    jump(id: string, from: Point, to: Point) {
+      const element = options.cards.current.get(id);
+      if (!element || samePlace(from, to)) return;
+      const back = translate({ x: from.x - to.x, y: from.y - to.y });
+      const frames = [{ transform: back }, { transform: "translate(0px, 0px)" }];
+      const motion = animate(element, frames, "move", { composite: "add" });
+      if (motion) jumps.current.push(motion);
     },
     // The stage shows this place itself, so arriving there isn't a move.
     place: (id: string, bounds: Bounds) => void known.current?.set(id, bounds),

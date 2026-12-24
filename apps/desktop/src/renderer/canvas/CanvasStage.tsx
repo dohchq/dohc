@@ -816,19 +816,12 @@ function CanvasStageInner(props: Props) {
       const was = draftCards.current?.get(next.id);
       draftCards.current = placesOf(g, next.bounds);
       showCards(draftCards.current);
-      const element = cardElements.current.get(next.id);
-      // Slides home over a tab, and back to the pointer when it leaves. Added to its place, so it
-      // can turn around at any frame.
-      if (crossed && was && element) {
-        const from = `translate(${was.x - next.bounds.x}px, ${was.y - next.bounds.y}px)`;
-        animate(element, [{ transform: from }, { transform: "translate(0px, 0px)" }], "move", {
-          composite: "add",
-        });
-      }
+      // It goes home over a tab, and back to the pointer when it leaves.
+      if (crossed && was) cardMotion.jump(next.id, was, next.bounds);
       showGuides(g.camera, next.guides);
       if (!g.edge && travel.current > CLICK_PX) {
         const longest = Math.max(next.bounds.width, next.bounds.height) * g.camera.zoom;
-        lift(element ?? null, Math.min(LIFT, LIFT_PX / longest));
+        lift(cardElements.current.get(next.id) ?? null, Math.min(LIFT, LIFT_PX / longest));
       }
       notifyCardDraft();
     }
@@ -858,6 +851,7 @@ function CanvasStageInner(props: Props) {
     if (!g) return;
     gesture.current = null;
     if (at) stray(g, at);
+    else if (g.placement) cardMotion.stop(g.placement.id);
     showGuides(g.camera, []);
     lift(null);
     g.tab?.removeAttribute("data-cv-reuse");
@@ -892,7 +886,8 @@ function CanvasStageInner(props: Props) {
       const { id } = g.placement;
       void props.onReuse?.(id, tab.dataset.cvTab!).then((added) => {
         const element = cardElements.current.get(id);
-        if (added && element && active()) flyToTab(element, tab);
+        const expanded = stage.current?.hasAttribute("data-cv-has-expanded");
+        if (added && element && active() && !expanded) flyToTab(element, tab);
       });
       return;
     }

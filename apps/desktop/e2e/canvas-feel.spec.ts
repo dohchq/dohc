@@ -722,6 +722,7 @@ test("@canvas-feel a running app dropped on a tab is added there once, and stays
     await add.click();
     const demo = await placeCanvasApp(page, "demo");
     await expect(demo.getByTestId("app-view-webview")).toBeVisible();
+    await page.emulateMedia({ reducedMotion: "no-preference" });
     await cameraStill(page);
     const guests = () =>
       app.evaluate(({ webContents }) =>

@@ -3,26 +3,24 @@ import { animate } from "../reducedMotion";
 // Shows a widget's copy going to the canvas behind a tab. Only an outline flies
 // there, so a running app or web page is never copied or moved.
 export function flyToTab(card: HTMLElement, tab: HTMLElement) {
-  const at = (el: HTMLElement) => {
-    const { left, top, width, height } = el.getBoundingClientRect();
-    return {
-      transform: `translate(${left}px, ${top}px)`,
-      width: `${width}px`,
-      height: `${height}px`,
-    };
-  };
+  const shell = tab.closest(".cv-shell");
+  const [from, to] = [card, tab].map((el) => el.getBoundingClientRect());
+  // The tab closed meanwhile, or its row is hidden.
+  if (!shell || !to!.width) return;
   const outline = document.createElement("div");
   outline.className = "cv-flight";
-  outline.setAttribute("aria-hidden", "true");
-  // The colors are the shell's, and the tabs are inside it.
-  (tab.closest(".cv-shell") ?? document.body).append(outline);
-  const land = () => outline.remove();
-  const flight = animate(outline, [at(card), at(tab)], "move");
-  if (!flight) return land();
-  flight.oncancel = land;
+  shell.append(outline);
+  const frames = [from!, to!].map(({ left, top, width, height }) => ({
+    transform: `translate(${left}px, ${top}px)`,
+    width: `${width}px`,
+    height: `${height}px`,
+  }));
+  const flight = animate(outline, frames, "move");
+  if (!flight) return outline.remove();
   flight.onfinish = () => {
-    land();
-    const sizes = [1, 0.92, 1].map((size) => ({ transform: `scale(${size})` }));
-    animate(tab, sizes, "enter", { composite: "add" });
+    outline.remove();
+    // The tab itself keeps its size, so a click at its edge still lands.
+    const sizes = [1, 0.88, 1].map((size) => ({ transform: `scale(${size})` }));
+    for (const part of tab.children) animate(part, sizes, "enter");
   };
 }
