@@ -64,7 +64,14 @@ on the server's copy, as the owner's phone does. It needs Show on phone, because
 promises that the server opens no copy for the account. Only the verified owner learns that the setting is
 why search is off. After its last check of the session, ownership, account fence, intake and setting, it drops a
 result whose path no longer holds the page that was indexed, and says the answer is incomplete. A share
-recipient or link holder gets the 404 a missing home gets. The other account
+recipient or link holder gets the 404 a missing home gets.
+The owner's browser also lists the devices
+its own account is signed in on and signs one of them out, so a lost phone can be
+removed from any browser. That takes a `browser` session through share-web and
+only `/sync/live/named-account-devices` and its `/remove`; share-web admits only
+its own origin's pages there, not a sibling host's. The relay takes the account
+and the asking device from the cookie. Another account's device answers like one
+that doesn't exist, and no answer holds a session token. The other account
 routes, settings, and sharing still refuse a cookie. A
 browser can't read General, direct messages, or agent chats. Each new read checks the session
 again, so signing the browser out ends its access. A history read already

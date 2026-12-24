@@ -3974,8 +3974,9 @@ const CanvasLayer = memo(function CanvasLayer({
         return next;
       });
       if (present) return d.notice("This widget is already on " + tab.title + ".");
-      if (changed)
-        d.announce("Added to " + tab.title + ". The original stayed here.", target, step);
+      if (!changed) return;
+      d.announce("Added to " + tab.title + ". The original stayed here.", target, step);
+      return true;
     },
     [canvas, visible, cards, sourceFor, deskRef],
   );

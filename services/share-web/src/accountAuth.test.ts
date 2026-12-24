@@ -57,6 +57,19 @@ function handler(fetchAuth: (request: Request) => Promise<Response>) {
 }
 
 describe("browser account transport", () => {
+  it("names the browser at sign-in by at most 256 characters of its user agent, and nowhere else", async () => {
+    const agents: Array<string | null> = [];
+    const serve = handler(async (upstream) => {
+      agents.push(upstream.headers.get("user-agent"));
+      return upstream.url.endsWith("/get-session") ? Response.json(null) : upstreamSignIn();
+    });
+    const agent = "Mozilla/5.0 (Windows NT 10.0) Edg/140.0";
+    await serve(request("sign-in", { headers: { "user-agent": agent } }));
+    await serve(request("sign-in", { headers: { "user-agent": "x".repeat(5_000) } }));
+    await serve(request("session", { headers: { "user-agent": agent } }));
+    expect(agents).toEqual([agent, "x".repeat(256), null]);
+  });
+
   it("forwards only the verified single client address despite forged browser forwarding headers", async () => {
     const observed: Array<string | null> = [];
     const serve = handler(async (upstream) => {
