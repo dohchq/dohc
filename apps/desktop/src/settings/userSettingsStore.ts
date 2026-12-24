@@ -65,15 +65,32 @@ export async function agentColorsForPresentation(
   return () => presentationColors.get(root);
 }
 
-function unusable(path: string, text: string | null, problem: string): UserSettingsSnapshot {
+// The file dohc could not use may have turned reports off.
+const UNREAD_USER_SETTINGS: StoredUserSettings = {
+  ...DEFAULT_USER_SETTINGS,
+  privacy: { usageReports: false, errorReports: false },
+};
+
+// A power cut or a full disk can leave a file with no text, or only zeros.
+// It has nothing to lose, so a save may replace it.
+function isBlank(text: string | null): boolean {
+  return text !== null && /^[\s\0]*$/u.test(text);
+}
+
+function unusable(
+  path: string,
+  text: string | null,
+  problem: string,
+  fix = "Fix the file, then try again.",
+): UserSettingsSnapshot {
   return {
     text,
     problem,
     raw: null,
     result: {
-      settings: DEFAULT_USER_SETTINGS,
+      settings: UNREAD_USER_SETTINGS,
       source: "recovered",
-      warning: `dohc could not use ${path}: ${problem}. Fix the file, then try again.`,
+      warning: `dohc could not use ${path}: ${problem}. ${fix}`,
     },
   };
 }
@@ -104,6 +121,9 @@ function agentProblems(raw: Record<string, unknown>, settings: StoredUserSetting
 }
 
 function snapshotOfText(path: string, text: string): UserSettingsSnapshot {
+  if (isBlank(text)) {
+    return unusable(path, text, "it is empty", "Change any setting to save a new file.");
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -256,7 +276,8 @@ const SAVE_ATTEMPTS = 5;
  * did not change, stay as the person wrote them. When the file changes
  * during the save, the change is merged again onto the new file. A file dohc
  * cannot use is refused rather than replaced: it may be an edit in progress.
- * So is a change to an agent entry dohc could not use.
+ * So is a change to an agent entry dohc could not use. An empty file gets the
+ * settings in effect, with the change.
  */
 export async function updateUserSettingsFile(
   dir: string,
@@ -266,10 +287,11 @@ export async function updateUserSettingsFile(
   const path = settingsPath(root);
   for (let attempt = 0; attempt < SAVE_ATTEMPTS; attempt += 1) {
     const onDisk = await loadUserSettings(path);
-    if (onDisk.problem !== null) {
+    const blank = isBlank(onDisk.text);
+    if (onDisk.problem !== null && !blank) {
       throw new Error(`dohc did not save settings. ${onDisk.result.warning}`);
     }
-    const current = onDisk.result.settings;
+    const current = (blank ? await snapshotFor(root) : onDisk).result.settings;
     const changed = change(current);
     // `current` leaves out the agents dohc could not use, so one in the
     // change would be written over what the person wrote there.
@@ -292,7 +314,7 @@ export async function updateUserSettingsFile(
       );
     }
     const next = StoredUserSettings.parse(changed);
-    if (settingsDeepEqual(next, current)) {
+    if (settingsDeepEqual(next, current) && !blank) {
       snapshots.set(root, Promise.resolve(rememberColors(root, onDisk)));
       return onDisk.result;
     }
