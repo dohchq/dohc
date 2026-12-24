@@ -50,10 +50,11 @@ import {
 import { createOpenQuestions, type OpenQuestionStore } from "../server/openQuestions";
 import { createOpenWorkspace, type OpenWorkspaceState } from "../server/openWorkspace";
 import { createOutbox, type Outbox, type OutboxState } from "../server/outbox";
-import { pendingSignOuts } from "../server/pushRegistration";
+import { pendingSignOuts, readGeneration } from "../server/pushRegistration";
 import { createAlerts, type Alerts } from "../push/alerts";
 import { clearAlertsAtSignOut, nativeAlerts, pushDevices } from "../push/nativeAlerts";
 import { useAlertReplies } from "../push/nativeReplies";
+import { createTappedReplies, type TappedReplies } from "../push/tappedReplies";
 import { cacheScope, createReadCache, views, type WorkspaceData } from "../server/workspaceData";
 import { pageTimings } from "../pages/pageTimings";
 import {
@@ -107,6 +108,8 @@ export interface AccountStores {
   readonly cacheRows: CacheRows;
   /** The composers' unsent text, in kept.db; Sign out deletes it. */
   readonly drafts: DraftStore;
+  /** The unsent replies whose alerts were tapped, until their words are in those drafts. */
+  readonly tappedReplies: TappedReplies;
   /** Capture forms a session's end took down, in memory; Sign out clears them. */
   readonly unsentCaptures: UnsentCaptures;
   /** Each sketch's unsaved changes, in kept.db; Sign out deletes them. */
@@ -178,6 +181,9 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   const [cache] = useState(() => createReadCache(cacheRows, pictureFiles));
   const [outbox] = useState(() => createOutbox({ store: kept }));
   const [drafts] = useState(() => createDraftStore({ store: kept, held: outbox.holding }));
+  const [tappedReplies] = useState(() =>
+    createTappedReplies({ outbox, drafts, generation: (of) => readGeneration(kept, of) }),
+  );
   const [unsentCaptures] = useState(createUnsentCaptures);
   const [sketchDrafts] = useState(() =>
     createSketchDrafts({ store: kept, held: outbox.holding, hasRoom: keptHasRoom }),
@@ -465,7 +471,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     };
   }, [alerts]);
   useEffect(() => clearAlertsAtSignOut(account), [account]);
-  useAlertReplies(account, signIn, alerts, outbox);
+  useAlertReplies(account, signIn, alerts, outbox, tappedReplies);
 
   // The actions keep one identity for the provider's life, so a screen that takes them doesn't render again with each
   // change here. Each reads the stores of the sign-in on screen, as the render it came from would; a stopped store
@@ -515,6 +521,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     workspaceList: list,
     cacheRows,
     drafts,
+    tappedReplies,
     unsentCaptures,
     sketchDrafts,
     pageDrafts,

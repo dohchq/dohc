@@ -10,7 +10,13 @@ import {
 import { withholdChatFileLinks } from "@dohc/workspace-contracts/chat-mentions";
 import { isAndroidPushEndpoint } from "@dohc/workspace-contracts/push-subscriptions";
 import type { ApnsClient } from "./apnsClient";
-import { androidPayload, apnsPayload, apnsText, PUSH_CLEAR_MAX_BYTES } from "./apnsPayload";
+import {
+  androidPayload,
+  apnsPayload,
+  apnsText,
+  PUSH_CLEAR_MAX_BYTES,
+  QUESTION_CATEGORY,
+} from "./apnsPayload";
 import {
   isOwnAgentMessage,
   phoneCanShow,
@@ -45,7 +51,7 @@ import {
   readPushNotificationPreferences,
 } from "./storage/pushPreferences";
 import { noticeIsListed } from "./storage/notices";
-import { questionIsOpen } from "./storage/openQuestions";
+import { readQuestion } from "./storage/openQuestions";
 import {
   readPushSubscription,
   removePushSubscriptionGeneration,
@@ -341,13 +347,15 @@ export function createPushSender(options: {
     if (message.relaySeq <= getEpochLogFloor(storage, message.workspaceId)) return null;
     // As the phone's list of open questions, only those the owner's own agent asks.
     const question = isOwnAgentMessage(message, delivery.userId)
-      ? questionIsOpen(storage, message)
+      ? readQuestion(storage, message)
       : null;
     // Answered before its alert went.
-    if (question === false) return null;
+    if (question?.open === false) return null;
     return {
       binding,
-      question: question === true,
+      question: question !== null,
+      // The phone checks this again before it sends the reply.
+      takesReply: question !== null && !question.poll,
       preferences,
       authorUserId: message.authorUserId,
       threadKeyParts: [binding.generation, message.workspaceId, message.threadId],
@@ -467,6 +475,8 @@ export function createPushSender(options: {
         title,
         body,
         threadKey,
+        // An alert that hides the question's words offers no reply to it.
+        ...(showPreviews && fresh.takesReply ? { category: QUESTION_CATEGORY } : {}),
         sound: preferences.sound,
         data: showPreviews && noticeId !== undefined ? { ...baseData, noticeId } : baseData,
       }),
