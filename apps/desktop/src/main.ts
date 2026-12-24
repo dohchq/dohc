@@ -13139,10 +13139,6 @@ function registerIpcHandlers(): AgentDoors {
       workspaceRoot: workspace.rootPath,
       signal,
       assertCurrent: () => operation.assertCurrent(),
-      remoteChanges: (since, paths) =>
-        withEngineAdapter(workspace, (adapter) =>
-          adapter.remoteChangesForPaths(since, paths),
-        ).catch(() => null),
       approvedApp: async () => {
         const { apps } = await localDatasetHostFor(workspace, signal);
         return {

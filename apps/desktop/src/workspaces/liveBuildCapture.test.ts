@@ -8,50 +8,51 @@ import { captureLiveBuild, type LiveBuildCaptureDeps } from "./liveBuildCapture"
 import { prepareLocalAppPublication } from "./ownerAppPublication";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
-const list = (operationIds: string[]) =>
-  ({
+const people: DatasetRevision = {
+  datasetId: id(1),
+  revision: 1,
+  revisionSha256: "a".repeat(64),
+  definitionSha256: "a".repeat(64),
+  schemaSha256: "a".repeat(64),
+  operationsSha256: "a".repeat(64),
+  definition: {
+    formatVersion: 1,
     datasetId: id(1),
-    revision: 1,
-    revisionSha256: "a".repeat(64),
-    definitionSha256: "a".repeat(64),
-    schemaSha256: "a".repeat(64),
-    operationsSha256: "a".repeat(64),
-    definition: {
-      formatVersion: 1,
-      datasetId: id(1),
-      name: "People",
-      schemaPath: "private/schema.sql",
-      operationsPath: "private/operations.js",
-      tables: [
-        {
-          tableId: id(2),
-          name: "People",
-          sqlName: "people",
-          primaryKey: "id",
-          fields: [
-            {
-              fieldId: id(3),
-              name: "ID",
-              sqlColumn: "id",
-              type: "text",
-              required: true,
-              unique: true,
-            },
-          ],
-        },
-      ],
-      operations: operationIds.map((operationId, index) => ({
-        operationId,
-        name: index ? "remove" : "list",
-        label: index ? "Remove" : "List",
+    name: "People",
+    schemaPath: "private/schema.sql",
+    operationsPath: "private/operations.js",
+    tables: [
+      {
         tableId: id(2),
-        kind: index ? "delete" : "read",
+        name: "People",
+        sqlName: "people",
+        primaryKey: "id",
+        fields: [
+          {
+            fieldId: id(3),
+            name: "ID",
+            sqlColumn: "id",
+            type: "text",
+            required: true,
+            unique: true,
+          },
+        ],
+      },
+    ],
+    operations: [
+      {
+        operationId: id(4),
+        name: "list",
+        label: "List",
+        tableId: id(2),
+        kind: "read",
         access: "owner",
-        readOnly: !index,
-        fieldIds: index ? [] : [id(3)],
-      })),
-    },
-  }) as unknown as DatasetRevision;
+        readOnly: true,
+        fieldIds: [id(3)],
+      },
+    ],
+  },
+};
 
 const sha256 = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
 /** One output file that names every input, so each source gets its own build. */
@@ -86,7 +87,7 @@ beforeEach(() => invalidateDatasetAddresses({ workspaceId: "w" }));
 
 /** An approved app whose folder this test edits. `onScan` runs as the disk scan does, before the source is read. */
 async function approvedApp(options: { dataset?: boolean } = {}) {
-  let revision = list([id(4)]);
+  let revision = people;
   const sources = new Map<string, string>([
     [
       "app/app.publish.json",
@@ -104,7 +105,22 @@ async function approvedApp(options: { dataset?: boolean } = {}) {
     ["shared/theme.ts", 'export const color = "teal";'],
     ["private/dataset.json", JSON.stringify(revision.definition)],
   ]);
+  const state = {
+    /** The files other people's applied changes wrote, oldest first. */
+    remote: [] as string[],
+    synced: false as boolean | null,
+    onScan: () => {},
+  };
   const adapter = sourceCaptureAdapter(sources);
+  // The engine names the start only while no change since then touched the paths.
+  vi.spyOn(adapter, "remoteChangesForPaths").mockImplementation(async (since, paths) => {
+    const start = since ?? state.remote.length;
+    const related = state.remote
+      .slice(start)
+      .some((file) => paths.some((path) => file === path || file.startsWith(`${path}/`)));
+    return { applied: state.remote.length, ...(!related && { unrelatedSince: start }) };
+  });
+  let running = false;
   const signal = new AbortController().signal;
   const compile = vi.fn(build);
   const datasetRevision = async () => revision;
@@ -120,29 +136,23 @@ async function approvedApp(options: { dataset?: boolean } = {}) {
     },
   );
   compile.mockClear();
-  const state = {
-    remote: 0,
-    // The engine names the start only while no change since then touched the build's files.
-    clean: true,
-    synced: false as boolean | null,
-    onScan: () => {},
-  };
   const soloAllowed = vi.fn(async (_paths: readonly string[]) => true);
   const deps: LiveBuildCaptureDeps = {
     workspaceId: "w",
     workspaceRoot: "/home",
     signal,
     assertCurrent() {},
-    remoteChanges: async (since) => ({
-      applied: state.remote,
-      ...(state.clean && { unrelatedSince: since ?? state.remote }),
-    }),
     approvedApp: async () => ({ candidate, history: () => [] }),
     flushCapture: async () => {
       state.onScan();
       return { deferredWrites: [] };
     },
-    withAdapter: (work) => work(adapter),
+    withAdapter: async (work) => {
+      // A run inside a run hangs once a close waits for the outer one.
+      if (running) throw new Error("An engine run started inside another.");
+      running = true;
+      return await work(adapter).finally(() => (running = false));
+    },
     compile,
     datasetRevision,
     syncedOrPaused: () => state.synced,
@@ -155,7 +165,7 @@ async function approvedApp(options: { dataset?: boolean } = {}) {
     candidate,
     state,
     soloAllowed,
-    setList: (next: DatasetRevision) => (revision = next),
+    setCollection: (next: DatasetRevision) => (revision = next),
     open: (after?: string, baselineRemoteChanges?: number) =>
       captureLiveBuild(
         { appRoot: "app", automatic: true, after, baselineRemoteChanges, onSelected() {} },
@@ -168,9 +178,11 @@ describe("captureLiveBuild", () => {
   it("reports an unchanged app without compiling it, with or without a Collection", async () => {
     for (const dataset of [false, true]) {
       const app = await approvedApp({ dataset });
-      app.state.remote = 3;
       app.state.synced = true;
-      expect(await app.open()).toEqual({ kind: "unchanged", remoteChanges: 3 });
+      app.state.remote = ["app/main.ts", "shared/theme.ts"];
+      // Someone else's change to a file the app doesn't use.
+      app.state.onScan = () => app.state.remote.push("notes/today.md");
+      expect(await app.open()).toEqual({ kind: "unchanged", remoteChanges: 2 });
       expect(app.compile).not.toHaveBeenCalled();
     }
   });
@@ -189,48 +201,56 @@ describe("captureLiveBuild", () => {
     for (const edit of edits) {
       const app = await approvedApp();
       app.state.onScan = () => edit(app.sources);
-      const opened = await app.open();
-      expect(opened.kind).not.toBe("unchanged");
+      expect((await app.open()).kind).not.toBe("unchanged");
       expect(app.compile).toHaveBeenCalledOnce();
     }
   });
 
   it("builds the edited source, then reports only that source as unchanged", async () => {
     const app = await approvedApp();
-    app.soloAllowed.mockImplementation(async (paths) => paths.includes("app/main.ts"));
-    // Inside the app's folder only, so the edit may run without review.
-    const approvedManifest = app.sources.get("app/app.publish.json")!;
-    const approvedMain = app.sources.get("app/main.ts")!;
+    const approved = new Map(app.sources);
     app.sources.set("app/app.publish.json", '{"version":1,"entryPath":"main.ts"}');
     app.sources.set("app/main.ts", 'document.body.textContent = "edited";');
     const built = await app.open();
     if (built.kind !== "built") throw new Error(`Expected a build, got ${built.kind}.`);
-    expect(built.sourceRevision).not.toBe(app.candidate.sourceRevision);
     app.compile.mockClear();
     expect(await app.open(built.sourceRevision, 0)).toMatchObject({ kind: "unchanged" });
     expect(app.compile).not.toHaveBeenCalled();
     // Back at the approved source, the view still runs the edit, so it is not unchanged.
-    app.sources.set("app/app.publish.json", approvedManifest);
-    app.sources.set("app/main.ts", approvedMain);
+    for (const [path, text] of approved) app.sources.set(path, text);
     expect((await app.open(built.sourceRevision, 0)).kind).not.toBe("unchanged");
   });
 
   it("asks for review when the same source would reach a Collection's changed actions", async () => {
     const app = await approvedApp({ dataset: true });
-    app.setList({ ...list([id(4)]), revision: 2, revisionSha256: "b".repeat(64) });
+    app.setCollection({ ...people, revision: 2, revisionSha256: "b".repeat(64) });
     expect(await app.open()).toEqual({ kind: "needs-review" });
     expect(app.soloAllowed).not.toHaveBeenCalled();
   });
 
-  it("latches review for unchanged source once someone else's change may be in it, or the home closed", async () => {
-    for (const change of [
-      (state: { clean: boolean }) => (state.clean = false),
-      (state: { remote: number; clean: boolean }) => ((state.remote = 4), (state.clean = false)),
-      (state: { synced: boolean | null }) => (state.synced = null),
-    ]) {
-      const app = await approvedApp();
-      app.state.onScan = () => void change(app.state);
+  it("latches review for unchanged source once someone else changed a file it reads, or the home closed", async () => {
+    type App = Awaited<ReturnType<typeof approvedApp>>;
+    const changes: Array<(app: App) => unknown> = [
+      ({ state }) => state.remote.push("app/main.ts"),
+      // Files outside the app's folder count too.
+      ({ state }) => state.remote.push("shared/theme.ts"),
+      ({ state }) => state.remote.push("private/dataset.json"),
+      ({ state }) => (state.synced = null),
+    ];
+    for (const change of changes) {
+      const app = await approvedApp({ dataset: true });
+      app.state.onScan = () => void change(app);
       expect(await app.open()).toEqual({ kind: "needs-review", latch: true });
     }
+  });
+
+  it("latches review when someone else's change arrives while an edited app compiles", async () => {
+    const app = await approvedApp();
+    app.sources.set("app/main.ts", 'document.body.textContent = "edited";');
+    app.compile.mockImplementationOnce((request) => {
+      app.state.remote.push("app/main.ts");
+      return build(request);
+    });
+    expect(await app.open()).toEqual({ kind: "needs-review", latch: true });
   });
 });

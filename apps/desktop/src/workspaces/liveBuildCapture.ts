@@ -24,11 +24,6 @@ export interface LiveBuildCaptureDeps {
   workspaceRoot: string | null | undefined;
   signal: AbortSignal;
   assertCurrent(): void;
-  /** Null when the engine cannot answer, which never counts as clean. */
-  remoteChanges(
-    since: number | undefined,
-    paths: readonly string[],
-  ): Promise<{ applied: number; unrelatedSince?: number | undefined } | null>;
   approvedApp(): Promise<{
     candidate: AppPublicationCandidate;
     history(): readonly { sourceRevision: string }[];
@@ -63,7 +58,16 @@ export async function captureLiveBuild(
   const { workspaceId, signal } = deps;
   const current = () => deps.assertCurrent();
   const readPaths = [appRoot];
-  const before = await deps.remoteChanges(baselineRemoteChanges, [
+  // Null when the engine cannot answer, which never counts as clean.
+  const readRemoteChanges = (
+    since: number | undefined,
+    paths: readonly string[],
+    held?: VersionedLiveAdapter,
+  ) => {
+    const read = (adapter: VersionedLiveAdapter) => adapter.remoteChangesForPaths(since, paths);
+    return (held ? read(held) : deps.withAdapter(read)).catch(() => null);
+  };
+  const before = await readRemoteChanges(baselineRemoteChanges, [
     appRoot,
     ...(input.previousInputs ?? []),
   ]);
@@ -80,8 +84,8 @@ export async function captureLiveBuild(
     return { kind: "needs-review", latch: true };
   }
   const start = baselineRemoteChanges ?? before.applied;
-  const readInterval = async () => {
-    const final = await deps.remoteChanges(start, readPaths);
+  const readInterval = async (held?: VersionedLiveAdapter) => {
+    const final = await readRemoteChanges(start, readPaths, held);
     current();
     return {
       baselineRemoteChanges,
@@ -113,7 +117,8 @@ export async function captureLiveBuild(
           resolveDatasetRevision: deps.datasetRevision,
           // Only an unchanged app stops here. Every other answer still comes from the full decision below.
           beforeCompile: async (source) => {
-            const interval = await readInterval();
+            // Through the adapter this run holds: a second run could wait for a close that waits for this one.
+            const interval = await readInterval(adapter);
             const syncedOrPaused = deps.syncedOrPaused();
             const decision = decideLiveSource({
               approved,
