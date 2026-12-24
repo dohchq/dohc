@@ -1,11 +1,12 @@
 import { chatWords } from "@dohc/interface-words/notices";
 import { answerPlace } from "@dohc/workspace-contracts/conversation";
-import type { AlertReplyModule } from "../../modules/alert-reply";
+import type { AlertReply, AlertReplyModule } from "../../modules/alert-reply";
 import { answerRecords, answerWrite } from "../conversation/decisionAnswers";
 import { isPost, takesAnswer, verifiedQuestion } from "../notices/noticeWrites";
 import type { SignIn } from "../server/account";
 import { isFields, listWorkspaces, text } from "../server/api";
-import type { Outbox } from "../server/outbox";
+import type { ChatWrite } from "../server/chatWrites";
+import { OutboxError, type Outbox } from "../server/outbox";
 import { readChats, readThread } from "../server/workspaceReads";
 import { alertTarget } from "./alerts";
 
@@ -13,60 +14,48 @@ import { alertTarget } from "./alerts";
 export const QUESTION_CATEGORY = "dohc.question";
 export const REPLY_ACTION = "reply";
 
-/** Kept free before the reply's "Not sent" alert shows, so nothing is kept for sending after it says so. */
+/** Kept free before the reply's alert shows, so the outbox isn't asked to keep one as it shows. */
 const MARGIN_MS = 3000;
+
+interface Sending {
+  readonly signIn: SignIn;
+  readonly outbox: Outbox;
+  readonly native: Pick<AlertReplyModule, "remaining" | "reword" | "finish">;
+  readonly generation: () => Promise<number | null>;
+  readonly reply: AlertReply;
+}
 
 /**
  * Sends a reply typed in a question's alert as the question's answer, through the outbox. The alert proves nothing: the
  * reply goes only once fresh reads show that this sign-in's phone may open the workspace, and that the exact message is
- * still an agent's open text question this phone hasn't answered, as a Notice's row checks. When it can't tell in time,
- * or the question is closed, a "Not sent" alert holds the reply, and a tap on it opens the question with it.
+ * still an open text question its own agent asks, which this phone hasn't answered.
  *
- * The alert's own delivery names the write, so a reply iOS delivers twice is written once.
+ * iOS shows the reply's alert unless this finishes first, so the alert always says what is true if the app ends now:
+ * not sent until the outbox is asked to keep the reply, maybe not sent while it does, and still sending after.
  */
-export async function sendAlertReply(options: {
-  readonly signIn: SignIn;
-  readonly outbox: Outbox;
-  readonly native: Pick<AlertReplyModule, "remaining" | "finish">;
-  readonly generation: () => Promise<number | null>;
-  readonly identifier: string;
-  readonly data: unknown;
-  readonly body: string;
-}): Promise<void> {
-  const { signIn, outbox, native, identifier, data, body } = options;
-  const left = () => native.remaining(identifier) - MARGIN_MS;
-  // It says so already, as after iOS suspended the app part-way.
+export async function sendAlertReply(options: Sending): Promise<void> {
+  const { signIn, outbox, native } = options;
+  const { id } = options.reply;
+  const left = () => native.remaining(id) - MARGIN_MS;
   if (left() <= 0) return;
-  const fields = isFields(data) ? data : {};
   const stop = new AbortController();
   const timer = setTimeout(() => stop.abort(), left());
-  let kept = false;
+  const mayAsk = () => signIn.isCurrent() && left() > 0;
   try {
-    const { signal } = stop;
-    const { workspaceId, threadId, deliveryId } = fields;
-    if (!text(workspaceId, 256) || !text(threadId, 256) || !text(deliveryId, 100)) throw refused();
-    const operationId = `alert-reply-${deliveryId}`;
-    const keeps = () => outbox.state().records.some((each) => each.operationId === operationId);
-    if (!keeps()) {
-      const write = await verifiedAnswer(options, { workspaceId, threadId }, fields, signal);
-      if (!write || !signIn.isCurrent() || left() <= 0) throw refused();
-      await outbox.enqueue({ workspaceId, write, operationId });
-    }
-    kept = true;
-    const stage = await settled(outbox, operationId, signal);
+    const answer = await verifiedAnswer(options, stop.signal);
+    if (!answer || !mayAsk()) return await native.finish(id, { title: chatWords.replyNotSent });
+    await native.reword(id, { title: chatWords.replyMaybeSent });
+    if (!mayAsk()) return await native.finish(id, { title: chatWords.replyNotSent });
+    await outbox.enqueue({ ...answer, operationId: id });
+    await native.reword(id, { title: chatWords.replyWaiting });
+    const stage = await settled(outbox, id, stop.signal);
     // A reply that lost to another answer is still posted, as in the app.
-    if (stage === "sent") return await native.finish(identifier, null);
-    await native.finish(identifier, {
-      title: stage === "refused" ? chatWords.replyNotSent : chatWords.replyWaiting,
-      body,
-      data: fields,
-    });
-  } catch {
-    await native.finish(identifier, {
-      title: kept ? chatWords.replyWaiting : chatWords.replyNotSent,
-      body,
-      data: kept ? fields : { ...fields, reply: body },
-    });
+    if (stage === "sent") return await native.finish(id, null);
+    const title = stage === "refused" ? chatWords.replyNotSent : chatWords.replyWaiting;
+    await native.finish(id, { title });
+  } catch (error) {
+    const maybe = error instanceof OutboxError && error.kind === "indeterminate";
+    await native.finish(id, { title: maybe ? chatWords.replyMaybeSent : chatWords.replyNotSent });
   } finally {
     clearTimeout(timer);
   }
@@ -74,18 +63,17 @@ export async function sendAlertReply(options: {
 
 /** The answer the reply makes, or null when fresh reads don't show that the alert's exact question takes one. */
 async function verifiedAnswer(
-  options: Parameters<typeof sendAlertReply>[0],
-  { workspaceId, threadId }: { readonly workspaceId: string; readonly threadId: string },
-  data: Readonly<Record<string, unknown>>,
+  { signIn, outbox, generation, reply }: Sending,
   signal: AbortSignal,
-) {
-  const { signIn, outbox } = options;
-  const [generation, workspaces] = await Promise.all([
-    options.generation(),
-    within(signal, listWorkspaces(signIn.client)),
+): Promise<{ readonly workspaceId: string; readonly write: ChatWrite } | null> {
+  const [saved, workspaces] = await Promise.all([
+    generation(),
+    listWorkspaces(signIn.client, signal),
   ]);
-  const target = alertTarget(data, generation, workspaces);
+  // The other reads wait for the list, so they name only a workspace this account shows.
+  const target = alertTarget(reply.data, saved, workspaces);
   if (!target) return null;
+  const { workspaceId, threadId, messageId } = target;
   const [thread, chats] = await Promise.all([
     readThread(signIn.client, workspaceId, threadId, signal),
     readChats(signIn.client, workspaceId, signal),
@@ -94,25 +82,18 @@ async function verifiedAnswer(
     { ...target, answer: true },
     { kind: "read", thread: thread.value, post: isPost(chats.value, threadId) },
   );
-  if (!shown || shown.question.options.length > 0) return null;
+  if (!shown) return null;
+  const { question, byId, post } = shown;
+  if (question.authorUserId !== signIn.userId) return null;
+  if (question.options.length > 0 || question.deletedAtMs !== undefined) return null;
   const account = { origin: signIn.origin, accountId: signIn.userId, workspaceId };
-  const answers = answerRecords(outbox.state(), account).get(target.messageId) ?? [];
-  if (!takesAnswer(shown.question, answers)) return null;
-  const place = answerPlace(shown.question, (id) => shown.byId.get(id)?.parentMessageId, {
-    post: shown.post,
-    beside: false,
-  });
-  return answerWrite(place, target.messageId, options.body);
+  const answers = answerRecords(outbox.state(), account).get(messageId) ?? [];
+  if (!takesAnswer(question, answers)) return null;
+  const parentOf = (id: string) => byId.get(id)?.parentMessageId;
+  const place = answerPlace(question, parentOf, { post, beside: false });
+  const write = answerWrite(place, messageId, reply.text);
+  return write && { workspaceId, write };
 }
-
-const refused = () => new Error("The alert's question takes no reply.");
-
-/** `work`'s answer, unless `signal` ends first. */
-const within = <T>(signal: AbortSignal, work: Promise<T>): Promise<T> =>
-  new Promise((resolve, reject) => {
-    signal.addEventListener("abort", () => reject(new Error("Out of time.")), { once: true });
-    work.then(resolve, reject);
-  });
 
 /** How the write settles, or `waiting` when it hasn't by the time `signal` ends. A saved one a read showed is gone. */
 function settled(
@@ -137,4 +118,18 @@ function settled(
     if (signal.aborted) end("waiting");
     else check();
   });
+}
+
+/**
+ * The reply an alert of this phone's own gives back, and the write it was to be, or null for any other alert. A server
+ * can put any field in the alerts it sends, so none of theirs is taken for one.
+ */
+export function replyOf(request: {
+  readonly content: { readonly data?: unknown };
+  readonly trigger: unknown;
+}): { readonly id: string; readonly text: string } | null {
+  const { data } = request.content;
+  if (isFields(request.trigger) && request.trigger.type === "push") return null;
+  if (!isFields(data) || !text(data.replyId) || !text(data.reply, Infinity)) return null;
+  return { id: data.replyId, text: data.reply };
 }

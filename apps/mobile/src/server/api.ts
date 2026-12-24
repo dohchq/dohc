@@ -148,8 +148,11 @@ export const accountWorkspace = (item: unknown): AccountWorkspace | null =>
 
 const parseWorkspaces = (body: unknown) => each(okAnswer(body)?.workspaces, accountWorkspace);
 
-export const listWorkspaces = (client: ServerClient): Promise<AccountWorkspace[]> =>
-  client.send("GET", "/sync/account/workspaces", parseWorkspaces);
+export const listWorkspaces = (
+  client: ServerClient,
+  signal?: AbortSignal,
+): Promise<AccountWorkspace[]> =>
+  client.send("GET", "/sync/account/workspaces", parseWorkspaces, undefined, { signal });
 
 export const listWorkspacesConditional = (client: ServerClient, ifNoneMatch?: string | null) =>
   client.getConditional("/sync/account/workspaces", parseWorkspaces, { ifNoneMatch });

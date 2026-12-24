@@ -741,17 +741,20 @@ See the [personal agent tests](../../services/sync-relay/src/personalAgents.test
 
 An iPhone can send a reply typed in an alert, without opening dohc. iOS asks for the phone to be
 unlocked first, and the saved sign-in stays readable only while it is. The alert authorizes nothing.
-The phone sends the reply only when the alert was made for its current sign-in's registration, and
-fresh reads show that the account still shows that workspace on its phone and that the exact message
-is still an agent's open text question this phone hasn't answered. It then goes through the outbox as
-any answer does, so the server checks it again, under an operation ID made from the alert's delivery,
-so a reply iOS delivers twice is written once.
+The phone sends the reply only when the alert names its current sign-in's registration, and fresh
+reads show that the account still shows that workspace on its phone and that the exact message is
+still an open text question the account's own agent asks, which this phone hasn't answered. It then
+goes through the outbox as any answer does, so the server checks it again, under an operation ID the
+phone makes, never one the alert gives.
 
-iOS is told to show a "Not sent" alert before anything else runs, and dohc cancels it only once the
-reply is sent. That alert holds the words the person typed, and iOS shows or hides them on the lock
-screen by the person's own setting. Nothing is kept for sending once it has shown, so a reply it says
-wasn't sent never goes later. When the server may already have the reply, the alert says it is still
-sending instead.
+As the reply arrives, iOS is given an alert to show unless dohc withdraws it. It says "Not sent"
+until dohc asks the outbox to keep the reply, "May not have been sent" while it does, and that the
+reply is still sending after that, so it is true whenever the app ends. It holds the words the person
+typed, which iOS shows or hides on the lock screen by the person's own setting. A tap brings them back
+only from an alert the phone made itself, never from a field in one a server sent.
+
+A sign-in that ends takes these alerts and any reply not yet sent with it. When the server ended the
+session, an alert without the words says the reply wasn't sent.
 
 See the [alert reply tests](../../apps/mobile/src/push/alertReply.test.ts).
 

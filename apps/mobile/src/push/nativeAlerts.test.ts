@@ -1,3 +1,4 @@
+import { chatWords } from "@dohc/interface-words/notices";
 import { describe, expect, it, vi } from "vitest";
 import type { AccountState } from "../server/account";
 
@@ -6,6 +7,11 @@ vi.mock("expo-notifications", () => ({
   PermissionStatus: { GRANTED: "granted", DENIED: "denied" },
   dismissAllNotificationsAsync: async () => void cleared.push("dismiss"),
   unregisterForNotificationsAsync: async () => void cleared.push("unregister"),
+}));
+
+const replies: unknown[] = [];
+vi.mock("../../modules/alert-reply", () => ({
+  alertReplies: () => ({ clear: async (told: unknown) => void replies.push(told) }),
 }));
 
 const { clearAlertsAtSignOut } = await import("./nativeAlerts.ios");
@@ -51,6 +57,22 @@ describe("clearing alerts", () => {
     plain.move({ status: "signed-in", signIn: {} as never });
     plain.move(out(null));
     expect(cleared).toEqual(["dismiss", "unregister"]);
+  });
+
+  it("takes the replies being sent with it, and says so when the server ended the session", async () => {
+    const signedIn: AccountState = { status: "signed-in", signIn: {} as never };
+    const leaving = account(signedIn);
+    clearAlertsAtSignOut(leaving);
+    replies.length = 0;
+    leaving.move(out(null));
+    await vi.waitFor(() => expect(replies).toEqual([null]));
+
+    const ended = account(signedIn);
+    clearAlertsAtSignOut(ended);
+    ended.move({ ...out(null), ended: true } as AccountState);
+    await vi.waitFor(() => expect(replies).toHaveLength(2));
+    expect(replies[1]).toEqual({ title: chatWords.replyNotSent, body: chatWords.replySignedOut });
+    cleared.length = 0;
   });
 
   it("waits while the saved sign-in can't be read, until it is given up or a Sign out may be pending", () => {

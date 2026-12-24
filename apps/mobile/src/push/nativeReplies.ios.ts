@@ -1,12 +1,14 @@
 import { chatWords } from "@dohc/interface-words/notices";
 import * as Notifications from "expo-notifications";
-import { alertReply } from "../../modules/alert-reply";
-import { QUESTION_CATEGORY, REPLY_ACTION } from "./alertReply";
-import { tapData } from "./alerts";
+import { useEffect, useSyncExternalStore } from "react";
+import { alertReplies } from "../../modules/alert-reply";
+import type { Account, SignIn } from "../server/account";
+import type { Outbox } from "../server/outbox";
+import { QUESTION_CATEGORY, REPLY_ACTION, sendAlertReply } from "./alertReply";
+import type { Alerts } from "./alerts";
 
 /** Gives an open question's alert its Reply field, which needs the phone unlocked and doesn't open the app. */
-export function offerReplies(): void {
-  alertReply.prepare(chatWords.replyNotSent);
+function offerReplies(): void {
   void Notifications.setNotificationCategoryAsync(QUESTION_CATEGORY, [
     {
       identifier: REPLY_ACTION,
@@ -17,38 +19,35 @@ export function offerReplies(): void {
   ]).catch(() => undefined);
 }
 
-interface AlertReply {
-  readonly identifier: string;
-  readonly data: unknown;
-  readonly body: string;
-}
-
-// Collected as the bundle loads, since a reply can start the app, and one by one, since each is sent on its own.
-const waiting: AlertReply[] = [];
-const seen = new Set<string>();
-const listeners = new Set<() => void>();
-
-function collect(response: Notifications.NotificationResponse | null): void {
-  if (response?.actionIdentifier !== REPLY_ACTION) return;
-  const { request } = response.notification;
-  if (seen.has(request.identifier)) return;
-  seen.add(request.identifier);
-  waiting.push({
-    identifier: request.identifier,
-    data: tapData(request),
-    body: response.userText ?? "",
-  });
-  for (const listener of listeners) listener();
-}
-collect(Notifications.getLastNotificationResponse());
-Notifications.addNotificationResponseReceivedListener(collect);
-
-/** Hands over each reply once, those already waiting first. Returns a stop. */
-export function takeReplies(send: (reply: AlertReply) => void): () => void {
-  const take = () => {
-    for (const reply of waiting.splice(0)) send(reply);
-  };
-  listeners.add(take);
-  take();
-  return () => void listeners.delete(take);
+/**
+ * Sends the replies typed in alerts, once the sign-in and the outbox are ready. A reply doesn't bring the app to the
+ * front, but its phone is unlocked, so what a locked phone refused is read again. If they aren't ready in time, the
+ * reply's own alert shows.
+ */
+export function useAlertReplies(
+  account: Account,
+  signIn: SignIn | null,
+  alerts: Alerts | null,
+  outbox: Outbox,
+): void {
+  const ready = useSyncExternalStore(outbox.subscribe, () => outbox.state().status === "ready");
+  useEffect(() => {
+    offerReplies();
+    const subscription = alertReplies().addListener("onReply", () => {
+      void account.restoreInFront();
+      outbox.wake();
+    });
+    return () => subscription.remove();
+  }, [account, outbox]);
+  useEffect(() => {
+    if (!signIn || !alerts || !ready) return;
+    const native = alertReplies();
+    const send = () => {
+      for (const reply of native.take())
+        void sendAlertReply({ signIn, outbox, native, generation: alerts.savedGeneration, reply });
+    };
+    send();
+    const subscription = native.addListener("onReply", send);
+    return () => subscription.remove();
+  }, [signIn, alerts, outbox, ready]);
 }

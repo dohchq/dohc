@@ -386,8 +386,11 @@ export function createAlerts(options: {
       return () => listeners.delete(listener);
     },
     generation: () => generation,
-    savedGeneration: async () =>
-      generation ?? (await readRegistration(store, owner))?.generation ?? null,
+    async savedGeneration() {
+      if (generation !== null) return generation;
+      const row = await readRegistration(store, owner);
+      return row && !row.signingOut ? row.generation : null;
+    },
     sync,
     retry: () => void change(null),
     turnOn: () => void change(true),

@@ -1,23 +1,38 @@
-import { requireNativeModule } from "expo";
+import { requireNativeModule, type EventSubscription } from "expo";
 
-/** What an alert says of a reply that wasn't sent, and what a tap on it opens. */
-export interface NotSentAlert {
-  readonly title: string;
-  readonly body: string;
+/** A reply typed in an alert. */
+export interface AlertReply {
+  /** Unique to this reply. Apple gives every alert of one chat the same identifier, so that can't name it. */
+  readonly id: string;
+  readonly text: string;
+  /** The alert's own fields, as the relay sent them. They prove nothing. */
   readonly data: Readonly<Record<string, unknown>>;
 }
 
-/**
- * Replies typed in an alert, each held by the identifier of its notification. From the moment one arrives, the app
- * stays awake for up to 30 seconds, and a "Not sent" alert is set to show unless `finish` comes first.
- */
-export interface AlertReplyModule {
-  /** The title of the "Not sent" alert, kept for a launch that ends before any of this runs. */
-  prepare(notSentTitle: string): void;
-  /** Milliseconds until the reply's "Not sent" alert shows, or 0 when it has or the reply isn't held. */
-  remaining(identifier: string): number;
-  /** Cancels the reply's alert, showing `instead` at once if given, and lets the app sleep. */
-  finish(identifier: string, instead: NotSentAlert | null): Promise<void>;
+/** The words of an alert about a reply. Its body is the reply, unless `body` is given. */
+export interface ReplyAlert {
+  readonly title: string;
+  readonly body?: string;
 }
 
-export const alertReply: AlertReplyModule = requireNativeModule<AlertReplyModule>("AlertReply");
+/**
+ * Replies typed in an alert. From the moment one arrives, iOS keeps the app awake for up to 30 seconds, and has a
+ * "Not sent" alert to show unless `finish` comes first, whatever happens to the app.
+ */
+export interface AlertReplyModule {
+  /** The replies not taken yet, each once. */
+  take(): AlertReply[];
+  addListener(event: "onReply", listener: () => void): EventSubscription;
+  /** Milliseconds until the reply's alert shows, or 0 when it has or the reply isn't held. */
+  remaining(id: string): number;
+  /** Changes what the reply's alert will say, when it is still to show, and resolves once iOS has it. */
+  reword(id: string, alert: ReplyAlert): Promise<void>;
+  /** Ends the reply: cancels its alert, or shows `alert` now, and lets the app sleep. Nothing for a reply not held. */
+  finish(id: string, alert: ReplyAlert | null): Promise<void>;
+  /** Forgets every reply and its alerts, as at Sign out. `alert`, with its own body, shows if one was still held. */
+  clear(alert: ReplyAlert | null): Promise<void>;
+}
+
+let native: AlertReplyModule | null = null;
+export const alertReplies = (): AlertReplyModule =>
+  (native ??= requireNativeModule<AlertReplyModule>("AlertReply"));
