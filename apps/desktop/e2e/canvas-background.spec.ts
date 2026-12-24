@@ -61,7 +61,7 @@ test("@canvas-background a background written to the canvas folder runs behind w
 
     // Typing stays in the note while the page asks for focus.
     await button("Add").hover();
-    await button("Note").click();
+    await window.getByLabel("Quick add").getByRole("button", { name: "Note", exact: true }).click();
     const editor = canvas.getByTestId("markdown-editor");
     await expect(editor).toBeFocused();
     await window.keyboard.type("Buy paper, ink and tape for the fair", { delay: 25 });
