@@ -40,6 +40,7 @@ export function createSparks(deps: {
   const changes = new Map<string, Change[]>();
   const drawnAt = new Map<string, number>();
   const timers = new Set<ReturnType<typeof setTimeout>>();
+  let here = new Set(deps.lists().map(key));
 
   /** The tables that revision changed. None for one that changed nothing. */
   async function tablesOf({ revision }: Save, list: SparkList): Promise<string[]> {
@@ -130,6 +131,10 @@ export function createSparks(deps: {
       for (const save of saves) if (!ids.has(save.from)) saves.delete(save);
       const lists = new Set(deps.lists().map(key));
       for (const list of changes.keys()) if (!lists.has(list)) changes.delete(list);
+      // A list that was not here has no part in the saves before it came.
+      for (const list of deps.lists())
+        if (!here.has(key(list))) for (const save of saves) save.matched.add(list.id);
+      here = lists;
     },
     /** The canvas left the screen. A save from before that is never shown later. */
     clear(): void {

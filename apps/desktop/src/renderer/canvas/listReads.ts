@@ -28,8 +28,11 @@ const MAX_OWN = 64;
 // Versions start at 1.
 const DELETED = 0;
 
-/** Without `input`, only the records count, not which there are. */
-export type ListAsk = { operationId: string; input?: AppBackendJson };
+/**
+ * Without `input`, only the records count, not which there are. `look`: the search, page, month and
+ * so on that the widget shows as a whole, where this is what it shows.
+ */
+export type ListAsk = { operationId: string; input?: AppBackendJson; look?: string };
 /** `asked`: when it was asked for. */
 export type ListAnswer = {
   result: AppBackendJson;

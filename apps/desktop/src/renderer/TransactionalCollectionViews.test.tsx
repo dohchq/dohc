@@ -965,6 +965,30 @@ it("tells a widget only the part of a read that its calendar shows", async () =>
   expect(told).not.toContain("Rose");
 });
 
+it("tells a widget when it shows another month or search, and not when it only reads again", async () => {
+  const looks = (list: ReturnType<typeof telling>) =>
+    new Set(list.mock.calls.map(([ask]) => (ask as { look?: string }).look));
+  const month = telling({ ...table, kind: "calendar", dateField: "date" }, async (input) => {
+    const { range, group } = input as Record<string, AppBackendJson>;
+    return { ...empty, ...(range ? { range } : { group }), rows: [] };
+  });
+  await waitFor(() => expect(month).toHaveBeenCalled());
+  const calls = month.mock.calls.length;
+  await pick("Refresh");
+  await waitFor(() => expect(month.mock.calls.length).toBeGreaterThan(calls));
+  expect(looks(month).size).toBe(1);
+  expect(looks(month)).not.toContain(undefined);
+  fireEvent.click(await screen.findByRole("button", { name: "January" }));
+  await waitFor(() => expect(looks(month).size).toBe(2));
+  cleanup();
+  const search = telling(table, async () => ({ ...empty, rows: [rose] }));
+  await screen.findByText("Rose");
+  await pick("Search and filter");
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Ro" } });
+  await waitFor(() => expect(looks(search).size).toBe(2));
+  expect(looks(search)).not.toContain(undefined);
+});
+
 it("tells a widget nothing about an answer it could not show", async () => {
   const asked = vi.fn();
   const list = telling(table, async (input) => {

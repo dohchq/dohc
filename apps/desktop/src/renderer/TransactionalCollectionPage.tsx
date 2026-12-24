@@ -695,9 +695,13 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   const nowShows = (
     { operationId, input }: { operationId: string; input: AppBackendJson },
     { result, revision, asked }: { result: AppBackendJson; revision?: number; asked?: number },
+    look?: string,
   ) => {
     if (revision !== undefined)
-      seenNow.current?.list({ operationId, input }, { result, revision, asked });
+      seenNow.current?.list(
+        { operationId, input, ...(look !== undefined && { look }) },
+        { result, revision, asked },
+      );
   };
   const offline = props.copy?.offline ?? false;
   const savedPages =
@@ -1006,7 +1010,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       const response = await invoke(asked, abort.signal);
       if (!alive.current || sequence.current !== mine || abort.signal.aborted) return;
       const loaded = parsePage(response.result, read.fieldIds);
-      nowShows(asked, response);
+      nowShows(asked, response, JSON.stringify(asked.input));
       if (replaces) {
         const grid = tableBox.current?.querySelector('[role="grid"]');
         if (grid) grid.scrollTop = 0;
@@ -1328,7 +1332,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       const response = await invoke(asked, abort.signal);
       if (!alive.current || sequence.current !== mine || abort.signal.aborted) return;
       const loaded = parsePage(response.result, read.fieldIds);
-      nowShows(asked, response);
+      nowShows(asked, response, JSON.stringify(asked.input));
       setPage(loaded);
       setPageReadVersion((value) => value + 1);
       settle();
@@ -3946,9 +3950,9 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
                 changed={visualChanged}
                 rules={contractKey}
                 cellStatuses={view.statuses}
-                onShows={(answers) => {
+                onShows={(answers, look) => {
                   for (const { input, ...answer } of answers)
-                    nowShows({ operationId: read.operationId, input }, answer);
+                    nowShows({ operationId: read.operationId, input }, answer, look);
                 }}
                 onReadInPlace={(rows) => {
                   const shows = Number.isFinite(visualRead.current) ? visualRead.current : -1;

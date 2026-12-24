@@ -259,6 +259,49 @@ it("forgets what a list showed after a minute, and when it is removed", async ()
   expect(draw).not.toHaveBeenCalled();
 });
 
+it("says nothing for what changed while the list showed another search", async () => {
+  const search = (text: string, revision: number, names: string[]) =>
+    seen.list(
+      "list",
+      { operationId: "read", input: { search: text }, look: text },
+      {
+        result: {
+          rows: names.map((name) => ({ id: name, version: 1, values: { name } })),
+          nextCursor: null,
+        },
+        revision,
+      },
+    );
+  search("milk", 4, []);
+  search("tea", 4, []);
+  // An agent adds milk. Then the app adds coffee, which neither search shows.
+  search("tea", 5, []);
+  saves(6);
+  search("tea", 6, []);
+  search("milk", 6, ["milk"]);
+  await soon();
+  expect(draw).not.toHaveBeenCalled();
+  // From here on it counts again.
+  saves(7);
+  search("milk", 7, ["milk", "oat milk"]);
+  await soon();
+  expect(draw).toHaveBeenCalledTimes(1);
+});
+
+it("says nothing for a sale made while the list was removed", async () => {
+  shows("list", 4, "a");
+  lists = [];
+  sparks.keep(new Set(["app"]));
+  // Another list of the same Collection is still there.
+  lists = [list("other", "stock")];
+  saves(5);
+  lists = [list("other", "stock"), list("list")];
+  sparks.keep(new Set(["app", "other", "list"]));
+  shows("list", 5, "b");
+  await soon();
+  expect(draw).not.toHaveBeenCalled();
+});
+
 it("forgets a save whose widget was removed, even if Undo brings it back", async () => {
   let answer!: (value: object) => void;
   dataset.mockImplementationOnce(() => new Promise((done) => (answer = done)));
@@ -289,6 +332,7 @@ function stage(boxes: Record<string, [number, number, number, number]>, scale = 
     ({ left: x, top: y, width, height, right: x + width, bottom: y + height }) as DOMRect;
   const root = document.createElement("div");
   const plane = document.createElement("div");
+  root.className = "cv-stage";
   root.append(plane);
   document.body.append(root);
   root.getBoundingClientRect = plane.getBoundingClientRect = () => rect([0, 0, 1000, 800]);
@@ -338,6 +382,15 @@ it("draws only between two widgets that can both be seen, and takes itself away"
     expect(far.querySelectorAll(".cv-spark-edge")).toHaveLength(0);
     drawSpark(far, "a", "tiny");
     expect(far.querySelectorAll(".cv-spark")).toHaveLength(1);
+    // Another widget lies over the list, so the spark would seem to be about that one.
+    const under = stage({ a: [0, 0, 200, 300], b: [400, 0, 200, 300], over: [390, 0, 300, 400] });
+    document.elementFromPoint = (x) => under.children[x >= 390 ? 2 : 0]!;
+    drawSpark(under, "a", "b");
+    drawSpark(under, "b", "a");
+    expect(under.children).toHaveLength(3);
+    drawSpark(under, "a", "over");
+    expect(under.querySelectorAll(".cv-spark")).toHaveLength(1);
+    delete (document as { elementFromPoint?: unknown }).elementFromPoint;
     // Two that reach far below the screen: it crosses where it can be seen.
     const tall = stage({ a: [0, 100, 200, 5000], b: [400, 100, 200, 5000] });
     drawSpark(tall, "a", "b");

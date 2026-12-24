@@ -252,9 +252,22 @@ test("a sale in an app travels to the list beside it, and nothing else does", as
     await page.waitForTimeout(1_000);
     expect(await sparks(page)).toEqual({ travels: 2, edges: 4 });
 
+    // Nor is there one for a sale made while the list showed a search without it.
+    await sales.getByRole("button", { name: "Widget settings" }).click();
+    await page.getByRole("menuitem", { name: "Search and filter" }).click();
+    await sales.getByRole("searchbox").fill("Mine");
+    await expect(rows(sales, "Tea")).toHaveCount(0);
+    await press("sell");
+    await expect.poll(done).toBe("4");
+    await page.waitForTimeout(1_000);
+    await sales.getByRole("searchbox").fill("");
+    await expect(rows(sales, "Tea")).toHaveCount(3);
+    await page.waitForTimeout(1_000);
+    expect(await sparks(page)).toEqual({ travels: 2, edges: 4 });
+
     // Three sales at once are one or two sparks, never three on top of each other.
     await press("sell", 3);
-    await expect(rows(sales, "Tea")).toHaveCount(5);
+    await expect(rows(sales, "Tea")).toHaveCount(6);
     await expect.poll(async () => (await sparks(page)).travels).toBeGreaterThan(2);
     expect((await sparks(page)).travels).toBeLessThan(5);
 

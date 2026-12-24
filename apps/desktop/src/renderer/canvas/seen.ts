@@ -69,6 +69,8 @@ type Widget = Entry & {
   // Collection was restored since.
   tops: Map<string, number>;
   listTops: { at: number; revision: number }[];
+  // What its list shows as a whole now, and the revision that was first read at.
+  look?: { name: string; from: number };
   // Ends what a closed editor left listening.
   leave?: () => void;
 };
@@ -384,9 +386,16 @@ export class SeenCanvas {
       const due = listRead((widget.list ??= noReads()), ask, answer, back, (last) => {
         since = Math.min(since, last);
       });
-      // One that waited for a write while the Collection was restored is from before that.
+      const { look } = ask;
+      if (look !== undefined) {
+        const from = look === widget.look?.name ? widget.look.from : answer.revision;
+        widget.look = { name: look, from: Math.min(from, answer.revision) };
+      }
+      // One that waited for a write while the Collection was restored is from before that. And what
+      // changed while the list showed something else could be from anyone.
       const top = widget.listTops.at(-1)?.revision ?? -1;
-      if (due && answer.revision <= top) this.sparks?.changed(id, since, answer.revision);
+      if (due && answer.revision <= top && since >= (widget.look?.from ?? -1))
+        this.sparks?.changed(id, since, answer.revision);
       // What changed is taken over here, so only this says that a mark is still due.
       if (due) widget.unseen = true;
       return due;
@@ -494,6 +503,7 @@ export class SeenCanvas {
     const top = widget.listTops.findLast((each) => each.at < asked)?.revision ?? -1;
     if (this.local && (revision < top || (write && revision === top))) {
       widget.listTops = [{ at, revision }];
+      delete widget.look;
       listRestored((widget.list ??= noReads()));
       this.sparks?.listRestored(id);
       return true;

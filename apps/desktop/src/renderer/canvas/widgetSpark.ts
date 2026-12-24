@@ -1,6 +1,7 @@
 import { useEffect, useRef, type RefObject } from "react";
 import { bridge } from "../bridge";
 import { flash, prefersReducedMotion } from "../reducedMotion";
+import { clearNow } from "./ChangeGlow";
 import type { Placement } from "./types";
 import type { SeenCanvas } from "./seen";
 import { createSparks, type Sparks } from "./sparks";
@@ -50,6 +51,8 @@ export function drawSpark(plane: HTMLElement, from: string, to: string): void {
   if (!source || !target || !stage || document.hidden) return;
   if (plane.querySelector(":scope > [data-cv-expanded]")) return;
   if (!inView(source, stage) || !inView(target, stage)) return;
+  // Nor from or to one under another widget, which would seem to be the one it is about.
+  if (!clearNow(source) || !clearNow(target)) return;
 
   const origin = plane.getBoundingClientRect();
   const scale = origin.width / plane.offsetWidth || 1;
