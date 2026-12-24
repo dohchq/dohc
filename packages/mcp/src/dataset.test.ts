@@ -61,7 +61,9 @@ describe("dataset MCP transport", () => {
           name: "dohc_dataset",
           arguments: { request: { ...request, input: { text: "x".repeat(10 * 1024 * 1024) } } },
         }),
-      ).rejects.toThrow("Connection closed");
+      ).rejects.toThrow("the limit is 10485760 bytes");
+      // The refusal ends that call alone.
+      expect((await client.listTools()).tools.length).toBeGreaterThan(0);
     } finally {
       await client.close();
       await rm(home, { recursive: true, force: true });
