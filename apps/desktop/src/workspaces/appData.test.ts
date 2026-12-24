@@ -364,4 +364,5 @@ it("says when a Collection was restored to before what the app already knew", as
   expect(await answers("trips.list", 1)).toBe(false);
   replayed = true;
   expect(await answers("trips.add", 1)).toBe(false);
+  expect(events.at(-1)).toMatchObject({ saved: { replayed: true } });
 });

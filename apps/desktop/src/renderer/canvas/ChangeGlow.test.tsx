@@ -849,3 +849,34 @@ it("keeps the other records when one is too large to keep", async () => {
   again.items("big", "records", { one: "1" });
   expect(again.beat("big")).toBeGreaterThan(0);
 });
+
+it("does not take an app's retry after a restart for a restored Collection", async () => {
+  let seen = canvas();
+  seen.local = true;
+  const app = (revision: number, answer: string) =>
+    seen.app("a", { kind: "read", dataset: "d", read: "r", answer, revision });
+  const wrote = (id: string, revision: number, replayed = false) => {
+    seen.app("a", { kind: "write", id });
+    seen.app("a", { kind: "wrote", id, saved: { dataset: "d", revision, replayed } });
+  };
+  app(4, "x");
+  await act(async () => new Promise((done) => setTimeout(done, 300)));
+  (seen = canvas()).local = true;
+  wrote("again", 4, true);
+  wrote("next", 5);
+  app(5, "y");
+  expect(seen.beat("a")).toBe(0);
+});
+
+it("keeps an app that asks about very many times to its share of the store", async () => {
+  const seen = canvas();
+  await change(seen, "one");
+  const kept = Object.keys(localStorage).filter((key) => key.startsWith("dohc:seen:"));
+  const times = " now".repeat(1_000);
+  for (let read = 0; read < 512; read += 1)
+    seen.app("big", { kind: "read", dataset: "d", read: read + times, answer: "x", revision: 4 });
+  await act(async () => new Promise((done) => setTimeout(done, 300)));
+  expect(kept.length).toBeGreaterThan(0);
+  expect(Object.keys(localStorage)).toEqual(expect.arrayContaining(kept));
+  expect(Math.max(...Object.values(localStorage).map((text) => text.length))).toBeLessThan(110_000);
+});

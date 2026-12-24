@@ -225,6 +225,10 @@ it("compares a time that is both now and today with the one of them answered las
   answered(count, both(4, "1"));
   answered(count, at(4, "0", "r day"));
   expect(answered(count, both(5, "1"))).toBe(true);
+  // Just before midnight and just after, where the days it could be differ.
+  const over: AppReads = {};
+  answered(over, at(4, "1", "r next?"));
+  expect(answered(over, at(5, "2", "r day?"))).toBe(true);
   // Any number of them, each on its own, and only where the days are the same.
   const many = (first: string) => `r now ${first} ${Array(20).fill("day").join(" ")}`;
   const range: AppReads = {};

@@ -3,7 +3,16 @@ import { z } from "zod";
 import type { DatasetDescription } from "@dohc/security-contract/dataset";
 import type { AppData } from "../../ipc/bridgeContract";
 import { textHash } from "../textHash";
-import { answered, AppReads, ownWrite, restored, tops, readsDue, readsShown } from "./appReads";
+import {
+  answered,
+  dropHalf,
+  AppReads,
+  ownWrite,
+  restored,
+  tops,
+  readsDue,
+  readsShown,
+} from "./appReads";
 import {
   listRead,
   listRestored,
@@ -333,7 +342,7 @@ export class SeenCanvas {
       const { saved } = event;
       this.wrote(id, widget, event.id, () => {
         if (!saved) return;
-        this.appBack(widget, saved, true);
+        if (!saved.replayed) this.appBack(widget, saved, true);
         ownWrite((widget.app ??= {}), saved.dataset, saved.revision);
       });
     } else {
@@ -608,6 +617,9 @@ export class SeenCanvas {
       ...(widget.list ? { list: widget.list } : {}),
       ...(widget.records ? { records: widget.records } : {}),
     };
+    // Each read of an app can name many times.
+    const { app } = widget;
+    while (app && JSON.stringify(app).length > MAX_APP && dropHalf(app));
     let text = JSON.stringify(entry);
     // The records are the one part without a limit, and only help with a file that can't be read.
     if (text.length > MAX_KEPT) text = JSON.stringify({ ...entry, records: undefined });
@@ -627,6 +639,8 @@ function read(key: string): Entry | undefined {
 // Every record together, in characters. The store is shared with the rest of the app and holds about
 // five million. A widget at every limit takes about 60 thousand, and a list of files 50 more for each file.
 const MAX_KEPT = 2_000_000;
+// What one app may take of it. A full one with ordinary questions takes 23 thousand.
+const MAX_APP = 100_000;
 const MAX_EARLY = 200;
 // How far back it is known what a list had when something was asked for.
 const MAX_TOPS = 64;

@@ -4286,7 +4286,13 @@ export const AppData = z.union([
     kind: z.literal("wrote"),
     id: z.string(),
     saved: z
-      .strictObject({ dataset: z.string(), revision: z.number(), back: z.boolean().optional() })
+      .strictObject({
+        dataset: z.string(),
+        revision: z.number(),
+        back: z.boolean().optional(),
+        // A retry, which gets the revision of the write it repeats.
+        replayed: z.boolean().optional(),
+      })
       .optional(),
   }),
   // The newest arrival in a work summary it read.

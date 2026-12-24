@@ -137,7 +137,9 @@ export function readData(
 export async function writeData<T>(
   onData: (data: AppData) => void,
   run: () => Promise<T>,
-  saved: (answer: T) => { dataset: string; revision: unknown; back?: boolean } | null,
+  saved: (
+    answer: T,
+  ) => { dataset: string; revision: unknown; back?: boolean; replayed?: boolean } | null,
 ): Promise<T> {
   const id = randomUUID();
   onData({ kind: "write", id });
@@ -156,6 +158,7 @@ export async function writeData<T>(
               dataset: own.dataset,
               revision: own.revision,
               ...(own.back ? { back: true } : {}),
+              ...(own.replayed ? { replayed: true } : {}),
             },
           }
         : {}),
@@ -285,7 +288,9 @@ export function watchedRequest(
       return writeData(onData, run, (answer) => {
         const { revision, replayed } = (answer ?? {}) as { revision?: unknown; replayed?: unknown };
         // A retry gets the revision of the write it repeats.
-        return { dataset, revision, back: !replayed && ended(revision) };
+        return replayed
+          ? { dataset, revision, replayed: true }
+          : { dataset, revision, back: ended(revision) };
       });
     const answer = await run();
     const { revision } = (answer ?? {}) as { revision?: unknown };

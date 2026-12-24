@@ -110,7 +110,8 @@ function same(one: string, other: string): boolean {
   if (!one.includes("?") && !other.includes("?")) return false;
   const [first, second] = [one.split(" "), other.split(" ")];
   const fits = (time: string, each: string) =>
-    time === each || (time.endsWith("?") && (each === "now" || each === time.slice(0, -1)));
+    time === each ||
+    (time.endsWith("?") && (each === "now" || each.endsWith("?") || each === time.slice(0, -1)));
   return (
     first.length === second.length &&
     first.every((time, at) => fits(time, second[at]!) || fits(second[at]!, time))
@@ -172,6 +173,13 @@ export function readsShown(reads: AppReads): void {
     kept.covered = past(kept.own, Math.max(kept.covered ?? -1, kept.due));
     delete kept.due;
   }
+}
+
+/** Drops the oldest half, for reads whose names take too much room. False if there are none. */
+export function dropHalf(reads: AppReads): boolean {
+  const count = Object.values(reads).reduce((sum, kept) => sum + kept.reads.length, 0);
+  drop(reads, Math.floor(count / 2));
+  return count > 0;
 }
 
 function drop(reads: AppReads, limit: number): void {
