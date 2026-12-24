@@ -382,6 +382,7 @@ fn resolve_conflicts_covers_apply_move_merge_keep_and_stale_gate() {
     let mut vt = VersionedTextStore::new(&mut store);
     vt.resolve_text_conflict_with(
         &resolve("resolve-0", ResolveConflictKind::ApplyIncoming, "same"),
+        None,
         &NO_FAULTS,
         |_, _, _| Ok(()),
         |_, _, ()| Ok(()),
@@ -397,6 +398,7 @@ fn resolve_conflicts_covers_apply_move_merge_keep_and_stale_gate() {
 
     vt.resolve_text_conflict_with(
         &resolve("resolve-1", ResolveConflictKind::ApplyIncoming, "move"),
+        None,
         &NO_FAULTS,
         |_, _, _| Ok(()),
         |_, _, ()| Ok(()),
@@ -414,6 +416,7 @@ fn resolve_conflicts_covers_apply_move_merge_keep_and_stale_gate() {
     assert_eq!(
         vt.resolve_text_conflict_with(
             &resolve("resolve-2", ResolveConflictKind::ApplyIncoming, "occupied"),
+            None,
             &NO_FAULTS,
             |_, _, _| Ok(()),
             |_, _, ()| Ok(()),
@@ -431,6 +434,7 @@ fn resolve_conflicts_covers_apply_move_merge_keep_and_stale_gate() {
             },
             "merged",
         ),
+        None,
         &NO_FAULTS,
         |_, _, _| Ok(()),
         |_, _, ()| Ok(()),
@@ -446,9 +450,9 @@ fn resolve_conflicts_covers_apply_move_merge_keep_and_stale_gate() {
 
     let mut keep = resolve("resolve-4", ResolveConflictKind::KeepCurrent, "keep");
     keep.request_id = Some("resolve-4-request".to_owned());
-    vt.resolve_text_conflict_with(&keep, &NO_FAULTS, |_, _, _| Ok(()), |_, _, ()| Ok(()))
+    vt.resolve_text_conflict_with(&keep, None, &NO_FAULTS, |_, _, _| Ok(()), |_, _, ()| Ok(()))
         .expect("keep current");
-    vt.resolve_text_conflict_with(&keep, &NO_FAULTS, |_, _, _| Ok(()), |_, _, ()| Ok(()))
+    vt.resolve_text_conflict_with(&keep, None, &NO_FAULTS, |_, _, _| Ok(()), |_, _, ()| Ok(()))
         .expect("TS parity: keep-current re-resolve is not status-idempotent");
     assert_eq!(
         vt.read_text(WS, "main", "keep.md")
@@ -466,6 +470,7 @@ fn resolve_conflicts_covers_apply_move_merge_keep_and_stale_gate() {
     assert_eq!(
         vt.resolve_text_conflict_with(
             &resolve("resolve-5", ResolveConflictKind::ApplyIncoming, "stale"),
+            None,
             &NO_FAULTS,
             |_, _, _| Ok(()),
             |_, _, ()| Ok(()),

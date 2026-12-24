@@ -160,7 +160,7 @@ it("lists a newer version waiting behind a conflict, and refuses a malformed one
 it("names both saves of a joined file, and keeps either from the review it read", async () => {
   const review = {
     id: "review-1",
-    file: "joined",
+    edited: false,
     saves: [
       { id: "save-a", thisComputer: true, savedAtMs: 100, text: "suitcase" },
       { id: "save-b", thisComputer: false, savedAtMs: 200, text: "small bag" },

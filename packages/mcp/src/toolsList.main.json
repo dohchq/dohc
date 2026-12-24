@@ -5128,7 +5128,7 @@
       "owner"
     ],
     "name": "dohc_list_version_conflicts",
-    "description": "Read one page of open conflicts from merges and from sync, with each side's text. origin sync means two computers changed the file; waiting says another computer's newer version waits until that conflict is resolved. Files History does not track are left out. Continue with afterConflictId set to nextAfterConflictId until it is null. Owner workspace only.",
+    "description": "Read one page of open conflicts from merges and from sync, with each side's text. origin sync means two computers changed the file; waiting says another computer's newer version waits until that conflict is resolved. In sync, review.saves holds each computer's last save when currentText is none of them: dohc joined them, or, with review.edited, someone edited the file since. It is empty unless dohc is certain of every one. Files History does not track are left out. Continue with afterConflictId set to nextAfterConflictId until it is null. Owner workspace only.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -7658,7 +7658,7 @@
       "owner"
     ],
     "name": "dohc_resolve_version_conflict",
-    "description": "Resolve an open conflict from dohc_list_version_conflicts. keep current or incoming keeps that side; keep combined with text replaces both. In a merge, current is Main and incoming is the version; in an update, current is the version and incoming is Main; in sync, current is this computer. A binary conflict takes no combined text. Returns the open conflicts that remain. Owner workspace only.",
+    "description": "Resolve an open conflict from dohc_list_version_conflicts. keep current or incoming keeps that side; keep combined with text replaces both. keep save with a save id from review.saves and review set to review.id keeps that computer's save. Pass review with any answer to refuse it if the file changed since you read it. In a merge, current is Main and incoming is the version; in an update, current is the version and incoming is Main; in sync, current is this computer. A binary conflict takes no combined text. Returns the open conflicts that remain. Owner workspace only.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -7678,6 +7678,11 @@
                     "current",
                     "incoming"
                   ]
+                },
+                "review": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
                 }
               },
               "required": [
@@ -7690,10 +7695,40 @@
               "properties": {
                 "keep": {
                   "type": "string",
+                  "const": "save"
+                },
+                "save": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                },
+                "review": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              },
+              "required": [
+                "keep",
+                "save",
+                "review"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "keep": {
+                  "type": "string",
                   "const": "combined"
                 },
                 "text": {
                   "type": "string"
+                },
+                "review": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
                 }
               },
               "required": [

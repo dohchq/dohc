@@ -130,6 +130,7 @@ fn resolve(store: &mut EngineStore, conflict_id: &str, resolution: ResolveConfli
                 request_id: None,
                 conflict_answer_budget_bytes: usize::MAX,
             },
+            None,
             &NO_FAULTS,
             |_, _, _| Ok(()),
             |_, _, ()| Ok(()),

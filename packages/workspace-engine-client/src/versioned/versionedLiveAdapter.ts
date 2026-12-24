@@ -187,7 +187,8 @@ function hydratedConflictByteCost(conflict: ConflictRecord): number {
     if (snapshot === null) continue;
     total += snapshot.text === null ? snapshot.byteLength : snapshot.text.length;
   }
-  for (const save of conflict.review?.saves ?? []) total += save.byteLength;
+  // Each save is one of the texts the file was joined from.
+  total += (conflict.review?.saves.length ?? 0) * (conflict.current.snapshot?.byteLength ?? 0);
   return total;
 }
 // JSON byte arrays are collections, so the negotiated collection bound is
@@ -912,10 +913,12 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
         const current = await this.hydrateConflictSide(input.workspaceId, conflict.current);
         const incoming = await this.hydrateConflictSide(input.workspaceId, conflict.incoming);
         for (const save of conflict.review?.saves ?? []) {
-          const text = await this.readTextBlob({
-            workspaceId: input.workspaceId,
-            sha256: save.blobSha256,
-          });
+          const loaded = [current.snapshot, incoming.snapshot].find(
+            (side) => side?.blobSha256 === save.blobSha256,
+          );
+          const sha256 = save.blobSha256;
+          const text =
+            loaded?.text ?? (await this.readTextBlob({ workspaceId: input.workspaceId, sha256 }));
           if (text === null)
             throw new DaemonProtocolError("The daemon could not read a conflict's save.");
           save.text = text;

@@ -1,13 +1,13 @@
 //! A question about saves made apart offers each real save, and names what
 //! the file holds.
 
-use super::record_file_edit::resolve_named;
+use super::record_file_edit::{resolve_named, resolve_reviewed};
 use super::two_renames::{A, B, C, Devices, FILE, Kind, ORIGINS, devices_with};
 use super::*;
-use crate::{ConflictFile, ConflictReview, prepare_reviewed_answer, review_conflict_in};
+use crate::{ConflictReview, review_conflict_in};
 use dohc_engine_collab::{ContentKind, Ydoc};
 use dohc_engine_domain::ResolveConflictKind::{self, KeepCurrent};
-use dohc_engine_domain::{ResolveTextConflict, TextConflict};
+use dohc_engine_domain::TextConflict;
 
 const PACKING: &str = "# Packing\n\n- Passport\n- Bag\n";
 const SUITCASE: &str = "# Packing\n\n- Passport\n- Ana's big suitcase\n";
@@ -81,28 +81,15 @@ fn answer(
     save: Option<&str>,
     name: &str,
 ) -> bool {
-    let conflict_id = question(store).0.conflict_id;
-    let mut input = ResolveTextConflict {
-        workspace_id: "ws".into(),
-        conflict_id,
-        resolution,
-        object_id: name.into(),
-        write_moment_id: name.into(),
-        delete_moment_id: format!("{name}-delete"),
-        metadata_origin: "sync".into(),
-        metadata_summary: None,
-        metadata_correlation_id: None,
-        author_json: None,
-        now_ms: 2_500,
-        request_id: None,
-        conflict_answer_budget_bytes: usize::MAX,
+    let resolution = match save {
+        Some(id) => ResolveConflictKind::ApplySave(id.into()),
+        None => resolution,
     };
-    let current = prepare_reviewed_answer(store, &mut input, review, save, &NoFaults);
-    let current = current.expect("prepare the answer");
-    if current {
-        resolve_named(store, input.resolution, name, name);
+    match resolve_reviewed(store, resolution, Some(review), name, name) {
+        Ok(()) => true,
+        Err(dohc_engine_domain::DomainError::ConflictStaleTarget) => false,
+        Err(error) => panic!("{error:?}"),
     }
-    current
 }
 
 #[track_caller]
@@ -137,7 +124,7 @@ fn each_computer_is_offered_both_saves_and_told_the_file_is_neither() {
         ];
         assert_eq!(saves(store), offered, "{}", ORIGINS[who]);
         let (conflict, review) = question(store);
-        assert_eq!(review.file, ConflictFile::Joined, "{}", ORIGINS[who]);
+        assert!(!review.edited, "{}", ORIGINS[who]);
         assert!(![SUITCASE, SMALL_BAG].contains(&now(&conflict)));
     }
     // The third computer saved nothing, so neither save is its own.
@@ -149,7 +136,7 @@ fn each_computer_is_offered_both_saves_and_told_the_file_is_neither() {
 }
 
 #[test]
-fn a_file_that_is_one_of_the_saves_is_not_called_joined() {
+fn a_file_that_is_one_of_the_saves_offers_no_others() {
     let d = asked(devices_with(
         Kind::Text,
         PACKING,
@@ -158,9 +145,8 @@ fn a_file_that_is_one_of_the_saves_is_not_called_joined() {
     ));
     for (who, own) in [(A, SUITCASE), (B, SMALL_BAG)] {
         let (conflict, review) = question(&d.stores[who]);
-        assert_eq!(review.file, ConflictFile::Side, "{}", ORIGINS[who]);
-        assert_eq!(now(&conflict), own);
-        assert_eq!(saves(&d.stores[who])[0].2, own);
+        assert_eq!((now(&conflict), review.edited), (own, false));
+        assert_eq!(review.saves, [], "{}", ORIGINS[who]);
     }
 }
 
@@ -182,24 +168,19 @@ fn only_the_last_save_of_each_computer_is_offered() {
         95,
     );
     let d = asked(d);
-    // A's last save waits behind the question on the third computer, whose
-    // History has only the one before it.
+    // A's last save waits behind the question on the third computer, so what
+    // its History has is not A's last.
     let id = question(&d.stores[C]).0.conflict_id;
     let waiting = crate::waiting_versions(&d.stores[C], "ws", &[&id]).expect("what waits");
     assert_eq!(waiting[&id].origin_id, ORIGINS[A]);
-    for (who, from_a) in [
-        (A, SUITCASE),
-        (B, SUITCASE),
-        (C, "# Packing\n\n- Passport\n- Suit\n"),
-    ] {
+    assert_eq!(saves(&d.stores[C]), []);
+    for who in [A, B] {
         let mut texts: Vec<_> = saves(&d.stores[who])
             .into_iter()
             .map(|save| save.2)
             .collect();
         texts.sort();
-        let mut offered = [from_a, SMALL_BAG];
-        offered.sort_unstable();
-        assert_eq!(texts, offered, "{}", ORIGINS[who]);
+        assert_eq!(texts, [SUITCASE, SMALL_BAG], "{}", ORIGINS[who]);
     }
 }
 
@@ -256,11 +237,7 @@ fn a_file_edited_since_is_named_so_and_can_still_be_answered() {
         let shown = question(&d.stores[A]).1.id;
         d.writes(A, "order", CHOSEN, "a-later", 1_000);
         let (conflict, review) = question(&d.stores[A]);
-        assert_eq!(
-            (review.file, now(&conflict)),
-            (ConflictFile::Edited, CHOSEN),
-            "{kind:?}"
-        );
+        assert_eq!((review.edited, now(&conflict)), (true, CHOSEN), "{kind:?}");
         let mut texts: Vec<_> = saves(&d.stores[A]).into_iter().map(|save| save.2).collect();
         texts.sort();
         assert_eq!(
@@ -312,28 +289,7 @@ fn a_start_this_computer_knows_by_another_id_still_shows_its_own_save() {
         })
         .expect("name the start as the other computer does");
     assert_eq!(saves(&d.stores[A]), offered);
-    assert_eq!(question(&d.stores[A]).1.file, ConflictFile::Joined);
-}
-
-#[test]
-fn a_save_that_cannot_be_found_is_not_offered() {
-    let mut d = asked(note(PACKING));
-    d.stores[A]
-        .write_with(&NoFaults, |tx| {
-            tx.execute("DELETE FROM replication_log WHERE json_extract(payload_json,'$.momentId')='a-save' AND op_kind='moment.append'", [])
-                .map_err(SyncError::persist)
-        })
-        .expect("forget who saved it");
-    assert_eq!(saves(&d.stores[A]), [(false, 200, SMALL_BAG.to_owned())]);
-    let (_, review) = question(&d.stores[A]);
-    assert_eq!(review.file, ConflictFile::Joined);
-    assert!(!answer(
-        &mut d.stores[A],
-        &review.id,
-        KeepCurrent,
-        Some("a-save"),
-        "answer"
-    ));
+    assert!(!question(&d.stores[A]).1.edited);
 }
 
 #[test]
@@ -362,7 +318,7 @@ fn typing_that_no_computer_saved_is_never_offered_as_a_save() {
     for who in [A, B, C] {
         let (conflict, review) = question(&d.stores[who]);
         assert!(now(&conflict).contains("Typed. "), "{}", ORIGINS[who]);
-        assert_eq!(review.file, ConflictFile::Joined, "{}", ORIGINS[who]);
+        assert!(!review.edited, "{}", ORIGINS[who]);
         let mut texts: Vec<_> = saves(&d.stores[who])
             .into_iter()
             .map(|save| save.2)
@@ -396,7 +352,7 @@ fn a_note_open_when_the_save_arrives_offers_both_once_it_closes() {
         (false, 200, SMALL_BAG.to_owned()),
     ];
     assert_eq!(saves(&d.stores[A]), offered);
-    assert_eq!(question(&d.stores[A]).1.file, ConflictFile::Joined);
+    assert!(!question(&d.stores[A]).1.edited);
 }
 
 #[test]
@@ -422,4 +378,124 @@ fn a_large_save_is_kept_by_name() {
         .read_with(|conn| conn.query_row("SELECT blob_sha256 FROM snapshots", [], |row| row.get(0)))
         .expect("the file");
     assert!(blob(&d.stores[A], &sha) == log("a"));
+}
+
+fn review_of(store: &EngineStore) -> Option<ConflictReview> {
+    store
+        .read_with(|conn| {
+            let id: String = conn
+                .query_row(
+                    "SELECT conflict_id FROM conflicts WHERE status='open'",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(SyncError::corrupt)?;
+            let mut conflict = dohc_engine_domain::load_text_conflict_in_tx(conn, "ws", &id)
+                .map_err(SyncError::corrupt)?
+                .expect("the question");
+            review_conflict_in(conn, &mut conflict)
+        })
+        .expect("read the question")
+}
+
+fn changed(store: &mut EngineStore, sql: &str) {
+    let changed = store.write_with(&NoFaults, |tx| {
+        tx.execute(sql, []).map_err(SyncError::persist)
+    });
+    assert!(
+        matches!(changed, Ok(TxnOutcome::Committed(1..))),
+        "{sql}: {changed:?}"
+    );
+}
+
+/// One doubt about who saved what, and every save is left out.
+#[test]
+fn no_save_is_offered_unless_every_one_is_certain() {
+    let d = asked(note(PACKING));
+    let saved = "WHERE op_kind='moment.append' AND json_extract(payload_json,'$.momentId')=";
+    let mut offered = Vec::new();
+    let log = |set: &str, save: &str| format!("UPDATE replication_log SET {set} {saved}'{save}'");
+    for (doubt, sql) in [
+        (
+            "this store had another identity when it saved",
+            "UPDATE sync_identity SET origin_id='device-a-restored'".to_owned(),
+        ),
+        (
+            "the other save came through a share",
+            log("origin_id='share:guest'", "b-save"),
+        ),
+        (
+            "the other save came from the server",
+            log("origin_id='service-host:live'", "b-save"),
+        ),
+        (
+            "the other save was refused",
+            log("apply_disposition='refused'", "b-save"),
+        ),
+        (
+            "the log does not hold this computer's save",
+            format!("DELETE FROM replication_log {saved}'a-save'"),
+        ),
+        (
+            "the log holds one save under two identities",
+            format!(
+                "INSERT INTO replication_log SELECT workspace_id,'device-x',90,op_kind,\
+                 payload_json,recorded_at_ms,1,apply_disposition FROM replication_log {saved}'a-save'"
+            ),
+        ),
+        (
+            "a save was written while the file had a hidden path",
+            "UPDATE moments SET path='.private/plan.md' WHERE moment_id='a-save'".to_owned(),
+        ),
+    ] {
+        let mut a = d.copy();
+        assert_eq!(saves(&a.stores[A]).len(), 2);
+        changed(&mut a.stores[A], &sql);
+        if !saves(&a.stores[A]).is_empty() {
+            offered.push(doubt);
+        }
+    }
+    assert!(offered.is_empty(), "{offered:#?}");
+}
+
+/// C edits offline while A and B settle a question of their own.
+#[test]
+fn a_settled_save_does_not_come_back_in_a_later_question() {
+    for who in [A, B] {
+        let mut d = note(PACKING);
+        d.writes(A, "order", SUITCASE, "a-save", 100);
+        d.writes(B, "order", SMALL_BAG, "b-save", 200);
+        d.writes(C, "order", CHOSEN, "c-save", 300);
+        for _ in 0..2 {
+            d.sends(A);
+            d.sends(B);
+            d.pulls(A, &NoLiveLeases);
+            d.pulls(B, &NoLiveLeases);
+        }
+        assert_eq!(d.open(), [1, 1, 0], "the first question");
+        resolve_named(&mut d.stores[who], KeepCurrent, "answer", "answer");
+        d.sends(who);
+        d.pulls(A, &NoLiveLeases);
+        d.pulls(B, &NoLiveLeases);
+        assert_eq!(d.open(), [0, 0, 0], "the first question is settled");
+        d.syncs();
+        assert!(d.open().contains(&1), "C's edit asks again");
+        for asked in [A, B, C] {
+            if d.open()[asked] == 1 {
+                let offered = saves(&d.stores[asked]);
+                let settled = |save: &(bool, i64, String)| save.1 == 100 || save.1 == 200;
+                assert!(!offered.iter().any(settled), "{asked}: {offered:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_question_between_two_binaries_has_no_review() {
+    let mut d = devices_with(Kind::Pdf, "", "plaintext", &Ydoc::wire());
+    d.replaces(A, "order", b"%PDF-1.7 mine", "a-save", 100);
+    d.replaces(B, "order", b"%PDF-1.7 theirs", "b-save", 200);
+    d.syncs();
+    assert_eq!(d.open()[A], 1);
+    assert_eq!(review_of(&d.stores[A]), None);
 }

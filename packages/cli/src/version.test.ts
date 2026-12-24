@@ -137,7 +137,7 @@ it("names each computer's save of a joined file, and keeps one from the review i
     baseText: "bag",
     review: {
       id: "review-1",
-      file: "joined",
+      edited: false,
       saves: [
         { id: "save-a", thisComputer: true, savedAtMs: 0, text: "suitcase" },
         { id: "save-b", thisComputer: false, savedAtMs: 60_000, text: "small bag" },
@@ -152,7 +152,7 @@ it("names each computer's save of a joined file, and keeps one from the review i
   expect((await executeCli({ argv: ["version", "conflicts"], request })).stdout).toBe(
     [
       "c1 · sync · notes.md",
-      "  dohc joined changes made apart, so the file is not what either computer saved.",
+      "  dohc joined saves made apart, so the file is not what any computer saved.",
       "  This computer saved it 1970-01-01T00:00:00.000Z · keep it with --save save-a --review review-1",
       "  Another computer saved it 1970-01-01T00:01:00.000Z · keep it with --save save-b --review review-1",
       "",

@@ -16,7 +16,7 @@ import {
 } from "@dohc/workspace-contracts/operation-declaration";
 import type { CapabilityId } from "@dohc/workspace-contracts/capabilities";
 import type { WriteDeclaration } from "@dohc/workspace-contracts/write-declaration";
-import { ConflictReview } from "@dohc/workspace-contracts/conflict-review";
+import { ConflictReview, ConflictSaveId } from "@dohc/workspace-contracts/conflict-review";
 import { HeldChange } from "@dohc/workspace-contracts/held-changes";
 import { LiveNoteRecord } from "@dohc/workspace-contracts/live-note";
 import {
@@ -679,9 +679,7 @@ const versionArchiveArgsSchema = versionSwitchArgsSchema.extend({ restore: z.boo
 const conflictReviewId = ConflictReview.shape.id;
 export const versionResolutionSchema = z.discriminatedUnion("keep", [
   z.object({ keep: z.enum(["current", "incoming"]), review: conflictReviewId.optional() }).strict(),
-  z
-    .object({ keep: z.literal("save"), save: z.string().min(1).max(512), review: conflictReviewId })
-    .strict(),
+  z.object({ keep: z.literal("save"), save: ConflictSaveId, review: conflictReviewId }).strict(),
   z
     .object({
       keep: z.literal("combined"),

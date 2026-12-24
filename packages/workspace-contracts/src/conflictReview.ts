@@ -1,15 +1,20 @@
 import { z } from "zod";
 
-/** What a file that two computers changed apart holds now, and what each saved. */
+export const ConflictSaveId = z.string().min(1).max(512);
+
+/** A question about a text file that two computers changed apart. */
 export const ConflictReview = z.object({
-  /** Names the texts shown. An answer that carries it is refused once they change. */
+  /** Names both sides. An answer that carries it is refused once either changes. */
   id: z.string().min(1).max(200),
-  /** One side, text dohc joined from changes made apart, or an edit made since. */
-  file: z.enum(["side", "joined", "edited"]),
-  /** Each computer's last save, when dohc is certain which computer made it. */
+  /** Whether the file was edited after the question opened. */
+  edited: z.boolean(),
+  /**
+   * Each computer's last save, where the file holds none of them: dohc joined
+   * them, or someone edited it since. Empty unless every one is certain.
+   */
   saves: z.array(
     z.object({
-      id: z.string().min(1).max(512),
+      id: ConflictSaveId,
       thisComputer: z.boolean(),
       savedAtMs: z.number().int(),
       text: z.string(),

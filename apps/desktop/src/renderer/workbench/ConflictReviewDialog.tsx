@@ -138,14 +138,12 @@ type ConflictChoice = Parameters<
   ReturnType<typeof bridge>["resolveWorkspaceVersionConflict"]
 >[0]["resolution"];
 
-/// Says what a file that is neither save holds.
-function reviewSentence({ file, saves }: ConflictReview): string {
-  const history =
-    saves.length < 2 ? "" : ` ${saves.length === 2 ? "Both" : "All"} saves are in History.`;
-  if (file === "edited") return `This file was edited after the question opened.${history}`;
-  return history
-    ? `dohc joined saves made apart, so this file is not what any computer saved.${history}`
-    : "dohc joined changes made apart in this file. It can't tell what each computer saved.";
+/// Says what a file that none of the saves match holds.
+function reviewSentence({ edited, saves }: ConflictReview): string {
+  const history = `${saves.length === 2 ? "Both" : "All"} saves are in History.`;
+  return edited
+    ? `This file was edited after the question opened. ${history}`
+    : `dohc joined saves made apart, so this file is not what any computer saved. ${history}`;
 }
 
 /// The texts to choose from, each with the answer that keeps it.
@@ -171,21 +169,25 @@ function conflictSides(
     resolution: { kind: "keep-incoming" } as ConflictChoice,
   };
   if (!review) return [current, incoming];
-  const saves = review.saves.map((save) => ({
-    key: save.id,
-    heading: `${save.thisComputer ? "This computer" : "Another computer"} · ${formatDayClock(save.savedAtMs)}`,
-    text: save.text,
-    note: "",
-    keep: save.thisComputer ? "Keep this computer's save" : "Keep the other computer's save",
-    resolution: { kind: "keep-save", saveId: save.id } as ConflictChoice,
-  }));
-  const joined = review.file === "joined";
+  const alone = review.saves.filter((save) => !save.thisComputer).length === 1;
+  const saves = review.saves.map((save) => {
+    const savedAt = formatDayClock(save.savedAtMs);
+    const other = alone ? "Keep the other computer's save" : `Keep the save from ${savedAt}`;
+    return {
+      key: save.id,
+      heading: `${save.thisComputer ? "This computer" : "Another computer"} · ${savedAt}`,
+      text: save.text,
+      note: "",
+      keep: save.thisComputer ? "Keep this computer's save" : other,
+      resolution: { kind: "keep-save", saveId: save.id } as ConflictChoice,
+    };
+  });
   return [
-    ...(saves.length > 0 ? saves : [incoming]),
+    ...saves,
     {
       ...current,
-      heading: joined ? "Joined by dohc" : "Edited since",
-      keep: joined ? "Keep the joined text" : "Keep the edited text",
+      heading: review.edited ? "Edited since" : "Joined by dohc",
+      keep: review.edited ? "Keep the edited text" : "Keep the joined text",
     },
   ];
 }
@@ -251,13 +253,17 @@ function ConflictResolver(props: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [combined, setCombined] = useState<string | null>(null);
+  // A combined copy answers the texts it was started from. It answers newer
+  // ones only after a refusal told the person that the file changed.
+  const [draftReviewId, setDraftReviewId] = useState<string>();
+  const toldOfChange = useRef(false);
   // The last change refused for being over the apply cap, in bytes. See the
   // change handler: the combined copy in state is never over the cap, so this
   // is how the attempt is reported.
   const [refusedBytes, setRefusedBytes] = useState<number | null>(null);
   const isBinary = conflict.contentKind === "binary";
   const labels = conflictSideLabels(conflict.origin, props.names);
-  const review = conflict.review && conflict.review.file !== "side" ? conflict.review : null;
+  const review = conflict.review?.saves.length ? conflict.review : null;
   const sides = conflictSides(conflict, labels, review);
   const { currentMissing, incomingMissing } = labels;
   const currentName = review ? "this file" : labels.currentName;
@@ -293,10 +299,17 @@ function ConflictResolver(props: {
   // at its last good content and names the size the user tried. Opening the
   // box is the one place that clears the last refusal; the warning only
   // renders inside the box, so a clear on Cancel would be dead code.
-  const startCombine = useCallback((seed: string) => {
+  const reviewId = conflict.review?.id;
+  const startCombine = useCallback((seed: string, answers: string | undefined) => {
     setRefusedBytes(null);
     setCombined(seed);
+    setDraftReviewId(answers);
   }, []);
+  useEffect(() => {
+    if (!toldOfChange.current || draftReviewId === reviewId) return;
+    toldOfChange.current = false;
+    setDraftReviewId(reviewId);
+  });
 
   const onCombinedChange = useCallback((next: string) => {
     const change = applyCombinedChange(next);
@@ -310,6 +323,7 @@ function ConflictResolver(props: {
 
   const resolve = useCallback(
     async (resolution: ConflictChoice) => {
+      const answers = resolution.kind === "keep-combined" ? draftReviewId : reviewId;
       const token = liveToken.next();
       setBusy(true);
       setError(null);
@@ -326,7 +340,7 @@ function ConflictResolver(props: {
           workspaceId,
           conflictId: conflict.conflictId,
           resolution,
-          ...(conflict.review ? { reviewId: conflict.review.id } : {}),
+          ...(answers === undefined ? {} : { reviewId: answers }),
           ...(props.pair ? { pair: props.pair } : {}),
         });
         props.onWorkspaceStateChanged();
@@ -346,9 +360,10 @@ function ConflictResolver(props: {
               ? new SyncedDeletionStaleError(conflict.path, { cause: caught })
               : caught;
         const stale = isConflictStaleTarget(error);
+        toldOfChange.current = stale;
         if (stale) props.onStale?.();
         setError(
-          stale && conflict.review
+          stale && answers !== undefined
             ? "This file changed before your choice was applied, so nothing was replaced. Read it again, then choose."
             : (readError(error).title ??
                 ipcErrorMessage(error, "dohc could not apply that choice.")),
@@ -366,7 +381,8 @@ function ConflictResolver(props: {
       conflict.contentKind,
       conflict.currentText,
       conflict.incomingText,
-      conflict.review,
+      reviewId,
+      draftReviewId,
       props.beginLineageOperation,
       props.onError,
       props.onResolved,
@@ -467,7 +483,7 @@ function ConflictResolver(props: {
               type="button"
               data-testid="version-conflict-combine"
               disabled={busy}
-              onClick={() => startCombine(combineSeed.text)}
+              onClick={() => startCombine(combineSeed.text, reviewId)}
               className="mt-2 h-7 cursor-pointer rounded-md px-2 text-[12px] text-subtle hover:bg-hover hover:text-ink disabled:cursor-wait disabled:opacity-50"
             >
               Combine by hand…

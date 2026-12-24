@@ -844,7 +844,7 @@ const ConflictWaitingVersionSchema = mutableStruct({
 
 const ConflictReviewSchema = mutableStruct({
   id: Schema.NonEmptyString,
-  file: Schema.Literals(["side", "joined", "edited"]),
+  edited: Schema.Boolean,
   saves: Schema.mutable(
     Schema.Array(
       mutableStruct({
@@ -852,7 +852,6 @@ const ConflictReviewSchema = mutableStruct({
         thisComputer: Schema.Boolean,
         savedAtMs: Schema.Int,
         blobSha256: Schema.String,
-        byteLength: Schema.Int,
         /** Read by its hash where a listing reads bodies. The engine sends none. */
         text: Schema.String.pipe(Schema.withDecodingDefaultKey(Effect.succeed(""))),
       }),

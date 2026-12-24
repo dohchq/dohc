@@ -187,6 +187,7 @@ fn lane_conflict_resolution_after_unsynced_settle_uses_the_exported_preimage() {
     VersionedTextStore::new(&mut source)
         .resolve_text_conflict_with(
             &input,
+            None,
             &NoFaults,
             |tx, conflict, _| {
                 Ok(

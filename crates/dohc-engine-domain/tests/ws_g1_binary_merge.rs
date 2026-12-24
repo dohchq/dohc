@@ -204,6 +204,7 @@ fn differing_bytes_open_a_conflict_resolvable_by_side() {
     let kept = VersionedTextStore::new(&mut store)
         .resolve_text_conflict_with(
             &resolve("conflict-1", ResolveConflictKind::KeepCurrent, "keep"),
+            None,
             &NO_FAULTS,
             |_, _, _| Ok(()),
             |_, _, ()| Ok(()),
@@ -250,6 +251,7 @@ fn differing_bytes_open_a_conflict_resolvable_by_side() {
     let applied = VersionedTextStore::new(&mut store)
         .resolve_text_conflict_with(
             &resolve("conflict-2", ResolveConflictKind::ApplyIncoming, "apply"),
+            None,
             &NO_FAULTS,
             |_, _, _| Ok(()),
             |_, _, ()| Ok(()),

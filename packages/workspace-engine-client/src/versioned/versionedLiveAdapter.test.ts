@@ -559,6 +559,52 @@ describe("VersionedLiveAdapter", () => {
     ).toHaveLength(1);
   });
 
+  it("reads only the saves a conflict's sides do not hold already", async () => {
+    const [mine, other] = ["suitcase", "small bag"].map((text) => ({
+      text,
+      sha: createHash("sha256").update(text, "utf8").digest("hex"),
+    }));
+    const save = (
+      id: string,
+      thisComputer: boolean,
+      { text, sha }: { text: string; sha: string },
+    ) => ({
+      ...{ id, thisComputer, savedAtMs: 1, blobSha256: sha },
+    });
+    const joined = {
+      ...conflict,
+      incoming: {
+        ...conflictState,
+        snapshot: { ...snapshot, text: other!.text, blobSha256: other!.sha },
+      },
+      review: {
+        id: "review",
+        edited: false,
+        saves: [save("a", true, mine!), save("b", false, other!)],
+      },
+    };
+    const read: unknown[] = [];
+    const client: MinimalDaemonClient = {
+      close: () => undefined,
+      async sendRequest(request): Promise<Response> {
+        if (request.method === WORKSPACE_METHOD.conflictsList)
+          return { id: request.id, result: { conflicts: [joined], nextAfterConflictId: null } };
+        read.push((request.params as { sha256?: string }).sha256);
+        return {
+          id: request.id,
+          result: { bytesBase64: Buffer.from(mine!.text, "utf8").toString("base64") },
+        };
+      },
+    };
+    const adapter = new VersionedLiveAdapter(client, WORKSPACE, { workspaceId: WORKSPACE });
+    const listed = await adapter.listTextConflicts({ workspaceId: WORKSPACE });
+    expect(listed.conflicts[0]!.review?.saves.map(({ text }) => text)).toEqual([
+      "suitcase",
+      "small bag",
+    ]);
+    expect(read).toEqual([mine!.sha]);
+  });
+
   it("cuts a hydrated conflict page to its byte budget before fetching bodies", async () => {
     const body = "rebuilt";
     const bodySha = createHash("sha256").update(body, "utf8").digest("hex");

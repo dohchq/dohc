@@ -57,13 +57,21 @@ import type { CliServerOptions, CliServerHandle } from "./cliServer";
 import { versionFilesWords } from "./versionFilesWords";
 import type { AgentRunSlot } from "../agents/activeAgentRun";
 import type { JoinedSharedChannel, RegistryEntry } from "../workspaces/registryStore";
-import type { WorkspaceEngineCapture } from "../workspaces/workspaceEngineCapture";
+import {
+  createWorkspaceEngineCapture,
+  type WorkspaceEngineCapture,
+} from "../workspaces/workspaceEngineCapture";
 import type { DesktopLinkedChatStore } from "../workspaces/liveLinkedChatStore";
 import { createChatWrites } from "../workspaces/chatWrites";
 import type { AuthoredPathChanges } from "../workspaces/workspaceEngineCapture";
 import { readWorkspaceEnginePolicy } from "../workspaces/workspaceEnginePolicyFile";
 import { createWorkspaceAuthorityOwner } from "../workspaces/workspaceAuthorityOwner";
 import { realpathSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+import { openLiveDaemonWorkspace } from "../../e2e/helpers/daemonSeed";
+import { requireEngineBinaryOrSkip } from "../testing/engineBinary";
+import { waitForPathMoments } from "../workspaces/waitForPathMoments";
 import { readDeleteRecovery, waitForRecovery } from "../workspaces/workspaceDeleteRecovery";
 import { openedLocalState } from "../testing/preparedLocalState";
 import type { ShareViewWriteScope } from "../workspaces/shareWriteGate";
@@ -1776,3 +1784,73 @@ it("tells the CLI and an agent which file stopped a version change", async () =>
   open.versionMade = true;
   expect(await create()).toBe(versionFilesWords(open.outcome, "created", "Ideas", "Draft"));
 });
+
+it.skipIf(requireEngineBinaryOrSkip().missing)(
+  "never tells an agent a save written while its file had a hidden path",
+  async () => {
+    const rootPath = realpathSync(await createTestScratch("dohc-cli-hidden-save-"));
+    const daemon = await openLiveDaemonWorkspace({ workspaceId: "workspace", rootPath });
+    const capture = createWorkspaceEngineCapture({
+      ...daemon.workspace,
+      rustEngineSessions: daemon.sessions,
+    });
+    try {
+      await mkdir(join(rootPath, ".dohc"), { recursive: true });
+      await writeFile(
+        join(rootPath, ".dohc/files.toml"),
+        '[[rule]]\npath = "private/**"\ntracked = false\n',
+      );
+      // The question opened over the second text, and the file changed since.
+      for (const [index, text] of ["Bag\n", "Suitcase\n", "One bag each\n"].entries()) {
+        await writeFile(join(rootPath, "plan.txt"), text);
+        capture.observeFileEvents([{ path: "plan.txt", operation: "update" }]);
+        await waitForPathMoments(capture, "plan.txt", index + 1);
+      }
+      const db = new DatabaseSync(join(rootPath, ".dohc/engine/engine.db"));
+      const side = (name: string, id: string) =>
+        `${name}_exists,${name}_path,${name}_object_id,${name}_blob_sha256,${name}_updated_at_ms,${name}_latest_moment_id,${name}_metadata_origin`.concat(
+          `|1,'plan.txt',(SELECT object_id FROM moments WHERE moment_id=${id}),(SELECT after_blob_sha256 FROM moments WHERE moment_id=${id}),(SELECT recorded_at_ms FROM moments WHERE moment_id=${id}),${id},'capture'`,
+        );
+      const [base, mine] = db
+        .prepare("SELECT moment_id AS id FROM moments WHERE path='plan.txt' ORDER BY moment_order")
+        .all()
+        .map(({ id }) => `'${String(id)}'`);
+      const sides = [side("base", base!), side("current", mine!), side("incoming", "'theirs'")];
+      const theirs = createHash("sha256").update("Small bag\n").digest("hex");
+      db.exec(`
+        BEGIN;
+        INSERT INTO blobs VALUES ('${theirs}',10,'Small bag\n');
+        CREATE TEMP TABLE theirs AS SELECT * FROM moments WHERE moment_id=${mine};
+        UPDATE theirs SET moment_id='theirs',after_blob_sha256='${theirs}',
+          moment_order=(SELECT MAX(moment_order)+1 FROM moments);
+        INSERT INTO moments SELECT * FROM theirs;
+        INSERT INTO sync_identity(workspace_id,origin_id,replication_epoch,stream_identity,created_at_ms)
+          VALUES ('workspace','me','epoch','stream',1);
+        INSERT INTO replication_log SELECT workspace_id,
+          CASE moment_id WHEN 'theirs' THEN 'other' ELSE 'me' END,moment_order,'moment.append',
+          json_object('momentId',moment_id,'versionId',version_id,'objectId',object_id),1,
+          moment_id='theirs','applied' FROM moments WHERE moment_id IN ('theirs',${mine});
+        INSERT INTO conflicts(workspace_id,conflict_id,path,target_version_id,source_version_id,
+          created_at_ms,updated_at_ms,status,chosen_from,metadata_origin,
+          ${sides.map((columns) => columns.split("|")[0]).join(",")})
+          VALUES ('workspace','c1','plan.txt','main','main',1,1,'open','current','sync',
+          ${sides.map((columns) => columns.split("|")[1]).join(",")});
+        COMMIT;`);
+      const f = fixture(rootPath);
+      f.capture.listOpenConflictsPage.mockImplementation((after, pair) =>
+        capture.listOpenConflictsPage(after, pair),
+      );
+      const { versions } = await f.create().openCliWorkspace(f.workspace);
+      const told = async () => JSON.stringify(await versions!.conflicts());
+      expect(await told()).toContain("Suitcase");
+      db.exec(`UPDATE moments SET path='private/plan.txt' WHERE moment_id=${mine}`);
+      db.close();
+      expect(await told()).toContain("One bag each");
+      expect(await told()).not.toContain("Suitcase");
+    } finally {
+      await capture.stop();
+      await daemon.close();
+    }
+  },
+  90_000,
+);

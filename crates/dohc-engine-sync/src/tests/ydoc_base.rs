@@ -738,6 +738,7 @@ fn resolve_seed_conflict_with_faults(
     };
     let result = VersionedTextStore::new(engine).resolve_text_conflict_with(
         &input,
+        None,
         faults,
         |tx, conflict, _| {
             crate::prepare_local_conflict_resolve_v1_in_tx(tx, &input, conflict).map_err(map_error)

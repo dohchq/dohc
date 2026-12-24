@@ -18,6 +18,7 @@ use dohc_engine_storage::{
     enqueue_job, has_binary_blob, is_large_file, put_binary_blob_verified, track_large_file,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use std::borrow::Cow;
 
 /// SQL row bound for one conflict-list request: sixteen response candidates
 /// plus one lookahead row used to decide whether a continuation exists.
@@ -420,8 +421,17 @@ pub struct WriteBinaryFile {
 pub enum ResolveConflictKind {
     ApplyIncoming,
     KeepCurrent,
-    ApplyMerged { text: String },
+    ApplyMerged {
+        text: String,
+    },
+    /// One computer's save, by its History id. Only a review can apply it.
+    ApplySave(String),
 }
+
+/// Checks an answer against the review it was given to, in the transaction that
+/// resolves it, and says what it applies as.
+pub type ReviewedAnswer<'a> = dyn Fn(&Transaction<'_>, &mut TextConflict, &str) -> Result<ResolveConflictKind, DomainError>
+    + 'a;
 
 #[derive(Debug, Clone)]
 pub struct ResolveTextConflict {
@@ -747,10 +757,12 @@ impl VersionedTextStore<'_> {
     }
 
     /// Resolve a conflict with caller-supplied same-transaction checks and
-    /// side effects.
+    /// side effects. `review` is the id of the review the answer was given to,
+    /// and what checks it. `before` gets the answer as it is applied.
     pub fn resolve_text_conflict_with<T, B, A>(
         &mut self,
         input: &ResolveTextConflict,
+        review: Option<(&str, &ReviewedAnswer<'_>)>,
         faults: &dyn FaultInjector,
         before: B,
         after: A,
@@ -759,7 +771,7 @@ impl VersionedTextStore<'_> {
         B: FnOnce(
             &Transaction<'_>,
             &mut TextConflict,
-            &ConflictFileState,
+            &ResolveTextConflict,
         ) -> Result<T, DomainError>,
         A: FnOnce(&Transaction<'_>, &ResolveTextConflictResult, T) -> Result<(), DomainError>,
     {
@@ -776,12 +788,13 @@ impl VersionedTextStore<'_> {
             ResolveConflictKind::KeepCurrent => ("keep-current", ""),
             ResolveConflictKind::ApplyIncoming => ("apply-incoming", ""),
             ResolveConflictKind::ApplyMerged { text } => ("apply-merged", text.as_str()),
+            ResolveConflictKind::ApplySave(save) => ("apply-save", save.as_str()),
         };
         let (summary_kind, summary) = hash_optional_text_fields(input.metadata_summary.as_deref());
         let (correlation_kind, correlation_id) =
             hash_optional_text_fields(input.metadata_correlation_id.as_deref());
         let (author_kind, author_json) = hash_author_fields(input.author_json.as_deref());
-        let payload_hash = hash_fields(&[
+        let mut sent = vec![
             input.workspace_id.as_bytes(),
             input.conflict_id.as_bytes(),
             resolution_kind.as_bytes(),
@@ -796,7 +809,9 @@ impl VersionedTextStore<'_> {
             correlation_id,
             author_kind,
             author_json,
-        ]);
+        ];
+        sent.extend(review.map(|(id, _)| id.as_bytes()));
+        let payload_hash = hash_fields(&sent);
         let outcome = self.store.write_with(faults, |tx| {
             if let Some(request_id) = &input.request_id
                 && let Some(recorded) = lookup_request(tx, request_id)?
@@ -830,7 +845,12 @@ impl VersionedTextStore<'_> {
                     reason: "version-archived",
                 });
             }
-            // Before any write. The caller's answer carries this conflict, one
+            let mut input = Cow::Borrowed(input);
+            if let Some((id, checked)) = review {
+                input.to_mut().resolution = checked(tx, &mut conflict, id)?;
+            }
+            let input = &*input;
+            // The caller's answer carries this conflict, one
             // control frame has to hold that answer, and withholding removes
             // only bodies — so a conflict whose remaining strings cannot fit
             // beside the rest of the answer can only be refused here. Refusing
@@ -905,7 +925,7 @@ impl VersionedTextStore<'_> {
                     Some(&conflict),
                 )?;
             }
-            let prepared = before(tx, &mut conflict, &live)?;
+            let prepared = before(tx, &mut conflict, input)?;
 
             let mut write = None;
             let mut deletion = None;
@@ -1093,6 +1113,7 @@ impl VersionedTextStore<'_> {
                     write = Some(result);
                     (ConflictChoice::Merged, ConflictResolution::AppliedMerged)
                 }
+                ResolveConflictKind::ApplySave(_) => return Err(DomainError::ConflictStaleTarget),
             };
 
             // What the target holds at the conflict's path now; `None` when
@@ -2501,6 +2522,7 @@ mod tests {
         VersionedTextStore::new(&mut store)
             .resolve_text_conflict_with(
                 &input,
+                None,
                 &NoFaults,
                 |_, _, _| Ok(()),
                 |_, _, ()| {
@@ -2542,6 +2564,7 @@ mod tests {
         let replay = VersionedTextStore::new(&mut store)
             .resolve_text_conflict_with(
                 &input,
+                None,
                 &NoFaults,
                 |_, _, _| Ok(()),
                 |_, _, ()| {
@@ -2563,6 +2586,7 @@ mod tests {
         VersionedTextStore::new(&mut store)
             .resolve_text_conflict_with(
                 &later_clock,
+                None,
                 &NoFaults,
                 |_, _, _| Ok(()),
                 |_, _, ()| {
@@ -2607,6 +2631,7 @@ mod tests {
             let error = VersionedTextStore::new(&mut store)
                 .resolve_text_conflict_with(
                     &changed,
+                    None,
                     &NoFaults,
                     |_, _, _| Ok(()),
                     |_, _, ()| {
@@ -2625,6 +2650,7 @@ mod tests {
         let error = VersionedTextStore::new(&mut store)
             .resolve_text_conflict_with(
                 &input,
+                None,
                 &NoFaults,
                 |_, _, _| Ok(()),
                 |_, _, ()| {

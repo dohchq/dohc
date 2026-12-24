@@ -114,6 +114,7 @@ fn resolve(store: &mut EngineStore, resolution: ResolveConflictKind) -> Result<(
     VersionedTextStore::new(store)
         .resolve_text_conflict_with(
             &choice(resolution),
+            None,
             &NoFaults,
             |_, _, _| Ok(()),
             |_, _, _| Ok(()),

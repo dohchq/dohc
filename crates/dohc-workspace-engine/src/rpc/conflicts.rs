@@ -39,7 +39,6 @@ use dohc_engine_runtime::ApplyDisposition;
 use dohc_engine_runtime::ApplyOutcome;
 use dohc_engine_runtime::ConflictApplyResult;
 use dohc_engine_runtime::NoFaults;
-use dohc_engine_sync::ConflictFile;
 use dohc_engine_sync::ConflictReview;
 use dohc_engine_sync::ReplicationEnvelope;
 use serde::Deserialize;
@@ -471,17 +470,12 @@ fn listed_conflict_json(
     row["review"] = review.as_ref().map_or(Value::Null, |review| {
         json!({
             "id": review.id,
-            "file": match review.file {
-                ConflictFile::Side => "side",
-                ConflictFile::Joined => "joined",
-                ConflictFile::Edited => "edited",
-            },
+            "edited": review.edited,
             "saves": review.saves.iter().map(|save| json!({
                 "id": save.moment_id,
                 "thisComputer": save.this_computer,
                 "savedAtMs": save.saved_at_ms,
                 "blobSha256": save.blob_sha256,
-                "byteLength": save.byte_length,
             })).collect::<Vec<_>>(),
         })
     });
@@ -837,10 +831,7 @@ impl EngineService {
             .saturating_sub(RESOLVE_ANSWER_STRUCTURAL_BYTES);
         let resolution = match local.resolution.as_str() {
             "keep-current" => ResolveConflictKind::KeepCurrent,
-            // The review names the save, and its text replaces this.
-            "apply-save" if local.review_id.is_some() && local.save_id.is_some() => {
-                ResolveConflictKind::KeepCurrent
-            }
+            "apply-save" => ResolveConflictKind::ApplySave(local.save_id.unwrap_or_default()),
             "apply-incoming" => ResolveConflictKind::ApplyIncoming,
             "apply-merged" => {
                 let text = local.merged_text.ok_or_else(|| {
@@ -887,7 +878,7 @@ impl EngineService {
                     request_id,
                     conflict_answer_budget_bytes,
                 },
-                local.review_id.map(|review| (review, local.save_id)),
+                local.review_id,
                 scoped_leases,
                 open.root.clone(),
                 Arc::new(self.self_writes.scoped(&open.root)),

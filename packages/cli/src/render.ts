@@ -45,11 +45,11 @@ function conflictLines(
             "  A newer version from another computer is waiting. It comes in after you resolve this conflict.",
           ]
         : []),
-      ...(conflict.review && conflict.review.file !== "side"
+      ...(conflict.review?.saves.length
         ? [
-            conflict.review.file === "joined"
-              ? "  dohc joined changes made apart, so the file is not what either computer saved."
-              : "  The file was edited after this conflict opened.",
+            conflict.review.edited
+              ? "  The file was edited after this conflict opened."
+              : "  dohc joined saves made apart, so the file is not what any computer saved.",
           ]
         : []),
       ...(conflict.review?.saves ?? []).map(

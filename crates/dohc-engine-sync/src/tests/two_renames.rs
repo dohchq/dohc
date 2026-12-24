@@ -256,7 +256,14 @@ impl Devices {
         });
     }
 
-    fn replaces(&mut self, who: usize, name: &str, bytes: &[u8], moment: &str, now_ms: i64) {
+    pub(super) fn replaces(
+        &mut self,
+        who: usize,
+        name: &str,
+        bytes: &[u8],
+        moment: &str,
+        now_ms: i64,
+    ) {
         let binary_sha256 = self.stores[who].put_binary_blob(bytes).expect("the PDF");
         let input = WriteBinaryFile {
             workspace_id: "ws".into(),

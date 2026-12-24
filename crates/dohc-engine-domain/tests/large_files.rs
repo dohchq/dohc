@@ -178,6 +178,7 @@ fn apply_incoming(store: &mut EngineStore) -> Result<(), DomainError> {
                 request_id: None,
                 conflict_answer_budget_bytes: usize::MAX,
             },
+            None,
             &NoFaults,
             |_, _, _| Ok(()),
             |_, _, ()| Ok(()),

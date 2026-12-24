@@ -4358,7 +4358,7 @@ fn planned_choice(resolution: &ResolveConflictKind) -> ResolveChoiceV1 {
     match resolution {
         ResolveConflictKind::KeepCurrent => ResolveChoiceV1::Current,
         ResolveConflictKind::ApplyIncoming => ResolveChoiceV1::Incoming,
-        ResolveConflictKind::ApplyMerged { .. } => ResolveChoiceV1::Merged,
+        _ => ResolveChoiceV1::Merged,
     }
 }
 
@@ -4366,7 +4366,7 @@ fn planned_resolution(resolution: &ResolveConflictKind) -> ResolutionV1 {
     match resolution {
         ResolveConflictKind::KeepCurrent => ResolutionV1::KeptCurrent,
         ResolveConflictKind::ApplyIncoming => ResolutionV1::AppliedIncoming,
-        ResolveConflictKind::ApplyMerged { .. } => ResolutionV1::AppliedMerged,
+        _ => ResolutionV1::AppliedMerged,
     }
 }
 
@@ -4521,6 +4521,7 @@ fn planned_result(
                 Ok((side.path.clone(), HeadV1::Absent { path_ref: 0 }, None))
             }
         }
+        ResolveConflictKind::ApplySave(_) => Err(corrupt_local("a save has no text here")),
         ResolveConflictKind::ApplyMerged { text } => {
             let object_id = current
                 .present()
@@ -5473,6 +5474,7 @@ mod tests {
         let built = RefCell::new(None);
         let result = VersionedTextStore::new(store).resolve_text_conflict_with(
             &input,
+            None,
             &NoFaults,
             |tx, conflict, _| {
                 let prepared =
@@ -6017,6 +6019,7 @@ mod tests {
         let found = RefCell::new(None);
         let looked = VersionedTextStore::new(store).resolve_text_conflict_with(
             &input,
+            None,
             &NoFaults,
             |tx, conflict, _| {
                 let reviewed = reviewed_successor(tx, &input, conflict);
@@ -6582,6 +6585,7 @@ mod tests {
         VersionedTextStore::new(store)
             .resolve_text_conflict_with(
                 &input,
+                None,
                 &NoFaults,
                 |tx, conflict, _| {
                     let prepared = prepare_local_conflict_resolve_v1_in_tx(tx, &input, conflict);
@@ -6774,6 +6778,7 @@ mod tests {
         VersionedTextStore::new(&mut store)
             .resolve_text_conflict_with(
                 &input,
+                None,
                 &NoFaults,
                 |tx, conflict, _| {
                     prepare_local_conflict_resolve_v1_in_tx(tx, &input, conflict)

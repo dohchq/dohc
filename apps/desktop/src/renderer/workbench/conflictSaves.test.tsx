@@ -28,7 +28,7 @@ function joined(
     waitingVersion: null,
     review: {
       id: "review-1",
-      file: "joined",
+      edited: false,
       saves: [
         { id: "save-a", thisComputer: true, savedAtMs: MINE, text: "Ana's big suitcase\n" },
         { id: "save-b", thisComputer: false, savedAtMs: THEIRS, text: "Laptop's small bag\n" },
@@ -130,27 +130,15 @@ it.each([
 });
 
 it("does not call a file someone edited since joined", async () => {
-  await open(joined({ file: "edited" }, "One bag each\n"));
+  await open(joined({ edited: true }, "One bag each\n"));
   expect(choices().at(-1)).toEqual(["Edited since", "One bag each\n", "Keep the edited text"]);
   expect(screen.getByTestId("version-conflict-review").textContent).toBe(
     "This file was edited after the question opened. Both saves are in History.",
   );
 });
 
-it("shows only the save it is certain of, and does not promise both", async () => {
-  const saves = joined().review!.saves.slice(1);
-  await open(joined({ saves }));
-  expect(choices().map(([name]) => name)).toEqual([
-    `Another computer · ${formatDayClock(THEIRS)}`,
-    "Joined by dohc",
-  ]);
-  expect(screen.getByTestId("version-conflict-review").textContent).toBe(
-    "dohc joined changes made apart in this file. It can't tell what each computer saved.",
-  );
-});
-
-it("keeps today's two sides when the file is one of the saves", async () => {
-  await open(joined({ file: "side" }, "Ana's big suitcase\n"));
+it("shows today's two sides when no save is offered", async () => {
+  await open(joined({ saves: [] }));
   expect(choices().map(([name]) => name)).toEqual(["On this machine", "On your other machine"]);
   expect(screen.queryByTestId("version-conflict-review")).toBeNull();
 });
@@ -160,7 +148,7 @@ it("replaces nothing from texts that changed since, and shows the new ones", asy
   bridgeMock.resolveWorkspaceVersionConflict.mockRejectedValue(
     new Error("DaemonRefusalError: conflict-stale-target"),
   );
-  lists(joined({ id: "review-2", file: "edited" }, "One bag each\n"));
+  lists(joined({ id: "review-2", edited: true }, "One bag each\n"));
   fireEvent.click(screen.getByRole("button", { name: "Keep the joined text" }));
   expect((await screen.findByTestId("version-conflict-error")).textContent).toBe(
     "This file changed before your choice was applied, so nothing was replaced. Read it again, then choose.",
@@ -171,4 +159,71 @@ it("replaces nothing from texts that changed since, and shows the new ones", asy
       expect.objectContaining({ reviewId: "review-2" }),
     ),
   );
+});
+
+it("tells two saves from other computers apart by the button alone", async () => {
+  const [mine, other] = joined().review!.saves;
+  await open(joined({ saves: [{ ...mine!, thisComputer: false }, other!] }));
+  expect(choices().map(([, , button]) => button)).toEqual([
+    `Keep the save from ${formatDayClock(MINE)}`,
+    `Keep the save from ${formatDayClock(THEIRS)}`,
+    "Keep the joined text",
+  ]);
+});
+
+/** Opens a combined draft from the first texts, then the file changes. */
+async function draftsWhileTheFileChanges() {
+  let tell!: (event: object) => void;
+  bridgeMock.onWorkspaceActivity.mockImplementation((listener: typeof tell) => {
+    tell = listener;
+    return () => {};
+  });
+  await open(joined());
+  fireEvent.click(screen.getByTestId("version-conflict-combine"));
+  fireEvent.change(screen.getByTestId("version-conflict-combined-input"), {
+    target: { value: "One case each\n" },
+  });
+  const changes = async (id: string, text: string) => {
+    lists(joined({ id, edited: true }, text));
+    tell({ workspaceId: "ws-1", paths: ["Packing.md"], pathSetChanged: false });
+    await screen.findByText(text.trim());
+  };
+  await changes("review-2", "One bag each\n");
+  return changes;
+}
+
+const applies = async (reviewId: string) => {
+  const calls = bridgeMock.resolveWorkspaceVersionConflict.mock.calls.length;
+  await waitFor(() =>
+    expect(
+      (screen.getByTestId("version-conflict-apply-combined") as HTMLButtonElement).disabled,
+    ).toBe(false),
+  );
+  fireEvent.click(screen.getByTestId("version-conflict-apply-combined"));
+  await waitFor(() =>
+    expect(bridgeMock.resolveWorkspaceVersionConflict).toHaveBeenCalledTimes(calls + 1),
+  );
+  expect(bridgeMock.resolveWorkspaceVersionConflict).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      reviewId,
+      resolution: { kind: "keep-combined", text: "One case each\n" },
+    }),
+  );
+};
+
+it("sends a combined draft as an answer to the texts it was started from", async () => {
+  await draftsWhileTheFileChanges();
+  await applies("review-1");
+});
+
+it("lets a refused draft answer the new texts only once it said they changed", async () => {
+  const changes = await draftsWhileTheFileChanges();
+  bridgeMock.resolveWorkspaceVersionConflict.mockRejectedValue(
+    new Error("DaemonRefusalError: conflict-stale-target"),
+  );
+  await applies("review-1");
+  await screen.findByTestId("version-conflict-error");
+  // Refused once more here, and a further change nobody has been told about.
+  await changes("review-3", "One box each\n");
+  await applies("review-2");
 });

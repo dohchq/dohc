@@ -6,7 +6,7 @@ use dohc_engine_protocol::{
     transport::{EngineTransport, InProcessTransport, RequestContext},
     wire::WorkspaceHandle,
 };
-use dohc_engine_testkit::ScratchDir;
+use dohc_engine_testkit::{ScratchDir, engine_db_path};
 use dohc_workspace_engine::EngineService;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -512,4 +512,196 @@ async fn resolve_refuses_a_stale_target_without_clobbering_the_newer_head() {
     assert_eq!(conflicts.result["conflicts"].as_array().unwrap().len(), 1);
     assert_eq!(conflicts.result["conflicts"][0]["id"], "conflict-000");
     assert_eq!(conflicts.result["conflicts"][0]["status"], "open");
+}
+
+/// A question about a note whose file holds two joined saves, as sync leaves
+/// it, and everything the wire says about it.
+struct Asked {
+    scratch: ScratchDir,
+    transport: InProcessTransport<EngineService>,
+    handle: WorkspaceHandle,
+    next: std::cell::Cell<u64>,
+}
+
+const JOINED: &str = "- Suitcase, small bag\n";
+
+impl Asked {
+    async fn new(name: &str) -> Asked {
+        let (scratch, transport, handle, workspace_id) = fixture(name).await;
+        let next = std::cell::Cell::new(100);
+        let asked = Asked {
+            scratch,
+            transport,
+            handle,
+            next,
+        };
+        let mut snapshots = Vec::new();
+        for (moment, text) in [
+            ("base", "- Bag\n"),
+            ("mine", "- Suitcase\n"),
+            ("moment-ydoc-apply-joined", JOINED),
+        ] {
+            snapshots.push(asked.writes(moment, text).await["snapshot"].clone());
+        }
+        let theirs = "- Small bag\n";
+        let sha = dohc_engine_storage::hex_sha256(theirs.as_bytes());
+        asked.sql(&format!(
+            "INSERT INTO blobs VALUES ('{sha}',{},'{theirs}');
+             INSERT INTO sync_identity(workspace_id,origin_id,replication_epoch,stream_identity,created_at_ms)
+               VALUES ('{workspace_id}','me','epoch','stream',1)
+               ON CONFLICT(workspace_id) DO UPDATE SET origin_id='me';
+             CREATE TEMP TABLE theirs AS SELECT * FROM moments WHERE moment_id='mine';
+             UPDATE theirs SET moment_id='theirs',after_blob_sha256='{sha}',
+               moment_order=(SELECT MAX(moment_order)+1 FROM moments);
+             INSERT INTO moments SELECT * FROM theirs;
+             DELETE FROM replication_log;
+             INSERT INTO replication_log SELECT workspace_id,
+               CASE moment_id WHEN 'mine' THEN 'me' ELSE 'other' END,moment_order,'moment.append',
+               json_object('momentId',moment_id,'versionId',version_id,'objectId',object_id),1,
+               moment_id='theirs','applied' FROM moments WHERE moment_id IN ('mine','theirs');",
+            theirs.len(),
+        ));
+        let side = |snapshot: &Value, moment: &str, text: &str| {
+            json!({ "path": "plan.md", "contentKind": "text", "metadataSummary": null,
+            "metadataCorrelationId": null, "snapshot": {
+                "workspaceId": workspace_id, "versionId": "main", "objectId": "plan",
+                "path": "plan.md", "text": text, "updatedAtMs": snapshot["updatedAtMs"],
+                "blobSha256": dohc_engine_storage::hex_sha256(text.as_bytes()),
+                "latestMomentId": moment, "metadataOrigin": snapshot["metadataOrigin"] } })
+        };
+        let mut payload = conflict_payload(&workspace_id, 0, theirs);
+        payload["conflict"]["path"] = json!("plan.md");
+        payload["conflict"]["base"] = side(&snapshots[0], "base", "- Bag\n");
+        payload["conflict"]["current"] = side(&snapshots[2], "moment-ydoc-apply-joined", JOINED);
+        payload["conflict"]["incoming"] = side(&snapshots[1], "theirs", theirs);
+        asked
+            .call("conflicts.open", None, payload)
+            .await
+            .expect("ask");
+        asked
+    }
+
+    async fn call(
+        &self,
+        method: &str,
+        key: Option<&str>,
+        params: Value,
+    ) -> Result<Value, dohc_engine_protocol::error::WireError> {
+        let id = self.next.replace(self.next.get() + 1);
+        let handle = Some(self.handle.clone());
+        let request = match key {
+            Some(key) => keyed_request(id, method, handle, key, params),
+            None => request(id, method, handle, params),
+        };
+        let answered = self.transport.call(RequestContext::unbounded(), request);
+        answered.await.map(|answer| answer.result)
+    }
+
+    async fn writes(&self, moment: &str, text: &str) -> Value {
+        let params = json!({ "versionId": "main", "objectId": "plan", "path": "plan.md",
+            "text": text, "momentId": moment, "origin": "api", "nowMs": 10 });
+        let written = self.call("versionedText.write", Some(moment), params);
+        written.await.expect("write the note")
+    }
+
+    fn sql(&self, statements: &str) {
+        let db = engine_db_path(&self.scratch).expect("db path");
+        let conn = rusqlite::Connection::open(db).expect("open the engine's database");
+        conn.busy_timeout(std::time::Duration::from_secs(5))
+            .expect("wait");
+        conn.execute_batch(statements).expect(statements);
+    }
+
+    async fn listed(&self) -> Value {
+        let listed = self.call("conflicts.list", None, json!({ "status": "open" }));
+        listed.await.expect("list")["conflicts"][0].clone()
+    }
+
+    async fn answers(
+        &self,
+        key: &str,
+        resolution: &str,
+        review: &Value,
+        save: Option<&str>,
+    ) -> Result<Value, dohc_engine_protocol::error::WireError> {
+        let mut local = json!({ "conflictId": "conflict-000", "resolution": resolution,
+            "objectId": "plan", "writeMomentId": "answer", "deleteMomentId": "answer-delete",
+            "metadataOrigin": "api", "nowMs": 30, "reviewId": review });
+        if let Some(save) = save {
+            local["saveId"] = json!(save);
+        }
+        self.call("conflicts.resolve", Some(key), json!({ "local": local }))
+            .await
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_answer_leaves_the_question_as_it_was() {
+    let asked = Asked::new("refused-answer").await;
+    asked.writes("edited", "- One bag\n").await;
+    let before = asked.listed().await;
+    // The write is the last step to refuse: History has its id already.
+    let answer = json!({ "local": { "conflictId": "conflict-000",
+        "resolution": "apply-incoming", "objectId": "plan", "writeMomentId": "base",
+        "deleteMomentId": "answer-delete", "metadataOrigin": "api", "nowMs": 30,
+        "reviewId": before["review"]["id"] } });
+    asked
+        .call("conflicts.resolve", Some("refused"), answer)
+        .await
+        .expect_err("the answer's id is taken");
+    assert_eq!(asked.listed().await, before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_kept_save_sent_twice_is_answered_twice() {
+    let asked = Asked::new("save-twice").await;
+    let review = asked.listed().await["review"]["id"].clone();
+    for _ in 0..2 {
+        let answer = asked.answers("twice", "apply-save", &review, Some("mine"));
+        let answer = answer.await.expect("keep this computer's save");
+        assert_eq!(answer["conflict"]["status"], "resolved");
+    }
+    let other = asked.answers("twice", "apply-save", &review, Some("theirs"));
+    let other = other.await.expect_err("one key, another answer");
+    assert_eq!(other.message, "idempotency-key-reuse-mismatch");
+}
+
+/// The text can stay while the version behind it is another one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_to_an_earlier_version_of_either_side_is_refused() {
+    for change in [
+        "UPDATE conflicts SET incoming_latest_moment_id='theirs-again'",
+        "UPDATE conflicts SET incoming_path='moved.md'",
+        "UPDATE conflicts SET incoming_exists=0,incoming_blob_sha256=NULL,incoming_object_id=NULL,\
+         incoming_content_kind=NULL,incoming_updated_at_ms=NULL,incoming_latest_moment_id=NULL,\
+         incoming_metadata_origin=NULL",
+        "UPDATE conflicts SET current_latest_moment_id='mine';
+         UPDATE snapshots SET latest_moment_id='mine' WHERE object_id='plan'",
+    ] {
+        let asked = Asked::new("other-version").await;
+        let review = asked.listed().await["review"]["id"].clone();
+        assert!(review.is_string());
+        asked.sql(change);
+        let answer = asked.answers("late", "apply-incoming", &review, None);
+        let refused = answer.await.expect_err(change);
+        assert_eq!(refused.message, "conflict-stale-target", "{change}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_that_is_gone_or_another_one_has_no_review() {
+    let asked = Asked::new("gone").await;
+    let gone = json!({ "versionId": "main", "path": "plan.md", "origin": "api", "nowMs": 20 });
+    asked
+        .call("versionedText.delete", Some("gone"), gone)
+        .await
+        .expect("delete the note");
+    assert_eq!(asked.listed().await["review"], Value::Null);
+    let again = json!({ "versionId": "main", "objectId": "another", "path": "plan.md",
+        "text": "Another note\n", "momentId": "again", "origin": "api", "nowMs": 21 });
+    asked
+        .call("versionedText.write", Some("again"), again)
+        .await
+        .expect("write another note there");
+    assert_eq!(asked.listed().await["review"], Value::Null);
 }

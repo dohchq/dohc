@@ -20,7 +20,7 @@ const REPLAY_PAGE: i64 = 500;
 /// Whether retained op `d` has yet to apply. Both kinds of replica admit
 /// sparsely past held work, so the journal answers; an ordinary replica's
 /// ack also covers everything at or below it.
-const UNAPPLIED: &str =
+pub(crate) const UNAPPLIED: &str =
     "NOT EXISTS(SELECT 1 FROM replication_log l WHERE l.workspace_id=d.workspace_id
         AND l.origin_id=d.origin_id AND l.origin_seq=d.origin_seq)
     AND (EXISTS(SELECT 1 FROM hosted_replicas h WHERE h.workspace_id=d.workspace_id)

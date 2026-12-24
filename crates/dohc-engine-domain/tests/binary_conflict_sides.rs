@@ -181,6 +181,7 @@ fn apply_merged_with_binary_side_fails_closed() {
                     text: "merged".to_owned(),
                 },
             ),
+            None,
             &NoFaults,
             |_, _, _| Ok(()),
             |_, _, ()| Ok(()),
@@ -211,6 +212,7 @@ fn text_resolve_over_now_binary_path_is_stale_not_clobber() {
     let err = VersionedTextStore::new(&mut store)
         .resolve_text_conflict_with(
             &resolve_input("text-over-binary", ResolveConflictKind::ApplyIncoming),
+            None,
             &NoFaults,
             |_, _, _| Ok(()),
             |_, _, ()| Ok(()),
