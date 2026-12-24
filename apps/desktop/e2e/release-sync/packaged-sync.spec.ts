@@ -497,7 +497,7 @@ async function syncFromPrevious(
   if (early) await sync.click();
   await expect(sync).toHaveAttribute("aria-checked", "true", { timeout: 60_000 });
   await expect(page.getByTestId("cloud-sync-code")).toBeVisible({ timeout: 60_000 });
-  return home;
+  return { ...home, early };
 }
 
 test("a home synced by the previous release still syncs after the update", async () => {
@@ -544,7 +544,11 @@ test("a home synced by the previous release still syncs after the update", async
     read(join(home.other, "Trip.md")).includes("Written after the update."),
   );
   // Until the home's own canvas is drawn, createCanvas can take it for the new one.
-  await expect(page.locator("[data-current-canvas] .cv-stage")).toBeVisible({ timeout: 60_000 });
+  await expect(
+    home.early
+      ? page.getByRole("heading", { name: "No canvases here yet" })
+      : page.locator("[data-current-canvas] .cv-stage"),
+  ).toBeVisible({ timeout: 60_000 });
   const title = await createCanvas(page);
   await placeCanvasFile(page, "Trip.md");
   await createRecord(await createCanvasList(page, "Packing"), "Row tent");
