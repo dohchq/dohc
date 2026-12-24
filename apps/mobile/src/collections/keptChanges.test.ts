@@ -1432,3 +1432,38 @@ it("sends nothing from an editor whose unsent change Try again saved", async () 
   expect(await collections.change(first, "Mia")).toBe("settled");
   expect(list.names()).toEqual(["Maya"]);
 });
+
+it("sends nothing from a form or editor opened after a restart, once its change was discarded", async () => {
+  const disk = keptDisk();
+  const list = listServer(null);
+  const before = await launch(disk, list);
+  list.next = "refuse";
+  before.edit("Maya");
+  await before.settled();
+  await before.add("Mia");
+  await until(
+    () => disk.sql("SELECT entry_id FROM list_changes WHERE refusal IS NOT NULL").length === 2,
+  );
+  disk.crash();
+  list.next = "save";
+  const { collections, unsent } = await launch(disk, list);
+  const form = collections.newRecord(unsent().find(({ change }) => change.kind === "create")!.id)!;
+  collections.openRecord(collections.view()!.rows[0]!);
+  const editor = collections.edit("f-name")!;
+  for (const { id } of [...unsent()]) expect(await collections.discardUnsent(id)).toBe(true);
+  list.restore();
+  expect(await collections.create(form, { "f-name": "Mia" })).toBe("discarded");
+  expect(await collections.change(editor, "Maya")).toBe("settled");
+  expect(list.sent).toHaveLength(2);
+});
+
+it("opens no form from the line of a record that Try again saved", async () => {
+  const list = listServer(null);
+  const phone = await launch(keptDisk(), list);
+  list.next = "lose-request";
+  await phone.add("Mia");
+  const { id } = phone.unsent()[0]!;
+  list.next = "save";
+  expect(await phone.collections.sendAgain(id, true)).toBe("opened");
+  expect(phone.collections.newRecord(id)).toBeNull();
+});
