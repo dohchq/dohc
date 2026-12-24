@@ -1116,7 +1116,13 @@ async function addRow(list: ReturnType<typeof canvasWidget>, text: string, shown
   await input.press("Enter");
   if (shown) await expect(list).toContainText(text);
   else await delay(500);
-  await list.page().keyboard.press("Escape");
+  // The next empty row can open after the first Escape.
+  const add = list.getByRole("grid").getByRole("button", { name: "Add record", exact: true });
+  for (let press = 0; press < 5; press++) {
+    await list.page().keyboard.press("Escape");
+    await delay(400);
+    if (await add.isVisible()) return;
+  }
 }
 /** Presses each Try again a list offers until none is left, as a person would. Says how many it pressed. */
 async function tryAgain(list: ReturnType<typeof canvasWidget>): Promise<number> {
