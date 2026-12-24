@@ -3,6 +3,7 @@ import { useDesktopUpdate, useUpdateFailureNotices, type DesktopUpdate } from ".
 import { useCrashReport, type CrashReportNotify } from "./useCrashReport";
 import { useKeptTyping } from "./useKeptTyping";
 import type { ShellErrorKind, useShellError } from "./useShellError";
+import { useSignInNotEndedNotice } from "./useSignInNotEndedNotice";
 import { useWorkspacePathOpenFailures } from "./workspacePathOpenFailures";
 
 // The notice owner of one window, as these sources file into it.
@@ -32,11 +33,13 @@ export function useUpdateNotices(
 /**
  * The notices every window files, whatever it shows: dohc's update, the
  * crash report this computer keeps, typing kept from workspaces no longer
- * listed, and folders the OS asked dohc to open that did not open. What
- * else a window files stays with that window.
+ * listed, folders the OS asked dohc to open that did not open, and a sign-in
+ * Disconnect could not end on its server. What else a window files stays with
+ * that window.
  */
 export function useWindowNotices(workspaceId: string | null, owner: WindowNoticeOwner) {
   useWorkspacePathOpenFailures(workspaceId, owner.reportFailure);
+  useSignInNotEndedNotice(owner.reportFailure);
   const update = useUpdateNotices(workspaceId, owner);
   const crash = useCrashReport({ reportError: owner.reportError, showSuccess: owner.showSuccess });
   const keptTyping = useKeptTyping(owner);

@@ -43,7 +43,7 @@ import {
   type RelayWorkspaceBootstrapResult,
 } from "@dohc/workspace-contracts/relay";
 import type { EngineWorkspaceSessions } from "@dohc/workspace-engine-client/daemon";
-import type { CloudCredentials } from "../workspaces/cloudCredentialStore";
+import type { CloudCredentials, RemovedSignIn } from "../workspaces/cloudCredentialStore";
 import type { RegistryEntry } from "../workspaces/registryStore";
 import type { CreatedWorkspace } from "../workspaces/createWorkspaceFolder";
 import type { createReceivedShareEngineAccess } from "../workspaces/receivedShareEngineAccess";
@@ -85,6 +85,8 @@ export function registerCloudIpcHandlers<
     "start" | "poll" | "status" | "logout" | "credentials" | "completedAttempt"
   >;
   clearCachedCredentials(): void;
+  /** Ends a session Disconnect removed from this computer on its server, in the background. */
+  endSession(session: RemovedSignIn): void;
   clearAccountCaches?: () => Promise<void>;
   refreshCredentialCache(): Promise<void>;
   warmCredentialCache(): Promise<void>;
@@ -327,7 +329,10 @@ export function registerCloudIpcHandlers<
     assertTrustedSender(event);
     await runCloudLogoutTransition({
       clearCachedCredentials: () => clearCachedCredentials(),
-      logout: () => cloudLogin().logout(),
+      logout: async () => {
+        const removed = await cloudLogin().logout();
+        if (removed) dependencies.endSession(removed);
+      },
       clearAccountCaches: dependencies.clearAccountCaches,
       stopEngines: () => activity.stopEngines(),
       closeRelayTransportWorkspaces: () =>
