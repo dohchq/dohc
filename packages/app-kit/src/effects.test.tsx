@@ -450,6 +450,18 @@ describe("DataTable outsideChanges", () => {
     expect(played.map(({ element }) => element)).toEqual([frame(container)]);
   });
 
+  it("counts a new row once when someone edits it before it is seen", () => {
+    const { rerender } = render(table(start, 0));
+    const added = (cost: number) =>
+      Array.from({ length: 6 }, (_, i) => ({ id: `x${i}`, name: `x${i}`, cost: i ? 100 : cost }));
+    search("n0");
+    rerender(table([...start, ...added(100)], 1));
+    rerender(table([...start, ...added(101)], 2));
+    search("");
+    expect(names()).toHaveLength(12);
+    expect(names()).toContain("$101");
+  });
+
   it("keeps the mark of a row keyed by its place through a search", () => {
     const { rerender } = render(table(start, 0, { byIndex: true }));
     search("n3");

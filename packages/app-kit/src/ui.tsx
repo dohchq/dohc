@@ -1088,7 +1088,7 @@ export function DataTable<T>({
         const same = (a: T, b: T) =>
           whole ? sameData(a, b) : sameData(cellValue(a, column), cellValue(b, column));
         found.set(id, {
-          at: { row: key, column: column.key, whole },
+          at: { row: key, column: column.key, whole: whole || was === undefined },
           was,
           // A new row stays new whatever is edited in it. Any other change is over when the value
           // is replaced, or is back to what the person last saw.
