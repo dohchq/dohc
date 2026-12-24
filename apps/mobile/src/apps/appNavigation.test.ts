@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { collectionRequest, createNavigationRule, externalLink } from "./appNavigation";
+import {
+  bootstrapSays,
+  collectionRequest,
+  createNavigationRule,
+  externalLink,
+} from "./appNavigation";
 
 const BOOTSTRAP = `https://${"a".repeat(48)}.apps.example.net/bootstrap`;
 const SERVER = "https://dohc.example.com";
@@ -37,6 +42,25 @@ describe("an app's navigation rule", () => {
     for (const [url, isTopFrame, allowed] of table)
       expect(allows({ url, isTopFrame }), `${url} top=${isTopFrame}`).toBe(allowed);
   });
+});
+
+it("hears the bootstrap's own page say one word, and nobody else", () => {
+  const host = `https://${"a".repeat(48)}.apps.example.net`;
+  const says = (url: string, isTopFrame = true) =>
+    bootstrapSays("/shown", { url, isTopFrame }, BOOTSTRAP);
+  expect(says(`${host}/shown`)).toBe(true);
+  expect(says(`${host}/shown`, false), "the app's frame").toBe(false);
+  for (const url of [
+    `${host}/ended`,
+    `${host}/shown?x=1`,
+    `${host}/shown#x`,
+    `${host}/shown/`,
+    `https://${"b".repeat(48)}.apps.example.net/shown`,
+    `http://${"a".repeat(48)}.apps.example.net/shown`,
+    "about:srcdoc",
+    "",
+  ])
+    expect(says(url), url).toBe(false);
 });
 
 describe("a table the app asks the phone to show", () => {

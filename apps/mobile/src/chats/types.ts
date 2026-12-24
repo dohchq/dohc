@@ -25,6 +25,7 @@ export interface ChatRowData {
   readonly agentKind?: AgentState["kind"];
   readonly agentName?: string;
   readonly agentText?: string;
+  readonly agentFinish?: number;
   /** Other-workspace cached chat row: tapping switches workspace and opens this chat. */
   readonly workspaceId?: string;
 }
