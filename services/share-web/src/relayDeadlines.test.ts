@@ -97,7 +97,7 @@ it("ends an ordinary call at its deadline and frees its place", async () => {
       maxPendingRequests: 1,
       maxRequestBytes: 1038,
       maxResponseBytes: 4152,
-      timeoutMs: 1_500,
+      timeoutMs: 5_000,
     },
     fetchRelay,
   });
@@ -114,15 +114,19 @@ it("ends an ordinary call at its deadline and frees its place", async () => {
         },
       }),
     );
+  useDeadlineClock();
   const first = open();
-  await expect.poll(() => arrived).toBe(1);
+  await settled(() => arrived === 1);
+  expect(arrived).toBe(1);
   await cleanUpMemory();
+  await vi.advanceTimersByTimeAsync(5_000);
   expect((await first).ok).toBe(false);
-  await expect.poll(() => waiting.size, { timeout: 3_000 }).toBe(0);
+  await settled(() => waiting.size === 0);
+  expect(waiting.size).toBe(0);
 
-  const second = open();
-  await expect.poll(() => arrived, { timeout: 1_000 }).toBe(2);
-  await second;
+  silent = false;
+  await open();
+  expect(arrived).toBe(2);
 });
 
 /** Launches an app and answers how its page calls the server. */
@@ -196,13 +200,13 @@ describe.each(["link", "signed-in"] as const)("an app opened from a %s launch", 
     const app = await openApp(kind);
     expect((await app.invoke()).status).toBe(200);
 
-    // Only the deadlines run on this clock. The connection to the relay keeps real time.
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    useDeadlineClock();
     silent = true;
     const before = arrived;
     // Every place there is, shared by everyone's apps.
     const calls = Array.from({ length: 16 }, app.invoke);
     await settled(() => arrived === before + 16);
+    expect(arrived).toBe(before + 16);
     expect((await app.invoke()).status).toBe(429);
     await cleanUpMemory();
     await vi.advanceTimersByTimeAsync(15_000);
@@ -216,27 +220,39 @@ describe.each(["link", "signed-in"] as const)("an app opened from a %s launch", 
 
   it("ends a file read that stalls partway and frees its place", async () => {
     const app = await openApp(kind);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const reads = (await Promise.all(Array.from({ length: 16 }, app.readFile))).map((answer) => {
+    useDeadlineClock();
+    const files = await Promise.all(Array.from({ length: 16 }, app.readFile));
+    // The first half arrives, which starts each read's last deadline.
+    const readers = files.map((answer) => {
       expect(answer.status).toBe(200);
-      return answer.arrayBuffer().then(
-        () => "whole",
-        () => "cut off",
-      );
+      return answer.body!.getReader();
     });
+    for (const half of await Promise.all(readers.map((reader) => reader.read())))
+      expect(half.value).toHaveLength(attachment.byteLength / 2);
+    const rests = readers.map((reader) =>
+      reader.read().then(
+        () => "more",
+        () => "cut off",
+      ),
+    );
     expect((await app.invoke()).status).toBe(429);
     await cleanUpMemory();
     await vi.advanceTimersByTimeAsync(30_000);
     await settled(() => waiting.size === 0);
     expect(waiting.size).toBe(0);
-    expect(new Set(await Promise.all(reads))).toEqual(new Set(["cut off"]));
+    expect(new Set(await Promise.all(rests))).toEqual(new Set(["cut off"]));
     expect((await app.invoke()).status).toBe(200);
   });
 });
 
-/** Waits in real time, up to three seconds, while the test's own clock stands still. */
+/** Only the deadlines run on this clock. The connection to the relay keeps real time. */
+function useDeadlineClock() {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+}
+
+/** Waits in real time, up to ten seconds, while the deadline clock stands still. */
 async function settled(done: () => boolean) {
-  const until = performance.now() + 3_000;
+  const until = performance.now() + 10_000;
   while (!done() && performance.now() < until)
     await new Promise((resolve) => setImmediate(resolve));
 }

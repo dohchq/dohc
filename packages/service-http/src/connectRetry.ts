@@ -55,7 +55,7 @@ export function withConnectRetry(
 
   return async (input, init) => {
     const isRequest = input instanceof Request;
-    const signal = init?.signal ?? (isRequest ? input.signal : undefined);
+    const signal = init?.signal === undefined && isRequest ? input.signal : init?.signal;
     const canRetry = isRequest
       ? (input.body === null ||
           (typeof retryRequestBody === "function" ? retryRequestBody(input) : retryRequestBody)) &&

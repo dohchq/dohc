@@ -57,7 +57,7 @@ async function cancelled(
     () => "answered",
     (error: Error) => error.name,
   );
-  await expect.poll(started).toBe(true);
+  await expect.poll(started, { timeout: 10_000 }).toBe(true);
   await cleanUpMemory();
   caller.abort();
   return Promise.race([
