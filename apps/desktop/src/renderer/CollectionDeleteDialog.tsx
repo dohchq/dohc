@@ -200,7 +200,8 @@ function Delete(props: CollectionDeleteDialogProps) {
                   </SecondaryButton>
                 }
               >
-                A recovery file can restore it on another host.
+                A recovery file can restore it on another host. To open one there, ask your agent or
+                run dohc dataset prepareRecovery.
                 {exported && (
                   <span className="mt-1 flex items-center gap-1 text-[12px] text-success">
                     <Check size={12} aria-hidden />

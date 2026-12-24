@@ -583,7 +583,7 @@ export async function undoWorkspaceHistoryOperation(
           const member = members[0];
           if (!member)
             throw new Error(
-              "This Duplicate is not in the active workspace version. Open its version to undo it.",
+              "This Duplicate is not in the active workspace version. To undo it, ask your agent to switch to its version, or run dohc version switch.",
             );
           await duplicateFloor(member.path);
           undone = { path: member.path, change: "creating" };

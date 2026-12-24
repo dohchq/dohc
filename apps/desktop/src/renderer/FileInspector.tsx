@@ -929,7 +929,8 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
                   dohc discarded your unsaved edit.{" "}
                 </span>
               ) : null}
-              Switch to the version that has it.
+              To open it, ask your agent to switch to the version that has it, or run dohc version
+              switch.
             </>
           }
         />
