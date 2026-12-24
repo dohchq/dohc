@@ -119,6 +119,8 @@ const MOST_READS = 10;
 // A table on a slow or unreachable server must not hold back the others.
 const TABLE_TIME_MS = 3_000;
 const TABLES_AT_ONCE = 4;
+// A table that takes longer than this goes on searching beside the next ones.
+const STEP_ASIDE_MS = 300;
 
 async function readRecords(
   workspaceId: string,
@@ -174,6 +176,8 @@ export async function findRecords(
   query: string,
   hidden: (path: string) => boolean,
   signal: AbortSignal,
+  // Hears all the records found so far, each time a table answers.
+  onFound: (items: LibraryItem[]) => void,
 ) {
   const tables = (await readTables(workspaceId, signal)).filter(
     ({ source }) => source.kind === "table" && !hidden(source.path),
@@ -214,10 +218,23 @@ export async function findRecords(
     }
     throw Error("This table has more records than one search reads.");
   };
-  for (let at = 0; at < tables.length && !signal.aborted; at += TABLES_AT_ONCE) {
-    const done = await Promise.allSettled(tables.slice(at, at + TABLES_AT_ONCE).map(search));
-    missed ||= done.some((result) => result.status === "rejected");
-  }
+  const waiting = tables.values();
+  const searches: Promise<void>[] = [];
+  const next = async () => {
+    for (const table of waiting) {
+      if (signal.aborted) return;
+      const done = search(table).then(
+        () => onFound([...items]),
+        () => {
+          missed = true;
+        },
+      );
+      searches.push(done);
+      await Promise.race([done, new Promise((free) => setTimeout(free, STEP_ASIDE_MS))]);
+    }
+  };
+  await Promise.all(Array.from({ length: TABLES_AT_ONCE }, next));
+  await Promise.all(searches);
   return { items, missed };
 }
 

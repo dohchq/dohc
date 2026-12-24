@@ -514,12 +514,25 @@ export function CanvasAdd({
   // Table records live outside the search index, so each table answers for its own.
   const canFindRecords =
     !!phrase && phrase.length <= MOST_RECORD_SEARCH && !tables.error && !!tables.value?.length;
+  // What the tables that have answered hold, while others still search.
+  const [soFar, setSoFar] = useState<{ phrase: string; items: LibraryItem[] }>();
   const records = useWorkspaceQuery(session, {
     key: phrase,
     manual: true,
     load: (signal) =>
-      findRecords(ctx.workspaceId, phrase, (path) => insideFolders(deletedFolders, path), signal),
+      findRecords(
+        ctx.workspaceId,
+        phrase,
+        (path) => insideFolders(deletedFolders, path),
+        signal,
+        (items) => {
+          if (!signal.aborted) setSoFar({ phrase, items });
+        },
+      ),
   });
+  const foundRecords = !canFindRecords
+    ? undefined
+    : (records.value?.items ?? (soFar?.phrase === phrase ? soFar.items : undefined));
   useEffect(() => {
     if (!phrase || phrase.length > 1000) return;
     const searchWork = () => {
@@ -778,7 +791,7 @@ export function CanvasAdd({
         );
       items.unshift(...literalNotes);
     }
-    if (canFindRecords && records.value) ranked.push(...records.value.items);
+    if (foundRecords) ranked.push(...foundRecords);
     items.push(...ranked, ...excerpts);
     if (expandedSources) items.push(...grouped);
     const list: typeof items = [];
@@ -793,8 +806,7 @@ export function CanvasAdd({
     content.value,
     recall.value,
     canRecall,
-    records.value,
-    canFindRecords,
+    foundRecords,
     expandedSources,
     locations,
     findCanvases,

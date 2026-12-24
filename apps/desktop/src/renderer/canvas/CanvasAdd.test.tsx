@@ -1623,7 +1623,9 @@ it("finds a table's record past any that match only by an id the table doesn't s
   try {
     const hidden = Array.from({ length: 50 }, (_, i) => ({ id: `Ope-${i}`, status: "Done" }));
     await searchTables("Ope", async ({ input }) =>
-      input.after ? page([{ id: "r1", status: "Open" }]) : page(hidden, { id: "Ope-49", value: "Ope-49" }),
+      input.after
+        ? page([{ id: "r1", status: "Open" }])
+        : page(hidden, { id: "Ope-49", value: "Ope-49" }),
     );
     const found = await screen.findByRole("button", { name: /^Preview Open/ });
     expect(found.textContent).toContain("Items");
@@ -1647,6 +1649,45 @@ it("never says a table it couldn't search holds no matches", async () => {
     api.dataset.mockImplementation(listed);
   }
 });
+
+it("shows a table's records while a slow one still searches, then says that one couldn't be searched", async () => {
+  const many = async (input: { after?: string; action?: string }) => {
+    const page = (await listed(input)) as { datasets: Record<string, unknown>[] };
+    const [stock] = page.datasets.filter(({ datasetId }) => datasetId === "stock");
+    // Six tables that never answer come before the one that does.
+    const stuck = Array.from({ length: 6 }, (_, i) => ({
+      ...stock,
+      datasetId: `stuck-${i}`,
+      datasetPath: `stuck-${i}/dataset.json`,
+    }));
+    return stock ? { ...page, datasets: [...stuck, stock] } : page;
+  };
+  const cancelled = vi.fn();
+  api.dataset.mockImplementation(async (input) => {
+    const asked = input as unknown as Read & { datasetPath: string };
+    if (asked.action === "cancelInvoke") return cancelled();
+    if (asked.action !== "invoke") return many(input);
+    return asked.datasetPath.startsWith("stuck")
+      ? new Promise(() => {})
+      : page([{ id: "r1", status: "Open" }]);
+  });
+  try {
+    render(
+      <WorkspaceSessionProvider workspaceId="home">
+        <CanvasAdd ctx={context()} search close={vi.fn()} />
+      </WorkspaceSessionProvider>,
+    );
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Ope" } });
+    await screen.findByRole("button", { name: /^Preview Open/ }, { timeout: 2_000 });
+    expect(screen.queryByText("Some tables couldn’t be searched.")).toBeNull();
+    expect(cancelled).not.toHaveBeenCalled();
+    await screen.findByText("Some tables couldn’t be searched.", {}, { timeout: 6_000 });
+    expect(cancelled).toHaveBeenCalledTimes(6);
+    expect(screen.getByRole("button", { name: /^Preview Open/ })).toBeTruthy();
+  } finally {
+    api.dataset.mockImplementation(listed);
+  }
+}, 10_000);
 
 it("stops waiting for a slow table and cancels its search", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
