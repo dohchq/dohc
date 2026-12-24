@@ -1047,18 +1047,19 @@ impl ActorHandle {
     }
 
     /// [`Self::between_writes`], where `work` can ask for the digest of a path's
-    /// head in the version the root holds, `None` for a path without one.
+    /// head in the version the root holds and whether it is binary, `None` for
+    /// a path without one.
     pub async fn between_writes_with_heads<R: Send + 'static>(
         &self,
         workspace_id: String,
         work: impl FnOnce(
-            &mut dyn FnMut(&str) -> Result<Option<String>, RuntimeError>,
+            &mut dyn FnMut(&str) -> Result<Option<(String, bool)>, RuntimeError>,
         ) -> Result<R, RuntimeError>
         + Send
         + 'static,
     ) -> Result<R, RuntimeError> {
         self.run(move |store, _| {
-            work(&mut |path| materialization::active_head_sha(store, &workspace_id, path))
+            work(&mut |path| materialization::active_head(store, &workspace_id, path))
         })
         .await
     }

@@ -48,7 +48,7 @@ async fn settled(home: &Home) {
 }
 
 /// [`Home::look`], after which capture is well.
-async fn look(home: &Home) {
+pub(super) async fn look(home: &Home) {
     home.look().await;
     settled(home).await;
 }

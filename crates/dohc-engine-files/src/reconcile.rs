@@ -1098,8 +1098,9 @@ impl ReconcileController {
     /// added or as unchanged: the same text is dohc's own write, other text is
     /// an edit capture may claim, and a missing file is a delete.
     ///
-    /// `gone` are the paths dohc wrote that History has no text for. One still
-    /// tracked needs the rebuild, because nothing says what it should hold.
+    /// `others` are the other paths dohc wrote that no pass has seen, each with
+    /// whether History has the file. One needs the rebuild when only the last
+    /// pass or only History has it, because nothing says what it should hold.
     ///
     /// Returns false, with nothing changed, when a path needs the rebuild: one
     /// that decides what is captured, or a new one whose name or folder the
@@ -1107,12 +1108,14 @@ impl ReconcileController {
     pub fn expect_pulled(
         &mut self,
         written: BTreeMap<String, Option<String>>,
-        gone: &[String],
+        others: &BTreeMap<String, bool>,
         max_files: usize,
     ) -> bool {
         if self.outstanding
             || !self.has_completed_full_baseline
-            || gone.iter().any(|path| self.manifest.get(path).is_some())
+            || others
+                .iter()
+                .any(|(path, in_history)| self.manifest.get(path).is_some() != *in_history)
         {
             return false;
         }
@@ -3846,8 +3849,11 @@ mod expect_pulled_tests {
                 .iter()
                 .map(|(path, text)| ((*path).to_owned(), text.map(sha)))
                 .collect();
-            self.controller
-                .expect_pulled(written, &[], ScanBounds::default().max_files)
+            self.controller.expect_pulled(
+                written,
+                &BTreeMap::new(),
+                ScanBounds::default().max_files,
+            )
         }
 
         /// The pull needs the rebuild, and asking left everything as it was.
@@ -4005,7 +4011,8 @@ mod expect_pulled_tests {
 
     #[test]
     fn a_pull_waits_for_the_first_scan_and_for_a_pass_under_way() {
-        assert!(!ReconcileController::new().expect_pulled(BTreeMap::new(), &[], 10));
+        let none = BTreeMap::new();
+        assert!(!ReconcileController::new().expect_pulled(BTreeMap::new(), &none, 10));
         let mut home = Home::new(&["notes/a.md"]);
         home.write("notes/a.md", "someone's");
         home.controller.mark_dirty();
@@ -4013,16 +4020,18 @@ mod expect_pulled_tests {
         home.refuses(&[("notes/a.md", Some(WRITTEN))]);
     }
 
-    /// dohc wrote it, and History has no text for it.
+    /// dohc wrote it, and only the last pass or only History has it.
     #[test]
-    fn a_tracked_file_history_does_not_have_needs_the_rebuild() {
+    fn a_file_history_and_the_last_pass_disagree_on_needs_the_rebuild() {
         let mut home = Home::new(&["notes/a.md"]);
-        let mut expect = |gone: &str| {
-            home.controller
-                .expect_pulled(BTreeMap::new(), &[gone.to_owned()], 10)
+        let mut expect = |path: &str, in_history| {
+            let others = BTreeMap::from([(path.to_owned(), in_history)]);
+            home.controller.expect_pulled(BTreeMap::new(), &others, 10)
         };
-        assert!(!expect("notes/a.md"));
-        assert!(expect("notes/b.md"));
+        assert!(!expect("notes/a.md", false));
+        assert!(!expect("notes/b.md", true));
+        assert!(expect("notes/a.md", true));
+        assert!(expect("notes/b.md", false));
     }
 
     #[test]
@@ -4034,8 +4043,9 @@ mod expect_pulled_tests {
                 .map(|path| ((*path).to_owned(), Some(sha(WRITTEN))))
                 .collect()
         };
+        let none = BTreeMap::new();
         let two = written(&["notes/b.md", "notes/c.md"]);
-        assert!(!home.controller.expect_pulled(two, &[], 2));
+        assert!(!home.controller.expect_pulled(two, &none, 2));
         assert_eq!(home.controller.tracked_len(), 1);
         // One too large to read counts, as it does in a full scan.
         let bounds = ScanBounds::builder().max_file_bytes(6).build();
@@ -4044,16 +4054,16 @@ mod expect_pulled_tests {
         home.controller.mark_dirty();
         assert_eq!(home.pass(), []);
         let one = written(&["notes/a.md", "notes/b.md"]);
-        assert!(!home.controller.expect_pulled(one.clone(), &[], 2));
+        assert!(!home.controller.expect_pulled(one.clone(), &none, 2));
         std::fs::remove_file(home.scratch.path().join("notes/huge.md")).unwrap();
         home.controller.mark_dirty();
         assert_eq!(home.pass(), []);
         // So does one capture read and found too large to keep.
         home.controller.insert_oversized("notes/huge.md".to_owned());
-        assert!(!home.controller.expect_pulled(one.clone(), &[], 2));
+        assert!(!home.controller.expect_pulled(one.clone(), &none, 2));
         home.controller.mark_dirty();
         assert_eq!(home.pass(), []);
-        assert!(home.controller.expect_pulled(one, &[], 2));
+        assert!(home.controller.expect_pulled(one, &none, 2));
         assert_eq!(home.controller.tracked_len(), 2);
     }
 

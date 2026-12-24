@@ -829,30 +829,43 @@ impl EngineService {
             .actor
             .between_writes_with_heads(open.workspace_id.clone(), move |head| {
                 let mut heads = BTreeMap::new();
-                let mut gone = Vec::new();
+                let mut images = Vec::new();
+                for path in paths {
+                    let found = head(&path)?;
+                    if let Some((sha256, true)) = &found {
+                        images.push((path.clone(), sha256.clone()));
+                    }
+                    heads.insert(path, found.map(|(sha256, _)| sha256));
+                }
                 // Read any other file dohc wrote that no pass has seen: its
                 // old text put back would look unchanged.
+                let mut others = BTreeMap::new();
                 for path in self_writes.unseen_paths(&workspace_id) {
-                    match head(&path)? {
-                        Some(sha256) => {
-                            heads.insert(path, Some(sha256));
-                        }
-                        None => gone.push(path),
+                    if heads.contains_key(&path) {
+                        continue;
+                    }
+                    let found = head(&path)?;
+                    others.insert(path.clone(), found.is_some());
+                    if let Some((sha256, _)) = found {
+                        heads.insert(path, Some(sha256));
                     }
                 }
-                for path in paths {
-                    let sha256 = head(&path)?;
-                    heads.insert(path, sha256);
+                let Some(mut written) = self_writes.last_unseen(&workspace_id, heads) else {
+                    return Ok(None);
+                };
+                // The desktop writes a pulled image itself, which leaves no
+                // identity, and names it only once it is in place.
+                for (path, sha256) in images {
+                    written.entry(path).or_default().get_or_insert(sha256);
                 }
-                let written = self_writes.last_unseen(&workspace_id, heads);
-                Ok(written.map(|written| (written, gone)))
+                Ok(Some((written, others)))
             })
             .await
             .map_err(map_runtime)?;
-        let Some((written, gone)) = written else {
+        let Some((written, others)) = written else {
             return Ok(false);
         };
-        Ok(files.expect_pulled(written, gone).await.unwrap_or(false))
+        Ok(files.expect_pulled(written, others).await.unwrap_or(false))
     }
 
     /// Scan the whole folder if capture has read only a pull's files since its

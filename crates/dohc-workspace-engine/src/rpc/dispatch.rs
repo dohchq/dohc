@@ -130,7 +130,9 @@ fn changes_files_unseen(method: &str, params: &Value) -> bool {
     let writes_text = matches!(method, "versionedText.write" | "versionedText.writeBlob");
     if writes_text {
         let path = params.get("path").and_then(Value::as_str);
-        return path.is_some_and(dohc_engine_files::is_access_marker);
+        // The name the store will use for it.
+        let path = path.map(dohc_engine_domain::validate_plaintext_storable_path);
+        return matches!(path, Some(Ok(path)) if dohc_engine_files::is_access_marker(&path));
     }
     matches!(
         method,
@@ -150,8 +152,16 @@ fn changes_files_unseen(method: &str, params: &Value) -> bool {
     )
 }
 
-/// Asks capture for a new seed when the request ends, however it ends.
+/// Asks capture for a new seed when the request begins, since its change can
+/// land well before the reply, and again when it ends, however it ends.
 struct NewSeedAfter(Arc<OpenWorkspace>);
+
+impl NewSeedAfter {
+    fn new(open: Arc<OpenWorkspace>) -> Self {
+        open.need_new_seed();
+        Self(open)
+    }
+}
 
 impl Drop for NewSeedAfter {
     fn drop(&mut self) {
@@ -377,7 +387,9 @@ impl EngineService {
         self.require_initial_capture_ready(request.workspace.as_ref(), &request.method)?;
         self.use_historys_folder_name(&mut request).await;
         let _new_seed = if changes_files_unseen(&request.method, &request.params) {
-            self.open(request.workspace.as_ref()).ok().map(NewSeedAfter)
+            self.open(request.workspace.as_ref())
+                .ok()
+                .map(NewSeedAfter::new)
         } else {
             None
         };

@@ -175,7 +175,7 @@ enum Command {
     },
     ExpectPulled {
         written: BTreeMap<String, Option<String>>,
-        gone: Vec<String>,
+        others: BTreeMap<String, bool>,
         reply: oneshot::Sender<bool>,
     },
     RescanIfOwed {
@@ -483,13 +483,13 @@ impl FilesHandle {
     pub async fn expect_pulled(
         &self,
         written: BTreeMap<String, Option<String>>,
-        gone: Vec<String>,
+        others: BTreeMap<String, bool>,
     ) -> Result<bool, FilesError> {
         let (reply, reply_rx) = oneshot::channel();
         self.tx
             .send(Command::ExpectPulled {
                 written,
-                gone,
+                others,
                 reply,
             })
             .await
@@ -715,11 +715,11 @@ fn worker_main(
             }
             Command::ExpectPulled {
                 written,
-                gone,
+                others,
                 reply,
             } => {
                 let max_files = scanner.bounds().max_files;
-                let _ = reply.send(controller.expect_pulled(written, &gone, max_files));
+                let _ = reply.send(controller.expect_pulled(written, &others, max_files));
             }
             Command::RescanIfOwed { reply } => {
                 let _ = reply.send(controller.rescan_if_owed());

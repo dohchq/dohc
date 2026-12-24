@@ -7,11 +7,12 @@ use dohc_engine_files::{
     ScanManifest, Scanner,
 };
 use dohc_engine_runtime::{
-    CancellationToken, NoFaults, PostCommitMaterializeOutcome, WorkspaceSupervisor,
+    CancellationToken, NoFaults, PostCommitMaterializeOutcome, RuntimeError, SelfWriteRecorder,
+    WorkspaceSupervisor,
 };
 use dohc_engine_storage::FaultPoint;
 use dohc_engine_testkit::{ScratchDir, ScriptedFaults, engine_db_path};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 const WORKSPACE: &str = "ws-binary-rollback-disk";
 const BYTES: &[u8] = &[0, 1, 2, 3, 0xff];
@@ -303,5 +304,91 @@ async fn rollback_replay_cannot_delete_another_workspaces_file() {
         .expect("workspace A restore job");
     assert_eq!(status, "pending");
     drop(connection);
+    supervisor.close(&db).expect("close actor");
+}
+
+/// The files dohc told capture it wrote, each with its hash.
+#[derive(Default)]
+struct Noted(Mutex<Vec<(String, String)>>);
+
+impl SelfWriteRecorder for Noted {
+    fn record(&self, _: &str, path: &str, sha256: &str) {
+        let note = (path.to_owned(), sha256.to_owned());
+        self.0.lock().expect("noted").push(note);
+    }
+    fn retract(&self, _: &str, path: &str, sha256: &str) {
+        let mut noted = self.0.lock().expect("noted");
+        noted.retain(|(p, sha)| p != path || sha != sha256);
+    }
+    fn forget(&self, _: &str, _: &str) {}
+}
+
+/// Another file takes the new name while a rename waits to reach the disk.
+/// The old file stays, and capture gets a hash no file has for it, so it looks
+/// at that file again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_a_waiting_rename_left_behind_is_looked_at_again() {
+    let scratch = ScratchDir::new().expect("scratch");
+    let db = engine_db_path(&scratch).expect("db");
+    let supervisor = WorkspaceSupervisor::new();
+    let actor = supervisor.open(&db, 1).expect("open actor").actor;
+    actor
+        .versioned_binary_write(
+            binary_write("old.bin", "waiting-rename-seed"),
+            scratch.path().to_path_buf(),
+            Arc::new(()),
+            Arc::new(NoFaults),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("binary seed");
+    let faults = ScriptedFaults::crash_at(FaultPoint::MaterializeAfterJobCommit);
+    actor
+        .versioned_text_rename(
+            RenameTextFile {
+                workspace_id: WORKSPACE.to_owned(),
+                version_id: "main".to_owned(),
+                from_path: "old.bin".to_owned(),
+                to_path: "new.bin".to_owned(),
+                moment_id: "waiting-rename".to_owned(),
+                request_id: None,
+                metadata_origin: "api".to_owned(),
+                metadata_summary: None,
+                metadata_correlation_id: None,
+                author_json: None,
+                now_ms: 20,
+            },
+            scratch.path().to_path_buf(),
+            Arc::new(()),
+            faults.clone(),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("committed rename with waiting jobs");
+    assert!(faults.fired());
+    std::fs::write(scratch.path().join("new.bin"), UPDATED_BYTES).expect("another file");
+
+    let noted = Arc::new(Noted::default());
+    let replay = actor
+        .materialize_replay_pending_for_fence(
+            scratch.path().to_path_buf(),
+            WORKSPACE.to_owned(),
+            noted.clone(),
+            30,
+        )
+        .await;
+    assert!(matches!(
+        replay,
+        Err(RuntimeError::ActiveVersionMaterializationIncomplete { failed_jobs: 2 })
+    ));
+    let read = |path| std::fs::read(scratch.path().join(path)).expect(path);
+    assert_eq!(
+        (read("old.bin"), read("new.bin")),
+        (BYTES.to_vec(), UPDATED_BYTES.to_vec())
+    );
+    assert_eq!(
+        *noted.0.lock().expect("noted"),
+        [("old.bin".to_owned(), String::new())]
+    );
     supervisor.close(&db).expect("close actor");
 }

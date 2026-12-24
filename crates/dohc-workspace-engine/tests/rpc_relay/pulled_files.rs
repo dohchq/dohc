@@ -2,6 +2,7 @@
 //! files written, `capture.reconcile` naming them, then `sync.commitCursor`.
 //! Capture must have seen the files before that call returns, so a person's
 //! next edit is recorded as theirs, and it must not check the whole home.
+use super::folder_case::look;
 use super::large_files::{claim, device, push};
 use super::*;
 use crate::capture_after_switch::{Home, WS, sha};
@@ -62,7 +63,7 @@ impl Pair {
         pair.send(&files).await;
         let page = pair.apply().await;
         pair.place(&page).await;
-        pair.here.look().await;
+        look(&pair.here).await;
         pair.commit(&page).await;
         pair
     }
@@ -75,7 +76,7 @@ impl Pair {
                 None => std::fs::remove_file(self.there.root().join(path)).unwrap(),
             }
         }
-        self.there.look().await;
+        look(&self.there).await;
         push(&self.there, &self.relay).await;
     }
 
@@ -303,7 +304,7 @@ async fn a_file_in_a_folder_the_disk_names_otherwise_keeps_its_path() {
     if !root.join("notes").exists() {
         return;
     }
-    pair.here.look().await;
+    look(&pair.here).await;
     pair.send(&[(NOTE, Some(PULLED)), (NEW, Some(PULLED))])
         .await;
     let starts = pair.pull(|root| write_file(root, NOTE, MINE)).await;
@@ -382,12 +383,53 @@ async fn an_image_edited_before_the_look_is_recorded() {
     assert_eq!(starts, 0, "capture started over");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_old_image_put_back_before_the_look_is_recorded() {
+    let (old, pulled) = (b"\x89PNG\xff1", b"\x89PNG\xff22");
+    let pair = Pair::new(&[(NOTE, OLD), (IMAGE, old)]).await;
+    pair.send(&[(IMAGE, Some(pulled))]).await;
+    let starts = pair.pull(|root| write_file(root, IMAGE, old)).await;
+    assert_eq!(pair.history(IMAGE), shas(&[old, pulled, old]));
+    assert_eq!(starts, 0, "capture started over");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_pulled_image_is_seen_without_starting_over() {
+    let (pulled, mine) = (b"\x89PNG\xff22", b"\x89PNG\xff333");
+    let pair = Pair::new(&[(NOTE, OLD)]).await;
+    pair.send(&[(IMAGE, Some(pulled))]).await;
+    let starts = pair.pull(|_| {}).await;
+    assert_eq!(pair.history(IMAGE), shas(&[pulled]));
+    assert_eq!(starts, 0, "capture started over");
+    write_file(pair.here.root(), IMAGE, mine);
+    pair.recorded(IMAGE, mine).await;
+    assert_eq!(pair.history(IMAGE), shas(&[pulled, mine]));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pulled_image_deleted_before_the_look_is_deleted() {
+    let (old, pulled) = (b"\x89PNG\xff1", b"\x89PNG\xff22");
+    for before in [&[(NOTE, OLD), (IMAGE, old)][..], &[(NOTE, OLD)]] {
+        let pair = Pair::new(before).await;
+        pair.send(&[(IMAGE, Some(pulled))]).await;
+        let starts = pair
+            .pull(|root| std::fs::remove_file(root.join(IMAGE)).unwrap())
+            .await;
+        assert_eq!(pair.head(IMAGE), None);
+        assert_eq!(starts, 0, "capture started over");
+    }
+}
+
 /// The watcher reports the files before the desktop asks about them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_look_after_the_watcher_changes_nothing() {
     let pair = Pair::new(&[(NOTE, OLD)]).await;
-    pair.send(&[(NOTE, Some(PULLED)), ("notes/new.md", Some(PULLED))])
-        .await;
+    pair.send(&[
+        (NOTE, Some(PULLED)),
+        ("notes/new.md", Some(PULLED)),
+        (IMAGE, Some(b"\x89PNG\xff1")),
+    ])
+    .await;
     let page = pair.apply().await;
     pair.place(&page).await;
     tokio::time::sleep(Duration::from_millis(1_500)).await;
@@ -396,6 +438,7 @@ async fn a_look_after_the_watcher_changes_nothing() {
     pair.commit(&page).await;
     assert_eq!(pair.history(NOTE), shas(&[OLD, PULLED]));
     assert_eq!(pair.history("notes/new.md"), shas(&[PULLED]));
+    assert_eq!(pair.history(IMAGE), shas(&[b"\x89PNG\xff1"]));
     for path in [NOTE, "notes/new.md"] {
         write_file(pair.here.root(), path, MINE);
         pair.recorded(path, MINE).await;
@@ -443,7 +486,7 @@ async fn a_version_switch_before_the_look_keeps_both_versions() {
     let pair = Pair::new(&[(NOTE, OLD)]).await;
     let draft = pair.here.create_version("Draft").await;
     pair.here.switch("main").await.unwrap();
-    pair.here.look().await;
+    look(&pair.here).await;
     pair.send(&[(NOTE, Some(PULLED))]).await;
     let page = pair.apply().await;
     pair.place(&page).await;
@@ -575,6 +618,9 @@ async fn a_file_dohc_just_saved_can_be_put_back_before_the_look() {
     assert_eq!(starts, 0, "capture started over");
 }
 
+const MOVED: &str = "notes/moved.png";
+const RENAME: &str = "dohc-operation:rename";
+
 impl Pair {
     /// Pull one page, with `change` made in dohc on this device before the look.
     async fn pull_after(&self, change: impl Future<Output = ()>) -> u64 {
@@ -594,6 +640,52 @@ impl Pair {
             )
             .await;
         let _ = std::fs::remove_file(self.here.root().join(path));
+    }
+
+    /// Save text without putting it on disk.
+    async fn save_to_history(&self, path: &str, text: &str) {
+        self.here
+            .call(
+                "versionedText.write",
+                json!({"versionId": "main", "path": path, "text": text, "origin": "api"}),
+            )
+            .await;
+    }
+
+    /// Rename the image in dohc, as one operation that can be undone.
+    async fn rename_image(&self) {
+        let hold = self
+            .here
+            .call("capture.hold", json!({"operationId": RENAME}))
+            .await["holdId"]
+            .clone();
+        let root = self.here.root();
+        std::fs::rename(root.join(IMAGE), root.join(MOVED)).unwrap();
+        self.here
+            .call(
+                "versionedText.rename",
+                json!({
+                    "versionId": "main", "origin": "api", "fromPath": IMAGE, "toPath": MOVED,
+                    "captureHoldId": hold,
+                }),
+            )
+            .await;
+        self.here
+            .call("capture.release", json!({"holdId": hold}))
+            .await;
+        look(&self.here).await;
+    }
+
+    async fn undo_rename(&self) {
+        call_keyed(
+            &self.here.transport,
+            &self.here.handle,
+            900,
+            "history.undo",
+            "undo-rename",
+            json!({"operationId": RENAME}),
+        )
+        .await;
     }
 
     /// The next page is read by name again.
@@ -641,22 +733,60 @@ async fn a_file_deleted_in_dohc_can_be_put_back_before_the_look() {
 /// A folder's marker saved to History alone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_folder_marker_saved_in_dohc_starts_capture_over_once() {
-    const MARKER: &str = "notes/.dohc-access";
-    let pair = Pair::new(&[(NOTE, OLD)]).await;
-    pair.send(&[(NOTE, Some(PULLED))]).await;
-    let starts = pair
-        .pull_after(async {
-            pair.here
-                .call(
-                    "versionedText.write",
-                    json!({"versionId": "main", "path": MARKER, "text": "{}\n", "origin": "api"}),
-                )
-                .await;
-        })
+    // The second is another way to write the same name.
+    for marker in ["notes/.dohc-access", "notes/%2edohc-access"] {
+        let pair = Pair::new(&[(NOTE, OLD)]).await;
+        pair.send(&[(NOTE, Some(PULLED))]).await;
+        let starts = pair
+            .pull_after(async {
+                pair.save_to_history(marker, "{}\n").await;
+            })
+            .await;
+        assert_eq!(pair.head("notes/.dohc-access"), None);
+        assert_eq!(starts, 1);
+        pair.starts_over_no_more().await;
+    }
+}
+
+/// The same text dohc once deleted there, with no file on disk.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_file_saved_to_history_alone_is_kept() {
+    const TOP: &str = "top.md";
+    let pair = Pair::new(&[(NOTE, OLD), (TOP, b"first\n")]).await;
+    pair.here
+        .call(
+            "versionedText.delete",
+            json!({
+                "versionId": "main", "path": TOP, "origin": "api",
+                "expectedSha256": sha(b"first\n"),
+            }),
+        )
         .await;
-    assert_eq!(pair.head(MARKER), None);
+    assert_eq!(pair.here.disk(TOP), None);
+    pair.send(&[(NOTE, Some(PULLED))]).await;
+    assert_eq!(pair.pull(|_| {}).await, 1);
+    pair.save_to_history(TOP, "first\n").await;
+    pair.send(&[(NOTE, Some(MINE))]).await;
+    pair.pull(|_| {}).await;
+    assert_eq!(pair.here.disk(TOP), None);
+    assert_eq!(pair.head(TOP), Some(sha(b"first\n")));
+}
+
+/// The undo has begun, and has yet to change anything.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_page_during_an_undo_starts_capture_over() {
+    let pair = Pair::new(&[(NOTE, OLD), (IMAGE, b"\x89PNG\xff1")]).await;
+    pair.rename_image().await;
+    pair.send(&[(NOTE, Some(PULLED))]).await;
+    pair.probe.pause_next_undo_after_fence();
+    let during = async {
+        pair.probe.wait_until_undo_after_fence_paused().await;
+        let starts = pair.pull(|_| {}).await;
+        pair.probe.release_undo_after_fence();
+        starts
+    };
+    let ((), starts) = tokio::join!(pair.undo_rename(), during);
     assert_eq!(starts, 1);
-    pair.starts_over_no_more().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -692,11 +822,11 @@ async fn another_file_before_the_next_page(
     pair.pull(|_| {}).await;
     // Let the watcher finish with that page.
     tokio::time::sleep(Duration::from_millis(1_500)).await;
-    pair.here.look().await;
+    look(&pair.here).await;
 
     pair.send(&[(NOTE, Some(PULLED))]).await;
     write_file(pair.there.root(), BESIDE, b"theirs\n");
-    pair.there.look().await;
+    look(&pair.there).await;
     pair.there
         .call("sync.push", json!({"workspaceId": WS}))
         .await;
@@ -738,11 +868,11 @@ async fn a_page_is_applied_while_capture_cannot_record() {
     pair.place(&page).await;
     pair.probe.fail_next_applies_before_worker(u32::MAX);
     write_file(pair.here.root(), BESIDE, b"mine\n");
-    let look = pair
+    let failed = pair
         .here
         .call("capture.reconcile", json!({"paths": page.paths()}))
         .await;
-    assert_eq!(look["settled"], false, "{look}");
+    assert_eq!(failed["settled"], false, "{failed}");
     // The page did not finish, so it is pulled again. An agent can start too.
     let page = pair.apply().await;
     pair.here
@@ -752,7 +882,7 @@ async fn a_page_is_applied_while_capture_cannot_record() {
     pair.place(&page).await;
     pair.look(&page).await;
     pair.commit(&page).await;
-    pair.here.look().await;
+    look(&pair.here).await;
     assert_eq!(pair.history(BESIDE), shas(&[b"first\n", b"mine\n"]));
     assert_eq!(pair.history(NOTE), shas(&[OLD, PULLED]));
 }
@@ -765,7 +895,7 @@ async fn a_page_after_capture_starts_over_is_applied() {
         pair.send(&[(NOTE, Some(text))]).await;
         pair.pull(|_| {}).await;
     }
-    pair.here.look().await;
+    look(&pair.here).await;
     pair.send(&[(NOTE, Some(OLD))]).await;
     let starts = pair.pull(|_| {}).await;
     assert_eq!(pair.head(NOTE), Some(sha(OLD)));
