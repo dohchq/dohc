@@ -206,6 +206,8 @@ function Editor(props: {
       headerTransparent: false,
       headerStyle: { backgroundColor: theme.bg },
       headerShadowVisible: false,
+      // Left alone, it turns back on as a saved editor closes, and that late header update crashes Android.
+      headerBackButtonMenuEnabled: false,
       headerLeft: () =>
         Platform.OS === "android" ? (
           <AndroidHeaderButton icon={X} label={confirmWords.cancel} onPress={() => router.back()} />
