@@ -584,6 +584,31 @@ it("waits while the canvas is moved by hand or peeked, and does not repeat a lig
   vi.useRealTimers();
 });
 
+it("lights an outside edit once when its note opens again before its file is checked", () => {
+  vi.useFakeTimers();
+  const seen = new SeenCanvas("home", "canvas");
+  seen.file("a", "0".repeat(32), true);
+  let close = seen.editing("a");
+  const again = (text: string) => {
+    seen.edited("a", false, text.repeat(64));
+    expect(seen.beat("a")).toBeGreaterThan(0);
+    seen.seen("a");
+    close();
+    close = seen.editing("a");
+    vi.advanceTimersByTime(300);
+  };
+  again("1");
+  seen.file("a", "1".repeat(32));
+  vi.advanceTimersByTime(5_000);
+  expect(seen.beat("a")).toBe(0);
+  // Another change came as it opened again, so nothing here has said it.
+  again("2");
+  seen.file("a", "3".repeat(32));
+  vi.advanceTimersByTime(5_000);
+  expect(seen.beat("a")).toBeGreaterThan(0);
+  vi.useRealTimers();
+});
+
 it("saves nothing more for a home that is gone", async () => {
   const seen = seenCanvas("left", "c");
   await change(seen, "1");

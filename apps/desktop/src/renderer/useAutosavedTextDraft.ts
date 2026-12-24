@@ -93,9 +93,12 @@ export function useAutosavedTextDraft(props: {
   const seen = useSeenWidget();
   const live = props.live ?? props.holdReads?.live ?? false;
   useEffect(() => (live ? undefined : seen?.editing()), [seen, live]);
-  const edited = useRef((_here: boolean) => {});
-  edited.current = (here) => {
-    if (!live) seen?.edited(here);
+  // `text`: what an edit made elsewhere left here.
+  const edited = useRef((_here: boolean, _text?: string) => {});
+  edited.current = (here, text) => {
+    if (live) return;
+    const file = [props, ...(sharedSnapshot.dirty ? [] : [sharedSnapshot])];
+    seen?.edited(here, file.find((each) => each.body === text)?.contentHash);
   };
   const onReplaced = useRef(props.onReplaced);
   onReplaced.current = props.onReplaced;
@@ -218,7 +221,7 @@ export function useAutosavedTextDraft(props: {
       return;
     }
     valueRevision.current += 1;
-    edited.current(false);
+    edited.current(false, sharedSnapshot.body);
     setDraft(sharedSnapshot.body);
     onReplaced.current?.(sharedSnapshot.body, "peer");
   }, [sharedSnapshot]);
@@ -314,7 +317,7 @@ export function useAutosavedTextDraft(props: {
     acceptedRequestFloor.current = Math.max(acceptedRequestFloor.current, snapshot.requestId);
     if (latestDraft.current !== snapshot.body) {
       valueRevision.current += 1;
-      edited.current(false);
+      edited.current(false, snapshot.body);
     }
     setDraft(snapshot.body);
     latestDraft.current = snapshot.body;
@@ -441,7 +444,7 @@ export function useAutosavedTextDraft(props: {
   function showResynced(body: string) {
     valueRevision.current += 1;
     setDraft(body);
-    if (latestDraft.current !== body) edited.current(false);
+    if (latestDraft.current !== body) edited.current(false, body);
     latestDraft.current = body;
     baseContentRequestId.current = props.contentRequestId;
     acceptedRequestFloor.current = Math.max(acceptedRequestFloor.current, props.contentRequestId);

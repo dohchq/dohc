@@ -76,7 +76,7 @@ export function SeenWidgetProvider(props: {
       items: (part, items, slides) => seen.items(id, part, items, slides),
       mine: (...names) => seen.mine(id, names),
       editing: () => seen.editing(id),
-      edited: (here) => seen.edited(id, here),
+      edited: (here, sha256) => seen.edited(id, here, sha256),
       here: () => {
         const card = document.activeElement?.closest<HTMLElement>("[data-cv-id]");
         return !card || card.dataset.cvId === id;

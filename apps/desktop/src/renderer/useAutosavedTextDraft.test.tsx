@@ -13,6 +13,7 @@ import {
   resetSharedLocalDocumentsForTests,
 } from "./sharedLocalDocument";
 import { useAutosavedTextDraft } from "./useAutosavedTextDraft";
+import { SeenWidgetContext, type SeenWidget } from "./canvas/seen";
 import { saveShareDrafts } from "./pendingEditorDrafts";
 import { RecoveryCloseGuard, resetGuardedExits } from "./RecoveryCloseGuard";
 
@@ -60,6 +61,25 @@ afterEach(() => {
 });
 
 describe("useAutosavedTextDraft", () => {
+  it("tells the widget it is in which file a change from elsewhere came with", () => {
+    const edited = vi.fn();
+    const widget = { edited, editing: () => () => {} } as unknown as SeenWidget;
+    const props = documentProps("workspace", "notes.txt", "before");
+    const editor = renderHook(useAutosavedTextDraft, {
+      initialProps: props,
+      wrapper: ({ children }) => <SeenWidgetContext value={widget}>{children}</SeenWidgetContext>,
+    });
+    editor.rerender({
+      ...props,
+      body: "theirs",
+      contentHash: "their-hash",
+      contentReadTicket: props.localBuffer.beginRead(),
+      contentRequestId: 2,
+      latestContentRequestId: 2,
+    });
+    expect(editor.result.current.draft).toBe("theirs");
+    expect(edited.mock.calls).toEqual([[false, "their-hash"]]);
+  });
   it.each(["notes.txt", ".env", "storage-refused.txt"])(
     "captures a stalled exit for %s and fences late completion",
     async (path) => {

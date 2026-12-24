@@ -45,6 +45,8 @@ type Widget = Entry & {
   // When it last took an edit made in this widget, and one made anywhere else.
   typed: number;
   elsewhere?: { at: number; later?: ReturnType<typeof setTimeout> };
+  // The token of the file its editor read when it last said the file was changed elsewhere.
+  read?: string;
   // A new token of its file that its live editors have not accounted for yet.
   waiting?: { token: string; since: number };
   // Ends what a closed editor left listening.
@@ -181,14 +183,19 @@ export class SeenCanvas {
     this.widget(id).leave = end;
   }
 
-  /** A live editor took an edit made in this widget, or anywhere else. */
-  edited(id: string, here: boolean): void {
+  /**
+   * A live editor took an edit made in this widget, or anywhere else. `sha256`: that of the file it
+   * read the edit from.
+   */
+  edited(id: string, here: boolean, sha256?: string | null): void {
     const widget = this.widget(id);
     widget.reports = true;
     if (here) {
       widget.typed = Date.now();
       return;
     }
+    // A token is the first half of it.
+    if (sha256) widget.read = sha256.slice(0, 32);
     const last = widget.elsewhere;
     clearTimeout(last?.later);
     const now = Date.now();
@@ -213,7 +220,8 @@ export class SeenCanvas {
   file(id: string, token: string, first = false): void {
     const widget = this.widget(id);
     if (widget.waiting) return void (widget.waiting.token = token);
-    const reported = widget.editors > 0 && widget.reports && !first;
+    // An editor can close and open again for an edit it has just reported.
+    const reported = token === widget.read || (widget.editors > 0 && widget.reports && !first);
     const last = widget.shown.file;
     if (last === undefined || last === token || widget.editors === 0 || reported)
       return this.show(id, "file", token, reported);
@@ -221,7 +229,9 @@ export class SeenCanvas {
     setTimeout(() => {
       if (this.widgets.get(id) !== widget) return;
       delete widget.waiting;
-      this.show(id, "file", waiting.token, (widget.elsewhere?.at ?? 0) >= waiting.since);
+      const reported =
+        waiting.token === widget.read || (widget.elsewhere?.at ?? 0) >= waiting.since;
+      this.show(id, "file", waiting.token, reported);
     }, RUN_MS);
   }
 
@@ -635,7 +645,7 @@ export interface SeenWidget {
   gone(): void;
   mine(...names: string[]): void;
   editing(): () => void;
-  edited(here: boolean): void;
+  edited(here: boolean, sha256?: string | null): void;
   /** Whether an edit made in this window was made in this widget: the person is in no other one. */
   here(): boolean;
   typed(): boolean;
