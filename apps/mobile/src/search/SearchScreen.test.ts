@@ -169,13 +169,26 @@ it("sends nothing for words typed just before the app goes away, and asks once o
   expect(first.asked()).toEqual(["plan"]);
 });
 
+it("asks for the latest words on return, though the words before them were answered meanwhile", async () => {
+  const s = await openSearch(preparing, found);
+  await type("plan");
+  await pass(1_100);
+  await type("plans");
+  // The wait for "plan" asks again, and would be answered, before "plans" is sent.
+  await pass(150);
+  await turn("background");
+  await turn("active");
+  await pass(300);
+  expect(s.asked()).toEqual(["plan", "plans"]);
+  expect(s.screen.textContent).toContain("Lisbon plan");
+});
+
 it("asks a workspace opened while the app was away only on return, and once", async () => {
   const s = await openSearch(preparing, found);
   await type("plan");
   await pass(300);
   await turn("background");
   s.open("work", 2);
-  await turn("background");
   await s.render();
   await pass(5_000);
   expect(s.server.calls).toHaveLength(1);

@@ -132,6 +132,8 @@ export function SearchScreen() {
   // A home can take minutes to get ready, long enough for the phone to lock. Nothing is asked while nobody can see it,
   // and words still without an answer are asked once they come back.
   useEffect(() => {
+    // A late answer to the words before these would count as theirs.
+    abortRef.current?.abort();
     unanswered.current = true;
   }, [query, runSearch]);
   useEffect(() => {
