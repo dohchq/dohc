@@ -197,6 +197,6 @@ export function KeptChangeLine(props: {
 const styles = StyleSheet.create({
   change: { gap: 8, paddingVertical: 8 },
   name: { fontSize: 17, lineHeight: 22 },
-  text: { fontSize: 15, lineHeight: 20 },
+  text: { fontSize: 17, lineHeight: 22 },
   actions: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
 });

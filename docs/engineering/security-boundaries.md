@@ -723,8 +723,8 @@ change again or discards it. A new-record form also remembers the history it
 opened under, and asks before adding to a list restored since. When a change
 names no history, Try again asks first.
 
-An unsent change shows on its own list and record. No screen gathers them
-across lists.
+An unsent change shows on its own list and record. Home keeps a row for a list
+the server no longer names while the phone holds an unsent change to it.
 
 One case is an accepted limit. If a form opens against a server that doesn't
 name histories, and the server is upgraded and the list restored while the form
