@@ -449,7 +449,10 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
         controller.signal,
       );
       if (answer.kind === "saved" && signIn.isCurrent())
-        sketchDrafts.onServer(signIn, data.workspaceId, answer.objectId, answer.elements);
+        sketchDrafts.onServer(signIn, data.workspaceId, answer.objectId, answer.elements, {
+          elements: elements.filter((e) => !answer.lostElementIds.includes(e.id)),
+          canvas: canvasRef.current,
+        });
       if (controller.signal.aborted || !signIn.isCurrent() || !data.isOpen()) return false;
       saveAttemptRef.current = null;
       if (answer.kind === "saved") {

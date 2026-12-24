@@ -269,10 +269,40 @@ it("keeps changes to a stroke it was given set aside, so they never replace anot
   room = false;
   drafts.write(me, "home", "sketch", moved(4), lower);
   expect(await home(drafts, me)).toEqual(edit);
-  // Once the server has it, a change to it is the canvas's own.
-  drafts.onServer(me, "home", "sketch", [{ ...stroke("given"), version: 4 }]);
+  // Once the server has it, a change to it is one to a saved stroke, so another device's newer one doesn't end it.
+  room = true;
+  drafts.onServer(me, "home", "sketch", [{ ...stroke("given"), version: 9 }]);
   drafts.write(me, "home", "sketch", moved(5), lower);
-  expect(await home(drafts, me)).toEqual(moved(5));
+  const aside = { ...moved(5), base: { given: "" } };
+  expect(await home(drafts, me)).toEqual({ ...edit, aside });
+  // Without room to set it aside, it's kept as any canvas's own change is.
+  room = false;
+  drafts.write(me, "home", "sketch", moved(6), lower);
+  expect(await home(drafts, me)).toEqual(moved(6));
+});
+
+it("drops every revision its canvas had of a change set aside once a Save has it", async () => {
+  const drafts = createSketchDrafts({
+    store: keptDisk().launch(),
+    held: () => false,
+    hasRoom: () => true,
+  });
+  const me = account("a");
+  const edit = (id: string, version: number): SketchDraft => ({
+    elements: [{ ...stroke(id), version }],
+    base: { [id]: "1" },
+  });
+  const kept = { elements: [], base: {}, aside: edit("saved", 2) };
+  const lower = canvasFor(kept, true);
+  drafts.write(me, "home", "sketch", edit("saved", 3), lower);
+  drafts.onServer(me, "home", "sketch", [{ ...stroke("saved"), version: 4 }], {
+    elements: edit("saved", 3).elements,
+    canvas: lower,
+  });
+  expect(await home(drafts, me)).toBeNull();
+  expect(drafts.current(me, "home", "sketch", kept)).toEqual({ elements: [], base: {} });
+  const conflict = { ...kept, aside: edit("other", 2) };
+  expect(drafts.current(me, "home", "sketch", conflict)).toEqual(conflict);
 });
 
 it("keeps only the canvas's own draft while the phone is almost full", async () => {

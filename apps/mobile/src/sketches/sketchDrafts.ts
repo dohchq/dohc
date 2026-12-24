@@ -27,8 +27,11 @@ export interface CanvasDraft {
   readonly had: Set<string>;
   /** The revisions set aside that it was given, or changed since, and still has. */
   readonly given: Set<string>;
-  /** The new strokes it was given. Until the server has them, its changes to them are set aside too, not its own. */
-  readonly drawn: ReadonlySet<string>;
+  /**
+   * The elements it was given from those set aside, with what each was changed from. Until a Save, its changes to them are
+   * set aside too: Excalidraw makes some on load, and none may replace a draft that another canvas wrote.
+   */
+  readonly borrowed: ReadonlyMap<string, string | null>;
   /** Whether it had changes of its own at its last write, so having none now is written too. */
   owns: boolean;
 }
@@ -48,16 +51,20 @@ export interface SketchDrafts {
     canvas: CanvasDraft,
   ): void;
   /**
-   * `kept` with only the changes set aside that still count: none without room, and none as old as what the server
-   * has. A canvas can load long after its read, so it asks again then.
+   * `kept` with only the changes set aside that still count: none without room, no edit known to be saved, and no new
+   * stroke as old as what the server has. A canvas can load long after its read, so it asks again then.
    */
   current(signIn: SignIn, workspaceId: string, objectId: string, kept: KeptSketch): KeptSketch;
-  /** Notes what the server holds of the sketch, so an old copy of a saved change isn't set aside. */
+  /**
+   * Notes what the server holds of the sketch, so an old copy of a saved change isn't set aside. After a Save, `by` is
+   * what was saved and the canvas that did, as every revision it had of those is old too.
+   */
   onServer(
     signIn: SignIn,
     workspaceId: string,
     objectId: string,
     elements: readonly ElementSnapshot[],
+    by?: { readonly elements: readonly ElementSnapshot[]; readonly canvas: CanvasDraft },
   ): void;
   /** How many sketches Sign out would delete changes to. */
   count(signIn: SignIn): Promise<number>;
@@ -67,7 +74,7 @@ const NONE: KeptSketch = { elements: [], base: {} };
 const isEmpty = (kept: KeptSketch) => !kept.elements.length && !kept.aside?.elements.length;
 const isNew = (e: ElementSnapshot, { base }: SketchDraft) => (base[e.id] ?? null) === null;
 
-function pick(draft: SketchDraft, keep: (e: ElementSnapshot) => boolean): SketchDraft {
+function pick(draft: SketchDraft, keep: (e: ElementSnapshot) => boolean) {
   const elements = draft.elements.filter(keep);
   return {
     elements,
@@ -96,8 +103,8 @@ export function draftFor(kept: KeptSketch | null, alone: boolean): SketchDraft |
 export const canvasFor = (kept: KeptSketch | null, alone: boolean): CanvasDraft => ({
   had: new Set(kept?.elements.map(serverKey)),
   given: new Set(alone ? kept?.aside?.elements.map(serverKey) : []),
-  drawn: new Set(
-    alone ? kept?.aside?.elements.flatMap((e) => (isNew(e, kept.aside!) ? [e.id] : [])) : [],
+  borrowed: new Map(
+    alone ? kept?.aside?.elements.map((e) => [e.id, kept.aside!.base[e.id] ?? null]) : [],
   ),
   owns: !!kept?.elements.length,
 });
@@ -153,6 +160,13 @@ function readable(row: Row | undefined): KeptSketch | null {
   }
 }
 
+interface Saved {
+  /** The newest version seen of each element. */
+  readonly versions: Map<string, number>;
+  /** Every revision seen, or replaced by one a canvas here saved. */
+  readonly revisions: Set<string>;
+}
+
 /** A write that isn't in kept.db yet. */
 interface Waiting {
   readonly signIn: SignIn;
@@ -176,14 +190,20 @@ export function createSketchDrafts({
 }): SketchDrafts {
   /** Each sketch's newest write that isn't in kept.db yet. */
   const waiting = new Map<string, Waiting>();
-  /** The newest version of each sketch's elements that this sign-in has seen on the server. */
-  const saved = new WeakMap<SignIn, Map<string, Map<string, number>>>();
+  /** What this sign-in knows the server has, or had, of each sketch. */
+  const saved = new WeakMap<SignIn, Map<string, Saved>>();
   let again: ReturnType<typeof setTimeout> | undefined;
 
   function current(signIn: SignIn, id: string, { aside, ...draft }: KeptSketch): KeptSketch {
     if (!aside) return draft;
     const onServer = saved.get(signIn)?.get(id);
-    const left = pick(aside, (e) => e.version > (onServer?.get(e.id) ?? -Infinity));
+    // A newer version of a saved stroke can be another device's, and the page then says so. For a new stroke it's this
+    // phone's own, saved later.
+    const left = pick(aside, (e) =>
+      isNew(e, aside)
+        ? e.version > (onServer?.versions.get(e.id) ?? -Infinity)
+        : !onServer?.revisions.has(serverKey(e)),
+    );
     return left.elements.length && hasRoom() ? { ...draft, aside: left } : draft;
   }
 
@@ -247,7 +267,7 @@ export function createSketchDrafts({
     write(signIn, workspaceId, objectId, draft, canvas) {
       const key = [signIn.origin, signIn.userId, workspaceId, objectId];
       const id = JSON.stringify(key);
-      const { had, given, drawn, owns } = canvas;
+      const { had, given, borrowed, owns } = canvas;
       const has = new Set(draft?.elements.map(serverKey));
       const gone = [...given].filter((revision) => !has.has(revision));
       for (const revision of gone) {
@@ -255,11 +275,15 @@ export function createSketchDrafts({
         had.add(revision);
       }
       const changed = pick(draft ?? NONE, (e) => !given.has(serverKey(e)));
-      const onServer = saved.get(signIn)?.get(id);
+      const onServer = saved.get(signIn)?.get(id)?.versions;
+      const isUnsaved = (e: ElementSnapshot) => isNew(e, changed) && !onServer?.has(e.id);
+      // Without room nothing can be set aside, so a change to a saved one is its own, as it is for any canvas.
       const isAside = (e: ElementSnapshot) =>
-        drawn.has(e.id) && isNew(e, changed) && !onServer?.has(e.id);
+        borrowed.get(e.id) === changed.base[e.id] && (isUnsaved(e) || hasRoom());
       const own = pick(changed, (e) => !isAside(e));
       const aside = pick(changed, isAside);
+      // One the server has is no old copy of a new stroke, but a change to a saved one, from a revision unknown here.
+      for (const e of aside.elements) if (isNew(e, aside) && !isUnsaved(e)) aside.base[e.id] = "";
       for (const e of own.elements) had.add(serverKey(e));
       for (const e of aside.elements) given.add(serverKey(e));
       canvas.owns = own.elements.length > 0;
@@ -281,17 +305,23 @@ export function createSketchDrafts({
       );
       void save(id);
     },
-    onServer(signIn, workspaceId, objectId, elements) {
+    onServer(signIn, workspaceId, objectId, elements, by) {
       const id = JSON.stringify([signIn.origin, signIn.userId, workspaceId, objectId]);
-      const sketches = saved.get(signIn) ?? new Map<string, Map<string, number>>();
+      const sketches = saved.get(signIn) ?? new Map<string, Saved>();
       saved.set(signIn, sketches);
-      const versions = sketches.get(id) ?? new Map<string, number>();
-      sketches.set(id, versions);
+      const known = sketches.get(id) ?? { versions: new Map(), revisions: new Set() };
+      sketches.set(id, known);
+      const { versions, revisions } = known;
       for (const e of elements) {
         // The server can send an element without a version.
         if (Number.isSafeInteger(e.version))
           versions.set(e.id, Math.max(e.version, versions.get(e.id) ?? -Infinity));
+        revisions.add(serverKey(e));
       }
+      const ids = new Set(by?.elements.map((e) => e.id));
+      for (const e of by?.elements ?? []) revisions.add(serverKey(e));
+      for (const revision of by ? [...by.canvas.had, ...by.canvas.given] : [])
+        if (ids.has((JSON.parse(revision) as [string])[0])) revisions.add(revision);
     },
     async count(signIn) {
       const account = [signIn.origin, signIn.userId];

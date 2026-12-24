@@ -57,7 +57,9 @@ class Page {
   draft(): SketchDraft {
     return {
       elements: this.strokes,
-      base: Object.fromEntries(this.strokes.map((each) => [each.id, null])),
+      base: Object.fromEntries(
+        this.strokes.map((each) => [each.id, this.handed?.draft?.base[each.id] ?? null]),
+      ),
     };
   }
   draw(id: string) {
@@ -625,7 +627,7 @@ it("keeps what it shows again when the same sketch, opened above it, let its row
   (world.sketchDrafts as SketchDrafts).write(world.signIn as SignIn, "home", "sketch", null, {
     had: new Set(['["stroke",1,7]']),
     given: new Set(),
-    drawn: new Set(),
+    borrowed: new Map(),
     owns: true,
   });
   await settle();
@@ -980,5 +982,53 @@ it.each(["goes back", "closes the app", "goes back, having changed those too"])(
       next = await launch();
     }
     expect(next.versions()).toEqual(["saved@2", changed ? "newer@2" : "newer@1"]);
+  },
+);
+
+it.each(["as it loads", "after a Save conflict"])(
+  "keeps an edit made over one it gave back, which changes %s",
+  async (when) => {
+    const stroke = { type: "freedraw", version: 1, versionNonce: 7, isDeleted: false };
+    const edit = async (page: Page, id: string) => {
+      page.strokes = [{ ...stroke, id, version: 2 }];
+      const base = { [id]: JSON.stringify([id, 1, 7]) };
+      const turn = page.handed!.turn;
+      await act(async () => page.say({ kind: "draft", turn, elements: page.strokes, base }));
+      await settle();
+    };
+    server.scene = [
+      { ...stroke, id: "saved" },
+      { ...stroke, id: "other" },
+    ];
+    const first = await launch();
+    const saveFirst = world.save;
+    const { upper, back } = await openAbove();
+    await edit(upper, "saved");
+    await act(async () => sketchPool.lost(upper.id));
+    await back();
+    world.save = saveFirst;
+    await draw(first, "stroke");
+    await save();
+    const lower = await reopen();
+    expect(lower.versions()).toEqual(["saved@2"]);
+    if (when === "as it loads") {
+      // Excalidraw can raise an element's version to repair the order.
+      lower.strokes = lower.strokes.map((e) => ({ ...e, version: 3 }));
+      await act(async () => lower.postDraft(lower.handed!.turn));
+    } else {
+      server.lost = ["saved"];
+      await save();
+      server.lost = [];
+    }
+    await settle();
+    const above = await openAbove();
+    await edit(above.upper, "other");
+    // Another device changes the same one, and the phone reads that.
+    server.scene = server.scene.map((e) => (e.id === "other" ? { ...e, version: 3 } : e));
+    openWorkspace().state().data!.invalidate(views.sketch("Plan.excalidraw"));
+    await settle();
+    await act(async () => sketchPool.lost(above.upper.id));
+    await above.back();
+    expect((await reopen()).versions()).toEqual(["other@2", "saved@3"]);
   },
 );
