@@ -1653,6 +1653,21 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps & { reopen
   // The record in the panel, as the page last had it, for text an editor gives up once the page has closed.
   const openDraft = useRef<Editor | null>(null);
   openDraft.current = editor;
+  // What the next account types here is its own, unless the page still holds what the one before typed.
+  useLayoutEffect(
+    () =>
+      onAccountChanged((_, switched) => {
+        if (
+          switched &&
+          !openDraft.current &&
+          !document.querySelector(
+            "[data-cell-editor], [data-new-record], [data-record-name-editor]",
+          )
+        )
+          view.adopt();
+      }),
+    [view],
+  );
   /**
    * Text still in an editor of the new record when the editor went, neither saved nor cancelled. While the page
    * is open it goes into the record as a value. Once the page has closed, as with its tab or its workspace, it

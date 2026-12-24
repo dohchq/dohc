@@ -811,6 +811,71 @@ describe("the changes this computer kept for the owner of a Collection on a serv
     expect(JSON.stringify(onError.mock.calls)).not.toContain("Secret town");
   });
 
+  /** The list is on a server by now, which main says of the first new row. The page asks for no other once it knows. */
+  const movedAnswer = (invoke: ReturnType<typeof setup>["invoke"]) => {
+    let told = false;
+    invoke.mockImplementation(async (request: TransactionalInvoke) => {
+      if (request.operationId !== create) return { result: page() };
+      if (told) return { result: { id: 9, version: 1 } };
+      told = true;
+      throw Object.assign(new Error("moved"), {
+        code: "operation_refused",
+        refusal: { code: "moved", message: "moved" },
+      });
+    });
+  };
+
+  it("never sends a row typed before the switch as the next account's, in a list that had moved", async () => {
+    handleOfflineWriteSessionChange("one");
+    const { props, rerender, invoke } = setup({ owner: true });
+    await screen.findByText("Alice");
+    movedAnswer(invoke);
+    await typeRow("Secret town");
+    act(() => handleOfflineWriteSessionChange("two"));
+    fireEvent.keyDown(editorInput(), { key: "Enter" });
+    await waitFor(() => expect(sent(invoke, create)).toHaveLength(1));
+    rerender(<TransactionalCollectionPage {...props} {...onServer([])} />);
+    await screen.findByText("Alice");
+    await waitFor(() => expect(document.body.textContent).not.toContain("Secret town"));
+    expect(sent(invoke, create)).toHaveLength(1);
+  });
+
+  it("keeps the next account's own row in a list that moved, on a page the account before opened", async () => {
+    handleOfflineWriteSessionChange("one");
+    const { props, rerender, invoke } = setup({ owner: true });
+    await screen.findByText("Alice");
+    movedAnswer(invoke);
+    act(() => handleOfflineWriteSessionChange("two"));
+    await typeRow("Porto");
+    fireEvent.keyDown(editorInput(), { key: "Enter" });
+    await waitFor(() => expect(sent(invoke, create)).toHaveLength(1));
+    rerender(<TransactionalCollectionPage {...props} {...onServer([])} />);
+    await waitFor(() => expect(sent(invoke, create)).toHaveLength(2));
+    expect(sent(invoke, create)[1]!.idempotencyKey).toBe(sent(invoke, create)[0]!.idempotencyKey);
+  });
+
+  it("still shows a new row nobody confirmed when the connection drops during its Try again", async () => {
+    const answers: Array<() => void> = [];
+    const more = {
+      ...onServer([kept(1, { uncertain: true })]),
+      onCheckChanges: () =>
+        new Promise<Omit<OfflineCollectionWritesRead, "writes">>((resolve) =>
+          answers.push(() => resolve({ serverOnline: true, otherEpoch: [], gone: [] })),
+        ),
+    };
+    const { props, rerender, invoke } = setup(more);
+    await screen.findByText(/could not confirm the new record “City 1”/);
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(answers).toHaveLength(1));
+    rerender(<TransactionalCollectionPage {...props} copy={offline} />);
+    expect(await screen.findByText(/could not confirm the new record “City 1”/)).toBeTruthy();
+    expect(line()).toContain("1 change needs your attention");
+    expect(line()).not.toContain("changes sync when");
+    rerender(<TransactionalCollectionPage {...props} copy={undefined} />);
+    await act(async () => answers.forEach((answer) => answer()));
+    expect(sent(invoke, create)).toHaveLength(0);
+  });
+
   it("shows another account nothing of a list that moved to a server while it was open", async () => {
     handleOfflineWriteSessionChange("one");
     const { invoke } = setup({ owner: true });

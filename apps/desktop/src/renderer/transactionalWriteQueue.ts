@@ -178,14 +178,18 @@ export interface WriteQueuePage {
   readShown(token: number, rows: readonly TransactionalRow[]): void;
   /** The page is another account's, or its queue ended. Nothing it still holds is shown, sent or kept, and it opens afresh. */
   ended(): boolean;
-  /** The account signed in as it opened, or null while nobody was. */
+  /** The account whose typing the page holds: the one signed in as it opened or was last adopted, or null while nobody was. */
   account(): string | null;
+  /** The page holds nothing anyone typed, so what is typed from now on is the signed-in account's. */
+  adopt(): void;
 }
 
 export const NOT_CONFIRMED = "dohc could not confirm this change.";
 const REFUSED = "The Collection refused this change.";
 const NOT_SAVED = "dohc has not saved this change yet.";
 let queuesMade = 0;
+/** Two accounts' changes in one queue. */
+const MIXED = Symbol("two accounts");
 const isOnServer = (host: WriteQueueRules): boolean =>
   host.onServer === true || host.allowOfflineQueue === true;
 const WAITING_BEHIND = "Waiting for an earlier change to this record";
@@ -442,8 +446,8 @@ export class WriteQueue {
   private moved = false;
   /** A page read the Collection on its server. A page that still shows it as only on this computer is behind. */
   private server = false;
-  /** The account signed in as what the queue holds was made. */
-  private account: string | null = lastSignedInSessionKey;
+  /** Whose what the queue holds is: the account of the page it was made in. */
+  private account: string | null | typeof MIXED = lastSignedInSessionKey;
   private checking: object | null = null;
   private lastOrder = 0;
   /** Another account signed in: the queue is empty for good, and a page's table gets a new one. */
@@ -463,8 +467,8 @@ export class WriteQueue {
   private saveCalls = 0;
   private readonly savesOut = new Set<Promise<void>>();
   private saveFailed = false;
-  /** The last save failed or took too long, so changes go without waiting for theirs until one works. */
-  private saveSlow = false;
+  /** The saves that took too long and have not answered. While there are any, changes go without waiting for theirs. */
+  private readonly slow = new Set<number>();
   private saveAsked = false;
   private saveReported = false;
   /** The changes in this computer's file are here too. */
@@ -571,7 +575,7 @@ export class WriteQueue {
         if (found) {
           this.server = true;
           // Before any of it meets the next account's file: what another account made here is not this one's.
-          if (isAnothers(this.account)) return endForAccount([this]);
+          if (!this.holdsNothing() && isAnothers(this.account)) return endForAccount([this]);
         }
         // Another page's rules replace the queue's only when they are newer, or as new once the page that gave the queue's has closed.
         // Of two as new, the ones read on the Collection's server are the later.
@@ -630,8 +634,11 @@ export class WriteQueue {
           this.pump();
         };
       },
-      ended: () => this.over || (this.server && isAnothers(page.account)),
+      ended: () => this.over || (this.ofAccount() && isAnothers(page.account)),
       account: () => page.account,
+      adopt: () => {
+        page.account = lastSignedInSessionKey;
+      },
       readStarted: () => (page.host?.offline ? -1 : this.seq),
       confirmed: (token, recordKey, shown) => {
         const values: Record<string, AppBackendJson> = {};
@@ -713,7 +720,7 @@ export class WriteQueue {
       this.retire(write.id);
       return write.id;
     }
-    this.own();
+    this.own(from);
     if (from) this.madeBy.set(write, from);
     const waiting = queuedOffline ? this.wanted().size : 0;
     if (waiting >= MAX_OFFLINE_WRITES_PER_TABLE) {
@@ -754,7 +761,7 @@ export class WriteQueue {
       this.retire(id);
       return id;
     }
-    this.own();
+    this.own(from);
     put(this.held, JSON.stringify(row.id), field.fieldId, {
       id,
       order: this.nextOrder(),
@@ -790,6 +797,8 @@ export class WriteQueue {
     if (!write || write.state !== "unconfirmed" || this.rules?.offline) return;
     write.state = "queued";
     write.checked = false;
+    // An earlier answer found the server out of reach. The person asks for a new one.
+    this.offlineHeld = false;
     this.changed();
     this.pump();
   }
@@ -843,9 +852,11 @@ export class WriteQueue {
     this.account ??= account;
     for (const page of this.pages) page.account ??= account;
   }
-  /** With nothing held from before, what comes next is the signed-in account's. */
-  private own(): void {
-    if (this.holdsNothing()) this.account = lastSignedInSessionKey;
+  /** What comes next is the account's whose page it was made in. Two accounts' changes held together are nobody's to send, if their Collection moves to a server. */
+  private own(from?: WriteQueuePage): void {
+    const account = from?.account() ?? lastSignedInSessionKey;
+    if (this.holdsNothing() || this.account === null) this.account = account;
+    else if (this.account !== account) this.account = MIXED;
   }
   private holdsNothing(): boolean {
     return (
@@ -907,6 +918,7 @@ export class WriteQueue {
       page.steps.clear();
     }
     this.saveFailed = false;
+    this.slow.clear();
     if (queues.get(this.scope) === this) queues.delete(this.scope);
     this.changes++;
     for (const listener of [...this.listeners]) listener();
@@ -1190,8 +1202,8 @@ export class WriteQueue {
     const call = ++this.saveCalls,
       sent = change.put.map((entry) => [entry.key, JSON.stringify(entry)] as const);
     const timer = setTimeout(() => {
-      if (this.over) return;
-      this.saveSlow = true;
+      if (this.over || !this.carries(call)) return;
+      this.slow.add(call);
       this.reportSaves(new Error("Saving took too long."));
     }, SAVE_WAIT_MS);
     const ended = Promise.resolve()
@@ -1200,10 +1212,12 @@ export class WriteQueue {
         (result) => this.saveAnswered(call, sent, change.remove, result),
         (error: unknown) => {
           if (this.over) return;
+          this.slow.delete(call);
           for (const key of change.remove)
             if (this.forgetting.get(key) === call) this.forgetting.delete(key);
           // When a newer save of the same changes worked, nothing is missing.
-          this.saveFailed = this.saveSlow = this.unsaved();
+          this.saveFailed = this.unsaved();
+          if (!this.saveFailed) this.slow.clear();
           this.reportSaves(error);
         },
       )
@@ -1221,6 +1235,13 @@ export class WriteQueue {
     }
     for (const key of change.remove) this.forgetting.set(key, call);
   }
+  /** Whether the file waits for this save, and not for a newer one of the same changes. */
+  private carries(call: number): boolean {
+    return (
+      [...this.saving.values()].some((saving) => saving.call === call) ||
+      [...this.forgetting.values()].includes(call)
+    );
+  }
   private saveAnswered(
     call: number,
     sent: ReadonlyArray<readonly [string, string]>,
@@ -1228,8 +1249,10 @@ export class WriteQueue {
     { notKept, gone }: OfflineCollectionWritesSaved,
   ): void {
     if (this.over) return;
-    const failed = this.saveFailed || this.saveSlow;
-    this.saveFailed = this.saveSlow = false;
+    const older = [...this.slow].filter((slow) => slow < call),
+      failed = this.saveFailed || older.length > 0;
+    this.saveFailed = false;
+    for (const slow of [call, ...older]) this.slow.delete(slow);
     const reasons = new Map(notKept.map(({ key, reason }) => [key, reason]));
     for (const [key, json] of sent) {
       if (Math.max(this.saved.get(key)?.call ?? -1, this.unfit.get(key)?.call ?? -1) > call)
@@ -1243,6 +1266,8 @@ export class WriteQueue {
     for (const key of removed) {
       this.asked.delete(key);
       this.forgetting.delete(key);
+      // Main writes nothing more of it, whatever an older save still carries.
+      this.saving.delete(key);
       this.saved.delete(key);
       this.unfit.delete(key);
     }
@@ -1274,7 +1299,7 @@ export class WriteQueue {
   private reportSaves(cause: unknown): void {
     const wanted = this.wanted();
     for (const key of this.unfit.keys()) if (!wanted.has(key)) this.unfit.delete(key);
-    if (!this.saveFailed && !this.saveSlow && this.unfit.size === 0) {
+    if (!this.saveFailed && this.slow.size === 0 && this.unfit.size === 0) {
       if (this.saveReported && !this.unsaved()) {
         this.reports()?.onSettled?.(this.saveIdentity());
         this.saveReported = false;
@@ -1298,7 +1323,8 @@ export class WriteQueue {
     // A save that hangs may never answer, so what it carries goes again.
     this.saving.clear();
     this.forgetting.clear();
-    this.saveFailed = this.saveSlow = this.saveReported = false;
+    this.slow.clear();
+    this.saveFailed = this.saveReported = false;
     this.saveNow();
   }
   /** Changes another window settled or discarded. Nothing sends them again, and their records are read again. */
@@ -1306,11 +1332,13 @@ export class WriteQueue {
     let read = false;
     for (const key of keys) {
       this.saved.delete(key);
-      // One whose removal is still out is in the file until that removal works.
-      if (!this.forgetting.has(key)) this.asked.delete(key);
       this.kept.delete(key);
       const write = this.writes.find((candidate) => candidate.key === key);
-      if (!write) continue;
+      if (!write) {
+        // It may still be in the file, where the removal failed. Only an answer to its removal says it is not.
+        if (this.asked.has(key)) this.syncPersistence();
+        continue;
+      }
       if (this.flight?.write === write) {
         // Already with the host, whose answer says how it ended.
         if (this.flight.handed) continue;
@@ -1648,7 +1676,7 @@ export class WriteQueue {
     // The change goes once this computer keeps it with its request, so whatever ends dohc next, the person sees it again.
     if (rules.saveChanges) this.saveNow();
     const saving = this.saving.get(write.key);
-    if (!saving || this.saveSlow) {
+    if (!saving || this.saveFailed || this.slow.size > 0) {
       this.hand(flight, write);
       return true;
     }
@@ -1867,12 +1895,17 @@ export class WriteQueue {
     this.pump();
   }
 
-  /** Every change not sent yet goes by itself once the server answers. */
+  /** Every change not sent yet goes by itself once the server answers. One that may have run goes back to the person. */
   private holdUnsent(): void {
     let held = false;
-    for (const write of this.writes) {
-      if (write.state !== "queued" || write.request || write.doubted || write.offlineQueued)
+    for (const write of [...this.writes]) {
+      if (write.state !== "queued") continue;
+      if (write.doubted) {
+        held = true;
+        this.cannotConfirm(write, new Error(NOT_CONFIRMED));
         continue;
+      }
+      if (write.request || write.offlineQueued) continue;
       write.offlineQueued = held = true;
       for (const page of this.pages) page.host?.queuedOffline?.(write);
     }
@@ -2306,7 +2339,7 @@ let sessionChangeObserved = false;
 type AccountListener = (ended: ReadonlySet<string>, switched: boolean) => void;
 const accountListeners = new Set<AccountListener>();
 /** Whether an account other than the one signed in now, or last, is meant. Null is nobody's. */
-function isAnothers(account: string | null): boolean {
+function isAnothers(account: string | null | typeof MIXED): boolean {
   return account !== null && account !== lastSignedInSessionKey;
 }
 /** Runs `listener` once the queues of the account before ended: as another signs in, or as a late answer says that a Collection was the earlier one's. */
