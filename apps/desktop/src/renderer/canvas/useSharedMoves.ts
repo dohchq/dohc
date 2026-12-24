@@ -23,6 +23,9 @@ interface Input {
   // Both name the widgets that went back.
   onChanged(ids: readonly string[]): void;
   onFailed(error: unknown, ids: readonly string[]): void;
+  // Names the widgets that went back because access ended before their move was made. `error` is
+  // the server's answer, for a move already sent.
+  onDropped(ids: readonly string[], error?: unknown): void;
 }
 
 /**
@@ -53,6 +56,8 @@ export function useSharedMoves(input: Input) {
     running: false,
     // Moves on when access ends, so an older run stops.
     epoch: 0,
+    // Widgets whose unsent moves went when it last ended.
+    dropped: new Set<string>(),
   });
 
   const release = useCallback((ids: Iterable<string>) => {
@@ -85,7 +90,7 @@ export function useSharedMoves(input: Input) {
             if (!current()) return;
           }
           const { batch } = s.wanted.get(id)!;
-          const moves = [];
+          const moves: Move[] = [];
           for (const { id, from, to, batch: other } of s.wanted.values()) {
             if (other !== batch) continue;
             s.wanted.delete(id);
@@ -110,7 +115,12 @@ export function useSharedMoves(input: Input) {
           } catch (error) {
             failure = { error };
           }
-          if (!current()) return;
+          // Access ended while the server was asked or the canvas read, so these are back already.
+          const wentBack = () => {
+            const ids = moves.flatMap(({ id }) => (s.dropped.has(id) ? [] : [id]));
+            if (!moved && ids.length) latest.current.onDropped(ids, failure?.error);
+          };
+          if (!current()) return wentBack();
           if (moved) {
             for (const { id } of moves) s.accepted.add(id);
             continue;
@@ -121,7 +131,7 @@ export function useSharedMoves(input: Input) {
             () => true,
             () => false,
           );
-          if (!current()) return;
+          if (!current()) return wentBack();
           const made = moves.every(({ id, to }) => unmoved(latest.current.savedBounds(id), to));
           if (failure && read && made) {
             release(moves.flatMap(({ id }) => (s.wanted.has(id) ? [] : [id])));
@@ -209,6 +219,8 @@ export function useSharedMoves(input: Input) {
       if (latest.current.enabled) return;
       const s = state.current;
       s.epoch += 1;
+      s.dropped = new Set(s.wanted.keys());
+      if (s.dropped.size) latest.current.onDropped([...s.dropped]);
       s.running = false;
       s.shown.clear();
       s.wanted.clear();

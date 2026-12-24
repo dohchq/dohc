@@ -207,6 +207,9 @@ export function SharedCanvas(props: Props) {
       report("dohc could not move this widget.", error);
       if (isActionRefused(error)) setSentBack(ids);
     },
+    onDropped: (ids, error) => {
+      if (error === undefined || isActionRefused(error)) setSentBack(ids);
+    },
   });
 
   const value = canvas.value;

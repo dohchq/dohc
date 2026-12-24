@@ -36,6 +36,7 @@ function setup() {
   });
   const onChanged = vi.fn();
   const onFailed = vi.fn();
+  const onDropped = vi.fn();
   const hook = renderHook(
     ({ enabled }: { enabled: boolean }) =>
       useSharedMoves({
@@ -46,6 +47,7 @@ function setup() {
         refresh,
         onChanged,
         onFailed,
+        onDropped,
       }),
     { initialProps: { enabled: true } },
   );
@@ -53,7 +55,7 @@ function setup() {
     act(() => hook.result.current.move(moves));
   const move = (id: string, to: Bounds) => moveAll([{ id, to }]);
   const held = (id: string) => hook.result.current.held.get(id)?.x;
-  return { server, copy, send, refresh, onChanged, onFailed, hook, move, moveAll, held };
+  return { server, copy, send, refresh, onChanged, onFailed, onDropped, hook, move, moveAll, held };
 }
 
 it("shows a move at once and keeps it until a copy read after the server's answer", async () => {
@@ -146,6 +148,23 @@ it("drops waiting moves when access ends", async () => {
   expect(h.send).toHaveBeenCalledTimes(1);
   expect(h.hook.result.current.held.size).toBe(0);
   expect(h.onChanged).not.toHaveBeenCalled();
+  // The server did make the note's move, so only the list went back.
+  expect(h.onDropped).toHaveBeenCalledExactlyOnceWith(["list"]);
+});
+
+it("names a move the server refused once access has ended", async () => {
+  const h = setup();
+  const refused = new Error("refused");
+  const read = deferred<void>();
+  h.send.mockRejectedValueOnce(refused);
+  h.refresh.mockImplementationOnce(() => read.promise);
+  h.move("note", at(40));
+  await waitFor(() => expect(h.refresh).toHaveBeenCalled());
+  // The read that follows a refusal is often what brings the news.
+  h.hook.rerender({ enabled: false });
+  await act(async () => read.resolve());
+  expect(h.onDropped).toHaveBeenCalledExactlyOnceWith(["note"], refused);
+  expect(h.onFailed).not.toHaveBeenCalled();
 });
 
 it("sends widgets moved together in one request, and puts them all back when one changed", async () => {
