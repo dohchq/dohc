@@ -3704,8 +3704,9 @@ fn commit_imported_lineage(
                     now_ms,
                 )
                 .map_err(map_successor_collab_error)?;
+                // The relay sent this answer before any history still to arrive.
                 tx.execute(
-                    "UPDATE ydoc_docs SET path=?4,last_settled_sha=?5 \
+                    "UPDATE ydoc_docs SET path=?4,last_settled_sha=?5,base_relay_seq=0 \
                      WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
                     params![
                         key.workspace_id,

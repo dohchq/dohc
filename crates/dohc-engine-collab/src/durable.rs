@@ -2220,9 +2220,12 @@ pub fn replace_reviewed_lineage_with_successor_in_tx(
     .map_err(map_sql)?;
     if let Some((origin_id, origin_seq)) = author.source {
         // Then the answer that installed it is all this machine knows of its start.
+        // Against another base it keeps its predecessor's position, as it does on
+        // every other machine. Without one it comes first: the relay sent the
+        // answer before any base that is still to arrive.
         tx.execute(
-            "UPDATE ydoc_docs SET base_origin_id=?4,base_origin_seq=?5,base_relay_seq=NULL, \
-             base_relay_confirmed_absent=0 \
+            "UPDATE ydoc_docs SET base_origin_id=?4,base_origin_seq=?5, \
+             base_relay_seq=COALESCE(base_relay_seq,0),base_relay_confirmed_absent=0 \
              WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3 \
                AND lineage_parent_claim_id IS NULL",
             rusqlite::params![
@@ -3710,10 +3713,22 @@ pub fn lineage_origin_in(
         origin_id,
         origin_seq,
     )?;
-    Ok(found.then(|| LineageOrigin {
+    if !found {
+        return Ok(None);
+    }
+    // An answer's lineage keeps its predecessor's position, not the answer's own.
+    let begun_by_answer: bool = conn
+        .query_row(
+            "SELECT op_kind='conflict.resolve' FROM replication_log \
+             WHERE workspace_id=?1 AND origin_id=?2 AND origin_seq=?3",
+            rusqlite::params![key.workspace_id, origin_id, origin_seq],
+            |row| row.get(0),
+        )
+        .map_err(map_sql)?;
+    Ok(Some(LineageOrigin {
         origin_id: origin_id.to_owned(),
         origin_seq,
-        relay_seq: marker.base_relay_seq,
+        relay_seq: marker.base_relay_seq.filter(|_| !begun_by_answer),
     }))
 }
 

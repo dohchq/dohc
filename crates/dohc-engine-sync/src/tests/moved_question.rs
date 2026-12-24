@@ -763,6 +763,54 @@ fn the_same_text_from_a_history_whose_start_is_missing() {
     the_same_text_from_another_history(false);
 }
 
+/// B takes A's answer, also where B has the file but no live note. A history of
+/// the same note then arrives from another computer. B keeps the one it has,
+/// and later edits still arrive.
+#[test]
+fn a_history_that_arrives_after_the_answer() {
+    for without_a_live_note in [false, true] {
+        let case = format!("without a live note: {without_a_live_note}");
+        let (mut d, ..) = asked_apart(Kind::Note, false);
+        if without_a_live_note {
+            d.stores[B]
+                .write_with(&NoFaults, |tx| {
+                    tx.execute_batch(
+                        "DELETE FROM ydoc_updates; DELETE FROM ydoc_snapshots; \
+                         DELETE FROM ydoc_docs;",
+                    )
+                    .map_err(SyncError::persist)
+                })
+                .expect("a file without a live note");
+        }
+        let [ask] = shown(&mut d, A).try_into().ok().expect("one question");
+        answers(&mut d, A, &ask, KeepCurrent, "answer").expect("A's answer");
+        d.sends(A);
+        d.pulls(B, &NoLiveLeases);
+        let had = history_of(&d, B);
+        assert_eq!(had, history_of(&d, A), "{case}");
+        let doc = dohc_engine_collab::Ydoc::wire();
+        doc.plaintext_insert(0, "Print 90.");
+        let sha = d.stores[A]
+            .put_binary_blob(&doc.encode_full_state())
+            .expect("the other history");
+        d.relay.push(envelope(
+            "device-e",
+            0,
+            "ydoc.update",
+            json!({
+                "versionId":"main", "objectId":FILE, "path":Kind::Note.path("order"),
+                "contentKind":"plaintext", "updateBlobSha256":sha, "lineageClaimId":sha,
+                "isBaseState":true,
+            }),
+        ));
+        sync(&mut d);
+        assert_eq!(history_of(&d, B), had, "{case}");
+        d.edits(A, "order", "Print 50.", "next", 3_000);
+        sync(&mut d);
+        assert_eq!(file(&d, B), file(&d, A), "{case}");
+    }
+}
+
 macro_rules! for_each_kind {
     ($($text:ident, $note:ident, $pdf:ident => |$kind:ident| $case:expr;)*) => {$(
         #[test]
