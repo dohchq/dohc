@@ -137,7 +137,12 @@ import {
 import { workspaceName } from "../Titlebar";
 import { useWindowFullScreen } from "../windowFullScreen";
 import { inkPath } from "../../canvasFolder";
-import { CanvasStage, type CanvasPosition, type CanvasStageHandle } from "./CanvasStage";
+import {
+  canvasHears,
+  CanvasStage,
+  type CanvasPosition,
+  type CanvasStageHandle,
+} from "./CanvasStage";
 import { CanvasZoom } from "./CanvasZoom";
 import { importCanvasFiles } from "./canvasImport";
 import { CanvasFile, FileWidget } from "./CanvasFile";
@@ -210,7 +215,7 @@ import {
   sameBounds,
   startView,
 } from "./canvasPlacement";
-import { beside, freeSpace, tidyCards, viewport, world } from "./stageGeometry";
+import { beside, freeSpace, tidyCards, tidySome, viewport, world } from "./stageGeometry";
 import { endTypeAhead, isTypingAhead, takeTypeAhead, type TypeAheadHold } from "./typeAhead";
 import "./shell.css";
 
@@ -921,42 +926,46 @@ function Desk({
           announce("Removed from canvas. The thread stays in T3 Code.", canvas, step, until);
       });
   }
+  const isOpen = (canvas: string, card: string) =>
+    running.some((v) => v.key === appKey(canvas, card));
+  // Brings what a step changed into view, on the canvas in front.
+  function showStep(canvas: string, step: Step, to: Side) {
+    if (selected.current !== canvas) return;
+    if (step.view !== undefined) {
+      if (to === "before") stage.current?.restore(step.view, "glide");
+      else
+        requestAnimationFrame(() => {
+          if (live.current && selected.current === canvas) stage.current?.fit();
+        });
+      return;
+    }
+    const places = [
+      ...step.cards.flatMap(({ before, after }) => {
+        const card = (to === "before" ? (before ?? after) : (after ?? before))?.();
+        return card ? [card.bounds] : [];
+      }),
+      ...step.threads.flatMap(({ before, after }) => {
+        const bounds = to === "before" ? (before ?? after) : (after ?? before);
+        return bounds ? [bounds] : [];
+      }),
+    ];
+    const { center, size } = viewOf(canvas);
+    const view = { x: center.x - size.width / 2, y: center.y - size.height / 2, ...size };
+    if (!places.length || places.some((place) => overlaps(place, view))) return;
+    const x = Math.min(...places.map((b) => b.x));
+    const y = Math.min(...places.map((b) => b.y));
+    stage.current?.reveal({
+      x,
+      y,
+      width: Math.max(...places.map((b) => b.x + b.width)) - x,
+      height: Math.max(...places.map((b) => b.y + b.height)) - y,
+    });
+  }
   undo.desk = {
     edit: (canvas, change) => flushSync(() => edit(canvas, change)),
-    isOpen: (canvas, card) => running.some((v) => v.key === appKey(canvas, card)),
+    isOpen,
     saveThreads,
-    show(canvas, step, to) {
-      if (selected.current !== canvas) return;
-      if (step.view !== undefined) {
-        if (to === "before") stage.current?.restore(step.view, "glide");
-        else
-          requestAnimationFrame(() => {
-            if (live.current && selected.current === canvas) stage.current?.fit();
-          });
-        return;
-      }
-      const places = [
-        ...step.cards.flatMap(({ before, after }) => {
-          const card = (to === "before" ? (before ?? after) : (after ?? before))?.();
-          return card ? [card.bounds] : [];
-        }),
-        ...step.threads.flatMap(({ before, after }) => {
-          const bounds = to === "before" ? (before ?? after) : (after ?? before);
-          return bounds ? [bounds] : [];
-        }),
-      ];
-      const { center, size } = viewOf(canvas);
-      const view = { x: center.x - size.width / 2, y: center.y - size.height / 2, ...size };
-      if (!places.length || places.some((place) => overlaps(place, view))) return;
-      const x = Math.min(...places.map((b) => b.x));
-      const y = Math.min(...places.map((b) => b.y));
-      stage.current?.reveal({
-        x,
-        y,
-        width: Math.max(...places.map((b) => b.x + b.width)) - x,
-        height: Math.max(...places.map((b) => b.y + b.height)) - y,
-      });
-    },
+    show: showStep,
   };
   const [drawing, setDrawing] = useState<string>();
   const drawHere =
@@ -1899,35 +1908,46 @@ function Desk({
   function tidy(canvas: string) {
     close();
     const area = viewport({ width: window.innerWidth, height: window.innerHeight });
+    // Two or more selected widgets are tidied where they are, clear of the rest.
+    const picked = new Set(selected.current === canvas ? stage.current?.selected() : []);
+    const some = picked.size > 1;
     const threads: ThreadChange[] = [];
     const { step, saving } = flushSync(() =>
       change(
         canvas,
         (layout) => {
           if (layout.cards.some((c) => !isKnownCard(c))) return layout;
-          const positions = tidyCards([...layout.cards, ...(localThreads ?? [])], area);
-          localThreads?.forEach((link, i) => {
-            const after = positions[layout.cards.length + i]!.bounds;
-            if (!sameBounds(link.bounds, after))
-              threads.push({ linkId: link.id, before: link.bounds, after });
-          });
-          const cards = layout.cards.map((card, i) => ({ ...card, bounds: positions[i]!.bounds }));
+          const all = [
+            ...layout.cards,
+            ...(localThreads ?? []).map(({ id, bounds }) => ({ id: "thread:" + id, bounds })),
+          ];
+          const places = new Map(
+            (some ? tidySome(all, picked, area) : tidyCards(all, area)).map((c) => [
+              c.id,
+              c.bounds,
+            ]),
+          );
+          for (const { id: linkId, bounds: before } of localThreads ?? []) {
+            const after = places.get("thread:" + linkId);
+            if (after && !sameBounds(before, after)) threads.push({ linkId, before, after });
+          }
+          const cards = layout.cards.map((card) => ({
+            ...card,
+            bounds: places.get(card.id) ?? card.bounds,
+          }));
           return cards.every((card, i) => sameBounds(card.bounds, layout.cards[i]!.bounds))
             ? layout
             : { ...layout, cards };
         },
-        { threads, view: position.current },
+        some ? { threads } : { threads, view: position.current },
       ),
     );
     if (!step.cards.length && !threads.length) return;
-    if (saving)
-      void saving.then(() => {
-        if (live.current && selected.current === canvas)
-          requestAnimationFrame(() => {
-            if (live.current && selected.current === canvas) stage.current?.fit();
-          });
-      });
-    else stage.current?.fit();
+    const look = () => {
+      if (live.current && selected.current === canvas) showStep(canvas, step, "after");
+    };
+    if (saving) void saving.then(look);
+    else look();
     announce("Tidied the widgets.", canvas, step);
   }
   function canvasActions(record: CanvasRecord): MenuEntry[] {
@@ -2623,6 +2643,7 @@ function Desk({
     change,
     announce,
     removeWidgets,
+    isOpen,
     startRunning,
     openApp,
     showAppAccess,
@@ -2646,15 +2667,7 @@ function Desk({
   const layerDeskRef = useRef<LayerDeskBridge>(layerDesk);
   layerDeskRef.current = layerDesk;
   const undoKey = useEffectEvent((command: EditHistoryCommand) => {
-    const focus = document.activeElement;
-    // Text, a widget's content, the drawing and a page each keep their own undo.
-    const onCanvas =
-      focus === document.body ||
-      focus?.matches(".cv-stage, .cv-card, .cv-grip") ||
-      (focus?.matches("button:not([data-cv-undo])") &&
-        !focus.closest('[role="menu"], .cv-pop, .cv-quick') &&
-        focus.closest(".cv-top, .cv-footer, .cv-head"));
-    if (!id || !onCanvas || sheet || expanded || drawing) return false;
+    if (!id || !canvasHears(document.activeElement) || sheet || expanded || drawing) return false;
     if (hasBlockingModal() || stage.current?.moving() || isTypingAhead()) return false;
     return undo.run(id, command === "undo" ? "before" : "after");
   });
@@ -3583,6 +3596,7 @@ interface LayerDeskBridge {
     more?: Partial<Omit<Step, "cards">>,
   ) => { changed: boolean; step: Step; saving: Promise<unknown> | undefined };
   announce: (message: string, canvas: string, step: Step) => void;
+  isOpen: (canvas: string, card: string) => boolean;
   removeWidgets: (canvas: string, cards: readonly Card[], threads: ThreadChange[]) => void;
   startRunning: (target: View) => void;
   openApp: (canvas: string, card: string, root: string, direct: boolean) => void;
@@ -3921,15 +3935,20 @@ const CanvasLayer = memo(function CanvasLayer({
     [deskRef],
   );
   const onRemove = useCallback(
-    (ids: readonly string[]) =>
-      deskRef.current.removeWidgets(
+    (all: readonly string[], input?: "key") => {
+      const d = deskRef.current;
+      // A key gives no warning, so an app or web page in use stays.
+      const ids = input ? all.filter((id) => !d.isOpen(canvas, id)) : all;
+      if (!ids.length) return;
+      d.removeWidgets(
         canvas,
         cards.filter((c) => ids.includes(c.id)),
         ids.flatMap((id) => {
           const link = threadsByKey?.get(id);
           return link ? [{ linkId: link.id, before: link.bounds, after: null }] : [];
         }),
-      ),
+      );
+    },
     [canvas, cards, threadsByKey, deskRef],
   );
   const onAppAccess = useCallback((root: string) => deskRef.current.showAppAccess(root), [deskRef]);
