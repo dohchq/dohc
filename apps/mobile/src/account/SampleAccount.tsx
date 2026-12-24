@@ -62,7 +62,7 @@ const signIn: SignIn = {
       people?.(name, args) ??
       samplePageOps(name, args) ??
       canvasOps(name, args),
-    createSampleRelay(sampleScope.workspaceId),
+    createSampleRelay(sampleScope.workspaceId, demoMode === "page-arrivals"),
   ),
   accountName: () => Promise.resolve(chatWords.you),
   isCurrent: () => true,
