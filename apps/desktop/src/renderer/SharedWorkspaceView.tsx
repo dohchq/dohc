@@ -29,6 +29,7 @@ import type { NoticeTarget } from "../notices/noticeTarget";
 import { matchesShortcut } from "../shortcuts/shortcutRegistry";
 import { bridge } from "./bridge";
 import { marker, markerId } from "./canvas/canvasStore";
+import { listGrant } from "./canvas/listGrant";
 import { SharedCanvas } from "./canvas/SharedCanvas";
 import { CollectionFieldMarksProvider } from "./collections/collectionFieldMarks";
 import {
@@ -362,6 +363,7 @@ function View(props: SharedWorkspaceViewProps) {
         void reloadCloud();
         if (damaged) return;
         void reloadDatasets();
+        listSince.current = Date.now();
         setSignIns((n) => n + 1);
       }),
     [ready, damaged, reloadCloud, reloadDatasets],
@@ -383,6 +385,7 @@ function View(props: SharedWorkspaceViewProps) {
   );
   const [refreshing, setRefreshing] = useState(false);
   const pressedRefresh = useRef(0);
+  const listSince = useRef(0);
   const [excluded, setExcluded] = useState<Parameters<typeof shareUnjournalableNotice>[0]>([]);
   const [skipped, setSkipped] = useState(
     hasUnacknowledgedShareSkips(view.skippedOps) ? view.skippedOps : null,
@@ -433,6 +436,7 @@ function View(props: SharedWorkspaceViewProps) {
         if (!admission.superseded) setEpoch((n) => n + 1);
       };
       if (!background) setRefreshing(true);
+      const pressedAt = Date.now();
       if (pressed) pressedRefresh.current += 1;
       try {
         const outcome = await bridge().refreshSharedView({
@@ -493,7 +497,10 @@ function View(props: SharedWorkspaceViewProps) {
       } finally {
         if (pressed) pressedRefresh.current -= 1;
         // A failed Refresh asks again too, so nothing shown outlasts a check it failed.
-        if (pressed && !admission.superseded) setRefreshed((n) => n + 1);
+        if (pressed && !admission.superseded) {
+          listSince.current = Math.max(listSince.current, pressedAt);
+          setRefreshed((n) => n + 1);
+        }
         if (!background && !admission.superseded) setRefreshing(false);
       }
     },
@@ -586,6 +593,7 @@ function View(props: SharedWorkspaceViewProps) {
     if (!access || access === before || membership || ended || damaged || editingNotReady) return;
     seenAccess.current = access;
     if (!before) return;
+    listSince.current = Date.now();
     // A Refresh the person pressed reads them when it ends.
     if (pressedRefresh.current === 0) setRefreshed((n) => n + 1);
     const words = `${view.sharerName || granter} changed your access to ${LEVEL_WORDS[access]}.`;
@@ -1020,7 +1028,7 @@ function View(props: SharedWorkspaceViewProps) {
   const listed = datasets.value?.kind === "list" ? datasets.value.datasets : NO_LISTS;
   // What the server last said each list gives this person, to tell when that changes.
   const listGrants = useMemo(
-    () => new Map(listed.map((list) => [list.datasetId, JSON.stringify(list)])),
+    () => new Map(listed.map((list) => [list.datasetId, listGrant(list)])),
     [listed],
   );
   const dataset =
@@ -1307,6 +1315,7 @@ function View(props: SharedWorkspaceViewProps) {
                 revision={reopenKey + epoch}
                 checks={reopenKey + refreshed + signIns + looked}
                 listRevision={refreshed + signIns}
+                listSince={listSince.current}
                 looked={looked}
                 signedIn={cloud.value?.connected !== false && !otherAccount}
                 listGrants={listGrants}

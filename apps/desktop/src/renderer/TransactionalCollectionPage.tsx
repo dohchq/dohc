@@ -1011,6 +1011,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         });
       }
     } finally {
+      if (readActive.current === abort) readActive.current = null;
       if (alive.current && sequence.current === mine) {
         locked.current = false;
         setBusy(false);
@@ -1085,6 +1086,19 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     [dataset.revision, dataset.revisionSha256, dataset.operations, props.copy?.offline],
   );
   const priorContract = useRef(contractKey);
+  // What the shown records were read under. A person who may no longer change them still reads the same ones.
+  const readKey = useMemo(
+    () =>
+      JSON.stringify([
+        dataset.revision,
+        dataset.revisionSha256,
+        read,
+        table?.fields,
+        props.copy?.offline ?? false,
+      ]),
+    [dataset.revision, dataset.revisionSha256, read, table?.fields, props.copy?.offline],
+  );
+  const priorRead = useRef(readKey);
   // The fields the shown records, Undo and a board or calendar were read under.
   const priorFields = useRef(table?.fields ?? []);
   // Changing the grouping or date field leaves the current quick filters in place.
@@ -1115,6 +1129,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     const now = new Map((table?.fields ?? []).map((field) => [field.fieldId, field]));
     const stale = staleUnder(priorFields.current, table?.fields ?? []);
     priorFields.current = table?.fields ?? [];
+    const sameRead = priorRead.current === readKey && readActive.current === null;
+    priorRead.current = readKey;
     sequence.current++;
     readActive.current?.abort();
     openRecordRead.current?.abort();
@@ -1168,8 +1184,10 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       setQuery(next);
       setPrevious([]);
     }
+    // This read shows the records of the answer that brought the rules, so that answer needs no other.
+    if (!sameRead) loadedVersion.current = props.recordsVersion;
     if (page === null) void load(next, []);
-    else void reread(`dohc could not load ${table?.name ?? "this Collection"}.`);
+    else if (!sameRead) void reread(`dohc could not load ${table?.name ?? "this Collection"}.`);
   }, [contractKey]);
   // A new record in the panel, with changes, when the page closes opens again once the page shows its records.
   const keptKey = JSON.stringify([workspaceId, dataset.datasetId, tableId]);
@@ -1312,6 +1330,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       failLoad(failure, cause, () => {
         if (alive.current) void load(next, []);
       });
+    } finally {
+      if (readActive.current === abort) readActive.current = null;
     }
   }
   /**

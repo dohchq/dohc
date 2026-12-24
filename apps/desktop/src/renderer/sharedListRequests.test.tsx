@@ -112,6 +112,7 @@ const cloudChanged = (event: { phase: "changing" | "ready" }) => {
   for (const listener of cloudListeners) listener(event);
 };
 let slowRead: Promise<void> | null = null;
+let slowRefresh: Promise<RefreshSharedViewResult> | null = null;
 // The record as the owner last saved it.
 let ownersName = "Lanterns";
 const shown: string[] = [];
@@ -143,12 +144,17 @@ const answers: Record<string, (input: never) => unknown> = {
   dataset: async (input: { action: string; datasetId?: string }) => {
     if (input.action === "list") {
       catalogs += 1;
-      return { kind: "list", datasets: granted, nextCursor: null };
+      // Only the list of Collections says where each one's file is.
+      const datasets = granted.map((list) => ({
+        ...(list as object),
+        datasetAddressStatus: "missing",
+      }));
+      return { kind: "list", datasets, nextCursor: null };
     }
     asked.push(input.action);
     if (refuseList) throw new Error("The server is busy.");
     if (input.action === "describe")
-      return { kind: "description", dataset: { ...stock, datasetPath: null } };
+      return { kind: "description", dataset: granted[0] ?? { ...stock, datasetPath: null } };
     await slowRead;
     shown.push(ownersName);
     return {
@@ -167,7 +173,7 @@ const answers: Record<string, (input: never) => unknown> = {
   sharedRoom: async () => ({ room: null }),
   refreshSharedView: ({ trigger }: RefreshSharedViewPayload) =>
     trigger === "manual"
-      ? Promise.resolve(refresh())
+      ? (slowRefresh ?? Promise.resolve(refresh()))
       : new Promise<RefreshSharedViewResult>((answer) => (news = answer)),
   onCollectionRecordsChanged: (listener: typeof recordsChanged) => {
     recordsChanged = listener;
@@ -225,7 +231,7 @@ beforeEach(async () => {
   connected = true;
   ended = false;
   cloudListeners.clear();
-  slowRead = null;
+  slowRead = slowRefresh = null;
   ownersName = "Lanterns";
   shown.length = 0;
   refresh = () => unchanged;
@@ -273,8 +279,33 @@ it("reads a list once for a changed level, whatever else tells of it", async () 
   pressRefresh();
   await tell({ ...unchanged, probed: true, levelChanged: true } as never);
   await pass(3_000);
-  // Below Edit the list offers no changes, so its page reads its records again at once.
-  expect(asked).toEqual(["invoke", "describe", "invoke"]);
+  expect(asked).toEqual(["describe", "invoke"]);
+});
+
+it("reads a list once for a changed level that the list of Collections then tells of too", async () => {
+  await tell({ ...changed, held: true } as never);
+  await pass(30_000);
+  asked = [];
+  level = "comment";
+  granted = [{ ...stock, operations: [operation(4, "read")], datasetPath: null }];
+  await tell({ ...unchanged, probed: true, levelChanged: true } as never);
+  // The list's own answer came under the new access.
+  act(() => copyChanged({ workspaceId: ID }));
+  await pass(3_000);
+  expect(asked).toEqual(["describe", "invoke"]);
+});
+
+it("reads a list once when a slow Refresh follows a changed level", async () => {
+  level = "comment";
+  let answer!: (result: RefreshSharedViewResult) => void;
+  slowRefresh = new Promise((resolve) => (answer = resolve));
+  news!({ ...unchanged, probed: true, levelChanged: true } as never);
+  await pass(50);
+  pressRefresh();
+  await pass(1_500);
+  answer(changed);
+  await pass(2_000);
+  expect(asked).toEqual(["describe", "invoke"]);
 });
 
 it("reads a list once for a Refresh that also brings files", async () => {

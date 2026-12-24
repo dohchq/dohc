@@ -72,6 +72,7 @@ function show(writable: boolean, onTitle = vi.fn()) {
           writable={writable}
           compact={false}
           revision={revision}
+          since={Number.MAX_SAFE_INTEGER}
           looked={0}
           grant={undefined}
           follows
@@ -226,4 +227,25 @@ it("reads its records again while its canvas shows, and not behind another canva
   canvas(true);
   await pass(3_000);
   expect(page.props!.recordsChanged).toBe(read + 1);
+});
+
+it("waits longer after a board that took many requests, so the agent keeps most of the budget", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  onTestFinished(() => void vi.useRealTimers());
+  backend.dataset.mockImplementation(async (request: { action: string }) =>
+    request.action === "describe"
+      ? described()
+      : { kind: "invoked", result: [], revision: 1, replayed: false },
+  );
+  show(true);
+  await screen.findByTestId("records");
+  const pass = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+  const column = { ...change, operationId: id(4), input: { limit: 50 } };
+  for (let read = 0; read < 8; read++)
+    await act(() => page.props!.invoke(column, new AbortController().signal));
+  const before = page.props!.recordsChanged!;
+  await pass(78_000);
+  expect(page.props!.recordsChanged).toBe(before);
+  await pass(6_000);
+  expect(page.props!.recordsChanged).toBe(before + 1);
 });
