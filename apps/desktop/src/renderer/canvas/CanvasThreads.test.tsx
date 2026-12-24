@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { CanvasThreadView } from "../../ipc/bridgeContract";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
@@ -384,22 +385,59 @@ it("keeps the message someone is writing when the thread asks something, and sen
 
 it("keeps an empty message box only while it has focus when the thread asks something", async () => {
   thread();
-  const composer = await screen.findByRole("textbox");
+  await screen.findByRole("textbox");
   await reads(asks);
   expect(box()).toBeNull();
   await reads(main);
 
-  act(() => screen.getByRole("textbox").focus());
+  const composer = box()!;
+  act(() => composer.focus());
   await reads(asks);
-  expect(box()).toBe(document.activeElement);
-  // A press on a button would otherwise move it before the click lands.
-  expect(fireEvent.mouseDown(screen.getByRole("button", { name: "Answer question" }))).toBe(false);
-  act(() => box()!.blur());
+  expect(box()).toBe(composer);
+  expect(document.activeElement).toBe(composer);
+  act(() => composer.blur());
   expect(box()).toBeNull();
-  expect(composer.isConnected).toBe(false);
+});
+
+it("returns focus to the card when a question is left unanswered", async () => {
+  const user = userEvent.setup();
+  thread();
+  await screen.findByRole("textbox");
+  const leave = async () => {
+    await user.click(screen.getByRole("button", { name: "Answer question" }));
+    expect(screen.getByTestId("agent-thread-answer-dialog")).toBeTruthy();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByTestId("agent-thread-answer-dialog")).toBeNull();
+  };
+  const button = () => screen.getByRole("button", { name: "Answer question" });
+
+  await reads(asks);
+  await leave();
+  expect(document.activeElement).toBe(button());
+
+  // The press leaves an empty box where it is, so the click lands.
+  await reads(main);
+  await user.click(box()!);
+  await reads(asks);
+  await user.pointer({ keys: "[MouseLeft>]", target: button() });
+  expect(document.activeElement).toBe(box());
+  await user.pointer({ keys: "[/MouseLeft]" });
+  expect(box()).toBeNull();
+  await user.keyboard("{Escape}");
+  expect(document.activeElement).toBe(button());
+
+  // Someone part way through a message goes back to it.
+  await reads(main);
+  await user.type(box()!, "Use the ");
+  await reads(asks);
+  await leave();
+  expect(document.activeElement).toBe(box());
+  await user.keyboard("blue one");
+  expect(box()!.value).toBe("Use the blue one");
 
   await reads({ ...asks, readOnly: true, questionId: null });
   expect(box()).toBeNull();
+  expect(screen.getByRole("button", { name: /Open in T3 Code/ })).toBeTruthy();
 });
 
 it("keeps the way back when a child can't be read", async () => {

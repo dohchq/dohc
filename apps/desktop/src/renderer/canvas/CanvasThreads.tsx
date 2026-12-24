@@ -384,9 +384,12 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
   const waiting = view?.children.filter((c) => c.waiting && c.id !== childId) ?? [];
   // A question never takes the message box from someone writing in it. Their next keys would go to the
   // canvas, where a letter can be a shortcut.
-  const writing = !!draft || (!!box.current && box.current === document.activeElement);
+  const inBox = () => !!box.current && box.current === document.activeElement;
+  const writing = !!draft || inBox();
   // An empty box goes once it loses focus, which would move a button between the press and its click.
-  const keepFocus = (event: MouseEvent) => event.preventDefault();
+  // The click then takes the focus the box can't keep.
+  const holdBox = (event: MouseEvent) => inBox() && event.preventDefault();
+  const leaveBox = (event: MouseEvent<HTMLElement>) => !draft && event.currentTarget.focus();
   return (
     <div
       className="cv-thread"
@@ -470,7 +473,7 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
       )}
       {child && (
         <div className="cv-thread-child">
-          <button className="cv-btn" disabled={busy} onMouseDown={keepFocus} onClick={() => show()}>
+          <button className="cv-btn" disabled={busy} onMouseDown={holdBox} onClick={() => show()}>
             <ArrowLeft size={14} /> Main thread
           </button>
           <strong title={view?.title ?? child.title}>{view?.title ?? child.title}</strong>
@@ -483,13 +486,23 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
               {view.waiting && view.questionId ? (
                 <button
                   className="cv-primary"
-                  onMouseDown={keepFocus}
-                  onClick={() => answer(view.questionId ?? undefined)}
+                  onMouseDown={holdBox}
+                  onClick={(event) => {
+                    leaveBox(event);
+                    answer(view.questionId ?? undefined);
+                  }}
                 >
                   Answer question
                 </button>
               ) : (
-                <button className="cv-btn" onMouseDown={keepFocus} onClick={() => void open()}>
+                <button
+                  className="cv-btn"
+                  onMouseDown={holdBox}
+                  onClick={(event) => {
+                    leaveBox(event);
+                    void open();
+                  }}
+                >
                   Open in T3 Code <ExternalLink size={14} />
                 </button>
               )}
