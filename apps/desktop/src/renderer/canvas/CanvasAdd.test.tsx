@@ -261,6 +261,49 @@ it("starts a new list with a free name, selected, so Enter creates it", async ()
   expect(created().schemaPath).toBe("Tasks 2/schema.sql");
 });
 
+it("says the home's files are loading, and names or creates nothing until they are read", async () => {
+  api.dataset.mockImplementation(async () => ({ kind: "list", nextCursor: null, datasets: [] }));
+  const ctx = context();
+  const files = [...ctx.files, { path: "Tasks/dataset.json", kind: "file" as const }];
+  const retry = vi.fn(async () => {});
+  const reading = { value: undefined, pending: true, error: null as unknown, retry };
+  const view = (fileRead?: typeof reading) => (
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasAdd
+        ctx={{ ...ctx, files: fileRead ? [] : files, filesPending: !!fileRead }}
+        close={vi.fn()}
+        fileRead={fileRead}
+        initialSection="New list"
+      />
+    </WorkspaceSessionProvider>
+  );
+  const { rerender } = render(view(reading));
+  expect(screen.getByText("Loading…")).toBeTruthy();
+  expect(screen.queryByRole("textbox", { name: "Name" })).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: "Files" }));
+  await waitFor(() => expect(api.dataset).toHaveBeenCalled());
+  await act(async () => {});
+  expect(screen.getByText("Loading…")).toBeTruthy();
+  expect(screen.queryByText("Empty folder")).toBeNull();
+  const search = screen.getByRole("textbox");
+  fireEvent.change(search, { target: { value: "intro" } });
+  fireEvent.keyDown(search, { key: "Enter" });
+  expect(ctx.open).not.toHaveBeenCalled();
+  expect(screen.queryByText("No matches")).toBeNull();
+
+  rerender(view({ ...reading, pending: false, error: Error("") }));
+  expect(screen.getByRole("alert").textContent).toContain("Could not load files.");
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(retry).toHaveBeenCalledOnce();
+
+  rerender(view());
+  expect(screen.getByRole("button", { name: /^Add intro\.md/ })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Table" }));
+  fireEvent.click(await screen.findByRole("button", { name: "New table" }));
+  expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Name" }).value).toBe("Tasks 2");
+});
+
 it("keeps a taken name and a refused store from creating anything", async () => {
   emptyHome();
   fireEvent.click(screen.getByRole("button", { name: "Board" }));

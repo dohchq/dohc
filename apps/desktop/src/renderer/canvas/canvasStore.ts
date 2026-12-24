@@ -241,12 +241,18 @@ export async function createCanvas(workspaceId: string, plan: Layout): Promise<C
   return { layout: finished, channel, hash: await saveCanvas(workspaceId, finished, hash) };
 }
 
+/** The canvases a file list names. One without a Room can only be unavailable. */
+export const listedCanvases = (files: readonly { path: string }[]) => [
+  ...new Set(files.flatMap(({ path }) => markerId(path) ?? [])),
+];
+
 // A canvas opens only with a Room in its own folder, so the Room list names
-// every canvas that can open. Read those markers while the file walk runs;
-// a marker without a Room can only be unavailable.
+// every canvas that can open, and those open without reading the whole home.
+// `files` is then null, and the desk reads them once it shows. A home with no
+// canvas to show, or a caller that asks for the files, waits for them here.
 // A caller that no longer wants the home aborts signal, which stops the canvas
 // reads still to start.
-export async function loadHome(workspaceId: string, signal?: AbortSignal) {
+export async function loadHome(workspaceId: string, signal?: AbortSignal, withFiles = false) {
   await bridge().openWorkspace({ workspaceId });
   signal?.throwIfAborted();
   const reading = new AbortController();
@@ -260,28 +266,21 @@ export async function loadHome(workspaceId: string, signal?: AbortSignal) {
         if (isRoom(c) && c.folderPath && isCanvasFolder(c.folderPath))
           ids.add(c.folderPath.slice("canvas-".length));
       }
-      return readCanvases(workspaceId, [...ids], channels, reading.signal).then((read) => ({
+      // Canvases made in the same moment keep the order a file list names them in.
+      const inOrder = [...ids].sort((a, b) => a.localeCompare(b));
+      return readCanvases(workspaceId, inOrder, channels, reading.signal).then((read) => ({
         ...read,
         ids,
       }));
     });
-  const listing = bridge().listWorkspaceFiles({ workspaceId, allowCached: true });
+  const listFiles = () => bridge().listWorkspaceFiles({ workspaceId, allowCached: true });
+  const listing = withFiles
+    ? listFiles()
+    : canvases.then(({ records }) => (records.length ? null : listFiles()));
   try {
-    const [files, read] = await Promise.all([listing, canvases]);
-    // Report canvases in the order a full listing names them: markers, then Rooms.
-    const order = new Map<string, number>();
-    for (const { path } of files.files) {
-      const id = markerId(path);
-      if (id !== undefined && !order.has(id)) order.set(id, order.size);
-    }
-    for (const id of read.ids) if (!order.has(id)) order.set(id, order.size);
-    const failed = new Set(read.unavailable);
-    const unavailable = [...order.keys()].filter((id) => failed.has(id) || !read.ids.has(id));
-    const rank = (r: CanvasRecord) => order.get(r.layout.id)!;
-    const records = read.records.sort(
-      (a, b) => b.channel.createdAtMs - a.channel.createdAtMs || rank(a) - rank(b),
-    );
-    return { records, unavailable, files };
+    const [files, { records, unavailable, ids }] = await Promise.all([listing, canvases]);
+    const roomless = listedCanvases(files?.files ?? []).filter((id) => !ids.has(id));
+    return { records, unavailable: [...unavailable, ...roomless], files };
   } finally {
     signal?.removeEventListener("abort", onAbort);
     reading.abort();

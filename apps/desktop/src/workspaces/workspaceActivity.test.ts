@@ -1263,6 +1263,32 @@ describe("workspaceActivity cloud sync nudge", () => {
     await activity.close(workspace(), state);
   });
 
+  it("has windows read the files again when the baseline lands after a home opened without it", async () => {
+    vi.useFakeTimers();
+    try {
+      const notify = vi.fn();
+      let land!: () => void;
+      const ready = new Promise<void>((resolve) => (land = resolve));
+      const activity = createPhysicalWorkspaceActivity(notify, {
+        observationFor: (...input) => ({ ...idleObservation(...input), ready }),
+      });
+      const state = new WorkspaceActivityState();
+      const opening = activity.open(workspace(), state);
+      await vi.advanceTimersByTimeAsync(5_000);
+      await opening;
+      notify.mockClear();
+      land();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(notify).toHaveBeenCalledExactlyOnceWith({
+        workspaceId: "activity-test",
+        pathSetChanged: true,
+      });
+      await activity.close(workspace(), state);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("reports placeholder handle unhealthy while captureFor is still in flight", async () => {
     let releaseCapture!: () => void;
     const captureGate = new Promise<void>((resolve) => {

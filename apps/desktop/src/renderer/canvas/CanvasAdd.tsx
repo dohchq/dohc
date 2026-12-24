@@ -50,7 +50,7 @@ import { pageFileStem } from "../workbench/new-file-name";
 import { CanvasArtwork, CanvasFileIcon } from "./CanvasArtwork";
 import { createMarkdown } from "./CanvasFooter";
 import { normalizeBrowserUrl } from "./browserUrl";
-import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
+import { useWorkspaceQuery, type WorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { calendarDate } from "../collections/calendarDateChoice";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { importCanvasFiles } from "./canvasImport";
@@ -165,6 +165,8 @@ type PickerProps = {
   preview?: (path: string, match?: ScrollTarget, landed?: (nonce: number) => void) => ReactNode;
   // A canvas has one Room, so a widget can't be replaced by it.
   noRoom?: boolean;
+  // The first read of the home's files, while `ctx.files` doesn't have them yet.
+  fileRead?: Pick<WorkspaceQuery<unknown>, "value" | "pending" | "error" | "retry">;
 };
 
 function NewFolder({
@@ -399,6 +401,7 @@ export function CanvasAdd({
   onOpenConversation,
   deletedFolders,
   noRoom,
+  fileRead,
 }: PickerProps) {
   const [section, setSection] = useState<Section>(
     filePath
@@ -862,6 +865,7 @@ export function CanvasAdd({
   const queries = [
     ...(section === "Table" || layout ? [] : [apps]),
     ...(section === "Apps" ? [] : [tables]),
+    ...(fileRead && (browsing || library || (drafted && drafted !== "browser")) ? [fileRead] : []),
   ];
   // A read again after a change keeps its list, so only a first read says Loading.
   const pending = queries.some((query) => query.pending && query.value === undefined);
@@ -875,6 +879,29 @@ export function CanvasAdd({
         foldCase(item.title) === foldCase(suggestion.name),
     );
   const canCreateList = !existingList && !choosing && tables.value && tables.error === null;
+  const readErrors = queries.map(
+    (query, i) =>
+      query.error !== null && (
+        <div key={i} role="alert">
+          {query === tables && canKeep ? (
+            <>
+              {refusal.kind === "elsewhere"
+                ? refusal.words
+                : "Choose where to keep this workspace's tables."}
+              <KeepTablesHere ctx={ctx} onKept={tables.retry} />
+            </>
+          ) : (
+            <>
+              {ipcErrorMessage(
+                query.error,
+                `Could not load ${query === apps ? "apps" : query === tables ? "tables" : "files"}.`,
+              )}
+              <button onClick={() => void query.retry()}>Try again</button>
+            </>
+          )}
+        </div>
+      ),
+  );
   const fresh = freshKind && canCreateList && (
     <button
       className="cv-add-entry"
@@ -1062,6 +1089,11 @@ export function CanvasAdd({
       ) : section === "Browser" || drafted === "browser" ? (
         <div className="cv-add-body">
           <NewBrowser key={section} ctx={ctx} close={close} initial={address} />
+        </div>
+      ) : drafted && fileRead ? (
+        // A list's name must be free among the home's files and folders.
+        <div className="cv-add-body">
+          {fileRead.error === null ? <p role="status">Loading…</p> : readErrors}
         </div>
       ) : drafted ? (
         <div className="cv-add-body">
@@ -1377,29 +1409,7 @@ export function CanvasAdd({
                   Content search accepts 1,000 characters. You entered {phrase.length}.
                 </p>
               )}
-              {queries.map(
-                (query, i) =>
-                  query.error !== null && (
-                    <div key={i} role="alert">
-                      {query === tables && canKeep ? (
-                        <>
-                          {refusal.kind === "elsewhere"
-                            ? refusal.words
-                            : "Choose where to keep this workspace's tables."}
-                          <KeepTablesHere ctx={ctx} onKept={tables.retry} />
-                        </>
-                      ) : (
-                        <>
-                          {ipcErrorMessage(
-                            query.error,
-                            `Could not load ${query === apps ? "apps" : "tables"}.`,
-                          )}
-                          <button onClick={() => void query.retry()}>Try again</button>
-                        </>
-                      )}
-                    </div>
-                  ),
-              )}
+              {readErrors}
               {!list.length &&
                 !sourceCount &&
                 !showMarkdown &&

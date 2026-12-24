@@ -28,7 +28,7 @@ function notes(count: number): WorkspaceFileEntry[] {
 }
 
 function modal(
-  files: readonly WorkspaceFileEntry[],
+  files: readonly WorkspaceFileEntry[] | undefined,
   revision = 0,
   initialQuery?: string,
   onOpenFile = vi.fn(),
@@ -73,6 +73,22 @@ it("lists files in localeCompare order without folders or canvas markers", async
   await waitFor(() => expect(rowPaths()).toEqual(expected));
   expect(rowPaths()).not.toContain("photos");
   expect(rowPaths()).not.toContain("canvas-1/canvas.dohc.json");
+});
+
+it("says the files are loading, or could not be read, before it calls a home empty", async () => {
+  let answer!: (result: { files: WorkspaceFileEntry[] }) => void;
+  api.listWorkspaceFiles.mockImplementationOnce(() => new Promise((done) => (answer = done)));
+  render(modal(undefined));
+  expect(screen.getByRole("status").textContent).toBe("Loading files…");
+  expect(screen.queryByText("No files yet.")).toBeNull();
+  await act(async () => answer({ files: [] }));
+  expect(screen.getByText("No files yet.")).toBeTruthy();
+  cleanup();
+
+  api.listWorkspaceFiles.mockRejectedValueOnce(Error(""));
+  render(modal(undefined));
+  expect((await screen.findByRole("alert")).textContent).toBe("Could not load your files.");
+  expect(screen.queryByText("No files yet.")).toBeNull();
 });
 
 it("finds a match beyond the first rendered rows", async () => {

@@ -1,5 +1,4 @@
 import { expect, it, vi } from "vitest";
-import { deferred } from "../../testing/deferred";
 import { sourceCaptureAdapter } from "../../testing/sourceCaptureAdapter";
 import { createDescribeWorkReferencesHandler } from "../../ipc/workLinksIpc";
 import type { ChatChannelRecord } from "../../ipc/bridgeContract";
@@ -8,6 +7,7 @@ import {
   mergeLayout,
   listHistoryCards,
   OccupiedFolder,
+  listedCanvases,
   loadHome,
   openCanvas,
   readCanvases,
@@ -329,28 +329,36 @@ it("keeps the cached source for a failed reference beside a missing and a valid 
   }
 });
 
-it("reads canvases while the file walk runs and reports a marker without a Room as unavailable", async () => {
+it("opens a home's canvases without its files, and names every one without a Room once they are read", async () => {
   const roomed = await createCanvas(home, newCanvas("Shop"));
   const lone = newCanvas("No room");
   desk.folders.add("canvas-" + lone.id);
   desk.files.set("canvas-" + lone.id + "/canvas.dohc.json", JSON.stringify(lone));
-  const walk = deferred<Awaited<ReturnType<typeof desk.listWorkspaceFiles>>>();
-  const real = desk.listWorkspaceFiles;
-  const listing = vi.spyOn(desk, "listWorkspaceFiles").mockImplementationOnce(() => walk.promise);
-  const reads = vi.spyOn(desk, "readWorkspaceText");
-  const loading = loadHome(home);
-  const roomedMarker = `canvas-${roomed.layout.id}/canvas.dohc.json`;
-  await vi.waitFor(() =>
-    expect(reads.mock.calls.some(([{ relativePath }]) => relativePath === roomedMarker)).toBe(true),
-  );
-  walk.resolve(await real());
-  const loaded = await loading;
+  const listing = vi.spyOn(desk, "listWorkspaceFiles");
+  const first = await loadHome(home);
+  expect(listing).not.toHaveBeenCalled();
+  expect(first.files).toBeNull();
+  expect(first.records.map((r) => r.layout.id)).toContain(roomed.layout.id);
+  expect(first.unavailable).not.toContain(lone.id);
+
+  const loaded = await loadHome(home, undefined, true);
   listing.mockRestore();
-  reads.mockRestore();
   expect(loaded.records.map((r) => r.layout.id)).toContain(roomed.layout.id);
   expect(loaded.unavailable).toContain(lone.id);
   expect(loaded.unavailable).not.toContain(roomed.layout.id);
-  expect(loaded.files.files.some(({ path }) => path.includes(lone.id))).toBe(true);
+  expect(listedCanvases(loaded.files!.files)).toContain(lone.id);
+});
+
+it("waits for the files of a home with no canvas that opens", async () => {
+  const lone = newCanvas("No room");
+  desk.folders.add("canvas-" + lone.id);
+  desk.files.set("canvas-" + lone.id + "/canvas.dohc.json", JSON.stringify(lone));
+  const rooms = vi.spyOn(desk, "listChatChannels").mockResolvedValue({ channels: [] } as never);
+  const loaded = await loadHome(home);
+  rooms.mockRestore();
+  expect(loaded.records).toEqual([]);
+  expect(loaded.unavailable).toContain(lone.id);
+  expect(loaded.files).not.toBeNull();
 });
 
 it("reads at most 16 canvases at once, reports each in order, and stops when cancelled", async () => {

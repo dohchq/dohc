@@ -160,6 +160,7 @@ import {
   isBrowserCard,
   isKnownCard,
   isWorkCard,
+  listedCanvases,
   loadHome,
   markerId,
   newCanvas,
@@ -391,7 +392,9 @@ function Home(props: Props) {
       const blocked = await settlePreviousWorkspace(workspaceId, () => signal.aborted);
       signal.throwIfAborted();
       if (blocked) return blocked;
-      const loaded = await loadHome(workspaceId, signal);
+      // A reload keeps the desk shown until its files are read too, so
+      // nothing on it empties and refills.
+      const loaded = await loadHome(workspaceId, signal, loadSeq.current > 0);
       return { ...loaded, generation: ++loadSeq.current };
     },
   });
@@ -417,8 +420,8 @@ function Home(props: Props) {
       statusReady={!blocked && (Boolean(opened) || Boolean(home.error))}
       onEngineStoreRebuilt={reloadHome}
       onWorkspaceStateChanged={reloadHome}
-      initialFiles={opened?.files.files}
-      initialFolders={opened?.files.folders}
+      initialFiles={opened?.files?.files}
+      initialFolders={opened?.files?.folders}
     >
       {(runtime) => (
         <HomeContent
@@ -575,6 +578,8 @@ const HomeContent = memo(function HomeContent(
 });
 
 const EMPTY_FOLDERS: readonly string[] = [];
+const EMPTY_FILES: readonly WorkspaceFileEntry[] = [];
+const FILES_UNREAD = "canvas-files-unread";
 
 function sameFileEntries(a: readonly WorkspaceFileEntry[], b: readonly WorkspaceFileEntry[]) {
   if (a === b) return true;
@@ -709,6 +714,7 @@ function Desk({
     resolveDraft,
     live,
     refreshLayouts,
+    addListed,
     unavailable: unavailableIds,
   } = useCanvasLayouts(
     workspaceId,
@@ -929,7 +935,6 @@ function Desk({
   const stage = useRef<CanvasStageHandle | null>(null);
   const [pendingPlan, setPendingPlan] = useState(() => readLocal(localKey + ":pending", Layout));
   const creatingPlan = useRef<Layout | null>(pendingPlan ?? null);
-  useFieldRemovalBlocker(() => !!creatingPlan.current || !!appEdits.pending.size);
   const selected = useRef(id);
   selected.current = id;
   // Keep the last answer while chat activity rereads, so Running doesn't flicker away.
@@ -961,17 +966,51 @@ function Desk({
   }, [localKey, pendingPlan]);
   const existing = useWorkspaceQuery(session, {
     key: "files",
-    manual: true,
+    manual: !!initial.files,
     load: () => bridge().listWorkspaceFiles({ workspaceId, allowCached: true }),
   });
-  const refresh = existing.retry;
   const [sourcesChanging, setSourcesChanging] = useState(false);
   const listed = existing.value ?? initial.files;
+  // The canvas opens before the home's files are read. Until they are, no
+  // file, folder or drawing may be called missing.
+  const filesPending = !listed;
+  // Reading the whole home can take a while. A change during that first read
+  // reads again once it ends, since restarting it for each change could keep
+  // it from ever ending.
+  const firstRead = useRef({ running: filesPending, again: false });
+  const { retry: readFiles } = existing;
+  const refresh = useCallback(async () => {
+    if (firstRead.current.running) firstRead.current.again = true;
+    else await readFiles();
+  }, [readFiles]);
+  useLayoutEffect(() => {
+    const first = firstRead.current;
+    first.running = filesPending && !existing.error;
+    if (first.running || !first.again) return;
+    first.again = false;
+    void readFiles();
+  }, [filesPending, existing.error]);
+  useEffect(() => {
+    if (!filesPending) clearReport(FILES_UNREAD);
+    else if (existing.error)
+      report("Couldn’t read the files in this home.", existing.error, readFiles, FILES_UNREAD);
+  }, [filesPending, existing.error]);
+  const canvasesListed = useRef(!filesPending);
+  useLayoutEffect(() => {
+    if (canvasesListed.current || !listed) return;
+    canvasesListed.current = true;
+    // The canvas being made has its marker before its Room.
+    const making = inFlight.current ? creatingPlan.current?.id : undefined;
+    addListed(listedCanvases(listed.files).filter((canvas) => canvas !== making));
+  }, [listed, addListed]);
+  // An unavailable canvas may use the field, and only the files name them all.
+  useFieldRemovalBlocker(() => filesPending || !!creatingPlan.current || !!appEdits.pending.size);
   // Content-only saves trigger a fresh listing IPC; keep array identities when nothing changed.
-  const stableFiles = useRef(listed.files);
-  if (!sameFileEntries(stableFiles.current, listed.files)) stableFiles.current = listed.files;
+  const nextFiles = listed?.files ?? EMPTY_FILES;
+  const stableFiles = useRef(nextFiles);
+  if (!sameFileEntries(stableFiles.current, nextFiles)) stableFiles.current = nextFiles;
   const files = stableFiles.current;
-  const nextFolders = listed.folders ?? EMPTY_FOLDERS;
+  const nextFolders = listed?.folders ?? EMPTY_FOLDERS;
   const stableFolders = useRef(nextFolders);
   if (!sameStringList(stableFolders.current, nextFolders)) stableFolders.current = nextFolders;
   const folders = stableFolders.current;
@@ -1943,7 +1982,8 @@ function Desk({
   const createLabel = pendingPlan ? "Resume creating " + pendingPlan.title : "New canvas";
   const starting = !current && (creating || activation?.target === "first-canvas");
   const firstCanvas = !allRecords.length && !unavailableIds.length;
-  const hasFiles = files.some((entry) => !entry.path.endsWith("/canvas.dohc.json"));
+  // Browse files reads them itself, so it is offered before they are read here.
+  const hasFiles = filesPending || files.some((entry) => !entry.path.endsWith("/canvas.dohc.json"));
   const group = archive ? ordered.filter((tab) => tab.archive === archive) : tabs;
   function moveCanvas(from: string, to: string) {
     const order = ordered.map((tab) => tab.id);
@@ -2148,6 +2188,7 @@ function Desk({
       title: layout.title,
       files,
       folders,
+      filesPending,
       settings,
       revision,
       report,
@@ -2172,7 +2213,20 @@ function Desk({
     () => new Set(files.flatMap((f) => (f.kind === "file" ? [f.path] : []))),
     [files],
   );
-  const hasInk = !!path && filePaths.has(path);
+  // While the files are read, the canvas shown looks up its drawing by name.
+  const inkFile = useWorkspaceQuery(session, {
+    key: "ink:" + (filesPending ? path : ""),
+    manual: !filesPending || !path,
+    load: async () => ({
+      path: path!,
+      found: (await bridge().listWorkspaceFiles({ workspaceId, filePath: path! })).files.length > 0,
+    }),
+  });
+  const inkLooked = useRef(new Map<string, boolean>());
+  if (inkFile.value) inkLooked.current.set(inkFile.value.path, inkFile.value.found);
+  // Undefined until it is known whether the canvas has a drawing.
+  const hasInk = (ink: string) =>
+    filePaths.has(ink) || (filesPending ? inkLooked.current.get(ink) : false);
   // Points an unavailable widget at the source chosen in its place, such as
   // a file renamed or moved outside dohc. The widget keeps its spot and view.
   async function pointWidgetAt(target: { canvas: string; card: string }, chosen: Source) {
@@ -2579,7 +2633,7 @@ function Desk({
   const { registerDesk, openHomeFiles } = runtime;
   useEffect(() => {
     registerDesk({
-      files,
+      files: filesPending ? null : files,
       folders,
       canvasTitles,
       hasActiveCanvas: Boolean(current),
@@ -2605,7 +2659,7 @@ function Desk({
       openChat: (target) => deskCallbackRef.current.openChatTarget(target),
     });
     return () => registerDesk(null);
-  }, [registerDesk, openHomeFiles, files, folders, canvasTitles, current]);
+  }, [registerDesk, openHomeFiles, files, folders, filesPending, canvasTitles, current]);
 
   const startFirstCanvas = useEffectEvent(() => {
     if (!workspace.sync && !allRecords.length && !unavailableIds.length && !pendingPlan)
@@ -2642,7 +2696,7 @@ function Desk({
         const canvas = record.layout.id;
         const visible = canvas === id;
         const warmHere = visible || warmCanvases.includes(canvas) || unsavedInk.includes(canvas);
-        const inkHere = visible ? hasInk : filePaths.has(inkPath(canvasFolder(canvas)));
+        const inkHere = hasInk(inkPath(canvasFolder(canvas)));
         const openingAppHere =
           openingApp && openingApp.key.startsWith(canvas + "/") ? openingApp : undefined;
         return (
@@ -2687,6 +2741,7 @@ function Desk({
             largeFiles={largeFiles}
             files={files}
             folders={folders}
+            filesPending={filesPending}
             canvasTitles={canvasTitles}
             workspaceId={workspaceId}
             settings={settings}
@@ -3038,6 +3093,7 @@ function Desk({
                   : ctx
               }
               noRoom={!!relink}
+              fileRead={listed ? undefined : existing}
               close={close}
               initialSection={quick}
               search={sheet === "find"}
@@ -3100,6 +3156,7 @@ function Desk({
               lists={
                 current &&
                 !unreadable &&
+                listed &&
                 lookup.value &&
                 !sourcesChanging &&
                 !lookup.error &&
@@ -3521,7 +3578,7 @@ type CanvasLayerProps = {
   expandedId: string | null;
   drawingHere: boolean;
   drawHere: boolean;
-  inkHere: boolean;
+  inkHere: boolean | undefined;
   canAsk: boolean;
   canExitFocus: boolean;
   localThreads: readonly CanvasThreadLink[] | undefined;
@@ -3548,6 +3605,7 @@ type CanvasLayerProps = {
   largeFiles: ReadonlySet<string>;
   files: readonly WorkspaceFileEntry[];
   folders: readonly string[];
+  filesPending: boolean;
   canvasTitles: ReadonlyMap<string, string>;
   workspaceId: string;
   settings: DesktopUserSettingsResult | null;
@@ -3608,6 +3666,7 @@ const CanvasLayer = memo(function CanvasLayer({
   largeFiles,
   files,
   folders,
+  filesPending,
   canvasTitles,
   workspaceId,
   settings,
@@ -3640,6 +3699,7 @@ const CanvasLayer = memo(function CanvasLayer({
       title: record.layout.title,
       files,
       folders,
+      filesPending,
       settings,
       revision,
       report,
@@ -3662,6 +3722,7 @@ const CanvasLayer = memo(function CanvasLayer({
       record.layout.title,
       files,
       folders,
+      filesPending,
       settings,
       revision,
       report,
@@ -3715,7 +3776,7 @@ const CanvasLayer = memo(function CanvasLayer({
   if (drawingHere && !drew) setDrew(true);
   const ink = useMemo(
     () =>
-      warmHere && drawHere && (inkHere || drew)
+      warmHere && drawHere && inkHere !== undefined && (inkHere || drew)
         ? {
             ctx: contextForCard,
             active: drawingHere && !expandedId,

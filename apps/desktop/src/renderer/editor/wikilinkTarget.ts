@@ -1,4 +1,8 @@
 import { dirnameOf } from "../path";
+import type { WikilinkFile } from "./wikilinkPlugin";
+
+/** The files a link can reach, before they are read. No link is broken yet. */
+export const UNREAD_WIKILINK_FILES: ReadonlyArray<WikilinkFile> = [];
 
 const MARKDOWN = ["md", "markdown", "mdx"];
 

@@ -144,7 +144,8 @@ function sameJson(a: unknown, b: unknown): boolean {
 }
 
 export interface CanvasDeskCallbacks {
-  files: readonly WorkspaceFileEntry[];
+  // Null until the home's files are first read.
+  files: readonly WorkspaceFileEntry[] | null;
   folders?: readonly string[];
   // Canvas folder → canvas title.
   canvasTitles?: ReadonlyMap<string, string>;
@@ -1536,7 +1537,7 @@ export function CanvasRuntimeHost(props: {
     };
   }, [workspaceStopped]);
 
-  const allFiles = deskFiles ?? props.initialFiles ?? NO_FILES;
+  const readFiles = deskFiles ?? props.initialFiles;
   const allFolders = deskFolders ?? props.initialFolders ?? NO_FOLDERS;
   // Keyed on the notes themselves: a status read that changes anything else
   // must not repaint every open page.
@@ -1633,7 +1634,7 @@ export function CanvasRuntimeHost(props: {
         <LazyCanvasHomeFilesModal
           key={`${workspaceId}:${homeFilesModal.query}`}
           workspaceId={workspaceId}
-          files={allFiles}
+          files={readFiles}
           revision={fileRevision}
           initialQuery={homeFilesModal.query}
           onOpenFile={openHomeFile}
@@ -1647,8 +1648,9 @@ export function CanvasRuntimeHost(props: {
           key={`${workspaceId}:${homeFileModal}`}
           workspaceId={workspaceId}
           path={homeFileModal}
-          files={allFiles}
+          files={readFiles ?? NO_FILES}
           folders={allFolders}
+          filesPending={!readFiles}
           {...(deskCanvasTitles ? { canvasTitles: deskCanvasTitles } : {})}
           revision={fileRevision}
           versionEpoch={versionEpoch}

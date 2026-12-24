@@ -18,10 +18,12 @@ const pathCollator = new Intl.Collator();
 const INITIAL_VISIBLE_FILES = 200;
 const VISIBLE_FILES_STEP = 200;
 const LOAD_MORE_THRESHOLD_PX = 240;
+const NO_FILES: readonly WorkspaceFileEntry[] = [];
 
 export function CanvasHomeFilesModal(props: {
   workspaceId: string;
-  files: readonly WorkspaceFileEntry[];
+  // The desk's files. Left out until it has first read them.
+  files: readonly WorkspaceFileEntry[] | undefined;
   revision: number;
   initialQuery?: string;
   onOpenFile: (path: string) => void;
@@ -50,7 +52,8 @@ export function CanvasHomeFilesModal(props: {
   }, [props.revision, retryListed]);
   // A failed read falls back to the desk's files, which keep up with changes,
   // rather than holding the last good list.
-  const liveFiles = listed.error ? props.files : (listed.value?.files ?? props.files);
+  const readFiles = listed.error ? props.files : (listed.value?.files ?? props.files);
+  const liveFiles = readFiles ?? NO_FILES;
   const [query, setQuery] = useState(props.initialQuery ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -192,7 +195,16 @@ export function CanvasHomeFilesModal(props: {
           }
         }}
       >
-        {visibleFiles.length === 0 ? (
+        {!readFiles ? (
+          <p
+            role={listed.error ? "alert" : "status"}
+            className="m-0 px-3 py-8 text-center text-[13px] text-muted"
+          >
+            {listed.error
+              ? ipcErrorMessage(listed.error, "Could not load your files.")
+              : "Loading files…"}
+          </p>
+        ) : visibleFiles.length === 0 ? (
           <p className="m-0 px-3 py-8 text-center text-[13px] text-muted">
             {query.trim() ? "No files match that search." : "No files yet."}
           </p>

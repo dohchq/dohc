@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import type { Card } from "@dohc/workspace-contracts/canvas";
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { WorkspaceActivityEvent, WorkspaceSummary } from "../../ipc/bridgeContract";
 import {
@@ -52,7 +52,11 @@ afterEach(() => {
 });
 
 /** A home of three canvases behind main's real activity path: callbacks, listing cache, batching and payload. */
-async function openHome(cards: Card[] = [], firstLookupError?: Error) {
+async function openHome(
+  cards: Card[] = [],
+  firstLookupError?: Error,
+  held: { lookup?: Promise<void>; walk?: Promise<void> } = {},
+) {
   const layouts = ["Fair", "Shop", "Notes"].map((title, index) => ({
     ...newCanvas(title),
     roomId: `room-${index}`,
@@ -67,7 +71,6 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error) {
   const reads = { layouts: 0, listings: 0, walks: 0, runs: 0, links: 0 };
   const known = new Map<string, string>();
   const failing = new Set<string>();
-  const held: { lookup?: Promise<void> } = {};
   const cache = new WorkspaceFileListingCache();
   const attachment = Symbol("home");
   const listeners = new Set<(event: WorkspaceActivityEvent) => void>();
@@ -88,7 +91,9 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error) {
         createdAtMs: index,
       })),
     }),
-    listWorkspaceFiles: async () => {
+    listWorkspaceFiles: async ({ filePath }: { filePath?: string }) => {
+      if (filePath !== undefined)
+        return { files: texts.has(filePath) ? [{ path: filePath, kind: "file" }] : [] };
       reads.listings += 1;
       const listing = await cache.list({
         workspaceId: HOME.workspaceId,
@@ -96,6 +101,7 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error) {
         allowCached: true,
         load: async () => {
           reads.walks += 1;
+          await held.walk;
           return { files: [...texts.keys()].map((path) => ({ path, kind: "file" })), folders: [] };
         },
       });
@@ -124,6 +130,8 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error) {
         }),
       };
     },
+    listSites: async () => ({ sites: [] }),
+    dataset: async () => ({ kind: "list", nextCursor: null, datasets: [] }),
     listChatUnread: async () => {
       reads.runs += 1;
       return { chats: [] };
@@ -209,6 +217,8 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error) {
   };
   return {
     after,
+    reads,
+    texts,
     known,
     failing,
     held,
@@ -304,6 +314,37 @@ it("looks again after a lookup that failed for one widget, when the status chang
   home.failing.clear();
   expect(await home.after(() => home.sync({ files: false }))).toMatchObject({ links: 1 });
   expect(await home.after(() => home.sync({ files: false }))).toMatchObject({ links: 0 });
+});
+
+it("opens on its canvases while the home's files are read, and calls nothing missing until they are", async () => {
+  let release = () => {};
+  const walk = new Promise<void>((resolve) => (release = resolve));
+  const home = await openHome([], undefined, { walk });
+  expect(home.reads.walks).toBe(1);
+  for (const title of ["Fair", "Shop", "Notes"])
+    expect(screen.getAllByText(title).length).toBeGreaterThan(0);
+
+  // A large home changes while it is first read. That read carries on.
+  const lone = newCanvas("Without a Room");
+  home.texts.set(`${canvasFolder(lone.id)}/canvas.dohc.json`, JSON.stringify(lone));
+  for (let i = 0; i < 3; i += 1)
+    expect(
+      await home.after(() => home.notifyRenderer({ workspaceId: HOME.workspaceId })),
+    ).toMatchObject({ walks: 0 });
+
+  fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+  const search = await screen.findByRole("textbox", { name: "Search this home" });
+  fireEvent.change(search, { target: { value: "sourdough" } });
+  await home.after(() => undefined);
+  expect(screen.getByText("Loading…")).toBeTruthy();
+  expect(screen.queryByText("No matches")).toBeNull();
+
+  // The changes are read once more, together, and the canvas that can't open is named.
+  expect(await home.after(release)).toMatchObject({ walks: 1 });
+  expect(screen.queryByText("Loading…")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "All canvases" }));
+  expect(screen.getByText(/^Can’t open 1 canvas\b/)).toBeTruthy();
+  expect(await home.after(() => undefined)).toMatchObject({ walks: 0 });
 });
 
 it("rereads every layout and the listing after a sync pass that may have changed files", async () => {

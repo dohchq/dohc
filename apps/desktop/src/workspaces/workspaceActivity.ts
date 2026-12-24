@@ -736,11 +736,13 @@ export function createWorkspaceActivity(
       entry.capture?.start();
       // Data-ready means the engine's observation baseline exists.
       let readyTimer: ReturnType<typeof setTimeout> | undefined;
+      let openedEarly = false;
       try {
         await Promise.race([
           entry.handle.ready,
           new Promise<void>((resolve) => {
             readyTimer = setTimeout(() => {
+              openedEarly = true;
               resolve();
             }, 5_000);
           }),
@@ -749,6 +751,13 @@ export function createWorkspaceActivity(
         if (readyTimer) clearTimeout(readyTimer);
       }
       if (state.entry !== entry) return statusFor(workspace, state);
+      // The baseline takes in changes made before it without a notice, so a
+      // file list read earlier can lack them. Windows read theirs again.
+      if (openedEarly)
+        void entry.handle.ready.then(() => {
+          if (state.entry === entry)
+            notify({ workspaceId: workspace.workspaceId, pathSetChanged: true });
+        });
       const engine = options.engineFor?.(workspace, entry.capture) ?? null;
       if (engine) {
         entry.engine = engine;

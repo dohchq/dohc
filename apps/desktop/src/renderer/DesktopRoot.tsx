@@ -54,10 +54,15 @@ import { CanvasFirstRun } from "./canvas/CanvasFirstRun";
 
 // Welcome renders from the entry chunk. The canvas home is fetched as soon as
 // a workspace window knows it needs one, so it parses while Welcome shows.
-const loadCanvasShell = () => import("./canvas/CanvasShell");
-const CanvasShell = lazy(() =>
-  loadCanvasShell().then((module) => ({ default: module.CanvasShell })),
-);
+type CanvasShell = typeof import("./canvas/CanvasShell").CanvasShell;
+const loadCanvasShell = (): Promise<CanvasShell> =>
+  import("./canvas/CanvasShell").then(
+    (module) => module.CanvasShell,
+    // Thrown where the home would show, so the recovery screen opens there.
+    (error: unknown) => () => {
+      throw error;
+    },
+  );
 const WorkspaceManager = lazy(() =>
   import("./WorkspaceManager").then((module) => ({ default: module.WorkspaceManager })),
 );
@@ -618,10 +623,13 @@ export function DesktopRoot() {
   }, [loaded]);
 
   // Welcome, or an owned home about to open: start fetching the canvas home.
+  // It is held here and not in a Suspense, because React waits 300 ms to
+  // replace a fallback, even an empty one.
+  const [CanvasShell, setCanvasShell] = useState<CanvasShell | null>(null);
   const wantsCanvasShell =
     loaded && !loadError && !isManagerWindow && !oldWindow && !workspace?.shareView;
   useEffect(() => {
-    if (wantsCanvasShell) void loadCanvasShell().catch(() => undefined);
+    if (wantsCanvasShell) void loadCanvasShell().then((shell) => setCanvasShell(() => shell));
   }, [wantsCanvasShell]);
 
   if (!loaded) return null;
@@ -799,8 +807,8 @@ export function DesktopRoot() {
               </div>
               {linksOverlay}
             </StandaloneNotices>
-          ) : (
-            <Suspense fallback={null}>
+          ) : CanvasShell ? (
+            <>
               <CanvasShell
                 workspace={workspace}
                 workspaces={workspaces}
@@ -814,8 +822,8 @@ export function DesktopRoot() {
                 onActivationHandled={handleActivationHandled}
               />
               {linksOverlay}
-            </Suspense>
-          )}
+            </>
+          ) : null}
           {accountDeletion.dialog}
         </PendingSendsProvider>
       </ReactionStoreProvider>

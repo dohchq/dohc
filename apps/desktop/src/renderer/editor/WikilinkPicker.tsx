@@ -3,6 +3,7 @@ import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { TextSelection } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
 import type { WikilinkFile } from "./wikilinkPlugin";
+import { UNREAD_WIKILINK_FILES } from "./wikilinkTarget";
 import {
   FLOATING_LIST_MIN_HEIGHT,
   floatingMenuBounds,
@@ -248,7 +249,9 @@ export function WikilinkPicker({ state, files, view, insertMode = "text", onDism
       onMouseDown={(e) => e.preventDefault()}
     >
       {matches.length === 0 ? (
-        <div className={MENU_EMPTY}>No files match "{state.query}".</div>
+        <div className={MENU_EMPTY}>
+          {files === UNREAD_WIKILINK_FILES ? "Loading files…" : `No files match "${state.query}".`}
+        </div>
       ) : (
         <div>
           {matches.map((f, i) => (

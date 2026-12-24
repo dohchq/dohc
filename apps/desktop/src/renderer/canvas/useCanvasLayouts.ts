@@ -251,6 +251,18 @@ export function useCanvasLayouts(
     },
     [reads],
   );
+  // A canvas only the file list names, such as one without a Room, is
+  // unavailable until a read of its own finds it can open.
+  const addListed = useCallback(
+    (ids: readonly string[]) => {
+      const found = ids.filter((id) => !known.current.has(id));
+      if (!found.length) return;
+      for (const id of found) known.current.add(id);
+      setUnavailable((all) => [...all, ...found]);
+      refreshLayouts(found.map(marker));
+    },
+    [refreshLayouts],
+  );
 
   // Each problem is reported once until it is fixed or someone tries again,
   // and its row goes away once a read works.
@@ -592,6 +604,7 @@ export function useCanvasLayouts(
     resolveDraft,
     live,
     refreshLayouts,
+    addListed,
     unavailable,
   };
 }

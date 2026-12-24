@@ -1,6 +1,7 @@
 import { cursorText } from "./cursorText";
 import { makeTriggerPlugin } from "./triggerPlugin";
 import { documentChange, isCodeBlock, isCodeMark } from "./pmHelpers";
+import { UNREAD_WIKILINK_FILES } from "./wikilinkTarget";
 
 import type { Node as ProseMirrorNode, ResolvedPos } from "@tiptap/pm/model";
 import { PluginKey, type Transaction } from "@tiptap/pm/state";
@@ -25,7 +26,10 @@ export type WikilinkFile = {
   where?: string;
 };
 
-const lookups = new WeakMap<ReadonlyArray<WikilinkFile>, ReadonlyMap<string, WikilinkFile>>();
+const unread: ReadonlyMap<string, WikilinkFile> = new Map();
+const lookups = new WeakMap<ReadonlyArray<WikilinkFile>, ReadonlyMap<string, WikilinkFile>>([
+  [UNREAD_WIKILINK_FILES, unread],
+]);
 
 /** Every name a link can reach a file by. Editors given the same list share
  *  one lookup, since building it reads every note in the home. */
@@ -201,6 +205,8 @@ function displayFor(
         .pop() ?? file.path;
     return { display: leaf, resolved: true };
   }
+  if (knownFiles === unread)
+    return { display: target.slice(target.lastIndexOf("/") + 1) || target, resolved: true };
   // Broken — display the bare path; the dashed style signals brokenness.
   return { display: target, resolved: false };
 }

@@ -2,7 +2,13 @@
 import { EditorState, TextSelection } from "@tiptap/pm/state";
 import { describe, expect, it } from "vitest";
 import { getDohcProseMirrorSchema } from "@dohc/ydoc-projection";
-import { makeWikilinkPlugin, wikilinkPluginKey, type WikilinkFile } from "./wikilinkPlugin";
+import {
+  makeWikilinkPlugin,
+  wikilinkLookup,
+  wikilinkPluginKey,
+  type WikilinkFile,
+} from "./wikilinkPlugin";
+import { UNREAD_WIKILINK_FILES } from "./wikilinkTarget";
 
 const schema = getDohcProseMirrorSchema();
 
@@ -16,6 +22,32 @@ function docFromParagraphs(texts: string[]) {
     ),
   );
 }
+
+it("shows no link as broken until the files are read", () => {
+  let files = UNREAD_WIKILINK_FILES;
+  let state = EditorState.create({
+    schema,
+    doc: docFromParagraphs(["See [[plans/Garden]] and [[Gone]]"]),
+    plugins: [
+      makeWikilinkPlugin(
+        () => wikilinkLookup(files),
+        () => {},
+      ),
+    ],
+  });
+  const links = () =>
+    wikilinkPluginKey.getState(state)!.previews.map((link) => [link.display, link.resolved]);
+  expect(links()).toEqual([
+    ["Garden", true],
+    ["Gone", true],
+  ]);
+  files = [{ path: "plans/Garden.md", title: "The garden" }];
+  state = state.apply(state.tr.setMeta(wikilinkPluginKey, true));
+  expect(links()).toEqual([
+    ["The garden", true],
+    ["Gone", false],
+  ]);
+});
 
 describe("wikilinkPlugin incremental decorations", () => {
   it("preserves unchanged decorations across whole-document replacement transactions (collab sync / undo)", () => {

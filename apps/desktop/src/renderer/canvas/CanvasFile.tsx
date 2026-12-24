@@ -6,6 +6,7 @@ import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
 import { revealInFileManagerLabel } from "../../workspaces/explorerMenu";
 import { bridge } from "../bridge";
 import { assetUrl } from "../editor/imageSrc";
+import { UNREAD_WIKILINK_FILES } from "../editor/wikilinkTarget";
 import type { HeadingTarget, PageEditor, ScrollTarget } from "../MarkdownView";
 import { ImageView } from "../ImageView";
 import { basenameOf } from "../path";
@@ -25,6 +26,7 @@ export type FileContext = Pick<
   | "workspaceId"
   | "files"
   | "folders"
+  | "filesPending"
   | "canvasTitles"
   | "open"
   | "openToEditFor"
@@ -96,7 +98,8 @@ const sameFile = (a: Props, b: Props) =>
       "openToEditFor",
     ] as const
   ).every((key) => a.ctx[key] === b.ctx[key]) &&
-  ((sameMarkdownFiles(a.ctx.files, b.ctx.files) &&
+  ((!a.ctx.filesPending === !b.ctx.filesPending &&
+    sameMarkdownFiles(a.ctx.files, b.ctx.files) &&
     sameFolders(a.ctx.folders, b.ctx.folders) &&
     a.ctx.canvasTitles === b.ctx.canvasTitles) ||
     fileKindForPath(b.path).displayKind !== "markdown");
@@ -128,10 +131,15 @@ export const CanvasFile = memo(function CanvasFile({
       open({ kind: "file", path: next }, undefined, undefined, undefined, heading),
     [open],
   );
-  const { folders, canvasTitles } = ctx;
+  const { folders, filesPending, canvasTitles } = ctx;
   const pages = useMemo(
-    () => (kind === "markdown" ? canvasPages(files, folders, path, canvasTitles) : undefined),
-    [files, folders, path, canvasTitles, kind],
+    () =>
+      kind !== "markdown"
+        ? undefined
+        : filesPending
+          ? UNREAD_WIKILINK_FILES
+          : canvasPages(files, folders, path, canvasTitles),
+    [files, folders, filesPending, path, canvasTitles, kind],
   );
   if (/\.(docx?|xlsx?|pdf)$/i.test(path))
     return <DocumentPreview workspaceId={workspaceId} path={path} revision={revision} />;

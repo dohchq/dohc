@@ -40,6 +40,9 @@ export interface CanvasContext {
   folder: string;
   files: readonly WorkspaceFileEntry[];
   folders: readonly string[];
+  // The home's files are still being read. `files` and `folders` are empty
+  // until then, which doesn't mean the home has none.
+  filesPending?: boolean;
   title: string;
   settings: DesktopUserSettingsResult | null;
   revision: number;

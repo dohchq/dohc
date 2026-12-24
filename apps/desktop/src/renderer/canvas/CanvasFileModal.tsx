@@ -12,6 +12,7 @@ import {
   documentCollectionFolder,
   useCreateCollectionRecord,
 } from "../collections/useCreateCollectionRecord";
+import { UNREAD_WIKILINK_FILES } from "../editor/wikilinkTarget";
 import { EditCopyNotice } from "../fileInspectorUi";
 import type { HeadingTarget } from "../MarkdownView";
 import { dialogPanel, Overlay } from "../Overlay";
@@ -42,6 +43,8 @@ export function CanvasFileModal(props: {
   path: string;
   files: readonly WorkspaceFileEntry[];
   folders?: readonly string[];
+  // The home's files are still being read, so `files` doesn't have them yet.
+  filesPending?: boolean;
   // Canvas folder → canvas title, to name a canvas folder in words.
   canvasTitles?: ReadonlyMap<string, string>;
   revision: number;
@@ -89,10 +92,15 @@ export function CanvasFileModal(props: {
     }),
     [versionEpoch, revision, mountContentEpoch],
   );
-  const { canvasTitles } = props;
+  const { filesPending, canvasTitles } = props;
   const pages = useMemo(
-    () => (kind === "markdown" ? canvasPages(files, folders, path, canvasTitles) : undefined),
-    [files, folders, path, canvasTitles, kind],
+    () =>
+      kind !== "markdown"
+        ? undefined
+        : filesPending
+          ? UNREAD_WIKILINK_FILES
+          : canvasPages(files, folders, path, canvasTitles),
+    [files, folders, filesPending, path, canvasTitles, kind],
   );
   const where = canvasFolderLabel(dirnameOf(path), canvasTitles);
   const reportCollectionError = useCallback(
