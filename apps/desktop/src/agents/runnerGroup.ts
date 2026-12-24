@@ -13,6 +13,8 @@ function startWatcher(reportError: (error: unknown) => void): ChildProcess | nul
       stdio: ["pipe", "ignore", "ignore"],
     });
     watcher.on("error", reportError);
+    // Killing a program that didn't start can signal another process.
+    if (watcher.pid === undefined) return null;
     watcher.stdin?.on("error", () => undefined);
     return watcher;
   } catch (error) {

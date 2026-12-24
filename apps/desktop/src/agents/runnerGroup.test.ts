@@ -1,10 +1,15 @@
 import { execFileSync, spawn } from "node:child_process";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { createTestScratch } from "../workspaces/testTemp";
 import { spawnRunnerGroup } from "./runnerGroup";
+
+vi.mock("node:child_process", async (importActual) => {
+  const actual = await importActual<typeof import("node:child_process")>();
+  return { ...actual, spawn: vi.fn(actual.spawn) };
+});
 
 // An agent that starts a program of its own, then works until it is stopped.
 const AGENT = `cat > "$1.prompt"; sleep 600 & echo "$$ $!" > "$1.part"; mv "$1.part" "$1"; wait`;
@@ -130,4 +135,20 @@ describe.skipIf(process.platform === "win32")("a run on macOS and Linux", () => 
     expect(error.code).toBe("ENOENT");
     await waitFor(() => expect(watchers()).toEqual([]));
   });
+});
+
+// Node sends the signal to a number it never set when a program that didn't
+// start is killed right away, so it can end another process or dohc.
+it("signals nothing when neither the watcher nor the run could start", () => {
+  const failed = () => Object.assign(new EventEmitter(), { pid: undefined, kill: vi.fn() });
+  const [watcher, child] = [failed(), failed()];
+  for (const each of [watcher, child])
+    vi.mocked(spawn).mockImplementationOnce(() => each as unknown as ReturnType<typeof spawn>);
+  const errors: unknown[] = [];
+  const run = spawnRunnerGroup("agent", [], { stdio: "pipe" }, (error) => errors.push(error));
+  expect(run).toBe(child);
+  watcher.emit("error", "no room");
+  expect(errors).toEqual(["no room"]);
+  expect(watcher.kill).not.toHaveBeenCalled();
+  expect(child.kill).not.toHaveBeenCalled();
 });
