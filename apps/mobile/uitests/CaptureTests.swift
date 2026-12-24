@@ -14,6 +14,12 @@ final class CaptureTests: XCTestCase {
     add(shot)
   }
 
+  /// The note's field, which reads its placeholder after its name while it is empty.
+  @MainActor
+  private func noteField(_ app: XCUIApplication) -> XCUIElement {
+    app.textViews.matching(NSPredicate(format: "label == %@ OR label BEGINSWITH %@", "Note", "Note ")).firstMatch
+  }
+
   /// Opens the icon's menu from the Home Screen and picks capture.
   @MainActor
   private func openFromIcon() {
@@ -37,7 +43,7 @@ final class CaptureTests: XCTestCase {
     app.assertOnCanvas()
     app.terminate()
     openFromIcon()
-    let note = app.textViews["Note"]
+    let note = noteField(app)
     XCTAssertTrue(note.waitForExistence(timeout: 30), "The shortcut should open capture from a cold launch")
     XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 15), "The note should be ready to type")
     XCTAssertFalse(app.textFields["Title"].exists, "Title should be folded away")
@@ -62,7 +68,7 @@ final class CaptureTests: XCTestCase {
     app.launch()
     app.assertOnCanvas()
     openFromIcon()
-    let note = app.textViews["Note"]
+    let note = noteField(app)
     XCTAssertTrue(note.waitForExistence(timeout: 15), "The shortcut should open capture in the running app")
     XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 15), "The note should be ready to type")
     app.typeText("Stall map")
