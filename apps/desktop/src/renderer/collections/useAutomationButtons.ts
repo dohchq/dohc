@@ -2,7 +2,7 @@ import { useEffect, useRef, useSyncExternalStore } from "react";
 import type { AutomationButtonState } from "@dohc/automation-executor/automation-buttons";
 import { PRESS_WAITING } from "@dohc/automation-executor/press-waiting";
 import type { AutomationRunSettledEvent } from "../../ipc/bridgeContract";
-import { isWorkspaceUpdatingError } from "../../ipc/errorWords";
+import { isUnanswered, isWorkspaceUpdatingError } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
 
 // Button fields for one Collection in one window: what each button shows,
@@ -270,6 +270,7 @@ export function createAutomationButtons(scope: { workspaceId: string; of: Button
     /**
      * Presses a button on one record. The press id stays with this press, so
      * Try again after a lost answer sends the same press, not a second one.
+     * Answers whether the press was refused.
      */
     async press(
       field: string,
@@ -277,9 +278,9 @@ export function createAutomationButtons(scope: { workspaceId: string; of: Button
       pressId: string = crypto.randomUUID(),
       confirmed: readonly string[] = [],
       landed?: () => boolean,
-    ): Promise<void> {
+    ): Promise<boolean> {
       const key = runKey(field, record.id);
-      if (closed || runs.has(key)) return;
+      if (closed || runs.has(key)) return false;
       const run: Run = { field, label: record.label, claimId: null, waiting: null, landed };
       runs.set(key, run);
       notes.delete(key);
@@ -293,11 +294,11 @@ export function createAutomationButtons(scope: { workspaceId: string; of: Button
           pressId,
           confirmed: [...confirmed],
         });
-        if (closed) return;
+        if (closed) return false;
         if (result.busy) {
           notes.set(key, result.reason);
           finish(key);
-          return;
+          return true;
         }
         if ("relayed" in result) {
           // The owner's computer runs it. Its changes arrive as synced
@@ -305,7 +306,7 @@ export function createAutomationButtons(scope: { workspaceId: string; of: Button
           // reports nothing and the button is free again.
           finish(key);
           buttonResult(workspaceId, "relayed");
-          return;
+          return false;
         }
         run.claimId = result.claimId;
         const settled = result.settled ?? earlySettles.get(result.claimId);
@@ -314,14 +315,16 @@ export function createAutomationButtons(scope: { workspaceId: string; of: Button
         earlyWaits.delete(result.claimId);
         if (settled) settle(key, run, settled);
         else changed(key);
+        return false;
       } catch (error) {
-        if (closed) return;
+        if (closed) return false;
         finish(key);
         report().onError(
           `dohc could not start ${field}.`,
           error,
           () => void live()?.press(field, record, pressId, confirmed, landed),
         );
+        return !isUnanswered(error);
       }
     },
 

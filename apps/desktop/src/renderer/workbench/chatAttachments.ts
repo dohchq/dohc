@@ -125,11 +125,14 @@ export function createChatFileAdder(input: {
     try {
       const added = await addChatFiles(api(), workspaceId, folder, files);
       const unlinked = link(added.paths);
-      for (const problem of chatFilesProblems(added, unlinked, folder)) report(problem);
+      const problems = chatFilesProblems(added, unlinked, folder);
+      for (const problem of problems) report(problem);
+      return problems.length === 0;
     } catch (error) {
       report(ipcErrorMessage(error, "dohc could not add the files."), error, () => {
         void add(link, files);
       });
+      return false;
     }
   };
   return add;

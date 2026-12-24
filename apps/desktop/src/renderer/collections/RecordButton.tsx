@@ -11,6 +11,7 @@ import { createPortal } from "react-dom";
 import { Check, LoaderCircle, RefreshCw } from "lucide-react";
 import { IconButton, PrimaryButton, SecondaryButton } from "../ui/controls";
 import { hasBlockingModal } from "../modalFocus";
+import { refuse } from "../reducedMotion";
 import { windowFocused } from "../windowFocus";
 import {
   BUTTON_CHECKING,
@@ -102,7 +103,7 @@ export function RecordButton(props: {
   const press = (confirmed: readonly IrreversibleAction[] = []) => {
     onScreen.current = true;
     setLanded(false);
-    void props.buttons.press(
+    const pressed = props.buttons.press(
       props.field,
       { id: props.recordId, label: props.recordLabel },
       undefined,
@@ -112,6 +113,7 @@ export function RecordButton(props: {
           .map((each) => each.current())
           .includes(true),
     );
+    void pressed.then((refused) => refused && refuse(button.current));
   };
   useEffect(() => {
     if (!running || !button.current || typeof IntersectionObserver === "undefined") return;
@@ -223,7 +225,11 @@ export function RecordButton(props: {
         aria-expanded={irreversible.length === 0 ? undefined : asking !== null}
         aria-controls={asking !== null ? confirmId : undefined}
         onClick={() => {
-          if (blocked) return;
+          if (blocked) {
+            // One that runs or is still being checked has not said no.
+            if (!running && !checking && state?.kind !== "checking") refuse(button.current);
+            return;
+          }
           if (irreversible.length === 0) press();
           else setAsking((current) => (current === null ? irreversible : null));
         }}

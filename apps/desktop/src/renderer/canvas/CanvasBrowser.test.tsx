@@ -11,6 +11,7 @@ import type { CanvasContext } from "./types";
 import { SeenWidgetProvider } from "./ChangeGlow";
 import { SeenCanvas } from "./seen";
 import { WidgetFrame } from "./WidgetSettings";
+import { recordShakes } from "../shakes.testSupport";
 
 const menu = vi.hoisted(() => ({ items: [] as readonly MenuEntry[] }));
 vi.mock(import("../ui/Menu"), async (importOriginal) => ({
@@ -184,7 +185,9 @@ it("follows the page and navigates only to an address it can open", async () => 
 
   act(() => address.focus());
   fireEvent.change(address, { target: { value: "javascript:alert(1)" } });
+  const shaken = recordShakes();
   fireEvent.submit(address.form!);
+  expect(shaken).toEqual([address]);
   expect(screen.getByRole("alert").textContent).toBe(
     "Use an address that starts with http:// or https://.",
   );

@@ -13,7 +13,7 @@ import type {
   CanvasThreadView,
   T3CodeModelChoice,
 } from "../../ipc/bridgeContract";
-import { withErrorWords } from "../../ipc/errorWords";
+import { isActionRefused, withErrorWords } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
 import {
   T3CodeChoice,
@@ -22,7 +22,7 @@ import {
   type T3CodeThreadChoice,
 } from "../settings/T3CodeThread";
 import type { MenuEntry } from "../ui/Menu";
-import { animate } from "../reducedMotion";
+import { animate, refuse } from "../reducedMotion";
 import { playSound } from "../sound";
 import { textHash } from "../textHash";
 import { windowFocused, windowWasFocused } from "../windowFocus";
@@ -60,6 +60,7 @@ export function CanvasThreadPicker(
   useEffect(() => () => setBusy(false), [setBusy]);
   const [error, setError] = useState("");
   const requests = useRequestSequence([useWorkspaceSession(), canvasId]);
+  const go = useRef<HTMLButtonElement>(null);
   const last = useRef<{ key: string; id: string } | null>(null);
   async function submit() {
     if (busy || !ready) return;
@@ -87,6 +88,7 @@ export function CanvasThreadPicker(
       if (requests.isCurrent(token)) props.placed(link);
     } catch (cause) {
       if (requests.isCurrent(token)) {
+        if (isActionRefused(cause)) refuse(go.current);
         setError(
           withErrorWords(
             create
@@ -147,6 +149,7 @@ export function CanvasThreadPicker(
       {error && <p role="alert">{error}</p>}
       {ready && (
         <button
+          ref={go}
           className="cv-primary"
           disabled={busy || (create ? !projectId || !message.trim() : !picked)}
           onClick={() => void submit()}
@@ -324,8 +327,10 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
       follow.current = true;
       void retry();
     } catch (cause) {
-      if (sends.isCurrent(token))
+      if (sends.isCurrent(token)) {
         setError(withErrorWords("Check T3 Code before retrying this message.", cause));
+        if (isActionRefused(cause)) refuse(box.current);
+      }
     } finally {
       end?.([]);
       if (sends.isCurrent(token)) setBusy(false);

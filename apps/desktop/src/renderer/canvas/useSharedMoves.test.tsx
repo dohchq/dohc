@@ -106,7 +106,7 @@ it("puts a widget back where its owner has it and says it changed", async () => 
       ["list", at(540)],
     ]),
   );
-  expect(h.onChanged).toHaveBeenCalledTimes(1);
+  expect(h.onChanged).toHaveBeenCalledExactlyOnceWith(["note"]);
   expect(h.onFailed).not.toHaveBeenCalled();
 });
 
@@ -126,7 +126,7 @@ it("looks again after a lost answer before it says the move failed", async () =>
   h.send.mockRejectedValueOnce(offline);
   h.refresh.mockRejectedValueOnce(offline);
   h.move("list", at(540));
-  await waitFor(() => expect(h.onFailed).toHaveBeenCalledExactlyOnceWith(offline));
+  await waitFor(() => expect(h.onFailed).toHaveBeenCalledExactlyOnceWith(offline, ["list"]));
   expect(h.held("list")).toBeUndefined();
   expect(h.send).toHaveBeenCalledTimes(2);
 });

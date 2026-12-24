@@ -1,9 +1,13 @@
 import { DROP_IMPORT_LIMITS } from "../../ipc/channels";
 import { MAX_CANVAS_FILE_BYTES } from "../../workspaces/workspaceEngineCaptureLimits";
 import { bridge } from "../bridge";
+import { refuse } from "../reducedMotion";
 import { importSkipLines } from "../shell/importSkips";
 import { importStopSentence, namedPaths } from "../shell/importStop";
 import type { CanvasContext, Point } from "./types";
+
+/** Shakes the Add button for something that could not go on the canvas, which has no widget to shake. */
+export const refuseAdd = () => refuse(document.querySelector(".cv-add-button"));
 
 export async function importCanvasFiles(
   ctx: CanvasContext,
@@ -11,6 +15,7 @@ export async function importCanvasFiles(
   at?: Point,
 ): Promise<void> {
   if (files && files.length > DROP_IMPORT_LIMITS.items) {
+    refuseAdd();
     ctx.report(
       `You dropped ${files.length} items. Drop up to ${DROP_IMPORT_LIMITS.items} at a time.`,
     );
@@ -45,6 +50,7 @@ export async function importCanvasFiles(
         await bridge().writeWorkspaceAsset({ workspaceId: ctx.workspaceId, relativePath, bytes });
         saved.push(relativePath);
       } catch (cause) {
+        refuseAdd();
         ctx.report(`Couldn’t add ${image.name || "this image"} to ${ctx.title}.`, cause);
       }
     }
@@ -56,7 +62,10 @@ export async function importCanvasFiles(
       );
     }
     if (!droppedPaths.length) {
-      if (problems.length) ctx.report(problems.join(" "));
+      if (problems.length) {
+        refuseAdd();
+        ctx.report(problems.join(" "));
+      }
       return;
     }
   }
@@ -99,6 +108,8 @@ export async function importCanvasFiles(
     : folders?.length
       ? `Created ${namedPaths(folders)}.`
       : "";
-  if (problems.length) ctx.report([copied, ...problems].filter(Boolean).join(" "));
-  else if (!imported.length && copied) ctx.notice(copied);
+  if (problems.length) {
+    refuseAdd();
+    ctx.report([copied, ...problems].filter(Boolean).join(" "));
+  } else if (!imported.length && copied) ctx.notice(copied);
 }

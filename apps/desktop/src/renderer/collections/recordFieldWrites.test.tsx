@@ -10,6 +10,7 @@ import {
   CollectionFieldWriteHost,
   enqueueCollectionFieldWrite,
   hasPendingCollectionFieldWrites,
+  onCollectionWriteRefused,
   resetCollectionFieldWritesForTests,
   retryCollectionFieldWrite,
 } from "./recordFieldWrites";
@@ -173,9 +174,13 @@ describe("retained failures", () => {
   it("keeps the original value when the session cannot open, and shows it with no page mounted", async () => {
     docMock.current = engineDocState({ available: false });
     render(<CollectionFieldWriteHost />);
+    const refused = vi.fn();
+    const stop = onCollectionWriteRefused("ws-1", "tasks", refused);
     enqueue();
 
     await waitFor(() => expect(collectionWriteFailures()).toHaveLength(1));
+    expect(refused).toHaveBeenCalledExactlyOnceWith(CHANGE);
+    stop();
     expect(collectionWriteFailures()[0]?.change).toEqual(CHANGE);
     expect(hasPendingCollectionFieldWrites()).toBe(false);
 

@@ -11,6 +11,7 @@
     "./record-label": "./src/recordLabel.ts",
     "./values": "./src/values.tsx",
     "./calendar-dates": "./src/calendar/dates.ts",
+    "./motion": "./src/motion.ts",
     "./color-picker": "./src/colorPicker.tsx"
   },
   "scripts": {

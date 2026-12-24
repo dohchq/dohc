@@ -10,6 +10,7 @@ import { SeenCanvas } from "./seen";
 import { WidgetFrame } from "./WidgetSettings";
 import { playSound } from "../sound";
 import { initWindowFocus } from "../windowFocus";
+import { recordShakes } from "../shakes.testSupport";
 
 vi.mock("../sound", () => ({ playSound: vi.fn() }));
 let tellFocus = (_event: { focused: boolean }) => {};
@@ -594,6 +595,24 @@ it("marks a thread that needs you, also while it is at work", async () => {
     children: [{ id: "research", title: "Shipping", status: "waiting", waiting: true }],
   });
   expect(lit()).toBe(true);
+});
+
+it("shakes a message T3 Code will not take, and not one that could not be sent", async () => {
+  const shaken = recordShakes();
+  thread();
+  const box = await screen.findByLabelText("Message Review the launch");
+  // jsdom lays a textarea out inline, as no browser does.
+  box.style.display = "block";
+  const failsWith = async (words: string, wire = words) => {
+    bridgeMock.sendCanvasThread.mockRejectedValueOnce(new Error(wire));
+    fireEvent.change(box, { target: { value: "How much?" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send to thread" }));
+    await screen.findByText(words, { exact: false });
+  };
+  await failsWith("T3 Code is not running.");
+  expect(shaken).toEqual([]);
+  await failsWith("This thread is closed.", "Error [action-refused]: This thread is closed.");
+  expect(shaken).toEqual([box]);
 });
 
 it("stays quiet for a message sent here", async () => {

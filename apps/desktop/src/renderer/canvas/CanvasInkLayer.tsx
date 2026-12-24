@@ -17,7 +17,9 @@ import { isWorkCard, type Layout } from "../../canvasLayout";
 import { inkPath } from "../../canvasFolder";
 import { addChatFiles } from "../workbench/chatAttachments";
 import { hasBlockingModal } from "../modalFocus";
+import { refuse } from "../reducedMotion";
 import { useRequestSequence } from "../useRequestSequence";
+import { refuseAdd } from "./canvasImport";
 import { useColorScheme } from "../useColorScheme";
 import type { Retry } from "../ErrorBoundary";
 import { pointExcalidrawAtAppFonts } from "../excalidrawFonts";
@@ -434,10 +436,14 @@ export function CanvasInk(props: Props) {
   );
   const count = drawn.filter((e) => !e.isDeleted).length;
 
+  const tools = useRef<HTMLDivElement>(null);
+  // The drawing covers the canvas, so its tools shake, or Add once they are gone.
+  const refuseDrawing = () => (tools.current ? refuse(tools.current) : refuseAdd());
   function attempt(action: () => void) {
     try {
       action();
     } catch (error) {
+      refuseDrawing();
       ctx.report("Couldn’t change the drawing.", error);
     }
   }
@@ -449,7 +455,10 @@ export function CanvasInk(props: Props) {
       const token = reviews.next();
       ctx.notice(keep ? "Kept the suggested marks." : "Dismissed the suggested marks.", () => {
         if (reviews.isCurrent(token)) attempt(undo);
-        else ctx.report("The drawing changed, so this can’t be undone here.");
+        else {
+          refuseDrawing();
+          ctx.report("The drawing changed, so this can’t be undone here.");
+        }
       });
     });
   }
@@ -490,8 +499,10 @@ export function CanvasInk(props: Props) {
       (e) => !e.isDeleted && !concealed(e, folder),
     );
     const here = new Set(scene.map((e) => e.id));
-    if ([...(chosen ?? [])].some((id) => !here.has(id)))
+    if ([...(chosen ?? [])].some((id) => !here.has(id))) {
+      refuseDrawing();
       return ctx.report("An image you selected is still being saved. Try again in a moment.");
+    }
     const picked = scene.filter(
       (e) =>
         chosen?.has(e.id) ||
@@ -564,6 +575,7 @@ export function CanvasInk(props: Props) {
       if (!request.isCurrent(token)) return;
       ctx.refresh();
       if (appendDrawingDraft(ctx, [relativePath, details])) close();
+      else refuseDrawing();
     } catch (error) {
       if (request.isCurrent(token)) ctx.report("Couldn’t prepare the drawing for Room.", error);
     } finally {
@@ -602,7 +614,10 @@ export function CanvasInk(props: Props) {
   const pictureFailed = useCallback((error: unknown) => {
     console.error("The canvas drawing could not be shown", error);
   }, []);
-  const editorError = (error: unknown) => ctx.report("Couldn’t change the drawing.", error);
+  const editorError = (error: unknown) => {
+    refuseDrawing();
+    ctx.report("Couldn’t change the drawing.", error);
+  };
   return (
     <>
       <div
@@ -672,6 +687,7 @@ export function CanvasInk(props: Props) {
       )}
       {(active || (!engine.opening && message) || proposals.length > 0) && (
         <div
+          ref={tools}
           className="cv-ink-tools cv-glass"
           role="group"
           aria-label="Drawing"

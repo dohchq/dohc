@@ -112,6 +112,11 @@ export interface WriteQueueHost
    * answered no, so a page may open a new record's form again for it.
    */
   dropped(write: QueuedWrite, reason: string, refused: boolean): boolean;
+  /**
+   * The answer to a change this page made was no, for a reason of the change's own. Never for one
+   * that found no connection or may have saved.
+   */
+  denied?(write: QueuedWrite): void;
   unconfirmed(write: QueuedWrite): void;
   /** An in-flight write moved into the offline queue after a never-sent refusal, so a waiting form can close. */
   queuedOffline?(write: QueuedWrite): void;
@@ -703,7 +708,7 @@ export class WriteQueue {
     if (queuedOffline && this.serializeOfflineWrites().length >= MAX_OFFLINE_WRITES_PER_TABLE) {
       const actual = this.serializeOfflineWrites().length + 1;
       const reason = `Offline queue limit exceeded: maximum ${MAX_OFFLINE_WRITES_PER_TABLE} queued changes per table (got ${actual}).`;
-      this.drop(write, reason, { refused: true });
+      this.drop(write, reason, { refused: true, denied: true });
       this.reports()?.onError(reason, new Error(reason), null);
       this.retain();
       this.changed();
@@ -841,7 +846,7 @@ export class WriteQueue {
     this.outcome();
     for (const write of queued) {
       const ranNothing = !write.doubted && !write.request;
-      this.drop(write, HOST_EPOCH_RESET, { refused: true, ranNothing });
+      this.drop(write, HOST_EPOCH_RESET, { refused: true, ranNothing, denied: ranNothing });
     }
     this.lastPersistedJson = null;
     this.changed();
@@ -1667,7 +1672,7 @@ export class WriteQueue {
       this.drop(
         write,
         cause instanceof Error && cause.message ? `${REFUSED} ${cause.message}` : REFUSED,
-        { refused: true },
+        { refused: true, denied: true },
       );
       reports?.onError(
         open
@@ -1681,7 +1686,7 @@ export class WriteQueue {
       // The host checks the rules before it looks for the request's receipt, so an earlier try with no answer may still have run.
       this.outcome();
       if (write.record) this.forget(write.record.key);
-      this.drop(write, RULES_CHANGED, { ranNothing: !write.doubted });
+      this.drop(write, RULES_CHANGED, { ranNothing: !write.doubted, denied: !write.doubted });
       reports?.onError(
         open
           ? "The Collection's rules changed. Check the records before making another change."
@@ -1748,7 +1753,7 @@ export class WriteQueue {
   private conflicted(write: QueuedWrite, since: number): void {
     const deletes = write.kind === "delete",
       reason = deletes ? CHANGED_BEFORE_DELETE : RECORD_CHANGED;
-    this.drop(write, reason, { refused: true, conflict: since });
+    this.drop(write, reason, { refused: true, conflict: since, denied: true });
     // A later change of theirs took its place, so there is nothing of it to deal with.
     const kept = [...(this.held.get(write.record!.key)?.values() ?? [])].some(
       (held) => held.id === write.id,
@@ -1817,7 +1822,7 @@ export class WriteQueue {
 
   /** Drops a change that was never sent, and says so when no page is open to show why. */
   private dropUnsent(write: QueuedWrite, reason: string, rules: WriteQueueRules): void {
-    this.drop(write, reason);
+    this.drop(write, reason, { denied: true });
     if (this.pages.size === 0)
       this.reports()?.onError(
         `dohc did not save a change to ${rules.tableName}. Open it to check its records.`,
@@ -1831,6 +1836,7 @@ export class WriteQueue {
    * page's form that shows why, on its cells, or, for a new record or a
    * deletion, in the page's list. `ranNothing`: the host answered that it
    * did not run the change. `conflict`: another change to the record came first.
+   * `denied`: see the host's own.
    */
   private drop(
     write: QueuedWrite,
@@ -1839,7 +1845,8 @@ export class WriteQueue {
       refused = false,
       ranNothing = refused,
       conflict,
-    }: { refused?: boolean; ranNothing?: boolean; conflict?: number } = {},
+      denied = false,
+    }: { refused?: boolean; ranNothing?: boolean; conflict?: number; denied?: boolean } = {},
   ): void {
     const at = this.writes.indexOf(write);
     if (at >= 0) this.writes.splice(at, 1);
@@ -1850,6 +1857,7 @@ export class WriteQueue {
     // The page that made the change shows how it ended. Another page takes it, as by opening a new record's form again, only once that page has closed.
     const from = this.madeBy.get(write),
       maker = from && [...this.pages].find((page) => page.view === from);
+    if (denied) maker?.host?.denied?.(write);
     if (
       maker
         ? maker.host?.dropped(write, reason, refused)

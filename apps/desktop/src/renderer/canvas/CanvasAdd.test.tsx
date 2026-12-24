@@ -11,6 +11,7 @@ import { newCanvas } from "./canvasStore";
 import { importCanvasFiles } from "./canvasImport";
 import { sourceName } from "./canvasReport";
 import type { CanvasContext, Point, Source } from "./types";
+import { recordShakes } from "../shakes.testSupport";
 
 const api = vi.hoisted(() => ({
   workspaceSearch: vi.fn(async () => ({ results: [] as unknown[], complete: true })),
@@ -176,7 +177,12 @@ it("leaves out a pasted picture too large to sync, and says how to add it", asyn
   const ctx = context();
   const image = new File([], "virtual", { type: "image/png" });
   Object.defineProperty(image, "size", { value: 10 * 1024 * 1024 + 1 });
+  const add = document.body.appendChild(document.createElement("button"));
+  add.className = "cv-add-button";
+  const shaken = recordShakes();
   await importCanvasFiles(ctx, [image]);
+  expect(shaken).toEqual([add]);
+  add.remove();
   expect(api.writeWorkspaceAsset).not.toHaveBeenCalled();
   expect(ctx.open).not.toHaveBeenCalled();
   expect(ctx.report).toHaveBeenCalledWith(
@@ -1489,7 +1495,9 @@ it("opens a web page on this canvas from the Browser section, refusing what it c
   expect(address.getAttribute("placeholder")).toBe("example.com");
   expect(screen.getByRole("button", { name: "Open" })).toHaveProperty("disabled", true);
   fireEvent.change(address, { target: { value: "file:///C:/secret.txt" } });
+  const shaken = recordShakes();
   fireEvent.click(screen.getByRole("button", { name: "Open" }));
+  expect(shaken).toEqual([address]);
   expect(screen.getByRole("alert").textContent).toBe(
     "Use an address that starts with http:// or https://.",
   );

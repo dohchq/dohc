@@ -498,6 +498,26 @@ const workspaceLineages = new Map<string, number>();
 const schemaMutations = new Map<symbol, { workspaceId: string }>();
 const schemaPreparations = new Map<number, AbortController>();
 const listeners = new Set<() => void>();
+type RefusedListener = (write: CollectionFieldWrite) => void;
+const refusedListeners = new Set<RefusedListener>();
+
+/** Hears each edit of one Collection at the moment dohc does not save it, never one kept from before. */
+export function onCollectionWriteRefused(
+  workspaceId: string,
+  collectionPath: string,
+  listener: (change: CollectionCellChange) => void,
+): () => void {
+  const hear: RefusedListener = (write) => {
+    if (write.workspaceId === workspaceId && write.collectionPath === collectionPath)
+      listener(write.change);
+  };
+  refusedListeners.add(hear);
+  return () => refusedListeners.delete(hear);
+}
+
+function refusedWrite(write: CollectionFieldWrite): void {
+  for (const listener of [...refusedListeners]) listener(write);
+}
 
 function settleNewRecordWrites(write: CollectionFieldWrite): void {
   if (!write.opensNewRecord) return;
@@ -703,6 +723,7 @@ export function setCollectionFieldWriteAccess(workspaceId: string, refusal: stri
         error: WRITE_NOT_SAVED_MESSAGE,
         waiting: null,
       });
+      refusedWrite(write);
     }
     queue = queue.filter(
       (write) => write.workspaceId !== workspaceId || write.id === appliedWrite?.id,
@@ -804,6 +825,7 @@ export function enqueueCollectionFieldWrite(
     statuses.set(key, { ...current, error: message });
     trimStatuses();
     notify();
+    refusedWrite(write);
     return false;
   }
   // A new write is a new attempt: clear the stale failure.
@@ -864,12 +886,14 @@ function failCollectionFieldWrite(id: number, message: string | null, recoveryOn
     statuses.set(key, { ...current, error: UNDO_CHANGED_MESSAGE, waiting: null });
     head.onRetained?.();
     notify();
+    refusedWrite(head);
     return;
   }
   const line = message ?? WRITE_NOT_SAVED_MESSAGE;
   retainFailure(head, line, recoveryOnly);
   statuses.set(key, { ...current, error: line, waiting: null });
   notify();
+  refusedWrite(head);
 }
 
 type FailureRetry = "ready" | "paused" | "refused" | "never";

@@ -2,9 +2,11 @@ import { CollectionsRefusalError } from "../workspaces/collectionsHolder";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
+  actionRefusedError,
   collectionsRefusalError,
   ERROR_WORDS,
   ipcWireError,
+  isActionRefused,
   readCollectionsRefusal,
   readError,
   withErrorWords,
@@ -29,6 +31,13 @@ describe("error words", () => {
     expect(engineCodes.length).toBeGreaterThan(30);
     const refusals = ERROR_WORDS.DaemonRefusalError!;
     expect(engineCodes.filter((code) => !Object.hasOwn(refusals, code))).toEqual([]);
+  });
+
+  it("tells a refused action from one that failed after crossing IPC", () => {
+    const refused = acrossIpc(actionRefusedError("You need Edit access."));
+    expect(isActionRefused(refused)).toBe(true);
+    expect(readError(refused).words).toBe("You need Edit access.");
+    expect(isActionRefused(acrossIpc(new Error("You need Edit access.")))).toBe(false);
   });
 
   it("carries a refusal to use the Collections here across IPC, with its kind, its words and the computer that keeps them", () => {

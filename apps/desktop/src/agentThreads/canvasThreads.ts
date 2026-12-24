@@ -4,6 +4,7 @@ import { z } from "zod";
 import { atomicWriteFile } from "../atomicReplaceFile";
 import { movedBack, sameBounds } from "../canvasPlacement";
 import { CanvasThreadLink, type canvasThreadOperations } from "../ipc/bridgeContract";
+import { actionRefusedError } from "../ipc/errorWords";
 import type { OperationHandlers } from "../ipc/operationTable";
 import { T3CodeError } from "./t3Code";
 import type { T3CodeConnection } from "./t3CodeConnection";
@@ -255,14 +256,23 @@ export function createCanvasThreads(deps: {
       const threadId = await resolve(target, operation);
       const state = await t3.thread(threadId, operation.signal);
       if (state.closed || state.waitingOnPerson)
-        throw new Error("Check this thread in T3 Code before sending.");
+        throw actionRefusedError("Check this thread in T3 Code before sending.");
       await current(target, operation);
-      await t3.forward({
-        threadId,
-        message: target.message,
-        how: "steer",
-        forwardId: target.requestId,
-      });
+      try {
+        await t3.forward({
+          threadId,
+          message: target.message,
+          how: "steer",
+          forwardId: target.requestId,
+        });
+      } catch (error) {
+        if (
+          error instanceof T3CodeError &&
+          ["not-allowed", "needs-more-access", "thread-gone"].includes(error.problem)
+        )
+          throw actionRefusedError(error.message, error);
+        throw error;
+      }
     },
     async openCanvasThread(target, { operation }) {
       const url = await t3.threadLink(await resolve(target, operation));

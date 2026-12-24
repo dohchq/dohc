@@ -11,6 +11,7 @@ import {
   type TransactionalDatasetDescription,
   type TransactionalInvoke,
 } from "./TransactionalCollectionPage";
+import { recordShakes } from "./shakes.testSupport";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const name = id(3),
@@ -334,8 +335,10 @@ describe("a Data Collection's table", () => {
     );
     const { onError } = setup({ invoke });
     await screen.findByText("Alice");
+    const shaken = recordShakes();
     type("Name", "Alicia");
     await waitFor(() => expect(mark("Name")).toBe("refused"));
+    expect(shaken).toEqual([cell("Name")]);
     expect(why("Name")).toBe(
       "The Collection refused this change. This record changed. Refresh the table.",
     );

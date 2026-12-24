@@ -2,6 +2,7 @@ import { Plus, Search, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
 import { isPathTaken } from "../../ipc/errorWords";
+import { refuse } from "../reducedMotion";
 import { bridge } from "../bridge";
 import { ipcErrorMessage } from "../ipcError";
 import { dialogPanel, Overlay } from "../Overlay";
@@ -54,6 +55,7 @@ export function CanvasHomeFilesModal(props: {
   const [query, setQuery] = useState(props.initialQuery ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const newNote = useRef<HTMLButtonElement>(null);
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -117,6 +119,7 @@ export function CanvasHomeFilesModal(props: {
           used.add(relativePath.toLowerCase());
           continue;
         }
+        refuse(newNote.current);
         setError(ipcErrorMessage(cause, "Could not create that note."));
         setBusy(false);
         return;
@@ -138,6 +141,7 @@ export function CanvasHomeFilesModal(props: {
         <h2 className="m-0 text-base font-semibold text-ink">Files</h2>
         <div className="flex items-center gap-1.5">
           <button
+            ref={newNote}
             type="button"
             data-testid="home-new-note"
             disabled={busy}

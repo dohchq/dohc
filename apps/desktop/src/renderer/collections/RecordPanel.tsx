@@ -7,6 +7,7 @@ import {
   type RefObject,
 } from "react";
 import { ArrowLeft, ChevronDown, ChevronsRight, ChevronUp, Maximize2, Plus } from "lucide-react";
+import { refuseClick } from "../reducedMotion";
 import { GhostButton, IconButton, SecondaryButton } from "../ui/controls";
 import { isComposingKey } from "../ui/keys";
 import { Menu, type MenuItem } from "../ui/Menu";
@@ -179,7 +180,11 @@ function PanelName(
   const heading = "m-0 min-w-0 text-xl font-semibold leading-tight tracking-tight text-ink";
   const shown = name.trim() === "" ? <span className="text-subtle">Untitled</span> : name;
   if (!editing && !canRename)
-    return <h2 className={`${heading} whitespace-pre-wrap break-words`}>{shown}</h2>;
+    return (
+      <h2 className={`${heading} whitespace-pre-wrap break-words`} onClick={refuseClick}>
+        {shown}
+      </h2>
+    );
   const save = (value: string, focused: boolean) => {
     if (done.current) return;
     close(focused);

@@ -44,6 +44,7 @@ export { KeepTablesHere, useKeepTablesHere };
 import { useRequestSequence } from "../useRequestSequence";
 import { boardGroup } from "../transactionalCollectionModel";
 import { ipcErrorMessage } from "../ipcError";
+import { refuse } from "../reducedMotion";
 import { dialogPanel, Overlay } from "../Overlay";
 import { basenameOf, dirnameOf } from "../path";
 import { foldCase } from "../workbench/quick-open-rank";
@@ -100,6 +101,7 @@ function NewBrowser({
 }) {
   const [address, setAddress] = useState(initial);
   const [incognito, setIncognito] = useState(false);
+  const field = useRef<HTMLInputElement>(null);
   const [error, setError] = useState("");
   return (
     <form
@@ -107,7 +109,10 @@ function NewBrowser({
       onSubmit={(event) => {
         event.preventDefault();
         const result = normalizeBrowserUrl(address);
-        if (!result.ok) return setError(result.error);
+        if (!result.ok) {
+          refuse(field.current);
+          return setError(result.error);
+        }
         ctx.open({
           kind: "browser",
           url: result.url,
@@ -119,6 +124,7 @@ function NewBrowser({
       <label>
         Web address
         <input
+          ref={field}
           autoFocus
           placeholder="example.com"
           value={address}
@@ -180,6 +186,7 @@ function NewFolder({
   done: (path?: string) => void;
 }) {
   const [name, setName] = useState("");
+  const field = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const active = useRef(false);
@@ -193,6 +200,7 @@ function NewFolder({
     const leaf = name.trim();
     if (!leaf || busy) return;
     if (leaf === "." || leaf === ".." || /[\\/]/.test(leaf)) {
+      refuse(field.current);
       setError("Enter a single folder name.");
       return;
     }
@@ -210,6 +218,7 @@ function NewFolder({
         ctx.report("Could not create the folder.", cause);
         return;
       }
+      refuse(field.current);
       setError(ipcErrorMessage(cause, "Could not create the folder."));
       setBusy(false);
     }
@@ -231,6 +240,7 @@ function NewFolder({
     >
       <div className="flex items-center gap-2">
         <input
+          ref={field}
           autoFocus
           aria-label="Folder name"
           placeholder="Folder name"
@@ -277,6 +287,7 @@ function NewList({
     return name || free;
   });
   const [error, setError] = useState<unknown>(null);
+  const field = useRef<HTMLInputElement>(null);
   const [retry, setRetry] = useState<ListPlan>();
   const refusal = readCollectionsRefusal(error);
   const held = !!refusal && HELD_COLLECTIONS_REFUSALS.includes(refusal.kind);
@@ -290,7 +301,10 @@ function NewList({
     if (busy || held) return;
     // An interrupted create may have already written files. Only the identical definition can finish it.
     const plan = retry ?? planList(kind, draft, taken, bridge().platform);
-    if ("error" in plan) return setError(plan.error);
+    if ("error" in plan) {
+      refuse(field.current);
+      return setError(plan.error);
+    }
     const token = requests.next();
     setBusy(true);
     setError(null);
@@ -306,6 +320,7 @@ function NewList({
       ctx.refresh();
       setRetry(plan);
       setError(cause);
+      refuse(field.current);
       setBusy(false);
     }
   }
@@ -322,6 +337,7 @@ function NewList({
       <label>
         Name
         <input
+          ref={field}
           autoFocus
           required
           value={draft}

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { Card } from "@dohc/workspace-contracts/canvas";
+import type { Card, Layout } from "@dohc/workspace-contracts/canvas";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type {
@@ -20,6 +20,7 @@ import { createWorkspaceAuthorityOwner } from "../../workspaces/workspaceAuthori
 import { WorkspaceFileListingCache } from "../../workspaces/workspaceFileListingCache";
 import { canvasFolder, newCanvas } from "./canvasStore";
 import { playSound } from "../sound";
+import { recordShakes } from "../shakes.testSupport";
 
 vi.mock("../sound", () => ({ playSound: vi.fn(), soundOn: () => true, setSoundOn: vi.fn() }));
 
@@ -628,6 +629,31 @@ it("takes back a widget's move and removal with the Undo key, but not while a te
   expect(at()).toBe(moved);
   // Its notice's Undo is used up.
   expect(screen.queryByText("Removed from canvas.")).toBeNull();
+});
+
+it("shakes a widget whose move Undo can no longer take back", async () => {
+  const home = await openHome([card]);
+  const canvas = document.querySelector<HTMLElement>("[data-current-canvas]")!;
+  const head = () => canvas.querySelector<HTMLElement>(`[data-cv-id="${card.id}"] .cv-head`);
+  act(() => canvas.querySelector<HTMLElement>(`[data-cv-id="${card.id}"] .cv-grip`)!.focus());
+  fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
+  await home.settle();
+  // An agent moves it on.
+  await home.after(() => {
+    const path = home.writes.at(-1)!.relativePath;
+    const layout = JSON.parse(home.texts.get(path)!) as Layout;
+    layout.cards[0]!.bounds.x += 400;
+    home.texts.set(path, JSON.stringify(layout));
+    home.notifyRenderer({ workspaceId: HOME.workspaceId });
+  });
+  const seen = vi
+    .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+    .mockReturnValue(new DOMRect(0, 0, 1000, 800));
+  const shaken = recordShakes();
+  fireEvent.keyDown(document.activeElement!, { key: "z", code: "KeyZ", ctrlKey: true });
+  await home.settle();
+  expect(shaken).toEqual([head()]);
+  seen.mockRestore();
 });
 
 it("keeps the Undo key to the version its steps were made in", async () => {

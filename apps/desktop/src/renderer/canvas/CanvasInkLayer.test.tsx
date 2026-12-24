@@ -13,6 +13,7 @@ import { arrowMark, mark } from "./drawingScene.fixture";
 import type { DrawingEditorHandle, DrawingEditorProps } from "./DrawingEditor";
 import type { Layout } from "../../canvasLayout";
 import type { Bounds, CameraLink, CanvasContext, Placement } from "./types";
+import { recordShakes } from "../shakes.testSupport";
 
 const drawing = vi.hoisted(() => ({
   picture:
@@ -256,6 +257,13 @@ it("asks in Room with only the selected marks and the labels inside them", async
   fireEvent.click(screen.getByRole("button", { name: "Ask in Room" }));
   await waitFor(() => expect(drawing.image).toHaveBeenCalledOnce());
   expect(sent()).toEqual({ marks: [box.id, label.id], nearby: [] });
+  // A picture not saved yet can't be asked about.
+  const ask = await screen.findByRole("button", { name: "Ask in Room" });
+  await waitFor(() => expect(ask).toHaveProperty("disabled", false));
+  editor.selected = { ids: new Set(["saving"]) };
+  const shaken = recordShakes();
+  fireEvent.click(ask);
+  await waitFor(() => expect(shaken).toEqual([document.querySelector(".cv-ink-tools")]));
 });
 
 it("stays unsaved until every image is stored, though the file is open", async () => {

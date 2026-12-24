@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useState } from "react";
 import { MentionComposer, type AddMessageFiles } from "./MentionComposer";
+import { recordShakes } from "../shakes.testSupport";
 
 function Harness(props: {
   onAddFiles?: AddMessageFiles;
@@ -66,6 +67,7 @@ describe("MentionComposer files", () => {
     const onAddFiles = vi.fn<AddMessageFiles>(async (link) => {
       await saving.promise;
       link(["team/image-1.png", "team/My notes.pdf"]);
+      return true;
     });
     render(<Harness onAddFiles={onAddFiles} onSend={onSend} />);
     const composer = screen.getByTestId<HTMLTextAreaElement>("chats-composer");
@@ -95,6 +97,7 @@ describe("MentionComposer files", () => {
     const onAddFiles = vi.fn<AddMessageFiles>(async (link) => {
       await saving.promise;
       link(["team/image-1.png"]);
+      return true;
     });
     const { rerender } = render(<Harness onAddFiles={onAddFiles} />);
     fireEvent.paste(screen.getByTestId("chats-composer"), {
@@ -115,9 +118,11 @@ describe("MentionComposer files", () => {
     let unlinked = -1;
     const onAddFiles = vi.fn<AddMessageFiles>(async (link) => {
       unlinked = link(["c.png", "d.png", "e.png"]);
+      return false;
     });
     const initial = Array.from({ length: 18 }, (_, index) => `@[f${index}.md]`).join(" ");
     render(<Harness onAddFiles={onAddFiles} initial={`${initial} `} />);
+    const shaken = recordShakes();
     await act(async () => {
       fireEvent.paste(screen.getByTestId("chats-composer"), {
         clipboardData: transfer([picture]),
@@ -127,5 +132,6 @@ describe("MentionComposer files", () => {
     expect(added()).toEqual(["c.png", "d.png"]);
     expect(draft()).not.toContain("e.png");
     expect(unlinked).toBe(1);
+    expect(shaken).toEqual([screen.getByTestId("chats-composer").closest("form")]);
   });
 });

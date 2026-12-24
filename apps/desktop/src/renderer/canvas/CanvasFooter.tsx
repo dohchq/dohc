@@ -18,10 +18,11 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import { isPathTaken } from "../../ipc/errorWords";
 import { nextPagePath, pageFileStem } from "../workbench/new-file-name";
 import { bridge } from "../bridge";
+import { refuse } from "../reducedMotion";
 import { isContextMenuKey } from "../ui/keys";
 import { Menu, type MenuEntry } from "../ui/Menu";
 import { registerMenuCloser } from "../ui/useDismiss";
-import { importCanvasFiles } from "./canvasImport";
+import { importCanvasFiles, refuseAdd } from "./canvasImport";
 import { useTabDrag } from "./tabDrag";
 import { holdTypeAhead, takeTypeAhead } from "./typeAhead";
 import { pageTitle, quoteExcerpt } from "./browserUrl";
@@ -125,6 +126,7 @@ export async function createMarkdown(
       }
       takeTypeAhead(hold);
       ctx.refresh();
+      refuseAdd();
       ctx.report("Couldn’t create a note.", cause, () => void createMarkdown(ctx, options));
       return;
     }
@@ -341,7 +343,10 @@ export function CanvasFooter({
                     return;
                   event.preventDefault();
                   const next = tabs[index + (event.key === "ArrowLeft" ? -1 : 1)];
-                  if (next?.pinned !== tab.pinned) return;
+                  if (next?.pinned !== tab.pinned) {
+                    if (!event.repeat) refuse(event.currentTarget);
+                    return;
+                  }
                   moved.current = event.currentTarget;
                   moveCanvas(tab.id, next.id);
                 }}

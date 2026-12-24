@@ -1000,6 +1000,30 @@ export function isT3CodeCannotAllowHere(error: unknown): boolean {
 
 export const CHAT_SESSION_HELD = "chat-session-held";
 
+const ACTION_REFUSED = "action-refused";
+
+/** What the person just asked for is not allowed, and `words` say why. Not for a call that failed. */
+export function actionRefusedError(words: string, cause?: unknown): Error {
+  return Object.assign(new Error(words, { cause }), { code: ACTION_REFUSED });
+}
+
+export function isActionRefused(error: unknown): boolean {
+  return parse(error).code === ACTION_REFUSED;
+}
+
+const UNANSWERED = new Set<string | undefined>([
+  "WORKSPACE_UNAVAILABLE",
+  "DEADLINE_EXCEEDED",
+  "OVERLOADED",
+  "SESSION_EXPIRED",
+  "CANCELLED",
+]);
+
+/** The call got no answer, so nobody said no to it. */
+export function isUnanswered(error: unknown): boolean {
+  return UNANSWERED.has(parse(error).code);
+}
+
 /** The code an error carries, read back from the string main's IPC boundary sends. */
 export function refusalCode(error: unknown): string | undefined {
   return parse(error).code;

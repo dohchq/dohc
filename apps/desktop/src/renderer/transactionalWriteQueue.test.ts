@@ -98,6 +98,7 @@ function host(overrides: Rules = {}) {
     onError: vi.fn(),
     onSettled: vi.fn(),
     confirmed: vi.fn(),
+    denied: vi.fn(),
     dropped: vi.fn(() => false),
     unconfirmed: vi.fn(),
     read: vi.fn(),
@@ -171,6 +172,8 @@ describe("the order changes go in", () => {
     expect(rules.calls).toHaveLength(1);
     expect(rules.onError).toHaveBeenCalledOnce();
     expect(rules.onError).toHaveBeenCalledWith(words, expect.any(Error), null);
+    // Nobody said no to these: there was no connection.
+    expect(rules.denied).not.toHaveBeenCalled();
   });
 
   it("keeps a change that may have run as one dohc could not confirm, with its Try again, when its retry meets a refused connection", async () => {

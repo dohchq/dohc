@@ -102,6 +102,7 @@ import { hasBlockingModal, NOT_COLOR_ROW } from "../modalFocus";
 import { openExistingFolder } from "../NewWorkspaceCard";
 import { type HeadingTarget, type PageEditor, type ScrollTarget } from "../MarkdownView";
 import { basenameOf, isDatasetDescriptor, isHtmlPath } from "../path";
+import { refuse } from "../reducedMotion";
 import { playSound, setSoundOn, soundOn } from "../sound";
 import { isWorkspaceVisibilityPolicyPath } from "../../ipc/bridgeContract";
 import { foldCase } from "../workbench/quick-open-rank";
@@ -164,7 +165,7 @@ import {
   type CanvasStageHandle,
 } from "./CanvasStage";
 import { CanvasZoom } from "./CanvasZoom";
-import { importCanvasFiles } from "./canvasImport";
+import { importCanvasFiles, refuseAdd } from "./canvasImport";
 import { CanvasFile, FileWidget } from "./CanvasFile";
 import { IntakeDeliveryMonitor } from "./intakeDeliveryMonitor";
 import {
@@ -952,6 +953,12 @@ function Desk({
               : "Could not move the thread.",
           cause,
         );
+      refuseOn(
+        canvasId,
+        changes.flatMap(({ linkId }, i) =>
+          saves[i]!.status === "rejected" ? ["thread:" + linkId] : [],
+        ),
+      );
     }
     return {
       done: changes.filter((_, i) => {
@@ -961,6 +968,10 @@ function Desk({
       failed: changes.filter((_, i) => saves[i]!.status === "rejected"),
     };
   }
+  // Shakes what could not be changed on the canvas in front, or Add when none of it is in view.
+  function refuseOn(canvas: string, ids: readonly string[]) {
+    if (live.current && selected.current === canvas && !stage.current?.refuse(ids)) refuseAdd();
+  }
   // Makes this person's change and keeps it for Undo. A change that came from elsewhere goes through `edit`.
   // Adding something that opens is not kept: Undo would close an app or web page in use without a word.
   function change(
@@ -969,9 +980,12 @@ function Desk({
     more: Partial<Omit<Step, "cards">> = {},
   ) {
     let cards: Step["cards"] = [];
+    let asked: string[] = [];
     const changed = edit(canvas, (layout) => {
       const next = update(layout);
-      cards = undo.changes(layout, next).filter(({ before, after }) => {
+      const all = undo.changes(layout, next);
+      asked = all.map(({ id }) => id);
+      cards = all.filter(({ before, after }) => {
         const card = after?.();
         if (!card || before?.().reference === card.reference || !isKnownCard(card)) return true;
         // A source placed just now is not resolved yet.
@@ -980,6 +994,7 @@ function Desk({
       });
       return next;
     });
+    if (!changed && asked.length) refuseOn(canvas, asked);
     const step: Step = { threads: [], ...more, cards: changed ? cards : [] };
     const saving = step.threads.length
       ? saveThreads(canvas, step.threads, "after", false)
@@ -1066,6 +1081,11 @@ function Desk({
     isOpen,
     saveThreads,
     show: showStep,
+    refuse: (canvas, step) =>
+      refuseOn(canvas, [
+        ...step.cards.map(({ id }) => id),
+        ...step.threads.map(({ linkId }) => "thread:" + linkId),
+      ]),
   };
   const [drawing, setDrawing] = useState<string>();
   const drawHere =
@@ -2360,8 +2380,10 @@ function Desk({
       const pending = (Array.isArray(input) ? input : [input]).flatMap((source): Source[] => {
         if (source.kind !== "browser") return [source];
         const url = cleanStartPageUrl(source.url);
-        if (!url) report(`dohc can’t place this web address. ${LIMIT}`);
-        else fullUrls.push(source.url);
+        if (!url) {
+          refuseAdd();
+          report(`dohc can’t place this web address. ${LIMIT}`);
+        } else fullUrls.push(source.url);
         return url ? [{ ...source, url }] : [];
       });
       const { center, size } = viewOf(canvas);
@@ -2383,6 +2405,7 @@ function Desk({
           if (result.status === "rejected") {
             // Trying again repeats the refusal, so there is no Try again.
             const refused = isWorkFileRefused(result.reason);
+            refuseAdd();
             report(
               refused
                 ? (readError(result.reason).words ?? "")
@@ -3387,6 +3410,7 @@ function Desk({
                   name="title"
                   autoFocus
                   required
+                  onInvalid={(e) => refuse(e.currentTarget)}
                   pattern=".*\S.*"
                   title="Enter a name."
                   maxLength={64}
@@ -4522,6 +4546,7 @@ const CanvasLayer = memo(function CanvasLayer({
               const saved =
                 !!url &&
                 !!deskRef.current.edit(canvas, (v) => ({ ...v, cards: v.cards.map(start) }));
+              if (!saved) stageRef?.current?.refuse([p.id]);
               if (!saved)
                 deskRef.current.report(
                   url
