@@ -80,7 +80,7 @@ import { isWorkFileRefused, readError } from "../../ipc/errorWords";
 import { createActivityCoalescer } from "../workspaceActivityCoalescer";
 import { deferCalendarDate } from "../collections/calendarDateChoice";
 import { useFieldRemovalBlocker } from "../fieldRemoval";
-import { keepSeenCanvases, seenBy, seenCanvas } from "./seen";
+import { keepSeenCanvases, seenCanvas, seenHome, useSeenCanvas } from "./seen";
 import { SeenGone } from "./seenFile";
 import { readLocal, recoveryLayout, useCanvasLayouts } from "./useCanvasLayouts";
 import { Menu, type MenuEntry } from "../ui/Menu";
@@ -793,10 +793,18 @@ function Desk({
     key: `canvas-account:${workspace.sync}:${account.revision}`,
     manual: !workspace.sync || account.changing,
     load: async () => (await bridge().cloudStatus({ workspaceId })).sessionKey ?? null,
-  }).value;
+  });
+  const { value: viewer, error: accountError, retry: askAccount } = signedIn;
   useEffect(() => {
-    if (signedIn) seenBy(workspaceId, signedIn);
-  }, [workspaceId, signedIn]);
+    if (!accountError) return;
+    const again = setTimeout(() => void askAccount(), 5_000);
+    return () => clearTimeout(again);
+  }, [accountError, askAccount]);
+  // Null until it is known who looks at this connected home.
+  const seenIn = useMemo(() => {
+    if (!workspace.sync) return workspaceId;
+    return viewer === undefined ? null : seenHome(workspaceId, viewer);
+  }, [workspace.sync, workspaceId, viewer]);
   const threadsRetired = !id || (!!workspace.sync && account.changing);
   const threads = useWorkspaceQuery(session, {
     key: `canvas-threads:${id}:${workspace.sync}:${account.revision}`,
@@ -2360,7 +2368,9 @@ function Desk({
         return { ...rest, reference, ...(view ? { view } : {}) };
       }),
     }));
-    if (found) announce("Changed the widget to " + sourceName(chosen) + ".", target.canvas, step);
+    if (!found) return;
+    if (seenIn !== null) seenCanvas(seenIn, target.canvas).restart(target.card);
+    announce("Changed the widget to " + sourceName(chosen) + ".", target.canvas, step);
   }
   const section = sheet === "settings" ? (runtime.syncSettings ? "sync" : settingsPage) : sheet;
   const showingAgents = section === "agents" || section === "add-agent";
@@ -2799,6 +2809,7 @@ function Desk({
           <CanvasLayer
             key={canvas}
             record={record}
+            seenIn={seenIn}
             visible={visible}
             warmHere={warmHere}
             onUnsavedInk={onUnsavedInk}
@@ -3638,6 +3649,8 @@ type CanvasLayerProps = {
   record: CanvasRecord;
   visible: boolean;
   warmHere: boolean;
+  // What this person has seen here is kept under this. Null until it is known who they are.
+  seenIn: string | null;
   onUnsavedInk: (canvas: string, unsaved: boolean) => void;
   style: string;
   camera: Camera;
@@ -3698,6 +3711,7 @@ const CanvasLayer = memo(function CanvasLayer({
   record,
   visible,
   warmHere,
+  seenIn,
   onUnsavedInk,
   style,
   camera,
@@ -3811,7 +3825,7 @@ const CanvasLayer = memo(function CanvasLayer({
     [resolved, sourcesRef],
   );
   const cards = useMemo(() => record.layout.cards.filter(isKnownCard), [record.layout.cards]);
-  const seen = seenCanvas(workspaceId, canvas);
+  const seen = useSeenCanvas(seenIn, canvas);
   useEffect(() => {
     // Threads load on their own, and only for the canvas on screen.
     if (visible && !loading && !threadsError)

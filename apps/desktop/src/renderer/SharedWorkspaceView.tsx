@@ -190,6 +190,7 @@ function View(props: SharedWorkspaceViewProps) {
     load: () => bridge().cloudStatus({ workspaceId }),
   });
   const reloadCloud = cloud.retry;
+  const [changing, setChanging] = useState(false);
   useEffect(() => {
     if (ready) void reloadCloud();
   }, [ready, reloadCloud]);
@@ -206,6 +207,8 @@ function View(props: SharedWorkspaceViewProps) {
   const accountAnswered = useRef(false);
   if (cloud.value !== undefined || cloud.error !== null) accountAnswered.current = true;
   const accountUnverified = live && !accountAnswered.current;
+  // What a person has seen is only theirs, so that waits for a certain answer about who is here.
+  const accountKnown = !cloud.pending && !cloud.error && cloud.value?.settled === true && !changing;
   const otherAccount =
     live && cloud.value?.connected === true && cloud.value.joinedBySignedInAccount === false;
   const levelWritable = live && access === "edit";
@@ -344,6 +347,7 @@ function View(props: SharedWorkspaceViewProps) {
   useEffect(
     () =>
       bridge().onCloudSessionChanged(({ phase }) => {
+        setChanging(phase === "changing");
         if (!ready || phase !== "ready") return;
         void reloadCloud();
         if (damaged) return;
@@ -1224,9 +1228,7 @@ function View(props: SharedWorkspaceViewProps) {
                 key={canvasId}
                 workspaceId={workspaceId}
                 canvasId={canvasId}
-                viewer={
-                  savedVersion || otherAccount || accountUnverified ? null : view.recipientUserId
-                }
+                viewer={savedVersion || otherAccount || !accountKnown ? null : view.recipientUserId}
                 files={allFiles}
                 folders={files.value?.folders ?? NO_FOLDERS}
                 revision={reopenKey + epoch}

@@ -137,3 +137,12 @@ it("marks a record edited elsewhere after a long list pushed it out", () => {
     );
   expect(read(restart(list), 5, [row(1, "b", 2)])).toBe(true);
 });
+
+it("marks one edit once, though two views of the list show it", () => {
+  const list = noReads();
+  read(list, 4, [row(1, "a"), row(2, "b")]);
+  read(list, 4, [row(1, "a")], { search: "a" });
+  expect(read(list, 5, [row(1, "aa", 2)], { search: "a" })).toBe(true);
+  expect(read(list, 5, [row(1, "aa", 2), row(2, "b")])).toBe(false);
+  expect(read(list, 6, [row(1, "aa", 2), row(2, "b"), row(3, "c")])).toBe(true);
+});

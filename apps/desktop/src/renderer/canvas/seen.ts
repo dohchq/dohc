@@ -1,4 +1,4 @@
-import { createContext, use, useEffect } from "react";
+import { createContext, use, useEffect, useLayoutEffect, useMemo } from "react";
 import { z } from "zod";
 import type { DatasetDescription } from "@dohc/security-contract/dataset";
 import type { AppData } from "../../ipc/bridgeContract";
@@ -57,6 +57,9 @@ export type NoteLink = { looks: string; file?: string | undefined; own: boolean 
 /** Fingerprints by message id. What hangs from a message has its id and a slash in front. */
 export type Items = Readonly<Record<string, string>>;
 
+/** Items as they were read. Null: that one could not be read now, so it counts as what it last was. */
+export type ItemsRead = Readonly<Record<string, string | null>>;
+
 const APP_SAVE_MS = 250;
 // Edits closer together than this are one change, such as a person typing on another computer.
 export const RUN_MS = 2_000;
@@ -74,9 +77,26 @@ export class SeenCanvas {
   private readonly widgets = new Map<string, Widget>();
   private readonly listeners = new Map<string, Set<() => void>>();
   private closed = false;
+  // What lists and apps said before it was known whose record this is.
+  private early: ((seen: SeenCanvas) => void)[] | null;
 
-  constructor(home: string, canvas: string) {
+  /** Without a home nothing is compared, saved or lit, until `takeOver` hands on what it heard. */
+  constructor(home: string | null, canvas: string) {
     this.prefix = `${PREFIX}${home}:${canvas}:`;
+    this.early = home === null ? [] : null;
+  }
+
+  /** Takes what `early` heard. Everything else a widget shows is said again to its new record. */
+  takeOver(early: SeenCanvas): void {
+    for (const say of early.early?.splice(0) ?? []) say(this);
+  }
+
+  /** Keeps what was said for later. False once it is known whose record this is. */
+  private later(say: (seen: SeenCanvas) => void): boolean {
+    if (!this.early) return false;
+    this.early.push(say);
+    if (this.early.length > MAX_EARLY) this.early.shift();
+    return true;
   }
 
   /**
@@ -85,6 +105,13 @@ export class SeenCanvas {
    */
   show(id: string, part: string, value: string, own = false): void {
     const widget = this.widget(id);
+    // Content again, where this widget said its source was missing.
+    if (
+      part !== "source" &&
+      value !== "gone" &&
+      (widget.next.get("source") ?? widget.shown.source) === "gone"
+    )
+      this.show(id, "source", "here");
     const last = widget.shown[part];
     // An earlier change that has not been on screen yet stays due.
     if (own && widget.next.has(part) && last !== value) return void widget.next.set(part, value);
@@ -122,6 +149,7 @@ export class SeenCanvas {
 
   /** Someone else's change that has no value to compare, such as an agent's work in this widget. */
   markUnseen(id: string): void {
+    if (this.later((seen) => seen.markUnseen(id))) return;
     const widget = this.widget(id);
     const known = widget.unseen;
     widget.unseen = true;
@@ -166,16 +194,21 @@ export class SeenCanvas {
     const now = Date.now();
     widget.elsewhere = { at: now };
     if (!last || now - last.at >= RUN_MS) return this.markUnseen(id);
-    // A run of edits lights the widget as it starts, and once more when it is over.
-    widget.elsewhere.later = setTimeout(() => {
+    // A run of edits lights the widget as it starts, and once more when it is over. It is saved as
+    // unseen until then, in case dohc closes first.
+    const run = widget.elsewhere;
+    run.later = setTimeout(() => {
+      delete run.later;
       if (this.widgets.get(id) === widget) this.markUnseen(id);
     }, RUN_MS);
+    this.save(id, widget);
   }
 
   /**
    * The token of the file this widget shows. A live editor has already reported what changed it. The
-   * token can come before the editor's own report, so it gets a moment. `first`: it was read as the
-   * widget opened, so nothing done in the editor since can be what changed it.
+   * token can come before the editor's own report, so it gets a moment. An edit made here is reported
+   * before it is saved, so only one from elsewhere can explain a token that came first. `first`: it
+   * was read as the widget opened, so nothing done in the editor since can be what changed it.
    */
   file(id: string, token: string, first = false): void {
     const widget = this.widget(id);
@@ -188,11 +221,35 @@ export class SeenCanvas {
     setTimeout(() => {
       if (this.widgets.get(id) !== widget) return;
       delete widget.waiting;
-      const told = first
-        ? (widget.elsewhere?.at ?? 0) >= waiting.since
-        : widget.editors > 0 && widget.reports;
-      this.show(id, "file", waiting.token, told);
+      this.show(id, "file", waiting.token, (widget.elsewhere?.at ?? 0) >= waiting.since);
     }, RUN_MS);
+  }
+
+  /** This widget's source is missing. News only where it has shown content. */
+  gone(id: string): void {
+    const widget = this.widget(id);
+    if (widget.shown.file !== undefined) return this.file(id, "gone");
+    if (Object.keys(widget.shown).length > 0 || widget.app || widget.list)
+      widget.shown.source ??= "here";
+    this.show(id, "source", "gone");
+  }
+
+  /** The person pointed this widget at another source, so what it shows next is where it starts. */
+  restart(id: string): void {
+    clearTimeout(this.widgets.get(id)?.elsewhere?.later);
+    this.widgets.delete(id);
+    forget((key) => key === this.prefix + id);
+    this.tell(id);
+  }
+
+  /**
+   * The agent's run that failed in this conversation, or null while none has. One that goes away says
+   * nothing, since it is tried again or answered.
+   */
+  failed(id: string, part: string, run: string | null): void {
+    const name = `failed:${part}`;
+    if (run !== null || this.widget(id).shown[name] === undefined)
+      this.show(id, name, run ?? "none");
   }
 
   /**
@@ -200,6 +257,7 @@ export class SeenCanvas {
    * nothing until that write has ended, since the write may be what changed it.
    */
   app(id: string, event: AppData): void {
+    if (this.later((seen) => seen.app(id, event))) return;
     if (event.kind === "files") return this.appFiles(id, event.digest);
     const widget = this.widget(id);
     if (event.kind === "work") {
@@ -222,6 +280,7 @@ export class SeenCanvas {
 
   /** A list in this widget now shows this answer. */
   list(id: string, ask: ListAsk, answer: ListAnswer): void {
+    if (this.later((seen) => seen.list(id, ask, answer))) return;
     const widget = this.widget(id);
     this.answer(id, widget, () => {
       const due = listRead((widget.list ??= noReads()), ask, answer);
@@ -244,12 +303,15 @@ export class SeenCanvas {
    * A conversation in this widget now shows these messages. It is quiet when every difference was
    * made here. `slides`: it shows only the newest few, so older ones leave as new ones come.
    */
-  items(id: string, part: string, items: Items, slides = false): void {
+  items(id: string, part: string, read: ItemsRead, slides = false): void {
     const widget = this.widget(id);
     // Newer messages take the place of ones still waiting for a write.
     widget.held = widget.held.filter((each) => each.part !== part);
     const compare = () => {
       const last = widget.items.get(part);
+      const items: Items = Object.fromEntries(
+        Object.entries(read).map(([key, value]) => [key, value ?? last?.[key] ?? "unreadable"]),
+      );
       widget.items.set(part, items);
       const value = hash(JSON.stringify(Object.entries(items).sort()));
       const came = Object.keys(items).filter((key) => items[key] !== last?.[key]);
@@ -269,6 +331,7 @@ export class SeenCanvas {
   begin(id: string, part: string): void {
     const widget = this.widget(id);
     if (widget.shown[part] === undefined) this.items(id, part, {});
+    this.failed(id, part, null);
   }
 
   /** This widget is changing these messages, named by their id or their fingerprint. */
@@ -332,34 +395,24 @@ export class SeenCanvas {
   seen(id: string): void {
     const widget = this.widget(id);
     if (!widget.beat) return;
-    this.cover(widget);
-    // Nothing came after the light could be noticed, so it covered the whole run of edits.
-    const { elsewhere } = widget;
-    if (elsewhere && Date.now() - elsewhere.at >= SHOWN_MS) clearTimeout(elsewhere.later);
-    this.write(id, widget);
-    this.settle(id, widget);
-  }
-
-  private cover(widget: Widget) {
     for (const [part, value] of widget.next) widget.shown[part] = value;
     widget.next.clear();
     delete widget.unseen;
     if (widget.app) readsShown(widget.app);
+    // Nothing came after the light could be noticed, so it covered the whole run of edits.
+    const { elsewhere } = widget;
+    if (elsewhere && Date.now() - elsewhere.at >= SHOWN_MS) {
+      clearTimeout(elsewhere.later);
+      delete elsewhere.later;
+    }
+    this.write(id, widget);
+    this.settle(id, widget);
   }
 
   /** Drops what is kept for widgets no longer on this canvas. */
   keep(ids: ReadonlySet<string>): void {
     for (const id of this.widgets.keys()) if (!ids.has(id)) this.widgets.delete(id);
     forget((key) => key.startsWith(this.prefix) && !ids.has(key.slice(this.prefix.length)));
-  }
-
-  /** Another person looks at this canvas now. What its widgets show is where they start from. */
-  startOver(): void {
-    for (const [id, widget] of this.widgets) {
-      this.cover(widget);
-      this.write(id, widget);
-      this.settle(id, widget);
-    }
   }
 
   /** The canvas is gone. What is still open on it saves nothing more. */
@@ -379,7 +432,7 @@ export class SeenCanvas {
   private widget(id: string): Widget {
     let widget = this.widgets.get(id);
     if (!widget) {
-      const kept = read(this.prefix + id);
+      const kept = this.early ? undefined : read(this.prefix + id);
       widget = {
         shown: { ...kept?.shown },
         ...(kept?.unseen ? { unseen: true as const } : {}),
@@ -402,6 +455,7 @@ export class SeenCanvas {
   }
 
   private due(id: string, widget: Widget) {
+    if (this.early) return;
     widget.beat = ++beats;
     this.tell(id);
   }
@@ -431,10 +485,10 @@ export class SeenCanvas {
 
   private write(id: string, widget: Widget) {
     widget.saving = false;
-    if (this.closed) return;
+    if (this.closed || this.early) return;
     const entry: Entry = {
       shown: widget.shown,
-      ...(widget.unseen ? { unseen: true } : {}),
+      ...(widget.unseen || widget.elsewhere?.later ? { unseen: true } : {}),
       ...(widget.app ? { app: widget.app } : {}),
       ...(widget.list ? { list: widget.list } : {}),
     };
@@ -454,6 +508,7 @@ function read(key: string): Entry | undefined {
 // Every record together, in characters. The store is shared with the rest of the app and holds about
 // five million. A widget at every limit takes about 60 thousand.
 const MAX_KEPT = 2_000_000;
+const MAX_EARLY = 200;
 // The size of each record, least recently saved first.
 let sizes: Map<string, number> | undefined;
 
@@ -461,7 +516,7 @@ function keepEntry(key: string, text: string) {
   try {
     sizes ??= new Map(
       Object.keys(localStorage)
-        .filter((each) => each.startsWith(PREFIX))
+        .filter((each) => each.startsWith(PREFIX) && !each.endsWith(FIRST))
         .map((each) => [each, localStorage.getItem(each)?.length ?? 0]),
     );
     sizes.delete(key);
@@ -502,11 +557,14 @@ function closeCanvases(gone: (home: string, canvas: string) => boolean) {
   }
 }
 
-/** Drops what is kept for canvases no longer in this home. */
+/** Drops what is kept for canvases no longer in this home, for everyone who has opened it here. */
 export function keepSeenCanvases(home: string, kept: ReadonlySet<string>): void {
-  const prefix = `${PREFIX}${home}:`;
-  closeCanvases((each, canvas) => each === home && !kept.has(canvas));
-  forget((key) => key.startsWith(prefix) && !kept.has(key.slice(prefix.length).split(":")[0]!));
+  closeCanvases((each, canvas) => each.split("@")[0] === home && !kept.has(canvas));
+  forget((key) => {
+    if (!key.startsWith(PREFIX) || key.endsWith(FIRST)) return false;
+    const [each, canvas] = key.slice(PREFIX.length).split(":");
+    return each!.split("@")[0] === home && !kept.has(canvas!);
+  });
 }
 
 /** Drops what is kept for homes and received shares no longer on this device. */
@@ -517,26 +575,33 @@ export function keepSeenHomes(homes: readonly string[]): void {
   forget((key) => key.startsWith(PREFIX) && !prefixes.some((prefix) => key.startsWith(prefix)));
 }
 
-/** Who is signed in to this connected home. For someone else than last time, its canvases start over. */
-export function seenBy(home: string, account: string): void {
-  const key = `${PREFIX}${home}@by`;
+const FIRST = "@by";
+const firsts = new Map<string, string>();
+
+/**
+ * What a home of this person's own is kept under. Its first account shares the home's own record, so
+ * connecting it or signing out starts nothing over. Any other account has one of its own.
+ */
+export function seenHome(home: string, account: string | null): string {
+  if (account === null) return home;
   const who = hash(account);
-  try {
-    const last = localStorage.getItem(key);
-    if (last === who) return;
-    localStorage.setItem(key, who);
-    if (last === null) return;
-  } catch {
-    return;
+  let first = firsts.get(home);
+  if (first === undefined) {
+    const key = PREFIX + home + FIRST;
+    try {
+      first = localStorage.getItem(key) ?? undefined;
+      if (first === undefined) localStorage.setItem(key, who);
+    } catch {
+      // Known until dohc closes.
+    }
+    firsts.set(home, (first ??= who));
   }
-  forget((each) => each.startsWith(`${PREFIX}${home}:`));
-  for (const [each, seen] of canvases)
-    if ((JSON.parse(each) as [string])[0] === home) seen.startOver();
+  return first === who ? home : `${home}@${who}`;
 }
 
 /** What a received share is kept under. Another account on this device starts its own. */
 export const seenShare = (workspaceId: string, viewer: string | undefined) =>
-  `${workspaceId}@${viewer ?? ""}`;
+  `${workspaceId}@${viewer === undefined ? "" : hash(viewer)}`;
 
 const canvases = new Map<string, SeenCanvas>();
 
@@ -548,6 +613,16 @@ export function seenCanvas(home: string, canvas: string): SeenCanvas {
   return seen;
 }
 
+/** The record of this canvas for `home`. While that is null, one that lights nothing stands in. */
+export function useSeenCanvas(home: string | null, canvas: string): SeenCanvas {
+  const early = useMemo(() => new SeenCanvas(null, canvas), [canvas]);
+  const seen = home === null ? early : seenCanvas(home, canvas);
+  useLayoutEffect(() => {
+    if (seen !== early) seen.takeOver(early);
+  }, [seen, early]);
+  return seen;
+}
+
 export interface SeenWidget {
   show(part: string, value: string, own?: boolean): void;
   markUnseen(): void;
@@ -555,7 +630,9 @@ export interface SeenWidget {
   list(ask: ListAsk, answer: ListAnswer): void;
   fields(fields: string, rules: string): void;
   writing(): (saved: readonly ListWrite[]) => void;
-  items(part: string, items: Items, slides?: boolean): void;
+  items(part: string, items: ItemsRead, slides?: boolean): void;
+  failed(part: string, run: string | null): void;
+  gone(): void;
   mine(...names: string[]): void;
   editing(): () => void;
   edited(here: boolean): void;

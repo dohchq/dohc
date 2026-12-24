@@ -19,14 +19,17 @@ const NOW = 60_000;
 const midnight = (at: number) => new Date(at).setHours(0, 0, 0, 0);
 const utcMidnight = (at: number) => Math.floor(at / DAY) * DAY;
 
-/** A moment as its distance from now. The start or last second of a day is given in days. */
+/**
+ * A moment as its distance from now. The start or last second of a day is given in days, and this
+ * moment, rounded to a minute or not, always the same way.
+ */
 function fromNow(at: number, now: number): string {
   for (const start of [midnight, utcMidnight]) {
     // A second later, so the end of a day is the start of the next.
     const day = start(at + 1_000);
     if (Math.abs(at - day) <= 1_000) return `day ${Math.round((day - start(now)) / DAY)}`;
   }
-  return `minute ${Math.round((at - now) / NOW)}`;
+  return Math.abs(at - now) < NOW ? "now" : `minute ${Math.round((at - now) / NOW)}`;
 }
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -122,6 +125,16 @@ export function watchedRequest(
   // The records this app made here, by path, with the write that made each. `listed` once a listing had it.
   const made = new Map<string, { momentId: string; listed: boolean }>();
   const creating = new Set<Promise<unknown>>();
+  // One look at the files at a time. Lists that end meanwhile share the next, which starts after them.
+  let looking: Promise<unknown> = Promise.resolve();
+  let next: Promise<readonly CollectionFile[]> | null = null;
+  const look = (publicationId: string, authorityRevision: number) =>
+    (next ??= looking.then(() => {
+      next = null;
+      const files = collectionFiles!(publicationId, authorityRevision, undefined);
+      looking = files.catch(() => {});
+      return files;
+    }));
   // What the files held at the last list, and when that was.
   let held: string | undefined;
   let lastAt = 0;
@@ -156,8 +169,8 @@ export function watchedRequest(
       const answer = await run();
       // After the answer, so the app never waits for it.
       const compare = async () => {
-        const files = await collectionFiles?.(publicationId, authorityRevision, signal);
-        if (!files) return;
+        if (!collectionFiles) return;
+        const files = await look(publicationId, authorityRevision);
         await Promise.all(creating);
         const token = filesToken(files);
         held = token;

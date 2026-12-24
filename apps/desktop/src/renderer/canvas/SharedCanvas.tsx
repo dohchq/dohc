@@ -43,7 +43,8 @@ import { SharedRoomPanel } from "./SharedRoomPanel";
 import { readError } from "../../ipc/errorWords";
 import { RetryRow } from "../ui/controls";
 import { bridge } from "../bridge";
-import { keepSeenCanvases, seenCanvas, seenShare } from "./seen";
+import { keepSeenCanvases, seenShare, useSeenCanvas } from "./seen";
+import { useSeenStart } from "./CanvasBrowser";
 import { SeenFolder } from "./seenFile";
 import type { Camera, Placement, Report, Source } from "./types";
 import { CanvasHistory } from "./CanvasHistory";
@@ -93,6 +94,12 @@ const LATER: Record<"room" | "browser", string> = {
 // A received canvas. It reads the layout and looks up the widgets' sources in the
 // share's copy, and writes to neither. A person with Edit moves and resizes the
 // widgets open to them by asking the server, which changes the owner's layout.
+/** A web page in a received canvas shows only its address. */
+function SharedAddress({ source }: { source: { url: string; profile: string } }) {
+  useSeenStart(source);
+  return <p className="wrap-anywhere select-text">{source.url}</p>;
+}
+
 export function SharedCanvas(props: Props) {
   const { workspaceId, canvasId, files, folders, revision, allowsFor, onOpenFile } = props;
   const { listRevision, refreshCauses, accessEnded, report, notice, changeReports } = props;
@@ -192,12 +199,12 @@ export function SharedCanvas(props: Props) {
   useLayoutEffect(() => {
     onScreen.current = placements;
   }, [placements]);
-  const seen = viewer === null ? undefined : seenCanvas(seenShare(workspaceId, viewer), canvasId);
+  const seen = useSeenCanvas(viewer === null ? null : seenShare(workspaceId, viewer), canvasId);
   useEffect(() => {
-    if (viewer !== null) keepSeenCanvases(seenShare(workspaceId, viewer), new Set([canvasId]));
-  }, [workspaceId, viewer, canvasId]);
+    keepSeenCanvases(workspaceId, new Set([canvasId]));
+  }, [workspaceId, canvasId]);
   useEffect(() => {
-    if (value) seen?.keep(new Set(value.layout.cards.map((card) => card.id)));
+    if (value) seen.keep(new Set(value.layout.cards.map((card) => card.id)));
   }, [seen, value]);
   const [available, setAvailable] = useState(new Map<string, string>());
   const mark = useCallback((id: string, reference: string | null) => {
@@ -430,7 +437,7 @@ export function SharedCanvas(props: Props) {
               ? LATER[source.kind]
               : "This item isn't part of this share."}
           </p>
-          {source?.kind === "browser" && <p className="wrap-anywhere select-text">{source.url}</p>}
+          {source?.kind === "browser" && <SharedAddress source={source} />}
         </div>
       );
     },
@@ -483,7 +490,7 @@ export function SharedCanvas(props: Props) {
         <CanvasStage
           ref={stage}
           placements={placements}
-          {...(seen ? { seen } : {})}
+          seen={seen}
           camera={camera.current}
           zoomLabel={zoomLabel}
           activeId={active}

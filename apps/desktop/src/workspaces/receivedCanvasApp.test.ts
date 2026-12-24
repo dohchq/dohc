@@ -258,6 +258,28 @@ it.each([
   expect(JSON.stringify(events)).not.toContain("private answer");
 });
 
+it("counts a Collection named and not named as one, once the server took a request without a name", async () => {
+  const f = fixture();
+  const { enter, post } = await f.launch();
+  const { proof } = (await (await enter()).json()) as { proof: string };
+  f.onData.mockClear();
+  const ask = (kind: string, body: object) => {
+    f.send.mockResolvedValueOnce(
+      Response.json(
+        { result: "ok", revision: 1, replayed: false },
+        { headers: { "x-dohc-app-operation": kind } },
+      ),
+    );
+    return post("/backend", body, proof);
+  };
+  const { dataset: _, ...unnamed } = invoke as typeof invoke & { dataset?: string };
+  await ask("read", unnamed);
+  await ask("write", { ...unnamed, dataset: "trips" });
+  const events = f.onData.mock.calls.map(([event]) => event);
+  expect(events.find(({ kind }) => kind === "read").dataset).toBe("");
+  expect(events.at(-1).saved).toEqual({ dataset: "", revision: 1 });
+});
+
 it("keeps a list's correction message distinct from a retryable failure", async () => {
   const f = fixture();
   const { enter, post } = await f.launch();

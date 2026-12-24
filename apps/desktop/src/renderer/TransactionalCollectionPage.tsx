@@ -2303,6 +2303,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       const next = new Map<string, ReadonlyMap<string, string>>();
       let failed = false;
       let firstError: unknown = null;
+      const names: Parameters<NonNullable<typeof seen>["list"]>[] = [];
       await Promise.all(
         populatedRelationTargets.map(async (target) => {
           try {
@@ -2333,7 +2334,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
               }
             }
             for (const fieldId of target.fieldIds) next.set(fieldId, map);
-            if (!seen || response.revision === undefined) return;
+            if (response.revision === undefined) return;
             // The names the page's records show. Others can come and go without changing it.
             const named = new Set(
               (page?.rows ?? []).flatMap((row) =>
@@ -2344,7 +2345,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
               .filter(([id]) => named.has(id))
               .map(([id, name]) => ({ id, name }));
             const operationId = `names:${target.representativeFieldId}`;
-            seen.list({ operationId }, { result: { rows }, revision: response.revision });
+            names.push([{ operationId }, { result: { rows }, revision: response.revision }]);
           } catch (cause) {
             if (abort.signal.aborted) return;
             if (!failed) {
@@ -2355,6 +2356,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         }),
       );
       if (abort.signal.aborted) return;
+      for (const read of names) seen?.list(...read);
       if (next.size > 0 || failed) {
         setRelationLabelsState((previous) => ({
           scope: relationScope,

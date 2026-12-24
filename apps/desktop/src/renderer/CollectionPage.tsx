@@ -762,8 +762,11 @@ export function CollectionPage({
         (before) => {
           localSettlements.current++;
           // One that changed nothing would leave its name to quiet someone else's edit.
-          if (!before || JSON.stringify(before.value) !== JSON.stringify(change.value))
-            seen?.mine(seenRecord(change.recordPath));
+          const unchanged =
+            undoing === "remove-field"
+              ? before && before.value === undefined
+              : before && JSON.stringify(before.value) === JSON.stringify(change.value);
+          if (!unchanged) seen?.mine(seenRecord(change.recordPath));
           if (createOption !== undefined)
             seen?.mine(seenRecord(`${collectionPath}/collection.yaml`));
           written?.([]);

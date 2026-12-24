@@ -167,11 +167,12 @@ function PagedView(props: Props & { navigation: ReturnType<typeof useCalendarNav
     const readPage = async (
       input: Record<string, AppBackendJson>,
       shows = (result: AppBackendJson) => result,
+      into = answers,
     ) => {
       signal.throwIfAborted();
       const { result, revision } = await read(input, signal);
       signal.throwIfAborted();
-      answers.push({
+      into.push({
         input,
         result: shows(result),
         ...(revision === undefined ? {} : { revision }),
@@ -213,6 +214,7 @@ function PagedView(props: Props & { navigation: ReturnType<typeof useCalendarNav
       calendar = parseCalendarPage(result, fieldIds, range);
       // An empty month reads the nearest record on each side, so the calendar can offer to go there.
       // If either read fails, the offer is left out, because that side might hold the closer record.
+      const sides: ViewAnswer[] = [];
       const nearest = async (start: string, end: string, direction: "asc" | "desc") => {
         const outside = { fieldId: range.fieldId, start, end };
         const dayOf = (result: AppBackendJson) =>
@@ -226,6 +228,7 @@ function PagedView(props: Props & { navigation: ReturnType<typeof useCalendarNav
               sort: { fieldId: range.fieldId, direction },
             },
             (result) => ({ nearest: dayOf(result) ?? null }),
+            sides,
           ),
         );
         return typeof value === "string" ? [value] : [];
@@ -238,6 +241,7 @@ function PagedView(props: Props & { navigation: ReturnType<typeof useCalendarNav
               nearest(range.end, "9999-12-31", "asc"),
             ])
           ).flat();
+          answers.push(...sides);
         } catch {
           signal.throwIfAborted();
         }

@@ -62,18 +62,18 @@ export function SeenFolder(props: {
     if (!seen) return;
     const folder = schemaPath.slice(0, schemaPath.lastIndexOf("/") + 1);
     const isRecord = (path: string) =>
-      path.startsWith(folder) && path.endsWith(".md") && !path.includes("/", folder.length);
+      path.startsWith(folder) && /\.md$/i.test(path) && !path.includes("/", folder.length);
     const paths = [schemaPath, ...files.map((file) => file.path).filter(isRecord)];
     let current = true;
     let retry: ReturnType<typeof setTimeout> | undefined;
     const check = async (again: boolean) => {
-      const items: Record<string, string> = {};
+      const items: Record<string, string | null> = {};
       try {
         for (let at = 0; at < paths.length && current; at += MAX_FILE_TOKENS) {
           const some = paths.slice(at, at + MAX_FILE_TOKENS);
           const { tokens } = await bridge().fileTokens({ workspaceId, paths: some });
-          // Compared only whole, so a file that can't be read now is never taken for one that is gone.
-          if (tokens.includes(null)) throw new Error("A file could not be read.");
+          // A file that can't be read is asked for once more. Then the rest is compared without it.
+          if (again && tokens.includes(null)) throw new Error("A file could not be read.");
           some.forEach((path, index) => {
             if (tokens[index] !== "gone") items[seenRecord(path)] = tokens[index]!;
           });
@@ -97,7 +97,7 @@ export const seenRecord = hash;
 /** A widget's source is missing, which it says in place of its content. */
 export function SeenGone(): null {
   const seen = useSeenWidget();
-  useEffect(() => seen?.file("gone"), [seen]);
+  useEffect(() => seen?.gone(), [seen]);
   return null;
 }
 

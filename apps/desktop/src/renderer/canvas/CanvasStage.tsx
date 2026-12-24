@@ -478,12 +478,10 @@ function CanvasStageInner(props: Props) {
         .toSorted((a, b) => (order.get(a.id) ?? order.size) - (order.get(b.id) ?? order.size))
         .map((p) => ({
           p,
-          body: seen ? (
+          body: (
             <SeenWidgetProvider seen={seen} id={p.id}>
               {renderBody(p)}
             </SeenWidgetProvider>
-          ) : (
-            renderBody(p)
           ),
           title: renderTitle(p),
         })),

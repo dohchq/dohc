@@ -155,6 +155,9 @@ export async function receivedCanvasApp(input: {
       active,
     );
   };
+  // The server takes a request without a name only when the app has one Collection, so from then on
+  // both forms are that one.
+  let onlyOne = false;
   /** Runs what the app asked for, and tells its widget what it read or wrote. */
   const watched = async (
     action: string,
@@ -165,20 +168,25 @@ export async function receivedCanvasApp(input: {
     if (action !== "invoke" && action !== "query") return request(action, body, active);
     const asked = body as { operation?: unknown; input?: unknown; dataset?: unknown };
     // The share names no Collection, only the app's own name for it.
-    const dataset = typeof asked.dataset === "string" ? asked.dataset : "";
+    const named = typeof asked.dataset === "string" ? asked.dataset : "";
     let kind: string | null = null;
-    const run = () => request(action, body, active, (operation) => (kind = operation));
+    const run = async () => {
+      const answer = await request(action, body, active, (operation) => (kind = operation));
+      onlyOne ||= !named;
+      return answer;
+    };
+    const nameOf = () => (onlyOne ? "" : named);
     // Only the answer says whether this was a write, so it counts as one until then.
     const answer =
       action === "query"
         ? await run()
         : await writeData(onData, run, (value) =>
             kind === "write"
-              ? { dataset, revision: (value as { revision?: unknown } | null)?.revision }
+              ? { dataset: nameOf(), revision: (value as { revision?: unknown } | null)?.revision }
               : null,
           );
     // Without the server's word every answer is compared, so a change made elsewhere is never missed.
-    const data = kind === "write" ? null : readData(dataset, asked, answer);
+    const data = kind === "write" ? null : readData(nameOf(), asked, answer);
     if (data) onData(data);
     return answer;
   };

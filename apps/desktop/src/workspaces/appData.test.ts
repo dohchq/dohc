@@ -182,3 +182,31 @@ it("leaves an input with no time in it alone", async () => {
   );
   expect(read).not.toHaveProperty("like");
 });
+
+it("names a read that asks about this minute the same way before and after half of it", async () => {
+  const [first, second] = await asks(
+    (now) => ({ at: Math.floor(now.getTime() / 60_000) * 60_000 }),
+    "2026-03-04T10:20:05",
+    "2026-03-04T10:21:45",
+  );
+  expect(second).toEqual(first);
+});
+
+it("looks at the files once for the lists that end while it looks", async () => {
+  const events: AppData[] = [];
+  const scans: ((files: CollectionFile[]) => void)[] = [];
+  const backend = {
+    request: async () => "answer",
+    collectionFiles: () => new Promise((done) => scans.push(done)),
+  } as unknown as LocalAppLaunchBackend;
+  const request = watchedRequest(backend, (event) => events.push(event));
+  const list = () => request("p", "list", { authorityRevision: 1 });
+  await list();
+  await expect.poll(() => scans.length).toBe(1);
+  await Promise.all([list(), list(), list()]);
+  scans[0]!([]);
+  await expect.poll(() => scans.length).toBe(2);
+  scans[1]!([]);
+  await expect.poll(() => events.length).toBe(4);
+  expect(scans).toHaveLength(2);
+});

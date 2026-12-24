@@ -21,11 +21,12 @@ function fills({ intersectionRatio, intersectionRect, rootBounds }: Intersection
  */
 function edge(card: HTMLElement): string | null {
   const box = card.getBoundingClientRect();
-  const stage = (card.closest(".cv-stage") ?? document.documentElement).getBoundingClientRect();
+  const stage = stageOf(card).getBoundingClientRect();
   const left = Math.max(box.left, stage.left);
   const right = Math.min(box.right, stage.right);
   const top = Math.max(box.top, stage.top);
   const bottom = Math.min(box.bottom, stage.bottom);
+  if (box.width > 0 && (right - left <= 2 * INSIDE || bottom - top <= 2 * INSIDE)) return null;
   const xs = [left + INSIDE, (left + right) / 2, right - INSIDE];
   const ys = [top + INSIDE, (top + bottom) / 2, bottom - INSIDE];
   let clear = 0;
@@ -51,10 +52,21 @@ const INSIDE = 2;
 const CLEAR = 3;
 const LOOK_MS = 1_000;
 
-export function SeenWidgetProvider(props: { seen: SeenCanvas; id: string; children: ReactNode }) {
+const stageOf = (card: HTMLElement) => card.closest(".cv-stage") ?? document.documentElement;
+/** Whether the pointer is kept off the widgets, as the canvas is moved or peeked. Then nothing says what covers them. */
+const veiled = (card: HTMLElement) => stageOf(card).matches("[data-cv-hand], [data-cv-peek]");
+const clearNow = (card: HTMLElement) => !veiled(card) && edge(card) !== null;
+
+/** Without `seen` its children are drawn the same way, so they stay when it comes. */
+export function SeenWidgetProvider(props: {
+  seen: SeenCanvas | undefined;
+  id: string;
+  children: ReactNode;
+}) {
   const { seen, id } = props;
-  const widget = useMemo(
-    (): SeenWidget => ({
+  const widget = useMemo((): SeenWidget | null => {
+    if (!seen) return null;
+    return {
       show: (part, value, own) => seen.show(id, part, value, own),
       markUnseen: () => seen.markUnseen(id),
       app: (event) => seen.app(id, event),
@@ -75,9 +87,10 @@ export function SeenWidgetProvider(props: { seen: SeenCanvas; id: string; childr
       file: (token, first) => seen.file(id, token, first),
       links: (links) => seen.links(id, links),
       picture: (path, token) => seen.show(id, "picture:" + hash(path), token),
-    }),
-    [seen, id],
-  );
+      failed: (part, run) => seen.failed(id, part, run),
+      gone: () => seen.gone(id),
+    };
+  }, [seen, id]);
   return <SeenWidgetContext value={widget}>{props.children}</SeenWidgetContext>;
 }
 
@@ -117,7 +130,7 @@ export function ChangeGlow({ seen, id, open }: { seen: SeenCanvas; id: string; o
   useEffect(() => {
     if (!ready) return;
     const look = () => {
-      if (!playing.current) setClear(edge(light.current!.parentElement!) !== null);
+      if (!playing.current) setClear(clearNow(light.current!.parentElement!));
     };
     look();
     const looking = setInterval(look, LOOK_MS);
@@ -128,7 +141,7 @@ export function ChangeGlow({ seen, id, open }: { seen: SeenCanvas; id: string; o
     if (!shown) return;
     const ring = light.current!;
     const inset = edge(ring.parentElement!);
-    if (inset === null) return;
+    if (inset === null || veiled(ring.parentElement!)) return;
     ring.style.inset = inset;
     const animation = glow(ring);
     if (!animation) return seen.seen(id);
@@ -140,7 +153,7 @@ export function ChangeGlow({ seen, id, open }: { seen: SeenCanvas; id: string; o
     };
     animation.onfinish = () => {
       // Covered by the time it ended, so it waits to be seen.
-      if (edge(ring.parentElement!) === null) setClear(false);
+      if (!veiled(ring.parentElement!) && edge(ring.parentElement!) === null) setClear(false);
       else done();
     };
     return () => {

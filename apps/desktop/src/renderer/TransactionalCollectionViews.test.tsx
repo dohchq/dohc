@@ -951,3 +951,22 @@ it("tells a widget nothing about an answer it could not show", async () => {
   expect(JSON.stringify(list.mock.calls)).toContain("Rose");
   expect(JSON.stringify(list.mock.calls)).not.toContain("Rita");
 });
+
+it("tells a widget nothing about a nearest record it could not offer", async () => {
+  let failed = false;
+  const list = telling({ ...table, kind: "calendar", dateField: "date" }, async (input) => {
+    const { range, group } = input as Record<string, AppBackendJson>;
+    if (group) return { ...empty, group };
+    const { start, end } = range as { start: string; end: string };
+    if (end === "9999-12-31") {
+      failed = true;
+      throw new Error("offline");
+    }
+    const far = start === "0001-01-01";
+    const rows = far ? [{ ...rose, values: { ...rose.values, date: "2020-01-05" } }] : [];
+    return { ...empty, range, rows };
+  });
+  await waitFor(() => expect(list).toHaveBeenCalled());
+  expect(failed).toBe(true);
+  expect(JSON.stringify(list.mock.calls)).not.toContain("2020-01-05");
+});

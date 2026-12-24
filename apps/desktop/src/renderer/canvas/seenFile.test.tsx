@@ -391,3 +391,48 @@ it("stays still for a record edited here, and lights when someone else's edit co
   expect(await edit(false)).toBe(false);
   expect(await edit(true)).toBe(true);
 });
+
+it("compares the other records when one can't be read, and any spelling of .md", async () => {
+  own["Trips/b.md"] = null;
+  const files = ["Trips/A.MD", "Trips/b.md"];
+  const view = render(folder(...files));
+  await pass(2_000);
+  own["Trips/A.MD"] = "2";
+  view.rerender(folder(...files));
+  await pass(2_000);
+  expect(lit()).toBe(true);
+  seen.seen("a");
+  view.rerender(folder(...files));
+  await pass(2_000);
+  expect(lit()).toBe(false);
+});
+
+it("lights an app or list whose source is gone, once, and again when it is back", async () => {
+  const gone = () =>
+    render(
+      <SeenWidgetProvider seen={seen} id="a">
+        <SeenGone />
+      </SeenWidgetProvider>,
+    );
+  gone().unmount();
+  expect(lit()).toBe(false);
+  seen = new SeenCanvas("home", "other");
+  seen.app("a", { kind: "files", digest: "1" });
+  gone().unmount();
+  expect(lit()).toBe(true);
+  seen.seen("a");
+  gone().unmount();
+  expect(lit()).toBe(false);
+  seen.app("a", { kind: "files", digest: "1" });
+  expect(lit()).toBe(true);
+});
+
+it("lights a file changed elsewhere though the person types before its editor says so", async () => {
+  const doc = new Y.Doc();
+  const { view, changed } = await open(doc);
+  await changed("2");
+  act(() => view.getByText("Type").focus());
+  await type(doc, "mine");
+  await pass(2_000);
+  expect(lit()).toBe(true);
+});

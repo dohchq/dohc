@@ -607,6 +607,7 @@ export function createLocalCollectionApps(options: {
   ): Promise<CollectionFile[]> {
     const { row, capability } = current(publicationId, authorityRevision);
     const found: CollectionFile[] = [];
+    const from = capability.collectionPath.length + 1;
     let afterPath: string | undefined;
     for (;;) {
       const page = await call(signal, (engine) =>
@@ -617,11 +618,20 @@ export function createLocalCollectionApps(options: {
           limit: 500,
         }),
       );
-      for (const { path, sha256, latestMomentId } of page.files)
+      let more = page.more;
+      for (const { path, sha256, latestMomentId } of page.files) {
+        afterPath = path;
+        // Skips a nested folder in one step, as a list does.
+        const nested = path.indexOf("/", from);
+        if (nested >= 0) {
+          afterPath = `${path.slice(0, nested)}0`;
+          more = true;
+          break;
+        }
         if (isAppCollectionRecordPath(capability.collectionPath, path))
           found.push({ path, sha256, latestMomentId });
-      afterPath = page.files.at(-1)?.path;
-      if (!page.more || afterPath === undefined) return found;
+      }
+      if (!more || page.files.length === 0) return found;
     }
   }
   const pendingCount = (publicationId: string) => pendingKeys(publicationId).length;

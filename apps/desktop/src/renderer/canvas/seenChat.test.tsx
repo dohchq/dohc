@@ -223,15 +223,18 @@ const failed = (runId: string) => ({
   failedRun: { runId, triggerMessageId: "m1", words: "Nova didn't reply.", retryable: true },
 });
 
-it("lights for an agent's run that failed, each time, and not for its Try again here", async () => {
+it("lights for an agent's run that failed, each time, and not for a failure that goes away", async () => {
   await open("a", "b");
   await elsewhere(() => chat.setDispatch(failed("run-1")));
   expect(lit("a")).toBe(true);
   for (const id of ["a", "b"]) seen.seen(id);
   await act(async () => views["a"]!.retryRun());
   await elsewhere(() => {});
-  expect(lit("a")).toBe(false);
-  expect(lit("b")).toBe(true);
+  for (const id of ["a", "b"]) expect(lit(id)).toBe(false);
   await elsewhere(() => chat.setDispatch(failed("run-2")));
   expect(lit("a")).toBe(true);
+  seen.seen("a");
+  // A new message to the agent takes the failure away.
+  await elsewhere(() => chat.setDispatch({ failedRun: undefined }));
+  expect(lit("a")).toBe(false);
 });

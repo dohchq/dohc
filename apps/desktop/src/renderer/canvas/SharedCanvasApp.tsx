@@ -7,6 +7,7 @@ import { readColorScheme } from "../useColorScheme";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { useSeenWidget } from "./seen";
+import { SeenGone } from "./seenFile";
 import { WidgetActions } from "./WidgetSettings";
 
 type Target = { workspaceId: string; placementId: string; reference: string };
@@ -65,11 +66,14 @@ export function SharedCanvasApp({
       ) : check.pending ? (
         <p role="status">Checking access…</p>
       ) : (
-        <p>
-          {knownApp
-            ? "This app isn’t available in this share."
-            : "This item isn't part of this share."}
-        </p>
+        <>
+          <SeenGone />
+          <p>
+            {knownApp
+              ? "This app isn’t available in this share."
+              : "This item isn't part of this share."}
+          </p>
+        </>
       )}
     </div>
   );

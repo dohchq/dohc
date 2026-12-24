@@ -66,6 +66,8 @@ export function listRead(list: ListReads, ask: ListAsk, { result, revision }: Li
   const ids = new Map<string, string>();
   // Records here that this widget made, or left as they are.
   const left = new Set<string>();
+  // Records this widget already showed as they are here, in another view.
+  const met = new Set<string>();
   let due = false;
   // A change of this widget's own, or of time alone, leaves nothing else between the two.
   const news = (since: number) => past(list.own, since) < revision;
@@ -81,6 +83,7 @@ export function listRead(list: ListReads, ask: ListAsk, { result, revision }: Li
     const last = known.get(key);
     // An answer from before the one shown is not news.
     if (last && revision < last[2]) continue;
+    if (last?.[1] === now) met.add(id);
     if (last && last[1] !== now && news(last[2]) && !left.has(id)) due = true;
     known.delete(key);
     known.set(key, [key, now, revision]);
@@ -97,8 +100,9 @@ export function listRead(list: ListReads, ask: ListAsk, { result, revision }: Li
     list.views.splice(at, 1);
     const shown = new Map(last[2]);
     const moved =
-      [...ids].some(([id, now]) => shown.get(id) !== now && !left.has(id)) ||
-      [...shown.keys()].some((id) => !ids.has(id) && mine.get(id) !== DELETED);
+      [...ids].some(
+        ([id, now]) => shown.get(id) !== now && !left.has(id) && !(shown.has(id) && met.has(id)),
+      ) || [...shown.keys()].some((id) => !ids.has(id) && mine.get(id) !== DELETED);
     if ((moved || last[1] !== around) && news(last[3])) due = true;
   }
   list.views = [

@@ -1,8 +1,16 @@
 // @vitest-environment jsdom
 import { act, cleanup, render } from "@testing-library/react";
+import { useRef } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { ChangeGlow } from "./ChangeGlow";
-import { SeenCanvas, keepSeenCanvases, keepSeenHomes, seenBy, seenCanvas } from "./seen";
+import { ChangeGlow, SeenWidgetProvider } from "./ChangeGlow";
+import {
+  SeenCanvas,
+  keepSeenCanvases,
+  keepSeenHomes,
+  seenCanvas,
+  seenHome,
+  useSeenCanvas,
+} from "./seen";
 
 type Light = {
   frames: Keyframe[];
@@ -467,20 +475,113 @@ it("keeps its record to a size, and drops the widgets saved longest ago first", 
   expect(kept.map((key) => key.split(":").at(-1)).toSorted()).toEqual(["w2", "w3", "w4"]);
 });
 
-it("starts over for another account, which then sees every later change", async () => {
-  seenBy("synced", "sam");
-  const seen = seenCanvas("synced", "c");
+it("keeps each account's record of a home apart, also after signing out and back in", async () => {
+  expect(seenHome("synced", null)).toBe("synced");
+  const sam = seenCanvas(seenHome("synced", "sam"), "c");
+  expect(seenCanvas("synced", "c")).toBe(sam);
+  await change(sam, "1");
+  await change(sam, "2");
+  const alex = seenCanvas(seenHome("synced", "alex"), "c");
+  await change(alex, "2");
+  expect(alex.beat("a")).toBe(0);
+  await change(alex, "3");
+  expect(alex.beat("a")).toBeGreaterThan(0);
+  alex.seen("a");
+  expect(seenCanvas(seenHome("synced", "sam"), "c")).toBe(sam);
+  expect(sam.beat("a")).toBeGreaterThan(0);
+  expect(JSON.stringify(localStorage)).not.toMatch(/sam|alex/);
+  keepSeenCanvases("synced", new Set());
+  expect(Object.keys(localStorage)).toEqual(["dohc:seen:synced@by"]);
+});
+
+it("lights nothing until it is known who looks, and then compares what apps and lists said", async () => {
+  const read = (revision: number, answer: string) =>
+    ({ kind: "read", dataset: "d", read: "r", answer, revision }) as const;
+  const known = seenCanvas("late", "c");
+  known.app("a", read(1, "x"));
+  known.show("a", "file", "1");
+  function Page({ home }: { home: string | null }) {
+    const seen = useSeenCanvas(home, "c");
+    const app = useRef(false);
+    if (!app.current) seen.app("a", read(2, "y"));
+    app.current = true;
+    return (
+      <SeenWidgetProvider seen={seen} id="a">
+        <ChangeGlow seen={seen} id="a" open />
+        <input aria-label="kept" />
+      </SeenWidgetProvider>
+    );
+  }
+  const view = render(<Page home={null} />);
+  const input = view.getByLabelText("kept");
+  expect(known.beat("a")).toBe(0);
+  expect(views).toHaveLength(0);
+  await act(async () => view.rerender(<Page home="late" />));
+  expect(known.beat("a")).toBeGreaterThan(0);
+  expect(view.getByLabelText("kept")).toBe(input);
+});
+
+it("keeps what a widget draws when its record comes", () => {
+  const at = (seen?: SeenCanvas) => (
+    <SeenWidgetProvider seen={seen} id="a">
+      <input aria-label="kept" />
+    </SeenWidgetProvider>
+  );
+  const view = render(at());
+  const input = view.getByLabelText("kept");
+  view.rerender(at(canvas()));
+  expect(view.getByLabelText("kept")).toBe(input);
+});
+
+it("keeps an edit made elsewhere right after a light, if dohc closes before it can light again", async () => {
+  vi.useFakeTimers();
+  const seen = canvas();
+  seen.edited("a", false);
+  seen.seen("a");
+  vi.advanceTimersByTime(1_000);
+  seen.edited("a", false);
+  await saved();
+  expect(seen.beat("a")).toBe(0);
+  expect(canvas().beat("a")).toBeGreaterThan(0);
+  vi.advanceTimersByTime(2_000);
+  expect(seen.beat("a")).toBeGreaterThan(0);
+  vi.useRealTimers();
+});
+
+it("starts a widget over when the person points it at another source", async () => {
+  const seen = canvas();
+  await change(seen, "1");
+  await change(seen, "gone");
+  seen.restart("a");
+  expect(seen.beat("a")).toBe(0);
+  await change(seen, "7");
+  expect(seen.beat("a")).toBe(0);
+  await change(seen, "8");
+  expect(seen.beat("a")).toBeGreaterThan(0);
+});
+
+it("waits while the canvas is moved by hand or peeked, and does not repeat a light that ends then", async () => {
+  vi.useFakeTimers();
+  const seen = canvas();
+  const at = (hand: boolean) => (
+    <div className="cv-stage" {...(hand ? { "data-cv-hand": "" } : {})}>
+      <article className="cv-card">
+        <ChangeGlow seen={seen} id="a" open />
+      </article>
+    </div>
+  );
+  const view = render(at(true));
   await change(seen, "1");
   await change(seen, "2");
-  localStorage.setItem("dohc:seen:synced:closed:a", '{"shown":{"file":"1"}}');
-  seenBy("synced", "sam");
-  expect(seen.beat("a")).toBeGreaterThan(0);
-  seenBy("synced", "alex");
+  views.at(-1)!.ratio(1);
+  expect(lights).toHaveLength(0);
+  view.rerender(at(false));
+  act(() => vi.advanceTimersByTime(1_000));
+  expect(lights).toHaveLength(1);
+  view.rerender(at(true));
+  finish();
   expect(seen.beat("a")).toBe(0);
-  expect(localStorage.getItem("dohc:seen:synced:closed:a")).toBeNull();
-  expect(JSON.stringify(localStorage)).not.toMatch(/sam|alex/);
-  await change(seen, "3");
-  expect(seen.beat("a")).toBeGreaterThan(0);
+  vi.useRealTimers();
 });
 
 it("saves nothing more for a home that is gone", async () => {

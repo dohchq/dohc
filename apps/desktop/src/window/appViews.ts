@@ -245,6 +245,8 @@ interface Entry {
   temporary?: boolean;
   autoUpdate?: boolean;
   interacted?: boolean;
+  // The session a live reload last moved the tab to. Only its reads and writes are on screen.
+  session?: symbol;
   initial?: Live;
   visitorSessionId?: string;
   launch?: LocalAppLaunchSession;
@@ -860,9 +862,12 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
     const inputs = new Set<string>();
     // What the new session reads is not on screen until the tab moves to it, which may never happen.
     let early: AppData[] | null = [];
+    // An older session can still end a read after the tab has moved on.
+    const session = Symbol();
     const onData = (data: AppData) => {
       if (early) early.push(data);
-      else entry.actions!.onData?.(data);
+      else if (entry.session === session)
+        emit(entry, { kind: "app-data", viewId: entry.viewId, data });
     };
     const result = await dependencies.liveLaunch!({
       workspaceId: entry.workspaceId,
@@ -914,6 +919,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
     const previous = entry.launch;
     entry.interacted = false;
     entry.launch = next;
+    entry.session = session;
     live.revision = result.sourceRevision;
     watchEnd(entry, next);
     const reads = early;
@@ -1190,8 +1196,9 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
       };
       operation.signal.addEventListener("abort", retire, { once: true });
       entry.removeLifetime = () => operation.signal.removeEventListener("abort", retire);
-      const onData = (data: AppData) =>
-        emit(entry, { kind: "app-data", viewId: entry.viewId, data });
+      const onData = (data: AppData) => {
+        if (!entry.session) emit(entry, { kind: "app-data", viewId: entry.viewId, data });
+      };
       const opened = async (
         launch: LocalAppLaunchSession,
         publicationId: string,

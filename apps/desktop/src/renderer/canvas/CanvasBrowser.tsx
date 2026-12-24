@@ -149,6 +149,13 @@ function SignIn(props: { auth: NonNullable<NavState["auth"]>; answer(login: Logi
 const startOf = (url: string, profile: string) =>
   textHash(JSON.stringify([url, profile])).toString(36);
 
+/** Compares a web page's saved address, for a card that shows nothing else of the page. */
+export function useSeenStart(source: { url: string; profile: string }): void {
+  const widget = useSeenWidget();
+  const start = startOf(source.url, source.profile);
+  useEffect(() => widget?.show("start", start), [widget, start]);
+}
+
 /** A web page on the canvas. A saved one waits behind its address until someone opens it. */
 export function CanvasBrowser(props: Props) {
   const { source, running } = props;

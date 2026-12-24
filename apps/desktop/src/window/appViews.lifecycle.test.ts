@@ -1332,6 +1332,8 @@ it("live reload moves the owner's Main Widget to a new session for each clean bu
   expect(reads()).toHaveLength(1);
   read();
   expect(reads()).toHaveLength(2);
+  // The session it moved from can still end a read, which is not on screen.
+  const old = liveLaunch.mock.lastCall![0].actions.onData!;
   // The replaced session ended quietly.
   expect(sent().filter((event) => event.kind === "session-ended")).toEqual([]);
 
@@ -1377,6 +1379,8 @@ it("live reload moves the owner's Main Widget to a new session for each clean bu
   expect(liveLaunch).toHaveBeenLastCalledWith(expect.objectContaining({ build: false }));
   expect(dev.stop).toHaveBeenCalledOnce();
   expect(guest.loadURL).toHaveBeenLastCalledWith(f.launches.at(-1)!.url);
+  old({ kind: "files", digest: "old" });
+  expect(reads()).toHaveLength(2);
   f.manager.filesChanged("w", ["app/main.tsx"]);
   await vi.advanceTimersByTimeAsync(300);
   expect(liveLaunch).toHaveBeenCalledTimes(8);
