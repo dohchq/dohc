@@ -86,7 +86,7 @@ export async function addChatFiles(
       left += 1;
     }
   }
-  if (failure !== undefined && paths.length === 0) throw failure;
+  if (failure !== undefined && paths.length === 0 && refused.length === 0) throw failure;
   return { paths, left, refused, unanswered, ...(stoppedAt ? { stoppedAt } : {}) };
 }
 

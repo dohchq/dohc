@@ -9944,7 +9944,10 @@ export const EngineYDocSaveStateEvent = z.object({
   // A settle failed to write the file, and why when a check can tell. Absent
   // for an edit refusal, an author-capacity refusal, and an error no settle
   // reported.
-  saveFailure: z.object({ reason: SaveFailureReason }).optional(),
+  // `unanswered` when nothing refused it: the engine stopped or ran out of time.
+  saveFailure: z
+    .object({ reason: SaveFailureReason, unanswered: z.literal(true).optional() })
+    .optional(),
   // Sent while the session closes, after its editor has gone.
   closing: z.literal(true).optional(),
   seq: z.number().int().nonnegative(),

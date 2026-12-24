@@ -53,6 +53,11 @@ describe("addChatFiles", () => {
     api.writeWorkspaceAsset.mockRejectedValueOnce(new Error("You cannot add files."));
     report.mock.lastCall![2]();
     await vi.waitFor(() => expect(refused).toHaveBeenCalledOnce());
+    // A video beside it was refused all the same.
+    api.writeWorkspaceAsset.mockRejectedValueOnce(new Error("The request timed out."));
+    const clip = new File([bytes(4)], "clip.mp4", { type: "video/mp4" });
+    await add(link, [clip, picture], refused);
+    expect(refused).toHaveBeenCalledTimes(2);
   });
 
   it("refuses a pasted video and an oversize pasted picture, and says how to bring each in", async () => {

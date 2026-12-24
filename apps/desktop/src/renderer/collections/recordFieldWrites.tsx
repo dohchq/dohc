@@ -352,7 +352,13 @@ export function CollectionRecordFieldWrite({
       return;
     }
     if (docState.deletedWhileEditing || docState.readOnlyWhileEditing) {
-      onFailed(docState.saveError ? `${WRITE_NOT_SAVED_MESSAGE} ${docState.saveError}` : null);
+      onFailed(
+        docState.saveError ? `${WRITE_NOT_SAVED_MESSAGE} ${docState.saveError}` : null,
+        false,
+        !docState.deletedWhileEditing &&
+          (docState.readOnlyCause === "reconnecting" ||
+            docState.readOnlyCause === "lineage-failure"),
+      );
       return;
     }
     switch (docState.saveState.kind) {
@@ -403,6 +409,7 @@ export function CollectionRecordFieldWrite({
     docState.saveState,
     docState.deletedWhileEditing,
     docState.readOnlyWhileEditing,
+    docState.readOnlyCause,
     docState.saveError,
     docState.saveUnanswered,
     change.recordPath,
@@ -889,7 +896,7 @@ function failCollectionFieldWrite(
     statuses.set(key, { ...current, error: UNDO_CHANGED_MESSAGE, waiting: null });
     head.onRetained?.();
     notify();
-    head.onRefused?.();
+    if (!queue.some((later) => sameField(head, later))) head.onRefused?.();
     return;
   }
   const line = message ?? WRITE_NOT_SAVED_MESSAGE;

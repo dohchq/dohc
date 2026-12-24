@@ -66,6 +66,7 @@ function Harness(props: {
     <div>
       <span data-testid="state">{engine.goneCause ?? engine.saveState.kind}</span>
       <span data-testid="save-error">{engine.saveError ?? "none"}</span>
+      <span data-testid="save-unanswered">{String(engine.saveUnanswered)}</span>
       <span data-testid="available">{String(engine.available)}</span>
       <span data-testid="engine-may-edit">{String(engine.engineMayEdit)}</span>
       <span data-testid="read-only-reason">{engine.readOnlyReason ?? "none"}</span>
@@ -227,6 +228,16 @@ it("sets aside a refused scene, freezes writes, and releases the session", async
       files: {},
     });
   });
+});
+
+it("tells a save that got no answer from one that was refused", async () => {
+  render(<Harness workspaceId="ws-1" path="notes/a.md" />);
+  await waitFor(() => expect(screen.getByTestId("available").textContent).toBe("true"));
+  const unanswered = () => screen.getByTestId("save-unanswered").textContent;
+  harness.emit("error", 1, undefined, false, { reason: null, unanswered: true });
+  expect(unanswered()).toBe("true");
+  harness.emit("error", 1, undefined, false, { reason: "read-only" });
+  expect(unanswered()).toBe("false");
 });
 
 it("reports a capacity refusal once with a guarded retry and keeps the edit", async () => {

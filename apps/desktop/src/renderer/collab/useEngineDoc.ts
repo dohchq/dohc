@@ -104,6 +104,8 @@ export type UseEngineDoc = {
   // A known terminal save failure. The save-state chip uses this instead of
   // its generic error text so it can name the constraint and measured bytes.
   saveError: string | null;
+  // Nobody refused the save: it got no answer.
+  saveUnanswered: boolean;
   authorCapacity: boolean;
   // Main could no longer resolve the live file at the path the renderer read.
   // The caller replaces the stale document instead of recreating the file.
@@ -131,8 +133,6 @@ export type UseEngineDoc = {
   // A local update exceeded the permanent transport limit, or main refused a
   // delivery outright. The rejected document is retained for recovery only.
   permanentFailureWhileEditing: boolean;
-  // That failure was not a no: the edit got no answer, rather than being over a limit.
-  saveUnanswered: boolean;
   // The recovery row that refusal created.
   permanentFailureDraftId: number | null;
   // The file changed outside dohc while this session held it: "saved" when
@@ -422,6 +422,7 @@ export function useEngineDoc(input: EngineDocInput): UseEngineDoc {
     saveState: settled?.saveState ?? UNKNOWN_SAVE_STATE,
     saveSlow: settled?.saveSlow ?? false,
     saveError: settled?.saveError ?? null,
+    saveUnanswered: settled?.saveUnanswered ?? false,
     authorCapacity: settled?.authorCapacity ?? false,
     documentUnavailable,
     liveHostUnavailable:
@@ -441,7 +442,6 @@ export function useEngineDoc(input: EngineDocInput): UseEngineDoc {
     deletedDraftId,
     recoveryAssets,
     permanentFailureWhileEditing,
-    saveUnanswered: permanentFailureWhileEditing && settled?.permanentFailure?.unanswered === true,
     permanentFailureDraftId,
     changedOutside,
     unsavedEditsPending: () => committedRequestRef.current?.lease?.unsavedEditsPending() ?? false,

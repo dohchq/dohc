@@ -153,7 +153,8 @@ describe("retained failures", () => {
     doc.getMap("frontmatter").set("id", "rec-1");
     doc.getMap("frontmatter").set("status", ["c"]);
     docMock.current = engineDocState({ available: true, doc });
-    act(() => {
+    const refused = vi.fn();
+    const undoIt = () =>
       enqueueCollectionFieldWrite(
         "ws-1",
         "tasks",
@@ -165,10 +166,19 @@ describe("retained failures", () => {
         ended,
         false,
         "put-back",
+        refused,
       );
-    });
+    act(undoIt);
     await waitFor(() => expect(ended).toHaveBeenCalledOnce());
     expect(collectionWriteFailures()).toEqual([]);
+    expect(refused).toHaveBeenCalledOnce();
+    // The field was edited again before it ended, so that edit answers for the field.
+    act(() => {
+      undoIt();
+      enqueue();
+    });
+    await waitFor(() => expect(ended).toHaveBeenCalledTimes(2));
+    expect(refused).toHaveBeenCalledOnce();
   });
 
   it("keeps the original value when the session cannot open, and shows it with no page mounted", async () => {
@@ -255,7 +265,11 @@ describe("retained failures", () => {
     } as const;
     await attempt({ ...lost, saveUnanswered: true });
     expect(refused).toHaveBeenCalledOnce();
+    await attempt({ ...lost, readOnlyWhileEditing: true, readOnlyCause: "reconnecting" });
+    expect(refused).toHaveBeenCalledOnce();
     await attempt({ ...lost, saveUnanswered: false });
     expect(refused).toHaveBeenCalledTimes(2);
+    await attempt({ ...lost, readOnlyWhileEditing: true, readOnlyCause: "access-ended" });
+    expect(refused).toHaveBeenCalledTimes(3);
   });
 });

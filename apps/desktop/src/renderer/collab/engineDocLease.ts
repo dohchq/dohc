@@ -338,6 +338,7 @@ export type EngineDocLeaseSnapshot = {
   saveState: SaveState;
   saveSlow: boolean;
   saveError: string | null;
+  saveUnanswered: boolean;
   authorCapacity: boolean;
   deletion: {
     token: number;
@@ -352,7 +353,7 @@ export type EngineDocLeaseSnapshot = {
     draftId: number | null;
     retry?: () => void;
   } | null;
-  permanentFailure: { token: number; draftId: number | null; unanswered: boolean } | null;
+  permanentFailure: { token: number; draftId: number | null } | null;
   // The file changed outside dohc while this session held it, and whether
   // the document then had edits no save carried.
   changedOutside: { token: number; unsaved: boolean } | null;
@@ -496,6 +497,7 @@ function emptyLeaseSnapshot(requestKey: string): EngineDocLeaseSnapshot {
     saveState: UNKNOWN_SAVE_STATE,
     saveSlow: false,
     saveError: null,
+    saveUnanswered: false,
     authorCapacity: false,
     deletion: null,
     readOnlyTransition: null,
@@ -677,6 +679,7 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
     state: SaveState,
     error: string | null = null,
     authorCapacity = false,
+    saveUnanswered = false,
   ): void => {
     if (state.kind === "error" && error)
       state = saveProblem("error", error, "issueId" in state ? state.issueId : null);
@@ -684,7 +687,8 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
     if (
       saveStateEqual(snapshot.saveState, state) &&
       snapshot.saveError === error &&
-      snapshot.authorCapacity === authorCapacity
+      snapshot.authorCapacity === authorCapacity &&
+      snapshot.saveUnanswered === saveUnanswered
     )
       return;
     saveStateRef.current = state;
@@ -693,6 +697,7 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
       saveState: state,
       saveSlow: current.saveSlow && state.kind === "saving",
       saveError: error,
+      saveUnanswered,
       authorCapacity,
     }));
   };
@@ -1067,15 +1072,13 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
     if (!disposed) {
       publish((current) => ({
         ...current,
-        permanentFailure: {
-          token,
-          draftId: recovery.draftId,
-          unanswered: !(error instanceof EngineYDocUpdateTooLargeError),
-        },
+        permanentFailure: { token, draftId: recovery.draftId },
       }));
       reportSaveState(
         saveProblem("error", "dohc could not confirm the file was saved."),
         readError(error).words,
+        false,
+        !(error instanceof EngineYDocUpdateTooLargeError),
       );
     }
     enqueueRecoverySnapshot(bytes, true, recovery.transition, sceneRecovery);
@@ -1235,6 +1238,7 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
               ? DOCUMENT_TOO_DENSE_WORDS
               : null),
         event.authorCapacity,
+        event.saveFailure?.unanswered,
       );
       return;
     }
