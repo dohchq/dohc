@@ -1209,6 +1209,7 @@ function Desk({
   const known = useRef(new Map<string, Source | null>());
   // Counts file activity, so an answer from before a move is not remembered after it.
   const fileActivity = useRef(0);
+  const [forgotten, setForgotten] = useState(0);
   function remember(asOf: number, asked: string[], found: ReadonlyMap<string, Source>) {
     if (asOf !== fileActivity.current) return;
     for (const reference of asked) {
@@ -1226,12 +1227,21 @@ function Desk({
   });
   const opening = useSourcesOpening(references.join(","), lookup);
   const resolved = lookup.value?.sources;
-  // What to show until the lookup answers. Nothing from `known` enters `sources`, so a file change
-  // can still take it back.
-  const sourceBefore = useCallback(
-    (reference: string) =>
-      sources.current.get(reference) ?? known.current.get(reference) ?? undefined,
-    [],
+  // Until the lookup answers, `known` fills in. It never enters `sources`, so a file change can take
+  // it back, and `forgotten` then draws the canvas again.
+  const redraw = resolved ? 0 : forgotten;
+  const sourceFor = useCallback(
+    (card: Card): Source | undefined =>
+      isBrowserCard(card)
+        ? browserCardSource(card)
+        : card.reference === "room"
+          ? { kind: "room" }
+          : resolved
+            ? resolved.get(card.reference)
+            : (sources.current.get(card.reference) ??
+              known.current.get(card.reference) ??
+              undefined),
+    [resolved, redraw],
   );
   useLayoutEffect(() => {
     // Keep mounted guests across transient lookup failures. A successful
@@ -1280,14 +1290,6 @@ function Desk({
   useEffect(() => {
     if (lookAgain && statusChanged.current) void lookup.retry();
   }, [lookAgain, lookup.value, lookup.error, lookup.retry]);
-  const sourceFor = (card: Card): Source | undefined =>
-    isBrowserCard(card)
-      ? browserCardSource(card)
-      : card.reference === "room"
-        ? { kind: "room" }
-        : resolved
-          ? resolved.get(card.reference)
-          : sourceBefore(card.reference);
   useEffect(() => {
     if (lookup.error)
       report(
@@ -1577,8 +1579,10 @@ function Desk({
       // A canvas must not open with a file from before it moved.
       fileActivity.current += 1;
       for (const [reference, source] of known.current)
-        if (source && activityMayMove(e, source, bridge().platform))
+        if (source && activityMayMove(e, source, bridge().platform)) {
           known.current.delete(reference);
+          setForgotten(fileActivity.current);
+        }
     });
     return () => {
       stop();
@@ -2114,7 +2118,10 @@ function Desk({
   }, [ahead.value]);
   useEffect(() => {
     if (!resolved || !nextReferences().length) return;
-    const timer = setTimeout(() => void ahead.retry(), 1000);
+    // One at a time: a switch or a later file change asks for what this one skips.
+    const timer = setTimeout(() => {
+      if (!ahead.pending) void ahead.retry();
+    }, 1000);
     return () => clearTimeout(timer);
   }, [resolved, records, listed, ahead.retry]);
   function headingFor(source: Source, key: string) {
@@ -2879,8 +2886,7 @@ function Desk({
             opening={opening}
             lookupError={lookup.error !== null}
             lookupUnread={lookup.value?.unread}
-            resolved={resolved}
-            sourceBefore={sourceBefore}
+            sourceFor={sourceFor}
             runningKeys={runningKeysForCanvas(canvas)}
             canvasNames={namesForCanvas(canvas)}
             canvasChangedFiles={changedFilesForCanvas(record)}
@@ -3716,8 +3722,7 @@ type CanvasLayerProps = {
   opening: boolean;
   lookupError: boolean;
   lookupUnread: ReadonlySet<string> | undefined;
-  resolved: ReadonlyMap<string, Source> | undefined;
-  sourceBefore: (reference: string) => Source | undefined;
+  sourceFor: (card: Card) => Source | undefined;
   runningKeys: ReadonlySet<string>;
   canvasNames: Readonly<Record<string, string>>;
   canvasChangedFiles: Readonly<Record<string, number>>;
@@ -3776,8 +3781,7 @@ const CanvasLayer = memo(function CanvasLayer({
   opening,
   lookupError,
   lookupUnread,
-  resolved,
-  sourceBefore,
+  sourceFor,
   runningKeys,
   canvasNames,
   canvasChangedFiles,
@@ -3851,17 +3855,6 @@ const CanvasLayer = memo(function CanvasLayer({
       mountContentEpoch,
       versionEpoch,
     ],
-  );
-  const sourceFor = useCallback(
-    (card: Card): Source | undefined =>
-      isBrowserCard(card)
-        ? browserCardSource(card)
-        : card.reference === "room"
-          ? { kind: "room" }
-          : resolved
-            ? resolved.get(card.reference)
-            : sourceBefore(card.reference),
-    [resolved, sourceBefore],
   );
   const cards = useMemo(() => record.layout.cards.filter(isKnownCard), [record.layout.cards]);
   const placements = useMemo<Placement[]>(() => {

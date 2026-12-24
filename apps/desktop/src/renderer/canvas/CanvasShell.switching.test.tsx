@@ -339,6 +339,26 @@ it("never opens a second canvas with a file hidden after its own read failed on 
   expect(home.headings()).not.toContain("Shop.txt");
 });
 
+it("takes a hidden file off the canvas on screen while its lookup keeps failing", async () => {
+  const home = await openHome();
+  await home.ready();
+  home.fail();
+  home.open("Shop");
+  await home.pass(100);
+  expect(home.headings()[0]).toBe("Shop.txt");
+  home.change(null, { paths: [".dohc/visibility.toml"], pathSetChanged: false });
+  await home.pass(500);
+  expect(home.headings()).not.toContain("Shop.txt");
+});
+
+it("never looks up the next canvases twice at once", async () => {
+  const home = await openHome();
+  home.change("Notes/Shop", { paths: ["Notes/Shop.txt"], pathSetChanged: false });
+  await home.pass(500);
+  await home.pass(1_500);
+  expect(home.lookups).toHaveLength(2);
+});
+
 it("keeps an app opened from the Library when its own read then fails", async () => {
   const home = await openHome();
   await home.ready();
