@@ -1,5 +1,13 @@
 // @vitest-environment jsdom
-import { cleanup, configure, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  configure,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { deferred } from "../testing/deferred";
 import {
@@ -130,6 +138,25 @@ describe("a list that has just moved to a server", () => {
     expect(hasKeptRecordDraft("home")).toBe(false);
     await main.become("A");
     await waitFor(() => expect(onScreen(hand.panel())).toContain("Secret town"));
+  });
+
+  it("takes A's notice along when the move shows in the same moment B signs in", async () => {
+    const { main, said } = await open("here");
+    main.refuse = () => "not_unique";
+    await enterRow("Secret town");
+    await waitFor(() => expect(onScreen() + said()).toContain("Secret town"));
+    main.refuse = undefined;
+    main.place = "server";
+    main.set("B");
+    await act(async () => {
+      await Promise.all([main.say("onCollectionRulesChanged"), main.tell()]);
+    });
+    await listReady();
+    await quiet();
+    expect(onScreen() + said()).not.toContain("Secret town");
+    await main.become("A");
+    await waitFor(() => expect(onScreen() + said()).toContain("Secret town"));
+    expect(main.ran).toEqual([]);
   });
 
   it("a page of nobody's opens again as the first account to sign in, with its row", async () => {
