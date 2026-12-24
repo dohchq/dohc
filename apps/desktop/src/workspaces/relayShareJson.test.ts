@@ -246,7 +246,7 @@ describe("a Collection the relay can't open", () => {
 
   it("says that storage is full in the server's words, after the error crosses to the window", async () => {
     const message =
-      "This Collection can't open because this workspace has reached its storage limit. Its owner can permanently delete a Collection they don't need, or ask whoever runs the server for more room.";
+      "There isn't enough storage to open this Collection. Its owner can permanently delete a Collection they don't need, or ask whoever runs the server for more room.";
     const error = await refused({ code: DATASET_STORAGE_FULL, message });
     expect(readCollectionStorageFull(error)).toBe(message);
     expect(withErrorWords("dohc could not load People.", error)).toBe(

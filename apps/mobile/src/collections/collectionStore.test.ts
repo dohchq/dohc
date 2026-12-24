@@ -131,6 +131,19 @@ describe("a Collection's records", () => {
     expect(await failed("server_busy")).toEqual({ cause: "server-busy", more: false });
   });
 
+  it("says when storage is full as one record reloads", async () => {
+    const { server, collections } = setup();
+    server.on("POST", `${OPS}/collectionRecords`, records(["a0"], null));
+    await collections.open(D);
+    collections.openRecord(collections.view()!.rows[0]!);
+    server.on("POST", `${OPS}/collectionRecords`, {
+      status: 503,
+      body: { ok: false, code: "dataset_storage_full" },
+    });
+    expect(await collections.reloadRecord()).toBe(false);
+    expect(collections.view()?.problem?.cause).toBe("storage-full");
+  });
+
   it.each(["ready", "missing", "no-read"])(
     "keeps All work’s selected table separate from a widget query (%s)",
     async (result) => {

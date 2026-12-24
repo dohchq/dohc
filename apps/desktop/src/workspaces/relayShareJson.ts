@@ -239,12 +239,12 @@ export function createRelayShareJson(dependencies: {
         : relayShareErrorCopy(response.status, data);
       const failure =
         liveStopRelayError(data) ??
-        (datasetRoute && data?.code === DATASET_STORAGE_FULL && typeof data.message === "string"
-          ? collectionStorageFullError(data.message)
-          : null) ??
-        Object.assign(new Error(words), {
-          status: response.status,
-        });
+        Object.assign(
+          datasetRoute && data?.code === DATASET_STORAGE_FULL && typeof data.message === "string"
+            ? collectionStorageFullError(data.message)
+            : new Error(words),
+          { status: response.status },
+        );
       keepRetryAfter(failure, response);
       // A move's 404 is about the move, not a Collection the server lost.
       throw datasetRoute && datasetRoute !== "import"

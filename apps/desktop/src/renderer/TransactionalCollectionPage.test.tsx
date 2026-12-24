@@ -436,8 +436,7 @@ describe("a Data Collection's record panel and forms", () => {
 
 describe("a Data Collection's reads", () => {
   it("says why storage keeps the Collection closed, and reads again on Try again", async () => {
-    const words =
-      "This Collection can't open because this workspace has reached its storage limit.";
+    const words = "There isn't enough storage to open this Collection.";
     let full = true;
     setup({
       invoke: async () => {
