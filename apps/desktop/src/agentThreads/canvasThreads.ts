@@ -33,6 +33,7 @@ export function createCanvasThreads(deps: {
     | "thread"
     | "children"
     | "activity"
+    | "look"
     | "conversation"
     | "question"
     | "answer"
