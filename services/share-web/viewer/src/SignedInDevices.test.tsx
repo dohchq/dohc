@@ -209,14 +209,48 @@ it.each([
   expect(section()!.querySelector("[role=alert]") === null).toBe(confirmed);
 });
 
-it("shows nothing of either account once another one signs in, not even a way to sign it out", async () => {
+const switchAccount = () => {
+  accountId = signedIn = "ben";
+};
+const switchOnRemoval = async () => {
   await open();
-  expect(container.textContent).toContain("Signed in as Ana");
-  onRemove = () => {
-    accountId = signedIn = "ben";
-    return jsonResponse({ ok: false }, 404);
-  };
   await removePhone();
+};
+it.each([
+  [
+    "the devices answer for it",
+    async () => {
+      onRemove = () => {
+        switchAccount();
+        return jsonResponse({ ok: false }, 404);
+      };
+      await switchOnRemoval();
+    },
+  ],
+  [
+    "the devices can't be read again",
+    async () => {
+      onRemove = () => {
+        switchAccount();
+        broken["/api/account-devices"] = 503;
+        return jsonResponse({ ok: false }, 503);
+      };
+      await switchOnRemoval();
+    },
+  ],
+  [
+    "the workspaces can't be read again",
+    async () => {
+      broken["/api/workspaces"] = 503;
+      await open();
+      expect(rows()).toHaveLength(3);
+      expect(container.textContent).toContain("Signed in as Ana");
+      switchAccount();
+      await click("Try again");
+    },
+  ],
+])("shows nothing of an account once another one signed in and %s", async (_name, happens) => {
+  await happens();
   expect(rows()).toEqual([]);
   expect(container.textContent).toContain("signed in to another account");
   expect(container.textContent).not.toContain("Ana");

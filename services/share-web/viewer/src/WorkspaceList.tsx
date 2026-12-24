@@ -89,6 +89,7 @@ export function WorkspaceList({
         .catch(() => undefined);
       if (signal.aborted) return;
       if (user === null) onSessionEnded();
+      else if (user && user.id !== account.id) setOtherAccount(true);
       else setList("failed");
     })();
     return () => controller.abort();
