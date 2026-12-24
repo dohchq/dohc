@@ -1068,21 +1068,23 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
         } else if (run.failureHandled) {
           // The no-reply check already handled this run.
           outcome = "no-reply";
+          cleanExits.delete(runId);
         } else if (runMessageLinkPending(workspace, runId)) {
           scheduleRecoveryScan(workspace);
           return;
         } else {
           const linked = await dispatch.listRunMessages(workspaceId, runId, durableDispatchRequest);
           outcome = linked.length === 0 ? "no-reply" : "finished";
+          // Told before anything else is read, so no failed read makes it late.
+          const channelId = cleanExits.get(runId);
+          cleanExits.delete(runId);
+          if (channelId && outcome === "finished") options.onRunFinished?.(workspace, channelId);
           const here = await replyInThread(workspace, run, linked);
           repliedHere = here !== undefined;
           reply = here ?? linked.at(-1);
           // After a restart, no in-memory check is left to mark it failed.
           if (outcome === "no-reply") await markRunFailureHandled(workspace, run);
         }
-        const channelId = cleanExits.get(runId);
-        cleanExits.delete(runId);
-        if (channelId && outcome === "finished") options.onRunFinished?.(workspace, channelId);
         await noticeRun(workspace, run, outcome, reply, repliedHere);
       }
       await notices.owed.remove(workspaceId, runId);

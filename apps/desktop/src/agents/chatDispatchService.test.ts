@@ -2538,9 +2538,12 @@ describe("chatDispatchService", () => {
     const reply = await linkAgentReply(fixture, asked.threadId, run.runId);
     vi.useFakeTimers();
     fixture.rejectCompleteRuns!([new EngineClientError("transport-error", "not saved yet")]);
-    const read = vi
-      .spyOn(fixture.chat, "getMessage")
-      .mockRejectedValueOnce(new Error("not read yet"));
+    const finished = vi.fn();
+    fixture.serviceOptions.onRunFinished = finished;
+    const read = vi.spyOn(fixture.chat, "getMessage").mockImplementationOnce(async () => {
+      expect(finished, "told before the reply is read").toHaveBeenCalledTimes(1);
+      throw new Error("not read yet");
+    });
     fixture.spawnCalls[0]!.process.emitExit(0);
     await vi.waitFor(() => expect(fixture.cancelledReports).toEqual([run.runId]), { interval: 0 });
     expect(fixture.notices).toEqual([]);
@@ -2552,6 +2555,8 @@ describe("chatDispatchService", () => {
       runResult: { outcome: "finished", askedBy: "owner" },
     });
     await vi.waitFor(async () => expect(await owedRuns(fixture)).toEqual([]), { interval: 0 });
+    await expect(read.mock.results[0]!.value).rejects.toThrow("not read yet");
+    expect(finished).toHaveBeenCalledTimes(1);
   });
 
   it("stops reporting a run as its process exits, while its end waits behind other work", async () => {
