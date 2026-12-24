@@ -393,13 +393,12 @@ that approval ends or narrows. The approval keeps
 who gave the access: an update within it leaves that unchanged.
 
 This limits apps, not agents. An agent you run still reads your Collections
-directly, and a process running as the same OS user can bypass dohc. Two doors
-don't follow the rule yet:
+directly, and a process running as the same OS user can bypass dohc.
 
-- **Links and canvas recipients.** `prepare` and `approve`, and the review
-  `deploy` or `rollback` returns, can still be confirmed from the CLI or MCP.
-- **Personal apps** on a canvas shared with you. An agent can approve one. It
-  runs only the actions your own access allows, and stays on this computer.
+The rule covers approvals for this computer and the owner's phones. Published
+links and canvas recipients keep their own review. Personal apps on a canvas
+shared with you don't follow it yet: an agent can approve one. It runs only the
+actions your own access allows, and stays on this computer.
 
 A person can ask a private Room to build and open a new local app. Only the
 authenticated run on Main in the owning home can open it, and only with no
