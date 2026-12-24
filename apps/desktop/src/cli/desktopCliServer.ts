@@ -1242,14 +1242,13 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
                 const created = snapshot.versions.find(
                   (version) => version.id === snapshot.activeVersionId,
                 )!;
-                return { id: created.id, name: created.name };
+                return { id: created.id, name: created.name, keptPages: snapshot.keptPages };
               },
               switch: (versionId) => asAgent(versions.switch)({ versionId }),
               merge: async (versionId) => {
-                const { mergedFileCount, unchangedFileCount, conflictCount } = await asAgent(
-                  versions.merge,
-                )({ versionId });
-                return { mergedFileCount, unchangedFileCount, conflictCount };
+                const { mergedFileCount, unchangedFileCount, conflictCount, keptPages } =
+                  await asAgent(versions.merge)({ versionId });
+                return { mergedFileCount, unchangedFileCount, conflictCount, keptPages };
               },
               update: async (versionId) => {
                 const {
@@ -1257,17 +1256,19 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
                   unchangedFileCount,
                   conflictCount,
                   skippedProtectedPaths,
+                  keptPages,
                 } = await asAgent(versions.update)({ versionId });
                 return {
                   mergedFileCount,
                   unchangedFileCount,
                   conflictCount,
                   skippedProtectedFileCount: skippedProtectedPaths.length,
+                  keptPages,
                 };
               },
               archive: (versionId, archived) => asAgent(versions.archive)({ versionId, archived }),
-              resolve: async (conflictId, resolution) => {
-                await asAgent(versions.resolve)({
+              resolve: (conflictId, resolution) =>
+                asAgent(versions.resolve)({
                   conflictId,
                   resolution:
                     resolution.keep === "combined"
@@ -1275,8 +1276,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
                       : resolution.keep === "current"
                         ? { kind: "keep-current" }
                         : { kind: "apply-incoming" },
-                });
-              },
+                }),
             },
             keptCopies: {
               list: () => capture.listKeptCopies(),

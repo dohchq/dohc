@@ -42,7 +42,7 @@ import {
 } from "@dohc/workspace-engine-client/daemon";
 import { sha256Hex } from "@dohc/workspace-core/hash";
 import { exportPortableScene } from "@dohc/excalidraw-scene";
-import { yDocToMarkdown } from "@dohc/ydoc-projection";
+import { yDocToArtifactMarkdown, yDocToMarkdown } from "@dohc/ydoc-projection";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -159,8 +159,12 @@ export type WorkspaceEngineYDocProviderSession = Omit<
 // dohc in Notices and answers a handle to that write, or null without a draft
 // store.
 // `releaseIf` is asked as the daemon release starts; false refuses the close.
+// `evict` with `keep` first sets aside in Notices whatever no save recorded,
+// whoever wrote it, edits still queued included. It answers the handles of
+// those writes, the current one last. When Notices cannot keep the text it
+// rejects, and the session goes on as it was.
 export type RestartSafeYDocSession = WorkspaceEngineYDocProviderSession & {
-  evict(): Promise<void>;
+  evict(options?: { keep: true }): Promise<string[]>;
   setTextAside(): Promise<string | null>;
   close(options?: WorkspaceEngineYDocCloseOptions & { releaseIf?: () => boolean }): Promise<void>;
 };
@@ -847,6 +851,12 @@ export async function openRestartSafeRustYDocSession(
   let updatesSettled = 0;
   let settleForgiven = false;
   const settleCovers = new Map<string, number>();
+  // What entered the document, and how much of it a committed settle put in
+  // History. Unlike the debt above, no refusal forgives it, and a settle that
+  // starts while the engine still owes an answer to an edit proves nothing.
+  let entered = 0;
+  let recorded = 0;
+  const settleProves = new Map<string, number>();
   // Puts text in Notices through the app's draft store, and answers a
   // handle to the write. A refusal tells the person, since the text is then only in
   // the open document.
@@ -937,7 +947,10 @@ export async function openRestartSafeRustYDocSession(
             Y.applyUpdate(recordedDoc, update);
             recordedStateVector = Y.encodeStateVector(recordedDoc);
             // A head alone changes nothing a settle must carry.
-            if (update.byteLength > 2) updatesCounted += 1;
+            if (update.byteLength > 2) {
+              updatesCounted += 1;
+              entered += 1;
+            }
             input.onRemoteUpdate(update, head);
           },
           onLineageReplaced: (replacement, recoveredPaths, head) => {
@@ -946,6 +959,7 @@ export async function openRestartSafeRustYDocSession(
             if (current !== opened || canonicalDoc === null) return;
             const retired = canonicalDoc;
             canonicalDoc = replacement;
+            entered += 1;
             // A note that left live editing keeps its claim, but the room's rows are gone
             // from it. The pause's copy took the edits still waiting here.
             const left = leaving === opened && opened?.ownerBound === false;
@@ -976,10 +990,12 @@ export async function openRestartSafeRustYDocSession(
           onSessionError: requestReconnect,
           onSettleStart: (token) => {
             settleCovers.set(`${generation}:${token}`, updatesCounted);
+            settleProves.set(`${generation}:${token}`, pendingEdits.size === 0 ? entered : 0);
             input.onSettleStart(token, generation);
           },
           onSettleError: (error, token) => {
             settleCovers.delete(`${generation}:${token}`);
+            settleProves.delete(`${generation}:${token}`);
             // A transient refusal or a lost session leaves the debt for the
             // retry or the replacement. Any other refusal, such as the file
             // changing outside dohc, forgives it.
@@ -996,6 +1012,8 @@ export async function openRestartSafeRustYDocSession(
             const key = `${generation}:${token}`;
             const covered = settleCovers.get(key);
             settleCovers.delete(key);
+            recorded = Math.max(recorded, settleProves.get(key) ?? 0);
+            settleProves.delete(key);
             if (covered !== undefined) {
               updatesSettled = Math.max(updatesSettled, covered);
             }
@@ -1080,6 +1098,7 @@ export async function openRestartSafeRustYDocSession(
       const updatesIncludedInRemoteDelta = opening?.updates.length ?? 0;
 
       const remoteDelta = Y.encodeStateAsUpdate(replacement.doc, Y.encodeStateVector(doc));
+      if (replacement.unsettled || remoteDelta.byteLength > 2) entered += 1;
       // The generation's head, read with its state, goes even when the
       // state adds nothing.
       Y.applyUpdate(doc, remoteDelta);
@@ -1503,6 +1522,7 @@ export async function openRestartSafeRustYDocSession(
   const openedHead = current.head;
   const openedLineage = current.lineage;
   const openedUnsettled = current.unsettled;
+  if (openedUnsettled) entered += 1;
   const newNoteSchemaVersion = current.newNoteSchemaVersion;
 
   // Journals one local update on this session's chain. `decide` runs when
@@ -1578,6 +1598,7 @@ export async function openRestartSafeRustYDocSession(
       // that starts afterwards covers it and one that started before
       // does not.
       updatesCounted += 1;
+      entered += 1;
       if (keyed) {
         await applyKeyedUpdate(update, capturedOptions, armed, record);
         removePendingRecord(record);
@@ -1685,6 +1706,37 @@ export async function openRestartSafeRustYDocSession(
         }
         return changed;
       });
+  };
+
+  const keepUnrecorded = async (): Promise<string[]> => {
+    const kept: string[] = [];
+    // An update can reach the engine before its event reaches this process,
+    // and one can arrive while the draft is written.
+    if (current?.lineageClaimId) await current.resync?.().catch(() => undefined);
+    for (let through = recorded; through < entered;) {
+      through = entered;
+      // A new page starts with an empty paragraph, which is nothing to keep.
+      if (
+        canonicalDoc === null ||
+        (contentKind === "richdoc" && yDocToArtifactMarkdown(canonicalDoc) === "")
+      )
+        continue;
+      const draft = preserveText(canonicalDoc, contentKind, "deleted");
+      kept.push(
+        await draft.catch((error: NodeJS.ErrnoException) => {
+          throw new Error(
+            `“${input.path}” was deleted or replaced outside dohc, and dohc couldn't keep its last edits (${error.code ?? error.message}). Nothing changed. Check this computer's free space and folder access, then try again.`,
+            { cause: error },
+          );
+        }),
+      );
+    }
+    if (kept.length > 0) {
+      // The next open of this path, in whichever version, would import it.
+      checkpointBase = null;
+      await checkpointWriter.flush(null).catch((error) => onError("Typing checkpoint", error));
+    }
+    return kept;
   };
 
   const restartSafeSession: RestartSafeYDocSession = {
@@ -1896,9 +1948,11 @@ export async function openRestartSafeRustYDocSession(
         );
       });
     },
-    evict() {
-      return appendRelease(async () => {
+    async evict(options) {
+      let kept: string[] = [];
+      await appendRelease(async () => {
         if (closed) return;
+        if (options?.keep) kept = await keepUnrecorded();
         // No revive, no settle, no release ladder. Evict whichever
         // generation still holds the lease, including a dead wrapper's
         // retained release obligation.
@@ -1925,6 +1979,7 @@ export async function openRestartSafeRustYDocSession(
         current = null;
         deps.healthNotice.sessionCleared(deadSessionToken);
       });
+      return kept;
     },
     close(closeOptions?: WorkspaceEngineYDocCloseOptions & { releaseIf?: () => boolean }) {
       const closeCheckpoint = () =>

@@ -261,6 +261,77 @@ fn put_image_params(opened: &Value, id: &str, mime_type: &str, bytes: &[u8]) -> 
     })
 }
 
+/// A drawing's lineage outlives its file. While the file is there, unsaved
+/// strokes stop a new version, which would not hold them. Once History ends in
+/// its deletion, the new version has no such file to be stale.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_deleted_sketch_with_unsaved_strokes_does_not_stop_a_new_version() {
+    let scratch = ScratchDir::new().expect("scratch");
+    let transport = InProcessTransport::new(Arc::new(EngineService::new()));
+    write_empty_sketch(&scratch);
+    let handle = open_workspace(&transport, &scratch, "ws-rpc-scene-gone", 1).await;
+    let opened = open_sketch(&transport, &handle).await;
+    let put = call(
+        &transport,
+        &handle,
+        3,
+        "ydoc.putSceneAsset",
+        put_image_params(&opened, "image-file", "image/png", &[1, 2, 3, 4]),
+    )
+    .await;
+    call(
+        &transport,
+        &handle,
+        4,
+        "ydoc.recordUpdate",
+        json!({
+            "sessionId": opened["sessionId"],
+            "expectedLineageClaimId": opened["lineageClaimId"],
+            "updateBase64": image_scene_update_with_asset_record(
+                "image-file",
+                "image/png",
+                put["asset"]["ref"].as_str().unwrap(),
+                put["asset"]["sha256"].as_str().unwrap(),
+            ),
+        }),
+    )
+    .await;
+    call(
+        &transport,
+        &handle,
+        5,
+        "ydoc.evict",
+        json!({ "sessionId": opened["sessionId"] }),
+    )
+    .await;
+    let create =
+        json!({ "workspaceId": "ws-rpc-scene-gone", "name": "Ideas", "fromVersionId": "main" });
+    let refused = call_error(
+        &transport,
+        &handle,
+        6,
+        "versions.createNamed",
+        create.clone(),
+    )
+    .await;
+    assert_eq!(refused.message, "ydoc-unsettled-close");
+
+    std::fs::remove_file(scratch.path().join("board.excalidraw")).expect("delete the sketch");
+    call(&transport, &handle, 7, "capture.reconcile", json!({})).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let mut id = 100;
+    while call(&transport, &handle, id, "capture.flush", json!({})).await["settled"] != json!(true)
+    {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "capture never settled"
+        );
+        id += 1;
+    }
+    let made = call(&transport, &handle, 500, "versions.createNamed", create).await;
+    assert_eq!(made["name"], json!("Ideas"), "{made}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_added_sketch_image_is_stored_saved_and_reopened() {
     let scratch = ScratchDir::new().expect("scratch");

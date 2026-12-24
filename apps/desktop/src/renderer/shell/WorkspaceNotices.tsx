@@ -424,6 +424,8 @@ export function useWorkspaceNotices(props: WorkspaceNoticesProps): WorkspaceNoti
   // a read that lands after a switch changes nothing.
   const reportErrorRef = useRef(reportShellError);
   reportErrorRef.current = reportShellError;
+  const warnRef = useRef(showWarningNotice);
+  warnRef.current = showWarningNotice;
   useEffect(() => {
     if (!ready) return;
     let current = true;
@@ -436,7 +438,12 @@ export function useWorkspaceNotices(props: WorkspaceNoticesProps): WorkspaceNoti
     };
     recover();
     const unsubscribe = bridge().onLiveDraftRecoveryChanged((event) => {
-      if (event.workspaceId === workspaceId) recover();
+      if (event.workspaceId !== workspaceId) return;
+      if (event.kept)
+        warnRef.current(
+          `“${event.kept}” was deleted or replaced outside dohc. Its last edits are kept in Notices.`,
+        );
+      recover();
     });
     return () => {
       current = false;

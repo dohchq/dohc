@@ -2128,7 +2128,11 @@ const conflictBinarySchema = z
 // One page of open conflicts: from a merge, or from two computers editing
 // the same file while apart (origin "sync"). A side's text is null when that
 // side has no file or holds binary.
+// Pages open in dohc whose files were deleted or replaced outside it. The
+// change kept their unsaved text in Notices, then went on.
+const keptPages = { keptPages: z.array(z.string().min(1)).optional() };
 const versionConflictsPage = {
+  ...keptPages,
   conflicts: z.array(
     z
       .object({
@@ -2168,7 +2172,7 @@ const versionConflictsResultSchema = z.union([
 const versionNameSchema = z.object({ id: z.string().min(1), name: z.string().min(1) }).strict();
 // The new version, now the active one.
 const versionCreateResultSchema = z.discriminatedUnion("ok", [
-  z.object({ ok: z.literal(true), version: versionNameSchema }).strict(),
+  z.object({ ok: z.literal(true), version: versionNameSchema, ...keptPages }).strict(),
   rawFailureSchema,
 ]);
 const versionSwitchResultSchema = z.discriminatedUnion("ok", [
@@ -2177,6 +2181,7 @@ const versionSwitchResultSchema = z.discriminatedUnion("ok", [
       ok: z.literal(true),
       version: versionNameSchema,
       changedFileCount: z.number().int().nonnegative(),
+      ...keptPages,
     })
     .strict(),
   rawFailureSchema,

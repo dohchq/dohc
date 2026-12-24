@@ -4047,6 +4047,8 @@ const workspaceActivity = createWorkspaceActivity(notifyRenderer, {
           ownerLive.ownerEditLanded(workspace.workspaceId);
           ownerLive.retryOwnerDelivery(workspace.workspaceId);
         },
+        onTextKept: (kept) =>
+          windowEmit.liveDraftRecoveryChanged({ workspaceId: workspace.workspaceId, kept }),
         waitForTypingRecovery: async () => {
           await testCaptureSeams().typingSessionRegistered?.();
           await recoverOutageTyping(workspace);

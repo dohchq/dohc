@@ -31,6 +31,15 @@ function counted(count: number, one: string, many: string): string {
   return `${count} ${count === 1 ? one : many}`;
 }
 
+// A line for each page whose unsaved text a version change kept.
+const keptPages = (result: { keptPages?: string[] | undefined }): string =>
+  (result.keptPages ?? [])
+    .map(
+      (path) =>
+        `\n${lineSafe(path)} was deleted or replaced outside dohc. Its last edits are kept in Notices in dohc.`,
+    )
+    .join("");
+
 function conflictLines(
   page: Pick<
     Extract<CliResultByVerb["versionConflicts"], { ok: true }>,
@@ -876,18 +885,18 @@ ${rotated.endpointUrl}`;
     case "versionResolve": {
       const page = result as CliResultByVerb["versionConflicts"];
       if (!page.ok) return page.reason;
-      return conflictLines(page).join("\n");
+      return conflictLines(page).join("\n") + keptPages(page);
     }
     case "versionCreate": {
       const created = result as CliResultByVerb["versionCreate"];
       return created.ok
-        ? `Created and switched to ${lineSafe(created.version.name)} · ${created.version.id}`
+        ? `Created and switched to ${lineSafe(created.version.name)} · ${created.version.id}${keptPages(created)}`
         : created.reason;
     }
     case "versionSwitch": {
       const switched = result as CliResultByVerb["versionSwitch"];
       return switched.ok
-        ? `Switched to ${lineSafe(switched.version.name)} · ${counted(switched.changedFileCount, "file", "files")} changed`
+        ? `Switched to ${lineSafe(switched.version.name)} · ${counted(switched.changedFileCount, "file", "files")} changed${keptPages(switched)}`
         : switched.reason;
     }
     case "versionMerge":
@@ -904,11 +913,13 @@ ${rotated.endpointUrl}`;
               `${counted(outcome.skippedProtectedFileCount, "protected file", "protected files")} changed on both sides kept the version's copy`,
             ]
           : [];
-      return [
-        `${head} · ${counted(outcome.mergedFileCount, "file", "files")} merged · ${counted(outcome.conflictCount, "conflict", "conflicts")}`,
-        ...skipped,
-        ...conflictLines(outcome),
-      ].join("\n");
+      return (
+        [
+          `${head} · ${counted(outcome.mergedFileCount, "file", "files")} merged · ${counted(outcome.conflictCount, "conflict", "conflicts")}`,
+          ...skipped,
+          ...conflictLines(outcome),
+        ].join("\n") + keptPages(outcome)
+      );
     }
     case "versionArchive": {
       const archive = result as CliResultByVerb["versionArchive"];

@@ -323,6 +323,24 @@ describe("WorkspaceNotices", () => {
     );
   });
 
+  it("names the page whose last edits a version change kept, once and for this home only", async () => {
+    const user = userEvent.setup();
+    render(<Owner />);
+    await waitFor(() => expect(draftsChanged).not.toBeNull());
+    answers.listLiveDraftRecovery = async () => [draftRecord("trip/plan.md", "kept text")];
+    act(() => draftsChanged?.({ workspaceId: HOME_B.workspaceId, kept: "other.md" }));
+    act(() => draftsChanged?.({ workspaceId: HOME_A.workspaceId }));
+    act(() => draftsChanged?.({ workspaceId: HOME_A.workspaceId, kept: "trip/plan.md" }));
+    const words =
+      "“trip/plan.md” was deleted or replaced outside dohc. Its last edits are kept in Notices.";
+    expect(await screen.findAllByText(words)).toHaveLength(1);
+    expect(screen.queryByText(/other\.md/)).toBeNull();
+    const center = await openNotices(user);
+    expect(within(center).getByTestId("notice-set-aside-edits").textContent).toContain(
+      "trip/plan.md",
+    );
+  });
+
   it("keeps each home's notices and set-aside edits to that home across a switch", async () => {
     const user = userEvent.setup();
     const late = deferred<LiveDraftRecoveryRecord[]>();

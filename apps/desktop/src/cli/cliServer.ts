@@ -144,6 +144,7 @@ import {
 } from "@dohc/cli/protocol";
 import { versionNameRefusal } from "../ipc/errorWords";
 import { versionFilesWords } from "./versionFilesWords";
+import type { KeptPages } from "../workspaces/workspaceEngineCapture";
 import { nextStepWords } from "../ipc/bridgeContract";
 import { renderThreadMarkdown } from "@dohc/cli/thread-markdown";
 import { collectionVersionError } from "@dohc/workspace-contracts/collection";
@@ -412,6 +413,12 @@ type CliVersionPage<Verb extends "versionList" | "versionCompare" | "versionConf
   "ok"
 >;
 
+type VersionMergeCounts = KeptPages & {
+  mergedFileCount: number;
+  unchangedFileCount: number;
+  conflictCount: number;
+};
+
 // The versions menu's reads, for the owning workspace. Compare and conflict
 // pages leave out secret-backed files and paths the workspace's rules don't
 // track, as History does.
@@ -427,19 +434,12 @@ export interface CliVersionsPort {
   ): Promise<CliVersionPage<"versionConflicts"> | HistoryPolicyRefusal>;
   // The versions menu's changes. Each first has the windows showing the
   // workspace save their open edits, and throws their reason when one can't.
-  create(name: string): Promise<{ id: string; name: string }>;
-  switch(versionId: string): Promise<{ changedFileCount: number }>;
-  merge(
-    versionId: string,
-  ): Promise<{ mergedFileCount: number; unchangedFileCount: number; conflictCount: number }>;
-  update(versionId: string): Promise<{
-    mergedFileCount: number;
-    unchangedFileCount: number;
-    conflictCount: number;
-    skippedProtectedFileCount: number;
-  }>;
+  create(name: string): Promise<KeptPages & { id: string; name: string }>;
+  switch(versionId: string): Promise<KeptPages & { changedFileCount: number }>;
+  merge(versionId: string): Promise<VersionMergeCounts>;
+  update(versionId: string): Promise<VersionMergeCounts & { skippedProtectedFileCount: number }>;
   archive(versionId: string, archived: boolean): Promise<void>;
-  resolve(conflictId: string, resolution: VersionResolution): Promise<void>;
+  resolve(conflictId: string, resolution: VersionResolution): Promise<KeptPages>;
 }
 
 // Files dohc moved aside while it saved, because another program changed
@@ -3828,7 +3828,8 @@ async function dispatchWorkspace(
           case "versionCreate": {
             const name = request.args.name;
             try {
-              return { ok: true as const, version: await versions.create(name) };
+              const { keptPages, ...version } = await versions.create(name);
+              return { ok: true as const, version, keptPages };
             } catch (error) {
               // The menu's name field says the same.
               const refusal = versionNameRefusal(error);
@@ -3861,11 +3862,12 @@ async function dispatchWorkspace(
             try {
               // Also for the active version: its last switch may have left
               // files unwritten.
-              const { changedFileCount } = await versions.switch(version.id);
+              const { changedFileCount, keptPages } = await versions.switch(version.id);
               return {
                 ok: true as const,
                 version: { id: version.id, name: version.name },
                 changedFileCount,
+                keptPages,
               };
             } catch (error) {
               if (!(error instanceof VersionFilesError)) throw error;
@@ -3950,11 +3952,11 @@ async function dispatchWorkspace(
                   "This conflict is between binary files, so it takes no combined text. Keep current or incoming.",
               };
             }
-            await versions.resolve(conflictId, resolution);
+            const { keptPages } = await versions.resolve(conflictId, resolution);
             const remaining = await versions.conflicts();
             return "status" in remaining
               ? historyPolicyUnreadable(remaining, "Conflicts are hidden")
-              : { ok: true as const, ...remaining };
+              : { ok: true as const, ...remaining, keptPages };
           }
         }
       } catch (error) {

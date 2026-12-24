@@ -1822,7 +1822,7 @@ fn ydoc_version_unsettled_content_kind_on_store(
     }
     let raw_lineages: Vec<(String, String, bool)> = store.read_with(|conn| {
         let mut statement = conn
-            .prepare(
+            .prepare(concat!(
                 "SELECT docs.object_id, docs.content_kind, EXISTS ( \
                      SELECT 1 FROM ydoc_deferred_updates AS deferred \
                      WHERE deferred.workspace_id = docs.workspace_id \
@@ -1838,7 +1838,15 @@ fn ydoc_version_unsettled_content_kind_on_store(
                               AND deferred.version_id = docs.version_id \
                               AND deferred.object_id = docs.object_id \
                         ))",
-            )
+                // A deleted drawing keeps its lineage (`retire_ydoc_lineage_in_tx`).
+                // The fork gets no such file, so nothing in it can be stale.
+                " AND NOT (docs.content_kind = 'scene' AND 'delete' IS ( \
+                         SELECT operation FROM moments \
+                         WHERE workspace_id = docs.workspace_id AND version_id = docs.version_id \
+                           AND object_id = docs.object_id AND ",
+                dohc_engine_domain::exclude_capture_recovery_sql!(),
+                " ORDER BY moment_order DESC LIMIT 1))"
+            ))
             .map_err(StorageError::corrupt_public)?;
         let rows = statement
             .query_map(params![workspace_id, version_id], |row| {

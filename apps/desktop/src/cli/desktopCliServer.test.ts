@@ -1750,6 +1750,19 @@ it("tells the CLI and an agent which file stopped a version change", async () =>
     files: [{ reason: "old-text", count: 1, files }],
   });
 
+  // A page whose file was gone does not stop the change, and the answer names it.
+  f.capture.switchVersion.mockResolvedValueOnce({
+    activeVersionId: "main",
+    changedFileCount: 1,
+    keptPages: ["trip/plan.md"],
+  });
+  expect(await agentSwitch("Main")).toEqual({
+    ok: true,
+    version: { id: "main", name: "Main" },
+    changedFileCount: 1,
+    keptPages: ["trip/plan.md"],
+  });
+
   f.capture.switchVersion.mockRejectedValue(open);
   const refused = versionFilesWords(open.outcome, "switch", "Main", "Draft");
   expect(refused).toContain(path);

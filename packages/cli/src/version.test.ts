@@ -123,3 +123,21 @@ it("updates a version from Main, and archives or restores one", async () => {
   }
   expect(request).not.toHaveBeenCalled();
 });
+
+it("names each page whose last edits a version change kept in Notices", async () => {
+  const kept = { ok: true, version: { id: "draft", name: "Draft" }, keptPages: ["trip/plan.md"] };
+  const line =
+    "trip/plan.md was deleted or replaced outside dohc. Its last edits are kept in Notices in dohc.\n";
+  const page = { conflicts: [], nextAfterConflictId: null };
+  const merged = { mergedFileCount: 0, unchangedFileCount: 0, conflictCount: 0, ...page };
+  for (const [argv, answer] of [
+    [["create", "Draft"], kept],
+    [["switch", "Draft"], { ...kept, changedFileCount: 1 }],
+    [["merge", "Draft"], { ...kept, ...merged }],
+    [["update", "Draft"], { ...kept, ...merged, skippedProtectedFileCount: 0 }],
+    [["resolve", "c1", "--keep", "current"], { ok: true, keptPages: kept.keptPages, ...page }],
+  ] as const) {
+    const printed = await executeCli({ argv: ["version", ...argv], request: async () => answer });
+    expect(printed.stdout.endsWith(`\n${line}`), printed.stdout + printed.stderr).toBe(true);
+  }
+});

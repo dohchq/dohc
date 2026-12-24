@@ -200,6 +200,11 @@ export async function openRealCapture(
     withEngine,
     workspaceId,
     stopEngine: () => lifecycle.stop(),
+    // Kills the engine, so it cannot finish anything it still had to do.
+    crashEngine: async () => {
+      lifecycle.currentClient().closeUnresponsive?.();
+      await lifecycle.stop();
+    },
   };
 }
 

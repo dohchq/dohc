@@ -38,6 +38,7 @@ import { deleteWorkspacePathByHand } from "./workspaceFileMoves";
 import { createLocalChangeAuthor } from "@dohc/workspace-core";
 import { setCollectionRecordFields } from "@dohc/automation-executor/collection-record-edits";
 import { openedLocalState } from "../testing/preparedLocalState";
+import { workspaceDraftStore } from "./liveDraftRecovery";
 import {
   flushTypingCheckpoints,
   readTypingCheckpoints,
@@ -1093,3 +1094,138 @@ it("takes edits again once a release fails", async () => {
   expect(await readFile(join(root, PATH), "utf8")).toContain("After the failed release.");
   await session.close();
 });
+
+// A page whose file was deleted outside dohc, with a version change on its way.
+// The daemon refuses every save over it. `checkpoints` holds outage typing.
+async function pageDeleted(options: { kept?: true } = {}) {
+  const drafts: string[] = [];
+  const told: string[] = [];
+  const checkpoints = join(root, ".checkpoints");
+  const store = workspaceDraftStore(checkpoints, WORKSPACE_ID, () => {});
+  await capture.stop();
+  capture = createWorkspaceEngineCapture({
+    workspaceId: WORKSPACE_ID,
+    rootPath: root,
+    attachmentId: ATTACHMENT_ID,
+    rustEngineSessions: sessions,
+    onError: onCaptureError,
+    writeTypingCheckpoint: store.writeTypingCheckpoint,
+    retireTypingCheckpoint: store.retireTypingCheckpoint,
+    preserveUnsentState: async ({ doc }) => {
+      drafts.push(documentMarkdown(Y.encodeStateAsUpdate(doc)));
+      return `draft-${drafts.length}`;
+    },
+    discardUnsentState: async () => undefined,
+    onTextKept: (path) => told.push(path),
+  });
+  const session = await capture.openYDocSession({ path: PATH, onRemoteUpdate: () => undefined });
+  await session.settleNow();
+  const gone = async () => {
+    await rm(join(root, PATH));
+    settleRefusal = wireRefusal("conflict-stale-target");
+  };
+  if (!options.kept) await gone();
+  return { session, drafts, told, gone, editor: mirrorEditor(session), checkpoints };
+}
+
+it("keeps an edit a save started before, and every edit still queued behind it", async () => {
+  const { session, editor, drafts, told, gone } = await pageDeleted({ kept: true });
+  const recording = Promise.withResolvers<void>();
+  const answer = Promise.withResolvers<void>();
+  beforeRecordUpdate = async () => {
+    recording.resolve();
+    await answer.promise;
+  };
+  // The first edit waits on the engine, a save queues behind it, and the
+  // second edit behind the save. Main has accepted both.
+  typeIntoBody(editor, "Saved.");
+  await recording.promise;
+  const save = session.settleNow();
+  typeIntoBody(editor, "Queued behind the save.");
+  answer.resolve();
+  await save;
+  await gone();
+  await expect(capture.createVersion("Ideas")).resolves.toMatchObject({ keptPages: [PATH] });
+  expect(drafts.at(-1)).toContain("Queued behind the save.");
+  expect(told).toEqual([PATH]);
+  expect(daemon.leases.size).toBe(0);
+});
+
+it("keeps an edit that arrives as the page is released, or refuses it", async () => {
+  const { session, editor, drafts } = await pageDeleted();
+  const saving = Promise.withResolvers<void>();
+  const answer = Promise.withResolvers<void>();
+  beforeSettle = async () => {
+    saving.resolve();
+    await answer.promise;
+  };
+  const save = session.settleNow().catch(() => undefined);
+  await saving.promise;
+  const change = capture.createVersion("Ideas");
+  typeIntoBody(editor, "Accepted while the change waits.");
+  answer.resolve();
+  await save;
+  await expect(change).resolves.toMatchObject({ keptPages: [PATH] });
+  expect(drafts.at(-1)).toContain("Accepted while the change waits.");
+  expect(() => typeIntoBody(editor, "Too late.")).toThrow(YDocSessionClosedError);
+});
+
+it.each(["before", "after"] as const)(
+  "keeps another device's edit that no save recorded, arriving %s the delete",
+  async (when) => {
+    const { session, drafts, gone } = await pageDeleted({ kept: true });
+    if (when === "after") await gone();
+    const peer = new Y.Doc();
+    Y.applyUpdate(peer, Y.encodeStateAsUpdate(session.doc));
+    const before = Y.encodeStateVector(peer);
+    typeIntoBody(peer, "From another device.");
+    ydoc.applyRemoteUpdate(ydoc.activeSessionIds()[0]!, Y.encodeStateAsUpdate(peer, before));
+    await vi.waitFor(() =>
+      expect(documentMarkdown(Y.encodeStateAsUpdate(session.doc))).toContain("another device"),
+    );
+    if (when === "before") await gone();
+    await expect(capture.createVersion("Ideas")).resolves.toMatchObject({ keptPages: [PATH] });
+    expect(drafts.at(-1)).toContain("From another device.");
+  },
+);
+
+it("keeps nothing for a page whose newest change set a value it already had", async () => {
+  const { session, drafts, told } = await pageDeleted();
+  expect(await session.applyDecidedLocalUpdate(() => null)).toBe(false);
+  await expect(capture.createVersion("Ideas")).resolves.not.toHaveProperty("keptPages");
+  expect([drafts, told]).toEqual([[], []]);
+});
+
+it("looks again when the file goes just as a version change saves the page", async () => {
+  const { editor, drafts, gone } = await pageDeleted({ kept: true });
+  typeIntoBody(editor, "Typed before the delete.");
+  beforeSettle = gone;
+  await expect(capture.createVersion("Ideas")).resolves.toMatchObject({ keptPages: [PATH] });
+  expect(drafts.at(-1)).toContain("Typed before the delete.");
+});
+
+it.each(["deleted", "on its file"] as const)(
+  "does not lose the text of a page %s whose session died",
+  async (file) => {
+    const { editor, drafts, checkpoints } = await pageDeleted(
+      file === "deleted" ? {} : { kept: true },
+    );
+    engineDown = true;
+    typeIntoBody(editor, "Only in memory.");
+    // The edit's own work ends once the session gives up on the engine.
+    await vi.waitFor(() => expect(captureErrors).toContain(`Y.Doc local update of ${PATH}`), {
+      timeout: 20_000,
+    });
+    engineDown = false;
+    const made = await capture.createVersion("Ideas");
+    if (file === "deleted") {
+      expect(made.keptPages).toEqual([PATH]);
+      expect(drafts.at(-1)).toContain("Only in memory.");
+    } else {
+      expect(made.keptPages).toBeUndefined();
+      expect(await readFile(join(root, PATH), "utf8")).toContain("Only in memory.");
+    }
+    // Typing left there would be written into this path in the next version.
+    expect(await readTypingCheckpoints(checkpoints, WORKSPACE_ID)).toEqual([]);
+  },
+);
