@@ -747,26 +747,6 @@ account's workspaces, and says its list is cut short when there are more.
 
 See the [open question tests](../../services/sync-relay/src/openQuestions.test.ts).
 
-## A phone shares a single file by link
-
-An owner's phone session may create or reuse a single-file `view` or `comment`
-share link for one visible, non-hidden current file on `main` via
-`POST /sync/:workspaceId/ops/shareFileLink`. The route requires a phone Bearer
-session, owner role, `Show on phone`, non-fenced account standing, a non-intake
-workspace, and an optional `expectedObjectId` match checked inside the commit
-transaction, and answers with `Cache-Control: no-store`. Broader share-link creation remains
-refused for phone sessions.
-
-## A phone changes its account's personal agents
-
-`/sync/personal-agents` and `/sync/personal-agents/:agentId/:action` take a cookie-less Bearer
-account session from the account's computer or phone (`resolvePhoneCapableAccountSession`). A
-cookie, or a Bearer beside one, answers 404. A phone may rename and recolor an agent, change what it
-reaches, and sign it out, remove, or restore it, with the same checks as the computer: the agent is
-the account's own, a reach names only workspaces the account owns, and a reach change names the roster revision it was chosen from. A phone can already turn
-`Show on phone` on for any of its account's workspaces, so the reach rules don't depend on it.
-See the [personal agent tests](../../services/sync-relay/src/personalAgents.test.ts).
-
 ## A phone answers an agent's question from its alert
 
 An iPhone can send a reply typed in an alert, without opening dohc. iOS asks for the phone to be
@@ -789,6 +769,26 @@ session, the outbox keeps it for the next sign-in to that account, as it keeps a
 alert without the words says the reply may not have been sent.
 
 See the [alert reply tests](../../apps/mobile/src/push/alertReply.test.ts).
+
+## A phone shares a single file by link
+
+An owner's phone session may create or reuse a single-file `view` or `comment`
+share link for one visible, non-hidden current file on `main` via
+`POST /sync/:workspaceId/ops/shareFileLink`. The route requires a phone Bearer
+session, owner role, `Show on phone`, non-fenced account standing, a non-intake
+workspace, and an optional `expectedObjectId` match checked inside the commit
+transaction, and answers with `Cache-Control: no-store`. Broader share-link creation remains
+refused for phone sessions.
+
+## A phone changes its account's personal agents
+
+`/sync/personal-agents` and `/sync/personal-agents/:agentId/:action` take a cookie-less Bearer
+account session from the account's computer or phone (`resolvePhoneCapableAccountSession`). A
+cookie, or a Bearer beside one, answers 404. A phone may rename and recolor an agent, change what it
+reaches, and sign it out, remove, or restore it, with the same checks as the computer: the agent is
+the account's own, a reach names only workspaces the account owns, and a reach change names the roster revision it was chosen from. A phone can already turn
+`Show on phone` on for any of its account's workspaces, so the reach rules don't depend on it.
+See the [personal agent tests](../../services/sync-relay/src/personalAgents.test.ts).
 
 ## A personal agent stays out of a shared Room
 
