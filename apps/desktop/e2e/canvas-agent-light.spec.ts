@@ -82,6 +82,10 @@ async function restartWindow({ app, page }: LaunchedDesktopApp): Promise<void> {
       event.preventDefault(),
     );
   });
+  // Once that change is saved, dohc closes the window it held.
+  await page.evaluate(() => {
+    window.close = () => {};
+  });
   // Electron has answered by now, so Playwright has nothing left to accept.
   const leave = (dialog: Dialog) => void dialog.accept().catch(() => {});
   page.on("dialog", leave);
@@ -90,10 +94,12 @@ async function restartWindow({ app, page }: LaunchedDesktopApp): Promise<void> {
 }
 /** How the light's turn stands, and what else moves on its ring. */
 const turnOf = (light: Locator) =>
-  light.evaluate((ring) => {
+  light.evaluate(async (ring) => {
     const turn = ring
       .firstElementChild!.getAnimations({ subtree: true })
       .find((motion) => (motion as CSSAnimation).animationName === "cv-light-turn")!;
+    // A pause that has not taken hold yet has no final time.
+    await turn.ready;
     return {
       state: turn.playState,
       at: Number(turn.currentTime),
@@ -471,7 +477,7 @@ test("a thread is lit while it or its subagent works, and goes dark when T3 Code
       await expect(light).toHaveCount(1, { timeout: 12_000 });
     });
     await test.step("the window starts again in the middle", async () => {
-      await restartWindow(desktop);
+      await restartWindow(desktop!);
       await waitForWorkspaceReady(page);
       await expect(light).toHaveCount(1, { timeout: 15_000 });
     });
