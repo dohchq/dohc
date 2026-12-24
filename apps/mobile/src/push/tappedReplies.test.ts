@@ -1,5 +1,6 @@
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createDraftStore } from "../conversation/drafts";
+import { unsentMessages } from "../conversation/unsentMessages";
 import { createAccount, type AccountState } from "../server/account";
 import { createOutbox } from "../server/outbox";
 import { pendingSignOuts, readGeneration, saveRegistration } from "../server/pushRegistration";
@@ -194,4 +195,27 @@ it("shows the words when saving them stalls after a slow look at whose they are"
   release();
   await vi.waitFor(() => expect(f.kept()).toEqual({ t1: "Tuesday" }));
   expect(tapped.state()).toEqual({ unread: [], unsaved: null });
+});
+
+it("counts a held reply for Sign out once its draft has it, and says it can't tell until then", async () => {
+  // The alert of a reply typed before dohc ran names its registration, which the phone then has to read.
+  const f = await launch();
+  const signIn = f.signedIn()!;
+  const messages = () => unsentMessages({ ...f, tappedReplies: f.tapped }, signIn);
+  expect(await messages()).toEqual({ unsent: 0, maySend: 0 });
+
+  f.disk.failReads = /push_registrations/;
+  f.tapped.hold(alert("r1", "t1", "Tuesday"));
+  await vi.waitFor(() => expect(f.tapped.state().unread).toEqual(["r1"]));
+  expect(await messages()).toBeNull();
+
+  // Its draft holds the words before they are on disk.
+  f.disk.failCommits = { match: /message_drafts/, lands: false };
+  f.disk.failReads = null;
+  await vi.waitFor(() => expect(f.tapped.state().unsaved?.text).toBe("Tuesday"));
+  expect(await messages()).toEqual({ unsent: 1, maySend: 0 });
+
+  f.disk.failCommits = null;
+  await vi.waitFor(() => expect(f.tapped.words("r1", signIn)).toBe("Tuesday"));
+  expect(await messages()).toEqual({ unsent: 1, maySend: 0 });
 });

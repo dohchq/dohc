@@ -12,6 +12,7 @@ import { useAccountName } from "../src/account/useAccountName";
 import { workspaceName } from "../src/chats/workspaceName";
 import { confirm } from "../src/confirm";
 import { recoveryRows } from "../src/conversation/outboxMessages";
+import { unsentMessages } from "../src/conversation/unsentMessages";
 import { useOutboxState } from "../src/conversation/useOutbox";
 import { countUnsent } from "../src/home/unsentCapture";
 import { pageTimings, timingOwner } from "../src/pages/pageTimings";
@@ -66,6 +67,7 @@ function SettingsScreen() {
     captureQueue,
     sketchDrafts,
     drafts,
+    tappedReplies,
     pageDrafts,
     unsentCaptures,
     workspaces,
@@ -108,19 +110,18 @@ function SettingsScreen() {
     });
   }, [account, signIn]);
   const signOut = useCallback(async () => {
-    const [sketches, unsent, pages] = await Promise.all([
+    const [sketches, messages, pages] = await Promise.all([
       sketchDrafts.count(signIn).catch(() => null),
-      drafts.count(signIn).catch(() => null),
+      unsentMessages({ outbox, drafts, tappedReplies }, signIn),
       pageDrafts.count(signIn).catch(() => null),
     ]);
-    const counts = outbox.signOutCounts();
     const captures = captureQueue.signOutCount();
     // A damaged file goes whole, with what every account left in it.
     const damaged = outbox.state().status === "damaged";
     const message = damaged
       ? chatWords.deleteDamagedBody
       : accountWords.signOutBody(
-          counts && unsent !== null ? { ...counts, unsent: counts.unsent + unsent } : null,
+          messages,
           captures === null ? null : captures + countUnsent(unsentCaptures, signIn),
           sketches,
           pages,
@@ -145,6 +146,7 @@ function SettingsScreen() {
     server,
     signIn,
     sketchDrafts,
+    tappedReplies,
     unsentCaptures,
   ]);
   // kept.db can be found damaged since the person agreed, and it goes whole, so they are told so first.
