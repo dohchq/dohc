@@ -1,5 +1,6 @@
 import { createContext, use } from "react";
 import { z } from "zod";
+import { answered, AppReads, ownWrite, readsDue, readsShown, type AppRead } from "./appReads";
 
 // What each widget last showed this person, kept on this device. It holds short fingerprints and
 // ids, never names, paths or contents. A widget whose content differs from it is due a mark.
@@ -7,6 +8,8 @@ const Entry = z.object({
   shown: z.record(z.string(), z.string()),
   // Someone else's change the person has not seen, that no part here can compare.
   unseen: z.literal(true).optional(),
+  // The answers an app got here.
+  app: AppReads.optional(),
 });
 type Entry = z.infer<typeof Entry>;
 type Widget = Entry & {
@@ -15,7 +18,18 @@ type Widget = Entry & {
   // Moves with each change that is due. 0 while none is.
   beat: number;
   saving: boolean;
+  // The app's writes still out, and the answers that came meanwhile with the writes each waits for.
+  writes: Set<string>;
+  held: { read: AppRead; waits: Set<string> }[];
 };
+
+/** What main saw a widget's app do. A write ends with where it was saved, if it was. */
+export type AppEvent =
+  | ({ kind: "read" } & AppRead)
+  | { kind: "write"; id: string }
+  | { kind: "wrote"; id: string; saved?: { dataset: string; revision: number } };
+
+const APP_SAVE_MS = 250;
 
 const PREFIX = "dohc:seen:";
 let beats = 0;
@@ -60,6 +74,41 @@ export class SeenCanvas {
     this.due(id, widget);
   }
 
+  /**
+   * An app in this widget read or wrote. An answer that came while a write of its own was out says
+   * nothing until that write has ended, since the write may be what changed it.
+   */
+  app(id: string, event: AppEvent): void {
+    const widget = this.widget(id);
+    const reads = (widget.app ??= {});
+    if (event.kind === "write") {
+      widget.writes.add(event.id);
+      return;
+    }
+    if (event.kind === "wrote") {
+      widget.writes.delete(event.id);
+      if (event.saved) ownWrite(reads, event.saved.dataset, event.saved.revision);
+      for (const { waits } of widget.held) waits.delete(event.id);
+    } else widget.held.push({ read: event, waits: new Set(widget.writes) });
+    let due = false;
+    // In the order they came.
+    while (widget.held[0]?.waits.size === 0)
+      due = answered(reads, widget.held.shift()!.read) || due;
+    this.save(id, widget, APP_SAVE_MS);
+    if (due) this.due(id, widget);
+  }
+
+  /** The files of the app this widget runs. Other files ask other questions, so its answers start over. */
+  appFiles(id: string, digest: string): void {
+    const widget = this.widget(id);
+    const known = widget.next.get("files") ?? widget.shown.files;
+    if (known !== undefined && known !== digest) {
+      delete widget.app;
+      widget.held = [];
+    }
+    this.show(id, "files", digest);
+  }
+
   /** The mark for everything now due has been on screen. */
   seen(id: string): void {
     const widget = this.widget(id);
@@ -67,6 +116,7 @@ export class SeenCanvas {
     for (const [part, value] of widget.next) widget.shown[part] = value;
     widget.next.clear();
     delete widget.unseen;
+    if (widget.app) readsShown(widget.app);
     this.write(id, widget);
     this.settle(id, widget);
   }
@@ -92,9 +142,12 @@ export class SeenCanvas {
       widget = {
         shown: { ...kept?.shown },
         ...(kept?.unseen ? { unseen: true as const } : {}),
+        ...(kept?.app ? { app: kept.app } : {}),
         next: new Map(),
-        beat: kept?.unseen ? ++beats : 0,
+        beat: kept?.unseen || (kept?.app && readsDue(kept.app)) ? ++beats : 0,
         saving: false,
+        writes: new Set(),
+        held: [],
       };
       this.widgets.set(id, widget);
     }
@@ -107,7 +160,8 @@ export class SeenCanvas {
   }
 
   private settle(id: string, widget: Widget) {
-    if (widget.next.size > 0 || widget.unseen || !widget.beat) return;
+    if (widget.next.size > 0 || widget.unseen || (widget.app && readsDue(widget.app))) return;
+    if (!widget.beat) return;
     widget.beat = 0;
     this.tell(id);
   }
@@ -116,18 +170,25 @@ export class SeenCanvas {
     for (const listener of this.listeners.get(id) ?? []) listener();
   }
 
-  // Many parts can load together, so they share one write.
-  private save(id: string, widget: Widget) {
+  // Many parts can load together, so they share one write. An app's answers are more to write, and
+  // keep coming, so they wait a little longer. Losing the last of them only repeats a comparison.
+  private save(id: string, widget: Widget, ms = 0) {
     if (widget.saving) return;
     widget.saving = true;
-    queueMicrotask(() => {
+    const write = () => {
       if (widget.saving && this.widgets.get(id) === widget) this.write(id, widget);
-    });
+    };
+    if (ms) setTimeout(write, ms);
+    else queueMicrotask(write);
   }
 
   private write(id: string, widget: Widget) {
     widget.saving = false;
-    const entry: Entry = { shown: widget.shown, ...(widget.unseen ? { unseen: true } : {}) };
+    const entry: Entry = {
+      shown: widget.shown,
+      ...(widget.unseen ? { unseen: true } : {}),
+      ...(widget.app ? { app: widget.app } : {}),
+    };
     try {
       localStorage.setItem(this.prefix + id, JSON.stringify(entry));
     } catch {
@@ -162,6 +223,8 @@ export function keepSeenCanvases(home: string, canvases: ReadonlySet<string>): v
 export interface SeenWidget {
   show(part: string, value: string, own?: boolean): void;
   markUnseen(): void;
+  app(event: AppEvent): void;
+  appFiles(digest: string): void;
 }
 
 /** The widget this component is drawn in. Null outside a canvas. */

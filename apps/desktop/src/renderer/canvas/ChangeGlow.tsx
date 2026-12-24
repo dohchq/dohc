@@ -1,11 +1,21 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { glow } from "../reducedMotion";
-import { SeenWidgetContext, type SeenCanvas } from "./seen";
+import { SeenWidgetContext, type AppEvent, type SeenCanvas } from "./seen";
 
 // How much of the light has to have been on screen for the change to count as shown.
 const SHOWN_MS = 300;
-// How much of the widget has to be in view. A widget that only touches the edge shows nothing.
+// How much of the widget has to be in view, or of the window it has to fill when it is larger than
+// that. A widget that only touches the edge shows nothing.
 const IN_VIEW = 0.05;
+const STEPS = Array.from({ length: 21 }, (_, step) => step / 400);
+
+function fills({ intersectionRatio, intersectionRect, rootBounds }: IntersectionObserverEntry) {
+  const root = rootBounds ? rootBounds.width * rootBounds.height : 0;
+  return (
+    intersectionRatio >= IN_VIEW ||
+    (root > 0 && (intersectionRect.width * intersectionRect.height) / root >= IN_VIEW)
+  );
+}
 
 export function SeenWidgetProvider(props: { seen: SeenCanvas; id: string; children: ReactNode }) {
   const { seen, id } = props;
@@ -13,6 +23,8 @@ export function SeenWidgetProvider(props: { seen: SeenCanvas; id: string; childr
     () => ({
       show: (part: string, value: string, own?: boolean) => seen.show(id, part, value, own),
       markUnseen: () => seen.markUnseen(id),
+      app: (event: AppEvent) => seen.app(id, event),
+      appFiles: (digest: string) => seen.appFiles(id, digest),
     }),
     [seen, id],
   );
@@ -40,8 +52,8 @@ export function ChangeGlow({ seen, id, open }: { seen: SeenCanvas; id: string; o
     wake();
     document.addEventListener("visibilitychange", wake);
     const views = new IntersectionObserver(
-      (entries) => setInView(entries.at(-1)!.intersectionRatio >= IN_VIEW),
-      { threshold: IN_VIEW },
+      (entries) => setInView(fills(entries.at(-1)!)),
+      { threshold: STEPS },
     );
     views.observe(light.current!);
     return () => {
