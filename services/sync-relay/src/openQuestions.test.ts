@@ -493,5 +493,5 @@ it("finds one question's decisions by its message, however many the workspace ho
     .all()
     .map((row) => String(row.detail));
   // Without the message, each phone alert queued would read every decision in its workspace.
-  expect(plan.join("\n")).toContain("(workspace_id=? AND <expr>=? AND relay_seq>?)");
+  expect(plan.join("\n")).toContain("(workspace_id=? AND <expr>=? AND <expr>=? AND relay_seq>?)");
 });

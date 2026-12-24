@@ -451,7 +451,7 @@ it("keeps an older alert that a question doesn't replace, and drops one an ordin
 
 it.each([
   ["with its answers in the same batch", 110, true],
-  ["with its answers after it", 90, false],
+  ["with its answers after it, though it filled every place", 100, false],
 ] as const)(
   "lets a backlog of answered questions hold up no other alert, %s",
   async (_, count, together) => {
@@ -460,10 +460,11 @@ it.each([
     const answers = ids.map((id) => decides(id, "resolved", 3));
     f.append(
       "w-owner",
-      [...ids.flatMap((id) => asks(id)), ...(together ? answers : []), ...asks("open")],
+      [...ids.flatMap((id) => asks(id)), ...(together ? answers : [])],
       "owner-agent",
     );
     if (!together) f.append("w-owner", answers, "owner");
+    f.append("w-owner", asks("open"), "owner-agent");
     f.say("alice", "owner", "mention", "other-thread", "@Kim lunch?");
     const nowMs = Date.now();
     const sender = f.sender({ now: () => nowMs });

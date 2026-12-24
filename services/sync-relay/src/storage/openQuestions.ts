@@ -34,7 +34,8 @@ export function initializeOpenQuestionIndex(db: SqliteDb): void {
     ON sync_relay_log(workspace_id, relay_seq) WHERE op_kind = 'chat.decision.set'`);
   // One question's decisions, for its phone alert.
   db.exec(`CREATE INDEX IF NOT EXISTS idx_sync_relay_log_decision_messages
-    ON sync_relay_log(workspace_id, json_extract(payload_json, '$.messageId'), relay_seq)
+    ON sync_relay_log(workspace_id, json_extract(payload_json, '$.messageId'),
+      json_extract(payload_json, '$.threadId'), relay_seq)
     WHERE op_kind = 'chat.decision.set' AND json_valid(payload_json)`);
 }
 
@@ -91,14 +92,14 @@ export const standsOver = (a: Decision, b: Decision) =>
 
 /**
  * SQL for whether `alert`, a phone's queued alert, is of a question its owner's own agent asked, answered or not. The
- * `+` drops the column's TEXT affinity, which would keep the index from finding the message.
+ * `+` drops a column's TEXT affinity, which would keep the index from finding the question.
  */
 export const alertsOwnQuestion = (alert: string) =>
   `(${alert}.sender_key = 'user:' || ${alert}.account_user_id AND EXISTS (
     SELECT 1 FROM sync_relay_log q INDEXED BY idx_sync_relay_log_decision_messages
     WHERE q.workspace_id = ${alert}.workspace_id AND q.op_kind = 'chat.decision.set' AND json_valid(q.payload_json)
-      AND json_extract(q.payload_json, '$.messageId') = +${alert}.message_id AND q.relay_seq > ${alert}.relay_seq
-      AND json_extract(q.payload_json, '$.threadId') = ${alert}.thread_id))`;
+      AND json_extract(q.payload_json, '$.messageId') = +${alert}.message_id
+      AND json_extract(q.payload_json, '$.threadId') = +${alert}.thread_id AND q.relay_seq > ${alert}.relay_seq))`;
 
 /**
  * Whether the question this message asks is open in every copy, or null when it asks none in its thread. A decision

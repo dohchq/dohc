@@ -195,6 +195,41 @@ const answered = (storage: StorageContext, message: PushMessage | null, userId: 
   isOwnAgentMessage(message, userId) &&
   questionIsOpen(storage, message) === false;
 
+/**
+ * Frees the places of the waiting alerts whose questions these decisions, as the log holds them, have answered. Runs
+ * inside the append transaction, once per question. One being sent is checked again as it goes.
+ */
+export function dropAnsweredPhoneAlerts(
+  storage: StorageContext,
+  workspaceId: string,
+  decisions: readonly string[],
+  nowMs: number,
+): void {
+  if (!storage.options.apnsConfigured || decisions.length === 0) return;
+  const questions = new Map<string, readonly [string, string]>();
+  for (const json of decisions) {
+    let decision: { state?: unknown; threadId?: unknown; messageId?: unknown } | null;
+    try {
+      decision = JSON.parse(json) as typeof decision;
+    } catch {
+      continue;
+    }
+    const { state, threadId, messageId } = decision ?? {};
+    if (state === "resolved" && typeof threadId === "string" && typeof messageId === "string")
+      questions.set(JSON.stringify([threadId, messageId]), [threadId, messageId]);
+  }
+  const waiting = storage.db.prepare(`SELECT delivery_id, relay_seq, account_user_id FROM ${TABLE}
+    WHERE workspace_id = ? AND thread_id = ? AND message_id = ? AND installation_id IS NULL
+      AND state = 'pending' AND relay_seq IS NOT NULL AND (lease_until_ms IS NULL OR lease_until_ms <= ?)`);
+  const drop = storage.db.prepare(`UPDATE ${TABLE} SET state = 'dropped' WHERE delivery_id = ?`);
+  for (const [threadId, messageId] of questions.values())
+    for (const row of waiting.all(workspaceId, threadId, messageId, nowMs)) {
+      const message = readPushMessage(storage, Number(row.relay_seq));
+      if (answered(storage, message, String(row.account_user_id)))
+        drop.run(String(row.delivery_id));
+    }
+}
+
 interface DeliveryRow {
   workspaceId: string;
   threadId: string;
@@ -476,8 +511,9 @@ export function claimPushDelivery(
       WHERE state = 'pending' AND (expires_at_ms <= ? OR attempts >= ?) AND (lease_until_ms IS NULL OR lease_until_ms <= ?)`,
     ).run(nowMs, PUSH_DELIVERY_ATTEMPTS, nowMs);
     const lastAttempt = `coalesce((SELECT max(o.last_attempt_at_ms) FROM ${TABLE} o WHERE o.account_user_id = d.account_user_id), 0)`;
-    const due = db.prepare(
-      `SELECT d.*, ${lastAttempt} AS sort_last FROM ${TABLE} d
+    const row = db
+      .prepare(
+        `SELECT d.*, ${lastAttempt} AS sort_last FROM ${TABLE} d
         WHERE state = 'pending' AND available_at_ms <= ? AND expires_at_ms > ? AND attempts < ?
           AND (lease_until_ms IS NULL OR lease_until_ms <= ?)
           AND NOT EXISTS (SELECT 1 FROM ${TABLE} o WHERE o.account_user_id = d.account_user_id AND o.state = 'pending' AND o.lease_until_ms > ?)
@@ -486,9 +522,8 @@ export function claimPushDelivery(
           AND (installation_id IS NOT NULL OR coalesce((SELECT attempts FROM sync_relay_push_sender_rate s
             WHERE s.account_user_id = d.account_user_id AND s.sender_key = d.sender_key AND s.minute = ?), 0) < ?)
         ORDER BY sort_last, d.created_at_ms, d.rowid LIMIT 1`,
-    );
-    const next = () =>
-      due.get(
+      )
+      .get(
         nowMs,
         nowMs,
         PUSH_DELIVERY_ATTEMPTS,
@@ -500,21 +535,6 @@ export function claimPushDelivery(
         minute,
         PUSH_SENDER_ATTEMPTS_PER_MINUTE,
       );
-    let row = next();
-    // One answered while it waited takes none of its sender's attempts.
-    while (
-      row?.installation_id === null &&
-      answered(
-        storage,
-        readPushMessage(storage, Number(row.relay_seq)),
-        String(row.account_user_id),
-      )
-    ) {
-      db.prepare(`UPDATE ${TABLE} SET state = 'dropped' WHERE delivery_id = ?`).run(
-        String(row.delivery_id),
-      );
-      row = next();
-    }
     if (!row) return null;
     const userId = String(row.account_user_id);
     db.prepare(
