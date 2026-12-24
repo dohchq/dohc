@@ -2487,7 +2487,7 @@ async function dispatchPrivateCopy(
     case "privateCopyCreate":
       return copies.create({ name: request.args.name, empty: request.args.empty }, caller);
     case "privateCopyList":
-      return copies.list();
+      return copies.list(caller);
     case "privateCopyUpdate":
       return copies.update({ name: request.args.name }, caller);
     case "privateCopyReview":

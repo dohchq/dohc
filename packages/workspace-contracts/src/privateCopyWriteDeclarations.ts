@@ -83,8 +83,9 @@ export const PRIVATE_COPY_WRITE_DECLARATIONS = {
     },
     cli: {
       command: ["copy", "list"],
-      summary: "List the private copies on this computer.",
+      summary: "List this workspace's private copies.",
       operands: "",
+      notes: ["Outside every workspace, it lists all the copies on this computer."],
       example: [],
     },
     mcp: {
@@ -92,7 +93,7 @@ export const PRIVATE_COPY_WRITE_DECLARATIONS = {
       tool: "dohc_list_private_copies",
       hints: "read",
       description:
-        "List the private copies on this computer, with each one's workspace, folder and state. mergeStopped means a merge wrote only some of its files. Owner workspace only.",
+        "List this workspace's private copies, with each one's folder and state. mergeStopped means a merge wrote only some of its files. Owner workspace only.",
     },
   },
   privateCopyUpdate: {
@@ -243,6 +244,7 @@ export const PRIVATE_COPY_WRITE_DECLARATIONS = {
       flags: [{ name: "--discard", text: "Finish it even if the workspace lacks some changes." }],
       notes: [
         "It refuses while the copy has files the workspace doesn't have, even ones a merge leaves behind, or its own Git repository, and lists them. Records changed in the copy don't count, as they never merge.",
+        "It doesn't look inside node_modules folders.",
         "Run it from the workspace's folder. The files stay in the trash until you empty it.",
       ],
       example: [sample],
@@ -253,7 +255,7 @@ export const PRIVATE_COPY_WRITE_DECLARATIONS = {
       input: PrivateCopyFinishInput.required({ name: true }),
       hints: "change",
       description:
-        "Move the folder of the private copy called name to the trash. It refuses while the copy has files the workspace doesn't have, or its own Git repository, and lists them. Records changed in the copy don't count, as they never merge. Set discard only when the person said to drop that work. Owner workspace only.",
+        "Move the folder of the private copy called name to the trash. It refuses while the copy has files the workspace doesn't have, or its own Git repository, and lists them. It doesn't look inside node_modules folders. Records changed in the copy don't count, as they never merge. Set discard only when the person said to drop that work. Owner workspace only.",
     },
   },
 } as const satisfies WriteFamily;

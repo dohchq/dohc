@@ -261,22 +261,35 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
     return !!outer && !!inner && isInsideOrUnknown(outer, inner);
   };
 
-  // The copy a command means: the one it ran in, or one by name. In a workspace
-  // that is one of its own copies, never another workspace's of the same name.
+  // The workspace a command speaks for. It reaches only that one's copies. The
+  // folder may hold a workspace dohc no longer lists, or a copy someone moved:
+  // both keep their id. Null outside every workspace.
+  async function speaksFor(caller: CopyCaller): Promise<string | null> {
+    const listed = (await around(caller.cwd))?.workspaceId ?? caller.workspaceId;
+    if (listed !== null) return listed;
+    const folder = await realpath(caller.cwd).catch(() => null);
+    // A client's settings can still name a folder someone moved since. dohc
+    // can't tell which workspace that was.
+    if (folder === null || !(await stat(folder)).isDirectory())
+      throw refuse(
+        "not-found",
+        `${caller.cwd} isn't a folder anymore. Run this in the workspace's folder or in the copy's.`,
+      );
+    for (let at = folder; ; at = dirname(at)) {
+      const id = await workspaceIdIn(at);
+      if (id !== null) return (await rows()).find((row) => row.id === id)?.workspaceId ?? id;
+      if (dirname(at) === at) return null;
+    }
+  }
+
+  // The copy a command means: the one it ran in, or one by name.
   async function find(name: string | undefined, caller: CopyCaller): Promise<Row> {
-    const here = await around(caller.cwd);
     if (name === undefined) {
+      const here = await around(caller.cwd);
       if (here) return here;
       throw refuse("not-found", "Name a copy, or run this in a copy's folder.");
     }
-    const from = here?.workspaceId ?? caller.workspaceId;
-    // A client's settings can still name a folder someone moved since. dohc
-    // can't tell which workspace that was.
-    if (from === null && !(await stat(caller.cwd).catch(() => null)))
-      throw refuse(
-        "not-found",
-        `${caller.cwd} isn't there anymore. Run this in the workspace's folder or in the copy's.`,
-      );
+    const from = await speaksFor(caller);
     const found = (await rows()).filter(
       (row) =>
         row.name.toLowerCase() === name.toLowerCase() &&
@@ -302,8 +315,7 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
       );
   }
 
-  // Everything but the list runs one at a time per copy, and turns the refusals
-  // above into answers.
+  // Turns the refusals above into answers.
   async function answering<T>(work: () => Promise<T>): Promise<T | PrivateCopyRefusal> {
     try {
       return await work();
@@ -314,6 +326,7 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
       throw error;
     }
   }
+  // Everything but the list runs one at a time per copy.
   const alone = <T>(id: string, work: (row: Row) => Promise<T>): Promise<T> =>
     runInKeyedLane(lanes, id, async () => {
       const row = (await rows()).find((current) => current.id === id);
@@ -504,23 +517,26 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
         });
       }),
 
-    async list(): Promise<PrivateCopyListResult> {
-      const copies = await Promise.all(
-        (await rows()).map(async (row) => ({
-          name: row.name,
-          workspace: workspaceOf(row),
-          folder: row.rootPath,
-          createdAtMs: row.createdAtMs,
-          state: !(await stat(row.rootPath).catch(() => null))
-            ? ("missing" as const)
-            : row.baseVersionId === null
-              ? ("incomplete" as const)
-              : ("ready" as const),
-          mergeStopped: row.merging === true,
-        })),
-      );
-      return { ok: true, copies };
-    },
+    list: (caller: CopyCaller): Promise<PrivateCopyListResult> =>
+      answering(async () => {
+        const from = await speaksFor(caller);
+        const mine = (await rows()).filter((row) => from === null || row.workspaceId === from);
+        const copies = await Promise.all(
+          mine.map(async (row) => ({
+            name: row.name,
+            workspace: workspaceOf(row),
+            folder: row.rootPath,
+            createdAtMs: row.createdAtMs,
+            state: !(await stat(row.rootPath).catch(() => null))
+              ? ("missing" as const)
+              : row.baseVersionId === null
+                ? ("incomplete" as const)
+                : ("ready" as const),
+            mergeStopped: row.merging === true,
+          })),
+        );
+        return { ok: true as const, copies };
+      }),
 
     update: (input: PrivateCopyInput, caller: CopyCaller): Promise<PrivateCopyUpdateResult> =>
       inCopy(input, caller, (row) =>
@@ -637,7 +653,7 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
           notMerged: notMerged.length,
         });
         if (!approved)
-          return refuse("declined", "The merge wasn't approved, so nothing changed.").answer;
+          return refuse("declined", "The merge wasn't approved, so nothing was merged.").answer;
       } finally {
         asking.delete(row.id);
       }

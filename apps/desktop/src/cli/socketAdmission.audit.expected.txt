@@ -5968,10 +5968,10 @@ agent you run, wrong secret, Room agent run here: {"ok":false,"error":"dohc can'
 agent you run, no secret, proven Room agent run: {"ok":false,"error":"dohc can't confirm this is an agent you run. Reconnect this agent in Settings › Agents."} | counted refused | reached nothing
 agent you run, also sends a Room agent run's secret: {"ok":false,"error":"dohc: A Room's agent or an automation can't use owner-only commands. Run it yourself or ask an agent you run."} | counted refused | reached nothing
 ## privateCopyList #1 {}
-owner, from a subfolder: {"ok":false,"error":"dohc: reached:options.privateCopies.list"} | counted error | reached options.privateCopies.list()
+owner, from a subfolder: {"ok":false,"error":"dohc: reached:options.privateCopies.list"} | counted error | reached options.privateCopies.list({"cwd":"<scratch>/workspace/notes","workspaceId":"ws-1"})
 received share: {"ok":false,"error":"dohc: This command isn't available in a folder others share with you. Run it from your own workspace's folder."} | counted refused | reached nothing
-received share, workspace named by id: {"ok":false,"error":"dohc: reached:options.privateCopies.list"} | counted error | reached options.privateCopies.list()
-outside any workspace: {"ok":false,"error":"dohc: reached:options.privateCopies.list"} | counted error | reached options.privateCopies.list()
+received share, workspace named by id: {"ok":false,"error":"dohc: reached:options.privateCopies.list"} | counted error | reached options.privateCopies.list({"cwd":"<scratch>/workspace","workspaceId":"ws-1"})
+outside any workspace: {"ok":false,"error":"dohc: reached:options.privateCopies.list"} | counted error | reached options.privateCopies.list({"cwd":"<scratch>/outside","workspaceId":null})
 read-only view: {"ok":true,"result":{"ok":false,"code":"workspace","reason":"Someone shared this workspace with you. Run this from your own workspace's folder."}} | counted error | reached nothing
 received canvas: {"ok":true,"result":{"ok":false,"code":"workspace","reason":"Someone shared this workspace with you. Run this from your own workspace's folder."}} | counted error | reached nothing
 received canvas, no optional ports: {"ok":true,"result":{"ok":false,"code":"workspace","reason":"Someone shared this workspace with you. Run this from your own workspace's folder."}} | counted error | reached nothing
@@ -5987,27 +5987,27 @@ joined workspace: {"ok":true,"result":{"ok":false,"code":"workspace","reason":"S
 read-only view, no optional ports: {"ok":true,"result":{"ok":false,"code":"workspace","reason":"Someone shared this workspace with you. Run this from your own workspace's folder."}} | counted error | reached nothing
 read-only view, proven agent run: {"ok":false,"error":"dohc: A Room's agent or an automation can't use owner-only commands. Run it yourself or ask an agent you run."} | counted refused | reached nothing
 read-only view, agent run elsewhere: {"ok":false,"error":"dohc: While a Room run or an automation is working on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
-no optional ports: {"ok":false,"error":"dohc: reached:options.privateCopies.list"} | counted error | reached options.privateCopies.list()
+no optional ports: {"ok":false,"error":"dohc: reached:options.privateCopies.list"} | counted error | reached options.privateCopies.list({"cwd":"<scratch>/workspace/notes","workspaceId":"ws-1"})
 unknown agent you run: {"ok":false,"error":"dohc can't confirm this is an agent you run. Reconnect this agent in Settings › Agents."} | counted refused | reached nothing
-path outside the workspace: {"ok":false,"error":"dohc: reached:options.privateCopies.list"} | counted error | reached options.privateCopies.list()
-path with a colon: {"ok":false,"error":"dohc: reached:options.privateCopies.list"} | counted error | reached options.privateCopies.list()
+path outside the workspace: {"ok":false,"error":"dohc: reached:options.privateCopies.list"} | counted error | reached options.privateCopies.list({"cwd":"<scratch>/workspace/notes","workspaceId":"ws-1"})
+path with a colon: {"ok":false,"error":"dohc: reached:options.privateCopies.list"} | counted error | reached options.privateCopies.list({"cwd":"<scratch>/workspace/notes","workspaceId":"ws-1"})
 agent run in another workspace: {"ok":false,"error":"dohc: While a Room run or an automation is working on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
 agent run here, caller not proven: {"ok":false,"error":"dohc: While a Room run or an automation is working on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
 proven agent run: {"ok":false,"error":"dohc: A Room's agent or an automation can't use owner-only commands. Run it yourself or ask an agent you run."} | counted refused | reached nothing
 proven agent run, path outside the workspace: {"ok":false,"error":"dohc: A Room's agent or an automation can't use owner-only commands. Run it yourself or ask an agent you run."} | counted refused | reached nothing
-a person: {"ok":false,"error":"dohc: reached:options.privateCopies.list"} | counted error | reached options.privateCopies.list()
+a person: {"ok":false,"error":"dohc: reached:options.privateCopies.list"} | counted error | reached options.privateCopies.list({"cwd":"<scratch>/workspace/notes","workspaceId":"ws-1"})
 a person, agent run here: {"ok":false,"error":"dohc: While a Room run or an automation is working on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
-agent you run: {"ok":false,"error":"dohc: reached:options.privateCopies.list"} | counted error | reached options.privateCopies.list()
-agent you run, agent run here: {"ok":false,"error":"dohc: reached:options.privateCopies.list"} | counted error | reached options.privateCopies.list()
+agent you run: {"ok":false,"error":"dohc: reached:options.privateCopies.list"} | counted error | reached options.privateCopies.list({"cwd":"<scratch>/workspace/notes","workspaceId":"ws-1"})
+agent you run, agent run here: {"ok":false,"error":"dohc: reached:options.privateCopies.list"} | counted error | reached options.privateCopies.list({"cwd":"<scratch>/workspace/notes","workspaceId":"ws-1"})
 proven Room agent run: {"ok":false,"error":"dohc: A Room's agent or an automation can't use owner-only commands. Run it yourself or ask an agent you run."} | counted refused | reached nothing
 Room agent run here, caller not proven: {"ok":false,"error":"dohc: While a Room run or an automation is working on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
 Room agent run elsewhere, caller proven: {"ok":false,"error":"dohc: A Room's agent or an automation can't use owner-only commands. Run it yourself or ask an agent you run."} | counted refused | reached nothing
 a person, Room agent run here: {"ok":false,"error":"dohc: While a Room run or an automation is working on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
-agent you run, Room agent run here: {"ok":false,"error":"dohc: reached:options.privateCopies.list"} | counted error | reached options.privateCopies.list()
+agent you run, Room agent run here: {"ok":false,"error":"dohc: reached:options.privateCopies.list"} | counted error | reached options.privateCopies.list({"cwd":"<scratch>/workspace/notes","workspaceId":"ws-1"})
 agent run ended, caller sends its secret: {"ok":false,"error":"dohc: This agent run ended. Start a new run to try again."} | counted refused | reached nothing
 a person, automation run elsewhere: {"ok":false,"error":"dohc: While a Room run or an automation is working on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
 a person, Room agent run elsewhere: {"ok":false,"error":"dohc: While a Room run or an automation is working on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
-agent you run, Room agent run elsewhere: {"ok":false,"error":"dohc: reached:options.privateCopies.list"} | counted error | reached options.privateCopies.list()
+agent you run, Room agent run elsewhere: {"ok":false,"error":"dohc: reached:options.privateCopies.list"} | counted error | reached options.privateCopies.list({"cwd":"<scratch>/workspace/notes","workspaceId":"ws-1"})
 Room agent run elsewhere, caller sends no run secret: {"ok":false,"error":"dohc: While a Room run or an automation is working on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
 agent you run, no secret: {"ok":false,"error":"dohc can't confirm this is an agent you run. Reconnect this agent in Settings › Agents."} | counted refused | reached nothing
 agent you run, wrong secret: {"ok":false,"error":"dohc can't confirm this is an agent you run. Reconnect this agent in Settings › Agents."} | counted refused | reached nothing

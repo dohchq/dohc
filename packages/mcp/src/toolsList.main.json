@@ -4114,7 +4114,7 @@
       "owner"
     ],
     "name": "dohc_finish_private_copy",
-    "description": "Move the folder of the private copy called name to the trash. It refuses while the copy has files the workspace doesn't have, or its own Git repository, and lists them. Records changed in the copy don't count, as they never merge. Set discard only when the person said to drop that work. Owner workspace only.",
+    "description": "Move the folder of the private copy called name to the trash. It refuses while the copy has files the workspace doesn't have, or its own Git repository, and lists them. It doesn't look inside node_modules folders. Records changed in the copy don't count, as they never merge. Set discard only when the person said to drop that work. Owner workspace only.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -5148,7 +5148,7 @@
       "owner"
     ],
     "name": "dohc_list_private_copies",
-    "description": "List the private copies on this computer, with each one's workspace, folder and state. mergeStopped means a merge wrote only some of its files. Owner workspace only.",
+    "description": "List this workspace's private copies, with each one's folder and state. mergeStopped means a merge wrote only some of its files. Owner workspace only.",
     "inputSchema": {
       "type": "object",
       "properties": {},

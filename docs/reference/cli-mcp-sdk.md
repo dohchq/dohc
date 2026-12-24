@@ -1128,7 +1128,7 @@ Returns `{ ok: true, name, workspace, folder, files, leftOut, leftOutTotal, reco
 
 ### `dohc_list_private_copies`
 
-List the private copies on this computer, with each one's workspace, folder and state. mergeStopped means a merge wrote only some of its files. Owner workspace only.
+List this workspace's private copies, with each one's folder and state. mergeStopped means a merge wrote only some of its files. Owner workspace only.
 
 Private copies are the workspace owner's, so a shared view does not offer this tool.
 
@@ -1180,7 +1180,7 @@ Returns `{ ok: true, name, workspace, changes: { path, change, from?, edited?: t
 
 ### `dohc_finish_private_copy`
 
-Move the folder of the private copy called name to the trash. It refuses while the copy has files the workspace doesn't have, or its own Git repository, and lists them. Records changed in the copy don't count, as they never merge. Set discard only when the person said to drop that work. Owner workspace only.
+Move the folder of the private copy called name to the trash. It refuses while the copy has files the workspace doesn't have, or its own Git repository, and lists them. It doesn't look inside node_modules folders. Records changed in the copy don't count, as they never merge. Set discard only when the person said to drop that work. Owner workspace only.
 
 Private copies are the workspace owner's, so a shared view does not offer this tool.
 
@@ -1847,7 +1847,9 @@ With `--json`, prints `{ schemaVersion, ok: true, name, workspace, folder, files
 dohc copy list [options]
 ```
 
-List the private copies on this computer.
+List this workspace's private copies.
+
+Outside every workspace, it lists all the copies on this computer.
 
 With `--json`, prints `{ schemaVersion, ok: true, copies: { name, workspace, folder, createdAtMs, state, mergeStopped }[] }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
 
@@ -1910,7 +1912,7 @@ dohc copy finish [name] [options]
 
 Move a copy's folder to the trash.
 
-It refuses while the copy has files the workspace doesn't have, even ones a merge leaves behind, or its own Git repository, and lists them. Records changed in the copy don't count, as they never merge. Run it from the workspace's folder. The files stay in the trash until you empty it.
+It refuses while the copy has files the workspace doesn't have, even ones a merge leaves behind, or its own Git repository, and lists them. Records changed in the copy don't count, as they never merge. It doesn't look inside node_modules folders. Run it from the workspace's folder. The files stay in the trash until you empty it.
 
 - `--discard`: Finish it even if the workspace lacks some changes.
 

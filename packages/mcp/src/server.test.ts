@@ -210,6 +210,10 @@ describe("share-level tool profiles", () => {
     }
   });
 
+  it("reads a relative --workspace from its own folder, not the desktop's", () => {
+    expect(parseArgs(["--workspace", "."]).root).toBe(process.cwd());
+  });
+
   it("offers only the tools named with --tool", async () => {
     const ctx = parseArgs(["--workspace", "/w", "--home", "/h", "--tool", "dohc_reply_to_chat"]);
     expect(ctx.tools).toEqual(new Set(["dohc_reply_to_chat"]));

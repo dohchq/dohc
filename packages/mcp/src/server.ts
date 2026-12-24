@@ -9,6 +9,7 @@
 import { McpServer, type ToolCallback } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { resolve } from "node:path";
 import { Readable } from "node:stream";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
@@ -186,7 +187,7 @@ export function parseArgs(argv: string[]): ToolContext {
   let privateAsk: string | undefined;
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i]!;
-    if (flag === "--workspace") root = pathArg(argv[++i], "--workspace");
+    if (flag === "--workspace") root = resolve(pathArg(argv[++i], "--workspace"));
     else if (flag === "--private-ask") {
       privateAsk = pathArg(argv[++i], flag);
       if (!/^ask-[a-f0-9]{64}$/u.test(process.env.DOHC_RUN_SECRET ?? ""))
