@@ -1069,6 +1069,55 @@ fn a_page_counts_a_mark_on_either_message_under_a_used_id() {
     assert_eq!(unread(&mut engine).0, 1);
 }
 
+/// Both records under an id came after the mark. The first is newer than it,
+/// and this copy stores the other, which is behind it.
+#[test]
+fn a_page_keeps_a_message_late_when_either_record_under_its_id_is() {
+    let (_scratch, mut engine) = unread_thread();
+    pull(
+        &mut engine,
+        vec![
+            (2_000, post("ana-phone", 0, "newer", 2_000)),
+            (3_000, read("my-laptop", 0, (2_000, "newer"), &[])),
+            (4_000, post("cy-laptop", 0, "late", 3_000)),
+            (1_000, post("bob-laptop", 0, "late", 1_000)),
+        ],
+    );
+    assert_eq!(
+        account_thread_mark(&engine, THREAD),
+        Some((2_000, "newer".to_owned()))
+    );
+    assert_eq!(unread(&mut engine).0, 1);
+}
+
+/// A late message is here before the page, which repeats it at other times and
+/// stops after one of those applied. The page's mark doesn't name it.
+#[test]
+fn a_page_that_stopped_after_repeating_a_late_message_leaves_it_unread() {
+    for repeats in [vec![2_500, 1_500], vec![1_000]] {
+        let (_scratch, mut engine) = read_through_newer();
+        apply(&mut engine, [post("ana-laptop", 0, "late", 1_000)]);
+        assert_eq!(unread(&mut engine).0, 1);
+        let page = || {
+            let mut page: Vec<_> = (0..)
+                .zip(&repeats)
+                .map(|(n, &at_ms)| (at_ms, post(&format!("bob-{n}"), 0, "late", at_ms)))
+                .collect();
+            page.push((3_000, post("ana-phone", 1, "newest", 3_000)));
+            page.push((4_000, read("my-phone", 0, (3_000, "newest"), &[])));
+            page
+        };
+        let stop = CrashAt {
+            point: FaultPoint::SyncBeforeApplyCommit,
+            nth: 1,
+            seen: AtomicUsize::new(0),
+        };
+        assert!(pull_with(&mut engine, page(), &stop).is_err());
+        pull(&mut engine, page());
+        assert_eq!(unread(&mut engine).0, 1, "{repeats:?}");
+    }
+}
+
 /// dohc stops after a repeated message applied and before the first one did.
 /// The message still came before the mark that read it.
 #[test]
