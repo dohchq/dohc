@@ -47,6 +47,7 @@ it("answers the message it refused, whatever its shape, and never ends on one it
     `{"id":01,"method":"${text}"}`,
     JSON.stringify({ jsonrpc: "2.0", method: "notifications/progress", params: { text } }),
     `{"id":01,"method":"${"x".repeat(MAX_UPLOAD_LINE)}"}`,
+    JSON.stringify({ method: "notifications/progress", params: "x".repeat(MAX_UPLOAD_LINE) }),
     list(3),
   ]);
   expect(passed).toEqual([3]);

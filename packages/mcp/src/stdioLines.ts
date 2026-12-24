@@ -35,7 +35,7 @@ function parse(line: Buffer): unknown {
   }
 }
 
-const withId = z.object({ id: z.union([z.string(), z.number()]) });
+const withId = z.object({ id: z.union([z.string(), z.number().int()]) });
 const notification = z.object({ method: z.string(), id: z.never().optional() });
 
 /**
@@ -86,7 +86,8 @@ export async function* messageLines(
           }) + "\n",
         );
       if (!line) {
-        refuse(id, MAX_UPLOAD_LINE);
+        // Without an id it may be a notification, which takes no reply.
+        if (id !== undefined) refuse(id, MAX_UPLOAD_LINE);
         continue;
       }
       if (length > STDIO_DEFAULT_MAX_BUFFER_SIZE) {
