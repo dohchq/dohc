@@ -1095,8 +1095,15 @@ fn a_page_keeps_a_message_late_when_either_record_under_its_id_is() {
 #[test]
 fn a_page_that_stopped_after_repeating_a_late_message_leaves_it_unread() {
     for repeats in [vec![2_500, 1_500], vec![1_000]] {
-        let (_scratch, mut engine) = read_through_newer();
-        apply(&mut engine, [post("ana-laptop", 0, "late", 1_000)]);
+        let (_scratch, mut engine) = unread_thread();
+        apply(
+            &mut engine,
+            [
+                post("ana-phone", 0, "newer", 2_000),
+                read("my-laptop", 0, (2_000, "newer"), &[]),
+                post("ana-laptop", 0, "late", 1_000),
+            ],
+        );
         assert_eq!(unread(&mut engine).0, 1);
         let page = || {
             let mut page: Vec<_> = (0..)
