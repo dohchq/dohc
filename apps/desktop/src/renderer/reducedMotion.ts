@@ -46,6 +46,14 @@ export function glow(el: Element) {
   });
 }
 
+/** An edge that lights as `frames` say. With reduced motion it is lit evenly, for `stillMs`. */
+export function flash(el: Element, frames: Keyframe[], ms: number, stillMs: number) {
+  if (typeof el.animate !== "function") return null;
+  return prefersReducedMotion()
+    ? el.animate([{ opacity: 1 }, { opacity: 1 }], { duration: stillMs })
+    : el.animate(frames, { duration: ms });
+}
+
 // GTK updates Electron's native preference without notifying existing media
 // queries. Read that preference only on visible Linux windows.
 export function initReducedMotion(): () => void {

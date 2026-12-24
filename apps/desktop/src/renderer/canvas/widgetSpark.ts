@@ -1,14 +1,14 @@
 import { useEffect, useRef, type RefObject } from "react";
 import { bridge } from "../bridge";
-import { prefersReducedMotion } from "../reducedMotion";
+import { animate, flash, prefersReducedMotion } from "../reducedMotion";
 import type { Placement } from "./types";
 import type { SeenCanvas } from "./seen";
 import { createSparks } from "./sparks";
 import "./widgetSpark.css";
 
 const LEAVE_MS = 200;
-const TRAVEL_MS = 300;
-const ARRIVE_MS = 180;
+const TRAVEL_MS = 400;
+const ALL_MS = 480;
 /** Without motion, both edges are lit this long instead. */
 const STILL_MS = 500;
 /** The spark's own length, in screen pixels. */
@@ -48,7 +48,6 @@ export function drawSpark(plane: HTMLElement, from: string, to: string): void {
   if (!source || !target || !stage || document.hidden) return;
   if (plane.querySelector(":scope > [data-cv-expanded]")) return;
   if (!inView(source, stage) || !inView(target, stage)) return;
-  if (typeof plane.animate !== "function") return;
 
   const origin = plane.getBoundingClientRect();
   const scale = origin.width / plane.offsetWidth || 1;
@@ -62,25 +61,28 @@ export function drawSpark(plane: HTMLElement, from: string, to: string): void {
     };
   };
   const [a, b] = [boxOf(source), boxOf(target)];
-  const add = (className: string, box: Box, frames: Keyframe[], timing: EffectTiming) => {
+  const add = (className: string, box: Box, play: (light: HTMLElement) => Animation | null) => {
     const light = document.createElement("div");
     light.className = className;
     light.ariaHidden = "true";
     light.style.cssText = `left:${box.x}px;top:${box.y}px;width:${box.width}px;height:${box.height}px;--cv-spark-scale:${1 / scale}`;
     plane.append(light);
-    const animation = light.animate(frames, timing);
-    animation.onfinish = animation.oncancel = () => light.remove();
+    const animation = play(light);
+    if (animation) animation.onfinish = animation.oncancel = () => light.remove();
+    else light.remove();
   };
-  if (prefersReducedMotion()) {
-    for (const box of [a, b])
-      add("cv-spark-edge", box, [{ opacity: 1 }, { opacity: 1 }], { duration: STILL_MS });
-    return;
-  }
-  add("cv-spark-edge", a, [{ opacity: 1 }, { opacity: 0 }], { duration: LEAVE_MS });
-  add("cv-spark-edge", b, [{ opacity: 0 }, { opacity: 1, offset: 0.3 }, { opacity: 0 }], {
-    delay: TRAVEL_MS,
-    duration: ARRIVE_MS,
-  });
+  add("cv-spark-edge", a, (light) =>
+    flash(light, [{ opacity: 1 }, { opacity: 0 }], LEAVE_MS, STILL_MS),
+  );
+  // Dark until the spark gets there.
+  const arrive = [
+    { opacity: 0 },
+    { opacity: 0, offset: 0.4 },
+    { opacity: 1, offset: 0.6 },
+    { opacity: 0 },
+  ];
+  add("cv-spark-edge", b, (light) => flash(light, arrive, ALL_MS, STILL_MS));
+  if (prefersReducedMotion()) return;
   const [x1, x2] = nearest(a.x, a.width, b.x, b.width);
   const [y1, y2] = nearest(a.y, a.height, b.y, b.height);
   const distance = Math.hypot(x2 - x1, y2 - y1);
@@ -94,11 +96,16 @@ export function drawSpark(plane: HTMLElement, from: string, to: string): void {
   add(
     "cv-spark",
     { x: x1 - dx - length / 2, y: y1 - dy - thick / 2, width: length, height: thick },
-    [
-      { transform: turn },
-      { transform: `translate(${x2 - x1 + 2 * dx}px, ${y2 - y1 + 2 * dy}px) ${turn}` },
-    ],
-    { duration: TRAVEL_MS, easing: "ease-in-out" },
+    (light) =>
+      animate(
+        light,
+        [
+          { transform: turn },
+          { transform: `translate(${x2 - x1 + 2 * dx}px, ${y2 - y1 + 2 * dy}px) ${turn}` },
+        ],
+        "move",
+        { duration: TRAVEL_MS },
+      ),
   );
 }
 
