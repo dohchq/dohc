@@ -403,6 +403,9 @@ interface LiveRun {
   timeoutMinutes: number;
   timeout: ReturnType<typeof setTimeout>;
   presenceHeartbeat: ReturnType<typeof setInterval> | null;
+  // Whether heartbeats still report the run as going, and what calls off the
+  // last report.
+  reported: boolean;
   cancelReport: (() => void) | null;
   killEscalation: ReturnType<typeof setTimeout> | null;
   releaseWorkspace: (() => Promise<void>) | null;
@@ -725,9 +728,14 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
 
   // From here the run isn't going, whatever is left to save. A report still on
   // its way would hold it as running for one more lease.
+  function endReports(live: LiveRun): void {
+    live.reported = false;
+    live.cancelReport?.();
+  }
+
   function finalize(live: LiveRun): void {
     live.finalized = true;
-    live.cancelReport?.();
+    endReports(live);
   }
 
   function finishPresence(live: LiveRun): void {
@@ -1552,6 +1560,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
         timeoutMinutes: agent.timeoutMinutes,
         timeout,
         presenceHeartbeat: null,
+        reported: true,
         cancelReport: null,
         killEscalation: null,
         releaseWorkspace,
@@ -1571,6 +1580,8 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
           memoryEnds.add(ended);
         });
       child.onExit((code, signal) => {
+        // At once: finishing it can wait behind the workspace's other work.
+        endReports(live);
         endProcessGroup(child);
         void enqueue(workspace.workspaceId, async () => {
           if (await finishLiveRun(live, code, signal)) {
@@ -1579,6 +1590,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
         });
       });
       child.onError((error) => {
+        endReports(live);
         reportError(error);
         void enqueue(workspace.workspaceId, async () => {
           if (await finishLiveRun(live, 1, null)) {
@@ -1589,7 +1601,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
       notifyRunUpdated(workspace);
       const publishWorking = () => {
         // From here its Notice says how it went. Its end can still take a while to save.
-        if (!live.finalized) {
+        if (live.reported) {
           try {
             live.cancelReport =
               options.reportRun?.({

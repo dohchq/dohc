@@ -2554,6 +2554,28 @@ describe("chatDispatchService", () => {
     await vi.waitFor(async () => expect(await owedRuns(fixture)).toEqual([]), { interval: 0 });
   });
 
+  it("stops reporting a run as its process exits, while its end waits behind other work", async () => {
+    const fixture = await createFixture();
+    await createAgentThread(fixture, { body: "Plan the trip.", authorUserId: "user_local" });
+    await activate(fixture);
+    vi.useFakeTimers();
+    let release!: () => void;
+    const write = fixture.service.betweenScans(
+      WORKSPACE_ID,
+      () => new Promise<void>((resolve) => (release = resolve)),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    const reports = fixture.runReports.length;
+    fixture.spawnCalls[0]!.process.emitExit(0);
+    expect(fixture.cancelledReports).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(fixture.runReports).toHaveLength(reports);
+    expect(fixture.notices).toEqual([]);
+    release();
+    await write;
+    await vi.waitFor(() => expect(fixture.notices).toHaveLength(1), { interval: 0 });
+  });
+
   it("says a run finished only for a reply in the thread it was asked in", async () => {
     // Reporting that fails never holds a run back.
     const fixture = await createFixture({ reportRunFails: true });
