@@ -50,13 +50,13 @@ internal object SharedText {
     for (share in waiting) if (share.session == null) share.session = next
     session = next
     return waiting.map {
-      mapOf("id" to it.id, "text" to it.text, "title" to it.title, "unclaimed" to (it.session == 0))
+      mapOf("id" to it.id.toString(), "text" to it.text, "title" to it.title, "unclaimed" to (it.session == 0))
     }
   }
 
   @Synchronized
-  fun remove(id: Int) {
-    waiting.removeAll { it.id == id }
+  fun remove(id: String) {
+    waiting.removeAll { it.id.toString() == id }
   }
 
   fun listen(next: () -> Unit) {
@@ -87,7 +87,7 @@ class SharedTextModule : Module() {
     Name("SharedText")
     Events("onShared")
     Function("follow") { session: Int -> SharedText.follow(session) }
-    Function("remove") { id: Int -> SharedText.remove(id) }
+    Function("remove") { id: String -> SharedText.remove(id) }
     OnStartObserving("onShared") { SharedText.listen(heard) }
     OnStopObserving("onShared") { SharedText.leave(heard) }
     // A module goes without its observers being told, and its events then throw.

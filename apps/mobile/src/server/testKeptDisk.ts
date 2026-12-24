@@ -45,6 +45,8 @@ export interface FileDisk<S> {
   locked: boolean;
   /** Every write statement finds a damaged page, as SQLite reports one. */
   damaged: boolean;
+  /** The next TRUNCATE checkpoint finds a damaged page. */
+  checkpointDamage: boolean;
   /** Fails this many TRUNCATE checkpoints, as a failed flush does. */
   failCheckpoints: number;
   /** Settings this disk's SQLite lacks: setting one does nothing, and reading it back gives no row. */
@@ -57,7 +59,7 @@ export interface FileDisk<S> {
   /** Runs SQL on its own connection, as an earlier build left the file. */
   sql(source: string, ...params: SqlValue[]): Row[];
   /** One run of the app's store over this file. */
-  launch(): S;
+  launch(onDamaged?: () => void): S;
 }
 
 export interface KeptDisk extends FileDisk<KeptStore> {
@@ -89,7 +91,11 @@ export function keptDisk(): KeptDisk {
   });
 }
 
-function fileDisk<S>(path: string, schema: string, create: (file: StoreFile) => S): FileDisk<S> {
+function fileDisk<S>(
+  path: string,
+  schema: string,
+  create: (file: StoreFile, onDamaged?: () => void) => S,
+): FileDisk<S> {
   const open = new Set<DatabaseSync>();
   let run = 0;
   let held: { readonly promise: Promise<void>; readonly release: () => void } | null = null;
@@ -149,6 +155,10 @@ function fileDisk<S>(path: string, schema: string, create: (file: StoreFile) => 
         call(() => {
           // SQLite answers a setting its build lacks with no row.
           if (disk.ignored.has(/^PRAGMA (\w+)$/.exec(source)?.[1] ?? "")) return [];
+          if (/wal_checkpoint/.test(source) && disk.checkpointDamage) {
+            disk.checkpointDamage = false;
+            throw new Error("database disk image is malformed");
+          }
           if (/wal_checkpoint/.test(source) && disk.failCheckpoints > 0) {
             disk.failCheckpoints -= 1;
             throw ioError();
@@ -171,6 +181,7 @@ function fileDisk<S>(path: string, schema: string, create: (file: StoreFile) => 
     failCommits: null,
     locked: false,
     damaged: false,
+    checkpointDamage: false,
     failCheckpoints: 0,
     ignored: new Set(),
     holdCommits() {
@@ -200,19 +211,22 @@ function fileDisk<S>(path: string, schema: string, create: (file: StoreFile) => 
         database.close();
       }
     },
-    launch: () =>
-      create({
-        open: async () => {
-          if (disk.locked)
-            throw Object.assign(new Error("The phone hasn't been unlocked since it started."), {
-              code: "ERR_DURABLE_LOCKED",
-            });
-          return connect();
+    launch: (onDamaged) =>
+      create(
+        {
+          open: async () => {
+            if (disk.locked)
+              throw Object.assign(new Error("The phone hasn't been unlocked since it started."), {
+                code: "ERR_DURABLE_LOCKED",
+              });
+            return connect();
+          },
+          remove: async () => {
+            for (const suffix of ["", "-wal", "-shm"]) rmSync(path + suffix, { force: true });
+          },
         },
-        remove: async () => {
-          for (const suffix of ["", "-wal", "-shm"]) rmSync(path + suffix, { force: true });
-        },
-      }),
+        onDamaged,
+      ),
   };
   return disk;
 }

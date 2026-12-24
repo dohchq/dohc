@@ -36,6 +36,7 @@ import {
   type QueuedCapture,
 } from "../server/captureQueue";
 import { newFileRequestId } from "../server/fileWrites";
+import { encodeShare } from "../server/keptShares";
 import { askDiscardEdits, choose, dismissChoices } from "../confirm";
 import { ENTER_MS } from "../motion";
 import { sampleBuild } from "../sampleBuild";
@@ -44,7 +45,7 @@ import { useTheme } from "../theme";
 import { captureFields } from "./captureFields";
 import { pickCapturePhoto } from "./capturePhoto";
 import { SheetFrame, SheetModal } from "./FileNameSheet";
-import type { SharedItem } from "./sharedText";
+import type { SharedFields, SharedItem } from "./sharedText";
 import {
   keepUnsent,
   settleUnsent,
@@ -82,18 +83,53 @@ export function CaptureScreen() {
     if (router.canGoBack()) router.back();
     else router.replace("/");
   };
-  const { sharedText } = useAccountStores();
+  const { sharedText, captureQueue } = useAccountStores();
   const { shared: id } = useLocalSearchParams<{ shared?: string }>();
-  const [shared] = useState(() => (id ? sharedText.get(Number(id)) : null));
-  // The form holds it now.
+  const [shared] = useState(() => (id ? sharedText.get(id) : null));
   useEffect(() => {
-    if (shared) sharedText.remove(shared.id);
+    if (shared) sharedText.hold(shared.id);
   }, [shared, sharedText]);
+  // One that failed may still have gone through, so the phone may no longer hold the share as it came.
+  const tried = useRef(false);
+  /** What closing does with a share the phone keeps. False when the person stays, or the phone couldn't do it. */
+  const askShare = async (share: SharedItem) => {
+    const picked = await choose({
+      options: [
+        { label: workspaceWords.shareLater },
+        { label: workspaceWords.shareDiscard, destructive: true },
+      ],
+    });
+    if (picked === null) return false;
+    const { request, typed } = form;
+    // Left empty, it is kept as it came.
+    const fields = typed.text || typed.title || typed.link ? typed : share;
+    const later = picked === 0;
+    const untouched = !request && !tried.current && encodeShare(fields) === encodeShare(share);
+    const held = () => captureQueue.state().items.some((item) => item.requestId === request);
+    try {
+      // A failed Add may hold it now. It goes with that try, or comes back from it.
+      if (request && held()) {
+        await captureQueue.discard(
+          request,
+          later ? { id: share.id, payload: encodeShare(fields) } : undefined,
+        );
+        if (held()) throw new Error("The phone's store is held.");
+        sharedText.settled(share.id);
+      } else await (later ? sharedText.keep(share.id, fields) : sharedText.discard(share.id));
+      return true;
+    } catch {
+      // Left as it came, it is on the phone already.
+      if (later && untouched) return true;
+      tried.current = true;
+      form.fail(later ? workspaceWords.captureCouldntKeep : workspaceWords.shareCouldntDiscard);
+      return false;
+    }
+  };
   const form = useCaptureForm({ open: true, shared, onClose: () => setLeaving(() => leave) })!;
-  usePreventRemove((form.dirty || form.saving) && !leaving, ({ repeat }) => {
+  usePreventRemove((form.dirty || form.saving || !!shared?.kept) && !leaving, ({ repeat }) => {
     if (form.saving) return;
-    void askDiscardEdits().then((discard) => {
-      if (discard) setLeaving(() => repeat);
+    void (shared?.kept ? askShare(shared) : askDiscardEdits()).then((left) => {
+      if (left) setLeaving(() => repeat);
     });
   });
   useEffect(() => leaving?.(), [leaving]);
@@ -106,6 +142,11 @@ export function CaptureScreen() {
 type CaptureForm = Omit<ComponentProps<typeof SheetModal>, "open"> & {
   readonly dirty: boolean;
   readonly saving: boolean;
+  /** The last try's ID, or null before one. */
+  readonly request: string | null;
+  readonly typed: Required<SharedFields>;
+  /** Says what went wrong under the fields. */
+  fail(message: string): void;
 };
 
 function useCaptureForm(props: CaptureProps): CaptureForm | null {
@@ -113,7 +154,7 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
   const draft = open ? props.draft : null;
   const shared = props.shared ?? null;
   const theme = useTheme();
-  const { data, signIn, captureQueue, unsentCaptures } = useAccountStores();
+  const { data, signIn, captureQueue, unsentCaptures, sharedText } = useAccountStores();
   const { workspaces, currentWorkspaceId, choosingWorkspace } = useAccountStatus();
   const current =
     workspaces.status === "ready"
@@ -196,7 +237,7 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
     const start: UnsentCapture = kept ?? {
       note: draft?.body ?? shared?.text ?? "",
       title: draft?.title ?? shared?.title ?? "",
-      link: draft?.url ?? "",
+      link: draft?.url ?? shared?.link ?? "",
       photo: null,
       home: null,
       request: draft?.stage === "withheld" ? draft.requestId : null,
@@ -249,6 +290,8 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
 
   if (!open) return null;
 
+  // A kept share holds words alone, so Keep for later would lose a photo without a word. Its form offers none.
+  const keepsWords = !!shared?.kept;
   // Unknown until the server lists its homes in this session. The photo then waits on the phone.
   const takesPhotos = homes.find((w) => w.workspaceId === home?.id)?.photoCaptureAvailable;
 
@@ -296,8 +339,11 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
         requestId,
         ...(draft ? { replaces: [draft.requestId] } : {}),
         ...(photo ? { photo } : {}),
+        ...(shared?.kept ? { share: shared.id } : {}),
       });
       queued.current = true;
+      // Its row went with that commit.
+      if (shared?.kept) sharedText.settled(shared.id);
       if (!stillOpen() && !draft && !shared)
         settleUnsent(unsentCaptures, captureQueue, signIn, requestId, true);
       if (!stillOpen() || !signIn.isCurrent()) return;
@@ -381,6 +427,9 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
     savingLabel: workspaceWords.capturing,
     actionLabel: workspaceWords.captureSave,
     dirty,
+    request,
+    fail,
+    typed: { text: note.trim() && note, title: title.trim(), link: link.trim() },
     avoidKeyboard: true,
     onClose,
     onAction: writable && !preparing ? () => void submit() : undefined,
@@ -452,7 +501,7 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
         ) : null}
         {preparing ? (
           <ActivityIndicator style={styles.preparing} />
-        ) : picture || takesPhotos === false ? null : (
+        ) : picture || takesPhotos === false || keepsWords ? null : (
           <SpringPressable
             onPress={() => void addPhoto()}
             disabled={saving}
