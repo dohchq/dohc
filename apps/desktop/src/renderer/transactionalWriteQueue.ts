@@ -1382,18 +1382,16 @@ export class WriteQueue {
         this.unfit.delete(key);
       }
     }
-    for (const key of removed) {
-      this.asked.delete(key);
-      this.forgetting.delete(key);
-      // Main writes nothing more of it, whatever an older save still carries.
-      this.saving.delete(key);
-      this.saved.delete(key);
-      this.unfit.delete(key);
-    }
+    // Main writes nothing more of them, whatever an older save still carries.
+    for (const key of removed)
+      for (const held of [this.asked, this.forgetting, this.saving, this.saved, this.unfit])
+        held.delete(key);
     // The signed-out copy and its account's own queue read one file.
     for (const other of queues)
       if (other !== this && other.scope === this.scope) {
-        for (const key of removed) other.asked.delete(key);
+        for (const key of removed)
+          for (const held of [other.asked, other.forgetting]) held.delete(key);
+        for (const slow of other.slow) if (!other.carries(slow)) other.slow.delete(slow);
         other.forgetGone(removed);
         other.saveFailed &&= other.unsaved();
         other.reportSaves(null);
@@ -1437,7 +1435,7 @@ export class WriteQueue {
     this.saveReported = true;
     const list = this.rules?.tableName ?? "a Data Collection";
     this.reports()?.onError(
-      wanted.size > 0
+      wanted.size > 0 && !this.copy
         ? `dohc can't keep changes to ${list} on this computer right now. Keep dohc open until they're saved.`
         : `dohc could not remove settled changes to ${list} from this computer. Retry before closing so they don't come back.`,
       cause,

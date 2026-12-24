@@ -1123,14 +1123,16 @@ describe("a signed-out copy that closed", () => {
   );
 
   describe("next to the account's own list, which this computer can't keep a change of", () => {
-    const both = async () => {
+    const both = async (rows = ["Lisbon"]) => {
       const { words, tryAgain } = notices();
       const pc = computer(),
         a = windowOn(pc, pageReports());
-      a.queue.enqueue(create("Lisbon"));
-      await vi.waitFor(() => expect(a.sent).toHaveLength(1));
-      a.sent[0]!.answer.reject(lost());
-      await tick();
+      for (const [at, row] of rows.entries()) {
+        a.queue.enqueue(create(row));
+        await vi.waitFor(() => expect(a.sent).toHaveLength(at + 1));
+        a.sent[at]!.answer.reject(lost());
+        await tick();
+      }
       await stay("A", { expired: true });
       const copy = () => {
         const queue = new WriteQueue(scope, null, true),
@@ -1138,9 +1140,10 @@ describe("a signed-out copy that closed", () => {
         page.sync({ ...a, ...pageReports(), offline: true, signedOut: true, copyOf: "A" });
         const close = page.open();
         queue.hydrateOfflineWrites(pc.entries());
-        const discard = () => {
+        const discard = (which = rows) => {
           for (const item of queue.attention())
-            if (item.kind === "unconfirmed") queue.discard(item.write.id);
+            if (item.kind === "unconfirmed" && which.includes(String(valuesOf(item.write))))
+              queue.discard(item.write.id);
         };
         return { queue, close, discard };
       };
@@ -1222,6 +1225,101 @@ describe("a signed-out copy that closed", () => {
       expect(words()).toEqual([]);
       expect([tableChangesAtRisk(), tableDelivery("w")]).toEqual([[], null]);
     });
+
+    describe("while the disk is slow, and the same removal is asked for twice", () => {
+      /** Each save waits for its own turn at the disk. */
+      const slowly = (pc: Computer) => {
+        const turns = [deferred<void>(), deferred<void>()];
+        let at = 0;
+        pc.hold(async () => turns[at++]?.promise);
+        return turns.map((turn) => () => turn.resolve());
+      };
+      const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+
+      it.each([
+        ["a second copy", "has not warned yet", 0],
+        ["a second copy", "has warned too", 1500],
+        ["the account's own list", "has not warned yet", 0],
+        ["the account's own list", "has warned too", 1500],
+      ])("takes back every warning once one worked, when %s %s", async (second, _, more) => {
+        const { pc, copy, words } = await both();
+        const first = copy(),
+          other = copy();
+        vi.useFakeTimers();
+        const [firstEnds, secondEnds] = slowly(pc);
+        first.discard();
+        await pass(1000);
+        if (second === "a second copy") other.discard();
+        else {
+          first.close();
+          other.close();
+          void stay("A");
+        }
+        await pass(1100 + more);
+        // A copy that ended took its own back.
+        expect(words()).toHaveLength((second === "a second copy" ? 1 : 0) + (more ? 1 : 0));
+        firstEnds!();
+        await pass(5000);
+        expect(pc.disk.size).toBe(0);
+        expect([words(), tableChangesAtRisk(), tableDelivery("w")]).toEqual([[], [], null]);
+        secondEnds!();
+        await pass(5000);
+        expect([words(), tableChangesAtRisk(), tableDelivery("w")]).toEqual([[], [], null]);
+      });
+
+      it("keeps the warning of one that still has another change to remove", async () => {
+        const { pc, copy, words } = await both(["Lisbon", "Porto"]);
+        const one = copy(),
+          two = copy();
+        vi.useFakeTimers();
+        const [oneEnds, twoEnds] = slowly(pc);
+        one.discard(["Lisbon"]);
+        await pass(100);
+        two.discard();
+        await pass(2500);
+        expect(words()).toEqual([notRemoved, notRemoved]);
+        oneEnds!();
+        await pass(100);
+        expect(pc.entries().map(valuesOf)).toEqual(["Porto"]);
+        expect(words()).toEqual([notRemoved]);
+        expect(tableChangesAtRisk()).not.toEqual([]);
+        twoEnds!();
+        await pass(100);
+        expect(pc.disk.size).toBe(0);
+        expect([words(), tableChangesAtRisk()]).toEqual([[], []]);
+      });
+
+      it("asks again for the rest of one that hangs, once saving works", async () => {
+        const { pc, copy, words } = await both(["Lisbon", "Porto", "Faro"]);
+        const one = copy(),
+          two = copy();
+        vi.useFakeTimers();
+        const [oneEnds] = slowly(pc);
+        one.discard(["Lisbon"]);
+        await pass(100);
+        two.discard(["Lisbon", "Porto"]);
+        await pass(2500);
+        oneEnds!();
+        await pass(100);
+        two.discard(["Faro"]);
+        await pass(100);
+        expect(pc.disk.size).toBe(0);
+        expect([words(), tableChangesAtRisk()]).toEqual([[], []]);
+      });
+    });
+  });
+
+  it("says that a change could not be removed, also while it shows others", async () => {
+    const { words } = notices();
+    const { copy } = await letGo(
+      (a) => {
+        a.queue.enqueue(create("Lisbon"));
+        a.queue.enqueue(create("Porto"));
+      },
+      { leaves: false },
+    );
+    expect(copy.attention()).toHaveLength(1);
+    expect(words()).toEqual([notRemoved]);
   });
 
   it("can't keep a change away once dohc closed with the disk still failing: the person is asked", async () => {
