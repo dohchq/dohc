@@ -27,11 +27,17 @@ export function createNamedLiveTicketClient(options: {
   const limits = parseNamedLiveBrowserClientLimits(options.limits),
     door = createAccountDoor(options, "Invalid named live ticket transport.");
   const refusal = () => Response.json({ ok: false, error: "not found" }, { status: 404 });
+  const unavailable = () =>
+    Response.json(
+      { ok: false, error: "unavailable" },
+      { status: 503, headers: { "cache-control": "private, no-store" } },
+    );
   const calls = createNamedRelayCalls({
     maxPending: limits.maxPendingRequests,
     timeoutMs: limits.timeoutMs,
     unrefDeadline: true,
     refuse: refusal,
+    unavailable,
     fetchRelay: (input) => options.fetchRelay(input),
   });
   return async (request: Request): Promise<Response> => {
@@ -65,6 +71,8 @@ export function createNamedLiveTicketClient(options: {
       const response = await relay(
         door.relayRequest("/sync/live/named-tickets", { method: "POST", signal, cookie, body }),
       );
+      const refused = () =>
+        response.status >= 500 || response.status === 429 ? unavailable() : refusal();
       if (
         ![200, NAMED_LIVE_STOPPED_STATUS, LINK_REFUSALS.link_live_starting.status].includes(
           response.status,
@@ -74,7 +82,7 @@ export function createNamedLiveTicketClient(options: {
         response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !==
           "application/json"
       )
-        return refusal();
+        return refused();
       if (response.status !== 200) {
         const value = await readBoundedJson(response, limits.maxResponseBytes, signal).catch(
           () => null,
@@ -84,7 +92,7 @@ export function createNamedLiveTicketClient(options: {
           return Response.json(NAMED_LIVE_STOPPED, { status: NAMED_LIVE_STOPPED_STATUS, headers });
         return parseLinkRefusal(value, response.status) === "link_live_starting"
           ? Response.json(linkRefusalBody("link_live_starting"), { status: 503, headers })
-          : refusal();
+          : refused();
       }
       const parsed = await readBoundedJson(response, limits.maxResponseBytes, signal);
       if (

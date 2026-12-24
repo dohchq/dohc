@@ -797,7 +797,9 @@ export function createAppLaunchHandler(options: {
             );
           } else return refusal();
           if (!material.ok)
-            return namedIssue && material.status === 503 ? unavailable() : refusal();
+            return (namedIssue || signInRequest) && material.status === 503
+              ? unavailable()
+              : refusal();
           scope.material = material;
           signal.throwIfAborted();
           if (signInRequest) {
@@ -1332,7 +1334,7 @@ export function createAppLaunchHandler(options: {
           return navigation
             ? stoppedPage(410, LINK_REFUSALS.app_collection_missing.error)
             : Response.json(linkRefusalBody("app_collection_missing"), { status: 410, headers });
-        return (namedIssue || (launch && namedMaterial(launch.material))) &&
+        return (namedIssue || signInRequest || (launch && namedMaterial(launch.material))) &&
           error instanceof RelayUnavailable
           ? unavailable()
           : refusal();
