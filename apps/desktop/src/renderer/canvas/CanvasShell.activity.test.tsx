@@ -9,7 +9,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { useEffect } from "react";
+import { useEffect, useEffectEvent } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { inkPath } from "../../canvasFolder";
 import type {
@@ -46,7 +46,11 @@ vi.hoisted(() => {
 });
 
 // What the drawing on screen was told: whether its file exists, each time that changed.
-const ink = vi.hoisted(() => ({ exists: [] as boolean[], refresh: () => {} }));
+const ink = vi.hoisted(() => ({
+  exists: [] as boolean[],
+  refresh: () => {},
+  opening: undefined as Promise<void> | undefined,
+}));
 // Marks far past the widgets, which a fitted view must zoom out to show.
 const MARKS: Bounds = { x: 0, y: 0, width: 6_000, height: 4_000 };
 vi.mock("./CanvasInkLayer", () => ({
@@ -60,11 +64,19 @@ vi.mock("./CanvasInkLayer", () => ({
     if (ink.exists.at(-1) !== exists) ink.exists.push(exists);
     ink.refresh = props.ctx.refresh;
     // The real one is ready once its file has opened, after the stage is there.
-    useEffect(() => {
-      if (!exists) return;
+    const opened = useEffectEvent(() => {
       props.boundsRef.current = MARKS;
       props.onReady();
-      return () => void (props.boundsRef.current = undefined);
+    });
+    useEffect(() => {
+      if (!exists) return;
+      let shown = true;
+      if (ink.opening) void ink.opening.then(() => shown && opened());
+      else opened();
+      return () => {
+        shown = false;
+        props.boundsRef.current = undefined;
+      };
     }, [exists]);
     return <div data-testid="drawing" />;
   },
@@ -91,6 +103,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   localStorage.clear();
+  ink.opening = undefined;
 });
 
 /** A home of three canvases behind main's real activity path: callbacks, listing cache, batching and payload. */
@@ -617,13 +630,22 @@ it("keeps the view still for a drawing that only the read after the first one li
   expect(view()).toBe(opened);
 });
 
-it("fits a drawing the first read held back on coming back to its canvas", async () => {
-  const { home, opened, arrived } = await drawingHeldBack([card]);
-  expect(arrived).toBe(opened);
-  await home.after(() => showCanvas(2));
-  await home.after(() => showCanvas(1));
-  expect(view()).toMatch(/scale\(0\.1/);
-});
+it.each([false, true])(
+  "fits a drawing the first read held back on coming back to its canvas (still opening: %s)",
+  async (slow) => {
+    sized();
+    const opening = Promise.withResolvers<void>();
+    if (slow) ink.opening = opening.promise;
+    const home = await openDuringFirstRead([card], { drawings: true });
+    const opened = view();
+    await home.after(home.end);
+    expect(view()).toBe(opened);
+    await home.after(() => showCanvas(2));
+    await home.after(() => showCanvas(1));
+    await home.after(opening.resolve);
+    expect(view()).toMatch(/scale\(0\.1/);
+  },
+);
 
 it.each([[[card]], [[]]])("fits a drawing added after the files were read (%#)", async (cards) => {
   sized();
