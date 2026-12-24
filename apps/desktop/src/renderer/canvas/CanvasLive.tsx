@@ -34,6 +34,9 @@ export type OpenAppRequest = {
   consume: (start?: (current: () => boolean) => Promise<void>) => void;
 };
 
+// How long a source check waits for an app's automatic live reload to start.
+const LIVE_RELOAD_START_MS = 10_000;
+
 type LiveProps = {
   ctx: CanvasContext;
   placement: Placement;
@@ -422,7 +425,7 @@ function CanvasApp({
   const automatic = view.state.status === "open" && view.state.autoUpdate;
   const launch = view.state.status === "open" ? view.state.launch : undefined;
   const started = useRef<number | undefined>(undefined);
-  // The launch whose automatic live reload has answered, whether it turned on or not.
+  // The launch whose automatic live reload has answered or run out of time, whether it turned on or not.
   const [answered, setAnswered] = useState<number | undefined>(undefined);
   const { framed, liveReload, toggleLiveReload } = view;
   useEffect(() => {
@@ -433,6 +436,12 @@ function CanvasApp({
       if (started.current === launch) setAnswered(launch);
     })();
   }, [automatic, framed, launch, liveReload, toggleLiveReload]);
+  // An app whose page never finishes loading never starts live reload, so its changes still need the check.
+  useEffect(() => {
+    if (!automatic) return;
+    const timer = setTimeout(() => setAnswered(launch), LIVE_RELOAD_START_MS);
+    return () => clearTimeout(timer);
+  }, [automatic, launch]);
   // Live reload keeps its own watch on the source. A check while it starts would scan the whole home for nothing and
   // hold up the other apps still opening.
   const reloading = liveReload || (automatic && answered !== launch);

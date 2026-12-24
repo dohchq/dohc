@@ -204,13 +204,19 @@ describe("captureLiveBuild", () => {
         ),
     ];
     for (const edit of edits) {
-      const app = await approvedApp();
+      const app = await approvedApp({ dataset: true });
       app.state.onScan = () => edit(app.sources);
       expect((await app.open()).kind).not.toBe("unchanged");
       expect(app.compile).toHaveBeenCalledOnce();
       // Whether it may run alone depends on every file the build read, not only the app's folder.
       expect(app.soloAllowed).toHaveBeenCalledWith(
-        expect.arrayContaining(["app", "app/main.ts", "shared/theme.ts"]),
+        expect.arrayContaining([
+          "app",
+          "app/app.publish.json",
+          "app/main.ts",
+          "shared/theme.ts",
+          "private/dataset.json",
+        ]),
       );
     }
   });

@@ -1,12 +1,16 @@
 // @vitest-environment jsdom
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { CanvasLive } from "./CanvasLive";
 import type { CanvasContext, Placement } from "./types";
 
-let settle: () => void;
-const publishOwnerApp = vi.fn(async (_input: { action: string }) => ({ kind: "none" }));
+const attempts: Array<() => void> = [];
+const publishOwnerApp = vi.fn(async (_input: { action: string }) => ({
+  kind: "localChecked",
+  review: "changed",
+  approval: null,
+}));
 const view = {
   state: {
     status: "open" as const,
@@ -26,7 +30,7 @@ const view = {
   relaunch: vi.fn(),
   liveReload: false,
   liveIssue: null,
-  toggleLiveReload: vi.fn(() => new Promise<void>((resolve) => (settle = resolve))),
+  toggleLiveReload: vi.fn(() => new Promise<void>((resolve) => void attempts.push(resolve))),
 };
 
 vi.mock("../AppView", () => ({ useAppView: () => view, AppViewBody: () => null }));
@@ -56,10 +60,16 @@ const checks = () =>
 
 beforeEach(() => {
   view.liveReload = false;
+  view.framed = true;
+  view.state = { ...view.state, launch: 1 };
+  attempts.length = 0;
   view.toggleLiveReload.mockClear();
   publishOwnerApp.mockClear();
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 it("doesn't check an app's source while live reload starts, then checks once it is off", async () => {
   const { rerender } = render(widget());
@@ -67,7 +77,7 @@ it("doesn't check an app's source while live reload starts, then checks once it 
   expect(view.toggleLiveReload).toHaveBeenCalledOnce();
   expect(checks()).toBe(0);
   view.liveReload = true;
-  await act(async () => settle());
+  await act(async () => attempts[0]!());
   expect(checks()).toBe(0);
   view.liveReload = false;
   rerender(widget(false));
@@ -77,6 +87,30 @@ it("doesn't check an app's source while live reload starts, then checks once it 
 
 it("checks an app's source when live reload could not start", async () => {
   render(widget());
-  await act(async () => settle());
+  await act(async () => {});
+  expect(checks()).toBe(0);
+  await act(async () => attempts[0]!());
   expect(checks()).toBe(1);
+  expect(screen.getByRole("button", { name: "Review update" })).toBeTruthy();
+});
+
+it("offers the update for an app whose page never finishes loading", async () => {
+  vi.useFakeTimers();
+  view.framed = false;
+  render(widget());
+  await act(() => vi.advanceTimersByTimeAsync(9_999));
+  expect(checks()).toBe(0);
+  await act(() => vi.advanceTimersByTimeAsync(1));
+  expect(view.toggleLiveReload).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "Review update" })).toBeTruthy();
+});
+
+it("keeps offering the update when an earlier launch's live reload answers late", async () => {
+  const { rerender } = render(widget());
+  view.state = { ...view.state, launch: 2 };
+  rerender(widget(false));
+  await act(async () => attempts[1]!());
+  expect(screen.getByRole("button", { name: "Review update" })).toBeTruthy();
+  await act(async () => attempts[0]!());
+  expect(screen.getByRole("button", { name: "Review update" })).toBeTruthy();
 });
