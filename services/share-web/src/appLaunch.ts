@@ -689,8 +689,6 @@ export function createAppLaunchHandler(options: {
           cancel: end,
         } as Transformer<Uint8Array, Uint8Array>);
       const signal = AbortSignal.any([request.signal, abort.signal]);
-      // Deleting an app's owner cancels its requests. That app is gone, so nobody should try it again.
-      const removed = () => abort.signal.aborted && abort.signal.reason?.name !== "TimeoutError";
       let scope:
         | { publicationId: string; material?: LaunchMaterial; abort: AbortController }
         | undefined;
@@ -799,9 +797,7 @@ export function createAppLaunchHandler(options: {
             );
           } else return refusal();
           if (!material.ok)
-            return (namedIssue || signInRequest) && material.status === 503
-              ? unavailable()
-              : refusal();
+            return namedIssue && material.status === 503 ? unavailable() : refusal();
           scope.material = material;
           signal.throwIfAborted();
           if (signInRequest) {
@@ -816,7 +812,6 @@ export function createAppLaunchHandler(options: {
               if (session) {
                 const ended = await signInStep(app, step, {}, session, address, signal);
                 await ended.body?.cancel().catch(() => {});
-                if (removed()) return refusal();
                 // The cookie stays until the relay ends the session, so other open apps never act signed in after it.
                 if (ended.status === 429) return rateLimited();
                 if (ended.status >= 500) return unavailable();
@@ -869,8 +864,6 @@ export function createAppLaunchHandler(options: {
               );
             }
             try {
-              // The relay's answer can still arrive after the app was deleted.
-              if (removed()) return refusal();
               if (response.status >= 500) return unavailable();
               const data = await readBoundedJson(response, 2048, signal).catch(() => null);
               if (response.status === 200 && step === "code")
@@ -1339,8 +1332,7 @@ export function createAppLaunchHandler(options: {
           return navigation
             ? stoppedPage(410, LINK_REFUSALS.app_collection_missing.error)
             : Response.json(linkRefusalBody("app_collection_missing"), { status: 410, headers });
-        return (namedIssue || signInRequest || (launch && namedMaterial(launch.material))) &&
-          !removed() &&
+        return (namedIssue || (launch && namedMaterial(launch.material))) &&
           error instanceof RelayUnavailable
           ? unavailable()
           : refusal();

@@ -26,7 +26,6 @@ function fixture(
 ) {
   let signIn: ((step: string, request: Request) => Promise<Response>) | undefined,
     plain = false;
-  let sessionDown = false;
   let now = 1000000,
     revision = 1,
     active = true,
@@ -45,17 +44,15 @@ function fixture(
     nowMs: () => now,
     ...(exchangeKey ? { exchangeKey } : {}),
     resolveMaterial: async (_d, c) =>
-      sessionDown
-        ? { ok: false, status: 503 }
-        : c?.split("; ").includes("viewer=session")
-          ? {
-              ok: true,
-              capabilityToken: "server-capability",
-              profileSecret: "server-profile",
-              setCookie: null,
-              currentCapability: async () => capability,
-            }
-          : { ok: false, status: 404 },
+      c?.split("; ").includes("viewer=session")
+        ? {
+            ok: true,
+            capabilityToken: "server-capability",
+            profileSecret: "server-profile",
+            setCookie: null,
+            currentCapability: async () => capability,
+          }
+        : { ok: false, status: 404 },
     fetchRelay: async (r) => {
       requests.push(r);
       await hold();
@@ -131,10 +128,6 @@ function fixture(
     },
     onSignIn(answer: (step: string, request: Request) => Promise<Response>) {
       signIn = answer;
-    },
-    /** The link's session ran out and the relay can't renew it now. */
-    sessionCannotRenew() {
-      sessionDown = true;
     },
     // The app doesn't let the link's visitors sign in.
     plainApp() {
@@ -610,39 +603,6 @@ it("signs a share-link visitor in on the viewer, and keeps the session in a cook
   expect(
     (await f.signIn({ step: "sign-out" }, { cookie: `viewer=session; ${userCookie}` })).status,
   ).toBe(503);
-});
-
-it("asks a visitor to try signing in again when the relay is down, never for a new link", async () => {
-  const f = signInFixture();
-  f.onSignIn(() => Promise.reject(new Error("connection refused")));
-  expect((await f.signIn({ step: "code", email: ada.email })).status).toBe(503);
-  f.sessionCannotRenew();
-  expect((await f.signIn({ step: "code", email: ada.email })).status).toBe(503);
-  // Opening the app from a link says nothing about why it failed.
-  expect((await f.issue()).status).toBe(404);
-});
-
-it.each([
-  ["stops waiting", null],
-  ["still hears it is busy", () => new Response(null, { status: 503 })],
-  ["still hears yes", () => Response.json({ ok: true })],
-])("refuses a sign-in whose app is deleted while the relay checks it, and %s", async (_, late) => {
-  const f = signInFixture();
-  let asked!: () => void;
-  const asking = new Promise<void>((resolve) => (asked = resolve));
-  f.onSignIn(
-    (_step, request) =>
-      new Promise((resolve, reject) => {
-        request.signal.addEventListener("abort", () =>
-          late ? resolve(late()) : reject(request.signal.reason),
-        );
-        asked();
-      }),
-  );
-  const answer = f.signIn({ step: "code", email: ada.email });
-  await asking;
-  f.handler.deleteAccount("deleted-owner", [], [publicationId]);
-  expect((await answer).status).toBe(404);
 });
 
 it("refuses a sign-in step from anywhere but the viewer, with any other shape, or without the visitor's address", async () => {
