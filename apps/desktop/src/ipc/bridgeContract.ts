@@ -4760,9 +4760,12 @@ export const AccountDeviceRemoveRequest = AccountDevicesRequest.extend({
   sessionId: AccountDevice.shape.sessionId,
 }).strict();
 export type AccountDeviceRemoveRequest = z.infer<typeof AccountDeviceRemoveRequest>;
-export const AccountDeviceRemoveResult = z.object({
-  status: z.enum(["removed", "not-removed", "signed-out"]),
-});
+export const AccountDeviceRemoveResult = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("removed") }),
+  z.object({ status: z.literal("signed-out") }),
+  // The list as read after the failure, or null when that read failed too.
+  z.object({ status: z.literal("not-removed"), devices: z.array(AccountDevice).nullable() }),
+]);
 export type AccountDeviceRemoveResult = z.infer<typeof AccountDeviceRemoveResult>;
 
 // Set while the handoff is a canvas invitation rather than a share link.

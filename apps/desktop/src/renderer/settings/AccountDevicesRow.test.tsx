@@ -91,7 +91,7 @@ describe("the account's signed-in devices", () => {
     bridgeMock.listAccountDevices
       .mockResolvedValueOnce(available(COMPUTER, PHONE))
       .mockResolvedValue({ status: "unavailable" });
-    bridgeMock.removeAccountDevice.mockResolvedValue({ status: "not-removed" });
+    bridgeMock.removeAccountDevice.mockResolvedValue({ status: "not-removed", devices: null });
     render(row());
     await removePhone();
     await act(async () => fireEvent.click(screen.getByTestId("account-device-confirm")));
@@ -104,7 +104,7 @@ describe("the account's signed-in devices", () => {
       .mockResolvedValueOnce(available(COMPUTER, PHONE, BROWSER))
       .mockResolvedValue(available(COMPUTER));
     bridgeMock.removeAccountDevice
-      .mockResolvedValueOnce({ status: "not-removed" })
+      .mockResolvedValueOnce({ status: "not-removed", devices: null })
       .mockResolvedValue({ status: "removed" });
     render(row());
     await removePhone();
@@ -114,6 +114,22 @@ describe("the account's signed-in devices", () => {
     await act(async () => fireEvent.click(screen.getByTestId("account-device-confirm")));
     expect(names()).toHaveLength(1);
     expect(screen.queryByTestId("account-device-error")).toBeNull();
+  });
+
+  it("shows the list a failed removal read, with a device that signed in meanwhile", async () => {
+    bridgeMock.listAccountDevices.mockResolvedValue(available(COMPUTER, PHONE));
+    const answer = deferred<AccountDeviceRemoveResult>();
+    bridgeMock.removeAccountDevice.mockReturnValueOnce(answer.promise);
+    render(row());
+    await removePhone();
+    await act(async () => fireEvent.click(screen.getByTestId("account-device-confirm")));
+    for (const button of screen.getAllByTestId<HTMLButtonElement>("account-device-remove"))
+      expect(button.disabled).toBe(true);
+    await act(async () =>
+      answer.resolve({ status: "not-removed", devices: [COMPUTER, PHONE, BROWSER] }),
+    );
+    expect(names()).toHaveLength(3);
+    expect(screen.getByTestId("account-device-error")).toBeTruthy();
   });
 
   it("shows a device the fresh list still has, whatever the removal answered", async () => {

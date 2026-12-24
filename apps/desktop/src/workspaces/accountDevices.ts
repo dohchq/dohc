@@ -20,7 +20,7 @@ export interface AccountDevices {
   remove(input: AccountDeviceRemoveRequest): Promise<AccountDeviceRemoveResult>;
 }
 
-const Listed = z.object({ sessions: z.array(AccountDevice) });
+const Listed = z.object({ ok: z.literal(true), sessions: z.array(AccountDevice) });
 const Removed = z.object({ ok: z.literal(true), sessionId: z.string() });
 
 /**
@@ -72,15 +72,14 @@ export function createAccountDevices(
         } catch (error) {
           if (error instanceof RelayUnauthorizedError) throw error;
           // The server may have removed it even if its answer was lost or unreadable. Only a fresh list can say so.
-          const left = await read(current);
-          return {
-            status: left.some((device) => device.sessionId === sessionId)
-              ? "not-removed"
-              : "removed",
-          };
+          const devices = await read(current);
+          return devices.some((device) => device.sessionId === sessionId)
+            ? { status: "not-removed", devices }
+            : { status: "removed" };
         }
       } catch (error) {
-        if (!(error instanceof RelayUnauthorizedError)) return { status: "not-removed" };
+        if (!(error instanceof RelayUnauthorizedError))
+          return { status: "not-removed", devices: null };
         await current.unauthorized();
         return { status: "signed-out" };
       }

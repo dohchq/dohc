@@ -95,7 +95,10 @@ describe("removing a device", () => {
     ];
     for (const answer of unclear) {
       const { devices, requests } = setup(answer(), listed(COMPUTER, PHONE));
-      await expect(devices.remove(REMOVE)).resolves.toEqual({ status: "not-removed" });
+      await expect(devices.remove(REMOVE)).resolves.toEqual({
+        status: "not-removed",
+        devices: [COMPUTER, PHONE],
+      });
       expect(requests).toEqual([REVOKE, LIST]);
     }
     for (const failure of [failed(404), failed(500), new Error("offline"), unclear[0]!()]) {
@@ -104,9 +107,20 @@ describe("removing a device", () => {
       expect(requests).toEqual([REVOKE, LIST]);
     }
     const kept = setup(failed(500), listed(COMPUTER, PHONE));
-    await expect(kept.devices.remove(REMOVE)).resolves.toEqual({ status: "not-removed" });
+    await expect(kept.devices.remove(REMOVE)).resolves.toEqual({
+      status: "not-removed",
+      devices: [COMPUTER, PHONE],
+    });
+    const refusedList = setup(failed(500), Response.json({ ok: false, sessions: [] }));
+    await expect(refusedList.devices.remove(REMOVE)).resolves.toEqual({
+      status: "not-removed",
+      devices: null,
+    });
     const offline = setup(new Error("offline"), new Error("offline"));
-    await expect(offline.devices.remove(REMOVE)).resolves.toEqual({ status: "not-removed" });
+    await expect(offline.devices.remove(REMOVE)).resolves.toEqual({
+      status: "not-removed",
+      devices: null,
+    });
   });
 
   it("sends nothing for an account this computer has left", async () => {

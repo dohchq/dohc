@@ -44,7 +44,10 @@ export function AccountDevicesRow(props: { sessionKey: string; serverUrl: string
 function AccountDeviceList(props: { sessionKey: string; serverUrl: string }) {
   const { sessionKey } = props;
   const [asking, setAsking] = useState<AccountDevice | null>(null);
-  const [removing, setRemoving] = useState<ReadonlySet<string>>(new Set());
+  // One at a time, so an earlier removal's list can't replace a later one's.
+  const [removing, setRemoving] = useState<string | null>(null);
+  // The list a failed removal read, shown until the next read.
+  const [recovered, setRecovered] = useState<AccountDevice[] | null>(null);
   const [failed, setFailed] = useState<AccountDevice | null>(null);
   const read = useWorkspaceQuery(useWorkspaceSession(), {
     key: `account-devices:${sessionKey}`,
@@ -55,18 +58,19 @@ function AccountDeviceList(props: { sessionKey: string; serverUrl: string }) {
     const { sessionId } = device;
     setAsking(null);
     setFailed(null);
-    setRemoving((before) => new Set(before).add(sessionId));
+    setRemoving(sessionId);
     const result = await bridge()
       .removeAccountDevice({ sessionKey, sessionId })
-      .catch(() => ({ status: "not-removed" as const }));
+      .catch(() => ({ status: "not-removed" as const, devices: null }));
     // The list on screen stays, with the failure beside it: reading again offline would replace both.
-    if (result.status === "not-removed") setFailed(device);
-    else await read.retry();
-    setRemoving((before) => {
-      const after = new Set(before);
-      after.delete(sessionId);
-      return after;
-    });
+    if (result.status === "not-removed") {
+      setFailed(device);
+      if (result.devices) setRecovered(result.devices);
+    } else {
+      await read.retry();
+      setRecovered(null);
+    }
+    setRemoving(null);
   };
 
   const result = read.value;
@@ -75,7 +79,7 @@ function AccountDeviceList(props: { sessionKey: string; serverUrl: string }) {
   if (!result && read.error === null) return null;
   const devices =
     result?.status === "available"
-      ? [...result.devices].sort((a, b) => Number(b.current) - Number(a.current))
+      ? [...(recovered ?? result.devices)].sort((a, b) => Number(b.current) - Number(a.current))
       : null;
   return (
     <>
@@ -114,10 +118,10 @@ function AccountDeviceList(props: { sessionKey: string; serverUrl: string }) {
                         <SecondaryButton
                           data-testid="account-device-remove"
                           aria-label={`${accountWords.removeDevice} ${name}, signed in ${when}`}
-                          disabled={removing.has(device.sessionId)}
+                          disabled={removing !== null}
                           onClick={() => setAsking(device)}
                         >
-                          {removing.has(device.sessionId) ? "Removing…" : accountWords.removeDevice}
+                          {removing === device.sessionId ? "Removing…" : accountWords.removeDevice}
                         </SecondaryButton>
                       )}
                     </li>

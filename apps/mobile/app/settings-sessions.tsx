@@ -1,6 +1,7 @@
 import { accountWords } from "@dohc/interface-words/account";
 import { deviceKind, deviceName, type DeviceKind } from "@dohc/interface-words/devices";
 import { Globe, Laptop, Smartphone, Tablet, type LucideIcon } from "../src/icons";
+import { useState } from "react";
 import { ScrollView } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useSignIn } from "../src/account/AccountProvider";
@@ -44,9 +45,12 @@ function SessionsScreen() {
   const server = serverName(signIn.origin);
   const sessions = useServerList(signIn, listSessions);
   const { pending, act } = useRowPending(signIn);
+  const [removing, setRemoving] = useState<string | null>(null);
 
   const remove = (session: AccountSession) =>
-    act(session.sessionId, async () => {
+    // One at a time, so an earlier removal's list can't replace a later one's.
+    act("remove", async () => {
+      setRemoving(session.sessionId);
       if (
         !(await confirm({
           title: accountWords.removeDeviceTitle(deviceName(session)),
@@ -68,7 +72,7 @@ function SessionsScreen() {
       }
       const { list, error } = result;
       if (list) sessions.update(() => list);
-      if (error !== null) sessions.fail(error);
+      if (error !== null) sessions.fail(error, list !== null);
     });
 
   return (
@@ -108,7 +112,8 @@ function SessionsScreen() {
                           <ActionPill
                             label={accountWords.removeDevice}
                             destructive
-                            busy={pending.has(session.sessionId)}
+                            disabled={pending.has("remove")}
+                            busy={pending.has("remove") && removing === session.sessionId}
                             accessibilityLabel={`${accountWords.removeDevice}: ${device}`}
                             onPress={() => void remove(session)}
                           />
