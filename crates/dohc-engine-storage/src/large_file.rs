@@ -79,6 +79,20 @@ pub fn track_large_file(
     .map_err(StorageError::persist)
 }
 
+/// Take back [`track_large_file`]. The file then has the ordinary limit again.
+pub fn untrack_large_file(
+    tx: &Transaction<'_>,
+    workspace_id: &str,
+    object_id: &str,
+) -> Result<(), StorageError> {
+    tx.execute(
+        "DELETE FROM large_files WHERE workspace_id = ?1 AND object_id = ?2",
+        [workspace_id, object_id],
+    )
+    .map(drop)
+    .map_err(StorageError::persist)
+}
+
 /// Whether [`track_large_file`] tracked this file.
 pub fn is_large_file(
     conn: &Connection,
@@ -530,16 +544,24 @@ pub fn file_part_digests(
         let bytes = crate::get_binary_blob(conn, sha256)?;
         return Ok(bytes.map(|bytes| bytes.chunks(FILE_PART_BYTES).map(hex_sha256).collect()));
     }
-    conn.prepare_cached(
-        "SELECT part_sha256 FROM file_part_order WHERE file_sha256 = ?1 ORDER BY ordinal",
-    )
-    .and_then(|mut select| {
-        select
-            .query_map([sha256], |row| row.get(0))?
-            .collect::<rusqlite::Result<_>>()
-    })
-    .map(Some)
-    .map_err(StorageError::corrupt)
+    let digests: Vec<String> = conn
+        .prepare_cached(
+            "SELECT part_sha256 FROM file_part_order WHERE file_sha256 = ?1 ORDER BY ordinal",
+        )
+        .and_then(|mut select| select.query_map([sha256], |row| row.get(0))?.collect())
+        .map_err(StorageError::corrupt)?;
+    let parts: i64 = conn
+        .prepare_cached("SELECT (byte_length + ?2 - 1) / ?2 FROM binary_blobs WHERE sha256 = ?1")
+        .and_then(|mut select| {
+            select.query_row(rusqlite::params![sha256, FILE_PART_BYTES as i64], |row| {
+                row.get(0)
+            })
+        })
+        .map_err(StorageError::corrupt)?;
+    if digests.len() as i64 != parts {
+        return Err(damaged(sha256));
+    }
+    Ok(Some(digests))
 }
 
 /// The part of the file `sha256` at `position`, which hashes to `part_sha256`.

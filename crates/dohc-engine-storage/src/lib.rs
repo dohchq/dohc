@@ -93,7 +93,7 @@ pub use large_file::{
     drop_unused_file_parts, file_part_digests, has_large_file_tables, is_deleted_large_file,
     is_large_content, is_large_file, is_stored_in_parts, large_file_ids, large_file_paths,
     put_file_blob, put_file_from_parts, put_file_part, read_file_part, record_file_moves,
-    track_large_file, unfinished_file_moves,
+    track_large_file, unfinished_file_moves, untrack_large_file,
 };
 pub use limits::{
     ENGINE_BUILD, ENGINE_SCHEMA_VERSION, ENGINE_SQLITE_BUSY_TIMEOUT_MS,

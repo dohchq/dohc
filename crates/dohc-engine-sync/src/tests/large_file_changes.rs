@@ -467,10 +467,21 @@ fn a_film_that_comes_late_asks_about_a_name_another_file_has() {
         &mut engine,
         &in_draft(change("other", "taken", None, Some(&taken))),
     );
-    let applied = receive(&mut engine, &draft("draft-film", Some((&first, false))));
-    assert_eq!(applied.conflicts_opened, 1);
+    let late = draft("draft-film", Some((&first, false)));
+    assert_eq!(receive(&mut engine, &late).conflicts_opened, 1);
     assert_eq!(files(&engine, "draft"), "Film.mov 1 taken");
     assert_eq!(questions(&engine), 1);
+    let again = crate::router::redelivered_conflicts_opened(&engine, &late);
+    assert_eq!(again.unwrap(), 1);
+
+    // The question goes on to show the file that has the name.
+    let edited = file("edited", "Film.mov", 2);
+    receive(
+        &mut engine,
+        &in_draft(change("other", "edited", Some(&taken), Some(&edited))),
+    );
+    let shown = "SELECT group_concat(current_path||' '||current_latest_moment_id) FROM conflicts";
+    assert_eq!(text(&engine, shown), "Film.mov edited");
 }
 
 #[test]

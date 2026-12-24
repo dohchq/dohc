@@ -151,8 +151,9 @@ pub(super) fn starts_from_the_same_file(
 }
 
 /// Whether this computer made the change `payload` names and forgot sending
-/// it, as after a restored backup. Everything the change left behind must be
-/// the same, or two changes have one id.
+/// it, as after a restored backup. The file it left must be the same, or two
+/// changes have one id. A rename can have been sent as a write, and a delete
+/// names the file other computers had.
 pub(super) fn is_own_change_in_tx(
     tx: &Transaction<'_>,
     workspace_id: &str,
@@ -163,8 +164,9 @@ pub(super) fn is_own_change_in_tx(
     }
     tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM moments WHERE workspace_id=?1 AND moment_id=?2 \
-         AND version_id=?3 AND object_id=?4 AND operation=?5 AND payload_after_path=?6 \
-         AND payload_after_blob_sha256=?7 AND payload_after_content_kind=?8)",
+         AND version_id=?3 AND object_id=?4 AND (operation='delete')=(?5='delete') \
+         AND (?5='delete' OR payload_after_path=?6 AND payload_after_blob_sha256=?7 \
+           AND payload_after_content_kind=?8))",
         params![
             workspace_id,
             payload.moment_id,
@@ -245,16 +247,18 @@ pub(super) fn take_answer_in_tx(
         return Ok(false);
     }
     let other: Option<Left> = tx
-        .prepare_cached(
-            "SELECT json_extract(payload_json,'$.operation')<>'delete', \
-               json_extract(payload_json,'$.payloadAfterPath'), \
-               json_extract(payload_json,'$.payloadAfterBlobSha256') \
-             FROM replication_log WHERE workspace_id=?1 AND op_kind='moment.append' \
-               AND json_extract(payload_json,'$.momentId')=?2 \
-               AND json_extract(payload_json,'$.versionId')=?3 \
-               AND json_extract(payload_json,'$.objectId')=?4 \
-               AND apply_disposition='applied' LIMIT 1",
-        )
+        .prepare_cached(concat!(
+            "SELECT json_extract(r.payload_json,'$.operation')<>'delete', \
+               json_extract(r.payload_json,'$.payloadAfterPath'), \
+               json_extract(r.payload_json,'$.payloadAfterBlobSha256') \
+             FROM replication_log r WHERE r.workspace_id=?1 AND r.op_kind='moment.append' \
+               AND json_extract(r.payload_json,'$.momentId')=?2 \
+               AND json_extract(r.payload_json,'$.versionId')=?3 \
+               AND json_extract(r.payload_json,'$.objectId')=?4 \
+               AND r.apply_disposition='applied' AND ",
+            not_of_a_refused_resolve_sql!(),
+            " LIMIT 1"
+        ))
         .and_then(|mut select| {
             select
                 .query_row(
@@ -326,6 +330,36 @@ fn read_left(row: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<Left> {
         .transpose()
 }
 
+/// The file that keeps another one from `path` in a version: at that name in any
+/// case, or at one above or below it.
+pub(crate) fn holder_of(
+    tx: &Transaction<'_>,
+    workspace_id: &str,
+    version_id: &str,
+    path: &str,
+) -> Result<Option<String>, SyncError> {
+    if let Some(holder) = select_snapshot_by_path(tx, workspace_id, version_id, path)? {
+        return Ok(Some(holder.object_id));
+    }
+    tx.prepare_cached(
+        "SELECT path,object_id FROM path_aliases WHERE workspace_id=?1 AND version_id=?2",
+    )
+    .and_then(|mut select| {
+        select
+            .query_map([workspace_id, version_id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get(1)?))
+            })?
+            .find_map(|row| match row {
+                Ok((held, object_id)) => (dohc_engine_files::path_is_held(&held, path)
+                    || dohc_engine_files::path_is_held(path, &held))
+                .then_some(Ok(object_id)),
+                Err(error) => Some(Err(error)),
+            })
+            .transpose()
+    })
+    .map_err(SyncError::corrupt)
+}
+
 /// Show the file `object_id` as it is here now in every open question about it.
 /// A question about an older one can't be answered, and until it is, nothing
 /// about the file is sent. It closes when the other side is the same file.
@@ -338,10 +372,11 @@ pub(crate) fn show_file_here_in_tx(
     if !is_large_file(tx, workspace_id, object_id)? {
         return Ok(());
     }
-    // The question, the name it is about, the file each side is, and the change
-    // that the side here shows.
+    // The question, whether it is about this file, the name it is about, the
+    // file each side is, and the change that the side here shows.
     type Shown = (
         String,
+        bool,
         String,
         Option<String>,
         Option<String>,
@@ -353,13 +388,12 @@ pub(crate) fn show_file_here_in_tx(
                CASE incoming_exists WHEN 1 THEN incoming_path ELSE current_path END AS name \
                FROM conflicts WHERE workspace_id=?1 AND target_version_id=?2 \
                  AND status='open' AND metadata_origin='sync') \
-             SELECT conflict_id,name, \
+             SELECT conflict_id, \
+               COALESCE(?3 IN (current_object_id,incoming_object_id,base_object_id),0),name, \
                CASE current_exists WHEN 1 THEN current_object_id END, \
                CASE incoming_exists WHEN 1 THEN incoming_object_id END, \
                CASE current_exists WHEN 1 THEN current_latest_moment_id END \
-             FROM asked WHERE ?3 IN (current_object_id,incoming_object_id,base_object_id) \
-               OR name=(SELECT path FROM snapshots \
-                 WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3)",
+             FROM asked",
         )
         .and_then(|mut select| {
             select
@@ -370,13 +404,25 @@ pub(crate) fn show_file_here_in_tx(
                         row.get(2)?,
                         row.get(3)?,
                         row.get(4)?,
+                        row.get(5)?,
                     ))
                 })?
                 .collect()
         })
         .map_err(SyncError::corrupt)?;
-    for (conflict_id, name, current, incoming, shown) in shown {
-        let holder = select_snapshot_by_path(tx, workspace_id, version_id, &name)?;
+    for (conflict_id, is_about_it, name, current, incoming, shown) in shown {
+        let holder = match holder_of(tx, workspace_id, version_id, &name)? {
+            Some(holder) => select_snapshot_by_object(tx, workspace_id, version_id, &holder)?,
+            None => None,
+        };
+        // It can also have taken the name that a question is about.
+        if !is_about_it
+            && holder
+                .as_ref()
+                .is_none_or(|holder| holder.object_id != object_id)
+        {
+            continue;
+        }
         let file = incoming.as_deref().or(current.as_deref());
         let file_here = match file {
             Some(file) => select_snapshot_by_object(tx, workspace_id, version_id, file)?,

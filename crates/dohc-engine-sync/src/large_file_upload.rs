@@ -25,6 +25,9 @@ const MAX_ASKS: u8 = 3;
 pub(crate) struct RelayContent {
     pub(crate) blobs: BTreeSet<String>,
     file: Option<FileUpload>,
+    /// Something was uploaded, so the next call goes on from more than this one
+    /// did, however slow the connection is.
+    has_sent: bool,
 }
 
 /// A file on its way to the relay.
@@ -43,6 +46,8 @@ struct FileUpload {
 #[derive(Default)]
 pub(crate) struct LargeFilePass {
     files: VecDeque<LargeFile>,
+    /// Those that wait for another version of the file.
+    later: Vec<LargeFile>,
     /// Content that was uploaded for the first of `files`.
     uploaded: Option<String>,
     sent: LargeFilesSent,
@@ -106,13 +111,16 @@ fn is_about_one_file(error: &RelayError) -> bool {
             | RelayError::PayloadTooLarge
             | RelayError::BadRequest
             | RelayError::BlobInvalid
+            // As when it keeps losing parts of this file.
+            | RelayError::InvalidResponse
     )
 }
 
 impl<T: RelayTransport> RelaySyncClient<T> {
     /// Upload what changed in large files, and put those changes in the log
     /// for the next push. Files already here when this first runs are sent as
-    /// they are now.
+    /// they are now. While it answers `has_more`, call it again with a new
+    /// `progress`.
     pub fn send_large_files(
         &self,
         store: &mut EngineStore,
@@ -145,7 +153,16 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             .large_files
             .as_mut()
             .ok_or(RelayError::InvalidResponse)?;
-        while let Some(file) = pass.files.front().cloned() {
+        let mut waited = false;
+        loop {
+            let Some(file) = pass.files.front().cloned() else {
+                if waited || pass.later.is_empty() {
+                    break;
+                }
+                waited = true;
+                pass.files.extend(pass.later.drain(..));
+                continue;
+            };
             let todo = store
                 .read_with(|conn| next(conn, &file, pass.uploaded.as_deref()))
                 .map_err(local)?;
@@ -154,12 +171,18 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     pass.files.pop_front();
                     pass.uploaded = None;
                 }
+                Next::Later => {
+                    pass.later.extend(pass.files.pop_front());
+                    pass.uploaded = None;
+                }
                 Next::Upload(sha256) => {
                     match self.upload_content(store, &identity, &file, &sha256, started, content) {
                         Ok(true) => pass.uploaded = Some(sha256),
                         Ok(false) => {
-                            pass.sent.has_more = true;
-                            return Ok(pass.sent.clone());
+                            return Ok(LargeFilesSent {
+                                has_more: true,
+                                ..pass.sent.clone()
+                            });
                         }
                         Err(error) if is_about_one_file(&error) => {
                             content.file = None;
@@ -174,14 +197,20 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                         Err(error) => return Err(error),
                     }
                 }
-                Next::Begin(_) | Next::Change(_) => {
+                Next::Ordinary | Next::Begin(_) | Next::Change(_) => {
                     let sent = store
                         .write_with(faults, |tx| send_in_tx(tx, &file, pass.uploaded.as_deref()));
                     match sent.map_err(local)? {
-                        TxnOutcome::Committed(_) => {}
+                        TxnOutcome::Committed(()) => {}
                         TxnOutcome::Crashed { .. } => return Err(local(SyncError::FaultCrash)),
                     }
                     pass.sent.has_changes = true;
+                    if todo == Next::Ordinary {
+                        // Sent in every version, and the rest is for a push.
+                        pass.files.retain(|other| other.object_id != file.object_id);
+                        pass.later.retain(|other| other.object_id != file.object_id);
+                        pass.uploaded = None;
+                    }
                 }
             }
         }
@@ -204,12 +233,13 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             .and_then(|length| u64::try_from(length).ok())
             .ok_or(RelayError::BlobInvalid)?;
         if goes_in_parts(length) {
-            return self.upload_file_parts(store, identity, file, sha256, Some(started), content);
+            let budget = (started, SEND_BUDGET);
+            return self.upload_file_parts(store, identity, file, sha256, budget, content);
         }
         if content.blobs.contains(sha256) {
             return Ok(true);
         }
-        if started.elapsed() >= SEND_BUDGET {
+        if content.has_sent && started.elapsed() >= SEND_BUDGET {
             return Ok(false);
         }
         let asked = [sha256.to_owned()];
@@ -224,23 +254,28 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 .ok_or(RelayError::BlobInvalid)?;
             self.transport()
                 .upload_blobs(vec![part_upload(identity, sha256, bytes)])?;
+            content.has_sent = true;
         }
         content.blobs.insert(sha256.to_owned());
         Ok(true)
     }
 
     /// Upload a file past the ordinary limit, starting nothing new once the
-    /// budget from `started` is used up. Returns whether the relay has it all.
+    /// budget from a start is used up. Returns whether the relay has it all.
     pub(crate) fn upload_file_parts(
         &self,
         store: &EngineStore,
         identity: &SyncIdentity,
         file: &LargeFile,
         sha256: &str,
-        started: Option<Instant>,
+        (started, budget): (Instant, Duration),
         content: &mut RelayContent,
     ) -> Result<bool, RelayError> {
-        let RelayContent { blobs, file: slot } = content;
+        let RelayContent {
+            blobs,
+            file: slot,
+            has_sent,
+        } = content;
         if slot.as_ref().is_none_or(|upload| upload.sha256 != sha256) {
             *slot = Some(FileUpload::read(store, sha256)?);
         }
@@ -297,7 +332,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 upload.missing = None;
                 continue;
             }
-            if started.is_some_and(|started| started.elapsed() >= SEND_BUDGET) {
+            if *has_sent && started.elapsed() >= budget {
                 return Ok(false);
             }
             let uploads = batch
@@ -309,6 +344,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 .collect::<Result<Vec<_>, RelayError>>()?;
             upload.sent_at = Some(Instant::now());
             self.transport().upload_blobs(uploads)?;
+            *has_sent = true;
             blobs.extend(batch);
         }
     }
@@ -392,26 +428,32 @@ pub(crate) fn file_in_parts(
                     _ => continue,
                 };
                 for row in rows {
-                    let (Some(version_id), Some(object_id), Some(sha256)) = (
-                        op.payload["versionId"].as_str(),
-                        row["objectId"].as_str(),
-                        row["payloadAfterBlobSha256"]
-                            .as_str()
-                            .or_else(|| row["blobSha256"].as_str()),
-                    ) else {
+                    let (Some(version_id), Some(object_id)) =
+                        (op.payload["versionId"].as_str(), row["objectId"].as_str())
+                    else {
                         continue;
                     };
-                    let length = crate::large_file_send::stored_length(conn, sha256)?;
-                    if missing.contains(sha256)
-                        && length.is_some_and(|length| goes_in_parts(length.max(0) as u64))
-                        && dohc_engine_storage::is_large_file(conn, workspace_id, object_id)?
-                    {
-                        let file = LargeFile {
-                            workspace_id: workspace_id.to_owned(),
-                            version_id: version_id.to_owned(),
-                            object_id: object_id.to_owned(),
+                    for field in [
+                        "payloadAfterBlobSha256",
+                        "payloadBeforeBlobSha256",
+                        "beforeBlobSha256",
+                        "blobSha256",
+                    ] {
+                        let Some(sha256) = row[field].as_str() else {
+                            continue;
                         };
-                        return Ok(Some((file, sha256.to_owned())));
+                        let length = crate::large_file_send::stored_length(conn, sha256)?;
+                        if missing.contains(sha256)
+                            && length.is_some_and(|length| goes_in_parts(length.max(0) as u64))
+                            && dohc_engine_storage::is_large_file(conn, workspace_id, object_id)?
+                        {
+                            let file = LargeFile {
+                                workspace_id: workspace_id.to_owned(),
+                                version_id: version_id.to_owned(),
+                                object_id: object_id.to_owned(),
+                            };
+                            return Ok(Some((file, sha256.to_owned())));
+                        }
                     }
                 }
             }

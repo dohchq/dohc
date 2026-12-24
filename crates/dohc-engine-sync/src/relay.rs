@@ -1655,7 +1655,7 @@ pub struct PushWorkspaceProgress {
     registered_references: BTreeSet<String>,
     pub(crate) started: std::time::Instant,
     acknowledged: usize,
-    pub(crate) confirmed_identity: Option<crate::SyncIdentity>,
+    confirmed_identity: Option<crate::SyncIdentity>,
     pub(crate) relay_content: crate::large_file_upload::RelayContent,
     pub(crate) large_files: Option<crate::large_file_upload::LargeFilePass>,
     page: Option<PreparedPushPage>,
@@ -1712,6 +1712,7 @@ impl PushWorkspaceProgress {
         });
         if !is_same {
             self.relay_content = Default::default();
+            self.large_files = None;
             self.confirmed_identity = Some(identity.clone());
         }
     }
@@ -2839,6 +2840,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 let pending = page.prefix.pending.clone().filter(|_| ends_prefix);
                 if count == 0 {
                     owner_admission_pending.extend(pending);
+                    resume_needed |= page.prefix.allowed_ops > 0;
                     break;
                 }
                 if let Some(chunk) = progress.reference_probe.clone() {
@@ -6894,11 +6896,14 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             let end = (page.uploaded_ops + width).min(ops.len());
             let batch = &ops[page.uploaded_ops..end];
             // The relay lost a large file since it was published, or it is
-            // another relay.
+            // another relay. It keeps the parts it gets for the next push.
             if let Some((file, sha256)) =
                 crate::large_file_upload::file_in_parts(store, workspace_id, batch, missing)?
             {
-                self.upload_file_parts(store, identity, &file, &sha256, None, content)?;
+                let budget = (started, PUSH_PRE_APPEND_BUDGET);
+                if !self.upload_file_parts(store, identity, &file, &sha256, budget, content)? {
+                    break;
+                }
                 missing.remove(&sha256);
                 content.blobs.insert(sha256);
                 continue;
@@ -7270,7 +7275,7 @@ pub(crate) fn now_ms() -> i64 {
         .map_or(0, |elapsed| elapsed.as_millis() as i64)
 }
 
-pub(crate) fn stored<T>(outcome: Result<TxnOutcome<T>, StorageError>) -> Result<T, RelayError> {
+fn stored<T>(outcome: Result<TxnOutcome<T>, StorageError>) -> Result<T, RelayError> {
     match outcome {
         Ok(TxnOutcome::Committed(value)) => Ok(value),
         Ok(TxnOutcome::Crashed { .. }) => Err(RelayError::Local("injected-crash".to_owned())),

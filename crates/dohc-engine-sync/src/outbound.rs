@@ -1,8 +1,7 @@
+use crate::large_file_send::LargeFile;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use dohc_engine_domain::{SecretMomentRecord, VersionRecord};
-
-use crate::large_file_send::LargeFile;
 use dohc_engine_storage::{StorageError, hex_sha256};
 use rusqlite::{OptionalExtension, Transaction, params};
 
@@ -309,10 +308,10 @@ pub fn journal_moment_append_in_tx(
     if recovery || checked_delete_is_pending_in_tx(tx, workspace_id, moment_id)? {
         return Ok(());
     }
-    if let Some(file) = large_file_of_moment_in_tx(tx, workspace_id, moment_id)? {
+    if let Some(file) = built_file_of_moment_in_tx(tx, workspace_id, moment_id)? {
         // Moves and deletes go at once, so that a name is free elsewhere before
         // another file takes it here.
-        return crate::large_file_send::send_in_tx(tx, &file, None).map(drop);
+        return crate::large_file_send::send_in_tx(tx, &file, None);
     }
     let (payload, recorded_at_ms) =
         published_moment_append_payload_in_tx(tx, workspace_id, moment_id)?;
@@ -326,7 +325,9 @@ pub fn journal_moment_append_in_tx(
     mark_export_in_tx(tx, workspace_id, coordinate, payload, recorded_at_ms)
 }
 
-fn large_file_of_moment_in_tx(
+/// The file that `moment_id` changed, when
+/// [`crate::large_file_send::is_built_to_send`].
+fn built_file_of_moment_in_tx(
     tx: &Transaction<'_>,
     workspace_id: &str,
     moment_id: &str,
@@ -349,9 +350,7 @@ fn large_file_of_moment_in_tx(
         .optional()
         .map_err(SyncError::corrupt)?;
     Ok(match file {
-        Some(file) if dohc_engine_storage::is_large_file(tx, workspace_id, &file.object_id)? => {
-            Some(file)
-        }
+        Some(file) if crate::large_file_send::is_built_to_send(tx, &file, moment_id)? => Some(file),
         _ => None,
     })
 }
@@ -384,7 +383,7 @@ fn sent_fork_moment_in_tx(
     let Some(moment_id) = fork_moment_id else {
         return Ok(None);
     };
-    if large_file_of_moment_in_tx(tx, workspace_id, moment_id)?.is_none()
+    if built_file_of_moment_in_tx(tx, workspace_id, moment_id)?.is_none()
         || crate::large_file_send::is_sent(tx, workspace_id, moment_id)?
     {
         return Ok(Some(moment_id.to_owned()));
@@ -399,7 +398,9 @@ fn sent_fork_moment_in_tx(
             dohc_engine_domain::exclude_capture_recovery_sql!("m"),
             " AND (NOT EXISTS (SELECT 1 FROM large_files l \
                  WHERE l.workspace_id=m.workspace_id AND l.object_id=m.object_id) \
-               OR EXISTS (SELECT 1 FROM replication_log r WHERE r.workspace_id=m.workspace_id \
+                 AND NOT ",
+            crate::large_file_send::was_large_here_sql!("m"),
+            " OR EXISTS (SELECT 1 FROM replication_log r WHERE r.workspace_id=m.workspace_id \
                  AND r.op_kind='moment.append' AND r.apply_disposition='applied' \
                  AND json_extract(r.payload_json,'$.momentId')=m.moment_id)) \
              ORDER BY m.moment_order DESC LIMIT 1"

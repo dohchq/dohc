@@ -361,6 +361,28 @@ fn insert_shipped_snapshot(
     Ok(())
 }
 
+pub(crate) fn redelivered_conflicts_opened(
+    store: &dohc_engine_storage::EngineStore,
+    envelope: &ReplicationEnvelope,
+) -> Result<i64, SyncError> {
+    store.read_with(|conn| {
+        conn.query_row(
+            "SELECT COUNT(*) FROM conflicts WHERE workspace_id=?1 AND metadata_origin='sync' \
+               AND target_version_id=?2 AND created_at_ms=?3 AND incoming_latest_moment_id IN \
+                 (SELECT CASE type WHEN 'object' THEN json_extract(value,'$.latestMomentId') END \
+                  FROM json_each(?4))",
+            params![
+                envelope.workspace_id,
+                envelope.payload["versionId"].as_str(),
+                envelope.recorded_at_ms,
+                envelope.payload["forkSnapshots"].to_string(),
+            ],
+            |row| row.get(0),
+        )
+        .map_err(SyncError::corrupt)
+    })
+}
+
 /// Whether a large file a version began with becomes that version's file here.
 /// It arrives once a relay has all of it, which can be long after the version.
 ///
@@ -390,26 +412,7 @@ fn begins_late_with(
     if moved_on {
         return Ok(false);
     }
-    let held_by: Option<String> = tx
-        .prepare_cached(
-            "SELECT path,object_id FROM path_aliases WHERE workspace_id=?1 AND version_id=?2",
-        )
-        .and_then(|mut select| {
-            select
-                .query_map(params![op.workspace_id, version_id], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get(1)?))
-                })?
-                .find_map(|row| match row {
-                    Ok((path, object_id)) => {
-                        (dohc_engine_files::path_is_held(&path, &snapshot.path)
-                            || dohc_engine_files::path_is_held(&snapshot.path, &path))
-                        .then_some(Ok(object_id))
-                    }
-                    Err(error) => Some(Err(error)),
-                })
-                .transpose()
-        })
-        .map_err(SyncError::corrupt)?;
+    let held_by = large_files::holder_of(tx, &op.workspace_id, version_id, &snapshot.path)?;
     if let Some(held_by) = held_by {
         let incoming = ConflictSide {
             exists: true,

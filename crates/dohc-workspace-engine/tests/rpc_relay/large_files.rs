@@ -315,6 +315,7 @@ async fn film_and_their_files(relay: &FakeRelay, theirs: &[&str]) -> Home {
 }
 
 /// The film has `bytes` under its new name, and the edit is recorded only there.
+/// It is small now and nobody was sent the large one, so it syncs as any file.
 async fn assert_edit_stayed_with_the_film(here: &Home, relay: &FakeRelay, bytes: &[u8]) {
     assert_eq!(here.listing(), [BESIDE, FILM]);
     assert_eq!(here.disk(BESIDE).as_deref(), Some(bytes));
@@ -322,8 +323,15 @@ async fn assert_edit_stayed_with_the_film(here: &Home, relay: &FakeRelay, bytes:
     assert_eq!(here.disk(FILM), Some(FILM.as_bytes().to_vec()));
     assert_eq!(head(here, "main", FILM), Some(sha(FILM.as_bytes())));
     push(here, relay).await;
-    let sent = serde_json::to_string(&relay.state.lock().unwrap().workspace_ops).unwrap();
-    assert!(!sent.contains(&sha(bytes)), "{sent}");
+    let sent = serde_json::to_value(&relay.state.lock().unwrap().workspace_ops).unwrap();
+    let edit: Vec<_> = sent
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|op| op.to_string().contains(&sha(bytes)))
+        .map(|op| [&op["payload"]["operation"], &op["payload"]["path"]])
+        .collect();
+    assert_eq!(edit, [["write", BESIDE]], "{sent}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

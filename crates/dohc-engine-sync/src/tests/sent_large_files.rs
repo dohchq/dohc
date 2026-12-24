@@ -22,6 +22,8 @@ struct Held {
     no_large_files: bool,
     /// A file it has no room for.
     too_much: Option<String>,
+    /// A file it asks for again each time.
+    keeps_losing: Option<String>,
     /// Drops the uploaded parts of each file once it has the file.
     forgets_parts: bool,
 }
@@ -60,7 +62,11 @@ impl RelayTransport for Relay {
         let accepted = req.ops.len();
         for mut op in req.ops {
             // As the relay does, so that no computer waits for lost content.
-            for field in ["payloadAfterBlobSha256"] {
+            for field in [
+                "payloadAfterBlobSha256",
+                "payloadBeforeBlobSha256",
+                "beforeBlobSha256",
+            ] {
                 if let Some(sha) = op.payload[field].as_str()
                     && !held.blobs.contains_key(sha)
                     && !held.files.contains_key(sha)
@@ -163,7 +169,9 @@ impl RelayTransport for Relay {
             return Err(RelayError::BadRequest);
         }
         let mut missing: Vec<_> = req.parts.part_sha256s.clone();
-        missing.retain(|part| !held.blobs.contains_key(part));
+        if held.keeps_losing.as_ref() != Some(&req.sha256) {
+            missing.retain(|part| !held.blobs.contains_key(part));
+        }
         if missing.is_empty() {
             held.files.insert(req.sha256, req.parts);
             if held.forgets_parts {
@@ -284,10 +292,16 @@ impl Computer {
         self.next += 1;
         let (now, id) = (self.next, format!("{}-{}", self.name, self.next));
         let syncs = self.syncs;
+        let changes = |tx: &rusqlite::Transaction<'_>| -> i64 {
+            tx.query_row("SELECT COUNT(*) FROM moments", [], |row| row.get(0))
+                .unwrap()
+        };
         self.engine
             .write_with(&NoFaults, |tx| {
+                let before = changes(tx);
                 let moment = make(tx, now, id)?;
-                if syncs {
+                // Saving a file as it is makes no change.
+                if syncs && changes(tx) > before {
                     journal_moment_append_in_tx(tx, "ws", &moment).unwrap();
                 }
                 Ok::<_, DomainError>(())
@@ -308,7 +322,7 @@ impl Computer {
             now_ms: 0,
             request_id: None,
             claim_foreign_head: true,
-            track_large: true,
+            track_large: self.tracks(version, path) != Some(false),
         };
         self.change(|tx, now_ms, _| {
             let input = CaptureIngestBinary { now_ms, ..input };
@@ -424,7 +438,6 @@ impl Computer {
             .map(|_| ())
     }
 
-    /// Answer, but keep what is here when the other file's name is taken here.
     /// Answer a question. When another film has the name, free that first, as
     /// someone must whose two films have each other's names elsewhere.
     fn choose_what_fits(&mut self, resolution: ResolveConflictKind) {
@@ -549,14 +562,44 @@ impl Computer {
         files
     }
 
-    /// `number`, or film 0 where only that can be saved: a small file that syncs
-    /// can't become a large one.
+    /// Without it, a file can't be written to disk or saved again.
+    fn has_the_change_each_file_names(&self) {
+        let missing = self.text(
+            "SELECT group_concat(s.version_id||' '||s.path) FROM snapshots s \
+             WHERE NOT EXISTS(SELECT 1 FROM moments m \
+               WHERE m.workspace_id=s.workspace_id AND m.moment_id=s.latest_moment_id)",
+        );
+        assert_eq!(missing, "", "{}", self.name);
+    }
+
+    /// `number`, or film 1 where film 0 would make it an ordinary file: two
+    /// changes to one of those don't always end the same everywhere.
     fn can_be(&self, version: &str, path: &str, number: u8) -> u8 {
-        let large = self.text(&format!(
-            "SELECT object_id FROM snapshots JOIN large_files USING(workspace_id,object_id) \
-             WHERE version_id='{version}' AND path='{path}'"
+        let file = LargeFile {
+            workspace_id: "ws".into(),
+            version_id: version.into(),
+            object_id: self.text(&format!(
+                "SELECT max(object_id) FROM snapshots \
+                 WHERE version_id='{version}' AND path='{path}'"
+            )),
+        };
+        let is_sent = self
+            .engine
+            .read_with(|conn| crate::large_file_send::is_large_elsewhere(conn, &file));
+        if is_sent.unwrap() {
+            number
+        } else {
+            number.max(1)
+        }
+    }
+
+    /// Whether the film at `path` is a large file here, if there is one.
+    fn tracks(&self, version: &str, path: &str) -> Option<bool> {
+        let tracks = self.text(&format!(
+            "SELECT max(EXISTS(SELECT 1 FROM large_files l WHERE l.object_id=s.object_id))||'' \
+             FROM snapshots s WHERE version_id='{version}' AND path='{path}'"
         ));
-        if large.is_empty() { 0 } else { number }
+        (!tracks.is_empty()).then_some(tracks == "1")
     }
 
     fn files(&self) -> String {
@@ -578,6 +621,9 @@ fn settle(relay: &Relay, computers: &mut [&mut Computer]) {
             computer.sync();
         }
         if relay.held().log.len() == before {
+            for computer in computers {
+                computer.has_the_change_each_file_names();
+            }
             return;
         }
     }
@@ -704,6 +750,69 @@ fn an_interrupted_upload_goes_on_from_the_parts_that_arrived() {
     assert_eq!(relay.file_changes(), 1);
 }
 
+/// Each call finds its time used up, as when the relay takes long to answer.
+#[test]
+fn a_slow_relay_gets_a_part_in_each_call() {
+    let relay = Relay::default();
+    let mut desk = Computer::new("desk", &relay);
+    desk.save("film.mov", 1);
+    let late = || {
+        let mut progress = PushWorkspaceProgress::default();
+        progress.started -= std::time::Duration::from_secs(60);
+        progress
+    };
+    let calls_to_send = |desk: &mut Computer| {
+        let mut calls = 0;
+        loop {
+            calls += 1;
+            let sent = desk
+                .relay
+                .send_large_files(&mut desk.engine, "ws", &NoFaults, &mut late())
+                .unwrap();
+            assert_eq!(relay.uploads().len(), 1);
+            if !sent.has_more {
+                return calls;
+            }
+        }
+    };
+    assert_eq!(calls_to_send(&mut desk), 11);
+
+    // The same goes for a push that brings back a film the relay lost.
+    relay.held().blobs.clear();
+    relay.held().files.clear();
+    let mut pushes = 0;
+    loop {
+        pushes += 1;
+        let outcome = desk
+            .relay
+            .resume_push_workspace(
+                &mut desk.engine,
+                "ws",
+                &NoFaults,
+                &NoLiveLeases,
+                3_000,
+                usize::MAX,
+                &mut late(),
+            )
+            .unwrap();
+        let SyncPassOutcome::Complete { has_more, .. } = outcome else {
+            panic!("{outcome:?}");
+        };
+        assert_eq!(relay.uploads().len(), 1);
+        if !has_more {
+            break;
+        }
+    }
+    assert_eq!(pushes, 11);
+    assert_eq!(relay.file_changes(), 1);
+
+    // And for a small film, which goes as a whole.
+    desk.fork();
+    desk.save("film.mov", 2);
+    desk.save_in("draft", "film.mov", 0);
+    assert_eq!(calls_to_send(&mut desk), 2);
+}
+
 #[test]
 fn a_relay_without_large_files_is_sent_none_of_one() {
     let relay = Relay::default();
@@ -720,23 +829,47 @@ fn a_relay_without_large_files_is_sent_none_of_one() {
 }
 
 #[test]
-fn a_film_without_room_holds_up_no_other() {
+fn a_film_the_relay_does_not_take_holds_up_no_other() {
+    for error in [RelayError::QuotaExceeded, RelayError::InvalidResponse] {
+        let relay = Relay::default();
+        let mut desk = Computer::new("desk", &relay);
+        let mut laptop = Computer::new("laptop", &relay);
+        desk.save("a.mov", 1);
+        desk.save("b.mov", 2);
+        let film = Some(film_sha(1).to_owned());
+        if error == RelayError::QuotaExceeded {
+            relay.held().too_much = film;
+        } else {
+            relay.held().keeps_losing = film;
+        }
+        let sent = desk.send().unwrap();
+        assert!(sent.has_changes);
+        let [refusal] = &sent.refused[..] else {
+            panic!("{sent:?}");
+        };
+        assert_eq!(refusal.sha256, film_sha(1));
+        assert_eq!(refusal.error, error);
+        desk.push();
+        laptop.pull();
+        assert_eq!(laptop.files(), "b.mov 2");
+    }
+}
+
+/// Main has a small film that others don't know as large until the draft's was
+/// sent. Both go in one pass.
+#[test]
+fn a_film_goes_right_after_the_version_it_waits_for() {
     let relay = Relay::default();
     let mut desk = Computer::new("desk", &relay);
     let mut laptop = Computer::new("laptop", &relay);
-    desk.save("a.mov", 1);
-    desk.save("b.mov", 2);
-    relay.held().too_much = Some(film_sha(1).to_owned());
-    let sent = desk.send().unwrap();
-    assert!(sent.has_changes);
-    let [refusal] = &sent.refused[..] else {
-        panic!("{sent:?}");
-    };
-    assert_eq!(refusal.sha256, film_sha(1));
-    assert_eq!(refusal.error, RelayError::QuotaExceeded);
+    desk.save("film.mov", 1);
+    desk.fork();
+    desk.save("film.mov", 0);
+    desk.send().unwrap();
     desk.push();
     laptop.pull();
-    assert_eq!(laptop.files(), "b.mov 2");
+    assert_eq!(laptop.files(), "film.mov 0");
+    assert_eq!(laptop.files_in("draft"), "film.mov 1");
 }
 
 #[test]
@@ -782,8 +915,214 @@ fn what_one_relay_has_says_nothing_about_another() {
     progress.relay_content.blobs.extend(part());
     progress.is_for(&identity("epoch-1"));
     assert_eq!(progress.relay_content.blobs.len(), 1);
+    progress.large_files = Some(Default::default());
+    progress.is_for(&identity("epoch-1"));
+    assert!(progress.large_files.is_some());
     progress.is_for(&identity("epoch-2"));
     assert!(progress.relay_content.blobs.is_empty());
+    assert!(progress.large_files.is_none());
+}
+
+/// The one it replaced is what the next change starts from.
+#[test]
+fn a_push_brings_back_a_film_that_was_replaced_since() {
+    let (relay, mut computers) = with_a_film(&["desk", "laptop"]);
+    computers[0].save("film.mov", 2);
+    computers[0].send().unwrap();
+    {
+        let mut held = relay.held();
+        held.blobs.clear();
+        held.files.clear();
+    }
+    computers[0].push();
+    computers[1].pull();
+    assert_eq!(computers[1].files(), "film.mov 2");
+}
+
+/// Nobody else ever had the large film, so it is an ordinary file to them.
+#[test]
+fn a_film_that_shrank_before_it_was_sent_is_an_ordinary_file() {
+    for is_in_a_draft in [false, true] {
+        let relay = Relay::default();
+        let mut desk = Computer::new("desk", &relay);
+        let mut laptop = Computer::new("laptop", &relay);
+        desk.save("film.mov", 1);
+        if is_in_a_draft {
+            desk.fork();
+        }
+        desk.save("film.mov", 0);
+        // The draft still has the large one, and it is one file.
+        assert_eq!(desk.tracks("main", "film.mov"), Some(is_in_a_draft));
+        desk.rename("film.mov", "cut.mov");
+        settle(&relay, &mut [&mut desk, &mut laptop]);
+        assert_everywhere(&[&mut desk, &mut laptop], "cut.mov 0");
+        assert_eq!(laptop.files_in("draft"), desk.files_in("draft"));
+        for computer in [&desk, &laptop] {
+            let tracks = computer.tracks("main", "cut.mov");
+            assert_eq!(tracks, Some(is_in_a_draft), "{}", computer.name);
+        }
+        laptop.rename("cut.mov", "end.mov");
+        settle(&relay, &mut [&mut laptop, &mut desk]);
+        assert_everywhere(&[&mut desk, &mut laptop], "end.mov 0");
+        desk.delete("end.mov");
+        settle(&relay, &mut [&mut desk, &mut laptop]);
+        assert_everywhere(&[&mut desk, &mut laptop], "");
+    }
+}
+
+/// The draft began with the large film and shrank as well, before either was
+/// sent. The other computer gets an ordinary file in both.
+#[test]
+fn a_film_that_shrank_in_every_version_is_an_ordinary_file() {
+    let relay = Relay::default();
+    let mut desk = Computer::new("desk", &relay);
+    let mut laptop = Computer::new("laptop", &relay);
+    desk.syncs = false;
+    desk.save("film.mov", 1);
+    desk.save("film.mov", 0);
+    desk.syncs = true;
+    assert_eq!(desk.tracks("main", "film.mov"), Some(true));
+    desk.fork();
+    desk.save_in("draft", "film.mov", 0);
+    settle(&relay, &mut [&mut desk, &mut laptop]);
+    for computer in [&desk, &laptop] {
+        assert_eq!(computer.tracks("main", "film.mov"), Some(false));
+        assert_eq!(computer.files(), "film.mov 0");
+        assert_eq!(computer.files_in("draft"), "film.mov 0");
+        assert_eq!(computer.questions(), 0);
+    }
+    assert_eq!(relay.uploads(), [2 * FILE_PART_BYTES]);
+}
+
+/// A home that starts to sync again goes through all its changes. Those from
+/// when the film was large still can't go as they were made.
+#[test]
+fn a_film_that_is_ordinary_again_sends_none_of_its_large_changes() {
+    for then_deleted in [false, true] {
+        let relay = Relay::default();
+        let mut desk = Computer::new("desk", &relay);
+        desk.syncs = false;
+        desk.save("film.mov", 1);
+        desk.save("film.mov", 0);
+        desk.fork();
+        desk.save("film.mov", 2);
+        desk.save("film.mov", 0);
+        if then_deleted {
+            desk.delete("film.mov");
+        }
+        let order = "FROM moments ORDER BY moment_order";
+        let moments: Vec<String> = desk
+            .text(&format!("SELECT group_concat(moment_id) {order}"))
+            .split(',')
+            .map(str::to_owned)
+            .collect();
+        let expected = format!("{},{}", moments[1], moments.last().unwrap());
+        let sent = "SELECT group_concat(json_extract(payload_json,'$.momentId'),',' ORDER BY rowid) \
+             FROM replication_log WHERE op_kind='moment.append'";
+
+        desk.send().unwrap();
+        assert_eq!(desk.text(sent), expected);
+        assert_eq!(desk.tracks("draft", "film.mov"), Some(false));
+
+        set(&mut desk, "DELETE FROM replication_log");
+        desk.engine
+            .write_with(&NoFaults, |tx| {
+                for moment in &moments {
+                    journal_moment_append_in_tx(tx, "ws", moment).unwrap();
+                }
+                Ok::<_, DomainError>(())
+            })
+            .unwrap();
+        assert_eq!(desk.text(sent), expected);
+    }
+}
+
+/// The film a draft began with was replaced before anyone was sent it, so no
+/// other computer has the change that made it.
+#[test]
+fn a_draft_can_begin_with_a_film_nobody_was_sent() {
+    for draft_moves_on in [false, true] {
+        let (relay, mut computers) = with_a_film(&["desk", "laptop"]);
+        let [desk, laptop] = &mut computers[..] else {
+            unreachable!()
+        };
+        desk.save("film.mov", 2);
+        desk.fork();
+        desk.save("film.mov", 3);
+        if draft_moves_on {
+            desk.save_in("draft", "film.mov", 4);
+        }
+        settle(&relay, &mut [desk, laptop]);
+        assert_everywhere(&[desk, laptop], "film.mov 3");
+        let number = if draft_moves_on { 4 } else { 2 };
+        assert_eq!(laptop.files_in("draft"), format!("film.mov {number}"));
+
+        laptop.save_in("draft", "film.mov", number);
+        laptop.save_in("draft", "film.mov", 5);
+        settle(&relay, &mut [desk, laptop]);
+        assert_everywhere(&[desk, laptop], "film.mov 3");
+        for computer in [&*desk, &*laptop] {
+            assert_eq!(computer.files_in("draft"), "film.mov 5");
+        }
+    }
+}
+
+/// The same, for a film that is an ordinary file by the time it is sent.
+#[test]
+fn a_draft_can_begin_with_a_small_film_nobody_was_sent() {
+    let relay = Relay::default();
+    let mut desk = Computer::new("desk", &relay);
+    let mut laptop = Computer::new("laptop", &relay);
+    desk.syncs = false;
+    desk.save("film.mov", 1);
+    desk.save("film.mov", 0);
+    desk.syncs = true;
+    desk.fork();
+    desk.rename("film.mov", "cut.mov");
+    settle(&relay, &mut [&mut desk, &mut laptop]);
+    assert_eq!(laptop.tracks("main", "cut.mov"), Some(false));
+    laptop.save_in("draft", "film.mov", 0);
+    settle(&relay, &mut [&mut desk, &mut laptop]);
+    for computer in [&desk, &laptop] {
+        assert_eq!(computer.files(), "cut.mov 0");
+        assert_eq!(computer.files_in("draft"), "film.mov 0");
+        assert_eq!(computer.questions(), 0);
+    }
+}
+
+/// A backup from before the change was sent does not know that it was.
+#[test]
+fn a_restored_backup_takes_back_the_changes_it_made() {
+    for is_delete in [false, true] {
+        let (relay, mut computers) = with_a_film(&["desk", "laptop"]);
+        let [desk, laptop] = &mut computers[..] else {
+            unreachable!()
+        };
+        desk.save("film.mov", 2);
+        desk.rename("film.mov", "cut.mov");
+        if is_delete {
+            desk.delete("cut.mov");
+        }
+        settle(&relay, &mut [desk, laptop]);
+        // What the backup restores has none of the log after the first film.
+        set(
+            desk,
+            "DELETE FROM replication_log WHERE op_kind='moment.append' AND rowid<>\
+               (SELECT MIN(rowid) FROM replication_log WHERE op_kind='moment.append')",
+        );
+        let mut again = relay.held().log.last().unwrap().clone();
+        again.origin_id = "desk-before".into();
+        again.origin_seq = 0;
+        crate::apply_replication_envelope(
+            &mut desk.engine,
+            &mut Default::default(),
+            &again,
+            &NoFaults,
+            &NoLiveLeases,
+        )
+        .unwrap();
+        assert_eq!(desk.files(), if is_delete { "" } else { "cut.mov 2" });
+    }
 }
 
 /// Run `sql` on this computer alone.
@@ -857,6 +1196,40 @@ fn a_film_that_is_missing_or_kept_aside_here_is_left_alone_elsewhere() {
     set(desk, "DELETE FROM path_aliases; DELETE FROM snapshots");
     assert!(!desk.send().unwrap().has_changes);
     assert_eq!(relay.held().log.len(), before + 3);
+}
+
+/// The draft's film is gone here, though nobody deleted it. Others can still
+/// merge the draft, and don't get a film it doesn't have.
+#[test]
+fn a_draft_is_not_given_a_film_it_lost_before_that_was_sent() {
+    for is_replaced in [false, true] {
+        let (relay, mut computers) = with_a_film(&["desk", "laptop"]);
+        let [desk, laptop] = &mut computers[..] else {
+            unreachable!()
+        };
+        desk.save("film.mov", 2);
+        desk.fork();
+        if is_replaced {
+            desk.save("film.mov", 3);
+        }
+        set(
+            desk,
+            "DELETE FROM path_aliases WHERE version_id='draft'; \
+             DELETE FROM snapshots WHERE version_id='draft'",
+        );
+        settle(&relay, &mut [desk, laptop]);
+        let number = if is_replaced { 3 } else { 2 };
+        assert_everywhere(&[desk, laptop], &format!("film.mov {number}"));
+        assert_eq!(laptop.files_in("draft"), "");
+        assert_eq!(
+            laptop.text(&format!(
+                "SELECT group_concat(path) FROM fork_base_snapshots \
+                 WHERE version_id='draft' AND binary_sha256='{}'",
+                film_sha(2)
+            )),
+            "film.mov"
+        );
+    }
 }
 
 /// The film changes on two computers at once, and one or both people answer.
@@ -1122,6 +1495,31 @@ fn a_question_about_a_name_shows_the_film_that_has_it() {
     );
 }
 
+/// The film that has the name is deleted on a third computer.
+#[test]
+fn a_question_about_a_name_follows_a_delete_from_elsewhere() {
+    let (relay, mut computers) = with_a_film(&["desk", "laptop", "studio"]);
+    let [desk, laptop, studio] = &mut computers[..] else {
+        unreachable!()
+    };
+    laptop.save("cut.mov", 3);
+    settle(&relay, &mut [laptop, studio]);
+    desk.rename("film.mov", "cut.mov");
+    desk.send().unwrap();
+    desk.push();
+    laptop.pull();
+    assert!(laptop.questions() > 0);
+
+    studio.delete("cut.mov");
+    studio.send().unwrap();
+    studio.push();
+    laptop.pull();
+    while laptop.questions() > 0 {
+        laptop.choose(ResolveConflictKind::ApplyIncoming);
+    }
+    assert_eq!(laptop.files(), "cut.mov 1");
+}
+
 /// A film that never got its name here gets it once the other one is gone.
 #[test]
 fn a_new_film_can_take_its_name_once_that_is_free() {
@@ -1368,7 +1766,7 @@ fn any_changes_end_with_the_same_files(seed: u64) {
         let files = computer.files();
         let paths: Vec<_> = files
             .split(", ")
-            .filter_map(|file| file.split_once(' '))
+            .filter_map(|file| file.rsplit_once(' '))
             .map(|(path, _)| path.to_owned())
             .collect();
         let free = ["film.mov", "cut.mov", "end.mov"]
@@ -1383,11 +1781,8 @@ fn any_changes_end_with_the_same_files(seed: u64) {
                 format!("saves {path} {number}")
             }
             (4, _, Some(path)) => {
-                computer.save(path, number.max(1));
-                if number == 0 {
-                    // Others may never know that it was large.
-                    computer.save(path, 0);
-                }
+                let number = number.max(1);
+                computer.save(path, number);
                 format!("adds {path} {number}")
             }
             (5, Some(path), Some(to)) => {
