@@ -192,13 +192,13 @@ describe("a phone's work links", () => {
         kind: "file",
         path: "docs/plan.md",
         objectId: "plan",
-        change: { id: "moment-0" },
+        currentChange: { id: "moment-0" },
       },
       [refs.secret]: {
         kind: "file",
         path: "private/secret.md",
         objectId: "secret",
-        change: { id: "moment-1" },
+        currentChange: { id: "moment-1" },
       },
     });
     const bytes = (expected: string) =>
@@ -238,7 +238,7 @@ describe("a phone's work links", () => {
       const response = await h(ask(ws, user, { references: [reference], canvas: true }));
       const { result } = (await json(response)) as { result: unknown };
       const found = PHONE_READS.workReferences.parse(result).references[reference];
-      return found?.kind === "file" ? found.change : found;
+      return found?.kind === "file" ? found.currentChange : found;
     };
     let n = 0;
     // The fixture wrote the page's path as its first text. Each save starts from the one before, as a computer's does.

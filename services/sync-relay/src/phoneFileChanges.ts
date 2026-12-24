@@ -117,14 +117,14 @@ const recordedBy = (
 export function phoneFileChange(
   storage: StorageContext,
   input: { workspaceId: string; userId: string; path: string; objectId: string },
-): { change?: FileChange } {
+): { currentChange?: FileChange } {
   const moment = currentMainMoment(storage, input.workspaceId, input.objectId);
   // The caller judged this path. A moment that put the file elsewhere isn't the one it judged.
   if (moment === null || moment.path !== input.path) return {};
   const authors = recordedBy(storage, input.userId, moment);
   if (authors.size > 1) authors.delete(input.userId);
   const [by] = authors.values();
-  return { change: { id: moment.momentId, ...(authors.size === 1 && by ? { by } : {}) } };
+  return { currentChange: { id: moment.momentId, ...(authors.size === 1 && by ? { by } : {}) } };
 }
 
 export const PHONE_FILE_CHANGES = "fileChanges";

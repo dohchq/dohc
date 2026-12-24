@@ -180,7 +180,7 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
       const source = sourceOf(to, host);
       targets.set(ref, to);
       shown.set(ref, source);
-      latestChanges.set(ref, to?.kind === "file" ? to.change : undefined);
+      latestChanges.set(ref, to?.kind === "file" ? to.currentChange : undefined);
       if (to === null) delete next[ref];
       else if ("name" in source && source.kind !== "browser") {
         const { kind, name } = source;

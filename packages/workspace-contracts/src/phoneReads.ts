@@ -195,7 +195,8 @@ const WorkDestination = z
         kind: z.literal("file"),
         path: text(),
         objectId: id.optional(),
-        change: z.optional(FileChange).catch(undefined),
+        /** The save the file holds now. An older server sends `change` instead, which could name one it never took. */
+        currentChange: z.optional(FileChange).catch(undefined),
       }),
       AppVersion.extend({
         kind: z.literal("app"),

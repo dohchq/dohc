@@ -215,7 +215,7 @@ export function changingCanvasOps(nowMs: () => number): SampleOps {
       Object.entries(answer.references).map(([ref, file]) => {
         const edited = later && (ref === budget || ref === journal);
         const change = edited ? { id: "2", ...(ref === budget ? { by } : {}) } : { id: "1" };
-        return [ref, file && { ...file, change }];
+        return [ref, file && { ...file, currentChange: change }];
       }),
     );
     return { ...answer, references };

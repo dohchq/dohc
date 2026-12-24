@@ -10,6 +10,7 @@ import { LIVE_MARKDOWN_SEED_MAX_BYTES } from "@dohc/live-session-contract/limits
 import { SHARED_BLOB_CANDIDATE_LIMIT } from "./limits";
 import { outsideCanvasListFoldersSql } from "./canvasListFolders";
 import { rowToLogRow, rowToObjectMomentRow } from "./rows";
+import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
 import { asRecord } from "@dohc/workspace-core";
 import type { ChatMessage } from "@dohc/workspace-contracts/engine";
 import { isOwnerLogOrigin } from "../relayLogInputs";
@@ -623,14 +624,62 @@ const versionOf = (path: unknown, blobSha256: unknown): FileVersion | null =>
 
 /** The most saves one read of a file's changes looks through. */
 const FILE_CHANGES_SCAN = 1000;
+/** The most ways they could have gone that it follows. */
+const FILE_CHANGES_WAYS = 16;
+
+/** A save in the log: what it started from, and what it left. A deletion leaves nothing. */
+interface Save {
+  readonly seq: number;
+  readonly before: FileVersion | null;
+  readonly left: FileVersion | null;
+}
+
+/**
+ * Which of these saves, oldest first, the file must have taken to go from one version to the current save. The log
+ * doesn't record it, so this replays the relay's rule (`applyCurrentFileOp`): a save that starts from what the file
+ * holds is taken, and any other is refused. Two outcomes depend on what the relay knew then: the owner's save of a page
+ * from an older text can replace it, and a rename is refused where another file is in the way. It follows both ways, and
+ * answers only the saves that every way ending at the current one took.
+ */
+function savesTaken(
+  held: FileVersion,
+  saves: readonly Save[],
+  currentSeq: number,
+): ReadonlySet<number> {
+  type Way = { at: FileVersion | null; took: Set<number> };
+  let ways: Way[] = [{ at: held, took: new Set() }];
+  for (const { seq, before, left } of saves) {
+    const next: Way[] = [];
+    const add = (at: FileVersion | null, took: Set<number>) => {
+      const same = next.find((way) => sameVersion(way.at, at));
+      if (same) same.took = new Set([...same.took].filter((each) => took.has(each)));
+      else next.push({ at, took });
+    };
+    for (const { at, took } of ways) {
+      const starts = sameVersion(before, at) || (at === null && left !== null);
+      const moves = before !== null && left !== null && before.path !== left.path;
+      const replaces =
+        left !== null &&
+        left.path === at?.path &&
+        left.path === before?.path &&
+        liveDocumentKindForPath(left.path) !== null;
+      // The current save was taken, so only the ways that take it could have happened.
+      if ((!starts || moves) && seq !== currentSeq) add(at, new Set(took));
+      if (starts || replaces) add(left, new Set(took).add(seq));
+    }
+    if (seq === currentSeq && next.length === 1) return next[0]!.took;
+    if (next.length === 0 || next.length > FILE_CHANGES_WAYS) break;
+    ways = next;
+  }
+  return new Set([currentSeq]);
+}
 
 /**
  * What the object's file on main has been through since one of its moments, which the file held then, as
  * `currentMainMoment` answers one. Null when the object has no file on main.
  *
- * The log also keeps saves the file never took, because another one got there first, so this lists the ones that led to
- * what it holds now: back from the latest, each to the one that left what it started from. `skipped` says others were
- * left out. `before` is null when the moment isn't one of this object's since the last restore, is newer than the save
+ * The log also keeps saves the file never took, because another one got there first, so this lists the ones it surely
+ * did, newest first. `skipped` says others were left out. `before` is null when the moment isn't one of this object's since the last restore, is newer than the save
  * the file holds, or left no file.
  */
 export function mainFileChanges(
@@ -669,42 +718,31 @@ export function mainFileChanges(
          WHERE m.workspace_id = ? AND m.object_id = ? AND m.version_id = 'main' AND m.relay_seq > ?
          ORDER BY m.relay_seq DESC LIMIT ?`,
     )
-    .all(workspaceId, objectId, since ? Number(since.relay_seq) : currentSeq - 1, FILE_CHANGES_SCAN)
+    .all(
+      workspaceId,
+      objectId,
+      since ? Number(since.relay_seq) : currentSeq - 1,
+      FILE_CHANGES_SCAN,
+    );
+  const whole = rows.length < FILE_CHANGES_SCAN;
+  const saves = rows
     .map((row) => ({
-      row,
+      seq: Number(row.relay_seq),
+      before: versionOf(row.before_path, row.before_blob),
       left: versionOf(row.path, row.blob_sha256),
-      from: versionOf(row.before_path, row.before_blob),
-    }));
-  /**
-   * The save that left the file at `version`, from `index` back. When several did, a later one took effect only if the
-   * file had moved on in between, as another save starting from this version shows. Otherwise it was a second computer
-   * saving the same thing, which the file already held.
-   */
-  const leaving = (version: FileVersion | null, index: number): number => {
-    let found = -1;
-    for (let i = index; i < rows.length; i += 1) {
-      const { left, from } = rows[i]!;
-      if (sameVersion(left, version)) found = i;
-      if (found !== -1 && sameVersion(from, version)) return found;
-    }
-    return found !== -1 && held && sameVersion(held, version) ? -1 : found;
-  };
-  const taken = [];
-  for (
-    let i = rows.findIndex(({ row }) => Number(row.relay_seq) === currentSeq);
-    i !== -1;
-    i = leaving(taken.at(-1)!.from, i + 1)
-  )
-    taken.push(rows[i]!);
-  const latest = taken[0]?.row ?? since;
+    }))
+    .reverse();
+  const took = held && whole ? savesTaken(held, saves, currentSeq) : new Set([currentSeq]);
+  const taken = rows.filter((row) => took.has(Number(row.relay_seq)));
+  const latest = taken[0] ?? since;
   return {
     now: { ...now, byteLength: sizeOf(latest) },
-    moments: taken.map(({ row, left }) => ({
+    moments: taken.map((row) => ({
       ...authoredMoment(row),
-      path: left?.path ?? null,
+      path: typeof row.path === "string" ? row.path : null,
       recordedAtMs: Number(row.recorded_at_ms),
     })),
-    skipped: taken.length < rows.length || rows.length === FILE_CHANGES_SCAN,
+    skipped: taken.length < rows.length || !whole,
     before:
       since && held
         ? { ...held, byteLength: sizeOf(since), recordedAtMs: Number(since.recorded_at_ms) }

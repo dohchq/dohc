@@ -9,7 +9,7 @@ import {
   PHONE_READS,
 } from "@dohc/workspace-contracts/phone-reads";
 import { afterEach, describe, expect, it } from "vitest";
-import { phoneFileChange } from "./phoneFileChanges";
+import { phoneFileChange, runPhoneFileChanges } from "./phoneFileChanges";
 import { saveAccountName } from "./storage/accountNames";
 import type { StorageContext } from "./storage/context";
 import {
@@ -185,7 +185,8 @@ describe("what changed in a file since the phone last showed it", () => {
   it("follows the saves the file took, not one that lost to another", async () => {
     const { storage, read, write } = await fixture();
     const marked = (path: string, objectId: string) =>
-      phoneFileChange(storage, { workspaceId: ws, userId: "ana", path, objectId }).change?.id;
+      phoneFileChange(storage, { workspaceId: ws, userId: "ana", path, objectId }).currentChange
+        ?.id;
     await write("tasks", "a", "A\n", { path: "docs/tasks.txt" });
     await write("tasks", "b", "B\n");
     // Saved from A on another computer, and refused: the file still holds B. It claims a size and kind of its own.
@@ -225,8 +226,8 @@ describe("what changed in a file since the phone last showed it", () => {
       comparison: { kind: "text", before: "B\n", after: "C\n" },
     });
     expect(await read("plan", "one")).toMatchObject({
-      changes: [{ id: "three" }],
-      more: true,
+      changes: [{ id: "three" }, { id: "two" }],
+      more: false,
       comparison: { kind: "text", before: "A\n", after: "C\n" },
     });
   });
@@ -245,6 +246,16 @@ describe("what changed in a file since the phone last showed it", () => {
       more: true,
     });
     expect(await read("tasks", "b")).toMatchObject({ changes: [{ id: "d" }], more: true });
+    // Nor does a stale save of the text the file is about to hold.
+    await write("list", "z", "Z\n", { path: "docs/list.txt" });
+    await write("list", "a2", "A\n");
+    await write("list", "stale", "B\n", { from: "Z\n", authors: [nova] });
+    await write("list", "b2", "B\n", { authors: [scout] });
+    await write("list", "d2", "D\n");
+    expect(await read("list", "a2")).toMatchObject({
+      changes: [{ id: "d2" }, { id: "b2", by: [{ name: "Scout" }] }],
+      more: true,
+    });
     // The same text again after another is a change of its own, and so is a save that changed nothing.
     await write("tasks", "back", "B\n");
     await write("tasks", "again", "B\n");
@@ -254,6 +265,58 @@ describe("what changed in a file since the phone last showed it", () => {
       more: false,
     });
   });
+
+  it.each([
+    { kind: "page", path: "docs/any.md" },
+    { kind: "text file", path: "docs/any.txt" },
+  ])(
+    "never lists a save of a $kind that the file didn't take, whatever the order",
+    async ({ kind, path }) => {
+      const { h, storage } = await fixture();
+      // A fixed sequence, so a failure repeats.
+      let seed = 7;
+      const pick = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+      const texts = ["A\n", "B\n", "C\n"];
+      for (const text of texts) await putBlob(h, "ana", ws, text);
+      const holds = (objectId: string) =>
+        storage.db
+          .prepare(
+            `SELECT m.moment_id FROM sync_relay_current_files f JOIN sync_relay_object_moments m
+             ON m.workspace_id = f.workspace_id AND m.relay_seq = f.state_relay_seq
+             WHERE m.workspace_id = ? AND m.object_id = ?`,
+          )
+          .get(ws, objectId)?.moment_id;
+      for (let file = 0; file < 40; file += 1) {
+        const objectId = `any-${file}`;
+        const at = path.replace("any", objectId);
+        const took: string[] = [];
+        for (let n = 0; n < 9; n += 1) {
+          const momentId = `${objectId}-${n}`;
+          await appendLog(h, "ana", ws, [
+            moment(at, texts[pick(3)]!, {
+              objectId,
+              momentId,
+              ...(n > 0 && { beforeContent: texts[pick(3)]!, beforePath: at }),
+            }),
+          ]);
+          if (holds(objectId) === momentId) took.push(momentId);
+        }
+        // From every version the file really held, as the phone would have remembered it.
+        for (const [index, since] of took.entries()) {
+          const args = { objectId, since };
+          const answer = runPhoneFileChanges(storage, { workspaceId: ws, userId: "ana", args });
+          if (!answer.ok) throw new Error("The file is there.");
+          const listed = answer.changes.map(({ id }) => id).reverse();
+          const truth = took.slice(index + 1);
+          expect(truth, `${objectId} since ${since}`).toEqual(expect.arrayContaining(listed));
+          expect(listed.at(-1)).toBe(truth.at(-1));
+          // Only a page can take a save made from an older text, so only a page's list can be unsure.
+          if (kind === "text file") expect(listed).toEqual(truth);
+          if (listed.length < truth.length) expect(answer.more).toBe(true);
+        }
+      }
+    },
+  );
 
   it("gives the size of a version stored in parts, which has no text of its own to read", async () => {
     const { read, write, storage } = await fixture();
@@ -337,7 +400,7 @@ describe("what changed in a file since the phone last showed it", () => {
     const across = await read("key", "shown");
     expect(across).toMatchObject({
       more: true,
-      changes: [{ id: "again" }, { id: "back" }, { id: "later" }],
+      changes: [{ id: "again" }, { id: "later" }],
     });
     expect(JSON.stringify(across)).not.toMatch(/token|\.env/u);
   });

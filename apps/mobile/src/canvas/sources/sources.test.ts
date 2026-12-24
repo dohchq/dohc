@@ -663,7 +663,7 @@ it("shows a placed Document Collection as a Collection and opens it in its works
   stop();
 });
 
-const at = (file: typeof note, id: string) => ({ ...file, change: { id } });
+const at = (file: typeof note, id: string) => ({ ...file, currentChange: { id } });
 const edited = (...files: string[]) => ({ files, fileListUnchanged: true }) as const;
 
 it("marks a file changed since the last look, asks once though the feed then names it, and clears it when its work opens", async () => {
@@ -831,7 +831,7 @@ it("hears the sheet under a web page close while the canvas is locked, and count
 it("opens what changed in a marked file from the change last seen, and keeps the mark", async () => {
   const s = setup();
   s.held.set("widgetsSeen2", { [ref(1)]: "m1" });
-  s.server.on("POST", path, reply({ [ref(1)]: { ...note, change: { id: "m2" } } }));
+  s.server.on("POST", path, reply({ [ref(1)]: { ...note, currentChange: { id: "m2" } } }));
   // Nothing is marked yet, so there is nothing to open.
   await s.openChange("one");
   let stop = s.start();
@@ -844,7 +844,11 @@ it("opens what changed in a marked file from the change last seen, and keeps the
   expect(s.change("one")).not.toBeNull();
   stop();
   // Back on the canvas, before it has asked again where the file is, which has moved.
-  s.server.on("POST", path, reply({ [ref(1)]: { ...note, path: "b.md", change: { id: "m2" } } }));
+  s.server.on(
+    "POST",
+    path,
+    reply({ [ref(1)]: { ...note, path: "b.md", currentChange: { id: "m2" } } }),
+  );
   stop = s.actionsStart();
   await s.openChange("one");
   expect(s.push).toHaveBeenLastCalledWith({
@@ -858,7 +862,7 @@ it("opens what changed in a marked file from the change last seen, and keeps the
 it("tells a marked file that is gone from a server it can't ask", async () => {
   const s = setup();
   s.held.set("widgetsSeen2", { [ref(1)]: "m1" });
-  s.server.on("POST", path, reply({ [ref(1)]: { ...note, change: { id: "m2" } } }));
+  s.server.on("POST", path, reply({ [ref(1)]: { ...note, currentChange: { id: "m2" } } }));
   s.start()();
   s.changes.take(new Map([[ref(1), { id: "m2" }]]));
   const stop = s.actionsStart();
