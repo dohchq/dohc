@@ -50,7 +50,7 @@ import { createOpenWorkspace, type OpenWorkspaceState } from "../server/openWork
 import { createOutbox, type Outbox, type OutboxState } from "../server/outbox";
 import { pendingSignOuts } from "../server/pushRegistration";
 import { createAlerts, type Alerts } from "../push/alerts";
-import { clearAlertsAtSignOut, nativeAlerts } from "../push/nativeAlerts";
+import { clearAlertsAtSignOut, nativeAlerts, pushDevices } from "../push/nativeAlerts";
 import { useAlertReplies } from "../push/nativeReplies";
 import { cacheScope, createReadCache, views, type WorkspaceData } from "../server/workspaceData";
 import { pageTimings } from "../pages/pageTimings";
@@ -95,7 +95,7 @@ export interface AccountStores {
   readonly collections: WorkspaceCollections | null;
   /** Pages edited live, which end with their sign-in and workspace, as a running app does. */
   readonly livePages: ScopedEnds;
-  /** The sign-in's alerts on an iPhone, or null. */
+  /** The sign-in's alerts on this phone, or null. */
   readonly alerts: Alerts | null;
   readonly workspaceList: WorkspaceListStore | null;
   readonly cacheRows: CacheRows;
@@ -374,12 +374,12 @@ export function AccountProvider({ children }: { children: ReactNode }) {
 
   const alerts = useMemo(
     () =>
-      signIn && Platform.OS === "ios"
+      signIn
         ? createAlerts({
             signIn,
             store: kept,
             native: nativeAlerts,
-            environment: __DEV__ ? "sandbox" : "production",
+            devices: pushDevices,
             onWorkspaceMissing: () => list?.reload(),
           })
         : null,
@@ -404,7 +404,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       alerts.stop();
     };
   }, [alerts]);
-  useEffect(() => (Platform.OS === "ios" ? clearAlertsAtSignOut(account) : undefined), [account]);
+  useEffect(() => clearAlertsAtSignOut(account), [account]);
   useAlertReplies(account, signIn, alerts, outbox);
 
   // The actions keep one identity for the provider's life, so a screen that takes them doesn't render again with each

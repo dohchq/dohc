@@ -2,7 +2,10 @@ import { chatWords } from "@dohc/interface-words/notices";
 import * as Notifications from "expo-notifications";
 import { alertReplies } from "../../modules/alert-reply";
 import type { Account, AccountState } from "../server/account";
+import { appleDevices } from "../server/pushDevices";
 import type { NativeAlerts, Permission } from "./alerts";
+
+export const pushDevices = appleDevices(__DEV__ ? "sandbox" : "production");
 
 const permission = (status: Notifications.NotificationPermissionsStatus): Permission =>
   status.status === Notifications.PermissionStatus.GRANTED

@@ -7,10 +7,10 @@ import {
   type PushNotificationPreferences,
   type PushQuietHours,
 } from "@dohc/workspace-contracts/push-subscriptions";
-import DateTimePicker from "@react-native-community/datetimepicker";
+import DateTimePicker, { DateTimePickerAndroid } from "@react-native-community/datetimepicker";
 import { Bell, BellOff } from "../src/icons";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useAccount, useAccountStores, useSignIn } from "../src/account/AccountProvider";
 import { workspaceName } from "../src/chats/workspaceName";
 import { choose } from "../src/confirm";
@@ -49,6 +49,13 @@ const CATEGORY_ROWS: readonly (readonly [PushNotificationCategory, string])[] = 
   ["reply", accountWords.alertsCategoryReply],
   ["agent", accountWords.alertsCategoryAgent],
 ];
+
+const PREVIEWS_ON =
+  Platform.OS === "android" ? accountWords.alertsPreviewsOnAndroid : accountWords.alertsPreviewsOn;
+const PREVIEWS_OFF =
+  Platform.OS === "android"
+    ? accountWords.alertsPreviewsOffAndroid
+    : accountWords.alertsPreviewsOff;
 
 function deviceTimeZone(): string {
   try {
@@ -118,7 +125,11 @@ function NotificationsContent({ alerts }: { alerts: Alerts }) {
           <SettingsRow
             lead={<SettingsIconWell icon={BellOff} color={theme.muted} />}
             title={accountWords.alerts}
-            detail={accountWords.alertsUnavailable(server)}
+            detail={
+              state.needsPlayServices
+                ? accountWords.alertsNeedPlayServices
+                : accountWords.alertsUnavailable(server)
+            }
           />
         </SettingsGroup>
       </ScrollView>
@@ -128,9 +139,11 @@ function NotificationsContent({ alerts }: { alerts: Alerts }) {
   const alertProblem =
     state.problem === "kept"
       ? accountWords.alertsNotSaved
-      : state.problem
-        ? accountWords.problem(state.problem, server)
-        : null;
+      : state.problem === "not-registered"
+        ? accountWords.alertsNotRegistered
+        : state.problem
+          ? accountWords.problem(state.problem, server)
+          : null;
   const prefs = state.preferences;
   const busy = state.preferencesBusy;
   return (
@@ -232,9 +245,7 @@ function NotificationsContent({ alerts }: { alerts: Alerts }) {
           <SettingsGroup title={accountWords.alertsDelivery}>
             <SettingsRow
               title={accountWords.alertsShowPreviews}
-              detail={
-                prefs.showPreviews ? accountWords.alertsPreviewsOn : accountWords.alertsPreviewsOff
-              }
+              detail={prefs.showPreviews ? PREVIEWS_ON : PREVIEWS_OFF}
               trailing={
                 <SettingsSwitch
                   value={prefs.showPreviews}
@@ -479,19 +490,44 @@ function TimeRow(props: {
   onChange(m: number): void;
 }) {
   const theme = useTheme();
+  const value = fixedTimeDate(props.minute);
+  const pick = (_: unknown, picked: Date) =>
+    props.onChange(picked.getHours() * 60 + picked.getMinutes());
+  useEffect(
+    () => () => {
+      if (Platform.OS === "android")
+        void DateTimePickerAndroid.dismiss("time", "material").catch(() => undefined);
+    },
+    [],
+  );
+  // The picker opens a dialog as soon as it is drawn on Android.
+  if (Platform.OS === "android")
+    return (
+      <SettingsLinkRow
+        title={props.title}
+        value={value.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}
+        disabled={props.disabled}
+        onPress={() =>
+          DateTimePickerAndroid.open({
+            value,
+            mode: "time",
+            design: "material",
+            onValueChange: pick,
+          })
+        }
+      />
+    );
   return (
     <SettingsRow
       title={props.title}
       trailing={
         <DateTimePicker
-          value={fixedTimeDate(props.minute)}
+          value={value}
           mode="time"
           display="compact"
           accentColor={theme.accent}
           disabled={props.disabled}
-          onValueChange={(_, picked) =>
-            props.onChange(picked.getHours() * 60 + picked.getMinutes())
-          }
+          onValueChange={pick}
           accessibilityLabel={props.title}
         />
       }
