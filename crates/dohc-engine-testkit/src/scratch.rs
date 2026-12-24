@@ -34,8 +34,20 @@ pub fn assert_store_let_go(root: &Path, db: &Path) {
     );
     let mut moved = root.as_os_str().to_owned();
     moved.push("-moved");
-    std::fs::rename(root, &moved).expect("move the home");
-    std::fs::rename(&moved, root).expect("move the home back");
+    let moved = PathBuf::from(moved);
+    rename_soon(root, &moved).expect("move the home");
+    rename_soon(&moved, root).expect("move the home back");
+}
+
+/// Windows can hold a just-closed file for a moment, and so can a virus scan.
+fn rename_soon(from: &Path, to: &Path) -> io::Result<()> {
+    for _ in 0..20 {
+        if std::fs::rename(from, to).is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    std::fs::rename(from, to)
 }
 
 /// Attempt to create a directory alias `link` pointing at `target`.

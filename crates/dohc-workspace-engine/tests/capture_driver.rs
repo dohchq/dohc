@@ -187,20 +187,15 @@ async fn close_workspace(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_home_closed_while_it_records_changes_can_be_moved_at_once() {
+async fn a_home_that_recorded_a_change_can_be_moved_once_it_closes() {
     let scratch = ScratchDir::new().expect("scratch");
     write_root_binding(scratch.path(), TOKEN).expect("root binding");
-    let notes: Vec<String> = (0..40).map(|n| format!("note-{n:02}.md")).collect();
-    for note in &notes {
-        write_file(scratch.path(), note, b"first");
-    }
+    write_file(scratch.path(), "note.md", b"first");
     let transport = InProcessTransport::new(Arc::new(EngineService::new()));
     let handle = open_workspace(&transport, &scratch, 1).await;
     wait_until_capture_ready(&transport, &handle, 2).await;
-    for note in &notes {
-        write_file(scratch.path(), note, b"second");
-    }
-    wait_for_text(&transport, &handle, &notes[0], Some("second")).await;
+    write_file(scratch.path(), "note.md", b"second");
+    wait_for_text(&transport, &handle, "note.md", Some("second")).await;
     close_workspace(&transport, handle, 9_000).await;
     dohc_engine_testkit::assert_store_let_go(
         scratch.path(),

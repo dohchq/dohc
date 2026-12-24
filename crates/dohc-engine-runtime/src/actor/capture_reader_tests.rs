@@ -573,6 +573,7 @@ fn a_capture_pass_keeps_one_reader_that_sees_later_writes() {
         opens().lock().unwrap().remove(&path).is_some(),
         "the pass opened a second reader"
     );
+    assert!(pass.0.is_some(), "the kept reader failed a read");
     let blocked: i64 = actor
         .run_blocking(|store, _| {
             store.read_with(|conn| {
@@ -606,8 +607,7 @@ fn a_failed_read_costs_a_capture_pass_only_that_note() {
         );
     let leases = LeaseRegistry::new();
     let mut pass = CaptureReader::default();
-    let edits = [input("Saved outside")];
-    assert!(prepare_native(&actor, &edits, &leases, &mut pass).is_empty());
+    let edits = [input("Saved outside"), input("Saved again")];
     assert_eq!(prepare_native(&actor, &edits, &leases, &mut pass).len(), 1);
     supervisor.close(&db).unwrap();
 }

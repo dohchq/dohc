@@ -230,17 +230,13 @@ fn prepare_native(
     leases: &LeaseRegistry,
     reader: &mut CaptureReader,
 ) -> Vec<PreparedNativeFold> {
-    let store = match reader.0.take() {
-        Some(store) => store,
-        None => match HeldReader::open(actor.location()) {
-            Ok(store) => store,
-            Err(_) => return Vec::new(),
-        },
-    };
-    let mut failed = false;
-    let folds = inputs
+    inputs
         .iter()
         .filter_map(|input| {
+            let store = match reader.0.take() {
+                Some(store) => store,
+                None => HeldReader::open(actor.location()).ok()?,
+            };
             let fold = store.read_with(|conn| {
                 let Some(key) = fold_key_in(conn, input)?.filter(|key| !leases.is_held(key)) else {
                     return Ok::<_, RuntimeError>(None);
@@ -254,15 +250,12 @@ fn prepare_native(
             });
             #[cfg(test)]
             tests::after_native_fold(actor);
-            failed |= fold.is_err();
-            fold.ok().flatten()
+            // A failed read drops this reader, and the next note opens its own.
+            let fold = fold.ok()?;
+            reader.0 = Some(store);
+            fold
         })
-        .collect();
-    // After a failed read the next note opens a reader of its own.
-    if !failed {
-        reader.0 = Some(store);
-    }
-    folds
+        .collect()
 }
 
 pub(super) async fn prepare(
