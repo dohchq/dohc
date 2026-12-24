@@ -36,7 +36,7 @@ afterEach(() => {
   localStorage.clear();
 });
 
-/** Three canvases, the last one settled. Each has a file, and Shop has a list and an app too. */
+/** Fair, Shop, a settled Old, and Copy. Each has a file, and Copy has Shop's. Shop has a list and an app too. */
 async function openHome({ missing = false } = {}) {
   const link = (name: string) => name.padEnd(43, "A");
   const opens = new Map<string, WorkReferenceOpen>(
@@ -50,15 +50,17 @@ async function openHome({ missing = false } = {}) {
   });
   opens.set(link("till"), { to: "app", path: "Library/Apps/till" });
   if (missing) for (const name of ["Shop", "prices", "till"]) opens.delete(link(name));
-  const layouts = ["Fair", "Shop", "Old"].map((title, index) => ({
+  const layouts = ["Fair", "Shop", "Old", "Copy"].map((title, index) => ({
     ...newCanvas(title),
     roomId: `room-${index}`,
-    cards: (title === "Shop" ? [title, "prices", "till"] : [title]).map((name, z) => ({
-      id: `00000000-0000-4000-8000-0000000${index}000${z}`,
-      reference: link(name),
-      z,
-      bounds: { x: z * 420, y: 0, width: 400, height: 300 },
-    })),
+    cards: (title === "Shop" ? [title, "prices", "till"] : [title === "Copy" ? "Shop" : title]).map(
+      (name, z) => ({
+        id: `00000000-0000-4000-8000-0000000${index}000${z}`,
+        reference: link(name),
+        z,
+        bounds: { x: z * 420, y: 0, width: 400, height: 300 },
+      }),
+    ),
   }));
   localStorage.setItem(
     "dohc:canvas:home",
@@ -70,7 +72,6 @@ async function openHome({ missing = false } = {}) {
   const calls: string[] = [];
   const lookups: string[][] = [];
   const lookup: { answer?: Promise<void> } = {};
-  let listings = 0;
   const listeners = new Set<(event: WorkspaceActivityEvent) => void>();
   const named: Record<string, unknown> = {
     platform: "win32",
@@ -91,7 +92,6 @@ async function openHome({ missing = false } = {}) {
       })),
     }),
     listWorkspaceFiles: async () => ({
-      number: ++listings,
       files: [...texts.keys()].map((path) => ({ path, kind: "file" })),
       folders: [],
       visibility: { status: "ready", rules: [] },
@@ -288,6 +288,17 @@ it("forgets what it showed on a canvas that settled before its own lookup answer
   await home.pass(0);
   fireEvent.click(screen.getByRole("button", { name: "Undo" }));
   expect(home.headings()[0]).toBe("Opening…");
+});
+
+it("never opens a second canvas with a file hidden while the first one waits", async () => {
+  const home = await openHome();
+  await home.ready();
+  home.hold();
+  home.open("Shop");
+  expect(home.headings()[0]).toBe("Shop.txt");
+  home.change(null, { paths: [".dohc/visibility.toml"], pathSetChanged: false });
+  home.open("Copy");
+  expect(home.headings()).toEqual(["Opening…"]);
 });
 
 it("never opens a canvas with an answer from before a file moved", async () => {

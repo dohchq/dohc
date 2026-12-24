@@ -1228,20 +1228,13 @@ function Desk({
   });
   const opening = useSourcesOpening(references.join(","), lookup);
   const resolved = lookup.value?.sources;
-  if (!resolved) {
-    // A canvas that closed before its lookup answered opens later with what is known then.
-    for (const reference of seeded.current)
-      if (!references.includes(reference)) {
-        seeded.current.delete(reference);
-        sources.current.delete(reference);
-      }
+  if (!resolved)
     for (const reference of references) {
       const source = known.current.get(reference);
       if (!source || sources.current.has(reference)) continue;
       seeded.current.add(reference);
       sources.current.set(reference, source);
     }
-  }
   useLayoutEffect(() => {
     // Keep mounted guests across transient lookup failures. A successful
     // answer replaces the entire cache, including unavailable references.
@@ -1562,11 +1555,6 @@ function Desk({
       if (!activityAffectsFiles(e)) return;
       refreshLayouts(e.paths);
       const paths = e.paths?.filter((p) => !markerId(p));
-      // A canvas must not open with a file from before it moved.
-      fileActivity.current += 1;
-      for (const [reference, source] of known.current)
-        if (source && activityMayMove(e, source, bridge().platform))
-          known.current.delete(reference);
       const shown = new Set<string>();
       for (const s of sources.current.values()) if (s.kind === "file") shown.add(s.path);
       // Activity without paths, such as an oversized burst or a resync, may have
@@ -1588,6 +1576,13 @@ function Desk({
         )
       )
         refs.schedule();
+      // A canvas must not open with a file from before it moved.
+      fileActivity.current += 1;
+      for (const [reference, source] of known.current)
+        if (source && activityMayMove(e, source, bridge().platform)) {
+          known.current.delete(reference);
+          if (seeded.current.delete(reference)) sources.current.delete(reference);
+        }
     });
     return () => {
       stop();
