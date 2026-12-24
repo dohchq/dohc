@@ -1891,6 +1891,7 @@ export function CanvasRuntimeHost(props: {
               run: () => openHomeHistory(),
             })
           }
+          onFailed={(message) => notices.reportFailure({ message })}
           onClose={() => closeDialog("privateCopyReview")}
         />
       ) : null}

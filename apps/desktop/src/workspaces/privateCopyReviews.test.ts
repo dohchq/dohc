@@ -13,6 +13,10 @@ const text = (value: string): FileContent => ({
 });
 const picture: FileContent = { kind: "binary", sha256: "0".repeat(64) };
 
+const edited = (path: string, before: string, after: string): CopyStep => ({
+  ...{ path, change: "edited", before: text(before), after: text(after) },
+});
+
 async function folderWith(files: Record<string, string>): Promise<string> {
   const root = await createTestScratch("dohc-review-");
   for (const [path, value] of Object.entries(files)) {
@@ -33,10 +37,6 @@ async function asked(show = async (): Promise<void> => {}, more: CopyStep[] = []
     "plan.md": "Train at ten\n",
     "app/index.ts": "new app\n",
     "Trip/Guests/Mina.md": "Mina, two seats\n",
-  });
-  const edited = (path: string, before: string, after: string): CopyStep => ({
-    ...{ path, change: "edited" },
-    ...{ before: text(before), after: text(after) },
   });
   const steps: CopyStep[] = [
     { path: "app", change: "deleted", before: text("old app\n") },
@@ -64,6 +64,8 @@ async function asked(show = async (): Promise<void> => {}, more: CopyStep[] = []
 it("shows each file as the merge would write it, and writes only what a person keeps", async () => {
   const { reviews, reviewId, answer, merge, steps, copyRoot } = await asked(undefined, [
     { path: "seats.md", change: "deleted", before: picture },
+    edited("a.json", "{}\n", "{ a }\n"),
+    { path: "b.json", change: "added", after: text("{}\n") },
   ]);
   // Another workspace's window can't see it.
   expect(reviews.list("other")).toEqual({ reviews: [] });
@@ -80,6 +82,9 @@ it("shows each file as the merge would write it, and writes only what a person k
     ["Trip/Guests/notes/seats.md", 4, undefined],
     // Its content went there, so merging only the delete would lose it.
     ["seats.md", 4, undefined],
+    // An edit and a new file that only share some content stay apart.
+    ["a.json", 6, undefined],
+    ["b.json", 7, undefined],
   ]);
   const read = (file: number) => reviews.readFile("trip", reviewId, file);
   expect(await read(1)).toEqual({
@@ -92,9 +97,9 @@ it("shows each file as the merge would write it, and writes only what a person k
   expect(await read(1)).toEqual({ state: "changed" });
 
   await reviews.settle({
-    ...{ workspaceId: "trip", reviewId, decision: "merge", leaveOut: [3] },
+    ...{ workspaceId: "trip", reviewId, decision: "merge", leaveOut: [3, 6] },
   });
-  expect(merge).toHaveBeenCalledWith([steps[1], steps[2], steps[4], steps[5]]);
+  expect(merge).toHaveBeenCalledWith([steps[1], steps[2], steps[4], steps[5], steps[7]]);
   expect(await answer).toMatchObject({ ok: true });
   expect(reviews.isWaiting("copy")).toBe(false);
 });
@@ -121,13 +126,18 @@ it("answers whoever asked when no window can, or when dohc closes", async () => 
 });
 
 it("finishes a merge a person approved before dohc closes", async () => {
-  const { reviews, reviewId, merge } = await asked();
+  const show = vi.fn(async () => {});
+  const { reviews, reviewId, merge } = await asked(show);
+  // Asking again shows the question again.
+  expect(reviews.remind("copy")).toBe(true);
+  expect(show).toHaveBeenCalledTimes(2);
   const written = Promise.withResolvers<never>();
   merge.mockReturnValue(written.promise);
   const settled = reviews.settle({ workspaceId: "trip", reviewId, decision: "merge" });
   // Nobody can answer it twice, and its copy stays busy.
   expect(reviews.list("trip")).toEqual({ reviews: [] });
   expect(reviews.remind("copy")).toBe(true);
+  expect(show).toHaveBeenCalledTimes(2);
   let closed = false;
   const closing = reviews.close().then(() => (closed = true));
   await new Promise((resolve) => setImmediate(resolve));

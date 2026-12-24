@@ -79,7 +79,8 @@ type Heads = ReadonlyMap<string, Head>;
 export type CopyStep =
   | { change: "added"; path: string; after: FileContent }
   | { change: "edited"; path: string; before: FileContent; after: FileContent }
-  | { change: "deleted"; path: string; before: FileContent }
+  /** `to` is where it went, when a move had to become a delete and an add. */
+  | { change: "deleted"; path: string; before: FileContent; to?: string }
   | { change: "moved"; from: string; path: string; before: FileContent; after: FileContent };
 
 const before = (step: CopyStep) => (step.change === "added" ? undefined : step.before);
@@ -88,6 +89,9 @@ const same = (a: FileContent | undefined, b: FileContent | undefined) =>
   a === b || (a !== undefined && b !== undefined && a.kind === b.kind && a.sha256 === b.sha256);
 const content = ({ kind, sha256 }: FileContent): FileContent => ({ kind, sha256 });
 const EMPTY = createHash("sha256").digest("hex");
+type Move = Extract<CopyStep, { change: "moved" }>;
+const isEditedMove = (step: CopyStep): step is Move =>
+  step.change === "moved" && !same(step.before, step.after);
 
 /**
  * For each step, the first of the steps it can only merge together with. One
@@ -105,7 +109,11 @@ export function stepsTogether(steps: readonly CopyStep[]): number[] {
   };
   const named = new Map<string, number>();
   const names = steps.map((step) =>
-    [step.path, ...(step.change === "moved" ? [step.from] : [])].map(pathCollisionKey),
+    [
+      step.path,
+      ...(step.change === "moved" ? [step.from] : []),
+      ...(step.change === "deleted" && step.to !== undefined ? [step.to] : []),
+    ].map(pathCollisionKey),
   );
   names.forEach((keys, index) => {
     for (const key of keys) {
@@ -121,15 +129,19 @@ export function stepsTogether(steps: readonly CopyStep[]): number[] {
         if (above !== undefined) join(above, index);
       }
   });
-  const gained = Map.groupBy(steps.keys(), (index) => {
+  // dohc sees some moves as a file that went and one that came. An edit only
+  // happens to share content, as two notes from one template do.
+  const came = Map.groupBy(steps.keys(), (index) => {
     const step = steps[index]!;
-    return same(before(step), after(step)) ? undefined : after(step)?.sha256;
+    return step.change === "added" || isEditedMove(step) ? step.after.sha256 : undefined;
   });
   steps.forEach((step, index) => {
-    const lost = same(before(step), after(step)) ? undefined : before(step)?.sha256;
+    if (step.change !== "deleted" && !isEditedMove(step)) return;
     // An empty file has nothing to lose.
-    if (lost !== undefined && lost !== EMPTY)
-      for (const other of gained.get(lost) ?? []) join(other, index);
+    if (step.before.sha256 === EMPTY) return;
+    const others = came.get(step.before.sha256) ?? [];
+    // The rest are together from here on, so the next one needs only the first.
+    for (const other of [...others.splice(1), ...others]) join(other, index);
   });
   return steps.map((_, index) => root(index));
 }
@@ -272,7 +284,7 @@ function untangled(steps: readonly CopyStep[]): CopyStep[] {
     if (others === 0 && !folders.has(key) && !above(key).some((folder) => left.has(folder)))
       return [step];
     return [
-      { change: "deleted", path: from, before },
+      { change: "deleted", path: from, before, to: path },
       { change: "added", path, after },
     ];
   });
@@ -691,7 +703,7 @@ async function moveFile(
   engine: CaptureVersionedTextStore,
   rootPath: string,
   at: Omit<Parameters<CaptureVersionedTextStore["renameTextFile"]>[0], "fromPath" | "toPath">,
-  { from, path, before }: Extract<CopyStep, { change: "moved" }>,
+  { from, path, before }: Move,
   onMoved: () => void,
 ): Promise<void> {
   const { holdCapture, releaseCapture, moveFileUnderHold } = engine;

@@ -171,6 +171,8 @@ export function PrivateCopyReviewDialog(props: {
   /** False once it was answered in another window, or dohc stopped asking. */
   waiting: boolean;
   onMerged: (message: string) => void;
+  /** Why a merge failed, when another review took this one's place meanwhile. */
+  onFailed: (message: string) => void;
   onClose: () => void;
 }) {
   const { workspaceId, reviewId, onClose } = props;
@@ -217,6 +219,7 @@ export function PrivateCopyReviewDialog(props: {
     const token = live.next();
     setSettling(decision);
     setProblem(null);
+    let failed: { text: string; paths?: string[] };
     try {
       const result = await bridge().settlePrivateCopyReview({
         workspaceId,
@@ -224,18 +227,24 @@ export function PrivateCopyReviewDialog(props: {
         decision,
         ...(decision === "merge" && left.size > 0 && { leaveOut: [...left] }),
       });
-      if (!live.isCurrent(token)) return;
       if (result.ok)
         props.onMerged(
           `Merged ${counted(result.changesTotal)} from “${plain(result.name)}” into ${plain(result.workspace)}.`,
         );
-      if (result.ok || decision === "decline") return onClose();
+      if (result.ok || decision === "decline") {
+        if (live.isCurrent(token)) onClose();
+        return;
+      }
+      failed = { text: result.reason, paths: result.paths };
       setAnswered(true);
-      setProblem({ text: result.reason, paths: result.paths });
     } catch (error) {
-      if (!live.isCurrent(token)) return;
-      setProblem({ text: ipcErrorMessage(error, "dohc could not record your answer.") });
+      failed = { text: ipcErrorMessage(error, "dohc could not record your answer.") };
     }
+    if (!live.isCurrent(token)) {
+      props.onFailed(`“${plain(review?.name ?? "")}”: ${plain(failed.text)}`);
+      return;
+    }
+    setProblem(failed);
     setSettling(null);
   };
 

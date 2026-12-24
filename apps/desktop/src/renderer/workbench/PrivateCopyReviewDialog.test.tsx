@@ -24,11 +24,12 @@ const REVIEW = {
   ...{ unlisted: [], notMerged: [".env"], notMergedTotal: 1 },
 };
 const onMerged = vi.fn();
+const onFailed = vi.fn();
 const onClose = vi.fn();
 const dialog = (waiting = true) => (
   <WorkspaceSessionProvider workspaceId="trip">
     <PrivateCopyReviewDialog
-      {...{ workspaceId: "trip", reviewId: "review", waiting, onMerged, onClose }}
+      {...{ workspaceId: "trip", reviewId: "review", waiting, onMerged, onFailed, onClose }}
     />
   </WorkspaceSessionProvider>
 );
@@ -111,4 +112,15 @@ it("says why a merge failed, and closes when the question ends elsewhere", async
   await screen.findByRole("button", { name: "Merge 4 files" });
   other.rerender(dialog(false));
   await waitFor(() => expect(onClose).toHaveBeenCalledTimes(2));
+  other.unmount();
+
+  // Another review takes its place while it merges.
+  const answer = Promise.withResolvers<unknown>();
+  bridgeMock.settlePrivateCopyReview.mockReturnValue(answer.promise);
+  const replaced = render(dialog());
+  await user.click(await screen.findByRole("button", { name: "Merge 4 files" }));
+  replaced.unmount();
+  answer.resolve({ ok: false, code: "stopped", reason: "The disk is full." });
+  await waitFor(() => expect(onFailed).toHaveBeenCalledWith("“Night train”: The disk is full."));
+  expect(onClose).toHaveBeenCalledTimes(2);
 });

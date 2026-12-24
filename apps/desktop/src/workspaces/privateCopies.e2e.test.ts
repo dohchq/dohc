@@ -383,24 +383,33 @@ it.skipIf(engine.missing)("finishes a merge that stopped partway", async () => {
     const copy = await w.create("work");
     await copy.put({ "a.txt": "a2\n", "b.txt": "b2\n", "c.txt": "new\n", "gone.txt": null });
     const { write } = w.world;
-    let reads = 0;
-    w.world.write = (approved) =>
-      write({
+    const stopAfterOneRead = (approved: ApprovedFiles) => {
+      let reads = 0;
+      return write({
         ...approved,
         read: (file) => {
           if (++reads > 1) throw new Error("The disk is full.");
           return approved.read(file);
         },
       });
+    };
+    w.world.write = stopAfterOneRead;
     const stopped = await copy.merge();
     expect(stopped).toMatchObject({ ok: false, code: "stopped" });
     expect(stopped).toMatchObject({ reason: expect.stringContaining("after 2 of 4 files") });
+    // Cut off by quitting, it writes a file and notes nothing down.
+    w.world.write = (approved) =>
+      stopAfterOneRead(approved).catch(() => {
+        throw new Error("dohc quit.");
+      });
+    expect(await copy.merge()).toMatchObject({ ok: false });
+    expect(await onDisk(w.real.root)).toEqual({ "a.txt": "a2\n", "b.txt": "b2\n" });
     w.world.write = write;
     w.restart();
     expect(await w.copies.list(w.inWorkspace)).toMatchObject({ copies: [{ mergeStopped: true }] });
-    // The workspace moves on before the second try.
+    // The workspace moves on before the last try.
     await put(w.real.root, { "a.txt": "a2\nand more\n" });
-    expect(await copy.merge()).toMatchObject({ ok: true, changesTotal: 2 });
+    expect(await copy.merge()).toMatchObject({ ok: true, changesTotal: 1 });
     expect(await onDisk(w.real.root)).toEqual({
       "a.txt": "a2\nand more\n",
       "b.txt": "b2\n",
@@ -794,11 +803,13 @@ it.skipIf(engine.missing)("moves files into new folders and onto a folder's name
     await rename(join(copy.root, "index"), join(copy.root, "guide"));
     // Each of these needs another's old name first.
     await rename(join(copy.root, "foo"), join(copy.root, "zzz"));
+    expect(await copy.changes()).toContain("moved foo zzz");
     await mkdir(join(copy.root, "foo"));
     await rename(join(copy.root, "bar.txt"), join(copy.root, "foo/bar.txt"));
     await rename(join(copy.root, "B2.txt"), join(copy.root, "c.txt"));
     await rename(join(copy.root, "a1.txt"), join(copy.root, "b2.txt"));
     expect(await copy.changes()).toContain("moved a.txt new/deep/a.txt");
+    await copy.put({ "foo/bar.txt": "bar\n\nMore\n" });
     expect(await copy.merge()).toMatchObject({ ok: true, notMerged: [] });
     // The person sees that a moved file has new content too.
     const { files } = w.questions[0]!;
@@ -808,6 +819,9 @@ it.skipIf(engine.missing)("moves files into new folders and onto a folder's name
       ...{ path: "new/b.md", change: "moved", from: "b.md" },
       ...{ edited: true, together: expect.any(Number) },
     });
+    // This move is a delete and an add, and leaving out only one would lose the file.
+    const group = (path: string) => files.find((file) => file.path === path)!.together;
+    expect(group("bar.txt")).toBe(group("foo/bar.txt"));
     expect(await onDisk(w.real.root)).toEqual(await onDisk(copy.root));
     expect(await copy.changes()).toEqual([]);
   } finally {
