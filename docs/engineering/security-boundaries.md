@@ -707,8 +707,9 @@ quits, check the list before creating the same record again.
 ## A phone keeps unconfirmed changes to the owner's lists
 
 In a home the account owns, the phone stores an edit or a new record in its
-own database before sending it, with the account, server and workspace it
-belongs to. It stays until the server confirms it or the person discards it,
+own database, with the account, server and workspace it belongs to, and then
+sends it. If the first save fails or takes longer than two seconds, the phone
+sends the change anyway and says to keep dohc open. A stored change stays until the server confirms it or the person discards it,
 and shows only in that account's workspace. Sign out says how many there are
 and deletes them. The phone never sends one again by itself: Try again repeats
 the identical request and key. A change with a file isn't stored, and the phone
@@ -718,7 +719,12 @@ A server names each list's history, and restoring the list starts another. A
 change names the history it was made in, and the server refuses it under any
 other. When the phone holds a change from another history, or an earlier server
 stops naming one, it sends nothing. The person checks the list, then enters the
-change again or discards it. When a change names no history, Try again asks first.
+change again or discards it. A new-record form also remembers the history it
+opened under, and asks before adding to a list restored since. When a change
+names no history, Try again asks first.
+
+An unsent change shows on its own list and record. No screen gathers them
+across lists.
 
 One case is an accepted limit. If a form opens against a server that doesn't
 name histories, and the server is upgraded and the list restored while the form

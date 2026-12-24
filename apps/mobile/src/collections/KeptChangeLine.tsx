@@ -1,16 +1,17 @@
 import { collectionWords } from "@dohc/interface-words/collections";
 import { chatWords, noticesWords } from "@dohc/interface-words/notices";
 import { sharingWords } from "@dohc/interface-words/sharing";
+import { useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import { confirm } from "../confirm";
 import { copyText } from "../copy";
 import { ActionPill } from "../notices/ActionPill";
-import type { CollectionField } from "../server/phoneCollections";
+import type { CollectionField, RecordValue } from "../server/phoneCollections";
 import type { ReadProblem } from "../server/workspaceData";
 import { useTheme } from "../theme";
 import { fieldText, shownValue } from "./collectionFields";
-import type { Again, WorkspaceCollections } from "./collectionStore";
-import type { KeptChange } from "./keptChanges";
+import type { Again, Created, RecordForm, WorkspaceCollections } from "./collectionStore";
+import type { KeptChange, Submission } from "./keptChanges";
 
 // An edit or a new record that hasn't saved: what happened to it, and what the person can do. It never sends by itself.
 
@@ -50,6 +51,8 @@ function reason({ why, check, change }: KeptChange, cause: (problem: ReadProblem
       return collectionWords.otherVersionKept;
     case "copyUnread":
       return collectionWords.changeCopyUnread;
+    case "signingOut":
+      return collectionWords.notSentSigningOut;
     case "notDiscarded":
       return collectionWords.changeNotDeleted;
     case "problem":
@@ -71,13 +74,32 @@ export async function tryAgain(collections: WorkspaceCollections, id: string): P
   return agreed ? collections.sendAgain(id, true) : "kept";
 }
 
+/** Adds the form's record, first asking when the list was restored since the form opened. */
+export async function addRecord(
+  collections: WorkspaceCollections,
+  form: RecordForm,
+  values?: Readonly<Record<string, RecordValue>>,
+  shown?: Pick<Submission, "relationLabels" | "fileNames">,
+): Promise<Created> {
+  const added = await collections.create(form, values, shown);
+  if (added !== "restored") return added;
+  const history = collections.view()?.description?.history;
+  const agreed = await confirm({
+    title: collectionWords.addRestoredTitle,
+    message: collectionWords.addRestoredBody,
+    confirm: collectionWords.create,
+  });
+  // Restored once more while it asked, it asks again.
+  return agreed ? addRecord(collections, { ...form, history }, values, shown) : "restored";
+}
+
 export function KeptChangeLine(props: {
   readonly entry: KeptChange;
   readonly cause: (problem: ReadProblem) => string;
   /** Says which record and value it is, where the change isn't shown on its own record or form. */
   readonly named?: boolean;
   readonly blocked?: boolean;
-  readonly onRetry: () => void;
+  readonly onRetry: () => Promise<unknown>;
   readonly onDiscard: () => void;
   /** Lets the person enter it again, once trying again can't settle it or the server refused it. */
   readonly enter?: { readonly label: string; readonly run: () => void };
@@ -85,11 +107,17 @@ export function KeptChangeLine(props: {
   const { entry, named } = props;
   const theme = useTheme();
   const { change, state, check } = entry;
-  const keep = entry.atRisk
-    ? change.unkept
-      ? collectionWords.keepOpenFile
-      : collectionWords.keepOpen
-    : null;
+  const [trying, setTrying] = useState(false);
+  const retry = () => {
+    setTrying(true);
+    void props.onRetry().finally(() => setTrying(false));
+  };
+  const keep =
+    entry.atRisk && entry.why?.kind !== "signingOut"
+      ? change.unkept
+        ? collectionWords.keepOpenFile
+        : collectionWords.keepOpen
+      : null;
   const saving = state === "saving";
   if (saving && !keep) return null;
   const text = [
@@ -142,8 +170,8 @@ export function KeptChangeLine(props: {
           {state === "unconfirmed" && !check ? (
             <ActionPill
               label={noticesWords.tryAgain}
-              onPress={props.onRetry}
-              disabled={props.blocked || entry.waiting}
+              onPress={retry}
+              disabled={props.blocked || entry.waiting || trying}
             />
           ) : props.enter ? (
             <ActionPill
@@ -158,7 +186,7 @@ export function KeptChangeLine(props: {
           <ActionPill
             label={chatWords.discard}
             onPress={() => void discard()}
-            disabled={entry.waiting}
+            disabled={entry.waiting || trying}
           />
         </View>
       )}

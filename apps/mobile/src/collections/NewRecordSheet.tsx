@@ -25,8 +25,10 @@ import type {
 import { useTheme } from "../theme";
 import { pressOpacity, ripple, TOUCH } from "../touch";
 import { draftOf, draftProblem, valueOf, type Draft } from "./collectionFields";
-import type { RecordAction, WorkspaceCollections } from "./collectionStore";
+import type { Again, Created, RecordForm, WorkspaceCollections } from "./collectionStore";
 import { FieldInput, useAttachmentUpload } from "./FieldInput";
+import { addRecord } from "./KeptChangeLine";
+import type { KeptChange } from "./keptChanges";
 import { RelationPicker } from "./RelationPicker";
 import { SpringPressable } from "../SpringPressable";
 
@@ -59,22 +61,31 @@ export function NewRecordSheet(props: {
   readonly open: boolean;
   readonly table: CollectionTable;
   readonly collections: WorkspaceCollections;
-  readonly action: RecordAction | undefined;
-  readonly actionKey: string;
-  readonly renderAction: (props: { onRetried(opened: boolean): void }) => React.ReactNode;
+  /** The form as it opened, or null while the sheet is closed. */
+  readonly form: RecordForm | null;
+  /** The form's record, once it was sent and hasn't saved. */
+  readonly kept: KeptChange | undefined;
+  /** Its line; `retry` closes the form once Try again saves it. */
+  readonly renderKept: (
+    kept: KeptChange,
+    retry: (sending: Promise<Again>) => Promise<void>,
+  ) => React.ReactNode;
   readonly onClose: () => void;
   readonly onCreated: (opened: boolean) => void;
 }) {
-  const { open, table, collections, action, actionKey, onClose, onCreated } = props;
+  const { open, table, collections, form, kept, onClose, onCreated } = props;
   const theme = useTheme();
   const insets = useSafeAreaInsets();
-  const saving = action?.state.kind === "saving";
-  const kept = action?.kind === "create" ? action.kept : undefined;
+  // Until its answer, and the record the answer names, have been read.
+  const [sending, setSending] = useState(false);
+  const saving = sending || kept?.state === "saving";
   // One that may have saved holds the form until the person has checked the list for it.
   const again = kept?.check === true;
-  const failed = action?.state.kind === "failed" && !again;
+  const failed = kept?.state === "unconfirmed" && !again;
   const [fileNames, setFileNames] = useState<Record<string, string>>({});
-  const pendingValues = action?.kind === "create" ? action.request.values : undefined;
+  const pendingValues = kept?.change.kind === "create" ? kept.change.request.values : undefined;
+  // The phone's own version of the record takes the form's place when it wasn't the one shown.
+  const other = kept?.why?.kind === "otherVersion" ? kept.change.request.idempotencyKey : null;
   const [drafts, setDrafts] = useState<Record<string, Draft>>(() =>
     initialDrafts(table.createFields, pendingValues),
   );
@@ -132,7 +143,7 @@ export function NewRecordSheet(props: {
     setLabels({ ...kept?.change.relationLabels });
     setFileNames({ ...kept?.change.fileNames });
     setPickingId(null);
-  }, [open, table.tableId]);
+  }, [open, table.tableId, other]);
 
   const picking =
     !locked && pickingId ? (table.createFields.find((f) => f.fieldId === pickingId) ?? null) : null;
@@ -145,7 +156,7 @@ export function NewRecordSheet(props: {
     });
   };
   const submit = async () => {
-    if (locked) return;
+    if (locked || !form) return;
     const nextErrors: Record<string, string> = {};
     const values: Record<string, RecordValue> = {};
     for (const field of table.createFields) {
@@ -159,15 +170,18 @@ export function NewRecordSheet(props: {
       haptics.refused();
       return;
     }
-    const opened = await collections.create(values, {
-      relationLabels: labels,
-      fileNames,
-      again,
-    });
-    if (!collections.actions().has(actionKey)) {
-      onClose();
-      onCreated(opened);
-    }
+    await finish(addRecord(collections, form, values, { relationLabels: labels, fileNames }));
+    const now = collections.unsent().find((each) => each.id === form.id)?.change;
+    // Closing loses nothing once the record is kept as it was entered.
+    if (now?.kind === "create" && JSON.stringify(now.request.values) === JSON.stringify(values))
+      openedDrafts.current = JSON.stringify(drafts);
+  };
+  const finish = async (work: Promise<Created>) => {
+    setSending(true);
+    const done = await work.finally(() => setSending(false));
+    if (done !== "saved" && done !== "opened") return;
+    onClose();
+    onCreated(done === "opened");
   };
   const loadRelations = useCallback(
     (search: string, after: RecordCursor | null, signal: AbortSignal) =>
@@ -302,13 +316,10 @@ export function NewRecordSheet(props: {
                 keyboardShouldPersistTaps="handled"
                 automaticallyAdjustKeyboardInsets
               >
-                {action
-                  ? props.renderAction({
-                      onRetried: (opened) => {
-                        onClose();
-                        onCreated(opened);
-                      },
-                    })
+                {kept
+                  ? props.renderKept(kept, (work) =>
+                      finish(work.then((done) => (done === "ask" ? "kept" : done))),
+                    )
                   : null}
                 {table.createFields.map((field) => {
                   const on = handlers.get(field.fieldId)!;

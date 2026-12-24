@@ -155,7 +155,12 @@ async function launch(
       collections.openRecord(collections.view()!.rows[0]!);
       return collections.change(collections.edit("f-name")!, value);
     },
-    add: (name: string) => collections.create({ "f-name": name }),
+    /** Fills in the form, on the unsent record if there is one, as the new-record button opens it. */
+    add: (name: string, file?: string) =>
+      collections.create(collections.newRecord(collections.unsent()[0]?.id)!, {
+        "f-name": name,
+        ...(file ? { "f-file": file } : {}),
+      }),
     settled: () =>
       until(
         () =>
@@ -185,7 +190,10 @@ it.each<[string, Next, string]>([
   list.next = next;
   expect(before.edit("Maya")).toBe(true);
   await before.settled();
-  await until(() => onDisk(disk) === 1);
+  await until(() => {
+    const [row] = disk.sql("SELECT refusal FROM list_changes");
+    return row !== undefined && (state !== "refused" || row.refusal !== null);
+  });
   disk.crash();
   const after = await launch(disk, list);
   expect(after.unsent()).toMatchObject([
@@ -394,10 +402,13 @@ it.each([false, true])(
       { state: "unconfirmed", check: true, why: { kind: "historyChanged" } },
     ]);
     // Adding it again is the person's to choose, once they have checked the list.
-    await phone.add("Maya");
-    expect(list.names()).toEqual(["a0"]);
+    if (!restart) {
+      // The phone hasn't read the restored list, so the server refuses it.
+      await phone.add("Maya");
+      expect(list.names()).toEqual(["a0"]);
+    }
     await phone.collections.reload();
-    await phone.collections.create({ "f-name": "Maya" }, { again: true });
+    await phone.add("Maya");
     expect(list.names()).toEqual(["a0", "Maya"]);
     expect(phone.unsent()).toEqual([]);
   },
@@ -530,7 +541,7 @@ it("keeps accounts apart while the app stays open, however late the first one's 
   answer("offline");
   await adding;
   expect(second.unsent()).toMatchObject([{ change: { request: { value: "Theirs" } } }]);
-  first.kept.forget(first.signIn);
+  first.kept.forget([first.signIn]);
   expect(second.unsent()).toHaveLength(1);
 });
 
@@ -739,7 +750,7 @@ it.each([false, true])(
     await phone.add("Maya");
     list.next = "lose-request";
     if (fails) disk.failWrites = /DELETE FROM list_changes/;
-    await phone.collections.create({ "f-name": "Maya", "f-file": "file-1" });
+    await phone.add("Maya", "file-1");
     expect(list.sent).toHaveLength(fails ? 1 : 2);
     expect(onDisk(disk)).toBe(fails ? 1 : 0);
     expect(phone.unsent()).toMatchObject([
@@ -850,4 +861,140 @@ it("keeps an unanswered edit through a restart and saves it once with Try again"
   expect(await after.collections.sendAgain(after.unsent()[0]!.id)).toBe("saved");
   expect(list.rows).toEqual([{ id: "a0", version: 2, values: { "f-name": "Maya" } }]);
   await until(() => onDisk(disk) === 0);
+});
+
+it("asks before a form opened under one history adds to the restored list", async () => {
+  const list = listServer();
+  const { collections, unsent } = await launch(keptDisk(), list);
+  const form = collections.newRecord()!;
+  list.restore();
+  await collections.reload();
+  expect(await collections.create(form, { "f-name": "Maya" })).toBe("restored");
+  expect(list.sent).toEqual([]);
+  expect(unsent()).toEqual([]);
+  const agreed = { ...form, history: RESTORED };
+  expect(await collections.create(agreed, { "f-name": "Maya" })).toBe("opened");
+  expect(list.names()).toEqual(["a0", "Maya"]);
+});
+
+it("asks before a refused record from before the restore is added", async () => {
+  const list = listServer();
+  const phone = await launch(keptDisk(), list);
+  list.next = "refuse";
+  await phone.add("Maya");
+  list.next = "save";
+  list.restore();
+  await phone.collections.reload();
+  expect(await phone.add("Mia")).toBe("restored");
+  expect(list.sent).toHaveLength(1);
+});
+
+it("keeps an edit readable when the list can't be read as it's saved", async () => {
+  const disk = keptDisk();
+  const list = listServer();
+  const phone = await launch(disk, list);
+  const { collections } = phone;
+  collections.openRecord(collections.view()!.rows[0]!);
+  const editor = collections.edit("f-name")!;
+  collections.close(D);
+  list.next = "lose-request";
+  expect(collections.change(editor, "Maya")).toBe(true);
+  await phone.settled();
+  disk.crash();
+  const after = await launch(disk, list);
+  expect(after.collections.unsentUnread()).toBe(false);
+  expect(after.unsent()).toMatchObject([
+    { change: { names: { list: "Registrations", table: "People", record: "a0" } } },
+  ]);
+});
+
+it("reads a kept change whose names are empty", async () => {
+  const disk = keptDisk();
+  const { kept, place, row, lose } = await alone(disk);
+  await kept.submit(place, { ...row("Maya"), names: { list: "", table: "", fields: [] } }, lose);
+  disk.crash();
+  const after = await launch(disk, listServer());
+  expect(after.collections.unsentUnread()).toBe(false);
+  expect(after.unsent()).toHaveLength(1);
+});
+
+it("adds a form opened before the phone read what it kept beside the earlier record", async () => {
+  const disk = keptDisk();
+  const list = listServer();
+  const before = await launch(disk, list);
+  list.next = "refuse";
+  await before.add("Maya");
+  await until(() => disk.sql("SELECT refusal FROM list_changes")[0]?.refusal != null);
+  disk.crash();
+  disk.failReads = TABLE;
+  const { collections, unsent } = await launch(disk, list);
+  const form = collections.newRecord()!;
+  disk.failReads = null;
+  await collections.reload();
+  await until(() => unsent().length === 1);
+  await collections.create(form, { "f-name": "Mia" });
+  const values = () =>
+    unsent().map(({ change }) => change.kind === "create" && change.request.values?.["f-name"]);
+  expect(values(), "Maya wasn't on the form").toEqual(["Maya", "Mia"]);
+  // Each form corrects its own record.
+  list.next = "save";
+  const earlier = collections.newRecord(unsent()[0]!.id)!;
+  expect(await collections.create(earlier, { "f-name": "Mina" })).toBe("opened");
+  expect(values()).toEqual(["Mia"]);
+  expect(list.names()).toEqual(["a0", "Mina"]);
+});
+
+it("drops from memory the changes of every account Sign out deleted", async () => {
+  const disk = keptDisk();
+  const list = listServer();
+  const ana = await launch(disk, list);
+  list.next = "lose-request";
+  await ana.add("Maya");
+  const sam = await launch(disk, list, { userId: "u-2", earlier: ana.kept });
+  await sam.add("Mia");
+  ana.kept.forget([{ origin: ana.signIn.origin, userId: "u-1" }]);
+  expect(ana.unsent()).toEqual([]);
+  expect(sam.unsent()).toHaveLength(1);
+  ana.kept.forget(null);
+  expect(sam.unsent()).toEqual([]);
+});
+
+it("opens an edit's record without leaving the widget it's shown in", async () => {
+  const list = listServer();
+  const phone = await launch(keptDisk(), list);
+  list.next = "lose-request";
+  phone.edit("Maya");
+  await phone.settled();
+  const target = { tableId: "t-people", kind: "table" as const };
+  await phone.collections.open(D, target);
+  expect(await phone.collections.openUnsent(phone.unsent()[0]!.id)).toBe(true);
+  expect(phone.collections.view()!.target).toBe(target);
+  expect(phone.collections.view()!.opened?.record.id).toBe("a0");
+});
+
+it("says a change wasn't sent while a Sign out that failed holds the phone's storage", async () => {
+  const disk = keptDisk();
+  const { signIn, place, row, sent, lose } = await alone(disk);
+  const kept = createKeptChanges({ store: disk.launch(), held: () => true });
+  await kept.submit(place, row("Maya"), lose);
+  expect(signIn.isCurrent()).toBe(true);
+  expect(sent).toEqual([]);
+  expect(kept.list(place)).toMatchObject([{ why: { kind: "signingOut" }, atRisk: true }]);
+});
+
+it("shows the version its copy holds after a correction and a Discard both reported failing", async () => {
+  const disk = keptDisk();
+  const { kept, place, row, sent, lose, only } = await alone(disk);
+  await kept.submit(place, row("Maya"), lose);
+  const mia = row("Mia");
+  disk.failCommits = { match: TABLE, lands: true };
+  disk.failReads = TABLE;
+  await kept.replace(place, only().id, mia, lose);
+  disk.failCommits = { match: TABLE, lands: false };
+  disk.failReads = null;
+  expect(await kept.discard(place, only().id)).toBe(false);
+  disk.failCommits = null;
+  await kept.again(place, only().id, lose);
+  expect(only()).toMatchObject({ change: mia, why: { kind: "otherVersion" } });
+  expect(sent, "the phone's version wasn't sent unseen").toHaveLength(1);
 });

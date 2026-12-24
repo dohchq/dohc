@@ -656,7 +656,7 @@ describe("a new record and a deletion", () => {
     const filters = [{ fieldId: "f-paid", value: false }];
     await collections.open(D, { tableId: "t-people", kind: "table", filters });
     server.on("POST", CREATE, adds(stored));
-    expect(await collections.create()).toBe(true);
+    expect(await collections.create(collections.newRecord()!)).toBe("opened");
     await read(collections);
     expect(bodies(server, RECORDS).at(-1)).toEqual({ datasetId: D, tableId: "t-people", filters });
     expect(names(collections.view()?.rows)).toEqual(["a0", "a1"]);
@@ -665,7 +665,7 @@ describe("a new record and a deletion", () => {
   it("adds a record with a random key and the rules' stamp, lists it first, and opens it as the server has it", async () => {
     const { server, collections, stored } = await onList();
     server.on("POST", CREATE, adds(stored));
-    expect(await collections.create()).toBe(true);
+    expect(await collections.create(collections.newRecord()!)).toBe("opened");
     expect(bodies(server, CREATE)).toEqual([
       {
         datasetId: D,

@@ -66,12 +66,13 @@ import {
   recordRowKey,
   type RecordAction,
   type RecordChange,
+  type RecordForm,
   type CollectionView,
   type TableTarget,
   type WorkspaceCollections,
 } from "./collectionStore";
 import type { KeptChange } from "./keptChanges";
-import { KeptChangeLine, tryAgain } from "./KeptChangeLine";
+import { addRecord, KeptChangeLine, tryAgain } from "./KeptChangeLine";
 import { NewRecordSheet } from "./NewRecordSheet";
 import { SpringPressable } from "../SpringPressable";
 import { RipplePressable } from "../RipplePressable";
@@ -177,7 +178,7 @@ function Records({
   const unsent = everyUnsent.filter(({ change }) => change.request.datasetId === datasetId);
   const unread = useSyncExternalStore(collections.subscribe, collections.unsentUnread);
   const [searchInput, setSearchInput] = useState(target?.search ?? "");
-  const [creating, setCreating] = useState(false);
+  const [form, setForm] = useState<RecordForm | null>(null);
   useEffect(() => {
     void collections.open(datasetId, target);
     return () => collections.close(datasetId);
@@ -212,7 +213,7 @@ function Records({
   }, [collections, savedSearch, savedSort]);
   useEffect(() => {
     if (view) setSearchInput(view.search);
-    setCreating(false);
+    setForm(null);
   }, [view?.tableId]);
   useEffect(() => {
     if (!view || query === view.search) return;
@@ -232,15 +233,21 @@ function Records({
   const added = (opened: boolean) => {
     if (opened && navigation.isFocused()) router.push("/collection-record");
   };
-  const enterAgain = async ({ id, change, check }: KeptChange) => {
+  /** Opens the form on the unsent record `id`, or on a new one. A table without fields to fill adds it at once. */
+  const startRecord = async (fields: boolean, id?: string) => {
+    const next = collections.newRecord(id);
+    if (!next) return;
+    if (fields) setForm(next);
+    else added((await addRecord(collections, next)) === "opened");
+  };
+  const enterAgain = async ({ id, change }: KeptChange) => {
     if (change.kind === "edit") return added(await collections.openUnsent(id));
     if (collections.view()?.tableId !== change.request.tableId)
       await collections.chooseTable(change.request.tableId);
     const now = collections.view();
     const into = now?.description?.tables.find((table) => table.tableId === now.tableId);
     if (into?.tableId !== change.request.tableId || !into.canCreate) return;
-    if (into.createFields.length > 0) setCreating(true);
-    else added(await collections.create(undefined, { again: check }));
+    await startRecord(into.createFields.length > 0, id);
   };
   /** The changes that haven't saved, whether or not the list or their records can be read. */
   const keptLines =
@@ -268,7 +275,7 @@ function Records({
               cause={problemText}
               named
               onRetry={() =>
-                void tryAgain(collections, entry.id).then((sent) => added(sent === "opened"))
+                tryAgain(collections, entry.id).then((sent) => added(sent === "opened"))
               }
               onDiscard={() => void collections.discardUnsent(entry.id)}
               enter={
@@ -277,7 +284,7 @@ function Records({
                       label:
                         change.kind === "edit"
                           ? collectionWords.openRecordOf
-                          : entry.check
+                          : entry.check || !change.names.fields.length
                             ? collectionWords.addAgain
                             : collectionWords.edit,
                       run: () => void enterAgain(entry),
@@ -339,7 +346,8 @@ function Records({
   const showSort = sortable.length > 0 && !view?.refused && !unavailable;
   const showCreate = table?.canCreate && !unavailable;
   const sheetOpen =
-    creating && Boolean(showCreate && table && newKey && table.createFields.length > 0);
+    form !== null &&
+    Boolean(showCreate && table?.tableId === form.tableId && table.createFields.length > 0);
 
   const sortLabel =
     sortField && view?.sort
@@ -352,7 +360,7 @@ function Records({
   // The header's buttons read the latest render's handlers, so the header is sent again only when what it shows changes.
   const headerActions = useLatest({
     pickSort: () => void pickSort(),
-    create: () => (createsWithFields ? setCreating(true) : void collections.create().then(added)),
+    create: () => void startRecord(createsWithFields, addingKept?.id),
   });
   const heading = (widget && table ? table.name : description?.name) ?? "";
   const options = useMemo(
@@ -588,25 +596,19 @@ function Records({
       {showCreate && table && newKey && table.createFields.length > 0 ? (
         <NewRecordSheet
           open={sheetOpen}
+          form={form}
           table={table}
           collections={collections}
-          action={adding}
-          actionKey={newKey}
-          renderAction={({ onRetried }) =>
-            addingKept ? (
-              <KeptChangeLine
-                entry={addingKept}
-                cause={problemText}
-                onRetry={() =>
-                  void tryAgain(collections, addingKept.id).then((sent) => {
-                    if (sent === "saved" || sent === "opened") onRetried(sent === "opened");
-                  })
-                }
-                onDiscard={() => void collections.discardUnsent(addingKept.id)}
-              />
-            ) : null
-          }
-          onClose={() => setCreating(false)}
+          kept={everyUnsent.find((entry) => entry.id === form?.id)}
+          renderKept={(entry, retry) => (
+            <KeptChangeLine
+              entry={entry}
+              cause={problemText}
+              onRetry={() => retry(tryAgain(collections, entry.id))}
+              onDiscard={() => void collections.discardUnsent(entry.id)}
+            />
+          )}
+          onClose={() => setForm(null)}
           onCreated={added}
         />
       ) : null}
@@ -742,7 +744,7 @@ export function RecordScreen() {
         entry={kept}
         cause={problemText}
         blocked={deleting}
-        onRetry={() => void tryAgain(collections, kept.id)}
+        onRetry={() => tryAgain(collections, kept.id)}
         onDiscard={() => void collections.discard(key)}
         enter={
           onReload && (kept.check || stale)

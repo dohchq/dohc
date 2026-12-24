@@ -71,6 +71,8 @@ export type Why =
   | { readonly kind: "otherVersion" }
   /** The phone can't tell what its copy holds, so nothing was sent. */
   | { readonly kind: "copyUnread" }
+  /** A Sign out that didn't finish holds kept.db, so nothing is kept or sent until one does. */
+  | { readonly kind: "signingOut" }
   /** Discard couldn't delete the phone's copy. */
   | { readonly kind: "notDiscarded" };
 
@@ -109,8 +111,8 @@ export interface KeptChanges {
   load(place: Place): Promise<void>;
   /** `loading` until the first read ends, then whether the phone could read every change it kept. */
   loaded(place: Place): "loading" | "read" | "unread";
-  /** Keeps a new change, then sends it. */
-  submit(place: Place, change: Submission, send: Send): Promise<Outcome>;
+  /** Keeps a new change, under `id` when given one no change has, then sends it. */
+  submit(place: Place, change: Submission, send: Send, id?: string): Promise<Outcome>;
   /** Sends the change again, exactly as it was. */
   again(place: Place, id: string, send: Send): Promise<Outcome>;
   /** Replaces the change with `change`, which has its own key, then sends that. */
@@ -131,8 +133,8 @@ export interface KeptChanges {
   ): Outcome;
   /** How many changes Sign out would delete, in every workspace. Rejects when kept.db can't be read. */
   count(signIn: Place["signIn"]): Promise<number>;
-  /** Drops the account's changes from memory, once Sign out has deleted its rows. */
-  forget(account: { readonly origin: string; readonly userId: string } | null): void;
+  /** Drops from memory the changes of the accounts whose rows Sign out deleted. Null: it deleted every account's. */
+  forget(accounts: readonly { readonly origin: string; readonly userId: string }[] | null): void;
 }
 
 interface Entry {
@@ -167,10 +169,11 @@ function parseChange(value: unknown): Submission | null {
     !text(request.tableId, 64) ||
     !text(request.idempotencyKey, 64) ||
     !(request.history === undefined || text(request.history, 64)) ||
-    !text(names.list, 1024) ||
-    !text(names.table, 1024) ||
+    // Names only label the change, so one that's empty or long never makes it unreadable.
+    typeof names.list !== "string" ||
+    typeof names.table !== "string" ||
     !each(names.fields, (field) =>
-      isFields(field) && text(field.fieldId, 64) && text(field.name, 1024) ? field : null,
+      isFields(field) && text(field.fieldId, 64) && typeof field.name === "string" ? field : null,
     )
   )
     return null;
@@ -321,7 +324,8 @@ export function createKeptChanges({
     }
     const key = keyOf(change);
     const correction = change !== entry.change;
-    let row = entry.row === undefined && !correction ? await look(entry) : null;
+    if (entry.row === key) return true;
+    let row = entry.row !== null && !correction ? await look(entry) : null;
     if (entry.row === key) return true;
     if (entry.row === null || correction) row = await put(place, entry, change);
     if (entry.row === key || entry.row === null) return true;
@@ -363,7 +367,7 @@ export function createKeptChanges({
       entry.check = !first && problem === "refused";
     } else if (answer.kind === "saved") {
       entries.delete(id);
-      if (!entry.change.unkept) {
+      if (!entry.change.unkept && entry.row !== null) {
         leaving.set(id, key);
         void sweep();
       }
@@ -397,6 +401,7 @@ export function createKeptChanges({
     // The account may have gone while the phone wrote its copy.
     if (held() || !place.signIn.isCurrent() || !entries.has(entry.id)) {
       entry.busy = false;
+      if (held()) entry.why = { kind: "signingOut" };
       emit();
       return KEPT;
     }
@@ -491,9 +496,10 @@ export function createKeptChanges({
 
     loaded: (place) => (store ? (reads.get(placeKey(place))?.state ?? "loading") : "read"),
 
-    async submit(place, change, send) {
+    async submit(place, change, send, id = crypto.randomUUID()) {
+      if (entries.has(id)) return KEPT;
       const entry: Entry = {
-        id: crypto.randomUUID(),
+        id,
         origin: place.signIn.origin,
         userId: place.signIn.userId,
         workspaceId: place.workspaceId,
@@ -601,12 +607,14 @@ export function createKeptChanges({
       return ids.size;
     },
 
-    forget(account) {
-      if (!account) return;
-      for (const [id, entry] of entries)
-        if (entry.origin === account.origin && entry.userId === account.userId) entries.delete(id);
-      const scope = JSON.stringify([account.origin, account.userId]).slice(0, -1);
-      for (const key of reads.keys()) if (key.startsWith(`${scope},`)) reads.delete(key);
+    forget(accounts) {
+      const gone = (origin: unknown, userId: unknown) =>
+        !accounts || accounts.some((each) => each.origin === origin && each.userId === userId);
+      for (const [id, entry] of entries) if (gone(entry.origin, entry.userId)) entries.delete(id);
+      for (const key of reads.keys()) {
+        const [origin, userId] = JSON.parse(key) as unknown[];
+        if (gone(origin, userId)) reads.delete(key);
+      }
       emit();
     },
   };

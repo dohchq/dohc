@@ -241,7 +241,10 @@ export interface Outbox {
    * `leave` and resolves once it has. Rejects as `not-deleted`, without calling `leave`, when the commit or checkpoint
    * fails.
    */
-  signOut(leave: () => Promise<void>, account?: AccountKey | null): Promise<void>;
+  signOut(
+    leave: (deleted: readonly AccountKey[] | null) => Promise<void>,
+    account?: AccountKey | null,
+  ): Promise<void>;
   /**
    * Whether Sign out holds kept.db: one under way, or one whose delete failed. Meanwhile no Notice store adds a row or
    * saves a list. The list clear that `leave`'s sign-in change runs finds no list left, so it adds no text to the WAL.
@@ -1296,7 +1299,7 @@ export function createOutbox(options: {
           owed = damaged
             ? []
             : owed.filter((left) => !accounts.some((account) => sameAccount(left, account)));
-          await leave();
+          await leave(damaged ? null : accounts.filter((account) => account !== null));
           // Held until the sign-in has ended, so nothing is added for the account meanwhile, and while a failed Sign
           // out's rows stay.
           if (epoch !== at) return;
