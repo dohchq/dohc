@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { jsonResponse } from "@dohc/service-http";
+import { jsonResponse, type TokenBucketLimiter } from "@dohc/service-http";
 import {
   UnauthorizedError,
   type AccountSessions,
@@ -7,7 +7,7 @@ import {
 } from "@dohc/workspace-auth/session";
 import type { AccountFeedWaits } from "./accountFeed";
 import { bearerAccountSession } from "./accountWorkspaceRoutes";
-import { notFound, relayError } from "./errors";
+import { notFound, RelayError, relayError } from "./errors";
 import { accountIsFenced } from "./storage/accountDeletion";
 import type { SyncRelayStorage } from "./storage";
 import type { OwnerLiveSockets } from "./namedLiveRoutes";
@@ -44,6 +44,7 @@ export function createAccountSessionRoutes(options: {
   storage: SyncRelayStorage;
   resolveAccountSession: ResolveAccountSession;
   sessions: AccountSessions;
+  limiter?: TokenBucketLimiter;
   feedWaits: Pick<AccountFeedWaits, "wakeAccount">;
   nowMs: () => number;
   sockets: Pick<OwnerLiveSockets, "stopSession">;
@@ -59,6 +60,16 @@ export function createAccountSessionRoutes(options: {
     if (request.method !== (route.route === "account-sessions" ? "GET" : "POST"))
       throw relayError("method_not_allowed");
     const caller = await bearerAccountSession(storage, options.resolveAccountSession, request);
+    // Counted apart from the sign-in's other requests, so a busy device can still sign itself or another one out.
+    if (
+      options.limiter &&
+      !options.limiter.allow(`sessions:${caller.sessionId}`, options.nowMs())
+    ) {
+      throw new RelayError(
+        "server_busy",
+        "This sign-in is asking faster than your server answers. Try again shortly.",
+      );
+    }
     if (route.route === "account-session-revoke") {
       // Registrations stop before the session goes, so a lookup already in flight can't bind after it.
       const fence = {
@@ -109,6 +120,7 @@ export function createAccountSessionRoutes(options: {
           session.userAgent === null
             ? null
             : [...session.userAgent].slice(0, ACCOUNT_SESSION_CLIENT_MAX_CHARS).join(""),
+        kind: session.clientKind,
         current: session.sessionId === caller.sessionId,
       })),
     });

@@ -61,6 +61,7 @@ const sessions: AccountSessions = {
       sessionId: `${kind}-session-${userId}`,
       createdAtMs: 0,
       userAgent: null,
+      clientKind: "phone",
     })),
   revoke: async () => 8_000_000_000_000,
   phoneSessionIsCurrent: async () => true,

@@ -1044,6 +1044,7 @@ export function createSyncRelayHandler({
           storage,
           resolveAccountSession: resolvePhoneCapableAccountSession,
           sessions: accountSessions,
+          limiter: accountOperationRateLimiter,
           feedWaits: { wakeAccount: wakeAccountWaits },
           nowMs,
           sockets: ownerSockets,

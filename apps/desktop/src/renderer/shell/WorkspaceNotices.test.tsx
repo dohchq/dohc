@@ -491,8 +491,8 @@ describe("WorkspaceNotices", () => {
     const row = await within(await openNotices(user)).findByText(/may still be active there/);
     expect(row.textContent).toContain("files.example.test");
     expect(row.textContent).toContain("sam@example.test");
-    expect(row.textContent).toContain("Settings › Sessions");
-    expect(row.textContent).toContain("Unknown device");
+    expect(row.textContent).toContain("on your phone or another computer");
+    expect(row.textContent).toContain("Signed-in devices");
   });
 
   it("says so on a screen with no workspace shell, such as an unfinished download", async () => {

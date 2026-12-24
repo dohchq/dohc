@@ -613,7 +613,7 @@ test(
         .finally(() => {
           answered = true;
         });
-      const deletion = 'delete from "session"%';
+      const deletion = '%delete from "session"%';
       const backend = await waiting(deletion);
       const paused = copy.evidence(retained, removed);
       assert.equal(paused.ended_device_present, true);
@@ -727,7 +727,7 @@ test(
       });
     await copy.detach();
     await serve(async (host) => {
-      const revoked = await interrupt(() => revoke(host), 'delete from "session"%');
+      const revoked = await interrupt(() => revoke(host), '%delete from "session"%');
       assert.equal(revoked.status, 500);
     });
     await api(async (host) => {

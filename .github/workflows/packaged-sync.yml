@@ -1,0 +1,139 @@
+name: Packaged Sync
+# Runs a finished desktop package against a sync server built from the same commit, on one throwaway
+# runner. Only a release calls it (docs/engineering/desktop-release.md, "Check that the packages sync").
+# It has no environment, no secrets and no right to publish. The altered engine, the test key and the
+# test CA stay on the runner: the only uploads are the tested files' SHA-256 and, after a failure,
+# screenshots with sign-in codes covered.
+on:
+  workflow_call:
+    inputs:
+      runner:
+        required: true
+        type: string
+      artifact:
+        description: The artifact in this run that holds the package
+        required: true
+        type: string
+      report:
+        description: Only report how a home with 22 lists does. A failure warns and blocks nothing.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    name: ${{ inputs.report && 'Sync 22 lists (report)' || 'Sync' }}
+    runs-on: ${{ inputs.runner }}
+    # A release calls this once without `report`, and that call has to pass.
+    continue-on-error: ${{ inputs.report }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .node-version
+
+      - name: Setup pnpm
+        run: |
+          corepack enable
+          corepack prepare pnpm@11.20.0 --activate
+
+      - name: Download the package
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ inputs.artifact }}
+          path: ${{ runner.temp }}/packaged
+
+      # Publish compares its files with these, so it can only upload what this job started from.
+      - name: Record the package's SHA-256
+        if: ${{ !inputs.report }}
+        run: |
+          mkdir "$RUNNER_TEMP/tested"
+          cd "$RUNNER_TEMP/packaged"
+          shopt -s nullglob
+          files=(dohc-*-win-x64.exe dohc-*-linux-x86_64.AppImage dohc-*-mac-arm64.zip)
+          (( ${#files[@]} == 1 )) || { echo "::error::Expected one package, found ${#files[@]}."; exit 1; }
+          if command -v sha256sum > /dev/null; then sum=(sha256sum); else sum=(shasum -a 256); fi
+          "${sum[@]}" < "${files[0]}" | cut -d' ' -f1 | sed "s/\$/  ${files[0]}/" | tee "$RUNNER_TEMP/tested/${files[0]}.sha256"
+
+      # The newest stable release that has this system's package. The macOS files join a release hours after it is out.
+      - name: Download the previous release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          case "$RUNNER_OS" in
+            Windows) export ending='-win-x64.exe' ;;
+            macOS) export ending='-mac-arm64.zip' ;;
+            Linux) export ending='-linux-x86_64.AppImage' ;;
+          esac
+          tags="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq \
+            '.[] | select((.draft or .prerelease) | not) | select(any(.assets[].name; endswith(env.ending))) | .published_at + " " + .tag_name')"
+          tag="$(sort <<< "$tags" | tail -n 1 | cut -d' ' -f2)"
+          [[ -n "$tag" ]] || { echo "::error::No stable release has a file that ends in $ending."; exit 1; }
+          echo "Updating from $tag."
+          gh release download "$tag" --pattern "dohc-*$ending" --dir "$RUNNER_TEMP/previous"
+
+      - name: Install the server and the test driver
+        run: >-
+          pnpm install --frozen-lockfile
+          --filter "@dohc/desktop..." --filter "@dohc/workspace-api..."
+          --filter "@dohc/sync-relay..." --filter "@dohc/share-web..."
+
+      - name: Build the server
+        run: |
+          pnpm --filter @dohc/app-backend-runtime build
+          pnpm --filter @dohc/workspace-api build
+          pnpm --filter @dohc/sync-relay build
+          pnpm --filter @dohc/share-web build
+
+      - name: Install a keyring and a display
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libnss3-tools gnome-keyring xvfb dbus-x11 > /dev/null
+
+      - name: Prepare this machine
+        run: >-
+          bash tools/release-sync/setup.sh
+          "$RUNNER_TEMP/packaged" "$RUNNER_TEMP/release-sync" release-sync.test "$RUNNER_TEMP/previous"
+
+      - name: Sync the packaged app
+        env:
+          RELEASE_SYNC_LISTS: ${{ inputs.report && 22 || 4 }}
+        run: bash tools/release-sync/run.sh
+
+      - name: Warn that the report failed
+        if: failure() && inputs.report
+        run: echo "::warning title=22 lists did not sync on $RUNNER_OS::This report blocks no release. Its log says which step failed."
+
+      - name: Upload what was tested
+        if: ${{ !inputs.report }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: tested-${{ inputs.artifact }}
+          path: ${{ runner.temp }}/tested/*.sha256
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload screenshots of a failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sync-failure-${{ inputs.artifact }}${{ inputs.report && '-22-lists' || '' }}
+          path: ${{ runner.temp }}/release-sync/evidence/*.png
+          # A second failure of a job that is run again replaces the first one's.
+          overwrite: true
+          if-no-files-found: ignore
+          retention-days: 7

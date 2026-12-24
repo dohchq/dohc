@@ -132,6 +132,8 @@ export interface AccountSessionSummary {
   createdAtMs: number;
   /** The client's user agent when it signed in; null when it sent none. */
   userAgent: string | null;
+  /** What signed in, as the server recorded it. Null when the row's kind is not one the server issues. */
+  clientKind: SessionKind | null;
 }
 
 export interface AccountSessions {
@@ -140,7 +142,9 @@ export interface AccountSessions {
   /**
    * Deletes one of the account's unexpired sessions while the caller's own is
    * still current, and returns when the deleted session would have expired.
-   * Null when either is missing, expired, or another account's.
+   * Null when either is missing, expired, or another account's. Ending a
+   * sign-in other than the caller's also deletes the account's unused device
+   * codes, so one approved on a lost device can't sign it back in.
    */
   revoke(input: {
     userId: string;
@@ -167,13 +171,21 @@ export interface StoredAccountSession {
   clientKind: SessionKind | null;
 }
 
+const storedKind = (kind: string): SessionKind | null =>
+  kind === "phone" || kind === "desktop" || kind === "browser" ? kind : null;
+
 // Reads Better Auth's session table directly, because its own list returns every session's token.
 export function createPostgresAccountSessions(pool: Pool, turns?: SignInTurns): AccountSessions {
   return {
     async list(userId) {
       const read = () =>
-        pool.query<{ id: string; createdAt: Date; userAgent: string | null }>(
-          'select "id", "createdAt", "userAgent" from "session" where "userId" = $1 and "expiresAt" > now() order by "createdAt" desc, "id"',
+        pool.query<{
+          id: string;
+          createdAt: Date;
+          userAgent: string | null;
+          clientKind: string;
+        }>(
+          'select "id", "createdAt", "userAgent", "clientKind" from "session" where "userId" = $1 and "expiresAt" > now() order by "createdAt" desc, "id"',
           [userId],
         );
       const result = await (turns ? turns.read(read) : read());
@@ -181,13 +193,18 @@ export function createPostgresAccountSessions(pool: Pool, turns?: SignInTurns): 
         sessionId: row.id,
         createdAtMs: row.createdAt.getTime(),
         userAgent: row.userAgent || null,
+        clientKind: storedKind(row.clientKind),
       }));
     },
     async revoke({ userId, callerSessionId, sessionId }) {
       const result = await pool.query<{ expiresAt: Date }>(
-        `delete from "session" where "id" = $1 and "userId" = $2 and "expiresAt" > now()
-          and exists (select 1 from "session" where "id" = $3 and "userId" = $2 and "expiresAt" > now())
-          returning "expiresAt"`,
+        `with ended as (
+            delete from "session" where "id" = $1 and "userId" = $2 and "expiresAt" > now()
+            and exists (select 1 from "session" where "id" = $3 and "userId" = $2 and "expiresAt" > now())
+            returning "id", "expiresAt"),
+          codes as (
+            delete from "deviceCode" where "userId" = $2 and exists (select 1 from ended where "id" <> $3))
+          select "expiresAt" from ended`,
         [sessionId, userId, callerSessionId],
       );
       return result.rows[0]?.expiresAt.getTime() ?? null;
@@ -218,12 +235,7 @@ export function createPostgresAccountSessions(pool: Pool, turns?: SignInTurns): 
           {
             userId: row.userId,
             expiresAtMs: row.expiresAt.getTime(),
-            clientKind:
-              row.clientKind === "phone" ||
-              row.clientKind === "desktop" ||
-              row.clientKind === "browser"
-                ? row.clientKind
-                : null,
+            clientKind: storedKind(row.clientKind),
           },
         ]),
       );
