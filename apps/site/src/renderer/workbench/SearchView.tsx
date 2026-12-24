@@ -258,10 +258,7 @@ export interface SearchNames {
   onOpen: (path: string) => void;
 }
 
-function useNameSuggestions(
-  query: string | null,
-  names: SearchNames | undefined,
-): DemoFile[] {
+function useNameSuggestions(query: string | null, names: SearchNames | undefined): DemoFile[] {
   const { files, visibility } = names ?? {};
   return useMemo(() => {
     if (query === null || !files || visibility?.status !== "ready") return [];

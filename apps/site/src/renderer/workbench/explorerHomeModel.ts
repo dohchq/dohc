@@ -1,8 +1,6 @@
 import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
-import type {
-  SitePackageInfo,
-  WorkspaceFileEntry,
-} from "../../../../desktop/src/ipc/bridgeContract";
+import type { SitePackageInfo } from "../../../../desktop/src/ipc/bridgeContract";
+import type { DemoFile } from "../../demoFile";
 import { basenameOf, dirnameOf } from "../../../../desktop/src/renderer/path";
 import { tabMark, type TabMark } from "./tabGlyph";
 import {
@@ -60,7 +58,7 @@ export type DataCollection = {
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
 export type HomeLookup = {
-  files: ReadonlyMap<string, WorkspaceFileEntry>;
+  files: ReadonlyMap<string, DemoFile>;
   folders: ReadonlySet<string>;
   collectionFolders: ReadonlySet<string>;
   collectionIcons?: ReadonlyMap<string, string>;

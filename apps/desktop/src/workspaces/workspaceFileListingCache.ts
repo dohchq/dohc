@@ -65,8 +65,7 @@ export class WorkspaceFileListingCache {
       .then(options.load)
       .then(async (result) => {
         for (let offset = 0; offset < result.files.length; offset += 128) {
-          for (const file of result.files.slice(offset, offset + 128))
-            entry.paths.add(file.path);
+          for (const file of result.files.slice(offset, offset + 128)) entry.paths.add(file.path);
           if (offset + 128 < result.files.length)
             await new Promise<void>((resolve) => setImmediate(resolve));
         }
