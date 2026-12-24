@@ -573,7 +573,8 @@ fn enforce_share_view_thread_create(
 ///
 /// Unresolved denies at every hop. A thread this store does not have, a thread
 /// bound to no file, and a file whose object no longer sits at any path are all
-/// the same answer: the share does not cover this op.
+/// the same answer: the share does not cover this op. A shared file this store
+/// has yet to get is at the path its thread's create was checked by.
 fn enforce_share_view_chat_boundary(
     tx: &Transaction<'_>,
     boundary: &ShareBoundary,
@@ -784,13 +785,16 @@ fn thread_linked_path(
         return Ok(here);
     }
     // The owner's log can hold a comment before the version of the file this
-    // copy is served. The thread's create named where the owner has the file,
-    // and the caller checks that path against the grant as the create's was.
+    // copy is served. Until this copy first gets the file, the path its
+    // thread's create was checked by stands in. A file that has left does not.
     tx.query_row(
-        "SELECT linked_path_hint FROM chat_threads WHERE workspace_id = ?1 AND thread_id = ?2",
-        params![workspace_id, thread_id],
+        "SELECT linked_path_hint FROM chat_threads WHERE workspace_id = ?1 AND thread_id = ?2 \
+           AND NOT EXISTS(SELECT 1 FROM file_objects WHERE workspace_id = ?1 AND object_id = ?3)",
+        params![workspace_id, thread_id, object_id],
         |row| row.get(0),
     )
+    .optional()
+    .map(Option::flatten)
     .map_err(SyncError::corrupt)
 }
 

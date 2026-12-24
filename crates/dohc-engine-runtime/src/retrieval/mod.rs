@@ -2521,14 +2521,6 @@ fn collect_chat_candidates(
             }
             None => None,
         };
-        // A shared file's comments can be here before it, or without it.
-        if linked_file_path.is_none()
-            && linked_object_id
-                .as_deref()
-                .is_some_and(|id| id.starts_with("share-object:v1:"))
-        {
-            continue;
-        }
 
         if mask.channel_wire_ids.is_some()
             && linked_file_path.is_none()

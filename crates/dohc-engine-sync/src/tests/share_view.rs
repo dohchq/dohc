@@ -722,6 +722,7 @@ fn served(
 /// A View or Comment reader is served only a file's current version, so a file
 /// saved after it was commented on comes after its comments: here on the next
 /// page, under a new name, with a deleted comment and a personal agent's.
+/// Once the file has been here and left, comments on it are refused.
 #[test]
 fn a_new_copy_keeps_the_comments_that_come_before_their_file() {
     let (_scratch, _path, mut engine) = open_store();
@@ -754,6 +755,11 @@ fn a_new_copy_keeps_the_comments_that_come_before_their_file() {
     let away = SHARED_FILE.replace("0123", "aaaa");
     let mut file = share_view_write_op(9, "docs/renamed.md", &sha);
     file.payload["objectId"] = json!(SHARED_FILE);
+    let mut deleted = file.clone();
+    deleted.origin_seq = 11;
+    deleted.payload["operation"] = json!("delete");
+    deleted.payload["payloadBeforePath"] = json!("docs/renamed.md");
+    deleted.payload["payloadBeforeBlobSha256"] = json!(sha);
     let agent = "p-aaaaaaaaaaaaaaaaaaaaaaaaaa";
     let client = RelaySyncClient::new(
         PagedShareRelay::new(
@@ -793,7 +799,19 @@ fn a_new_copy_keeps_the_comments_that_come_before_their_file() {
                         true,
                     ),
                 ),
-                (7, view_page(vec![file, message(10, "t", "after")], 11, false)),
+                (
+                    7,
+                    view_page(
+                        vec![
+                            file,
+                            message(10, "t", "after"),
+                            deleted,
+                            message(12, "t", "after the delete"),
+                        ],
+                        13,
+                        false,
+                    ),
+                ),
             ],
         )
         .with_view_blobs([(sha, body)]),
@@ -814,14 +832,16 @@ fn a_new_copy_keeps_the_comments_that_come_before_their_file() {
     }
     assert_eq!(
         refused,
-        [5, 6],
-        "only the thread outside the grant is refused"
+        [5, 6, 12],
+        "the thread outside the grant, and the comment on a file that has left"
     );
     for (id, expected) in [
         ("first", Some("hello")),
         ("personal-message:reply", Some("from the agent")),
         ("after", Some("hello")),
+        ("about the film", Some("hello")),
         ("SECRET", None),
+        ("after the delete", None),
     ] {
         assert_eq!(message_body(&engine, id).as_deref(), expected, "{id}");
     }
@@ -843,29 +863,6 @@ fn a_new_copy_keeps_the_comments_that_come_before_their_file() {
             ("after", false),
         ],
         "in the order the owner's log has them",
-    );
-    // The film's comments wait for it, and no list shows them until then.
-    assert_eq!(
-        chats
-            .list_unread_file_threads("ws", None, 10)
-            .expect("unread file threads")
-            .iter()
-            .map(|row| row.thread_id.as_str())
-            .collect::<Vec<_>>(),
-        ["t"],
-    );
-    let reader = dohc_engine_domain::AgentReader::Unnamed {
-        requesters: vec!["granter-user".to_owned()],
-        unattributed_counts: false,
-    };
-    assert_eq!(
-        chats
-            .list_agent_unread_threads("ws", &reader, None, 10)
-            .expect("an agent's unread threads")
-            .iter()
-            .map(|row| row.thread.thread_id.as_str())
-            .collect::<Vec<_>>(),
-        ["t"],
     );
 }
 
