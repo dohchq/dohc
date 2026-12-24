@@ -266,6 +266,30 @@ test("the build emits two modules and four target-specific wrappers", async () =
   }
 });
 
+// What an agent sends the MCP server to start it and make one request.
+const mcpInput = (method, params) =>
+  [
+    {
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: "2024-11-05",
+        capabilities: {},
+        clientInfo: { name: "build-cli-bin", version: "1" },
+      },
+    },
+    { method: "notifications/initialized" },
+    { id: 2, method, params },
+  ]
+    .map((message) => `${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`)
+    .join("");
+const mcpResult = (replies) =>
+  replies
+    .split("\n")
+    .filter(Boolean)
+    .map(JSON.parse)
+    .find(({ id }) => id === 2).result;
+
 // Every command once built all 10,766 schemas, which took most of its time. A
 // count doesn't vary with the machine. If this fails, something reads schemas
 // while the bundle starts. Read them where they are used, as lazy-schemas.mjs says.
@@ -322,25 +346,8 @@ process.on("exit", () => console.error("schemas built: " + built));`,
     assert.deepEqual(JSON.parse(groups).groups, []);
 
     // An agent starts the MCP server and lists its tools, which reads each tool's schema.
-    const messages = [
-      {
-        id: 1,
-        method: "initialize",
-        params: {
-          protocolVersion: "2024-11-05",
-          capabilities: {},
-          clientInfo: { name: "count-schemas", version: "1" },
-        },
-      },
-      { method: "notifications/initialized" },
-      { id: 2, method: "tools/list", params: {} },
-    ].map((message) => `${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
-    const replies = await run(6000, "dohc-mcp.mjs", [], messages.join(""));
-    const { result } = replies
-      .split("\n")
-      .filter(Boolean)
-      .map(JSON.parse)
-      .find(({ id }) => id === 2);
+    const replies = await run(6000, "dohc-mcp.mjs", [], mcpInput("tools/list", {}));
+    const result = mcpResult(replies);
     const pinned = JSON.parse(
       readFileSync(
         resolve(import.meta.dirname, "../../../packages/mcp/src/toolsList.main.json"),
@@ -356,6 +363,27 @@ process.on("exit", () => console.error("schemas built: " + built));`,
     server.close();
     rmSync(stateDir, { recursive: true, force: true });
   }
+});
+
+// Bundling can drop zod's English messages. Then every refusal says only "Invalid
+// input", and an agent has to guess what to change.
+test("a packaged command says what is wrong with a value", async () => {
+  const outputDir = await builtCli();
+  const run = (bundle, args, input = "") =>
+    spawnSync(process.execPath, [join(outputDir, bundle), ...args], {
+      encoding: "utf8",
+      env: { ...process.env, DOHC_STATE_DIR: scratch, NODE_OPTIONS: "" },
+      input,
+      timeout: 15000,
+    });
+  const command = run("dohc.mjs", ["dataset", "invoke", '{"operationId":5}']);
+  assert.match(command.stderr, /workspaceId: Invalid input: expected string, received undefined/);
+
+  const call = { name: "dohc_list_changes", arguments: { limit: "five" } };
+  const server = run("dohc-mcp.mjs", [], mcpInput("tools/call", call));
+  const { content, isError } = mcpResult(server.stdout);
+  assert.equal(isError, true);
+  assert.match(content[0].text, /expected number, received string/);
 });
 
 // File search runs functions from their source in other threads. If bundling broke

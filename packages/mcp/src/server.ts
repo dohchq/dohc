@@ -13,6 +13,7 @@ import { STDIO_DEFAULT_MAX_BUFFER_SIZE } from "@modelcontextprotocol/sdk/shared/
 import { Readable } from "node:stream";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
+import { en } from "zod/locales";
 import { CanvasFolder, WidgetBounds, WidgetView } from "@dohc/workspace-contracts/canvas";
 import { WorkRecordId, WorkReference } from "@dohc/workspace-contracts/links";
 import { HistoryOperationId } from "@dohc/workspace-contracts/history-operation";
@@ -137,6 +138,10 @@ import {
   stopWorkspaceSync,
   type ToolContext,
 } from "./tools";
+
+// Zod sets its English messages as it loads, but the packaged command loses that line, because
+// zod's package says loading it changes nothing. Without them, a refusal is only "Invalid input".
+z.config(en());
 
 export const MCP_USAGE = [
   "Usage: dohc-mcp [options]",
