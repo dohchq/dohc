@@ -1393,6 +1393,12 @@ export function CanvasAdd({
                   <button onClick={() => void records.retry()}>Try again</button>
                 </p>
               )}
+              {spotlight && phrase.length > MOST_RECORD_SEARCH && !!tables.value?.length && (
+                <p role="status">
+                  Table searches accept {MOST_RECORD_SEARCH} characters. You entered {phrase.length}
+                  .
+                </p>
+              )}
               {recall.value && !recall.value.complete && (
                 <p role="status">
                   {recall.value.indexBuilding
@@ -1447,6 +1453,7 @@ export function CanvasAdd({
                 !recall.error &&
                 !records.error &&
                 !(canFindRecords && records.value?.missed) &&
+                !(phrase.length > MOST_RECORD_SEARCH && tables.value?.length) &&
                 recall.value?.complete !== false &&
                 !content.value?.notice &&
                 !content.error &&

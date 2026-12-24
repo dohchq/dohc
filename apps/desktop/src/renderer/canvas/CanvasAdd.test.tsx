@@ -1597,41 +1597,75 @@ it("opens a note Search found by its text at the matching line, placed or not", 
   }
 });
 
-it("finds a table's record, and says so when a table can't answer", async () => {
+type Read = { action?: string; input: { search: string; after?: unknown } };
+async function searchTables(search: string, read: (input: Read) => Promise<unknown>) {
   api.dataset.mockImplementation(async (input) => {
-    if (input.action !== "invoke") return listed(input);
-    const { search } = (input as unknown as { input: { search: string } }).input;
-    // The second matches by an id the table doesn't show.
-    const rows = [
-      { id: "r1", version: 1, values: { status: "Open", due: "2026-12-24" } },
-      { id: "Ope-2", version: 1, values: { status: "Done", due: "2026-12-25" } },
-    ];
-    return {
-      kind: "invoked",
-      result: { rows: rows.filter(() => "Open".includes(search)), nextCursor: null },
-    };
+    const asked = input as unknown as Read;
+    if (asked.action === "cancelInvoke") return { kind: "cancelled" };
+    return asked.action === "invoke" ? read(asked) : listed(input);
   });
+  render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasAdd ctx={context()} search close={vi.fn()} />
+    </WorkspaceSessionProvider>,
+  );
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: search } });
+}
+const page = (rows: { id: string; status: string }[], nextCursor: unknown = null) => ({
+  kind: "invoked",
+  result: {
+    rows: rows.map(({ id, status }) => ({ id, version: 1, values: { status } })),
+    nextCursor,
+  },
+});
+
+it("finds a table's record past any that match only by an id the table doesn't show", async () => {
   try {
-    const ctx = context();
-    render(
-      <WorkspaceSessionProvider workspaceId="home">
-        <CanvasAdd ctx={ctx} search close={vi.fn()} />
-      </WorkspaceSessionProvider>,
+    const hidden = Array.from({ length: 50 }, (_, i) => ({ id: `Ope-${i}`, status: "Done" }));
+    await searchTables("Ope", async ({ input }) =>
+      input.after ? page([{ id: "r1", status: "Open" }]) : page(hidden, { id: "Ope-49", value: "Ope-49" }),
     );
-    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Ope" } });
     const found = await screen.findByRole("button", { name: /^Preview Open/ });
     expect(found.textContent).toContain("Items");
     expect(screen.queryByRole("button", { name: /Done/ })).toBeNull();
+  } finally {
+    api.dataset.mockImplementation(listed);
+  }
+});
 
-    // A table that can't answer never reads as an empty one.
-    api.dataset.mockImplementation(async (input) => {
-      if (input.action === "invoke") throw Error("The table is busy.");
-      return listed(input);
+it("never says a table it couldn't search holds no matches", async () => {
+  try {
+    await searchTables("Shut", async () => {
+      throw Error("The table is busy.");
     });
-    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Shut" } });
     await screen.findByText("Some tables couldn’t be searched.");
     expect(screen.queryByText("No matches")).toBeNull();
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "x".repeat(201) } });
+    await screen.findByText(/Table searches accept 200 characters/);
+    expect(screen.queryByText("No matches")).toBeNull();
   } finally {
+    api.dataset.mockImplementation(listed);
+  }
+});
+
+it("stops waiting for a slow table and cancels its search", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+    const stop = new AbortController();
+    setTimeout(() => stop.abort(Error("Timed out.")), ms);
+    return stop.signal;
+  });
+  try {
+    await searchTables("Ope", () => new Promise(() => {}));
+    await waitFor(() =>
+      expect(api.dataset).toHaveBeenCalledWith(expect.objectContaining({ action: "invoke" })),
+    );
+    await act(() => vi.advanceTimersByTimeAsync(3_000));
+    await screen.findByText("Some tables couldn’t be searched.");
+    expect(api.dataset).toHaveBeenCalledWith(expect.objectContaining({ action: "cancelInvoke" }));
+  } finally {
+    vi.useRealTimers();
+    timeout.mockRestore();
     api.dataset.mockImplementation(listed);
   }
 });

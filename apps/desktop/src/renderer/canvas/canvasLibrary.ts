@@ -113,9 +113,53 @@ export async function readTables(workspaceId: string, signal: AbortSignal): Prom
 }
 
 const RECORDS_PER_TABLE = 5;
-// A table also matches text it doesn't show, such as a record's generated id. Read past those.
-const READ_PER_TABLE = 25;
-const TABLES_AT_ONCE = 8;
+// A table also matches text it doesn't show, such as a record's generated id, so a search reads on past those.
+const READ_AT_ONCE = 50;
+const MOST_READS = 10;
+// A table on a slow or unreachable server must not hold back the others.
+const TABLE_TIME_MS = 3_000;
+const TABLES_AT_ONCE = 4;
+
+async function readRecords(
+  workspaceId: string,
+  source: Extract<LibraryItem["source"], { kind: "table" }>,
+  read: NonNullable<LibraryItem["read"]>,
+  search: string,
+  after: unknown,
+  signal: AbortSignal,
+) {
+  signal.throwIfAborted();
+  const invocationId = crypto.randomUUID();
+  const stopped = Promise.withResolvers<never>();
+  const cancel = () => {
+    stopped.reject(signal.reason);
+    void bridge()
+      .dataset({ action: "cancelInvoke", workspaceId, invocationId })
+      .catch(() => {});
+  };
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    const reply = await Promise.race([
+      bridge().dataset({
+        action: "invoke",
+        workspaceId,
+        datasetPath: source.path,
+        expectedDatasetId: source.datasetId,
+        revision: read.revision,
+        revisionSha256: read.revisionSha256,
+        operationId: read.operationId,
+        input: { limit: READ_AT_ONCE, search, ...(after ? { after } : {}) },
+        idempotencyKey: crypto.randomUUID(),
+        invocationId,
+      }),
+      stopped.promise,
+    ]);
+    if (reply.kind !== "invoked") throw Error("Could not search this table.");
+    return reply.result;
+  } finally {
+    signal.removeEventListener("abort", cancel);
+  }
+}
 
 /** The longest search a table's own read takes. */
 export const MOST_RECORD_SEARCH = 200;
@@ -137,44 +181,42 @@ export async function findRecords(
   const needle = foldCase(query);
   const items: LibraryItem[] = [];
   let missed = false;
-  const search = async (table: LibraryItem): Promise<LibraryItem[]> => {
+  const search = async (table: LibraryItem) => {
     const { source, read } = table;
-    if (source.kind !== "table" || !read) return [];
-    const reply = await bridge().dataset({
-      action: "invoke",
-      workspaceId,
-      datasetPath: source.path,
-      expectedDatasetId: source.datasetId,
-      revision: read.revision,
-      revisionSha256: read.revisionSha256,
-      operationId: read.operationId,
-      input: { limit: READ_PER_TABLE, search: query },
-      idempotencyKey: crypto.randomUUID(),
-    });
-    if (reply.kind !== "invoked") throw Error("Could not search this table.");
-    const found = parsePage(reply.result, read.fieldIds, READ_PER_TABLE).rows.flatMap((row) => {
-      const shown = (table.fields ?? [])
-        .map((field) => ({ name: field.name, value: display(row.values[field.fieldId]) }))
-        .filter((field) => field.value);
-      const match = shown.find((field) => foldCase(field.value).includes(needle));
-      if (!match) return [];
-      const first = shown[0]!;
-      return {
-        title: first.value,
-        detail: table.title,
-        ...(match === first ? {} : { excerpt: match.name + " · " + match.value }),
-        source,
-        recordId: String(row.id),
-      };
-    });
-    return found.slice(0, RECORDS_PER_TABLE);
+    if (source.kind !== "table" || !read) return;
+    const stop = AbortSignal.any([signal, AbortSignal.timeout(TABLE_TIME_MS)]);
+    let after: unknown = null;
+    let found = 0;
+    for (let reads = 0; reads < MOST_READS; reads++) {
+      const page = parsePage(
+        await readRecords(workspaceId, source, read, query, after, stop),
+        read.fieldIds,
+        READ_AT_ONCE,
+      );
+      for (const row of page.rows) {
+        const shown = (table.fields ?? [])
+          .map((field) => ({ name: field.name, value: display(row.values[field.fieldId]) }))
+          .filter((field) => field.value);
+        const match = shown.find((field) => foldCase(field.value).includes(needle));
+        if (!match) continue;
+        const first = shown[0]!;
+        items.push({
+          title: first.value,
+          detail: table.title,
+          ...(match === first ? {} : { excerpt: match.name + " · " + match.value }),
+          source,
+          recordId: String(row.id),
+        });
+        if (++found === RECORDS_PER_TABLE) return;
+      }
+      if (page.nextCursor === null) return;
+      after = page.nextCursor;
+    }
+    throw Error("This table has more records than one search reads.");
   };
   for (let at = 0; at < tables.length && !signal.aborted; at += TABLES_AT_ONCE) {
-    const found = await Promise.allSettled(tables.slice(at, at + TABLES_AT_ONCE).map(search));
-    for (const result of found) {
-      if (result.status === "fulfilled") items.push(...result.value);
-      else missed = true;
-    }
+    const done = await Promise.allSettled(tables.slice(at, at + TABLES_AT_ONCE).map(search));
+    missed ||= done.some((result) => result.status === "rejected");
   }
   return { items, missed };
 }
