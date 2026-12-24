@@ -483,6 +483,10 @@ const SYNC_PASS_METHODS: ReadonlySet<string> = new Set([
   "sync.recoverOrigin",
 ]);
 
+// Turning on sync also asks these. It waits out a server that is busy or out of
+// reach, so it must tell those from a refusal.
+const SETUP_METHODS: ReadonlySet<string> = new Set(["sync.claim", "keys.upload", "keys.download"]);
+
 const MAX_PULL_REFETCHES = 5;
 
 // The engine takes a fetched page before it applies it, and an issued cursor
@@ -534,7 +538,7 @@ function translateRelayError(method: string, error: unknown): never {
     throw new ShareUnavailableError();
   }
   if (
-    SYNC_PASS_METHODS.has(method) &&
+    (SYNC_PASS_METHODS.has(method) || SETUP_METHODS.has(method)) &&
     error.wireCode === "OVERLOADED" &&
     (error.message === "settlement-proof-budget" || error.message === "relay-server-busy")
   ) {
@@ -550,7 +554,7 @@ function translateRelayError(method: string, error: unknown): never {
     // An outage, never an ended share: only SHARE_UNAVAILABLE ends one, and
     // claim setup must tell an outage from a refused claim.
     if (
-      (SYNC_PASS_METHODS.has(method) || method === "sync.claim" || method.startsWith("share.")) &&
+      (SYNC_PASS_METHODS.has(method) || SETUP_METHODS.has(method) || method.startsWith("share.")) &&
       error.message === "relay-unreachable"
     ) {
       throw new RelayUnreachableError();
