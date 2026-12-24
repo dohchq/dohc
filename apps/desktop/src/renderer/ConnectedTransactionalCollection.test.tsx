@@ -8,7 +8,8 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { CanvasVisible } from "./ui/CanvasTopLayer";
+import { afterEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import type { DatasetDescription } from "@dohc/security-contract/dataset";
 import { deferred } from "../testing/deferred";
 import { type ReactElement, type ReactNode } from "react";
@@ -621,6 +622,69 @@ it("drops a signed-out copy when an account signs in, reads nothing meanwhile, a
   await waitFor(() => expect(onError).toHaveBeenCalled());
   expect(screen.queryByLabelText("Collection view state")).toBeNull();
 });
+
+it.each(["window", "canvas"] as const)(
+  "reads nothing for another computer's edits while its %s is hidden, and reads once it shows again",
+  async (hides) => {
+    let changed!: (event: { workspaceId: string; datasetId?: string }) => void;
+    backend.onCollectionCopyChanged.mockImplementation((listener) => {
+      changed = listener;
+      return () => undefined;
+    });
+    let copy = { offline: false, host: "sync.example.test" };
+    backend.dataset.mockImplementation((async () => ({
+      kind: "description",
+      dataset,
+      copy,
+    })) as never);
+    const describes = () =>
+      backend.dataset.mock.calls.filter(([input]) => input.action === "describe").length;
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    onTestFinished(() => visibility.mockRestore());
+    const [onError, unused] = [vi.fn(), vi.fn()];
+    const page = (shown: boolean) => (
+      <CanvasVisible.Provider value={shown}>
+        <ConnectedTransactionalCollection
+          workspaceId="workspace-a"
+          datasetPath="data/dataset.json"
+          tableId={id(2)}
+          onError={onError}
+          onFormCreated={unused}
+          onOpenFile={unused}
+          onOpenScheduleSettings={unused}
+        />
+      </CanvasVisible.Provider>
+    );
+    const view = render(page(true));
+    await screen.findByLabelText("Collection view state");
+    const show = (shown: boolean) => {
+      if (hides === "canvas") view.rerender(page(shown));
+      else {
+        visibility.mockReturnValue(shown ? "visible" : "hidden");
+        act(() => void document.dispatchEvent(new Event("visibilitychange")));
+      }
+    };
+    const edit = async () => {
+      act(() => changed({ workspaceId: "workspace-a", datasetId: dataset.datasetId }));
+      await act(async () => undefined);
+    };
+    show(false);
+    const before = describes();
+    await edit();
+    await edit();
+    expect(describes()).toBe(before);
+    show(true);
+    await waitFor(() => expect(describes()).toBe(before + 1));
+
+    // A page that knows its server is away still hears it come back, since changes may wait for that.
+    copy = { ...copy, offline: true };
+    await edit();
+    show(false);
+    const away = describes();
+    await edit();
+    expect(describes()).toBe(away + 1);
+  },
+);
 
 async function setup() {
   backend.listCollections.mockResolvedValue({ collections: [] });

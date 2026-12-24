@@ -251,6 +251,56 @@ describe("owner app publication", () => {
     api.dataset.mockImplementation(datasetAnswer);
   });
 
+  it("reviews another version's app as that version's, without Main's publishing or work summary", async () => {
+    const approved = {
+      publicationId: published.publicationId,
+      authorityRevision: 1,
+      appRoot: "trip",
+      sourceRevision: prepared.sourceRevision,
+      approved: true,
+      active: true,
+      workSummary: { on: false },
+    };
+    let rows: Checked["ended"] = [];
+    api.publishOwnerApp.mockImplementation(async (request) =>
+      request.action === "checkLocal"
+        ? checkedAnswer("trip", rows, {
+            sourceRevision: prepared.sourceRevision,
+            sourcePaths: ["trip/main.tsx"],
+          })
+        : answer(request),
+    );
+    const show = async (version?: { id: string; name?: string }) => {
+      cleanup();
+      render(<OwnerAppPublication workspaceId="ws-trip" appRoot="trip" version={version} />);
+      await userEvent.setup().click(screen.getByRole("button", { name: "Review app" }));
+      await screen.findByRole("button", { name: /^\d files?$/ });
+      return screen.getByTestId("app-publication-dialog").textContent;
+    };
+    const draft = { id: "draft", name: "Cheaper trip" };
+    expect(await show()).toContain("appear here automatically");
+    expect(await show(draft)).not.toContain("appear here automatically");
+    expect(screen.getByText("Version: Cheaper trip")).toBeTruthy();
+
+    rows = [{ ...approved, versionId: "main" }] as Checked["ended"];
+    expect(await show()).toContain("Approved on this device");
+    expect(await screen.findByRole("heading", { name: "Publish" })).toBeTruthy();
+    expect(screen.getByRole("switch")).toBeTruthy();
+    rows = [{ ...approved, versionId: "draft" }] as Checked["ended"];
+    for (const read of [api.getUserSettings, api.listRelayShareLinks]) read.mockClear();
+    const words = await show(draft);
+    expect(words).toContain("Approved for this version");
+    expect(words).not.toContain("Approved on this device");
+    expect(api.listRelayShareLinks).not.toHaveBeenCalled();
+    expect(api.getUserSettings).not.toHaveBeenCalled();
+    expect(screen.queryByRole("heading", { name: "Publish" })).toBeNull();
+    expect(screen.queryByTestId("app-publish-rows")).toBeNull();
+    expect(screen.queryByRole("switch")).toBeNull();
+    // Without its name, it still can't read as Main's.
+    await show({ id: "draft" });
+    expect(screen.getByText("Not Main")).toBeTruthy();
+  });
+
   it("directs a paused home to resume sync instead of sending it back to Publish app", async () => {
     api.cloudStatus.mockResolvedValue({
       connected: true,

@@ -1324,8 +1324,8 @@ impl StoreCaptureSink {
             now_ms: self.now_ms,
             request_id: None,
             only_if_text_head,
-            // The relay writes a folder's marker, so capture never owns it. A
-            // marker the disk shows gone was moved or deleted by the owner,
+            // The relay writes a folder's marker, so capture seldom owns it.
+            // A marker the disk shows gone was moved or deleted by the owner,
             // and the rule must leave its old path too.
             only_if_capture_origin: !(confirm_absent && dohc_engine_files::is_access_marker(path)),
             allow_ydoc_origin,

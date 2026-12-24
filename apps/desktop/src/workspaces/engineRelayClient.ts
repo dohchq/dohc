@@ -662,7 +662,7 @@ export interface EngineRelayWorkspaceClient {
     // debt for every applied page, even if fetching a later page fails.
     recordChangedPaths?: (paths: readonly string[]) => Promise<void>;
     // Asked when the relay refuses a page. Every refused read is the same 404,
-    // and below Edit so is a file the owner saved again before its download.
+    // and so can be a file the owner saved again before its download.
     // While the share stands, that page is read once more: its new list names
     // only the new version. Without this, a refusal ends the share.
     shareStands?: () => Promise<boolean>;

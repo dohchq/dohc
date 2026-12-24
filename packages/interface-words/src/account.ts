@@ -62,16 +62,17 @@ export const accountWords = {
   signOut: "Sign out",
   signOutTitle: (server: string) => `Sign out of ${server}?`,
   /**
-   * Sign out's body: what it deletes from the phone, messages not sent and ones that may still send, notes for Incoming
-   * and unsaved sketches, or, when the phone can't read one of them, that it can't count them.
+   * Sign out's body: what it deletes from the phone, messages not sent and ones that may still send, notes for Incoming,
+   * unsaved sketches and unsaved page edits, or, when the phone can't read one of them, that it can't count them.
    */
   signOutBody: (
     counts: { readonly unsent: number; readonly maySend: number } | null,
     captures: number | null,
     sketches: number | null,
+    pages: number | null,
   ): string => {
-    if (counts === null || captures === null || sketches === null)
-      return "dohc could not check this phone for unsent messages, notes for Incoming or unsaved sketches. Signing out deletes any it has.";
+    if (counts === null || captures === null || sketches === null || pages === null)
+      return "dohc could not check this phone for unsent messages, notes for Incoming, unsaved sketches or unsaved page edits. Signing out deletes any it has.";
     const { unsent, maySend } = counts;
     const lines = [
       unsent === 1
@@ -93,6 +94,11 @@ export const accountWords = {
         ? "1 sketch has unsaved changes. Signing out deletes them."
         : sketches > 1
           ? `${sketches} sketches have unsaved changes. Signing out deletes them.`
+          : null,
+      pages === 1
+        ? "1 page has unsaved edits. Signing out deletes them."
+        : pages > 1
+          ? `${pages} pages have unsaved edits. Signing out deletes them.`
           : null,
     ].filter((line) => line !== null);
     return lines.length > 0
@@ -173,15 +179,38 @@ export const accountWords = {
   workspaces: "Workspaces",
   yourWorkspaces: "Your workspaces",
 
-  sessions: "Sessions",
+  // The devices themselves are named in devices.ts.
+  signedInDevices: "Signed-in devices",
   thisPhone: "This phone",
+  thisComputer: "This computer",
+  thisBrowser: "This browser",
   otherDevices: "Other devices",
   noOtherDevices: "No other devices are signed in.",
-  unknownDevice: "Unknown device",
-  signedInOn: (date: string) => `Signed in ${date}`,
-  endSession: "End session",
-  endSessionTitle: (device: string) => `End the session on ${device}?`,
-  endSessionBody: (server: string) => `It signs out of ${server}.`,
+  signedInOn: (when: string) => `Signed in ${when}`,
+  lostDevice: "Lost one? Remove it so it can't reach your work on this server.",
+  removeDevice: "Remove",
+  removeDeviceUnconfirmed: (device: string) =>
+    `dohc could not confirm that ${device} was removed. Check your connection, then try again.`,
+  removeDeviceTitle: (device: string) => `Remove ${device}?`,
+  /** What removing ends and what it leaves, for the kind of sign-in the server recorded. */
+  removeDeviceBody: (input: {
+    kind: "phone" | "desktop" | "browser" | null;
+    when: string;
+    server: string;
+  }): string => {
+    const signedIn = `It signed in ${input.when}.`;
+    const until = "until someone signs in on it again";
+    switch (input.kind) {
+      case "phone":
+        return `${signedIn} It stops getting alerts and can't open your work on ${input.server} ${until}. What it already saved can stay on it. Its browser may still be signed in, and can sign dohc back in. If you lost this phone, remove its browser too, or reset your password.`;
+      case "desktop":
+        return `${signedIn} It stops syncing and can't open your work on ${input.server} ${until}. Files already on it stay there. Agents you connected keep their own access.`;
+      case "browser":
+        return `${signedIn} It can't open your work on ${input.server} ${until}. A shared page already open in it can stay open for a few minutes, and apps you signed in to there from a shared link keep their own sign-in.`;
+      case null:
+        return `${signedIn} It can't open your work on ${input.server} ${until}. What it already saved can stay on it. If this is a phone, its browser may still be signed in, and can sign dohc back in. If you lost it, remove its browser too, or reset your password.`;
+    }
+  },
 
   agents: "Agents",
   noAgents: "No agents have signed in to this account.",

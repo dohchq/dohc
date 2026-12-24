@@ -15,6 +15,7 @@ export const datasetCopyOwnerKey = (credentials: Pick<CloudCredentials, "serverU
   hash([new URL(credentials.serverUrl).href.replace(/\/+$/, ""), credentials.userId]);
 type Copy = Awaited<ReturnType<typeof createOwnerDatasetCopy>>;
 type Entry = {
+  workspaceId: string;
   lifetime: AbortSignal;
   stop: AbortController;
   closed: boolean;
@@ -389,6 +390,15 @@ export function createOwnerDatasetCopyRegistry(options: {
       return !stopped && ownerKey === null && account === ownerTag(key) ? accountOrigin : null;
     },
     sessionChanging: () => changing > 0,
+    /** Another of the owner's computers changed something in this workspace, so its open lists ask at the quick pace. */
+    stir(workspaceId: string): void {
+      for (const entry of entries.values())
+        if (entry.workspaceId === workspaceId && !entry.closed)
+          void entry.opening.then(
+            (copy) => copy.stir(),
+            () => undefined,
+          );
+    },
     // A session change started. Call what it returns once that change ends,
     // whether it worked or not. Another change ending first lifts nothing.
     sessionChange(): () => void {
@@ -604,6 +614,7 @@ export function createOwnerDatasetCopyRegistry(options: {
       runtime?: Parameters<typeof createOwnerDatasetCopy>[0]["runtime"];
       /** Hears that what the copy shows changed. The request that opens the copy names it. */
       onChanged?: Parameters<typeof createOwnerDatasetCopy>[0]["onChanged"];
+      anotherListens?: Parameters<typeof createOwnerDatasetCopy>[0]["anotherListens"];
     }): Promise<Copy> {
       z.string().uuid().parse(input.datasetId);
       const origin = new URL(input.origin);
@@ -696,6 +707,7 @@ export function createOwnerDatasetCopyRegistry(options: {
             origin: origin.origin,
             assertOwner: authorize,
             signedOut,
+            ...(input.anotherListens ? { anotherListens: input.anotherListens } : {}),
             runtime: input.runtime,
             ...(input.onChanged ? { onChanged: input.onChanged } : {}),
           });
@@ -707,6 +719,7 @@ export function createOwnerDatasetCopyRegistry(options: {
           return scoped;
         });
         const next: Entry = {
+          workspaceId: input.workspaceId,
           lifetime: input.lifetime,
           stop: new AbortController(),
           closed: false,

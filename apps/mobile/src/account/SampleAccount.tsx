@@ -10,12 +10,18 @@ import {
   sampleScope,
 } from "../conversation/sample";
 import { createDraftStore } from "../conversation/drafts";
+import { createUnsentCaptures } from "../home/unsentCapture";
 import { demoMode } from "../demo";
 import { createAgentStates } from "../agents/agentState";
 import { createSampleNoticeStore, createSampleQuestions } from "../notices/sample";
+import type { PageDrafts } from "../pages/pageDrafts";
+import { SharedText } from "../../modules/capture-shortcut";
+import { createSharedText } from "../home/sharedText";
 import { createScopedEnds } from "../pages/pageLive";
 import { createSampleRelay, samplePageOps } from "../pages/sample";
 import type { SignIn } from "../server/account";
+import { createCaptureQueue } from "../server/captureQueue";
+import { createKeptDatabase } from "../server/keptDatabase";
 import type { Outbox } from "../server/outbox";
 import { createSampleClient } from "../server/sample";
 import type { SketchDrafts } from "../sketches/sketchDrafts";
@@ -86,7 +92,9 @@ const sampleStores = (
   signIn,
   // A read never shows the sample outbox's messages, so there's nothing to hand off.
   outbox: inert<Outbox>("outbox", { ...sampleOutbox, handoff: nothing }),
-  captureQueue: inert("capture queue"),
+  // The phone's own queue and kept.db, so the sample's UI tests keep and send a capture as a person's phone does.
+  captureQueue: createCaptureQueue({ store: createKeptDatabase() }),
+  sharedText: createSharedText(SharedText),
   data,
   notices,
   questions,
@@ -107,9 +115,23 @@ const sampleStores = (
   workspaceList: null,
   cacheRows: inert("cache"),
   drafts: createDraftStore(),
+  unsentCaptures: createUnsentCaptures(),
   sketchDrafts: inert<SketchDrafts>("unsaved sketches", {
     read: () => Promise.resolve(null),
     write: nothing,
+    current: (_signIn, _workspaceId, _objectId, kept) => kept,
+    onServer: nothing,
+  }),
+  pageDrafts: inert<PageDrafts>("unsaved page edits", {
+    open: () => ({
+      take: () => Promise.resolve([]),
+      keep: nothing,
+      setAside: nothing,
+      drop: nothing,
+      discard: nothing,
+      end: nothing,
+    }),
+    stranded: () => Promise.resolve([]),
   }),
   chooseWorkspace: nothing,
   preloadWorkspace: nothing,
@@ -120,6 +142,12 @@ const sampleStores = (
 export function SampleAccount({ children }: { children: ReactNode }) {
   const [stores] = useState(() => sampleStores());
   useEffect(() => stores.agents?.start(), [stores]);
+  const { captureQueue, sharedText } = stores;
+  useEffect(() => {
+    const account = { state: () => status.state, subscribe: () => nothing };
+    const stops = [captureQueue.follow(account), sharedText.follow(account)];
+    return () => stops.forEach((stop) => stop());
+  }, [captureQueue, sharedText]);
   const { bottom } = useSafeAreaInsets();
   return (
     <AccountContexts stores={stores} status={status}>

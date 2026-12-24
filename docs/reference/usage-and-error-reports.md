@@ -75,5 +75,8 @@ and you can copy them or save them to a file.
 - Or start dohc with `DOHC_TELEMETRY=off` or `DO_NOT_TRACK=1` in its
   environment.
 
+dohc sends no reports while it cannot use `dohc-settings.json`. If that file was
+empty when dohc started, both switches stay off until you turn them on.
+
 A development build, a test run, and a build without a PostHog project send
 no reports.

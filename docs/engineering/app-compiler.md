@@ -46,6 +46,14 @@ The native Oxide scanner is not used.
 `FRAME_STYLE` in `packages/app-browser/src/document.ts` declares the layer order `properties, dohc-frame, theme, base, dohc-kit, components, utilities`.
 Tailwind's preflight (`base`) can't reset kit controls, and utilities override them.
 
+## dohc-dev compiles without an owner
+
+`dohc-dev` runs the same compiler inside its own Node process, for a developer's own app.
+None of the bounds or sandbox rules below apply, so its README says to run it only on apps you trust.
+Never use that path for an app someone else wrote. The desktop always starts the installed compiler.
+
+## Why the compiler is contained
+
 Hostile or broken source can still make parsing expensive.
 An unbounded 60 MB single-file app reached a 7.2 GB footprint on an Apple M2.
 A memory-safety bug in V8 or esbuild could give that source code execution inside the worker.

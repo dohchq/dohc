@@ -998,18 +998,18 @@ async fn a_switch_first_records_what_running_capture_had_not_yet() {
     home.close().await;
 }
 
-/// A name that changed only in case still reaches its file. When History can't
-/// follow it, a version change goes ahead and an inherited file stays: a
-/// renamed folder, content capture can't take in or scan, and a new name that
-/// History already has.
+/// A name that changed only in case still reaches its file. History follows a
+/// renamed folder in the version it was renamed in. When it can't follow a
+/// file, a version change goes ahead and an inherited file stays: content
+/// capture can't take in or scan, and a new name that History already has.
 #[cfg(any(windows, target_os = "macos"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_name_that_only_changed_case_does_not_refuse_a_switch() {
     let mut home = Home::new().await;
     let probe = reopen_with_probe(&mut home).await;
-    let inherited = ["big.md", "docs/a.md", "huge.md", "two.md"];
+    let inherited = ["big.md", "huge.md", "two.md"];
     let large = [("Big.md", (10 << 20) + 1), ("Huge.md", (64 << 20) + 1)];
-    for path in inherited {
+    for path in inherited.into_iter().chain(["docs/a.md"]) {
         home.write_text("main", path, "Main text\n", "api").await;
     }
     home.look().await;
@@ -1047,6 +1047,10 @@ async fn a_name_that_only_changed_case_does_not_refuse_a_switch() {
         assert_eq!(home.head(&draft, path), saved(b"Main text\n", "api"));
         assert_eq!(home.head("main", path), saved(b"Main text\n", "api"));
     }
+    assert_eq!(home.head(&draft, "docs/a.md"), None);
+    assert_eq!(home.head(&draft, "Docs/a.md"), captured(b"Main text\n"));
+    assert_eq!(home.head("main", "Docs/a.md"), None);
+    assert_eq!(home.head("main", "docs/a.md"), saved(b"Main text\n", "api"));
     for path in ["docs/a.md", "two.md"] {
         assert_eq!(home.disk(path).as_deref(), Some(&b"Main text\n"[..]));
     }

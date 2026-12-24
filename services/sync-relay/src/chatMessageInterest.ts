@@ -1,4 +1,5 @@
 import { chatMentionTokens, normalizeHandle } from "@dohc/workspace-contracts/chat-mentions";
+import { hiddenFile } from "./accountFeed";
 import { authorizeShareAction } from "./shareAuthorization";
 import { linkChatOrigin } from "./relayLogInputs";
 import {
@@ -122,9 +123,15 @@ function chatPlace(
   const { workspaceId, threadId } = message;
   const channel = resolver.threadChannelWireId(threadId);
   const binding = resolver.threadFileBinding(threadId);
+  // The owner also hears about a file that is only in another version, or was deleted, by its last name.
+  const pathOf = (objectId: string) => {
+    if (files !== undefined) return resolver.objectCurrentPath(objectId);
+    const last = storage.objectLastKnownPath(workspaceId, objectId);
+    return hiddenFile(last) ? null : last;
+  };
   const filePath =
     binding?.kind === "object"
-      ? resolver.objectCurrentPath(binding.objectId)
+      ? pathOf(binding.objectId)
       : binding?.kind === "path" && resolver.objectIdAtPath(binding.path)
         ? binding.path
         : null;

@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import type { DatasetDescription } from "@dohc/security-contract/dataset";
 import { collectionsServer, createServerHomeData } from "./collectionsHome";
+import { followDelayMs } from "./ownerDatasetCopy";
 import { id, startTestRelay, unanswered } from "./serverCollectionsTestRelay";
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -69,6 +70,47 @@ it("offline, lists and reads what this computer kept, and refuses a change at on
   });
 }, 60_000);
 
+it("asks less often the longer nothing changes, then leaves an open list to its own reads", () => {
+  expect([0, 29_999, 30_000, 599_999, 600_000].map(followDelayMs)).toEqual([
+    2_000,
+    2_000,
+    5_000,
+    5_000,
+    null,
+  ]);
+});
+
+it("stops asking for a list left open and quiet, until its workspace changes", async () => {
+  const relay = await relayWithCollection();
+  const computer = await relay.computer({ anotherListens: () => true });
+  await (await relay.computer()).write(id(5), { values: { [id(4)]: "First" } });
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    // The open page reads every 10 s, for 11 minutes.
+    for (let read = 0; read < 66; read++) {
+      vi.setSystemTime(Date.now() + 10_000);
+      await computer.open();
+    }
+    await new Promise((resolve) => setTimeout(resolve, 2_500));
+    const asked = computer.trips.length;
+    await new Promise((resolve) => setTimeout(resolve, 2_500));
+    expect(computer.trips).toHaveLength(asked);
+    // Nothing else reads the list: the change alone starts the quick pace again.
+    computer.stir();
+    await new Promise((resolve) => setTimeout(resolve, 2_500));
+    expect(computer.trips.length).toBeGreaterThan(asked);
+    // A page no one has read for a while has closed, so a change asks nothing.
+    vi.setSystemTime(Date.now() + 60_000);
+    await new Promise((resolve) => setTimeout(resolve, 2_500));
+    const closed = computer.trips.length;
+    computer.stir();
+    await new Promise((resolve) => setTimeout(resolve, 2_500));
+    expect(computer.trips).toHaveLength(closed);
+  } finally {
+    vi.useRealTimers();
+  }
+}, 60_000);
+
 /** Fails when `work` takes longer than `ms`: a read that waits on the network. */
 function within<T>(ms: number, work: Promise<T>): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -79,6 +121,31 @@ function within<T>(ms: number, work: Promise<T>): Promise<T> {
     }),
   ]).finally(() => clearTimeout(timer));
 }
+
+it("shows another computer's change within seconds of one page read, and asks nothing more once that computer leaves", async () => {
+  const relay = await relayWithCollection();
+  let listens = true;
+  // A slow answer also says the copy changed, which this test must not take for the edit.
+  const computer = await relay.computer({ anotherListens: () => listens, slowMs: 60_000 }),
+    alone = await relay.computer(),
+    other = await relay.computer();
+  await other.write(id(5), { values: { [id(4)]: "First" } });
+  await Promise.all([computer.open(), alone.open()]);
+  await Promise.all([computer.read(), alone.read()]);
+
+  await other.write(id(7), { id: 1, name: "Renamed" });
+  const aloneAsked = alone.trips.length;
+  await within(5_000, computer.updated(id(1)));
+  expect(await computer.read()).toMatchObject({ result: [{ id: 1, name: "Renamed" }] });
+  // With no other computer connected, the page's own reads are all that asks.
+  expect(alone.trips).toHaveLength(aloneAsked);
+
+  listens = false;
+  await new Promise((resolve) => setTimeout(resolve, 2_500));
+  const asked = computer.trips.length;
+  await new Promise((resolve) => setTimeout(resolve, 2_500));
+  expect(computer.trips).toHaveLength(asked);
+}, 60_000);
 
 it("brings an open Collection up to date by itself: another computer's change, the server going and coming back", async () => {
   const relay = await relayWithCollection();

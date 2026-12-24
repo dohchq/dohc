@@ -271,15 +271,8 @@ test("@canvas-cutover-shares a received canvas's Room is read at View and posted
     await shareTab.click();
     await expect(ownerRoom).toContainText("Two more boxes are coming.", { timeout: 60_000 });
     await post(ownerRoom, "Thanks, I'll make room.");
-    await expect
-      .poll(
-        async () => {
-          await page.getByRole("button", { name: "Refresh" }).click();
-          return room(page).textContent();
-        },
-        { timeout: 60_000, intervals: [2_000] },
-      )
-      .toContain("Thanks, I'll make room.");
+    // It comes on its own, with no Refresh.
+    await expect(room(page)).toContainText("Thanks, I'll make room.", { timeout: 20_000 });
 
     // An agent on the recipient's computer gets nothing from the Room: neither
     // the owner's mention of it nor the recipient's own.

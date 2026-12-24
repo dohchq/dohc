@@ -366,7 +366,8 @@ test("desktop releases start only by dispatch, use pinned GitHub images, and pre
   }
 
   const packageSteps = Object.values(jobs)
-    .flatMap((job) => job.steps)
+    // A job that calls the packaged sync workflows lists no steps. gate.test.mjs checks those files.
+    .flatMap((job) => job.steps ?? [])
     .filter((step) => step.run?.includes("electron-builder"));
   assert.equal(packageSteps.length, 1, "every electron-builder path is covered");
   const packageDesktop = releaseStep(jobs.build, "electron-builder");
@@ -1005,6 +1006,7 @@ test("a real Mac release opens the release keychain only to check signing and to
 
 test("release checkouts do not persist credentials", () => {
   for (const [name, job] of Object.entries(releaseWorkflow.jobs)) {
+    if (job.uses) continue; // gate.test.mjs checks the called workflows.
     const checkout = job.steps.find((step) => step.uses?.startsWith("actions/checkout@"));
     assert.ok(checkout, `${name} checks out the release commit`);
     assert.equal(checkout.with["persist-credentials"], false);

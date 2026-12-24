@@ -1857,7 +1857,7 @@ const PAGE_DISK_READERS: usize = 8;
 /// Each of `paths` that the disk stores a file at, with the hash of its bytes.
 /// See [`dohc_engine_files::folder_names::stored_at`]. A look is a few opens
 /// and a read, so a large page looks on several threads.
-fn heads_on_disk<'a>(
+pub(super) fn heads_on_disk<'a>(
     root_dir: &std::path::Path,
     paths: &[&'a String],
 ) -> Vec<(&'a String, String)> {

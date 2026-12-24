@@ -45,7 +45,7 @@ function setup(overlay?: ReactNode, wheelZoom = true) {
   const rendered = vi.fn();
   const stageCommits = vi.fn();
   const move = vi.fn();
-  const reuse = vi.fn();
+  const reuse = vi.fn(async () => undefined);
   const onCamera = vi.fn();
   const onDropFiles = vi.fn();
   const onNewNote = vi.fn();
@@ -820,7 +820,7 @@ it("sizes edges from the plane's handle step without setting it on the plane", a
   const css = (await import("./stage.css?raw")).default;
   for (const step of ["1.25", "1.5", "1.75", "2", "2.25", "2.5"])
     expect(css).toContain(
-      `.cv-plane[data-cv-handle="${step}"] .cv-edge {\n  --cv-handle: ${step};`,
+      `.cv-plane[data-cv-handle="${step}"] :is(.cv-edge, [data-cv-selected]) {\n  --cv-handle: ${step};`,
     );
   expect(css).not.toMatch(/\.cv-plane\s*\{[^}]*--cv-handle/);
 });

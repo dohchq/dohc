@@ -1,4 +1,5 @@
 import { EASE, MOTION, prefersReducedMotion } from "../reducedMotion";
+import { SLIDE_START } from "./cardMotion";
 import type { Camera, Point } from "./types";
 
 export interface CameraMotion {
@@ -26,6 +27,8 @@ const FLICK = {
   decayMs: 260,
   restSpeed: 0.02,
 };
+// A dragged widget is thrown only by a much faster release, so putting one down quickly leaves it there.
+const THROW_SPEED = 1.2;
 
 const [x1, y1, x2, y2] = EASE.settle.match(/[\d.]+/g)!.map(Number) as [
   number,
@@ -61,31 +64,46 @@ export function addSample(samples: PanSample[], sample: PanSample) {
   while (sample.at - samples[0]!.at > FLICK.windowMs) samples.shift();
 }
 
-export function flick(
-  from: Camera,
-  samples: readonly PanSample[],
-  releasedAt: number,
-): CameraMotion | null {
+// How the pointer was moving when it let go. Null after a pause, and with reduced motion.
+function release(samples: readonly PanSample[], releasedAt: number) {
   const first = samples[0];
   const last = samples.at(-1);
   if (!first || !last || releasedAt - last.at > FLICK.pauseMs || prefersReducedMotion())
     return null;
   const elapsed = last.at - first.at;
   if (elapsed < FLICK.minElapsedMs) return null;
-  const measured = Math.hypot(last.x - first.x, last.y - first.y) / elapsed;
-  if (measured < FLICK.minSpeed) return null;
+  const x = last.x - first.x;
+  const y = last.y - first.y;
+  const length = Math.hypot(x, y);
+  const speed = length / elapsed;
+  return {
+    speed: Math.min(speed, FLICK.maxSpeed),
+    // This far on, in pixels.
+    on: (distance: number): Point => ({ x: (x / length) * distance, y: (y / length) * distance }),
+  };
+}
+
+// How far a widget let go this way goes on, in pixels, so that its slide starts at the pointer's speed.
+export function thrown(samples: readonly PanSample[], releasedAt: number): Point | null {
+  const off = release(samples, releasedAt);
+  if (!off || off.speed < THROW_SPEED) return null;
+  return off.on((off.speed * MOTION.move) / SLIDE_START);
+}
+
+export function flick(
+  from: Camera,
+  samples: readonly PanSample[],
+  releasedAt: number,
+): CameraMotion | null {
+  const pan = release(samples, releasedAt);
+  if (!pan || pan.speed < FLICK.minSpeed) return null;
   const { decayMs, restSpeed } = FLICK;
-  const speed = Math.min(measured, FLICK.maxSpeed);
-  const distance = decayMs * (speed - restSpeed);
+  const { speed } = pan;
+  const by = pan.on(decayMs * (speed - restSpeed));
   const duration = decayMs * Math.log(speed / restSpeed);
-  const scale = distance / (measured * elapsed);
   return {
     from,
-    to: {
-      ...from,
-      x: from.x + (last.x - first.x) * scale,
-      y: from.y + (last.y - first.y) * scale,
-    },
+    to: { ...from, x: from.x + by.x, y: from.y + by.y },
     duration,
     flick: true,
     ease: (progress) => (1 - Math.exp((-progress * duration) / decayMs)) / (1 - restSpeed / speed),

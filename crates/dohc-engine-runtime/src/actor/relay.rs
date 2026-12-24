@@ -541,6 +541,16 @@ impl DeferredRelayTransport {
             && !request.ops.is_empty()
         {
             state.workspace_pushed = state.workspace_pushed.saturating_add(response.inserted);
+            // The relay has confirmed the push up to here, so an append it
+            // refused before may be right when the push comes to it again,
+            // and must be sent.
+            state.completed.retain(|(asked, answer)| {
+                answer.is_ok()
+                    || !matches!(
+                        asked,
+                        RelayIoRequest::Push(_) | RelayIoRequest::PushHosted(_)
+                    )
+            });
         }
         if let Ok(RelayIoResponse::ShareLogPush(response)) = &result {
             state.share_log_pushed = state.share_log_pushed.saturating_add(response.inserted);

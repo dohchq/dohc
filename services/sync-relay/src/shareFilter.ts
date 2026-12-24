@@ -372,8 +372,8 @@ export interface ShareFileChatResolver {
   // undefined = no create in the log; null = an authoritative create exists
   // and binds the thread to no file (a channel thread, or a malformed one).
   threadFileBinding(threadId: string): ThreadFileBinding | null | undefined;
-  // The path of the latest moment.append for this object. undefined = the
-  // relay has never seen the object; null = its latest moment deleted it.
+  // Where main has this object, by the changes the relay took. undefined =
+  // main never had it; null = it left. No other version changes the answer.
   objectCurrentPath(objectId: string): string | null | undefined;
   // The object sitting at this path right now, or undefined when none does.
   // The reverse of the lookup above, and the liveness proof a path binding
@@ -1321,8 +1321,8 @@ export function chatInCollections<Chat extends ShareFileChatResolver>(
   if (!collections) return chat;
   const inList = (path: unknown) =>
     typeof path === "string" && sharedCollectionOf(collections.paths, path) !== null;
-  const isDefinition = (path: string | null) =>
-    path !== null && inList(path) && path.endsWith(`/${SHARED_COLLECTION_DEFINITION}`);
+  const isDefinition = (path: string | null | undefined) =>
+    typeof path === "string" && inList(path) && path.endsWith(`/${SHARED_COLLECTION_DEFINITION}`);
   return {
     ...chat,
     threadFileBinding: (threadId) => {
@@ -1330,15 +1330,10 @@ export function chatInCollections<Chat extends ShareFileChatResolver>(
       return binding?.kind === "path" && inList(binding.path) ? null : binding;
     },
     objectCurrentPath: (objectId) => {
-      const latest = chat.objectCurrentPath(objectId);
-      const current = collections.currentPath(objectId);
-      if (!inList(latest) && !inList(current)) return latest;
-      return isDefinition(current) ? null : current;
+      const path = chat.objectCurrentPath(objectId);
+      return isDefinition(path) ? null : path;
     },
-    objectIdAtPath: (path) => {
-      if (!inList(path)) return chat.objectIdAtPath(path);
-      return isDefinition(path) ? undefined : (collections.currentObject(path) ?? undefined);
-    },
+    objectIdAtPath: (path) => (isDefinition(path) ? undefined : chat.objectIdAtPath(path)),
   };
 }
 
@@ -1842,9 +1837,8 @@ function shareReadDecision(
     if (claimedVersionId !== targetVersionId(selector)) return { allowed: false };
     if (referencedPaths.length === 0) return { allowed: false };
     // All referenced paths must be visible. A rename across the share boundary
-    // is excluded rather than leaking the outside path. The accountless server
-    // may reconstruct only its visible half as a create or delete; authenticated
-    // recipients keep this raw filter behavior.
+    // is excluded rather than leaking the outside path. The share reads
+    // reconstruct only the half its reader sees, as a write or a delete.
     if (!referencedPaths.every((path) => pathVisibleThroughShare(selector, path))) {
       return { allowed: false };
     }

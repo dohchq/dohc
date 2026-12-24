@@ -8,7 +8,7 @@ import {
   APP_PUBLICATION_MAX_FILES,
   APP_PUBLICATION_MAX_METADATA_BYTES,
 } from "@dohc/security-contract/app-publication";
-import { readBoundedJson, TokenBucketLimiter } from "@dohc/service-http";
+import { holdSource, readBoundedJson, TokenBucketLimiter } from "@dohc/service-http";
 import {
   APP_BUNDLE_CONTENT_TYPES,
   createAppDocument,
@@ -94,6 +94,8 @@ const unavailable = () => new Response(null, { status: 503, headers });
 const rateLimited = (seconds = 2) =>
   new Response(null, { status: 429, headers: { ...headers, "retry-after": String(seconds) } });
 class RelayUnavailable extends Error {}
+/** Whether the relay said no, rather than failing to answer. */
+const relayRefused = (status: number) => status >= 400 && status < 500;
 class RelayRateLimited extends Error {}
 class CollectionMissing extends Error {}
 class AppUpdated extends Error {}
@@ -317,6 +319,8 @@ export function createAppLaunchHandler(options: {
     publicationId: string;
     material?: LaunchMaterial;
     abort: AbortController;
+    /** Its app or account was deleted. A deadline can end the request first, so its signal can't say this. */
+    removed?: boolean;
   }>();
   const stagedSlots = new Set<Launch>();
   const issueRate = new TokenBucketLimiter(12, 0.2, 2048),
@@ -361,7 +365,11 @@ export function createAppLaunchHandler(options: {
         headers.set("origin", config.viewerOrigin);
         headers.set("x-dohc-relay-exchange-key", options.exchangeKey);
       }
-      return options.fetchRelay(new Request(streamed ? request : request.clone(), { headers }));
+      const rebuilt = new Request(streamed ? request : request.clone(), {
+        headers,
+        signal: request.signal,
+      });
+      return options.fetchRelay(holdSource(rebuilt, request));
     };
     try {
       const response = await send(capability);
@@ -545,7 +553,10 @@ export function createAppLaunchHandler(options: {
   }
   function end(matches: (publicationId: string, material?: LaunchMaterial) => boolean) {
     for (const request of requests)
-      if (matches(request.publicationId, request.material)) request.abort.abort();
+      if (matches(request.publicationId, request.material)) {
+        request.removed = true;
+        request.abort.abort();
+      }
     for (const [host, launch] of launches)
       if (matches(launch.publicationId, launch.material)) {
         evictPublication(launch.publicationId);
@@ -695,8 +706,16 @@ export function createAppLaunchHandler(options: {
         } as Transformer<Uint8Array, Uint8Array>);
       const signal = AbortSignal.any([request.signal, abort.signal]);
       let scope:
-        | { publicationId: string; material?: LaunchMaterial; abort: AbortController }
+        | {
+            publicationId: string;
+            material?: LaunchMaterial;
+            abort: AbortController;
+            removed?: boolean;
+          }
         | undefined;
+      // A failed sign-in can work on another try, unless its app was deleted or the visitor left.
+      const signInUnavailable = () =>
+        scope?.removed || request.signal.aborted ? refusal() : unavailable();
       let namedIssue = false;
       let watching: Launch | undefined;
       // A file read holds its slot until its bytes end.
@@ -726,7 +745,10 @@ export function createAppLaunchHandler(options: {
               ? request.headers.has("origin")
               : request.headers.get("origin") !== config.viewerOrigin) ||
             request.headers.get("content-type") !== "application/json" ||
-            (!signInRequest && launches.size >= MAX_LAUNCHES)
+            // The relay limits sign-ins by the visitor's network, so a request without one goes no further.
+            (signInRequest
+              ? !options.exchangeKey || address === "unknown"
+              : launches.size >= MAX_LAUNCHES)
           )
             return refusal();
           const body = await readBoundedJson(request, 1024, signal);
@@ -775,6 +797,14 @@ export function createAppLaunchHandler(options: {
             typeof issueBody.discriminator === "string" &&
             isSessionDiscriminator(issueBody.discriminator)
           ) {
+            if (
+              signInRequest &&
+              issueBody.step === "account" &&
+              (typeof issueBody.expectedUserId !== "string" ||
+                issueBody.expectedUserId.length === 0 ||
+                issueBody.expectedUserId.length > 256)
+            )
+              return refusal();
             material = await options.resolveMaterial(
               issueBody.discriminator,
               request.headers.get("cookie"),
@@ -801,14 +831,14 @@ export function createAppLaunchHandler(options: {
               signal,
             );
           } else return refusal();
-          if (!material.ok)
+          if (!material.ok) {
+            if (signInRequest && material.status === 503) return signInUnavailable();
             return namedIssue && material.status === 503 ? unavailable() : refusal();
+          }
           scope.material = material;
           signal.throwIfAborted();
           if (signInRequest) {
-            // The relay limits sign-ins by the visitor's network, so a request without one goes no further.
-            if (namedMaterial(material) || !options.exchangeKey || address === "unknown")
-              return refusal();
+            if (namedMaterial(material)) return refusal();
             const discriminator = String(issueBody.discriminator),
               step = String(issueBody.step),
               app = { publicationId: body.publicationId, material };
@@ -818,9 +848,10 @@ export function createAppLaunchHandler(options: {
                 const ended = await signInStep(app, step, {}, session, address, signal);
                 await ended.body?.cancel().catch(() => {});
                 // The cookie stays until the relay ends the session, so other open apps never act signed in after it.
+                if (scope.removed) return refusal();
                 if (ended.status === 429) return rateLimited();
-                if (ended.status >= 500) return unavailable();
-                if (ended.status !== 204) return refusal();
+                if (ended.status !== 204)
+                  return relayRefused(ended.status) ? refusal() : signInUnavailable();
               }
               return new Response(null, {
                 status: 204,
@@ -829,12 +860,6 @@ export function createAppLaunchHandler(options: {
             }
             let response: Response;
             if (step === "account") {
-              if (
-                typeof issueBody.expectedUserId !== "string" ||
-                issueBody.expectedUserId.length === 0 ||
-                issueBody.expectedUserId.length > 256
-              )
-                return refusal();
               const accountCookie = namedAccountCookie(
                 request.headers.get("cookie"),
                 config.viewerOrigin,
@@ -868,49 +893,52 @@ export function createAppLaunchHandler(options: {
                 signal,
               );
             }
-            try {
-              if (response.status >= 500) return unavailable();
-              const data = await readBoundedJson(response, 2048, signal).catch(() => null);
-              if (response.status === 200 && step === "code")
-                return Response.json({ ok: true }, { headers });
-              const user =
-                exact(data, "appUserId,email,expiresAtMs,sessionToken") &&
-                parsedUser({ appUserId: data.appUserId, email: data.email });
-              if (
-                response.status === 200 &&
-                user &&
-                TOKEN.test(String(data.sessionToken)) &&
-                Number.isSafeInteger(data.expiresAtMs)
-              ) {
-                const seconds = Math.max(
-                  1,
-                  Math.ceil(((data.expiresAtMs as number) - now()) / 1000),
-                );
-                return Response.json(
-                  { email: user.email },
-                  {
-                    headers: {
-                      ...headers,
-                      "set-cookie": userCookie(discriminator, String(data.sessionToken), seconds),
-                    },
+            const data =
+              response.status < 500
+                ? await readBoundedJson(response, 2048, signal).catch(() => null)
+                : null;
+            await response.body?.cancel().catch(() => {});
+            // Nothing below waits, so this sees every deletion before the answer.
+            if (scope.removed) return refusal();
+            if (response.status === 200 && step === "code")
+              return Response.json({ ok: true }, { headers });
+            const user =
+              exact(data, "appUserId,email,expiresAtMs,sessionToken") &&
+              parsedUser({ appUserId: data.appUserId, email: data.email });
+            if (
+              response.status === 200 &&
+              user &&
+              TOKEN.test(String(data.sessionToken)) &&
+              Number.isSafeInteger(data.expiresAtMs)
+            ) {
+              const seconds = Math.max(1, Math.ceil(((data.expiresAtMs as number) - now()) / 1000));
+              return Response.json(
+                { email: user.email },
+                {
+                  headers: {
+                    ...headers,
+                    "set-cookie": userCookie(discriminator, String(data.sessionToken), seconds),
                   },
-                );
-              }
-              // A wrong code, a limit, or a server that can't email codes: the form shows the relay's words.
-              const refused = data as { code?: unknown; message?: unknown } | null;
-              if (
-                [400, 409, 429].includes(response.status) &&
-                typeof refused?.code === "string" &&
-                typeof refused.message === "string"
-              )
-                return Response.json(
-                  { code: refused.code, message: refused.message },
-                  { status: response.status, headers },
-                );
-              return response.status === 429 ? rateLimited() : refusal();
-            } finally {
-              await response.body?.cancel().catch(() => {});
+                },
+              );
             }
+            // A wrong code, a limit, or a server that can't email codes: the form shows the relay's words.
+            const refused = data as { code?: unknown; message?: unknown } | null;
+            if (
+              [400, 409, 429].includes(response.status) &&
+              typeof refused?.code === "string" &&
+              typeof refused.message === "string"
+            )
+              return Response.json(
+                { code: refused.code, message: refused.message },
+                { status: response.status, headers },
+              );
+            if (response.status === 429) return rateLimited();
+            // Without its words, a 400 or 409 says nothing about the link, so only the others refuse it.
+            return relayRefused(response.status) &&
+              !(data === null && [400, 409].includes(response.status))
+              ? refusal()
+              : signInUnavailable();
           }
           if (sourceRequest) {
             if (
@@ -1337,6 +1365,8 @@ export function createAppLaunchHandler(options: {
           return navigation
             ? stoppedPage(410, LINK_REFUSALS.app_collection_missing.error)
             : Response.json(linkRefusalBody("app_collection_missing"), { status: 410, headers });
+        // Before there is a scope, the visitor's own request was unreadable.
+        if (signInRequest && scope) return signInUnavailable();
         return (namedIssue || (launch && namedMaterial(launch.material))) &&
           error instanceof RelayUnavailable
           ? unavailable()

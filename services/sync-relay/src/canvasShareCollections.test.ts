@@ -379,6 +379,18 @@ describe("a Document Collection in a canvas share", () => {
     expect(await blob(h, ids, "record a")).toBe(404);
   });
 
+  it("keeps a record that only passed through an ended list and the canvas out of reach", async () => {
+    const { h } = await setup();
+    const ids = await shared(h, "edit");
+    await move(h, DEFINITION, "Archive/collection.yaml");
+    const { cursor } = await log(h, ids);
+    const steps = ["Private/p.md", "Tasks/p.md", `${CANVAS}/p.md`, "Private/back.md"];
+    for (let step = 1; step < steps.length; step += 1)
+      await move(h, [steps[step - 1]!, "private page", "private"], steps[step]!);
+    expect((await log(h, ids, cursor)).text).not.toContain(sha256("private page"));
+    expect(await blob(h, ids, "private page")).toBe(404);
+  });
+
   it("never names a record that left before the share", async () => {
     const { h } = await setup();
     await move(h, RECORDS[0]!, "Private/a.md");
@@ -811,6 +823,18 @@ describe("comments on a shared list's records", () => {
       moment("Tasks/a.md", "record a", { objectId: "a", versionId: "side" }),
     ]);
     expect((await log(h, ids)).comments).toEqual([]);
+  });
+
+  it("keeps a record and its comments when the server doesn't take a move of it", async () => {
+    const { h } = await setup();
+    await appendLog(h, OWNER, WS, [thread("on-a", { linkedObjectId: "a" }), message("on-a")]);
+    const ids = await shared(h, "comment");
+    await edit(h, RECORDS[0]!, "saved meanwhile");
+    // Made from the record as it was before that save.
+    await move(h, RECORDS[0]!, "Private/a.md");
+    expect((await log(h, ids)).comments).toHaveLength(2);
+    expect(await blob(h, ids, "saved meanwhile")).toBe(200);
+    expect(await comment(h, ids, "ben-a", "Tasks/a.md")).toBe(200);
   });
 
   it("takes comments on records from Comment up, and on nothing else in the folder", async () => {

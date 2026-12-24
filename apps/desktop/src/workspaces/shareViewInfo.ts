@@ -276,7 +276,7 @@ export async function fetchShareViewAccess(input: {
 
 /**
  * Whether a share still stands after the relay refused one of its reads. Every
- * refused read is the same 404, and below Edit so is a file the owner saved
+ * refused read is the same 404, and so can be a file the owner saved
  * again, so only the grant's own route tells the two apart. Throws when it
  * can't say, such as in an outage: that never ends a share.
  */
@@ -315,6 +315,14 @@ export async function fetchShareViewReach(input: {
   return reach;
 }
 
+export interface ShareViewLogProbe {
+  unchanged: boolean;
+  levelChanged?: true;
+  hasOps?: true;
+  // How far the relay read. Everything before it is outside this share.
+  nextCursor?: number;
+}
+
 export async function probeShareViewLog(input: {
   relay: SyncRelayConnection;
   shareId: string;
@@ -327,7 +335,7 @@ export async function probeShareViewLog(input: {
   // The reach signatures this computer holds for a membership.
   reach?: ShareReachSignatures;
   signal?: AbortSignal;
-}): Promise<{ unchanged: boolean; levelChanged?: true; hasOps?: true }> {
+}): Promise<ShareViewLogProbe> {
   // Standalone share.view.pull reads the whole share log without channelWireId,
   // including group shares. Only shared-channel pulls pass a channel filter.
   const response = await shareFetch(
@@ -365,6 +373,7 @@ export async function probeShareViewLog(input: {
   const unchanged = !hasOps && !reachMoved;
   return {
     unchanged,
+    nextCursor: body.nextCursor,
     ...(hasOps ? { hasOps: true as const } : {}),
     ...("levelChanged" in body && body.levelChanged === true
       ? { levelChanged: true as const }

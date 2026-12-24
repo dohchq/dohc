@@ -138,6 +138,7 @@ function context() {
     channel: {} as CanvasContext["channel"],
     files: [
       { path: folder + "/canvas.dohc.json", kind: "file" },
+      { path: folder + "/canvas.background.svg", kind: "file" },
       { path: folder + "/flyer.pdf", kind: "file" },
       { path: "orders/intro.md", kind: "file" },
     ],
@@ -724,6 +725,7 @@ it("keeps browsing in Files, skips cancelled folders and previews before adding"
   expect(api.createWorkspaceFolder).not.toHaveBeenCalled();
   fireEvent.click(screen.getByText("Print fair"));
   expect(screen.queryByText("canvas.dohc.json")).toBeNull();
+  expect(screen.queryByText("canvas.background.svg")).toBeNull();
   fireEvent.click(screen.getByLabelText("Preview flyer.pdf"));
   expect(screen.getByText("Viewing " + folder + "/flyer.pdf")).toBeTruthy();
   expect(ctx.open).not.toHaveBeenCalled();

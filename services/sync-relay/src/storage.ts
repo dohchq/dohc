@@ -426,6 +426,8 @@ export function openSyncRelayStorage(
       {
         pushConfigured: options.pushConfigured ?? false,
         apnsConfigured: options.apnsConfigured ?? false,
+        directory: dirname(resolved),
+        androidVapidKeyId: options.androidVapidKeyId ?? "",
         workspaceQuotaBytes,
         accountLimits: options.accountLimits ?? UNLIMITED_ACCOUNT,
         blobGraceMs,
@@ -575,7 +577,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
 
   constructor(
     readonly db: SqliteDb,
-    readonly options: Required<Omit<OpenSyncRelayStorageOptions, "liveTickets" | "opened">>,
+    readonly options: import("./storage/context").StorageContext["options"],
     private readonly liveTickets: LiveTicketStoragePolicy | undefined,
     private readonly owner: RelayWriteOwner,
   ) {
@@ -1229,6 +1231,25 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
 
   removePushDevice(input: { userId: string; sessionId: string; generation: number }): void {
     pushDeviceStorage.removePushDevice(this, input);
+  }
+
+  readAndroidPushDevice(input: {
+    userId: string;
+    sessionId: string;
+    vapidKeyId: string;
+    nowMs: number;
+  }): pushDeviceStorage.AndroidPushDeviceRow | null {
+    return this.readTx(() => pushDeviceStorage.readAndroidPushDevice(this, input));
+  }
+
+  bindAndroidPushDevice(
+    input: pushDeviceStorage.BindAndroidPushDeviceInput,
+  ): pushDeviceStorage.AndroidPushDeviceRow {
+    return pushDeviceStorage.bindAndroidPushDevice(this, input);
+  }
+
+  removeAndroidPushDevice(input: { userId: string; sessionId: string; generation: number }): void {
+    pushDeviceStorage.removeAndroidPushDevice(this, input);
   }
 
   fencePushSession(input: pushDeviceStorage.PushSessionFence & { expiresAtMs: number }): void {
@@ -2637,6 +2658,14 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
   /** Folders inside a canvas folder that hold or held a list on main. A canvas share leaves them out. */
   canvasListFolders(workspaceId: string): string[] {
     return readCanvasListFolders(this.db, workspaceId);
+  }
+
+  currentFileRelaySeq(input: {
+    workspaceId: string;
+    versionId: string;
+    path: string;
+  }): number | null {
+    return currentFilesStorage.currentFileRelaySeq(this, input);
   }
 
   isCurrentFileState(input: {

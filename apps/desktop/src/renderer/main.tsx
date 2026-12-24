@@ -3,6 +3,8 @@ import { CollectionFieldWriteHost } from "./collections/recordFieldWrites";
 import { DesktopRoot } from "./DesktopRoot";
 import { AppErrorBoundary, installGlobalErrorReporters } from "./ErrorBoundary";
 import { RecoveryCloseGuard } from "./RecoveryCloseGuard";
+import { bridge } from "./bridge";
+import { editorHoldsDraft } from "./pendingEditorDrafts";
 import { restoreOrphanedDrafts } from "./orphanedDrafts";
 import { initTheme } from "./theme";
 import { initFieldUndo } from "./editHistory";
@@ -31,6 +33,15 @@ initWindowFocus();
 initKeyboardNavigation();
 initFieldUndo();
 installGlobalErrorReporters();
+// Before main moves a file, an editor here saves what it holds for it.
+window.dohcDesktop?.onEditorDraftsAsked(({ askId, ...ask }) => {
+  // Without an answer, main leaves the file where it is.
+  void editorHoldsDraft(ask)
+    .then((unsaved) =>
+      bridge().answerEditorDrafts({ workspaceId: ask.workspaceId, askId, unsaved }),
+    )
+    .catch(() => undefined);
+});
 // Before the root renders: the set-aside recoveries the last app run
 // left behind go back into the store, so the first paint already carries their
 // notices and nothing has to re-render to find them.

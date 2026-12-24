@@ -101,6 +101,9 @@ export interface MaterializationAllocation {
   stagedCreditBytes: number;
   releasedBytes: number;
 }
+/** A `conflict` for a retry key that already saved different values. The relay tells it apart by this text. */
+export const RETRY_KEY_USED = "This retry key was already used for different values.";
+
 export class JournalError extends Error {
   constructor(
     readonly code: "conflict" | "invalid" | "inactive" | "corrupt",
@@ -830,11 +833,7 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
       event.resultJson !== row.result_json
     )
       return corrupt("This retry's saved result does not match the Collection's history.");
-    if (row.payload_sha256 !== payloadSha256)
-      throw new JournalError(
-        "conflict",
-        "This retry key was already used for different values. Start a new response.",
-      );
+    if (row.payload_sha256 !== payloadSha256) throw new JournalError("conflict", RETRY_KEY_USED);
     return {
       revision: event.cursor.revision,
       payloadSha256: event.payloadSha256,

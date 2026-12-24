@@ -498,6 +498,8 @@ type MoveOptions = Omit<PathChangeOptions, "capture"> & {
   onRecorded?: (path: string, operationId: string) => () => void;
   byHand?: boolean;
   admit?: () => Promise<void>;
+  // The last look before a move by hand changes the disk. Throwing leaves everything as it was.
+  beforeRename?: () => Promise<void>;
 };
 
 export function prepareMoveWorkspacePathAs<Workspace extends PathChangeWorkspace, State>(
@@ -682,6 +684,7 @@ export async function moveWorkspacePathByHand(
           prepared.physicalFromPath,
           prepared.physicalToPath,
         );
+        await options.beforeRename?.();
         await movePath(
           operation.workspace.rootPath,
           prepared.physicalFromPath,
@@ -905,6 +908,7 @@ async function prepareMoveWorkspacePath(
             }
           }
           if (options.byHand) {
+            await options.beforeRename?.();
             await movePath(rootPath, from.relative, to.relative);
           } else if (engine && from.files.length === 1 && from.files[0] === "" && !caseOnly) {
             await mkdir(dirname(target), { recursive: true });

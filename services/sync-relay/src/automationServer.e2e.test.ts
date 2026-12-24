@@ -294,6 +294,7 @@ it.skipIf(engine.missing)(
           reconcile: () => undefined,
           deleteWorkspaces: async () => undefined,
           failedSyncs: () => new Map(),
+          filling: () => false,
           settled: async () => undefined,
           close: async () => stop(),
         };

@@ -8,8 +8,9 @@ import {
   type SafeOutboundDestination,
 } from "@dohc/service-http";
 import { withholdChatFileLinks } from "@dohc/workspace-contracts/chat-mentions";
+import { isAndroidPushEndpoint } from "@dohc/workspace-contracts/push-subscriptions";
 import type { ApnsClient } from "./apnsClient";
-import { apnsPayload, apnsText } from "./apnsPayload";
+import { androidPayload, apnsPayload, apnsText, PUSH_CLEAR_MAX_BYTES } from "./apnsPayload";
 import {
   isOwnAgentMessage,
   phoneCanShow,
@@ -19,7 +20,7 @@ import {
   type ChatMessageReason,
   type PushMessage,
 } from "./chatMessageInterest";
-import type { PushConfig } from "./pushConfig";
+import { androidPushConfig, type PushConfig } from "./pushConfig";
 import { pushEndpointUrl } from "./pushEndpoints";
 import { observeRelayWrites } from "./relayWriteChanges";
 import type { StorageContext } from "./storage/context";
@@ -31,18 +32,26 @@ import {
   pausePushDelivery,
   type PushDelivery,
 } from "./storage/pushDeliveries";
-import { readLivePushDevice, removeUnregisteredPushDevice } from "./storage/pushDevices";
+import {
+  readLiveAndroidPushDevice,
+  readLivePushDevice,
+  removeAndroidPushDevicesOfOtherKeys,
+  removeGoneAndroidPushDevice,
+  removeUnregisteredPushDevice,
+} from "./storage/pushDevices";
 import {
   phoneAlertAllowed,
   phoneAlertCategory,
   readPushNotificationPreferences,
 } from "./storage/pushPreferences";
 import { noticeIsListed } from "./storage/notices";
+import { questionIsOpen } from "./storage/openQuestions";
 import {
   readPushSubscription,
   removePushSubscriptionGeneration,
   type PushSubscriptionRow,
 } from "./storage/pushSubscriptions";
+import { getEpochLogFloor } from "./storage/workspaces";
 
 const SEND_TIMEOUT_MS = 10_000;
 export const PUSH_DELIVERY_TTL_SECONDS = 60;
@@ -127,14 +136,15 @@ export const sendPushRequest: PushTransport = async (prepared, signal) => {
 /** RFC 8291 aes128gcm, one record, with RFC 8292 VAPID authentication. */
 export function preparePushRequest(
   config: PushConfig,
-  subscription: PushSubscriptionRow,
+  subscription: Pick<PushSubscriptionRow, "p256dh" | "auth">,
   destination: PushDestination,
-  payload: Record<string, unknown>,
+  payload: Record<string, unknown> | string,
   nowMs: number,
   ttlSeconds = PUSH_DELIVERY_TTL_SECONDS,
+  urgency: "normal" | "high" = "normal",
 ): PreparedPushRequest {
-  const clear = Buffer.from(JSON.stringify(payload));
-  if (clear.length > 2048) throw new RangeError("Push payload too large");
+  const clear = Buffer.from(typeof payload === "string" ? payload : JSON.stringify(payload));
+  if (clear.length > PUSH_CLEAR_MAX_BYTES) throw new RangeError("Push payload too large");
   const sender = createECDH("prime256v1");
   sender.generateKeys();
   const receiverKey = Buffer.from(subscription.p256dh, "base64url");
@@ -189,7 +199,7 @@ export function preparePushRequest(
       "content-type": "application/octet-stream",
       "content-length": String(body.length),
       TTL: String(ttlSeconds),
-      urgency: "normal",
+      urgency,
     },
   };
 }
@@ -243,6 +253,9 @@ function privateAlertBody(category: ChatMessageReason): string {
   }
 }
 
+const webPushOutcome = (status: number) =>
+  status >= 200 && status < 300 ? "sent" : status === 429 || status >= 500 ? "retry" : "dropped";
+
 export function createPushSender(options: {
   storage: StorageContext;
   config: PushConfig | undefined;
@@ -260,6 +273,7 @@ export function createPushSender(options: {
   onApnsRefused?: () => void;
 }) {
   const { storage, config, apns } = options;
+  const android = androidPushConfig(config);
   const now = options.now ?? Date.now;
   const enabled = Boolean(config || apns);
   let closed = false;
@@ -288,18 +302,26 @@ export function createPushSender(options: {
     return access ? { subscription, message, access } : null;
   };
 
-  const currentNative = (delivery: PushDelivery, client: ApnsClient) => {
+  /** The phone a delivery goes to, while this server still sends to its kind. */
+  const livePhone = (generation: number, nowMs: number) => {
+    const apple = readLivePushDevice(storage, generation, nowMs);
+    if (apple)
+      return apns &&
+        apple.topic === apns.config.topic &&
+        apns.config.environments.has(apple.environment)
+        ? ({ kind: "apple", ...apple } as const)
+        : null;
+    const google = readLiveAndroidPushDevice(storage, generation, nowMs);
+    return google && google.vapidKeyId === android?.keyId
+      ? ({ kind: "android", ...google } as const)
+      : null;
+  };
+
+  const currentNative = (delivery: PushDelivery) => {
     const nowMs = now();
-    const binding = readLivePushDevice(storage, delivery.generation, nowMs);
+    const binding = livePhone(delivery.generation, nowMs);
     const lease = readPushLease(storage, delivery, nowMs);
-    if (
-      !binding ||
-      !lease ||
-      binding.userId !== delivery.userId ||
-      binding.topic !== client.config.topic ||
-      !client.config.environments.has(binding.environment)
-    )
-      return null;
+    if (!binding || !lease || binding.userId !== delivery.userId) return null;
     const preferences = readPushNotificationPreferences(storage, delivery.userId, nowMs);
     const message = readPushMessage(storage, delivery.relaySeq);
     if (!message || !phoneCanShow(storage, delivery.userId, message.workspaceId, message.threadId))
@@ -315,11 +337,22 @@ export function createPushSender(options: {
       return null;
     const access = pushMessageAccess(storage, message, delivery.userId);
     if (!access) return null;
+    // A message from before a restore is in no copy now.
+    if (message.relaySeq <= getEpochLogFloor(storage, message.workspaceId)) return null;
+    // As the phone's list of open questions, only those the owner's own agent asks.
+    const question = isOwnAgentMessage(message, delivery.userId)
+      ? questionIsOpen(storage, message)
+      : null;
+    // Answered before its alert went.
+    if (question === false) return null;
     return {
       binding,
+      question: question === true,
       preferences,
       authorUserId: message.authorUserId,
       threadKeyParts: [binding.generation, message.workspaceId, message.threadId],
+      messageId: message.messageId,
+      relaySeq: message.relaySeq,
       title: (name: string | null) => alertLabel({ message, access }, delivery.reason, name, true),
       body: apnsText(message.body),
       privateBody: privateAlertBody(category),
@@ -334,14 +367,30 @@ export function createPushSender(options: {
     };
   };
 
-  const attemptNative = async (
-    delivery: PushDelivery,
-    client: ApnsClient,
-    signal: AbortSignal,
-  ): Promise<void> => {
-    const before = storage.readTx(() => currentNative(delivery, client));
+  const lookupFor = (signal: AbortSignal): PushLookup =>
+    options.lookup ?? ((hostname) => resolvePushAddresses(hostname, signal));
+
+  /** Where to send an Android alert, or null for an address the server never contacts, which no retry changes. */
+  const androidDestination = async (endpoint: string, signal: AbortSignal) => {
+    if (!config || !isAndroidPushEndpoint(endpoint)) return null;
+    try {
+      return await validatePushEndpoint(endpoint, config.hosts, lookupFor(signal));
+    } catch (error) {
+      if (error instanceof TypeError) return null;
+      throw error;
+    }
+  };
+
+  const attemptNative = async (delivery: PushDelivery, signal: AbortSignal): Promise<void> => {
+    const before = storage.readTx(() => currentNative(delivery));
     if (!before) return drop(delivery);
-    const stream = await client.open(before.binding.environment, signal);
+    const stream =
+      before.binding.kind === "apple" ? await apns!.open(before.binding.environment, signal) : null;
+    const destination =
+      before.binding.kind === "android"
+        ? await androidDestination(before.binding.endpoint, signal)
+        : null;
+    if (!stream && !destination) return drop(delivery);
     const accountName =
       before.preferences.showPreviews && before.authorUserId
         ? await options.lookupAccountName(before.authorUserId, signal)
@@ -349,11 +398,15 @@ export function createPushSender(options: {
     signal.throwIfAborted();
     const valid = await options.sessionIsValid(before.binding, signal);
     signal.throwIfAborted();
-    const fresh = valid ? storage.readTx(() => currentNative(delivery, client)) : null;
+    const fresh = valid ? storage.readTx(() => currentNative(delivery)) : null;
     const nowMs = now();
-    const expiration = Math.floor(
-      Math.min(nowMs + PUSH_DELIVERY_TTL_SECONDS * 1000, delivery.expiresAtMs) / 1000,
-    );
+    // Apple may hold an open question for a phone it can't reach until the delivery itself expires. Google may hold any
+    // alert as long: an Android phone that restarted takes none until its PIN is entered.
+    const expiresAtMs =
+      fresh?.question || fresh?.binding.kind === "android"
+        ? delivery.expiresAtMs
+        : Math.min(nowMs + PUSH_DELIVERY_TTL_SECONDS * 1000, delivery.expiresAtMs);
+    const expiration = Math.floor(expiresAtMs / 1000);
     if (
       !fresh ||
       fresh.binding.sessionId !== before.binding.sessionId ||
@@ -362,25 +415,57 @@ export function createPushSender(options: {
       return drop(delivery);
     const { binding, preferences } = fresh;
     const showPreviews = before.preferences.showPreviews && preferences.showPreviews;
-    const threadKey = createHash("sha256")
-      .update(JSON.stringify(fresh.threadKeyParts))
-      .digest("base64url")
-      .slice(0, 22);
+    const key = (parts: readonly unknown[]) =>
+      createHash("sha256").update(JSON.stringify(parts)).digest("base64url").slice(0, 22);
+    const threadKey = key(fresh.threadKeyParts);
+    // A chat's next alert replaces its last one. An open question's is its own, so none is asked to replace it.
+    const replaces = fresh.question ? key([...fresh.threadKeyParts, fresh.messageId]) : threadKey;
+    const title = showPreviews ? fresh.title(accountName) : "dohc";
+    const body = showPreviews ? fresh.body : fresh.privateBody;
     const { noticeId, ...baseData } = fresh.data as Record<string, string | number> & {
       noticeId?: string;
     };
-    const response = await stream.send(
+    if (binding.kind === "android") {
+      const status = await (options.transport ?? sendPushRequest)(
+        preparePushRequest(
+          config!,
+          binding,
+          destination!,
+          androidPayload({
+            title,
+            body,
+            tag: replaces,
+            seq: fresh.relaySeq,
+            sound: preferences.sound,
+            data: baseData,
+          }),
+          nowMs,
+          expiration - Math.floor(nowMs / 1000),
+          // Google holds anything less for a sleeping phone until it wakes.
+          "high",
+        ),
+        signal,
+      );
+      const gone = status === 404 || status === 410;
+      if (gone && !removeGoneAndroidPushDevice(storage, binding.generation, now()))
+        return finishPushDelivery(storage, delivery, "retry", now());
+      // Google takes no alert signed with this server's key, which someone has to hear about.
+      if (status === 401 || status === 403) options.onError?.();
+      return finishPushDelivery(storage, delivery, webPushOutcome(status), now());
+    }
+    const client = apns!;
+    const response = await stream!.send(
       binding.token,
       {
         "apns-push-type": "alert",
         "apns-priority": "10",
         "apns-topic": client.config.topic,
         "apns-expiration": String(expiration),
-        "apns-collapse-id": threadKey,
+        "apns-collapse-id": replaces,
       },
       apnsPayload({
-        title: showPreviews ? fresh.title(accountName) : "dohc",
-        body: showPreviews ? fresh.body : fresh.privateBody,
+        title,
+        body,
         threadKey,
         sound: preferences.sound,
         data: showPreviews && noticeId !== undefined ? { ...baseData, noticeId } : baseData,
@@ -413,7 +498,7 @@ export function createPushSender(options: {
     const timeout = setTimeout(() => controller.abort(), SEND_TIMEOUT_MS);
     try {
       if (delivery.installationId === null) {
-        await (apns ? attemptNative(delivery, apns, controller.signal) : drop(delivery));
+        await attemptNative(delivery, controller.signal);
         return true;
       }
       const before = storage.readTx(() => current(delivery));
@@ -424,7 +509,7 @@ export function createPushSender(options: {
       const destination = await validatePushEndpoint(
         before.subscription.endpoint,
         config.hosts,
-        options.lookup ?? ((hostname) => resolvePushAddresses(hostname, controller.signal)),
+        lookupFor(controller.signal),
       );
       controller.signal.throwIfAborted();
       const accountName = before.message.authorUserId
@@ -470,20 +555,18 @@ export function createPushSender(options: {
       const status = await (options.transport ?? sendPushRequest)(prepared, controller.signal);
       if (status === 404 || status === 410)
         removePushSubscriptionGeneration(storage, fresh.subscription);
-      const outcome =
-        status >= 200 && status < 300
-          ? "sent"
-          : status === 429 || status >= 500
-            ? "retry"
-            : "dropped";
-      finishPushDelivery(storage, delivery, outcome, now());
+      finishPushDelivery(storage, delivery, webPushOutcome(status), now());
     } catch (error) {
       // Provider errors can contain endpoint secrets. Report only a fixed message upstream.
       options.onError?.();
       finishPushDelivery(
         storage,
         delivery,
-        delivery.installationId !== null && error instanceof TypeError ? "dropped" : "retry",
+        // An alert too large to send stays so.
+        error instanceof RangeError ||
+          (delivery.installationId !== null && error instanceof TypeError)
+          ? "dropped"
+          : "retry",
         now(),
       );
     } finally {
@@ -538,6 +621,7 @@ export function createPushSender(options: {
     start() {
       if (started || closed || !enabled) return;
       started = true;
+      if (config) removeAndroidPushDevicesOfOtherKeys(storage, config.keyId);
       unobserve = observeRelayWrites(storage, () => {
         if (!closed) schedule(now());
       });
