@@ -448,7 +448,7 @@ impl Computer {
                        (SELECT conflict_id FROM conflicts WHERE status='open')",
                 );
                 let files = self.files();
-                let free = ["film.mov", "cut.mov", "end.mov", "spare.mov"]
+                let free = ["film.mov", "cut.mov", "end.mov", "spare.mov", "extra.mov"]
                     .into_iter()
                     .find(|name| !files.contains(name))
                     .unwrap();
@@ -1713,6 +1713,27 @@ fn a_film_damaged_here_is_not_sent_and_holds_up_no_other() {
     assert_eq!(refusal.sha256, film_sha(1));
     assert_eq!(refusal.error, RelayError::BlobInvalid);
     assert_eq!(relay.held().files.keys().collect::<Vec<_>>(), [film_sha(2)]);
+}
+
+/// The computer that deletes a film has a clock behind the one that added it,
+/// and the third computer gets both changes at once.
+#[test]
+fn a_film_deleted_by_a_slow_clock_stays_deleted() {
+    for number in [0, 2] {
+        let (relay, mut computers) = with_a_film(&["desk", "laptop", "studio"]);
+        let [desk, laptop, studio] = &mut computers[..] else {
+            unreachable!()
+        };
+        desk.next += 1_000;
+        desk.save("cut.mov", number);
+        desk.sync();
+        laptop.sync();
+        assert_eq!(laptop.files(), format!("cut.mov {number}, film.mov 1"));
+        laptop.delete("cut.mov");
+        laptop.sync();
+        settle(&relay, &mut [&mut *studio, &mut *desk, &mut *laptop]);
+        assert_everywhere(&[desk, laptop, studio], "film.mov 1");
+    }
 }
 
 /// What happened with a seed, shown when it fails.
