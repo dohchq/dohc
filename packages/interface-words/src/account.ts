@@ -62,8 +62,8 @@ export const accountWords = {
   signOut: "Sign out",
   signOutTitle: (server: string) => `Sign out of ${server}?`,
   /**
-   * Sign out's body: what it deletes from the phone, messages not sent and ones that may still send, notes for Incoming,
-   * unsaved sketches and unsaved page edits, or, when the phone can't read one of them, that it can't count them.
+   * Sign out's body: what it deletes from the phone, messages not sent and ones that may still send, notes and photos for
+   * Incoming, unsaved sketches and unsaved page edits, or, when the phone can't read one of them, that it can't count them.
    */
   signOutBody: (
     counts: { readonly unsent: number; readonly maySend: number } | null,
@@ -86,9 +86,9 @@ export const accountWords = {
           ? `${maySend} messages may still send.`
           : null,
       captures === 1
-        ? "1 note for Incoming hasn't been sent. Signing out deletes it."
+        ? "1 note or photo for Incoming hasn't been sent. Signing out deletes it."
         : captures > 1
-          ? `${captures} notes for Incoming haven't been sent. Signing out deletes them.`
+          ? `${captures} notes or photos for Incoming haven't been sent. Signing out deletes them.`
           : null,
       sketches === 1
         ? "1 sketch has unsaved changes. Signing out deletes them."

@@ -224,7 +224,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
         try {
           await outbox.signOut(async () => {
             drafts.clear();
-            unsentCaptures.clear();
+            unsentCaptures.clear(ending);
             await leave();
           }, ending);
         } finally {

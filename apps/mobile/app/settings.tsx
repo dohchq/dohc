@@ -13,6 +13,7 @@ import { workspaceName } from "../src/chats/workspaceName";
 import { confirm } from "../src/confirm";
 import { recoveryRows } from "../src/conversation/outboxMessages";
 import { useOutboxState } from "../src/conversation/useOutbox";
+import { countUnsent } from "../src/home/unsentCapture";
 import { pageTimings, timingOwner } from "../src/pages/pageTimings";
 import { alertsSummary, type Alerts, type AlertsSummaryKind } from "../src/push/alerts";
 import { useAlertsNow } from "../src/push/useAlertsNow";
@@ -66,6 +67,7 @@ function SettingsScreen() {
     sketchDrafts,
     drafts,
     pageDrafts,
+    unsentCaptures,
     workspaces,
     reloadWorkspaces,
     setShowOnPhone,
@@ -112,13 +114,14 @@ function SettingsScreen() {
       pageDrafts.count(signIn).catch(() => null),
     ]);
     const counts = outbox.signOutCounts();
+    const captures = captureQueue.signOutCount();
     // A damaged file goes whole, with what every account left in it.
     const damaged = outbox.state().status === "damaged";
     const message = damaged
       ? chatWords.deleteDamagedBody
       : accountWords.signOutBody(
           counts && unsent !== null ? { ...counts, unsent: counts.unsent + unsent } : null,
-          captureQueue.signOutCount(),
+          captures === null ? null : captures + countUnsent(unsentCaptures, signIn),
           sketches,
           pages,
         );
@@ -133,7 +136,17 @@ function SettingsScreen() {
       if (damaged) outbox.agreeToDestroy();
       leave();
     }
-  }, [captureQueue, drafts, leave, outbox, pageDrafts, server, signIn, sketchDrafts]);
+  }, [
+    captureQueue,
+    drafts,
+    leave,
+    outbox,
+    pageDrafts,
+    server,
+    signIn,
+    sketchDrafts,
+    unsentCaptures,
+  ]);
   // kept.db can be found damaged since the person agreed, and it goes whole, so they are told so first.
   const retrySignOut = () => (outbox.state().status === "damaged" ? void signOut() : leave());
 
