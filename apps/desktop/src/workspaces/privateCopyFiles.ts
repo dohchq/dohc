@@ -53,7 +53,7 @@ import { historyPathAdmission, readWorkspaceEnginePolicy } from "./workspaceEngi
 
 export const BASE_VERSION_NAME = "Real workspace";
 const MAIN = "main";
-const SEED_LANES = 8;
+const LANES = 8;
 const quiet = { origin: "api" } as const;
 
 /**
@@ -148,6 +148,18 @@ async function sideOf({ engine, workspaceId, rootPath }: OpenFolder): Promise<Si
     .sort();
   const keys = new Set(apart.map(pathCollisionKey));
   return { heads, apart, isApart: (path) => keys.has(pathCollisionKey(path)) };
+}
+
+/** What is on a folder's disk now. It reads the same again until someone changes a file. */
+export async function filesOnDisk(rootPath: string): Promise<string> {
+  const source = await readCopySource(rootPath, { leave: new Set() });
+  const paths = [...source.files.map((file) => file.path), ...staysBehind(source)];
+  const seen = new Map<string, string>();
+  await inLanes(paths, async (path) => {
+    const now = await lstat(join(rootPath, path)).catch(() => null);
+    if (now) seen.set(path, `${now.size} ${now.mtimeMs} ${now.ino}`);
+  });
+  return JSON.stringify([...seen].sort());
 }
 
 /**
@@ -480,13 +492,14 @@ export async function changesIn(
     const files = await needs(step);
     if (files) able.set(step, files);
   }
-  // A file whose own change stays behind keeps its name, so what needs that name
-  // stays behind too.
+  // Another file the copy still has keeps its name, and so does one whose own
+  // change stays behind, so what needs that name stays behind too.
   for (let count = -1; count !== able.size;) {
     count = able.size;
     const staying = new Set(all.flatMap((step) => (able.has(step) ? [] : leaves(step))));
     for (const [step, files] of able)
-      if (files.some((file) => staying.has(file))) able.delete(step);
+      if (files.some((file) => staying.has(file) || (file !== step.path && mine.heads.has(file))))
+        able.delete(step);
   }
   const left = all.filter((step) => !able.has(step)).map(({ path }) => path);
   return {
@@ -700,14 +713,17 @@ export async function seedCopy(rootPath: string, folder: string, source: CopySou
     await utimes(to, atime, mtime);
     return true;
   };
+  await inLanes(files, async (path) => {
+    if (!(await copy(path).catch(() => false))) skipped.push(path);
+  });
+  return skipped;
+}
+
+async function inLanes(paths: readonly string[], work: (path: string) => Promise<void>) {
   let next = 0;
   await Promise.all(
-    Array.from({ length: SEED_LANES }, async () => {
-      while (next < files.length) {
-        const path = files[next++]!;
-        if (!(await copy(path).catch(() => false))) skipped.push(path);
-      }
+    Array.from({ length: LANES }, async () => {
+      while (next < paths.length) await work(paths[next++]!);
     }),
   );
-  return skipped;
 }

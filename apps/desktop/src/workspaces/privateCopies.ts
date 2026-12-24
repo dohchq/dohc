@@ -36,6 +36,7 @@ import {
   ApprovedFilesChangedError,
   catchUp,
   changesIn,
+  filesOnDisk,
   MergeStoppedError,
   recordMerged,
   sameSteps,
@@ -119,8 +120,8 @@ export interface PrivateCopiesDependencies {
   /** A free folder for a new copy, outside every workspace, or null. */
   freeFolder(workspaceName: string, name: string): Promise<string | null>;
   createFolder(rootPath: string): Promise<CreatedWorkspace>;
-  /** Whether the folder is still the one dohc made for this copy, and may be moved. */
-  isCopyFolder(copy: { workspaceId: string; rootPath: string }): Promise<boolean>;
+  /** Which folder is there, while it's still the one dohc made for this copy and may be moved. */
+  copyFolder(copy: { workspaceId: string; rootPath: string }): Promise<string | null>;
   /** Runs work in a folder's own engine, then closes it. */
   openFolder<T>(
     copy: { workspaceId: string; rootPath: string },
@@ -304,19 +305,26 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
   ): Promise<T | PrivateCopyRefusal> =>
     answering(async () => alone((await find(input.name, caller)).id, work));
 
-  // False too when dohc can't tell: something else is in the folder's place.
-  const isCopyFolder = (folder: { workspaceId: string; rootPath: string }) =>
-    dependencies.isCopyFolder(folder).catch(() => false);
+  // Null too when dohc can't tell: something else is in the folder's place.
+  const copyFolder = (folder: { workspaceId: string; rootPath: string }) =>
+    dependencies.copyFolder(folder).catch(() => null);
   // The folder's path may lead to another folder by now, so look once more.
-  async function trash(folder: { workspaceId: string; rootPath: string }): Promise<void> {
-    if (!(await isCopyFolder(folder))) throw new Error("Another folder took this one's place.");
+  async function trash(
+    folder: { workspaceId: string; rootPath: string },
+    identity: string | null,
+  ): Promise<void> {
+    if (identity === null || (await copyFolder(folder)) !== identity)
+      throw refuse(
+        "failed",
+        `Another folder took the place of ${folder.rootPath}. dohc left it alone.`,
+      );
     await dependencies.trashItem(folder.rootPath);
   }
 
   const inFolder = async <T>(row: Row, work: (copy: OpenCopy) => Promise<T>): Promise<T> => {
     ready(row);
     const folder = { workspaceId: row.id, rootPath: row.rootPath };
-    if (!(await isCopyFolder(folder)))
+    if ((await copyFolder(folder)) === null)
       throw refuse(
         "failed",
         `${row.rootPath} isn't the folder dohc made for ${row.name}. Put it back, or run dohc copy finish ${typed(row.name)} --discard.`,
@@ -364,20 +372,19 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
     row: Row,
   ): Promise<PrivateCopyCreateResult> {
     await change((current) => [...current, row]);
+    const folder = { workspaceId: row.id, rootPath: row.rootPath };
+    const identity = await copyFolder(folder);
     try {
       const skipped = await seedCopy(workspace.rootPath, row.rootPath, source);
-      const { baseVersionId, missing } = await dependencies.openFolder(
-        { workspaceId: row.id, rootPath: row.rootPath },
-        async (engine) => {
-          const baseVersionId = await startBase({ engine, workspaceId: row.id });
-          const { rootPath } = row;
-          await update(row, { engine, workspaceId: row.id, rootPath, baseVersionId });
-          const missing: string[] = [];
-          for (const path of skipped)
-            if (!(await stat(join(row.rootPath, path)).catch(() => null))) missing.push(path);
-          return { baseVersionId, missing };
-        },
-      );
+      const { baseVersionId, missing } = await dependencies.openFolder(folder, async (engine) => {
+        const baseVersionId = await startBase({ engine, workspaceId: row.id });
+        const { rootPath } = row;
+        await update(row, { engine, workspaceId: row.id, rootPath, baseVersionId });
+        const missing: string[] = [];
+        for (const path of skipped)
+          if (!(await stat(join(row.rootPath, path)).catch(() => null))) missing.push(path);
+        return { baseVersionId, missing };
+      });
       await patch(row.id, { baseVersionId });
       const leftOut = [...staysBehind(source), ...missing].sort();
       return {
@@ -396,7 +403,7 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
       };
     } catch (error) {
       // The folder holds only what dohc just copied.
-      await trash({ workspaceId: row.id, rootPath: row.rootPath }).then(
+      await trash(folder, identity).then(
         () => forget(row.id),
         () => undefined,
       );
@@ -624,7 +631,7 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
           }
           await recordMerged(copy, steps);
           await patch(row.id, { merging: undefined });
-          return merged;
+          return { ...merged, notMerged: listed(now.notMerged) };
         });
       return answering(() => alone(row.id, write));
     },
@@ -639,7 +646,8 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
           await forget(row.id);
           return { ...answer, trashed: false };
         }
-        if (!(await isCopyFolder(folder))) {
+        const identity = await copyFolder(folder);
+        if (identity === null) {
           if (!input.discard)
             throw refuse(
               "failed",
@@ -659,7 +667,8 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
             "unmerged",
             `dohc stopped while making ${row.name}, so it can't tell whether the folder holds work. Look in ${row.rootPath}, then use --discard.`,
           );
-        if (!input.discard)
+        if (!input.discard) {
+          const before = await filesOnDisk(row.rootPath);
           await inFolder(row, async (copy) => {
             const { steps, mine } = await workIn(copy);
             const unmerged = [
@@ -676,9 +685,17 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
                 unmerged,
               );
           });
+          // Closing the copy takes a moment, and someone may still work in it.
+          if ((await filesOnDisk(row.rootPath)) !== before)
+            throw refuse(
+              "changed",
+              `Files changed in ${row.name} while dohc was finishing it, so nothing was removed. Try again.`,
+            );
+        }
         try {
-          await trash(folder);
-        } catch {
+          await trash(folder, identity);
+        } catch (error) {
+          if (error instanceof Refused) throw error;
           throw refuse(
             "failed",
             `dohc couldn't move ${row.rootPath} to the trash. Close programs and terminals using it, then try again.`,

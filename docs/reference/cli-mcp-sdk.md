@@ -1832,7 +1832,7 @@ dohc copy merge [name] [options]
 
 Ask to merge the copy's changes into the workspace.
 
-It updates the copy, then dohc asks the person at this computer. No command can answer for them. If you stop this command, the question stays open. If a file changes after they approve, the merge stops there. Merge again to review what's left. To undo a merged file, restore it from History.
+It updates the copy, then dohc asks the person at this computer. No command can answer for them. If you stop this command, the question stays open. If a file changes after they approve, dohc merges nothing, or stops at that file if it had already started. Merge again to review what's left. To undo a merged file, restore it from History.
 
 With `--json`, prints `{ schemaVersion, ok: true, name, workspace, changes: { path, change, from?, edited?: true }[], changesTotal, notMerged }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
 

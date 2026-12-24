@@ -1,14 +1,27 @@
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, readdir, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import {
+  cp,
+  mkdir,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  symlink,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createWorkspaceFolder, movableWorkspaceFolder } from "./createWorkspaceFolder";
 import { createPrivateCopies, type MergeQuestion } from "./privateCopies";
 import type { ApprovedFiles } from "./privateCopyFiles";
 import { createTestScratch } from "./testTemp";
 import { engine, openNote, openRealCapture, RESTORER } from "./workspaceEngineCaptureRust.fixture";
+
+// Each test starts several engines, and the longest takes 23 s on a busy PC.
+vi.setConfig({ testTimeout: 60_000 });
 
 const lines = (edits: Record<number, string> = {}) =>
   Array.from({ length: 30 }, (_, i) => edits[i + 1] ?? `line ${i + 1}`).join("\n") + "\n";
@@ -71,8 +84,7 @@ async function open(files: Files, answer: (question: MergeQuestion) => Promise<b
           kind: "personal",
           newFolderOnly: true,
         }),
-      isCopyFolder: async (copy) =>
-        (await movableWorkspaceFolder({ ...copy, homeDir: home, stateDir })) !== null,
+      copyFolder: (copy) => movableWorkspaceFolder({ ...copy, homeDir: home, stateDir }),
       openFolder: async ({ workspaceId, rootPath }, work) => {
         const folder = { workspaceId, rootPath, attachmentId: Symbol(workspaceId) };
         try {
@@ -514,16 +526,34 @@ it.skipIf(engine.missing)("ends or refuses a copy it can't use, and never opens 
     await writeFile(file, saved);
     w.restart();
 
-    // Another folder takes its place as dohc finishes it.
-    w.world.closed = async () => {
-      w.world.closed = async () => {};
-      await rename(copy.root, `${copy.root} aside`);
-      await put(copy.root, { "other.txt": "other\n" });
+    // An agent saves a file, or another folder takes its place, as dohc finishes it.
+    const whileFinishing = (work: () => Promise<void>) => {
+      w.world.closed = async () => {
+        w.world.closed = async () => {};
+        await work();
+      };
+      return copy.finish();
     };
-    expect(await copy.finish()).toMatchObject({ code: "failed" });
-    expect(await onDisk(copy.root)).toEqual({ "other.txt": "other\n" });
-    await rm(copy.root, { recursive: true });
-    await rename(`${copy.root} aside`, copy.root);
+    const late = { "late.txt": "late\n" };
+    expect(await whileFinishing(() => copy.put(late))).toMatchObject({ code: "changed" });
+    expect(await onDisk(copy.root)).toMatchObject(late);
+    await copy.put({ "late.txt": null });
+    const aside = `${copy.root} aside`;
+    const others = [
+      () => put(copy.root, { "other.txt": "other\n" }),
+      // The same copy, restored from a backup.
+      () => cp(aside, copy.root, { recursive: true, preserveTimestamps: true }),
+    ];
+    for (const other of others) {
+      const swap = async () => {
+        await rename(copy.root, aside);
+        await other();
+      };
+      expect(await whileFinishing(swap)).toMatchObject({ ok: false });
+      expect(w.trash).toHaveLength(1);
+      await rm(copy.root, { recursive: true });
+      await rename(aside, copy.root);
+    }
 
     // Someone moved the folder away, then put another in its place.
     await rename(copy.root, `${copy.root} moved`);
@@ -551,7 +581,10 @@ it.skipIf(engine.missing)(
   "never deletes a file because the other side's outgrew History",
   async () => {
     const w = await open(
-      { "data.csv": "a,b\n", "keep.txt": "k\n", "photo.bin": Buffer.of(0), "clip.bin": "" },
+      {
+        ...{ "data.csv": "a,b\n", "keep.txt": "k\n", "old.txt": "o\n" },
+        ...{ "photo.bin": Buffer.of(0), "clip.bin": "" },
+      },
       approve,
     );
     try {
@@ -562,7 +595,7 @@ it.skipIf(engine.missing)(
         await store.trackLargeFile({ path: "clip.bin", upgrade: true });
       });
       const copy = await w.create("work");
-      expect(copy.made).toMatchObject({ files: 3, leftOut: ["clip.bin"] });
+      expect(copy.made).toMatchObject({ files: 4, leftOut: ["clip.bin"] });
       expect(await copy.update()).toMatchObject({ ok: true, conflicts: [] });
 
       await copy.put({ "data.csv": Buffer.alloc(LARGE, "1,2\n"), "new.bin": Buffer.alloc(LARGE) });
@@ -598,6 +631,21 @@ it.skipIf(engine.missing)(
       };
       expect(await copy.merge()).toMatchObject({ ok: false, code: "changed" });
       expect((await onDisk(w.real.root))["keep.txt"]).toBe("k2\n");
+
+      // A new file they weren't asked about is listed as left behind.
+      await copy.put({ "keep.txt": "k2\n" });
+      expect(await copy.changes()).toEqual([]);
+      await rename(join(copy.root, "old.txt"), join(copy.root, "new.txt"));
+      expect(await copy.changes()).toEqual(["moved old.txt new.txt"]);
+      w.world.answer = async () => {
+        await copy.put({ "old.txt": Buffer.alloc(LARGE) });
+        return true;
+      };
+      expect(await copy.merge()).toMatchObject({
+        ok: true,
+        changesTotal: 1,
+        notMerged: ["old.txt", "photo.bin"],
+      });
     } finally {
       await w.real.stop();
     }

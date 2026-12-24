@@ -3433,9 +3433,8 @@ const privateCopies = createPrivateCopies({
         newFolderOnly: true,
       })
     ).workspace,
-  isCopyFolder: async (copy) =>
-    (await movableWorkspaceFolder({ ...copy, homeDir: effectiveHome(), stateDir: stateDir() })) !==
-    null,
+  copyFolder: (copy) =>
+    movableWorkspaceFolder({ ...copy, homeDir: effectiveHome(), stateDir: stateDir() }),
   openFolder: async ({ workspaceId, rootPath }, work) => {
     await desktopEngine.startup;
     const sessions = desktopEngine.sessions;
