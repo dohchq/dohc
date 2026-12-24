@@ -851,34 +851,67 @@ describe("a change goes at most once", () => {
     },
   );
 
-  it("stays with the person when the connection drops while its Try again is still being saved", async () => {
-    const pc = computer(),
-      opened = windowOn(pc);
-    const id = opened.queue.enqueue(create("Lisbon"));
-    await vi.waitFor(() => expect(opened.sent).toHaveLength(1));
-    opened.sent[0]!.answer.reject(new Error("lost"));
-    await vi.waitFor(() => expect(seen(opened.queue)).toEqual([["unconfirmed", "Lisbon"]]));
-    await tick();
-    const disk = deferred<void>(),
-      saves = vi.fn(() => disk.promise);
-    pc.hold(saves);
-    opened.queue.retry(id);
-    // The check let it go, and its save has not ended.
-    await vi.waitFor(() => expect(saves).toHaveBeenCalled());
-    expect(seen(opened.queue)).toEqual([]);
-    opened.page.sync({ ...opened, offline: true });
-    expect(seen(opened.queue)).toEqual([["unconfirmed", "Lisbon"]]);
-    expect(opened.queue.needPersonCount()).toBe(1);
-    opened.page.sync({ ...opened, offline: false });
-    disk.resolve();
-    await tick();
-    expect(opened.sent).toHaveLength(1);
-    expect(seen(opened.queue)).toEqual([["unconfirmed", "Lisbon"]]);
-    // It goes under its own key once the person says so again.
-    opened.queue.retry(id);
-    await vi.waitFor(() => expect(opened.sent).toHaveLength(2));
-    expect(opened.sent[1]!.request.idempotencyKey).toBe(keyOf(opened));
-  });
+  it.each([
+    ["keeps changes offline", true],
+    ["keeps none offline", false],
+  ])(
+    "stays with the person when the connection drops while its Try again is still being saved, in a list that %s",
+    async (_, allowOfflineQueue) => {
+      const pc = computer(),
+        opened = windowOn(pc, { allowOfflineQueue });
+      const id = opened.queue.enqueue(create("Lisbon"));
+      await vi.waitFor(() => expect(opened.sent).toHaveLength(1));
+      opened.sent[0]!.answer.reject(new Error("lost"));
+      await vi.waitFor(() => expect(seen(opened.queue)).toEqual([["unconfirmed", "Lisbon"]]));
+      await tick();
+      const disk = deferred<void>(),
+        saves = vi.fn(() => disk.promise);
+      pc.hold(saves);
+      opened.queue.retry(id);
+      // The check let it go, and its save has not ended.
+      await vi.waitFor(() => expect(saves).toHaveBeenCalled());
+      expect(seen(opened.queue)).toEqual([]);
+      opened.page.sync({ ...opened, offline: true });
+      expect(seen(opened.queue)).toEqual([["unconfirmed", "Lisbon"]]);
+      expect(opened.queue.needPersonCount()).toBe(1);
+      opened.page.sync({ ...opened, offline: false });
+      disk.resolve();
+      await tick();
+      expect(opened.sent).toHaveLength(1);
+      expect(seen(opened.queue)).toEqual([["unconfirmed", "Lisbon"]]);
+      // It goes under its own key once the person says so again.
+      opened.queue.retry(id);
+      await vi.waitFor(() => expect(opened.sent).toHaveLength(2));
+      expect(opened.sent[1]!.request.idempotencyKey).toBe(keyOf(opened));
+    },
+  );
+
+  it.each([true, false])(
+    "stays with the person when it may have run before a restart, its request was never kept, and the connection drops (keeps offline: %s)",
+    async (allowOfflineQueue) => {
+      const pc = computer(),
+        first = windowOn(pc);
+      first.queue.enqueue(create("Lisbon"));
+      await vi.waitFor(() => expect(first.sent).toHaveLength(1));
+      const [entry] = pc.entries();
+      const { sentRequest: _request, ...unsent } = entry!;
+      pc.disk.set(entry!.key, unsent);
+      kill(pc);
+      const next = windowOn(pc, { allowOfflineQueue });
+      expect(seen(next.queue)).toEqual([["unconfirmed", "Lisbon"]]);
+      // Its check is out when the connection drops.
+      next.checkChanges.mockReturnValueOnce(new Promise(() => undefined));
+      next.queue.retry(
+        next.queue.attention().flatMap((item) => ("write" in item ? [item.write.id] : []))[0]!,
+      );
+      next.page.sync({ ...next, offline: true });
+      expect(seen(next.queue)).toEqual([["unconfirmed", "Lisbon"]]);
+      expect(next.dropped).not.toHaveBeenCalled();
+      next.page.sync({ ...next, offline: false });
+      await tick();
+      expect(next.sent).toHaveLength(0);
+    },
+  );
 
   it("goes on Try again though an earlier answer said the server was out of reach", async () => {
     const pc = computer(),

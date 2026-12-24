@@ -1911,9 +1911,7 @@ export class WriteQueue {
   /** Every change not sent yet goes by itself once the server answers. One that may have run goes back to the person. */
   private holdUnsent(): void {
     let held = false;
-    // A Try again still being saved has not gone, so it goes back too.
-    const out = this.flight;
-    if (out?.write?.doubted && !out.handed) this.unsend(out, out.write);
+    this.takeBackUnhanded();
     for (const write of [...this.writes]) {
       if (write.state !== "queued") continue;
       if (write.doubted) {
@@ -2048,17 +2046,27 @@ export class WriteQueue {
     return { version, seq, steps: new Map() };
   }
 
+  /** Takes back a request still being saved, which has not gone. */
+  private takeBackUnhanded(): void {
+    const out = this.flight;
+    if (out?.write && !out.handed) this.unsend(out, out.write);
+  }
   /**
    * Drops every change not yet sent, as an offline copy sends nothing and dohc keeps nothing to send later.
-   * A change sent before, waiting to go again, may have run, so it keeps its Try again.
+   * A change that may have run goes back to the person, with its Try again.
    */
   private refuseUnsent(reason: string, report = true): void {
+    this.takeBackUnhanded();
     const unsent = this.writes.filter((write) => write.state === "queued");
     if (unsent.length === 0) return;
+    let dropped = false;
     for (const write of unsent)
-      if (write.request) write.state = "unconfirmed";
-      else this.drop(write, reason, true);
-    if (report && this.rules)
+      if (write.doubted || write.request) this.cannotConfirm(write, new Error(NOT_CONFIRMED));
+      else {
+        dropped = true;
+        this.drop(write, reason, true);
+      }
+    if (dropped && report && this.rules)
       this.reports()?.onError(
         this.pages.size > 0 ? reason : `${this.rules.tableName}: ${reason}`,
         new Error(reason),
