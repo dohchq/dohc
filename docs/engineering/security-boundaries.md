@@ -600,7 +600,7 @@ That approval lives in a private temporary folder. Its Collections start empty, 
 - The page can't reach the network unless the command has `--allow-network`. With it, an app whose source seems to hold a secret key is refused, and so is one that would start with a private copy's records.
 - An app that calls outside services is refused. Sign-in, agent messages and the work summary are off.
 - The temporary folder is private to the person and goes when the command stops. If the command is killed, the next run removes it.
-- It writes in the app's folder only for `--new`, into a new or empty folder, and `.dohc/types` when the app's `tsconfig.json` extends the settings there. It follows no link to get there.
+- It writes in the app's folder only for `--new`, into a new or empty folder, and `.dohc/types` when the app's `tsconfig.json` extends the settings there. It refuses a link in place of either.
 - The compiler runs [without its process bounds](app-compiler.md#dohc-dev-compiles-without-an-owner).
 
 ## A named canvas recipient runs an approved build

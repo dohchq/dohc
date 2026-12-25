@@ -8,6 +8,7 @@ import {
   readdir,
   realpath,
   rm,
+  symlink,
   utimes,
   writeFile,
 } from "node:fs/promises";
@@ -20,6 +21,7 @@ import { initializeAppDatabase } from "@dohc/app-backend-runtime";
 import { parseDatasetDefinition } from "@dohc/security-contract/dataset";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { TYPES_CONFIG, writeAppTypes } from "./appTypes";
 import { describeDevEvent, DevUsageError, parseDevArgs, runDevCommand } from "./devCommand";
 import { openedLocalState } from "../testing/preparedLocalState";
 import { takeRecords } from "../workspaces/privateCopyRecords";
@@ -152,6 +154,45 @@ it("writes a new app that passes its own check, and never over files", async () 
   expect(again.errors[0]).toBe("--new needs a new or empty folder, and tasks is neither.");
   expect(await readFile(page, "utf8")).toBe("mine");
 }, 60_000);
+
+it("makes nothing for a new app it could not build", async () => {
+  await symlink(temporary, join(root, "link"), "junction");
+  const before = await readdir(root);
+  for (const refused of [
+    ["tasks (1)"],
+    ["tasks.env"],
+    ["a".repeat(129)],
+    ["link"],
+    ["tasks", "--root", "personal-control-tower"],
+  ])
+    expect([refused[0], await start(...refused, "--new", "--check").done]).toEqual([refused[0], 2]);
+  expect(await readdir(root)).toEqual(before);
+  expect(await readdir(temporary)).toEqual([]);
+});
+
+it("tells a new app's reader how to run it where it is", async () => {
+  const readme = async (...argv: string[]) => {
+    expect(await start(...argv, "--new", "--check").done).toBe(0);
+    return readFile(join(root, argv[0]!, "README.md"), "utf8");
+  };
+  expect(await readme("tasks")).toContain("\ndohc-dev\n");
+  const nested = await readme("apps/tasks", "--root", ".");
+  expect(nested).toContain("\ndohc-dev --root ../..\n");
+  expect(nested).toContain("Its paths start at `../..`");
+}, 60_000);
+
+it("writes editor types only for a tsconfig.json that extends them", async () => {
+  const types = { dohc: root, react: root, "react-dom": root };
+  const written = async (text: string) => {
+    await writeFile(join(app, "tsconfig.json"), text);
+    await writeAppTypes(app, types);
+    return (await readdir(app)).includes(".dohc");
+  };
+  expect(await written(`{\n  // "extends": "${TYPES_CONFIG}"\n}`)).toBe(false);
+  expect(await written(`{ "extends": ["${TYPES_CONFIG}"], /* mine */ "include": ["//"], }`)).toBe(
+    true,
+  );
+});
 
 it("rebuilds on save at the same link, and starts over only when the tables change", async () => {
   const dev = start("personal-control-tower", "--json", "--call", TEA);

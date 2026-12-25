@@ -1,19 +1,19 @@
 import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { atomicReplaceFile } from "../atomicReplaceFile";
+import { BUILTIN_SPECIFIERS } from "../workspaces/closedAppBuiltins";
 
 /** What an app's tsconfig.json extends to get the types dohc-dev writes. */
 export const TYPES_CONFIG = "./.dohc/types/tsconfig.json";
 
 /** Where the installed package keeps its declarations, and npm keeps React's. */
-export interface KitTypes {
-  kit: string;
-  react: string;
-  reactDom: string;
-}
+export type KitTypes = Readonly<Record<"dohc" | "react" | "react-dom", string>>;
 
-function typesConfig({ kit, react, reactDom }: KitTypes) {
-  const at = (folder: string, file: string) => join(folder, file).replaceAll("\\", "/");
+function typesConfig(types: KitTypes) {
+  const at = (specifier: string) => {
+    const [name, file = "index"] = specifier.split("/") as [keyof KitTypes, string?];
+    return join(types[name], `${file}.d.ts`).replaceAll("\\", "/");
+  };
   return {
     compilerOptions: {
       target: "ES2023",
@@ -28,18 +28,25 @@ function typesConfig({ kit, react, reactDom }: KitTypes) {
       resolveJsonModule: true,
       skipLibCheck: true,
       types: [],
-      paths: {
-        "dohc/*": [at(kit, "*.d.ts")],
-        react: [at(react, "index.d.ts")],
-        "react/*": [at(react, "*.d.ts")],
-        "react-dom": [at(reactDom, "index.d.ts")],
-        "react-dom/*": [at(reactDom, "*.d.ts")],
-      },
+      paths: Object.fromEntries([...BUILTIN_SPECIFIERS.keys()].map((name) => [name, [at(name)]])),
     },
     // An app's own `include` replaces this one, so `files` holds what every app needs.
-    files: [at(kit, "globals.d.ts")],
+    files: [at("dohc/globals")],
     include: ["../../**/*"],
   };
+}
+
+/** What a tsconfig.json extends. Unlike JSON, it can hold comments and a comma after the last item. */
+function extended(text: string): unknown[] {
+  const json = text.replace(
+    /"(?:[^"\\]|\\.)*"|\/\/.*|\/\*[^]*?\*\/|,(?=(?:\s|\/\/.*|\/\*[^]*?\*\/)*[}\]])/g,
+    (part) => (part.startsWith('"') ? part : ""),
+  );
+  try {
+    return [JSON.parse(json.trim())?.extends].flat();
+  } catch {
+    return [];
+  }
 }
 
 /** Makes a folder there, unless one is there already. A link could lead out of the app. */
@@ -59,7 +66,7 @@ async function realFolder(path: string) {
  */
 export async function writeAppTypes(folder: string, types: KitTypes): Promise<void> {
   const own = await readFile(join(folder, "tsconfig.json"), "utf8").catch(() => "");
-  if (!own.includes(TYPES_CONFIG)) return;
+  if (!extended(own).includes(TYPES_CONFIG)) return;
   const into = join(folder, ".dohc", "types");
   await realFolder(dirname(into));
   await realFolder(into);

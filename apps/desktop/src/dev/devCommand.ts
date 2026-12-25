@@ -1,7 +1,8 @@
-import { mkdir, readdir, realpath, stat } from "node:fs/promises";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { lstat, readdir, realpath, stat } from "node:fs/promises";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { isShareablePath } from "@dohc/security-contract/share-selector";
+import { isAppSourcePath, nameByteLength } from "@dohc/workspace-contracts/names";
 import { isInside } from "../security/pathContainment";
 import { writeAppTypes, type KitTypes } from "./appTypes";
 import {
@@ -188,38 +189,63 @@ async function workspaceAround(folder: string): Promise<string | null> {
 }
 
 /** The app's folder, its workspace, and the folder its paths start at: that workspace or the one above the app, unless --root names another. */
-async function devFolders(cwd: string, args: { folder: string; root?: string }) {
+async function devFolders(cwd: string, args: { folder: string; root?: string; create: boolean }) {
   const real = async (name: string) => {
     const path = resolve(cwd, name);
     if (!(await stat(path).catch(() => null))?.isDirectory())
       throw new DevUsageError(`There is no folder at ${name}.`);
     return realpath(path);
   };
-  const folder = await real(args.folder);
+  const folder = args.create ? await newFolder(cwd, args.folder) : await real(args.folder);
   const above = dirname(folder);
   const workspace = await workspaceAround(above);
-  const root = args.root === undefined ? (workspace ?? above) : await real(args.root);
+  const usual = workspace ?? above;
+  const root = args.root === undefined ? usual : await real(args.root);
   if (folder === root)
     throw new DevUsageError(`The app folder must be a folder inside ${root}, not ${root} itself.`);
   if (!isInside(root, folder))
     throw new DevUsageError(
       `${folder} is not inside ${root}. Choose a --root that holds the app folder.`,
     );
-  return { folder, root, workspace };
+  return { folder, root, workspace, needsRoot: root !== usual };
 }
 
-/** Makes the folder for a new app. Files that are there already stay as they are. */
-async function newFolder(cwd: string, name: string): Promise<void> {
-  const path = resolve(cwd, name);
-  const present = await readdir(path).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") return [];
-    if (error.code === "ENOTDIR") return [name];
+const ifMissing =
+  <T>(value: T) =>
+  (error: NodeJS.ErrnoException): T => {
+    if (error.code === "ENOENT") return value;
     throw error;
-  });
+  };
+
+/** Where a new app goes: a folder that is empty, or not there yet. */
+async function newFolder(cwd: string, name: string): Promise<string> {
+  const path = resolve(cwd, name);
+  const present = await lstat(path).catch(ifMissing(null));
   // `git init` may come first.
-  if (present.some((entry) => entry !== ".git"))
+  if (present && !(present.isDirectory() && (await readdir(path)).every((e) => e === ".git")))
     throw new DevUsageError(`--new needs a new or empty folder, and ${name} is neither.`);
-  await mkdir(path, { recursive: true });
+  return withoutLinks(path);
+}
+
+async function withoutLinks(path: string): Promise<string> {
+  const real = await realpath(path).catch(ifMissing(null));
+  if (real !== null || dirname(path) === path) return real ?? path;
+  return join(await withoutLinks(dirname(path)), basename(path));
+}
+
+/** Writes a new app's files, once dohc could build them there. */
+async function createApp(folder: string, root: string, needsRoot: boolean): Promise<void> {
+  const appRoot = relative(root, folder).split(sep).join("/");
+  // The folder's name is its Collection's too.
+  if (
+    !isShareablePath(appRoot) ||
+    !isAppSourcePath(appRoot) ||
+    nameByteLength(basename(folder)) > 128
+  )
+    throw new DevUsageError(
+      `dohc can't keep an app at ${appRoot}. Choose a name with only letters, digits, spaces, - and _, up to 128 bytes long.`,
+    );
+  await writeNewApp(folder, appRoot, needsRoot);
 }
 
 /** Runs the command and returns its exit code. */
@@ -248,16 +274,10 @@ export async function runDevCommand(
     }
     const report = (event: DevEvent) =>
       io.print(args.json ? JSON.stringify(event) : describeDevEvent(event));
-    if (args.create) await newFolder(io.cwd, args.folder);
-    const folders = await devFolders(io.cwd, args);
-    const { folder } = folders;
+    const { needsRoot, ...folders } = await devFolders(io.cwd, args);
+    const { folder, root } = folders;
     if (args.create) {
-      const appRoot = relative(folders.root, folder).split(sep).join("/");
-      if (!isShareablePath(`${appRoot}/app.publish.json`))
-        throw new DevUsageError(
-          `dohc can't keep an app at ${appRoot}. Choose another folder name.`,
-        );
-      await writeNewApp(folder, appRoot);
+      await createApp(folder, root, needsRoot);
       report({ event: "created", folder });
     }
     if (io.types)

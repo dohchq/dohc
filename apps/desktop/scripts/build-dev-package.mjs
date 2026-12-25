@@ -69,7 +69,7 @@ async function writeKitTypes(kitRoot, into) {
       const text = await readFile(file, "utf8");
       await writeFile(
         file,
-        name === "icons.d.ts" ? iconTypes(text) : text.replace(/^import "\.\/\w+\.css";\n/gm, ""),
+        name === "icons.d.ts" ? iconTypes(text) : text.replace(/^import "[^"]+\.css";\r?\n/gm, ""),
       );
     }
   }

@@ -100,7 +100,9 @@ test("the package makes and runs an app outside this repository", async (t) => {
   await typecheck();
   for (const [file, from, to] of [
     ["backend.ts", "ctx.db.execute", "ctx.db.exec"],
+    ["backend.ts", "clearDone(ctx)", "async clearDone(ctx)"],
     ["src/App.tsx", "disabled={add.pending}", "disabled={add.waiting}"],
+    ["src/App.tsx", 'import "./styles.css";', 'export * from "dohc/effects";'],
   ]) {
     const text = await readFile(join(made, file), "utf8");
     assert.ok(text.includes(from));
@@ -108,7 +110,9 @@ test("the package makes and runs an app outside this repository", async (t) => {
   }
   await assert.rejects(typecheck(), ({ stdout }) => {
     assert.match(stdout, /backend\.ts.* Property 'exec' does not exist/);
+    assert.match(stdout, /backend\.ts.* Type '\(ctx: .*Promise<.*is not assignable/);
     assert.match(stdout, /App\.tsx.* Property 'waiting' does not exist/);
+    assert.match(stdout, /App\.tsx.* Cannot find module 'dohc\/effects'/);
     return true;
   });
 });

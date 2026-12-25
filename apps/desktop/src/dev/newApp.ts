@@ -6,9 +6,14 @@ import { TYPES_CONFIG } from "./appTypes";
 
 const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
 
-/** A small working app: a page, one table, and one action of its own. `appRoot` is its path from the workspace folder. */
-export function newAppFiles(appRoot: string): Record<string, string> {
+/**
+ * A small working app: a page, one table, and one action of its own. `appRoot` is its path from the workspace folder,
+ * which dohc-dev finds by itself unless it `needsRoot`.
+ */
+export function newAppFiles(appRoot: string, needsRoot: boolean): Record<string, string> {
   const name = basename(appRoot);
+  const root = appRoot.replace(/[^/]+/g, "..");
+  const command = needsRoot ? `dohc-dev --root ${root}` : "dohc-dev";
   return {
     "app.publish.json": json({
       version: APP_PUBLISH_VERSION,
@@ -77,7 +82,7 @@ globalThis.operations = {
 `,
     "src/App.tsx": `import { useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
-import { AppProvider, useDatasetMutation, useDatasetQuery } from "dohc/app";
+import { AppProvider, useDatasetMutation, useDatasetPages } from "dohc/app";
 import "./styles.css";
 
 interface Task {
@@ -88,18 +93,22 @@ interface Task {
 
 function Tasks() {
   // Reads again by itself when anyone changes the records.
-  const list = useDatasetQuery<{ rows: Task[] }>("listTasks");
+  const list = useDatasetPages<{ rows: Task[] }>("listTasks", {
+    sort: { field: "Title", direction: "asc" },
+  });
   const add = useDatasetMutation("addTask");
   const edit = useDatasetMutation("editTask");
   const remove = useDatasetMutation("deleteTask");
   const clear = useDatasetMutation<object, { cleared: number }>("clearDone");
   const [title, setTitle] = useState("");
-  const tasks = list.data?.rows ?? [];
+  const tasks = list.data?.flatMap((page) => page.rows) ?? [];
   const error = [list, add, edit, remove, clear].find((call) => call.error)?.error;
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    add.mutate({ values: { Title: title } }).then(() => setTitle(""), shown);
+    // What someone types while it saves stays.
+    const added = () => setTitle((now) => (now === title ? "" : now));
+    add.mutate({ values: { Title: title } }).then(added, shown);
   }
 
   return (
@@ -200,17 +209,17 @@ input {
     "tsconfig.json": json({ extends: TYPES_CONFIG }),
     "README.md": `# ${name}
 
-A [dohc](https://github.com/dohchq/dohc) app. Run it from the folder above this one:
+A [dohc](https://github.com/dohchq/dohc) app. Run it in this folder:
 
 \`\`\`sh
-dohc-dev ${shellWord(name)}
-dohc-dev ${shellWord(name)} --check --call 'addTask={"values":{"Title":"Tea"}}' --call listTasks
+${command}
+${command} --check --call 'addTask={"values":{"Title":"Tea"}}' --call listTasks
 \`\`\`
 
 - \`dataset.json\` names the tables, fields and operations. \`schema.sql\` creates the tables.
 - \`backend.ts\` holds the operations dohc doesn't write for you.
 - \`src/\` is the page. It can import React and [dohc's own modules](https://github.com/dohchq/dohc/blob/main/docs/reference/app-kit.md).
-- \`app.publish.json\` says which operations the page can call. Its paths start at the folder above this one.
+- \`app.publish.json\` says which operations the page can call. Its paths start at \`${root}\`, the workspace folder.
 - \`tsconfig.json\` gives your editor the types that \`dohc-dev\` writes to \`.dohc\` each time it starts.
 `,
   };
@@ -220,11 +229,13 @@ function operation(name: string, label: string, kind: string, fields: readonly s
   return { name, label, table: "tasks", kind, access: "owner", fields };
 }
 
-const shellWord = (text: string) => (/^[\w.-]+$/.test(text) ? text : `"${text}"`);
-
 /** Writes the app into a new or empty folder. */
-export async function writeNewApp(folder: string, appRoot: string): Promise<void> {
-  for (const [path, content] of Object.entries(newAppFiles(appRoot))) {
+export async function writeNewApp(
+  folder: string,
+  appRoot: string,
+  needsRoot: boolean,
+): Promise<void> {
+  for (const [path, content] of Object.entries(newAppFiles(appRoot, needsRoot))) {
     const file = join(folder, path);
     await mkdir(dirname(file), { recursive: true });
     await writeFile(file, content, { flag: "wx" });

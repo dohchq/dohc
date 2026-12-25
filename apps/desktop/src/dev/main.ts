@@ -21,9 +21,9 @@ process.exitCode = await runDevCommand(process.argv.slice(2), {
   printError: (line) => process.stderr.write(`${line}\n`),
   runtime: { child: runtime("child.mjs"), persistentChild: runtime("persistent-child.mjs") },
   types: {
-    kit: fileURLToPath(new URL("./types", import.meta.url)),
+    dohc: fileURLToPath(new URL("./types", import.meta.url)),
     react: installed("@types/react"),
-    reactDom: installed("@types/react-dom"),
+    "react-dom": installed("@types/react-dom"),
   },
   signal: stop.signal,
 });
