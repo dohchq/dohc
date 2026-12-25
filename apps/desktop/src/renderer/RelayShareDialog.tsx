@@ -356,7 +356,8 @@ export function RelayShareDialog(props: {
   const knownPeople = [...local.answered(invited.people), ...local.unlisted(invited.people)];
   // Someone this dialog already has an answer for is not waiting for the check.
   const uncheckedPeople = invited.saved.filter(
-    (person) => !knownPeople.some((known) => known.grantId === person.grantId),
+    ({ grantId }) =>
+      !local.retired.includes(grantId) && !knownPeople.some((known) => known.grantId === grantId),
   );
   const invitedPeople = (held ? [] : [...uncheckedPeople, ...knownPeople]).filter(
     (person) =>

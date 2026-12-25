@@ -1536,6 +1536,13 @@ describe("people and links on one surface", () => {
       expect(menuOf("ben").disabled).toBe(true);
       expect(menuOf("cy").disabled).toBe(false);
       expect(screen.getAllByTestId("share-invited-cy")).toHaveLength(1);
+
+      // Main's list still has them when their invitation turns out to have ended.
+      bridgeMock.getShareCopyDetails.mockResolvedValue({ status: "ended" });
+      await choosePersonOption(user, screen.getByTestId("share-invited-cy"), "Copy invitation");
+      await waitFor(() => expect(screen.queryByTestId("share-invited-cy")).toBeNull());
+      expect(menuOf("ben").disabled).toBe(true);
+      bridgeMock.listSharingAccess.mockResolvedValue(sharingAccess([ben]));
       await act(async () => checks.at(-1)!.resolve({ status: "requested" }));
       await waitFor(() => expect(menuOf("ben").disabled).toBe(false));
     });
