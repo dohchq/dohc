@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
 import { Client, Pool } from "pg";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { DEV_POSTGRES_URL } from "./devPostgres";
 import { createWorkspaceAuth, emailedLinkNextPage, type WorkspaceAuth } from "./betterAuth";
 import { createPostgresCredentialFence } from "./credentialFence";
@@ -705,6 +705,59 @@ describeWithPostgres("an account's sessions", () => {
     await pool.query('delete from "session" where "id" = $1', [id]);
     expect((await sessions.read([id])).size).toBe(0);
     expect((await sessions.read([])).size).toBe(0);
+  });
+});
+
+describeWithPostgres("the sync relay's session check", () => {
+  it("reads the session and its user in one query, as one consistent read", async () => {
+    const email = `${unique()}@dohc.test`;
+    const { token, user } = await signUp(email);
+    const queries: string[] = [];
+    let beforeUserRead = async () => {};
+    const relayPool = new Pool({
+      connectionString: POSTGRES_URL,
+      onConnect(client) {
+        const send = client.query.bind(client) as (...args: unknown[]) => Promise<unknown>;
+        client.query = (async (query: string | { text: string }, ...rest: unknown[]) => {
+          const text = typeof query === "string" ? query : query.text;
+          if (text.includes('"user"')) await beforeUserRead();
+          queries.push(text);
+          return send(query, ...rest);
+        }) as typeof client.query;
+      },
+    });
+    onTestFinished(() => relayPool.end());
+    const relay = createWorkspaceAuth({
+      pool: relayPool,
+      baseURL: "http://localhost:1786",
+      secret: SECRET,
+      joinedReads: true,
+    });
+    const check = async () => {
+      queries.length = 0;
+      return relay.api.getSession({ headers: { authorization: `Bearer ${token}` } });
+    };
+
+    const session = await check();
+    expect(queries).toHaveLength(1);
+    expect(session?.user.id).toBe(user.id);
+    expect(session).toEqual(
+      await auth.api.getSession({ headers: { authorization: `Bearer ${token}` } }),
+    );
+
+    // The daily extension adds its own write.
+    await pool.query(
+      `update "session" set "expiresAt" = now() + interval '3 days' where "token" = $1`,
+      [token],
+    );
+    expect((await check())?.user.id).toBe(user.id);
+    expect(queries).toHaveLength(2);
+
+    // The session and its user come from the same moment.
+    beforeUserRead = async () => {
+      await pool.query('delete from "session" where "token" = $1', [token]);
+    };
+    expect(await check()).toBeNull();
   });
 });
 

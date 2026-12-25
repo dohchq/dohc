@@ -100,9 +100,9 @@ async function emptyPostgres(fault: (sql: string) => "cut" | "silent" | null): P
 
 describe.skipIf(loopbackListenDenied)("sync relay main process", () => {
   it("fails only the request whose database connection breaks", async () => {
-    let lookups = 0;
+    const lookups: string[] = [];
     const postgres = await emptyPostgres((sql) =>
-      /from "session"/.test(sql) && ++lookups === 1 ? "cut" : null,
+      /from "session"/.test(sql) && lookups.push(sql) === 1 ? "cut" : null,
     );
     const relay = await spawnRunningRelay(
       join(await tempRoot("lost-database-connection"), "relay.sqlite"),
@@ -121,7 +121,9 @@ describe.skipIf(loopbackListenDenied)("sync relay main process", () => {
     expect(await read()).toEqual([503, "2"]);
     // The next request gets a new connection, whose empty answer means nobody is signed in.
     expect(await read()).toEqual([401, null]);
-    expect(lookups).toBe(2);
+    expect(lookups).toHaveLength(2);
+    // Each check asks for the session and its user together.
+    for (const sql of lookups) expect(sql).toContain('left join "user"');
     await relay.settleOutput();
     expect(relay.stderr()).toContain("[sync-relay] A database connection failed.");
   });

@@ -513,6 +513,7 @@ const accountResolvers: {
         baseURL:
           process.env.SYNC_RELAY_AUTH_BASE_URL ?? `http://localhost:${requestedPort || 1788}`,
         secret,
+        joinedReads: true,
       });
       const credentialFence = createPostgresCredentialFence(pool);
       const turns = createSignInTurns({
