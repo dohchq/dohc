@@ -240,7 +240,7 @@ async function admitTree(
       const checked = validateUserMaterializePath(path, { platform: process.platform });
       if (!checked.ok || checked.normalized !== path || (info.isFile() && !allowed(path))) {
         throw new Error(
-          `History cannot record ${under(spelled, sub)}. Choose a path with no reserved, secret, or excluded files.`,
+          `History cannot record ${under(base === target.relative ? spelled : base, sub)}. Choose a path with no reserved, secret, or excluded files.`,
         );
       }
     }

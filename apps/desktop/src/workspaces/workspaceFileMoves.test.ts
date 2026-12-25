@@ -510,6 +510,12 @@ describe("agent move and delete admission", () => {
       ok: false,
       reason: expect.stringContaining("History cannot record"),
     });
+    // It names the path that can't be kept, not the file that could.
+    await write(f.rootPath, "notes/plan.md", "plan");
+    expect(await f.move("notes/plan.md", "notes/plan.env")).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining("History cannot record notes/plan.env."),
+    });
     expect(f.recorded.recordDisk).not.toHaveBeenCalled();
     expect(await readFile(join(f.rootPath, path), "utf8")).toBe("x");
   });

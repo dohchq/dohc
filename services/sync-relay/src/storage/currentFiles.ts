@@ -565,16 +565,6 @@ export function applyCurrentFileOp(
   if (!hasNoBefore && !before) return REFUSED;
   if (!optionalPathAliasMatches(payload.beforePath, before?.path ?? null)) return REFUSED;
 
-  // A file moved to a path the relay doesn't track, such as .env, is gone from where it was.
-  if (
-    operation === "rename" &&
-    before &&
-    typeof payload.payloadAfterPath === "string" &&
-    classifyEngineFilePath(payload.payloadAfterPath).kind !== "tracked" &&
-    statements.get.get(workspaceId, versionId, before.path)?.blob_sha256 === before.blobSha256
-  )
-    return taken({ left: before.path });
-
   if (isTracked) {
     // No computer can take a change without these, and none could be found again.
     if (!objectMomentFromMomentValue(payload)) return REFUSED;
@@ -619,6 +609,7 @@ export function applyCurrentFileOp(
     return taken({ left: before.path });
   }
 
+  // A name dohc keeps no file under, such as .env, is refused too. No computer takes such a change either.
   const afterPath = trackedPath(payload.payloadAfterPath);
   const afterBlobSha256 = digest(payload.payloadAfterBlobSha256);
   if (!afterPath || !afterBlobSha256) return REFUSED;

@@ -1553,8 +1553,8 @@ A file moved into the share arrives as a new file, and one moved out is removed,
 at every level. Neither names the path outside the share. A person
 shared with by name gets an arrived version only while it is the current file,
 even at Edit.
-The log keeps a change the relay refused because the file had changed or its new
-name was in use. It changes nothing for a recipient, as it changes nothing on
+The log keeps a change the relay refused because the file had changed, its new
+name was in use, or dohc keeps no file under that name, such as `.env`. It changes nothing for a recipient, as it changes nothing on
 Main or in the version it names. The relay records the refusal as it writes the
 change, and never works it out later. A change from before the relay kept this
 record has none, so recipients are still told of it.
