@@ -1017,27 +1017,32 @@ function claimSlot(
 /**
  * A `hold` for one caller: wait while another build runs and free memory is under `floorGb`, for at most
  * `limitMs` in all, then go ahead. A lone build never waits. With every slot held the caller is waiting in
- * line anyway, so it keeps its ticket there.
+ * line anyway.
+ *
+ * Builds that start together see no slot held yet, so only the first in line tries for one. A caller whose
+ * ticket was not visible in time can still claim beside it. The check on the `claimed` slot then counts the
+ * other slots: of two callers that each claim and then look, at least one sees the other and gives its slot
+ * back. If both do, both tickets are visible by then, so the first in line goes ahead next time.
  */
 function memoryHold({ root, slots, freeMemory, floorGb, now, limitMs = 10 * 60_000 }) {
   let heldMs = 0;
   let heldAt = null;
   let said = false;
-  return ({ claimed } = {}) => {
-    // The slot was just checked, and now counts as held by this caller itself.
-    if (claimed) return null;
+  return ({ ahead = 0, claimed }) => {
     const at = now();
     if (heldAt !== null) heldMs += Math.max(0, at - heldAt);
     heldAt = null;
     const free = freeMemory();
-    let held = 0;
-    for (let i = 1; i <= slots; i += 1) if (existsSync(slotDir(root, i, "build-slot"))) held += 1;
-    if (heldMs < limitMs && free < floorGb && held > 0 && held < slots) {
+    let others = 0;
+    for (let i = 1; i <= slots; i += 1)
+      if (i !== claimed && existsSync(slotDir(root, i, "build-slot"))) others += 1;
+    const waits = others > 0 ? others < slots : ahead > 0;
+    if (heldMs < limitMs && free < floorGb && waits) {
       heldAt = at;
       said = true;
       return `Cargo waits for memory beside another build: ${free.toFixed(1)} GB free, ${floorGb.toFixed(1)} GB needed. It starts anyway after ${Math.round(limitMs / 60_000)} minutes of waiting.`;
     }
-    if (said && held < slots) {
+    if (said && claimed) {
       said = false;
       const line = `Cargo continues after ${Math.round(heldMs / 1000)}s of waiting for memory: ${free.toFixed(1)} GB free.`;
       console.log(`  ${line}`);
@@ -1264,8 +1269,10 @@ export class TicketEvidenceError extends Error {}
  * acquisition with TicketEvidenceError.
  * While `hold()` returns a reason, the waiter says it once and waits without a
  * ticket, so it reserves no slot. Its wait limit starts again when the hold ends.
- * With `keepsPlace`, it instead keeps its ticket and the wait it had left.
- * `hold({ claimed: true })` is a last check once a slot is taken and before anything runs in it.
+ * With `keepsPlace`, it instead keeps its ticket and the wait it had left, and `hold({ ahead })` is asked
+ * after dead holders' slots are freed, with the number of older waiters.
+ * `hold({ claimed })` is a last check once slot number `claimed` is taken and before anything runs in it.
+ * If it returns a reason, the slot is given back.
  */
 async function acquireSlot({
   root,
@@ -1335,10 +1342,13 @@ async function acquireSlot({
   try {
     for (;;) {
       cancellation.signal.throwIfAborted();
-      const held = hold?.();
-      if (held && !holding) console.log(`  ${held}`);
-      holding = Boolean(held);
-      if (held && !keepsPlace) {
+      let held = keepsPlace ? null : hold?.();
+      const say = () => {
+        if (held && !holding) console.log(`  ${held}`);
+        holding = Boolean(held);
+      };
+      if (!keepsPlace) say();
+      if (held) {
         removeTicket();
         ticket = undefined;
         deadline = Date.now() + waitMs;
@@ -1396,6 +1406,7 @@ async function acquireSlot({
           ticket.remove();
           ticket = undefined;
         }
+        if (keepsPlace) held = hold({ ahead });
         if (slot !== undefined && !held) {
           // Tickets ahead keep the free slots they can claim. Atomic mkdir arbitrates
           // changing snapshots and old-code holders without blocking on a sweep.
@@ -1410,28 +1421,28 @@ async function acquireSlot({
           }
           if (created) {
             // A hold that began during this pass gets the slot back before anything runs in it, and so does a hold that throws.
-            let held;
+            const giveBack = () => rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
             try {
-              held = hold?.({ claimed: true });
+              held = hold?.({ claimed: i });
             } catch (error) {
-              rmSync(dir, { recursive: true, force: true });
+              giveBack();
               throw error;
             }
-            if (held) {
-              rmSync(dir, { recursive: true, force: true });
-              continue;
-            }
-            return claimSlot(
-              dir,
-              `${kind}-${i}`,
-              heartbeatMs,
-              cooperativeCancellation,
-              removeTicket,
-              root,
-              kind,
-              metadata,
-              identityDelayMs,
-            );
+            if (!held)
+              return claimSlot(
+                dir,
+                `${kind}-${i}`,
+                heartbeatMs,
+                cooperativeCancellation,
+                removeTicket,
+                root,
+                kind,
+                metadata,
+                identityDelayMs,
+              );
+            giveBack();
+            // The hold at the top of the loop drops the ticket and waits.
+            if (!keepsPlace) continue;
           }
         }
       } catch (error) {
@@ -1440,6 +1451,7 @@ async function acquireSlot({
         ahead = -1; // This snapshot cannot grant admission; retry after the sleep.
         slot = undefined;
       }
+      say();
       if (held) {
         const heldAt = Date.now();
         await sleep(Math.min(pollMs, 1000), undefined, { signal: cancellation.signal });

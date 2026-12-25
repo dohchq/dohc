@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import fs, {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
@@ -40,6 +50,28 @@ function host(t, { freeGb = 32, stepMs = 0, slots = 4 } = {}) {
     existsSync(join(root, "build-slot-queue"))
       ? readdirSync(join(root, "build-slot-queue")).filter((name) => name.endsWith(".json"))
       : [];
+  /** Slot `i` as a process that died an hour ago left it. */
+  state.leaveDead = (i) => {
+    const dir = join(root, `build-slot-${i}`);
+    const { pid } = spawnSync(process.execPath, ["--version"]);
+    mkdirSync(dir);
+    writeFileSync(join(dir, "owner.json"), JSON.stringify({ pid }));
+    const at = new Date(Date.now() - 60 * minute);
+    utimesSync(join(dir, "owner.json"), at, at);
+  };
+  /** Runs `act` each time a caller is about to take slot `i`, after every check it makes before that. */
+  state.beforeClaim = (i, act) => {
+    const make = fs.mkdirSync;
+    t.mock.method(fs, "mkdirSync", (path, ...rest) => {
+      if (path === join(root, `build-slot-${i}`)) act();
+      return make(path, ...rest);
+    });
+    syncBuiltinESMExports();
+    t.after(() => {
+      fs.mkdirSync.mock.restore();
+      syncBuiltinESMExports();
+    });
+  };
   state.until = async (condition) => {
     const deadline = performance.now() + 10_000;
     while (!condition()) {
@@ -102,6 +134,67 @@ test("builds held for memory start in the order they came", async (t) => {
   (await first).release();
   await second;
   assert.deepEqual(order, ["first", "second"]);
+});
+
+test("a build that frees a dead holder's slot still waits beside a live one", async (t) => {
+  const h = host(t, { slots: 2 });
+  await h.acquire();
+  h.leaveDead(2);
+  Object.assign(h, { freeGb: 1, looks: 0 });
+  let second;
+  const waiting = h.acquire().then((slot) => (second = slot));
+  await h.until(() => second || h.looks > 5);
+  assert.equal(second, undefined);
+  h.freeGb = 32;
+  assert.equal((await waiting).name, "build-slot-2");
+});
+
+test("a build beside only dead holders starts at once", async (t) => {
+  const h = host(t, { slots: 2, freeGb: 1 });
+  h.leaveDead(1);
+  h.leaveDead(2);
+  assert.equal((await h.acquire({ waitMs: 0 })).name, "build-slot-1");
+  assert.deepEqual(memoryLines(h.lines), []);
+});
+
+test("one of two builds that start together on an idle host goes first", async (t) => {
+  const h = host(t, { freeGb: 1 });
+  let second;
+  let waiting;
+  // The second build makes all its checks between the first one's checks and its claim.
+  h.beforeClaim(1, () => {
+    waiting ??= h.acquire().then((slot) => (second = slot));
+  });
+  const first = await h.acquire({ waitMs: 0 });
+  h.looks = 0;
+  await h.until(() => second || h.looks > 5);
+  assert.equal(second, undefined);
+  first.release();
+  await waiting;
+});
+
+test("a build gives its slot back when another took one at the same moment", async (t) => {
+  const h = host(t, { freeGb: 1 });
+  const other = join(h.root, "build-slot-2");
+  let claims = 0;
+  h.beforeClaim(1, () => {
+    claims += 1;
+    if (claims === 1) mkdirSync(other);
+  });
+  let slot;
+  const waiting = h.acquire({ waitMs: 0 }).then((taken) => (slot = taken));
+  await h.until(() => slot || h.looks > 8);
+  assert.equal(slot, undefined);
+  assert.equal(existsSync(join(h.root, "build-slot-1")), false);
+  // It sleeps and keeps its place in line, and does not claim again while the other holds a slot.
+  assert.equal(claims, 1);
+  assert.equal(h.tickets().length, 1);
+  // The other gave its slot back too, so this one, first in line, goes ahead.
+  rmSync(other, { recursive: true });
+  await waiting;
+  assert.equal(claims, 2);
+  assert.equal(slot.name, "build-slot-1");
+  assert.equal(memoryLines(h.lines).length, 2);
 });
 
 test("time held for memory does not use up the wait for a slot", async (t) => {
