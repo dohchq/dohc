@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { createAccount, type Account, type AccountState } from "./account";
@@ -577,5 +578,401 @@ describe("captureQueue durability, offline retry, 401 hold, and Sign-out wipe", 
     expect(capturePayloadBytes({ body: "Short note", kind: "note" })).toBeLessThan(
       CAPTURE_MAX_BODY_BYTES,
     );
+  });
+});
+
+describe("a capture's photo", () => {
+  const PHOTO_PATH = "/sync/ws-1/ops/captureInboxPhoto";
+  const jpeg = (seed: string, chars = 4_000) => `/9j/${seed.repeat(chars)}`;
+  const photos = (disk: ReturnType<typeof keptDisk>) =>
+    disk.sql("SELECT request_id FROM capture_photos ORDER BY request_id").map((r) => r.request_id);
+  const captures = (disk: ReturnType<typeof keptDisk>) =>
+    disk.sql("SELECT request_id, stage FROM captures ORDER BY sequence");
+
+  async function phone(disk: ReturnType<typeof keptDisk>, server: ReturnType<typeof testServer>) {
+    const queue = createCaptureQueue({ store: disk.launch(), retryMs: () => 60_000 });
+    queue.follow(await signedInAccount(server));
+    await waitFor(() => queue.state().status === "ready");
+    return queue;
+  }
+
+  it("is kept with its note through a crash, waits for a server that takes photos, and goes whole", async () => {
+    const disk = keptDisk();
+    const server = testServer();
+    server.on("POST", CAPTURE_PATH, () => okCapture());
+    server.on("POST", PHOTO_PATH, () => okCapture());
+    const first = await phone(disk, server);
+    first.workspaces(["ws-1"], []);
+    const photo = { workspaceId: "ws-1", body: "Stall", kind: "note", photo: jpeg("a") } as const;
+    await first.enqueue({ ...photo, requestId: "r-photo" });
+    expect(first.state().lastEvent).toMatchObject({ kind: "queued", forPhotos: true });
+    // Text for the same home isn't held up by it.
+    await first.enqueue({ workspaceId: "ws-1", body: "Words", kind: "note", requestId: "r-text" });
+    await waitFor(() => captures(disk).length === 1);
+    expect(server.calls.filter((call) => call.path === PHOTO_PATH)).toEqual([]);
+    disk.crash();
+
+    const second = await phone(disk, server);
+    expect(second.state().items).toMatchObject([{ requestId: "r-photo", stage: "queued" }]);
+    second.workspaces(["ws-1"], ["ws-1"]);
+    await waitFor(() => captures(disk).length === 0);
+    expect(server.calls.filter((call) => call.path === PHOTO_PATH).map((c) => c.body)).toEqual([
+      { body: "Stall", kind: "note", requestId: "r-photo", photo: { bytesBase64: jpeg("a") } },
+    ]);
+    expect(photos(disk)).toEqual([]);
+  });
+
+  it("is never sent as its words alone once the phone can't read what it kept", async () => {
+    const disk = keptDisk();
+    const server = testServer();
+    server.on("POST", PHOTO_PATH, () => okCapture());
+    const queue = await phone(disk, server);
+    for (const [id, damage] of [
+      ["r-gone", "DELETE FROM capture_photos WHERE request_id = 'r-gone'"],
+      ["r-other", "UPDATE capture_photos SET bytes = '/9j/other' WHERE request_id = 'r-other'"],
+    ] as const) {
+      await queue.enqueue({ workspaceId: "ws-1", kind: "note", photo: jpeg("b"), requestId: id });
+      disk.sql(damage);
+    }
+    queue.workspaces(["ws-1"], ["ws-1"]);
+    await waitFor(() => queue.state().items.every((item) => item.stage === "refused"));
+    expect(server.calls.filter((call) => call.method === "POST")).toEqual([]);
+  });
+
+  it("goes with the draft it replaces, a discard and Sign out, and another account's stays", async () => {
+    const disk = keptDisk();
+    const server = testServer();
+    const queue = await phone(disk, server);
+    const photo = { workspaceId: "ws-1", kind: "note", photo: jpeg("c") } as const;
+    disk.failCommits = { match: /stage = 'queued'/, lands: false };
+    await expect(queue.enqueue({ ...photo, requestId: "r-1" })).rejects.toThrow();
+    disk.failCommits = null;
+    expect(await queue.readPhoto("r-1")).toBe(jpeg("c"));
+    await queue.enqueue({ ...photo, photo: jpeg("d"), requestId: "r-2", replaces: ["r-1"] });
+    expect(photos(disk)).toEqual(["r-2"]);
+    expect(await queue.readPhoto("r-2")).toBe(jpeg("d"));
+    await queue.discard("r-2");
+    expect([photos(disk), captures(disk)]).toEqual([[], []]);
+
+    await queue.enqueue({ ...photo, requestId: "r-3" });
+    disk.sql(
+      "INSERT INTO capture_photos VALUES ('theirs', ?, 'u-2', 'ws-9', '/9j/x') RETURNING 1",
+      ORIGIN,
+    );
+    const outbox = createOutbox({ store: disk.launch() });
+    await outbox.signOut(async () => undefined, { origin: ORIGIN, userId: "u-1" });
+    expect(photos(disk)).toEqual(["theirs"]);
+  });
+
+  it.each(["$.photo.sha256", "$.photo"])("is refused with its note without %s", async (lost) => {
+    const disk = keptDisk();
+    const server = testServer();
+    server.on("POST", CAPTURE_PATH, () => okCapture());
+    const first = await phone(disk, server);
+    await first.enqueue({ workspaceId: "ws-1", body: "Stall", kind: "note", photo: jpeg("g") });
+    disk.crash();
+    disk.sql("UPDATE captures SET payload = json_remove(payload, ?)", lost);
+    const second = await phone(disk, server);
+    second.workspaces(["ws-1"], ["ws-1"]);
+    await waitFor(() => second.state().items[0]?.stage === "refused");
+    expect(server.calls.filter((call) => call.method === "POST")).toEqual([]);
+  });
+
+  it("is saved once its server has it, however its rows go", async () => {
+    const disk = keptDisk();
+    const server = testServer();
+    server.on("POST", PHOTO_PATH, () => okCapture());
+    const queue = createCaptureQueue({ store: disk.launch(), retryMs: () => 1 });
+    queue.follow(await signedInAccount(server));
+    queue.workspaces(["ws-1"], ["ws-1"]);
+    disk.failCommits = { match: /DELETE FROM captures/, lands: true };
+    await queue.enqueue({ workspaceId: "ws-1", kind: "note", photo: jpeg("h") });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    disk.failCommits = null;
+    await waitFor(() => queue.state().items.length === 0);
+    expect(queue.state().lastEvent).toMatchObject({ kind: "saved", title: "Photo" });
+    expect(server.calls.filter((call) => call.path === PHOTO_PATH)).toHaveLength(1);
+  });
+
+  it("is only cleaned up after a session that ended between its save and its rows' delete", async () => {
+    const disk = keptDisk();
+    const server = testServer();
+    server.on("POST", PHOTO_PATH, () => okCapture());
+    const queue = createCaptureQueue({ store: disk.launch(), retryMs: () => 5 });
+    const signedIn = (await signedInAccount(server)).state();
+    const account = stubAccount(signedIn);
+    queue.follow(account);
+    await waitFor(() => queue.state().status === "ready");
+    queue.workspaces(["ws-1"], ["ws-1"]);
+    // The first delete lands and reports a failure, and none after it gets through before the session ends.
+    disk.failCommits = { match: /DELETE FROM captures/, lands: true };
+    await queue.enqueue({ workspaceId: "ws-1", kind: "note", photo: jpeg("m") });
+    await waitFor(() => captures(disk).length === 0);
+    disk.failWrites = /DELETE FROM captures/;
+    account.set({
+      status: "signed-out",
+      origin: ORIGIN,
+      ended: true,
+      forgetFailed: false,
+      pendingSignOut: null,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    disk.failWrites = null;
+    disk.failCommits = null;
+    account.set((await signedInAccount(server)).state());
+    await waitFor(() => queue.state().items.length === 0);
+    expect(queue.state().lastEvent).toMatchObject({ kind: "saved" });
+    expect(server.calls.filter((call) => call.path === PHOTO_PATH)).toHaveLength(1);
+  });
+
+  it("never goes once it is being discarded, even when its home starts taking photos", async () => {
+    const disk = keptDisk();
+    const server = testServer();
+    server.on("POST", PHOTO_PATH, () => okCapture());
+    let finish = () => {};
+    const busy = new Promise<void>((resolve) => (finish = resolve));
+    const queue = createCaptureQueue({
+      store: disk.launch(),
+      digest: async (text) => {
+        if (text === jpeg("o")) await busy;
+        return createHash("sha256").update(text).digest("hex");
+      },
+    });
+    queue.follow(await signedInAccount(server));
+    await waitFor(() => queue.state().status === "ready");
+    queue.workspaces(["ws-1"], []);
+    const photo = { workspaceId: "ws-1", kind: "note" } as const;
+    await queue.enqueue({ ...photo, photo: jpeg("n"), requestId: "r-1" });
+    // Its rows' delete waits behind another photo being kept.
+    const other = queue.enqueue({ ...photo, workspaceId: "ws-2", photo: jpeg("o") });
+    const discarded = queue.discard("r-1");
+    queue.workspaces(["ws-1"], ["ws-1"]);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    finish();
+    await Promise.all([other, discarded]);
+    expect(queue.state().items.map((item) => item.workspaceId)).toEqual(["ws-2"]);
+    expect(server.calls.filter((call) => call.method === "POST")).toEqual([]);
+  });
+
+  it("stays unsent when its discard fails, however often it was pressed, until one goes through", async () => {
+    const disk = keptDisk();
+    const server = testServer();
+    server.on("POST", PHOTO_PATH, () => okCapture());
+    const queue = await phone(disk, server);
+    queue.workspaces(["ws-1"], []);
+    const photo = { workspaceId: "ws-1", kind: "note", photo: jpeg("p") } as const;
+    await queue.enqueue({ ...photo, requestId: "r-1" });
+    disk.failWrites = /DELETE FROM captures/;
+    const presses = [queue.discard("r-1"), queue.discard("r-1")];
+    queue.workspaces(["ws-1"], ["ws-1"]);
+    for (const press of presses) await expect(press).rejects.toThrow();
+    queue.wake();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(queue.state().items).toMatchObject([{ requestId: "r-1", stage: "withheld" }]);
+    // Nor after a relaunch, which knows only what reached the disk.
+    disk.crash();
+    disk.failWrites = null;
+    const next = await phone(disk, server);
+    next.workspaces(["ws-1"], ["ws-1"]);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(next.state().items).toMatchObject([
+      {
+        requestId: "r-1",
+        stage: "withheld",
+        reason: expect.stringContaining("won't send it again"),
+      },
+    ]);
+    await next.discard("r-1");
+    expect([next.state().items, photos(disk)]).toEqual([[], []]);
+    expect(server.calls.filter((call) => call.method === "POST")).toEqual([]);
+  });
+
+  it("never says it won't be sent while the disk would still send it, however often its discard fails", async () => {
+    const disk = keptDisk();
+    const server = testServer();
+    server.on("POST", PHOTO_PATH, () => okCapture());
+    const queue = await phone(disk, server);
+    queue.workspaces(["ws-1"], []);
+    const photo = { workspaceId: "ws-1", kind: "note", photo: jpeg("p") } as const;
+    await queue.enqueue({ ...photo, requestId: "r-1" });
+    disk.failWrites = /captures/;
+    for (let press = 0; press < 2; press += 1) {
+      await expect(queue.discard("r-1")).rejects.toThrow();
+      expect(captures(disk)).toEqual([{ request_id: "r-1", stage: "queued" }]);
+      expect(queue.state().items[0]?.reason).toContain("may be sent later");
+    }
+    // Once the disk takes the first write, a relaunch doesn't send it either.
+    disk.failWrites = /DELETE FROM captures/;
+    await expect(queue.discard("r-1")).rejects.toThrow();
+    expect(queue.state().items[0]?.reason).toContain("won't send it again");
+    expect(captures(disk)).toEqual([{ request_id: "r-1", stage: "withheld" }]);
+  });
+
+  it("doesn't go after a relaunch when its discard fails and an uncertain Add had left it queued", async () => {
+    const disk = keptDisk();
+    const server = testServer();
+    server.on("POST", PHOTO_PATH, () => okCapture());
+    const queue = await phone(disk, server);
+    queue.workspaces(["ws-1"], []);
+    disk.failCommits = { match: /UPDATE captures SET stage = 'queued'/, lands: true };
+    disk.failReads = /SELECT stage FROM captures/;
+    const photo = { workspaceId: "ws-1", kind: "note", photo: jpeg("p") } as const;
+    await expect(queue.enqueue({ ...photo, requestId: "r-1" })).rejects.toThrow();
+    expect(queue.state().items).toMatchObject([{ requestId: "r-1", stage: "withheld" }]);
+    expect(captures(disk)).toEqual([{ request_id: "r-1", stage: "queued" }]);
+    disk.failCommits = null;
+    disk.failReads = null;
+    disk.failWrites = /DELETE FROM captures/;
+    await expect(queue.discard("r-1")).rejects.toThrow();
+    expect(queue.state().items[0]?.reason).toContain("won't send it again");
+    disk.crash();
+    disk.failWrites = null;
+    const next = await phone(disk, server);
+    next.workspaces(["ws-1"], ["ws-1"]);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(next.state().items).toMatchObject([{ requestId: "r-1", stage: "withheld" }]);
+    expect(server.calls.filter((call) => call.method === "POST")).toEqual([]);
+  });
+
+  it.each(["lands", "fails"])(
+    "keeps an edit added while its discard is under way, when that %s",
+    async (outcome) => {
+      const disk = keptDisk();
+      const server = testServer();
+      const queue = await phone(disk, server);
+      queue.workspaces(["ws-1"], []);
+      const photo = {
+        workspaceId: "ws-1",
+        kind: "note",
+        photo: jpeg("p"),
+        requestId: "r-1",
+      } as const;
+      disk.failWrites = /UPDATE captures SET stage = 'queued'/;
+      await expect(queue.enqueue(photo)).rejects.toThrow();
+      disk.failWrites = outcome === "fails" ? /DELETE FROM captures / : null;
+      const release = disk.holdCommits();
+      const discarded = queue.discard("r-1").catch(() => undefined);
+      await waitFor(() => disk.waiting() === 1);
+      const added = queue.enqueue({ ...photo, body: "Edited" });
+      release();
+      await Promise.all([discarded, added]);
+      expect(captures(disk)).toEqual([{ request_id: "r-1", stage: "queued" }]);
+      expect(photos(disk)).toEqual(["r-1"]);
+      expect(queue.state().items).toMatchObject([
+        { requestId: "r-1", stage: "queued", body: "Edited", reason: null },
+      ]);
+    },
+  );
+
+  it("says it may be in Incoming when it was being sent as its discard failed", async () => {
+    const disk = keptDisk();
+    const server = testServer();
+    // The server has it, and its answer never comes.
+    server.on("POST", PHOTO_PATH, () => new Promise<never>(() => undefined));
+    const queue = await phone(disk, server);
+    queue.workspaces(["ws-1"], ["ws-1"]);
+    await queue.enqueue({ workspaceId: "ws-1", kind: "note", photo: jpeg("p"), requestId: "r-1" });
+    const sent = () => server.calls.filter((call) => call.path === PHOTO_PATH).length;
+    await waitFor(() => sent() === 1);
+    disk.failWrites = /DELETE FROM captures/;
+    await expect(queue.discard("r-1")).rejects.toThrow();
+    expect(queue.state().items).toMatchObject([
+      { stage: "withheld", reason: expect.stringContaining("may already be in Incoming") },
+    ]);
+    queue.wake();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(sent()).toBe(1);
+  });
+
+  it("rests after a failed try, so another home's goes, and stops where photos are no longer taken", async () => {
+    const disk = keptDisk();
+    const server = testServer();
+    server.on("POST", PHOTO_PATH, () => ({
+      status: 503,
+      body: { ok: false, code: "server_busy" },
+    }));
+    server.on("POST", "/sync/ws-2/ops/captureInboxPhoto", () => okCapture());
+    const queue = await phone(disk, server);
+    queue.workspaces(["ws-1", "ws-2"], ["ws-1", "ws-2"]);
+    await queue.enqueue({ workspaceId: "ws-1", kind: "note", photo: jpeg("i"), requestId: "r-1" });
+    await queue.enqueue({ workspaceId: "ws-2", kind: "note", photo: jpeg("j"), requestId: "r-2" });
+    await waitFor(() => captures(disk).length === 1);
+    expect(captures(disk)).toEqual([{ request_id: "r-1", stage: "queued" }]);
+    const sent = () => server.calls.filter((call) => call.path === PHOTO_PATH).length;
+    expect(sent()).toBe(1);
+    queue.workspaces(["ws-1", "ws-2"], ["ws-2"]);
+    queue.wake();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(sent()).toBe(1);
+    queue.workspaces(["ws-1", "ws-2"], ["ws-1", "ws-2"]);
+    await waitFor(() => sent() === 2);
+  });
+
+  it("is still read after a replacement that never landed, and only by its own account", async () => {
+    const disk = keptDisk();
+    const server = testServer();
+    const queue = createCaptureQueue({ store: disk.launch(), retryMs: () => 60_000 });
+    const account = stubAccount((await signedInAccount(server)).state());
+    queue.follow(account);
+    await waitFor(() => queue.state().status === "ready");
+    const photo = { workspaceId: "ws-1", kind: "note", photo: jpeg("k") } as const;
+    disk.failCommits = { match: /stage = 'queued'/, lands: false };
+    await expect(queue.enqueue({ ...photo, requestId: "r-1" })).rejects.toThrow();
+    disk.failCommits = { match: /INSERT INTO capture_photos/, lands: false };
+    const again = { ...photo, requestId: "r-2", replaces: ["r-1"] };
+    await expect(queue.enqueue(again)).rejects.toThrow();
+    disk.failCommits = null;
+    expect(queue.state().items.map((item) => item.requestId)).toEqual(["r-2"]);
+    expect(await queue.readPhoto("r-2")).toBe(jpeg("k"));
+    disk.failReads = /capture_photos/;
+    await expect(queue.readPhoto("r-2")).rejects.toThrow();
+    disk.failReads = null;
+    account.set((await signedInAccount(server, { userId: "u-2" })).state());
+    expect(await queue.readPhoto("r-2")).toBeNull();
+  });
+
+  it("goes one at a time, and past one whose home can't take it", async () => {
+    const disk = keptDisk();
+    const server = testServer();
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    server.on("POST", PHOTO_PATH, async () => {
+      await held;
+      return okCapture();
+    });
+    server.on("POST", "/sync/ws-2/ops/captureInboxPhoto", () => okCapture());
+    const queue = await phone(disk, server);
+    for (const [workspaceId, requestId] of [
+      ["ws-old", "r-old"],
+      ["ws-1", "r-1"],
+      ["ws-2", "r-2"],
+    ] as const)
+      await queue.enqueue({ workspaceId, requestId, kind: "note", photo: jpeg("e") });
+    queue.workspaces(["ws-old", "ws-1", "ws-2"], ["ws-1", "ws-2"]);
+    const sent = () => server.calls.filter((call) => call.method === "POST").map((c) => c.path);
+    await waitFor(() => sent().length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(sent()).toEqual([PHOTO_PATH]);
+    answer();
+    await waitFor(() => captures(disk).length === 1);
+    expect(sent()).toEqual([PHOTO_PATH, "/sync/ws-2/ops/captureInboxPhoto"]);
+    expect(captures(disk)).toEqual([{ request_id: "r-old", stage: "queued" }]);
+  });
+
+  it("keeps nothing that isn't a JPEG within Incoming's limit", async () => {
+    const disk = keptDisk();
+    const queue = await phone(disk, testServer());
+    const most = 5 * 1024 * 1024;
+    const over = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(most - 3)]);
+    for (const photo of [
+      "iVBORw0KGgo",
+      over.toString("base64"),
+      jpeg("f", 4 * Math.ceil((5 * 1024 * 1024) / 3)),
+    ])
+      await expect(queue.enqueue({ workspaceId: "ws-1", kind: "note", photo })).rejects.toThrow();
+    expect([photos(disk), captures(disk)]).toEqual([[], []]);
+    const whole = over.subarray(0, most).toString("base64");
+    await queue.enqueue({ workspaceId: "ws-1", kind: "note", photo: whole, requestId: "r-most" });
+    expect(photos(disk)).toEqual(["r-most"]);
   });
 });

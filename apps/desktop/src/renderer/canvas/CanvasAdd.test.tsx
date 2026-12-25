@@ -11,6 +11,7 @@ import { newCanvas } from "./canvasStore";
 import { importCanvasFiles } from "./canvasImport";
 import { sourceName } from "./canvasReport";
 import type { CanvasContext, Point, Source } from "./types";
+import { recordShakes } from "../shakes.testSupport";
 
 const api = vi.hoisted(() => ({
   workspaceSearch: vi.fn(async () => ({ results: [] as unknown[], complete: true })),
@@ -125,6 +126,7 @@ api.searchWorkspace.mockImplementation(async ({ searchId }) => {
   api.onSearchResults.mock.calls.at(-1)![0]({ searchId, done: true, limitHit: false, entries: [] });
   return { status: "accepted" };
 });
+const findsNothing = api.searchWorkspace.getMockImplementation()!;
 
 const folder = "canvas-f0d85ec8-19ab-4aea-848a-e059e96b6a80";
 function context() {
@@ -146,6 +148,7 @@ function context() {
     revision: 1,
     open,
     report,
+    refuseAdd: vi.fn(),
     refresh: vi.fn(),
     notice: vi.fn(),
     openSettings: vi.fn(),
@@ -177,6 +180,7 @@ it("leaves out a pasted picture too large to sync, and says how to add it", asyn
   const image = new File([], "virtual", { type: "image/png" });
   Object.defineProperty(image, "size", { value: 10 * 1024 * 1024 + 1 });
   await importCanvasFiles(ctx, [image]);
+  expect(ctx.refuseAdd).toHaveBeenCalledOnce();
   expect(api.writeWorkspaceAsset).not.toHaveBeenCalled();
   expect(ctx.open).not.toHaveBeenCalled();
   expect(ctx.report).toHaveBeenCalledWith(
@@ -198,6 +202,7 @@ function picker() {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  api.searchWorkspace.mockImplementation(findsNothing);
   api.dataset.mockImplementation(listed);
 });
 
@@ -1146,6 +1151,117 @@ it("uses only the current Find excerpt for a listed file outside deleted canvase
   expect(ctx.open).not.toHaveBeenCalled();
 });
 
+// Search over the given files, whose text search answers only when a test says so.
+function slowTextSearch(paths: string[]) {
+  api.searchWorkspace.mockResolvedValue({ status: "accepted" });
+  const files = paths.map((path) => ({ kind: "file" as const, path }));
+  const search = (workspaceId = "home") => (
+    <WorkspaceSessionProvider workspaceId={workspaceId}>
+      <CanvasAdd
+        ctx={{ ...context(), workspaceId, files }}
+        search
+        close={vi.fn()}
+        preview={(path, at) => <p>{`Viewing ${path} at ${at?.line}`}</p>}
+      />
+    </WorkspaceSessionProvider>
+  );
+  const shown = render(search());
+  const type = (value: string) =>
+    fireEvent.change(screen.getByRole("textbox"), { target: { value } });
+  const enter = () => fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+  const answer = async (times: number, lines: Record<string, [string, number]>) => {
+    await waitFor(() => expect(api.searchWorkspace).toHaveBeenCalledTimes(times));
+    const { searchId } = api.searchWorkspace.mock.calls.at(-1)![0];
+    const entries = Object.entries(lines).map(([path, [preview, line]]) => ({
+      path,
+      preview,
+      line,
+      column: 1,
+      matchStart: 0,
+      matchEnd: 1,
+    }));
+    await act(async () =>
+      api.onSearchResults.mock.calls.at(-1)![0]({
+        searchId,
+        done: true,
+        limitHit: false,
+        entries,
+      }),
+    );
+  };
+  return { search, shown, type, enter, answer };
+}
+
+it("keeps text matches that still hold the longer words, but not for Enter", async () => {
+  const { type, enter, answer, shown, search } = slowTextSearch(["intro.md", "a.md", "b.md"]);
+  type("int");
+  await answer(1, { "a.md": ["Paint the Intro sign", 3], "b.md": ["Print more labels", 1] });
+  expect(screen.getByText("Print more labels")).toBeTruthy();
+  // What the last search found answers for the longer word, below the names.
+  type("intro");
+  expect(screen.queryByText("Print more labels")).toBeNull();
+  expect(
+    [...document.querySelectorAll(".cv-add-entry")].map((row) => row.getAttribute("title")),
+  ).toEqual(["intro.md", "a.md"]);
+  // A record or conversation could still come first.
+  type("intro s");
+  enter();
+  expect(screen.queryByText(/^Viewing/)).toBeNull();
+  expect(screen.getByText("Paint the Intro sign")).toBeTruthy();
+  // Another home may hold a file at the same path.
+  shown.rerender(search("other"));
+  expect(screen.queryByText("Paint the Intro sign")).toBeNull();
+  shown.unmount();
+
+  // Emptying the box or a search that fails or finds nothing also ends them for good.
+  const last = slowTextSearch(["a.md"]);
+  const find = async (times: number) => {
+    last.type("intro");
+    await last.answer(times, { "a.md": ["Paint the Intro sign", 3] });
+    expect(screen.getByText("Paint the Intro sign")).toBeTruthy();
+  };
+  const gone = () => {
+    last.type("intro si");
+    expect(screen.queryByText("Paint the Intro sign")).toBeNull();
+  };
+  await find(2);
+  last.type("");
+  gone();
+  await find(3);
+  api.searchWorkspace.mockRejectedValueOnce(new Error("offline"));
+  last.type("intro s");
+  expect(screen.getByText("Paint the Intro sign")).toBeTruthy();
+  await screen.findByRole("button", { name: "Try again" });
+  gone();
+  await find(5);
+  last.type("intro s");
+  await last.answer(6, {});
+  gone();
+  // So does a failed refresh of the same words, even while it is tried again.
+  await find(7);
+  api.searchWorkspace.mockRejectedValueOnce(new Error("offline"));
+  api.onWorkspaceActivity.mock.calls.at(-1)![0]({ workspaceId: "home", paths: ["a.md"] });
+  fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+  gone();
+  // A click opens the one on screen, at its own line.
+  await find(10);
+  last.type("intro s");
+  fireEvent.click(screen.getByText("Paint the Intro sign"));
+  expect(screen.getByText("Viewing a.md at 3")).toBeTruthy();
+});
+
+it("opens a path match with Enter while a kept text match is above it", async () => {
+  const { type, enter, answer } = slowTextSearch(["a.md", "orders/app.publish.json"]);
+  await screen.findByText("Place order");
+  type("orders/app");
+  await answer(1, { "a.md": ["See orders/app.publish.json", 1] });
+  type("orders/app.p");
+  fireEvent.click(screen.getByRole("button", { name: /Show source files/ }));
+  expect(document.querySelector(".cv-add-entry")?.textContent).toContain("See orders/app");
+  enter();
+  expect(screen.getByText(/^Viewing orders\/app.publish.json/)).toBeTruthy();
+});
+
 it("searches across folders, previews files and jumps to a canvas from the same sheet", async () => {
   const ctx = context();
   ctx.canvasTitles = new Map([
@@ -1330,6 +1446,26 @@ it("keeps successful copies and explains each failure in a mixed drop", async ()
   expect(ctx.refresh).toHaveBeenCalledOnce();
 });
 
+it("shakes for a file dohc left out, and not for a large one the person did", async () => {
+  const ctx = context();
+  const declined = { path: "a.mov", reason: "large-declined" } as const;
+  api.importWorkspaceFiles.mockResolvedValueOnce({
+    imported: [],
+    skipped: 1,
+    skippedSources: [declined],
+  });
+  await importCanvasFiles(ctx);
+  expect(ctx.report).toHaveBeenCalledOnce();
+  expect(ctx.refuseAdd).not.toHaveBeenCalled();
+  api.importWorkspaceFiles.mockResolvedValueOnce({
+    imported: [],
+    skipped: 2,
+    skippedSources: [declined, { path: "c", reason: "link" }],
+  });
+  await importCanvasFiles(ctx);
+  expect(ctx.refuseAdd).toHaveBeenCalledOnce();
+});
+
 it("does nothing when the native picker is cancelled", async () => {
   const ctx = context();
   api.importWorkspaceFiles.mockResolvedValueOnce({ imported: [], skipped: 0 });
@@ -1489,7 +1625,9 @@ it("opens a web page on this canvas from the Browser section, refusing what it c
   expect(address.getAttribute("placeholder")).toBe("example.com");
   expect(screen.getByRole("button", { name: "Open" })).toHaveProperty("disabled", true);
   fireEvent.change(address, { target: { value: "file:///C:/secret.txt" } });
+  const shaken = recordShakes();
   fireEvent.click(screen.getByRole("button", { name: "Open" }));
+  expect(shaken).toEqual([address]);
   expect(screen.getByRole("alert").textContent).toBe(
     "Use an address that starts with http:// or https://.",
   );

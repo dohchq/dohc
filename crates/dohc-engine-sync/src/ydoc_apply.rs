@@ -4781,7 +4781,7 @@ pub(crate) fn ydoc_lineage_blocks_absent_delete_in_tx(
     Ok(!retained_scene)
 }
 
-enum YdocLineageCompleteness {
+pub(crate) enum YdocLineageCompleteness {
     Complete(Option<(dohc_engine_collab::Marker, dohc_engine_collab::Ydoc)>),
     DeferredUpdates,
     PendingDependencies,
@@ -4810,7 +4810,7 @@ pub fn workspace_has_ydoc_state_in_tx(
     .map_err(SyncError::corrupt)
 }
 
-fn ydoc_lineage_completeness_in_tx(
+pub(crate) fn ydoc_lineage_completeness_in_tx(
     tx: &rusqlite::Transaction<'_>,
     key: &DocKey,
 ) -> Result<YdocLineageCompleteness, SyncError> {
@@ -5483,6 +5483,33 @@ pub(crate) fn apply_imported_text_head_in_tx(
     }
 }
 
+/// Archive the note's claimed lineage, so a late update to it becomes a
+/// recovery copy.
+pub(crate) fn archive_lineage_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    key: &DocKey,
+    now_ms: i64,
+) -> Result<(), SyncError> {
+    let complete = ensure_ydoc_lineage_complete_in_tx(tx, key)?;
+    let Some((marker, doc)) = complete.state.as_ref() else {
+        return Ok(());
+    };
+    let projection = project_ydoc_with_store(tx, key, doc, marker.content_kind)?;
+    let claim_id = marker
+        .lineage_claim_id
+        .as_deref()
+        .ok_or_else(|| local_corruption("exact Y.Doc lineage has no claim id"))?;
+    dohc_engine_collab::archive_active_lineage_in_tx(
+        tx,
+        key,
+        claim_id,
+        &hex_sha256(&doc.encode_state_vector()),
+        Some(&hex_sha256(projection.content.as_bytes())),
+        now_ms,
+    )
+    .map_err(map_collab_hard_error)
+}
+
 /// Whether no owner or live device binding names the object. An archive
 /// would leave a binding naming a lineage that is gone.
 fn lineage_unbound_in_tx(tx: &rusqlite::Transaction<'_>, key: &DocKey) -> Result<bool, SyncError> {
@@ -5984,6 +6011,7 @@ fn open_base_conflict_in_tx(
             anchor: crate::moment_apply::CoalesceAnchor::SameObject {
                 diverging_object_id: &key.object_id,
                 incoming_branch_base: None,
+                saved_by: None,
             },
             conflict_id: &conflict_id,
             path: &snapshot.path,

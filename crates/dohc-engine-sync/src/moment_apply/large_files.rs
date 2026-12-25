@@ -360,6 +360,19 @@ pub(crate) fn holder_of(
     .map_err(SyncError::corrupt)
 }
 
+/// Whether the question `c` has a large file on a side. Text is never large, also
+/// where another version has the file large.
+macro_rules! is_about_a_large_file_sql {
+    () => {
+        "EXISTS(SELECT 1 FROM large_files l WHERE l.workspace_id=c.workspace_id \
+           AND l.object_id IN ( \
+             CASE c.current_content_kind WHEN 'binary' THEN c.current_object_id END, \
+             CASE c.incoming_content_kind WHEN 'binary' THEN c.incoming_object_id END, \
+             CASE WHEN 'text' NOT IN (COALESCE(c.current_content_kind,''), \
+               COALESCE(c.incoming_content_kind,'')) THEN c.base_object_id END))"
+    };
+}
+
 /// Show `side` in an open question, and return the question's id.
 ///
 /// Once a question with a large file on a side shows another file, or the same
@@ -379,16 +392,16 @@ pub(crate) fn show_side_in_tx(
         if !has_tables {
             return Ok(None);
         }
-        tx.prepare_cached(
+        tx.prepare_cached(concat!(
             "SELECT json_array( \
                CASE current_exists WHEN 1 THEN json_array(current_object_id,current_path, \
                  current_blob_sha256,current_binary_sha256) END, \
                CASE incoming_exists WHEN 1 THEN json_array(incoming_object_id,incoming_path, \
                  incoming_blob_sha256,incoming_binary_sha256) END), \
-               EXISTS(SELECT 1 FROM large_files l WHERE l.workspace_id=c.workspace_id \
-                 AND l.object_id IN (c.current_object_id,c.incoming_object_id,c.base_object_id)) \
-             FROM conflicts c WHERE workspace_id=?1 AND conflict_id=?2",
-        )
+               ",
+            is_about_a_large_file_sql!(),
+            " FROM conflicts c WHERE workspace_id=?1 AND conflict_id=?2"
+        ))
         .and_then(|mut select| {
             select
                 .query_row([workspace_id, conflict_id], |row| {
@@ -478,20 +491,21 @@ pub(crate) fn show_file_here_in_tx(
         Option<String>,
     );
     let shown: Vec<Shown> = tx
-        .prepare_cached(
+        .prepare_cached(concat!(
             "WITH asked AS (SELECT *, \
                CASE incoming_exists WHEN 1 THEN incoming_path ELSE current_path END AS name \
                FROM conflicts c WHERE workspace_id=?1 AND target_version_id=?2 \
                  AND status='open' AND metadata_origin='sync' \
-                 AND EXISTS(SELECT 1 FROM large_files l WHERE l.workspace_id=c.workspace_id \
-                   AND l.object_id IN (c.current_object_id,c.incoming_object_id,c.base_object_id))) \
+                 AND ",
+            is_about_a_large_file_sql!(),
+            ") \
              SELECT conflict_id, \
                COALESCE(?3 IN (current_object_id,incoming_object_id,base_object_id),0),name, \
                CASE current_exists WHEN 1 THEN current_object_id END, \
                CASE incoming_exists WHEN 1 THEN incoming_object_id END, \
                CASE current_exists WHEN 1 THEN current_latest_moment_id END \
-             FROM asked",
-        )
+             FROM asked"
+        ))
         .and_then(|mut select| {
             select
                 .query_map([workspace_id, version_id, object_id], |row| {
@@ -556,10 +570,13 @@ pub(crate) fn show_file_here_in_tx(
             params![workspace_id, conflict_id, side.path],
         )
         .map_err(SyncError::persist)?;
-        // With the same file on both sides there is nothing left to ask.
+        // With the same file on both sides there is nothing left to ask. Once it
+        // is gone on both, the deletion is what was kept.
         tx.execute(
-            "UPDATE conflicts SET status='resolved',chosen_from='current', \
-               resolution='kept-current' \
+            "UPDATE conflicts SET status='resolved', \
+               chosen_from=CASE current_exists WHEN 1 THEN 'current' ELSE 'incoming' END, \
+               resolution=CASE current_exists WHEN 1 THEN 'kept-current' \
+                 ELSE 'applied-incoming' END \
              WHERE workspace_id=?1 AND conflict_id=?2 AND current_exists=incoming_exists \
                AND (current_exists=0 OR current_object_id=incoming_object_id \
                  AND current_path=incoming_path \
@@ -621,40 +638,6 @@ pub(crate) fn bring_a_large_file(
         }
     }
     Ok(false)
-}
-
-/// Close each question about a name between a file here, or one that is gone by
-/// now, and the one that `payload` deletes, which never got that name here.
-/// While an ordinary file still has the name, a question with another ordinary
-/// one stays.
-pub(super) fn close_lost_claims_in_tx(
-    tx: &Transaction<'_>,
-    workspace_id: &str,
-    payload: &MomentAppendPayload,
-) -> Result<(), SyncError> {
-    if !dohc_engine_storage::has_large_file_tables(tx)? {
-        return Ok(());
-    }
-    tx.execute(
-        "UPDATE conflicts SET status='resolved',updated_at_ms=?6, \
-           chosen_from='current',resolution='kept-current' \
-         WHERE workspace_id=?1 AND target_version_id=?2 AND status='open' \
-           AND metadata_origin='sync' AND incoming_exists=1 AND incoming_object_id=?3 \
-           AND incoming_latest_moment_id IN (?4,?5) \
-           AND (current_exists=0 OR current_object_id<>?3 \
-             AND EXISTS(SELECT 1 FROM large_files l WHERE l.workspace_id=?1 \
-               AND l.object_id IN (incoming_object_id,current_object_id)))",
-        params![
-            workspace_id,
-            payload.version_id,
-            payload.object_id,
-            payload.before_latest_moment_id,
-            payload.answers_moment_id,
-            payload.recorded_at_ms,
-        ],
-    )
-    .map(drop)
-    .map_err(SyncError::persist)
 }
 
 /// The incoming side of an open question that `payload` goes on from or

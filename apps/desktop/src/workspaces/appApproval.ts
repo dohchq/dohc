@@ -42,12 +42,13 @@ export const asksFor = (parts: readonly string[]) => {
 
 /**
  * Refuses an approval that would give an app more than Main's active approval does, unless a person gave it in
- * dohc's window or a Room opens a new app on the lists it made.
+ * dohc's window or a Room opens a new app on the lists it made. `reach` says how a person gets to App access.
  */
 export function assertMayApprove(
   candidate: AppPublicationCandidate,
   by: AppApprover,
   approval: AppApproval,
+  reach = "open the app",
 ): void {
   if (by.window) return;
   if (by.roomLists) {
@@ -65,7 +66,7 @@ export function assertMayApprove(
   }
   if (!approval.active && approval.revision > 0)
     throw new Error(
-      "This app's approval was removed. Only a person can approve it again, in dohc: open the app and choose App access.",
+      `This app's approval was removed. Only a person can approve it again, in dohc: ${reach} and choose App access.`,
     );
   const added = addedAppAccess(
     approval.active ?? { capabilities: [] },
@@ -77,11 +78,38 @@ export function assertMayApprove(
     candidate.versionId !== "main"
       ? "Merge this version into Main first. A person can then approve it in dohc."
       : by.restoring
-        ? "A person must restore it in dohc: open the app, choose App access, then choose Review beside that version under Earlier versions."
-        : "It is waiting for a person to approve it in dohc: open the app and choose App access.";
+        ? `A person must restore it in dohc: ${reach}, choose App access, then choose Review beside that version under Earlier versions.`
+        : `It is waiting for a person to approve it in dohc: ${reach} and choose App access.`;
   throw new Error(
     `This app asks to ${asksFor(added)}, which ${approval.active ? "its approval doesn't allow" : "no one has approved yet"}. ${next}`,
   );
+}
+
+/**
+ * Why an agent can't share this build of an app, or null. Outside dohc's window, people get what the version they
+ * have now may use, and nothing more. `ended` says that they had one and it was stopped. `rules` are the lists
+ * whose rules changed.
+ */
+export function sharedAccessRefusal(
+  audience: "link" | "canvas",
+  next: AppPublicationCandidate,
+  live: AppPublicationCandidate | null,
+  ended: boolean,
+  rules?: KeptRules,
+): string | null {
+  const share =
+    audience === "canvas"
+      ? "Only a person can include it, in dohc: open the canvas, choose Share, then Manage apps in that person’s menu."
+      : "Only a person can publish it, in dohc: open the app’s widget menu and choose Publish app.";
+  if (ended) return `This app was unpublished from this link. ${share}`;
+  const added = addedAppAccess(
+    live ?? { capabilities: [] },
+    next,
+    (held, cap) => rules?.kept.has(keptRule(held, cap)) === true,
+  );
+  if (!added.length) return null;
+  if (rules?.unread.length) return `${unreadRules(rules.unread)} Try again. ${share}`;
+  return `This app asks to ${asksFor(added)}, ${live ? "which the version people have now can't" : "and no one has shared that yet"}. ${share}`;
 }
 
 /** What another build of an app adds to the access it holds and drops from it, for the person who decides. */
@@ -253,4 +281,28 @@ export async function readApprovedLists(
     }),
   );
   return { shown, changed, stopped, unchecked: unread && !stopped };
+}
+
+/**
+ * The same answer for a Personal app. Its person sees which revision a list is at, never its rules, so after any
+ * change dohc can't tell whether the approved version still runs.
+ */
+export async function readGrantedLists(
+  held: AppPublicationCandidate,
+  now: (cap: AppDatasetCapability) => Promise<AppDatasetCapability>,
+): ReturnType<typeof readApprovedLists> {
+  const moved = await Promise.all(
+    datasetsOf(held).map((cap) =>
+      now(cap).then(
+        ({ revisionSha256 }) => revisionSha256 !== cap.revisionSha256,
+        () => null,
+      ),
+    ),
+  );
+  return {
+    shown: new Map(),
+    changed: moved.includes(true),
+    stopped: false,
+    unchecked: moved.some((changed) => changed !== false),
+  };
 }

@@ -309,6 +309,7 @@ pub fn journal_moment_append_in_tx(
         return Ok(());
     }
     if let Some(file) = built_file_of_moment_in_tx(tx, workspace_id, moment_id)? {
+        crate::conflict_review::settle_after_local_change_in_tx(tx, workspace_id, moment_id)?;
         // Moves and deletes go at once, so that a name is free elsewhere before
         // another file takes it here.
         return crate::large_file_send::send_in_tx(tx, &file, None);
@@ -322,7 +323,8 @@ pub fn journal_moment_append_in_tx(
         &payload,
         recorded_at_ms,
     )?;
-    mark_export_in_tx(tx, workspace_id, coordinate, payload, recorded_at_ms)
+    mark_export_in_tx(tx, workspace_id, coordinate, payload, recorded_at_ms)?;
+    crate::conflict_review::settle_after_local_change_in_tx(tx, workspace_id, moment_id)
 }
 
 /// The file that `moment_id` changed, when

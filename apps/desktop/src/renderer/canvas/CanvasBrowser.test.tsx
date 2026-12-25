@@ -11,6 +11,7 @@ import type { CanvasContext } from "./types";
 import { SeenWidgetProvider } from "./ChangeGlow";
 import { SeenCanvas } from "./seen";
 import { WidgetFrame } from "./WidgetSettings";
+import { recordShakes } from "../shakes.testSupport";
 
 const menu = vi.hoisted(() => ({ items: [] as readonly MenuEntry[] }));
 vi.mock(import("../ui/Menu"), async (importOriginal) => ({
@@ -58,6 +59,7 @@ function context(): CanvasContext {
     revision: 0,
     open: vi.fn(),
     report: vi.fn(),
+    refuseAdd: vi.fn(),
     notice: vi.fn(),
     refresh: vi.fn(),
     openSettings: vi.fn(),
@@ -167,6 +169,23 @@ it("keeps a running page on its first address and profile, and closes it when it
   });
 });
 
+it("shakes the widget for a download the person's own click began, not one the page began", async () => {
+  render(
+    <div className="cv-card">
+      <div className="cv-head" />
+      {browser(context(), { running: true })}
+    </div>,
+  );
+  await act(async () => {});
+  const blocked = (asked: boolean) =>
+    act(() => emit({ viewId: viewId(), kind: "download-blocked", filename: "a.zip", asked }));
+  const shaken = recordShakes();
+  blocked(false);
+  expect(shaken).toEqual([]);
+  blocked(true);
+  expect(shaken).toEqual([document.querySelector(".cv-head")]);
+});
+
 it("follows the page and navigates only to an address it can open", async () => {
   const onTitle = vi.fn();
   render(browser(context(), { running: true, onTitle }));
@@ -184,7 +203,9 @@ it("follows the page and navigates only to an address it can open", async () => 
 
   act(() => address.focus());
   fireEvent.change(address, { target: { value: "javascript:alert(1)" } });
+  const shaken = recordShakes();
   fireEvent.submit(address.form!);
+  expect(shaken).toEqual([address]);
   expect(screen.getByRole("alert").textContent).toBe(
     "Use an address that starts with http:// or https://.",
   );
@@ -414,4 +435,28 @@ it("marks a start page changed elsewhere once it shows, and not one set here", a
   view.rerender(at("https://example.com/mine", true));
   view.rerender(at("https://example.com/mine", false));
   expect(lit()).toBe(false);
+});
+
+it("asks the canvas for a start page too long to keep, which answers for it", async () => {
+  const onSaveStart = vi.fn(() => false);
+  render(browser(context(), { running: true, onSaveStart }));
+  await act(async () => {});
+  const { viewId } = browserView.mock.calls.at(-1)![0];
+  const url = "https://example.com/" + "a".repeat(20_000);
+  act(() =>
+    emit({
+      kind: "state",
+      viewId,
+      url,
+      title: "Long",
+      loading: false,
+      canGoBack: true,
+      canGoForward: false,
+    } as BrowserViewEvent),
+  );
+  const start = menu.items.find(
+    (item) => item !== "separator" && "label" in item && item.label === "Set start page",
+  );
+  act(() => (start as MenuItem).onSelect());
+  expect(onSaveStart).toHaveBeenCalledExactlyOnceWith(url, "Long");
 });

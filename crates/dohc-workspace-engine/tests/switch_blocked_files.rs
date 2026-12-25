@@ -76,6 +76,47 @@ async fn files_saved_during_a_switch_stop_it_and_stay_in_the_version_on_disk() {
 mod held_open {
     use super::*;
     use crate::capture_after_switch::{WS, store};
+    use std::os::windows::fs::OpenOptionsExt as _;
+
+    /// Sync writes a page's files here. The answer names those it could not.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_received_change_names_the_file_another_program_has_open() {
+        let home = Home::new().await;
+        for path in ["free.md", "held.md"] {
+            home.write_text("main", path, "One\n", "api").await;
+            // In History, and not on disk yet, as a pull leaves it.
+            home.try_call(
+                "versionedText.write",
+                json!({"versionId": "main", "path": path, "text": "Two\n", "origin": "sync", "publish": false}),
+            )
+            .await
+            .expect("receive the change");
+        }
+        let approved = ["free.md", "held.md"].map(
+            |path| json!({ "path": path, "diskSha256": dohc_engine_storage::hex_sha256(b"One\n") }),
+        );
+        let files = json!({ "files": approved });
+        // As a viewer opens it that lets nobody replace the file.
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0x1)
+            .open(home.root().join("held.md"))
+            .expect("hold");
+        let refused = home
+            .try_call("files.materializeHeads", files.clone())
+            .await
+            .expect_err("name the file");
+        assert_eq!(refused, blocked("open", &["held.md"]));
+        assert_eq!(home.disk("free.md").as_deref(), Some(&b"Two\n"[..]));
+        assert_eq!(home.disk("held.md").as_deref(), Some(&b"One\n"[..]));
+
+        drop(held);
+        home.try_call("files.materializeHeads", files)
+            .await
+            .expect("write once it closed");
+        assert_eq!(home.disk("held.md").as_deref(), Some(&b"Two\n"[..]));
+        home.close().await;
+    }
 
     /// Main is active, but `plan.md` still has the draft's text, because a program
     /// has it open. A crash or a program that opened the file late leaves this.

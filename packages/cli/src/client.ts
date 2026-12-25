@@ -214,7 +214,6 @@ async function readToken(path: string): Promise<string> {
 
 // A version change waits up to 30 s for open windows to save before it runs.
 const VERSION_CHANGE_VERBS: ReadonlySet<CliVerb> = new Set([
-  "versionCreate",
   "versionSwitch",
   "versionMerge",
   "versionUpdate",
@@ -296,7 +295,9 @@ function readResponseLine(
     ? "Upload cancelled. Retry with the same idempotencyKey."
     : verb === "browser"
       ? "Browser action cancelled."
-      : "Chat wait cancelled.";
+      : verb === "watch"
+        ? "Chat wait cancelled."
+        : `Stopped waiting for dohc. ${next}`;
   return new Promise((resolveResponse, rejectResponse) => {
     if (signal?.aborted) {
       rejectResponse(new DohcCliError(cancelled));

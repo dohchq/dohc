@@ -335,7 +335,7 @@ export function currentFileStatements(db: SqliteDb): CurrentFileStatements {
     ),
     // Newest first, so a file that is here is found at once.
     ofObject: db.prepare(
-      `SELECT f.path, f.blob_sha256, m.moment_id, m.relay_seq
+      `SELECT f.path, f.blob_sha256, f.content_kind, m.moment_id, m.relay_seq
        FROM sync_relay_object_moments m
        JOIN sync_relay_current_files f INDEXED BY idx_sync_relay_current_files_path
          ON f.workspace_id = m.workspace_id AND f.version_id = m.version_id
@@ -346,7 +346,7 @@ export function currentFileStatements(db: SqliteDb): CurrentFileStatements {
     // What is where the version began with this file, and what put it there. The
     // file can come after changes to it, and every change follows it.
     begunWith: db.prepare(
-      `SELECT f.path, f.blob_sha256, 0 AS relay_seq, l.relay_seq AS begun_seq, l.payload_json
+      `SELECT f.path, f.blob_sha256, f.content_kind, 0 AS relay_seq, l.relay_seq AS begun_seq, l.payload_json
        FROM sync_relay_work_reference_snapshot_objects s
        JOIN sync_relay_current_files f INDEXED BY idx_sync_relay_current_files_path
          ON f.workspace_id = s.workspace_id AND f.version_id = s.version_id AND f.path = s.path
@@ -553,9 +553,16 @@ export function applyCurrentFileOp(
     const here = currentFileOf(statements, workspaceId, objectId, versionId, largeFiles);
     // Another file at the name it starts from is not the file it is about.
     if (!here && before && statements.get.get(workspaceId, versionId, before.path)) return noEffect;
-    if (here && (before?.path !== here.path || before?.blobSha256 !== here.blob_sha256)) {
-      if (!comesAfter(statements, { workspaceId, objectId, versionId, payload, here }))
-        return noEffect;
+    // Text is never large, also where another version has the file large.
+    const isText =
+      operation === "write" &&
+      here?.content_kind === "text" &&
+      payload.payloadAfterContentKind === "text";
+    const differs = here && (before?.path !== here.path || before?.blobSha256 !== here.blob_sha256);
+    const follows =
+      differs && comesAfter(statements, { workspaceId, objectId, versionId, payload, here });
+    if (differs && !follows && !isText) return noEffect;
+    if (here && follows) {
       const replaced = { path: String(here.path), sha256: String(here.blob_sha256) };
       const to = operation === "delete" ? null : trackedPath(payload.payloadAfterPath);
       const blobSha256 = digest(payload.payloadAfterBlobSha256);
@@ -887,9 +894,9 @@ export const OBJECT_PATH_UPSERT_SQL = `
 export const OBJECT_SEEN_SQL = `
   INSERT INTO sync_relay_object_paths (workspace_id, object_id, path, relay_seq)
   VALUES (?, ?, NULL, 0) ON CONFLICT DO NOTHING`;
-// Main holds one file at a path, or none, so whatever had its place there gives it up.
+// Main holds one file at a path, or none, so whatever else had its place there gives it up.
 export const OBJECT_PATH_LEFT_SQL =
-  "UPDATE sync_relay_object_paths SET path = NULL WHERE workspace_id = ? AND path = ?";
+  "UPDATE sync_relay_object_paths SET path = NULL WHERE workspace_id = ? AND path = ? AND object_id IS NOT ?";
 
 const OBJECT_PLACES_MIGRATION_ID = "object-places-from-main-v1";
 /**

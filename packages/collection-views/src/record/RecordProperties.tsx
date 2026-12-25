@@ -9,6 +9,7 @@ import {
 import { CircleAlert, Clock, TriangleAlert } from "lucide-react";
 import type { CollectionRecord, CollectionValue, FieldDefinition } from "@dohc/workspace-contracts";
 import { deriveColumns } from "../columns";
+import { refuse, refuseClick } from "../motion";
 import { Tooltip, useTooltip } from "../tooltip";
 import { useCarriedSelections, type CarriedSelection } from "../useAcknowledgedSelection";
 import { FieldTypeIcon } from "../values";
@@ -359,7 +360,9 @@ function PropertyRow(props: RowProps) {
           className={`flex min-h-8 min-w-0 items-center gap-1 rounded-md px-2 text-ink transition-colors duration-75${editable ? " dohc-row-open" : ""}`}
           onClick={(event) => {
             // A dialog the host's button opens is the value's child in React, not on the page.
-            if (editable && event.currentTarget.contains(event.target as Node)) props.onStartEdit();
+            if (!event.currentTarget.contains(event.target as Node)) return;
+            if (editable) props.onStartEdit();
+            else if (!edits && !host && field.type !== "button") refuseClick(event);
           }}
           onKeyDown={(event) => {
             // A typed character starts the edit, as on a selected cell. A host's value is changed in the host's editor.
@@ -424,6 +427,7 @@ function PropertyRow(props: RowProps) {
                 subscribeToDiscardedWrites={props.subscribeToDiscardedWrites}
                 carried={props.carried}
                 fromRecord={!status}
+                refused={status?.state === "refused"}
                 // The edit starts from what was typed, so a refused value is not typed twice.
                 indexed={editStart(
                   field,
@@ -448,6 +452,7 @@ function PropertyRow(props: RowProps) {
                           field: field.name,
                           text,
                           ...(value === undefined ? {} : { value }),
+                          ...(popover !== null && { picker: true }),
                           openedOn: openedOn.opened(),
                         })
                     : undefined
@@ -561,7 +566,10 @@ export function RecordProperties(props: RecordPropertiesProps) {
     // An editor holding a value it cannot save keeps its place and takes
     // focus, as in the table, so the value is not lost unseen.
     const held = editor.current?.querySelector<HTMLElement>("[data-unsaved]");
-    if (held) return held.focus();
+    if (held) {
+      refuse(held);
+      return held.focus();
+    }
     setEditing({ recordId: record.id, field, typed });
   };
 
@@ -572,7 +580,7 @@ export function RecordProperties(props: RecordPropertiesProps) {
   }, [openField]);
 
   return (
-    <div className="flex flex-col">
+    <div className="flex flex-col" data-record-id={record.id}>
       {fields.map((field) => (
         <PropertyRow
           {...shared}

@@ -11,7 +11,8 @@ export const codexTool = {
   name: "Codex",
   command: "codex",
   authArgs: ["login", "status"],
-  permissions: "Workspace-write sandbox. Runs without approval prompts.",
+  permissions:
+    "Workspace-write sandbox, which also covers this workspace's private copies. Runs without approval prompts.",
   auth(output) {
     const text = `${output.stdout}\n${output.stderr}`.replace(/\x1b\[[0-9;]*m/gu, "");
     // Codex 0.164 and later say "API key configured" for a saved API key.

@@ -139,12 +139,16 @@ describe("workspace summary projection", () => {
             ...extra,
           },
         }),
-      ).shareView?.canOfferApps;
-    expect(named()).toBe(true);
-    expect(named({}, "comment")).toBeUndefined();
-    expect(named({ fromLink: true })).toBeUndefined();
-    expect(named({ ended: true })).toBeUndefined();
-    expect(named({ rebuild: { rebuildId: "r-1" } })).toBeUndefined();
+      ).shareView;
+    expect(named()).toMatchObject({ personalApps: true, canOfferApps: true });
+    // They build their own at any level.
+    expect(named({}, "comment")).toMatchObject({ personalApps: true });
+    expect(named({}, "comment")?.canOfferApps).toBeUndefined();
+    for (const gone of [{ fromLink: true }, { ended: true }]) {
+      expect(named(gone)?.canOfferApps).toBeUndefined();
+      expect(named(gone)?.personalApps).toBeUndefined();
+    }
+    expect(named({ rebuild: { rebuildId: "r-1" } })?.canOfferApps).toBeUndefined();
   });
 
   // The share-view marker is restrictive: it is what makes the shell treat

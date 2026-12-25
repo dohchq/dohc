@@ -73,8 +73,8 @@ mod ydoc;
 pub use capture::{
     CAPTURE_NEW_FILE_LIVE, CAPTURE_RETIRE_WAITS_FOR_SESSION, CAPTURE_WAITS_FOR_SWITCH,
     CAPTURE_WRITE_WAITS_FOR_SESSION, CaptureBatchReads, CapturePassSettlement,
-    CapturePlacementPath, MAX_CAPTURE_INGEST_BATCH_BYTES, MAX_CAPTURE_INGEST_BATCH_OPS,
-    WorkspaceRootGuard,
+    CapturePlacementPath, CaptureReader, MAX_CAPTURE_INGEST_BATCH_BYTES,
+    MAX_CAPTURE_INGEST_BATCH_OPS, WorkspaceRootGuard,
 };
 pub use collections::{CollectionCommitListener, CollectionReconciliation};
 pub use dohc_engine_sync::SharingDeclined;
@@ -1782,7 +1782,7 @@ mod held_reader_tests {
 
     type Hook = Box<dyn FnOnce(&EngineStore) + Send>;
 
-    fn hooks() -> &'static std::sync::Mutex<std::collections::HashMap<PathBuf, Hook>> {
+    pub(super) fn hooks() -> &'static std::sync::Mutex<std::collections::HashMap<PathBuf, Hook>> {
         static HOOKS: std::sync::OnceLock<
             std::sync::Mutex<std::collections::HashMap<PathBuf, Hook>>,
         > = std::sync::OnceLock::new();

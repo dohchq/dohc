@@ -37,8 +37,8 @@
       [
         "expo-image-picker",
         {
-          "photosPermission": "dohc adds the photos and videos you choose to a chat.",
-          "cameraPermission": "dohc uses the camera to scan the QR code under Connect a phone on your computer.",
+          "photosPermission": "dohc adds the photos and videos you choose to a chat or to Incoming.",
+          "cameraPermission": "dohc uses the camera to take photos you add to Incoming, and to scan the QR code that connects a phone.",
           "microphonePermission": false
         }
       ],
@@ -47,7 +47,7 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "dohc uses the camera to scan the QR code under Connect a phone on your computer.",
+          "cameraPermission": "dohc uses the camera to take photos you add to Incoming, and to scan the QR code that connects a phone.",
           "microphonePermission": false,
           "recordAudioAndroid": false
         }

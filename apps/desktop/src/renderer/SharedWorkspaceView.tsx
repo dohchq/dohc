@@ -30,6 +30,7 @@ import { matchesShortcut } from "../shortcuts/shortcutRegistry";
 import { bridge } from "./bridge";
 import { marker, markerId } from "./canvas/canvasStore";
 import { listGrant } from "./canvas/listGrant";
+import { useCanvasListChanges } from "./canvas/canvasListChanges";
 import { SharedCanvas } from "./canvas/SharedCanvas";
 import { CollectionFieldMarksProvider } from "./collections/collectionFieldMarks";
 import {
@@ -62,6 +63,8 @@ import { useAccessSavedNotice } from "./shell/accessSavedNotice";
 import { ShareEditStands } from "./shell/shareAccessCheck";
 import { collectionFile } from "./shell/findNoticeAutomation";
 import { noticeRows } from "./shell/noticeRows";
+import { AccountGate } from "./AccountGate";
+import { useListAccount } from "./listAccount";
 import { LazyCollectionPage, LazyTransactionalCollection } from "./shell/lazyViews";
 import { useDocumentSaveNotices } from "./shell/useDocumentSaveNotices";
 import { type ShareViewRefresh, useShareDirectWrites } from "./shell/useShareDirectWrites";
@@ -74,12 +77,12 @@ import { JoinedWorkspaceMark, Titlebar, workspaceName } from "./Titlebar";
 import { SecondaryButton } from "./ui/controls";
 import { TitlebarUpdateButton } from "./UpdateButton";
 import { useMenuCommandsWithoutWorkspace } from "./appMenuCommands";
-import { OfferApp } from "./OfferApp";
 import { NoticeCenter, type WorkspaceErrorNotice } from "./workbench/NoticeCenter";
 import { ENDED_COPY_LABELS, EndedCopyDialog, type EndedCopyAction } from "./EndedCopyDialog";
 import { WorkspaceOpenFailure, workspaceOpenFailureFor } from "./WorkspaceOpenFailure";
 import { useWorkspaceQuery } from "./workspace/useWorkspaceQuery";
 import { useWorkspaceSession, WorkspaceSessionProvider } from "./workspace/workspaceSession";
+import { YourApps } from "./YourApps";
 
 export type SharedWorkspaceViewProps = {
   // A workspace with `shareView`: a received share or a joined workspace.
@@ -281,8 +284,10 @@ function View(props: SharedWorkspaceViewProps) {
     manual: true,
     load: () => bridge().listWorkspaceFiles({ workspaceId }),
   });
+  // One account's Collections, which the next one never sees.
+  const listsOf = useListAccount().account;
   const datasets = useWorkspaceQuery(session, {
-    key: "datasets",
+    key: `datasets:${listsOf ?? ""}`,
     manual: true,
     load: async (signal) => {
       const collected: Extract<
@@ -361,11 +366,12 @@ function View(props: SharedWorkspaceViewProps) {
   const [signIns, setSignIns] = useState(0);
   useEffect(
     () =>
-      bridge().onCloudSessionChanged(({ phase }) => {
+      bridge().onCloudSessionChanged(({ phase, account }) => {
         setChanging(phase === "changing");
         if (!ready || phase !== "ready") return;
         void reloadCloud();
-        if (damaged) return;
+        // A session that ran out leaves the lists as they are.
+        if (damaged || account?.expired) return;
         void reloadDatasets();
         listSince.current = Date.now();
         setSignIns((n) => n + 1);
@@ -475,7 +481,9 @@ function View(props: SharedWorkspaceViewProps) {
             errorKind: outcome.errorKind,
           });
           if (background) throw error;
-          reportShellError("dohc could not refresh the shared view.", error, retry);
+          if (outcome.errorKind === "file-arriving")
+            reportShellFailure({ tone: "warning", message: outcome.errorMessage });
+          else reportShellError("dohc could not refresh the shared view.", error, retry);
           return "stale";
         }
         if (outcome.askRoom) setRoomChecks((n) => n + 1);
@@ -1049,10 +1057,13 @@ function View(props: SharedWorkspaceViewProps) {
       reportShellError(fallback, error, retry ?? null, undefined, identity),
     [reportShellError],
   );
-  const changeReports = useMemo(
-    () => ({ reportError: reportShellError, clearIdentity, showSuccess: showSuccessNotice }),
-    [reportShellError, clearIdentity, showSuccessNotice],
-  );
+  // On the canvas and in Files alike, a shared list's changes report here. They go only at Edit:
+  // below it, the server runs none, whatever the list itself was shared with.
+  useCanvasListChanges(workspaceId, ready && writable, {
+    reportError: reportShellError,
+    clearIdentity,
+    showSuccess: showSuccessNotice,
+  });
   const createCollectionRecord = useCreateCollectionRecord({
     workspaceId,
     files: allFiles,
@@ -1231,11 +1242,10 @@ function View(props: SharedWorkspaceViewProps) {
                   {shareChangesSubmitting ? "Sending…" : "Send changes"}
                 </SecondaryButton>
               ) : null}
-              {canSendChanges && view.canOfferApps ? (
-                <OfferApp
-                  session={session}
+              {live && !otherAccount && !accountUnverified && view.personalApps ? (
+                <YourApps
                   workspaceId={workspaceId}
-                  owner={granter}
+                  owner={canSendChanges && view.canOfferApps ? granter : null}
                   disabled={!ready}
                   onChanged={() => setSentRevision((value) => value + 1)}
                   showSuccess={showSuccessNotice}
@@ -1336,7 +1346,6 @@ function View(props: SharedWorkspaceViewProps) {
                 renderCollection={(folder) => collectionPage(folder, true)}
                 report={report}
                 notice={showSuccessNotice}
-                changeReports={changeReports}
               />
             ) : (
               <div className="flex min-h-0 flex-1">
@@ -1378,7 +1387,7 @@ function View(props: SharedWorkspaceViewProps) {
                   {!selected || !allows ? (
                     <p className="m-auto text-[13px] text-muted">Choose a file to open it.</p>
                   ) : dataset && table ? (
-                    <>
+                    <AccountGate>
                       {dataset.tables.length > 1 ? (
                         <div
                           role="tablist"
@@ -1415,16 +1424,36 @@ function View(props: SharedWorkspaceViewProps) {
                             datasetPath={selected}
                             tableId={table.tableId}
                             role="member"
-                            onError={report}
+                            onError={(fallback, error, retry, identity, quiet, onDismiss) =>
+                              reportShellError(
+                                fallback,
+                                error,
+                                retry ?? null,
+                                undefined,
+                                identity,
+                                quiet,
+                                onDismiss,
+                              )
+                            }
                             onSettled={clearIdentity}
-                            onNotice={(message, undo) => void showSuccessNotice(message, undo)}
+                            onNotice={(message, undo, options) =>
+                              void showSuccessNotice(
+                                message,
+                                undo,
+                                undefined,
+                                undefined,
+                                undefined,
+                                options?.identity,
+                                options?.onDismiss,
+                              )
+                            }
                             onOpenFile={selectFile}
                             onOpenScheduleSettings={NOOP}
                             onFormCreated={() => void reloadFiles()}
                           />
                         </Suspense>
                       </div>
-                    </>
+                    </AccountGate>
                   ) : collectionFolder !== null ? (
                     <>
                       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-line px-3 py-1.5 text-[12px] text-muted">

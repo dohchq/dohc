@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseCliArguments } from "./args";
+import { executeCli } from "./index";
 import { renderCliResult } from "./render";
 
 it("parses Access refresh without operands", () => {
@@ -860,6 +861,10 @@ it("names a private copy only outside its folder, and prints what needs a decisi
     verb: "privateCopyCreate",
     name: "checkout",
   });
+  expect(parseCliArguments(["copy", "create", "checkout"], {})).not.toHaveProperty("empty");
+  expect(parseCliArguments(["copy", "create", "checkout", "--empty"], {})).toMatchObject({
+    empty: true,
+  });
   expect(() => parseCliArguments(["copy", "create"], {})).toThrow("requires a name");
   for (const [action, verb] of [
     ["update", "privateCopyUpdate"],
@@ -891,7 +896,7 @@ it("names a private copy only outside its folder, and prints what needs a decisi
     ...{ changesTotal: 5, conflicts: ["d.md"], notMerged: [".env"], mergeStopped: true },
   } as const);
   for (const part of [
-    "The last merge stopped partway.",
+    "A merge stopped partway.",
     "checkout changed 5 files since its last update:\n  moved and edited a.md to b.md\n  edited c.md\n  and 3 more",
     "1 file changed in both. The copy keeps its own until you choose:\n  d.md",
     "A merge leaves these behind:\n  .env",
@@ -899,9 +904,11 @@ it("names a private copy only outside its folder, and prints what needs a decisi
     "/files/Shop",
   ])
     expect(review).toContain(part);
+  const noRecords = { records: [], recordsLeftOut: [] };
   expect(
     renderCliResult("privateCopyUpdate", {
       ...{ ok: true, name: "checkout", updated: 0, conflicts: ["d.md"], notUpdated: ["big.csv"] },
+      ...noRecords,
     } as const),
   ).toMatch(
     /^checkout already has the workspace's other changes\.\n1 file changed in both\.[^]*the ones it has:\n  big\.csv$/u,
@@ -909,14 +916,68 @@ it("names a private copy only outside its folder, and prints what needs a decisi
   expect(
     renderCliResult("privateCopyUpdate", {
       ...{ ok: true, name: "checkout", updated: 0, conflicts: [], notUpdated: ["big.csv"] },
+      ...noRecords,
     } as const),
   ).toMatch(/^checkout already has the workspace's other changes\.\n/u);
+  const created = renderCliResult("privateCopyCreate", {
+    ...{ ok: true, name: "checkout", workspace: "Shop", folder: "/copies/checkout", files: 2 },
+    ...{ leftOut: [], leftOutTotal: 0 },
+    records: [{ name: "Orders", file: "/copies/checkout/records.sqlite", savedAtMs: 0 }],
+    recordsLeftOut: [{ name: "Stock", reason: "It is archived." }],
+  } as const);
+  expect(created).toContain(
+    "Records in the copy, each a SQLite database:\n  Orders, as of 1970-01-01T00:00:00.000Z: /copies/checkout/records.sqlite\nRecords that didn't come:\n  Stock: It is archived.",
+  );
   expect(
     renderCliResult("privateCopyMerge", {
-      ...{ ok: true, name: "checkout", workspace: "Shop" },
-      ...{ changes: [], changesTotal: 0, notMerged: [".env"] },
+      ...{ ok: true, outcome: "nothing", name: "checkout", workspace: "Shop" },
+      notMerged: [".env"],
     } as const),
-  ).toBe("Shop already has every other change in checkout.\nThe merge left these behind:\n  .env");
+  ).toBe("Shop already has every other change in checkout.\nA merge leaves these behind:\n  .env");
+  expect(
+    renderCliResult("privateCopyMerge", {
+      ...{ ok: true, outcome: "asked", name: "checkout", workspace: "Shop", notMerged: [] },
+      message: "dohc asked the person at this computer about 1 file in checkout.",
+      ...{ asked: [{ path: "a.md", change: "added" }], askedTotal: 1 },
+    } as const),
+  ).toBe("dohc asked the person at this computer about 1 file in checkout.\n  added a.md");
+  const copy = { name: "checkout", workspace: "Shop", folder: "/copies/checkout", createdAtMs: 0 };
+  expect(
+    renderCliResult("privateCopyList", {
+      ok: true,
+      copies: [
+        {
+          ...{ ...copy, state: "ready", mergeStopped: false },
+          lastMerge: { askedAtMs: 0, state: "merged", files: 3, leftOut: 1 },
+        },
+      ],
+    }),
+  ).toContain("Last asked to merge 1970-01-01T00:00:00.000Z: merged 3 files, left 1 out.");
+  expect(
+    renderCliResult("privateCopyMerge", {
+      ...{ ok: true, outcome: "merged", name: "checkout", workspace: "Shop", notMerged: [] },
+      ...{ notApproved: ["b.md"], notApprovedTotal: 3 },
+      ...{ changes: [{ path: "a.md", change: "added" }], changesTotal: 1 },
+    } as const),
+  ).toBe(
+    "Merged 1 file into Shop:\n  added a.md\nThe person left these out, so they stay in the copy:\n  b.md\n  and 2 more",
+  );
+});
+
+it("fails a merge nobody has answered yet, so a script stops there", async () => {
+  const merge = (outcome: "asked" | "merged") =>
+    executeCli({
+      argv: ["copy", "merge"],
+      env: {},
+      request: async () => ({
+        ...{ ok: true, outcome, name: "checkout", workspace: "Shop", notMerged: [] },
+        ...(outcome === "asked"
+          ? { message: "dohc asked.", asked: [], askedTotal: 0 }
+          : { changes: [], changesTotal: 0, notApproved: [], notApprovedTotal: 0 }),
+      }),
+    });
+  expect(await merge("asked")).toMatchObject({ exitCode: 1, stdout: "dohc asked.\n" });
+  expect(await merge("merged")).toMatchObject({ exitCode: 0 });
 });
 
 it("names the change that lists older ones", () => {

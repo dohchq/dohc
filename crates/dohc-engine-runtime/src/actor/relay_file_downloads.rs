@@ -5,9 +5,9 @@ use std::time::Duration;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
-/// Downloads that no fetch asked for in this long are dropped: the app stopped
+/// Files that no request asked for in this long are dropped: the app stopped
 /// syncing. Between two fetches it may send its own changes first.
-const UNCLAIMED_FOR: Duration = Duration::from_secs(120);
+pub(super) const UNCLAIMED_FOR: Duration = Duration::from_secs(120);
 /// A fetch stores what has arrived at least this often, while more is coming.
 const STORE_EVERY: Duration = Duration::from_secs(4);
 /// A file that took longer than this shares its link with no other.
@@ -293,7 +293,7 @@ impl FileDownloads {
 }
 
 /// Whether the server lets this account read nothing more here.
-fn ends_access(error: &RuntimeError) -> bool {
+pub(super) fn ends_access(error: &RuntimeError) -> bool {
     matches!(
         error,
         RuntimeError::Relay(
@@ -309,20 +309,20 @@ fn ends_access(error: &RuntimeError) -> bool {
 }
 
 impl PullPermit {
-    /// Stops every download. A handle to the store may outlive it.
+    /// Stops every file. A handle to the store may outlive it.
     pub(in crate::actor) fn close(&self) {
         self.closed.cancel();
-        self.stop_downloads();
+        self.stop_files();
     }
 
-    /// Cancelled when the downloads that begin now must stop.
+    /// Cancelled when the files that begin now must stop.
     pub(super) fn stop(&self) -> CancellationToken {
         let stop = self.stop.lock();
         stop.unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
     }
 
-    pub(super) fn stop_downloads(&self) {
+    pub(super) fn stop_files(&self) {
         let stop = self.stop.lock();
         std::mem::take(&mut *stop.unwrap_or_else(std::sync::PoisonError::into_inner)).cancel();
     }

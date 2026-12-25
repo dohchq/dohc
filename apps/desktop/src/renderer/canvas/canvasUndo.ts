@@ -43,6 +43,8 @@ export interface UndoDesk {
   saveThreads(canvas: string, changes: readonly ThreadChange[], to: Side): Promise<SavedThreads>;
   // Brings what a step changed into view.
   show(canvas: string, step: Step, to: Side): void;
+  // Says no to an Undo or Redo that could change nothing of this step.
+  refuse(canvas: string, step: Step): void;
 }
 
 const LIMIT = 100;
@@ -195,10 +197,15 @@ export function createCanvasUndo(session: WorkspaceSession) {
       const pressed = (c.pressed = ++clock);
       const go = async () => {
         const from = c[to];
+        let tried: Step | undefined;
         for (;;) {
           const step = only ?? from.findLast((s) => s.made! < pressed);
           const at = step ? from.indexOf(step) : -1;
-          if (!step || at < 0) return;
+          if (!step || at < 0) {
+            if (tried) history.desk?.refuse(canvas, tried);
+            return;
+          }
+          tried ??= step;
           from.splice(at, 1);
           step.dismiss?.();
           const result = apply(canvas, step, to);
@@ -265,7 +272,10 @@ export function createCanvasUndo(session: WorkspaceSession) {
         return layout;
       });
     // The canvas takes no changes just now.
-    if (step.cards.length && !cards) return { failed: step };
+    if (step.cards.length && !cards) {
+      desk.refuse(canvas, step);
+      return { failed: step };
+    }
     const kept = { ...step, cards: changed ? cards! : [], dismiss: undefined };
     const finish = ({ done, failed }: SavedThreads): Applied => {
       if (!changed && !done.length) return failed.length ? { failed: step } : {};

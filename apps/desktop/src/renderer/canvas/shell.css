@@ -200,8 +200,9 @@
   & .cv-more-tabs {display:block}
   & .cv-tabs {padding-inline:2px;margin-inline:-2px;scroll-padding-inline:2px}
   /* Only the current tab shows, as its own pill. The others keep their places,
-     so revealing them on hover never moves the tab under the pointer. */
-  & .cv-strip:not(:hover,:has(:focus-visible,[aria-expanded=true],[data-cv-held])) {
+     so revealing them on hover never moves the tab under the pointer.
+     A settled canvas has no tab, so there the row stays. */
+  & .cv-strip:has([aria-current]):not(:hover,:has(:focus-visible,[aria-expanded=true],[data-cv-held])) {
     background:transparent;box-shadow:none;backdrop-filter:none;pointer-events:none;
     /* Room inside the scrolling row for the pill's ring and shadow. */
     & .cv-tabs {padding-block:3px 17px;margin-block:-3px -17px}

@@ -130,7 +130,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
     ) -> Result<LargeFilesSent, RelayError> {
         let identity = push_identity(store, workspace_id)?;
         progress.is_for(&identity);
-        let started = progress.started;
+        let until = progress.started + SEND_BUDGET;
         if progress.large_files.is_none() {
             let files = store
                 .read_with(|conn| {
@@ -176,7 +176,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     pass.uploaded = None;
                 }
                 Next::Upload(sha256) => {
-                    match self.upload_content(store, &identity, &file, &sha256, started, content) {
+                    match self.upload_content(store, &identity, &file, &sha256, until, content) {
                         Ok(true) => pass.uploaded = Some(sha256),
                         Ok(false) => {
                             return Ok(LargeFilesSent {
@@ -224,7 +224,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         identity: &SyncIdentity,
         file: &LargeFile,
         sha256: &str,
-        started: Instant,
+        until: Instant,
         content: &mut RelayContent,
     ) -> Result<bool, RelayError> {
         let length = store
@@ -233,13 +233,12 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             .and_then(|length| u64::try_from(length).ok())
             .ok_or(RelayError::BlobInvalid)?;
         if goes_in_parts(length) {
-            let budget = (started, SEND_BUDGET);
-            return self.upload_file_parts(store, identity, file, sha256, budget, content);
+            return self.upload_file_parts(store, identity, file, sha256, until, content);
         }
         if content.blobs.contains(sha256) {
             return Ok(true);
         }
-        if content.has_sent && started.elapsed() >= SEND_BUDGET {
+        if content.has_sent && Instant::now() >= until {
             return Ok(false);
         }
         let asked = [sha256.to_owned()];
@@ -260,15 +259,15 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         Ok(true)
     }
 
-    /// Upload a file past the ordinary limit, starting nothing new once the
-    /// budget from a start is used up. Returns whether the relay has it all.
+    /// Upload a file past the ordinary limit, starting nothing new from
+    /// `until` on. Returns whether the relay has it all.
     pub(crate) fn upload_file_parts(
         &self,
         store: &EngineStore,
         identity: &SyncIdentity,
         file: &LargeFile,
         sha256: &str,
-        (started, budget): (Instant, Duration),
+        until: Instant,
         content: &mut RelayContent,
     ) -> Result<bool, RelayError> {
         let RelayContent {
@@ -332,7 +331,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 upload.missing = None;
                 continue;
             }
-            if *has_sent && started.elapsed() >= budget {
+            if *has_sent && Instant::now() >= until {
                 return Ok(false);
             }
             let uploads = batch
@@ -407,19 +406,19 @@ impl FileUpload {
 }
 
 /// The first large file in `ops` whose content is missing at the relay and
-/// goes there in parts.
+/// goes there in parts, after the place of its change in `ops`.
 pub(crate) fn file_in_parts(
     store: &EngineStore,
     workspace_id: &str,
     ops: &[ReplicationEnvelope],
     missing: &BTreeSet<String>,
-) -> Result<Option<(LargeFile, String)>, RelayError> {
+) -> Result<Option<(usize, LargeFile, String)>, RelayError> {
     if missing.is_empty() {
         return Ok(None);
     }
     store
         .read_with(|conn| {
-            for op in ops {
+            for (place, op) in ops.iter().enumerate() {
                 let rows = match op.op_kind.as_str() {
                     "moment.append" => std::slice::from_ref(&op.payload),
                     "version.create" => op.payload["forkSnapshots"]
@@ -452,7 +451,7 @@ pub(crate) fn file_in_parts(
                                 version_id: version_id.to_owned(),
                                 object_id: object_id.to_owned(),
                             };
-                            return Ok(Some((file, sha256.to_owned())));
+                            return Ok(Some((place, file, sha256.to_owned())));
                         }
                     }
                 }

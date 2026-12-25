@@ -1,11 +1,11 @@
 ---
 name: dohc
-description: Work in a local-first dohc workspace through MCP or the CLI. Use for dohc pages, Collections, drawings, chat, automations, apps and Versions.
+description: Work in a local-first dohc workspace through MCP or the CLI. Use for dohc pages, Collections, drawings, chat, automations, apps and private copies.
 ---
 
 # Working in dohc
 
-Keep the desktop app open for writes, Collections, apps, chat and Versions.
+Keep the desktop app open for writes, Collections, apps, chat and private copies.
 
 Desktop MCP supplies `workspaceId` for `dohc_call`, `dohc_dataset`, `dohc_collection_access` and `dohc_publish_app`. For CLI requests use the ID from `dohc://workspace/info`, `dohc_list_workspaces` or `.dohc/manifest.json`. Never guess `local`.
 
@@ -38,7 +38,7 @@ A Personal app is private to you, on a canvas shared with you by name. Folder na
 
 Read [apps and publishing](references/apps-and-publishing.md) first. Scaffold with `dohc_create_app`. Keep the starter styles and check entry files with `dohc_test_app`. Use `dohc_publish_app` or `dohc app <verb> '<JSON>'`. Omit `revision` and `revisionSha256` from `app.publish.json` to bind current approvals. For joint local app and Collection changes use `stage`. You can approve an app only within the access a person already gave it, or a new one that uses no data. Anything more waits for them in dohc under App access: verify it, say what is waiting, and stop. In a Room create the list first, then `prepareLocal` and `approve`. Run `verifyFrontend` on the final source before handoff. Never expose owner-only reads through a public share link.
 
-Edit apps on Main. For rollback use `listLocal`, `reviewReactivation`, then `approve`; a person restores a version that reaches more. For a rewrite use a sibling app sharing the Collection and add compatible operations. For a multi-file draft made with your own tools use `dohc copy create <name>`. It makes a separate folder without Data Collection records, and a person approves the merge in dohc. Workspace Versions draft in place. Creating one switches folders immediately. Compare before merging. Outside Main apps are read-only previews and cannot approve Collection changes.
+Edit apps on Main. For rollback use `listLocal`, `reviewReactivation`, then `approve`; a person restores a version that reaches more. For a rewrite use a sibling app sharing the Collection and add compatible operations. For a multi-file draft use `dohc_create_private_copy` or `dohc copy create <name>`. It makes a separate folder with the files and current records. Work there with your own file tools and `dohc-dev`, since dohc's other tools change the workspace. A person approves the merge of the files in dohc. In a Version made before copies, apps are read-only previews and cannot approve Collection changes.
 
 ## Icons
 

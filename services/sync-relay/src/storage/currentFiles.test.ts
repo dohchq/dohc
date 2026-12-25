@@ -173,7 +173,9 @@ it("discovers a retained document from its enrolled file artifact and admits it 
   }
 });
 
-function largeFileHome() {
+function largeFileHome(
+  replacesStoredFile = (_opKind: string, _payload: Record<string, unknown>) => false,
+) {
   const db = new DatabaseSync(":memory:");
   const storageDb = db as unknown as SqliteDb;
   initializeSyncRelaySchema(storageDb);
@@ -211,7 +213,9 @@ function largeFileHome() {
         made.byteLength,
         made.recordedAtMs,
       );
-    const did = applyCurrentFileOp(statements, "ws", opKind, json, relaySeq, largeFiles);
+    const did = applyCurrentFileOp(statements, "ws", opKind, json, relaySeq, largeFiles, () =>
+      replacesStoredFile(opKind, payload),
+    );
     if (did?.large) recordLargeFileChangeInTransaction(storageDb, relaySeq, did.large);
   };
   type State = { id: string; path: string; sha: string } | null;
@@ -270,6 +274,24 @@ it("replaces whichever side is current with the answer to a question about a lar
         home.db.close();
       }
     }
+  }
+});
+
+it("takes an edit of text by the rules for text, also where another version has the file large", () => {
+  const home = largeFileHome((_, payload) => payload.momentId === "m2");
+  try {
+    const text = { payloadAfterContentKind: "text" };
+    const start = home.change("m0", null, { path: "note.txt", sha: sha("a") }, text);
+    home.change("m1", start, { path: "note.txt", sha: sha("b") }, text);
+    // Two computers edited it at once. The server takes the edit that may replace a note.
+    const second = home.change("m2", start, { path: "note.txt", sha: sha("c") }, text);
+    expect(home.files()).toEqual(["note.txt=c"]);
+    home.change("m3", start, { path: "note.txt", sha: sha("d") }, text);
+    expect(home.files()).toEqual(["note.txt=c"]);
+    home.change("m4", second, { path: "note.txt", sha: sha("e") }, text);
+    expect(home.files()).toEqual(["note.txt=e"]);
+  } finally {
+    home.db.close();
   }
 });
 

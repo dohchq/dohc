@@ -195,12 +195,6 @@ function buildCliRequest(
           ...(command.afterConflictId ? { afterConflictId: command.afterConflictId } : {}),
         },
       };
-    case "versionCreate":
-      return {
-        protocolVersion: common.protocolVersion,
-        verb: command.verb,
-        args: { cwd: common.cwd, actor: common.actor, name: command.name },
-      };
     case "versionSwitch":
     case "versionMerge":
     case "versionUpdate":
@@ -228,10 +222,12 @@ function buildCliRequest(
           cwd: common.cwd,
           actor: common.actor,
           conflictId: command.conflictId,
-          resolution:
-            command.keep === "combined"
-              ? { keep: "combined", text: stdinBody ?? command.text }
-              : { keep: command.keep },
+          resolution: {
+            ...(command.keep === "combined"
+              ? { keep: command.keep, text: stdinBody ?? command.text }
+              : { keep: command.keep }),
+            ...(command.review === undefined ? {} : { review: command.review }),
+          },
         },
       };
     case "fileDuplicate":
@@ -920,6 +916,8 @@ export async function executeCli(options: CliExecutionOptions): Promise<CliExecu
           refused !== null ||
           (result !== null &&
             (("ok" in result && result.ok === false) ||
+              // A merge a person hasn't answered yet: a script must not go on as if it landed.
+              ("outcome" in result && result.outcome === "asked") ||
               ("remaining" in result && result.remaining.length > 0) ||
               ("kind" in result && result.kind === "partial") ||
               ("disconnectError" in result && result.disconnectError !== null)))

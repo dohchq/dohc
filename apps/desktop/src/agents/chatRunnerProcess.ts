@@ -26,6 +26,7 @@ import type { MemoryTurn } from "./agentMemory";
 import { resolveDohcNodeExecutable } from "./dohcNodeExecutable";
 import type { CodexConfigFiles } from "./codexRunConfig";
 import { spawnRunnerGroup } from "./runnerGroup";
+import type { RunCopies } from "../workspaces/privateCopies";
 
 export const RUNNER_KILL_GRACE_MS = 10_000;
 
@@ -441,6 +442,8 @@ export function createChatRunnerProcess(
     memory?: MemoryTurn;
     // Replaces the profile's own model for this run only.
     model?: string;
+    // Where the run may work in its workspace's private copies.
+    copies?: RunCopies;
     prompt: string;
     runSecret: string;
     // Throws unless the runner may still start, such as when the workspace
@@ -524,6 +527,7 @@ export function createChatRunnerProcess(
           shell: input.shell === true,
           memory: readOnly ? undefined : input.memory,
           ...(input.model === undefined ? {} : { model: input.model }),
+          ...(input.copies === undefined ? {} : { copies: input.copies }),
           env: shared,
           server: {
             ...replyServer({

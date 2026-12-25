@@ -165,7 +165,6 @@ export const CLI_DISPATCH_ARGUMENTS: Readonly<Record<string, readonly string[]>>
   "version list": [],
   "version compare": ["Draft"],
   "version conflicts": [],
-  "version create": ["Ideas"],
   "version switch": ["Draft"],
   "version merge": ["Draft"],
   "version update": ["Draft"],

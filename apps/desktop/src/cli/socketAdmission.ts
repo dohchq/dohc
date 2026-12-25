@@ -113,6 +113,7 @@ export function isUpdateRequest(request: CliRequest): request is UpdateRequest {
   return (UPDATE_VERBS as readonly string[]).includes(request.verb);
 }
 
+const ENDED_RUN = "This agent run ended. Start a new run to try again.";
 const ENDED_COPY_VERBS = ["endedCopyPreview", "endedCopyTrash", "endedCopyKeep"] as const;
 export type EndedCopyRequest = Extract<CliRequest, { verb: (typeof ENDED_COPY_VERBS)[number] }>;
 export function isEndedCopyRequest(request: CliRequest): request is EndedCopyRequest {
@@ -402,7 +403,6 @@ const HAND_WRITTEN_ADMISSION: AdmissionTable<Exclude<CliVerb, DeclaredVerb | Dec
   versionList: versionsInOwner,
   versionCompare: versionsInOwner,
   versionConflicts: versionsInOwner,
-  versionCreate: versionsInOwner,
   versionSwitch: versionsInOwner,
   versionMerge: versionsInOwner,
   versionUpdate: versionsInOwner,
@@ -483,7 +483,13 @@ export type AdmittedCall =
   | { at: "refused"; answer: unknown }
   // `workspace` is the caller's registry entry when the received-share rule
   // looked it up (update verbs), else null.
-  | { at: "device"; request: DeviceRequest; workspace: CliRegistryWorkspace | null }
+  // `runIn` is the workspace of the run dohc started, when that is who calls.
+  | {
+      at: "device";
+      request: DeviceRequest;
+      workspace: CliRegistryWorkspace | null;
+      runIn?: string;
+    }
   // `open` checks the caller and opens the workspace, for a read that needs it.
   | {
       at: "registry";
@@ -548,6 +554,7 @@ export async function admitSocketCall(
   }
   if (isDeviceRequest(request)) {
     await proveAgentYouRun(request, caller.agentSecret, options);
+    let runIn: string | undefined;
     if (admission.ownerOnly) {
       const callerRun =
         caller.runSecret === undefined ? null : options.agentRunBySecret(caller.runSecret);
@@ -561,8 +568,17 @@ export async function admitSocketCall(
         },
         options,
       );
+      if (callerRun) {
+        runIn = options.agentRunWorkspace(callerRun.run.agentRunId);
+        if (runIn === undefined) throw new CliCommandError(ENDED_RUN);
+      }
     }
-    return { at: "device", request, workspace: workspace ?? null };
+    return {
+      at: "device",
+      request,
+      workspace: workspace ?? null,
+      ...(runIn !== undefined && { runIn }),
+    };
   }
   if (workspace === undefined)
     workspace = await resolveCliWorkspace(request.args.cwd, options.listWorkspaces());
@@ -668,8 +684,7 @@ interface OwnerOnlyCaller {
   busyHere?: boolean;
 }
 function refuseRoomAndAutomation(caller: OwnerOnlyCaller, options: CliServerOptions): void {
-  if (caller.ended)
-    throw new CliCommandError("This agent run ended. Start a new run to try again.");
+  if (caller.ended) throw new CliCommandError(ENDED_RUN);
   if (isRoomOrAutomationRun(caller.callerRun)) throw new CliCommandError(OWNER_ONLY_REFUSAL);
   if (caller.proven || caller.connected) return;
   if (caller.busyHere || options.anyRoomOrAutomationRun())

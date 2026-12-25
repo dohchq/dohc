@@ -568,7 +568,8 @@ pub(crate) fn send_in_tx(
 /// Whether the change `moment_id` can't be sent as it was made, because it
 /// belongs to a large file, or to one that was large before it was first sent.
 /// Of the second kind that is a change with large content, and one that follows
-/// a change others don't have.
+/// a change others don't have. A file that only could become large is sent as
+/// it is too, and then nobody needs the changes that led to it.
 pub(crate) fn is_built_to_send(
     conn: &Connection,
     file: &LargeFile,
@@ -602,6 +603,13 @@ pub(crate) fn is_built_to_send(
                  AND json_extract(r.payload_json,'$.versionId')=+m.version_id \
                  AND CASE f.type WHEN 'object' THEN \
                    json_extract(f.value,'$.latestMomentId')=m.before_latest_moment_id END)) \
+           OR COALESCE(m.payload_after_content_kind,'binary')<>'text' \
+             AND EXISTS(SELECT 1 FROM moments later JOIN replication_log r \
+               ON r.workspace_id=later.workspace_id AND r.op_kind='moment.append' \
+                 AND json_extract(r.payload_json,'$.momentId')=+later.moment_id \
+                 AND r.imported=0 \
+               WHERE later.workspace_id=m.workspace_id AND later.object_id=m.object_id \
+                 AND later.version_id=m.version_id AND later.moment_order>=m.moment_order) \
          FROM moments m WHERE m.workspace_id=?1 AND m.moment_id=?2"
     ))
     .and_then(|mut select| select.query_row([&file.workspace_id, moment_id], |row| row.get(0)))

@@ -1217,10 +1217,13 @@ describe.skipIf(engine.missing)(
         // The phone saved this page, so its latest change is the reader's own.
         const placed = await resolve();
         expect(placed).toEqual({
-          [reference]: { ...source, change: { id: expect.any(String), by: { kind: "you" } } },
+          [reference]: {
+            ...source,
+            currentChange: { id: expect.any(String), by: { kind: "you" } },
+          },
         });
         const at = placed[reference];
-        const created = at?.kind === "file" ? at.change?.id : undefined;
+        const created = at?.kind === "file" ? at.currentChange?.id : undefined;
         const { desktop, desktopRoot, relay, desktopCapture } = await openDesktop(stack);
         await relay.pull((apply) => desktopCapture.runRelaySync(apply));
         expect(JSON.parse(await readFile(join(desktopRoot, canvas.path), "utf8"))).toEqual(saved);
@@ -1320,7 +1323,7 @@ describe.skipIf(engine.missing)(
           [reference]: {
             ...source,
             path: "New.md",
-            change: { id: expect.not.stringMatching(created!), by: { kind: "you" } },
+            currentChange: { id: expect.not.stringMatching(created!), by: { kind: "you" } },
           },
         });
         expect(

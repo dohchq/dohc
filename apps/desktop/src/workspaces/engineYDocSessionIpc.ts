@@ -1,6 +1,10 @@
 import { isTypingSessionUnresolved } from "./outageTypingRecovery";
 import { SharedDocumentWaitingError } from "../ipc/sharedDocumentOpenState";
-import { DOCUMENT_TOO_DENSE_WORDS, isCaptureFileHeldRefusal } from "../ipc/errorWords";
+import {
+  DOCUMENT_TOO_DENSE_WORDS,
+  isCaptureFileHeldRefusal,
+  isUnanswered,
+} from "../ipc/errorWords";
 import { engineSaveState } from "./engineYDocSaveState";
 import { createHash, randomUUID } from "node:crypto";
 import { accessSync, constants as fsConstants } from "node:fs";
@@ -234,7 +238,7 @@ function saveFailureReason(
 interface SessionEvent {
   readOnlyCause?: ReadOnlyTransitionCause;
   authorCapacity?: boolean;
-  saveFailure?: { reason: SaveFailureReason };
+  saveFailure?: import("../ipc/bridgeContract").EngineYDocSaveStateEvent["saveFailure"];
   editRefusal?: import("../ipc/bridgeContract").EngineYDocSaveStateEvent["editRefusal"];
   changedOutside?: import("../ipc/bridgeContract").EngineYDocSaveStateEvent["changedOutside"];
   textRemoved?: import("../ipc/bridgeContract").EngineYDocSaveStateEvent["textRemoved"];
@@ -828,6 +832,7 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
             lastEvent?.state === event.state &&
             (event.state === "settling" || lastEvent.seq === event.seq) &&
             lastEvent.saveFailure?.reason === event.saveFailure?.reason &&
+            lastEvent.saveFailure?.unanswered === event.saveFailure?.unanswered &&
             lastEvent.authorCapacity === event.authorCapacity &&
             lastEvent.readOnlyCause === event.readOnlyCause &&
             lastEvent.changedOutside?.unsaved === event.changedOutside?.unsaved &&
@@ -909,6 +914,7 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
                         failure,
                         shared,
                       ),
+                      ...(isUnanswered(failure) ? { unanswered: true as const } : {}),
                     }
                   : undefined;
               publish(() =>

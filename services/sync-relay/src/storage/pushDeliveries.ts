@@ -8,7 +8,7 @@ import {
   type PushMessage,
 } from "../chatMessageInterest";
 import type { StorageContext } from "./context";
-import { alertsOwnQuestion, questionIsOpen } from "./openQuestions";
+import { alertsOwnQuestion, readQuestion } from "./openQuestions";
 import { phoneGenerations } from "./pushDevices";
 import {
   phoneAlertAllowed,
@@ -198,7 +198,7 @@ function dropOlderPhoneAlerts(
 const answered = (storage: StorageContext, message: PushMessage | null, userId: string) =>
   message !== null &&
   isOwnAgentMessage(message, userId) &&
-  questionIsOpen(storage, message) === false;
+  readQuestion(storage, message)?.open === false;
 
 /**
  * Frees the places of the waiting alerts whose questions these decisions, as the log holds them, have answered. Runs

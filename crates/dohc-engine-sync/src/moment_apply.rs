@@ -371,6 +371,8 @@ pub(crate) enum CoalesceAnchor<'a> {
     SameObject {
         diverging_object_id: &'a str,
         incoming_branch_base: Option<&'a str>,
+        /// The machine that saved the incoming side, and where in its log.
+        saved_by: Option<(&'a str, i64)>,
     },
     Occupancy {
         occupant_object_id: &'a str,
@@ -936,6 +938,12 @@ fn apply_moment_append(
         {
             open_artifacts::enqueue(tx, envelope, payload, claim)?;
         }
+        if local
+            .as_ref()
+            .is_some_and(|head| head.digest == payload.payload_after_blob_sha256)
+        {
+            close_questions_about_an_earlier_save(tx, envelope, payload)?;
+        }
         return Ok(MomentApplyResult {
             conflicts_opened: 0,
             materialization_changes: Vec::new(),
@@ -1152,14 +1160,19 @@ fn apply_moment_append(
     {
         let same_branch: Option<bool> = tx
             .query_row(
-                "SELECT MAX(incoming_latest_moment_id IS ?4) FROM conflicts \
-                 WHERE workspace_id=?1 AND status='open' AND metadata_origin='sync' \
-                   AND target_version_id=?2 AND incoming_object_id=?3",
+                &format!(
+                    "SELECT MAX(incoming_latest_moment_id IS ?4 OR {SHOWS_AN_EARLIER_SAVE}) \
+                     FROM conflicts WHERE workspace_id=?1 AND status='open' \
+                       AND metadata_origin='sync' AND target_version_id=?2 \
+                       AND incoming_object_id=?3"
+                ),
                 params![
                     envelope.workspace_id,
                     payload.version_id,
                     payload.object_id,
                     payload.before_latest_moment_id,
+                    envelope.origin_id,
+                    envelope.origin_seq,
                 ],
                 |row| row.get(0),
             )
@@ -1215,7 +1228,6 @@ fn apply_moment_append(
     if content_fast_forward && payload.operation == "delete" {
         ensure_file_object(tx, &envelope.workspace_id, payload)?;
         insert_moment(tx, &envelope.workspace_id, payload, &remote_before, true)?;
-        large_files::close_lost_claims_in_tx(tx, &envelope.workspace_id, payload)?;
         // No durable CRDT state remains; remove a possible empty marker so a
         // later base starts a fresh lineage.
         if mode.ordinary() {
@@ -1226,6 +1238,7 @@ fn apply_moment_append(
                 &payload.object_id,
             )?;
         }
+        close_questions_about_an_earlier_save(tx, envelope, payload)?;
         return Ok(MomentApplyResult {
             conflicts_opened: 0,
             materialization_changes: Vec::new(),
@@ -1683,6 +1696,7 @@ fn apply_moment_append(
             anchor: CoalesceAnchor::SameObject {
                 diverging_object_id: &payload.object_id,
                 incoming_branch_base: followed.as_deref(),
+                saved_by: Some((&envelope.origin_id, envelope.origin_seq)),
             },
             conflict_id: &conflict_id,
             path: &current.path,
@@ -3809,6 +3823,52 @@ fn js_string_cmp(left: &str, right: &str) -> Ordering {
     left.encode_utf16().cmp(right.encode_utf16())
 }
 
+/// Whether a question's other side is an earlier save by the machine (?5) whose
+/// save (?6) arrives now. That machine's later save is the newer version, also
+/// when it was made on top of a change this machine sent it. The `+` drops the
+/// column's text affinity, which the index needs.
+pub(crate) const SHOWS_AN_EARLIER_SAVE: &str = "EXISTS(SELECT 1 FROM replication_log l INDEXED BY replication_log_moment \
+   WHERE l.workspace_id=?1 AND l.op_kind='moment.append' \
+     AND json_extract(l.payload_json,'$.momentId')=+incoming_latest_moment_id \
+     AND l.origin_id=?5 AND l.origin_seq<?6 AND l.apply_disposition='applied')";
+
+/// The save that arrives leaves the other machine's file as this machine has
+/// it. A question that offers that machine's earlier version has nothing left to
+/// ask. Edits to a note merge, so its question asks about more than one save.
+fn close_questions_about_an_earlier_save(
+    tx: &Transaction<'_>,
+    envelope: &ReplicationEnvelope,
+    payload: &MomentAppendPayload,
+) -> Result<(), SyncError> {
+    let key = DocKey::new(
+        &envelope.workspace_id,
+        &payload.version_id,
+        &payload.object_id,
+    )
+    .map_err(|_| SyncError::CoordinateDiverged)?;
+    if dohc_engine_collab::read_marker_in(tx, &key)
+        .map_err(SyncError::corrupt)?
+        .is_some()
+    {
+        return Ok(());
+    }
+    crate::conflict_review::close_settled_questions_in_tx(
+        tx,
+        &envelope.workspace_id,
+        &payload.version_id,
+        &payload.object_id,
+        envelope.recorded_at_ms,
+        &|question| {
+            let [_, object, offered, _] = crate::conflict_review::version_of(&question.incoming);
+            let Some(offered) = offered.filter(|_| object == Some(&payload.object_id)) else {
+                return Ok(false);
+            };
+            Ok(payload.before_latest_moment_id.as_deref() == Some(offered)
+                || crate::conflict_resolve_v1::made_by_the_resolver(tx, envelope, offered)?)
+        },
+    )
+}
+
 pub(crate) fn open_or_coalesce(
     tx: &Transaction<'_>,
     workspace_id: &str,
@@ -3818,18 +3878,24 @@ pub(crate) fn open_or_coalesce(
         CoalesceAnchor::SameObject {
             diverging_object_id,
             incoming_branch_base,
+            saved_by,
         } => tx
             .query_row(
-                "SELECT conflict_id FROM conflicts \
-                 WHERE workspace_id=?1 AND status='open' AND metadata_origin='sync' \
-                   AND target_version_id=?2 AND incoming_object_id IS ?3 \
-                   AND incoming_latest_moment_id IS ?4 \
-                 ORDER BY (current_object_id IS ?3) DESC,created_at_ms,conflict_id LIMIT 1",
+                &format!(
+                    "SELECT conflict_id FROM conflicts \
+                     WHERE workspace_id=?1 AND status='open' AND metadata_origin='sync' \
+                       AND target_version_id=?2 AND incoming_object_id IS ?3 \
+                       AND (incoming_latest_moment_id IS ?4 OR {SHOWS_AN_EARLIER_SAVE}) \
+                     ORDER BY (incoming_latest_moment_id IS ?4) DESC, \
+                       (current_object_id IS ?3) DESC,created_at_ms,conflict_id LIMIT 1"
+                ),
                 params![
                     workspace_id,
                     conflict.version_id,
                     diverging_object_id,
-                    incoming_branch_base
+                    incoming_branch_base,
+                    saved_by.map(|(origin_id, _)| origin_id),
+                    saved_by.map(|(_, origin_seq)| origin_seq)
                 ],
                 |row| row.get::<_, String>(0),
             )
@@ -3909,6 +3975,28 @@ pub(crate) fn coalesce_conflict_side(
         ConflictRole::Current => "current",
         ConflictRole::Incoming => "incoming",
     };
+    write_conflict_side(tx, workspace_id, conflict_id, column, side, updated_at_ms)
+}
+
+/// Show `base` as the version that both sides of a question came from.
+pub(crate) fn move_conflict_base(
+    tx: &Transaction<'_>,
+    workspace_id: &str,
+    conflict_id: &str,
+    base: &ConflictSide,
+    updated_at_ms: i64,
+) -> Result<(), SyncError> {
+    write_conflict_side(tx, workspace_id, conflict_id, "base", base, updated_at_ms)
+}
+
+fn write_conflict_side(
+    tx: &Transaction<'_>,
+    workspace_id: &str,
+    conflict_id: &str,
+    column: &str,
+    side: &ConflictSide,
+    updated_at_ms: i64,
+) -> Result<(), SyncError> {
     tx.execute(
         &format!(
             "UPDATE conflicts SET updated_at_ms=?3,

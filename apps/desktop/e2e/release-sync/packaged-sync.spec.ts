@@ -48,7 +48,7 @@ const [appOne, appTwo, appPrevious] = need("RELEASE_SYNC_APPS").split("|") as [
   string,
 ];
 if (!appPrevious) throw new Error("RELEASE_SYNC_APPS must end with the previous release.");
-const LISTS = Number(need("RELEASE_SYNC_LISTS"));
+const LISTS = 22;
 const say = (text: string) =>
   console.log(`  ${new Date().toISOString().slice(11, 19)} ${redact(text)}`);
 

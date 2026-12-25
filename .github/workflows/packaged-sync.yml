@@ -14,20 +14,14 @@ on:
         description: The artifact in this run that holds the package
         required: true
         type: string
-      report:
-        description: Only report how a home with 22 lists does. A failure warns and blocks nothing.
-        type: boolean
-        default: false
 
 permissions:
   contents: read
 
 jobs:
   sync:
-    name: ${{ inputs.report && 'Sync 22 lists (report)' || 'Sync' }}
+    name: Sync
     runs-on: ${{ inputs.runner }}
-    # A release calls this once without `report`, and that call has to pass.
-    continue-on-error: ${{ inputs.report }}
     timeout-minutes: 45
     defaults:
       run:
@@ -56,7 +50,6 @@ jobs:
 
       # Publish compares its files with these, so it can only upload what this job started from.
       - name: Record the package's SHA-256
-        if: ${{ !inputs.report }}
         run: |
           mkdir "$RUNNER_TEMP/tested"
           cd "$RUNNER_TEMP/packaged"
@@ -109,16 +102,9 @@ jobs:
           "$RUNNER_TEMP/packaged" "$RUNNER_TEMP/release-sync" release-sync.test "$RUNNER_TEMP/previous"
 
       - name: Sync the packaged app
-        env:
-          RELEASE_SYNC_LISTS: ${{ inputs.report && 22 || 4 }}
         run: bash tools/release-sync/run.sh
 
-      - name: Warn that the report failed
-        if: failure() && inputs.report
-        run: echo "::warning title=22 lists did not sync on $RUNNER_OS::This report blocks no release. Its log says which step failed."
-
       - name: Upload what was tested
-        if: ${{ !inputs.report }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: tested-${{ inputs.artifact }}
@@ -131,7 +117,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: sync-failure-${{ inputs.artifact }}${{ inputs.report && '-22-lists' || '' }}
+          name: sync-failure-${{ inputs.artifact }}
           path: ${{ runner.temp }}/release-sync/evidence/*.png
           # A second failure of a job that is run again replaces the first one's.
           overwrite: true

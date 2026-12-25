@@ -187,6 +187,23 @@ async fn close_workspace(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_home_that_recorded_a_change_can_be_moved_once_it_closes() {
+    let scratch = ScratchDir::new().expect("scratch");
+    write_root_binding(scratch.path(), TOKEN).expect("root binding");
+    write_file(scratch.path(), "note.md", b"first");
+    let transport = InProcessTransport::new(Arc::new(EngineService::new()));
+    let handle = open_workspace(&transport, &scratch, 1).await;
+    wait_until_capture_ready(&transport, &handle, 2).await;
+    write_file(scratch.path(), "note.md", b"second");
+    wait_for_text(&transport, &handle, "note.md", Some("second")).await;
+    close_workspace(&transport, handle, 9_000).await;
+    dohc_engine_testkit::assert_store_let_go(
+        scratch.path(),
+        &scratch.path().join(".dohc/engine/engine.db"),
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn policy_narrowed_while_closed_retires_on_reopen() {
     let scratch = ScratchDir::new().expect("scratch");
     write_root_binding(scratch.path(), TOKEN).expect("root binding");
@@ -394,11 +411,29 @@ async fn fresh_import_opens_early_fences_partial_reads_and_preserves_foreign_hea
         .await
         .expect("a document open reads the active version while importing");
     assert_eq!(active.result["id"], json!("main"));
+    let versions = transport
+        .call(
+            RequestContext::unbounded(),
+            request(
+                59,
+                "versions.list",
+                Some(handle.clone()),
+                json!({ "includeArchived": true }),
+            ),
+        )
+        .await
+        .expect("the app names the open version before it shows a home that is importing");
+    let listed = versions.result["versions"].as_array().unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["versionId"], json!("main"));
+    assert_eq!(listed[0]["name"], json!("Main"));
 
     for (id, method) in [
         (5, "history.page"),
         (6, "search.queryPage"),
-        (7, "versions.list"),
+        (7, "versions.createNamed"),
+        (60, "versions.setActive"),
+        (61, "versions.setArchived"),
         (50, "collections.list"),
         (51, "collections.get"),
         (52, "collections.query"),

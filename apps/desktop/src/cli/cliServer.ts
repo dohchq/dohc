@@ -143,7 +143,6 @@ import {
   type WindowReadVerb,
   type VersionResolution,
 } from "@dohc/cli/protocol";
-import { versionNameRefusal } from "../ipc/errorWords";
 import { versionFilesWords } from "./versionFilesWords";
 import { nextStepWords } from "../ipc/bridgeContract";
 import { renderThreadMarkdown } from "@dohc/cli/thread-markdown";
@@ -430,7 +429,6 @@ export interface CliVersionsPort {
   ): Promise<CliVersionPage<"versionConflicts"> | HistoryPolicyRefusal>;
   // The versions menu's changes. Each first has the windows showing the
   // workspace save their open edits, and throws their reason when one can't.
-  create(name: string): Promise<{ id: string; name: string }>;
   switch(versionId: string): Promise<{ changedFileCount: number }>;
   merge(
     versionId: string,
@@ -1322,7 +1320,7 @@ async function markShownThreadRead(
   context: CliWorkspaceContext,
   actor: CliActor,
   reader: ChatAgentReader,
-  { threadId, messageCount, latest }: ShownThreadRead,
+  { threadId, messageCount, latest, lastArrivedMessageId }: ShownThreadRead,
 ): Promise<void> {
   if (latest === null) return;
   if (actor === "agent") {
@@ -1331,6 +1329,7 @@ async function markShownThreadRead(
       reader,
       threadId,
       upTo: latest,
+      ...(lastArrivedMessageId !== null && { lastArrivedMessageId }),
     });
     return;
   }
@@ -2471,18 +2470,26 @@ async function dispatchEndedCopy(
 }
 
 async function dispatchPrivateCopy(
+  { workspace, runIn }: Extract<AdmittedCall, { at: "device" }>,
   request: PrivateCopyRequest,
-  workspace: CliRegistryWorkspace | null,
   options: CliServerOptions,
+  signal: AbortSignal | undefined,
 ): Promise<unknown> {
   const copies = options.privateCopies;
   if (!copies) return { ok: false, code: "failed", reason: "Private copies are unavailable here." };
-  const caller = { cwd: request.args.cwd, workspaceId: workspace?.workspaceId ?? null };
+  // An agent working in someone's share must not see or change this person's copies.
+  if (workspace?.readOnly)
+    return {
+      ok: false,
+      code: "workspace",
+      reason: "Someone shared this workspace with you. Run this from your own workspace's folder.",
+    };
+  const caller = { cwd: request.args.cwd, workspaceId: workspace?.workspaceId ?? null, runIn };
   switch (request.verb) {
     case "privateCopyCreate":
-      return copies.create({ name: request.args.name }, caller);
+      return copies.create({ name: request.args.name, empty: request.args.empty }, caller);
     case "privateCopyList":
-      return copies.list();
+      return copies.list(caller);
     case "privateCopyUpdate":
       return copies.update({ name: request.args.name }, caller);
     case "privateCopyReview":
@@ -2492,7 +2499,7 @@ async function dispatchPrivateCopy(
       return copies.resolve({ name, file, keep }, caller);
     }
     case "privateCopyMerge":
-      return copies.merge({ name: request.args.name }, caller);
+      return copies.merge({ name: request.args.name }, caller, signal);
     case "privateCopyFinish": {
       const { name, discard } = request.args;
       return copies.finish({ name, discard }, caller);
@@ -3832,7 +3839,6 @@ async function dispatchWorkspace(
     case "versionList":
     case "versionCompare":
     case "versionConflicts":
-    case "versionCreate":
     case "versionSwitch":
     case "versionMerge":
     case "versionUpdate":
@@ -3874,36 +3880,6 @@ async function dispatchWorkspace(
             if ("status" in page) return historyPolicyUnreadable(page, "Version files are hidden");
             return { ok: true as const, version: { id: version.id, name: version.name }, ...page };
           }
-          case "versionCreate": {
-            const name = request.args.name;
-            try {
-              return { ok: true as const, version: await versions.create(name) };
-            } catch (error) {
-              // The menu's name field says the same.
-              const refusal = versionNameRefusal(error);
-              if (refusal === "taken")
-                return {
-                  ok: false as const,
-                  reason: `Another version is called ${name}. Choose another name.`,
-                };
-              if (refusal === "invalid")
-                return {
-                  ok: false as const,
-                  reason: "dohc can't use that name. Choose another name.",
-                };
-              if (error instanceof VersionFilesError) {
-                const { active } = await named(name);
-                const reason = versionFilesWords(
-                  error.outcome,
-                  error.versionMade ? "created" : "create",
-                  name,
-                  error.outcome.kind === "blocked" && active ? active.name : null,
-                );
-                return { ok: false as const, reason };
-              }
-              return pathFreeFailure(error, `dohc could not create the version ${name}.`);
-            }
-          }
           case "versionSwitch": {
             const { version, active } = await named(request.args.version);
             if (!version) return unknown(request.args.version);
@@ -3920,7 +3896,6 @@ async function dispatchWorkspace(
               if (!(error instanceof VersionFilesError)) throw error;
               const reason = versionFilesWords(
                 error.outcome,
-                "switch",
                 version.name,
                 active && active.id !== version.id ? active.name : null,
               );
@@ -5571,7 +5546,7 @@ async function dispatchAdmitted(
       if (isEndedCopyRequest(request))
         return dispatchEndedCopy(request, admitted.workspace, options);
       if (isPrivateCopyRequest(request))
-        return dispatchPrivateCopy(request, admitted.workspace, options);
+        return dispatchPrivateCopy(admitted, request, options, signal);
       if (request.verb === "workspaceStatus") return dispatchWorkspaceStatus(request, options);
       return dispatchAccount(request, options);
     }

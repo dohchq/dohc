@@ -25,7 +25,12 @@ import { ReportsPrivacyDialog, type ReportsPrivacyProps } from "../settings/Repo
 import { workspaceName } from "../Titlebar";
 import type { DesktopUpdate } from "../UpdateButton";
 import { isHistoryPaused } from "../workbench/EngineHistory";
-import { NoticeCenter, type RowOpen, type WorkspaceErrorNotice } from "../workbench/NoticeCenter";
+import {
+  NoticeCenter,
+  type RowOpen,
+  type StatusNotice,
+  type WorkspaceErrorNotice,
+} from "../workbench/NoticeCenter";
 import type { ChatsNav } from "./chatsNav";
 import type { ConnectionErrorReport } from "./connectionNotices";
 import { fileObservationFailureCopy } from "./capabilityOffCopy";
@@ -160,6 +165,8 @@ export interface WorkspaceNoticesProps {
   // Opens what a row is about. Resolves to null once it opened, or to a
   // sentence for the row.
   onOpenTarget: (target: NoticeTarget, signal: AbortSignal) => RowOpen;
+  // Merges of private copies that wait for an answer.
+  privateCopyNotices?: readonly StatusNotice[] | undefined;
   // Optional toolbar container to portal the Notices bell into (e.g. canvas top
   // toolbar) so it never covers bottom-right canvas controls.
   bellContainer?: HTMLElement | null | undefined;
@@ -734,12 +741,18 @@ export function useWorkspaceNotices(props: WorkspaceNoticesProps): WorkspaceNoti
           : undefined,
     },
   });
-  const statusNotices = useWithStorageNotice(workspaceStatusNotices, {
+  const ownStatusNotices = useWithStorageNotice(workspaceStatusNotices, {
     workspaceId,
     usage: storageUse,
     refused: syncStatus?.syncFailure?.cause === "limit-reached",
     onOpenSyncSettings: props.onOpenSyncSettings,
   });
+  const { privateCopyNotices } = props;
+  const statusNotices = useMemo(
+    () =>
+      privateCopyNotices?.length ? [...ownStatusNotices, ...privateCopyNotices] : ownStatusNotices,
+    [ownStatusNotices, privateCopyNotices],
+  );
 
   // Reading a refusal's row stores its read mark. Closing its toast alone
   // doesn't, so an unread one toasts again the next time dohc starts.

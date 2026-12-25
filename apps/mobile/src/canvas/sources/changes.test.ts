@@ -6,7 +6,7 @@ import { onScreen, widgetChanges } from "./changes";
 const by = { kind: "agent", name: "Scout", yours: true } as const;
 
 function setup(seen?: Record<string, string>) {
-  const held = new Map<string, unknown>(seen ? [["widgetsSeen", seen]] : []);
+  const held = new Map<string, unknown>(seen ? [["widgetsSeen2", seen]] : []);
   let saves = 0;
   const changes = widgetChanges({
     state: <T>(view: View<T>): ViewState<T> => ({
@@ -22,7 +22,7 @@ function setup(seen?: Record<string, string>) {
   });
   const take = (answer: Record<string, FileChange | undefined>) =>
     changes.take(new Map(Object.entries(answer)));
-  return { ...changes, take, seen: () => held.get("widgetsSeen"), saves: () => saves };
+  return { ...changes, take, seen: () => held.get("widgetsSeen2"), saves: () => saves };
 }
 
 it("records a first look without showing anything", () => {
@@ -55,6 +55,21 @@ it("shows a change until it has been on screen, and lands it once", () => {
   expect(s.seen()).toMatchObject({ a: "2" });
   expect(s.saw(["a"])).toBe(false);
   expect(s.seen()).toMatchObject({ a: "3" });
+});
+
+it("tells what changed from the change last seen, however many follow while the mark shows", () => {
+  const s = setup({ a: "1" });
+  s.take({ a: { id: "2" } });
+  expect(s.change("a")).toMatchObject({ since: "1" });
+  s.saw(["a"]);
+  s.rest();
+  s.take({ a: { id: "3" } });
+  s.saw(["a"]);
+  expect(s.change("a")).toMatchObject({ id: "3", since: "1" });
+  // The next visit starts from what this one showed.
+  s.left();
+  s.take({ a: { id: "4" } });
+  expect(s.change("a")).toMatchObject({ since: "3" });
 });
 
 it("starts afresh after the app leaves, but for what was never on screen", () => {

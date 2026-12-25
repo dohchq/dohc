@@ -682,6 +682,7 @@ export const PERSONAL_APP_ACTIONS: ReadonlySet<OwnerAppPublicationRequest["actio
   "launchLocal",
   "verifyFrontend",
   "withdraw",
+  "reviewReactivation",
 ]);
 /** Whether a request is for a Personal app, which lives in the Personal app folder. */
 export function isPersonalAppRequest(request: OwnerAppPublicationRequest) {
@@ -690,6 +691,11 @@ export function isPersonalAppRequest(request: OwnerAppPublicationRequest) {
     (request.action !== "verifyFrontend" || request.personal === true)
   );
 }
+// missing marks an approved app whose folder is gone. It still runs until a person removes its approval.
+const PersonalApp = z.strictObject({
+  appRoot: z.string().min(1).max(1024),
+  missing: z.literal(true).optional(),
+});
 const PreparedApp = z
   .object({
     kind: z.literal("prepared"),
@@ -778,7 +784,7 @@ export const OwnerAppPublicationResult = z.discriminatedUnion("kind", [
     .object({
       kind: z.literal("personalFolder"),
       path: z.string().min(1).max(4096),
-      apps: z.array(z.object({ appRoot: z.string().min(1).max(1024) }).strict()).max(512),
+      apps: z.array(PersonalApp).max(512),
     })
     .strict(),
   // A Personal app sent to the canvas's owner as a change proposal. folder is where it lands if they accept.
@@ -881,12 +887,7 @@ export const OwnerAppPublicationResult = z.discriminatedUnion("kind", [
   z
     .object({
       kind: z.literal("deployReview"),
-      reason: z.enum([
-        "firstPublish",
-        "capabilitiesChanged",
-        "likelySecrets",
-        "collectionAuthorityChanged",
-      ]),
+      reason: z.enum(["firstPublish", "capabilitiesChanged", "likelySecrets"]),
       approvalId: z.string().uuid(),
       candidateDigest: hash,
       review: PreparedApp.omit({ kind: true, approvalId: true, candidateDigest: true }),

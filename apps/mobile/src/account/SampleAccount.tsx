@@ -24,6 +24,7 @@ import { createCaptureQueue } from "../server/captureQueue";
 import { createKeptDatabase } from "../server/keptDatabase";
 import type { Outbox } from "../server/outbox";
 import { createSampleClient } from "../server/sample";
+import { createKeptChanges } from "../collections/keptChanges";
 import type { SketchDrafts } from "../sketches/sketchDrafts";
 import { AccountContexts, type AccountStatus, type AccountStores } from "./AccountProvider";
 
@@ -62,7 +63,7 @@ const signIn: SignIn = {
       people?.(name, args) ??
       samplePageOps(name, args) ??
       canvasOps(name, args),
-    createSampleRelay(sampleScope.workspaceId),
+    createSampleRelay(sampleScope.workspaceId, demoMode === "page-arrivals"),
   ),
   accountName: () => Promise.resolve(chatWords.you),
   isCurrent: () => true,
@@ -79,6 +80,7 @@ const status: AccountStatus = {
         name: "Lisbon trip",
         canOpen: true,
         showOnPhone: true,
+        photoCaptureAvailable: true,
       },
     ],
     problem: null,
@@ -121,6 +123,7 @@ const sampleStores = (
   workspaceList: null,
   cacheRows: inert("cache"),
   drafts: createDraftStore(),
+  tappedReplies: inert("replies typed in alerts"),
   unsentCaptures: createUnsentCaptures(),
   sketchDrafts: inert<SketchDrafts>("unsaved sketches", {
     read: () => Promise.resolve(null),
@@ -139,6 +142,7 @@ const sampleStores = (
     }),
     stranded: () => Promise.resolve([]),
   }),
+  keptChanges: createKeptChanges({ store: null }),
   chooseWorkspace: nothing,
   preloadWorkspace: nothing,
   reloadWorkspaces: nothing,
@@ -152,6 +156,7 @@ export function SampleAccount({ children }: { children: ReactNode }) {
   useEffect(() => {
     const account = { state: () => status.state, subscribe: () => nothing };
     const stops = [captureQueue.follow(account), sharedText.follow(account)];
+    captureQueue.workspaces([sampleScope.workspaceId], [sampleScope.workspaceId]);
     return () => stops.forEach((stop) => stop());
   }, [captureQueue, sharedText]);
   const { bottom } = useSafeAreaInsets();

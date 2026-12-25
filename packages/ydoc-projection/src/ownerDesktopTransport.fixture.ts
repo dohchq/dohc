@@ -244,6 +244,7 @@ export async function ownerDesktopTransport({
       let pushed = 0;
       for (let pass = 0; pass < 16; pass++) {
         const page = decodeOrdinarySyncResult("sync.push", await syncRequest("sync.push"));
+        if ("fileSending" in page) continue;
         expect(page.ownerAdmissionPending).toEqual([]);
         expect(page.sharingDeclined).toEqual([]);
         pushed += page.pushed;

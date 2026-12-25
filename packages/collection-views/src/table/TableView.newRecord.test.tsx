@@ -9,7 +9,7 @@ import {
   type TableUnsavedRow,
   type TableViewProps,
 } from "./TableView";
-import { indexedValue, makeRecord, makeSchema } from "../testSupport";
+import { indexedValue, makeRecord, makeSchema, recordShakes } from "../testSupport";
 
 // The virtualizer measures its scroll element, which jsdom reports as 0, so
 // every element gets a nonzero box (TableView.test.tsx precedent).
@@ -188,6 +188,10 @@ describe("a new record's row", () => {
     expect(selected()).toBe(cells()[1]);
     expect(cells()[1]!.getAttribute("aria-invalid")).toBe("true");
     expect(screen.getByRole("note").textContent).toBe("Enter estimate.");
+    // Escape was not refused, though the value still stops the row.
+    const shaken = recordShakes();
+    key("Escape");
+    expect(shaken).toEqual([]);
     key("5");
     expect(editorInput().value).toBe("5");
     type("5", "Enter");

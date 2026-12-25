@@ -417,13 +417,18 @@ it("opens a pressed sign-in popup hardened in the same session, and other tabs b
   expect(navigate("file:///etc/passwd")).toBe(false);
   expect(navigate("javascript:alert(1)")).toBe(false);
   // A download the popup starts is cancelled and reported on its view.
-  const download = { getFilename: () => "invoice.pdf", cancel: vi.fn() };
+  const download = {
+    getFilename: () => "invoice.pdf",
+    hasUserGesture: () => true,
+    cancel: vi.fn(),
+  };
   f.sessions.get(BROWSER_DEFAULT_PARTITION)!.emit("will-download", {}, download, contents);
   expect(download.cancel).toHaveBeenCalledOnce();
   expect(sent(f.owner).at(-1)).toEqual({
     kind: "download-blocked",
     viewId: "one",
     filename: "invoice.pdf",
+    asked: true,
   });
   press(guest!);
   expect(handler({ url: "https://example.com/doc", disposition: "foreground-tab" })).toEqual({
@@ -654,13 +659,18 @@ it("reports the page's state, failures, crashes and blocked downloads, and runs 
     { ...state, failed, crashed: true },
     { ...state, failed: null, crashed: false },
   ]);
-  const download = { getFilename: () => "report.pdf", cancel: vi.fn() };
+  const download = {
+    getFilename: () => "report.pdf",
+    hasUserGesture: () => false,
+    cancel: vi.fn(),
+  };
   f.sessions.get(BROWSER_DEFAULT_PARTITION)!.emit("will-download", {}, download, guest);
   expect(download.cancel).toHaveBeenCalledOnce();
   expect(sent(f.owner).at(-1)).toEqual({
     kind: "download-blocked",
     viewId: "one",
     filename: "report.pdf",
+    asked: false,
   });
   const act = (action: string) => f.call({ action, workspaceId: "w", viewId: "one" });
   for (const action of ["back", "forward", "reload", "stop", "toggleDevTools"])

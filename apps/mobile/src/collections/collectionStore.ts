@@ -10,6 +10,7 @@ import {
   type CollectionRecord,
   type CollectionTable,
   type FieldChange,
+  type HistoryChanged,
   type RecordCreate,
   type RecordCursor,
   type RecordDelete,
@@ -25,7 +26,18 @@ import {
 import type { ReadProblem } from "../server/workspaceData";
 import { DATASET_STORAGE_FULL } from "@dohc/security-contract/dataset";
 import { supportsDatasetSort } from "@dohc/security-contract/dataset-sort";
-import { supportsSearch } from "./collectionFields";
+import { leadField, recordName, supportsSearch } from "./collectionFields";
+import {
+  createKeptChanges,
+  type ChangeNames,
+  type KeptChange,
+  type KeptChanges,
+  type Outcome,
+  type Place,
+  type Send,
+  type Stop,
+  type Submission,
+} from "./keptChanges";
 
 // The open workspace's transactional Collections on screen: the one shown, and its records. The list of Collections is a
 // view of the workspace (`views.collections`). Each Collection opened stays in memory, so opening it again shows it at
@@ -37,6 +49,12 @@ import { supportsSearch } from "./collectionFields";
 // account clears it, dropping what it read and every read on its way, before other work at Sign out, a sign-in change
 // (a 401 included), a workspace switch and Show on phone off (appTeardown). A Sign out that fails keeps the sign-in, so
 // the store reads again when asked.
+//
+// Edits and new records belong to the app's `KeptChanges`, which outlives this store and the app: this one shows the
+// workspace's and sends what the person asks. Undo and Delete stay here, in memory.
+//
+// A server that names a list's history starts another when the list is restored. Rows, versions and changes of one
+// history mean nothing in another, so a read that meets another history drops what shows and starts again.
 
 /** A record's last change and where it stands. An Undo isn't `reversible`, so nothing undoes it. */
 export interface RecordChange {
@@ -47,28 +65,73 @@ export interface RecordChange {
   readonly state:
     | { readonly kind: "saving" }
     | ChangeAnswer
-    | { readonly kind: "failed"; readonly problem: ReadProblem };
+    | HistoryChanged
+    /** It may have saved. `problem` is null when the phone has no reason to give, as after a restart. */
+    | { readonly kind: "failed"; readonly problem: ReadProblem | null };
   /** Reload has read the record since, so entering this again replaces what the record holds now. */
   readonly reread?: true;
+  /** The change as the phone keeps it. Absent once it saves, and for an Undo. */
+  readonly kept?: KeptChange;
 }
 
 /** A field of the open record as its editor opened: its value then, and the version and rules a change names. */
 export interface FieldEdit {
   readonly field: CollectionField;
   readonly from: Omit<FieldChange, "idempotencyKey">;
+  /** What the list, table and record were called then, since the list may not be readable when it's saved. */
+  readonly names: ChangeNames;
+  /** The unsent change of the field that the editor starts from, or an ID of its own. Save replaces no other change. */
+  readonly id: string;
 }
+
+/** What came of Save in a field's editor. Only `taken` keeps the change; after any other the editor stays. */
+export type Taken =
+  | "taken"
+  /** The home closed since, or the list was restored and its record with it. */
+  | "gone"
+  /** The phone holds another change to the record, which has to save or go first. */
+  | "earlier"
+  /** The change the editor started from, or sent, was discarded or saved since. */
+  | "settled"
+  /** The list was restored since the change this would replace: the person must agree first. */
+  | "restored"
+  /** The same, where nothing can tell whether it was. */
+  | "unchecked"
+  /** The phone couldn't replace its copy, so it sent nothing. */
+  | "notReplaced";
+
+/** A new record's form as it opened. */
+export interface RecordForm {
+  /** The unsent new record it corrects, or the ID a first one gets. */
+  readonly id: string;
+  readonly datasetId: string;
+  readonly tableId: string;
+  /** The history the person last saw the list, or this record, under. Another one asks before it's sent. */
+  readonly history: string | undefined;
+}
+
+/**
+ * `restored`: the list is of another history than the form, so nothing was sent and the person must agree first.
+ * `unchecked`: the same, where nothing can tell whether it is.
+ * `busy`: another new record of the table is still saving, so nothing was sent.
+ * `discarded`: the unsent record the form opened on, or sent, is gone, so the form sends nothing more.
+ */
+export type Created = "opened" | "saved" | "kept" | "restored" | "unchecked" | "busy" | "discarded";
 
 /** A new record per table, or a deletion per record; a saved deletion stays until its record shows again. */
 export type RecordAction = (
-  | { readonly kind: "create"; readonly request: RecordCreate; readonly table: CollectionTable }
+  | { readonly kind: "create"; readonly request: RecordCreate; readonly kept?: KeptChange }
   | { readonly kind: "delete"; readonly request: RecordDelete }
 ) & {
   readonly state:
     | { readonly kind: "saving" }
     | { readonly kind: "saved" }
     | WriteRefusal
-    | { readonly kind: "failed"; readonly problem: ReadProblem };
+    | { readonly kind: "failed"; readonly problem: ReadProblem | null };
 };
+
+/** What came of Try again: `opened` for a new record that saved and opened, `ask` when the person must agree first. */
+export type Again = "saved" | "opened" | "kept" | "ask";
 
 export const recordKey = (datasetId: string, tableId: string, id: RecordId): string =>
   JSON.stringify([datasetId, tableId, id]);
@@ -81,11 +144,15 @@ export const recordRowKey = (record: { readonly id: RecordId }): string =>
 export const canUndo = (last: RecordChange | undefined): boolean =>
   last?.state.kind === "saved" && last.reversible && "priorValue" in last.state;
 
-/** A record keeps one change, so until it saves or is discarded, only its own field takes another. */
+/**
+ * A record keeps one change, so until it saves or is discarded, only its own field takes another. One that may have
+ * saved takes none until the record is read again.
+ */
 export const changeBlocks = (last: RecordChange | undefined, fieldId: string): boolean =>
   last !== undefined &&
   (last.state.kind === "saving" ||
-    (last.state.kind !== "saved" && last.change.fieldId !== fieldId));
+    (last.state.kind !== "saved" && last.change.fieldId !== fieldId) ||
+    (last.kept?.state === "unconfirmed" && !last.reread));
 
 // An older read never undoes what the phone holds of a later version, such as a confirmed change's.
 const newest = (read: CollectionRecord, held: CollectionRecord | undefined): CollectionRecord =>
@@ -213,15 +280,16 @@ export interface WorkspaceCollections {
   /** A field of the open record as its editor starts, or null when the phone can't change it. */
   edit(fieldId: string): FieldEdit | null;
   /**
-   * Sends `value` as `edit` opened it. False when it took nothing: the home closed since, or the record's last change
-   * blocks this one (`changeBlocks`).
+   * Sends `value` as `edit` opened it, unless it says why not. A correction of a change the phone keeps resolves once
+   * it has replaced that one. `agreed`: the key of the change the person agreed to replace, whatever happened to the list.
    */
   change(
     edit: FieldEdit,
     value: RecordValue,
     relationLabels?: Readonly<Record<string, string>>,
     fileNames?: Readonly<Record<string, string>>,
-  ): boolean;
+    agreed?: string,
+  ): Taken | Promise<Taken>;
   uploadAttachment(
     input: Omit<AttachmentUpload, "datasetId" | "revision" | "revisionSha256"> & {
       readonly revision?: number;
@@ -229,10 +297,10 @@ export interface WorkspaceCollections {
     },
     signal?: AbortSignal,
   ): Promise<UploadAnswer>;
-  /** Sends a failed change again, as it was. */
+  /** Sends a failed Undo again, as it was. */
   retry(key: string): void;
-  /** Drops a change that isn't saving. */
-  discard(key: string): void;
+  /** Drops a change that isn't saving. False when the phone still has it. */
+  discard(key: string): Promise<boolean>;
   undo(key: string): void;
   /** Reads the Collection's rules and the open record again. False when that failed. A change that didn't save stays. */
   reloadRecord(): Promise<boolean>;
@@ -242,11 +310,35 @@ export interface WorkspaceCollections {
    */
   reopen(change: RecordChange): boolean;
   actions(): ReadonlyMap<string, RecordAction>;
-  /** Adds a record to the table on screen and lists it first; true if it opened, as no other record did meanwhile. */
-  create(values?: Readonly<Record<string, RecordValue>>): Promise<boolean>;
+  /** A form for the table on screen, for a new record or for the unsent one `id`. Null when it takes none. */
+  newRecord(id?: string): RecordForm | null;
+  /**
+   * Adds a record to the form's table and lists it first; `opened` unless another record opened meanwhile. It replaces
+   * only the unsent record the form opened on, once that was refused or the person has been asked to check for it.
+   * `agreed`: the key of the unsent record the person agreed to replace, whatever happened to the list.
+   */
+  create(
+    form: RecordForm,
+    values?: Readonly<Record<string, RecordValue>>,
+    shown?: Pick<Submission, "relationLabels" | "fileNames">,
+    agreed?: string,
+  ): Promise<Created>;
   remove(): void;
   retryAction(key: string): Promise<boolean>;
-  discardAction(key: string): void;
+  discardAction(key: string): Promise<boolean>;
+  /** The workspace's edits and new records that haven't saved, in every Collection. */
+  unsent(): readonly KeptChange[];
+  /** The phone couldn't read every change it kept. */
+  unsentUnread(): boolean;
+  /**
+   * Sends one again, exactly as it was. `ask`, until the person has `agreed`, when it names no history, so nothing can
+   * tell whether the list was restored since.
+   */
+  sendAgain(id: string, agreed?: boolean): Promise<Again>;
+  /** Discards one. False when the phone still has it. */
+  discardUnsent(id: string): Promise<boolean>;
+  /** Opens an edit's record over the list on screen, whose view stays. `gone` when the list no longer has it. */
+  openUnsent(id: string): Promise<"opened" | "gone" | "failed">;
   stop(): void;
 }
 
@@ -262,17 +354,53 @@ interface PrefetchedCollection {
   }>;
 }
 
+const NONE: readonly KeptChange[] = [];
+
+/**
+ * What the person must agree to before a change to a list of `history` replaces `last`, unless `agreed` names `last`.
+ * Asked at each send, never when a form or editor opens, since one may stay open while its change is sent and refused.
+ */
+function asks(
+  last: KeptChange | undefined,
+  history: string | undefined,
+  agreed: string | undefined,
+): "restored" | "unchecked" | null {
+  if (!last || last.change.request.idempotencyKey === agreed) return null;
+  // One that failed because the list was restored has said so already.
+  if (last.why?.kind !== "historyChanged" && last.change.request.history !== history)
+    return "restored";
+  return history === undefined ? "unchecked" : null;
+}
+
+/** A change with a file isn't kept: the server drops an upload that no saved record names. */
+const unkept = (
+  fields: readonly { readonly fieldId: string; readonly type: string }[],
+  values: Readonly<Record<string, RecordValue>>,
+) =>
+  fields.some((field) => field.type === "attachment" && values[field.fieldId])
+    ? { unkept: true as const }
+    : {};
+
 export function createWorkspaceCollections(
-  signIn: Pick<SignIn, "client" | "isCurrent">,
+  signIn: Pick<SignIn, "client" | "isCurrent" | "origin" | "userId">,
   workspaceId: string,
   ends: Pick<ScopedEnds, "add">,
   open: () => boolean = () => true,
+  kept: KeptChanges = createKeptChanges({ store: null }),
 ): WorkspaceCollections {
+  const place: Place = { signIn, workspaceId };
   let controller = new AbortController();
   let operations = collectionOperations(signIn.client, workspaceId, controller.signal);
   let stopped = false;
   const viewReads = requestGenerations();
   const recordReads = requestGenerations();
+  /** The new records that saved, by their form's ID, so a form still open never adds its record again. */
+  const added = new Set<string>();
+  // The forms and editors that opened on an unsent change or have sent one. Without that change they send nothing: only
+  // it says what must be asked first.
+  const used = new Set<string>();
+  // Which record the person last asked for. Unlike `recordReads`, reading a restored list again doesn't end it.
+  const recordAsks = requestGenerations();
   const listeners = new Set<() => void>();
   let view: CollectionView | null = null;
   const held = new Map<string, CollectionView | Pick<CollectionView, "tableId">>();
@@ -284,16 +412,83 @@ export function createWorkspaceCollections(
   };
   let prefetched: PrefetchedCollection | null = null;
   let described: string | null = null;
+  // Saved edits, for their Undo, Undos, deletions, and new records being read after they saved.
   let changes: ReadonlyMap<string, RecordChange> = new Map();
   let actions: ReadonlyMap<string, RecordAction> = new Map();
+  /** The record's version that Reload read for an unsaved edit, and of which history, by the edit's key. */
+  const reread = new Map<
+    string,
+    { readonly version: number; readonly history: string | undefined }
+  >();
   const isLive = () => !stopped && signIn.isCurrent() && open();
+  const unsent = () => (stopped || !signIn.isCurrent() ? NONE : kept.list(place));
+  const failed = ({ why }: KeptChange) => ({
+    kind: "failed" as const,
+    problem: why?.kind === "problem" ? why.problem : null,
+  });
+  /** `changes` and `actions` with the unsent ones, which show in place of what they follow. */
+  const merge = () => {
+    const allChanges = new Map(changes);
+    const allActions = new Map(actions);
+    for (const entry of unsent()) {
+      const { change, state, refusal } = entry;
+      const now = state === "saving" ? { kind: state } : (refusal ?? failed(entry));
+      if (change.kind === "create") {
+        const { request } = change;
+        const key = newRecordKey(request.datasetId, request.tableId);
+        // Of several, the one that's saving shows, or else the newest.
+        if (allActions.get(key)?.state.kind === "saving") continue;
+        allActions.set(key, {
+          kind: "create",
+          request,
+          state: now,
+          kept: entry,
+        });
+        continue;
+      }
+      const { request, relationLabels, fileNames } = change;
+      const { datasetId, tableId, recordId } = request;
+      const here = view?.datasetId === datasetId ? view : null;
+      const history = here?.description?.history;
+      const read = reread.get(request.idempotencyKey);
+      // A refused edit of another history starts over from the record on screen: its own version means nothing here.
+      const record =
+        refusal &&
+        here?.description &&
+        history !== request.history &&
+        here.opened?.tableId === tableId &&
+        here.opened.record.id === recordId
+          ? here.opened.record.version
+          : null;
+      const version = (read && read.history === history ? read.version : record) ?? undefined;
+      allChanges.set(recordKey(datasetId, tableId, recordId), {
+        change: version === undefined ? request : { ...request, expectedVersion: version },
+        reversible: change.reversible,
+        ...(relationLabels?.[request.fieldId]
+          ? { relationLabels: relationLabels[request.fieldId] }
+          : {}),
+        ...(fileNames ? { fileNames } : {}),
+        state: now,
+        ...(version === undefined ? {} : { reread: true }),
+        kept: entry,
+      });
+    }
+    return { changes: allChanges, actions: allActions };
+  };
+  let merged: ReturnType<typeof merge> | null = null;
+  const all = () => (merged ??= merge());
   const busy = (key: string) => {
     const action = actions.get(key)?.state.kind;
-    return action === "saving" || action === "saved" || changes.get(key)?.state.kind === "saving";
+    return (
+      action === "saving" || action === "saved" || all().changes.get(key)?.state.kind === "saving"
+    );
   };
   const emit = () => {
+    merged = null;
     for (const listener of listeners) listener();
   };
+  const unfollow = kept.subscribe(emit);
+  void kept.load(place);
   const update = (datasetId: string, change: Partial<CollectionView>) => {
     if (view?.datasetId !== datasetId) return;
     view = { ...view, ...change };
@@ -312,6 +507,7 @@ export function createWorkspaceCollections(
     prefetched = null;
     changes = new Map();
     actions = new Map();
+    reread.clear();
     emit();
   };
   const remove = ends.add({ signIn, workspaceId }, { end: clear });
@@ -323,14 +519,24 @@ export function createWorkspaceCollections(
     changes = copy;
     emit();
   };
+  /** The Collection's records are of another history now, so nothing read or changed before shows or reverses. */
+  const restarted = (datasetId: string) => {
+    recordReads.next();
+    const others = <T>(map: ReadonlyMap<string, T>) =>
+      new Map([...map].filter(([key]) => (JSON.parse(key) as unknown[])[0] !== datasetId));
+    changes = others(changes);
+    actions = others(actions);
+    update(datasetId, { rows: [], files: {}, relations: {}, next: null, opened: null });
+  };
   const saved = (
-    { datasetId, tableId, recordId, fieldId, value }: FieldChange,
+    { datasetId, tableId, recordId, fieldId, value, history }: FieldChange,
     version: number,
     relationLabels?: Readonly<Record<string, string>>,
     fileNames?: Readonly<Record<string, string>>,
   ) => {
     const now = view;
     if (now?.datasetId !== datasetId) return;
+    if (now.description?.history !== history) return void read("refresh", true);
     // A replayed receipt can be older than what a later read showed; that read wins.
     const patch = (record: CollectionRecord) =>
       record.id === recordId && (record.version ?? 0) < version
@@ -356,9 +562,12 @@ export function createWorkspaceCollections(
     if (now.tableId === tableId && queriedRows(now)) void read("refresh", false);
   };
   const takes = (key: string, fieldId: string) =>
-    isLive() && !busy(key) && !changeBlocks(changes.get(key), fieldId);
-  // An answer lands only while its change is still the record's, so one Discard dropped, or a store cleared, never
-  // comes back.
+    isLive() &&
+    kept.loaded(place) !== "loading" &&
+    !busy(key) &&
+    !changeBlocks(all().changes.get(key), fieldId);
+  // Sends an Undo. Its answer lands only while it is still the record's change, so one Discard dropped, or a store
+  // cleared, never comes back.
   async function send(key: string, entry: Omit<RecordChange, "state">) {
     if (!takes(key, entry.change.fieldId)) return;
     const sent: RecordChange = { ...entry, state: { kind: "saving" } };
@@ -390,56 +599,129 @@ export function createWorkspaceCollections(
     if (actions.get(key)?.state.kind === "saved") setAction(key, null);
   };
   // A read of the table on its way may have started before a write saved, so it starts again.
-  const reread = (reading: CollectionView["reading"]) => {
+  const readAgain = (reading: CollectionView["reading"]) => {
     if (reading) void read(reading, reading !== "more");
   };
-  // As `send`: an answer lands only while its action is still the key's.
-  async function act(key: string, entry: RecordAction): Promise<boolean> {
+  const shown = (datasetId: string, tableId: string) =>
+    view?.datasetId === datasetId && view.tableId === tableId ? view : null;
+  // As `send`: an answer lands only while its deletion is still the key's.
+  async function act(
+    key: string,
+    entry: Extract<RecordAction, { readonly kind: "delete" }>,
+  ): Promise<boolean> {
     if (!isLive() || busy(key)) return false;
-    const sent: RecordAction = { ...entry, state: { kind: "saving" } };
+    const sent = { ...entry, state: { kind: "saving" as const } };
     setAction(key, sent);
     const lands = () => isLive() && actions.get(key) === sent;
-    // A new record opens only if no record opened or closed while it saved.
-    const screen = sent.kind === "create" ? recordReads.next() : null;
     try {
-      const { datasetId, tableId } = sent.request;
-      const shown = () => (view?.datasetId === datasetId && view.tableId === tableId ? view : null);
-      if (sent.kind === "delete") {
-        const answer = await operations.remove(sent.request);
-        if (!lands()) return false;
-        setAction(key, { ...sent, state: answer });
-        if (answer.kind !== "saved") return false;
-        setChange(key, null);
-        const { recordId } = sent.request;
-        const now = shown();
-        if (now) {
-          update(datasetId, { rows: now.rows.filter((row) => row.id !== recordId) });
-          reread(now.reading);
-        }
-        return true;
-      }
-      const answer = await operations.create(sent.request);
+      const { datasetId, tableId, recordId } = sent.request;
+      const answer = await operations.remove(sent.request);
       if (!lands()) return false;
-      if (answer.kind !== "saved") {
-        setAction(key, { ...sent, state: answer });
-        return false;
+      setAction(key, { ...sent, state: answer });
+      if (answer.kind !== "saved") return false;
+      setChange(key, null);
+      const edit = all().changes.get(key)?.kept;
+      if (edit) void kept.discard(place, edit.id);
+      const now = shown(datasetId, tableId);
+      if (now) {
+        update(datasetId, { rows: now.rows.filter((row) => row.id !== recordId) });
+        readAgain(now.reading);
       }
+      return true;
+    } catch (error) {
+      const problem = shownProblem(error);
+      if (lands() && problem !== null)
+        setAction(key, { ...sent, state: { kind: "failed", problem } });
+      return false;
+    }
+  }
+
+  /** Sends an unsent change with the requests of the store as it is now, so clearing the store ends it. */
+  const sender = (): Send => {
+    const { change, create } = operations;
+    return async (submission) => {
+      if (!isLive()) throw new ServerError("cancelled");
+      const { datasetId, tableId } = submission.request;
+      if (submission.kind === "create") {
+        const answer = await create(submission.request);
+        // Still saving, on screen, until `land` has read the record.
+        if (answer.kind === "saved" && isLive())
+          setAction(newRecordKey(datasetId, tableId), {
+            kind: "create",
+            request: submission.request,
+            state: { kind: "saving" },
+          });
+        return answer;
+      }
+      const { request, relationLabels, fileNames } = submission;
+      const answer = await change(request);
+      if (answer.kind !== "saved" || !isLive()) return answer;
+      const labels = relationLabels?.[request.fieldId];
+      setChange(recordKey(datasetId, tableId, request.recordId), {
+        change: request,
+        // Without the list's history, an Undo could reach a restored list.
+        reversible: submission.reversible && request.history === view?.description?.history,
+        ...(labels ? { relationLabels: labels } : {}),
+        ...(fileNames ? { fileNames } : {}),
+        state: answer,
+      });
+      saved(request, answer.version, labels, fileNames);
+      return answer;
+    };
+  };
+
+  /** Lists a new record once it has saved. */
+  async function land(
+    id: string,
+    { datasetId, tableId }: RecordCreate,
+    sending: Promise<Outcome>,
+  ): Promise<"opened" | "saved" | "kept"> {
+    const key = newRecordKey(datasetId, tableId);
+    // It opens only if no record opened or closed while it saved.
+    const screen = recordReads.next();
+    const outcome = await sending;
+    if (outcome.kind !== "saved" || !("id" in outcome.answer)) {
+      // Entering it again needs the rules and the history as they are now.
+      const reason = unsent().find((each) => each.id === id)?.why?.kind;
+      if (
+        (reason === "rulesChanged" || reason === "historyChanged") &&
+        isLive() &&
+        view?.datasetId === datasetId
+      )
+        void read("refresh", true);
+      return "kept";
+    }
+    added.add(id);
+    const recordId = outcome.answer.id;
+    const landing = actions.get(key);
+    const done = (opened: boolean) => {
+      if (landing && actions.get(key) === landing) setAction(key, null);
+      return opened ? "opened" : "saved";
+    };
+    const table = shown(datasetId, tableId)?.description?.tables.find(
+      (each) => each.tableId === tableId,
+    );
+    if (!isLive() || !table) return done(false);
+    try {
       // The record as it is now: with the rules' defaults, and any change since, if this answer was a replay.
-      const created = recordKey(datasetId, tableId, answer.id);
+      const created = recordKey(datasetId, tableId, recordId);
       const deletionBefore = actions.get(created);
-      const current = await operations.record(datasetId, sent.table, answer.id);
-      if (!lands()) return false;
-      setAction(key, null);
-      const now = shown();
+      const current = await operations.record(datasetId, table, recordId);
+      if (!isLive()) return done(false);
+      const now = shown(datasetId, tableId);
+      if (now && current.history !== now.description?.history) {
+        void read("refresh", true);
+        return done(false);
+      }
       // A deletion that saved while this read was on its way wins over what the read saw.
-      if (!now || !current.record || actions.get(created) !== deletionBefore) return false;
+      if (!now || !current.record || actions.get(created) !== deletionBefore) return done(false);
       forget(created);
       const record = newest(
         current.record,
-        now.rows.find((row) => row.id === answer.id),
+        now.rows.find((row) => row.id === recordId),
       );
       const queried = queriedRows(now);
-      const opens = screen !== null && recordReads.isLatest(screen);
+      const opens = recordReads.isLatest(screen);
       update(datasetId, {
         rows: queried ? now.rows : [record, ...now.rows.filter((row) => row.id !== record.id)],
         files: { ...now.files, ...current.files },
@@ -449,19 +731,22 @@ export function createWorkspaceCollections(
           : {}),
       });
       if (queried) void read("refresh", false);
-      else reread(now.reading);
-      return opens;
-    } catch (error) {
-      const problem = shownProblem(error);
-      if (lands() && problem !== null)
-        setAction(key, { ...sent, state: { kind: "failed", problem } });
-      return false;
+      else readAgain(now.reading);
+      return done(opens);
+    } catch {
+      // It saved, so the list shows it, or says why it can't be read.
+      if (isLive() && view?.datasetId === datasetId) void read("refresh", false);
+      return done(false);
     }
   }
 
   // A page of the table on screen, after the Collection's tables when `describe` is set or none are known yet: from the
   // table's start, replacing what shows once it lands, or for `more` after the last, adding to it.
-  async function read(mode: "first" | "refresh" | "more", describe: boolean) {
+  async function read(
+    mode: "first" | "refresh" | "more",
+    describe: boolean,
+    again = false,
+  ): Promise<void> {
     const now = view;
     if (!now) return;
     const { datasetId } = now;
@@ -524,6 +809,15 @@ export function createWorkspaceCollections(
               : null;
         if (!lands() || !view) return;
       }
+      const { history } = description;
+      const before = view.description ? view.description.history : history;
+      if ((page?.status === "ready" && page.history !== history) || (more && before !== history)) {
+        // The list was restored between two of these reads.
+        restarted(datasetId);
+        if (again) throw new ServerError("server-busy");
+        return await read("first", true, true);
+      }
+      if (before !== history) restarted(datasetId);
       described = datasetId;
       if (page?.status === "unsupported-query") {
         update(datasetId, {
@@ -613,6 +907,48 @@ export function createWorkspaceCollections(
     }
   }
 
+  /** Opens a record of the list on screen, whichever of its tables shows. */
+  async function show(
+    datasetId: string,
+    tableId: string,
+    id: RecordId,
+    again?: number,
+  ): Promise<"opened" | "gone" | "failed"> {
+    const asked = again ?? recordAsks.next();
+    const table = view?.description?.tables.find((table) => table.tableId === tableId);
+    if (view?.datasetId !== datasetId || !table) return "failed";
+    const request = recordReads.next();
+    const lands = () => isLive() && recordReads.isLatest(request) && view?.datasetId === datasetId;
+    try {
+      const answer = await operations.record(datasetId, table, id);
+      if (!lands()) return "failed";
+      if (answer.history !== view?.description?.history) {
+        // The list was restored since it was read, so the record opens once the list is read again.
+        const refreshed = read("refresh", true);
+        if (again !== undefined) return "failed";
+        await refreshed;
+        return isLive() && recordAsks.isLatest(asked) && !view?.problem
+          ? await show(datasetId, tableId, id, asked)
+          : "failed";
+      }
+      if (!answer.record) return "gone";
+      forget(recordKey(datasetId, tableId, id));
+      update(datasetId, {
+        opened: {
+          tableId,
+          record: answer.record,
+          files: answer.files,
+          relations: answer.relations,
+        },
+      });
+      return "opened";
+    } catch (error) {
+      const cause = shownProblem(error);
+      if (lands() && cause) update(datasetId, { problem: { cause, more: false } });
+      return "failed";
+    }
+  }
+
   return {
     signIn,
     workspaceId,
@@ -673,6 +1009,7 @@ export function createWorkspaceCollections(
     },
     open(datasetId, target) {
       if (!isLive()) return Promise.resolve();
+      void kept.load(place);
       // A widget can change rows. Keep only the table selected in All work until it reads again.
       const previous = held.get(datasetId);
       if (target && previous) held.set(datasetId, { tableId: previous.tableId });
@@ -717,7 +1054,10 @@ export function createWorkspaceCollections(
       view = null;
       emit();
     },
-    reload: () => read("refresh", true),
+    reload() {
+      if (isLive()) void kept.load(place);
+      return read("refresh", true);
+    },
     chooseTable(tableId) {
       if (!view || view.target?.kind || view.tableId === tableId) return Promise.resolve();
       update(view.datasetId, {
@@ -762,6 +1102,7 @@ export function createWorkspaceCollections(
         : Promise.resolve(),
     openRecord(record) {
       recordReads.next();
+      recordAsks.next();
       if (!view?.tableId) return;
       forget(recordKey(view.datasetId, view.tableId, record.id));
       update(view.datasetId, {
@@ -772,42 +1113,34 @@ export function createWorkspaceCollections(
       await this.open(datasetId);
       if (view?.datasetId === datasetId && view.tableId !== tableId)
         await this.chooseTable(tableId);
-      const table = view?.description?.tables.find((table) => table.tableId === tableId);
-      if (view?.datasetId !== datasetId || !table) return false;
-      const request = recordReads.next();
-      try {
-        const read = await operations.record(datasetId, table, id);
-        if (
-          !isLive() ||
-          !recordReads.isLatest(request) ||
-          view?.datasetId !== datasetId ||
-          !read.record
-        )
-          return false;
-        forget(recordKey(datasetId, tableId, id));
-        update(datasetId, {
-          opened: { tableId, record: read.record, files: read.files, relations: read.relations },
-        });
-        return true;
-      } catch {
-        return false;
-      }
+      return (await show(datasetId, tableId, id)) === "opened";
     },
-    closeRecord: () => void recordReads.next(),
-    changes: () => changes,
+    closeRecord() {
+      recordReads.next();
+      recordAsks.next();
+    },
+    changes: () => all().changes,
     edit(fieldId) {
       const opened = view?.opened;
       const description = view?.description;
-      const field = description?.tables
-        .find((table) => table.tableId === opened?.tableId)
-        ?.fields.find((field) => field.fieldId === fieldId);
-      if (!view || !opened || !description || !field?.editable || opened.record.version === null)
+      const table = description?.tables.find((table) => table.tableId === opened?.tableId);
+      const field = table?.fields.find((field) => field.fieldId === fieldId);
+      if (
+        !view ||
+        !opened ||
+        !description ||
+        !table ||
+        !field?.editable ||
+        opened.record.version === null
+      )
         return null;
       const key = recordKey(view.datasetId, opened.tableId, opened.record.id);
-      const last = changes.get(key);
-      if (busy(key) || changeBlocks(last, fieldId)) return null;
+      const last = all().changes.get(key);
+      if (!takes(key, fieldId)) return null;
       // The editor shows the unsaved text, not a value read since, so saving it again must not pass over that value.
       const unsaved = last && last.state.kind !== "saved" ? last.change : null;
+      const id = last?.kept?.id ?? crypto.randomUUID();
+      if (last?.kept) used.add(id);
       return {
         field,
         from: {
@@ -819,19 +1152,56 @@ export function createWorkspaceCollections(
           expectedVersion: unsaved?.expectedVersion ?? opened.record.version,
           revision: description.revision,
           revisionSha256: description.revisionSha256,
+          ...(description.history ? { history: description.history } : {}),
         },
+        names: {
+          list: description.name,
+          table: table.name,
+          record: recordName(
+            leadField(table) ?? null,
+            opened.record.values,
+            opened.files,
+            opened.relations,
+          ),
+          fields: [{ fieldId: field.fieldId, name: field.name, type: field.type }],
+        },
+        id,
       };
     },
-    change({ field, from }, value, relationLabels, fileNames) {
+    change({ field, from, names, id }, value, relationLabels, fileNames, agreed) {
       const key = recordKey(from.datasetId, from.tableId, from.recordId);
-      if (!takes(key, from.fieldId)) return false;
-      void send(key, {
-        change: { ...from, value, idempotencyKey: crypto.randomUUID() },
+      const last = all().changes.get(key)?.kept;
+      if (isLive() && last && last.id !== id) return "earlier";
+      if (isLive() && !last && used.has(id)) return "settled";
+      if (!takes(key, from.fieldId)) return isLive() && last ? "earlier" : "gone";
+      const now = view?.datasetId === from.datasetId ? view : null;
+      // The list was restored, or its server stopped or started naming its history, since the editor opened.
+      if (now?.description && now.description.history !== from.history) return "gone";
+      const question = asks(last, from.history, agreed);
+      if (question) return question;
+      const submission: Submission = {
+        kind: "edit",
+        request: { ...from, value, idempotencyKey: crypto.randomUUID() },
         reversible: field.reversible,
-        ...(relationLabels ? { relationLabels } : {}),
+        names,
+        ...(relationLabels ? { relationLabels: { [field.fieldId]: relationLabels } } : {}),
         ...(fileNames ? { fileNames } : {}),
-      });
-      return true;
+        ...unkept([field], { [field.fieldId]: value }),
+      };
+      const send = sender();
+      used.add(id);
+      if (last)
+        return new Promise((taken) => {
+          void kept
+            .replace(place, last.id, submission, (change) => {
+              taken("taken");
+              return send(change);
+            })
+            .then(() => taken("notReplaced"));
+        });
+      changes = new Map([...changes].filter(([each]) => each !== key));
+      void kept.submit(place, submission, send);
+      return "taken";
     },
     uploadAttachment(input, signal) {
       const description = view?.description;
@@ -851,10 +1221,13 @@ export function createWorkspaceCollections(
       if (last?.state.kind === "failed") void send(key, last);
     },
     discard(key) {
-      if (changes.has(key) && changes.get(key)?.state.kind !== "saving") setChange(key, null);
+      const last = all().changes.get(key);
+      if (last?.kept) return kept.discard(place, last.kept.id);
+      if (last && last.state.kind !== "saving") setChange(key, null);
+      return Promise.resolve(true);
     },
     undo(key) {
-      const last = changes.get(key);
+      const last = all().changes.get(key);
       const change = last && undoChange(last);
       if (change) void send(key, { change, reversible: false });
     },
@@ -879,8 +1252,16 @@ export function createWorkspaceCollections(
         const table = description.tables.find((table) => table.tableId === tableId);
         const result = table
           ? await operations.record(datasetId, table, id)
-          : { record: null, files: {}, relations: {} };
+          : { record: null, files: {}, relations: {}, history: description.history };
         if (!lands() || !view?.opened) return false;
+        if (
+          result.history !== description.history ||
+          description.history !== view.description?.history
+        ) {
+          restarted(datasetId);
+          void read("first", true);
+          return false;
+        }
         const held = view.opened.record;
         const record = result.record && newest(result.record, held);
         const shown = view.tableId === tableId;
@@ -914,11 +1295,25 @@ export function createWorkspaceCollections(
       }
     },
     reopen(last) {
-      const from = this.edit(last.change.fieldId)?.from;
-      const version = view?.opened?.record.version;
-      if (!from || version == null) return false;
-      const key = recordKey(from.datasetId, from.tableId, from.recordId);
-      if (changes.get(key) !== last) return false;
+      const { datasetId, tableId, recordId, fieldId, idempotencyKey } = last.change;
+      const opened = view?.datasetId === datasetId ? view.opened : null;
+      const version = opened?.record.version;
+      const field = view?.description?.tables
+        .find((table) => table.tableId === tableId)
+        ?.fields.find((field) => field.fieldId === fieldId);
+      if (opened?.tableId !== tableId || opened.record.id !== recordId || version == null)
+        return false;
+      const key = recordKey(datasetId, tableId, recordId);
+      const now = all().changes.get(key);
+      if (!isLive() || busy(key) || !field?.editable) return false;
+      if (now?.change.idempotencyKey !== idempotencyKey) return false;
+      if (now.kept) {
+        if (now.kept.state === "unconfirmed" && !now.kept.check) return false;
+        reread.set(idempotencyKey, { version, history: view?.description?.history });
+        emit();
+        return true;
+      }
+      if (now !== last) return false;
       setChange(key, {
         ...last,
         reread: true,
@@ -926,30 +1321,72 @@ export function createWorkspaceCollections(
       });
       return true;
     },
-    actions: () => actions,
-    create(values) {
+    actions: () => all().actions,
+    newRecord(id) {
+      const { datasetId, tableId, description } = view ?? {};
+      if (!isLive() || !datasetId || !tableId || !description) return null;
+      const last = unsent().find((each) => each.id === id && each.change.kind === "create");
+      // Its line was showing a record that has saved or been discarded since.
+      if (id !== undefined && !last) return null;
+      if (last) used.add(last.id);
+      return {
+        id: last?.id ?? crypto.randomUUID(),
+        datasetId,
+        tableId,
+        // One that failed because the list was restored has said so already.
+        history:
+          last && last.why?.kind !== "historyChanged"
+            ? last.change.request.history
+            : description.history,
+      };
+    },
+    async create(form, values, labels = {}, agreed) {
+      if (added.has(form.id)) return "saved";
+      if (kept.loaded(place) === "loading") await kept.load(place);
       const now = view;
       const description = now?.description;
       const table = description?.tables.find((table) => table.tableId === now?.tableId);
-      if (!now || !description || !table?.canCreate) return Promise.resolve(false);
-      // One that didn't save waits for Try again or Discard, since a failed one may have saved.
-      const key = newRecordKey(now.datasetId, table.tableId);
-      const existing = actions.get(key);
-      if (existing && (existing.state.kind === "saving" || existing.state.kind === "failed"))
-        return Promise.resolve(false);
-      return act(key, {
+      if (!isLive() || !now || !description || !table?.canCreate) return "kept";
+      if (now.datasetId !== form.datasetId || table.tableId !== form.tableId) return "kept";
+      const existing = all().actions.get(newRecordKey(now.datasetId, table.tableId));
+      const last = unsent().find((each) => each.id === form.id);
+      if (!last && used.has(form.id)) return "discarded";
+      if (existing?.state.kind === "saving") return "busy";
+      // One that may have saved waits for Try again, Discard, or for the person to check the list. Without values, one
+      // the phone hadn't read when the person asked is the same record.
+      if (last ? last.state !== "refused" && !last.check : existing && !values) return "kept";
+      // The rules may take no values any more. Adding it without them would drop what the person entered.
+      if (last?.change.kind === "create" && last.change.request.values && !values) return "kept";
+      if (form.history !== description.history) return "restored";
+      const question = asks(last, description.history, agreed);
+      if (question) return question;
+      const submission: Submission = {
         kind: "create",
-        table,
         request: {
           datasetId: now.datasetId,
           tableId: table.tableId,
           revision: description.revision,
           revisionSha256: description.revisionSha256,
+          ...(description.history ? { history: description.history } : {}),
           idempotencyKey: crypto.randomUUID(),
           ...(values ? { values } : {}),
         },
-        state: { kind: "saving" },
-      });
+        names: {
+          list: description.name,
+          table: table.name,
+          fields: table.createFields.map(({ fieldId, name, type }) => ({ fieldId, name, type })),
+        },
+        ...labels,
+        ...unkept(table.createFields, values ?? {}),
+      };
+      used.add(form.id);
+      return land(
+        form.id,
+        submission.request,
+        last
+          ? kept.replace(place, last.id, submission, sender())
+          : kept.submit(place, submission, sender(), form.id),
+      );
     },
     remove() {
       const now = view;
@@ -974,15 +1411,67 @@ export function createWorkspaceCollections(
     },
     retryAction(key) {
       const last = actions.get(key);
-      return last?.state.kind === "failed" ? act(key, last) : Promise.resolve(false);
+      return last?.kind === "delete" && last.state.kind === "failed"
+        ? act(key, last)
+        : Promise.resolve(false);
     },
     discardAction(key) {
-      const kind = actions.get(key)?.state.kind;
+      const last = all().actions.get(key);
+      if (last?.kind === "create" && last.kept) return kept.discard(place, last.kept.id);
+      const kind = last?.state.kind;
       if (kind !== undefined && kind !== "saving" && kind !== "saved") setAction(key, null);
+      return Promise.resolve(true);
+    },
+    unsent,
+    unsentUnread: () => kept.loaded(place) === "unread",
+    async sendAgain(id, agreed = false) {
+      const entry = unsent().find((each) => each.id === id);
+      if (!isLive() || entry?.state !== "unconfirmed" || entry.check || entry.waiting)
+        return "kept";
+      const { request } = entry.change;
+      const { datasetId, tableId, history } = request;
+      const record =
+        entry.change.kind === "edit"
+          ? recordKey(datasetId, tableId, entry.change.request.recordId)
+          : null;
+      if (record && busy(record)) return "kept";
+      if (history === undefined && !agreed) return "ask";
+      // Whether the list is still of the change's history, unless the one on screen says so.
+      const stops = async (): Promise<Stop | null> => {
+        if (
+          history === undefined ||
+          (view?.datasetId === datasetId &&
+            described === datasetId &&
+            view.description?.history === history)
+        )
+          return null;
+        try {
+          const now = await operations.describe(datasetId);
+          if (!isLive()) return { why: null, check: false };
+          return now.history === history ? null : { why: { kind: "historyChanged" }, check: true };
+        } catch (error) {
+          const problem = isLive() ? shownProblem(error) : null;
+          return {
+            why: problem && { kind: "problem", problem },
+            check: problem === "refused",
+          };
+        }
+      };
+      const sending = kept.again(place, id, sender(), stops);
+      if (entry.change.kind === "edit") return (await sending).kind;
+      return land(id, entry.change.request, sending);
+    },
+    discardUnsent: (id) => kept.discard(place, id),
+    async openUnsent(id) {
+      const change = unsent().find((each) => each.id === id)?.change;
+      if (change?.kind !== "edit") return "failed";
+      const { datasetId, tableId, recordId } = change.request;
+      return show(datasetId, tableId, recordId);
     },
     stop() {
       if (stopped) return;
       stopped = true;
+      unfollow();
       remove();
       clear();
     },

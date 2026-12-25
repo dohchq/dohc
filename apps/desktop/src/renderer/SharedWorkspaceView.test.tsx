@@ -19,7 +19,7 @@ import { registerPendingEditorDraft } from "./pendingEditorDrafts";
 import { RecoveryCloseGuard } from "./RecoveryCloseGuard";
 import { ShareEditStands } from "./shell/shareAccessCheck";
 import { SharedWorkspaceView } from "./SharedWorkspaceView";
-import { collectionChangesAdmitted } from "./collectionChangeShells";
+import { collectionChangeShell, collectionChangesAdmitted } from "./collectionChangeShells";
 import { bridgeMock } from "./workbench/chatBridgeMock.testHarness";
 import { inMemoryChat } from "./workbench/chatThreadView.testHarness";
 import { ReactionStoreProvider } from "./workbench/reactionStore";
@@ -426,6 +426,20 @@ it("lists the files again and rereads the open file after a Refresh that changed
   expect(await screen.findByRole("button", { name: "Added.md" })).toBeTruthy();
   expect(called("refreshSharedView")).toContainEqual([{ workspaceId: ID, trigger: "manual" }]);
   await waitFor(() => expect(inspector().dataset.share).toBe("1"));
+});
+
+it("says a Refresh is still bringing a large file, and not that it failed", async () => {
+  refreshResult = () => ({
+    ok: false,
+    changedPaths: 0,
+    errorKind: "file-arriving",
+    errorMessage: "A large shared file is still downloading.",
+  });
+  render(show(VIEW_SHARE));
+  await screen.findByRole("button", { name: "Notes.md" });
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  expect(await screen.findByText(/still downloading/u)).toBeTruthy();
+  expect(screen.queryByText(/could not refresh/u)).toBeNull();
 });
 
 it("selects the file an activation names", async () => {
@@ -1588,6 +1602,94 @@ it("shows no Room while the server can't be reached to check it, and checks agai
   expect(within(widget).queryByTestId("shared-room-unchecked")).toBeNull();
 });
 
+/** An open page of the list "stock" takes changes, and `sent` holds each request until the test answers it. */
+function listChanges() {
+  const sent: Array<(answer: { result: { id: number; version: number } }) => void> = [];
+  const edit = { operationId: "edit", kind: "edit", readOnly: false, fieldIds: ["name"] };
+  const queue = writeQueueFor(`${ID}/stock/items`),
+    page = queue.page();
+  page.sync({
+    workspaceId: ID,
+    datasetId: "stock",
+    revision: 1,
+    revisionSha256: "a".repeat(64),
+    tableName: "Items",
+    fields: [{ fieldId: "name", name: "Name", type: "text", required: false, unique: false }],
+    operations: [{ ...edit, name: "edit", label: "edit", access: "owner", tableId: "items" }],
+    offline: false,
+    invoke: vi.fn(() => new Promise((resolve) => sent.push(resolve))),
+    onError: vi.fn(),
+    onSettled: vi.fn(),
+    confirmed: vi.fn(),
+    dropped: vi.fn(() => false),
+    unconfirmed: vi.fn(),
+    read: vi.fn(),
+    describe: vi.fn(),
+  } as WriteQueueHost);
+  const closePage = page.open();
+  onTestFinished(() => {
+    closePage();
+    resetWriteQueuesForTests();
+  });
+  const change = (id: number, value: string) => ({
+    kind: "edit" as const,
+    record: { id, version: 1 },
+    operationId: "edit",
+    values: {
+      name: {
+        value,
+        under: {
+          fieldId: "name",
+          name: "Name",
+          type: "text" as const,
+          required: false,
+          unique: false,
+        },
+      },
+    },
+    label: "Saved the edit",
+  });
+  return { queue, sent, change };
+}
+
+it("sends a shared list's changes from Files only while the share allows Edit", async () => {
+  files = ["stock/dataset.json", "Notes.md"];
+  fake("dataset").mockResolvedValue({
+    kind: "list",
+    datasets: [
+      {
+        datasetId: "stock",
+        datasetPath: "stock/dataset.json",
+        tables: [{ tableId: "items", name: "Items" }],
+      },
+    ],
+    nextCursor: null,
+  });
+  const view = render(show(withShare({ access: "edit" })));
+  fireEvent.click(await screen.findByRole("button", { name: "stock/dataset.json" }));
+  await screen.findByTestId("collection");
+  const { queue, sent, change } = listChanges();
+  queue.enqueue(change(1, "Lanterns"));
+  const waiting = queue.enqueue(change(2, "Kites"));
+  expect(sent).toHaveLength(1);
+
+  view.rerender(show(withShare({ access: "view" })));
+  await waitFor(() => expect(collectionChangesAdmitted(ID)).toBe(false));
+  act(() => sent[0]!({ result: { id: 1, version: 2 } }));
+  await waitFor(() => expect(queue.size).toBe(1));
+  expect(sent).toHaveLength(1);
+  expect(queue.find(waiting)?.state).toBe("queued");
+
+  // At Edit again, the waiting one goes by itself.
+  view.rerender(show(withShare({ access: "edit" })));
+  await waitFor(() => expect(sent).toHaveLength(2));
+
+  view.rerender(show(withShare({ access: "edit", ended: true })));
+  await waitFor(() => expect(collectionChangesAdmitted(ID)).toBe(false));
+  view.unmount();
+  expect(collectionChangeShell(ID)).toBeUndefined();
+});
+
 it("sends a granted list's changes from a received canvas only while the share allows Edit", async () => {
   const canvasId = crypto.randomUUID();
   const folder = `canvas-${canvasId}`;
@@ -1630,50 +1732,16 @@ it("sends a granted list's changes from a received canvas only while the share a
   );
 
   // Two changes made at Edit: the first is on its way, the second waits behind it.
-  const sent: Array<(answer: { result: { id: number; version: number } }) => void> = [];
-  const edit = { operationId: "edit", kind: "edit", readOnly: false, fieldIds: ["name"] };
-  const queue = writeQueueFor(`${ID}/stock/items`),
-    page = queue.page();
-  page.sync({
-    workspaceId: ID,
-    datasetId: "stock",
-    revision: 1,
-    revisionSha256: "a".repeat(64),
-    tableName: "Items",
-    fields: [{ fieldId: "name", name: "Name", type: "text", required: false, unique: false }],
-    operations: [{ ...edit, name: "edit", label: "edit", access: "owner", tableId: "items" }],
-    offline: false,
-    invoke: vi.fn(() => new Promise((resolve) => sent.push(resolve))),
-    onError: vi.fn(),
-    onSettled: vi.fn(),
-    confirmed: vi.fn(),
-    dropped: vi.fn(() => false),
-    unconfirmed: vi.fn(),
-    read: vi.fn(),
-    describe: vi.fn(),
-  } as WriteQueueHost);
-  const closePage = page.open();
-  const change = (id: number, value: string) => ({
-    kind: "edit" as const,
-    record: { id, version: 1 },
-    operationId: "edit",
-    values: {
-      name: {
-        value,
-        under: {
-          fieldId: "name",
-          name: "Name",
-          type: "text" as const,
-          required: false,
-          unique: false,
-        },
-      },
-    },
-    label: "Saved the edit",
-  });
+  const { queue, sent, change } = listChanges();
   queue.enqueue(change(1, "Lanterns"));
   const waiting = queue.enqueue(change(2, "Kites"));
   expect(sent).toHaveLength(1);
+
+  // Files shows the same share, so what waits still goes from there.
+  fireEvent.click(screen.getByRole("tab", { name: "Files" }));
+  expect(collectionChangesAdmitted(ID)).toBe(true);
+  fireEvent.click(screen.getByRole("tab", { name: "Canvas" }));
+  await screen.findByTestId("shared-list");
 
   // The share drops to View: the list offers no changes, and the waiting one isn't sent.
   view.rerender(show(withShare({ access: "view" })));
@@ -1689,8 +1757,6 @@ it("sends a granted list's changes from a received canvas only while the share a
   await waitFor(() => expect(screen.getByTestId("shared-list").dataset.writable).toBe("false"));
   expect(collectionChangesAdmitted(ID)).toBe(false);
   expect(sent).toHaveLength(1);
-  closePage();
-  resetWriteQueuesForTests();
 });
 
 it("opens on Files for a membership or a share holding several canvases", async () => {
@@ -1896,44 +1962,62 @@ it("does not restore a receipt or an action when a delayed send answers after re
 
 it("offers an app the person built to the canvas's owner, and takes it back", async () => {
   let state = "open";
-  fake("publishOwnerApp").mockImplementation(async (request: { action: string }) =>
-    request.action === "personalFolder"
-      ? { kind: "personalFolder", path: "C:/apps", apps: [{ appRoot: "trip" }] }
-      : {
-          kind: "offered",
-          proposalId: "proposal-1",
-          state,
-          folder: "canvas/trip",
-          sourcePaths: ["canvas/trip/main.ts"],
-        },
-  );
+  let failing = false;
+  fake("publishOwnerApp").mockImplementation(async (request: { action: string }) => {
+    if (request.action === "personalFolder")
+      return { kind: "personalFolder", path: "C:/apps", apps: [{ appRoot: "trip" }] };
+    if (request.action === "checkLocal")
+      return { kind: "localChecked", review: "unapproved", approval: null, ended: [] };
+    if (failing) throw new Error("offline");
+    return {
+      kind: "offered",
+      proposalId: "proposal-1",
+      state,
+      folder: "canvas/trip",
+      sourcePaths: ["canvas/trip/main.ts"],
+    };
+  });
   fake("listMyShareChanges").mockResolvedValue({ proposals: [] });
   fake("withdrawShareChanges").mockResolvedValue({ state: "withdrawn" });
   const offers = () =>
     called("publishOwnerApp")
       .map(([request]) => request)
       .filter((request) => request.action === "offer");
-  // Only a canvas main says takes offers shows the control.
-  render(show(withShare({ access: "edit", canSendChanges: true })));
-  await screen.findByTestId("shared-view-send-changes");
-  expect(screen.queryByTestId("shared-view-offer-app")).toBeNull();
+  // Only a canvas main says holds the person's own apps shows them, until the share ends.
+  const own = { access: "edit", canSendChanges: true, personalApps: true } as const;
+  for (const share of [
+    { ...own, personalApps: undefined },
+    { ...own, ended: true },
+  ]) {
+    render(show(withShare(share)));
+    await screen.findByRole("button", { name: "Notes.md" });
+    expect(screen.queryByTestId("shared-view-your-apps")).toBeNull();
+    cleanup();
+  }
+  // Below Edit they stay the person's, with no one to offer them to.
+  render(show(withShare({ access: "view", personalApps: true })));
+  await screen.findByRole("button", { name: "Notes.md" });
+  fireEvent.click(screen.getByTestId("shared-view-your-apps"));
+  await screen.findByTestId("your-app-trip");
+  expect(screen.queryByRole("button", { name: "Offer to owner" })).toBeNull();
   cleanup();
+  fake("publishOwnerApp").mockClear();
 
-  render(show(withShare({ access: "edit", canSendChanges: true, canOfferApps: true })));
-  const button = await screen.findByTestId("shared-view-offer-app");
+  render(show(withShare({ ...own, canOfferApps: true })));
+  const button = await screen.findByTestId("shared-view-your-apps");
+  const offer = async () => {
+    fireEvent.click(button);
+    fireEvent.click(await screen.findByRole("button", { name: "Offer to owner" }));
+  };
   await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
   expect(called("publishOwnerApp")).toEqual([]);
-  fireEvent.click(button);
-  fake("publishOwnerApp").mockImplementationOnce(async () => {
-    throw new Error("offline");
-  });
   // A failed try keeps its operation id, so the next one can't become a second offer.
-  await waitFor(() => expect(called("publishOwnerApp").length).toBeGreaterThan(0));
-  fireEvent.click(await screen.findByRole("menuitem", { name: "trip" }));
+  failing = true;
+  await offer();
   await waitFor(() => expect(offers()).toHaveLength(1));
-  await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
-  fireEvent.click(button);
-  fireEvent.click(await screen.findByRole("menuitem", { name: "trip" }));
+  await waitFor(() => expect(button.textContent).toBe("Your apps"));
+  failing = false;
+  await offer();
   await waitFor(() => expect(offers()).toHaveLength(2));
   expect(offers()[1]).toEqual(offers()[0]);
   expect(offers()[0]).toMatchObject({ workspaceId: ID, appRoot: "trip" });
@@ -1948,9 +2032,8 @@ it("offers an app the person built to the canvas's owner, and takes it back", as
 
   // A retry can find the offer already answered, and then there's nothing to take back.
   state = "accepted";
-  await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
-  fireEvent.click(button);
-  fireEvent.click(await screen.findByRole("menuitem", { name: "trip" }));
+  await waitFor(() => expect(button.textContent).toBe("Your apps"));
+  await offer();
   await waitFor(() =>
     expect(screen.getByTestId("notices").textContent).toContain("accepted trip."),
   );

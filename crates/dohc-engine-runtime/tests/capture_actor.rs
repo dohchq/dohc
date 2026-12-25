@@ -540,6 +540,7 @@ fn an_absence_retire_is_refused_while_the_file_is_on_disk_or_displaced() {
             dohc_engine_collab::LeaseRegistry::new(),
             Arc::new(NoFaults),
             Arc::new(()),
+            &mut dohc_engine_runtime::CaptureReader::default(),
         )
         .expect("capture");
     std::fs::create_dir_all(scratch.path().join("notes")).expect("notes dir");

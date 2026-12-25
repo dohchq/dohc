@@ -13,6 +13,7 @@ import { workspaceName } from "../src/chats/workspaceName";
 import { confirm } from "../src/confirm";
 import { recoveryRows } from "../src/conversation/outboxMessages";
 import { useOutboxState } from "../src/conversation/useOutbox";
+import { countUnsent } from "../src/home/unsentCapture";
 import { pageTimings, timingOwner } from "../src/pages/pageTimings";
 import { alertsSummary, type Alerts, type AlertsSummaryKind } from "../src/push/alerts";
 import { useAlertsNow } from "../src/push/useAlertsNow";
@@ -65,7 +66,10 @@ function SettingsScreen() {
     captureQueue,
     sketchDrafts,
     drafts,
+    tappedReplies,
     pageDrafts,
+    keptChanges,
+    unsentCaptures,
     workspaces,
     reloadWorkspaces,
     setShowOnPhone,
@@ -106,18 +110,27 @@ function SettingsScreen() {
     });
   }, [account, signIn]);
   const signOut = useCallback(async () => {
-    const [sketches, unsent, pages] = await Promise.all([
+    // Asked again after, as one can reach its draft, or be tapped, while the drafts are counted.
+    const unplaced = tappedReplies.unplaced();
+    const [sketches, unsent, pages, listChanges] = await Promise.all([
       sketchDrafts.count(signIn).catch(() => null),
       drafts.count(signIn).catch(() => null),
       pageDrafts.count(signIn).catch(() => null),
+      keptChanges.count(signIn).catch(() => null),
     ]);
-    const counts = outbox.signOutCounts();
-    const message = accountWords.signOutBody(
-      counts && unsent !== null ? { ...counts, unsent: counts.unsent + unsent } : null,
-      captureQueue.signOutCount(),
-      sketches,
-      pages,
-    );
+    const counts = unplaced || tappedReplies.unplaced() ? null : outbox.signOutCounts();
+    const captures = captureQueue.signOutCount();
+    // A damaged file goes whole, with what every account left in it.
+    const damaged = outbox.state().status === "damaged";
+    const message = damaged
+      ? chatWords.deleteDamagedBody
+      : accountWords.signOutBody(
+          counts && unsent !== null ? { ...counts, unsent: counts.unsent + unsent } : null,
+          captures === null ? null : captures + countUnsent(unsentCaptures, signIn),
+          sketches,
+          pages,
+          listChanges,
+        );
     if (
       await confirm({
         title: accountWords.signOutTitle(server),
@@ -125,9 +138,25 @@ function SettingsScreen() {
         confirm: accountWords.signOut,
         destructive: true,
       })
-    )
+    ) {
+      if (damaged) outbox.agreeToDestroy();
       leave();
-  }, [captureQueue, drafts, leave, outbox, pageDrafts, server, signIn, sketchDrafts]);
+    }
+  }, [
+    captureQueue,
+    drafts,
+    keptChanges,
+    leave,
+    outbox,
+    pageDrafts,
+    server,
+    signIn,
+    sketchDrafts,
+    tappedReplies,
+    unsentCaptures,
+  ]);
+  // kept.db can be found damaged since the person agreed, and it goes whole, so they are told so first.
+  const retrySignOut = () => (outbox.state().status === "damaged" ? void signOut() : leave());
 
   return (
     <ScrollView
@@ -199,7 +228,7 @@ function SettingsScreen() {
       </SettingsGroup>
 
       <SettingsGroup>
-        {signOutFailed ? <SettingsProblem text={signOutFailed} onRetry={leave} /> : null}
+        {signOutFailed ? <SettingsProblem text={signOutFailed} onRetry={retrySignOut} /> : null}
         <Pressable
           accessibilityRole="button"
           android_ripple={ripple(theme)}

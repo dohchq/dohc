@@ -17,7 +17,6 @@ import type { WorkspaceEngineCapture } from "../workspaces/workspaceEngineCaptur
 type VersionOperations = Pick<
   WorkspaceEngineCapture,
   | "listVersions"
-  | "createVersion"
   | "switchVersion"
   | "listOpenConflictsPage"
   | "resolveConflict"
@@ -122,15 +121,6 @@ export function workspaceVersionHandlers<Event = unknown>(dependencies: {
       };
     },
 
-    async createWorkspaceVersion(input, { event, operation }) {
-      const door = { window: dependencies.windowOf(event) };
-      const snapshot = await versions.create(operation, input, door);
-      return {
-        versions: snapshot.versions.map(workspaceVersionForIpc),
-        activeVersionId: snapshot.activeVersionId,
-      };
-    },
-
     switchWorkspaceVersion: (input, { event, operation }) =>
       versions.switch(operation, input, { window: dependencies.windowOf(event) }),
 
@@ -179,7 +169,7 @@ export function workspaceVersionHandlers<Event = unknown>(dependencies: {
             : ({ kind: "apply-merged", text: input.resolution.text } as const);
       const outcome = await versions.resolve(
         operation,
-        { conflictId: input.conflictId, resolution, pair: input.pair },
+        { conflictId: input.conflictId, resolution, pair: input.pair, reviewId: input.reviewId },
         { window: dependencies.windowOf(event) },
       );
       return {

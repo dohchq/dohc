@@ -26,6 +26,9 @@ const tests = desktopTestFiles(dirname(fileURLToPath(import.meta.url)), {
     // Update failures stay quiet across workspace remounts for this window.
     // These tests spend that module state with their own failure IDs.
     "src/renderer/UpdateButton.test.tsx",
+    // Every light in the window shares one rhythm, which outlives the light
+    // that started it. Another file's light would leave it part way through.
+    "src/renderer/canvas/widgetLight.test.tsx",
   ],
 });
 // A full verification run, the nightly included, sets this and gives every

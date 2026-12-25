@@ -301,7 +301,7 @@ export function UsageRecordCard(props: {
             data-testid="usage-record-empty"
             title={
               view.enabled
-                ? "Nothing counted yet. Counts appear here as you finish actions in dohc, such as creating a version."
+                ? "Nothing counted yet. Counts appear here as you finish actions in dohc."
                 : "No counts saved. Turn the record on to count what you do in dohc."
             }
           />

@@ -3,7 +3,7 @@ import { appWords } from "@dohc/interface-words/apps";
 import { confirmWords } from "@dohc/interface-words/confirmations";
 import { chatWords, noticesWords } from "@dohc/interface-words/notices";
 import { sharingWords } from "@dohc/interface-words/sharing";
-import { canvasWords, workspaceWords } from "@dohc/interface-words/workspace";
+import { canvasWords, changeWords, workspaceWords } from "@dohc/interface-words/workspace";
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider, usePathname, useRouter } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import {
@@ -330,6 +330,14 @@ export default function RootLayout() {
           <Stack.Screen name="app-run" options={{ gestureEnabled: false }} />
           <Stack.Screen name="sketch" options={{ gestureEnabled: false }} />
           <Stack.Screen name="file" />
+          <Stack.Screen
+            name="file-changes"
+            options={{
+              title: changeWords.title,
+              headerShadowVisible: false,
+              ...(Platform.OS === "android" ? { header: AndroidHeader } : {}),
+            }}
+          />
           <Stack.Screen
             name="workspaces"
             options={{

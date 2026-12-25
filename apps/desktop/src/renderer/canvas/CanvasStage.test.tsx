@@ -16,6 +16,7 @@ import { widgetSize } from "./canvasPlacement";
 import { fitCamera, viewport, world } from "./stageGeometry";
 import type { Bounds, MoveInput, Placement } from "./types";
 import { playSound } from "../sound";
+import { recordShakes } from "../shakes.testSupport";
 
 vi.mock("../sound", () => ({ playSound: vi.fn() }));
 
@@ -1371,7 +1372,11 @@ it("pans a focused grip into view from the glide's goal, without a jump", () => 
   expect(camera()).toEqual(saved());
 });
 
-it("offers a move only on the widgets that can move", () => {
+it("offers a move only on the widgets that can move, and shakes the title bar of one that cannot", () => {
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, 0, 1000, 800),
+  );
+  const shaken = recordShakes();
   const move = vi.fn();
   render(
     <CanvasStage
@@ -1393,10 +1398,29 @@ it("offers a move only on the widgets that can move", () => {
   expect(card("stock").querySelectorAll("[data-cv-edge]")).not.toHaveLength(0);
   expect(card("room").querySelectorAll("[data-cv-edge]")).toHaveLength(0);
   expect(grip("room").title).not.toContain("move");
+  const head = card("room").querySelector(".cv-head");
+  const drag = (id: string) => {
+    fireEvent.pointerDown(grip(id), { button: 0, clientX: 0, clientY: 0, pointerId: 1 });
+    fireEvent.pointerMove(grip(id), { buttons: 1, clientX: 90, clientY: 0, pointerId: 1 });
+  };
   fireEvent.keyDown(grip("room"), { key: "ArrowRight" });
-  fireEvent.pointerDown(grip("room"), { button: 0, clientX: 0, clientY: 0, pointerId: 1 });
+  expect(shaken).toEqual([head]);
+  // Nothing here can be removed.
+  const kept = recordShakes();
+  fireEvent.keyDown(grip("room"), { key: "Delete" });
+  expect(kept).toEqual([head]);
+  const dragged = recordShakes();
+  drag("room");
   fireEvent.pointerUp(grip("room"), { button: 0, clientX: 90, clientY: 0, pointerId: 1 });
+  expect(dragged).toEqual([head]);
+  expect(move).not.toHaveBeenCalled();
+  const allowed = recordShakes();
+  drag("stock");
+  fireEvent.keyDown(grip("stock"), { key: "Escape" });
+  fireEvent.pointerUp(grip("stock"), { button: 0, clientX: 90, clientY: 0, pointerId: 1 });
   expect(move).not.toHaveBeenCalled();
   fireEvent.keyDown(grip("stock"), { key: "ArrowRight" });
+  expect(allowed).toEqual([]);
+  vi.restoreAllMocks();
   expect(move).toHaveBeenCalledExactlyOnceWith(...stockMoved({ x: stock.x + 8 }, "key"));
 });

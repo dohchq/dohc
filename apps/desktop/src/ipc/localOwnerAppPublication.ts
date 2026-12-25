@@ -34,6 +34,8 @@ import {
   checkKeptRules,
   compareAccess,
   readApprovedLists,
+  readGrantedLists,
+  APPROVED_LISTS_WAIT_MS,
   unreadRules,
   type AppApprover,
   type ListRules,
@@ -395,12 +397,26 @@ export function createLocalOwnerAppPublicationHandler<
         .catch(() => null);
       return !!found?.some((datasetId) => datasetId !== undefined && !approved.has(datasetId));
     };
+    // A Personal app's access to one list now. It fails when that access no longer covers the app.
+    const grantedNow =
+      deps.datasetCapability &&
+      (({ datasetId, operationIds, alias }: AppDatasetCapability, signal: AbortSignal) =>
+        deps.datasetCapability!(
+          operation.workspace,
+          { kind: "dataset", datasetId, operationIds },
+          datasetId,
+          alias,
+          signal,
+        ));
     const activeVersionId = async () =>
-      (
-        await deps.withAdapter(operation.workspace, (adapter) =>
-          adapter.getActiveVersion({ workspaceId }),
-        )
-      )?.id ?? "main";
+      // Personal apps open on Main only.
+      deps.appSource
+        ? "main"
+        : ((
+            await deps.withAdapter(operation.workspace, (adapter) =>
+              adapter.getActiveVersion({ workspaceId }),
+            )
+          )?.id ?? "main");
     const resolveVersion = async (versionId: string | undefined) => {
       if (deps.appSource) {
         if (versionId !== undefined && versionId !== "main")
@@ -725,7 +741,6 @@ export function createLocalOwnerAppPublicationHandler<
     }
     let storedHistory: ReturnType<NonNullable<LocalDatasetHost["apps"]["readHistory"]>> = null;
     if (input.action === "reviewReactivation") {
-      if (deps.appSource) return null;
       const local = await deps.datasetForWorkspace(operation.workspace, operation.signal);
       current();
       storedHistory = local.apps.readHistory?.(input.publicationId) ?? null;
@@ -748,7 +763,7 @@ export function createLocalOwnerAppPublicationHandler<
       const local = await deps.datasetForWorkspace(operation.workspace, operation.signal);
       current();
       const publications = local.apps.list(appRoot, versionId);
-      const history = deps.appSource ? [] : (local.apps.history?.(appRoot, versionId) ?? []);
+      const history = local.apps.history?.(appRoot, versionId) ?? [];
       const histories = history.length ? { history } : {};
       if (input.action === "listLocal")
         return OwnerAppPublicationResult.parse({ kind: "localListed", publications, ...histories });
@@ -757,10 +772,18 @@ export function createLocalOwnerAppPublicationHandler<
       // The card names what the active approval gives, and offers it again when its Collections changed under the same
       // source. A widget's own check skips this, so a synced home asks its server only while the card is open.
       const shared = boundedListRules(openRules, operation.signal);
+      const wanted = approval && versionId === "main" && !input.sourceIfApproved ? held : null;
       const reading =
-        approval && held && deps.listRules && versionId === "main" && !input.sourceIfApproved
-          ? readApprovedLists(held, shared, local.appHostKind?.() === "server")
-          : null;
+        wanted && deps.listRules
+          ? readApprovedLists(wanted, shared, local.appHostKind?.() === "server")
+          : wanted && grantedNow
+            ? readGrantedLists(wanted, (cap) =>
+                grantedNow(
+                  cap,
+                  AbortSignal.any([operation.signal, AbortSignal.timeout(APPROVED_LISTS_WAIT_MS)]),
+                ),
+              )
+            : null;
       // Staged reviews live under the workspace's root, on Main, and never for Personal apps.
       const listed =
         versionId === "main" && !deps.appSource && operation.workspace.rootPath
@@ -874,22 +897,25 @@ export function createLocalOwnerAppPublicationHandler<
         const capabilities: Prepared["candidate"]["capabilities"] = [];
         for (const cap of stored.prepared.candidate.capabilities) {
           if (cap.kind === "dataset") {
-            const revision = await loadApprovedDataset(cap.datasetId);
             const changedError =
               "Collection rules changed since this version was approved. Prepare the app from its current source instead.";
             let rebound: AppDatasetCapability;
-            try {
-              const { operations: _, name: _name, ...binding } = cap;
-              rebound = resolveAppDatasetCapability(
-                {
-                  ...binding,
-                  revision: revision.revision,
-                  revisionSha256: revision.revisionSha256,
-                },
-                revision,
-              );
-            } catch {
-              throw new Error(changedError);
+            if (grantedNow) rebound = await grantedNow(cap, operation.signal);
+            else {
+              const revision = await loadApprovedDataset(cap.datasetId);
+              try {
+                const { operations: _, name: _name, ...binding } = cap;
+                rebound = resolveAppDatasetCapability(
+                  {
+                    ...binding,
+                    revision: revision.revision,
+                    revisionSha256: revision.revisionSha256,
+                  },
+                  revision,
+                );
+              } catch {
+                throw new Error(changedError);
+              }
             }
             if (
               !cap.operations.every((prior) =>
@@ -1008,7 +1034,7 @@ export function createLocalOwnerAppPublicationHandler<
       if (!prepared)
         throw new Error("dohc could not capture this app. Restart dohc and try again.");
       const candidate = prepared.candidate;
-      const refused = appGrantRefusal("approve", candidate, fromWindow);
+      const refused = appGrantRefusal(deps.appSource ? "member" : "approve", candidate, fromWindow);
       if (refused) throw new Error(refused.reason);
       if (
         room &&

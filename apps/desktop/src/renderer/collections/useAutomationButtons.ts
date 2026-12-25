@@ -2,8 +2,9 @@ import { useEffect, useRef, useSyncExternalStore } from "react";
 import type { AutomationButtonState } from "@dohc/automation-executor/automation-buttons";
 import { PRESS_WAITING } from "@dohc/automation-executor/press-waiting";
 import type { AutomationRunSettledEvent } from "../../ipc/bridgeContract";
-import { isWorkspaceUpdatingError } from "../../ipc/errorWords";
+import { isUnanswered, isWorkspaceUpdatingError } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
+import { holdAccountWork } from "../listAccount";
 
 // Button fields for one Collection in one window: what each button shows,
 // which presses are running, and the press itself. Main decides who may
@@ -112,7 +113,8 @@ export function createAutomationButtons(scope: { workspaceId: string; of: Button
   const { workspaceId, of } = scope;
   let states: ReadonlyMap<string, AutomationButtonState> | null = null;
   const generation = generationOf(workspaceId);
-  let closed = false;
+  let closed = false,
+    left = false;
   // A press is recorded in the pressing event, before any render, so a
   // second press on the same button and record does nothing.
   const runs = new Map<string, Run>();
@@ -151,9 +153,11 @@ export function createAutomationButtons(scope: { workspaceId: string; of: Button
   const report = (): ButtonReporter => (closed ? silent : (reporters.get(workspaceId) ?? silent));
   // Every Try again goes through the window's live store for this
   // Collection, since this one may be dropped while the notice waits, and
-  // does nothing once the workspace closed.
+  // does nothing once the workspace closed or another account's lists opened.
   const live = (): AutomationButtons | null =>
-    generationOf(workspaceId) === generation ? automationButtonsFor(workspaceId, of) : null;
+    !left && generationOf(workspaceId) === generation
+      ? automationButtonsFor(workspaceId, of)
+      : null;
 
   function finish(key: string): void {
     runs.delete(key);
@@ -241,6 +245,8 @@ export function createAutomationButtons(scope: { workspaceId: string; of: Button
 
   return {
     workspaceId,
+    /** Whether an account's list shows these buttons, not a Collection kept as files. */
+    ofAccount: "table" in of,
 
     /** Follows one field on one record, or every button's state with no key. */
     subscribe(key: string, listener: () => void): () => void {
@@ -270,6 +276,7 @@ export function createAutomationButtons(scope: { workspaceId: string; of: Button
     /**
      * Presses a button on one record. The press id stays with this press, so
      * Try again after a lost answer sends the same press, not a second one.
+     * `refused` hears that the press was turned down, as a Try again of it may be.
      */
     async press(
       field: string,
@@ -277,6 +284,7 @@ export function createAutomationButtons(scope: { workspaceId: string; of: Button
       pressId: string = crypto.randomUUID(),
       confirmed: readonly string[] = [],
       landed?: () => boolean,
+      refused?: () => void,
     ): Promise<void> {
       const key = runKey(field, record.id);
       if (closed || runs.has(key)) return;
@@ -297,6 +305,7 @@ export function createAutomationButtons(scope: { workspaceId: string; of: Button
         if (result.busy) {
           notes.set(key, result.reason);
           finish(key);
+          refused?.();
           return;
         }
         if ("relayed" in result) {
@@ -320,8 +329,9 @@ export function createAutomationButtons(scope: { workspaceId: string; of: Button
         report().onError(
           `dohc could not start ${field}.`,
           error,
-          () => void live()?.press(field, record, pressId, confirmed, landed),
+          () => void live()?.press(field, record, pressId, confirmed, landed, refused),
         );
+        if (!isUnanswered(error)) refused?.();
       }
     },
 
@@ -345,6 +355,12 @@ export function createAutomationButtons(scope: { workspaceId: string; of: Button
 
     key: runKey,
 
+    /** Its account's lists closed: its runs and each Try again go with them. */
+    leave(): void {
+      left = true;
+      this.close();
+    },
+
     close(): void {
       closed = true;
       stopSettled();
@@ -362,6 +378,15 @@ export function createAutomationButtons(scope: { workspaceId: string; of: Button
 
 // This window's stores, by workspace and Collection, oldest first.
 const stores = new Map<string, AutomationButtons>();
+holdAccountWork({
+  park() {
+    for (const [id, store] of [...stores]) {
+      if (!store.ofAccount) continue;
+      store.leave();
+      stores.delete(id);
+    }
+  },
+});
 
 /** The window's store for one Collection's buttons, made on first use. */
 export function automationButtonsFor(workspaceId: string, of: ButtonsOf): AutomationButtons {

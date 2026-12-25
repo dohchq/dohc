@@ -3,6 +3,7 @@ import type { BrowserCanvases, BrowserCanvasSummary } from "@dohc/workspace-cont
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -24,9 +25,11 @@ import {
 } from "./CanvasWidget";
 import { HomeSearch, useSearchShortcut } from "./HomeSearch";
 import { DohcMark, Icon } from "./icons";
+import { leaveWords, useKeptLists, useListChanges } from "./KeptListChanges";
 import { lastCanvas, rememberCanvas } from "./lastCanvas";
 import type { LiveNote } from "./liveNote";
 import { filesFromAccumulator } from "./model";
+import { navigate } from "./navigate";
 import { LaunchFailure } from "./OpenSharedApp";
 import { WORKSPACES_PATH } from "./pages";
 import { RETRY_BUDGET_MS, RETRY_INITIAL_MS, RETRY_MAX_MS } from "./retry";
@@ -39,6 +42,7 @@ import {
   VersionMismatchError,
   waitForRetry,
 } from "./viewFiles";
+import type { SignOutThrough } from "./WorkspaceApp";
 import { canvasParameter, ownerCanvasPath, ownerFilePath, ownerPagePath } from "./workspaceTarget";
 import "./workspace.css";
 import "./canvas.css";
@@ -96,7 +100,7 @@ export default function OwnerCanvas({
   account: { id: string; name: string };
   signingOut: boolean;
   signOutError: string | null;
-  onSignOut(): void;
+  onSignOut(through?: SignOutThrough): void;
   onSessionEnded(): void;
   onCollectionDirty(dirty: boolean): void;
   onUnsent(path: string, text: string, discarded?: boolean): void;
@@ -111,12 +115,23 @@ export default function OwnerCanvas({
   );
   // Only a canvas this browser remembered gives way to another. One the person chose says why it can't open.
   const remembered = useRef(!asked);
+  const { lists, ask, dropQuestion } = useKeptLists()!;
   const { view, accountKnown, recheck, latest, retry } = useCanvas(
     workspaceId,
     canvasId,
     account.id,
-    onSessionEnded,
+    () => {
+      lists.signedOut();
+      onSessionEnded();
+    },
   );
+  const listChanges = useListChanges(lists)!.changes.length;
+  // Nobody else learns of this account's changes, and none of them can be sent.
+  useLayoutEffect(() => {
+    if (view.status !== "other-account") return;
+    lists.clear();
+    dropQuestion();
+  }, [view.status, lists, dropQuestion]);
   // The lists with an unsaved change. Counting them draws the canvas again once one is saved.
   const dirty = useRef(new Set<string>()),
     [, setUnsaved] = useState(0);
@@ -158,16 +173,35 @@ export default function OwnerCanvas({
     if (editing && !editingId) setEditing(null);
   }, [editing, editingId]);
   const leavePage = useRef<LiveNote["leave"] | null>(null);
-  const guard = useCallback((action: () => void) => {
+  const guard = useCallback((action: () => void, asked = false) => {
     // Leaving can fail. The page is closed first, so what the person types after that starts afresh.
     const end = () => {
       flushSync(() => setEditing(null));
       action();
     };
     const rest = () => (leavePage.current ?? ((run) => run()))(end);
-    if (dirty.current.size) setLeaving(() => rest);
+    if (!asked && dirty.current.size) setLeaving(() => rest);
     else rest();
   }, []);
+  const discardTyping = () => {
+    dirty.current.clear();
+    onCollectionDirty(false);
+    setDiscards((count) => count + 1);
+  };
+  // Another page doesn't keep the list changes this one holds, so it asks in one question with any typing.
+  const leaveTo = async (href: string) => {
+    const go = () => {
+      lists.allowLeaving();
+      navigate.to(href);
+    };
+    if (!lists.count) return guard(go);
+    // Another account isn't told what this one kept. With no answer, the page already says there's something.
+    if (!(await lists.ready()) && (lists.away || !lists.unanswered)) return;
+    if (!lists.count) return guard(go);
+    if (!(await ask(leaveWords(lists.count, dirty.current.size > 0)))) return;
+    discardTyping();
+    guard(go, true);
+  };
   const markDirty = useCallback(
     (cardId: string, value: boolean) => {
       if (value) dirty.current.add(cardId);
@@ -235,9 +269,11 @@ export default function OwnerCanvas({
   useEffect(() => {
     if (!answer || shownId) return;
     // A canvas remembered from last time can be gone. A home with none opens its files.
-    if (!answer.canvases.length) location.replace(ownerPagePath(workspaceId));
-    else if (canvasId && remembered.current) setCanvasId(null);
-  }, [answer, shownId, canvasId, workspaceId]);
+    if (!answer.canvases.length) {
+      // The files are another page, which wouldn't have the list changes this one keeps.
+      if (!listChanges) navigate.replace(ownerPagePath(workspaceId));
+    } else if (canvasId && remembered.current) setCanvasId(null);
+  }, [answer, shownId, canvasId, workspaceId, listChanges]);
 
   const open = useCallback((id: string) => {
     history.pushState({ widget: id }, "");
@@ -293,13 +329,13 @@ export default function OwnerCanvas({
       return to?.kind === "file" && to.path === path;
     });
     if (card) return card.id === openId ? undefined : open(card.id);
-    guard(() => location.assign(ownerFilePath(workspaceId, path)));
+    void leaveTo(ownerFilePath(workspaceId, path));
   };
   const leave = (event: MouseEvent<HTMLAnchorElement>) => {
     const { href } = event.currentTarget;
     if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
-    guard(() => location.assign(href));
+    void leaveTo(href);
   };
 
   if (view.status === "other-account" || view.status === "refused") {
@@ -323,7 +359,7 @@ export default function OwnerCanvas({
           className="handoff-button secondary"
           type="button"
           disabled={signingOut}
-          onClick={onSignOut}
+          onClick={() => onSignOut()}
         >
           {signingOut ? "Signing out…" : "Switch account"}
         </button>
@@ -421,7 +457,7 @@ export default function OwnerCanvas({
             type="button"
             title={`Signed in as ${account.name}`}
             disabled={signingOut}
-            onClick={() => guard(onSignOut)}
+            onClick={() => onSignOut(guard)}
           >
             {signingOut ? "Signing out…" : "Sign out"}
           </button>
@@ -525,9 +561,7 @@ export default function OwnerCanvas({
             words={UNSAVED}
             cancel={() => setLeaving(null)}
             confirm={() => {
-              dirty.current.clear();
-              onCollectionDirty(false);
-              setDiscards((count) => count + 1);
+              discardTyping();
               setLeaving(null);
               leaving();
             }}

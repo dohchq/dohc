@@ -14,6 +14,10 @@ type Observed = EditorView & {
 
 const ENTER_READ_MS = 100;
 const UNREAD_EDIT_READ_MS = 20;
+/** How long after it takes focus ProseMirror puts its own caret back. A timer set for as long before it runs first. */
+const FOCUS_RESTORE_MS = 20;
+/** A tap focuses the editor within this. The slowest one logged on an iPhone simulator took 106 ms. */
+const TAP_FOCUS_MS = 1_000;
 
 /**
  * Has the editor take the caret where the browser last put it before it shows a change from
@@ -22,11 +26,16 @@ const UNREAD_EDIT_READ_MS = 20;
  * caret of the focused editor is read. While the page holds an edit the editor has not read,
  * the person is composing, or Android Chrome is still turning an Enter into a caret move, the
  * editor reads the page later on its own.
+ *
+ * It does the same when a tap focuses the editor. On a slow iPhone the editor can hear of the tap's
+ * caret only after it has put its older one back, which on a fresh page is at the top.
  */
 export function caretBeforeRemoteChanges(doc: Y.Doc): Plugin {
   const agent = typeof navigator === "undefined" ? "" : navigator.userAgent;
   const enterMovesCaret = /Android \d/u.test(agent) && /Chrome\/\d/u.test(agent);
   let enterPressedAt = Number.NEGATIVE_INFINITY;
+  let tappedAt = Number.NEGATIVE_INFINITY;
+  let readCaret = () => {};
   return new Plugin({
     props: {
       handleDOMEvents: {
@@ -34,12 +43,21 @@ export function caretBeforeRemoteChanges(doc: Y.Doc): Plugin {
           if (enterMovesCaret && event.keyCode === 13) enterPressedAt = Date.now();
           return false;
         },
+        mousedown(view) {
+          if (view.editable && !view.hasFocus()) tappedAt = Date.now();
+          return false;
+        },
+        focus() {
+          if (Date.now() - tappedAt < TAP_FOCUS_MS) setTimeout(() => readCaret(), FOCUS_RESTORE_MS);
+          tappedAt = Number.NEGATIVE_INFINITY;
+          return false;
+        },
       },
     },
     view(editorView) {
       const view = editorView as Observed;
-      const readCaret = (transaction: Y.Transaction) => {
-        if (transaction.local || view.composing || !view.hasFocus()) return;
+      readCaret = () => {
+        if (view.isDestroyed || view.composing || !view.hasFocus()) return;
         if (Date.now() - enterPressedAt < ENTER_READ_MS) return;
         const unread = view.domObserver
           .pendingRecords()
@@ -61,8 +79,11 @@ export function caretBeforeRemoteChanges(doc: Y.Doc): Plugin {
         );
         if (!moved.eq(view.state.selection)) view.dispatch(view.state.tr.setSelection(moved));
       };
-      doc.on("beforeTransaction", readCaret);
-      return { destroy: () => doc.off("beforeTransaction", readCaret) };
+      const arriving = (transaction: Y.Transaction) => {
+        if (!transaction.local) readCaret();
+      };
+      doc.on("beforeTransaction", arriving);
+      return { destroy: () => doc.off("beforeTransaction", arriving) };
     },
   });
 }

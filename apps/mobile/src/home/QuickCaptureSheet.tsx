@@ -5,19 +5,30 @@ import { useLocalSearchParams, usePreventRemove, useRouter } from "expo-router";
 import {
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
   type ComponentProps,
 } from "react";
-import { Keyboard, ScrollView, StyleSheet, Text, TextInput } from "react-native";
+import {
+  ActivityIndicator,
+  Image,
+  Keyboard,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from "react-native";
 import Animated, { FadeIn } from "react-native-reanimated";
 import { pressOpacity, ripple, TOUCH } from "../touch";
+import { hasCamera } from "../../modules/capture-shortcut";
 import { useAccountStatus, useAccountStores } from "../account/AccountProvider";
 import { captureShown } from "../captureLink";
 import { workspaceName } from "../chats/workspaceName";
 import { useShowing } from "../conversation/useVisible";
-import { ChevronDown, Plus } from "../icons";
+import { ChevronDown, ImagePlus, Plus } from "../icons";
 import { useLatest } from "../useLatest";
 import {
   CAPTURE_MAX_BODY_BYTES,
@@ -31,6 +42,7 @@ import { sampleBuild } from "../sampleBuild";
 import { SpringPressable } from "../SpringPressable";
 import { useTheme } from "../theme";
 import { captureFields } from "./captureFields";
+import { pickCapturePhoto } from "./capturePhoto";
 import { SheetFrame, SheetModal } from "./FileNameSheet";
 import type { SharedItem } from "./sharedText";
 import {
@@ -116,8 +128,18 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
   const [note, setNote] = useState("");
   const [title, setTitle] = useState("");
   const [link, setLink] = useState("");
+  // A JPEG as base64, and the one the form opened with.
+  const [photo, setPhoto] = useState<string | null>(null);
+  const [firstPhoto, setFirstPhoto] = useState<string | null>(null);
+  const [preparing, setPreparing] = useState(false);
+  // A draft's photo that couldn't be read. Add waits until it is added again or removed, so it never goes unnoticed.
+  const [unread, setUnread] = useState(false);
+  const picture = useMemo(() => photo && { uri: `data:image/jpeg;base64,${photo}` }, [photo]);
   const dirty =
-    note !== (draft?.body ?? "") || title !== (draft?.title ?? "") || link !== (draft?.url ?? "");
+    note !== (draft?.body ?? "") ||
+    title !== (draft?.title ?? "") ||
+    link !== (draft?.url ?? "") ||
+    photo !== firstPhoto;
   const [details, setDetails] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -132,7 +154,7 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
     !chosen &&
     !(shared?.unclaimed && !home) &&
     current.workspaceId !== home?.id &&
-    (draft ? current.workspaceId === draft.workspaceId : !home || !(dirty || request))
+    (draft ? current.workspaceId === draft.workspaceId : !home || !(dirty || request || preparing))
   )
     setHome({ id: current.workspaceId, name: workspaceName(current) });
   const homes =
@@ -151,7 +173,7 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
   const opening = workspaces.status === "loading" || choosingWorkspace;
 
   const typed = useLatest<UnsentCapture | null>(
-    dirty ? { note, title, link, home, request } : null,
+    dirty ? { note, title, link, photo, home, request } : null,
   );
   const pending = useRef(false);
   const queued = useRef(false);
@@ -175,12 +197,18 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
       note: draft?.body ?? shared?.text ?? "",
       title: draft?.title ?? shared?.title ?? "",
       link: draft?.url ?? "",
+      photo: null,
       home: null,
       request: draft?.stage === "withheld" ? draft.requestId : null,
     };
     setNote(start.note);
     setTitle(start.title);
     setLink(start.link);
+    setPhoto(start.photo);
+    setFirstPhoto(null);
+    // Set before the form first shows, so Add can't go without a draft's photo.
+    setPreparing(open && !!draft?.photo);
+    setUnread(false);
     setDetails(!!(start.title || start.link));
     setSaving(false);
     setHome(start.home);
@@ -199,7 +227,30 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
     };
   }, [open, draft, shared, signIn, unsentCaptures, captureQueue, typed]);
 
+  // A draft's photo is read once its form opens. Add waits for it, so it is never left out.
+  useEffect(() => {
+    if (!open || !draft?.photo) return;
+    let stopped = false;
+    void captureQueue
+      .readPhoto(draft.requestId)
+      .catch(() => null)
+      .then((read) => {
+        if (stopped) return;
+        setPhoto(read);
+        setFirstPhoto(read);
+        setPreparing(false);
+        setUnread(read === null);
+        if (read === null) setError(workspaceWords.capturePhotoLost);
+      });
+    return () => {
+      stopped = true;
+    };
+  }, [open, draft, captureQueue]);
+
   if (!open) return null;
+
+  // Unknown until the server lists its homes in this session. The photo then waits on the phone.
+  const takesPhotos = homes.find((w) => w.workspaceId === home?.id)?.photoCaptureAvailable;
 
   const edit = (set: (next: string) => void) => (next: string) => {
     set(next);
@@ -214,7 +265,10 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
     if (pending.current || !allowed.current || !home || !signIn?.isCurrent()) return;
     const stillOpen = showing();
     if (!stillOpen()) return;
-    const fields = captureFields({ note, title, link });
+    if (preparing) return;
+    if (unread) return fail(workspaceWords.capturePhotoLost);
+    if (photo && takesPhotos === false) return fail(workspaceWords.capturePhotoUnsupported);
+    const fields = captureFields({ note, title, link }) ?? (photo ? { kind: "note" } : null);
     if (!fields) return fail(workspaceWords.captureEmptyError);
     if (fields.url) {
       try {
@@ -241,6 +295,7 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
         workspaceId: home.id,
         requestId,
         ...(draft ? { replaces: [draft.requestId] } : {}),
+        ...(photo ? { photo } : {}),
       });
       queued.current = true;
       if (!stillOpen() && !draft && !shared)
@@ -256,6 +311,38 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
       setSaving(false);
       fail(workspaceWords.captureCouldntKeep);
     }
+  };
+
+  const addPhoto = async () => {
+    if (choosing.current || preparing) return;
+    const stillOpen = showing();
+    // Set before the menu, so the note's home stays the one it opened over.
+    setPreparing(true);
+    choosing.current = true;
+    const picked = hasCamera
+      ? await choose({
+          title: workspaceWords.captureAddPhoto,
+          options: [
+            { label: workspaceWords.captureTakePhoto },
+            { label: workspaceWords.captureChoosePhoto },
+          ],
+          menu: true,
+        })
+      : 1;
+    choosing.current = false;
+    if (!stillOpen()) return;
+    if (picked === null || pending.current || !signIn?.isCurrent()) return setPreparing(false);
+    const got = await pickCapturePhoto(picked === 0 ? "camera" : "library");
+    // The picker covers the form for as long as the person likes, and the session can end meanwhile.
+    if (!stillOpen() || !signIn?.isCurrent()) return;
+    setPreparing(false);
+    if (got.kind === "photo") {
+      setPhoto(got.base64);
+      setUnread(false);
+      setError(null);
+    } else if (got.kind === "camera-off") fail(workspaceWords.captureCameraOff);
+    else if (got.kind === "too-large") fail(workspaceWords.capturePhotoTooLarge);
+    else if (got.kind === "failed") fail(workspaceWords.capturePhotoFailed);
   };
 
   // A try already kept belongs to its home, and so does a draft.
@@ -296,7 +383,7 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
     dirty,
     avoidKeyboard: true,
     onClose,
-    onAction: writable ? () => void submit() : undefined,
+    onAction: writable && !preparing ? () => void submit() : undefined,
     children: (
       <ScrollView
         contentContainerStyle={styles.form}
@@ -331,6 +418,54 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
           accessibilityLabel={workspaceWords.captureNoteLabel}
           style={[inputStyle, styles.multiline]}
         />
+        {unread && !error ? (
+          <Text style={[styles.error, { color: theme.danger }]} accessibilityRole="alert">
+            {workspaceWords.capturePhotoLost}
+          </Text>
+        ) : null}
+        {picture || unread ? (
+          <View style={styles.photo}>
+            {picture ? (
+              <Image
+                source={picture}
+                style={[styles.picture, { backgroundColor: theme.panel }]}
+                resizeMode="cover"
+                accessibilityLabel={workspaceWords.capturePhoto}
+              />
+            ) : null}
+            <SpringPressable
+              onPress={() => {
+                setPhoto(null);
+                setUnread(false);
+                setError(null);
+              }}
+              disabled={saving}
+              android_ripple={ripple(theme)}
+              style={({ pressed }) => [styles.more, styles.remove, pressOpacity(pressed)]}
+              accessibilityRole="button"
+            >
+              <Text style={[styles.moreText, { color: theme.danger }]}>
+                {workspaceWords.captureRemovePhoto}
+              </Text>
+            </SpringPressable>
+          </View>
+        ) : null}
+        {preparing ? (
+          <ActivityIndicator style={styles.preparing} />
+        ) : picture || takesPhotos === false ? null : (
+          <SpringPressable
+            onPress={() => void addPhoto()}
+            disabled={saving}
+            android_ripple={ripple(theme)}
+            style={({ pressed }) => [styles.more, pressOpacity(pressed)]}
+            accessibilityRole="button"
+          >
+            <ImagePlus size={18} color={theme.muted} strokeWidth={2} />
+            <Text style={[styles.moreText, { color: theme.muted }]}>
+              {workspaceWords.captureAddPhoto}
+            </Text>
+          </SpringPressable>
+        )}
         {details ? (
           <Animated.View entering={FadeIn.duration(ENTER_MS)} style={styles.details}>
             <Text style={[styles.label, { color: theme.muted }]}>
@@ -378,6 +513,11 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
             </Text>
           </SpringPressable>
         )}
+        {photo && takesPhotos === undefined && home && !error && !unavailable ? (
+          <Text style={[styles.to, { color: theme.muted }]}>
+            {workspaceWords.capturePhotoWaiting}
+          </Text>
+        ) : null}
         {error || unavailable ? (
           <Text style={[styles.error, { color: theme.danger }]} accessibilityRole="alert">
             {unavailable ? workspaceWords.captureUnavailable : error}
@@ -391,6 +531,10 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
 const styles = StyleSheet.create({
   form: { padding: 16, gap: 10, paddingBottom: 48 },
   details: { gap: 10 },
+  photo: { flexDirection: "row", alignItems: "center", gap: 12 },
+  remove: { alignSelf: "center" },
+  picture: { width: 96, height: 96, borderRadius: 10 },
+  preparing: { alignSelf: "flex-start", height: TOUCH },
   more: {
     flexDirection: "row",
     alignItems: "center",

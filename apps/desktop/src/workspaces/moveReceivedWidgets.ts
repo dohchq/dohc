@@ -1,4 +1,5 @@
 import type { MoveWidgets } from "@dohc/workspace-contracts/canvas";
+import { actionRefusedError } from "../ipc/errorWords";
 
 const statusOf = (error: unknown) =>
   error instanceof Error && "status" in error && typeof error.status === "number"
@@ -27,12 +28,12 @@ export async function moveReceivedWidgets(
     const status = statusOf(error);
     if (status === 409) return false;
     if (status === 403)
-      throw new Error("You need Edit access to move widgets on this canvas.", { cause: error });
+      throw actionRefusedError("You need Edit access to move widgets on this canvas.", error);
     // A server from before this request answers as it does for a share that ended.
     if (status === 404)
-      throw new Error(
+      throw actionRefusedError(
         "Your server couldn't move this widget. Your access may have ended, or the server may need an update.",
-        { cause: error },
+        error,
       );
     throw error;
   }

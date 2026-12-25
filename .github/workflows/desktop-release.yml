@@ -491,23 +491,6 @@ jobs:
       runner: ${{ matrix.runner }}
       artifact: desktop-${{ matrix.os }}-${{ matrix.arch }}
 
-  # The same with 22 lists, so a flood of requests from many lists shows here.
-  # It warns when it fails. Publishing neither waits for it nor needs it.
-  packaged-sync-report:
-    name: Packaged sync report ${{ matrix.label }}
-    needs:
-      - preflight
-      - build
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.preflight.outputs.matrix) }}
-    uses: ./.github/workflows/packaged-sync.yml
-    with:
-      runner: ${{ matrix.runner }}
-      artifact: desktop-${{ matrix.os }}-${{ matrix.arch }}
-      report: true
-
   # The published macOS files are built later on the release owner's Mac, so
   # this builds its own unsigned package from the same commit.
   packaged-sync-mac:

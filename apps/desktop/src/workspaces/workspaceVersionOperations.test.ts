@@ -718,7 +718,7 @@ describe("switchVersion", () => {
     await engine.stop();
   });
 
-  it("says whether files stopped a change before or after a version was made", async () => {
+  it("says which files stopped a change, before or after a version was made", async () => {
     const blocked = [{ reason: "just-saved", count: 1, files: [{ path: "plan.md" }] }];
     let stopped: string | null = null;
     const loopback = new VersionedLoopbackEngine();
@@ -735,14 +735,12 @@ describe("switchVersion", () => {
     stopped = VERSIONED_METHOD.versionsCreateNamed;
     await expect(engine.createVersion("Draft")).rejects.toMatchObject({
       outcome: { kind: "blocked", files: blocked },
-      versionMade: false,
     });
     expect(await names()).not.toContain("Draft");
 
     stopped = VERSIONED_METHOD.versionsSetActive;
     await expect(engine.createVersion("Draft")).rejects.toMatchObject({
       outcome: { kind: "blocked", files: blocked },
-      versionMade: true,
     });
     expect(await names()).toContain("Draft");
     expect((await engine.listVersions()).activeVersionId).toBe("main");

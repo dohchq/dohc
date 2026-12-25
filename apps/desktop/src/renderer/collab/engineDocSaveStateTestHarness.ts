@@ -270,6 +270,7 @@ export function harnessBridge(kind: "richdoc" | "scene" = "richdoc") {
     seq: number,
     sessionId?: string,
     authorCapacity?: boolean,
+    saveFailure?: EngineYDocSaveStateEvent["saveFailure"],
   ): void {
     const target = sessionId ?? openedSessionId;
     if (target === null) throw new Error("session not open yet");
@@ -280,6 +281,7 @@ export function harnessBridge(kind: "richdoc" | "scene" = "richdoc") {
       ...engineSaveState(state),
       seq,
       authorCapacity,
+      ...(saveFailure ? { saveFailure } : {}),
     };
     act(() => {
       for (const listener of [...saveStateListeners]) listener(event);

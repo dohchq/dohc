@@ -1,7 +1,7 @@
 import { CreationPartialError, creationPartialNotice } from "@dohc/cli/creation";
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
-import { shouldRecheckShareAccess, withErrorWords } from "../../ipc/errorWords";
+import { isUnanswered, shouldRecheckShareAccess, withErrorWords } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
 import type { NewRecordOptions } from "../CollectionPage";
 import { nextPagePath, pageFileStem } from "../workbench/new-file-name";
@@ -87,11 +87,14 @@ export function useCreateCollectionRecord(params: {
           reason: string,
           retry: (() => void) | null = resume,
           partial = recordId !== undefined,
+          unanswered = false,
         ) =>
           options.onFailure?.({
             reason,
             retry: moved() ? null : retry,
             partial,
+            unanswered,
+            gone: moved(),
             ...(recordId === undefined ? {} : { recordId }),
           }) ?? false;
         const could =
@@ -135,7 +138,7 @@ export function useCreateCollectionRecord(params: {
           if (isShareView && !writableRef.current) {
             const message = refusalRef.current;
             if (!shownInPage(message)) report(message, new Error(message), resume);
-          } else if (!shownInPage(words)) {
+          } else if (!shownInPage(words, resume, undefined, isUnanswered(error))) {
             report("dohc could not create a record.", error, resume);
           }
           return;

@@ -994,12 +994,27 @@ pub struct RelaySyncClient<T> {
 pub struct PullContinuation(
     std::sync::Arc<std::sync::Mutex<Option<SuspendedPull>>>,
     std::sync::Arc<std::sync::Mutex<Option<FetchPullToken>>>,
-    std::sync::Arc<std::sync::Mutex<SharePageBlobRefusals>>,
+    ShareRefusals,
     std::sync::Arc<std::sync::Mutex<Option<ShareLogReads>>>,
     std::sync::Arc<std::sync::Mutex<Option<AwaitedSharePush>>>,
     std::sync::Arc<std::sync::Mutex<Option<PreparedPullHydration>>>,
     WholeFiles,
 );
+
+/// The files of a received share's page that were refused for good. Several
+/// pulls may be needed to bring the page, and each must go on to the files
+/// behind those, not ask for them again.
+#[derive(Clone, Default)]
+pub struct ShareRefusals(std::sync::Arc<std::sync::Mutex<SharePageBlobRefusals>>);
+
+impl ShareRefusals {
+    /// Forgets them, unless another pull is reading its page.
+    pub fn clear(&self) {
+        if let Ok(mut refusals) = self.0.try_lock() {
+            *refusals = SharePageBlobRefusals::default();
+        }
+    }
+}
 
 /// What the fetches that bring one page know about its large files. Several
 /// may be needed, as a fetch stops after a while. The last one clears it.
@@ -1110,9 +1125,10 @@ impl ArrivingFile {
 }
 
 impl PullContinuation {
-    /// An empty one for a request that goes by what earlier fetches read.
-    pub fn after(whole_files: &WholeFiles) -> Self {
+    /// An empty one for a request that goes by what earlier ones read.
+    pub fn after(whole_files: &WholeFiles, share_refusals: &ShareRefusals) -> Self {
         Self {
+            2: share_refusals.clone(),
             6: whole_files.clone(),
             ..Self::default()
         }
@@ -1520,6 +1536,7 @@ impl PullContinuation {
     ) -> std::sync::MutexGuard<'_, SharePageBlobRefusals> {
         let mut refusals = self
             .2
+            .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let page = (share_id.to_owned(), page_cursor);
@@ -1654,6 +1671,8 @@ pub struct PushWorkspaceProgress {
     reference_probe: Option<Vec<WorkReferenceMapping>>,
     registered_references: BTreeSet<String>,
     pub(crate) started: std::time::Instant,
+    /// Preparation and uploads leave the rest to the next push from then on.
+    prepare_until: std::time::Instant,
     acknowledged: usize,
     confirmed_identity: Option<crate::SyncIdentity>,
     pub(crate) relay_content: crate::large_file_upload::RelayContent,
@@ -1749,6 +1768,12 @@ impl PushWorkspaceProgress {
         confirmed
     }
 
+    /// Ends preparation now: the push appends the changes whose files are
+    /// there, if any, and asks for no more than the first missing file.
+    pub fn end_preparation(&mut self) {
+        self.prepare_until = std::time::Instant::now();
+    }
+
     /// Sticky across I/O continuations, including failed enrollment work.
     pub fn writer_cache_reset_required(&self) -> bool {
         self.writer_cache_reset_required
@@ -1763,6 +1788,7 @@ impl Default for PushWorkspaceProgress {
             reference_probe: None,
             registered_references: BTreeSet::new(),
             started: std::time::Instant::now(),
+            prepare_until: std::time::Instant::now() + PUSH_PRE_APPEND_BUDGET,
             acknowledged: 0,
             confirmed_identity: None,
             relay_content: Default::default(),
@@ -2743,7 +2769,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 if progress.acknowledged >= MAX_PUSH_OPS_PER_PASS
                     || (progress.acknowledged > 0
                         && !appending
-                        && progress.started.elapsed() >= PUSH_PRE_APPEND_BUDGET)
+                        && std::time::Instant::now() >= progress.prepare_until)
                 {
                     resume_needed |= cursor < local_max || !origins.is_empty();
                     break 'origins;
@@ -2839,7 +2865,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                             workspace_id,
                             &identity,
                             page,
-                            progress.started,
+                            progress.prepare_until,
                             &mut progress.relay_content,
                         )?
                         .min(progress.batch_size),
@@ -3150,7 +3176,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         loop {
             let (claims, full) = match &progress.seed_claims {
                 Some(page) => page.clone(),
-                None if progress.started.elapsed() >= PUSH_PRE_APPEND_BUDGET => return Ok(()),
+                None if std::time::Instant::now() >= progress.prepare_until => return Ok(()),
                 None => {
                     let TxnOutcome::Committed(page) = store
                         .write_with(&dohc_engine_storage::NoFaults, |tx| {
@@ -3814,15 +3840,26 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     )
                 })
                 .map_err(local)?;
-            Ok::<_, RelayError>((unadmitted, complete, local_head, has_large_files))
+            let page_reads =
+                crate::page_reads::of(store, workspace_id, &identity.origin_id, &held_ops)
+                    .map_err(local)?;
+            let facts = (
+                unadmitted,
+                complete,
+                local_head,
+                has_large_files,
+                page_reads,
+            );
+            Ok::<_, RelayError>(facts)
         })();
-        let (unadmitted, bootstrap_complete, local_head, has_large_files) = match prepared_state {
-            Ok(state) => state,
-            Err(error) => {
-                held_ops.truncate(fetched);
-                return Err(error);
-            }
-        };
+        let (unadmitted, bootstrap_complete, local_head, has_large_files, page_reads) =
+            match prepared_state {
+                Ok(state) => state,
+                Err(error) => {
+                    held_ops.truncate(fetched);
+                    return Err(error);
+                }
+            };
         prepared.apply_began.store(true, Ordering::SeqCst);
         let mut ops = std::mem::take(&mut *held_ops);
         drop(held_ops);
@@ -3837,12 +3874,13 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         } else {
             merge_by_origin(ops)
         };
-        let progress = Self::begin_apply(
+        let mut progress = Self::begin_apply(
             ordered.len(),
             durable_origins,
             Holding::ByOrigin,
             unadmitted,
         );
+        progress.page_reads = page_reads;
         Ok((
             Box::new(OrdinaryFetch {
                 local_head,
@@ -4579,6 +4617,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             settlements: Default::default(),
             archived_protected: Vec::new(),
             unadmitted_bases,
+            page_reads: Default::default(),
             reader: Default::default(),
             check_failed: false,
         }
@@ -5061,6 +5100,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     true,
                     relay_namespace,
                     &p.unadmitted_bases,
+                    &p.page_reads,
                 ),
             }
         };
@@ -6896,7 +6936,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         workspace_id: &str,
         identity: &crate::SyncIdentity,
         page: &mut PreparedPushPage,
-        started: std::time::Instant,
+        prepare_until: std::time::Instant,
         content: &mut crate::large_file_upload::RelayContent,
     ) -> Result<usize, RelayError> {
         let ops = &page.ops[..page.prefix.allowed_ops];
@@ -6917,33 +6957,58 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         }
         missing.retain(|sha| !content.blobs.contains(sha));
         while page.uploaded_ops < ops.len() {
-            if page.uploaded_ops > 0 && started.elapsed() >= PUSH_PRE_APPEND_BUDGET {
-                break;
-            }
-            let width = if started.elapsed() >= PUSH_PRE_APPEND_BUDGET {
+            let out_of_time = std::time::Instant::now() >= prepare_until;
+            let width = if out_of_time {
                 1
             } else {
                 MAX_BLOB_UPLOAD_BATCH
             };
-            let end = (page.uploaded_ops + width).min(ops.len());
+            let mut end = (page.uploaded_ops + width).min(ops.len());
             let batch = &ops[page.uploaded_ops..end];
+            let in_parts =
+                crate::large_file_upload::file_in_parts(store, workspace_id, batch, missing)?;
             // The relay lost a large file since it was published, or it is
             // another relay. It keeps the parts it gets for the next push.
-            if let Some((file, sha256)) =
-                crate::large_file_upload::file_in_parts(store, workspace_id, batch, missing)?
-            {
-                let budget = (started, PUSH_PRE_APPEND_BUDGET);
-                if !self.upload_file_parts(store, identity, &file, &sha256, budget, content)? {
+            if let Some((0, file, sha256)) = in_parts {
+                // Out of time, what comes before the file goes without it.
+                let is_sent = !(out_of_time && page.uploaded_ops > 0)
+                    && self.upload_file_parts(
+                        store,
+                        identity,
+                        &file,
+                        &sha256,
+                        prepare_until,
+                        content,
+                    )?;
+                if !is_sent {
                     break;
                 }
                 missing.remove(&sha256);
                 content.blobs.insert(sha256);
                 continue;
             }
+            // What comes before a large file goes first.
+            if let Some((before, ..)) = in_parts {
+                end = page.uploaded_ops + before;
+            }
+            let batch = &ops[page.uploaded_ops..end];
             let mut uploads = Vec::new();
             let mut upload_bytes = 0;
-            'blobs: for sha256 in collect_blob_refs(batch)?.keys() {
-                if !missing.contains(sha256) {
+            // In the order of the changes, so that a large file holds up only the
+            // changes from its own on.
+            let mut wanted: Vec<String> = Vec::new();
+            for op in batch {
+                let refs = collect_blob_refs(std::slice::from_ref(op))?.into_keys();
+                wanted.extend(refs.filter(|sha256| missing.contains(sha256)));
+            }
+            if out_of_time && page.uploaded_ops > 0 && !wanted.is_empty() {
+                break;
+            }
+            'blobs: for sha256 in &wanted {
+                if uploads
+                    .iter()
+                    .any(|upload: &BlobUploadRequest| upload.sha256 == *sha256)
+                {
                     continue;
                 }
                 let mut bytes = None;
@@ -8009,7 +8074,7 @@ fn recompute_chat_projection_winners(
         let mut statement = tx
             .prepare(
                 "SELECT origin_id,origin_seq,op_kind,payload_json,recorded_at_ms \
-                 FROM replication_log WHERE workspace_id=?1 \
+                 FROM replication_log WHERE workspace_id=?1 AND apply_disposition='applied' \
                    AND op_kind IN ('chat.reaction.set','chat.decision.set', \
                                    'chat.follow.set','chat.feed.read.set', \
                                    'chat.thread.read.set') \
@@ -8445,6 +8510,8 @@ struct ApplyProgress {
     /// The documents whose waiting local base the relay can admit only
     /// after every base this pass holds, as its empty push showed.
     unadmitted_bases: crate::ydoc_apply::UnadmittedBases,
+    /// What the page's relay order says about its read marks.
+    page_reads: dohc_engine_domain::PageReads,
     /// What the pass's recoveries learned from the reader.
     reader: crate::moment_apply::open_artifacts::ReaderWait,
     /// Whether the reader failed a check of a note this pass applied.

@@ -28,12 +28,13 @@ it.each([
   ["sketch", "work/My%20plan.excalidraw", {}],
   ["file", "work/My%20Report.pdf", {}],
   ["document-collection", "work/Clients 100%25", {}],
+  ["file-changes", "work/100%25 done.md", {}],
 ] as const)("a %s link names its workspace and its exact path", (screen, path, also) => {
   expect(received(fileRoute(screen, "ws-1", path))).toEqual({ workspace: "ws-1", path, ...also });
 });
 
 it("keeps the object, heading and store instance a link names", () => {
-  const to = { objectId: "obj%2D1", heading: "50%25 off", instance: 4 };
+  const to = { objectId: "obj%2D1", heading: "50%25 off", instance: 4, since: "m%2D1" };
   expect(received(fileRoute("page", "ws-1", "a.md", to))).toMatchObject({
     workspace: "ws-1",
     path: "a.md",

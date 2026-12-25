@@ -216,8 +216,18 @@ export interface Outbox {
    * so a relaunch may send it; and otherwise as the StoreError when the delete didn't commit. A failed discard keeps
    * the record in `state()`. `unsent` cancels a record no request has carried: it rejects as `invalid` unless the
    * record is queued, never attempted and not withheld, checked in the queue the send's `attempted` commit runs in.
+   * `withheld`, checked there too, deletes only one that is withheld and never attempted, so never one the person has
+   * just sent again.
    */
-  discard(target: DiscardTarget, options?: { readonly unsent?: boolean }): Promise<void>;
+  discard(
+    target: DiscardTarget,
+    options?: { readonly unsent?: boolean; readonly withheld?: boolean },
+  ): Promise<void>;
+  /**
+   * The person agreed that a damaged kept.db goes whole, with every account's work in it. Sign out destroys one only
+   * then, since the file can be found damaged after they agreed to lose their own.
+   */
+  agreeToDestroy(): void;
   /** Deletes a damaged kept.db, which the person was warned holds every message waiting on this phone, then reads. */
   deleteDamaged(): Promise<void>;
   /**
@@ -240,10 +250,13 @@ export interface Outbox {
   /**
    * Stops sending and deletes `account`'s rows, or the last signed-in account's, its Notice marks and list included, and
    * every other account's Notice list, or a damaged kept.db, in one commit. Then it runs a TRUNCATE checkpoint, calls
-   * `leave` and resolves once it has. Rejects as `not-deleted`, without calling `leave`, when the commit or checkpoint
-   * fails.
+   * `leave` with the accounts whose rows went, or null when the whole file did, and resolves once it has. Rejects as
+   * `not-deleted`, without calling `leave`, when the commit or checkpoint fails.
    */
-  signOut(leave: () => Promise<void>, account?: AccountKey | null): Promise<void>;
+  signOut(
+    leave: (deleted: readonly AccountKey[] | null) => Promise<void>,
+    account?: AccountKey | null,
+  ): Promise<void>;
   /**
    * Whether Sign out holds kept.db: one under way, or one whose delete failed. Meanwhile no Notice store adds a row or
    * saves a list. The list clear that `leave`'s sign-in change runs finds no list left, so it adds no text to the WAL.
@@ -438,6 +451,7 @@ export function createOutbox(options: {
   /** Aborts to cut every retry wait short. */
   let nudge = new AbortController();
   let snapshot: OutboxState | null = null;
+  let agreed = false;
 
   let queue: Promise<unknown> = Promise.resolve();
   function serial<T>(run: () => Promise<T>): Promise<T> {
@@ -594,6 +608,8 @@ export function createOutbox(options: {
         else unreadable.set(crypto.randomUUID(), { sequence, origin, accountId });
       }
       status = "ready";
+      // What the person agreed to was a file since found whole, or gone.
+      agreed = false;
       changed();
       reconcile();
       pump();
@@ -1128,7 +1144,9 @@ export function createOutbox(options: {
         );
         if (
           !record ||
-          (options?.unsent && (record.attempted || record.withheld || record.stage !== "queued"))
+          (options?.unsent && (record.attempted || record.withheld || record.stage !== "queued")) ||
+          (options?.withheld &&
+            (record.attempted || !record.withheld || confirming.has(record.sequence)))
         )
           throw new OutboxError("invalid");
         if (waitedFor(record)) throw new OutboxError("has-dependents");
@@ -1184,11 +1202,16 @@ export function createOutbox(options: {
       });
     },
 
+    agreeToDestroy() {
+      agreed = true;
+    },
+
     deleteDamaged() {
       const at = epoch;
       return serial(async () => {
         if (epoch !== at || status !== "damaged") throw new OutboxError("closed");
         await store.destroy();
+        agreed = false;
       }).then(() => load());
     },
 
@@ -1283,9 +1306,12 @@ export function createOutbox(options: {
       status = "loading";
       changed();
       return serial(async () => {
-        // A damaged file can't be read for its rows. The sheet warned that Sign out deletes any it has.
-        if (damaged) await store.destroy();
-        else if (accounts.some((account) => account !== null)) {
+        // A damaged file can't be read for its rows, so it goes whole or not at all.
+        if (damaged) {
+          if (!agreed) throw new OutboxError("not-deleted");
+          await store.destroy();
+          agreed = false;
+        } else if (accounts.some((account) => account !== null)) {
           await transact(async (sql) => {
             for (const account of accounts) if (account) await deleteAccountRows(sql, account);
             // Every account's Notice list is a read copy the sign-in change deletes anyway. Deleting it here puts it
@@ -1301,7 +1327,7 @@ export function createOutbox(options: {
           owed = damaged
             ? []
             : owed.filter((left) => !accounts.some((account) => sameAccount(left, account)));
-          await leave();
+          await leave(damaged ? null : accounts.filter((account) => account !== null));
           // Held until the sign-in has ended, so nothing is added for the account meanwhile, and while a failed Sign
           // out's rows stay.
           if (epoch !== at) return;
