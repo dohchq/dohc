@@ -17,9 +17,9 @@ import {
 // hold replaces it, and only the owner takes it. It ends when the editor takes
 // the text, on a press anywhere, on Tab or F6, on a key in a field or dialog
 // the person moved to, such as Search, or HOLD_MS after the last key, whichever
-// comes first. Text no editor took is then set aside in Recovery. The note's
-// editor takes it from there if it opens later, but not after a refusal: by
-// then another note can be at the path.
+// comes first. Text no editor took is then set aside in Recovery. The editor of
+// a note made blank takes it from there if it opens later, but not after a
+// refusal: by then another note can be at the path.
 const HOLD_MS = 5_000;
 const ELSEWHERE =
   "input, textarea, select, [contenteditable]:not([contenteditable=false]), [role=dialog], [role=alertdialog]";
@@ -147,9 +147,11 @@ export function takeTypeAhead(
   if (!hold) return false;
   const { note, draft } = hold;
   const aside = setAsideAt(hold);
-  const dismissed = draft !== undefined && aside === undefined;
+  // Text set aside stays there once dismissed, or if the note was made with text,
+  // which can't be told from another note at the path.
+  const stays = draft !== undefined && (aside === undefined || !hold.blank);
   // A note doesn't start with a space, which Markdown would have to escape.
-  const typed = dismissed ? "" : hold.text.replace(/^ +/, "");
+  const typed = stays ? "" : hold.text.replace(/^ +/, "");
   const taken = typed !== "" && insert(typed);
   if (taken) {
     hold.text = "";

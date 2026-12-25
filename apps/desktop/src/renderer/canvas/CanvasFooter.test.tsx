@@ -287,6 +287,19 @@ it("sets aside what no editor took, and an editor that opens later takes it", ()
   expect(take(hold)).toBe("");
 });
 
+it("gives a note made with text only what is typed until it opens, not words already set aside", () => {
+  // Nothing tells such a note from another one at its path.
+  const late = holdTypeAhead(NOTE, false);
+  type("Milk");
+  late.end();
+  expect(take(late)).toBe("");
+  expect(setAside()).toMatchObject([{ text: "Milk" }]);
+  const typing = holdTypeAhead(NOTE, false);
+  type("Eggs");
+  expect(take(typing)).toBe("Eggs");
+  expect(setAside()).toMatchObject([{ text: "Milk" }]);
+});
+
 it("never brings back words dismissed in Recovery", () => {
   const hold = holdTypeAhead(NOTE);
   type("Milk");
