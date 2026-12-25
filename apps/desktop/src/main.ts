@@ -11828,9 +11828,8 @@ function registerIpcHandlers(): AgentDoors {
   });
   registerOperations(operationBoundary, workspaceFileOperations, workspaceFilesIpc);
   registerOperations(operationBoundary, canvasFileMoveOperations, {
-    checkCanvasFileMoves: async (input, { operation }) => ({
-      stays: await canvasFileMoves.check(operation!.workspace, input),
-    }),
+    checkCanvasFileMoves: (input, { operation }) =>
+      canvasFileMoves.check(operation!.workspace, input),
     moveCanvasFile: (input, { event }) => canvasFileMoves.move(event, input),
     stopCanvasFileMove: async ({ moveId }) => canvasFileMoves.stop(moveId),
     answerEditorDrafts: async (input, { event }) => editorDraftAsks.answer(event.sender.id, input),
