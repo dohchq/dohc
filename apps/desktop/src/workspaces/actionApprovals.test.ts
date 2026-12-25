@@ -52,6 +52,42 @@ it("asks again under other rules or for another agent, so a yes only covers what
   expect(approvals.list("home").map(({ askedBy }) => askedBy)).toEqual(["Codex", null]);
   await answer("run");
   expect([changed, run].map(({ mock }) => mock.calls.length)).toEqual([1, 0]);
+
+  await approvals.ask(asked("b"));
+  approvals.rulesChanged("home", "customers");
+  expect(approvals.list("home")).toHaveLength(1);
+  approvals.rulesChanged("home", "orders");
+  expect(approvals.list("home")).toEqual([]);
+});
+
+it("closes the same call from another agent once it has saved, declined or not", async () => {
+  const { approvals, asked, answer } = setup();
+  const from = (agentId: string | null, key: string) => asked(key, { agentId });
+  await approvals.ask(from("codex", "a"));
+  await approvals.ask(from(null, "a"));
+  await answer("decline");
+  expect(await answer("run")).toEqual({ refused: null });
+  expect(approvals.declined(from("codex", "a"))).toBeNull();
+
+  await approvals.ask(from("codex", "b"));
+  await approvals.ask(from(null, "b"));
+  await answer("run");
+  expect(approvals.list("home")).toEqual([]);
+});
+
+it("runs the newest try, and passes on the action's own refusal in the same code", async () => {
+  const { approvals, asked, answer, run } = setup();
+  await approvals.ask(asked("a"));
+  const own = { code: "needs_approval", message: "A manager has to review this." };
+  const newest = vi.fn(async () => own);
+  await approvals.ask(asked("a", { run: newest }));
+  expect(await answer("run")).toEqual({ refused: own.message });
+  expect([run, newest].map(({ mock }) => mock.calls.length)).toEqual([0, 1]);
+  expect(await approvals.ask(asked("a"))).toEqual(own);
+  expect(approvals.list("home")).toEqual([]);
+  // Later it may save, so the call after that asks.
+  await approvals.ask(asked("a"));
+  expect(approvals.list("home")).toHaveLength(1);
 });
 
 it("tells the caller a person declined, and says why an approved action did not run", async () => {
@@ -86,8 +122,9 @@ it("never calls a run that may have saved declined, and closes the question once
   await lost();
   approvals.saved(asked("b"));
   expect(approvals.list("home")).toEqual([]);
-  // One already on its way when it saved doesn't ask about it again.
-  expect((await approvals.ask(asked("b"))).message).toContain("just ran");
+  // Those already on their way when it saved don't ask about it again.
+  for (const _late of [1, 2])
+    expect((await approvals.ask(asked("b"))).message).toContain("just ran");
   expect(approvals.list("home")).toEqual([]);
 });
 

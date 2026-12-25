@@ -517,11 +517,11 @@ describe("a call by name", () => {
       );
       expect(await f.handler("agent", held.request, agent)).toEqual(asking);
       expect(approvals.ask.mock.calls[1]![0]).toEqual(held);
-      // A yes under other rules is no yes to these.
+      // A yes under other rules is no yes to these, so nothing is sent.
       expect(await f.handler("agent", held.request, agent, "0".repeat(64))).toMatchObject({
         ...{ kind: "refused", code: "rules_changed" },
       });
-      expect(yes(remote.invoke.mock)).toEqual([undefined, undefined, undefined]);
+      expect(yes(remote.invoke.mock)).toEqual([undefined, undefined]);
 
       expect(await f.handler("agent", held.request, held.agent, held.rulesSha256)).toMatchObject({
         ...{ kind: "invoked", result: "saved" },

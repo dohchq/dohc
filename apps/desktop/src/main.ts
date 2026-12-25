@@ -1507,6 +1507,7 @@ function notifyCollectionAutomationsChanged(workspaceId: string): void {
 function notifyCollectionRulesChanged(workspaceId: string, datasetId: string): void {
   signalCollectionChange(workspaceId, datasetId);
   windowEmit.collectionRulesChanged({ workspaceId, datasetId });
+  actionApprovals.rulesChanged(workspaceId, datasetId);
   phoneAppSender?.datasetsChanged(workspaceId);
 }
 

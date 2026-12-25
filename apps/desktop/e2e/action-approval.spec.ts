@@ -109,6 +109,9 @@ test("@canvas-cutover-home an action that needs a yes saves once a person runs t
     // A command can't take the wait out of the rules.
     await save({});
     const change = await dataset("prepareMigration", { datasetPath: "Orders/dataset.json" });
+    expect(change.warnings).toEqual([
+      '"Clear orders" stops asking a person first, so an agent can run it alone.',
+    ]);
     const approved = await dataset("approveMigration", {
       preparationId: change.preparationId,
       revisionSha256: change.revision.revisionSha256,

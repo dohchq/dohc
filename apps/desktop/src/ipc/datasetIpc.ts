@@ -123,8 +123,12 @@ type Operation<W extends Workspace> = {
   assertCurrent(): void;
 };
 
-function tablesWithoutReadWarnings(definition: DatasetDefinition): { warnings?: string[] } {
-  const warnings = definition.tables
+/** What a review of these rules should point out. `previous` holds the rules they replace. */
+function reviewWarnings(
+  definition: DatasetDefinition,
+  previous?: DatasetDefinition,
+): { warnings?: string[] } {
+  const unread = definition.tables
     .filter(
       (table) =>
         !definition.operations.some(
@@ -135,6 +139,14 @@ function tablesWithoutReadWarnings(definition: DatasetDefinition): { warnings?: 
       (table) =>
         `The table "${table.name}" has no read operation, so dohc can't open it as a table. Add a "read" operation for it that takes and returns the generated read shape.`,
     );
+  const stopsAsking = (previous?.operations ?? [])
+    .filter(
+      ({ operationId, needsApproval }) =>
+        needsApproval &&
+        definition.operations.some((now) => now.operationId === operationId && !now.needsApproval),
+    )
+    .map(({ label }) => `"${label}" stops asking a person first, so an agent can run it alone.`);
+  const warnings = [...stopsAsking, ...unread];
   return warnings.length > 0 ? { warnings } : {};
 }
 // Why this computer can't list the Collections, or null for any other error.
@@ -954,7 +966,10 @@ export function createDatasetHandler<
                   previousRevision: prepared.previousRevision,
                   previousSources,
                 })),
-                ...tablesWithoutReadWarnings(prepared.revision.definition),
+                ...reviewWarnings(
+                  prepared.revision.definition,
+                  prepared.previousRevision.definition,
+                ),
               }),
             };
           };
@@ -1952,38 +1967,52 @@ export function createDatasetHandler<
             const { approvals } = dependencies;
             const sent: SentAction = {
               ...{ workspaceId, datasetId, operationId, input: call.input, idempotencyKey },
-              agentId: agent?.agentId ?? null,
+              agentId: agent && (agent.agentId ?? "unnamed"),
             };
-            const declined = approvedUnder === null && approvals?.declined(sent);
-            if (declined) throw new AppBackendRuntimeError(declined);
             const invocation = { ...call, ...(agent === null ? {} : { agent }) };
+            const rulesNow = async () => {
+              const rules = await data.approvedRules(datasetId, { current: true });
+              current();
+              return rules.revision;
+            };
+            if (approvedUnder !== null) {
+              // Nothing is sent until the rules are still those, so a refusal here is certain.
+              const problem = await rulesNow().then(
+                ({ revisionSha256, definition }) =>
+                  revisionSha256 === approvedUnder
+                    ? null
+                    : `The rules of ${definition.name} changed after dohc asked.`,
+                (error: unknown) =>
+                  error instanceof Error ? error.message : "dohc could not read its rules.",
+              );
+              if (problem)
+                throw new AppBackendRuntimeError({
+                  code: "rules_changed",
+                  message: `${problem.replace(/\.?$/, ".")} dohc asks again when the same call is sent again.`,
+                });
+              return data.invoke({ ...invocation, approved: true });
+            }
+            const declined = approvals?.declined(sent);
+            if (declined) throw new AppBackendRuntimeError(declined);
             try {
               const saved = await data.invoke(invocation);
               approvals?.saved(sent);
               return saved;
             } catch (error) {
               if (!needsPerson(error)) throw error;
-              const { revision: rules } = await data.approvedRules(datasetId, { current: true });
-              current();
+              const rules = await rulesNow();
               const action = rules.definition.operations.find(
                 (operation) => operation.operationId === operationId,
               );
               // An action's own refusal can use the same code.
               if (!action?.needsApproval) throw error;
-              if (!approvals || approvedUnder === rules.revisionSha256)
-                return data.invoke({ ...invocation, approved: true });
-              const collection = rules.definition.name;
-              if (approvedUnder !== null)
-                throw new AppBackendRuntimeError({
-                  code: "rules_changed",
-                  message: `The rules of ${collection} changed after dohc asked, so nothing was saved. dohc asks again when the same call is sent again.`,
-                });
+              if (!approvals) return data.invoke({ ...invocation, approved: true });
               if (!("datasetPath" in request)) throw error;
               const { datasetPath } = request;
               throw new AppBackendRuntimeError(
                 await approvals.ask({
                   ...sent,
-                  collection,
+                  collection: rules.definition.name,
                   action: action.label,
                   rulesSha256: rules.revisionSha256,
                   agent,
@@ -2112,7 +2141,7 @@ export function createDatasetHandler<
             return {
               kind: "approved" as const,
               revision,
-              ...tablesWithoutReadWarnings(revision.definition),
+              ...reviewWarnings(revision.definition),
             };
           }
           let descriptorPath: string;
@@ -2153,7 +2182,7 @@ export function createDatasetHandler<
               kind: "prepared" as const,
               ...DatasetPreparation.parse({
                 ...prepared,
-                ...tablesWithoutReadWarnings(prepared.revision.definition),
+                ...reviewWarnings(prepared.revision.definition),
               }),
             };
           if (prepared.revision.revisionSha256 !== expectedRevision) {
@@ -2175,7 +2204,7 @@ export function createDatasetHandler<
           return {
             kind: "approved" as const,
             revision,
-            ...tablesWithoutReadWarnings(revision.definition),
+            ...reviewWarnings(revision.definition),
           };
         },
       );

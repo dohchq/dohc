@@ -31,10 +31,10 @@ export interface SentAction extends Pick<
   /** Null for the command line. */
   agentId: string | null;
 }
-const callOf = (sent: SentAction) => {
-  const { workspaceId, agentId, datasetId, operationId, idempotencyKey, input } = sent;
-  return JSON.stringify([workspaceId, agentId, datasetId, operationId, idempotencyKey, input]);
-};
+/** A saved result answers this from any agent, because one owner's calls share their keys. */
+const callOf = ({ workspaceId, datasetId, operationId, idempotencyKey, input }: SentAction) =>
+  JSON.stringify([workspaceId, datasetId, operationId, idempotencyKey, input]);
+const questionOf = (sent: SentAction) => JSON.stringify([sent.agentId, callOf(sent)]);
 
 export interface AskedAction extends SentAction {
   action: string;
@@ -51,8 +51,11 @@ export interface AskedAction extends SentAction {
 
 interface Request extends AskedAction {
   requestId: string;
+  call: string;
   askedAtMs: number;
-  state: "waiting" | "running" | "declined" | "saved";
+  state: "waiting" | "running" | "declined" | "saved" | "refused";
+  /** What the action itself said, in the code dohc uses to ask. The caller hears it once. */
+  refusal?: AppOperationRefusal;
   /** A run ended without an answer, so the call may have saved. */
   unsure?: true;
 }
@@ -70,14 +73,15 @@ export function createActionApprovals(dependencies: {
     [...requests.values()].filter(
       (request) => request.workspaceId === workspaceId && isOpen(request),
     );
-  const finish = (request: Request, state: "declined" | "saved") => {
-    request.state = state;
+  const finish = (request: Request, state: "declined" | "saved" | "refused") => {
+    const same = [...requests.values()].filter(({ call }) => call === request.call);
+    for (const each of state === "saved" ? same : [request]) each.state = state;
     const finished = [...requests].filter(([, request]) => !isOpen(request));
     for (const [oldest] of finished.slice(0, -FINISHED)) requests.delete(oldest);
     dependencies.changed(request.workspaceId);
   };
   const declined = (sent: SentAction): AppOperationRefusal | null => {
-    const known = requests.get(callOf(sent));
+    const known = requests.get(questionOf(sent));
     if (known?.state !== "declined") return null;
     return {
       code: "declined",
@@ -91,27 +95,36 @@ export function createActionApprovals(dependencies: {
 
     /** The call has a saved result, so there is nothing left to answer. */
     saved(sent: SentAction): void {
-      const known = requests.get(callOf(sent));
-      if (known && isOpen(known)) finish(known, "saved");
+      const call = callOf(sent);
+      const known = [...requests.values()].find(
+        (request) => request.call === call && isOpen(request),
+      );
+      if (known) finish(known, "saved");
     },
 
     /** Asks a person, unless this same call already waits. The answer for the caller either way. */
     async ask(asked: AskedAction): Promise<AppOperationRefusal> {
       const no = declined(asked);
       if (no) return no;
-      const call = callOf(asked);
+      const question = questionOf(asked);
       const { workspaceId, action } = asked;
-      const known = requests.get(call);
+      const known = requests.get(question);
       if (known?.state === "saved") {
-        // Someone ran it while this one was on its way.
-        requests.delete(call);
+        // Someone ran it while this one was on its way. A later one hears the saved result instead.
         return {
           code: NEEDS_APPROVAL,
           message: `"${action}" just ran with a person's yes. Send this same call again with the same idempotencyKey to hear the answer.`,
         };
       }
-      if (known?.state !== "running" && known?.rulesSha256 !== asked.rulesSha256) {
-        requests.delete(call);
+      if (known?.refusal) {
+        requests.delete(question);
+        return known.refusal;
+      }
+      if (known?.state === "waiting" && known.rulesSha256 === asked.rulesSha256) {
+        // The newest try is the one to run: the Collection may have moved since the first.
+        known.run = asked.run;
+      } else if (known?.state !== "running") {
+        requests.delete(question);
         if (open(workspaceId).length >= WAITING)
           throw new Error(
             `${WAITING} actions already wait for a person in this workspace, the most dohc holds. Answer one in dohc, then try again.`,
@@ -119,15 +132,16 @@ export function createActionApprovals(dependencies: {
         const request: Request = {
           ...asked,
           requestId: randomUUID(),
+          call: callOf(asked),
           askedAtMs: Date.now(),
           state: "waiting",
         };
-        requests.set(call, request);
+        requests.set(question, request);
         dependencies.changed(workspaceId);
         try {
           await dependencies.show(workspaceId);
         } catch (cause) {
-          if (requests.get(call) === request) requests.delete(call);
+          if (requests.get(question) === request) requests.delete(question);
           dependencies.changed(workspaceId);
           throw new Error(
             `dohc could not open a window to ask a person about "${action}", so nothing was saved. Open this workspace in dohc, then try again.`,
@@ -156,15 +170,15 @@ export function createActionApprovals(dependencies: {
       requestId,
       decision,
     }: SettleActionRequestPayload): Promise<SettleActionRequestResult> {
-      const [call, request] =
+      const [question, request] =
         [...requests].find(
           ([, request]) => request.requestId === requestId && request.workspaceId === workspaceId,
         ) ?? [];
-      if (!call || !request || !isOpen(request))
+      if (!question || !request || !isOpen(request))
         throw new Error("This action isn't waiting for an answer any more.");
       if (request.state === "running") throw new Error("dohc is already running this action.");
       const forget = () => {
-        requests.delete(call);
+        requests.delete(question);
         dependencies.changed(workspaceId);
       };
       if (decision === "decline") {
@@ -177,12 +191,19 @@ export function createActionApprovals(dependencies: {
       try {
         const refusal = await request.run();
         // The saved result answers the same call from now on, or the action itself.
-        if (refusal) forget();
-        else finish(request, "saved");
-        return { refused: refusal?.message ?? null };
+        if (!refusal) {
+          finish(request, "saved");
+          return { refused: null };
+        }
+        if (refusal.code === NEEDS_APPROVAL) {
+          request.refusal = refusal;
+          finish(request, "refused");
+        } else forget();
+        const earlier = request.unsure ? " An earlier try may have saved it." : "";
+        return { refused: refusal.message + earlier };
       } catch (cause) {
         // The same call, sent meanwhile, heard the saved result.
-        if (requests.get(call)?.state === "saved") return { refused: null };
+        if (requests.get(question)?.state === "saved") return { refused: null };
         request.state = "waiting";
         request.unsure = true;
         const problem = cause instanceof Error ? cause.message : "dohc heard no answer";
@@ -195,8 +216,20 @@ export function createActionApprovals(dependencies: {
 
     /** A workspace that left dohc's list has no window to answer in. */
     forget(workspaceId: string): void {
-      for (const [call, request] of requests)
-        if (request.workspaceId === workspaceId) requests.delete(call);
+      for (const [question, request] of requests)
+        if (request.workspaceId === workspaceId) requests.delete(question);
+    },
+
+    /** Nobody can answer under rules that are gone. The same call sent again asks under the new ones. */
+    rulesChanged(workspaceId: string, datasetId: string): void {
+      for (const [question, request] of requests)
+        if (
+          request.workspaceId === workspaceId &&
+          request.datasetId === datasetId &&
+          request.state === "waiting"
+        )
+          requests.delete(question);
+      dependencies.changed(workspaceId);
     },
   };
 }
