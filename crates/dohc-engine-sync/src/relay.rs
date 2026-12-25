@@ -10314,49 +10314,71 @@ fn share_write_request_id(
     (key, request_id)
 }
 
-/// Whether a file op says nothing new: a later op of the log, or this one before
-/// its page stopped, already placed `object` or the file now at `path`. The
-/// relay can serve one op as a delete, a rename or a write, by the reader's
-/// level and where the file has gone since, so its own record can't say.
-fn share_op_is_past(
+/// Whether this row of the owner's log has applied. Rows apply in the log's
+/// order, so all up to the last that changed a file have. The relay can serve
+/// one row as a delete, a rename or a write, by the reader's level and by where
+/// the file has gone since, so the record of one form can't say.
+fn share_row_applied(
     store: &EngineStore,
     workspace_id: &str,
-    version_id: &str,
+    share_id: &str,
     envelope: &ReplicationEnvelope,
-    object: Option<&str>,
-    path: &str,
 ) -> Result<bool, RelayError> {
-    let past = |conn: &rusqlite::Connection| {
-        conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM engine_requests WHERE result_seq>=?5 AND request_id IN (\
-               'share-view-place:'||?1||':'||?3,'share-view-place:'||?1||':'||(SELECT object_id \
-                 FROM path_aliases WHERE workspace_id=?1 AND version_id=?2 AND path=?4)))",
-            params![workspace_id, version_id, object, path, envelope.relay_seq],
-            |row| row.get(0),
-        )
-        .map_err(SyncError::corrupt)
-    };
-    store.read_with(past).map_err(local)
+    let sql = "SELECT EXISTS(SELECT 1 FROM share_view_fences \
+               WHERE workspace_id=?1 AND share_id='applied:'||?2 AND log_head>=?3)";
+    let row = envelope
+        .relay_seq
+        .filter(|_| envelope.op_kind == "moment.append");
+    let values = params![workspace_id, share_id, row];
+    let applied = |conn: &rusqlite::Connection| conn.query_row(sql, values, |row| row.get(0));
+    let applied = store.read_with(|conn| applied(conn).map_err(SyncError::corrupt));
+    applied.map_err(local)
 }
 
-/// Keeps the place in the owner's log of the op that wrote the file at `path`,
-/// or just before the one that now takes it away.
-fn record_share_place(
+/// Keeps, with the change it makes, that this row has applied. A share id holds
+/// no colon, so the row of `share_view_fences` is no share's own.
+fn record_share_row(
     tx: &Transaction<'_>,
     workspace_id: &str,
-    version_id: &str,
-    path: &str,
-    place: Option<i64>,
+    share_id: &str,
+    envelope: &ReplicationEnvelope,
 ) -> Result<(), DomainError> {
+    let row = envelope
+        .relay_seq
+        .filter(|_| envelope.op_kind == "moment.append");
     tx.execute(
-        "INSERT INTO engine_requests(request_id,payload_hash,result_seq,committed_at,kind) \
-         SELECT 'share-view-place:'||?1||':'||object_id,'',?4,0,'share-view-place' \
-         FROM path_aliases WHERE workspace_id=?1 AND version_id=?2 AND path=?3 AND ?4>=0 \
-         ON CONFLICT(request_id) DO UPDATE SET result_seq=excluded.result_seq",
-        params![workspace_id, version_id, path, place],
+        "INSERT INTO share_view_fences SELECT ?1,'applied:'||?2,?3 WHERE ?3 IS NOT NULL \
+         ON CONFLICT DO UPDATE SET log_head=max(log_head,excluded.log_head)",
+        params![workspace_id, share_id, row],
     )
     .map_err(|err| DomainError::Storage(StorageError::persist_public(err)))?;
     Ok(())
+}
+
+/// Whether the file at `path` is one that `object`'s row can take away: that
+/// object, or one received before the relay named objects. A row that names
+/// none can take any received file. The person's own files are never one.
+fn share_row_names(
+    store: &EngineStore,
+    workspace_id: &str,
+    version_id: &str,
+    object: Option<&str>,
+    path: &str,
+) -> Result<bool, RelayError> {
+    let sql = "SELECT object_id FROM path_aliases \
+               WHERE workspace_id=?1 AND version_id=?2 AND path=?3";
+    let held = store.read_with(|conn| {
+        conn.query_row(sql, params![workspace_id, version_id, path], |row| {
+            row.get::<_, String>(0)
+        })
+        .optional()
+        .map_err(SyncError::corrupt)
+    });
+    let object = object.filter(|id| received_object_token(id));
+    Ok(held.map_err(local)?.is_some_and(|held| {
+        held.starts_with("object-share-")
+            || object.map_or_else(|| received_object_token(&held), |object| object == held)
+    }))
 }
 
 /// Reports `path` as the copy holds it now, and answers the kind of file there.
@@ -10795,6 +10817,7 @@ fn replay_share_view_op<T: RelayTransport>(
                 &main_version_id,
                 context.share_id,
                 envelope,
+                moment.object_id,
                 path,
                 context.faults,
                 &mut *context.applied,
@@ -10884,11 +10907,9 @@ fn replay_share_write<T: RelayTransport>(
             .map_err(SyncError::corrupt)
         })
         .map_err(local)?;
-    let token = object_id.filter(|id| received_object_token(id));
-    if already_applied || share_op_is_past(store, workspace_id, version_id, envelope, token, path)?
-    {
-        // The path the move actually left, which need not be the op's own old
-        // path. The first pull reported it, and a lost page must not lose it.
+    // The path the move actually left, which need not be the op's own old path.
+    // The first pull reported it, and a lost page must not lose it.
+    let mut report = |store: &EngineStore| -> Result<(), RelayError> {
         for path in moved_from
             .as_deref()
             .into_iter()
@@ -10897,7 +10918,10 @@ fn replay_share_write<T: RelayTransport>(
         {
             report_share_path(store, workspace_id, version_id, path, changed)?;
         }
-        return Ok(());
+        Ok(())
+    };
+    if already_applied {
+        return report(store);
     }
     // After the request record, because that one is about this path and this
     // one is about the blob. A row whose write already landed is not refused
@@ -10975,6 +10999,10 @@ fn replay_share_write<T: RelayTransport>(
             )
         })?)
     };
+    // A refusal is said again, so this comes after what can refuse.
+    if share_row_applied(store, workspace_id, share_id, envelope)? {
+        return report(store);
+    }
     // An op can name an object this copy holds at a path the op does not:
     // a rename made while the path was hidden from this member arrives as a
     // write at the new path, and a later rename then starts from that path.
@@ -10983,7 +11011,7 @@ fn replay_share_write<T: RelayTransport>(
     // goes to the received head, as any contested path does: the native
     // rename refuses it, and the fallback retires the occupant. The request
     // key above stays the op's own, so a retry still dedupes.
-    let held_at = match token {
+    let held_at = match object_id.filter(|id| received_object_token(id)) {
         Some(token) => store
             .read_with(|conn| {
                 conn.query_row(
@@ -11000,12 +11028,10 @@ fn replay_share_write<T: RelayTransport>(
     };
     // Another file can have the old name by now, and keeps it.
     let rename_from = match held_at.as_deref().or(rename_from) {
-        Some(before)
-            if share_op_is_past(store, workspace_id, version_id, envelope, None, before)? =>
-        {
-            None
+        Some(before) if share_row_names(store, workspace_id, version_id, object_id, before)? => {
+            Some(before)
         }
-        before => before,
+        _ => None,
     };
     if let Some(before) = rename_from {
         let input = dohc_engine_domain::RenameTextFile {
@@ -11039,7 +11065,7 @@ fn replay_share_write<T: RelayTransport>(
                     });
                 }
                 record_move_source(tx, &moved_from_id, before, envelope.recorded_at_ms)?;
-                record_share_place(tx, workspace_id, version_id, path, envelope.relay_seq)?;
+                record_share_row(tx, workspace_id, share_id, envelope)?;
                 dohc_engine_storage::count_remote_change_in_tx(tx, workspace_id)?;
                 Ok(())
             });
@@ -11130,7 +11156,7 @@ fn replay_share_write<T: RelayTransport>(
                         )?;
                     }
                     let result = dohc_engine_domain::write_binary_in_tx(tx, &input)?;
-                    record_share_place(tx, workspace_id, version_id, path, envelope.relay_seq)?;
+                    record_share_row(tx, workspace_id, share_id, envelope)?;
                     if let Some(delete) = &rename_delete {
                         delete_received_rename_source_in_tx(tx, delete)?;
                         record_move_source(
@@ -11187,7 +11213,7 @@ fn replay_share_write<T: RelayTransport>(
                         )?;
                     }
                     let result = dohc_engine_domain::write_text_in_tx(tx, &input)?;
-                    record_share_place(tx, workspace_id, version_id, path, envelope.relay_seq)?;
+                    record_share_row(tx, workspace_id, share_id, envelope)?;
                     if let Some(delete) = &rename_delete {
                         delete_received_rename_source_in_tx(tx, delete)?;
                         record_move_source(
@@ -11208,23 +11234,8 @@ fn replay_share_write<T: RelayTransport>(
     if !deduped {
         *applied = applied.checked_add(1).ok_or(RelayError::InvalidResponse)?;
     }
-    changed.insert(
-        path.to_owned(),
-        ShareViewChangedPath {
-            path: path.to_owned(),
-            operation: "write",
-            content_kind,
-        },
-    );
-    if let Some(before) = rename_from {
-        changed.insert(
-            before.to_owned(),
-            ShareViewChangedPath {
-                path: before.to_owned(),
-                operation: "delete",
-                content_kind,
-            },
-        );
+    for path in rename_from.into_iter().chain([path]) {
+        report_share_path(store, workspace_id, version_id, path, changed)?;
     }
     Ok(())
 }
@@ -11351,26 +11362,38 @@ fn replay_share_delete(
     version_id: &str,
     share_id: &str,
     envelope: &ReplicationEnvelope,
+    object: Option<&str>,
     path: &str,
     faults: &dyn FaultInjector,
     applied: &mut usize,
     changed: &mut BTreeMap<String, ShareViewChangedPath>,
 ) -> Result<(), RelayError> {
-    let existing_kind = report_share_path(store, workspace_id, version_id, path, changed)?;
-    let Some(content_kind) = existing_kind else {
-        return Ok(());
-    };
-    // The file here came after this delete.
-    if share_op_is_past(store, workspace_id, version_id, envelope, None, path)? {
+    let content_kind = report_share_path(store, workspace_id, version_id, path, changed)?;
+    let key = replay_id(share_id, envelope, "delete", path);
+    let request_id = format!("share-view:{key}");
+    if share_row_applied(store, workspace_id, share_id, envelope)?
+        || share_write_applied(store, &request_id)?
+    {
         return Ok(());
     }
-    let key = replay_id(share_id, envelope, "delete", path);
+    let named = share_row_names(store, workspace_id, version_id, object, path)?;
+    let Some(content_kind) = content_kind.filter(|_| named) else {
+        // It has nothing to take, and takes nothing that comes here later.
+        return replay_share_change(
+            store,
+            workspace_id,
+            faults,
+            |tx| record_share_row(tx, workspace_id, share_id, envelope),
+            |()| true,
+        )
+        .map_err(domain);
+    };
     let input = DeleteTextFile {
         workspace_id: workspace_id.to_owned(),
         version_id: version_id.to_owned(),
         path: path.to_owned(),
         moment_id: format!("moment-share-{key}"),
-        request_id: Some(format!("share-view:{key}")),
+        request_id: Some(request_id),
         metadata_origin: "sync".to_owned(),
         metadata_summary: None,
         metadata_correlation_id: None,
@@ -11382,8 +11405,7 @@ fn replay_share_delete(
         workspace_id,
         faults,
         |tx| {
-            let before = envelope.relay_seq.map(|place| place - 1);
-            record_share_place(tx, workspace_id, version_id, path, before)?;
+            record_share_row(tx, workspace_id, share_id, envelope)?;
             dohc_engine_domain::delete_text_in_tx(tx, &input)
         },
         |result| result.deduped,
