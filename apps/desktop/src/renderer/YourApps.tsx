@@ -189,13 +189,14 @@ export function YourApps(props: {
             personal
             workspaceId={workspaceId}
             appRoot={access.appRoot}
-            sourceMissing={access.missing}
-            onLocalChange={() => {
-              // Without its folder, an app that was stopped has nothing left to show.
-              if (!access.missing) return;
-              setAccess(null);
-              show();
-            }}
+            sourceMissing={
+              // Once it is stopped, an app without its folder has nothing left to show.
+              access.missing &&
+              (() => {
+                setAccess(null);
+                show();
+              })
+            }
             reportError={reportError}
             visible
             onClose={() => setAccess(null)}

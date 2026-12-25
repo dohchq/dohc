@@ -32,7 +32,7 @@ const stock = {
 const checked = (appRoot: string, state: string): Checked => {
   const row = {
     publicationId: "c".repeat(64),
-    authorityRevision: 1,
+    authorityRevision: revision,
     appRoot,
     sourceRevision: state === "changed" ? "d".repeat(64) : SOURCE,
     versionId: "main",
@@ -55,6 +55,7 @@ const checked = (appRoot: string, state: string): Checked => {
     approval,
     ended: state === "stopped" ? [row] : [],
     source: { sourceRevision: SOURCE, sourcePaths: [`${appRoot}/main.ts`] },
+    ...(state === "gone" ? { source: undefined, sourceError: "The app's folder is gone." } : {}),
     ...(state === "rules" ? { collectionsChanged: true } : {}),
     ...(state === "rules" || state === "unchecked" ? { collectionsUnchecked: true } : {}),
   };
@@ -62,6 +63,8 @@ const checked = (appRoot: string, state: string): Checked => {
 
 /** Each app's state in main, which an approval or an agent changes. */
 let apps: Record<string, string>;
+/** The approvals' revision, which something else can move on. */
+let revision = 1;
 const listeners = new Set<(event: { workspaceId: string }) => void>();
 const answer = async (request: OwnerAppPublicationRequest): Promise<unknown> => {
   switch (request.action) {
@@ -105,6 +108,8 @@ const answer = async (request: OwnerAppPublicationRequest): Promise<unknown> => 
     case "launchLocal":
       return { kind: "localLaunched", publicationId: request.publicationId, url: OPENS };
     case "withdraw":
+      if (request.expectedAuthorityRevision !== revision)
+        throw new Error("The app's approval changed. Try again.");
       // Without an approval or a folder, main no longer lists it.
       delete apps.trip;
       return { kind: "withdrawn", publicationId: request.publicationId, authorityRevision: 2 };
@@ -159,6 +164,7 @@ const buttons = (appRoot: string) =>
 
 beforeEach(() => {
   apps = {};
+  revision = 1;
   listeners.clear();
   vi.stubGlobal("dohcDesktop", api);
 });
@@ -220,6 +226,16 @@ it.each(["renamed", "renamed and changed", "gone"])(
     const next = row("trip").getByRole("button", { name: "App access" });
     expect(next.hasAttribute("data-next")).toBe(true);
     await user.click(row("trip").getByRole("button", { name: "App access" }));
+    const remove = await screen.findByRole("button", { name: "Remove approval" });
+    // Only the approval counts now: nothing waits, loads or failed.
+    const card = within(screen.getByTestId("app-publication-dialog"));
+    expect(card.queryByTestId("app-publication-approve")).toBeNull();
+    expect(card.queryByText(/Loading/)).toBeNull();
+    expect(card.queryByRole("alert")).toBeNull();
+    // A removal that main refuses keeps the card open, with the reason.
+    revision = 2;
+    await user.click(remove);
+    await card.findByText("The app's approval changed. Try again.");
     await user.click(await screen.findByRole("button", { name: "Remove approval" }));
     await waitFor(() => expect(screen.queryByTestId("your-app-trip")).toBeNull());
     expect(screen.queryByTestId("app-publication-dialog")).toBeNull();

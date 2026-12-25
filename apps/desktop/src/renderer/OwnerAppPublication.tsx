@@ -222,8 +222,8 @@ type PublicationProps = {
   publishOnly?: boolean;
   /** The person's own app on a canvas shared with them. It runs only here, and Approve opens it in the browser. */
   personal?: boolean;
-  /** The app's folder is gone, so there is nothing to prepare. Its approval can still be removed. */
-  sourceMissing?: boolean | undefined;
+  /** The app's folder is gone, so only its approval counts here. Runs once main has removed that. */
+  sourceMissing?: (() => void) | undefined;
   reportError?: ReportPermissionError;
   onLocalChange?: () => void;
   onCollectionsChange?: () => void;
@@ -866,7 +866,7 @@ function PublicationDialog(
       if (checked.kind !== "localChecked") throw new Error(checkFailed);
       // The dialog keeps a known approval when its source can't be read, and treats the source as unchanged.
       // Without an approval, preparation reports the problem.
-      if (checked.approval && checked.sourceError && !props.publishOnly)
+      if (checked.approval && checked.sourceError && !props.publishOnly && !props.sourceMissing)
         failLocal(sourceCheckFailed, new Error(checked.sourceError));
       cancel(localCandidateRef.current);
       localCandidateRef.current = null;
@@ -898,13 +898,14 @@ function PublicationDialog(
     [localCandidate, staged?.stageId, staged?.reviewDigest],
   );
   // Changed Collections leave the app its old access, until the same source is approved with the new ones.
-  const changed = review?.review === "changed" || review?.collectionsChanged === true;
+  const changed =
+    !props.sourceMissing && (review?.review === "changed" || review?.collectionsChanged === true);
   // A slow or failing server leaves the approved version's state unknown, which is never shown as running.
   const unchecked = review?.collectionsUnchecked === true;
   // Only a first review stages the island, which creates its Collections. A changed source prepares like any app, so an
   // island that now calls outside services can still be approved here.
   const stageIsland = props.appRoot === ISLAND_APP_ROOT && publishes && !approval;
-  const needsCandidate = !props.sourceMissing && !!review && !staged && (!approval || changed);
+  const needsCandidate = !!review && !staged && (approval ? changed : !props.sourceMissing);
 
   // A first review or changed source shows the exact candidate, so approval binds what the person read.
   const prepareLocalCandidate = async () => {
@@ -1450,8 +1451,10 @@ function PublicationDialog(
       if (result.kind !== "withdrawn")
         throw new Error("dohc could not confirm that this publication ended. Try again.");
       // The review shows the removed approval itself, so only a link says what changed.
-      if (local) localChanged();
-      else {
+      if (local) {
+        localChanged();
+        props.sourceMissing?.();
+      } else {
         setPublicationsReload((value) => value + 1);
         setNotice("App unpublished. The share link still works for its other shared content.");
       }
