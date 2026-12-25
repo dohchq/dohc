@@ -339,20 +339,24 @@ export function createAppLaunchHandler(options: {
   };
   /**
    * Holds a document for its page to collect. All of them share the room of one document of the maximum size, or of
-   * this one if it's larger, so the oldest are pushed out first. This one goes too if those being read leave no room.
+   * this one if it's larger, so the oldest are pushed out first. Says no when those being read leave too little room.
    */
-  const stage = (launch: Launch, html: string) => {
+  const stage = (launch: Launch, html: string): boolean => {
+    const staged: StagedDocument = { html, expires: now() + APP_HANDOFF_MS },
+      room = Math.max(MAX_DOCUMENT, stagedBytes(staged));
+    let bytes = stagedBytes(staged);
+    for (const held of documents.keys()) if (held.reading) bytes += stagedBytes(held);
+    if (bytes > room) return false;
     unstage(launch);
-    const staged = (launch.staged = { html, expires: now() + APP_HANDOFF_MS });
-    documents.set(staged, launch);
-    const room = Math.max(MAX_DOCUMENT, stagedBytes(staged));
-    let bytes = 0;
-    for (const waiting of documents.keys()) bytes += stagedBytes(waiting);
+    for (const held of documents.keys()) if (!held.reading) bytes += stagedBytes(held);
     for (const [oldest, owner] of documents)
       if (bytes > room && !oldest.reading) {
         bytes -= stagedBytes(oldest);
         unstage(owner);
       }
+    launch.staged = staged;
+    documents.set(staged, launch);
+    return true;
   };
   /** The builds under way, by app. */
   const building = new Map<string, Promise<unknown>>();
@@ -1222,9 +1226,13 @@ export function createAppLaunchHandler(options: {
             ),
           );
           const [doc, seen] = await build;
-          if (launches.get(host) !== launch || launch.expires <= now()) return refusal();
-          stage(launch, doc.html);
-          if (!launch.staged) throw new RelayUnavailable();
+          if (launches.get(host) !== launch) return refusal();
+          if (launch.expires <= now()) {
+            unstage(launch);
+            launches.delete(host);
+            return refusal();
+          }
+          if (!stage(launch, doc.html)) throw new RelayUnavailable();
           const proof = token();
           launch.cookieHash = hash(cookie);
           launch.proofHash = hash(proof);

@@ -285,11 +285,13 @@ it("counts a document being read, and never pushes it out", async () => {
   await f.checkHeld();
   // Reading it twice at once would hold another copy.
   expect(await page.read()).toBe(503);
-  // One that doesn't fit is refused, not answered with a page that has nothing to collect.
+  // One that doesn't fit is refused, not answered with a page that has nothing to collect, and pushes nobody out.
+  const waiting = await f.open(small);
   expect((await f.open(large)).status).toBe(404);
+  expect(await waiting.read()).toBe(200);
   expect((await page.reload()).status).toBe(404);
   release();
-  expect(await read).toBe(404);
+  expect(await read).toBe(200);
   expect(await (await f.open(large)).read()).toBe(200);
 });
 
@@ -362,16 +364,18 @@ it("lets go of an uncollected document when its session ends during a reload", a
   f.advance(APP_SESSION_MS - 1_000);
   const waiting = await f.open(small),
     uncollected = await page.reload();
+  const behind = await f.arrive(large);
   const release = f.holdNextCheck(),
     late = uncollected.reload();
   await f.checkHeld();
+  const next = behind.open();
+  await settle();
   f.advance(1_000);
   release();
   expect((await late).status).toBe(404);
   // Still held, it would take the room and push out the page that waits.
-  const next = await f.open(large);
+  expect(await (await next).read()).toBe(200);
   expect(await waiting.read()).toBe(200);
-  expect(await next.read()).toBe(200);
 });
 
 it("rebuilds a collected document on reload without extending the session", async () => {
