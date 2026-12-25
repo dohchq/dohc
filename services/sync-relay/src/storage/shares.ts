@@ -56,6 +56,7 @@ import {
 import { retireAgentConnectionsInTransaction } from "./agentConnections";
 import { canvasShareOf, claimCanvasDataGrants, retuneCanvasRoom } from "./canvasShares";
 import { nameLinkCopy, startSharing } from "./sharedComments";
+import { setShareLabels } from "./shareLabels";
 import type { ShareAccess } from "@dohc/security-contract/share-selector";
 
 function dependentGrantIdsMatch(
@@ -443,7 +444,7 @@ export function moveSharePath(
       .prepare("UPDATE sync_relay_shares SET selector_json=? WHERE share_id=?")
       .run(selectorJson, shareId);
     if (storage.getShareLabels(shareId, "owner").subjectName === from.split("/").at(-1))
-      storage.setShareLabels(shareId, { subjectName: to.split("/").at(-1)! }, nowMs);
+      setShareLabels(storage, shareId, { subjectName: to.split("/").at(-1)! }, nowMs);
     storage.db
       .prepare("UPDATE sync_relay_share_removals SET voided=1 WHERE share_id=? AND undone=0")
       .run(shareId);
@@ -901,7 +902,7 @@ export function insertShare(storage: StorageContext, share: SyncRelayShareRow): 
       share.selectorJson,
       Math.trunc(share.createdAtMs),
     );
-  if (share.labels) storage.setShareLabels(share.shareId, share.labels, share.createdAtMs);
+  if (share.labels) setShareLabels(storage, share.shareId, share.labels, share.createdAtMs);
 }
 
 export function insertLinkCredential(

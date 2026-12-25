@@ -71,7 +71,7 @@ export interface IncomingWebhooks {
   readonly hasPendingDeliveries: Bound<typeof hasPendingIncomingWebhookDeliveries>;
   readonly nextRetryAtMs: Bound<typeof nextIncomingWebhookRetryAtMs>;
   readonly workspacesWithWebhooks: Bound<typeof workspacesWithIncomingWebhooks>;
-  readonly pruneExpiredDeliveries: Bound<typeof pruneExpiredIncomingWebhookDeliveries>;
+  readonly pruneExpiredDeliveries: (nowMs: number) => number;
 }
 
 export function createIncomingWebhooks(storage: StorageContext): IncomingWebhooks {
@@ -97,7 +97,9 @@ export function createIncomingWebhooks(storage: StorageContext): IncomingWebhook
     hasPendingDeliveries: bind(hasPendingIncomingWebhookDeliveries),
     nextRetryAtMs: bind(nextIncomingWebhookRetryAtMs),
     workspacesWithWebhooks: bind(workspacesWithIncomingWebhooks),
-    pruneExpiredDeliveries: bind(pruneExpiredIncomingWebhookDeliveries),
+    pruneExpiredDeliveries: bind((storage, nowMs: number) =>
+      storage.quietTx(() => pruneExpiredIncomingWebhookDeliveries(storage, nowMs)),
+    ),
   };
 }
 
@@ -2153,13 +2155,14 @@ function replaceIncomingWebhookSigningSeal(
 ): boolean {
   const delta =
     Buffer.byteLength(signingJson, "utf8") - Buffer.byteLength(seal.signingJson, "utf8");
-  return (
-    storage.db
-      .prepare(
-        `UPDATE sync_relay_incoming_webhooks
+  return storage.quietTx(
+    () =>
+      storage.db
+        .prepare(
+          `UPDATE sync_relay_incoming_webhooks
             SET signing_json = ?, storage_bytes = storage_bytes + ?
           WHERE webhook_id = ? AND signing_json = ?`,
-      )
-      .run(signingJson, delta, seal.webhookId, seal.signingJson).changes === 1
+        )
+        .run(signingJson, delta, seal.webhookId, seal.signingJson).changes === 1,
   );
 }

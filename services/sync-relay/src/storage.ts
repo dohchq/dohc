@@ -2174,7 +2174,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     return shareLabelsStorage.getShareLabels(this, shareId, reader, readerFiles);
   }
   setShareLabels(shareId: string, labels: ShareLabels, updatedAtMs: number): void {
-    shareLabelsStorage.setShareLabels(this, shareId, labels, updatedAtMs);
+    this.quietTx(() => shareLabelsStorage.setShareLabels(this, shareId, labels, updatedAtMs));
   }
   getShare(shareId: string): SyncRelayShareRow | null {
     return sharesStorage.getShare(this, shareId);
@@ -3139,7 +3139,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     seal: workspaceSecretStorage.WorkspaceSecretSeal,
     next: { readonly keyId: string; readonly sealedValue: string },
   ) {
-    return workspaceSecretStorage.replaceWorkspaceSecretSeal(this, seal, next);
+    return this.quietTx(() => workspaceSecretStorage.replaceWorkspaceSecretSeal(this, seal, next));
   }
 
   listWorkspaceHttpStepApprovals(workspaceId: string) {
