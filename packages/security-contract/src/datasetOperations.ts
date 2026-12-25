@@ -1,5 +1,12 @@
 import { APP_BACKEND_LONG_PAGE_ROWS } from "./appBackend";
-import { datasetColumnFields, parseDatasetDefinition, type DatasetDefinition } from "./dataset";
+import { authoredOperations } from "./authoredOperations";
+import {
+  datasetColumnFields,
+  parseDatasetDefinition,
+  type DatasetColumnField,
+  type DatasetDefinition,
+  type DatasetOperation,
+} from "./dataset";
 
 /** Display names, source paths and buttons do not change executable rules. */
 export function generateDatasetOperations(value: DatasetDefinition): string {
@@ -35,6 +42,144 @@ export function hasGeneratedDatasetOperations(
   // dohc generates no actions, so rules with one are someone's own.
   if (definition.operations.some((operation) => operation.kind === "action")) return false;
   return source === generateDatasetOperations(definition);
+}
+
+const COMPLETED_START =
+  "// dohc wrote this part for operations that dataset.json declares. Code above it comes first.";
+const COMPLETED_END = "// End of the part dohc wrote.";
+const COMPLETED = new RegExp(`^${COMPLETED_START}\\r?\\n[^]*?^${COMPLETED_END}(?:\\r?\\n|$)`, "m");
+
+interface DatasetFiles {
+  definition: DatasetDefinition;
+  schemaSql: string;
+  operationSource: string;
+}
+
+/** The most bytes a schema or an operation source may hold. */
+export const DATASET_ARTIFACT_BYTES = 256 * 1024;
+
+/**
+ * A Collection's own source with dohc's code added for each read, create, edit and delete it declares
+ * and doesn't show code for, so the rules a person approves hold all the code that runs. An operation of
+ * its own still runs first. What dohc wrote before is replaced, so it follows the definition.
+ */
+export function completeDatasetOperations(files: DatasetFiles): string {
+  const { source } = complete(files);
+  const bytes = new TextEncoder().encode(source).length;
+  if (bytes <= DATASET_ARTIFACT_BYTES) return source;
+  // A long source of someone's own keeps working when dohc's code no longer fits beside it.
+  if (ownDatasetOperations(files.operationSource) === files.operationSource)
+    return files.operationSource;
+  throw new Error(
+    `${files.definition.operationsPath} would be ${bytes} bytes with the part dohc writes, and it can have ${DATASET_ARTIFACT_BYTES}. Shorten the code above that part.`,
+  );
+}
+
+/** A source without the part dohc wrote for the operations it left out. */
+export function ownDatasetOperations(source: string): string {
+  return source.replace(COMPLETED, "");
+}
+
+/**
+ * The operations a Collection declares that could never run: `unwritten` ones nobody wrote and dohc can't,
+ * for want of a version column, and `unfilled` creates dohc writes that leave out a field a record needs.
+ */
+export function brokenDatasetOperations(files: DatasetFiles): {
+  unwritten: DatasetOperation[];
+  unfilled: Array<{ operation: DatasetOperation; field: DatasetColumnField }>;
+} {
+  const { unwritten, written } = complete(files);
+  const unfilled = written.flatMap((operation) => {
+    const field = unfilledCreateField(files.definition, operation);
+    return field ? [{ operation, field }] : [];
+  });
+  return { unwritten, unfilled };
+}
+
+/** The first field dohc's code for a create needs and the operation leaves out. dohc gives a record its text id. */
+export function unfilledCreateField(
+  definition: DatasetDefinition,
+  operation: DatasetOperation,
+): DatasetColumnField | undefined {
+  if (operation.kind !== "create") return undefined;
+  const table = definition.tables.find(({ tableId }) => tableId === operation.tableId)!;
+  return datasetColumnFields(table).find(
+    (field) =>
+      !operation.fieldIds.includes(field.fieldId) &&
+      (field.sqlColumn === table.primaryKey
+        ? field.type !== "text"
+        : field.required && !Object.hasOwn(field, "default")),
+  );
+}
+
+function complete({ definition, schemaSql, operationSource }: DatasetFiles): {
+  source: string;
+  written: DatasetOperation[];
+  unwritten: DatasetOperation[];
+} {
+  const own = ownDatasetOperations(operationSource);
+  const generated = generatedDefinition(own);
+  const added = generated ? own.slice(generateDatasetOperations(generated).length) : own;
+  // What dohc generated follows the definition until someone adds to it.
+  const kept = added && own;
+  const authored = authoredOperations(
+    added,
+    kept ? generated?.operations.map(({ name }) => name) : [],
+  );
+  const unwritten: DatasetOperation[] = [];
+  const missing = definition.operations.filter((operation) => {
+    const { kind, name, tableId } = operation;
+    if (kind === "action" || authored.names.has(name)) return false;
+    if (!authored.exact && authored.mentions(name)) return false;
+    const { sqlName } = definition.tables.find((table) => table.tableId === tableId)!;
+    if (
+      generated?.operations.some((before) => before.tableId === tableId) ||
+      !lacksRecordVersion(schemaSql, sqlName)
+    )
+      return true;
+    // Otherwise the source may define it in a way its text doesn't show.
+    if (authored.exact) unwritten.push(operation);
+    return false;
+  });
+  if (!missing.length) return { source: own, written: missing, unwritten };
+  // With no code of its own, a Collection gets everything dohc does for its generated rules.
+  if (missing.length === definition.operations.length && authored.empty)
+    return { source: generateDatasetOperations(definition), written: missing, unwritten };
+  const source = `${!kept || kept.endsWith("\n") ? kept : `${kept}\n`}${COMPLETED_START}
+// To change one, write it above. dohc replaces this part.
+;(() => {
+const authored = Object.getOwnPropertyDescriptors(globalThis.operations ?? {});
+${generateDatasetOperations({ ...definition, operations: missing })}Object.defineProperties(globalThis.operations, authored);
+})();
+${COMPLETED_END}
+`;
+  return { source, written: missing, unwritten };
+}
+
+/** The definition dohc generated the start of a source for, or null for a source someone wrote or changed. */
+function generatedDefinition(source: string): DatasetDefinition | null {
+  const json = /^const definition = (\{.*\});\n/.exec(source)?.[1];
+  if (!json) return null;
+  try {
+    const definition = parseDatasetDefinition(JSON.parse(json));
+    return source.startsWith(generateDatasetOperations(definition)) ? definition : null;
+  } catch {
+    return null;
+  }
+}
+
+function lacksRecordVersion(schemaSql: string, sqlName: string): boolean {
+  const named = new RegExp(`\\b${sqlName}\\b`, "i");
+  const statements = schemaSql
+    .replace(/'(?:[^']|'')*'|--.*|\/\*(?:[^]*?\*\/|[^]*)/g, " ")
+    .split(";")
+    .filter((statement) => {
+      const head = statement.split("(", 1)[0]!;
+      return /\btable\b/i.test(head) && named.test(head);
+    });
+  return (
+    statements.length > 0 && !statements.some((sql) => /(?<![\w$])_record_version\b/i.test(sql))
+  );
 }
 
 /**

@@ -267,6 +267,9 @@ globalThis.operations = {
 ```
 
 Declare those tables and operations in the dataset descriptor and schema.
+Write code only for actions and for reads, creates, edits, and deletes that need their own rules. When the descriptor declares one that the source leaves out, dohc adds its generated code as you prepare the source, and the source you approve includes it. Its table needs the column `"_record_version" INTEGER NOT NULL DEFAULT 1`.
+An operation you write always runs instead of dohc's. Name each one in the object you set `globalThis.operations` to, as above. When a spread or a loop hides names, dohc takes every operation your code mentions for yours and adds nothing for it. Calling one you left out then fails.
+An action that changes a row a generated edit or delete can change too adds 1 to `_record_version`. An edit based on the older row is then refused instead of overwriting the change.
 `ctx.db.query` returns rows; `ctx.db.execute` returns `{ changes }`.
 Operations read and write only their own Collection's tables. They cannot attach databases, run `PRAGMA`, change the schema, or call `load_extension`, `readfile`, `writefile`, `edit`, or `fts3_tokenizer`. `ctx.db.query` only reads.
 Name rows by the table's primary key, not `rowid`, unless that key is an `INTEGER PRIMARY KEY` that aliases `rowid`. Read affected rows from `execute`'s `{ changes }`, not `changes()`, `total_changes()`, or `last_insert_rowid()`.

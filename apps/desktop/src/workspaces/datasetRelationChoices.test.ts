@@ -1,7 +1,11 @@
 import { DatabaseSync } from "node:sqlite";
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
-import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
+import {
+  describeDatasetRevision,
+  operationSourceToApprove,
+} from "@dohc/security-contract/dataset-artifacts";
+import { completeDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import type { DatasetDefinition } from "@dohc/security-contract/dataset";
 import { generateDatasetSources } from "./datasetGenerator";
 import { generateDatasetRelationChoices } from "./datasetRelationChoices";
@@ -109,6 +113,46 @@ describe("public relation choice source", () => {
     expect(next.migrationSql).toBe("SELECT 1;");
     expect(next.definition.operationsPath).not.toBe(definition.operationsPath);
     expect(next.files[next.descriptorPath]).toBe(JSON.stringify(next.definition, null, 2) + "\n");
+  });
+
+  const archive = "globalThis.operations = { archive() {} };";
+  it.each([
+    ["with the code dohc added", completeDatasetOperations, archive],
+    [
+      "approved before dohc added any",
+      (files: { operationSource: string }) => files.operationSource,
+      archive,
+    ],
+    ["with every operation dohc's", completeDatasetOperations, "const label = String;"],
+  ])("prepares a source of someone's own as it was reviewed, %s", (_name, before, own) => {
+    const products = { ...definition.operations[0]!, tableId: id(2), access: "owner" as const };
+    const files = {
+      definition: {
+        ...definition,
+        operations: [
+          { ...products, operationId: id(10), name: "read", kind: "read" as const, readOnly: true },
+          ...(own === archive
+            ? [{ ...products, operationId: id(11), name: "archive", kind: "action" as const }]
+            : []),
+        ].map((operation) => ({ ...operation, fieldIds: [id(4)] })),
+      },
+      schemaSql,
+      operationSource: own,
+    };
+    const operationSource = before(files);
+    const revision = describeDatasetRevision({ ...files, operationSource, revision: 1 });
+    const next = generateDatasetRelationChoices({
+      ...{ revision, schemaSql, operationSource },
+      ...{ tableId: id(6), fieldId: id(8), labelFieldId: id(4) },
+    });
+    expect(operationSourceToApprove(next, revision)).toBe(next.operationSource);
+    const sandbox: { operations?: object } = {};
+    runInNewContext(next.operationSource, sandbox);
+    expect(Object.keys(sandbox.operations!).sort()).toEqual(
+      next.definition.operations.map(({ name }) => name).sort(),
+    );
+    // dohc's code for the read, and none for the choices written above it.
+    expect(next.operationSource.split(next.definition.operations.at(-1)!.name)).toHaveLength(2);
   });
 
   it("queries only explicit key/label, pages deterministically, and searches with bound parameters", () => {

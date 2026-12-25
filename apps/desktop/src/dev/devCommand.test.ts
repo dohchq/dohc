@@ -17,10 +17,11 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { initializeAppDatabase } from "@dohc/app-backend-runtime";
+import { parseDatasetDefinition } from "@dohc/security-contract/dataset";
+import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { describeDevEvent, DevUsageError, parseDevArgs, runDevCommand } from "./devCommand";
 import { openedLocalState } from "../testing/preparedLocalState";
-import { namedCollections } from "../workspaces/copyWorkspaceCollections";
 import { takeRecords } from "../workspaces/privateCopyRecords";
 import { removeLeftStores, type DevEvent } from "./devRunner";
 
@@ -297,12 +298,17 @@ async function copyWithExpenses(...merchants: string[]) {
   await writeFile(join(root, ".dohc", "manifest.json"), "{}");
   const folder = "personal-control-tower/expenses";
   const paths = ["dataset.json", "schema.sql", "operations.js"].map((name) => `${folder}/${name}`);
-  const [expenses] = await namedCollections(root, paths);
-  const { schemaSql } = expenses!.read!;
+  const [descriptor, schemaSql, operationSource] = await Promise.all(
+    paths.map((path) => readFile(join(root, path), "utf8")),
+  );
+  const revision = describeDatasetRevision({
+    definition: parseDatasetDefinition(JSON.parse(descriptor!), { descriptorPath: paths[0]! }),
+    ...{ revision: 3, schemaSql: schemaSql!, operationSource: operationSource! },
+  });
   const file = join(root, "seed.sqlite");
   await writeFile(
     file,
-    await initializeAppDatabase({ schemaSql, tables: ["expenses"], journaled: true }),
+    await initializeAppDatabase({ schemaSql: schemaSql!, tables: ["expenses"], journaled: true }),
   );
   const database = new DatabaseSync(file);
   const add = database.prepare("INSERT INTO expenses VALUES (?, '2026-01-02', ?, 'Food', 4, NULL)");
@@ -320,7 +326,7 @@ async function copyWithExpenses(...merchants: string[]) {
         local: null,
         synced: true,
         server: async () => ({
-          ...{ revision: expenses!.describe(3)!, savedAtMs: 1, archived: false, unsent: 0 },
+          ...{ revision, savedAtMs: 1, archived: false, unsent: 0 },
           records: async () => ({ bytes, savedAtMs: Date.UTC(2026, 0, 3) }),
         }),
       }),

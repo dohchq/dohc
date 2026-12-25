@@ -11,7 +11,7 @@ import {
   type AppDatasetReference,
   type DatasetDescription,
 } from "@dohc/security-contract/dataset";
-import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
+import { describeDatasetFiles } from "@dohc/security-contract/dataset-artifacts";
 import { isShareablePath } from "@dohc/security-contract/share-selector";
 import { pathCollisionKey } from "@dohc/workspace-contracts/path-floor";
 import { isSharedWithMePath } from "@dohc/workspace-core";
@@ -240,6 +240,8 @@ export async function readCollectionRules(
     versionId: string;
     datasetPath: string;
     revision: number;
+    /** The rules the files are expected to hold. */
+    revisionSha256: string | undefined;
     signal: AbortSignal;
     readable(path: string): boolean;
     missing(): Error;
@@ -271,19 +273,14 @@ export async function readCollectionRules(
   const definition = parseDatasetDefinition(JSON.parse(descriptor!), {
     descriptorPath: options.datasetPath,
   });
-  const [schemaSql, operationSource] = await read([
-    definition.schemaPath,
-    definition.operationsPath,
-  ]);
+  const [source, operations] = await read([definition.schemaPath, definition.operationsPath]);
+  const schemaSql = source!;
   return {
-    revision: describeDatasetRevision({
-      definition,
-      revision: options.revision,
-      schemaSql: schemaSql!,
-      operationSource: operationSource!,
-    }),
-    schemaSql: schemaSql!,
-    operationSource: operationSource!,
+    ...describeDatasetFiles(
+      { definition, revision: options.revision, schemaSql, operationSource: operations! },
+      options.revisionSha256,
+    ),
+    schemaSql,
   };
 }
 
@@ -656,13 +653,14 @@ export function createPersonalAppPublication<
     if (input.publicationId !== undefined || input.versionId !== "main") return byAppRoot();
     const { signal } = operation;
     const bindings = new Map<string, Awaited<ReturnType<typeof describe>>>();
-    const artifacts = (datasetPath: string, revision: number) =>
+    const artifacts = (datasetPath: string, approved: DatasetDescription) =>
       deps.withAdapter(workspace, (adapter) =>
         readCollectionRules(adapter, {
           workspaceId: workspace.workspaceId,
           versionId: "main",
           datasetPath,
-          revision,
+          revision: approved.revision,
+          revisionSha256: approved.revisionSha256,
           signal,
           readable: (path) => isShareablePath(path) && !isSharedWithMePath(path),
           missing: () => new Error("Collection rules are unavailable here."),
@@ -700,7 +698,7 @@ export function createPersonalAppPublication<
           throw new CollectionRulesUnavailableError(
             `${description.name}'s rules aren't available to people it's shared with, so dohc can't check this app on an empty copy. Prepare it, then approve it, or say that it waits for the person in Your apps on that canvas.`,
           );
-        const read = await artifacts(datasetPath, description.revision).catch(() => {
+        const read = await artifacts(datasetPath, description).catch(() => {
           signal.throwIfAborted();
           return null;
         });

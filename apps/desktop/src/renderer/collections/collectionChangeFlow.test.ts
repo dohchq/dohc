@@ -51,6 +51,24 @@ it("applies the rows the card showed, whatever the attached file says after it l
   expect((await load(place))!.state).toEqual({ kind: "applied", current: true });
 });
 
+it("names nobody for code only dohc rewrote", async () => {
+  const place = world();
+  const proposal = ask(place);
+  const code = { kind: "code-changed" as const, key: "code" };
+  place.files[proposalPath] = JSON.stringify({ ...proposal, rows: [code] });
+  const wrote = async (text: string) => {
+    place.moments.push(
+      place.moment(9, base.definition.operationsPath, 400, { personAuthorName: "Ice" }, text),
+    );
+    const source = (await load(place))!.rows[0]!.source;
+    place.moments.pop();
+    return source!.author;
+  };
+  expect(await wrote("export default { mine: true };")).toEqual(ice);
+  // The file is as it was approved, so its last author changed nothing here.
+  expect(await wrote(operationSource)).toBeNull();
+});
+
 it("applies nothing when the files changed after the card loaded, and then says who changed them", async () => {
   const place = world();
   ask(place);

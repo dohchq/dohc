@@ -86,6 +86,7 @@ export function createSharedAppVerifier<
             versionId: "main",
             datasetPath: reference.datasetPath,
             revision: reference.revision ?? 1,
+            revisionSha256: reference.revisionSha256,
             signal,
             readable: sharedPath,
             missing: () => new CollectionRulesNotSharedError(),
