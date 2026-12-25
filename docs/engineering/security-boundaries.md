@@ -837,7 +837,9 @@ change, it asks the server who is signed in before it shows or sends any, and
 before it signs out. If another account is signed in, the page deletes the
 changes and shows nothing about them. If nobody is, it deletes them and says
 only that unsent list changes were deleted. A check that gets no answer deletes
-nothing. The server still decides what each request may do from its cookie.
+nothing, and hides the changes until one does. An answer from before the page
+went out of view counts for nothing, and an open question about the changes
+closes when the page is hidden or its account changes. The server still decides what each request may do from its cookie.
 
 Two cases are decided and accepted:
 

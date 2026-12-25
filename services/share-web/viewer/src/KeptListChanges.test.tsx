@@ -21,6 +21,16 @@ const HOME = "home-1",
   RESTORED = "2".repeat(64);
 const LOST = "Kept only while this page stays open.";
 
+const PLANS = {
+  tableId: "plans",
+  name: "Plans",
+  primaryFieldId: "item",
+  canCreate: true,
+  canDelete: true,
+  fields: [{ fieldId: "item", name: "Plan", type: "text", editable: true, reversible: true }],
+  createFields: [{ fieldId: "item", name: "Plan", type: "text" }],
+};
+
 type Write = {
   operation: string;
   idempotencyKey: string;
@@ -33,7 +43,7 @@ type Write = {
 };
 type Row = { id: string; version: number; values: Record<string, unknown> };
 /** How the server treats the next write: as usual, never reaching it, or saving it and losing the answer. */
-type Fate = "lost-request" | "lost-answer" | "held" | object;
+type Fate = "lost-request" | "lost-answer" | "held" | "held-refusal" | object;
 
 let host: HTMLDivElement,
   root: Root,
@@ -51,6 +61,10 @@ let host: HTMLDivElement,
   writes: Write[],
   fates: Fate[],
   listFails: boolean,
+  /** Holds the next answer from this path until `letGo`. */
+  heldPath: string | null,
+  letGo: (() => void) | null,
+  twoTables: boolean,
   release: (() => void) | null;
 
 function apply(write: Write): object {
@@ -120,6 +134,14 @@ async function answer(input: RequestInfo | URL, init?: RequestInit): Promise<Res
           }
         : {},
   });
+  const reads = (body.operation as string | undefined) ?? url.pathname;
+  if (heldPath === reads) {
+    heldPath = null;
+    // The server has decided by now, and only its answer is slow.
+    const decided = await answer(input, init);
+    await new Promise<void>((resolve) => (letGo = resolve));
+    return decided;
+  }
   switch (url.pathname) {
     case "/api/account/session":
       return sessionFails ? jsonResponse({ ok: false }, 503) : jsonResponse({ user });
@@ -217,6 +239,7 @@ async function answer(input: RequestInfo | URL, init?: RequestInit): Promise<Res
                   { fieldId: "amount", name: "Amount", type: "number" },
                 ],
               },
+              ...(twoTables ? [PLANS] : []),
             ],
           },
         });
@@ -236,12 +259,17 @@ async function answer(input: RequestInfo | URL, init?: RequestInit): Promise<Res
       writes.push(write);
       const fate = fates.shift();
       if (fate === "lost-request") throw new TypeError("fetch failed");
-      if (fate === "held")
+      if (fate === "held" || fate === "held-refusal")
         await new Promise<void>((resolve, reject) => {
           release = resolve;
           init?.signal?.addEventListener("abort", () =>
             reject(new DOMException("Aborted", "AbortError")),
           );
+        });
+      if (fate === "held-refusal")
+        return jsonResponse({
+          ok: true,
+          result: { refused: { code: "invalid", message: "Too much." } },
         });
       if (fate && typeof fate === "object") {
         if ("status" in fate) return jsonResponse({ ok: false }, fate.status as number);
@@ -274,7 +302,8 @@ beforeEach(() => {
   receipts = new Map();
   writes = [];
   fates = [];
-  release = null;
+  release = letGo = heldPath = null;
+  twoTables = false;
   visible("visible");
   vi.stubGlobal("matchMedia", (query: string) => ({
     matches: query.includes("max-width") ? narrow : false,
@@ -506,6 +535,70 @@ describe("moving to another canvas and back", () => {
 });
 
 describe("one record at a time", () => {
+  it("never opens a refused record in another table of the same list", async () => {
+    twoTables = true;
+    await open(ownerPagePath(HOME));
+    await press("Trip budget");
+    await settle(() => button("Edit Amount: 960") !== undefined);
+    fates = ["held-refusal"];
+    await add("Ferry");
+    await settle(() => release !== null);
+    const pick = async (table: string) => {
+      const select = host.querySelector<HTMLSelectElement>('select[aria-label="Table"]')!;
+      await act(async () => {
+        select.value = table;
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+    };
+    await pick("plans");
+    await settle(() => button("Edit Plan: Hotel") !== undefined);
+    await act(async () => release!());
+    expect(host.querySelector(".named-create-form")).toBeNull();
+    expect(button("Edit Plan: Hotel")).toBeDefined();
+    await pick("costs");
+    await shows("Too much.");
+    expect(text()).toContain("Ferry");
+  });
+
+  it("closes an editor whose change was discarded beside the closed preview", async () => {
+    narrow = true;
+    await open(ownerCanvasPath(HOME, TRIP));
+    await press("Open Trip budget");
+    fates = [{ refused: { code: "invalid", message: "Too much." } }];
+    await edit("9999");
+    await settle(() => host.querySelector(".named-cell-editor") !== null);
+    await act(async () => {
+      history.replaceState(null, "");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    await press("Discard", slot()!);
+    await settle(() => slot() === null);
+    await press("Open Trip budget");
+    await settle(() => button("Edit Amount: 960") !== undefined);
+    expect(text()).not.toContain("9999");
+  });
+
+  it("sends nothing for an edit discarded while the account was still being checked", async () => {
+    await openTrip();
+    heldPath = "/api/account/session";
+    fates = ["lost-request"];
+    await edit("1010");
+    await shows("dohc could not confirm this change.");
+    writes = [];
+    await press("Edit Amount: 80");
+    setControlValue(host.querySelector<HTMLInputElement>(".named-cell-editor input")!, "90");
+    await focus();
+    await press("Save");
+    await press("Work", host.querySelector(".cv-tabs")!);
+    await asked();
+    await press("Discard", dialog()!);
+    await settle(() => host.querySelector("h1")?.textContent === "Work");
+    await act(async () => letGo!());
+    await settle(() => slot() !== null);
+    expect(slot()!.textContent).not.toContain("90");
+    expect(writes).toEqual([]);
+  });
+
   it("blocks another edit or a delete of a record whose change isn't settled, and no other record", async () => {
     await openTrip();
     fates = ["lost-request"];
@@ -626,6 +719,69 @@ describe("the account", () => {
     await press(name);
     await shows("This browser is now signed in as Lee.");
     expect(writes).toEqual([]);
+  });
+
+  it("stays hidden when a check from before the page went out of view answers late", async () => {
+    await kept();
+    heldPath = "/api/account/session";
+    await focus();
+    await sleep();
+    await act(async () => letGo!());
+    expect(text()).not.toContain("1010");
+    sessionFails = true;
+    await wake();
+    await shows("still in this tab");
+    expect(text()).not.toContain("1010");
+  });
+
+  it("stays hidden, and sends nothing, when the page goes out of view during Try again", async () => {
+    await kept();
+    heldPath = "collection";
+    await press("Try again");
+    await settle(() => letGo !== null);
+    await sleep();
+    await act(async () => letGo!());
+    expect(text()).not.toContain("1010");
+    expect(writes).toEqual([]);
+    await wake();
+    await settle(() => button("Try again") !== undefined);
+  });
+
+  it("hides a change once a check in a visible window gets no answer", async () => {
+    await kept();
+    sessionFails = true;
+    await focus();
+    await shows("still in this tab");
+    expect(text()).not.toContain("1010");
+  });
+
+  it.each(["comes back to the tab", "uses the window beside it"])(
+    "takes an open question away when another account signed in and someone %s",
+    async (how) => {
+      await kept();
+      await press("Sign out");
+      await asked();
+      if (how === "comes back to the tab") await sleep();
+      user = { id: "lee", name: "Lee" };
+      if (how === "comes back to the tab") await wake();
+      else await focus();
+      await shows("This browser is now signed in as Lee.");
+      expect(dialog()).toBeNull();
+      expect(user).toEqual({ id: "lee", name: "Lee" });
+    },
+  );
+
+  it("never signs out another account on a yes given before the check answered", async () => {
+    await kept();
+    await press("Sign out");
+    await asked();
+    user = { id: "lee", name: "Lee" };
+    heldPath = "/api/account/session";
+    await focus();
+    await press("Sign out", dialog()!);
+    await act(async () => letGo!());
+    await shows("This browser is now signed in as Lee.");
+    expect(user).toEqual({ id: "lee", name: "Lee" });
   });
 
   it("deletes nothing when the account can't be checked, and says the change is still here", async () => {
@@ -824,6 +980,29 @@ describe("a list restored meanwhile", () => {
     expect(rows[0]!.values.amount).toBe(300);
     await press("Load current row");
     await shows("It now says: 300");
+    await press("Save");
+    await settle(() => rows[0]!.values.amount === 1010);
+    expect(writes.at(-1)).toMatchObject({ history: RESTORED });
+  });
+
+  it("waits for the restored table before the loaded row can be saved", async () => {
+    await openTrip();
+    rows[0] = { id: "hotel", version: 7, values: { item: "Hotel", amount: 500 } };
+    await edit("1010");
+    await shows("This row changed since it loaded.");
+    restore();
+    heldPath = "collectionRecords";
+    await press("Load current row");
+    await settle(() => letGo !== null);
+    // The row's own read answers. The table's is the slow one.
+    const first = letGo!;
+    letGo = null;
+    heldPath = "collectionRecords";
+    await act(async () => first());
+    await settle(() => letGo !== null);
+    expect(text()).not.toContain("It now says");
+    await act(async () => letGo!());
+    await shows("It now says: 500");
     await press("Save");
     await settle(() => rows[0]!.values.amount === 1010);
     expect(writes.at(-1)).toMatchObject({ history: RESTORED });

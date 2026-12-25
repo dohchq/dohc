@@ -121,12 +121,14 @@ export default function OwnerCanvas({
     account.id,
     onSessionEnded,
   );
-  const { lists, ask } = useKeptLists()!;
+  const { lists, ask, dropQuestion } = useKeptLists()!;
   const listChanges = useListChanges(lists)!.changes.length;
   // Nobody else learns of this account's changes, and none of them can be sent.
   useLayoutEffect(() => {
-    if (view.status === "other-account") lists.clear();
-  }, [view.status, lists]);
+    if (view.status !== "other-account") return;
+    lists.clear();
+    dropQuestion();
+  }, [view.status, lists, dropQuestion]);
   // The lists with an unsaved change. Counting them draws the canvas again once one is saved.
   const dirty = useRef(new Set<string>()),
     [, setUnsaved] = useState(0);

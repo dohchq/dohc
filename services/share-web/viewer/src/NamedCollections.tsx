@@ -118,6 +118,8 @@ type Creating = {
   from?: ListChange;
   /** `from` moved on, so its record may be in the list already. */
   checkFirst?: boolean;
+  /** The form already said the list was restored, so the next press adds the record. */
+  told?: boolean;
   saving?: boolean;
   uncertain?: boolean;
   notice?: string;
@@ -630,6 +632,8 @@ export function CollectionTable(props: {
     refocus = useRef<string | null>(null),
     reading = useRef<AbortController | null>(null),
     historyNow = useRef<string | undefined>(undefined),
+    // The table the read on its way is for, which the page shows only once it answers.
+    choosing = useRef<string | null>(null),
     // The changes this list itself submitted, whose answer it brings back to the person.
     submitted = useRef(new Set<string>()),
     mounted = useRef(true);
@@ -656,6 +660,7 @@ export function CollectionTable(props: {
   /** `quiet` keeps what shows until the read is done, so it never takes the page from someone typing. */
   const load = async (after?: unknown, chosen = tableId, quiet = false): Promise<void> => {
     reads.current?.abort();
+    choosing.current = chosen;
     const controller = (reads.current = reading.current = new AbortController()),
       slow = setTimeout(() => setState((state) => (state === "loading" ? "slow" : state)), 150);
     if (!after && !quiet) setState("loading");
@@ -861,20 +866,23 @@ export function CollectionTable(props: {
   const settled = ({ change, answer }: Settled) => {
     const { request } = change;
     if (request.datasetId !== collection.datasetId) return;
-    const mine = submitted.current.delete(change.id),
+    // Another table of the list, or one just picked, reads afresh when it's opened. Null is the first read.
+    const at = reading.current ? choosing.current : tableId,
+      mine = submitted.current.delete(change.id);
+    if (at !== null && at !== request.tableId) return;
+    const quiet = () => void load(undefined, at, true),
       busy = editing !== null || creating !== null || deleting !== null;
     if (answer.refused) {
       const refused = lists?.get(change.id);
-      if (mine && !busy && refused?.state === "refused") reopen(refused);
+      if (mine && !busy && table && refused?.state === "refused") reopen(refused);
       return;
     }
-    if (!answer.saved || change.kind === "create") return void load(undefined, tableId, true);
-    if (request.tableId !== tableId) return;
+    if (!answer.saved || change.kind === "create") return quiet();
     const { fieldId, recordId, value } = change.request,
       { version, priorValue } = answer.saved;
     // A read on its way may have started before this saved.
     if (reading.current || request.history !== historyNow.current || typeof version !== "number")
-      return void load(undefined, tableId, true);
+      return quiet();
     const field = table?.fields.find((field) => field.fieldId === fieldId);
     // The kept change goes next, so its row already shows the value then.
     flushSync(() => {
@@ -949,6 +957,7 @@ export function CollectionTable(props: {
         request: editRequest(edit, field, value),
       },
       edit.from,
+      () => mounted.current,
     );
     if (typeof result === "object") {
       submitted.current.add(result.sent);
@@ -1062,8 +1071,12 @@ export function CollectionTable(props: {
       if (controller.signal.aborted) return;
       if (page.status !== "ready" || page.history !== rules.history) throw Error("Unavailable");
       // The rest of the table is the earlier list's, so it starts again too.
-      if (rules.history !== historyNow.current) void load(undefined, tableId, true);
-      else if (rules.tables.some((each) => each.tableId === table.tableId)) setDescribed(rules);
+      if (rules.history !== historyNow.current) {
+        await load(undefined, tableId, true);
+        if (controller.signal.aborted) return;
+        // Until the table is the restored one, saving here would only be stopped again.
+        if (rules.history !== historyNow.current) throw Error("Unavailable");
+      } else if (rules.tables.some((each) => each.tableId === table.tableId)) setDescribed(rules);
       const current = (page.rows as Row[] | undefined)?.[0];
       if (!current) return update({ notice: "gone" });
       setRows((list) => list?.map((row) => (row.id === current.id ? current : row)) ?? null);
@@ -1166,6 +1179,7 @@ export function CollectionTable(props: {
         request: createRequest(values),
       },
       form.from,
+      () => mounted.current,
     );
     if (typeof result === "object") {
       submitted.current.add(result.sent);
@@ -1179,6 +1193,28 @@ export function CollectionTable(props: {
         : { notice: ACCOUNT_UNCHECKED }),
     });
   };
+
+  // The change an open editor or form came from can go elsewhere on the page. Only typing added since stays.
+  useEffect(() => {
+    const gone = (from?: ListChange) => from !== undefined && lists?.get(from.id) !== from;
+    if (editing && !editing.saving && gone(editing.from)) {
+      if (draftsEqual(editing.from!.drafts as DraftValue, editing.draft)) close();
+      else
+        setEditing({
+          ...editing,
+          from: undefined,
+          checkFirst: true,
+          fresh: false,
+          notice: "check",
+        });
+    }
+    if (creating && !creating.saving && gone(creating.from)) {
+      if (JSON.stringify(creating.from!.drafts) === JSON.stringify(creating.drafts)) {
+        cancelUploads();
+        setCreating(null);
+      } else setCreating({ ...creating, from: undefined, checkFirst: true, notice: MOVED });
+    }
+  }, [lists, snapshot, editing, creating]);
 
   const latest = useRef({ settled, addKept });
   latest.current = { settled, addKept };
@@ -1195,7 +1231,7 @@ export function CollectionTable(props: {
     } else {
       const values = createValues(creating);
       if (!values) return;
-      if (creating.history !== described.history)
+      if (creating.history !== described.history && !creating.told)
         return setCreating({
           ...creating,
           history: described.history,
@@ -1269,7 +1305,7 @@ export function CollectionTable(props: {
           saving: false,
           uncertain: false,
           attempt: undefined,
-          history: undefined,
+          told: true,
           notice: collectionWords.addRestoredBody,
         });
       }

@@ -132,6 +132,10 @@ it("sends nothing under another account that signed in while the page slept", as
   await left("a", "saving");
   lists.hide();
   user = "lee";
+  // Out of view, nothing is sent or decided.
+  await lists.tryAgain("a");
+  expect(state("a")).toBe("unconfirmed");
+  lists.back();
   await lists.tryAgain("a");
   expect(lists.count).toBe(0);
   expect(await lists.submit(change("b"))).toBe("account");

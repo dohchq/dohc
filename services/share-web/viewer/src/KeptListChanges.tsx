@@ -9,6 +9,8 @@ import type { ListChange, ListChanges } from "./listChanges";
 export type KeptLists = {
   lists: ListChanges;
   ask(words: ConfirmWords): Promise<boolean>;
+  /** Takes an open question away, as a no. Whoever sees the page next may be someone else. */
+  dropQuestion(): void;
 };
 export const KeptListsContext = createContext<KeptLists | null>(null);
 export const useKeptLists = () => useContext(KeptListsContext);

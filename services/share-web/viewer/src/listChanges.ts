@@ -91,6 +91,9 @@ export class ListChanges {
   // The page shows that another account signed in, so coming back asks again.
   #other = false;
   #leaving = false;
+  // The page is out of view, where nothing shows or sends.
+  #away = false;
+  #failed = false;
 
   subscribe = (listener: () => void) => {
     this.#listeners.add(listener);
@@ -109,6 +112,10 @@ export class ListChanges {
   }
   get account() {
     return this.#account;
+  }
+  /** `ready` said no because nobody answered, not because the account is another one. */
+  get unanswered() {
+    return this.#failed || this.#away;
   }
 
   #set(next: Partial<Snapshot>) {
@@ -143,9 +150,11 @@ export class ListChanges {
   setAccount(id: string | null) {
     this.#account = id;
     if (id === null) return;
-    this.#other = this.#unsure = false;
+    this.#stopChecking();
+    this.#other = this.#failed = false;
+    this.#unsure = this.#away;
     this.#keep(this.#snapshot.changes.filter((change) => change.accountId === id));
-    this.#set({ hidden: false, checkFailed: false });
+    this.#set({ hidden: this.#away, checkFailed: false });
   }
   /** After a finished sign-out, or once another account is known to be signed in. */
   clear() {
@@ -160,23 +169,30 @@ export class ListChanges {
 
   /** The page went out of view. Whoever comes back may be someone else. */
   hide() {
-    this.#unsure = true;
+    // An answer from before says nothing about who comes back.
+    this.#stopChecking();
+    this.#away = this.#unsure = true;
     this.#set({ hidden: true });
   }
   /** The page is in view, or in use, again. */
   back() {
     if (document.visibilityState === "hidden") return;
+    this.#away = false;
     this.#unsure = true;
     if (this.count || this.#other) void this.check();
     else this.#set({ hidden: false });
   }
 
+  #stopChecking() {
+    this.#checking?.controller.abort();
+    this.#checking = null;
+  }
   /**
    * Asks the server who is signed in. Only its answer deletes a change; a check that fails deletes nothing.
    * A later check replaces this one, whose answer then counts for nothing.
    */
   check(): Promise<Checked> {
-    this.#checking?.controller.abort();
+    this.#stopChecking();
     this.#unsure = true;
     const controller = new AbortController();
     const ask = async (): Promise<Checked> => {
@@ -191,18 +207,21 @@ export class ListChanges {
       } catch {
         if (this.#checking?.controller !== controller) return "late";
         this.#checking = null;
-        this.#set({ checkFailed: this.count > 0 });
+        this.#failed = true;
+        // Two windows can be in view at once, so this one may be someone else's by now.
+        this.#set({ hidden: this.#away || this.count > 0, checkFailed: this.count > 0 });
         return "failed";
       }
       if (this.#checking?.controller !== controller) return "late";
       this.#checking = null;
+      this.#failed = false;
       const same = user !== null && user.id === this.#account,
         before = this.count;
-      if (same) this.#unsure = false;
+      if (same) this.#unsure = this.#away;
       this.#other = user !== null && !same;
       this.#keep(this.#snapshot.changes.filter((change) => change.accountId === user?.id));
       this.#set({
-        hidden: false,
+        hidden: this.#away,
         checkFailed: false,
         // Someone else signed in learns nothing of what went.
         deleted: user === null && (this.#snapshot.deleted || this.count < before),
@@ -217,6 +236,7 @@ export class ListChanges {
   /** Whether this page's account may send now, once any doubt about who is signed in is settled. */
   async ready(): Promise<boolean> {
     while (this.#unsure && !this.#snapshot.paused) {
+      if (this.#away) return false;
       const found = await (this.#checking?.answer ?? this.check());
       if (found === "failed" || found === "other") return false;
     }
@@ -226,12 +246,14 @@ export class ListChanges {
   /**
    * Sends a new change, in place of `replaces` when the person entered that one again. Nothing goes, and nothing is
    * kept, when the account can't be confirmed, the replaced change moved on, or its record has another change here.
+   * Nor when it isn't `wanted` any more, as when its list was left and its typing discarded meanwhile.
    */
   async submit(
     change: NewListChange,
     replaces?: ListChange,
+    wanted = () => true,
   ): Promise<{ sent: string } | "account" | "busy" | "moved"> {
-    if (!(await this.ready()) || change.accountId !== this.#account) return "account";
+    if (!(await this.ready()) || change.accountId !== this.#account || !wanted()) return "account";
     const { changes } = this.#snapshot;
     if (replaces && this.get(replaces.id) !== replaces) return "moved";
     if (

@@ -356,6 +356,11 @@ export default function WorkspaceApp({ target }: { target: WorkspaceTarget | nul
             return { words, answer: resolve };
           }),
         ),
+      dropQuestion: () =>
+        setQuestion((open) => {
+          open?.answer(false);
+          return null;
+        }),
     }),
     [lists],
   );
@@ -367,7 +372,11 @@ export default function WorkspaceApp({ target }: { target: WorkspaceTarget | nul
   const keptListChanges = useKeptSlot(keptLists, signedIn);
   // A page out of view keeps none of them on it, since whoever comes back may be someone else.
   useEffect(() => {
-    const hide = () => flushSync(() => lists.hide()),
+    const hide = () =>
+        flushSync(() => {
+          keptLists.dropQuestion();
+          lists.hide();
+        }),
       back = () => lists.back(),
       turned = () => (document.visibilityState === "hidden" ? hide() : back());
     window.addEventListener("pagehide", hide);
@@ -380,7 +389,7 @@ export default function WorkspaceApp({ target }: { target: WorkspaceTarget | nul
       window.removeEventListener("focus", back);
       document.removeEventListener("visibilitychange", turned);
     };
-  }, [lists]);
+  }, [lists, keptLists]);
   const holding = unsent.some((item) => !item.discarded) || collectionDirty || listChanges > 0;
   useEffect(() => {
     if (!holding) return;
@@ -464,7 +473,7 @@ function MemberEntry({
   nameFor(path: string): string;
 }) {
   const [account, setAccount] = useState<Account | null | undefined>(undefined);
-  const { lists, ask } = useKeptLists()!;
+  const { lists, ask, dropQuestion } = useKeptLists()!;
   const { deleted } = useListChanges(lists)!;
   // Another account this browser is now signed in to, as from another tab.
   const [other, setOther] = useState<string | null>(null);
@@ -531,6 +540,7 @@ function MemberEntry({
   };
   // What the server says when the page checks who is signed in. A sign-in or sign-out under way settles that itself.
   lists.onUser = (user) => {
+    if (user?.id !== account?.id) dropQuestion();
     if (!account || pending !== null) return;
     if (user === null) sessionEnded();
     else setOther(user.id === account.id ? null : user.name);
@@ -539,15 +549,22 @@ function MemberEntry({
    * Signs out, once the person agreed to lose the list changes this tab holds. `through` leaves what's open first, and
    * hears whether that question already covered a list being edited. The changes go only once signing out worked.
    */
-  const signOut = async (through: SignOutThrough = (leave) => leave()) => {
+  const signingOut = useRef(false);
+  const signOut = async (through?: SignOutThrough) => {
+    // One at a time, however often it's pressed while the account is checked.
+    if (signingOut.current) return;
+    signingOut.current = true;
+    await askSignOut(through).finally(() => (signingOut.current = false));
+  };
+  const askSignOut = async (through: SignOutThrough = (leave) => leave()) => {
     let asked = false;
     // Another account may have signed in since, and a sign-out would be theirs.
     const mine = async () => {
-      if (!lists.count || (await lists.ready())) return true;
-      if (lists.count) setError(SIGN_OUT_FAILED);
+      if (await lists.ready()) return true;
+      if (lists.unanswered) setError(SIGN_OUT_FAILED);
       return false;
     };
-    if (!(await mine())) return;
+    if (lists.count && !(await mine())) return;
     if (lists.count) {
       asked = true;
       if (!(await ask(signOutWords(lists.count, typing.current))) || !(await mine())) return;
@@ -576,19 +593,20 @@ function MemberEntry({
           setError(SIGN_OUT_FAILED);
         }
         // Only the answer may have been lost.
-        if (lists.count) void lists.check();
+        void lists.check();
       },
     );
   };
   const sessionEnded = useCallback(() => {
     request.current?.abort();
+    dropQuestion();
     setAccount(null);
     setOther(null);
     setPending(null);
     setError(SESSION_ENDED);
     // The page is refused, and only the server's word on the account deletes a change.
     if (lists.count) void lists.check();
-  }, [lists]);
+  }, [lists, dropQuestion]);
 
   if (!target)
     return (
@@ -980,11 +998,13 @@ function MemberWorkspace({
     retry: retryFiles,
     recheck: recheckFiles,
   } = useMemberFiles(session, account.id, attempt, onSessionEnded);
-  const { lists, ask } = useKeptLists()!;
+  const { lists, ask, dropQuestion } = useKeptLists()!;
   // Nobody else learns of this account's changes, and none of them can be sent.
   useLayoutEffect(() => {
-    if (view.status === "other-account") lists.clear();
-  }, [view.status, lists]);
+    if (view.status !== "other-account") return;
+    lists.clear();
+    dropQuestion();
+  }, [view.status, lists, dropQuestion]);
   // A toast closed while the reads still fail stays closed until the files catch up.
   const [behindDismissed, setBehindDismissed] = useState(false);
   useEffect(() => {
