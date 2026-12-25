@@ -53,9 +53,12 @@ export function createSharedAppWaits(deps: {
     let who = "people with the link";
     let canvas: string | undefined;
     if (at.reference !== undefined) {
-      const grant = deps
-        .shares(workspaceId)
-        ?.grants?.find((row) => row.status === "active" && row.grantId === at.grantId);
+      const listing = deps.shares(workspaceId);
+      // Manage apps has only the people invited by name, as the access list tells them apart.
+      const byLink = new Set(listing?.grants && listing.links.map(({ grant }) => grant.shareId));
+      const grant = listing?.grants?.find(
+        (row) => row.status === "active" && row.grantId === at.grantId && !byLink.has(row.shareId),
+      );
       const paths = grant && "paths" in grant.selector ? grant.selector.paths : [];
       const folder = paths.find(isCanvasFolder);
       if (!grant || !folder) return false;

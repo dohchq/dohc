@@ -13,6 +13,7 @@ const canvas = "11111111-2222-4333-8444-555555555555";
 const grant = (grantId: string, recipientEmail: string | null) =>
   ({
     grantId,
+    shareId: `share-${grantId}`,
     recipientEmail,
     recipientUserId: "u",
     status: "active",
@@ -229,6 +230,16 @@ it("asks once for a share made elsewhere, without holding up the agent", async (
     expect(await h.bodies()).toEqual(["For cai@example.test, it asks to use Stock."]),
   );
   expect(h.refresh).toHaveBeenCalledTimes(3);
+});
+
+it("leaves no row for a person who came by the canvas's link, whom Manage apps doesn't have", async () => {
+  const h = await opened();
+  const listing = shares(["ana", "cai"], ["link"]);
+  const [ana, cai] = listing.grants!;
+  await h.list({ ...listing, grants: [ana!, { ...cai!, shareId: "share-link" }] } as RosterListing);
+  await h.ask("cai", null, "ref");
+  await h.ask("ana", null, "ref");
+  expect(await h.bodies()).toEqual([ANA]);
 });
 
 it("shows a person's address only to the account that shares with them, never to agents", async () => {
