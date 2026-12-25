@@ -374,7 +374,17 @@ test("a list change the server hasn't confirmed stays while the page is open, an
     await page.getByRole("button", { name: "Sign out" }).click();
     await expect(question).toContainText("Signing out deletes this tab's copy.");
     await shoot(page, "sign-out-question");
-    // From the yes until the server answers, the page takes no typing and no presses.
+    // From the yes until the server answers, a press on a cell does nothing. After that, the same press edits it.
+    const cell = list.getByLabel("Edit Amount: 2560"),
+      editor = list.locator(".named-cell-editor");
+    await question.getByRole("button", { name: "Cancel" }).click();
+    // The mouse presses whatever is there, where a locator would wait for the page to unlock.
+    const press = async () => {
+      await cell.scrollIntoViewIfNeeded();
+      const { x, y, width, height } = (await cell.boundingBox())!;
+      await page.mouse.click(x + width / 2, y + height / 2);
+    };
+    await page.getByRole("button", { name: "Sign out" }).click();
     const session = "**/api/account/session";
     let answer = () => {};
     const held = new Promise<void>((resolve) => (answer = resolve));
@@ -385,14 +395,18 @@ test("a list change the server hasn't confirmed stays while the page is open, an
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await question.getByRole("button", { name: "Sign out" }).click();
     await expect(page.getByText("Signing out…")).toBeVisible();
-    const cell = list.locator("button", { hasText: "80" }).first();
-    await cell.click({ force: true, timeout: 1_000 }).catch(() => {});
-    await expect(list.locator(".named-cell-editor")).toHaveCount(0);
+    await press();
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => setTimeout(done))));
+    await expect(editor).toHaveCount(0);
     answer();
     await expect(page.getByText("dohc could not sign you out.")).toBeVisible();
     await page.unroute(session);
     await kept.getByRole("button", { name: "Try again" }).click();
     await expect(list.getByText("1010")).toBeVisible();
+    await press();
+    await expect(editor).toHaveCount(1);
+    await page.keyboard.press("Escape");
+    await expect(editor).toHaveCount(0);
     await page.getByRole("button", { name: "Sign out" }).click();
     await question.getByRole("button", { name: "Cancel" }).click();
     const other = await page.context().newPage();

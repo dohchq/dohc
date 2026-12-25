@@ -843,9 +843,10 @@ view counts for nothing. An open question about the changes closes when they are
 hidden or the account changes. The server still decides what each request may do
 from its cookie.
 
-After the person agrees to sign out, the page takes no typing or presses until
-signing out finishes, fails or needs another question. A change they weren't
-told about makes it ask again.
+After the person agrees to sign out, the canvas or Files page takes no typing or
+presses until signing out finishes, fails or needs another question, so nothing
+new is typed into a list. Notices and the search shortcut still work. A change
+they weren't told about makes it ask again.
 
 Two cases are decided and accepted:
 
