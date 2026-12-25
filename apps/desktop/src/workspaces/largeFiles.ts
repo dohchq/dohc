@@ -54,7 +54,8 @@ function refusal(error: unknown): string {
  * the person is asked before it is copied or placed.
  */
 export function createLargeFiles<Workspace extends { rootPath: string }, Window>(deps: {
-  read(workspace: Workspace): Promise<LargeFiles | null>;
+  // With a `signal`, waits for a new home's first recording until it aborts.
+  read(workspace: Workspace, signal?: AbortSignal): Promise<LargeFiles | null>;
   // Checks `signal` before each attempt, since a busy engine is asked again.
   track(
     workspace: Workspace,
@@ -68,8 +69,8 @@ export function createLargeFiles<Workspace extends { rootPath: string }, Window>
   const copy = ({ rootPath }: Workspace, path: string) => `${rootPath}\0${path}`;
   const asking = new Map<string, Promise<boolean>>();
 
-  async function read(workspace: Workspace): Promise<LargeFiles> {
-    const found = await deps.read(workspace);
+  async function read(workspace: Workspace, signal?: AbortSignal): Promise<LargeFiles> {
+    const found = await deps.read(workspace, signal);
     if (!found) throw new Error("The workspace engine is not running.");
     return found;
   }
@@ -110,7 +111,7 @@ export function createLargeFiles<Workspace extends { rootPath: string }, Window>
       if (bytes <= MAX_CANVAS_FILE_BYTES) return;
       if (!staysHere(path, bytes))
         throw new WorkFileTooLargeError(basename(path), bytes, isText(path));
-      const { enabled, paths } = await read(workspace);
+      const { enabled, paths } = await read(workspace, signal);
       if (paths.includes(path)) return;
       signal?.throwIfAborted();
       if (!enabled && !copiedAfterYes && !(await agree(workspace, window)))

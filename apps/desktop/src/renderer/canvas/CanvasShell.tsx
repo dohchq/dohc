@@ -79,7 +79,12 @@ import { z } from "zod";
 import { canvasNumberKey } from "../../shortcuts/canvasNumberKey";
 import { bridge } from "../bridge";
 import { activityAffectsFiles } from "../../ipc/bridgeConstants";
-import { isUnanswered, isWorkFileRefused, readError } from "../../ipc/errorWords";
+import {
+  isUnanswered,
+  isWorkFileRefused,
+  isWorkspaceUpdatingError,
+  readError,
+} from "../../ipc/errorWords";
 import { createActivityCoalescer } from "../workspaceActivityCoalescer";
 import { deferCalendarDate } from "../collections/calendarDateChoice";
 import { useFieldRemovalBlocker } from "../fieldRemoval";
@@ -1396,7 +1401,9 @@ function Desk({
       return resolveCardsReporting(workspaceId, references, sources.current);
     },
   });
-  const opening = useSourcesOpening(lookupKey, lookup);
+  // While a new home's files are recorded, no source can be looked up. The end asks again.
+  const recording = isWorkspaceUpdatingError(lookup.error);
+  const opening = useSourcesOpening(lookupKey, lookup) || recording;
   const resolved = lookup.value?.sources;
   useLayoutEffect(() => {
     // Keep mounted guests across transient lookup failures. A successful
@@ -1446,7 +1453,7 @@ function Desk({
         ? { kind: "room" }
         : (resolved ?? sources.current).get(card.reference);
   useEffect(() => {
-    if (lookup.error)
+    if (lookup.error && !recording)
       report(
         "Couldn’t refresh the widgets. Try again to check their sources.",
         lookup.error,
@@ -2429,7 +2436,9 @@ function Desk({
         const batch = pending.slice(i, i + 16);
         // A new home records its files first, which can hold an item back.
         const waiting = "canvas-adding:" + crypto.randomUUID();
+        const left = () => !live.current || (visit !== undefined && visit !== openRequest.current);
         const timer = setTimeout(() => {
+          if (left()) return;
           slow = true;
           const what = batch.length === 1 ? sourceName(batch[0]!) : batch.length + " items";
           notice(`Adding ${what} to ${layout.title}…`, undefined, { identity: waiting });
@@ -2443,7 +2452,7 @@ function Desk({
         );
         clearTimeout(timer);
         clearReport(waiting);
-        if (!live.current || (visit !== undefined && visit !== openRequest.current)) return;
+        if (left()) return;
         for (const [j, result] of results.entries()) {
           const source = batch[j]!;
           const identity = addNoticeIdentity(canvas, source);

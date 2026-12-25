@@ -11834,7 +11834,8 @@ function registerIpcHandlers(): AgentDoors {
       return await adapter.flushCapture();
     });
   const largeFiles = createLargeFiles<RegistryEntry, WebContents>({
-    read: (workspace) => withEngineAdapter(workspace, (adapter) => adapter.largeFiles()),
+    read: (workspace, signal) =>
+      withEngineAdapter(workspace, (adapter) => adapter.largeFiles(), signal),
     track: (workspace, input, signal) =>
       withEngineAdapter(workspace, async (adapter) => {
         signal?.throwIfAborted();
@@ -14794,7 +14795,7 @@ function registerIpcHandlers(): AgentDoors {
           indexingImports.set(workspace.rootPath, indexing);
         }
         const captured = await indexing;
-        operation.signal.throwIfAborted();
+        signal.throwIfAborted();
         return captured;
       });
       if (!made) throw new Error("This item could not be found. Reopen it and try again.");

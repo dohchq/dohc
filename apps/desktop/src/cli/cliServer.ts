@@ -2407,8 +2407,6 @@ async function makeLink(
         }
         const file = await missingAsNull(() => made("file", { kind: "file", path: target.path }));
         if (file) return file;
-        // It can still turn out to be a Collection.
-        if (updating) throw updating;
         const size = await admitPath(context.rootPath, target.path)
           .then(({ physical }) => lstat(join(context.rootPath, physical)))
           .then((info) => (info.isFile() ? info.size : 0))
@@ -2418,6 +2416,8 @@ async function makeLink(
           throw new CliCommandError(
             `${target.path} is over 10 MB. Ask a person to add it to a canvas in dohc, then link it.`,
           );
+        // It can still turn out to be a Collection.
+        if (updating) throw updating;
       }
       const folder = await makeFolderReference(target, {
         make,

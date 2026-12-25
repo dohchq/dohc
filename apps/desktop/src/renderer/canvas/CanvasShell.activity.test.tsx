@@ -118,13 +118,21 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error, versionNam
     { id: "main", name: "Main", kind: "main", createdAtMs: 1 },
     { id: "v1", name: versionName ?? "Draft", kind: "named", createdAtMs: 1 },
   ];
-  const open = { version: versionName ? "v1" : "main", lookups: true, home: true, places: true };
+  const open = {
+    version: versionName ? "v1" : "main",
+    lookups: true,
+    recorded: true,
+    home: true,
+    places: true,
+  };
   const appOpens: string[] = [];
   const writes: { relativePath: string; text: string; expectedVersionId?: string }[] = [];
   let round: ((message: VersionRoundMessage) => void) | undefined;
   const held: {
     lookup?: Promise<void>;
     place?: Promise<void>;
+    // What the next item placed is given.
+    reference?: string;
     activeRun?: boolean;
     lastRun?: object;
     // By Room, what an agent's own thread does with a message forwarded from it.
@@ -192,6 +200,8 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error, versionNam
       if (firstLookupError && known.size === 0) throw firstLookupError;
       await held.lookup;
       if (!open.lookups) throw new Error("The workspace engine is not running.");
+      if (!open.recorded)
+        throw new Error("DaemonRefusalError [OVERLOADED]: Workspace is still updating. Try again.");
       if (references.length === 1 && failing.has(references[0]!)) throw new Error("restarting");
       return {
         links: references.map((reference) => {
@@ -238,10 +248,11 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error, versionNam
       return { path: file.relativePath };
     },
     makeWorkReference: async ({ target }: { target: { kind: string; path: string } }) => {
+      const made = held.reference ?? reference;
       await held.place;
       if (!open.places) throw new Error("Workspace is still updating. Try again.");
-      (target.kind === "file" ? known : apps).set(reference, target.path);
-      return reference;
+      (target.kind === "file" ? known : apps).set(made, target.path);
+      return made;
     },
     appView: async (input: { action: string; viewId: string; versionId: string }) => {
       if (input.action === "open") appOpens.push(input.versionId);
@@ -1179,6 +1190,42 @@ it.each([
   expect(screen.queryByText(/^Adding /)).toBeNull();
   expect(editor.insertTypedText.mock.calls).toEqual(movesOn ? [] : [["Milk", 4, "end"]]);
   expect(setAside()).toHaveLength(movesOn ? 1 : 0);
+});
+
+it("keeps both of two slow notes when the later one is ready first", async () => {
+  const home = await openHome();
+  const ready: (() => void)[] = [];
+  const made = [reference, "b".repeat(43)];
+  for (const next of made) {
+    home.held.reference = next;
+    home.held.place = new Promise((resolve) => ready.push(resolve));
+    fireEvent.click(screen.getByRole("button", { name: "Note" }));
+    await home.settle();
+  }
+  expect(cardsOf(home)).toEqual([]);
+  ready[1]!();
+  await home.settle();
+  expect(cardsOf(home)).toMatchObject([{ reference: made[1] }]);
+  ready[0]!();
+  await home.settle();
+  expect(cardsOf(home)).toMatchObject([{ reference: made[1] }, { reference: made[0] }]);
+});
+
+it("says an app placed while a new home is recorded is opening, then shows it by itself", async () => {
+  const home = await openHome([], undefined, "Cheaper trip");
+  home.open.recorded = false;
+  fireEvent.click(screen.getByRole("button", { name: "Add" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Add Garden, app, garden" }));
+  await home.settle();
+  expect(cardsOf(home)).toMatchObject([{ reference }]);
+  expect(screen.queryByText(/^Couldn’t refresh the widgets/)).toBeNull();
+  expect(screen.queryByText("Unavailable")).toBeNull();
+  expect(screen.getAllByText("Opening…").length).toBeGreaterThan(0);
+  // The end of the recording reaches the window as activity without paths.
+  home.open.recorded = true;
+  await home.after(() => home.notifyRenderer());
+  expect(screen.queryByText("Opening…")).toBeNull();
+  expect(screen.queryByText("Unavailable")).toBeNull();
 });
 
 it("puts an app on the canvas once however often it is asked for while it waits", async () => {
