@@ -842,6 +842,16 @@ async fn a_file_named_by_its_path_gets_a_reference_while_the_import_runs() {
     );
     write_file(scratch.path(), "private/plan.md", b"left out by a rule");
     write_file(scratch.path(), "node_modules/app/index.html", b"left out");
+    write_file(scratch.path(), ".env", b"TOKEN=protected");
+    write_file(scratch.path(), "film.mp4", b"");
+    std::fs::File::options()
+        .write(true)
+        .open(scratch.path().join("film.mp4"))
+        .and_then(|film| film.set_len(dohc_engine_files::MAX_CAPTURE_BINARY_BYTES + 1))
+        .expect("a file too large for History");
+    let elsewhere = ScratchDir::new().expect("a folder elsewhere");
+    write_file(elsewhere.path(), "plan.md", b"outside the workspace");
+    link_folder(&scratch.path().join("linked"), elsewhere.path());
     let probe = CaptureApplyProbe::default();
     let (transport, handle, mut events) = open_paused_import(&scratch, &probe).await;
     let make = async |id: u64, target: serde_json::Value| {
@@ -859,11 +869,13 @@ async fn a_file_named_by_its_path_gets_a_reference_while_the_import_runs() {
             .map(|answer| answer.result)
     };
 
-    // The file waits for its own record, then answers while the rest imports.
+    // The file waits for its own record, then answers while the rest imports,
+    // however its path is written.
     let last = format!("bulk/seed-{:04}.md", EARLY_IMPORT_MIN_ADDED_FILES - 1);
     let vanished = format!("bulk/seed-{:04}.md", EARLY_IMPORT_MIN_ADDED_FILES - 2);
     let file = json!({ "kind": "file", "path": last });
-    for (id, target) in [(100, file.clone()), (101, file.clone())] {
+    let written_otherwise = json!({ "kind": "file", "path": format!("./{last}") });
+    for (id, target) in [(100, written_otherwise.clone()), (101, written_otherwise)] {
         let waits = make(id, target).await.expect_err("the file has no record");
         assert_eq!(waits.code, ErrorCode::Overloaded);
         assert_eq!(waits.retry, Retryability::AfterBackoff);
@@ -906,6 +918,13 @@ async fn a_file_named_by_its_path_gets_a_reference_while_the_import_runs() {
         (112, "missing.md"),
         (113, "bulk"),
         (114, "private/plan.md"),
+        (115, "./private//plan.md"),
+        (116, ".env"),
+        (117, "film.mp4"),
+        (118, "linked/plan.md"),
+        (119, "bulk/seed-0000.md/plan.md"),
+        // Another name for a file on a disk that ignores case, and none on others.
+        (120, "Bulk/Seed-0500.md"),
     ] {
         for kind in ["file", "app"] {
             let refused = make(id, json!({ "kind": kind, "path": path })).await;
@@ -914,27 +933,29 @@ async fn a_file_named_by_its_path_gets_a_reference_while_the_import_runs() {
             assert_eq!(refused.message, "work-target-not-found", "{path}");
         }
     }
-    for (id, path) in [(115, "node_modules/app/index.html"), (116, ".env")] {
-        let refused = make(id, json!({ "kind": "file", "path": path })).await;
-        let refused = refused.expect_err(path);
-        assert_eq!(refused.code, ErrorCode::InvalidParams, "{path}");
-    }
+    let ignored = json!({ "kind": "file", "path": "node_modules/app/index.html" });
+    let refused = make(121, ignored).await.expect_err("an ignored folder");
+    assert_eq!(refused.code, ErrorCode::InvalidParams);
 
     // Any other target could need a record that is still to come.
     for (id, target) in [
-        (120, json!({ "kind": "file", "objectId": "new-note" })),
-        (121, json!({ "kind": "app", "objectId": "new-note" })),
-        (122, json!({ "kind": "documentCollection", "path": "bulk" })),
-        (123, json!({ "kind": "documentRecord", "recordId": "r" })),
-        (124, json!({ "kind": "message", "messageId": "m" })),
-        (125, json!({ "kind": "chat", "channelId": "c" })),
-        (126, json!({ "kind": "thread", "threadId": "t" })),
         (
-            127,
+            122,
+            json!({ "kind": "file", "path": last, "versionId": "draft" }),
+        ),
+        (123, json!({ "kind": "file", "objectId": "new-note" })),
+        (124, json!({ "kind": "app", "objectId": "new-note" })),
+        (125, json!({ "kind": "documentCollection", "path": "bulk" })),
+        (126, json!({ "kind": "documentRecord", "recordId": "r" })),
+        (127, json!({ "kind": "message", "messageId": "m" })),
+        (128, json!({ "kind": "chat", "channelId": "c" })),
+        (129, json!({ "kind": "thread", "threadId": "t" })),
+        (
+            130,
             json!({ "kind": "transactionalCollection", "datasetId": "d", "tableId": "t" }),
         ),
         (
-            128,
+            131,
             json!({
                 "kind": "transactionalRecord", "datasetId": "d", "tableId": "t", "recordId": 1,
             }),
@@ -947,7 +968,7 @@ async fn a_file_named_by_its_path_gets_a_reference_while_the_import_runs() {
         .call(
             RequestContext::unbounded(),
             request(
-                130,
+                132,
                 "workReferences.resolve",
                 Some(handle.clone()),
                 json!({ "reference": made["reference"] }),

@@ -5,7 +5,10 @@ use crate::rpc::error::initial_capture_updating;
 use crate::rpc::request::{OperationCancellation, now_ms, parse};
 use dohc_engine_domain::DomainError;
 use dohc_engine_domain::work_references::WorkTargetInput;
+use dohc_engine_files::bounds::outgrows_history;
 use dohc_engine_files::floor::is_excluded_file;
+use dohc_engine_files::policy::{PathClassification, classify_engine_file_path_normalized};
+use dohc_engine_files::reconcile::disk_spelling;
 use dohc_engine_protocol::error::{ErrorCode, WireError};
 use dohc_engine_protocol::transport::RequestContext;
 use dohc_engine_protocol::wire::WorkspaceHandle;
@@ -30,19 +33,25 @@ struct ResolveParams {
     reference: String,
 }
 
-/// Whether the running import can still record the file at `path`: it is on
-/// disk, and no rule keeps it out of History.
-fn import_may_record(root: &Path, path: &str) -> bool {
-    if is_excluded_file(path) {
-        return false;
-    }
-    match std::fs::symlink_metadata(root.join(path)) {
-        Ok(metadata) if !metadata.is_file() => return false,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return false,
-        _ => {}
-    }
+/// The path under which the running import can still record the file at `path`:
+/// on disk by exactly that name, through no link, and kept out of History by no
+/// rule or limit.
+fn path_to_import(root: &Path, path: &str) -> Option<String> {
+    let (PathClassification::Tracked, Some(path)) = classify_engine_file_path_normalized(path)
+    else {
+        return None;
+    };
+    let metadata = std::fs::symlink_metadata(root.join(&path)).ok()?;
     let policy = read_engine_search_policy(root);
-    !policy_excludes(&policy.files_policy, path) && policy.admits_new_file(path)
+    (metadata.is_file()
+        && !outgrows_history(&path, metadata.len())
+        && !is_excluded_file(&path)
+        // The scan follows no link, and records a file under the name the disk has.
+        && disk_spelling(root, &path).map_or(true, |stored| stored.as_ref() == Some(&path))
+        && !policy.holds_file_capture()
+        && !policy_excludes(&policy.files_policy, &path)
+        && policy.admits_new_file(&path))
+    .then_some(path)
 }
 
 impl EngineService {
@@ -60,56 +69,67 @@ impl EngineService {
         }
         let params: MakeParams = parse(params)?;
         let open = self.open(workspace.as_ref())?;
-        let importing = open.initial_capture_is_running();
         let named_file = match &params.target {
             WorkTargetInput::File {
                 object_id: None,
                 path: Some(path),
-                ..
+                version_id,
             }
             | WorkTargetInput::App {
                 object_id: None,
                 path: Some(path),
-                ..
-            } => Some(path.clone()),
+                version_id,
+            } if version_id
+                .as_deref()
+                .is_none_or(|version| version == "main") =>
+            {
+                Some(path.clone())
+            }
             _ => None,
         };
-        if importing && named_file.is_none() {
-            return Err(initial_capture_updating());
-        }
         let cancellation = OperationCancellation::new(ctx);
-        let made = open
-            .actor
-            .make_work_reference(
-                open.workspace_id.clone(),
-                params.target,
-                now_ms()?,
-                cancellation.token(),
-            )
-            .await;
-        if importing
-            && let Some(path) = named_file
-            && let Err(RuntimeError::Domain(DomainError::WorkTargetNotFound)) = &made
-        {
-            let (root, file) = (open.root.clone(), path.clone());
-            let import = tokio::task::spawn_blocking(move || import_may_record(&root, &file));
-            let may_record = tokio::select! {
+        let made = loop {
+            let importing = open.initial_capture_is_running();
+            if importing && named_file.is_none() {
+                return Err(initial_capture_updating());
+            }
+            let made = open
+                .actor
+                .make_work_reference(
+                    open.workspace_id.clone(),
+                    params.target.clone(),
+                    now_ms()?,
+                    cancellation.token(),
+                )
+                .await;
+            let (true, Some(path), Err(RuntimeError::Domain(DomainError::WorkTargetNotFound))) =
+                (importing, &named_file, &made)
+            else {
+                break made;
+            };
+            let (root, path) = (open.root.clone(), path.clone());
+            let probe = tokio::task::spawn_blocking(move || path_to_import(&root, &path));
+            let to_import = tokio::select! {
                 biased;
                 () = cancellation.token.cancelled() => {
                     return Err(cancellation.interruption("workReferences.make (file probe)"));
                 }
-                may_record = import => may_record
+                to_import = probe => to_import
                     .map_err(|_| WireError::new(ErrorCode::Internal, "workspace operation failed"))?,
             };
-            if may_record {
-                // The import records the file next, and its progress wake tells
-                // the caller to ask again.
+            let Some(path) = to_import else {
+                break made;
+            };
+            if open.initial_capture_is_running() {
+                // Asks the import to record the file soon. Its progress wake
+                // tells the caller to ask again.
                 if let Some(driver) = lock(&open.capture).as_ref() {
                     driver.request_import_priority(&path);
                 }
                 return Err(initial_capture_updating());
             }
-        }
+            // The import ended after the lookup, so the next one is final.
+        };
         let made =
             Self::read_under_ctx(&cancellation, "workReferences.make", async { made }).await?;
         serde_json::to_value(made).map_err(|_| WireError::new(ErrorCode::Internal, "encode"))

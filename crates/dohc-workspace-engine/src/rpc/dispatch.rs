@@ -1586,8 +1586,8 @@ impl EngineService {
     /// watcher pass. The classifier is centralized so an early handle cannot
     /// leak an unreported import prefix through one handler while another stays
     /// fenced. `workReferences.make` applies this fence itself: it answers for
-    /// one file named by its path, from that file's own record, and refuses
-    /// every other target.
+    /// one file or app on main named by its path, from that file's own record,
+    /// and refuses every other target.
     fn require_initial_capture_ready(
         &self,
         handle: Option<&WorkspaceHandle>,
