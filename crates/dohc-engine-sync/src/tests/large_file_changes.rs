@@ -375,29 +375,35 @@ fn an_answer_to_a_question_elsewhere_leaves_one_question_here() {
     }
 }
 
-/// The film was replaced by a note here, and the note is open.
+/// A home where a note has replaced the film `start`.
+fn home_with_a_note(start: &File) -> (ScratchDir, std::path::PathBuf, EngineStore) {
+    let (scratch, path, mut engine) = home();
+    receive(&mut engine, &film_change(None, start));
+    let words = "what happens in the film";
+    let sha = hex_sha256(words.as_bytes());
+    engine
+        .write_with(&NoFaults, |tx| {
+            tx.execute(
+                "INSERT INTO blobs(sha256,byte_length,text) VALUES (?1,?2,?3)",
+                params![sha, words.len() as i64, words],
+            )
+            .map_err(StorageError::persist_public)
+        })
+        .unwrap();
+    let mut note = film_change(Some(start), &file("note", "film.md", 1));
+    note.payload["payloadAfterBlobSha256"] = json!(sha);
+    note.payload["payloadAfterContentKind"] = json!("text");
+    receive(&mut engine, &note);
+    (scratch, path, engine)
+}
+
 #[test]
 fn an_answer_elsewhere_closes_questions_about_a_note_that_is_open_here() {
     let start = file("start", "film.mov", 0);
     let two = [file("first", "film.mov", 2), file("second", "film.mov", 4)];
     let chosen = file("answer", "film.mov", 3);
     for [from, other] in [[&two[0], &two[1]], [&two[1], &two[0]]] {
-        let (_scratch, _path, mut engine) = home();
-        receive(&mut engine, &film_change(None, &start));
-        let words = "what happens in the film";
-        let mut note = film_change(Some(&start), &file("note", "film.md", 1));
-        note.payload["payloadAfterBlobSha256"] = json!(hex_sha256(words.as_bytes()));
-        note.payload["payloadAfterContentKind"] = json!("text");
-        engine
-            .write_with(&NoFaults, |tx| {
-                tx.execute(
-                    "INSERT INTO blobs(sha256,byte_length,text) VALUES (?1,?2,?3)",
-                    params![hex_sha256(words.as_bytes()), words.len() as i64, words],
-                )
-                .map_err(StorageError::persist_public)
-            })
-            .unwrap();
-        receive(&mut engine, &note);
+        let (_scratch, _path, mut engine) = home_with_a_note(&start);
         engine
             .write_with(&NoFaults, |tx| {
                 tx.execute(
@@ -420,6 +426,49 @@ fn an_answer_elsewhere_closes_questions_about_a_note_that_is_open_here() {
         assert_eq!(text(&engine, offered), "answer");
         let here = "SELECT path||' '||latest_moment_id FROM snapshots WHERE version_id='main'";
         assert_eq!(text(&engine, here), "film.md note");
+    }
+}
+
+#[test]
+fn an_answer_can_name_a_deletion_that_was_built_here_to_be_sent() {
+    let start = file("start", "film.mov", 0);
+    let mine = file("mine", "film.mov", 1);
+    let first = file("first", "film.mov", 2);
+    let (_scratch, _path, mut engine) = home();
+    receive(&mut engine, &film_change(None, &start));
+    receive(&mut engine, &film_change(Some(&start), &mine));
+    let built = change("film", "built", Some(&start), None).payload;
+    engine
+        .write_with(&NoFaults, |tx| {
+            crate::outbound::journal_built_moment_in_tx(tx, "ws", built, 2_000).unwrap();
+            Ok::<_, StorageError>(())
+        })
+        .unwrap();
+    receive(&mut engine, &film_change(Some(&start), &first));
+    let deleted = change("film", "deleted", Some(&first), None);
+    receive(&mut engine, &deleted);
+    let gone = change("film", "answer", Some(&first), None);
+    receive(&mut engine, &answer(gone, "built"));
+    assert_eq!(questions(&engine), 1);
+    assert_eq!(main_files(&engine), "film.mov 1 mine");
+}
+
+#[test]
+fn an_answer_that_deletes_a_note_leaves_no_question_about_another_deletion() {
+    let start = file("start", "film.mov", 0);
+    let first = file("first", "film.mov", 2);
+    let deleted = change("film", "deleted", Some(&start), None);
+    let edit = film_change(Some(&start), &first);
+    for sides in [[&deleted, &edit], [&edit, &deleted]] {
+        let (_scratch, _path, mut engine) = home_with_a_note(&start);
+        for side in sides {
+            receive(&mut engine, side);
+        }
+        assert_eq!(questions(&engine), 2);
+        let gone = change("film", "answer", Some(&first), None);
+        receive(&mut engine, &answer(gone, "note"));
+        assert_eq!(questions(&engine), 0);
+        assert_eq!(main_files(&engine), "");
     }
 }
 

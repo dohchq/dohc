@@ -337,6 +337,27 @@ it("lists the text of a once large file as it lists any note", () => {
   }
 });
 
+it("takes a note that was once large no further than any note after a refused move", () => {
+  const [once, never] = ["film", "note"].map((objectId) => {
+    const home = largeFileHome();
+    try {
+      const text = { payloadBeforeContentKind: "text", payloadAfterContentKind: "text" };
+      const begun = { path: "private/a.md", sha: sha("a") };
+      const start = home.change("m0", null, begun, { ...text, objectId });
+      const other = { ...text, objectId: "other" };
+      home.change("m1", null, { path: "private/b.md", sha: sha("b") }, other);
+      const refused = { path: "private/b.md", sha: sha("a") };
+      const moved = home.change("m2", start, refused, { ...text, objectId });
+      home.change("m3", moved, { path: "shared/c.md", sha: sha("a") }, { ...text, objectId });
+      return home.files();
+    } finally {
+      home.db.close();
+    }
+  });
+  expect(once).toEqual(["private/a.md=a", "private/b.md=b"]);
+  expect(never).toEqual(once);
+});
+
 it("never lists a large file under two names, whichever computer renamed it first", () => {
   for (const kept of ["cut", "end", "deleted"] as const) {
     const home = largeFileHome();

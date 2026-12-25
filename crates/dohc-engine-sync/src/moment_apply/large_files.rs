@@ -640,15 +640,18 @@ pub(crate) fn bring_a_large_file(
     Ok(false)
 }
 
-/// Whether the change `moment_id` deleted its file.
+/// Whether the change `moment_id` deleted its file. One that was built here to
+/// be sent is only in the log.
 pub(super) fn is_a_deletion(
     tx: &Transaction<'_>,
     workspace_id: &str,
     moment_id: &str,
 ) -> Result<bool, SyncError> {
     tx.prepare_cached(
-        "SELECT EXISTS(SELECT 1 FROM moments \
-           WHERE workspace_id=?1 AND moment_id=?2 AND operation='delete')",
+        "SELECT EXISTS(SELECT 1 FROM replication_log INDEXED BY replication_log_moment \
+           WHERE workspace_id=?1 AND op_kind='moment.append' \
+             AND json_extract(payload_json,'$.momentId')=?2 \
+             AND json_extract(payload_json,'$.operation')='delete')",
     )
     .and_then(|mut select| select.query_row([workspace_id, moment_id], |row| row.get(0)))
     .map_err(SyncError::corrupt)

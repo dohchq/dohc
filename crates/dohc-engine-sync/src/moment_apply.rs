@@ -1318,6 +1318,11 @@ fn apply_moment_append(
                 &payload.version_id,
                 &payload.object_id,
             )?;
+            if payload.answers_moment_id.is_some() {
+                // Another deletion is what this one leaves, so nobody has to
+                // choose between them.
+                close_questions_about_an_earlier_save(tx, envelope, payload)?;
+            }
             let materialization_changes = active
                 .then(|| MomentMaterializationChange {
                     version_id: payload.version_id.clone(),

@@ -557,8 +557,13 @@ export function applyCurrentFileOp(
     // goes by the rules for any note.
     const isText = here?.content_kind === "text" && payload.payloadAfterContentKind === "text";
     const differs = here && (before?.path !== here.path || before?.blobSha256 !== here.blob_sha256);
+    // A note never follows a change that was refused here, unless it is an answer.
+    const isNote =
+      isText && payload.payloadBeforeContentKind !== "binary" && !payload.answersMomentId;
     const follows =
-      differs && comesAfter(statements, { workspaceId, objectId, versionId, payload, here });
+      differs &&
+      !isNote &&
+      comesAfter(statements, { workspaceId, objectId, versionId, payload, here });
     if (differs && !follows && !isText) return noEffect;
     if (here && follows) {
       const replaced = { path: String(here.path), sha256: String(here.blob_sha256) };
