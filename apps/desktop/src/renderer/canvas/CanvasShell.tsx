@@ -1177,8 +1177,8 @@ function Desk({
     const hold = focusHold.current;
     const typing = isTypingAhead();
     const taken = takeTypeAhead(hold, (typed) => {
-      // Try again opens the note at the path now, which can be another one.
-      if (!page || (hold?.again && page.editor.getMarkdown().trim())) return false;
+      // This opens the note at the path now, which can be another one.
+      if (!page || (hold?.blank && page.editor.getMarkdown().trim())) return false;
       return page.editor.insertTypedText(typed, typed.length, "end");
     });
     // Typing is for a newer note now.
@@ -2452,7 +2452,7 @@ function Desk({
                       source,
                       at,
                       intent === "openApp" ? undefined : intent,
-                      hold && live.current ? holdTypeAhead(hold.note, true) : undefined,
+                      hold && live.current ? holdTypeAhead(hold.note) : undefined,
                     ),
               identity,
             );
@@ -2492,8 +2492,13 @@ function Desk({
           const left = !hold && departures.current !== departuresBefore;
           if (intent === "edit" && placed.layout !== now && !hold?.replaced && !left) {
             // Library returns focus to Add. Space must not reopen it while the editor loads.
+            // Someone who stopped typing for the note keeps the focus they chose.
             const target = document.activeElement;
-            if (target instanceof HTMLElement && target.matches(".cv-add-button, .cv-stage"))
+            if (
+              (!hold || isTypingAhead()) &&
+              target instanceof HTMLElement &&
+              target.matches(".cv-add-button, .cv-stage")
+            )
               target.blur();
             setFocusFile(focus.id);
             focusHold.current = hold;

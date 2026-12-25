@@ -34,15 +34,15 @@ export type TypeAheadHold = {
   replaced: boolean;
   /** The note could not be made or placed, so no editor is coming. */
   refused: boolean;
-  /** Try again asked for this one. */
-  again: boolean;
+  /** The note has no text yet. If it has some when it opens, it can be another note. */
+  blank: boolean;
   end: () => void;
 };
 let held: TypeAheadHold | null = null;
 // The newest note, even after a press ended its typing.
 let newest: TypeAheadHold | null = null;
 
-export function holdTypeAhead(note: NewNote, again = false): TypeAheadHold {
+export function holdTypeAhead(note: NewNote, blank = true): TypeAheadHold {
   if (newest) newest.replaced = true;
   held?.end();
   const hold: TypeAheadHold = {
@@ -51,7 +51,7 @@ export function holdTypeAhead(note: NewNote, again = false): TypeAheadHold {
     draft: undefined,
     replaced: false,
     refused: false,
-    again,
+    blank,
     end,
   };
   newest = hold;

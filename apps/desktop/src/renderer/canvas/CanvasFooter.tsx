@@ -111,7 +111,10 @@ export async function createMarkdown(
     nextPagePath(ctx.folder, options.title ?? "Untitled", used, bridge().platform);
   let path = nextPath();
   const { workspaceId } = ctx;
-  const hold = holdTypeAhead({ workspaceId, versionId: openVersionOf(workspaceId), path });
+  const hold = holdTypeAhead(
+    { workspaceId, versionId: openVersionOf(workspaceId), path },
+    !options.initialText,
+  );
   for (;;) {
     try {
       const file = await bridge().createWorkspaceFile({

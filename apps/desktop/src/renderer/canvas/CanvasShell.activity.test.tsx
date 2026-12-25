@@ -1098,6 +1098,42 @@ it.each([
   expect(aside()).toEqual([[notes()[0]![0], "Milk", "main"]]);
 });
 
+/** A new note that takes a while to place, with words typed for it. */
+async function slowNote(opens: ReturnType<typeof page>) {
+  const home = await openHome();
+  let place!: () => void;
+  home.held.place = new Promise((resolve) => (place = resolve));
+  opened.page = opens;
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+  await user.click(screen.getByRole("button", { name: "Note" }));
+  await user.keyboard("Milk");
+  return async () => {
+    place();
+    await home.settle();
+  };
+}
+
+it("never gives a note's words to another note that took its path before it was placed", async () => {
+  const other = page("Someone else’s");
+  const place = await slowNote(other);
+  await place();
+  expect(other.editor.insertTypedText).not.toHaveBeenCalled();
+  expect(setAside().map(({ draft }) => draft.text)).toEqual(["Milk"]);
+});
+
+it("leaves focus on a control reached with Tab while a note is placed", async () => {
+  const { editor } = page("");
+  const place = await slowNote({ editor });
+  fireEvent.keyDown(document.body, { key: "Tab" });
+  const add = screen.getByRole("button", { name: "Add" });
+  add.focus();
+  await place();
+  expect(editor.insertTypedText.mock.calls).toEqual([["Milk", 4, "end"]]);
+  expect(editor.focus).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(add);
+  expect(setAside()).toEqual([]);
+});
+
 it("sets aside a refused note's words, and lets go of typing, when the version changes or the home closes", async () => {
   const { home, user, aside } = await refusedNote("Draft");
   const typing = () => !fireEvent.keyDown(document.body, { key: "!" });
