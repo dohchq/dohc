@@ -1813,6 +1813,11 @@ function slowMatches(placed: Record<string, string>[] = []) {
       ? { ...answer, datasets: [stock, other].filter((each) => each.datasetId !== unlisted) }
       : answer;
   });
+  const heard = new Set<(event: WorkspaceActivityEvent) => void>();
+  api.onWorkspaceActivity.mockImplementation((listener) => {
+    heard.add(listener);
+    return () => void heard.delete(listener);
+  });
   const ctx = context();
   ctx.files = [...ctx.files, { kind: "file", path: "orders/stall.md" }];
   const open = vi.fn();
@@ -1874,7 +1879,9 @@ function slowMatches(placed: Record<string, string>[] = []) {
     },
     asked: (times: number) => waitFor(() => expect(recalls).toHaveLength(times)),
     changed: (event: WorkspaceActivityEvent) =>
-      act(() => api.onWorkspaceActivity.mock.calls.at(-1)![0](event)),
+      act(() => {
+        for (const listener of heard) listener(event);
+      }),
     tablesChanged: (
       on: Extract<keyof typeof api, `onCollection${string}` | "onAutomationRunsChanged">,
       event: { workspaceId: string; datasetId?: string },
@@ -2169,8 +2176,8 @@ it("opens nothing kept from before a message, record or access went", async () =
   nothing();
   // The first table to answer the new words brings none back.
   await search();
-  changed({ workspaceId: "home" });
   type("marig");
+  tablesChanged("onCollectionRecordsChanged", { workspaceId: "home", datasetId: "stock" });
   await answerTable("other/dataset.json", "marig", ["Marigold pot"]);
   expect(rows()).toEqual([expect.stringContaining("Marigold pot")]);
   await asked(++times);
@@ -2242,7 +2249,8 @@ it("keeps table records from tables that had answered, while they are still list
   await screen.findByText("Some tables couldn’t be searched.");
   type("Open");
   expect(rows()).toEqual([]);
-  // A record's newest match is the one kept.
+  // A record's newest match is the one kept, also while another table still searches.
+  await unlist("");
   type("Op");
   await answerTable(stock, "Op", ["Opal"]);
   type("Ope");
