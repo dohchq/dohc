@@ -146,10 +146,23 @@ export async function caretSettles(page: Page): Promise<void> {
   );
 }
 
-/** Clicks, then waits until the editor has the caret there. */
+/** When each page was last clicked by `clickAt`. */
+const clickedAt = new WeakMap<Page, number>();
+
+/**
+ * Clicks, then waits until the editor has the caret there.
+ *
+ * The editor counts clicks itself: three within 10 pixels, each less than 500 ms after the one
+ * before, are a triple click and select the whole line, even with typing in between. Lines that
+ * the browser scrolls to all land at one spot, so clicks on three different lines can count too.
+ * No person clicks, types and clicks again that fast, so a click here waits out the 500 ms.
+ */
 export async function clickAt(target: Locator, position?: { x: number; y: number }): Promise<void> {
+  const page = target.page();
+  await page.waitForTimeout(Math.max(0, (clickedAt.get(page) ?? 0) + 500 - Date.now()));
   await target.click(position ? { position } : {});
-  await caretSettles(target.page());
+  clickedAt.set(page, Date.now());
+  await caretSettles(page);
 }
 
 /** Presses keys that move the caret or select, such as an arrow or Home, then waits for the editor to follow. */
