@@ -1817,7 +1817,7 @@ export function createWorkspaceData(options: {
         const saved = { view: target.view, value, cursor: answer.cursor, stale };
         cache.set(scope, { ...saved, prefetched: target.prefetched || undefined });
         // The app saved what it had as it went to the background, before this answer.
-        if (!running && target.liveHolds) cache.flush();
+        if (!running && (target.liveHolds || target.closing)) cache.flush();
         if (target.view.id === views.files.id) {
           reconcileFiles(
             previous as readonly WorkspaceFile[] | null,

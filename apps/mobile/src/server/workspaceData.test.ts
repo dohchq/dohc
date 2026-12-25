@@ -1107,7 +1107,12 @@ describe("a page that is live", () => {
   });
 
   it("saves its latest text as the app goes to the background, for an offline launch", async () => {
-    for (const overtaken of [false, true]) {
+    for (const [overtaken, ends] of [
+      [false, null],
+      [true, null],
+      [false, "before"],
+      [false, "after"],
+    ] as const) {
       const disk = keptDisk();
       const files = createCacheRows(disk.cache.launch());
       const page = await livePage(createReadCache(files));
@@ -1116,9 +1121,11 @@ describe("a page that is live", () => {
       await page.say(typed);
       await page.say(typed);
       expect(page.reads()).toBe(overtaken ? 2 : 1);
+      if (ends === "before") page.end();
       // As the app does in the background, before any read can answer.
       page.data.pause();
       page.cache.flush();
+      if (ends === "after") page.end();
       await answer();
       await vi.waitFor(() => expect(page.text()).toBe("edit 12"));
       expect(page.reads()).toBe(overtaken ? 3 : 2);
