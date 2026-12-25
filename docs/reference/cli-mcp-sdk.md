@@ -2920,6 +2920,22 @@ Reads from the Collection's authority: when place.kind is server, headRevision i
 
 Returns `{ kind: "history", datasetId, name?, lineage?, olderRecordedAtMs?, archived?, headRevision, entries: { revision, operation, callerReference, recordedAtMs, approvedRevisionHash, changesetBytes, attachmentCount, tableIds?, undo?, automation?, approvalAgent?, actor?, by?, schema? }[], nextBeforeRevision, place?: { kind: "here" } | { kind: "server", host } }`.
 
+#### `dohc dataset watch`
+
+Wait for a Collection's records or rules to change. Repeat until interrupted.
+
+Set `afterRevision` to `afterRevision` from `watch`. Prints one line of JSON for each batch of changes, oldest first. Each change has its revision, operation and time, and its author and the tables it changed when History knows them. Read the records with call or sql. Pass afterRevision to start with the changes since that revision, such as headRevision from history. A change to rules, or one on the workspace's server, can take up to 25 seconds to show.
+
+- `--once`: Return after the first changes. With timeoutMs, up to 25000, return when the time runs out too.
+
+- `workspaceId`: `string`. Required.
+- `datasetPath`: `string`. Required.
+- `expectedDatasetId`: `UUID`
+- `afterRevision`: `integer`
+- `timeoutMs`: `integer`
+
+Returns `{ kind: "changes", datasetId, changes: { revision, operation, recordedAtMs, tableIds?, automation?, actor? }[], afterRevision }`.
+
 #### `dohc dataset historyRevision`
 
 Show the saved source of one past revision.

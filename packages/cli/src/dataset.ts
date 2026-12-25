@@ -626,6 +626,20 @@ const historyRestoreRequest = datasetAction({
   targetRevisionSha256: sha256,
   changedRevisionSha256: sha256,
 });
+/** How long one `watch` request waits before it answers that nothing changed. */
+export const DATASET_WATCH_MAX_TIMEOUT_MS = 25_000;
+// Only the CLI and MCP wait this way. A window hears about changes as they are saved.
+const watchRequest = datasetAction({
+  ...selection,
+  action: z.literal("watch"),
+  afterRevision: z
+    .number()
+    .int()
+    .nonnegative()
+    .describe("Answer with changes after this one. Left out, wait for the next change.")
+    .optional(),
+  timeoutMs: z.number().int().min(0).max(DATASET_WATCH_MAX_TIMEOUT_MS).optional(),
+});
 const DATASET_REQUEST_OPTIONS = [
   datasetAction({
     ...workspace,
@@ -649,6 +663,7 @@ const DATASET_REQUEST_OPTIONS = [
     // Adds each change's `tableIds`, for a Collection kept on this computer.
     tables: z.boolean().optional(),
   }),
+  watchRequest,
   DATASET_RULE_OPTIONS.list,
   DATASET_RULE_OPTIONS.describe,
   datasetAction({ ...selection, action: z.literal("types") }),
@@ -819,6 +834,8 @@ export const ReceivedListRequest = z.discriminatedUnion("action", [
 export type ReceivedListRequest = z.infer<typeof ReceivedListRequest>;
 export const CliDatasetRequest = z.union([DatasetRequest, DatasetCallRequest, ReceivedListRequest]);
 export type CliDatasetRequest = z.infer<typeof CliDatasetRequest>;
+/** The requests the desktop answers from the Collection. A `watch` waits, reading `history` as it does. */
+export type AnsweredDatasetRequest = Exclude<CliDatasetRequest, { action: "watch" }>;
 export function isReceivedListRequest(
   request: DesktopDatasetRequest | CliDatasetRequest,
 ): request is ReceivedListRequest {
@@ -862,6 +879,7 @@ export const DesktopDatasetRequest = z.union([
         (typeof DATASET_REQUEST_OPTIONS)[number],
         | typeof historyRestoreRequest
         | typeof uploadRequest
+        | typeof watchRequest
         | typeof DATASET_RULE_OPTIONS.invoke
         | typeof DATASET_RULE_OPTIONS.invokeMany
         | typeof DATASET_RULE_OPTIONS.prepareSchemaChange
@@ -869,6 +887,7 @@ export const DesktopDatasetRequest = z.union([
       > =>
         option !== historyRestoreRequest &&
         option !== uploadRequest &&
+        option !== watchRequest &&
         option !== DATASET_RULE_OPTIONS.invoke &&
         option !== DATASET_RULE_OPTIONS.invokeMany &&
         option !== DATASET_RULE_OPTIONS.prepareSchemaChange &&
@@ -1191,6 +1210,26 @@ const refusedResult = z
     message: z.string().max(1024),
   })
   .strict();
+const changesResult = z
+  .object({
+    kind: z.literal("changes"),
+    datasetId: identity,
+    /** Oldest first. Empty when the wait ran out. */
+    changes: z.array(
+      DatasetHistoryPage.shape.entries.element.pick({
+        revision: true,
+        operation: true,
+        recordedAtMs: true,
+        tableIds: true,
+        automation: true,
+        actor: true,
+      }),
+    ),
+    /** Where the next `watch` continues. */
+    afterRevision: z.number().int().nonnegative(),
+  })
+  .strict();
+export type DatasetChanges = z.infer<typeof changesResult>;
 export const DatasetResult = z.discriminatedUnion("kind", [
   DatasetApproval.extend({ kind: z.literal("approval") }).strict(),
   z.object({ kind: z.literal("invoke-cancel-requested"), outcome: z.literal("unknown") }).strict(),
@@ -1224,6 +1263,7 @@ export const DatasetResult = z.discriminatedUnion("kind", [
     kind: z.literal("history"),
     place: DatasetPlace.optional(),
   }).strict(),
+  changesResult,
   z
     .object({
       kind: z.literal("list"),
@@ -1315,21 +1355,26 @@ export const DesktopDatasetResult = z.discriminatedUnion("kind", [
       | typeof fileResult
       | typeof descriptionResult
       | typeof cliMigrationResult
+      | typeof changesResult
       | typeof refusedResult
     > =>
       option !== fileResult &&
       option !== descriptionResult &&
       option !== cliMigrationResult &&
+      option !== changesResult &&
       option !== refusedResult,
   ),
 ]);
 export type DesktopDatasetResult = z.infer<typeof DesktopDatasetResult>;
 /** Runs a CLI request through the desktop's handler, converting a file's base64 to bytes and back once. */
 export async function runDesktopDataset(
-  input: CliDatasetRequest,
+  input: AnsweredDatasetRequest,
   run: (request: DesktopDatasetRequest) => Promise<DesktopDatasetResult>,
 ): Promise<DatasetResult> {
-  let request: DesktopDatasetRequest = input as Exclude<CliDatasetRequest, { action: "upload" }>;
+  let request: DesktopDatasetRequest = input as Exclude<
+    AnsweredDatasetRequest,
+    { action: "upload" }
+  >;
   if (input.action === "upload") {
     const { bytesBase64, ...rest } = input;
     request = { ...rest, bytes: Buffer.from(bytesBase64, "base64") };
@@ -1358,7 +1403,7 @@ export async function runDesktopDataset(
 }
 
 // Local metadata only. These ids never enter a request or its authorship.
-export const DATASET_CAPABILITIES = {
+export const DESKTOP_DATASET_CAPABILITIES = {
   list: "dataset.list",
   describe: "dataset.describe",
   types: "dataset.types.write",
@@ -1402,4 +1447,8 @@ export const DATASET_CAPABILITIES = {
   call: "dataset.operation.invoke",
   invokeMany: "dataset.operation.batch",
   cancelInvoke: "dataset.operation.cancel",
+} as const satisfies Record<DesktopDatasetRequest["action"], CapabilityId>;
+export const DATASET_CAPABILITIES = {
+  ...DESKTOP_DATASET_CAPABILITIES,
+  watch: "dataset.history.list",
 } as const satisfies Record<CliDatasetRequest["action"], CapabilityId>;

@@ -68,6 +68,7 @@ export const DATASET_RESULTS: Record<DatasetAction, DatasetKind[]> = {
   sql: ["sql"],
   trace: ["trace"],
   history: ["history"],
+  watch: ["changes"],
   historyRevision: ["history-revision"],
   prepareHistoryRestore: ["migration-prepared"],
   permissions: ["permissions"],
