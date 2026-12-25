@@ -5,29 +5,50 @@
 // One hold at a time, owned by the note that asked for it: a newer note's
 // hold replaces it, and only the owner takes it. It ends when the editor takes
 // the text, on a press anywhere, on a key in a field the person moved to, such
-// as Search, or after HOLD_MS, whichever comes first.
+// as Search, or HOLD_MS after the last key, whichever comes first.
 const HOLD_MS = 5_000;
 const FIELD = "input, textarea, select, [contenteditable]:not([contenteditable=false])";
 
-// `replaced`: a newer note asked for typing, so this note no longer takes focus.
-export type TypeAheadHold = { text: string; replaced: boolean; end: () => void };
+export type TypeAheadHold = {
+  text: string;
+  /** A newer note asked for typing, so this note no longer takes focus. */
+  replaced: boolean;
+  /** Where the caret goes in a note that opens with nothing typed since. */
+  caret: "start" | "end";
+  end: () => void;
+  /** What a refused note does with its words when the hold ends. */
+  keep?: ((text: string) => void) | undefined;
+  /** Settles once a refused note's words are in its file. */
+  kept?: Promise<void>;
+};
 let held: TypeAheadHold | null = null;
 // The newest note, even after a press ended its typing.
 let newest: TypeAheadHold | null = null;
 
-export function holdTypeAhead(): TypeAheadHold {
+// Space or Enter would press a control that has focus, such as the button that asked for the note.
+function releaseFocus() {
+  const on = document.activeElement;
+  if (on instanceof HTMLElement && !on.closest(FIELD)) on.blur();
+}
+
+export function holdTypeAhead(text = ""): TypeAheadHold {
   if (newest) newest.replaced = true;
   held?.end();
-  const hold = { text: "", replaced: false, end };
+  releaseFocus();
+  const hold: TypeAheadHold = { text, replaced: false, caret: "start", end };
   newest = hold;
-  const timer = setTimeout(end, HOLD_MS);
+  let timer = setTimeout(end, HOLD_MS);
   function onKey(event: KeyboardEvent) {
     if (event.target instanceof Element && event.target.closest(FIELD)) return end();
+    // Nothing has focus once a note is refused, so a control that does is one the person moved to.
+    if (hold.keep && event.target !== document.body) return end();
     if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
     if (event.key === "Backspace") hold.text = hold.text.slice(0, -1);
     else if (event.key === "Enter") hold.text += "\n";
     else if ([...event.key].length === 1) hold.text += event.key;
     else return;
+    clearTimeout(timer);
+    timer = setTimeout(end, HOLD_MS);
     event.preventDefault();
     event.stopImmediatePropagation();
   }
@@ -36,6 +57,9 @@ export function holdTypeAhead(): TypeAheadHold {
     window.removeEventListener("keydown", onKey, true);
     window.removeEventListener("pointerdown", end, true);
     if (held === hold) held = null;
+    const keep = hold.keep;
+    hold.keep = undefined;
+    if (hold.text) keep?.(hold.text);
   }
   window.addEventListener("keydown", onKey, true);
   window.addEventListener("pointerdown", end, true);
@@ -43,10 +67,21 @@ export function holdTypeAhead(): TypeAheadHold {
   return hold;
 }
 
+/**
+ * Keeps the words of a note that was refused. Most of them come after the
+ * refusal, so typing stays held, and `keep` gets all of it when the hold ends.
+ */
+export function keepTypeAhead(hold: TypeAheadHold, keep: (text: string) => void): void {
+  hold.keep = keep;
+  if (held !== hold) return hold.end();
+  // The Library returns focus to the button that opened it.
+  releaseFocus();
+}
+
 /** Whether typing is held for a note that is still opening. */
 export const isTypingAhead = () => held !== null;
 
-/** Ends the current hold as a press anywhere does, and drops its text. */
+/** Ends the current hold as a press anywhere does. Only a refused note keeps its text. */
 export function endTypeAhead(): void {
   held?.end();
 }

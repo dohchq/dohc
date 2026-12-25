@@ -24,7 +24,7 @@ import { Menu, type MenuEntry } from "../ui/Menu";
 import { registerMenuCloser } from "../ui/useDismiss";
 import { importCanvasFiles } from "./canvasImport";
 import { useTabDrag } from "./tabDrag";
-import { holdTypeAhead, takeTypeAhead } from "./typeAhead";
+import { holdTypeAhead, keepTypeAhead } from "./typeAhead";
 import { pageTitle, quoteExcerpt } from "./browserUrl";
 import type { CanvasContext, Point } from "./types";
 import { CanvasPicture } from "./CanvasBackground";
@@ -102,8 +102,9 @@ function scrollTabsWithWheel(nav: HTMLElement | null) {
 export async function createMarkdown(
   ctx: CanvasContext,
   options: { title?: string; initialText?: string; at?: Point } = {},
+  typed = "",
 ) {
-  const hold = holdTypeAhead();
+  const hold = holdTypeAhead(typed);
   const used = new Set(
     [...ctx.files.map((f) => f.path), ...ctx.folders].map((path) => path.toLowerCase()),
   );
@@ -124,10 +125,14 @@ export async function createMarkdown(
         used.add(path.toLowerCase());
         continue;
       }
-      takeTypeAhead(hold);
+      // There is no file to keep the words in, so Try again starts the note with them.
+      keepTypeAhead(hold, () => undefined);
       ctx.refresh();
       if (!isUnanswered(cause)) ctx.refuseAdd();
-      ctx.report("Couldn’t create a note.", cause, () => void createMarkdown(ctx, options));
+      ctx.report("Couldn’t create a note.", cause, () => {
+        hold.end();
+        void createMarkdown(ctx, options, hold.text);
+      });
       return;
     }
   }
@@ -136,16 +141,34 @@ export async function createMarkdown(
 // A page's words show as written, never as links, images, lists or HTML.
 const literal = (text: string) => text.replace(/[\\`*_{}[\]()<>#+!|~&.:@$-]/g, "\\$&");
 
-export function pasteOnCanvas(ctx: CanvasContext, text: string, files: File[]) {
-  if (files.length) return importCanvasFiles(ctx, files);
-  // Protect indented lines from code blocks and keep blank lines as hard breaks.
-  const initialText = literal(text.replace(/\r\n?/g, "\n"))
+// Protect indented lines from code blocks and keep blank lines as hard breaks.
+const plainText = (text: string) =>
+  literal(text.replace(/\r\n?/g, "\n"))
     .replace(/=/g, "\\=")
     .replace(/^[ \t]/gm, (first) => (first === " " ? "&#32;" : "&#9;"))
     .replace(/\n+/g, (breaks, offset, source) =>
       offset + breaks.length === source.length ? breaks : "\\\n".repeat(breaks.length),
     );
-  return createMarkdown(ctx, { initialText });
+
+export function pasteOnCanvas(ctx: CanvasContext, text: string, files: File[]) {
+  if (files.length) return importCanvasFiles(ctx, files);
+  return createMarkdown(ctx, { initialText: plainText(text) });
+}
+
+/** Adds what was typed for a note that never opened to the end of its file. */
+export async function addTypedText(workspaceId: string, relativePath: string, typed: string) {
+  // As in an open note, typing doesn't start with a space.
+  const words = plainText(typed.replace(/^ +/, ""));
+  if (!words) return;
+  const file = await bridge().readWorkspaceText({ workspaceId, relativePath });
+  if (file.truncated || file.notUtf8) throw Error("The note can’t take more text.");
+  const saved = await bridge().writeWorkspaceText({
+    workspaceId,
+    relativePath,
+    text: file.text ? file.text + "\n\n" + words : words,
+    expectedContentHash: file.contentHash,
+  });
+  if (saved.status !== "written") throw Error("The note changed while dohc saved it.");
 }
 
 /** A note beside a web page with its title, address and what was selected on it. */

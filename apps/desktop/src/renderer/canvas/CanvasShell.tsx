@@ -124,6 +124,7 @@ import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession, WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { CanvasRuntimeHost, type CanvasRuntimeHandle } from "./CanvasRuntimeHost";
 import {
+  addTypedText,
   CanvasFooter,
   CanvasStyle,
   createMarkdown,
@@ -241,7 +242,14 @@ import {
   appVersion,
 } from "./canvasPlacement";
 import { beside, freeSpace, tidyCards, tidySome, viewport, world } from "./stageGeometry";
-import { endTypeAhead, isTypingAhead, takeTypeAhead, type TypeAheadHold } from "./typeAhead";
+import {
+  endTypeAhead,
+  holdTypeAhead,
+  isTypingAhead,
+  keepTypeAhead,
+  takeTypeAhead,
+  type TypeAheadHold,
+} from "./typeAhead";
 import "./shell.css";
 
 type CanvasActions = Required<
@@ -1171,7 +1179,7 @@ function Desk({
     if (typed && page.editor.insertTypedText(typed, typed.length, "end"))
       return page.editor.focus();
     const target = document.activeElement;
-    if (!target || target === document.body) page.editor.focus("start");
+    if (!target || target === document.body) page.editor.focus(focusHold.current?.caret ?? "start");
   }, []);
   // Counts each press on the desk and sheet opened, so work that finishes later can tell the person moved on.
   const departures = useRef(0);
@@ -2377,13 +2385,33 @@ function Desk({
       heading?: HeadingTarget,
       scrollTarget?: ScrollTarget,
     ) => {
-      // A new note that ends up with no editor to wait for lets go of typing.
+      let placed = false;
       try {
-        await place(input, at, intent, hold, heading, scrollTarget);
+        placed = await place(input, at, intent, hold, heading, scrollTarget);
       } finally {
-        if (focusHold.current !== hold) takeTypeAhead(hold);
+        if (hold && !placed && !Array.isArray(input) && input.kind === "file")
+          keepWords(hold, input.path);
+        // A new note that ends up with no editor to wait for lets go of typing.
+        else if (focusHold.current !== hold) takeTypeAhead(hold);
       }
     };
+    // A new note that was refused still has its file, so what was typed for it goes there.
+    const keepWords = (hold: TypeAheadHold, path: string) => {
+      if (focusHold.current === hold) {
+        focusHold.current = undefined;
+        setFocusFile(undefined);
+      }
+      keepTypeAhead(hold, (text) => void (hold.kept = saveWords(path, text)));
+      if (!live.current) hold.end();
+    };
+    const saveWords = (path: string, text: string): Promise<void> =>
+      addTypedText(workspaceId, path, text).catch((cause: unknown) =>
+        report(
+          "Couldn’t save what you typed in " + basenameOf(path) + ".",
+          cause,
+          () => void saveWords(path, text),
+        ),
+      );
     const place = async (
       input: Source | Source[],
       at: Point | undefined,
@@ -2391,7 +2419,7 @@ function Desk({
       hold: TypeAheadHold | undefined,
       heading?: HeadingTarget,
       scrollTarget?: ScrollTarget,
-    ) => {
+    ): Promise<boolean> => {
       const fullUrls: string[] = [];
       const visit = intent === "openApp" ? ++openRequest.current : undefined;
       const departuresBefore = departures.current;
@@ -2417,7 +2445,7 @@ function Desk({
             return reference;
           }),
         );
-        if (!live.current || (visit !== undefined && visit !== openRequest.current)) return;
+        if (!live.current || (visit !== undefined && visit !== openRequest.current)) return false;
         for (const [j, result] of results.entries()) {
           const source = batch[j]!;
           const identity = addNoticeIdentity(canvas, source);
@@ -2432,7 +2460,14 @@ function Desk({
               result.reason,
               refused
                 ? null
-                : () => void open(source, at, intent === "openApp" ? undefined : intent),
+                : () => {
+                    const again = intent === "openApp" ? undefined : intent;
+                    if (!hold) return void open(source, at, again);
+                    // Its words are in the file before it opens, and typing goes on after them.
+                    const next = holdTypeAhead();
+                    next.caret = "end";
+                    void Promise.resolve(hold.kept).then(() => open(source, at, again, next));
+                  },
               identity,
             );
             continue;
@@ -2539,6 +2574,7 @@ function Desk({
           launches.current.set(page.key, fullUrls[i]!);
           startRunning(page);
         });
+      return placedAll;
     };
     const latest: CanvasActions = {
       open,

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import type { Card, Layout } from "@dohc/workspace-contracts/canvas";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type {
   VersionRoundMessage,
@@ -85,7 +86,7 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error, versionNam
     { id: "main", name: "Main", kind: "main", createdAtMs: 1 },
     { id: "v1", name: versionName ?? "Draft", kind: "named", createdAtMs: 1 },
   ];
-  const open = { version: versionName ? "v1" : "main", lookups: true, home: true };
+  const open = { version: versionName ? "v1" : "main", lookups: true, home: true, places: true };
   const appOpens: string[] = [];
   const writes: { relativePath: string; text: string; expectedVersionId?: string }[] = [];
   let round: ((message: VersionRoundMessage) => void) | undefined;
@@ -198,8 +199,14 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error, versionNam
         },
       ],
     }),
-    makeWorkReference: async ({ target }: { target: { path: string } }) => {
-      apps.set(reference, target.path);
+    createWorkspaceFile: async (file: { relativePath: string; initialText: string }) => {
+      if (texts.has(file.relativePath)) throw new Error("EEXIST: file already exists");
+      texts.set(file.relativePath, file.initialText);
+      return { path: file.relativePath };
+    },
+    makeWorkReference: async ({ target }: { target: { kind: string; path: string } }) => {
+      if (!open.places) throw new Error("Workspace is still updating. Try again.");
+      (target.kind === "file" ? known : apps).set(reference, target.path);
       return reference;
     },
     appView: async (input: { action: string; viewId: string; versionId: string }) => {
@@ -988,4 +995,30 @@ it("says only that the canvas is settled when no agent is at work there", async 
   await home.after(() => home.statusChanged(home.entry));
   await settleCanvas("Fair");
   expect(await screen.findByText("Canvas settled.")).toBeTruthy();
+});
+
+it("keeps what is typed for a note the canvas refuses in that note, and makes no other", async () => {
+  const home = await openHome();
+  home.open.places = false;
+  const notes = () => [...home.texts].filter(([path]) => path.endsWith(".md"));
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+  await user.click(screen.getByRole("button", { name: "Note" }));
+  await screen.findByText(/^Couldn’t add Untitled\.md to /);
+  // Space presses a button that has focus.
+  await user.keyboard("Pick up milk");
+  expect(notes()).toEqual([[expect.stringMatching(/\/Untitled\.md$/), ""]]);
+  await user.click(screen.getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(notes()).toEqual([[expect.anything(), "Pick up milk"]]));
+
+  // Refused again, then left alone.
+  await user.keyboard(" and eggs");
+  await home.settle();
+  await home.settle();
+  expect(notes()).toEqual([[expect.anything(), "Pick up milk\n\nand eggs"]]);
+
+  home.open.places = true;
+  await user.click(screen.getByRole("button", { name: "Try again" }));
+  await home.settle();
+  expect(home.known.get(reference)).toBe(notes()[0]![0]);
+  expect(notes()).toHaveLength(1);
 });

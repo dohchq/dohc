@@ -198,16 +198,40 @@ it("clips a page's words as plain text under a name that fits on disk", async ()
   expect((await clip("😀".repeat(100))).relativePath).toBe(`canvas-1/${"😀".repeat(45)}.md`);
 });
 
-it("lets go of typing when creation fails, after a press elsewhere, in a field, or after five seconds", async () => {
-  vi.useFakeTimers();
-  const failing = context(async () => {
-    throw new Error("disk full");
-  });
-  await createMarkdown(failing);
-  expect(failing.report).toHaveBeenCalledOnce();
-  expect(failing.refuseAdd).toHaveBeenCalledOnce();
-  expect(fireEvent.keyDown(document.body, { key: "a" })).toBe(true);
+it("starts a note that could not be created again with what was typed for it", async () => {
+  let fail!: (error: Error) => void;
+  const ctx = context(() => new Promise((_, reject) => (fail = reject)));
+  const button = document.body.appendChild(document.createElement("button"));
+  button.focus();
+  const creating = createMarkdown(ctx);
+  expect(document.activeElement).toBe(document.body);
+  type("Pick");
+  // The Library gives focus back to the button that opened it.
+  button.focus();
+  fail(new Error("disk full"));
+  await creating;
+  expect(document.activeElement).toBe(document.body);
+  expect(ctx.refuseAdd).toHaveBeenCalledOnce();
+  type(" up");
+  // A control the person moved to hears its own keys.
+  button.focus();
+  expect(fireEvent.keyDown(button, { key: "Enter" })).toBe(true);
+  button.remove();
 
+  vi.stubGlobal("dohcDesktop", {
+    platform: "darwin",
+    createWorkspaceFile: async ({ relativePath }: { relativePath: string }) => ({
+      path: relativePath,
+    }),
+  });
+  vi.mocked(ctx.report).mock.lastCall![2]!();
+  type(" prints");
+  await vi.waitFor(() => expect(ctx.open).toHaveBeenCalledOnce());
+  expect(takeTypeAhead(ctx.open.mock.lastCall![3] as TypeAheadHold)).toBe("Pick up prints");
+});
+
+it("lets go of typing after a press elsewhere, in a field, or five seconds after the last key", async () => {
+  vi.useFakeTimers();
   const ctx = context(() => new Promise(() => undefined));
   void createMarkdown(ctx);
   expect(fireEvent.keyDown(document.body, { key: "a" })).toBe(false);
@@ -222,8 +246,12 @@ it("lets go of typing when creation fails, after a press elsewhere, in a field, 
   search.remove();
 
   void createMarkdown(ctx);
+  vi.advanceTimersByTime(4_000);
+  expect(fireEvent.keyDown(document.body, { key: "c" })).toBe(false);
+  vi.advanceTimersByTime(4_000);
+  expect(fireEvent.keyDown(document.body, { key: "d" })).toBe(false);
   vi.advanceTimersByTime(5_000);
-  expect(fireEvent.keyDown(document.body, { key: "c" })).toBe(true);
+  expect(fireEvent.keyDown(document.body, { key: "e" })).toBe(true);
 });
 
 it("lets no earlier note take or end a newer note's typing", async () => {
