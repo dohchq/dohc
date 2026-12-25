@@ -70,7 +70,10 @@ export interface ServerOwnerDelivery {
     relayUrl: string;
     signal: AbortSignal;
     assertCurrent(): void;
+    /** Reads one page of the shares the server can't host, at most every ten seconds. */
     refusals(attempt: AbortSignal): Promise<void>;
+    /** No share lets anyone edit, so none is refused, and any refusal told before has ended. */
+    noRefusals(): void;
     /** The server's list of the workspace's hosted documents. `fresh` skips one read before this call. */
     documents(signal: AbortSignal, fresh?: boolean): Promise<unknown>;
     retire(binding: OwnerStopRetirementTarget, signal: AbortSignal): Promise<number | null>;
@@ -926,12 +929,6 @@ export function createOwnerLiveDelivery(dependencies: OwnerLiveDeliveryDependenc
                   check();
                   try {
                     try {
-                      await session.refusals(signal);
-                    } catch (error) {
-                      check();
-                      console.error("[desktop] owner live refusal discovery failed:", error);
-                    }
-                    try {
                       await ownerEngine.run(operation.workspace, async (outbox) => {
                         let stopsChanged = false;
                         await reconcileOwnerLiveStops({
@@ -1005,9 +1002,21 @@ export function createOwnerLiveDelivery(dependencies: OwnerLiveDeliveryDependenc
                     const listed = readyOwnerDeliveryDocuments(response, workspaceId);
                     check();
                     liveDocumentPaths.set(workspaceId, listedOwnerDeliveryPaths(response, listed));
+                    // An older server sends neither answer, so only `false` skips a read.
+                    const { hasPauses, hasEditShares } = response as {
+                      hasPauses?: unknown;
+                      hasEditShares?: unknown;
+                    };
+                    try {
+                      if (hasEditShares === false) session.noRefusals();
+                      else await session.refusals(signal);
+                    } catch (error) {
+                      check();
+                      console.error("[desktop] owner live refusal discovery failed:", error);
+                    }
                     try {
                       const resumes = ownerLivePauseResumes.get(workspaceId) ?? 0;
-                      const pauses = await session.livePauses(signal);
+                      const pauses = hasPauses === false ? [] : await session.livePauses(signal);
                       check();
                       const { existsInWorkspace } = await import("./ownerLiveRecoveryCopy");
                       await ownerEngine.run(operation.workspace, async (outbox) => {

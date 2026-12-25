@@ -29,6 +29,7 @@ import {
 } from "./ownerLiveReleases";
 import type { OwnerLiveStop } from "./ownerLiveStop";
 import type { RegistryEntry } from "./registryStore";
+import { createServerOwnerConnection } from "./serverOwnerConnection";
 import { createTestScratch } from "./testTemp";
 import { createWorkspaceAuthorityOwner } from "./workspaceAuthorityOwner";
 import { readLocalStateFrom } from "./workspaceLocalState";
@@ -873,6 +874,212 @@ describe("server owner peer lifecycle", () => {
       expect(f.engine.retryQuarantine).not.toHaveBeenCalled();
       expect(f.ownerLive.ownerLiveQuarantines("owner")).toMatchObject([{ recovery: "retrying" }]);
     } finally {
+      await f.close();
+    }
+  });
+});
+
+describe("what a pass asks the server", () => {
+  const pause = {
+    pauseId: "11111111-1111-4111-8111-111111111111",
+    objectId: "object",
+    lineageClaimId: keptBinding.lineageClaimId,
+    savedCursor: 0,
+    path: "notes/plan.md",
+    cause: "refused" as const,
+    refusal: "provenance-refused",
+    named: [],
+    copy: null,
+  };
+  /** This computer's hold on a paused note whose copy is written. */
+  const hold = stopOf({
+    ...releasedStop,
+    paused: {
+      appliedCursor: 0,
+      rowCursor: 0,
+      copyPath: "notes/plan (unsaved edits).md",
+      copyWritten: true,
+      leftOut: false,
+    },
+  });
+
+  /** One simulated hour of the real loop, pass and connection. Only `fetch` answers for the server. */
+  async function quietHour(answer: { status?: number; body?: object }) {
+    const f = await owner(),
+      asked = { list: 0, pauses: 0, refusals: 0 };
+    const home = f.dependencies.findWorkspace("owner")!;
+    home.remote = { serverUrl: "https://auth.test", ownerUserId: "person" };
+    const lifetime = new AbortController();
+    const value = {
+      serverUrl: "https://auth.test",
+      relayUrl: "https://relay.test",
+      userId: "person",
+      email: "person@test",
+      token: "secret",
+    };
+    f.dependencies.serverOwnerDelivery = createServerOwnerConnection({
+      stateDir: () => f.rootPath,
+      workspaces: () => [home],
+      credentials: () => ({ value, signal: lifetime.signal }),
+      async fetch(input) {
+        const url = new URL(input);
+        const kind = url.pathname.endsWith("/live-pauses")
+          ? "pauses"
+          : url.searchParams.has("refusals")
+            ? "refusals"
+            : "list";
+        asked[kind] += 1;
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        if (kind === "pauses") return Response.json({ pauses: [] });
+        if (kind === "refusals") return Response.json({ ok: true, refusals: [], nextCursor: null });
+        return Response.json(
+          { ok: true, diverged: false, documents: [], ...answer.body },
+          { status: answer.status ?? 200 },
+        );
+      },
+    });
+    await f.ownerLive.prepare({}, false);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "Date"] });
+    try {
+      const end = Date.now() + 60 * 60_000;
+      // The desktop's 15 second timer also asks for a pass.
+      setInterval(() => f.ownerLive.retryOwnerDelivery("owner"), 15_000);
+      f.ownerLive.start();
+      while (Date.now() < end) {
+        // The clock moves only once the loop waits on it too, not while it reads a real file.
+        const since = performance.now();
+        for (let turn = 0; turn < 8 || vi.getTimerCount() < 2; turn++) {
+          if (performance.now() - since > 10_000) throw new Error("The loop stopped waiting.");
+          await new Promise((next) => setImmediate(next));
+        }
+        vi.advanceTimersToNextTimer();
+      }
+    } finally {
+      vi.useRealTimers();
+      lifetime.abort();
+      await f.close();
+    }
+    return asked;
+  }
+
+  it.each([
+    [
+      "a home nobody else can edit",
+      { body: { hasPauses: false, hasEditShares: false } },
+      { list: 480, pauses: 0, refusals: 0 },
+    ],
+    [
+      "a home shared for editing",
+      { body: { hasPauses: false, hasEditShares: true } },
+      { list: 480, pauses: 0, refusals: 241 },
+    ],
+    [
+      "a server that does not say, as before it could",
+      {},
+      { list: 480, pauses: 480, refusals: 241 },
+    ],
+    ["a list that fails", { status: 503 }, { list: 480, pauses: 0, refusals: 0 }],
+  ])("asks each question only when its answer can matter: %s", async (_name, answer, expected) => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(await quietHour(answer)).toEqual(expected);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("clears a pause resumed on another computer once the list names none, without asking for them", async () => {
+    let said: object = { hasPauses: true };
+    const livePauses = vi.fn(async () => [pause]);
+    const f = await owner(undefined, {
+      documents: async () => ({
+        ok: true,
+        documents: [ready("notes/plan.md", "object")],
+        ...said,
+      }),
+      livePauses,
+    });
+    f.engine.client.ownerYDocStopList.mockResolvedValue([hold]);
+    f.engine.client.ownerYDocStopClear.mockResolvedValue(hold);
+    try {
+      await f.start();
+      await vi.waitFor(() => expect(f.ownerLive.ownerLivePauses("owner")).toHaveLength(1));
+      expect(f.engine.client.ownerYDocStopClear).not.toHaveBeenCalled();
+      livePauses.mockClear();
+      said = { hasPauses: false };
+      f.ownerLive.retryOwnerDelivery("owner");
+      await vi.waitFor(() => expect(f.ownerLive.ownerLivePauses("owner")).toEqual([]));
+      expect(f.engine.client.ownerYDocStopClear).toHaveBeenCalledWith(
+        expect.anything(),
+        hold.document,
+        expect.anything(),
+      );
+      expect(livePauses).not.toHaveBeenCalled();
+    } finally {
+      await f.close();
+    }
+  });
+
+  it("keeps a pause it can't read again, whether the list says there is one or does not say", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    let said: object = { hasPauses: true };
+    const livePauses = vi.fn<ServerSession["livePauses"]>(async () => [pause]);
+    const f = await owner(undefined, {
+      documents: async () => ({
+        ok: true,
+        documents: [ready("notes/plan.md", "object")],
+        ...said,
+      }),
+      livePauses,
+    });
+    f.engine.client.ownerYDocStopList.mockResolvedValue([hold]);
+    try {
+      await f.start();
+      await vi.waitFor(() => expect(f.ownerLive.ownerLivePauses("owner")).toHaveLength(1));
+      livePauses.mockRejectedValue(new Error("The server did not answer."));
+      for (const next of [{ hasPauses: true }, {}]) {
+        said = next;
+        errors.mockClear();
+        f.ownerLive.retryOwnerDelivery("owner");
+        await vi.waitFor(() =>
+          expect(errors).toHaveBeenCalledWith(
+            "[desktop] paused notes discovery failed:",
+            expect.anything(),
+          ),
+        );
+        expect(f.ownerLive.ownerLivePauses("owner")).toHaveLength(1);
+      }
+      expect(f.engine.client.ownerYDocStopClear).not.toHaveBeenCalled();
+    } finally {
+      errors.mockRestore();
+      await f.close();
+    }
+  });
+
+  it("asks for refusals after the list, and a failure there does not stop the pass", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const asked: string[] = [];
+    const f = await owner(undefined, {
+      documents: async () => {
+        asked.push("list");
+        return { ok: true, documents: [ready("notes/plan.md", "object")], hasEditShares: true };
+      },
+      refusals: async () => {
+        asked.push("refusals");
+        throw new Error("The server did not answer.");
+      },
+    });
+    try {
+      await f.start();
+      await vi.waitFor(() => expect(f.engine.deliver).toHaveBeenCalled());
+      expect(asked.slice(0, 2)).toEqual(["list", "refusals"]);
+      expect(errors).toHaveBeenCalledWith(
+        "[desktop] owner live refusal discovery failed:",
+        expect.anything(),
+      );
+      expect(f.ownerLive.status("owner").ownerLiveDelivery).toBe("active");
+    } finally {
+      errors.mockRestore();
       await f.close();
     }
   });
