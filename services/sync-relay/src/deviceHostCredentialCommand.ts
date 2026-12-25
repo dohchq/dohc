@@ -3,7 +3,7 @@ import {
   parseHostControlIdentifier,
   parseHostEpoch,
 } from "@dohc/live-session-contract/host-control";
-import { openRelayDeployment } from "./relayDeployment.js";
+import { startRelayDeployment } from "./relayDeployment.js";
 import {
   DeviceHostCredentialFileUnavailable,
   prepareDeviceHostCredentialFile,
@@ -19,6 +19,10 @@ Store the credential file on durable storage. The relay does not keep a recovera
 Losing the file prevents recovery at the current host epoch.
 Credential-file provisioning is unavailable on macOS until ACL validation is implemented.
 Revocation permanently disables this credential. It preserves any maintenance transition.`;
+
+const showWhy = (error: unknown) => {
+  if (error instanceof Error && error.message) console.error(error.message);
+};
 
 async function main(args: string[]): Promise<void> {
   if (args.length === 1 && args[0] === "--help") {
@@ -50,7 +54,12 @@ async function main(args: string[]): Promise<void> {
   const output = fields.get("--output-directory");
   if (output !== undefined && !isAbsolute(output)) throw new Error();
   if (action === "provision") requireDeviceHostCredentialFileSupport();
-  const { storage } = openRelayDeployment(configPath);
+  const { storage, saved, close } = await startRelayDeployment(configPath).catch(
+    (error: unknown) => {
+      showWhy(error);
+      throw error;
+    },
+  );
   try {
     const credential =
       action === "provision"
@@ -69,6 +78,11 @@ async function main(args: string[]): Promise<void> {
             updatedAtMs: Date.now(),
           });
     if (!result.ok) throw new Error();
+    await saved().catch((error: unknown) => {
+      console.error("This server has the change, but its second copy doesn't.");
+      showWhy(error);
+      throw error;
+    });
     console.log(
       action === "provision"
         ? "Device host credential provisioned."
@@ -82,7 +96,7 @@ async function main(args: string[]): Promise<void> {
       );
     } else console.log(`Host admission: ${result.snapshot.admissionState}`);
   } finally {
-    storage.close();
+    await close();
   }
 }
 

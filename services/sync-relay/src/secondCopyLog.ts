@@ -99,6 +99,7 @@ export class SecondCopyLog {
     /**
      * Copies the database with everything added so far. Pages must keep their places. Each time, it must first make and
      * add a commit, so that no earlier snapshot has the same commit number as the copy. If it fails, it is called again.
+     * It is never called inside another call of this class.
      */
     fullCopy: () => Promise<RelayFullCopy>;
     limits?: Partial<typeof LOG_LIMITS>;
@@ -175,8 +176,15 @@ export class SecondCopyLog {
    * no full copy is on this disk.
    */
   close(): Promise<void> {
-    this.#stopWith(new Error("The second copy was closed."));
+    this.stop(new Error("The second copy was closed."));
     return this.#running;
+  }
+
+  /** Stops for good because of this error, without waiting. `fullCopy` can call it, but would wait for itself in `close`. */
+  stop(error: unknown): void {
+    if (this.stopped.aborted) return;
+    this.#stop.abort(error);
+    for (const waiter of this.#waiters.splice(0)) waiter.reject(error);
   }
 
   #push(waiting: Waiting): void {
@@ -186,18 +194,12 @@ export class SecondCopyLog {
     if (!this.#sending) this.#running = this.#send();
   }
 
-  #stopWith(error: unknown): void {
-    if (this.stopped.aborted) return;
-    this.#stop.abort(error);
-    for (const waiter of this.#waiters.splice(0)) waiter.reject(error);
-  }
-
   async #send(): Promise<void> {
     this.#sending = true;
     try {
       while (this.#waiting.length) await this.#sendNext(this.#waiting[0]!);
     } catch (error) {
-      this.#stopWith(error);
+      this.stop(error);
     } finally {
       this.#sending = false;
     }
@@ -249,6 +251,7 @@ export class SecondCopyLog {
       stamp: state.stamp,
       nonce: state.nonce,
       fingerprint: this.#fingerprint!.value,
+      fullCopy: content.kind === "full" ? this.#nextIndex : this.#end!.place.fullCopy,
     };
     const object: LogObject = { ...place, ...content };
     assertFollows(namespace, this.#end, object);
@@ -275,6 +278,9 @@ export class SecondCopyLog {
   async #sendParts() {
     const { key, generation, fullCopy } = this.#options;
     const { partBytes, partsAtOnce } = this.#limits;
+    // The relay's own write can ask for a full copy, and has to end before the copy makes another one.
+    await Promise.resolve();
+    this.stopped.throwIfAborted();
     // The copy holds what is waiting now. Taken again for each try, because more can be added in between.
     const before = { count: this.#waiting.length, stamp: this.#added!.stamp };
     // A new name for each try, because each one can copy a newer database.
@@ -339,7 +345,7 @@ export class SecondCopyLog {
         if (!there) throw new Error(`The storage says that ${name} exists, but doesn't return it.`);
         // Our own bytes are an earlier try whose answer was lost.
         if (!there.equals(sealed))
-          this.#stopWith(await this.#takenBy(there).catch((error: unknown) => error));
+          this.stop(await this.#takenBy(there).catch((error: unknown) => error));
       }
       this.stopped.throwIfAborted();
       this.#problem = undefined;

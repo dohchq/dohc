@@ -56,7 +56,7 @@ export function restartAfterFailedWrite(options: {
     if (error === undefined || shuttingDown()) return;
     if (error instanceof RelayHistoryChangedError) {
       console.error(
-        "[sync-relay] Something else changed the relay's database or its continuity record. Syncing stays stopped. Find and stop any other relay that uses these files before you restart this one.",
+        `[sync-relay] Something else changed the relay's database, its continuity record or its second copy (${serverLogLine(error)}). Syncing stays stopped. Find and stop any other relay that uses them before you restart this one.`,
       );
       return;
     }

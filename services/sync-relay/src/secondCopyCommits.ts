@@ -1,4 +1,12 @@
-import { closeSync, fsyncSync, ftruncateSync, openSync, readSync, writeSync } from "node:fs";
+import {
+  closeSync,
+  fsyncSync,
+  ftruncateSync,
+  openSync,
+  readSync,
+  statSync,
+  writeSync,
+} from "node:fs";
 import type { SqliteDb } from "./storage/types";
 
 /** What one commit changed. Applied in order to a copy of the database file, commits rebuild it exactly. */
@@ -73,10 +81,26 @@ export class RelayCommitReader {
    */
   next(): RelayCommit | null {
     const found = this.#read();
-    if (!found) return null;
-    this.#position = found.end;
-    this.#cleared = false;
-    return found.commit;
+    if (found) this.#advance(found.end);
+    return found && found.commit;
+  }
+
+  /** Every commit not read yet. Null when their pages hold more than this, but they then count as read too. */
+  rest(maxBytes: number): RelayCommit[] | null {
+    const commits: RelayCommit[] = [];
+    let left = maxBytes;
+    for (let found = this.#read(left); found; found = this.#read(left)) {
+      this.#advance(found.end);
+      left -= found.bytes;
+      if (left >= 0) commits.push(found.commit);
+      else commits.length = 0;
+    }
+    return left < 0 ? null : commits;
+  }
+
+  /** How many pages the log holds, as far as it was read. */
+  get logPages(): number {
+    return this.#position.frames;
   }
 
   /**
@@ -96,16 +120,42 @@ export class RelayCommitReader {
     return true;
   }
 
+  /**
+   * Moves everything into the database file, read or not, and empties the log. It waits for other connections, and
+   * leaves the log as it is if they take too long. Only for a start, which then compares the whole file.
+   */
+  empty(): void {
+    if (!this.#db) throw new Error("The relay database is not held.");
+    this.#db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get();
+  }
+
+  /** Whether the log's file holds nothing, so that the database file is the whole database. */
+  get isEmpty(): boolean {
+    return !statSync(this.#path, { throwIfNoEntry: false })?.size;
+  }
+
+  /** Flushes the log to this disk, with commits that another program made without flushing them. */
+  flush(): void {
+    if (this.#open()) fsyncSync(this.#file!);
+  }
+
   close(): void {
     if (this.#file !== undefined) closeSync(this.#file);
     this.#file = undefined;
   }
 
-  #read(): { commit: RelayCommit; end: Position } | null {
+  #advance(end: Position): void {
+    this.#position = end;
+    this.#cleared = false;
+  }
+
+  /** The next commit. Its pages are left out once they hold more than `maxBytes`. */
+  #read(maxBytes = Infinity): { commit: RelayCommit; bytes: number; end: Position } | null {
     const pageSize = this.#pageSize();
     if (pageSize === null) return null;
     let { frames, checksum } = this.#position;
     const pages: RelayCommit["pages"] = new Map();
+    let bytes = 0;
     for (;;) {
       const size = FRAME_HEADER_BYTES + pageSize;
       const frame = this.#bytes(HEADER_BYTES + frames * size, size);
@@ -118,9 +168,11 @@ export class RelayCommitReader {
       if (!checksumAt(frame, 16, checksum)) return null;
       frames += 1;
       // If a commit holds a page twice, the last one counts.
-      pages.set(page, content);
+      if (!pages.has(page)) bytes += pageSize;
+      if (bytes <= maxBytes) pages.set(page, content);
+      else pages.clear();
       if (databasePages !== 0)
-        return { commit: { pages, databasePages }, end: { frames, checksum } };
+        return { commit: { pages, databasePages }, bytes, end: { frames, checksum } };
     }
   }
 

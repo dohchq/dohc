@@ -360,11 +360,24 @@ describe("sending the log", () => {
     });
     log.addFullCopy(state(4));
     await log.saved();
+    expect(copies).toBe(1);
+    await log.saved();
     expect(copies).toBe(2);
     expect(shape((await readLog(memory)).objects)).toEqual([
       ["full", 5],
       ["full", 6],
     ]);
+  });
+
+  it("never copies inside the call that asks for it, and makes one copy for all that ask at once", async () => {
+    const memory = memoryBucket();
+    let copies = 0;
+    const log = openLog(memory, { fullCopy: async () => fullCopy(raise(log, 5 + copies++)) });
+    log.addFullCopy(state(4));
+    expect(copies).toBe(0);
+    log.addFullCopy(state(4));
+    await log.saved();
+    expect(copies).toBe(1);
   });
 
   it("covers what was added between two tries with the second one", async () => {

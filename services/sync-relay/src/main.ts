@@ -38,6 +38,7 @@ import { createSmtpSender, smtpSettingsFromEnv } from "@dohc/workspace-auth/smtp
 import { SHARE_INVITATION_EMAIL_TIMEOUT_MS } from "./shareInvitationEmail";
 import { tmpdir } from "node:os";
 import { mkdtemp, rm } from "node:fs/promises";
+import { setTimeout as sleep } from "node:timers/promises";
 import { dirname, join, resolve } from "node:path";
 import {
   canonicalIpAddress,
@@ -75,7 +76,7 @@ import { readRelayDeviceDeliveryConfig } from "./deviceLiveHostConfig";
 import { parseDeviceControlLimits } from "@dohc/live-session-contract/device-control";
 import { startPublicationOperator } from "./appPublicationOperator";
 import { operatorSecretPath, operatorSocketPath } from "./appPublicationOperatorProtocol";
-import { openRelayDeployment } from "./relayDeployment";
+import { startRelayDeployment } from "./relayDeployment";
 import { restartAfterFailedWrite } from "./restartAfterFailedWrite";
 import { checkReaderConfig } from "./readerConfig";
 import { startServiceLiveHost, deleteConfiguredServiceWorkspaceRoots } from "./serviceLiveHost";
@@ -120,6 +121,8 @@ const startTimeline = createStartTimeline();
 startTimeline.done("code");
 
 const RELAY_ANSWER_WAIT_MS = 120_000;
+/** How long a stop waits for the second copy. A server without one doesn't wait. */
+const SECOND_COPY_STOP_WAIT_MS = 10_000;
 const SHUTDOWN_GRACE_PERIOD_MS = parseGracePeriodMs(
   process.env.NODE_ENV === "test"
     ? process.env.SYNC_RELAY_TEST_SHUTDOWN_GRACE_PERIOD_MS
@@ -577,7 +580,7 @@ const storageOptions = {
   opened: (part: SyncRelayOpenPart) => startTimeline.done(`database ${part}`),
 };
 const deployment = deploymentConfig
-  ? openRelayDeployment(deploymentConfig, storageOptions, expectedNamespace)
+  ? await startRelayDeployment(deploymentConfig, storageOptions, expectedNamespace)
   : undefined;
 const storage = deployment?.storage ?? openSyncRelayStorage(dbPath, storageOptions);
 let shuttingDown = false;
@@ -1242,7 +1245,13 @@ const shutdown = (): void => {
     // The fence listener holds a pool client, so it closes before the pool ends.
     accountNameBackfillAbort.abort();
     await accountNameBackfill;
-    storage.close();
+    // What the second copy doesn't have by then, the next start sends.
+    await Promise.race([
+      deployment?.saved(),
+      sleep(SECOND_COPY_STOP_WAIT_MS, undefined, { ref: false }),
+    ]).catch(() => {});
+    if (deployment) await deployment.close();
+    else storage.close();
     try {
       await Promise.allSettled([analytics?.flush(), pool?.end()]);
     } finally {

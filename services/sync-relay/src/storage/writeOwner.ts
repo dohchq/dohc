@@ -57,6 +57,16 @@ export class RelayWriteOwner {
   }
 
   write<T>(operation: () => T): T {
+    return this.#write(operation, false);
+  }
+
+  /** Commits nothing but a new commit number. No earlier copy of the database can have the same one. */
+  raise(): void {
+    if (!this.continuity) throw new Error("This relay storage has no commit number.");
+    this.#write(() => {}, true);
+  }
+
+  #write<T>(operation: () => T, always: boolean): T {
     this.captureStanding();
     if (this.#writing) throw new Error("Nested relay transactions are not supported.");
     this.#writing = true;
@@ -80,7 +90,7 @@ export class RelayWriteOwner {
       )
         throw new TypeError("Relay write callbacks must be synchronous.");
       this.captureStanding();
-      if (this.continuity && this.mutationState() !== before) {
+      if (this.continuity && (always || this.mutationState() !== before)) {
         // Refused and read-only callbacks do not incur durable sidecar writes.
         stamp = previous + 1;
         if (!Number.isSafeInteger(stamp)) throw new Error("Relay continuity stamp is exhausted.");
@@ -162,6 +172,13 @@ export class RelayWriteOwner {
 
   invalidate(): void {
     this.#unavailable.abort();
+  }
+
+  /** Refuses everything from now on, as after a failed write. Does nothing once storage is unavailable or closed. */
+  fail(error: unknown): void {
+    if (this.unavailable.aborted) return;
+    this.#failure = error;
+    this.invalidate();
   }
 
   close(): void {

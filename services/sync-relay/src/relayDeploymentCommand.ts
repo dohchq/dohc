@@ -1,5 +1,5 @@
 import { isAbsolute, resolve } from "node:path";
-import { initializeRelayDeployment, openRelayDeployment } from "./relayDeployment.js";
+import { initializeRelayDeployment, startRelayDeployment } from "./relayDeployment.js";
 import { parseHostControlIdentifier } from "@dohc/live-session-contract/host-control";
 import {
   backupRelayDeployment,
@@ -98,7 +98,7 @@ async function main(args: string[]): Promise<void> {
     const config = fields.get("--config");
     if (!config || !isAbsolute(config)) throw new Error();
     const hostId = parseHostControlIdentifier(fields.get("--host-id"), "host ID");
-    const { storage } = openRelayDeployment(config);
+    const { storage, saved, close } = await startRelayDeployment(config);
     try {
       const result = storage.provisionLiveHostControl({
         mode: "service",
@@ -107,9 +107,10 @@ async function main(args: string[]): Promise<void> {
         guard: storage.captureStanding(),
       });
       if (!result.ok) throw new Error();
+      await saved();
       console.log("Service host provisioned.");
     } finally {
-      storage.close();
+      await close();
     }
     return;
   }

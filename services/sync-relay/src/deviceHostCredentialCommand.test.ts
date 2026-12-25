@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { chmod, mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
@@ -77,6 +77,26 @@ async function run(args: string[], umask?: number, platform?: "darwin", preload?
     return { code: result.code, stdout: result.stdout, stderr: result.stderr };
   }
 }
+
+it.skipIf(process.platform === "darwin")(
+  "tells why the relay's second copy keeps it from starting",
+  async () => {
+    const config = deployment("second-copy");
+    const settings = JSON.parse(await readFile(config, "utf8"));
+    await writeFile(config, JSON.stringify({ ...settings, secondCopy: true }));
+    const result = await run([
+      "provision",
+      "--deployment-config",
+      config,
+      "--host-id",
+      "configured-device",
+      "--output-directory",
+      join(root, "no-credential"),
+    ]);
+    expect(result).toMatchObject({ code: 1, stdout: "" });
+    expect(result.stderr).toContain("Set DOHC_SECOND_COPY_S3_* and its key.");
+  },
+);
 
 it.skipIf(process.platform === "darwin")(
   "runs the actual provision/replay/revoke commands without printing the credential or changing its instance",
