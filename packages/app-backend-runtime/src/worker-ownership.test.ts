@@ -7,6 +7,7 @@ import {
   mkdir,
   readFile,
   readdir,
+  realpath,
   rename,
   rm,
   stat,
@@ -260,6 +261,24 @@ it.each([
   await expect(acquireSupervisorOwnership(root)).rejects.toThrow("missing or damaged");
   expect((await stat(join(worker, name))).size).toBe(size);
 });
+it.each([0, 1])(
+  "opens the longest path SQLite can, and leaves nothing behind past it: %i over",
+  async (over) => {
+    // SQLite's longest path, less its "-journal" and, on Windows, the "\\\\?\\" dohc adds.
+    const longest = process.platform === "win32" ? 1040 - 8 - 4 : 512 - 8,
+      worker = `/worker-4e6ff8bb-8410-46d8-84f1-fc1736bccd4b/${LOCK}`;
+    let root = await realpath(await fixture());
+    for (let left; (left = longest + over - worker.length - Buffer.byteLength(root)) > 0;)
+      root = join(root, "d".repeat(left > 200 ? 198 : left - 1));
+    await mkdir(root, { recursive: true });
+    const owner = owned(await acquireSupervisorOwnership(root));
+    if (over) await expect(owner.createDirectory()).rejects.toThrow("too long");
+    else acquireWorkerLease(await owner.createDirectory(), owner).close();
+    owner.close();
+    owned(await acquireSupervisorOwnership(root));
+    expect((await readdir(root)).filter((name) => name.startsWith("worker-"))).toEqual([]);
+  },
+);
 it("honors a lock an older dohc made, and removes the folder once it is free", async () => {
   const root = await fixture(),
     owner = owned(await acquireSupervisorOwnership(root)),

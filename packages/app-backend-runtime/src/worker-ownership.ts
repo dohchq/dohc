@@ -35,6 +35,11 @@ const SESSION = ".dohc-worker-session.json",
   LOCK = ".dohc-worker-lock.sqlite";
 const PENDING =
   /^\.dohc-worker\.json\.[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\.tmp$/;
+/**
+ * The longest path SQLite opens, in bytes, with room for its "-journal" file. A lock past it could
+ * be neither taken nor cleaned up, so the next start would be refused.
+ */
+const LONGEST_PATH = (process.platform === "win32" ? 1040 : 512) - "-journal".length;
 const format = "dohc-dataset-worker-v1";
 // A record or lock decides which process owns a folder, so it counts only if
 // this user owns it, no other user can write it, and it has one name: the
@@ -318,7 +323,12 @@ export async function acquireSupervisorOwnership(directory: string): Promise<Sup
         standing();
         const path = join(root, `worker-${randomUUID()}`),
           record = join(path, MANIFEST),
-          pending = `${record}.${randomUUID()}.tmp`;
+          pending = `${record}.${randomUUID()}.tmp`,
+          bytes = Buffer.byteLength(sqliteFilePath(join(path, LOCK)));
+        if (bytes > LONGEST_PATH)
+          throw new Error(
+            `This Collection folder's path is too long. dohc can open ${LONGEST_PATH} bytes, and this is ${bytes}: ${path}`,
+          );
         await mkdir(path);
         standing();
         // Both are on the disk before the record gets its name, so a folder with a record has its lock.
