@@ -261,6 +261,8 @@ export class RelaySecondCopy {
   #opening = true;
   /** A start is refused where a running relay tries again. */
   #starting = true;
+  /** A full copy gets its new number at this moment. */
+  #raising = false;
   #closing = false;
   #failedCopy: { error: unknown; atMs: number } | undefined;
   #telling: ReturnType<typeof setInterval> | undefined;
@@ -434,6 +436,9 @@ export class RelaySecondCopy {
       return this.#reader.rest(LOG_LIMITS.commitsBytes);
     } catch (error) {
       if (!(error instanceof RelayCommitsMissedError)) throw error;
+      // Another program did this, because the relay itself can only clear the log before the first look, when nothing
+      // was read yet. It doesn't always change `data_version`.
+      this.#outside = true;
       this.#reader.close();
       this.#reader = new RelayCommitReader(this.#source.relayPath);
       this.#reader.hold(this.#db);
@@ -450,13 +455,16 @@ export class RelaySecondCopy {
         this.#log.add(commits, this.#state);
         this.#tellUntilStored();
       }
-      if (!commits)
-        this.#needFullCopy(
-          this.#outside
-            ? this.#outsideWords()
-            : "The relay's database changed in a way that its second copy can't follow. A full copy follows.",
-        );
-      return this.#clearLog() && commits !== null;
+      const cleared = this.#clearLog();
+      // What another program did just before that can be gone from the log.
+      if (this.#dataVersion() !== this.#version) this.#outside = true;
+      if (commits && cleared && !this.#outside) return true;
+      this.#needFullCopy(
+        this.#outside
+          ? this.#outsideWords()
+          : "The relay's database changed in a way that its second copy can't follow. A full copy follows.",
+      );
+      return false;
     } catch (error) {
       // Something was read but not added. It would be missing from the copy without a sign, so the relay stops.
       this.#owner?.fail(error);
@@ -464,7 +472,7 @@ export class RelaySecondCopy {
     }
   }
 
-  /** What was read is in memory, or a full copy follows. So the log isn't needed any more. False as for `#look`. */
+  /** What was read is in memory, or a full copy follows. So the log isn't needed any more. False if it held more. */
   #clearLog(): boolean {
     if (this.#reader.logPages < CLEAR_AT_PAGES) return true;
     try {
@@ -473,19 +481,20 @@ export class RelaySecondCopy {
       // SQLite also leaves a failure for a later try, and the next look finds a commit that wasn't read yet.
       if (!(error instanceof RelayCommitsMissedError)) return true;
       this.#readLog();
-      this.#needFullCopy(
-        "Something else cleared the log of the relay's database. A full copy follows.",
-      );
       return false;
     }
     return true;
   }
 
   #needFullCopy(words: string): void {
-    this.#log.addFullCopy(this.#state);
+    // Right after its new number, a full copy is made that also holds whatever was found then.
+    this.#log.addFullCopy(this.#state, !this.#raising);
+    if (this.#raising) return;
     this.#tellUntilStored();
-    if (words !== this.#told) tell(words);
+    if (words === this.#told) return;
     this.#told = words;
+    // At the limit, no copy follows. The relay stops with words of its own.
+    if (this.#source.notes.outside(Date.now()).length < OUTSIDE_CHANGES_PER_DAY) tell(words);
   }
 
   /** The log calls this again if it throws, and then everything happens again, with another new number. */
@@ -510,7 +519,8 @@ export class RelaySecondCopy {
     const { stopped } = this.#log;
     const { notes } = this.#source;
     // A try that failed for another reason goes on with the same full copy.
-    if (!this.#counted || this.#dataVersion() !== this.#version) this.#limitOutside();
+    if (!this.#counted || this.#outside || this.#dataVersion() !== this.#version)
+      this.#limitOutside();
 
     // Everything up to here is in the copy, whoever wrote it. Anything after this makes it start over.
     this.#readLog();
@@ -526,6 +536,7 @@ export class RelaySecondCopy {
       this.#counted = true;
       this.#outside = false;
     }
+    this.#raising = true;
     try {
       this.#owner!.raise();
     } catch (error) {
@@ -536,6 +547,8 @@ export class RelaySecondCopy {
       );
       if (this.#starting) this.#log.stop(problem);
       throw problem;
+    } finally {
+      this.#raising = false;
     }
 
     let copy: RelayFullCopy | undefined;
@@ -546,8 +559,14 @@ export class RelaySecondCopy {
       const changed = !this.#news(0);
       if (!changed) this.#flush();
       if (!changed) {
-        this.#counted = false;
-        return { ...copy, failed: (error) => this.#copyFailed(error) };
+        const counted = this.#counted;
+        // The copy holds whatever was found between its new number and now.
+        this.#counted = this.#outside = false;
+        const failed = (error: unknown) => {
+          this.#counted = counted;
+          this.#copyFailed(error);
+        };
+        return { ...copy, failed };
       }
     } catch (error) {
       copy?.remove();
@@ -567,7 +586,7 @@ export class RelaySecondCopy {
       // The next full minute, because the seconds are left out.
       const again = new Date(Math.ceil((oldest + DAY_MS) / 60_000) * 60_000);
       const problem = new SecondCopyProblem(
-        `Another program changed the relay's database ${times.length} times in 24 hours while it was running. The limit is ${OUTSIDE_CHANGES_PER_DAY}, because each time needs a new full copy. All work is still in the database on this disk. Stop the other program. The relay can start again after ${again.toISOString().slice(0, 16).replace("T", " ")} UTC.`,
+        `Another program changed the relay's database or cleared its log ${times.length} times in 24 hours while it was running. The limit is ${OUTSIDE_CHANGES_PER_DAY}, because each time needs a new full copy. All work is still in the database on this disk. Stop the other program. The relay can start again after ${again.toISOString().slice(0, 16).replace("T", " ")} UTC.`,
       );
       this.#log.stop(problem);
       throw problem;
@@ -583,7 +602,7 @@ export class RelaySecondCopy {
     const when = before
       ? `, which starts once the database has been left alone for ${QUIET_MS / 1_000} seconds`
       : "";
-    return `Another program changed the relay's database while it was running (${count} of at most ${OUTSIDE_CHANGES_PER_DAY} times in 24 hours). The relay continues after a new full copy${when}. Stop the other program.`;
+    return `Another program changed the relay's database or cleared its log while it was running (${count} of at most ${OUTSIDE_CHANGES_PER_DAY} times in 24 hours). The relay continues after a new full copy${when}. Stop the other program.`;
   }
 
   async #checkRoom(): Promise<void> {

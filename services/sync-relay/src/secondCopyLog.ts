@@ -155,13 +155,16 @@ export class SecondCopyLog {
     else this.#push({ kind: "commits", commits, bytes, ...added });
   }
 
-  /** Puts a copy of the whole database next in the log, which brings the second copy to at least this state. */
-  addFullCopy({ stamp, nonce }: RelayState): void {
+  /**
+   * Puts a copy of the whole database next in the log, which brings the second copy to at least this state. A copy that
+   * is being made only counts if it isn't `asked` to be a later one.
+   */
+  addFullCopy({ stamp, nonce }: RelayState, asked = true): void {
     this.stopped.throwIfAborted();
     const before = this.#added ?? this.#end?.place;
     if (before && (stamp < before.stamp || (stamp === before.stamp && nonce !== before.nonce)))
       throw new Error("The relay doesn't hold what was already added to its second copy.");
-    this.#push({ kind: "full", asked: true, stamp, nonce, sinceMs: performance.now() });
+    this.#push({ kind: "full", asked, stamp, nonce, sinceMs: performance.now() });
   }
 
   /**
@@ -302,9 +305,12 @@ export class SecondCopyLog {
           name: prefix + String(at + 1).padStart(6, "0"),
           sha256: "",
         }));
+        // After a failure, the others must not go on trying: the next try needs a new copy.
+        const failed = new AbortController();
+        const signal = AbortSignal.any([this.stopped, failed.signal]);
         let next = 0;
         const sendSome = async () => {
-          while (next < parts.length) {
+          while (next < parts.length && !signal.aborted) {
             const at = next++;
             const content = Buffer.allocUnsafe(Math.min(partBytes, size - at * partBytes));
             for (let read = 0; read < content.length;) {
@@ -316,20 +322,15 @@ export class SecondCopyLog {
             fingerprint.read((at * partBytes) / pageSize + 1, content);
             const part = parts[at]!;
             const sealed = await sealObject(key, part.name, content);
-            await this.#store(part.name, sealed);
+            await this.#store(part.name, sealed, signal);
             part.sha256 = objectHash(sealed);
           }
         };
-        // After a failure, the others only finish the part they are at.
-        const failures: unknown[] = [];
         const sending = Array.from({ length: partsAtOnce }, () =>
-          sendSome().catch((error: unknown) => {
-            failures.push(error);
-            next = parts.length;
-          }),
+          sendSome().catch((error: unknown) => failed.abort(error)),
         );
         await Promise.all(sending);
-        if (failures.length) throw failures[0];
+        signal.throwIfAborted();
         return { parts, state: { stamp, nonce }, fingerprint, before };
       } finally {
         await file.close().catch(() => {});
@@ -346,11 +347,11 @@ export class SecondCopyLog {
   }
 
   /** Stores these bytes under this name, however long it takes. Stops everything if the name holds other bytes. */
-  #store(name: string, sealed: Buffer): Promise<void> {
+  #store(name: string, sealed: Buffer, signal = this.stopped): Promise<void> {
     return this.#keepTrying(async () => {
       const { bucket } = this.#options;
-      if ((await bucket.put(name, sealed, this.stopped)) === "exists") {
-        const there = await bucket.get(name, this.stopped);
+      if ((await bucket.put(name, sealed, signal)) === "exists") {
+        const there = await bucket.get(name, signal);
         if (!there)
           throw new ServerLogError(`The storage says that ${name} exists, but doesn't return it.`);
         // Our own bytes are an earlier try whose answer was lost.
@@ -359,7 +360,7 @@ export class SecondCopyLog {
       }
       this.stopped.throwIfAborted();
       this.#problem = undefined;
-    });
+    }, signal);
   }
 
   async #takenBy(sealed: Buffer): Promise<Error> {
@@ -376,16 +377,16 @@ export class SecondCopyLog {
     return new SecondCopyTakenError("Another server has taken over this relay's second copy.");
   }
 
-  async #keepTrying<T>(attempt: () => Promise<T>): Promise<T> {
+  async #keepTrying<T>(attempt: () => Promise<T>, signal = this.stopped): Promise<T> {
     for (;;) {
-      this.stopped.throwIfAborted();
+      signal.throwIfAborted();
       try {
         return await attempt();
       } catch (error) {
-        this.stopped.throwIfAborted();
+        signal.throwIfAborted();
         this.#problem = error;
       }
-      await delay(this.#limits.retryAfterMs, undefined, { signal: this.stopped });
+      await delay(this.#limits.retryAfterMs, undefined, { signal });
     }
   }
 }

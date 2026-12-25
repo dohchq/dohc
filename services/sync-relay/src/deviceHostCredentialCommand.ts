@@ -79,7 +79,9 @@ async function main(args: string[]): Promise<void> {
           });
     if (!result.ok) throw new Error();
     await saved().catch((error: unknown) => {
-      console.error("This server has the change, but its second copy doesn't.");
+      console.error(
+        "This server has the change, but it couldn't confirm that its second copy has it too.",
+      );
       showWhy(error);
       throw error;
     });

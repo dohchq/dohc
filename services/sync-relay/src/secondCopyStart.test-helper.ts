@@ -18,7 +18,7 @@ import { DatabaseSync } from "node:sqlite";
 import { expect, vi } from "vitest";
 import { initializeRelayDeployment, startRelayDeployment } from "./relayDeployment";
 import { fakeS3, stopFakeS3 } from "./secondCopyBucket.test-helper";
-import { applyRelayCommit } from "./secondCopyCommits";
+import { applyRelayCommit, RelayCommitReader } from "./secondCopyCommits";
 import { RelayFingerprint } from "./secondCopyFingerprint";
 import {
   assertFollows,
@@ -342,3 +342,8 @@ export function after<T extends object>(target: T, name: keyof T & string, then:
     return result;
   });
 }
+/** Removes the next full copy when it is finished, before it can be sent. */
+export const loseTheCopy = (relay: Deployment) =>
+  after(RelayCommitReader.prototype, "flush", () => {
+    for (const name of leftCopies(relay)) rmSync(join(dirname(relay.relayPath), name));
+  });

@@ -53,6 +53,7 @@ import {
   kinds,
   leftCopies,
   logNames,
+  loseTheCopy,
   marker,
   moment,
   notes,
@@ -529,10 +530,6 @@ describe("a relay with a second copy", () => {
     await started.saved();
   });
 
-  const loseTheCopy = (relay: Deployment) =>
-    after(RelayCommitReader.prototype, "flush", () => {
-      for (const name of leftCopies(relay)) rmSync(join(dirname(relay.relayPath), name));
-    });
   it.each<[string, (relay: Deployment) => void, string]>([
     [
       "the free room can't be read",

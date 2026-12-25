@@ -596,7 +596,10 @@ describe("a full copy that fails", () => {
     expect(log.problem).toBeUndefined();
   });
 
-  it("doesn't send the rest of its parts", async () => {
+  it.each([
+    ["doesn't send the rest of its parts", false],
+    ["doesn't wait for a part that the storage keeps refusing", true],
+  ])("%s", async (_, refusing) => {
     const memory = memoryBucket(),
       probe = await open(fullCopy(state(5)).path);
     const read = vi.spyOn(Object.getPrototypeOf(probe) as typeof probe, "read");
@@ -607,6 +610,8 @@ describe("a full copy that fails", () => {
       fullCopy: async () => {
         sentBefore.push(memory.sent.length);
         if (sentBefore.length === 1) read.mockRejectedValueOnce(new Error("can't be read"));
+        const refused = refusing && sentBefore.length === 1;
+        memory.faults.before = () => (refused ? Promise.reject(new Error("refused")) : undefined);
         return fullCopy(raise(log, 4 + sentBefore.length), randomBytes(40 * PAGE));
       },
       limits: { partBytes: PAGE },

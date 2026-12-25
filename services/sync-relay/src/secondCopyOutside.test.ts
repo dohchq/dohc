@@ -19,10 +19,12 @@ import {
   fullCopies,
   kinds,
   logNames,
+  loseTheCopy,
   marker,
   moment,
   notes,
   outside,
+  outsideOnce,
   PAGE,
   ownerOf,
   printed,
@@ -194,7 +196,7 @@ describe("another program that writes while the relay starts", () => {
         return clear.call(this);
       });
       const passing = setInterval(() => time.pass(61 * SECOND), 200);
-      await start(relay, s3, (part) => {
+      const started = await start(relay, s3, (part) => {
         if (part !== "schema") return;
         // The log is long, and can't be cleared before the copy is stored.
         reader.exec("BEGIN");
@@ -204,8 +206,44 @@ describe("another program that writes while the relay starts", () => {
       clearInterval(passing);
       expect(changed).toBe(true);
       expect(fullCopies(await expectComplete(relay, s3))).toBe(3);
+      // None follows for something that this one already holds.
+      await started.saved();
+      expect(fullCopies(await expectComplete(relay, s3))).toBe(3);
     },
   );
+
+  it("just before SQLite's log is cleared once more: it waits for another copy", async () => {
+    const { relay, s3 } = await startedBefore();
+    // The commit that gives a full copy its number makes the log long enough, and the relay clears it right away.
+    outsideOnce(
+      relay,
+      `CREATE TABLE long (body BLOB);
+       CREATE TRIGGER lengthen AFTER UPDATE ON sync_relay_continuity
+       BEGIN INSERT INTO long VALUES (randomblob(${1_100 * PAGE})); END`,
+    );
+    const time = clock();
+    const other = another(relay);
+    const { length } = logNames(s3);
+    const { clear } = RelayCommitReader.prototype;
+    let clearedBefore = false,
+      changed = false;
+    vi.spyOn(RelayCommitReader.prototype, "clear").mockImplementation(function (
+      this: RelayCommitReader,
+    ) {
+      if (clearedBefore && !changed && logNames(s3).length > length) {
+        changed = true;
+        writeAndClear(other);
+      }
+      const cleared = clear.call(this);
+      clearedBefore ||= cleared;
+      return cleared;
+    });
+    const passing = setInterval(() => time.pass(61 * SECOND), 200);
+    await start(relay, s3);
+    clearInterval(passing);
+    expect(changed).toBe(true);
+    expect(fullCopies(await expectComplete(relay, s3))).toBe(3);
+  });
 
   it("refuses the start while that program holds the lock, before and after the comparison", async () => {
     const { relay, s3 } = await startedBefore();
@@ -365,6 +403,8 @@ describe("another program that writes while a full copy is made", () => {
 
 describe("another program that keeps writing", () => {
   /** Each change needs a full copy, and the relay stays alive for all of them. */
+  /** How often another program changed the database in the last 24 hours. */
+  const nine = () => Array.from({ length: 9 }, (_, n) => `${Date.now() - HOUR} ${n}`);
   async function changeOnce(
     started: Awaited<ReturnType<typeof start>>,
     other: DatabaseSync,
@@ -390,7 +430,7 @@ describe("another program that keeps writing", () => {
     outside(other);
     const saving = started.saved().then(() => (saved = true));
     expect(lines.at(-1)).toBe(
-      "[sync-relay] Another program changed the relay's database while it was running (2 of at most 10 times in 24 hours). The relay continues after a new full copy, which starts once the database has been left alone for 60 seconds. Stop the other program.",
+      "[sync-relay] Another program changed the relay's database or cleared its log while it was running (2 of at most 10 times in 24 hours). The relay continues after a new full copy, which starts once the database has been left alone for 60 seconds. Stop the other program.",
     );
     const { length } = logNames(s3);
     const { stamp } = marker(relay.relayPath);
@@ -434,11 +474,70 @@ describe("another program that keeps writing", () => {
     expect(notes(relay, "outside")).toHaveLength(2);
   });
 
+  it("counts it too when it only clears SQLite's log, and stops at the limit", async () => {
+    const { relay, s3 } = await startedBefore();
+    const time = clock();
+    addNotes(relay, "outside", nine());
+    const started = await start(relay, s3);
+    const other = another(relay);
+    const clearBetween = async () => {
+      claim(started);
+      await started.saved();
+      // Unlike TRUNCATE, this leaves `data_version` as it is.
+      other.exec("PRAGMA wal_checkpoint(PASSIVE)");
+      claim(started);
+      claim(started);
+      const saved = started.saved();
+      time.pass(61 * SECOND);
+      await saved;
+    };
+    await clearBetween();
+    expect(notes(relay, "outside")).toHaveLength(10);
+    expect(fullCopies(await expectComplete(relay, s3))).toBe(2);
+    await expect(clearBetween()).rejects.toThrow("The limit is 10");
+    await started.close();
+  });
+
+  it("goes on with the tenth full copy when it couldn't be read once", async () => {
+    const { relay, s3 } = await startedBefore();
+    const time = clock();
+    addNotes(relay, "outside", nine());
+    const started = await start(relay, s3);
+    const raised = vi.spyOn(RelayWriteOwner.prototype, "raise");
+    loseTheCopy(relay);
+    outside(another(relay));
+    const saving = started.saved();
+    const passing = setInterval(() => time.pass(61 * SECOND), 200);
+    await saving;
+    clearInterval(passing);
+    expect(raised).toHaveBeenCalledTimes(2);
+    expect(notes(relay, "outside")).toHaveLength(10);
+    expect(fullCopies(await expectComplete(relay, s3))).toBe(2);
+  });
+
+  it("counts another change while that copy has to be made again", async () => {
+    const { relay, s3 } = await startedBefore();
+    const time = clock();
+    addNotes(relay, "outside", nine());
+    const started = await start(relay, s3);
+    const other = another(relay);
+    loseTheCopy(relay);
+    outside(other);
+    const saving = expect(started.saved()).rejects.toThrow("The limit is 10");
+    time.pass(61 * SECOND);
+    await vi.waitFor(() => expect(notes(relay, "outside")).toHaveLength(10), 10_000);
+    await new Promise((resolve) => setTimeout(resolve, 5 * RETRY_MS));
+    other.exec("PRAGMA wal_checkpoint(PASSIVE)");
+    for (let n = 0; n < 2; n += 1) claim(started);
+    time.pass(61 * SECOND);
+    await saving;
+    await started.close();
+  });
+
   it("leaves no full copy for another reason either, once there were ten", async () => {
     const { relay, s3 } = await startedBefore();
     const time = clock();
-    const nine = Array.from({ length: 9 }, (_, n) => `${Date.now() - HOUR} ${n}`);
-    addNotes(relay, "outside", nine);
+    addNotes(relay, "outside", nine());
     const started = await start(relay, s3);
     await changeOnce(started, another(relay), time);
     expect(notes(relay, "outside")).toHaveLength(10);
@@ -449,8 +548,8 @@ describe("another program that keeps writing", () => {
 
   it("stops the relay at the eleventh time in 24 hours, also across restarts, and not for longer", async () => {
     const { relay, s3 } = await startedBefore();
-    const time = clock();
-    printed();
+    const time = clock(),
+      lines = printed();
     const other = another(relay);
     let started = await start(relay, s3);
     for (let n = 1; n <= 10; n += 1) {
@@ -471,9 +570,10 @@ describe("another program that keeps writing", () => {
     outside(other);
     const firstAt = Number(notes(relay, "outside")[0]!.split(" ")[0]);
     const again = new Date(firstAt + 24 * HOUR + 59_999).toISOString();
-    const words = `Another program changed the relay's database 10 times in 24 hours while it was running. The limit is 10, because each time needs a new full copy. All work is still in the database on this disk. Stop the other program. The relay can start again after ${again.slice(0, 16).replace("T", " ")} UTC.`;
+    const words = `Another program changed the relay's database or cleared its log 10 times in 24 hours while it was running. The limit is 10, because each time needs a new full copy. All work is still in the database on this disk. Stop the other program. The relay can start again after ${again.slice(0, 16).replace("T", " ")} UTC.`;
     await expect(started.saved()).rejects.toThrow(words);
     expect(started.storage.failure).toMatchObject({ message: words });
+    expect(lines.filter((line) => line.includes("11 of at most"))).toEqual([]);
     expect(() => claim(started)).toThrow("unavailable");
     await started.close();
     expect(marker(relay.relayPath).stamp).toBe(stamp);
