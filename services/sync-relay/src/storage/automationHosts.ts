@@ -11,6 +11,7 @@ import {
 import { badRequest, notFound, relayError } from "../errors";
 import { currentAutomationWorkspace } from "./automationWorkspaces";
 import type { StorageContext } from "./context";
+import { notRefusedSql } from "./currentFiles";
 import type { SqliteDb } from "./types";
 
 // The relay's last release or take over, at most one per workspace: the
@@ -140,8 +141,6 @@ export interface AutomationServerSchedules {
   throughMs: number | null;
   takenGeneration: number | null;
   fenceGeneration: number | null;
-  /** When the workspace's first automations file was written, though it may be gone. */
-  firstAutomationsMs: number | null;
 }
 
 export function readAutomationServerSchedules(
@@ -150,9 +149,7 @@ export function readAutomationServerSchedules(
 ): AutomationServerSchedules | null {
   const row = storage.db
     .prepare(
-      `SELECT s.*, (SELECT min(recorded_at_ms) FROM sync_relay_object_moments
-         WHERE workspace_id = s.workspace_id AND ${AUTOMATIONS_FILE}) AS first_automations_ms
-       FROM sync_relay_automation_server_schedules s WHERE workspace_id = ?`,
+      "SELECT incarnation, host_generation, host_released_ms, through_ms, taken_generation, fence_generation FROM sync_relay_automation_server_schedules WHERE workspace_id = ?",
     )
     .get(workspaceId);
   if (!row) return null;
@@ -164,7 +161,6 @@ export function readAutomationServerSchedules(
     throughMs: optional(row.through_ms),
     takenGeneration: optional(row.taken_generation),
     fenceGeneration: optional(row.fence_generation),
-    firstAutomationsMs: optional(row.first_automations_ms),
   };
 }
 
@@ -663,22 +659,38 @@ function place(storage: StorageContext, workspaceId: string, installId: string |
 
 const AUTOMATIONS_FILE = "(path='automations.yaml' OR path GLOB '*/automations.yaml')";
 
-// The workspaces that need one of the server's places: it is handing them
-// over, or it is their host and they have an incoming webhook or ever had an
-// automations file, in any version. A host record alone needs none, so more
-// than it has places for can come to need one.
+// Whether workspace `h` had an automations file, in any version, before the change ?2.
+const hadAutomations =
+  () => `(EXISTS (SELECT 1 FROM sync_relay_object_moments m INDEXED BY idx_sync_relay_object_moments_automations
+       WHERE workspace_id = h.workspace_id AND ${AUTOMATIONS_FILE} AND relay_seq < ?2 AND ${notRefusedSql("m")})
+     OR EXISTS (SELECT 1 FROM sync_relay_current_files
+       WHERE workspace_id = h.workspace_id AND ${AUTOMATIONS_FILE} AND state_relay_seq < ?2))`;
+
+// The workspaces that need one of the server's places: it is handing them over, or it is
+// their host and they have an incoming webhook or ever had an automations file.
 export function needPlaces(storage: StorageContext): string[] {
   return storage.db
     .prepare(
       `SELECT h.workspace_id FROM sync_relay_automation_hosts h
-     WHERE h.handover_from = ?1 OR (h.install_id = ?1 AND (
-       EXISTS (SELECT 1 FROM sync_relay_object_moments INDEXED BY idx_sync_relay_object_moments_automations WHERE workspace_id = h.workspace_id AND ${AUTOMATIONS_FILE})
-       OR EXISTS (SELECT 1 FROM sync_relay_current_files WHERE workspace_id = h.workspace_id AND ${AUTOMATIONS_FILE})
+     WHERE h.handover_from = ?1 OR (h.install_id = ?1 AND (${hadAutomations()}
        OR EXISTS (SELECT 1 FROM sync_relay_incoming_webhooks WHERE workspace_id = h.workspace_id)))
      ORDER BY h.workspace_id`,
     )
-    .all(AUTOMATION_SERVER_INSTALL_ID)
+    .all(AUTOMATION_SERVER_INSTALL_ID, Number.MAX_SAFE_INTEGER)
     .map((row) => String(row.workspace_id));
+}
+
+// The change `seq` wrote an automations file. When it is the first of a workspace the server
+// runs, no schedule ran there before the relay's now, and a copy that opens later goes on from it.
+export function noteFirstAutomations(storage: StorageContext, workspaceId: string, seq: number) {
+  storage.db
+    .prepare(
+      `INSERT INTO sync_relay_automation_server_schedules (workspace_id, incarnation, through_ms)
+     SELECT workspace_id, 0, ?4 FROM sync_relay_automation_hosts h
+     WHERE workspace_id = ?1 AND install_id = ?3 AND handover_from IS NULL AND NOT ${hadAutomations()}
+     ON CONFLICT(workspace_id) DO UPDATE SET through_ms = max(coalesce(through_ms, 0), excluded.through_ms)`,
+    )
+    .run(workspaceId, seq, AUTOMATION_SERVER_INSTALL_ID, Date.now());
 }
 
 // Whether a place is free for the workspace, or its copy already holds one.
@@ -935,10 +947,7 @@ export function chooseAutomationHost(
     }
     place(storage, workspaceId, null);
     const running = host === null ? null : (host.handoverFrom ?? host.installId);
-    // Without a copy kept for automations, the server runs nothing here and has nothing to hand over.
-    const copy = input.server && currentAutomationWorkspace(storage, workspaceId);
-    const runs = copy?.reasons.includes("automation");
-    if (host !== null && running === AUTOMATION_SERVER_INSTALL_ID && !runs) {
+    if (host !== null && running === AUTOMATION_SERVER_INSTALL_ID && !input.server) {
       startWithoutHandover(storage, workspaceId, host, installId, input.nowMs);
       return readState(storage, input);
     }

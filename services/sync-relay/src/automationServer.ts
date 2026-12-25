@@ -414,11 +414,7 @@ export async function startAutomationServer(options: AutomationServerOptions) {
       const kept = storage.readAutomationServerSchedules(workspaceId);
       if (kept?.hostGeneration !== host.generation) {
         const released = host.releasedThroughMs;
-        const ranThrough = Math.max(kept?.throughMs ?? 0, released ?? 0);
-        if ((kept?.firstAutomationsMs ?? 0) > ranThrough) {
-          // The workspace had no automations while any host ran it, so its first start from now.
-          scheduler.startedHere(workspaceId, null, ranThrough);
-        } else if (kept !== null && kept.throughMs !== null && kept.hostGeneration === null) {
+        if (kept !== null && kept.throughMs !== null && kept.hostGeneration === null) {
           // An earlier copy ran this workspace's schedules, and this one has
           // not started yet: it lost that copy's marks, whatever the host
           // record did since. Its schedules resume at the latest progress on
@@ -1758,12 +1754,12 @@ export async function startAutomationServer(options: AutomationServerOptions) {
       .filter((row) => row.unwantedSinceMs === null && row.reasons.includes("automation"))
       .map((row) => row.workspaceId),
   );
-  // Those that have a place come first, so a new one waits instead of taking it.
+  // Those that have a place come first, then those whose webhook the server accepted. A new one waits.
   const allWantedWorkspaces = () => {
     const wanted = [
       ...new Set([
-        ...storage.serverHostedWorkspaces(),
         ...storage.incomingWebhooks.workspacesWithWebhooks(),
+        ...storage.serverHostedWorkspaces(),
         ...(options.live?.workspaces() ?? []),
         ...(options.datasetHost?.automations.wantedWorkspaces() ?? []),
       ]),
@@ -1771,6 +1767,15 @@ export async function startAutomationServer(options: AutomationServerOptions) {
     return [...wanted.filter((id) => placed.has(id)), ...wanted.filter((id) => !placed.has(id))];
   };
   function runningWorkspaces(): string[] {
+    // With no place and no open copy the server runs nothing of a workspace, and could never hand it over.
+    const off = { server: null, nowMs: nowMs() };
+    for (const workspaceId of allWantedWorkspaces()) {
+      if (placed.has(workspaceId) || hosted.has(workspaceId)) continue;
+      const host = storage.automationHostRecord(workspaceId);
+      const ownerUserId = storage.workspaces.owner(workspaceId);
+      if (host?.handoverFrom === AUTOMATION_SERVER_INSTALL_ID && ownerUserId !== null)
+        storage.chooseAutomationHost({ ...host, ...off, workspaceId, ownerUserId });
+    }
     const all = allWantedWorkspaces();
     placed = new Set(all.slice(0, AUTOMATION_SERVER_MAX_WORKSPACES));
     const waiting = new Set(all.slice(AUTOMATION_SERVER_MAX_WORKSPACES));
@@ -1783,15 +1788,14 @@ export async function startAutomationServer(options: AutomationServerOptions) {
           if (!info) continue;
           const { ownerUserId } = info;
           const noticeId = `automation-capacity:${sha256(workspaceId)}:${nowMs()}`;
-          const post = replicaNoticePoster({
+          await replicaNoticePoster({
             replica: { workspaceId, ownerUserId, signal: storage.unavailable },
             storage,
             noticeLimiter: options.noticeLimiter,
             ownerName: async () =>
               cutText((await options.lookupUserDisplayName(ownerUserId))?.trim() || "Unnamed", 40),
             nowMs,
-          });
-          await post(
+          })(
             {
               noticeId,
               kind: "automation-failed",

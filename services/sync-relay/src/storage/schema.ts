@@ -1648,7 +1648,7 @@ export function initializeSyncRelaySchema(db: SqliteDb): void {
         ON sync_relay_current_files(workspace_id, path)
         WHERE path='automations.yaml' OR path GLOB '*/automations.yaml';
       CREATE INDEX IF NOT EXISTS idx_sync_relay_object_moments_automations
-        ON sync_relay_object_moments(workspace_id, path, recorded_at_ms)
+        ON sync_relay_object_moments(workspace_id, path)
         WHERE path='automations.yaml' OR path GLOB '*/automations.yaml';
       CREATE INDEX IF NOT EXISTS idx_sync_relay_current_files_blob
         ON sync_relay_current_files(

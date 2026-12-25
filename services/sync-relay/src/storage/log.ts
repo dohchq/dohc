@@ -7,6 +7,7 @@ import {
   settlementReplacesUnacceptedSave,
   settlementResponseIdentifier,
 } from "./hostedSettlement";
+import { noteFirstAutomations } from "./automationHosts";
 import { admitIncomingWebhookOpsInTransaction } from "./incomingWebhooks";
 import { indexWorkReferenceSnapshot } from "./workReferenceSchema";
 import { registerWorkReferencesInTransaction, updateWorkReferenceScopes } from "./workReferences";
@@ -632,6 +633,8 @@ export function appendLogBatchInTransaction(
         const listFolder = canvasListFolderOf(at);
         if (listFolder) canvasListFolderStmt.run(input.workspaceId, listFolder);
         endReplacedCollections(storage, input.workspaceId, at, Number(result.lastInsertRowid));
+        if (/(^|\/)automations\.yaml$/.test(at))
+          noteFirstAutomations(storage, input.workspaceId, Number(result.lastInsertRowid));
       }
     }
     if (did?.large)
