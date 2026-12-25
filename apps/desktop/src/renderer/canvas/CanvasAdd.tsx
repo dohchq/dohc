@@ -53,7 +53,7 @@ import { pageFileStem } from "../workbench/new-file-name";
 import { CanvasArtwork, CanvasFileIcon } from "./CanvasArtwork";
 import { createMarkdown } from "./CanvasFooter";
 import { normalizeBrowserUrl } from "./browserUrl";
-import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
+import { useWorkspaceQuery, type WorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { calendarDate } from "../collections/calendarDateChoice";
 import { useWorkspaceSession, type WorkspaceSession } from "../workspace/workspaceSession";
 import { importCanvasFiles } from "./canvasImport";
@@ -89,6 +89,37 @@ export function insideFolders(folders: ReadonlySet<string> | undefined, path: st
   for (let end = path.length; end > 0; end = path.lastIndexOf("/", end - 1))
     if (folders.has(end === path.length ? path : path.slice(0, end))) return true;
   return false;
+}
+
+// A search's last answer, while the next words are searched. It goes when a
+// search fails, the box is emptied, or the home or `scope` changes.
+function useLastAnswer<T>(
+  session: WorkspaceSession,
+  scope: string,
+  phrase: string,
+  { value, error }: Pick<WorkspaceQuery<T>, "value" | "error">,
+): T | undefined {
+  const [last, keep] = useState<{
+    session: WorkspaceSession;
+    scope: string;
+    value: T;
+    failed: boolean;
+  }>();
+  if (value !== undefined && value !== last?.value) {
+    keep({ session, scope, value, failed: false });
+  } else if (last && (!phrase || last.session !== session || last.scope !== scope)) {
+    keep(undefined);
+  } else if (last && error !== null && !last.failed) {
+    // A retry clears the error but not the answer from before it.
+    keep({ ...last, failed: true });
+  }
+  return value === undefined && error === null && !last?.failed ? last?.value : undefined;
+}
+
+const recordKey = (item: LibraryItem) => sourceKey(item.source) + item.recordId;
+function withNew(shown: LibraryItem[], more: LibraryItem[]) {
+  const keys = new Set(shown.map(recordKey));
+  return [...shown, ...more.filter((item) => !keys.has(recordKey(item)))];
 }
 
 function NewBrowser({
@@ -510,11 +541,15 @@ export function CanvasAdd({
   const channelWireIds =
     findCanvases?.flatMap(({ roomId }) => (roomId ? [roomId] : [])).sort() ?? [];
   const excludedRoots = [...(deletedFolders ?? [])].sort();
+  const recallScope = JSON.stringify([channelWireIds, excludedRoots]);
+  // Anything that changes in the home may end a conversation or record, so an
+  // answer from before it is not kept while the next words are searched.
+  const [changes, setChanges] = useState(0);
   const recall = useWorkspaceQuery(session, {
-    key: JSON.stringify([phrase, channelWireIds, excludedRoots]),
+    key: JSON.stringify([phrase, recallScope]),
     manual: true,
-    load: () =>
-      bridge().workspaceSearch({
+    load: async () => ({
+      ...(await bridge().workspaceSearch({
         workspaceId: ctx.workspaceId,
         query: phrase,
         surfaces: ["chat", "record"],
@@ -522,33 +557,25 @@ export function CanvasAdd({
         excludedRoots,
         includeNeighbors: false,
         limit: 50,
-      }),
+      })),
+      changes,
+    }),
   });
+  const keptRecall = useLastAnswer(session, recallScope, phrase, recall);
+  const lastRecall = keptRecall?.changes === changes ? keptRecall : undefined;
   const canRecall = !!onOpenConversation && phrase.length <= 512 && /[\p{L}\p{N}]/u.test(phrase);
   const content = useWorkspaceQuery(session, {
     key: phrase,
     manual: true,
     load: (signal) => findContent(ctx.workspaceId, phrase, signal),
   });
-  const [lastContent, keepContent] = useState<{
-    session: WorkspaceSession;
-    found: NonNullable<typeof content.value>;
-    failed: boolean;
-  }>();
-  if (content.value && content.value !== lastContent?.found) {
-    keepContent({ session, found: content.value, failed: false });
-  } else if (lastContent && (!phrase || lastContent.session !== session)) {
-    keepContent(undefined);
-  } else if (lastContent && content.error && !lastContent.failed) {
-    // A retry clears the error but not the matches from before it.
-    keepContent({ ...lastContent, failed: true });
-  }
+  const lastContent = useLastAnswer(session, "", phrase, content);
   const searchingText = !!phrase && phrase.length <= 1000 && !content.value && !content.error;
   // Until the new words are searched, the last matches that also hold them stay.
   const matched = useMemo(() => {
-    if (!searchingText || !lastContent || lastContent.failed) return content.value;
+    if (!searchingText || !lastContent) return content.value;
     const text = phrase.toLowerCase();
-    const { files, lines } = lastContent.found;
+    const { files, lines } = lastContent;
     return {
       files: new Map([...files].filter(([, line]) => line.toLowerCase().includes(text))),
       lines,
@@ -557,31 +584,75 @@ export function CanvasAdd({
   // Table records live outside the search index, so each table answers for its own.
   const canFindRecords =
     !!phrase && phrase.length <= MOST_RECORD_SEARCH && !tables.error && !!tables.value?.length;
-  // What the tables that have answered hold, while others still search.
-  const [soFar, setSoFar] = useState<{ phrase: string; items: LibraryItem[] }>();
+  // What the tables that have answered hold, while others still search, and
+  // what they held for the words before these.
+  const [soFar, setSoFar] = useState<{
+    session: WorkspaceSession;
+    phrase: string;
+    changes: number;
+    items: LibraryItem[];
+    before: LibraryItem[];
+  }>();
   const records = useWorkspaceQuery(session, {
     key: phrase,
     manual: true,
-    load: (signal) =>
-      findRecords(
+    load: async (signal) => {
+      const answer = await findRecords(
         ctx.workspaceId,
         phrase,
         (path) => insideFolders(deletedFolders, path),
         signal,
         (items) => {
-          if (!signal.aborted) setSoFar({ phrase, items });
+          if (signal.aborted) return;
+          setSoFar((last) => ({
+            session,
+            phrase,
+            changes,
+            items,
+            before:
+              last?.changes !== changes
+                ? []
+                : last.phrase === phrase
+                  ? last.before
+                  : withNew(last.before, last.items),
+          }));
         },
-      ),
+      );
+      if (!signal.aborted) setSoFar({ session, phrase, changes, items: answer.items, before: [] });
+      return answer;
+    },
   });
+  if (soFar && (!phrase || soFar.session !== session || records.error !== null))
+    setSoFar(undefined);
   const foundRecords = useMemo(() => {
     if (!canFindRecords) return;
     const last = records.value?.items;
-    if (!records.pending || soFar?.phrase !== phrase) return last;
+    if (!soFar || (last && !records.pending)) return last;
+    const current = soFar.phrase === phrase;
     // A new search keeps the last one's records in place and adds what has answered since.
-    const key = (item: LibraryItem) => sourceKey(item.source) + item.recordId;
-    const shown = new Set(last?.map(key));
-    return [...(last ?? []), ...soFar.items.filter((item) => !shown.has(key(item)))];
-  }, [canFindRecords, records.value, records.pending, soFar, phrase]);
+    if (last) return current ? withNew(last, soFar.items) : last;
+    if (soFar.changes !== changes) return current ? soFar.items : undefined;
+    // New words keep the records that also hold them, in tables still listed.
+    const listed = new Set(tables.value?.map((table) => sourceKey(table.source)));
+    const older = (current ? soFar.before : withNew(soFar.before, soFar.items)).filter(
+      ({ found, source }) =>
+        found &&
+        foldCase(found).includes(needle) &&
+        listed.has(sourceKey(source)) &&
+        !(source.kind === "table" && insideFolders(deletedFolders, source.path)),
+    );
+    return current ? withNew(older, soFar.items) : older;
+  }, [
+    canFindRecords,
+    records.value,
+    records.pending,
+    soFar,
+    changes,
+    phrase,
+    needle,
+    tables.value,
+    deletedFolders,
+  ]);
   useEffect(() => {
     if (!phrase || phrase.length > 1000) return;
     const searchWork = () => {
@@ -594,7 +665,9 @@ export function CanvasAdd({
     const refresh = createActivityCoalescer(searchWork);
     const stop = bridge().onWorkspaceActivity((event) => {
       if (event.workspaceId && event.workspaceId !== ctx.workspaceId) return;
-      if (activityAffectsFiles(event) || (canRecall && event.chatChanged)) refresh.schedule();
+      if (!activityAffectsFiles(event) && !(canRecall && event.chatChanged)) return;
+      setChanges((count) => count + 1);
+      refresh.schedule();
     });
     return () => {
       clearTimeout(timer);
@@ -768,11 +841,17 @@ export function CanvasAdd({
     }
     const ranked: (ConversationItem | LibraryItem)[] = [];
     const recordPaths = new Set<string>();
-    if (canRecall && recall.value) {
+    const recalled = recall.value ?? lastRecall;
+    if (canRecall && recalled) {
+      // Until the new words are searched, the last matches that also hold them stay.
+      const matching = (...texts: (string | null | undefined)[]) =>
+        !!recall.value || texts.some((text) => text && foldCase(text).includes(needle));
       const visible = new Set(fileIndex.filter((file) => !file.inDeleted).map((file) => file.path));
       const rooms = new Map(findCanvases?.map((layout) => [layout.roomId, layout.title]));
-      for (const hit of recall.value.results) {
+      for (const hit of recalled.results) {
         if (hit.kind === "record" && hit.path && visible.has(hit.path)) {
+          const held = hit.matchedFields?.map((field) => field.value) ?? [];
+          if (!matching(hit.title, hit.snippet, ...held)) continue;
           recordPaths.add(hit.path);
           const name = hit.matchedFields?.find((field) => /^(name|title)$/i.test(field.name));
           const fields = hit.matchedFields
@@ -789,6 +868,7 @@ export function CanvasAdd({
             source: { kind: "file", path: hit.path },
           });
         } else if (hit.kind === "chat" && hit.threadId) {
+          if (!matching(hit.snippet || hit.title)) continue;
           const room = hit.channelWireId && rooms.get(hit.channelWireId);
           const comment =
             hit.linkedFilePath && visible.has(hit.linkedFilePath)
@@ -855,6 +935,7 @@ export function CanvasAdd({
   }, [
     matched,
     recall.value,
+    lastRecall,
     canRecall,
     foundRecords,
     expandedSources,
@@ -882,6 +963,12 @@ export function CanvasAdd({
     ctx.folder,
     folder,
   ]);
+
+  // A row the keys had reached may go, and they go on from the box.
+  const inResults = useRef(false);
+  useLayoutEffect(() => {
+    if (inResults.current && document.activeElement === document.body) search.current?.focus();
+  }, [list]);
 
   // Names that need a second line to tell their entries apart.
   const repeated = useMemo(() => {
@@ -1179,7 +1266,7 @@ export function CanvasAdd({
                 }}
                 onKeyDown={(event) => {
                   if (event.nativeEvent.isComposing) return;
-                  // Better matches may still be on the way, so Enter skips the kept ones.
+                  // A record or conversation may still come first, so Enter skips kept text matches.
                   const first = results.current?.querySelector<HTMLButtonElement>(
                     event.key === "Enter" ? ".cv-add-entry:not([data-kept])" : ".cv-add-entry",
                   );
@@ -1246,6 +1333,8 @@ export function CanvasAdd({
               ref={results}
               className="cv-add-results"
               key={JSON.stringify([section, folder])}
+              onFocus={() => (inResults.current = true)}
+              onBlur={() => (inResults.current = false)}
               onKeyDown={(event) => {
                 if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
                 const entries = [
