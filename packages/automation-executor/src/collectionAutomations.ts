@@ -1680,6 +1680,7 @@ export class CollectionAutomations {
       if (missing && (await this.options.holdUnprovenWithoutHistory?.())) {
         await this.updateVerdicts(() => this.holdUnproven(), true);
       }
+      if (!current()) return;
       this.noteEnabledSchedules(true);
       this.state = "open";
       this.waitingFor.clear();
@@ -1715,7 +1716,11 @@ export class CollectionAutomations {
    * that failed, so it tries again once any open under way settles.
    */
   workspaceOpened(): Promise<void> {
-    return this.open().then(() => this.open());
+    const generation = this.generation;
+    return this.open().then(() => {
+      // Closed since: only the next open of the workspace starts them again.
+      if (generation === this.generation) return this.open();
+    });
   }
 
   /** The settled watcher batch: re-read the Collections whose automations or schema changed. */
@@ -2141,6 +2146,11 @@ export class CollectionAutomations {
     if (this.state !== "open") {
       // A close during an engine restart also cancels its reopen.
       this.reopenAfterRestart = false;
+      // An open still reading would otherwise finish after this close.
+      if (this.state === "closed" && this.opened !== null) {
+        this.generation += 1;
+        this.opened = null;
+      }
       this.stopRuns();
       return;
     }

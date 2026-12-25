@@ -206,6 +206,37 @@ it("says a new workspace's files are still being read, then opens once they are"
   }
 });
 
+it("stays closed when the workspace closes while automations are still being read", async () => {
+  const store = createAutomationRunStore(
+    testStoreFolder(await createTestScratch("dohc-close-while-reading-")),
+  );
+  const changed = vi.fn();
+  const { executor, evaluator } = emptyExecutor(store, { onAutomationsChanged: changed });
+  const read = store.readReachVerdicts.bind(store);
+  const reading = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  vi.spyOn(store, "readReachVerdicts").mockImplementationOnce(async () => {
+    reading.resolve();
+    await release.promise;
+    return read();
+  });
+  try {
+    const opening = executor.workspaceOpened();
+    await reading.promise;
+    await executor.close();
+    release.resolve();
+    await opening;
+    expect(executor.schedules()).toBeNull();
+    expect(changed).not.toHaveBeenCalled();
+    await executor.open();
+    expect(executor.schedules()).toEqual([]);
+  } finally {
+    release.resolve();
+    await executor.dispose();
+    await evaluator.close();
+  }
+});
+
 it("keeps private reach reasons out of a recipient's direct press and retry", async () => {
   const store = createAutomationRunStore(
     testStoreFolder(await createTestScratch("dohc-button-privacy-")),

@@ -9893,7 +9893,13 @@ const desktopEngine = createDesktopEngine({
   notifyRenderer,
   collectionAutomations: {
     current: collectionAutomationsOf,
-    mayOpen: (workspaceId) => activity.engineCaptureFor(workspaceId) !== null,
+    mayOpen: (workspaceId) =>
+      withWorkspaceAttachment(
+        { workspaceId },
+        ({ state }) =>
+          state.activityClosing === null &&
+          workspaceActivity.engineCaptureFor(state.activity) !== null,
+      ) === true,
   },
   noteWriteDeferred: (workspaceId, path) =>
     activity.engineCaptureFor(workspaceId)?.noteWriteDeferred(path),

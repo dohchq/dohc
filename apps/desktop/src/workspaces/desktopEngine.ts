@@ -463,9 +463,9 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
         // Automations can't open while a new workspace's files are first read.
         if (event.name === CAPTURE_INITIAL_SETTLED_EVENT) {
           const scope = scopeOf(event.payload);
-          const automations = dependencies.collectionAutomations;
-          if (scope && automations.mayOpen(scope.workspaceId))
-            void automations.current(scope.workspaceId)?.workspaceOpened();
+          const { current, mayOpen } = dependencies.collectionAutomations;
+          const automations = scope && current(scope.workspaceId);
+          if (automations && mayOpen(scope.workspaceId)) void automations.workspaceOpened();
         }
         if (event.name === CAPTURE_MOMENT_RECORDED_EVENT && dependencies.backgroundLiveStart) {
           const scope = scopeOf(event.payload);
