@@ -60,8 +60,8 @@ pub fn set_aside_reason(
 /// reach another file, so it only fits where the disk already stores a file
 /// under exactly that name.
 pub fn name_fits(root: &Path, path: &str) -> bool {
-    !name_is_impossible(path)
-        && !(cfg!(windows) && has_short_name(path) && !crate::folder_names::stored_at(root, path))
+    let shortened = cfg!(windows) && has_short_name(path);
+    !name_is_impossible(path) && (!shortened || crate::folder_names::stored_at(root, path))
 }
 
 /// Whether no file on this computer's disk can have `path` as its name.
