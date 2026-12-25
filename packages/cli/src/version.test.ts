@@ -66,12 +66,12 @@ it("marks binary files and conflicts, and exits 1 with a refusal's reason", asyn
         currentText: "small baglarge",
         incomingText: "large",
         baseText: "big",
-        review: { id: "r2", ownTextMomentId: "join-1" },
+        review: { id: "r2" },
       },
     ],
   } as never);
   expect((await executeCli({ argv: ["version", "conflicts"], request })).stdout).toBe(
-    "c1 · sync · logo.png · binary\n  The incoming side is at brand/logo.png\nc2 · sync · trip.md\n  Your own text from before is in History: dohc history show join-1 --before\nMore conflicts; use --after c1\n",
+    "c1 · sync · logo.png · binary\n  The incoming side is at brand/logo.png\nc2 · sync · trip.md\n  Your own text from before is in History: dohc history list 'trip.md'\nMore conflicts; use --after c1\n",
   );
   request.mockResolvedValueOnce({
     ok: false,

@@ -2155,11 +2155,7 @@ const versionConflictsPage = {
           })
           .strict()
           .optional(),
-        // `ownTextMomentId` is the change in History before which this computer
-        // had its own text, when dohc joined both changes since.
-        review: z
-          .object({ id: conflictReviewId, ownTextMomentId: z.string().min(1).optional() })
-          .optional(),
+        review: z.object({ id: conflictReviewId }).optional(),
       })
       .strict(),
   ),

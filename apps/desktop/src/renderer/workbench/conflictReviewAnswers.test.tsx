@@ -106,17 +106,17 @@ it.each(["keep-current", "keep-incoming"])(
   },
 );
 
-it("leads to your own text in History when dohc joined both changes", async () => {
-  await open(asked("first", { review: { id: "first", ownTextMomentId: "join-1" } }));
+it("leads to a note's versions in History", async () => {
+  await open(asked("first"));
   expect(screen.getByTestId("version-conflict-own-text").textContent).toContain(
     "Your own text from before is in History.",
   );
   press("open-history");
-  expect(onOpenHistory).toHaveBeenCalledWith({ momentId: "join-1", path: "notes.md" });
+  expect(onOpenHistory).toHaveBeenCalledWith("notes.md");
 });
 
-it("says nothing about History when your own text is one of the copies", async () => {
-  await open(asked("first"));
+it("says nothing about History for a file that isn't a note", async () => {
+  await open(asked("first", { path: "notes.txt" }));
   expect(screen.queryByTestId("version-conflict-own-text")).toBeNull();
 });
 

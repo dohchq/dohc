@@ -238,6 +238,8 @@ pub fn merge_markdown(base: &str, local: &str, remote: &str) -> MarkdownMergeRes
         &base_lines,
         hunks(&base_lines, &local_lines, &local_pairs),
         hunks(&base_lines, &remote_lines, &remote_pairs),
+        &touches,
+        &mut |_| None,
     ) else {
         return MarkdownMergeResult::Conflict;
     };
@@ -1856,7 +1858,7 @@ fn committed<T>(outcome: TxnOutcome<T>) -> Result<T, DomainError> {
 pub(crate) struct Hunk<'a, 'text> {
     pub(crate) base_start: usize,
     pub(crate) base_end: usize,
-    pub(crate) replacement: &'a [&'text str],
+    replacement: &'a [&'text str],
 }
 
 const MATCH_SCORE: u32 = 1 << 16;
@@ -1925,12 +1927,17 @@ pub(crate) fn touches(left: &Hunk<'_, '_>, right: &Hunk<'_, '_>) -> bool {
         || (left.base_start < right.base_end && right.base_start < left.base_end)
 }
 
-fn combine<'a>(
-    base: &[&'a str],
-    local: Vec<Hunk<'a, 'a>>,
-    remote: Vec<Hunk<'a, 'a>>,
-) -> Option<Vec<&'a str>> {
-    let mut all: Vec<(bool, Hunk<'a, 'a>)> = local
+/// `base` with both sides' changes. Where changes that `touch` differ, `clash`
+/// says what stands there, from the text before it, what was there, and what
+/// the local and the remote side have.
+pub(crate) fn combine<'text>(
+    base: &[&'text str],
+    local: Vec<Hunk<'_, 'text>>,
+    remote: Vec<Hunk<'_, 'text>>,
+    touch: &dyn Fn(&Hunk<'_, '_>, &Hunk<'_, '_>) -> bool,
+    clash: &mut impl FnMut([&[&'text str]; 4]) -> Option<Vec<&'text str>>,
+) -> Option<Vec<&'text str>> {
+    let mut all: Vec<(bool, Hunk<'_, 'text>)> = local
         .into_iter()
         .map(|hunk| (false, hunk))
         .chain(remote.into_iter().map(|hunk| (true, hunk)))
@@ -1944,7 +1951,7 @@ fn combine<'a>(
         while let Some(next) = rest.next_if(|(next_side, next)| {
             group
                 .iter()
-                .any(|(side, hunk)| side != next_side && touches(hunk, next))
+                .any(|(side, hunk)| side != next_side && touch(hunk, next))
         }) {
             group.push(next);
         }
@@ -1963,9 +1970,9 @@ fn combine<'a>(
         };
         let local_changed = group.iter().any(|(side, _)| !side);
         let remote_changed = group.iter().any(|(side, _)| *side);
-        let lines = version(!local_changed);
+        let mut lines = version(!local_changed);
         if local_changed && remote_changed && lines != version(true) {
-            return None;
+            lines = clash([&base[..start], &base[start..end], &lines, &version(true)])?;
         }
         output.extend_from_slice(&base[cursor..start]);
         output.extend(lines);

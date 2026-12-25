@@ -864,14 +864,7 @@ const ConflictRecordSchema = mutableStruct({
   incoming: ConflictFileStateSchema,
   /** Listings carry it; resolve answers do not. */
   waitingVersion: Schema.optionalKey(Schema.NullOr(ConflictWaitingVersionSchema)),
-  review: Schema.optionalKey(
-    Schema.NullOr(
-      mutableStruct({
-        id: Schema.NonEmptyString,
-        ownTextMomentId: Schema.optionalKey(Schema.NonEmptyString),
-      }),
-    ),
-  ),
+  review: Schema.optionalKey(Schema.NullOr(mutableStruct({ id: Schema.NonEmptyString }))),
 });
 
 const ReplicatedConflictResultSchema = Schema.Union([

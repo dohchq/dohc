@@ -32,15 +32,6 @@ impl Computer {
             .unwrap()
             .clone()
     }
-
-    /// The text from before the change in History that `question` names.
-    async fn own_text(&mut self, question: &Value) -> Option<String> {
-        let join = question["review"]["ownTextMomentId"].as_str()?;
-        let history = self.history().await;
-        let join = history.iter().find(|moment| moment["momentId"] == join);
-        let before = &join.expect("the join is in History")["beforeText"];
-        Some(before.as_str().unwrap().to_owned())
-    }
 }
 
 /// Two computers hold `base`, change it apart, and sync until nothing is left
@@ -116,19 +107,14 @@ async fn expect_way(
         let asked = computer.asked().await;
         assert_eq!(asked.len(), usize::from(asks), "{case}, computer {at}");
         assert!(computer.has_in_history(&own[at]).await, "{case}");
-        for question in asked {
-            let before = computer.own_text(&question).await;
-            assert_eq!(before.as_ref(), Some(&own[at]), "{case}");
-        }
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn changes_of_other_words_join_without_a_question() {
     let table = |hotel: &str, train: &str| {
-        format!("| Item | Cost |\n| --- | --- |\n| Hotel | {hotel} |\n| Train | {train} |\n")
+        format!("| Item  | Cost |\n| ----- | ---- |\n| Hotel | {hotel}  |\n| Train | {train}   |\n")
     };
-    let aligned = "| Item  | Cost |\n| ----- | ---- |\n| Hotel | 135  |\n| Train | 95   |\n";
     for (name, texts, joined) in [
         (
             "other words of a line",
@@ -197,7 +183,7 @@ async fn changes_of_other_words_join_without_a_question() {
                 &table("135", "80"),
                 &table("120", "95"),
             ],
-            vec![aligned],
+            vec![&table("135", "95")],
         ),
         (
             "other words of Chinese",
@@ -343,66 +329,6 @@ const BIG: &str = "Bring a big suitcase.\n";
 const SMALL: &str = "Bring a small bag.\n";
 const LARGE: &str = "Bring a large backpack.\n";
 
-/// The question on A leads to A's own text, whatever B saves next, until A has
-/// that text back.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_question_leads_to_your_own_text_while_only_history_has_it() {
-    let changes = [(File, SMALL), (File, LARGE)];
-    let (relay, [mut a, mut b], _) = changed_apart(BIG, changes, false).await;
-    let joined = a.file();
-    for again in ["Bring", "Please bring"] {
-        b.save_file(&joined.replace("Bring", again)).await;
-        b.sync(&relay).await;
-        a.sync(&relay).await;
-        let asked = a.asked().await;
-        assert_eq!(asked.len(), 1, "{asked:#?}");
-        assert_eq!(a.own_text(&asked[0]).await.as_deref(), Some(SMALL));
-    }
-    // An edit here keeps it, and a restore gives the text back.
-    a.save_file(&a.file().replace("Please", "Do")).await;
-    let asked = a.asked().await;
-    assert_eq!(a.own_text(&asked[0]).await.as_deref(), Some(SMALL));
-    a.restore_before(&joined).await;
-    assert_eq!(a.file(), SMALL);
-    let asked = a.asked().await;
-    assert_eq!(a.own_text(&asked[0]).await, None, "{asked:#?}");
-}
-
-/// B's page sends its words one by one, while A's page is closed or open. The
-/// question leads to the text A had before the first of them.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn your_own_text_is_from_before_the_first_word_that_came() {
-    for page_open in [false, true] {
-        let relay = FakeRelay::start(RelayState::default());
-        let mut b = Computer::new(&relay).await;
-        b.change(Page, BIG).await;
-        b.push(&relay).await;
-        let mut a = Computer::new(&relay).await;
-        a.pull().await;
-        a.change(File, SMALL).await;
-        let mut page = Value::Null;
-        if page_open {
-            let note = json!({"versionId":"main","path":"notes/trip.md","contentKind":"richdoc"});
-            page = a.call("ydoc.open", note).await["sessionId"].take();
-        }
-        for text in ["Bring a large suitcase.\n", LARGE] {
-            b.change(Page, text).await;
-            b.push(&relay).await;
-            a.pull().await;
-        }
-        b.save_file("Bring a large blue backpack.\n").await;
-        b.push(&relay).await;
-        a.pull().await;
-        if page_open {
-            a.call("ydoc.close", json!({"sessionId":page})).await;
-            a.pull().await;
-        }
-        let asked = a.asked().await;
-        assert_eq!(asked.len(), 1, "{asked:#?}");
-        assert_eq!(a.own_text(&asked[0]).await.as_deref(), Some(SMALL));
-    }
-}
-
 /// B saves again before it heard of A. The open question shows B's new text,
 /// though its last change alone would be quiet.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -424,28 +350,7 @@ async fn an_open_question_shows_the_next_save() {
             asked[0]["incoming"]["snapshot"]["text"], saved,
             "{asked:#?}"
         );
-        assert_eq!(a.own_text(&asked[0]).await.as_deref(), Some(SMALL));
     }
-}
-
-/// Two files that want one name: no join asked, though one had come in before.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_question_about_two_files_names_no_text_in_history() {
-    let relay = FakeRelay::start(RelayState::default());
-    let mut b = Computer::new(&relay).await;
-    b.change(Page, BIG).await;
-    b.push(&relay).await;
-    let (mut a, mut c) = (Computer::new(&relay).await, Computer::new(&relay).await);
-    a.pull().await;
-    b.change(File, LARGE).await;
-    b.push(&relay).await;
-    a.pull().await;
-    c.change(Page, "Another note.\n").await;
-    c.push(&relay).await;
-    a.pull().await;
-    let asked = a.asked().await;
-    assert_eq!(asked.len(), 1, "{asked:#?}");
-    assert_eq!(a.own_text(&asked[0]).await, None, "{asked:#?}");
 }
 
 /// Words typed here that no save holds yet are part of what the question shows,
@@ -527,5 +432,60 @@ async fn a_text_file_with_a_live_document_still_asks() {
         b.push(&relay).await;
         a.pull().await;
         assert_eq!(a.asked().await.len(), 1, "{:?}", a.file());
+    }
+}
+
+/// B edits the note twice before its next save, and A had changed what the
+/// first edit changed. A is asked, though the second edit alone is quiet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_edit_of_a_save_counts() {
+    for [base, mine, first, second] in [
+        ["# Rome", "## Rome", "### Rome", "### Rome"],
+        [
+            "See [Map](https://a.example) now.",
+            "See [Map](https://b.example) now.",
+            "See [Map](https://c.example) now.",
+            "See [Map](https://c.example) now.",
+        ],
+        ["- [ ] Pack", "- [x] Pack", "- [x] Pack", "- [ ] Pack"],
+        ["Bring a bag.", "Bring a big bag.", "Rest.", "Rest."],
+    ] {
+        // Which side's setting stays is chance. B's is the one that hides A's.
+        loop {
+            let note = |line: &str, end: &str| format!("Trip.\n\n{line}\n\n{end}\n");
+            let relay = FakeRelay::start(RelayState::default());
+            let mut b = Computer::new(&relay).await;
+            b.change(Page, &note(base, "May.")).await;
+            b.push(&relay).await;
+            let mut a = Computer::new(&relay).await;
+            a.pull().await;
+            let own = note(mine, "May.").replace("Trip.", "Our trip.");
+            a.change(File, &own).await;
+            b.change(File, &note(first, "May.")).await;
+            b.change(File, &note(second, "June.")).await;
+            b.push(&relay).await;
+            // The first save becomes part of the second.
+            {
+                let ops = &mut relay.state.lock().unwrap().workspace_ops;
+                let at = ops.len() - 3;
+                let save = ops.remove(at);
+                assert_eq!(save["opKind"], "moment.append");
+                for op in &mut ops[at..] {
+                    for seq in ["originSeq", "relaySeq"] {
+                        op[seq] = json!(op[seq].as_i64().unwrap() - 1);
+                    }
+                }
+                for (field, value) in save["payload"].as_object().unwrap() {
+                    if field.to_lowercase().contains("before") {
+                        ops[at + 1]["payload"][field] = value.clone();
+                    }
+                }
+            }
+            a.pull().await;
+            if a.file().contains(second) {
+                assert_eq!(a.asked().await.len(), 1, "{:?}", a.file());
+                break;
+            }
+        }
     }
 }

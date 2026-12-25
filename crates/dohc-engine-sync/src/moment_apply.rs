@@ -1632,14 +1632,13 @@ fn apply_moment_append(
         && payload.operation == "write"
         && conflicting_occupant.is_none()
         && let (Some(here), Some(text)) = (current_snapshot, after_text.as_deref())
-        && here.path == payload.payload_after_path
-        && joined_without_a_clash(tx, envelope, payload, &remote_before, here, text)?
+        && let MomentBefore::Present(shared) = &remote_before
+        && [&shared.path, &here.path]
+            .iter()
+            .all(|path| **path == payload.payload_after_path)
+        && joined_without_a_clash(tx, envelope, payload, shared, here, text)?
     {
-        return Ok(MomentApplyResult {
-            conflicts_opened: 0,
-            materialization_changes: Vec::new(),
-            record_facts: None,
-        });
+        return Ok(MomentApplyResult::default());
     }
     let current = current_snapshot.map_or_else(
         || {
@@ -1737,48 +1736,71 @@ fn apply_moment_append(
 
 /// Whether the note here is exactly both computers' changes to the text they
 /// shared, each to other words. The save that arrived then says nothing that
-/// isn't here, so there is nothing to ask. Only a note is joined word by word.
+/// isn't here, so there is nothing to ask. Only a note is joined word by word,
+/// and an open question about it shows this save.
 fn joined_without_a_clash(
     tx: &Transaction<'_>,
     envelope: &ReplicationEnvelope,
     payload: &MomentAppendPayload,
-    shared: &MomentBefore,
+    shared: &Snapshot,
     here: &Snapshot,
     text: &str,
 ) -> Result<bool, SyncError> {
-    let (workspace, version) = (&envelope.workspace_id, &payload.version_id);
-    let key = DocKey::new(workspace, version, &payload.object_id)
-        .map_err(|_| SyncError::CoordinateDiverged)?;
-    let is_note = dohc_engine_collab::read_marker_in(tx, &key)
-        .map_err(SyncError::corrupt)?
-        .is_some_and(|marker| marker.content_kind == dohc_engine_collab::ContentKind::Richdoc);
-    let (origin, seq) = (&envelope.origin_id, envelope.origin_seq);
-    let join = join_of_save(tx, &key, &here.path, origin, seq)?;
-    // An open question about the note shows this save.
-    let open =
-        crate::ydoc_apply::open_sync_conflict_for_object(tx, workspace, version, &key.object_id)?;
-    let MomentBefore::Present(shared) = shared else {
-        return Ok(false);
-    };
-    if !is_note
-        || open.is_some()
+    let (workspace, version, object) = (
+        &envelope.workspace_id,
+        &payload.version_id,
+        &payload.object_id,
+    );
+    let key = DocKey::new(workspace, version, object).map_err(|_| SyncError::CoordinateDiverged)?;
+    let marker = dohc_engine_collab::read_marker_in(tx, &key).map_err(SyncError::corrupt)?;
+    if marker.is_none_or(|marker| marker.content_kind != dohc_engine_collab::ContentKind::Richdoc)
         || shared.kind != ContentKind::Text
-        || join.as_ref() != Some(&here.latest_moment_id)
+        || crate::ydoc_apply::open_sync_conflict_for_object(tx, workspace, version, object)?
+            .is_some()
     {
         return Ok(false);
     }
-    let own: Option<String> = tx
-        .query_row(
-            "SELECT before_blob_sha256 FROM moments WHERE workspace_id=?1 AND moment_id=?2",
-            params![workspace, here.latest_moment_id],
-            |row| row.get(0),
+    // The save's edits came in since the save before it on that computer. This
+    // computer's own text is from before the first of them.
+    let mut log = tx
+        .prepare(
+            "SELECT origin_seq FROM replication_log INDEXED BY replication_ydoc_origin_document \
+             WHERE workspace_id=?1 AND origin_id=?2 AND origin_seq<?3 AND op_kind='ydoc.update' \
+               AND json_extract(payload_json,'$.versionId')=?4 AND json_extract(payload_json,'$.objectId')=?5 \
+               AND origin_seq>(SELECT IFNULL(MAX(origin_seq),-1) FROM replication_log \
+                 INDEXED BY replication_log_moment_object \
+                 WHERE workspace_id=?1 AND origin_id=?2 AND origin_seq<?3 AND op_kind='moment.append' \
+                   AND json_extract(payload_json,'$.versionId')=?4 AND json_extract(payload_json,'$.objectId')=?5) \
+             ORDER BY origin_seq DESC",
         )
-        .optional()
-        .map_err(SyncError::corrupt)?
-        .flatten();
-    let Some(own) = own else {
-        return Ok(false);
-    };
+        .map_err(SyncError::corrupt)?;
+    let (origin, seq) = (&envelope.origin_id, envelope.origin_seq);
+    let edits = log
+        .query_map(params![workspace, origin, seq, version, object], |row| {
+            row.get(0)
+        })
+        .map_err(SyncError::corrupt)?;
+    let (mut own, mut latest) = (None::<String>, Some(here.latest_moment_id.clone()));
+    for edit in edits {
+        let seq = edit.map_err(SyncError::corrupt)?;
+        let join = crate::ydoc_apply::ydoc_apply_moment_id(&key, &here.path, origin, seq);
+        let before = tx
+            .query_row(
+                "SELECT before_blob_sha256,before_latest_moment_id FROM moments \
+                 WHERE workspace_id=?1 AND moment_id=?2",
+                params![workspace, join],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(SyncError::corrupt)?;
+        // An edit that changed no text here isn't in History.
+        let Some(before) = before else { continue };
+        if latest != Some(join) {
+            return Ok(false);
+        }
+        (own, latest) = before;
+    }
+    let Some(own) = own else { return Ok(false) };
     let own = require_blob_text(tx, &own)?;
     Ok(dohc_engine_domain::holds_both_changes(
         &shared.text,
@@ -1786,37 +1808,6 @@ fn joined_without_a_clash(
         text,
         &here.text,
     ))
-}
-
-/// The change in History that joined the edits of a save here. They come between
-/// the save before it on that computer and the save itself.
-pub(crate) fn join_of_save(
-    conn: &rusqlite::Connection,
-    key: &DocKey,
-    path: &str,
-    origin_id: &str,
-    origin_seq: i64,
-) -> Result<Option<String>, SyncError> {
-    let last: Option<(i64, String)> = conn
-        .query_row(
-            "SELECT origin_seq,op_kind FROM replication_log WHERE workspace_id=?1 AND origin_id=?4 \
-               AND origin_seq<?5 AND op_kind IN ('ydoc.update','moment.append') \
-               AND json_extract(payload_json,'$.versionId')=?2 \
-               AND json_extract(payload_json,'$.objectId')=?3 ORDER BY origin_seq DESC LIMIT 1",
-            params![
-                key.workspace_id,
-                key.version_id,
-                key.object_id,
-                origin_id,
-                origin_seq
-            ],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()
-        .map_err(SyncError::corrupt)?;
-    Ok(last
-        .filter(|(_, kind)| kind == "ydoc.update")
-        .map(|(seq, _)| crate::ydoc_apply::ydoc_apply_moment_id(key, path, origin_id, seq)))
 }
 
 /// Show `current` in a question about this file's two names. A question about

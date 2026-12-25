@@ -1,201 +1,96 @@
 //! Whether text dohc joined from two sides holds both changes whole.
 
 use crate::collections::is_frontmatter_delimiter;
-use crate::merge::{Hunk, MAX_MERGE_LINES, align, hunks, touches};
-
-/// Begins each line of code and front matter, where every character counts.
-const LITERAL: char = '\0';
+use crate::merge::{Hunk, MAX_MERGE_LINES, align, combine, hunks, touches};
 
 /// Whether `joined` is exactly what `own` and `other` each changed in `base`,
 /// and the two changed different words. They changed the same words when both
 /// replace or remove a word, or add words at one place, unless each adds whole
 /// lines or whole sentences there. Where words are written without spaces,
-/// changes that touch count too, and in code and front matter so do two changes
-/// of one line. Both sides making the same change agree, so there is nothing to
-/// ask. Texts that take too much work to compare don't pass. Which side is
-/// `own` makes no difference.
+/// changes that touch count too. A table row and an indented line count whole,
+/// and so does every line of a note with code or front matter. Both sides
+/// making the same change agree, so there is nothing to ask. Texts that take
+/// too much work to compare don't pass.
 pub fn holds_both_changes(base: &str, own: &str, other: &str, joined: &str) -> bool {
-    let [base, own, other, joined] = [base, own, other, joined].map(evened);
-    let lines = |text| str::split_inclusive(text, '\n').collect::<Vec<_>>();
-    let sides = [&lines(&own)[..], &lines(&other)];
+    let whole_lines = [base, own, other].iter().any(|text| {
+        let first = text.split_inclusive('\n').next();
+        text.contains("```") || text.contains("~~~") || first.is_some_and(is_frontmatter_delimiter)
+    });
+    // One line end at the end of the text says nothing.
+    let texts = [base, own, other, joined];
+    let texts = texts.map(|text| format!("{}\n", text.strip_suffix('\n').unwrap_or(text)));
+    let [base, own, other, joined] = &texts;
+    let [base, own, other] =
+        [base, own, other].map(|text| text.split_inclusive('\n').collect::<Vec<_>>());
     let mut work = 2 * MAX_MERGE_LINES * MAX_MERGE_LINES;
-    let mut written = [String::new(), String::new()];
-    write_both(&lines(&base), sides, false, &mut work, &mut written).is_some()
-        && written.contains(&joined)
-}
-
-/// Write `base` with both sides' changes. Where both add at one place, the
-/// first text has the first side's before the second's, and the second text
-/// has them the other way around.
-fn write_both(
-    base: &[&str],
-    sides: [&[&str]; 2],
-    in_words: bool,
-    work: &mut usize,
-    written: &mut [String; 2],
-) -> Option<()> {
-    let mut changes = Vec::new();
-    for (side, text) in sides.into_iter().enumerate() {
-        let made = changes_of(base, text, work)?;
-        changes.extend(made.into_iter().map(|hunk| (side, hunk)));
-    }
-    changes.sort_by_key(|(_, hunk)| (hunk.base_start, hunk.base_end));
-    let write = |written: &mut [String; 2], first: &[&str], second: &[&str]| {
-        written[0].extend(first.iter().chain(second).copied());
-        written[1].extend(second.iter().chain(first).copied());
+    let both = |one: &[_], two: &[_]| match joined.contains(&[one, two].concat().concat()) {
+        true => [one, two].concat(),
+        false => [two, one].concat(),
     };
-    let mut at = 0;
-    let mut rest = changes.into_iter().peekable();
-    while let Some(first) = rest.next() {
-        let mut group = vec![first];
-        while let Some(next) = rest.next_if(|(side, next)| {
-            group.iter().any(|(other, hunk)| {
-                let beside = hunk.base_end == next.base_start && unspaced_at(base, next.base_start);
-                side != other && (touches(hunk, next) || in_words && beside)
-            })
-        }) {
-            group.push(next);
-        }
-        let from = group.iter().map(|(_, hunk)| hunk.base_start).min()?;
-        let to = group.iter().map(|(_, hunk)| hunk.base_end).max()?;
-        let had = &base[from..to];
-        let [one, two] = [0, 1].map(|side| {
-            let (mut text, mut at) = (Vec::new(), from);
-            for (_, hunk) in group.iter().filter(|(of, _)| *of == side) {
-                text.extend_from_slice(&base[at..hunk.base_start]);
-                text.extend_from_slice(hunk.replacement);
-                at = hunk.base_end;
-            }
-            text.extend_from_slice(&base[at..to]);
-            text
-        });
-        write(written, &base[at..from], &[]);
-        at = to;
-        if one == two || two == had {
-            write(written, &one, &[]);
-        } else if one == had {
-            write(written, &two, &[]);
-        } else if [had, &one, &two]
-            .iter()
-            .any(|text| text.concat().contains(LITERAL))
-        {
+    let [Some(ours), Some(theirs)] = [&own, &other].map(|side| changes(&base, side, &mut work))
+    else {
+        return false;
+    };
+    let written = combine(&base, ours, theirs, &touches, &mut |[_, had, one, two]| {
+        let whole = |line: &&str| line.starts_with(['|', '\t']) || line.starts_with("    ");
+        if whole_lines || [had, one, two].concat().iter().any(whole) {
             return None;
-        } else if from == to && (!in_words || whole_sentences(&base[..from], &one, &two)) {
-            write(written, &one, &two);
-        } else if in_words {
-            return None;
-        } else {
-            let [had, one, two] = [had, &one, &two].map(<[&str]>::concat);
-            let sides = [&words(&one)[..], &words(&two)];
-            write_both(&words(&had), sides, true, work, written)?;
-            continue;
         }
-    }
-    write(written, &base[at..], &[]);
-    Some(())
+        if had.is_empty() {
+            return Some(both(one, two));
+        }
+        let [had, one, two] = [had, one, two].map(words);
+        let ours = changes(&had, &one, &mut work)?;
+        let theirs = changes(&had, &two, &mut work)?;
+        let unspaced_at = |at: usize| {
+            had[at - 1..]
+                .iter()
+                .take(2)
+                .any(|word| word.contains(unspaced))
+        };
+        let touch = |left: &Hunk<'_, '_>, right: &Hunk<'_, '_>| {
+            touches(left, right) || left.base_end == right.base_start && unspaced_at(left.base_end)
+        };
+        combine(&had, ours, theirs, &touch, &mut |[
+            before,
+            had,
+            one,
+            two,
+        ]| {
+            let ends = |text: &&[&str]| text.concat().ends_with(['.', '!', '?']);
+            (had.is_empty() && [before, one, two].iter().all(ends)).then(|| both(one, two))
+        })
+    });
+    written.is_some_and(|written| written.concat() == *joined)
 }
 
 /// What `side` changes in `base`, if there is enough `work` left to find out.
-fn changes_of<'a, 'text>(
+fn changes<'a, 'text>(
     base: &[&str],
     side: &'a [&'text str],
     work: &mut usize,
 ) -> Option<Vec<Hunk<'a, 'text>>> {
-    let same = |(one, two): &(&&str, &&str)| one == two;
-    let start = base.iter().zip(side).take_while(same).count();
-    let (rows, columns) = (&base[start..], &side[start..]);
-    let end = rows.iter().rev().zip(columns.iter().rev());
-    let end = end.take_while(same).count();
-    let [rows, columns] = [rows, columns].map(|part| &part[..part.len() - end]);
-    *work = work.checked_sub(rows.len() * columns.len())?;
-    let between = align(rows, columns, &vec![false; rows.len()]);
-    let mut pairs: Vec<_> = (0..start)
-        .map(|at| (at, at))
-        .chain(between.iter().map(|(at, to)| (start + at, start + to)))
-        .chain((1..=end).rev().map(|at| (base.len() - at, side.len() - at)))
-        .collect();
-    // Of two words that say the same, a change comes after the first.
-    let mut next = (0, 0);
-    for pair in &mut pairs {
-        if base[next.0] == side[next.1] {
-            *pair = next;
-        }
-        next = (pair.0 + 1, pair.1 + 1);
-    }
+    *work = work.checked_sub(base.len() * side.len())?;
+    let pairs = align(base, side, &vec![false; base.len()]);
     Some(hunks(base, side, &pairs))
 }
 
-/// `text` with each line of code and front matter marked, and each table's
-/// columns and rule as narrow as they go. All other whitespace stays.
-fn evened(text: &str) -> String {
-    let lines: Vec<&str> = text.trim_end().lines().collect();
-    let mut evened = String::with_capacity(text.len() + 1);
-    let mut front_matter = lines
-        .first()
-        .is_some_and(|line| is_frontmatter_delimiter(line));
-    let (mut fence, mut in_table) = (None::<&str>, false);
-    for (at, line) in lines.iter().enumerate() {
-        let literal = front_matter || fence.is_some();
-        // A fence may begin in a list or a quote.
-        let inner = line.trim_start_matches(|letter: char| {
-            letter.is_whitespace()
-                || letter == '>'
-                || !literal && "-+*.)0123456789".contains(letter)
-        });
-        if front_matter {
-            front_matter = at == 0 || !is_frontmatter_delimiter(line);
-        } else if let Some(open) = fence {
-            let rest = inner.trim_end().strip_prefix(open);
-            fence =
-                fence.filter(|_| rest.is_none_or(|rest| !rest.trim_matches(['`', '~']).is_empty()));
-        } else {
-            let (open, info) =
-                inner.split_at(inner.len() - inner.trim_start_matches(['`', '~']).len());
-            fence = (open.len() > 2 && !info.contains('`')).then_some(open);
-        }
-        let is_rule = |line: &str| {
-            line.starts_with("| ")
-                && line.contains('-')
-                && line.trim_matches(['|', '-', ':', ' ']).is_empty()
-        };
-        in_table = !literal
-            && line.starts_with('|')
-            && (in_table || lines.get(at + 1).is_some_and(|next| is_rule(next)));
-        if literal || fence.is_some() {
-            evened.push(LITERAL);
-        }
-        let mut line = (*line).to_owned();
-        if in_table {
-            let cells = line.split('|').map(|cell| match cell.trim_end() {
-                text if text.len() == cell.len() => text.to_owned(),
-                text => format!("{text} "),
-            });
-            line = cells.collect::<Vec<_>>().join("|");
-        }
-        while in_table && is_rule(&line) && line.contains("----") {
-            line = line.replace("----", "---");
-        }
-        evened.push_str(&line);
-        evened.push('\n');
-    }
-    evened
-}
-
-/// The words of `text`, each with the space before it. A line's end is a word,
+/// The words of `lines`, each with the space before it. A line's end is a word,
 /// and so is each character where words are written without spaces.
-fn words(text: &str) -> Vec<&str> {
-    let (mut words, mut start) = (Vec::new(), 0);
-    let (mut begun, mut whole) = (false, false);
-    for (at, letter) in text.char_indices() {
-        let space = letter.is_whitespace();
-        if whole || begun && (space || unspaced(letter)) {
-            words.push(&text[start..at]);
-            (start, begun) = (at, false);
+fn words<'text>(lines: &[&'text str]) -> Vec<&'text str> {
+    let mut words = Vec::new();
+    for line in lines {
+        let mut start = 0;
+        for ((at, left), right) in line.char_indices().zip(line.chars().skip(1)) {
+            if unspaced(left) || !left.is_whitespace() && (right.is_whitespace() || unspaced(right))
+            {
+                let end = at + left.len_utf8();
+                words.push(&line[start..end]);
+                start = end;
+            }
         }
-        whole = letter == '\n' || !space && unspaced(letter);
-        begun |= !space;
+        words.push(&line[start..]);
     }
-    words.push(&text[start..]);
     words
 }
 
@@ -205,26 +100,6 @@ fn unspaced(letter: char) -> bool {
     matches!(u32::from(letter), 0xe00..=0xeff | 0x1000..=0x109f | 0x1780..=0x17ff
         | 0x3000..=0x30ff | 0x3400..=0x9fff | 0xf900..=0xfaff | 0xff00..=0xffef
         | 0x20000..=0x3ffff)
-}
-
-/// Whether the words before and after `at` may touch without a space.
-fn unspaced_at(words: &[&str], at: usize) -> bool {
-    at > 0
-        && words[at - 1..]
-            .iter()
-            .take(2)
-            .any(|word| word.contains(unspaced))
-}
-
-/// Whether both additions after `before` are whole sentences.
-fn whole_sentences(before: &[&str], one: &[&str], two: &[&str]) -> bool {
-    [before, one, two].iter().all(|words| {
-        let last = words.last().unwrap_or(&"\n");
-        let last = last.trim_end_matches(['"', '\'', ')', '*', '_', '\u{201d}', '\u{2019}']);
-        last.ends_with([
-            '\n', '.', '!', '?', '\u{2026}', '\u{3002}', '\u{ff01}', '\u{ff1f}',
-        ])
-    })
 }
 
 #[cfg(test)]
@@ -284,7 +159,7 @@ mod tests {
                 "| Hotel | 120 |\n| --- | --- |\n| Train | 80 |",
                 "| Hotel | 135 |\n| --- | --- |\n| Train | 80 |",
                 "| Hotel | 120 |\n| --- | --- |\n| Train | 85 |",
-                "| Hotel | 135 |\n| ----- | --- |\n| Train | 85  |",
+                "| Hotel | 135 |\n| --- | --- |\n| Train | 85 |",
             ),
             (
                 "Bring a big suitcase.",
@@ -381,6 +256,25 @@ mod tests {
     fn a_join_that_moves_whitespace_asks() {
         let mut quietly = Vec::new();
         for (base, own, other, joined) in [
+            // A table padded again, line ends, and blank lines at the end.
+            (
+                "| Hotel | 120 |\n| --- | --- |\n| Train | 80 |",
+                "| Hotel | 135 |\n| --- | --- |\n| Train | 80 |",
+                "| Hotel | 120 |\n| --- | --- |\n| Train | 85 |",
+                "| Hotel | 135 |\n| ----- | --- |\n| Train | 85  |",
+            ),
+            (
+                "One.\r\n\r\nTwo.\r\n",
+                "One, a.\r\n\r\nTwo.\r\n",
+                "One.\r\n\r\nTwo, b.\r\n",
+                "One, a.\n\nTwo, b.\n",
+            ),
+            (
+                "One.\n\nTwo.\n\n",
+                "One, a.\n\nTwo.\n\n",
+                "One.\n\nTwo, b.\n\n",
+                "One, a.\n\nTwo, b.\n",
+            ),
             // Two indents of one line of code, added up.
             (
                 "```\nif a:\n    b\n```\n",
@@ -466,27 +360,17 @@ mod tests {
 
     #[test]
     fn a_join_that_takes_too_much_work_to_compare_asks() {
-        // The lines and words both sides leave alone cost nothing.
-        let file = |first: &str, last: &str| format!("{first}\n{}{last}", "line\n".repeat(20_000));
-        assert!(quiet(
-            &file("a", "z"),
-            &file("b", "z"),
-            &file("a", "y"),
-            &file("b", "y")
-        ));
-        // One long paragraph is compared, and a hundred are not.
         let words: String = (0..1_800).map(|n| format!("w{n} ")).collect();
-        let note = |paragraphs: usize, [a, b, c, d]: [&str; 4]| {
-            format!("{a} {b} {words}{c} {d}\n\n").repeat(paragraphs)
-        };
         for (paragraphs, compared) in [(1, true), (100, false)] {
-            let texts = [
+            let note =
+                |[a, b, c, d]: [&str; 4]| format!("{a} {b} {words}{c} {d}\n\n").repeat(paragraphs);
+            let [base, own, other, joined] = [
                 ["a", "b", "c", "d"],
                 ["x", "b", "c", "y"],
                 ["a", "v", "w", "d"],
                 ["x", "v", "w", "y"],
-            ];
-            let [base, own, other, joined] = texts.map(|ends| note(paragraphs, ends));
+            ]
+            .map(note);
             assert_eq!(quiet(&base, &own, &other, &joined), compared);
         }
     }

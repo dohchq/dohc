@@ -344,11 +344,8 @@ export interface VersionedTextConflictRecord {
   resolution?: VersionedTextConflictResolution;
   /** Read from conflict listings; `null` elsewhere. */
   waitingVersion: VersionedTextConflictWaitingVersion | null;
-  /**
-   * Names what a question from sync shows. An answer that carries the id is refused once that changed.
-   * `ownTextMomentId` is the change in History that joined the other computer's text into this one's.
-   */
-  review: { id: string; ownTextMomentId?: string } | null;
+  /** Names what a question from sync shows. An answer that carries the id is refused once that changed. */
+  review: { id: string } | null;
 }
 
 type VersionedTextMergeResult =

@@ -5231,7 +5231,7 @@
       "owner"
     ],
     "name": "dohc_list_version_conflicts",
-    "description": "Read one page of open conflicts from merges and from sync, with each side's text. origin sync means two computers changed the file, or in a note the same words in different ways; waiting says another computer's newer version waits until that conflict is resolved. When only History has this computer's own text, review.ownTextMomentId is the change that replaced it: read its text before with dohc_read_change. Files History does not track are left out. Continue with afterConflictId set to nextAfterConflictId until it is null. Owner workspace only.",
+    "description": "Read one page of open conflicts from merges and from sync, with each side's text. origin sync means two computers changed the file; waiting says another computer's newer version waits until that conflict is resolved. When two computers changed one note, dohc asks only about words both changed in different ways, and this computer's own text from before is in the note's history: call dohc_list_changes with its path. Files History does not track are left out. Continue with afterConflictId set to nextAfterConflictId until it is null. Owner workspace only.",
     "inputSchema": {
       "type": "object",
       "properties": {

@@ -4,8 +4,6 @@ import {
   useEffect,
   useLayoutEffect,
   useRef,
-  useState,
-  useSyncExternalStore,
   type HTMLAttributes,
   type PointerEvent,
   type ReactNode,
@@ -14,15 +12,7 @@ import {
 import { createPortal } from "react-dom";
 import { useFocusReturn } from "./ui/focusReturn";
 import { focusedElementIn } from "./ui/focusedElement";
-import {
-  isCoveredOverlay,
-  isTopOverlay,
-  nextOverlayLayer,
-  onOverlayChange,
-  pressTopBackdrop,
-  pushOverlay,
-  removeOverlay,
-} from "./overlayStack";
+import { isTopOverlay, pressTopBackdrop, pushOverlay, removeOverlay } from "./overlayStack";
 import { switchModalRegion, trapModalTabKey } from "./modalFocus";
 import { matchesShortcut } from "../shortcuts/shortcutRegistry";
 import { isComposingKey } from "./ui/keys";
@@ -67,8 +57,6 @@ export function OverlayFrame(props: {
   onBackdropClick?: () => void;
   /** False while another dialog above this one dims the window. */
   scrim?: boolean;
-  /** Which open dialog this is, counted from the first. */
-  layer?: number;
   children: ReactNode;
 }) {
   // A click closes only when its press began on the backdrop and closed no
@@ -79,12 +67,6 @@ export function OverlayFrame(props: {
     <div
       data-dohc-modal="true"
       className={`${MODAL_CLASS} fixed inset-0 ${props.appearance === "warning" ? "z-50" : "z-30"} flex flex-col items-center overflow-auto ${props.scrim === false ? "" : "bg-scrim transition-opacity duration-[120ms] ease-out starting:opacity-0"} px-4 pb-[calc(var(--dohc-toast-room,0px)+1rem)] scroll-pb-[var(--dohc-toast-room,0px)]`}
-      // Below menus, which start at 40.
-      style={
-        props.layer && props.appearance !== "warning"
-          ? { zIndex: 30 + Math.min(props.layer, 9) }
-          : undefined
-      }
       {...(props.onBackdropClick
         ? {
             onPointerDown: (event: PointerEvent<HTMLDivElement>) => {
@@ -133,8 +115,7 @@ export function Overlay(props: {
   appearance?: "standard" | "warning";
   panelRef?: RefObject<HTMLDivElement | null>;
   panelProps?: PanelProps;
-  /** "on-top" dims the window only while no other dialog is above this one. */
-  scrim?: boolean | "on-top";
+  scrim?: boolean;
 }) {
   const defaultPanelRef = useRef<HTMLDivElement>(null);
   const panelRef = props.panelRef ?? defaultPanelRef;
@@ -145,17 +126,11 @@ export function Overlay(props: {
   const onCloseRef = useRef(props.onClose);
   onCloseRef.current = props.onClose;
   const idRef = useRef(Symbol("overlay"));
-  const [layer] = useState(nextOverlayLayer);
-  const covered = useSyncExternalStore(
-    onOverlayChange,
-    () => props.scrim === "on-top" && isCoveredOverlay(idRef.current),
-  );
 
   useEffect(() => {
     const id = idRef.current;
     pushOverlay(
       id,
-      layer,
       () => {
         const held = panelRef.current?.querySelector<HTMLElement>(HELD_FIELD);
         if (held) held.focus();
@@ -217,8 +192,7 @@ export function Overlay(props: {
       appearance={props.appearance}
       panelRef={panelRef}
       panelProps={props.panelProps}
-      scrim={props.scrim !== false && !covered}
-      layer={layer}
+      scrim={props.scrim}
       onBackdropClick={pressTopBackdrop}
     >
       {props.children}

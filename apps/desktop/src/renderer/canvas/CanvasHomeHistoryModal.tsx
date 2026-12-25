@@ -24,6 +24,8 @@ export function CanvasHomeHistoryModal(props: {
   workspaceId: string;
   onShowCanvas?: () => void;
   initialMoment?: SelectedHistoryMoment | null;
+  /** Lists only this file's changes. */
+  filePath?: string | null;
   paused?: boolean;
   beginLineageOperation: () => Promise<() => void>;
   onRestored: (momentId?: string) => void;
@@ -43,7 +45,7 @@ export function CanvasHomeHistoryModal(props: {
   onSettled: (identity: string) => void;
   onClose: () => void;
 }) {
-  const { workspaceId, initialMoment } = props;
+  const { workspaceId, initialMoment, filePath = null } = props;
   const [selected, setSelected] = useState<SelectedHistoryMoment | null>(initialMoment ?? null);
   const issueRef = useRef(0);
   const activeUndoRef = useRef<ActiveUndoHandler | null>(null);
@@ -56,7 +58,7 @@ export function CanvasHomeHistoryModal(props: {
   callbacksRef.current = props;
 
   const onHistoryAnswer = useCallback(() => setHistoryAnswer({}), []);
-  const history = useHistoryPage(issueRef, workspaceId, onHistoryAnswer, false, null);
+  const history = useHistoryPage(issueRef, workspaceId, onHistoryAnswer, false, filePath);
   const historyRefresh = history.refresh;
 
   const refresh = useCallback(() => {
@@ -256,6 +258,7 @@ export function CanvasHomeHistoryModal(props: {
         ) : history.page ? (
           <EngineHistoryView
             entries={history.page.entries}
+            scope={filePath === null ? null : { pathPrefix: filePath }}
             hasMore={history.page.nextCursor !== null}
             loadingMore={history.loadingMore}
             onLoadMore={() => {

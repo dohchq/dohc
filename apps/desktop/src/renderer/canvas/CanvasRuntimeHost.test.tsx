@@ -28,6 +28,7 @@ import { hasPendingEditorDrafts, registerPendingEditorDraft } from "../pendingEd
 import { LazyCollectionPage } from "../shell/lazyViews";
 import { reportTextSave } from "../shell/useDocumentSaveNotices";
 import { openWorkLinkInDohc } from "../workLinkOpener";
+import { topModalPanel } from "../modalFocus";
 import { requestFileComment } from "../workbench/fileComments";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { resetMarkdownChangeMarksCacheForTests } from "../editor/useMarkdownChangeMarks";
@@ -1733,6 +1734,54 @@ describe("CanvasRuntimeHost", () => {
     act(() => posted());
     expect(sendChatMessage).toHaveBeenCalledOnce();
     expect(setChatReaction).not.toHaveBeenCalled();
+  });
+
+  it("shows conflicts in place of a file window, and History above them", async () => {
+    const listHistory = vi.fn(async () => ({ status: "updating" }));
+    setupBridge({
+      listHistory,
+      listWorkspaceVersionConflicts: vi.fn(async () => ({
+        conflicts: [
+          {
+            conflictId: "c-1",
+            path: "Notes/plan.md",
+            sourceVersionId: "main",
+            targetVersionId: "main",
+            origin: "sync",
+            contentKind: "text",
+            currentText: "Bring a small baglarge backpack.",
+            incomingText: "Bring a large backpack.",
+            baseText: "Bring a big suitcase.",
+            waitingVersion: null,
+            incomingPath: null,
+            review: { id: "r-1" },
+          },
+        ],
+        nextAfterConflictId: null,
+      })),
+    });
+    let runtime: CanvasRuntimeHandle | null = null;
+    renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
+    await screen.findByTestId("canvas-body");
+    act(() => runtime!.openHomeFile("Notes/plan.md"));
+    await waitFor(() => expect(document.querySelectorAll("[data-dohc-modal]")).toHaveLength(1));
+    act(() => runtime!.openConflicts());
+    const question = (await screen.findByTestId("conflict-review-dialog")).closest(
+      "[data-dohc-modal]",
+    )!;
+    expect(document.querySelectorAll("[data-dohc-modal]")).toHaveLength(1);
+    expect(question.classList).toContain("bg-scrim");
+
+    fireEvent.click(await screen.findByTestId("version-conflict-open-history"));
+    const history = await screen.findByTestId("canvas-home-history-modal");
+    expect(topModalPanel()).toBe(history);
+    expect(listHistory).toHaveBeenCalledWith(
+      expect.objectContaining({ pathPrefix: "Notes/plan.md" }),
+    );
+    expect(question.classList).not.toContain("bg-scrim");
+    act(() => runtime!.openConflicts());
+    expect(screen.queryByTestId("canvas-home-history-modal")).toBeNull();
+    expect(question.classList).toContain("bg-scrim");
   });
 
   it("opens a section a comment links to at that section", async () => {

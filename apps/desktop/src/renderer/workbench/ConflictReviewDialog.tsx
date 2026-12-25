@@ -32,7 +32,7 @@ const CHANGED_BEFORE_CHOICE =
 const shownPath = (path: string) =>
   `${path.slice(0, path.lastIndexOf("/") + 1)}${fileDisplayName(path)}`;
 
-type OpenHistory = (moment: { momentId: string; path: string }) => void;
+type OpenHistory = (path: string) => void;
 
 type ConflictPage = Awaited<ReturnType<ReturnType<typeof bridge>["listWorkspaceVersionConflicts"]>>;
 
@@ -211,7 +211,12 @@ function ConflictResolver(props: {
   onOpenHistory?: OpenHistory;
 }) {
   const { closed, conflict, expanded, onDraft, onOpenHistory, workspaceId } = props;
-  const ownTextMomentId = conflict.review?.ownTextMomentId;
+  const asksAboutNote =
+    conflict.origin === "sync" &&
+    conflict.currentText !== null &&
+    conflict.incomingText !== null &&
+    conflict.incomingPath === null &&
+    conflict.path.endsWith(".md");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [combined, setCombined] = useState<string | null>(null);
@@ -448,7 +453,7 @@ function ConflictResolver(props: {
               conflict.
             </p>
           ) : null}
-          {ownTextMomentId && onOpenHistory ? (
+          {asksAboutNote && onOpenHistory ? (
             <div
               data-testid="version-conflict-own-text"
               className="mb-2 flex flex-wrap items-center gap-2 text-[12px] leading-4 text-muted"
@@ -458,7 +463,7 @@ function ConflictResolver(props: {
                 size="compact"
                 type="button"
                 data-testid="version-conflict-open-history"
-                onClick={() => onOpenHistory({ momentId: ownTextMomentId, path: conflict.path })}
+                onClick={() => onOpenHistory(conflict.path)}
               >
                 {documentWords.openHistory}
               </SecondaryButton>
@@ -747,6 +752,8 @@ export function ConflictReviewDialog(props: {
   // when it failed and nobody knows what stuck.
   onWorkspaceStateChanged: (activeVersionId?: string) => void;
   onOpenHistory?: OpenHistory;
+  /** Another window is open above this one, and dims for both. */
+  covered?: boolean;
   onClose: () => void;
 }) {
   const { workspaceId } = props;
@@ -1014,7 +1021,10 @@ export function ConflictReviewDialog(props: {
   const canCloseByEscape = state.status !== "ready" || (!anyOpen && unlistedDrafts.length === 0);
 
   return (
-    <Overlay scrim="on-top" onClose={() => (canCloseByEscape ? props.onClose() : undefined)}>
+    <Overlay
+      scrim={!props.covered}
+      onClose={() => (canCloseByEscape ? props.onClose() : undefined)}
+    >
       <div
         data-testid="conflict-review-dialog"
         role="dialog"

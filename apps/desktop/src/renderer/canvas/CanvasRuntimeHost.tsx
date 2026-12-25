@@ -237,12 +237,10 @@ export function CanvasRuntimeHost(props: {
   const [folderWentMissing, setFolderWentMissing] = useState(false);
   const [syncSheetTab, setSyncSheetTab] = useState<CanvasSyncTab>("sync");
   const [sharingFocus, setSharingFocus] = useState<SharingFocus | null>(null);
-  const [historyModal, setHistoryModal] = useState<SelectedHistoryMoment | "timeline" | null>(null);
+  const [historyModal, setHistoryModal] = useState<
+    SelectedHistoryMoment | { momentId?: undefined; path: string } | "timeline" | null
+  >(null);
   const [homeFileModal, setHomeFileModal] = useState<string | null>(null);
-  // Counts files opened while a conflict is under review. Each comes on top,
-  // also one that was open below.
-  const [filesOverReview, setFilesOverReview] = useState(0);
-  const reviewOpen = useRef(false);
   // A Notice's automation, for the ⚡ panel of the Collection file it opened.
   const [automationFocus, setAutomationFocus] = useState<CanvasAutomationFocus | null>(null);
   const automationFocusSeq = useRef(0);
@@ -357,7 +355,6 @@ export function CanvasRuntimeHost(props: {
   stoppedRef.current = workspaceStopped;
 
   const { shown: dialog, set: setDialog, stop: stopDialogs } = useShellDialogs(stoppedRef);
-  reviewOpen.current = dialog.conflictReview === true;
   const closeDialog = useCallback(
     <K extends ShellDialog>(kind: K) => setDialog(kind, null),
     [setDialog],
@@ -520,8 +517,11 @@ export function CanvasRuntimeHost(props: {
   const openSignInAgain = useCallback(() => {
     setDialog("cloud", { serverUrl: "", renew: true });
   }, [setDialog]);
+  // The question is drawn below History and the file windows, which open from it.
   const openConflicts = useCallback(() => {
     setHistoryModal(null);
+    setHomeFileModal(null);
+    setHomeFilesModal(null);
     setDialog("conflictReview", true);
   }, [setDialog]);
   const openHomeHistory = useCallback((moment?: SelectedHistoryMoment) => {
@@ -534,7 +534,6 @@ export function CanvasRuntimeHost(props: {
     setHomeFileHeading(heading ?? null);
     setTableFocus(null);
     setHomeFileModal(path);
-    if (reviewOpen.current) setFilesOverReview((count) => count + 1);
   }, []);
   const openAutomation = useCallback(
     (place: NoticeAutomationPlace, automationId: string, run: string | null, controls: boolean) => {
@@ -1745,6 +1744,18 @@ export function CanvasRuntimeHost(props: {
         />
       ) : null}
 
+      {dialog.conflictReview ? (
+        <LazyConflictReviewDialog
+          workspaceId={workspaceId}
+          covered={!workspaceStopped && !!(historyModal || homeFileModal || homeFilesModal)}
+          onError={(message, cause) => notices.reportError(message, cause)}
+          beginLineageOperation={beginLineageOperation}
+          onWorkspaceStateChanged={onWorkspaceStateChanged}
+          onOpenHistory={(path) => setHistoryModal({ path })}
+          onClose={() => closeDialog("conflictReview")}
+        />
+      ) : null}
+
       {!workspaceStopped && homeFilesModal ? (
         <LazyCanvasHomeFilesModal
           key={`${workspaceId}:${homeFilesModal.query}`}
@@ -1760,7 +1771,7 @@ export function CanvasRuntimeHost(props: {
 
       {!workspaceStopped && homeFileModal ? (
         <LazyCanvasFileModal
-          key={`${workspaceId}:${homeFileModal}:${filesOverReview}`}
+          key={`${workspaceId}:${homeFileModal}`}
           workspaceId={workspaceId}
           path={homeFileModal}
           files={allFiles}
@@ -1818,7 +1829,10 @@ export function CanvasRuntimeHost(props: {
                 }
               : undefined
           }
-          initialMoment={historyModal === "timeline" ? null : historyModal}
+          initialMoment={
+            historyModal === "timeline" || !historyModal.momentId ? null : historyModal
+          }
+          filePath={historyModal === "timeline" || historyModal.momentId ? null : historyModal.path}
           paused={isHistoryPaused(syncStatus)}
           beginLineageOperation={beginLineageOperation}
           onRestored={(momentId) => {
@@ -1909,17 +1923,6 @@ export function CanvasRuntimeHost(props: {
             />
           </DialogBoundary>
         </Overlay>
-      ) : null}
-
-      {dialog.conflictReview ? (
-        <LazyConflictReviewDialog
-          workspaceId={workspaceId}
-          onError={(message, cause) => notices.reportError(message, cause)}
-          beginLineageOperation={beginLineageOperation}
-          onWorkspaceStateChanged={onWorkspaceStateChanged}
-          onOpenHistory={openHomeHistory}
-          onClose={() => closeDialog("conflictReview")}
-        />
       ) : null}
 
       {dialog.proposalReview ? (

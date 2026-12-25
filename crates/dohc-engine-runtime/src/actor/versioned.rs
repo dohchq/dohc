@@ -756,10 +756,10 @@ impl ActorHandle {
             Ok(conflicts
                 .into_iter()
                 .zip(reviews)
-                .map(|(conflict, review)| ListedTextConflict {
+                .map(|(conflict, review_id)| ListedTextConflict {
                     waiting_version: waiting.remove(&conflict.conflict_id),
                     conflict,
-                    review,
+                    review_id,
                 })
                 .collect())
         })
