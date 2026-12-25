@@ -18,6 +18,7 @@ import type { StorageContext } from "./storage/context";
 import {
   appendLog,
   chatChannelCreate,
+  chatMessageAppend,
   closeTestStorages,
   logOp,
   moment,
@@ -216,6 +217,27 @@ function group() {
   return logOp(opKind, payload);
 }
 
+/** The phone's own account read this chat, as an engine writes it. */
+function readMark(threadId = "chat-1") {
+  return logOp("chat.thread.read.set", {
+    accountUserId: "ana",
+    threadId,
+    lastReadCreatedAtMs: 1,
+    lastReadMessageId: "message-1",
+    atMs: 1,
+    lateMessageIds: [],
+    ownerPrivateAccountId: "ana",
+  });
+}
+
+/** A message in the chat the mark is for. */
+function message() {
+  const { opKind, payload } = chatMessageAppend("message-2", "chat-1", "Hello", {
+    authorUserId: "ana",
+  });
+  return logOp(opKind, payload);
+}
+
 /** A change to page-b, as an engine writes it. */
 function saved(from: string, to: string, operation: "write" | "delete" | "rename") {
   return moment(to, "two", {
@@ -313,5 +335,146 @@ it("answers edits at once when one part can't hold them all", async () => {
   const part = await read(f.ask(since));
   expect(part.changed).toEqual({ pages: ["page-a"] });
   expect(part.cursor).not.toBe(f.cursor());
+  expect(Date.now()).toBe(START);
+});
+
+/** Asks for changes, then a chat is marked read and a second of the wait passes. */
+async function marked(options?: Parameters<typeof relay>[0], hold = 25_000) {
+  const f = await relay(options);
+  let answered = false;
+  const since = f.cursor();
+  const answer = f.ask(since, hold).finally(() => {
+    answered = true;
+  });
+  await pass(500);
+  await f.log(readMark());
+  await pass(1_000);
+  return { ...f, since, answer, answered: () => answered };
+}
+
+it("answers a read mark, as from another device, 5 seconds after it arrives", async () => {
+  const f = await marked();
+  await pass(3_999);
+  expect(f.answered()).toBe(false);
+  await pass(1);
+  expect(await read(f.answer)).toEqual({
+    ok: true,
+    cursor: f.cursor(),
+    changed: { chats: ["chat-1"] },
+  });
+  expect(Date.now()).toBe(START + 5_500);
+});
+
+it("answers a message that arrives with a read mark at once", async () => {
+  const f = await relay();
+  const since = f.cursor();
+  await f.log(readMark(), message());
+  expect(await read(f.ask(since))).toMatchObject({ changed: { chats: ["chat-1"] } });
+  expect(Date.now()).toBe(START);
+});
+
+it.each([
+  ["a message", () => message(), { chats: ["chat-1"] }],
+  ["another read mark", () => readMark("chat-2"), { chats: ["chat-1", "chat-2"] }],
+  ["a new Group", () => group(), { chats: ["chat-1"] }],
+  [
+    "a new page",
+    () => moment("b.md", "one", { objectId: "page-b" }),
+    { files: ["page-b"], pages: ["page-b"], chats: ["chat-1"] },
+  ],
+] as const)("answers %s at once while a read mark waits", async (_name, op, changed) => {
+  const f = await marked();
+  expect(f.answered()).toBe(false);
+  await f.log(op());
+  expect(await read(f.answer)).toEqual({ ok: true, cursor: f.cursor(), changed });
+  expect(Date.now()).toBe(START + 1_500);
+});
+
+it("answers a live edit at once while a read mark waits", async () => {
+  const f = await marked();
+  expect(f.answered()).toBe(false);
+  f.edit();
+  expect(await read(f.answer)).toEqual({
+    ok: true,
+    cursor: f.cursor(),
+    changed: { pages: ["page-a"], chats: ["chat-1"] },
+  });
+  expect(Date.now()).toBe(START + 1_500);
+});
+
+it("keeps a read mark waiting through a wake that brought nothing", async () => {
+  const activity = new DiscussionActivityHub();
+  const f = await marked({ activity });
+  activity.wakeLog("trip");
+  await pass(1_000);
+  activity.wakeLog("trip");
+  await pass(2_999);
+  expect(f.answered()).toBe(false);
+  await pass(1);
+  expect(await read(f.answer)).toMatchObject({ changed: { chats: ["chat-1"] } });
+});
+
+it("refuses a sign-in that ends while a read mark waits, and names no chat", async () => {
+  const f = await marked();
+  expect(f.answered()).toBe(false);
+  expect((await f.signOut()).status).toBe(200);
+  const refused = await f.answer;
+  expect(refused.status).toBe(401);
+  expect(await refused.text()).not.toContain("chat-1");
+  expect(Date.now()).toBe(START + 1_500);
+});
+
+it("answers replace, not the read mark, after a restore while it waits", async () => {
+  const f = await marked();
+  expect(f.answered()).toBe(false);
+  expect(
+    f.storage.rotateWorkspaceIdentity({
+      workspaceId: "trip",
+      ownerUserId: "ana",
+      replicationEpoch: "epoch-2",
+      streamIdentity: "stream-2",
+      rotatedAtMs: Date.now(),
+    }),
+  ).toBe("rotated");
+  await pass(4_000);
+  expect(await read(f.answer)).toEqual({ ok: true, cursor: f.cursor(), replace: true });
+});
+
+it("answers a read mark again when the request that waited with it was dropped", async () => {
+  const f = await relay();
+  const since = f.cursor();
+  await f.log(readMark());
+  const dropped = new AbortController();
+  const first = f.ask(since, 25_000, dropped.signal);
+  await pass(1_000);
+  dropped.abort();
+  await Promise.allSettled([first]);
+  const again = f.ask(since);
+  await pass(5_000);
+  expect(await read(again)).toEqual({
+    ok: true,
+    cursor: f.cursor(),
+    changed: { chats: ["chat-1"] },
+  });
+});
+
+it.each([
+  ["a request that doesn't wait", 0],
+  ["a request with 300 ms left", 300],
+])("answers a read mark by the request's deadline: %s", async (_name, hold) => {
+  const f = await relay();
+  const since = f.cursor();
+  await f.log(readMark());
+  const answer = f.ask(since, hold);
+  await pass(hold);
+  expect(await read(answer)).toMatchObject({ changed: { chats: ["chat-1"] } });
+  expect(Date.now()).toBe(START + hold);
+});
+
+it("answers a read mark at once when the server has no room to hold the request", async () => {
+  const f = await relay({ activity: new DiscussionActivityHub({ maxTotalWaiters: 0 }) });
+  const since = f.cursor();
+  await f.log(readMark());
+  expect(await read(f.ask(since))).toMatchObject({ changed: { chats: ["chat-1"] } });
   expect(Date.now()).toBe(START);
 });
