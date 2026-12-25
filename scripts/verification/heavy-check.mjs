@@ -135,21 +135,41 @@ export async function takeCheckSlot(
   }
 }
 
-/** Whether vitest's file filters match only a few test files, by vitest's own rule: part of the path, in any case. */
-export function focusedRun(filters, root = process.cwd()) {
-  if (!filters.length) return false;
+/** What vitest's arguments ask for: its root, whether it keeps watching, and the file filters. */
+export function vitestPlan(parseCLI, args, watchByDefault) {
+  // vitest takes its subcommand from the first word that is not an option or its value. parseCLI drops that word
+  // without naming it, so a placeholder goes first.
+  const { filter, options } = parseCLI(["vitest", "placeholder", ...args]);
+  const [, command, ...rest] = filter;
+  const root = resolve(options.root ?? ".");
+  if (command === "run") return { root, watching: Boolean(options.watch), filters: rest };
+  // Everywhere else, --run wins over --watch.
+  if (command === "watch" || command === "dev")
+    return { root, watching: !options.run, filters: rest };
+  return {
+    root,
+    watching: !options.run && Boolean(options.watch ?? watchByDefault),
+    // The files that `related` names can have any number of dependents.
+    filters: command === "related" ? [] : filter.slice(1),
+  };
+}
+
+/**
+ * Whether vitest's file filters match only a few test files, by vitest's own rule: part of the path, in any case. No
+ * match is not focused: a filter this reads wrongly then waits for a slot instead of passing the limit.
+ */
+export function focusedRun(filters, root = process.cwd(), cwd = process.cwd()) {
   const plain = (path) => path.replaceAll("\\", "/").toLowerCase();
   const names = filters.flatMap((filter) => {
     const name = filter.replace(/:\d+$/u, "");
-    return [plain(name), plain(relative(root, resolve(root, name)))];
+    return [plain(name), plain(relative(root, resolve(cwd, name)))];
   });
   const files = globSync("**/*.{test,spec}.*", {
     cwd: root,
     exclude: (path) => basename(path) === "node_modules",
   });
-  return (
-    files.filter((file) => names.some((name) => plain(file).includes(name))).length <= focusedFiles
-  );
+  const matches = files.filter((file) => names.some((name) => plain(file).includes(name))).length;
+  return matches > 0 && matches <= focusedFiles;
 }
 
 /**
@@ -159,14 +179,11 @@ export function focusedRun(filters, root = process.cwd()) {
 export async function checkWorkers(workers, { env = process.env, argv = process.argv } = {}) {
   // Other tools load the config too, such as the cloud's shard planner.
   if (basename(argv[1] ?? "") !== "vitest.mjs" || !checkRoot(env) || admitted(env)) return workers;
-  const args = argv.slice(2);
   const { parseCLI } = await import("vitest/node");
   const { configDefaults } = await import("vitest/config");
-  const { filter, options } = parseCLI(["vitest", ...args]);
-  // Without `run` or `--watch`, vitest watches only in a person's terminal. parseCLI sees `run` only in first place.
-  const once = options.run || args.includes("run") || !configDefaults.watch;
-  if (options.watch ?? !once) return Math.min(workers ?? focusedWorkers, focusedWorkers);
-  if (focusedRun(filter, resolve(options.root ?? ".")))
+  // By default vitest watches only in a person's terminal.
+  const { watching, filters, root } = vitestPlan(parseCLI, argv.slice(2), configDefaults.watch);
+  if (watching || focusedRun(filters, root))
     return Math.min(workers ?? focusedWorkers, focusedWorkers);
   const slot = await takeCheckSlot(`vitest in ${basename(process.cwd())}`, { env });
   if (slot) {
@@ -275,6 +292,8 @@ async function runHeld([command, ...args]) {
     // command itself, and kill() there would end it before its own cleanup, so there this only waits for it.
     const stops = [];
     const stop = (signal) => {
+      // When a terminal closes, a parent can stop at once and leave commands it detached, which stopTree cannot find.
+      if (signal === "SIGHUP") slot?.abandon();
       if (windows || stops.length) return;
       const stopped = async () => {
         try {

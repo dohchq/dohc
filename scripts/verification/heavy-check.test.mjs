@@ -12,25 +12,28 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { describe, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { checkLimit, checkRoot, focusedRun, stopTree } from "./heavy-check.mjs";
+import { parseCLI } from "vitest/node";
+import { checkLimit, checkRoot, focusedRun, stopTree, vitestPlan } from "./heavy-check.mjs";
 import { processTable } from "./queue-supervisor.mjs";
 
 const repoRoot = resolve(import.meta.dirname, "../..");
 const wrapper = join(import.meta.dirname, "heavy-check.mjs");
 const slotCode = new URL("../../tools/rust-engine-program/build-slot.mjs", import.meta.url).href;
-// Reports that it runs, then exits once the test creates its release file.
+// These commands also stop once their test's folder is gone, so a failed test leaves nothing running.
+// This one reports that it runs, then exits once the test creates its release file.
 const holdCommand = `
   const { existsSync, writeFileSync } = require("node:fs");
+  const { dirname } = require("node:path");
   const [name, code] = process.argv.slice(1);
   writeFileSync(name + ".started", String(process.pid));
   setInterval(() => existsSync(name + ".release") && process.exit(Number(code ?? 0)), 20);
+  setInterval(() => existsSync(dirname(name)) || process.exit(), 1000);
 `;
 
-// Counts the signals it gets, and takes a moment to clean up after the first. Both commands below also stop once
-// their test's folder is gone, so a failed test leaves nothing running.
+// Counts the signals it gets, and takes a moment to clean up after the first.
 const workerCommand = `
   const { existsSync, writeFileSync } = require("node:fs");
   const { dirname } = require("node:path");
@@ -231,7 +234,7 @@ describe("heavy check slots", { concurrency: 4 }, () => {
         assert.deepEqual(await run.closed, [code, null]);
         assert.equal(readFileSync(join(host.root, "worker.cleaned"), "utf8"), `1 ${signal}`);
         assert.equal(alive(worker), false);
-        assert.deepEqual(host.held(), []);
+        assert.deepEqual(host.held(), signal === "SIGHUP" ? ["check-slot-1"] : []);
       },
     );
 
@@ -305,6 +308,23 @@ describe("heavy check slots", { concurrency: 4 }, () => {
       assert.deepEqual(await terminal.closed, [130, null]);
       assert.equal(readFileSync(join(host.root, "worker.cleaned"), "utf8"), "1 SIGINT");
       assert.deepEqual(host.held(), []);
+    },
+  );
+
+  test(
+    "a closed terminal leaves the slot to the stale sweep, since detached commands can outlive it",
+    posix,
+    async (t) => {
+      const host = fixture(t);
+      const detaches = parentCommand.replace('stdio: "ignore"', 'stdio: "ignore", detached: true');
+      const run = host.check(["-e", detaches, join(host.root, "worker"), workerCommand]);
+      await until(() => host.started("worker"), "the worker");
+      const worker = Number(readFileSync(join(host.root, "worker.started"), "utf8"));
+      t.after(() => alive(worker) && process.kill(worker, "SIGKILL"));
+      process.kill(-Number(run.child.pid), "SIGHUP");
+      assert.deepEqual(await run.closed, [129, null]);
+      assert.equal(alive(worker), true);
+      assert.deepEqual(host.held(), ["check-slot-1"]);
     },
   );
 
@@ -413,6 +433,36 @@ describe("heavy check slots", { concurrency: 4 }, () => {
     }
   });
 
+  test("vitest's arguments are read as vitest reads them", () => {
+    // Each was checked against vitest itself, in a terminal and without one.
+    for (const [line, terminal, otherwise = terminal] of [
+      ["", true, false],
+      ["-t run", true, false],
+      ["src/run.test.ts", true, false],
+      ["run", false],
+      ["--retry 0 run", false],
+      ["--run --watch", false],
+      ["watch --run", false],
+      ["watch", true],
+      ["--retry 0 watch", true],
+      ["dev", true],
+      ["run --watch", true],
+    ]) {
+      const args = line.split(" ").filter(Boolean);
+      assert.equal(vitestPlan(parseCLI, args, true).watching, terminal, `"${line}" in a terminal`);
+      assert.equal(vitestPlan(parseCLI, args, false).watching, otherwise, `"${line}" without one`);
+    }
+    const filters = (...args) => vitestPlan(parseCLI, args, false).filters;
+    assert.deepEqual(filters("--retry", "0", "run", "-t", "a name", "src/a.test.ts"), [
+      "src/a.test.ts",
+    ]);
+    assert.deepEqual(
+      filters("related", "src/a.test.ts"),
+      [],
+      "a file's dependents can be a whole suite",
+    );
+  });
+
   test("a run is focused when its names match at most five test files", (t) => {
     const root = mkdtempSync(join(tmpdir(), "dohc-heavy-focus-"));
     t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -430,9 +480,21 @@ describe("heavy check slots", { concurrency: 4 }, () => {
       ["note", "src/many/0.test.ts"],
       ["src/few"],
     ])
-      assert.equal(focusedRun(names, root), true, names.join(" "));
-    for (const names of [[], ["."], ["src"], ["src/many/"], [".test.ts"], ["note", "many"]])
-      assert.equal(focusedRun(names, root), false, names.join(" "));
+      assert.equal(focusedRun(names, root, root), true, names.join(" "));
+    for (const names of [
+      [],
+      ["."],
+      ["src"],
+      ["src/many/"],
+      [".test.ts"],
+      ["note", "many"],
+      ["typo"],
+    ])
+      assert.equal(focusedRun(names, root, root), false, names.join(" "));
+    // vitest resolves a filter against the working directory, not its root.
+    const [parent, folder] = [dirname(root), basename(root)];
+    assert.equal(focusedRun([`${folder}/src/many`], root, parent), false);
+    assert.equal(focusedRun([`${folder}/src/few`], root, parent), true);
   });
 
   /** Stands in for vitest's own entry, which loads a config in the process that runs the suite. */
@@ -468,6 +530,7 @@ describe("heavy check slots", { concurrency: 4 }, () => {
       ["--run", "1.test"],
       ["run", "-t", "a name", "src/1.test.ts"],
       ["watch"],
+      ["--retry", "0", "watch"],
     ];
     const suites = [
       ["run"],
