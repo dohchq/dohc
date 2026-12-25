@@ -114,6 +114,45 @@ it("keeps what another window saved after this one couldn't save", () => {
   expect(first.chat("a").text).toBe("newer");
 });
 
+it("keeps each window's answers to one form after a save failed", () => {
+  const storage = memory();
+  const save = storage.setItem;
+  const part = (text: string) => ({ picked: [], own: true, text });
+  const first = open(storage);
+  first.setThread("a", () => new Map([[0, part("one")]]));
+  storage.setItem = () => {
+    throw new Error("Storage is full.");
+  };
+  first.setThread("a", (now) => new Map(now).set(0, part("one more")));
+  storage.setItem = save;
+  open(storage).setThread("a", (now) => new Map(now).set(1, part("two")));
+  first.refresh();
+  first.setThread("a", (now) => new Map(now).set(2, part("three")));
+  const after = open(storage).thread("a");
+  expect([0, 1, 2].map((index) => after.get(index)?.text)).toEqual(["one more", "two", "three"]);
+});
+
+it("never forgets that another window sent the reply", () => {
+  const storage = memory();
+  const save = storage.setItem;
+  const first = open(storage);
+  storage.setItem = () => {
+    throw new Error("Storage is full.");
+  };
+  first.setChat("a", { text: "mine" });
+  storage.setItem = save;
+  const posted = { messageId: "reply", body: "theirs" };
+  open(storage).setChat("a", { text: "theirs", posted });
+  first.refresh();
+  expect(first.chat("a").posted).toEqual(posted);
+  first.setChat("b", { text: "next" });
+  expect(open(storage).chat("a").posted).toEqual(posted);
+  // Not even when this window writes before it looks again.
+  open(storage).setChat("c", { text: "theirs", posted });
+  first.setChat("c", { text: "mine" });
+  expect(first.chat("c").posted).toEqual(posted);
+});
+
 it("starts empty when what was saved can't be read", () => {
   const storage = memory();
   storage.items.set("drafts", '{"chats":[["a",{"text":3}]]}');

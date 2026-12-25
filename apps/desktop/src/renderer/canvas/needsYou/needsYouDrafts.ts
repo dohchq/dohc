@@ -20,6 +20,32 @@ const Saved = z.object({
   threads: z.array(z.tuple([z.string(), z.array(z.tuple([z.number(), ThreadDraft]))])),
 });
 
+const readSaved = (text: string | null) => {
+  const { chats, threads } =
+    text === null ? { chats: [], threads: [] } : Saved.parse(JSON.parse(text));
+  return {
+    chats: new Map(chats),
+    threads: new Map(threads.map(([id, draft]) => [id, new Map(draft)])),
+  };
+};
+
+/** What another window saved, with what changed here since `base` kept over it. */
+function merge<Key, Draft>(
+  base: ReadonlyMap<Key, Draft> | undefined,
+  mine: ReadonlyMap<Key, Draft> | undefined,
+  theirs: ReadonlyMap<Key, Draft> | undefined,
+  both: (mine: Draft | undefined, theirs: Draft | undefined) => Draft | undefined = (own) => own,
+) {
+  const merged = new Map<Key, Draft>();
+  const differ = (a?: Draft, b?: Draft) => JSON.stringify(a) !== JSON.stringify(b);
+  for (const key of new Set([...(theirs?.keys() ?? []), ...(mine?.keys() ?? [])])) {
+    const [was, own, other] = [base?.get(key), mine?.get(key), theirs?.get(key)];
+    const draft = !differ(own, was) ? other : differ(other, was) ? both(own, other) : own;
+    if (draft !== undefined) merged.set(key, draft);
+  }
+  return merged;
+}
+
 const NO_CHAT: ChatDraft = { text: "" };
 const NO_THREAD: ThreadAnswerDrafts = new Map();
 
@@ -48,22 +74,34 @@ export function createNeedsYouDrafts(options: {
   const threads = new Map<string, ThreadAnswerDrafts>();
   const listeners = new Set<() => void>();
   let told = false;
-  /** Drafts changed or dropped here that this computer couldn't save. Only this window has them. */
-  const unsaved = new Set<string>();
-  /** The saved text these drafts match. */
+  /** The saved text this window last read or wrote. */
   let known: string | null = null;
-  // Every change starts from what's saved, so a window that had this home before never writes over newer words.
+  const text = () =>
+    chats.size === 0 && threads.size === 0
+      ? null
+      : JSON.stringify({
+          chats: [...chats],
+          threads: [...threads].map(([id, draft]) => [id, [...draft]]),
+        });
+  // Every change starts from what's saved, so a window that had this home before never writes over newer words. What
+  // this computer couldn't save is only here, so it stays too.
   const load = () => {
     try {
-      const text = options.storage().getItem(options.storageKey);
-      if (text === known) return false;
-      const saved = text === null ? { chats: [], threads: [] } : Saved.parse(JSON.parse(text));
-      known = text;
-      for (const id of chats.keys()) if (!unsaved.has(id)) chats.delete(id);
-      for (const id of threads.keys()) if (!unsaved.has(id)) threads.delete(id);
-      for (const [id, draft] of saved.chats) if (!unsaved.has(id)) chats.set(id, draft);
-      for (const [id, draft] of saved.threads)
-        if (!unsaved.has(id)) threads.set(id, new Map(draft));
+      const saved = options.storage().getItem(options.storageKey);
+      if (saved === known) return false;
+      const [base, mine, theirs] = [readSaved(known), readSaved(text()), readSaved(saved)];
+      known = saved;
+      chats.clear();
+      threads.clear();
+      // A reply another window sent is never sent again.
+      const kept = merge(base.chats, mine.chats, theirs.chats, (own, other) =>
+        other?.posted ? { ...(own ?? other), posted: other.posted } : own,
+      );
+      for (const [id, draft] of kept) chats.set(id, draft);
+      for (const id of new Set([...theirs.threads.keys(), ...mine.threads.keys()])) {
+        const answers = merge(base.threads.get(id), mine.threads.get(id), theirs.threads.get(id));
+        if (answers.size > 0) threads.set(id, answers);
+      }
       return true;
     } catch {
       // Nothing this version can read.
@@ -74,20 +112,12 @@ export function createNeedsYouDrafts(options: {
   const tell = () => {
     for (const listener of listeners) listener();
   };
-  const changed = (...ids: string[]) => {
-    for (const id of ids) unsaved.add(id);
-    const text =
-      chats.size === 0 && threads.size === 0
-        ? null
-        : JSON.stringify({
-            chats: [...chats],
-            threads: [...threads].map(([id, draft]) => [id, [...draft]]),
-          });
+  const changed = () => {
+    const next = text();
     try {
-      if (text === null) options.storage().removeItem(options.storageKey);
-      else options.storage().setItem(options.storageKey, text);
-      known = text;
-      unsaved.clear();
+      if (next === null) options.storage().removeItem(options.storageKey);
+      else options.storage().setItem(options.storageKey, next);
+      known = next;
       told = false;
     } catch (cause) {
       // Said once, not on each letter.
@@ -101,14 +131,16 @@ export function createNeedsYouDrafts(options: {
     thread: (id) => threads.get(id) ?? NO_THREAD,
     setChat(id, draft) {
       load();
-      if (draft.option === undefined && !draft.text && !draft.posted) chats.delete(id);
-      else chats.set(id, draft);
-      changed(id);
+      // It may be written from before another window sent a reply.
+      const posted = draft.posted ?? chats.get(id)?.posted;
+      if (draft.option === undefined && !draft.text && !posted) chats.delete(id);
+      else chats.set(id, posted ? { ...draft, posted } : draft);
+      changed();
     },
     setThread(id, change) {
       load();
       threads.set(id, change(threads.get(id) ?? NO_THREAD));
-      changed(id);
+      changed();
     },
     written: (id) =>
       (!chats.get(id)?.posted && !!chats.get(id)?.text.trim()) ||
@@ -116,7 +148,7 @@ export function createNeedsYouDrafts(options: {
     clear(id) {
       const loaded = load();
       const had = chats.delete(id);
-      if (threads.delete(id) || had) changed(id);
+      if (threads.delete(id) || had) changed();
       else if (loaded) tell();
     },
     keepOnly(kind, waits) {
@@ -124,7 +156,7 @@ export function createNeedsYouDrafts(options: {
       const drafts: Map<string, unknown> = kind === "chats" ? chats : threads;
       const over = [...drafts.keys()].filter((id) => !waits(id));
       for (const id of over) drafts.delete(id);
-      if (over.length > 0) changed(...over);
+      if (over.length > 0) changed();
       else if (loaded) tell();
     },
     refresh() {
