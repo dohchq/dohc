@@ -6,6 +6,8 @@ mod artifact_recovery;
 mod folder_case;
 #[path = "rpc_relay/large_files.rs"]
 mod large_files;
+#[path = "rpc_relay/offline_typing.rs"]
+mod offline_typing;
 #[path = "rpc_relay/rebuild.rs"]
 mod rebuild;
 #[path = "rpc_relay/scene_images.rs"]

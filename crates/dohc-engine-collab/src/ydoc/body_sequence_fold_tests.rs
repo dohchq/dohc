@@ -694,7 +694,11 @@ fn typing_at_the_end_of_a_changed_line_stays_there_beside_empty_lines() {
                 let end = sequence.len(txn) - empty;
                 sequence.insert(txn, end, " TYPED");
             });
-            assert_eq!(merged(&saving, &typing), [whole, whole], "{empty} empty lines");
+            assert_eq!(
+                merged(&saving, &typing),
+                [whole, whole],
+                "{empty} empty lines"
+            );
         }
     }
 }
