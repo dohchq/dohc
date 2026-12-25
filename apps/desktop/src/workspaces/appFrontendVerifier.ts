@@ -681,6 +681,18 @@ export async function createDryRunAppHost(
   >();
 
   const datasetChangeListeners = new Set<() => void>();
+  /** Whom the check runs an operation as. */
+  const callerOf = (state: DryDatasetState) => {
+    const named = input.datasetCaller?.(state.resolved.revision.datasetId);
+    return named
+      ? {
+          kind: "named" as const,
+          userId: "verify-member",
+          grantId: "verify-member-grant",
+          ...named,
+        }
+      : { kind: "owner" as const, userId: "verify-owner" };
+  };
   async function runOp(
     state: DryDatasetState,
     operation: { name: string; operationId: string; readOnly: boolean },
@@ -688,14 +700,11 @@ export async function createDryRunAppHost(
     signal: AbortSignal | undefined,
     requestId = nextRequestId(),
   ) {
-    const named = input.datasetCaller?.(state.resolved.revision.datasetId);
     const evaluated = await evaluateAppOperation(
       {
         source: state.compiledSource,
         operation: operation.name,
-        caller: named
-          ? { kind: "named", userId: "verify-member", grantId: "verify-member-grant", ...named }
-          : { kind: "owner", userId: "verify-owner" },
+        caller: callerOf(state),
         input: operationInput,
         nowMs: Date.now(),
         requestId,
@@ -776,7 +785,7 @@ export async function createDryRunAppHost(
               {},
               operation.operationId,
               json,
-              { owner: true },
+              callerOf(state),
             )
           : { input: json };
         if ("refused" in named) throw new Error(named.refused.message);
@@ -993,7 +1002,7 @@ export async function createDryRunAppHost(
               selectedCapability,
               operation.operationId,
               parsed.input,
-              { owner: true },
+              callerOf(datasetState),
             )
           : undefined;
         if (named && "refused" in named) {

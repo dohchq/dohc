@@ -98,17 +98,19 @@ export function brokenDatasetOperations(files: DatasetFiles): {
 
 /**
  * The names of the operations dohc's code answers in an approved source. Someone's own always runs instead, so
- * one the source may define itself is left out.
+ * there are none when the source may define more than its text shows.
  */
 export function dohcDatasetOperations(files: DatasetFiles): ReadonlySet<string> {
   const { definition, operationSource } = files;
-  const { source, written } = complete(files);
-  const names = new Set(source === operationSource ? written.map(({ name }) => name) : []);
   const own = ownDatasetOperations(operationSource);
   const generated = generatedDefinition(own);
-  if (!generated) return names;
   // Someone may have added code below what dohc generated.
-  const added = own.slice(generateDatasetOperations(generated).length);
+  const added = generated ? own.slice(generateDatasetOperations(generated).length) : own;
+  const authored = authoredOperations(added);
+  if (!authored.exact) return new Set();
+  const { source, written } = complete(files);
+  const names = new Set(source === operationSource ? written.map(({ name }) => name) : []);
+  if (!generated) return names;
   const before = generated.operations.filter(({ operationId, name }) =>
     definition.operations.some((now) => now.operationId === operationId && now.name === name),
   );
@@ -116,14 +118,8 @@ export function dohcDatasetOperations(files: DatasetFiles): ReadonlySet<string> 
     added,
     before.map(({ name }) => name),
   );
-  const authored = authoredOperations(added);
   for (const { name } of before)
-    if (
-      kept.names.has(name) &&
-      !authored.names.has(name) &&
-      (authored.exact || !authored.mentions(name))
-    )
-      names.add(name);
+    if (kept.names.has(name) && !authored.names.has(name)) names.add(name);
   return names;
 }
 

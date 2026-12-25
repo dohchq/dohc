@@ -1259,6 +1259,23 @@ it("takes field names from an app that asks, for the operations dohc wrote", asy
     result: { asked: { filters: "Value" }, rows: [{ value: "Bread", secret: "rye" }] },
   });
 
+  // dohc's own reads, such as the one behind a link to a record, keep field IDs.
+  const { id: recordId } = added.result as { id: string };
+  const values = await f.host.readOperation(
+    "owner",
+    {
+      ...scope,
+      revision: 1,
+      revisionSha256: first.revision.revisionSha256,
+      operationId: id(7),
+      input: { filters: [{ fieldId: id(3), value: recordId }] },
+      idempotencyKey: "own-read",
+      access: { kind: "app", appId: "form" },
+    },
+    (result) => (result as { rows: Array<{ values: object }> }).rows.map((row) => row.values),
+  );
+  expect(values).toEqual([{ [id(3)]: recordId, [id(4)]: "Bread" }]);
+
   // Only the owner is told what the operation takes. An id is no name here.
   const wrong = { values: { [id(4)]: "Milk" } };
   await expect(invoke("friend", id(6), wrong)).rejects.toMatchObject({
@@ -1752,11 +1769,13 @@ it("gives row rules a share-link visitor's app sign-in, and refuses a visitor wi
     schemaSql: schema,
     operationSource: source,
   });
-  f.host.setBinding("owner", {
-    ...scope,
-    appId: "form",
-    binding: { ...f.binding([id(6), id(7)]), revisionSha256: revision.revisionSha256 },
-  });
+  const bind = (extra: { fieldNames?: true } = {}) =>
+    f.host.setBinding("owner", {
+      ...scope,
+      appId: "form",
+      binding: { ...f.binding([id(6), id(7)]), revisionSha256: revision.revisionSha256, ...extra },
+    });
+  bind();
   const call = (context: Context, operationId: string, input: JsonValue = {}) =>
     f.host.invoke(context, {
       ...scope,
@@ -1776,6 +1795,12 @@ it("gives row rules a share-link visitor's app sign-in, and refuses a visitor wi
   await expect(call("friend", id(6), { values: { [id(4)]: "Anonymous" } })).rejects.toMatchObject({
     refusal: { code: "sign_in_required" },
   });
+  // A visitor can't learn a field's name by guessing before they sign in.
+  bind({ fieldNames: true });
+  await expect(call("friend", id(6), { values: { Guess: "x" } })).rejects.toMatchObject({
+    refusal: { code: "sign_in_required" },
+  });
+  bind();
   for (const name of ["ada", "bob"]) {
     appUserId = name;
     await call("friend", id(6), { values: { [id(4)]: `${name}'s order` } });

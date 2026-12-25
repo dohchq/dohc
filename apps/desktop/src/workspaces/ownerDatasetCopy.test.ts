@@ -6,6 +6,7 @@ import { fixture, limits } from "../../../../services/sync-relay/src/datasetTest
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import { completeDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import { parseDatasetDescription, type DatasetDefinition } from "@dohc/security-contract/dataset";
+import { compileDatasetOperations } from "@dohc/app-backend-runtime/dataset-compiler";
 import type { DatasetReplicaSource } from "@dohc/app-backend-runtime/replica";
 import { NothingSent } from "../ipc/changeAccount";
 import type { OwnerDatasetData } from "./remoteDataset";
@@ -44,6 +45,7 @@ it("persists real owner reads across restart, catches up, refuses offline writes
     directory: join(directory, "host"),
     blobDirectory: join(directory, "host", "blobs"),
     limits,
+    compileOperations: compileDatasetOperations,
     onShutdownError(error) {
       throw error;
     },
@@ -242,6 +244,8 @@ it("persists real owner reads across restart, catches up, refuses offline writes
     const { archived: _archived, ...authorityDescription } = await remote.describe(id(1));
     expect(inspect.dataset).toEqual(authorityDescription);
     expect(inspect.dataset.tables[0]!.fields[0]).not.toHaveProperty("sqlColumn");
+    // The operations as a person approved them follow the records.
+    await expect.poll(() => readdir(options.directory)).toContain("operations.source");
     await copy.close();
     copy = await createOwnerDatasetCopy(options);
     offline = true;
@@ -601,6 +605,9 @@ it.each(["status", "closing"])(
       },
     };
     const remote = {
+      async approvedRules() {
+        return host.approvedArtifacts(actor, scope);
+      },
       async describe() {
         if (offline) throw new TypeError("fetch failed");
         return host.describe(actor, scope);
@@ -633,6 +640,7 @@ it.each(["status", "closing"])(
       expect(await copy.data(remote, source, signal).invoke(read)).toMatchObject({
         result: [{ id: 1 }],
       });
+      await expect.poll(() => readdir(options.directory)).toContain("operations.source");
       expect(await copy.data(remote, source, signal).deletionStatus!({ datasetId: id(1) })).toEqual(
         { deleted: false },
       );
@@ -694,6 +702,7 @@ it.each(["status", "closing"])(
           (name) =>
             name.startsWith("read-") ||
             name === "archived.json" ||
+            name === "operations.source" ||
             name === "offline-writes.json" ||
             /^[a-f0-9-]{36}\.sqlite$/.test(name),
         ),
@@ -720,6 +729,7 @@ it("runs read-only SQL, EXPLAIN, and records traces on the synced owner copy", a
     directory: join(directory, "host"),
     blobDirectory: join(directory, "host", "blobs"),
     limits,
+    compileOperations: compileDatasetOperations,
     onShutdownError(error) {
       throw error;
     },
@@ -924,6 +934,7 @@ it("serves warm app reads locally via readIfReady, survives short-lived IPC abor
     directory: join(directory, "server"),
     blobDirectory: join(directory, "server", "blobs"),
     limits,
+    compileOperations: compileDatasetOperations,
     onShutdownError(error) {
       throw error;
     },
@@ -1042,6 +1053,9 @@ it("serves warm app reads locally via readIfReady, survives short-lived IPC abor
     },
   };
   const remote = {
+    async approvedRules() {
+      return host.approvedArtifacts(actor, scope);
+    },
     async describe(_datasetId: string, metadata?: { includeArchived?: boolean }) {
       return host.describe(actor, { ...scope, ...metadata });
     },
@@ -1155,7 +1169,7 @@ it("serves warm app reads locally via readIfReady, survives short-lived IPC abor
     expect(seed!.snapshotBytes.byteLength).toBeGreaterThan(0);
     expect(seed!.revision.revisionSha256).toBe(revision.revisionSha256);
     expect(seed!.schemaSql).toContain("CREATE TABLE");
-    expect(seed!.operationSource).toContain("entries");
+    expect(seed!.operationSource).toBe(operationSource);
     // A mismatched revision fails closed with null without contacting the relay.
     expect(
       await copy.previewSeed({

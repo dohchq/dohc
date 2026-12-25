@@ -378,6 +378,15 @@ it("previews a non-Main version's app through the owner's reads, never approving
       input: {},
     }),
   ).rejects.toBeInstanceOf(LocalAppUnavailableError);
+  // Only code of the Collection's own opens a file, and it gets its input as sent, so the server reads it.
+  await expect(
+    f.host.apps.readBrowserFile(named.publicationId, {
+      authorityRevision: named.authorityRevision,
+      operation: "read",
+      input: {},
+      fileId: "receipt-of-a-named-app",
+    }),
+  ).rejects.toThrow("This action does not grant access to the file.");
 }, 60_000);
 
 it("sends an app's upload to the server as its bytes, and refuses bytes that differ from its length", async () => {

@@ -235,6 +235,7 @@ export interface ServerOwnerDatasetCopy {
     datasetId: string;
     revision: number;
     revisionSha256: string;
+    fieldNames?: true;
     signal: AbortSignal;
   }): Promise<SyncedVisitorPreviewSeed | null>;
   noteServerWrite(datasetId: string, revision?: number): void;
@@ -543,8 +544,6 @@ export function createServerDatasetApps(options: {
     signal?: AbortSignal,
   ) {
     current(publicationId, expected);
-    // The server runs this as the owner's own request, which names no fields. The copy here reads the app's names.
-    if (cap.fieldNames) throw new LocalAppUnavailableError(PREVIEW_UNAVAILABLE);
     const { catchUp: _, ...result } = (await callServer(cap.datasetId, signal, () => {
       current(publicationId, expected);
       return options.server.owner(
@@ -925,6 +924,8 @@ export function createServerDatasetApps(options: {
       const sendServer = () => {
         if (options.preview) {
           if (!found.readOnly) throw new Error(PREVIEW_READ_ONLY);
+          // The server runs this as the owner's own request, which names no fields. The copy here reads the app's names.
+          if (cap.fieldNames) throw new LocalAppUnavailableError(PREVIEW_UNAVAILABLE);
           return ownerRead(publicationId, authorityRevision, cap, found.operationId, input, signal);
         }
         // While an agent run is active, a change is the run's, unless a person's

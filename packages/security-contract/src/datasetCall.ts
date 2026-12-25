@@ -1,4 +1,4 @@
-import type { AppBackendJson, AppBackendRefusal } from "./appBackend";
+import type { AppBackendCaller, AppBackendJson, AppBackendRefusal } from "./appBackend";
 import {
   datasetColumnFields,
   type AppDatasetBinding,
@@ -145,23 +145,27 @@ export function resolveNamedDatasetCall(
 
 /**
  * Reads the call of an app that names fields, for an operation dohc wrote. `definition` is the one the app was
- * approved with, so its names hold after someone renames a field. Only the `owner` is told what the operation
- * takes when a call is wrong: a visitor may not know the Collection's other names and options.
+ * approved with, so its names hold after someone renames a field. Only the owner is told what the operation
+ * takes when a call is wrong: a visitor may not know the Collection's other names and options. One who has to
+ * sign in first hears only that, as the operation answers them, and can't try names out.
  */
 export function nameAppDatasetCall(
   definition: DatasetDefinition,
   binding: Pick<AppDatasetBinding, "createFields">,
   operationId: string,
   input: AppBackendJson,
-  { owner }: { owner: boolean },
+  caller: { kind: AppBackendCaller["kind"]; appUserId?: string },
 ): NamedDatasetCall | { refused: AppBackendRefusal } {
   const operation = definition.operations.find((entry) => entry.operationId === operationId)!;
+  const own = operation.rowFilter?.equals ?? operation.rowStamp?.value;
+  if (own === "caller.id" && caller.kind === "link" && !caller.appUserId)
+    return { refused: { code: "sign_in_required", message: "Sign in to use this." } };
   const form = binding.createFields?.find((entry) => entry.operationId === operationId);
   return nameDatasetFields(
     definition,
     form ? { ...operation, fieldIds: form.fieldIds } : operation,
     input,
-    owner,
+    caller.kind === "owner",
   );
 }
 

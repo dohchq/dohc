@@ -234,7 +234,10 @@ it("knows which approved operations run dohc's code", () => {
   expect(byDohc(complete(own))).toEqual(["edit"]);
   expect(byDohc(complete("", standard), standard)).toEqual(["read", "edit"]);
   // Someone can also keep the file dohc generated and add code below it.
-  const below = `${generateDatasetOperations(define(standard))}
-Object.assign(globalThis.operations, { finish() {}, edit() {} });`;
-  expect(byDohc(below)).toEqual(["read"]);
+  const generated = generateDatasetOperations(define(standard));
+  expect(byDohc(`${generated}\nglobalThis.operations.edit = () => {};`)).toEqual(["read"]);
+  // The text doesn't show every operation these define, so any may be the author's.
+  const hidden = `{ finish() {}, ["re" + "ad"]() {} }`;
+  expect(byDohc(complete(`globalThis.operations = ${hidden};`))).toEqual([]);
+  expect(byDohc(`${generated}\nObject.assign(globalThis.operations, ${hidden});`)).toEqual([]);
 });

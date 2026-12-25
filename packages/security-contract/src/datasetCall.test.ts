@@ -167,15 +167,15 @@ describe("a generated operation called by name", () => {
 });
 
 it("tells an app's visitor only which name was wrong, and a form only its own fields", () => {
-  const named = (binding: Parameters<typeof nameAppDatasetCall>[1], owner: boolean) =>
-    nameAppDatasetCall(tasks(), binding, id(20), { values: { Status: "Done" } }, { owner });
+  const named = (binding: Parameters<typeof nameAppDatasetCall>[1], kind: "owner" | "link") =>
+    nameAppDatasetCall(tasks(), binding, id(20), { values: { Status: "Done" } }, { kind });
   const form = { createFields: [{ operationId: id(20), fieldIds: [id(4)] }] };
   const refusal = { code: "invalid_input", message: "Check the fields and try again." };
-  const visit = resolved(named({}, false));
+  const visit = resolved(named({}, "link"));
   expect(visit.input).toEqual({ values: { [id(5)]: "Done" } });
   expect(visit.refusal(refusal)).toEqual(refusal);
-  expect(refused(named(form, false)).message).toBe('addTask has no field "Status".');
-  expect(refused(named(form, true)).message).toBe(
+  expect(refused(named(form, "link")).message).toBe('addTask has no field "Status".');
+  expect(refused(named(form, "owner")).message).toBe(
     'addTask has no field "Status". addTask takes { values } with Title (text, required).',
   );
 });

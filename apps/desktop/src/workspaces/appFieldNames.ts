@@ -13,13 +13,17 @@ export async function runWithFieldNames<Answer extends { result: JsonValue }>(
     binding: Pick<AppDatasetBinding, "createFields">;
     operationId: string;
     input: JsonValue;
-    owner: boolean;
+    caller: Parameters<typeof nameAppDatasetCall>[4];
   },
   run: (input: JsonValue) => Promise<Answer>,
 ): Promise<Answer> {
-  const named = nameAppDatasetCall(call.definition, call.binding, call.operationId, call.input, {
-    owner: call.owner,
-  });
+  const named = nameAppDatasetCall(
+    call.definition,
+    call.binding,
+    call.operationId,
+    call.input,
+    call.caller,
+  );
   if ("refused" in named) throw new AppBackendRuntimeError(named.refused);
   try {
     const answer = await run(named.input);

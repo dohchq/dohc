@@ -45,6 +45,8 @@ export interface SyncedVisitorPreviewSource {
     datasetId: string;
     revision: number;
     revisionSha256: string;
+    /** Whether the app names fields. */
+    fieldNames?: true;
     signal: AbortSignal;
   }): Promise<SyncedVisitorPreviewSeed | null>;
 }
@@ -202,6 +204,7 @@ export function createSyncedVisitorPreview(options: {
           datasetId: cap.datasetId,
           revision: cap.revision,
           revisionSha256: cap.revisionSha256,
+          ...(cap.fieldNames ? { fieldNames: true } : {}),
           signal: session.signal,
         });
         if (!seed) throw new LocalAppUnavailableError(PREVIEW_UNAVAILABLE);
@@ -286,7 +289,7 @@ export function createSyncedVisitorPreview(options: {
           binding: cap,
           operationId: defined.operationId,
           input,
-          owner: false,
+          caller: linkCaller(visitor),
         },
         run,
       )

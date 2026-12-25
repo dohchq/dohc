@@ -446,6 +446,8 @@ export interface InvokeDatasetInput extends DatasetScope {
    * changed since. When only the changes cannot be told, the answer is the ordinary page. The app never sets it.
    */
   changes?: string;
+  /** A read of dohc's own through the app, which takes and gives field IDs whatever the app does. The app never sets it. */
+  byFieldId?: true;
   signal?: AbortSignal;
 }
 /** The same approved write for many rows, by the Owner only. Each row has its own retry key. */
@@ -2956,10 +2958,14 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
       const sent = input;
       const restricted = permitted.createFields?.find((entry) => entry.operationId === operationId);
       const named =
-        permitted.fieldNames && runsDohcCode(key, permitted.revision, operation)
-          ? nameAppDatasetCall(resolvedRevision.definition, permitted, operationId, input, {
-              owner: permitted.authority.caller.kind === "owner",
-            })
+        permitted.fieldNames && !raw.byFieldId && runsDohcCode(key, permitted.revision, operation)
+          ? nameAppDatasetCall(
+              resolvedRevision.definition,
+              permitted,
+              operationId,
+              input,
+              permitted.authority.caller,
+            )
           : undefined;
       if (named) {
         if ("refused" in named) throw new AppBackendRuntimeError(named.refused);
@@ -3277,7 +3283,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
           "invalid",
           "Choose a Collection action that only reads to open this file.",
         );
-      const result = await host.invoke(context, raw);
+      const result = await host.invoke(context, { ...raw, byFieldId: true });
       return transaction(() => {
         const check = () => {
           raw.signal?.throwIfAborted();

@@ -634,17 +634,20 @@ describe("createDryRunAppHost", () => {
       },
       revision,
     );
-    const dry = await createDryRunAppHost({
+    const setup = {
       candidate,
       files: built,
       resolvedDatasets: new Map([
         [definition.datasetId, { revision, schemaSql, operationSource, active: true }],
       ]),
       datasetRuntime: {},
-      compileDataset: (source, path) => compileDatasetOperations(source, path),
+      compileDataset: (source: string, path: string) => compileDatasetOperations(source, path),
       signal,
       assertCurrent: () => {},
       collectHints: true,
+    };
+    const dry = await createDryRunAppHost({
+      ...setup,
       seed: [
         { kind: "invoke", operation: "addBooking", input: { values: { Name: "Ada", Seats: 2 } } },
       ],
@@ -682,5 +685,13 @@ describe("createDryRunAppHost", () => {
     } finally {
       await dry.close();
     }
+    // Someone the app is shared with learns only which name was wrong, as they do in the app.
+    await expect(
+      createDryRunAppHost({
+        ...setup,
+        datasetCaller: () => ({ access: "edit", helper: false }),
+        seed: [{ kind: "invoke", operation: "addBooking", input: { values: { Seat: 1 } } }],
+      }),
+    ).rejects.toThrow(/^Seed step 1: addBooking has no field "Seat"\.$/);
   });
 });

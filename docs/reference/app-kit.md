@@ -247,8 +247,9 @@ await addExpense.mutate({ values: { Merchant: "Corner shop", Amount: 4.5 } });
 
 - `filters`, `sort`, `range`, and `group` take `field` in place of `fieldId`. `groupBy` takes a name, and `values` is keyed by name.
 - It covers the operations dohc wrote. An operation you wrote gets its input, and returns its result, unchanged.
+- Write yours as `globalThis.operations.name = …`, or together in one `globalThis.operations = { … }`. If the source adds any another way, such as with a loop, a spread, or `Object.assign`, dohc can't tell whose code runs, and every operation of that Collection uses field IDs.
 - An app uses the names from the rules it was approved with, so it keeps working after someone renames a field. Prepare it again to use the new names.
-- A wrong name changes nothing. The Collection's owner is told which fields the operation takes. Anyone else is told only which name was wrong.
+- A wrong name changes nothing. The Collection's owner is told which fields the operation takes. Anyone else is told only which name was wrong, or to sign in first where a row rule needs it.
 - In an app with several Collections, each binding sets its own. Personal apps cannot use it.
 - `dohc dataset types` describes `values` by field ID.
 
