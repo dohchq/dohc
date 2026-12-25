@@ -4133,6 +4133,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
               onCellChange={changeCell}
               onDraftAbandoned={keepDraft}
               editingDisabled={readOnlyOffline || page === null || (busy && replacing)}
+              copyDisabled={page === null}
               canEditCell={canEditCell}
               cellStatuses={view.statuses}
               changeMarks={transactionalChangeMarks}

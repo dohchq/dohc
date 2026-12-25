@@ -293,6 +293,8 @@ export interface TableViewProps {
   onDraftAbandoned?: (draft: TableAbandonedDraft) => void;
   /** Pause controls while keeping the open editor and its draft mounted. */
   editingDisabled?: boolean;
+  /** Refuses copying too, for records that only stand in until the host has read them. */
+  copyDisabled?: boolean;
   /**
    * Whether this cell takes an edit now, by click or by key. Absent, every
    * cell does. The host checks again when it saves. Built once by the host:
@@ -1236,6 +1238,7 @@ export function TableView({
   onCellChange,
   onDraftAbandoned,
   editingDisabled = false,
+  copyDisabled = false,
   canEditCell,
   canSortField,
   cellStatuses,
@@ -2528,6 +2531,7 @@ export function TableView({
       onCopy={(event) => {
         if (event.target !== event.currentTarget || !at || at.row === newRowIndex || editing)
           return;
+        if (copyDisabled) return refuse(selectedCellElement());
         event.preventDefault();
         event.clipboardData.setData(
           "text/plain",

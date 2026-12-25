@@ -221,7 +221,7 @@ describe("a list that comes back to a canvas", () => {
     expect(at.writes[0]!.input).toEqual({ id: 1, expectedVersion: 4, values: { name: "Ali" } });
   });
 
-  it("takes no typing, paste, button or new record on the rows it last showed", async () => {
+  it("takes no typing, copy, paste, button or new record on the rows it last showed", async () => {
     const press = vi.fn();
     const buttons = {
       fields: ["Send"],
@@ -235,6 +235,10 @@ describe("a list that comes back to a canvas", () => {
     expect(editor()).toBeNull();
     fireEvent.doubleClick(cell("Alice"));
     expect(editor()).toBeNull();
+    const setData = vi.fn();
+    fireEvent.click(cell("Alice"));
+    fireEvent.copy(grid(), { clipboardData: { setData } });
+    expect(setData).not.toHaveBeenCalled();
     const clipboardData = { getData: () => "Bea", types: ["text/plain"] };
     fireEvent.paste(grid(), { clipboardData });
     expect(editor()).toBeNull();
@@ -248,8 +252,10 @@ describe("a list that comes back to a canvas", () => {
     expect(add()).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Send it" }));
     expect(press).toHaveBeenCalledOnce();
-    // The paste that did nothing then works now.
+    // The copy and the paste that did nothing then work now.
     fireEvent.click(cell("Alice"));
+    fireEvent.copy(grid(), { clipboardData: { setData } });
+    expect(setData.mock.calls).toEqual([["text/plain", "Alice"]]);
     fireEvent.paste(grid(), { clipboardData });
     expect(editor()!.querySelector("input")!.value).toBe("Bea");
   });
