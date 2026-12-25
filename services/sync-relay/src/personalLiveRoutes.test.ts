@@ -621,6 +621,23 @@ it("mints a ticket only for an agent at Edit, and only while the self-hosted liv
   ).toBe(404);
 });
 
+it("tells an agent that holds its share of tickets to try again, and answers not found once it can't edit the page", async () => {
+  const f = await fixture(),
+    helper = f.agent("helper");
+  for (let count = 0; count < 8; count++) await f.mint(helper);
+  const limited = await f.ticketRequest(helper);
+  expect(limited.status).toBe(429);
+  expect(await limited.json()).toMatchObject({ code: "link_read_rate_limited" });
+  await f.mint(f.agent("other"));
+  const missing = { workspaceId: scope.workspaceId, objectId: "missing" };
+  expect((await f.ticketRequest(helper, missing)).status).toBe(404);
+  // The limit is read only after access, so an agent at it learns nothing of a page it can't edit.
+  await f.reach(helper.agentId, [{ workspaceId: scope.workspaceId, level: "comment" }]);
+  expect((await f.ticketRequest(helper)).status).toBe(404);
+  await f.reach(helper.agentId, []);
+  expect((await f.ticketRequest(helper)).status).toBe(404);
+});
+
 it("opens a ticket only for the connection it was minted for", async () => {
   const f = await fixture(),
     helper = f.agent("helper"),

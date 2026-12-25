@@ -3,7 +3,12 @@ import type { PublicEditRelease } from "@dohc/security-contract";
 import type { ResolveActor } from "@dohc/workspace-auth/session";
 import { AGENT_URI_CHAR_LIMIT } from "@dohc/security-contract/wire-patterns";
 import { invalidLinkCapability, isServerBusy, relayError } from "./errors";
-import { hashAgentCredential, servableFiles, type ValidatedLinkCapability } from "./linkSecurity";
+import {
+  hashAgentCredential,
+  servableFiles,
+  type LinkEgressRateLimiter,
+  type ValidatedLinkCapability,
+} from "./linkSecurity";
 import type { PersonalAgents } from "./personalAgents";
 import { authorizeLinkShareAction } from "./shareAuthorization";
 import { fileSideOf, type ShareSelector, type PathShareSelector } from "./shareFilter";
@@ -62,6 +67,17 @@ export type LinkJsonResponse = (
   body: unknown,
   signal: AbortSignal,
 ) => Response;
+
+/** Counts an answer against its link's download allowance. The owner's own reads have no link, so nothing is counted. */
+export const reserveLinkEgress = (
+  limiter: Pick<LinkEgressRateLimiter, "reserve">,
+  authority: Parameters<LinkJsonResponse>[0],
+  byteLength: number,
+  nowMs: number,
+): ReturnType<LinkEgressRateLimiter["reserve"]> =>
+  authority.credential?.kind === "owner"
+    ? () => undefined
+    : limiter.reserve(authority.grantId, byteLength, nowMs);
 
 /** A personal agent, checked at its account's fence. The route then checks the workspace. */
 export interface PersonalAuthority {
@@ -235,8 +251,8 @@ export function createLinkAuthorityResolver(input: {
     return check;
   };
 
-  // The owner's own workspace, every file of it. There is no grant, so the workspace names the read's limits, and its
-  // ownership is checked again on every read.
+  // The owner's own workspace, every file of it. There is no grant, so the workspace names the read's request and
+  // in-flight limits. A link's download allowance doesn't apply. Ownership is checked again on every read.
   const owner = (userId: string, workspaceId: string): LinkAuthority => {
     // An intake's owner reads its records through its Collection, never as files.
     if (

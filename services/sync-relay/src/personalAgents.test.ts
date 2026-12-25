@@ -51,6 +51,7 @@ import {
   type ChatOp,
   type HandlerOverrides,
 } from "./testing";
+import { expectHiddenChatUnseen } from "./testing/chatHistory";
 
 const OWNER = "owner";
 const DELETION_KEY = "personal-agent-deletion-key-at-least-32-bytes";
@@ -1242,6 +1243,18 @@ describe("a post in a received canvas's Room", () => {
 });
 
 describe("a personal agent in a canvas Room", () => {
+  it("learns nothing of where other people posted in it", async () => {
+    const f = await fixture();
+    const { agent } = await canvasRoom(f);
+    await expectHiddenChatUnseen(f.storage, WS_A, {
+      seen: (id) => ownerSays(id, "thread-room", "hello"),
+      hidden: (id, pad) =>
+        chatMessageAppend(id, "thread-room", "from Ben", { authorUserId: BEN, pad }),
+      windows: 1,
+      read: (page) => tool(f, agent, "chat", { workspaceId: WS_A, channelWireId: ROOM, ...page }),
+    });
+  });
+
   it("takes no part while the canvas is shared, and afterwards reads only its person's messages there", async () => {
     const f = await fixture();
     const { agent, read, roomChat, send, shareCanvas } = await canvasRoom(f);

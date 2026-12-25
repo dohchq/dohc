@@ -203,6 +203,23 @@ export function waitForRetry(delayMs: number, signal?: AbortSignal): Promise<voi
   });
 }
 
+/** Waits until the tab is showing, or until the signal aborts. */
+export function untilVisible(signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const check = () => {
+      if (document.visibilityState === "hidden" && !signal.aborted) return;
+      document.removeEventListener("visibilitychange", check);
+      window.removeEventListener("pageshow", check);
+      signal.removeEventListener("abort", check);
+      resolve();
+    };
+    document.addEventListener("visibilitychange", check);
+    window.addEventListener("pageshow", check);
+    signal.addEventListener("abort", check);
+    check();
+  });
+}
+
 export async function apiWithThrottleRetry(
   session: string,
   path: string,
@@ -316,13 +333,15 @@ export async function loadLog(
   expectedEpochLogFloor?: number,
   holdMs?: number,
   currentOnly = false,
-): Promise<LoadedLog> {
+  /** Makes the read that waits. Pass `api` to hear at once that the server is busy. */
+  firstRead = apiWithThrottleRetry,
+): Promise<LoadedLog & { hasMore: boolean }> {
   let cursor = initialCursor;
   let pageNumber = 0;
   let foldEpochLogFloor: number | undefined;
-  while (maxPages === undefined || pageNumber < maxPages) {
+  while (true) {
     pageNumber += 1;
-    const response = await apiWithThrottleRetry(
+    const response = await (pageNumber === 1 ? firstRead : apiWithThrottleRetry)(
       session,
       `/api/view/log?since=${cursor}&limit=500${currentOnly ? "&current=true" : ""}${
         pageNumber === 1 && holdMs !== undefined ? `&hold=${String(holdMs)}` : ""
@@ -373,16 +392,17 @@ export async function loadLog(
     if ((page.ops as RelayOp[]).some((op) => op.opKind === "files.reset"))
       throw new EpochFloorChangedError();
     foldLogOps(fileAccumulator, page.ops as RelayOp[]);
-    if (page.hasMore !== true) {
+    // With `hasMore`, the page limit was reached and the next call goes on from there.
+    if (page.hasMore !== true || pageNumber === maxPages) {
       return {
         fileAccumulator,
         nextCursor: page.nextCursor,
         epochLogFloor: foldEpochLogFloor,
+        hasMore: page.hasMore,
       };
     }
     cursor = page.nextCursor;
   }
-  throw new Error("refused");
 }
 
 export function relayOp(value: unknown, currentOnly = false): value is RelayOp {

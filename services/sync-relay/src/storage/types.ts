@@ -201,6 +201,12 @@ export interface FetchLogPageResult {
   hasMore: boolean;
 }
 
+export interface FetchChatPageResult extends FetchLogPageResult {
+  latestCursor: number;
+  /** The channels created in the rows this page scanned, of every kind. */
+  createdChannels: string[];
+}
+
 export interface CurrentFileStateRow {
   path: string;
   blobSha256: string;
@@ -1664,13 +1670,13 @@ export interface SyncRelayStorage {
     cursor: number | null;
     direction: "older" | "newer";
     limit: number;
-  }): FetchLogPageResult & { latestCursor: number };
+  }): FetchChatPageResult;
   fetchChannelMessages(input: {
     workspaceId: string;
     cursor: number | null;
     direction: "older" | "newer";
     limit: number;
-  }): FetchLogPageResult & { latestCursor: number };
+  }): FetchChatPageResult;
   fetchCommentMessages(input: {
     workspaceId: string;
     objectId: string;
@@ -1678,14 +1684,14 @@ export interface SyncRelayStorage {
     cursor: number | null;
     direction: "older" | "newer";
     limit: number;
-  }): FetchLogPageResult & { latestCursor: number };
+  }): FetchChatPageResult;
   fetchThreadMessages(input: {
     workspaceId: string;
     threadId: string;
     cursor: number | null;
     direction: "older" | "newer";
     limit: number;
-  }): FetchLogPageResult & { latestCursor: number };
+  }): FetchChatPageResult;
   fetchChatMessage(input: {
     workspaceId: string;
     originId: string;

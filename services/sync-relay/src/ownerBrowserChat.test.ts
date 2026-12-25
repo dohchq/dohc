@@ -1,6 +1,7 @@
 import { GENERAL_CHANNEL_WIRE_ID } from "@dohc/security-contract/chat-wire-ids";
 import { UnauthorizedError } from "@dohc/workspace-auth/session";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { DiscussionActivityHub } from "./discussionActivity";
 import type { SyncRelayHandler } from "./server";
 import { fenceAccount, initializeAccountDeletion } from "./storage/accountDeletion";
 import type { StorageContext } from "./storage/context";
@@ -491,6 +492,46 @@ it("reads and answers a file's Comments where Main has it, whatever a version di
   ]);
   const reply = ownerPost({ path: "docs/plan.md", threadId: "c-plan" });
   expect((await ownerChat(h, "messages", OWNER, reply)).status).toBe(200);
+});
+
+it("keeps following a file's Comments when the file is renamed during the wait", async () => {
+  const hub = new DiscussionActivityHub();
+  const { h, storage } = await commented({ discussionActivity: hub });
+  const { nextCursor } = await json(await ownerChat(h, comments("docs/plan.md")));
+  let answered = false;
+  const held = ownerChat(
+    h,
+    comments("docs/plan.md", { since: String(nextCursor), hold: "30000" }),
+  ).finally(() => (answered = true));
+  const waiting = () => vi.waitFor(() => expect(hub.stats().waiters).toBe(1));
+  await waiting();
+  const sha = await putBlob(h, OWNER, WORKSPACE, "the plan");
+  await ownerAppend(h, [
+    logOp("moment.append", {
+      momentId: "rename-plan",
+      versionId: "main",
+      objectId: "object-docs/plan.md",
+      path: "docs/trip.md",
+      recordedAtMs: 5_000,
+      operation: "rename",
+      payloadBeforePath: "docs/plan.md",
+      payloadBeforeBlobSha256: sha,
+      payloadAfterPath: "docs/trip.md",
+      payloadAfterBlobSha256: sha,
+      metadata: { origin: "user" },
+    }),
+  ]);
+  await waiting();
+  expect(storage.ownerReach(WORKSPACE).objectPath("object-docs/plan.md")).toBe("docs/trip.md");
+  expect(answered).toBe(false);
+  // The page opens the file at its new path, and a comment there reaches both.
+  const opened = await json(await ownerChat(h, comments("docs/trip.md")));
+  expect(opened.messages).toEqual([expect.objectContaining({ messageId: "msg-plan" })]);
+  const reply = ownerPost({ path: "docs/trip.md", threadId: "c-plan" });
+  expect((await ownerChat(h, "messages", OWNER, reply)).status).toBe(200);
+  expect((await json(await held)).messages).toEqual([
+    expect.objectContaining({ body: "from the owner", threadId: "c-plan" }),
+  ]);
 });
 
 it("keeps the owner's own Comments when the server didn't take a move of the file", async () => {

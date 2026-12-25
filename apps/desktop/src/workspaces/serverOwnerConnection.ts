@@ -159,6 +159,10 @@ export function createServerOwnerConnection(options: {
       const creds = session.value;
       const pinnedRoot = rootPath;
       const cacheKey = (slot: string) => `${workspace.workspaceId}:${slot}`;
+      const savedRefusals = () => {
+        const saved = refusalScan.get(workspace.workspaceId);
+        return saved?.credentials === creds && saved.rootPath === pinnedRoot ? saved : undefined;
+      };
       const forget = (slot: string) => {
         const key = cacheKey(slot);
         endpointCache.delete(key);
@@ -306,9 +310,7 @@ export function createServerOwnerConnection(options: {
             rootPath,
             until: Date.now() + 10_000,
           });
-          const saved = refusalScan.get(workspace.workspaceId);
-          const state =
-            saved?.credentials === session.value && saved.rootPath === rootPath ? saved : undefined;
+          const state = savedRefusals();
           const after = state?.after;
           const suffix = after === undefined ? "" : `&after=${encodeURIComponent(after)}`;
           const value = await cachedJsonGet({
@@ -336,6 +338,17 @@ export function createServerOwnerConnection(options: {
             published,
           });
           if (state?.published !== published) options.onRefusalsChanged?.(workspace.workspaceId);
+        },
+        noRefusals() {
+          assertCurrent();
+          const published = savedRefusals()?.published;
+          refusalScan.set(workspace.workspaceId, {
+            credentials: session.value,
+            rootPath,
+            seen: false,
+            published: false,
+          });
+          if (published !== false) options.onRefusalsChanged?.(workspace.workspaceId);
         },
         // A page carries at most one engine response frame of the queue, 8 MiB, in base64.
         async keptEdits(input, attempt) {

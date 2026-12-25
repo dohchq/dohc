@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import {
+  CAPACITY_FULL,
   HELD_CHANGED,
   LiveHostingRefusal,
   ServiceHostRetirementConflict,
@@ -11,6 +12,7 @@ import { visibleSharePath } from "@dohc/security-contract/share-selector";
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
 import type { LiveNoteAction, LiveNoteRecord } from "@dohc/workspace-contracts/live-note";
 import type { SyncRelayStorage } from "./storage";
+import type { StorageContext } from "./storage/context";
 import type { LiveJournalHistoryAuthority } from "./storage/liveJournalHistory";
 import type {
   LiveNoteStartFailure,
@@ -25,6 +27,7 @@ import {
   parseStoredAnyShareSelectorJson,
 } from "./shareFilter";
 import { canonicalLiveSelector } from "./storage/liveDocumentAuthority";
+import { workspaceHasLivePause } from "./storage/liveRoomPauses";
 import { parseShareId, parseWorkspaceId } from "./requestInputs";
 import { badRequest, errorResponse, notFound, RelayError, relayError } from "./errors";
 import { conditionalJsonResponse } from "./conditionalJson";
@@ -173,18 +176,19 @@ export function serviceHostSharePaths(
         storage.largeFiles.wasLarge(input.workspaceId, objectId))
     );
   };
-  const paths = files.files
-    .filter(
-      (file) =>
-        file.contentKind === "text" &&
-        liveDocumentKindForPath(file.path) === "richdoc" &&
-        visibleSharePath(selector, file.path) === file.path &&
-        (!input.missingOnly ||
-          !storage.hasKeptServiceHostEnrollment(input.workspaceId, file.path)) &&
-        !neverLive(file.path),
+  const paths: string[] = [];
+  for (const file of files.files) {
+    if (
+      file.contentKind === "text" &&
+      liveDocumentKindForPath(file.path) === "richdoc" &&
+      visibleSharePath(selector, file.path) === file.path &&
+      (!input.missingOnly || !storage.hasKeptServiceHostEnrollment(input.workspaceId, file.path)) &&
+      !neverLive(file.path)
     )
-    .map((file) => file.path);
-  if (paths.length > 64) throw badRequest("This server supports up to 64 live documents.");
+      paths.push(file.path);
+    // Each page costs a few reads, so a large folder stops at the first one too many.
+    if (paths.length > 64) throw badRequest("This server supports up to 64 live documents.");
+  }
   return paths;
 }
 
@@ -196,8 +200,13 @@ export function discoverServiceHostDocuments(
   const existing = new Set(
     storage.listServiceHostEnrollments().map((row) => JSON.stringify([row.workspaceId, row.path])),
   );
+  // Homes the server had no room for in this search. The next search asks again.
+  const full = new Set<string>();
+  // One time for the whole search, so no page turns idle partway and its place goes to a later home.
+  const nowMs = Date.now();
   const page = storage.scanServiceHostCandidateShares(after);
   for (const share of page.shares) {
+    if (full.has(share.workspaceId)) continue;
     if (liveEditors(storage).isWorkspaceDraining(share.workspaceId)) continue;
     const ownerUserId = share.granterUserId;
     let paths: string[];
@@ -221,12 +230,17 @@ export function discoverServiceHostDocuments(
           ownerUserId,
           shareId: share.shareId,
           path,
-          nowMs: Date.now(),
+          nowMs,
           guard: storage.captureStanding(),
         });
       } catch (error) {
         if (error instanceof RelayError) {
           onRefused?.(error);
+          // A home over its storage quota has the same code, but a shorter path may still fit.
+          if (error.message === CAPACITY_FULL) {
+            full.add(share.workspaceId);
+            break;
+          }
           continue;
         }
         throw error;
@@ -861,7 +875,8 @@ export function createServiceHostEnrollmentRoutes(options: {
       // Whether the workspace's hosted replica diverged, even once its owner stopped every document.
       if (request.method === "GET") {
         const identity = storage.getWorkspaceIdentity(workspaceId),
-          kept = storage.listServiceKeptEdits(workspaceId);
+          kept = storage.listServiceKeptEdits(workspaceId),
+          candidates = storage.scanServiceHostCandidateShares(undefined, workspaceId);
         return conditional(request, {
           ok: true,
           diverged: !!identity && host.diverged({ workspaceId, ...identity }),
@@ -883,6 +898,10 @@ export function createServiceHostEnrollmentRoutes(options: {
             ? { keptEdits: kept.keptEdits.map((row) => keptView(row, identity)) }
             : {}),
           ...(kept.nextCursor === null ? {} : { keptEditsCursor: kept.nextCursor }),
+          // Always sent, so the owner's desktop asks for its pauses and refusals only when there
+          // can be some. `hasPauses` is read after the documents: a note that pauses in between counts.
+          hasPauses: workspaceHasLivePause(storage as StorageContext, workspaceId),
+          hasEditShares: candidates.shares.length > 0 || candidates.nextCursor !== null,
         });
       }
       if (

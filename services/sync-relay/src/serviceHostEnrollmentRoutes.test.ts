@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { DiscussionActivityHub } from "./discussionActivity";
 import { afterEach, expect, it, vi } from "vitest";
 import {
@@ -20,6 +21,8 @@ import { stopWithoutSessionHost } from "./sessionHostStop";
 import type { ServiceActivationBlock } from "./serviceActivationDriver";
 import type { ServiceHistoryHeld, ServiceHostedHold } from "./serviceHostedReplication";
 import { type ServiceKeptEdits } from "./storage/serviceKeptEdits";
+import type { StorageContext } from "./storage/context";
+import { pauseLiveRoom, recordLiveRoomCopyWritten, resumeLiveRoom } from "./storage/liveRoomPauses";
 import type { JsonValue } from "@dohc/workspace-engine-client";
 import type { WorkspaceAuth } from "@dohc/workspace-auth/betterAuth";
 import { createSessionActorResolver, type SessionKind } from "@dohc/workspace-auth/session";
@@ -449,6 +452,67 @@ function deferredBody(method: string, url: string, headers: Record<string, strin
   };
 }
 
+const pauseNote = (f: Awaited<ReturnType<typeof fixture>>, copy: Uint8Array) =>
+  pauseLiveRoom(f.storage as StorageContext, {
+    document: {
+      workspaceId: scope.workspaceId,
+      mainVersionId: "main",
+      objectId: binding.objectId,
+      lineageClaimId: binding.lineageClaimId,
+    },
+    cause: "refused",
+    refusal: "provenance-refused",
+    named: [],
+    copy,
+    pausedAtMs: 1,
+  });
+
+it("tells the owner's list whether any note is paused, until its Resume and not just its copy", async () => {
+  const f = await fixture(),
+    context = f.storage as StorageContext,
+    copy = new Uint8Array([1, 2, 3]);
+  const hasPauses = async () => (await (await f.handle(f.request())).json()).hasPauses;
+  expect(await hasPauses()).toBe(false);
+  // A note that pauses while the list reads its documents is in the answer.
+  const list = f.storage.listServiceHostEnrollments.bind(f.storage);
+  let pauseId = "";
+  vi.spyOn(f.storage, "listServiceHostEnrollments").mockImplementationOnce((...input) => {
+    const rows = list(...input);
+    pauseId = pauseNote(f, copy);
+    return rows;
+  });
+  expect(await hasPauses()).toBe(true);
+  expect(
+    recordLiveRoomCopyWritten(
+      context,
+      scope.workspaceId,
+      pauseId,
+      createHash("sha256").update(copy).digest("hex"),
+    ),
+  ).toBe("recorded");
+  expect(f.storage.workspaceHasUnwrittenLivePause(scope.workspaceId)).toBe(false);
+  expect(await hasPauses()).toBe(true);
+  expect(resumeLiveRoom(context, scope.workspaceId, pauseId)).toBe("resumed");
+  expect(await hasPauses()).toBe(false);
+});
+
+it("tells the owner's list whether any share could be refused live editing", async () => {
+  const f = await fixture();
+  const answer = async (suffix = "") =>
+    (await f.handle(f.request("GET", undefined, {}, suffix))).json();
+  expect(await answer()).toMatchObject({ hasEditShares: true });
+  // Shares past the first page count, even when none on that page is a candidate.
+  const scan = vi.spyOn(f.storage, "scanServiceHostCandidateShares").mockReturnValueOnce({
+    shares: [],
+    nextCursor: { workspaceId: scope.workspaceId, shareId: scope.shareId },
+  });
+  expect(await answer()).toMatchObject({ hasEditShares: true });
+  scan.mockRestore();
+  f.raw.prepare("UPDATE sync_relay_share_grants SET access='read'").run();
+  expect(await answer()).toMatchObject({ hasEditShares: false });
+  expect(await answer("?refusals=1")).toEqual({ ok: true, refusals: [], nextCursor: null });
+});
+
 it("service replication refuses foreign workspaces and account administration", async () => {
   const f = await fixture(),
     bearer = deriveServiceHostBearer(
@@ -559,6 +623,8 @@ it("retires an owner document, lists it separately, and resumes its retained ide
     ok: true,
     diverged: false,
     documents: [],
+    hasPauses: false,
+    hasEditShares: true,
   });
   discoverServiceHostDocuments(f.storage);
   expect(f.storage.listServiceHostEnrollments()).toEqual([]);

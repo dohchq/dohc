@@ -362,7 +362,14 @@ function setStatus(kind, text) {
   status.textContent = text;
 }
 
-function errorText(status, data) {
+function errorText(response, data) {
+  const status = response.status;
+  // The server sends the seconds left. Round up, so nobody comes back too early.
+  const minutes = Math.ceil(Number(response.headers.get("x-retry-after")) / 60);
+  if (status === 429 && minutes >= 1 && minutes <= 60) {
+    const wait = minutes === 60 ? "1 hour" : minutes === 1 ? "1 minute" : minutes + " minutes";
+    return "Too many tries. Try again in " + wait + ".";
+  }
   const message = data && typeof data.message === "string" ? data.message.trim() : "";
   const code = data && typeof data.code === "string" ? data.code : "";
   // Only a closed server refuses an unverified sign-in.
@@ -393,7 +400,7 @@ async function call(path, payload, method, extraHeaders) {
   } catch {
     data = null;
   }
-  if (!response.ok) throw new Error(errorText(response.status, data));
+  if (!response.ok) throw new Error(errorText(response, data));
   return data || {};
 }
 

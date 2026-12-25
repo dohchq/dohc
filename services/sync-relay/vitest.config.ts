@@ -38,7 +38,7 @@ const shared =
 const relay = {
   testTimeout: 30_000,
   maxConcurrency: 2,
-  setupFiles: ["./vitest.setup.ts"],
+  setupFiles: ["./vitest.setup.ts", "./vitest.ownerWrites.ts"],
   // expect.poll's own default is 1 s; a loaded host needs the same 10 s as desktop.
   expect: { poll: { timeout: 10_000 } },
 };

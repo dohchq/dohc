@@ -83,6 +83,7 @@ export function refusePost(
     case "rate-limit":
       throw relayError("link_read_rate_limited");
     case "principal-limit":
+      return linkRefusal("link_full");
     case "lifetime-limit":
     case "share-limit":
       throw relayError("discussion_limit_reached", "chat message limit reached");
@@ -314,7 +315,7 @@ export function createLinkChatRoutes(options: {
       return respond(
         await readSharedChannelPage({
           storage,
-          resolver: options.reads.chatResolverFor(share.workspaceId),
+          resolver: () => options.reads.chatResolverFor(share.workspaceId),
           workspaceId: share.workspaceId,
           shareId: share.shareId,
           channelWireId,
@@ -323,6 +324,14 @@ export function createLinkChatRoutes(options: {
             const fresh = current().effectiveSelector;
             if (fresh.channelWireId !== channelWireId) throw notFound();
             return fresh;
+          },
+          // Each window costs what the visitor's own request for it would.
+          admitWindow: () => {
+            const now = options.nowMs();
+            return (
+              limiters.capability.allow(capability.callerKey, now) &&
+              limiters.grant.allow(capability.grantId, now)
+            );
           },
           activity: options.activity,
           waiter: `link:${capability.callerKey}`,
