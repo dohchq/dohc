@@ -64,6 +64,14 @@ struct SecretsRecordedParams {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SecretsSetAsideParams {
+    workspace_id: String,
+    version_id: String,
+    path: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SecretsDeleteParams {
     workspace_id: String,
     version_id: String,
@@ -847,6 +855,40 @@ impl EngineService {
                 }),
             },
         })
+    }
+
+    /// Whether the folder can't hold a version's protected file, so History
+    /// alone has it. Desktop main asks before it reads or writes the file:
+    /// what is at the path then is the person's own.
+    pub(super) async fn secrets_set_aside(
+        &self,
+        ctx: &RequestContext,
+        handle: Option<WorkspaceHandle>,
+        params: Value,
+    ) -> Result<Value, WireError> {
+        let params: SecretsSetAsideParams = parse(params)?;
+        let open = self.open(handle.as_ref())?;
+        validate_workspace_param(Some(&params.workspace_id), &open.workspace_id)?;
+        if dohc_engine_files::policy::classify_engine_file_path(&params.path)
+            != dohc_engine_files::policy::PathClassification::Secret
+        {
+            return Err(WireError::new(
+                ErrorCode::InvalidParams,
+                "not a secret path",
+            ));
+        }
+        let set_aside = Self::read_under_ctx(
+            &OperationCancellation::new(ctx),
+            "secrets.setAside",
+            open.actor.secret_file_set_aside(
+                open.root.clone(),
+                open.workspace_id.clone(),
+                params.version_id,
+                params.path,
+            ),
+        )
+        .await?;
+        Ok(json!({ "setAside": set_aside }))
     }
 
     /// Whether protected History for a path, in any version, holds this exact

@@ -1038,6 +1038,10 @@ impl EngineService {
                 self.secrets_recorded(&ctx, request.workspace, request.params)
                     .await?
             }
+            "secrets.setAside" => {
+                self.secrets_set_aside(&ctx, request.workspace, request.params)
+                    .await?
+            }
             "chats.channels.create" => {
                 self.chats_channels_create(&ctx, request.workspace, request.params)
                     .await?

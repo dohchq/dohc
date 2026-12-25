@@ -765,6 +765,25 @@ export function hostedSeedSource(
     : null;
 }
 
+/** The threads on a file that reached the log before the file first arrived on main, in order. */
+export function threadsBeforeFile(
+  storage: StorageContext,
+  workspaceId: string,
+  objectId: string,
+): SyncRelayLogRow[] {
+  return storage.db
+    .prepare(
+      `SELECT * FROM sync_relay_log WHERE workspace_id = ?1 AND op_kind = 'chat.thread.create'
+         AND json_valid(payload_json) AND COALESCE(json_extract(payload_json, '$.linkedObjectId'),
+           json_extract(payload_json, '$.linkedPath')) = ?2
+         AND relay_seq < (SELECT MIN(relay_seq) FROM sync_relay_object_places
+           WHERE workspace_id = ?1 AND object_id = ?2)
+         ORDER BY relay_seq`,
+    )
+    .all(workspaceId, objectId)
+    .map(rowToLogRow);
+}
+
 // The workspace's chat.thread.create rows after `floor` that might name this threadId, in
 // relay order. LIKE pre-filter on the exact JSON fragment the canonical
 // (sorted-key, JSON.stringify-escaped) payload stores, wildcards escaped so

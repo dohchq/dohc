@@ -3928,6 +3928,13 @@ pub(crate) static BASELINE_MIGRATIONS: &[Migration] = &[
         sql: V2_PULLED_REMOVALS_DDL,
         sets_user_version: None,
     },
+    // Files History has that this computer's folder can't or won't hold.
+    Migration {
+        ordinal: 126,
+        id: "v2-set-aside-files",
+        sql: include_str!("set_aside_files.sql"),
+        sets_user_version: None,
+    },
 ];
 
 /// `path_key` is `path` as a disk that ignores case or Unicode normalization
@@ -6475,6 +6482,10 @@ mod tests {
             (
                 "v2-pulled-removals",
                 "01b4ee4f53348ec35e2815addc50d700c3b04b638818fd1b124db60613d848c7",
+            ),
+            (
+                "v2-set-aside-files",
+                "d8f0dbfb0a6a0d71c31a049ce49503172064765e343dde203b9a68956224c31b",
             ),
         ];
         assert_eq!(BASELINE_MIGRATIONS.len(), pinned.len());

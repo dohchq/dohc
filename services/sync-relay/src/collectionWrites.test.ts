@@ -544,6 +544,20 @@ describe("direct writes through an Edit share link", () => {
       "the session expired",
       (r: Relay) => sql(r, `UPDATE sync_relay_link_sessions SET expires_at_ms = ${CLOCK}`),
     ],
+    [
+      "the owner lowered the link to View",
+      (r: Relay) =>
+        expect(
+          r.storage.retuneShareGrant({
+            shareId: r.shareId,
+            grantId: LINK_GRANT,
+            access: "view",
+            changedAtMs: CLOCK,
+            expectedDependentGrantIds: [],
+            guard() {},
+          }).ok,
+        ).toBe(true),
+    ],
   ] as const)("refuses a write and its retry once %s", async (_case, change) => {
     const r = await linkRelay();
     const one = automations(STAMP);

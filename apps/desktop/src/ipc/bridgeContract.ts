@@ -1837,6 +1837,18 @@ const SYNC_STATUS_BASE_FIELDS = {
   outsideChanges: z.array(OutsideChange).optional(),
   // Files too large to sync, whose older version stays on other devices.
   outgrownFiles: z.array(z.string().min(1)).optional(),
+  // Files History has that are missing from this computer's folder, by why:
+  // the disk can't use the name, this computer's rules leave the file out, or
+  // it fits now and waits for the next sync. `paths` names the first few.
+  setAsideFiles: z
+    .array(
+      z.object({
+        reason: z.enum(["name", "rules", "waiting"]),
+        count: z.number().int().positive(),
+        paths: z.array(z.string().min(1)),
+      }),
+    )
+    .optional(),
   // Collection updates wait for a pull that has not finished, as the engine
   // answers. "sync" while ordinary sync is on, signed in or not, so a pass
   // that finishes the pull ends it. "reopen" after sync paused but the
@@ -10388,6 +10400,12 @@ export const windowEvents = {
   collectionCopyChanged: {
     channel: "desktop:collection-copy-changed",
     payload: CollectionCopyChangedEvent,
+    audience: "workspace",
+  },
+  // An action started or stopped waiting for a person's yes.
+  actionRequestsChanged: {
+    channel: "desktop:action-requests-changed",
+    payload: WorkspaceIdPayload,
     audience: "workspace",
   },
   // A private copy's merge started or stopped waiting for a person's answer.

@@ -1273,6 +1273,32 @@ bounds sustained and completed allocations without replacing host memory limits.
 Snapshot evaluations (`child.ts`) on standalone Node with `DEFAULT_MEMSTATUS=0` rely
 on `deadlineMs` and `PRAGMA max_page_count`.
 
+## An action can wait for a person each time
+
+An owner's action with `needsApproval` saves only with a person's yes. The host
+that keeps the Collection checks it after the action ran and before anything is
+saved, against the rules approved now, whatever rules the caller is bound to. A
+saved receipt still answers a retry. Batches, apps, automations and webhooks
+have no way to carry a yes, so the host refuses them.
+
+The yes is the `approved` field of one invocation, never part of a request an
+app, command or agent sends. The desktop's main process sets it in two cases: a
+person ran the action in dohc's window, or they chose **Run** for a call that
+waits there. That yes covers one call by one agent, under the rules approved when
+dohc asked. Waiting calls live in memory. Only operations of the window can list
+and answer them, so an agent can't answer its own. The server takes the field only
+from the owner signed in on a desktop, and trusts that desktop to have asked.
+
+While the approved rules have such an action, commands and agents can't approve
+other rules for that Collection, delete it, or approve a staged app that changes
+them. A window can.
+
+This is a check on what an agent does through dohc, not a sandbox. The owner's
+agent keeps the Collection's other owner operations, and a program that runs as
+the same user on the computer can reach the files under `.dohc` itself. See the
+[host](../../packages/app-backend-runtime/src/dataset-host.ts) and the
+[waiting calls](../../apps/desktop/src/workspaces/actionApprovals.ts).
+
 ## Admins approve Collection rules as themselves
 
 On a relay-hosted Collection, the Owner or an active Admin can create it and
@@ -1602,7 +1628,8 @@ Sharing a file, folder, canvas or list with someone by name shares the comments 
 - A thread is read whole or not at all. The file must be in the share now, and must have been in it when the thread started, or when the place was first shared if that is later. The order of the server's log decides, never a client's clock.
 - A place stays shared from the first person the owner names until the last one is removed. Everyone invited there by name reads the same threads, whoever came first. Undo of a removal goes on from there. Once nobody is left, sharing the place again brings every comment on it.
 - A folder shared inside a shared one, or around one, doesn't bring out a thread that people already named on any of those folders can't read.
-- A file that leaves and returns shows the threads its people had. A thread started while it was away stays with the owner.
+- A file that leaves and returns shows the threads its people had, with the replies written meanwhile. A thread started while it was away stays with the owner.
+- The server can give a comment before the copy has its file, and gives none while the file is away or before it arrives. The copy keeps nothing of such a comment. It marks where in the log that was, and at the end of the log goes back there once the file is here ([source](../../crates/dohc-engine-sync/src/share_comments.rs)). When comments reached the server before their file, the file says from where, and only for threads its reader may read. A copy from before this rule reads the whole log once.
 - Only a move the server accepted on Main counts, whoever made it. A merge from a version is one.
 - A link carries no comments, and neither does the copy someone opened from one. Once the owner names that person, the copy reads the threads that start from then on. Replies on an older thread stay out of it too. To give them the earlier threads, the owner removes them and invites them by name.
 - A list in a canvas share counts until it ends. Sharing its folder again then brings the comments there.
@@ -1616,7 +1643,7 @@ Limits:
 - A link's copy may miss a thread that starts between the removal of its person's name and Undo.
 - When a home gets a new stream after a restore, no file counts as anywhere until the server has it again.
 - A thread that reaches the server before its file counts where the file first arrived on Main and where the thread says it was. Both must be in the share.
-- A copy that asks the server while a file is away from the share may never get the comments it hadn't received by then, though its person may read them: replies written meanwhile, and a whole thread that started before the file left. The same goes for a reply between a rename and a save at View or Comment.
+- A list in a canvas share gives up a record by its path alone. A copy that starts while the record is away can't tell which file that was, so it may miss the replies from before the record returned.
 - People named before the server had this rule start at its update and keep the comments they showed. Comments already on a person's computer stay there.
 
 See the [rule](../../services/sync-relay/src/storage/sharedComments.ts) and its [tests](../../services/sync-relay/src/sharedFileComments.test.ts).

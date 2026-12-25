@@ -179,6 +179,82 @@ it("opens once the workspace opens, after an open that came first could not read
   }
 });
 
+it("says a new workspace's files are still being read, then opens once they are", async () => {
+  const store = createAutomationRunStore(
+    testStoreFolder(await createTestScratch("dohc-open-while-reading-")),
+  );
+  const { executor, evaluator } = emptyExecutor(store);
+  const updating = new DaemonRefusalError(
+    {
+      code: "OVERLOADED",
+      message: "Workspace is still updating. Try again.",
+      retry: "afterBackoff",
+    },
+    undefined,
+  );
+  vi.spyOn(store, "readReachVerdicts").mockRejectedValueOnce(updating);
+  try {
+    const opening = executor.open();
+    await expect(executor.automationsIn("Tasks")).rejects.toBe(updating);
+    await opening;
+    await expect(executor.automationsIn("Tasks")).rejects.toBe(updating);
+    await executor.workspaceOpened();
+    expect(await executor.automationsIn("Tasks")).toMatchObject({ status: "missing" });
+  } finally {
+    await executor.dispose();
+    await evaluator.close();
+  }
+});
+
+it("stays closed when the workspace closes while automations are still being read", async () => {
+  const store = createAutomationRunStore(
+    testStoreFolder(await createTestScratch("dohc-close-while-reading-")),
+  );
+  const changed = vi.fn();
+  const { executor, evaluator } = emptyExecutor(store, { onAutomationsChanged: changed });
+  const read = store.readReachVerdicts.bind(store);
+  const reading = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  vi.spyOn(store, "readReachVerdicts").mockImplementationOnce(async () => {
+    reading.resolve();
+    await release.promise;
+    return read();
+  });
+  try {
+    const opening = executor.workspaceOpened();
+    await reading.promise;
+    await executor.close();
+    release.resolve();
+    await opening;
+    expect(executor.schedules()).toBeNull();
+    expect(changed).not.toHaveBeenCalled();
+    await executor.open();
+    expect(executor.schedules()).toEqual([]);
+  } finally {
+    release.resolve();
+    await executor.dispose();
+    await evaluator.close();
+  }
+});
+
+it("stays closed when the workspace closes between an open that failed and its retry", async () => {
+  const store = createAutomationRunStore(
+    testStoreFolder(await createTestScratch("dohc-close-before-retry-")),
+  );
+  const { executor, evaluator } = emptyExecutor(store);
+  vi.spyOn(store, "readReachVerdicts").mockRejectedValueOnce(
+    new AutomationStoreNotOpenedError("The workspace has not finished opening."),
+  );
+  try {
+    const closing = executor.open().then(() => executor.close());
+    await Promise.all([closing, executor.workspaceOpened()]);
+    expect(executor.schedules()).toBeNull();
+  } finally {
+    await executor.dispose();
+    await evaluator.close();
+  }
+});
+
 it("keeps private reach reasons out of a recipient's direct press and retry", async () => {
   const store = createAutomationRunStore(
     testStoreFolder(await createTestScratch("dohc-button-privacy-")),

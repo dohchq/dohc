@@ -16,6 +16,7 @@ import { linksOperations } from "./ipc/linksOperations";
 import { retrievalOperations } from "./ipc/retrievalOperations";
 import { heldChangeOperations } from "./ipc/heldChangeOperations";
 import { privateCopyReviewOperations } from "./ipc/privateCopyReviewOperations";
+import { actionRequestOperations } from "./ipc/actionRequestOperations";
 import { createWorkspaceHeldChanges } from "./workspaces/workspaceHeldChanges";
 import {
   shareHandoffOperations,
@@ -264,7 +265,8 @@ import {
 } from "./workspaces/serverDatasetApps";
 import { localStateOpened, LocalStateUnavailableError } from "./workspaces/workspaceLocalState";
 import { createRemoteDatasetReplicaSource } from "./workspaces/remoteDatasetReplica";
-import { createDatasetHandler } from "./ipc/datasetIpc";
+import { createDatasetHandler, type HeldDatasetCall } from "./ipc/datasetIpc";
+import type { AppOperationRefusal } from "@dohc/app-backend-runtime";
 import { numberMarks } from "@dohc/workspace-contracts/typed-number";
 import type { MoveWidgets } from "@dohc/workspace-contracts/canvas";
 import { moveReceivedWidgets } from "./workspaces/moveReceivedWidgets";
@@ -401,6 +403,7 @@ import { createEndedCopies, type ShareStanding } from "./workspaces/endedCopy";
 import { WorkspaceCopyStoppedError } from "./workspaces/copyWorkspaceFiles";
 import { createPrivateCopies } from "./workspaces/privateCopies";
 import { createPrivateCopyReviews } from "./workspaces/privateCopyReviews";
+import { createActionApprovals } from "./workspaces/actionApprovals";
 import { isInsideOrUnknown } from "./security/pathContainment";
 import { readSharedViewProjectionDebt } from "./workspaces/sharedView";
 import {
@@ -1504,6 +1507,7 @@ function notifyCollectionAutomationsChanged(workspaceId: string): void {
 function notifyCollectionRulesChanged(workspaceId: string, datasetId: string): void {
   signalCollectionChange(workspaceId, datasetId);
   windowEmit.collectionRulesChanged({ workspaceId, datasetId });
+  actionApprovals.rulesChanged(workspaceId, datasetId);
   phoneAppSender?.datasetsChanged(workspaceId);
 }
 
@@ -3376,6 +3380,7 @@ const removePhysicalWorkspace = createPhysicalWorkspaceRemoval({
     forwardProblems.delete(workspaceId);
     chatDispatchNotices.clear(workspaceId, "forward-stuck");
     privateCopyReviews.forget(workspaceId);
+    actionApprovals.forget(workspaceId);
   },
   confirmRemoval: keptTypingRemoval.confirmRemoval,
   removeDrafts: keptTypingRemoval.removeDrafts,
@@ -3455,28 +3460,33 @@ const endedCopies = createEndedCopies({
   logError: (message, error) => console.warn(message, error),
 });
 
-// The merges that wait for a person, who answers in the workspace's window.
+// What waits for a person is answered in the workspace's window.
+async function showWhereToAnswer(workspaceId: string): Promise<void> {
+  const shows = (window: BrowserWindow) =>
+    windowShowsWorkspace(
+      rendererWorkspaceSessions.current(window.webContents),
+      workspaceId,
+      workspaceAuthorities,
+    );
+  const window = workspaceWindows.answering().find(shows);
+  if (window) {
+    // Someone may be typing somewhere else, so an open window only asks to
+    // be seen. A new one comes to the front, where no key press can approve.
+    if (!window.isFocused()) window.flashFrame(true);
+    return;
+  }
+  const entry = findWorkspace(workspaceId);
+  if (!entry) throw new Error("This workspace isn't on dohc's list.");
+  await desktopWindows.openWorkspaceInWindow(workspaceSummaryFor(entry), shows);
+}
 const privateCopyReviews = createPrivateCopyReviews({
   changed: (workspaceId) => windowEmit.privateCopyReviewsChanged({ workspaceId }),
-  show: async (workspaceId) => {
-    const shows = (window: BrowserWindow) =>
-      windowShowsWorkspace(
-        rendererWorkspaceSessions.current(window.webContents),
-        workspaceId,
-        workspaceAuthorities,
-      );
-    const window = workspaceWindows.answering().find(shows);
-    if (window) {
-      // Someone may be typing somewhere else, so an open window only asks to
-      // be seen. A new one comes to the front, where no key press can approve.
-      if (!window.isFocused()) window.flashFrame(true);
-      return;
-    }
-    const entry = findWorkspace(workspaceId);
-    if (!entry) throw new Error("This workspace isn't on dohc's list.");
-    await desktopWindows.openWorkspaceInWindow(workspaceSummaryFor(entry), shows);
-  },
+  show: showWhereToAnswer,
   report: (error) => console.error("[desktop] private copy merge:", error),
+});
+const actionApprovals = createActionApprovals({
+  changed: (workspaceId) => windowEmit.actionRequestsChanged({ workspaceId }),
+  show: showWhereToAnswer,
 });
 
 // Private copies of this computer's workspaces. dohc copy runs them.
@@ -9891,7 +9901,16 @@ const desktopEngine = createDesktopEngine({
   recordEngineProblem: (error, stage) => recordCrash({ kind: "engine", error, stage }),
   workspaceAuthorities,
   notifyRenderer,
-  collectionAutomations: { current: collectionAutomationsOf },
+  collectionAutomations: {
+    current: collectionAutomationsOf,
+    mayOpen: (workspaceId) =>
+      withWorkspaceAttachment(
+        { workspaceId },
+        ({ state }) =>
+          state.activityClosing === null &&
+          workspaceActivity.engineCaptureFor(state.activity) !== null,
+      ) === true,
+  },
   noteWriteDeferred: (workspaceId, path) =>
     activity.engineCaptureFor(workspaceId)?.noteWriteDeferred(path),
   noteOpenFileMoved: (workspaceId, path) => {
@@ -11535,6 +11554,12 @@ function registerIpcHandlers(): AgentDoors {
       change: await workspaceHeldChanges.change(operation.workspace, path),
     }),
   });
+  registerOperations(operationBoundary, actionRequestOperations, {
+    listActionRequests: async ({ workspaceId }) => ({
+      requests: actionApprovals.list(workspaceId),
+    }),
+    settleActionRequest: (input) => actionApprovals.settle(input),
+  });
   registerOperations(operationBoundary, privateCopyReviewOperations, {
     listPrivateCopyReviews: async ({ workspaceId }) => privateCopyReviews.list(workspaceId),
     readPrivateCopyReview: ({ workspaceId, reviewId }) =>
@@ -13078,6 +13103,17 @@ function registerIpcHandlers(): AgentDoors {
     },
     withWorkspaceOperation: inAdmittedOperation,
     callerKey: (caller) => caller.key,
+    approvals: {
+      ...actionApprovals,
+      ask: (held) =>
+        actionApprovals.ask({
+          ...held,
+          askedBy:
+            held.agent &&
+            (cachedAgents.find(({ id }) => id === held.agent?.agentId)?.name ?? "An agent"),
+          run: () => runApproved(held),
+        }),
+    },
     exportArchive: async (workspace, input, signal, authorize) => {
       if (!input.savePath) throw new Error("Choose an absolute recovery export path.");
       return exportDatasetArchive(
@@ -13090,6 +13126,13 @@ function registerIpcHandlers(): AgentDoors {
       );
     },
   });
+  async function runApproved(held: HeldDatasetCall): Promise<AppOperationRefusal | null> {
+    const { workspaceId } = held.request;
+    const answer = await withPhysicalWorkspaceOperation(workspaceId, (operation) =>
+      cliDataset({ key: workspaceId, operation }, held.request, held.agent, held.rulesSha256),
+    );
+    return answer.kind === "refused" ? answer : null;
+  }
   const agentDataset: AgentDoors["dataset"] = (operation, input, agent) =>
     runDesktopDataset(input, (request) =>
       cliDataset({ key: operation.workspace.workspaceId, operation }, request, agent),
@@ -13195,7 +13238,7 @@ function registerIpcHandlers(): AgentDoors {
           if (!data.approveMigrationCandidate)
             throw new Error("Collection rule changes are unavailable on this host.");
           const approved = await data.approveMigrationCandidate(input);
-          phoneAppSender?.datasetsChanged(workspace.workspaceId);
+          notifyCollectionRulesChanged(workspace.workspaceId, input.datasetId);
           return approved;
         },
         discardMigrationCandidate: (input) => {

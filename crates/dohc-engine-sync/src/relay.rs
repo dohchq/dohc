@@ -782,6 +782,9 @@ pub struct ShareViewPullOutcome {
     /// it; one that advanced silently would lose the skip. So it advances,
     /// and the skip is recorded.
     pub pending_cursor: crate::ShareCursor,
+    /// The log ended, and the cursor goes back for comments of files that have
+    /// come since. `has_more` says so too.
+    pub goes_back: bool,
     /// The page's reach signatures, when they differ from the reach the grant
     /// carries. The page then applied nothing and the cursor stays where it
     /// was: the caller reads the reach again before it pulls on.
@@ -6587,6 +6590,12 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         let mut cursor =
             crate::read_share_cursor(store, workspace_id, share_id, crate::CursorKind::ShareView)
                 .map_err(local)?;
+        let log = crate::share_comments::ShareLog {
+            workspace_id,
+            share_id,
+            faults,
+        };
+        let read = log.open(store).map_err(local)?;
         let scope_id = format!("view:{share_id}");
         let reference_after =
             work_reference_page_after(store, workspace_id, &scope_id).map_err(reference_error)?;
@@ -6663,6 +6672,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                         share_id: share_id.to_owned(),
                         cursor: starting_cursor,
                     },
+                    goes_back: false,
                     reach_changed: Some(served),
                     stopped_at_move,
                 });
@@ -6716,7 +6726,8 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             share_id,
             &boundary,
             ops.iter()
-                .filter_map(|(_, envelope)| envelope.as_ref().ok()),
+                .filter_map(|(_, envelope)| envelope.as_ref().ok())
+                .filter(|envelope| !read.holds(envelope)),
         );
         for (index, (coordinate, envelope)) in ops.into_iter().enumerate() {
             let envelope = match envelope {
@@ -6744,7 +6755,14 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 skipped += 1;
                 continue;
             }
-            match crate::apply_shared_envelope(store, &boundary, &envelope, faults) {
+            let takes = log
+                .takes(store, read, &boundary, &envelope)
+                .map_err(local)?;
+            let Some(late) = takes else {
+                skipped += 1;
+                continue;
+            };
+            match crate::share::apply_shared(store, &boundary, &envelope, late, faults) {
                 Ok(outcome) => {
                     let ApplyOutcome {
                         primary,
@@ -6816,6 +6834,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             // `refuse_replay_unit`. What reaches here is only what must abort.
             replay_share_view_op(&mut replay, &envelope)?;
         }
+        let mut back = None;
         if !page.has_more {
             let mappings = received_work_reference_mappings(
                 store,
@@ -6831,13 +6850,16 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 page.next_reference_after.as_deref(),
             )
             .map_err(reference_error)?;
+            if !page.reference_has_more {
+                back = log.at_end(store, read, cursor).map_err(local)?;
+            }
         }
         if applied > 0 || !changed.is_empty() {
             make_pull_durable(store, workspace_id, faults)?;
         }
         Ok(ShareViewPullOutcome {
             fetched,
-            has_more: page.has_more || page.reference_has_more,
+            has_more: page.has_more || page.reference_has_more || back.is_some(),
             applied,
             skipped,
             refusals,
@@ -6845,8 +6867,9 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             pending_cursor: crate::ShareCursor {
                 kind: crate::CursorKind::ShareView,
                 share_id: share_id.to_owned(),
-                cursor,
+                cursor: back.unwrap_or(cursor),
             },
+            goes_back: back.is_some(),
             reach_changed: None,
             stopped_at_move: false,
         })
@@ -6861,6 +6884,14 @@ impl<T: RelayTransport> RelaySyncClient<T> {
     ) -> Result<TxnOutcome<()>, RelayError> {
         if cursor.kind != crate::CursorKind::ShareView {
             return Err(RelayError::InvalidResponse);
+        }
+        let log = crate::share_comments::ShareLog {
+            workspace_id,
+            share_id: &cursor.share_id,
+            faults,
+        };
+        if log.goes_back(store, cursor.cursor).map_err(local)? {
+            return Ok(TxnOutcome::Committed(()));
         }
         crate::commit_share_cursor(store, workspace_id, cursor, faults).map_err(local)
     }

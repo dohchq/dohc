@@ -1,4 +1,5 @@
 use super::ActorHandle;
+use super::set_aside::QueuedWrite;
 use super::switch_files::{BlockedFile, is_secret_switch_job, waiting_write_blocks};
 use super::versions::{projection_target_alias, switch_projection_job_id};
 use crate::error::RuntimeError;
@@ -644,7 +645,7 @@ const ROLLBACK_RESTORE_PREFIX: &str = "rollback-restore_\u{1f}";
 
 /// The rollback identity a materialization job belongs to, if it is one
 /// `binary_rollback_job_identity` minted (bare or wrapped in a rename pair).
-fn rollback_restore_identity(job_id: &str) -> Option<&str> {
+pub(super) fn rollback_restore_identity(job_id: &str) -> Option<&str> {
     if job_id.starts_with(ROLLBACK_RESTORE_PREFIX) {
         return Some(job_id);
     }
@@ -1188,6 +1189,9 @@ fn replay_materializations(
         )?;
         reconcile_settlement_attempts(store, scope.workspace_id, now_ms, faults)?;
     }
+    if selected.is_none() {
+        super::set_aside::set_aside_impossible_names(store, root_dir, scope.workspace_id, now_ms)?;
+    }
     let mut jobs = if let Some(selected) = selected {
         let mut jobs = selected
             .iter()
@@ -1237,6 +1241,8 @@ fn replay_materializations(
         // Writes this replay cancelled as superseded, before it reached them.
         let mut superseded: HashSet<String> = HashSet::new();
         let mut stopped_projection_paths: HashSet<String> = HashSet::new();
+        // Whether a write brings a file that is set aside.
+        let mut arrives = false;
         // Whether the workspace is a hosted replica, read at the first
         // projection write.
         let mut is_hosted: Option<bool> = None;
@@ -1320,6 +1326,22 @@ fn replay_materializations(
             if holds.blocks(&job.target_path) {
                 summary.parked += 1;
                 continue;
+            }
+            match super::set_aside::sets_aside_write(
+                store,
+                root_dir,
+                scope.workspace_id,
+                job,
+                selected.is_none(),
+                now_ms,
+            )? {
+                QueuedWrite::Runs => {}
+                QueuedWrite::Arrives => arrives = true,
+                QueuedWrite::Cancelled => {
+                    prepared.discard(&job.job_id);
+                    summary.completed += 1;
+                    continue;
+                }
             }
             let switch_secret = job.job_id.starts_with("version-switch-secret-mat_");
             let ordinary_secret = job.job_id.starts_with("secret-mat_");
@@ -1756,6 +1778,9 @@ fn replay_materializations(
             }
         }
         name_failed(&mut summary, jobs.len());
+        if arrives {
+            super::versions::record_page_on_disk(store, scope.workspace_id, root_dir, &[], now_ms)?;
+        }
         if workspace_recovery {
             reconcile_settlement_attempts(store, scope.workspace_id, now_ms, faults)?;
         }
@@ -1945,7 +1970,7 @@ const ACTIVE_PROJECTION_PATHS: &str =
        AND (?3 IS NULL OR path=?3 COLLATE NOCASE OR path GLOB '*[^ -~]*'
             OR path GLOB '*[. ]/*' OR path GLOB '*[. ]')";
 
-fn active_projection_paths(
+pub(super) fn active_projection_paths(
     store: &EngineStore,
     workspace_id: &str,
     collision_key: Option<&str>,
@@ -2029,7 +2054,7 @@ fn projection_write_pending(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn materialize_pending_job(
-    store: &EngineStore,
+    store: &mut EngineStore,
     root_dir: &std::path::Path,
     workspace_id: &str,
     job: &MaterializationJob,
@@ -2040,6 +2065,18 @@ pub(super) fn materialize_pending_job(
 ) -> (bool, PostCommitMaterializeOutcome) {
     if job.job_id.starts_with("restore-delete-mat_") {
         return (false, PostCommitMaterializeOutcome::Skipped);
+    }
+    match super::set_aside::sets_aside_write(store, root_dir, workspace_id, job, false, now_ms) {
+        Ok(QueuedWrite::Runs | QueuedWrite::Arrives) => {}
+        // History has the change, and the folder can't hold the file.
+        Ok(QueuedWrite::Cancelled) => return (true, PostCommitMaterializeOutcome::Superseded),
+        Err(error) => {
+            eprintln!(
+                "engine: setting a file aside failed for {}: {error}",
+                job.target_path
+            );
+            return (false, PostCommitMaterializeOutcome::Error);
+        }
     }
     match delete_leaves_file(store, root_dir, workspace_id, job) {
         Ok(false) => {}
@@ -2098,7 +2135,7 @@ pub(super) fn materialize_pending_job(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn materialize_expected_job(
-    store: &EngineStore,
+    store: &mut EngineStore,
     root_dir: &std::path::Path,
     workspace_id: &str,
     job_id: &str,

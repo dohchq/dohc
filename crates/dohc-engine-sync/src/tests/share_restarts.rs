@@ -257,7 +257,7 @@ impl Copy {
 
 /// The last row that changed a file of the copy.
 fn applied_row(engine: &EngineStore) -> usize {
-    let sql = "SELECT max(log_head) FROM share_view_fences";
+    let sql = "SELECT max(log_head) FROM share_view_fences WHERE share_id='applied:share'";
     let row = |conn: &rusqlite::Connection| conn.query_row(sql, [], |row| row.get(0));
     let row: Option<i64> = engine.read_with(row).expect("applied");
     usize::try_from(row.unwrap_or(0)).unwrap()

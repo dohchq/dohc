@@ -932,6 +932,38 @@ describe("a staged review", () => {
   });
 });
 
+describe("an action that needs a person's yes each time", () => {
+  it("leaves its Collection's rules to the window, before anything changes", async () => {
+    const h = await home();
+    const { revision, schemaSql, operationSource } = h.host.approvedArtifacts(id(1));
+    const clear = {
+      ...{ operationId: id(50), name: "clear", label: "Clear costs", tableId: id(2) },
+      ...{ kind: "action" as const, access: "owner" as const, readOnly: false, fieldIds: [] },
+      needsApproval: true as const,
+    };
+    const operations = [...revision.definition.operations, clear];
+    const source = `${operationSource}\nglobalThis.operations.clear = () => "cleared";\n`;
+    await h.applyRules({
+      ...{ definition: { ...revision.definition, operations }, schemaSql },
+      ...{ operationSource: source, migrationSql: "SELECT 1;" },
+    });
+    h.files.set("costs/operations.js", source);
+    h.save([LIST]);
+    await h.open(h.person);
+    // The agent's version drops the wait and keeps the action.
+    const { needsApproval: _, ...unasked } = clear;
+    const stage = await stageRename(h, {
+      operations: [...revision.definition.operations, unasked],
+    });
+    await expect(approveStage(h.scout, stage)).rejects.toThrow(
+      '"Clear costs" in Trip costs needs a person',
+    );
+    expect(h.host.approvedArtifacts(id(1)).revision.definition.name).toBe("Trip costs");
+    await approveStage(h.person, stage);
+    expect(h.host.approvedArtifacts(id(1)).revision.definition.name).toBe("All costs");
+  });
+});
+
 describe("a review a person approves in the window", () => {
   const moved = "This app's approval changed since you opened this review";
   /** The person opens a review of the access the app has, and an agent then gives the app less. */

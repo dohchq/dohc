@@ -50,6 +50,7 @@ import { useKeptCopyNotices } from "./useKeptCopyNotices";
 import { useLiveEditingSteps, type StatusReads } from "./useLiveEditingSteps";
 import { useMergeRemovalNotices } from "./useMergeRemovalNotices";
 import { useOutgrownFileNotices } from "./useOutgrownFileNotices";
+import { useSetAsideFileNotices } from "./useSetAsideFileNotices";
 import { useOutsideChangeNotices } from "./useOutsideChangeNotices";
 import { usePhoneAppNotices } from "./usePhoneAppNotices";
 import { useProtectedCopyNotices } from "./useProtectedCopyNotices";
@@ -168,8 +169,8 @@ export interface WorkspaceNoticesProps {
   // sentence for the row.
   onOpenTarget: (target: NoticeTarget, signal: AbortSignal) => RowOpen;
   onOpenAppAccess: Parameters<typeof useAppWaitNotices>[0]["open"];
-  // Merges of private copies that wait for an answer.
-  privateCopyNotices?: readonly StatusNotice[] | undefined;
+  // What an agent or a command asked for, that waits for an answer.
+  waitingNotices?: readonly StatusNotice[] | undefined;
   // Optional toolbar container to portal the Notices bell into (e.g. canvas top
   // toolbar) so it never covers bottom-right canvas controls.
   bellContainer?: HTMLElement | null | undefined;
@@ -760,11 +761,10 @@ export function useWorkspaceNotices(props: WorkspaceNoticesProps): WorkspaceNoti
     refused: syncStatus?.syncFailure?.cause === "limit-reached",
     onOpenSyncSettings: props.onOpenSyncSettings,
   });
-  const { privateCopyNotices } = props;
+  const { waitingNotices } = props;
   const statusNotices = useMemo(
-    () =>
-      privateCopyNotices?.length ? [...ownStatusNotices, ...privateCopyNotices] : ownStatusNotices,
-    [ownStatusNotices, privateCopyNotices],
+    () => (waitingNotices?.length ? [...ownStatusNotices, ...waitingNotices] : ownStatusNotices),
+    [ownStatusNotices, waitingNotices],
   );
 
   // Reading a refusal's row stores its read mark. Closing its toast alone
@@ -999,6 +999,12 @@ export function useWorkspaceNotices(props: WorkspaceNoticesProps): WorkspaceNoti
   useOutgrownFileNotices({
     workspaceId,
     paths: syncStatus?.outgrownFiles,
+    reportShellFailure,
+    clearIdentity,
+  });
+  useSetAsideFileNotices({
+    workspaceId,
+    files: syncStatus?.setAsideFiles,
     reportShellFailure,
     clearIdentity,
   });

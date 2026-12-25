@@ -2568,6 +2568,98 @@ it("runs an action with a checked contract only on input that fits, and saves on
   });
 });
 
+it("runs an action that needs a yes only for a call that carries one, whatever rules an app is bound to", async () => {
+  const f = await fixture();
+  const files = {
+    schemaSql,
+    operationSource: `globalThis.operations={
+      put(ctx,input){if(!input.value)ctx.refuse('no_value','Send a value.');ctx.db.execute('INSERT INTO items VALUES(?,?,?)',[ctx.requestId,input.value,'private']);return {accepted:true};},
+      list(ctx){return ctx.db.query('SELECT value FROM items').map((row)=>row.value);}
+    };`,
+  };
+  const rules = (revision: number, needsApproval?: true) => {
+    const action = { tableId: id(2), kind: "action" as const, access: "owner" as const };
+    return describeDatasetRevision({
+      definition: {
+        ...definition,
+        operations: [
+          {
+            ...action,
+            operationId: id(6),
+            name: "put",
+            label: "Put",
+            readOnly: false,
+            fieldIds: [],
+            ...(needsApproval ? { needsApproval } : {}),
+          },
+          {
+            ...action,
+            operationId: id(7),
+            name: "list",
+            label: "List",
+            readOnly: true,
+            fieldIds: [],
+          },
+        ],
+      },
+      revision,
+      ...files,
+    });
+  };
+  const { workspaceId } = scope;
+  const { revisionSha256 } = await f.host.activate("owner", {
+    workspaceId,
+    revision: rules(1),
+    ...files,
+  });
+  const base = { ...scope, revision: 1, revisionSha256 };
+  f.host.setBinding("owner", {
+    ...scope,
+    appId: "form",
+    binding: { ...f.binding([id(6), id(7)]), revisionSha256 },
+  });
+  // The app stays on the rules from before the action needed a yes.
+  const next = await f.host.prepareMigration("owner", {
+    workspaceId,
+    revision: rules(2, true),
+    ...files,
+    expected: f.host.approvedArtifacts("owner", scope).cursor,
+    migrationSql: "SELECT 1;",
+  });
+  await f.host.approveMigration("owner", { ...scope, ...next });
+  const put = (value: string, idempotencyKey: string, more: object = {}) =>
+    f.host.invoke("owner", {
+      ...base,
+      operationId: id(6),
+      input: { value },
+      idempotencyKey,
+      ...more,
+    });
+  const waits = { refusal: { code: "needs_approval" } };
+
+  await expect(put("a", "one")).rejects.toMatchObject(waits);
+  await expect(put("a", "one", { access: { kind: "app", appId: "form" } })).rejects.toMatchObject(
+    waits,
+  );
+  // A call the action would refuse says so, and never reaches a person.
+  await expect(put("", "bad")).rejects.toMatchObject({ refusal: { code: "no_value" } });
+  expect(
+    await f.host.invokeMany("owner", {
+      ...base,
+      operationId: id(6),
+      rows: [{ idempotencyKey: "row", input: { value: "b" } }],
+    }),
+  ).toMatchObject({ rows: [{ kind: "refused", code: "needs_approval" }] });
+  const list = () =>
+    f.host.invoke("owner", { ...base, operationId: id(7), input: {}, idempotencyKey: "list" });
+  expect((await list()).result).toEqual([]);
+
+  expect(await put("a", "one", { approved: true })).toMatchObject({ replayed: false });
+  // Sent again, it answers what it saved then, with or without a yes.
+  expect(await put("a", "one")).toMatchObject({ replayed: true, result: { accepted: true } });
+  expect((await list()).result).toEqual(["a"]);
+});
+
 it("takes a batch only from the owner, and refuses a malformed one before any row runs", async () => {
   const f = await fixture();
   await f.activate();

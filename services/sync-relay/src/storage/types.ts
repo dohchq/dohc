@@ -1283,7 +1283,7 @@ export interface SyncRelayStorage {
     after: number;
     through: number;
     limit: number;
-  }): Array<{ journalCursor: number; objectId: string; path: string }>;
+  }): Array<{ journalCursor: number; objectId: string; path: string; receivedAtMs: number }>;
   accountFeedThreadPaths(
     workspaceId: string,
     threadId: string,
@@ -2204,6 +2204,7 @@ export interface SyncRelayStorage {
   // The object at this path right now, or undefined when none is. The reverse
   // of the lookup above; a thread bound by path is re-proved through it.
   objectIdAtPath(workspaceId: string, path: string): string | undefined;
+  threadsBeforeFile(workspaceId: string, objectId: string): SyncRelayLogRow[];
   // Which object sits at this path, in the one version a share
   // exposes. `objectIdAtPath` above answers for main alone. undefined means
   // "nothing is there", which the submit door refuses rather than minting a

@@ -88,11 +88,19 @@ const edit = async (file: string, from: string, to: string) => {
 };
 
 it("checks an app, runs its operations in order, and removes its records", async () => {
+  // Whoever passes --call is the person who would say yes in dohc's window.
+  await edit(
+    "workouts/dataset.json",
+    '"kind": "create",',
+    '"kind": "action",\n      "needsApproval": true,',
+  );
   const check = start(
     "personal-control-tower",
     "--check",
     "--json",
     ...["--call", TEA, "--call", "expenses.listExpenses"],
+    "--call",
+    'workouts.logWorkout={"date":"2026-01-02","activity":"Run","minutes":30,"effort":"Easy"}',
   );
   expect(await check.done).toBe(0);
   const events = check.lines.map((line) => JSON.parse(line) as DevEvent);
@@ -104,6 +112,7 @@ it("checks an app, runs its operations in order, and removes its records", async
       ok: true,
       result: [{ merchant: "Tea house", amount: 4 }],
     },
+    { event: "call", operation: "workouts.logWorkout", ok: true },
     { event: "checked", ok: true, operations: expect.arrayContaining(["workouts.listWorkouts"]) },
   ]);
   expect(await readdir(temporary)).toEqual([]);

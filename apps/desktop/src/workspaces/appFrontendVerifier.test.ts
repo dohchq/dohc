@@ -6,6 +6,7 @@ import {
   datasetRevisionDigestContent,
   type DatasetDefinition,
   type DatasetRevision,
+  type DatasetOperation,
 } from "@dohc/security-contract/dataset";
 import type { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 import { type AppFrontendBrowserVerifyInput } from "../window/appFrontendVerifyBrowser";
@@ -695,41 +696,29 @@ describe("createDryRunAppHost", () => {
     ).rejects.toThrow(/^Seed step 1: addBooking has no field "Seat"\.$/);
   });
 
-  it("holds an action to its checked contract, and saves nothing it refuses", async () => {
+  it("holds an action to its checked contract and a person's yes, and saves nothing it refuses", async () => {
     const { signal } = new AbortController();
     const [book, list] = WORKSHOP_DEF.operations;
-    const revision = describeDatasetRevision({
-      definition: {
-        ...WORKSHOP_DEF,
-        operations: [
-          {
-            ...book!,
-            contract: {
-              input: { object: { seats: "number" } },
-              output: { object: { bookingId: "string" } },
-              checked: true,
-            },
-          },
-          list!,
-        ],
-      },
-      revision: 1,
-      schemaSql: WORKSHOP_SCHEMA,
-      operationSource: WORKSHOP_BACKEND,
-    });
-    const { candidate, files: built } = await prepare(
-      signal,
-      {
-        ...files,
-        "apps/booking/app.publish.json": files["apps/booking/app.publish.json"]!.replace(
-          WORKSHOP_REVISION.revisionSha256,
-          revision.revisionSha256,
-        ),
-      },
-      revision,
-    );
-    const seeded = (input: object) =>
-      createDryRunAppHost({
+    const seeded = async (more: Partial<DatasetOperation>, input: object) => {
+      const revision = describeDatasetRevision({
+        definition: { ...WORKSHOP_DEF, operations: [{ ...book!, ...more }, list!] },
+        revision: 1,
+        schemaSql: WORKSHOP_SCHEMA,
+        operationSource: WORKSHOP_BACKEND,
+      });
+      const manifest = files["apps/booking/app.publish.json"]!;
+      const { candidate, files: built } = await prepare(
+        signal,
+        {
+          ...files,
+          "apps/booking/app.publish.json": manifest.replace(
+            WORKSHOP_REVISION.revisionSha256,
+            revision.revisionSha256,
+          ),
+        },
+        revision,
+      );
+      return createDryRunAppHost({
         candidate,
         files: built,
         resolvedDatasets: new Map([[revision.datasetId, { ...approved, revision }]]),
@@ -739,9 +728,18 @@ describe("createDryRunAppHost", () => {
         assertCurrent: () => {},
         seed: [{ kind: "invoke", operation: "bookSeat", input }],
       });
-    await expect(seeded({ seat: 1 })).rejects.toThrow(
+    };
+    const contract = {
+      input: { object: { seats: "number" as const } },
+      output: { object: { bookingId: "string" as const } },
+      checked: true as const,
+    };
+    await expect(seeded({ contract }, { seat: 1 })).rejects.toThrow(
       'Seed step 1: It has no "seat". bookSeat takes { "seats": number; }.',
     );
-    await expect(seeded({ seats: 1 })).rejects.toThrow('"bookingId" is missing.');
+    await expect(seeded({ contract }, { seats: 1 })).rejects.toThrow('"bookingId" is missing.');
+    await expect(
+      seeded({ access: "owner", needsApproval: true }, { name: "Ada", seats: 1 }),
+    ).rejects.toThrow("needs a person's yes each time, so nothing was saved.");
   });
 });

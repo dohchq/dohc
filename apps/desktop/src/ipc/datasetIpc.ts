@@ -31,6 +31,12 @@ import {
   type LocalDatasetHost,
 } from "../workspaces/localDatasetHost";
 import {
+  assertRulesOpenToCommands,
+  type AskedAction,
+  needsPerson,
+  type SentAction,
+} from "../workspaces/actionApprovals";
+import {
   discoverDatasetBoundApps,
   type LocalFormJudgement,
   type ShareLinkPublication,
@@ -47,7 +53,11 @@ import {
   datasetOwnerOnlyError,
   FieldReviewRequiredError,
 } from "./errorWords";
-import { isAppBackendRuntimeError, type AppOperationRefusal } from "@dohc/app-backend-runtime";
+import {
+  AppBackendRuntimeError,
+  isAppBackendRuntimeError,
+  type AppOperationRefusal,
+} from "@dohc/app-backend-runtime";
 import { datasetRevisionsCompatibleWithSources } from "@dohc/app-backend-runtime/dataset-host";
 import {
   failedBeforeServer,
@@ -113,8 +123,12 @@ type Operation<W extends Workspace> = {
   assertCurrent(): void;
 };
 
-function tablesWithoutReadWarnings(definition: DatasetDefinition): { warnings?: string[] } {
-  const warnings = definition.tables
+/** What a review of these rules should point out. `previous` holds the rules they replace. */
+function reviewWarnings(
+  definition: DatasetDefinition,
+  previous?: DatasetDefinition,
+): { warnings?: string[] } {
+  const unread = definition.tables
     .filter(
       (table) =>
         !definition.operations.some(
@@ -125,6 +139,22 @@ function tablesWithoutReadWarnings(definition: DatasetDefinition): { warnings?: 
       (table) =>
         `The table "${table.name}" has no read operation, so dohc can't open it as a table. Add a "read" operation for it that takes and returns the generated read shape.`,
     );
+  const stopsAsking = (previous?.operations ?? [])
+    .filter(
+      ({ operationId, needsApproval }) =>
+        needsApproval &&
+        definition.operations.some((now) => now.operationId === operationId && !now.needsApproval),
+    )
+    .map(({ label }) => `"${label}"`);
+  const more = stopsAsking.length > 3 ? ` and ${stopsAsking.length - 3} more` : "";
+  const warnings = [
+    ...(stopsAsking.length > 0
+      ? [
+          `An agent can run these without asking a person first from now on: ${stopsAsking.slice(0, 3).join(", ")}${more}.`,
+        ]
+      : []),
+    ...unread,
+  ];
   return warnings.length > 0 ? { warnings } : {};
 }
 // Why this computer can't list the Collections, or null for any other error.
@@ -152,6 +182,12 @@ const NAMED_ACTIONS: readonly string[] = [
 /** A window's request, and apart from it the account whose change it is, which nothing below may take for authority. */
 function parseRequest(raw: unknown): DesktopDatasetRequest & { account?: string | null } {
   return DesktopDatasetRequest.parse(raw);
+}
+
+/** A call that waits for a person's yes, as `cliDataset` takes it again once they said it. */
+export interface HeldDatasetCall extends Omit<AskedAction, "askedBy" | "run"> {
+  request: Extract<DesktopDatasetRequest, { action: "invoke"; datasetPath: string }>;
+  agent: LocalDatasetAgent | null;
 }
 
 class DatasetScopeError extends Error {
@@ -225,6 +261,15 @@ export function createDatasetHandler<
   collectionRulesChanged?(workspaceId: string, datasetId: string): void;
   /** Names Collection History's people and agents for the desktop. The owner CLI keeps raw actors. */
   historyPeople?(caller: Caller, workspace: W): Omit<CollectionHistoryNames, "app">;
+  /**
+   * Where a command's or an agent's call waits for a person, when its action needs their yes.
+   * Absent for dohc's window, where the person who pressed Run is the caller.
+   */
+  approvals?: {
+    declined(call: SentAction): AppOperationRefusal | null;
+    saved(call: SentAction): void;
+    ask(call: HeldDatasetCall): Promise<AppOperationRefusal>;
+  };
   /** What a later request's caller must match, for Cancel and a prepared change: the caller itself by default. */
   callerKey?(caller: Caller): unknown;
 }) {
@@ -264,9 +309,15 @@ export function createDatasetHandler<
   /**
    * `agent` is set only by the owner CLI, from the actor main derived for the
    * call, never from the request, so the agent's local invocation names it
-   * and carries its run's chain on.
+   * and carries its run's chain on. `approvedUnder` is set only by main, for a
+   * call a person said yes to: the rules they were asked under.
    */
-  return async (caller: Caller, raw: unknown, agent: LocalDatasetAgent | null = null) => {
+  return async (
+    caller: Caller,
+    raw: unknown,
+    agent: LocalDatasetAgent | null = null,
+    approvedUnder: string | null = null,
+  ) => {
     const { account, ...request } = parseRequest(raw);
     const key = dependencies.callerKey ? dependencies.callerKey(caller) : caller;
     if (request.action === "cancelInvoke") {
@@ -923,7 +974,10 @@ export function createDatasetHandler<
                   previousRevision: prepared.previousRevision,
                   previousSources,
                 })),
-                ...tablesWithoutReadWarnings(prepared.revision.definition),
+                ...reviewWarnings(
+                  prepared.revision.definition,
+                  prepared.previousRevision.definition,
+                ),
               }),
             };
           };
@@ -1067,6 +1121,8 @@ export function createDatasetHandler<
             // The CLI shares one review list between the Owner and agents.
             if (agent && (pending.review.candidate.restore || pending.recovery))
               throw new Error("Only the Owner can undo a Collection change.");
+            if (dependencies.approvals)
+              assertRulesOpenToCommands(pending.review.previousRevision.definition);
             const result = await onMainLocked(async () => {
               if (migrations.get(input.preparationId) !== pending)
                 throw new Error("This Collection review expired. Prepare the change again.");
@@ -1257,6 +1313,11 @@ export function createDatasetHandler<
               throw new Error("This deletion belongs to another Collection.");
             if (!data.deleteDataset)
               throw new Error("Collection deletion is unavailable. Update dohc and try again.");
+            // Its records go with it, and so does the wait for a person.
+            if (dependencies.approvals)
+              assertRulesOpenToCommands(
+                (await data.approvedArtifacts(input.datasetId)).revision.definition,
+              );
             const result = DatasetDeleted.parse(await data.deleteDataset(input));
             current();
             if (result.datasetId !== input.datasetId)
@@ -1906,15 +1967,78 @@ export function createDatasetHandler<
             current();
             return { kind: "change-asked" as const, path, changeSha256: proposal.changeSha256 };
           }
+          // A call always goes without a yes first. The action refuses one that would not save, so a
+          // person only answers for one that would, and a saved result needs no answer.
+          const invoke = async (call: Parameters<typeof data.invoke>[0]) => {
+            const { datasetId, revision, revisionSha256, operationId, idempotencyKey } = call;
+            const { workspaceId } = request;
+            const { approvals } = dependencies;
+            const sent: SentAction = {
+              ...{ workspaceId, datasetId, operationId, input: call.input, idempotencyKey },
+              agentId: agent && (agent.agentId ?? "unnamed"),
+            };
+            const invocation = { ...call, ...(agent === null ? {} : { agent }) };
+            const rulesNow = async () => {
+              const rules = await data.approvedRules(datasetId, { current: true });
+              current();
+              return rules.revision;
+            };
+            if (approvedUnder !== null) {
+              // Nothing is sent until the rules are still those, so a refusal here is certain.
+              const problem = await rulesNow().then(
+                ({ revisionSha256, definition }) =>
+                  revisionSha256 === approvedUnder
+                    ? null
+                    : `The rules of ${definition.name} changed after dohc asked.`,
+                (error: unknown) =>
+                  error instanceof Error ? error.message : "dohc could not read its rules.",
+              );
+              if (problem)
+                throw new AppBackendRuntimeError({
+                  code: "rules_changed",
+                  message: `${problem.replace(/\.?$/, ".")} dohc asks again when the same call is sent again.`,
+                });
+              return data.invoke({ ...invocation, approved: true });
+            }
+            const declined = approvals?.declined(sent);
+            if (declined) throw new AppBackendRuntimeError(declined);
+            try {
+              const saved = await data.invoke(invocation);
+              approvals?.saved(sent);
+              return saved;
+            } catch (error) {
+              if (!needsPerson(error)) throw error;
+              const rules = await rulesNow();
+              const action = rules.definition.operations.find(
+                (operation) => operation.operationId === operationId,
+              );
+              // An action's own refusal can use the same code.
+              if (!action?.needsApproval) throw error;
+              if (!approvals) return data.invoke({ ...invocation, approved: true });
+              if (!("datasetPath" in request)) throw error;
+              const { datasetPath } = request;
+              throw new AppBackendRuntimeError(
+                await approvals.ask({
+                  ...sent,
+                  collection: rules.definition.name,
+                  action: action.label,
+                  operation: action.name,
+                  datasetPath,
+                  rulesSha256: rules.revisionSha256,
+                  agent,
+                  request: {
+                    ...{ action: "invoke", workspaceId, datasetPath, expectedDatasetId: datasetId },
+                    ...{ revision, revisionSha256, operationId, input: call.input, idempotencyKey },
+                  },
+                }),
+              );
+            }
+          };
           if (input.action === "invoke") {
             try {
               invokeSignal.throwIfAborted();
               assertTheirs();
-              const { place, ...invoked } = await data.invoke({
-                ...input,
-                signal: invokeSignal,
-                ...(agent === null ? {} : { agent }),
-              });
+              const { place, ...invoked } = await invoke({ ...input, signal: invokeSignal });
               current();
               return {
                 kind: "invoked" as const,
@@ -1974,7 +2098,7 @@ export function createDatasetHandler<
                 message: `${input.operation} changes records, so send expectedDatasetId "${input.datasetId}" and an idempotencyKey you have never used, such as a short name and random characters. If no answer comes, send the same call with both again and it saves once.`,
               };
             try {
-              const { place, ...answer } = await data.invoke({
+              const { place, ...answer } = await invoke({
                 datasetId: input.datasetId,
                 operationId: call.operationId,
                 revision: revision.revision,
@@ -1982,7 +2106,6 @@ export function createDatasetHandler<
                 input: call.input,
                 idempotencyKey,
                 signal: operation.signal,
-                ...(agent === null ? {} : { agent }),
               });
               current();
               const invoked = DatasetInvocationResult.parse(answer);
@@ -2028,7 +2151,7 @@ export function createDatasetHandler<
             return {
               kind: "approved" as const,
               revision,
-              ...tablesWithoutReadWarnings(revision.definition),
+              ...reviewWarnings(revision.definition),
             };
           }
           let descriptorPath: string;
@@ -2069,7 +2192,7 @@ export function createDatasetHandler<
               kind: "prepared" as const,
               ...DatasetPreparation.parse({
                 ...prepared,
-                ...tablesWithoutReadWarnings(prepared.revision.definition),
+                ...reviewWarnings(prepared.revision.definition),
               }),
             };
           if (prepared.revision.revisionSha256 !== expectedRevision) {
@@ -2091,7 +2214,7 @@ export function createDatasetHandler<
           return {
             kind: "approved" as const,
             revision,
-            ...tablesWithoutReadWarnings(revision.definition),
+            ...reviewWarnings(revision.definition),
           };
         },
       );

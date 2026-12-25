@@ -31,7 +31,7 @@ vi.mock("./PublishedApps", async () => {
     },
   };
 });
-import { jsonResponse, requestPath as fullRequestPath, settle } from "./testing";
+import { jsonResponse, requestPath as fullRequestPath, setControlValue, settle } from "./testing";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -191,6 +191,235 @@ describe("App", () => {
       throw new Error(`Unexpected request: ${path}`);
     });
   }
+
+  /** An Edit link whose log reads each wait until the test answers them. */
+  function heldEditLink(
+    files: readonly SharedFile[],
+    blobs: Readonly<Record<string, string>>,
+    save?: (body: unknown) => Response,
+  ) {
+    const reads: string[] = [];
+    const waiting = new Map<string, (response: Response) => void>();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async (input, init) => {
+        const path = fullRequestPath(input);
+        if (/^\/api\/view\/(?:current|log)/u.test(path)) reads.push(path);
+        if (path === "/api/view/current") return currentPage(files, 7);
+        if (path === "/api/view/meta") return jsonResponse(DEFAULT_META);
+        const blob = blobs[path.slice("/api/view/blob/".length)];
+        if (blob !== undefined) return new Response(blob);
+        if (save && path === "/api/view/collection-writes")
+          return save(JSON.parse(String(init?.body)));
+        return new Promise<Response>((resolve, reject) => {
+          waiting.set(path, resolve);
+          init?.signal?.addEventListener(
+            "abort",
+            () => reject(new DOMException("Aborted", "AbortError")),
+            { once: true },
+          );
+        });
+      }),
+    );
+    return {
+      reads,
+      waits: (path: string) => waiting.has(path),
+      answer: (path: string, ops: readonly RelayOp[], nextCursor: number) =>
+        act(async () => waiting.get(path)!(logOpsPage(ops, nextCursor))),
+    };
+  }
+  const HELD_LOG = "/api/view/log?since=7&limit=500&hold=30000";
+  const NEXT_HELD_LOG = "/api/view/log?since=9&limit=500&hold=30000";
+  const shared = (path: string, id: string): SharedFile => ({
+    path,
+    objectId: "share-object:v1:" + id.repeat(64),
+    blobSha256: id.repeat(64),
+    contentKind: "text",
+  });
+  const changed = (
+    relaySeq: number,
+    file: SharedFile,
+    operation: "write" | "delete",
+    after?: string,
+  ): RelayOp => ({
+    relaySeq,
+    opKind: "moment.append",
+    recordedAtMs: relaySeq,
+    payload: {
+      operation,
+      objectId: file.objectId,
+      payloadBeforePath: file.path,
+      payloadBeforeBlobSha256: file.blobSha256,
+      ...(after === undefined
+        ? {}
+        : {
+            payloadAfterPath: file.path,
+            payloadAfterBlobSha256: after,
+            payloadAfterContentKind: "text",
+          }),
+    },
+  });
+
+  it("lists an Edit link's files after one read, while every log read still waits", async () => {
+    const link = heldEditLink([shared("plan.md", "a"), shared("budget.md", "b")], {});
+    await renderApp();
+    expect(
+      [...container.querySelectorAll('[role="treeitem"]')].map((row) => row.textContent).sort(),
+    ).toEqual(["budget.md", "plan.md"]);
+    expect(buttonNamed("Edit file")).toBeDefined();
+    await settle(() => link.waits(HELD_LOG));
+    expect(link.reads).toEqual(["/api/view/current", HELD_LOG]);
+  });
+
+  it("brings an edit and a delete made just after the file read with the first held answer", async () => {
+    const kept = shared("plan.md", "a"),
+      gone = shared("budget.md", "b"),
+      edited = "c".repeat(64);
+    const link = heldEditLink([kept, gone], {
+      [kept.blobSha256]: "Fly on Friday.",
+      [gone.blobSha256]: "Two hundred.",
+      [edited]: "Fly on Saturday.",
+    });
+    await renderApp();
+    await settle(() => link.waits(HELD_LOG));
+    await act(async () =>
+      [...container.querySelectorAll<HTMLElement>('[role="treeitem"]')]
+        .find((row) => row.textContent === "plan.md")!
+        .click(),
+    );
+    await settle(() => container.textContent.includes("Fly on Friday."));
+
+    await link.answer(HELD_LOG, [changed(8, kept, "write", edited), changed(9, gone, "delete")], 9);
+    await settle(() => container.textContent.includes("Fly on Saturday."));
+    expect(container.textContent).not.toContain("budget.md");
+    await settle(() => link.waits(NEXT_HELD_LOG));
+    expect(link.reads).toEqual(["/api/view/current", HELD_LOG, NEXT_HELD_LOG]);
+  });
+
+  it("keeps typed text when a Collection file changed just after the file read", async () => {
+    const file = shared("trip/packing/collection.yaml", "a"),
+      current = "b".repeat(64),
+      typed = "name: Packing list\n";
+    const saved: unknown[] = [];
+    const link = heldEditLink([file], { [file.blobSha256]: "name: Packing\n" }, (body) => {
+      saved.push(body);
+      return jsonResponse(
+        { ok: false, outcome: "stale", path: file.path, currentBlobSha256: current },
+        409,
+      );
+    });
+    await renderApp();
+    clickButton("Edit file");
+    await settle(() => container.querySelector("textarea")?.value === "name: Packing\n");
+    setControlValue(container.querySelector("textarea")!, typed);
+    clickButton("Save");
+    await settle(() => container.textContent.includes("This file changed after you opened it"));
+    expect(saved).toEqual([
+      expect.objectContaining({
+        changes: [expect.objectContaining({ basedOnBlobSha256: file.blobSha256 })],
+      }),
+    ]);
+    expect(container.querySelector("textarea")?.value).toBe(typed);
+
+    await settle(() => link.waits(HELD_LOG));
+    await link.answer(HELD_LOG, [changed(9, file, "write", current)], 9);
+    await settle(() => link.waits(NEXT_HELD_LOG));
+    expect(container.querySelector("textarea")?.value).toBe(typed);
+    expect(container.textContent).toContain("Your text is still here.");
+  });
+
+  it.each(["downgrade", "reset"] as const)(
+    "refreshes current state after a follower %s and keeps following",
+    async (reason) => {
+      const file = shared("note.md", "a"),
+        { objectId } = file;
+      const meta: ViewMeta = {
+        ...DEFAULT_META,
+        access: "view",
+        effectiveSelector: { ...DEFAULT_META.effectiveSelector, access: "view" },
+      };
+      const paths: string[] = [];
+      let inventories = 0;
+      let deliver: ((response: Response) => void) | undefined;
+      let following: ((response: Response) => void) | undefined;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn<typeof fetch>(async (input, init) => {
+          const path = fullRequestPath(input);
+          paths.push(path);
+          if (path === "/api/view/current") {
+            inventories++;
+            return inventories === 1
+              ? currentPage([file], 7, 0, reason === "downgrade" ? DEFAULT_META : meta)
+              : currentPage([{ ...file, blobSha256: "b".repeat(64) }], 8, 0, meta);
+          }
+          if (path === "/api/view/meta") return jsonResponse(meta);
+          if (
+            path ===
+            `/api/view/log?since=7&limit=500${reason === "reset" ? "&current=true" : ""}&hold=30000`
+          ) {
+            return new Promise<Response>((resolve) => {
+              deliver = resolve;
+            });
+          }
+          if (path === "/api/view/log?since=8&limit=500&current=true&hold=30000") {
+            return new Promise<Response>((resolve) => {
+              following = resolve;
+            });
+          }
+          if (path === "/api/view/blob/" + file.blobSha256) return new Response("# Original");
+          if (path === "/api/view/blob/" + "b".repeat(64)) return new Response("# Refreshed");
+          if (path === "/api/view/blob/" + "c".repeat(64)) return new Response("# Changed again");
+          return new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener(
+              "abort",
+              () => reject(new DOMException("Aborted", "AbortError")),
+              { once: true },
+            );
+          });
+        }),
+      );
+      await renderApp();
+      await settle(() => deliver !== undefined && container.textContent.includes("Original"));
+      expect(buttonNamed("Edit file") !== undefined).toBe(reason === "downgrade");
+      await act(async () =>
+        deliver?.(
+          reason === "downgrade"
+            ? new Response(null, { status: 404 })
+            : logOpsPage([{ relaySeq: 8, opKind: "files.reset", payload: {} }], 8),
+        ),
+      );
+      await settle(() => following !== undefined && container.textContent.includes("Refreshed"));
+      expect(inventories).toBe(2);
+      expect(container.querySelector(".badge")?.textContent).toBe("View only");
+      expect(buttonNamed("Edit file")).toBeUndefined();
+      if (reason === "downgrade") {
+        expect(paths.indexOf("/api/view/meta")).toBeLessThan(
+          paths.lastIndexOf("/api/view/current"),
+        );
+        expect(
+          paths.filter((path) => path.includes("/api/view/log") && !path.includes("current=true")),
+        ).toEqual([HELD_LOG]);
+      }
+      await act(async () =>
+        following?.(
+          logOpsPage(
+            [
+              {
+                relaySeq: 9,
+                opKind: "file.current",
+                payload: { objectId, file: { ...file, blobSha256: "c".repeat(64) } },
+              },
+            ],
+            9,
+          ),
+        ),
+      );
+      await settle(() => container.textContent.includes("Changed again"));
+      expect(inventories).toBe(2);
+      expect(container.querySelector("main.state")).toBeNull();
+    },
+  );
 
   it("posts only the current viewer contract and navigates with the handoff coordinate", async () => {
     const secrets = [

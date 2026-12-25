@@ -917,6 +917,46 @@ describe("moving something into a shared place", () => {
   });
 });
 
+it("says from where a file has comments that came before it, to who reads them", async () => {
+  const from = async (r: Relay, shareId: string) => {
+    const page = await json(
+      await r.h(request(BEN, `/sync/shares/${shareId}/log?since=0&limit=500`)),
+    );
+    const ops = (page as { ops: Op[] }).ops;
+    const start = ops.find((op) => op.opKind === "chat.thread.create")?.relaySeq;
+    const files = ops.filter((op) => op.opKind === "moment.append");
+    return {
+      start,
+      places: files.map(({ payload }) => payload.commentsFrom as number | undefined),
+    };
+  };
+  const save = moment("docs/page.md", TEXT, {
+    objectId: FILE,
+    beforePath: "docs/page.md",
+    beforeContent: TEXT,
+  });
+  for (const access of ["view", "edit"]) {
+    const r = await relay();
+    const shareId = await share(r, BEN, ["docs"], access);
+    // Two threads, and one that says it was elsewhere, before the file and its save.
+    await owner(r, start("private", { linkedPathHint: "private/page.md" }));
+    await owner(r, start("t", { linkedPathHint: "docs/page.md" }), say("m", "t"));
+    await owner(r, start("later", { linkedPathHint: "docs/page.md" }), put("docs/page.md"), save);
+    const { start: first, places } = await from(r, shareId);
+    expect(places.length, access).toBe(access === "edit" ? 2 : 1);
+    for (const place of places) expect(place, access).toBe(first! - 1);
+  }
+  // Nothing of a thread that stays with the owner, and nothing when the file came first.
+  const hidden = await relay();
+  const ben = await share(hidden, BEN, ["docs"]);
+  await owner(hidden, start("t", { linkedPathHint: "private/page.md" }), put("docs/page.md"));
+  expect(await from(hidden, ben)).toEqual({ start: undefined, places: [undefined] });
+  const usual = await relay();
+  const again = await share(usual, BEN, ["docs"]);
+  await owner(usual, put("docs/page.md"), ...thread("t"), save);
+  expect((await from(usual, again)).places).toEqual([undefined]);
+});
+
 describe("a move the server didn't take", () => {
   const save = (path: string) =>
     moment(path, "newer", { objectId: FILE, beforePath: path, beforeContent: TEXT });
@@ -1032,7 +1072,9 @@ describe("everyone who has a place", () => {
     const prepare = db.prepare.bind(db);
     let asked = 0;
     db.prepare = (sql) => {
-      if (sql.includes("FROM sync_relay_object_places")) asked += 1;
+      // Each file is also looked up once for threads that came before it.
+      if (sql.includes("FROM sync_relay_object_places") && !sql.includes("chat.thread.create"))
+        asked += 1;
       return prepare(sql);
     };
     expect(await threads(r, BEN, last)).toEqual(["before"]);

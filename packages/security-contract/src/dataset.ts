@@ -94,6 +94,11 @@ export interface DatasetOperation {
   /** An action's declared input and output. The host checks values against it when it is `checked`. */
   contract?: DatasetOperationContract;
   /**
+   * An owner's action that a person approves each time it runs, in dohc's own window. The host
+   * refuses every other call to it with `needs_approval`, and saves nothing.
+   */
+  needsApproval?: true;
+  /**
    * A generated read, edit, or delete reaches only records whose field holds this caller value.
    * The owner and automations reach every record.
    */
@@ -544,7 +549,7 @@ function operation(value: unknown, index = 0): DatasetOperation {
   const row = record(
     value,
     ["operationId", "name", "label", "tableId", "kind", "access", "readOnly", "fieldIds"],
-    ["reversible", "reversedBy", "profile", "contract", "rowFilter", "rowStamp"],
+    ["reversible", "reversedBy", "profile", "contract", "needsApproval", "rowFilter", "rowStamp"],
     path,
   );
   const name = text(row.name, 64, `${path}.name`);
@@ -602,6 +607,20 @@ function operation(value: unknown, index = 0): DatasetOperation {
     if (result.kind !== "action")
       fail(`${opLabel}.contract is only allowed on "action" operations.`);
     result.contract = operationContract(row.contract, `${opLabel}.contract`);
+  }
+  if (Object.hasOwn(row, "needsApproval")) {
+    // A person reads the whole input before they say yes, so it can't be a bulk one.
+    if (
+      row.needsApproval !== true ||
+      result.kind !== "action" ||
+      result.readOnly ||
+      result.access !== "owner" ||
+      result.profile
+    )
+      fail(
+        `${opLabel}: needsApproval: true is only allowed on writable "action" operations with owner access and no profile.`,
+      );
+    result.needsApproval = true;
   }
   if (Object.hasOwn(row, "rowFilter")) {
     if (!["read", "edit", "delete"].includes(result.kind))
@@ -1058,6 +1077,7 @@ function normalizeV2Definition(
         "reversible",
         "reversedBy",
         "contract",
+        "needsApproval",
         "rowFilter",
         "rowStamp",
       ],
@@ -1109,6 +1129,8 @@ function normalizeV2Definition(
     if (Object.hasOwn(opRow, "profile")) normalized.profile = opRow.profile as "bulk";
     if (Object.hasOwn(opRow, "contract"))
       normalized.contract = opRow.contract as DatasetOperationContract;
+    if (Object.hasOwn(opRow, "needsApproval"))
+      normalized.needsApproval = opRow.needsApproval as true;
     // A row rule names its field by column (`field`) or by `fieldId`, as an operation's fields do.
     const rule = (value: unknown, key: "equals" | "value") => {
       const raw = record(value, [key], ["field", "fieldId"]);
@@ -1321,8 +1343,9 @@ const described = ({ checked: _checked, ...contract }: DatasetOperationContract)
  * buttons. A button grants nothing: pressing one checks the operations its
  * automation's steps invoke. A relation to a column the caller cannot see
  * is left out. A row rule is described only beside its field, except to the
- * owner, who sees every rule. A contract's `checked` is left out, because dohc
- * 0.4.0 refuses the whole list of Collections when one has a key it does not know.
+ * owner, who sees every rule. A contract's `checked` and an action's `needsApproval`
+ * are left out, because dohc 0.4.0 refuses the whole list of Collections when one has a
+ * key it does not know.
  */
 export function describeApprovedDataset(
   approved: DatasetRevision,
@@ -1358,12 +1381,14 @@ export function describeApprovedDataset(
             }),
         };
       }),
-    operations: operations.map(({ rowFilter, rowStamp, contract, ...operation }) => ({
-      ...operation,
-      ...(contract ? { contract: described(contract) } : {}),
-      ...(rowFilter && (owner || fields.has(rowFilter.fieldId)) ? { rowFilter } : {}),
-      ...(rowStamp && (owner || fields.has(rowStamp.fieldId)) ? { rowStamp } : {}),
-    })),
+    operations: operations.map(
+      ({ rowFilter, rowStamp, contract, needsApproval: _needsApproval, ...operation }) => ({
+        ...operation,
+        ...(contract ? { contract: described(contract) } : {}),
+        ...(rowFilter && (owner || fields.has(rowFilter.fieldId)) ? { rowFilter } : {}),
+        ...(rowStamp && (owner || fields.has(rowStamp.fieldId)) ? { rowStamp } : {}),
+      }),
+    ),
   };
 }
 export function parseDatasetRevision(value: unknown): DatasetRevision {
@@ -1854,7 +1879,11 @@ export function datasetRevisionsPreserveAccess(
         table.fields = datasetColumnFields(table);
         for (const field of table.fields) field.name = field.fieldId;
       }
-      for (const operation of definition.operations) delete operation.contract;
+      // The host reads both from the rules approved now, whatever a caller is bound to.
+      for (const operation of definition.operations) {
+        delete operation.contract;
+        delete operation.needsApproval;
+      }
       return datasetDefinitionDigestContent(definition);
     };
     return contract(previous) === contract(current);
