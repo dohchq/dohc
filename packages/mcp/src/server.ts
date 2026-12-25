@@ -1354,7 +1354,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     "dohc_list_file_chats",
     {
       description:
-        "List the dohc Chats linked to a workspace file, which the person reads beside the file as Comments. Chats follow the file's stable dohc identity across renames. Each has `quote`, the passage it is on, when it is on one, and `resolved`, true while a ✅ is on its latest message. Requires the workspace engine.",
+        "List the dohc Chats linked to a workspace file, which the person reads beside the file as Comments. Chats follow the file's stable dohc identity across renames. Each has `quote`, the passage it is on, when it is on one, and `resolved`, true while a ✅ is on its latest message. `ownerOnly` is true when the file is shared and nobody but its owner can read that chat. Requires the workspace engine.",
       inputSchema: {
         path: z.string().min(1).max(4096),
       },

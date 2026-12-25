@@ -871,6 +871,7 @@ export interface CliServerOptions {
   ): Promise<CliResultByVerb["workspaceStatus"]>;
   // The signed-in person's Notices rows that open in this workspace.
   notices?(workspaceId: string): Promise<AgentNotice[]>;
+  ownerOnlyThreads?(workspaceId: string, objectId: string): Promise<ReadonlySet<string>>;
   // Tells the person their agent commented on a file or replied in a comment.
   agentCommented?(comment: {
     workspaceId: string;
@@ -1569,6 +1570,7 @@ function chatsHost(context: CliWorkspaceContext, options: CliServerOptions): Cha
     filePath: (objectId) => context.filePathForObjectId(objectId),
     dispatch: (threadId) =>
       readThreadDispatchState(context.dispatchStore, context.workspaceId, threadId),
+    ownerOnlyThreads: async (objectId) => options.ownerOnlyThreads?.(context.workspaceId, objectId),
     writable: !context.readOnly,
     provisioned: () => notifyWrite(options, context),
     errorDetail: "full",

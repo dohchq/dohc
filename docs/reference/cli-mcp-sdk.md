@@ -657,7 +657,7 @@ Read one dohc Chat thread, or one group's stream. With `threadId`: its messages 
 - `before`: `{ createdAtMs: integer, lane: "posts" | "chat", id: string }`
 - `limit`: `integer`
 
-Returns `{ ok: true, thread: { id, title, createdAtMs, updatedAtMs, linkedPathHint? }, dispatch: { paused, lastRun }, messages: { id, threadId, authorKind, authorDisplayName, authorOwnerDisplayName?, authorUserId?, body, createdAtMs, parentMessageId?, attachments, needsDecision, decisionState?, options?, optionDetails?, chosenOption?, resolvedByMessageId?, reactions?, agentRequests?, authorReported?, work?, deletedAtMs? }[], projection: { path, readOnly: true, text } } | { ok: true, stream: { group, items, nextBefore, readPosition } } | { ok: false, reason }`.
+Returns `{ ok: true, thread: { id, title, createdAtMs, updatedAtMs, linkedPathHint?, ownerOnly?: true }, dispatch: { paused, lastRun }, messages: { id, threadId, authorKind, authorDisplayName, authorOwnerDisplayName?, authorUserId?, body, createdAtMs, parentMessageId?, attachments, needsDecision, decisionState?, options?, optionDetails?, chosenOption?, resolvedByMessageId?, reactions?, agentRequests?, authorReported?, work?, deletedAtMs? }[], projection: { path, readOnly: true, text } } | { ok: true, stream: { group, items, nextBefore, readPosition } } | { ok: false, reason }`.
 
 ### `dohc_start_group_chat`
 
@@ -722,11 +722,11 @@ Returns `{ ok: true, threadId, messageId, deleted: true }`.
 
 ### `dohc_list_file_chats`
 
-List the dohc Chats linked to a workspace file, which the person reads beside the file as Comments. Chats follow the file's stable dohc identity across renames. Each has `quote`, the passage it is on, when it is on one, and `resolved`, true while a ✅ is on its latest message. Requires the workspace engine.
+List the dohc Chats linked to a workspace file, which the person reads beside the file as Comments. Chats follow the file's stable dohc identity across renames. Each has `quote`, the passage it is on, when it is on one, and `resolved`, true while a ✅ is on its latest message. `ownerOnly` is true when the file is shared and nobody but its owner can read that chat. Requires the workspace engine.
 
 - `path`: `string`. Required.
 
-Returns `{ ok: true, path, fileObjectId, threads: { id, title, createdAtMs, updatedAtMs, linkedPathHint?, quote?, resolved }[] } | { ok: false, reason }`.
+Returns `{ ok: true, path, fileObjectId, threads: { id, title, createdAtMs, updatedAtMs, linkedPathHint?, ownerOnly?: true, quote?, resolved }[] } | { ok: false, reason }`.
 
 ### `dohc_start_file_chat`
 
@@ -2387,9 +2387,9 @@ dohc document chats <path> [options]
 
 List chats linked to a workspace file.
 
-Chats follow the file across renames. Use chat show --peek with a thread ID to read it without marking it read.
+Chats follow the file across renames. ownerOnly is true on a chat that nobody else the file is shared with can read. Use chat show --peek with a thread ID to read it without marking it read.
 
-With `--json`, prints `{ schemaVersion, ok: true, path, fileObjectId, threads: { id, title, createdAtMs, updatedAtMs, linkedPathHint?, quote?, resolved }[] }` or `{ schemaVersion, ok: false, reason }`.
+With `--json`, prints `{ schemaVersion, ok: true, path, fileObjectId, threads: { id, title, createdAtMs, updatedAtMs, linkedPathHint?, ownerOnly?: true, quote?, resolved }[] }` or `{ schemaVersion, ok: false, reason }`.
 
 #### `dohc document comment`
 

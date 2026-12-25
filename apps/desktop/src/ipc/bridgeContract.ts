@@ -3495,6 +3495,8 @@ export const ListFileCommentsResponse = z.union([
 ]);
 export type ListFileCommentsResponse = z.infer<typeof ListFileCommentsResponse>;
 
+export const ListOwnerOnlyCommentsResult = z.object({ threadIds: z.array(OPAQUE_ID) });
+
 export const SetChatReactionPayload = z.object({
   workspaceId: WORKSPACE_ID,
   threadId: OPAQUE_ID,

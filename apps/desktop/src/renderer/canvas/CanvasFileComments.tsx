@@ -1,5 +1,5 @@
 import { COMMENT_RESOLVED_EMOJI } from "@dohc/workspace-contracts/engine";
-import { Check, MessageSquare, MessageSquarePlus, X } from "lucide-react";
+import { Check, Lock, MessageSquare, MessageSquarePlus, X } from "lucide-react";
 import {
   type MouseEvent,
   type ReactNode,
@@ -113,15 +113,35 @@ export function useFileCommentThreads(props: {
     },
   });
   const { retry } = read;
+  const ready = read.value?.kind === "ready" ? read.value : null;
+  // The comments that nobody but this owner reads, as the server decides. Asked apart, so no
+  // comment waits for it. A share made on another device, such as a phone, tells this window nothing.
+  const ask = !!ready?.comments.length;
+  const ownerOnly = useWorkspaceQuery(useWorkspaceSession(), {
+    key: JSON.stringify([workspaceId, path, ask]),
+    load: async () =>
+      ask
+        ? bridge()
+            .listOwnerOnlyComments({ workspaceId, path })
+            .catch(() => null)
+        : null,
+  });
+  const { retry: askAgain } = ownerOnly;
+  useEffect(() => {
+    if (!ask) return;
+    const timer = window.setInterval(() => void askAgain(), 30_000);
+    return () => window.clearInterval(timer);
+  }, [ask, askAgain]);
   // A window without comments, such as a Collection's, never repaints for them.
   useEffect(() => {
     if (!enabled) return;
     return bridge().onWorkspaceActivity((event) => {
       if (event.workspaceId !== undefined && event.workspaceId !== workspaceId) return;
       // A chat changed, the file did, or the batch was too broad to name its paths.
-      if (event.chatChanged || !event.paths || event.paths.includes(path)) void retry();
+      if (event.chatChanged || !event.paths || event.paths.includes(path))
+        void Promise.all([retry(), askAgain()]);
     });
-  }, [enabled, path, retry, workspaceId]);
+  }, [askAgain, enabled, path, retry, workspaceId]);
   // Main decides who may comment by the account signed in, and a sign-in
   // changes no file or chat.
   useEffect(() => {
@@ -136,7 +156,6 @@ export function useFileCommentThreads(props: {
     const timer = window.setTimeout(() => void retry(), UPDATING_RETRY_MS);
     return () => window.clearTimeout(timer);
   }, [retry, updating, read.value]);
-  const ready = read.value?.kind === "ready" ? read.value : null;
   useEffect(() => {
     if (!ready) return;
     publishFileComments(workspaceId, path, {
@@ -145,7 +164,7 @@ export function useFileCommentThreads(props: {
     });
   }, [path, ready, workspaceId]);
   useEffect(() => () => clearFileComments(workspaceId, path), [path, workspaceId]);
-  return { ready, error: read.error, retry };
+  return { ready, ownerOnlyIds: ownerOnly.value?.threadIds, error: read.error, retry };
 }
 
 export type FileCommentThreads = ReturnType<typeof useFileCommentThreads>;
@@ -359,6 +378,7 @@ export function FileCommentsColumn(props: {
       key={comment.thread.id}
       comment={comment}
       canComment={canComment}
+      ownerOnly={!!threads.ownerOnlyIds?.includes(comment.thread.id)}
       lost={comment.thread.quote !== undefined && places?.get(comment.thread.id) === null}
       selected={selected === comment.thread.id}
       reply={replies[comment.thread.id] ?? ""}
@@ -518,6 +538,7 @@ function CommentCard(props: {
   comment: Comment;
   // False where this viewer only reads: no reply, Resolve or Open again.
   canComment: boolean;
+  ownerOnly: boolean;
   lost: boolean;
   selected: boolean;
   reply: string;
@@ -630,6 +651,15 @@ function CommentCard(props: {
         >
           <Check size={14} aria-hidden />
         </button>
+      ) : null}
+      {props.ownerOnly ? (
+        <p
+          title="Nobody you share this file with can read this comment."
+          className="m-0 flex w-fit items-center gap-1 px-3 pt-2 text-[11px] text-subtle"
+        >
+          <Lock size={11} aria-hidden />
+          Only you
+        </p>
       ) : null}
       {props.lost && !resolved ? (
         <p className="m-0 px-3 pt-2 text-[11px] text-subtle">Can’t find this text in the page.</p>

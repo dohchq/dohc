@@ -95,6 +95,16 @@ export function FileCommentsSheet(props: {
     prevSaved.current = savedKey;
   }, [open, savedKey, data, path]);
 
+  // A share made elsewhere changes no file or chat here, so who reads the comments is asked again.
+  useEffect(() => {
+    if (!open || !data) return;
+    const again = () => data.invalidate(views.fileChats(path));
+    again();
+    const timer = setInterval(again, 30_000);
+    return () => clearInterval(timer);
+  }, [open, data, path]);
+  const current = state.value !== null && !state.fromCache && !state.problem;
+
   const sendState = fileCommentSendState({
     enabled: data !== null,
     objectId,
@@ -168,6 +178,7 @@ export function FileCommentsSheet(props: {
                     </Text>
                     <Text style={[styles.meta, { color: theme.subtle }]}>
                       {relativeTime(thread.updatedAtMs)}
+                      {current && thread.ownerOnly ? ` · ${documentWords.commentOwnerOnly}` : ""}
                     </Text>
                   </View>
                   <ChevronRight size={16} color={theme.subtle} strokeWidth={2} />

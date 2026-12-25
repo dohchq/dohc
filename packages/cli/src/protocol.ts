@@ -1774,6 +1774,7 @@ const rawChatThreadSchema = z
     createdAtMs: z.number().int().nonnegative(),
     updatedAtMs: z.number().int().nonnegative(),
     linkedPathHint: z.string().min(1).optional(),
+    ownerOnly: z.literal(true).optional(),
   })
   .strict();
 const rawChatMessageSchema = z

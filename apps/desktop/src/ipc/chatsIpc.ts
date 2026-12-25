@@ -241,6 +241,7 @@ export function registerChatsIpcHandlers<
   roomPostDelivery?(workspaceId: string, messageId: string): RoomPostDelivery | undefined;
   // How many times where those posts stand has changed, which no thread revision counts.
   roomDeliveryChanges?(workspaceId: string): number;
+  ownerOnlyThreads?(workspaceId: string, objectId: string): Promise<ReadonlySet<string>>;
   currentCredentials(): CloudCredentials | null;
   currentCredentialGeneration(): number;
   chatRelayIdentityFor(
@@ -496,6 +497,14 @@ export function registerChatsIpcHandlers<
         ),
       };
     });
+
+  const listOwnerOnlyComments: ChatHandler<"listOwnerOnlyComments"> = async (input) => {
+    const scope = await requireChatScope(input.workspaceId);
+    const objectId = await chatFileObjectId(scope, input.path);
+    const only =
+      objectId && (await dependencies.ownerOnlyThreads?.(scope.workspace.workspaceId, objectId));
+    return { threadIds: only ? [...only] : [] };
+  };
 
   const chatFileMentionsPage: ChatHandler<"chatFileMentionsPage"> = async (
     { workspaceId, ...input },
@@ -1625,6 +1634,7 @@ export function registerChatsIpcHandlers<
     {
       listFileChats,
       listFileComments,
+      listOwnerOnlyComments,
       listChatBookmarks,
       saveChatBookmark,
       archiveChatBookmark,

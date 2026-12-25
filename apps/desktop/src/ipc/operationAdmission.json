@@ -50,6 +50,7 @@
   "desktop:retry-held-capture": { "guard": "trusted-sender", "scope": "workspace", "handlerCheck": { "check": "withRendererWorkspaceOperation" }, "capability": "capture.held.retry" },
   "desktop:list-file-chats": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "file.chats.list" },
   "desktop:list-file-comments": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "file.chats.list" },
+  "desktop:list-owner-only-comments": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "file.chats.list" },
   "desktop:list-chat-bookmarks": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "chat.bookmarks.list" },
   "desktop:save-chat-bookmark": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "chat.bookmark.save" },
   "desktop:archive-chat-bookmark": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "chat.bookmark.archive" },

@@ -41,7 +41,7 @@ Use these names on the desktop canvas. The [workspace terms](#workspace-and-serv
 | **Automation / Personal step** | Collection rule (trigger, conditions, steps). Personal steps run under one person's reach. | workflow, zap, private step |
 | **Group** | Named chat space in the workspace UI (posts, chat, or both). Distinct from an editor split group. | channel, space, calling every Group a Room |
 | **Posts** | Chats' feed of posts from the Groups, people, agents, and threads a person follows. | Home (for the feed), timeline, all posts |
-| **Comment** | A conversation attached to a file, or to a passage of a Page, read and answered beside the file. A ✅ on its latest message resolves it until someone replies. Distinct from a share's discussion. | linked chat, file chat (in UI) |
+| **Comment** | A conversation attached to a file, or to a passage of a Page, read and answered beside the file. A ✅ on its latest message resolves it until someone replies. "Only you" marks one on a shared file that nobody but the owner can read. Distinct from a share's discussion. | linked chat, file chat (in UI) |
 | **Agent / Agent run / Connected agent** | AI program acting for one owner; a recorded work span in History; a CLI/MCP agent dohc did not start. | bot, assistant, job, session, external agent |
 | **Agent thread** | Agent's own continuing conversation in its tool. Write "agent thread" vs "chat thread" in full when both appear. | session, native session |
 | **Forwarding** | Sending a chat message to wake an agent thread; the agent decides what to post back. | mirror, delivery, dispatch |

@@ -188,6 +188,7 @@ import * as shareRemovalStorage from "./storage/shareRemoval";
 import { canvasShareOf, canvasShareRecipient, namedShareRecipient } from "./storage/canvasShares";
 import { sharedCollections } from "./storage/sharedCollections";
 import { threadShown } from "./storage/sharedComments";
+import { ownerOnlyThreads } from "./storage/ownerOnlyThreads";
 import * as sharesStorage from "./storage/shares";
 import * as discussionStorage from "./storage/discussion";
 import * as handoffStorage from "./storage/handoff";
@@ -2250,6 +2251,10 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
 
   sharedCollections(shareId: string) {
     return sharedCollections(this, shareId);
+  }
+
+  ownerOnlyThreads(workspaceId: string, objectId: string) {
+    return this.readShareTx(() => ownerOnlyThreads(this, workspaceId, objectId));
   }
 
   threadShown(shareId: string, grantId: string) {

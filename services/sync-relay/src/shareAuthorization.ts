@@ -97,7 +97,8 @@ type ShareGrantAuthorizationInput = {
     Partial<Pick<SyncRelayStorage, "listActiveShareGrantsForRecipient">>;
   grantId: string;
   action: ShareAction;
-  principal: CurrentShareGrantPrincipal;
+  /** Who must hold it. The owner asking what a share gives names nobody. */
+  principal?: CurrentShareGrantPrincipal;
   generation?: number;
 };
 

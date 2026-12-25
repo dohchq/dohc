@@ -1284,3 +1284,107 @@ describe("a copy of a share", () => {
     expect(await reads(300)).toBe(one);
   });
 });
+
+describe("which threads nobody but the owner reads", () => {
+  const ask = ({ h }: Relay, as: string, objectId = FILE) =>
+    h(request(as, `/sync/${WS}/owner-only-threads?objectId=${objectId}`));
+  const only = async (r: Relay, objectId?: string) => {
+    const response = await ask(r, OWNER, objectId);
+    expect(response.status).toBe(200);
+    return ((await json(response)) as { threadIds: string[] }).threadIds.sort();
+  };
+  const inShare = async (...paths: string[]) => {
+    const r = await relay();
+    await owner(r, put("private/page.md"), ...thread("before"));
+    const ben = await share(r, BEN, paths);
+    await owner(r, move("private/page.md", "docs/page.md"), ...thread("after"));
+    return { r, ben };
+  };
+
+  it("follows each share, move and Undo, and says nothing about a file nobody else has", async () => {
+    const { r, ben } = await inShare("docs");
+    expect(await only(r)).toEqual(["before"]);
+    await owner(r, move("docs/page.md", "private/page.md"), ...thread("away"));
+    expect(await only(r)).toEqual([]);
+    await owner(r, move("private/page.md", "docs/page.md"));
+    expect(await only(r)).toEqual(["away", "before"]);
+
+    const by = { shareId: ben, actorUserId: OWNER };
+    const removed = r.storage.removeShareAccess({ ...by, nowMs: 1 });
+    if (!removed.ok || !removed.undo) throw new Error("nothing to undo");
+    expect(await only(r)).toEqual([]);
+    r.storage.undoShareRemoval({ ...by, undoId: removed.undo.undoId, nowMs: 2 });
+    expect(await only(r)).toEqual(["away", "before"]);
+    // Ended and shared again, everything comes along.
+    await revoke(r, ben);
+    await share(r, CARA, ["docs"]);
+    expect(await only(r)).toEqual([]);
+    expect(await only(r, "unknown")).toEqual([]);
+  });
+
+  it("isn't asked by, or told to, anyone else", async () => {
+    const { r, ben } = await inShare("docs");
+    for (const as of [BEN, CARA]) expect((await ask(r, as)).status).toBe(404);
+    expect((await read(r, BEN, ben)).text).not.toContain("before");
+  });
+
+  it("counts someone invited who hasn't signed in yet, and nobody through a version", async () => {
+    const r = await relay();
+    await owner(r, put("docs/page.md", "draft"), ...thread("t"), put("docs/page.md"));
+    const invited = { recipientEmail: "eve@example.test", paths: ["docs"], access: "view" };
+    await createShare(r.h, OWNER, WS, { ...invited, versionId: "draft" });
+    expect(await only(r)).toEqual([]);
+    await owner(r, move("docs/page.md", "private/page.md"), ...thread("away"));
+    await createShare(r.h, OWNER, WS, invited);
+    await owner(r, move("private/page.md", "docs/page.md"), ...thread("new"));
+    expect(await only(r)).toEqual(["away", "t"]);
+  });
+
+  it("leaves out a thread that anyone still reads", async () => {
+    const r = await relay();
+    await owner(r, put("docs/page.md"), ...thread("before"));
+    const shareId = await share(r, CARA, ["docs"]);
+    seedLinkGrant(r.storage, { grantId: "link", shareId, secretHash: "hash", access: "comment" });
+    const copy = { shareId, grantId: "copy", principalUserId: BEN, parentGrantId: "link" };
+    seedDependentGrant(r.storage, { ...copy, createdAtMs: 3_000 });
+    const parent = { expectedParentGrantId: "link", expectedParentGeneration: 1 };
+    r.storage.promoteShareGrant({ shareId, grantId: "copy", ...parent, guard: () => {} });
+    // Cara reads it and Ben, who opened a link, doesn't.
+    expect(await threads(r, BEN, shareId)).toEqual([]);
+    expect(await only(r)).toEqual([]);
+
+    const cara = r.storage.listActiveShareGrantsForRecipient(shareId, CARA)[0]!;
+    r.storage.revokeShareGrant({ shareId, grantId: cara.grantId, revokedAtMs: 4_000 });
+    expect(await only(r)).toEqual(["before"]);
+  });
+
+  it("marks every thread on a file others have by a link alone, as a link carries none", async () => {
+    const r = await relay();
+    await owner(r, put("docs/page.md"), ...thread("t"));
+    const shareId = await share(r, CARA, ["docs"]);
+    seedLinkGrant(r.storage, { grantId: "link", shareId, secretHash: "hash" });
+    expect(await only(r)).toEqual([]);
+    const cara = r.storage.listActiveShareGrantsForRecipient(shareId, CARA)[0]!;
+    r.storage.revokeShareGrant({ shareId, grantId: cara.grantId, revokedAtMs: 4_000 });
+    expect(await only(r)).toEqual(["t"]);
+  });
+
+  it("agrees with what each person is sent, whatever the file did", async () => {
+    const r = await relay();
+    const ids = { [BEN]: await share(r, BEN, ["docs"]), [CARA]: await share(r, CARA, ["docs/a"]) };
+    await owner(r, put("private/page.md"));
+    const places = ["private", "docs/a", "docs", "docs/a", "private", "docs", "docs/a"];
+    const all: string[] = [];
+    for (const [n, folder] of places.entries()) {
+      if (n > 0) await owner(r, move(`${places[n - 1]}/page.md`, `${folder}/page.md`));
+      await owner(r, ...thread(`t${n}`));
+      all.push(`t${n}`);
+      const sent = new Set<string>();
+      for (const [as, shareId] of Object.entries(ids))
+        for (const id of await threads(r, as, shareId)) sent.add(id);
+      expect(await only(r), folder).toEqual(
+        folder === "private" ? [] : all.filter((id) => !sent.has(id)),
+      );
+    }
+  });
+});

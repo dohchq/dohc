@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { listFileChats, listGroups, readChat, showChat } from "./chats";
 import { MemoryChatStore, memoryHost, WORKSPACE_ID } from "./testing/memoryChatStore";
 
@@ -68,6 +68,36 @@ describe("fileChats", () => {
       resolved: false,
     });
   });
+});
+
+it("says which chats on a shared file only the owner reads, in the list and in the chat", async () => {
+  const store = new MemoryChatStore();
+  for (const id of ["thread-mine", "thread-ours"])
+    store.addMessage({
+      id: `${id}-1`,
+      threadId: store.addThread({ id, linkedFile: { objectId: "object-a", linkedAtMs: 1 } }).id,
+    });
+  const ownerOnlyThreads = vi.fn(async (objectId: string) =>
+    objectId === "object-a" ? new Set(["thread-mine"]) : undefined,
+  );
+  const host = {
+    ...memoryHost(store, { files: { "notes/a.md": "object-a" } }),
+    ownerOnlyThreads,
+  };
+  const listed = await listFileChats(host, "notes/a.md", "darwin");
+  expect(listed.ok && listed.threads.map((thread) => [thread.id, thread.ownerOnly])).toEqual([
+    ["thread-mine", true],
+    ["thread-ours", undefined],
+  ]);
+  // One ask for the file, not one for each thread.
+  expect(ownerOnlyThreads).toHaveBeenCalledOnce();
+  for (const [threadId, ownerOnly] of [
+    ["thread-mine", true],
+    ["thread-ours", undefined],
+  ] as const) {
+    const read = await readChat(host, { threadId });
+    expect(read.ok && "thread" in read && read.thread.ownerOnly, threadId).toBe(ownerOnly);
+  }
 });
 
 describe("chat", () => {

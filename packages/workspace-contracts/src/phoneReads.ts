@@ -78,7 +78,7 @@ const AppVersion = z.object({
 /** The chats on a file. */
 export const FileChats = z.object({
   fileObjectId: z.nullable(id),
-  threads: z.array(z.object({ id, title, updatedAtMs: count })),
+  threads: z.array(z.object({ id, title, updatedAtMs: count, ownerOnly: z.optional(z.boolean()) })),
 });
 
 const StreamPosition = z.object({ createdAtMs: count, lane: Lane, id });

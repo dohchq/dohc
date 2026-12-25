@@ -307,6 +307,7 @@ import { readWorkspaceEnginePolicy } from "./workspaces/workspaceEnginePolicyFil
 import { createWorkspaceEngineIpc } from "./ipc/workspaceEngineIpc";
 import { collectionAutomationAuthor } from "./ipc/engineHistoryIpc";
 import { createSettingsIpc } from "./ipc/settingsIpc";
+import { ownerOnlyThreadsReader } from "./workspaces/ownerOnlyThreads";
 import { createChatScopeCapability } from "./ipc/chatScope";
 import { registerChatsIpcHandlers } from "./ipc/chatsIpc";
 import { protectedCopyHandlers, workspaceVersionHandlers } from "./ipc/workspaceVersionsIpc";
@@ -2800,6 +2801,13 @@ const shareRosters = createShareRosters({
         console.warn(`[desktop] stopping a Room run in ${workspaceId} failed:`, error);
       });
   },
+});
+
+const ownerOnlyThreads = ownerOnlyThreadsReader(async (workspaceId, path) => {
+  const workspace = findWorkspace(workspaceId);
+  if (!workspace?.remote || workspace.shareView) return null;
+  const { credentials } = await remoteForWorkspace(workspace);
+  return relayShareJsonWithCredentials(credentials, path, { signal: AbortSignal.timeout(3_000) });
 });
 
 const historyLabelWindows = new Map<WebContents, ReturnType<typeof createHistoryLabels>>();
@@ -9129,6 +9137,7 @@ const cliOptions = (doors: AgentDoors): CliOptions => ({
   },
   notices: async (workspaceId) =>
     agentNotices((await noticeStore().list()).notices, workspaceSummaries(), workspaceId),
+  ownerOnlyThreads,
   agentCommented: (comment) =>
     noticeStore().postNotice(
       agentCommentNotice({
@@ -14804,6 +14813,7 @@ function registerIpcHandlers(): AgentDoors {
     roomHome,
     roomPostDelivery: (workspaceId, messageId) => linkedRoomSync.delivery(workspaceId, messageId),
     roomDeliveryChanges: (workspaceId) => linkedRoomSync.deliveryChanges(workspaceId),
+    ownerOnlyThreads,
     currentCredentialGeneration: () => credentialCacheGeneration,
     syncWorkspaceSharedChannels,
     syncSharedChannelsForChatTarget,

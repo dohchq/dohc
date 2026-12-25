@@ -124,6 +124,8 @@ export interface ChatsHost {
   fileObjectId(path: string): Promise<string | null>;
   filePath(objectId: string): Promise<string | null>;
   dispatch(threadId: string): Promise<DispatchFacts>;
+  // The threads on a shared file that nobody but the workspace's owner reads.
+  ownerOnlyThreads?(objectId: string): Promise<ReadonlySet<string> | undefined>;
   // General is created only when the workspace is writable.
   writable: boolean;
   // Awaited as soon as General is created, before any later read, so a read
@@ -751,6 +753,7 @@ export async function listFileChats(
   try {
     const fileObjectId = await host.fileObjectId(validated.normalized);
     const comments = await readFileComments(host.store, host.workspaceId, fileObjectId);
+    const only = fileObjectId && comments.length && (await host.ownerOnlyThreads?.(fileObjectId));
     return {
       ok: true as const,
       path: validated.normalized,
@@ -759,6 +762,7 @@ export async function listFileChats(
         ...rawChatThread(thread),
         ...(thread.quote ? { quote: thread.quote } : {}),
         resolved: resolvedMarks.length > 0,
+        ...(only && only.has(thread.id) ? { ownerOnly: true as const } : {}),
       })),
     };
   } catch (error) {
@@ -858,9 +862,11 @@ export async function readChat(
       if (cells) cells.push(reaction);
       else reactionsByMessage.set(reaction.messageId, [reaction]);
     }
+    const file = thread.linkedFile?.objectId;
+    const ownerOnly = !!file && !!(await host.ownerOnlyThreads?.(file))?.has(thread.id);
     return {
       ok: true as const,
-      thread: rawChatThread(thread),
+      thread: { ...rawChatThread(thread), ...(ownerOnly ? { ownerOnly } : {}) },
       dispatch: await host.dispatch(thread.id),
       messages: messages.map((message) =>
         rawChatMessage(
