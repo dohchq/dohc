@@ -1696,7 +1696,7 @@ export function createWorkspaceData(options: {
         loadedObjectId !== undefined ? loadedObjectId : (prevByPath!.get(path)?.objectId ?? null);
       if (nextObjectId === knownObjectId) continue;
       if (target.listeners.size > 0) {
-        markCacheStale(target);
+        markOpenStale(target);
         reread(target, false, atCursor);
       } else {
         forget(target);
@@ -2097,6 +2097,12 @@ export function createWorkspaceData(options: {
     if (!target.state.stale) set(target, { ...target.state, stale: true });
   }
 
+  /** A view that must be confirmed says at once that it is in doubt. */
+  function markOpenStale(target: Entry) {
+    if (target.view.mustConfirm) markStale(target);
+    else markCacheStale(target);
+  }
+
   /**
    * Reads an open view again for a change. While a read is already on its way, later changes coalesce onto it and
    * take one more read only if its answer does not already cover `atCursor`. `now`, as for `replace`, reads at once.
@@ -2208,8 +2214,7 @@ export function createWorkspaceData(options: {
         continue;
       if (!target.view.affectedBy(answer.changed, known, target.state.value)) continue;
       if (target.listeners.size > 0) {
-        if (target.view.mustConfirm) markStale(target);
-        else markCacheStale(target);
+        markOpenStale(target);
         reread(target, false, answer.cursor);
         continue;
       }
