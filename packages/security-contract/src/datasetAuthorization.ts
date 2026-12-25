@@ -331,13 +331,10 @@ function contractBreak(
 function contractChanges(previous: DatasetOperation, next: DatasetOperation): string[] {
   const where = (path: string) => (path ? ` at ${path}` : "");
   const reasons: string[] = [];
-  if (previous.contract?.input) {
-    const path = contractBreak(
-      previous.contract.input,
-      next.contract?.input ?? "unknown",
-      true,
-      "",
-    );
+  // Without a contract the action took anything, which a checked one ends.
+  const took = previous.contract?.input ?? (next.contract?.checked ? "unknown" : undefined);
+  if (took) {
+    const path = contractBreak(took, next.contract?.input ?? "unknown", true, "");
     if (path !== undefined)
       reasons.push(
         `Action "${next.label}" no longer accepts the input it took before${where(path)}.`,

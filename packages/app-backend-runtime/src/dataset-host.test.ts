@@ -2464,6 +2464,110 @@ it("starts an automation for every record of a batch over the claims one change 
   ).toEqual([{ state: "pending", n: 210 }]);
 });
 
+it("runs an action with a checked contract only on input that fits, and saves only a result that fits", async () => {
+  const f = await fixture();
+  const files = {
+    schemaSql,
+    operationSource: `globalThis.operations={
+      put(ctx,input){ctx.db.execute('INSERT INTO items VALUES(?,?,?)',[ctx.requestId,input.value,'private']);return {accepted:input.value==='odd'?'yes':true};},
+      count(ctx,input){return {accepted:input.value==='odd'?'yes':true,count:ctx.db.query('SELECT * FROM items').length};}
+    };`,
+  };
+  const rules = (revision: number, checked?: true) => {
+    const action = {
+      tableId: id(2),
+      kind: "action" as const,
+      access: "link" as const,
+      fieldIds: [],
+      contract: {
+        input: { object: { value: "string" as const } },
+        output: { object: { accepted: "boolean" as const } },
+        ...(checked ? { checked } : {}),
+      },
+    };
+    const operations = [
+      { ...action, operationId: id(6), name: "put", label: "Put", readOnly: false },
+      { ...action, operationId: id(7), name: "count", label: "Count", readOnly: true },
+    ];
+    return describeDatasetRevision({
+      definition: { ...definition, operations },
+      revision,
+      ...files,
+    });
+  };
+  const { workspaceId } = scope;
+  const { revisionSha256 } = await f.host.activate("owner", {
+    workspaceId,
+    revision: rules(1),
+    ...files,
+  });
+  const base = { ...scope, revision: 1, revisionSha256 };
+  f.host.setBinding("owner", {
+    ...scope,
+    appId: "form",
+    binding: { ...f.binding([id(6), id(7)]), revisionSha256 },
+  });
+  // The app stays on the rules from before its actions were checked.
+  const checked = await f.host.prepareMigration("owner", {
+    workspaceId,
+    revision: rules(2, true),
+    ...files,
+    expected: f.host.approvedArtifacts("owner", scope).cursor,
+    migrationSql: "SELECT 1;",
+  });
+  await f.host.approveMigration("owner", { ...scope, ...checked });
+  const invoke = (
+    context: Context,
+    operationId: string,
+    input: JsonValue,
+    idempotencyKey: string,
+  ) =>
+    f.host.invoke(context, {
+      ...base,
+      operationId,
+      input,
+      idempotencyKey,
+      access: { kind: "app", appId: "form" },
+    });
+  const refusal = (code: string, message: string) => ({ refusal: { code, message } });
+
+  await expect(invoke("owner", id(6), { valeu: "a" }, "typo")).rejects.toMatchObject(
+    refusal("invalid_input", 'It has no "valeu". put takes { "value": string; }.'),
+  );
+  await expect(invoke("friend", id(6), { valeu: "a" }, "typo")).rejects.toMatchObject(
+    refusal("invalid_input", "Put can't take that input."),
+  );
+  for (const [operationId, name] of [
+    [id(6), "put"],
+    [id(7), "count"],
+  ] as const)
+    await expect(invoke("owner", operationId, { value: "odd" }, "odd")).rejects.toMatchObject(
+      refusal(
+        "invalid_result",
+        `${name} returned something its contract does not allow. "accepted" must be boolean. It must return { "accepted": boolean; }.`,
+      ),
+    );
+  // A refused call saved nothing, so its key is free for one that fits.
+  expect(await invoke("friend", id(6), { value: "a" }, "typo")).toMatchObject({ replayed: false });
+  expect(
+    await f.host.invokeMany("owner", {
+      ...base,
+      operationId: id(6),
+      rows: [1, "odd", "b"].map((value) => ({ idempotencyKey: `row-${value}`, input: { value } })),
+    }),
+  ).toMatchObject({
+    rows: [
+      { kind: "refused", code: "invalid_input" },
+      { kind: "refused", code: "invalid_result" },
+      { kind: "saved", result: { accepted: true } },
+    ],
+  });
+  expect((await invoke("owner", id(7), { value: "all" }, "count")).result).toEqual({
+    accepted: true,
+    count: 2,
+  });
+});
+
 it("takes a batch only from the owner, and refuses a malformed one before any row runs", async () => {
   const f = await fixture();
   await f.activate();

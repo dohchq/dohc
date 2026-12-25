@@ -5,11 +5,15 @@ import {
   datasetBaseFolder,
   datasetColumnFields,
   type DatasetColumnField,
-  type DatasetContractType,
   type DatasetDefinition,
   type DatasetRevision,
   type DatasetTable,
 } from "@dohc/security-contract/dataset";
+import {
+  contractText,
+  literalText as text,
+  type ContractList,
+} from "@dohc/security-contract/dataset-contract";
 import { atomicWriteFile } from "../atomicReplaceFile";
 import { resolveWorkspaceMetadataDir } from "./workspaceMetadata";
 
@@ -28,36 +32,8 @@ export function datasetTypesPath(
   return `${DATASET_TYPES_FOLDER}/${slug || "collection"}-${definition.datasetId.toLowerCase()}.d.ts`;
 }
 
-/** A string as TypeScript writes it. */
-export const text = (value: string) =>
-  JSON.stringify(value)
-    .replace(/\u2028/g, "\\u2028")
-    .replace(/\u2029/g, "\\u2029");
 export const union = (values: readonly string[], empty: string) =>
   values.length ? values.map(text).join(" | ") : empty;
-
-/** A member that can be left out. Every object has a `toString`, so typing one as text would refuse those without it. */
-export const optionalMember = (key: string, type: string) =>
-  `${text(key)}?: ${key in Object.prototype ? "unknown" : type}`;
-
-/** The list type a caller can pass, `as const` or not, or the one it gets back and can change. */
-type List = "ReadonlyArray" | "Array";
-
-export function contractText(type: DatasetContractType | undefined, list: List = "Array"): string {
-  if (type === undefined) return "unknown";
-  if (typeof type === "string") return type;
-  if ("enum" in type)
-    return type.enum
-      .map((value) => (typeof value === "string" ? text(value) : String(value)))
-      .join(" | ");
-  if ("array" in type) return `${list}<${contractText(type.array, list)}>`;
-  if ("nullable" in type) return `${contractText(type.nullable, list)} | null`;
-  const members = Object.entries(type.object).map(([key, value]) => {
-    const member = contractText(value, list);
-    return type.optional?.includes(key) ? optionalMember(key, member) : `${text(key)}: ${member}`;
-  });
-  return `{ ${members.map((member) => `${member};`).join(" ")} }`;
-}
 
 export type TypesDefinition = Pick<DatasetDefinition, "name" | "operations"> & {
   tables: ReadonlyArray<Pick<DatasetTable, "tableId" | "sqlName" | "fields">>;
@@ -67,7 +43,7 @@ export type TypesDefinition = Pick<DatasetDefinition, "name" | "operations"> & {
 export function valueType(
   definition: TypesDefinition,
   field: DatasetColumnField,
-  list: List = "Array",
+  list: ContractList = "Array",
 ) {
   const relation = field.relation;
   const target =

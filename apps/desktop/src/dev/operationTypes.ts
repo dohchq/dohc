@@ -7,7 +7,12 @@ import {
 } from "@dohc/security-contract/dataset";
 import { datasetFieldKey } from "@dohc/security-contract/dataset-call";
 import { dohcDatasetOperations } from "@dohc/security-contract/dataset-operations";
-import { contractText, optionalMember, text, union, valueType } from "../workspaces/datasetTypes";
+import {
+  contractText,
+  literalText as text,
+  optionalMember,
+} from "@dohc/security-contract/dataset-contract";
+import { union, valueType } from "../workspaces/datasetTypes";
 
 /** One of an app's Collections, with the rules it was approved with. */
 export interface AppCollection {

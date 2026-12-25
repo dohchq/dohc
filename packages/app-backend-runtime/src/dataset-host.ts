@@ -32,6 +32,7 @@ import {
   hasGeneratedDatasetRevision,
 } from "@dohc/security-contract/dataset-authorization";
 import { nameAppDatasetCall } from "@dohc/security-contract/dataset-call";
+import { contractRefusal } from "@dohc/security-contract/dataset-contract";
 import {
   dohcDatasetOperations,
   generateDatasetOperations,
@@ -501,15 +502,26 @@ function synchronous<T>(run: () => T): T {
     throw new Error("Dataset host callbacks must be synchronous.");
   return result;
 }
+/** The operation as approved now. An app bound to older rules keeps their access, not their contracts. */
+const approvedOperation = (approved: DatasetRevision, { operationId }: DatasetOperation) =>
+  approved.definition.operations.find((operation) => operation.operationId === operationId)!;
+/** Why an action's result cannot be saved or answered, or null. */
+export function refusedDatasetResult(
+  operation: DatasetOperation,
+  result: JsonValue,
+  caller: Pick<AppBackendCaller, "kind">,
+): AppOperationRefusal | null {
+  return (
+    (operation.reversedBy === undefined ? null : missingUndo(operation, result)) ??
+    contractRefusal(operation, "output", result, caller.kind)
+  );
+}
 /**
  * Why a reversible action's result cannot commit, or null: it must hold
  * `undo`, the input its reverse action takes, within DATASET_UNDO_BYTES, so
  * every change it makes has a way back.
  */
-export function missingUndo(
-  operation: DatasetOperation,
-  result: JsonValue,
-): AppOperationRefusal | null {
+function missingUndo(operation: DatasetOperation, result: JsonValue): AppOperationRefusal | null {
   const undo =
     result !== null &&
     typeof result === "object" &&
@@ -2807,6 +2819,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
       if (!operation || (operation.profile === "bulk" && operation.access !== "owner")) denied();
       if (operation.readOnly)
         throw new DatasetHostError("invalid", "Choose an operation that changes records.");
+      const contracted = approvedOperation(permitted.revision, operation);
       const refuseSize = (used: number) => {
         if (used > DATASET_BATCH_REQUEST_BYTES)
           throw new AppBackendLimitError(
@@ -2898,9 +2911,9 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
               approved: permitted.revision,
               actor: committedBy,
             }),
-          ...(operation.reversedBy === undefined
-            ? {}
-            : { refuseResult: (result: JsonValue) => missingUndo(operation, result) }),
+          refuseInput: (value) =>
+            contractRefusal(contracted, "input", value, authority.caller.kind),
+          refuseResult: (result) => refusedDatasetResult(contracted, result, authority.caller),
         });
       } catch (error) {
         recordTrace(traceFailure(operation.name, authority.caller.kind, started, error));
@@ -2931,6 +2944,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
         (operation) => operation.operationId === operationId,
       );
       if (!operation) denied();
+      const contracted = approvedOperation(permitted.revision, operation);
       const profile = operation.profile;
       if (
         profile === "bulk" &&
@@ -3091,9 +3105,10 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
                 approved: permitted.revision,
                 actor: committedBy,
               }),
-            ...(operation.reversedBy === undefined
-              ? {}
-              : { refuseResult: (result: JsonValue) => missingUndo(operation, result) }),
+            refuseInput: (value) =>
+              contractRefusal(contracted, "input", value, permitted.authority.caller.kind),
+            refuseResult: (result) =>
+              refusedDatasetResult(contracted, result, permitted.authority.caller),
           });
         let page = input;
         const list = generatedRead ? listPage(input) : null;
@@ -3182,6 +3197,11 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
               changes: { token: state.token, ...(changes ? { ids: changes.ids } : {}) },
             };
         }
+        // A write was checked before it was saved, and one sent again answers what it saved then.
+        const refused =
+          operation.readOnly &&
+          refusedDatasetResult(contracted, response.result, permitted.authority.caller);
+        if (refused) throw new AppBackendRuntimeError(refused);
         if (approvedLinkRead)
           response = {
             ...response,

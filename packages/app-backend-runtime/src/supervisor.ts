@@ -109,6 +109,8 @@ export interface DatasetInvocation extends DatasetAccess {
   accountAndAttach?: CommitOperationInput["accountAndAttach"];
   /** Runs inside the commit transaction. A receipt replay never reaches it. */
   recordCommit?: (commit: Readonly<DatasetCommit>) => unknown;
+  /** Why the operation must not run on this input, or null. A receipt replay never reaches it. */
+  refuseInput?: (input: JsonValue) => AppOperationRefusal | null;
   /**
    * Why a write's result must not commit, or null. Called after the operation
    * runs and before its commit; a refusal rolls the write back like one the
@@ -1281,6 +1283,8 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
           };
         }
       }
+      const refusedInput = input.refuseInput?.(input.input) ?? null;
+      if (refusedInput !== null) throw new AppBackendRuntimeError(refusedInput);
       const prepared = await worker.runtime.prepare({
         expected: worker.cursor,
         source: input.source ?? captured.source,
@@ -1480,6 +1484,8 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
           continue;
         }
         try {
+          const refusedInput = input.refuseInput?.(row.input) ?? null;
+          if (refusedInput !== null) throw new AppBackendRuntimeError(refusedInput);
           const prepared = await worker.runtime.prepare({
             expected: cursor,
             source: input.source ?? captured.source,
