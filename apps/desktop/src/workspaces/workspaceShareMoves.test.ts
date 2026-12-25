@@ -100,22 +100,24 @@ async function restarted(moved = true) {
     ({ workspaceId }, failure) => store.setShareMoveFailure(workspaceId, failure !== null),
     pull,
   );
-  if (moved) {
-    await mkdir(join(root, "app"));
-    await writeFile(join(root, "app", "index.js"), "app");
-    await moves.record(registered, "app", "new");
-    await rename(join(root, "app"), join(root, "new"));
-  }
+  const move = async (from: string, to: string) => {
+    await mkdir(join(root, from));
+    await writeFile(join(root, from, "index.js"), from);
+    await moves.record(registered, from, to);
+    await rename(join(root, from), join(root, to));
+  };
+  if (moved) await move("app", "new");
   opens.close(registered);
   return {
     follow,
     pull,
     store,
     retry: moves.retry,
-    /** The engine opens the home, which a closed one needs too. */
-    open: () => {
+    move,
+    /** The engine opens the home, which a closed one needs too. Without `ready`, dohc may write no state there. */
+    open: (ready = true) => {
       home ??= opened();
-      return opens.open(registered);
+      return opens.open(registered, ready);
     },
     close: () => (home = null),
     reopen: () => (home = opened()),
@@ -156,8 +158,6 @@ it.each(systems)(
     const h = await restarted();
     runOn(system);
     await h.start();
-    // A sync that ends before the engine opened the home changes nothing.
-    await h.synced();
     expect(await h.notices()).toEqual([]);
     expect(await h.queue()).toHaveLength(1);
     await h.open();
@@ -247,6 +247,63 @@ it.each([
   await h.synced();
   expect(await h.queue()).toEqual([]);
   expect(await h.notices()).toEqual([]);
+});
+
+it("shows only a move that failed twice, not the first failure of the one after it", async () => {
+  const h = await restarted();
+  await h.open();
+  await h.move("other", "other-new");
+  h.follow.mockRejectedValueOnce(refused).mockResolvedValueOnce(undefined);
+  h.follow.mockRejectedValue(refused);
+  await h.start();
+  await h.synced();
+  expect(h.follow.mock.calls.map(([, move]) => move.from)).toEqual(["app", "app", "other"]);
+  expect(await h.queue()).toHaveLength(1);
+  expect(await h.notices()).toEqual([]);
+  await h.synced();
+  expect(await h.notices()).toEqual([NOTICE]);
+});
+
+it("doesn't count a try in a home that closed as a move's first failure", async () => {
+  const h = await restarted();
+  await h.open();
+  h.follow.mockRejectedValue(refused);
+  h.afterAsks(1, h.close);
+  await h.start();
+  await h.open();
+  await h.synced();
+  expect(h.follow).toHaveBeenCalledOnce();
+  expect(await h.notices()).toEqual([]);
+  await h.synced();
+  expect(await h.notices()).toEqual([NOTICE]);
+});
+
+it("shows a refusal in a home where dohc may write no state", async () => {
+  const h = await restarted();
+  await h.open(false);
+  h.follow.mockRejectedValue(refused);
+  await h.start();
+  expect(await h.notices()).toEqual([]);
+  await h.synced();
+  expect(await h.notices()).toEqual([NOTICE]);
+});
+
+it("sends a followed move once, though its record can't be shortened until dohc may write", async () => {
+  const h = await restarted();
+  await h.open(false);
+  await h.start();
+  for (let syncs = 0; syncs < 3; syncs++) await h.synced();
+  expect(h.follow).toHaveBeenCalledOnce();
+  expect(await h.queue()).toHaveLength(1);
+  expect(await h.notices()).toEqual([]);
+  await h.open();
+  await h.synced();
+  expect(await h.queue()).toEqual([]);
+  // A later move starts its record over.
+  await h.move("other", "other-new");
+  await h.start();
+  expect(h.follow.mock.calls.map(([, move]) => move.from)).toEqual(["app", "other"]);
+  expect(await h.queue()).toEqual([]);
 });
 
 it("tells Try again, which knows only the workspace, each result", async () => {
