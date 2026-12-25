@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { load } from "js-yaml";
 import {
   assertTaskCoverage,
   desktopProofFiles,
@@ -301,4 +302,15 @@ test("Rust receipts require every policy row and exactly the full passing test i
     mutate(broken);
     assert.throws(() => aggregateRust(broken));
   }
+});
+
+test("the Rust test jobs are the planner's shards, and the reader shard installs what its tests need", () => {
+  const workflow = new URL("../../.github/workflows/pr-checks.yml", import.meta.url);
+  const job = load(readFileSync(workflow, "utf8")).jobs["rust-tests"];
+  assert.deepEqual(
+    job.strategy.matrix.shard,
+    Array.from({ length: RUST_SHARDS }, (_, index) => index),
+  );
+  const install = job.steps.find((step) => step.name === "Install dependencies");
+  assert.equal(install.if, `matrix.shard == ${RUST_READER_SHARD}`);
 });
