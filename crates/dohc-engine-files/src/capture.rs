@@ -62,7 +62,8 @@ pub enum IngestOutcome {
     /// stays clean. The manifest drops any entry it had for the path, so every
     /// later scan offers it again, even with bytes an earlier file there had.
     /// The capture driver asks for that scan once a session releases its
-    /// lease.
+    /// lease. The copy of a file a pull took out of History waits the same
+    /// way, until the pull is done.
     Deferred,
     /// An outside write waits for the document session. Keep the prior
     /// manifest entry so release retries it as a change to the recorded head.

@@ -3920,8 +3920,8 @@ pub(crate) static BASELINE_MIGRATIONS: &[Migration] = &[
         sets_user_version: None,
     },
     // Files a pull took out of History and may still have to take off disk
-    // (see `pulled_removals`). It starts empty: a pull that waits across the
-    // upgrade arrives again and is written then.
+    // (see `pulled_removals`). It starts empty, so a pull that waits across
+    // the upgrade goes without.
     Migration {
         ordinal: 125,
         id: "v2-pulled-removals",
@@ -3930,13 +3930,23 @@ pub(crate) static BASELINE_MIGRATIONS: &[Migration] = &[
     },
 ];
 
+/// `path_key` is `path` as a disk that ignores case or Unicode normalization
+/// names it. A pull that is over, finished or abandoned, deletes no more files.
 const V2_PULLED_REMOVALS_DDL: &str = "\
 CREATE TABLE pulled_removals (
     workspace_id TEXT NOT NULL
       REFERENCES versioned_workspaces(workspace_id) ON DELETE CASCADE,
+    version_id   TEXT NOT NULL,
+    path_key     TEXT NOT NULL,
     path         TEXT NOT NULL,
-    PRIMARY KEY (workspace_id, path)
+    PRIMARY KEY (workspace_id, version_id, path_key, path)
 ) STRICT, WITHOUT ROWID;
+CREATE TRIGGER ordinary_pull_end_forgets_pulled_removals
+AFTER UPDATE OF ordinary_pull_token ON sync_identity
+WHEN OLD.ordinary_pull_token IS NOT NULL AND NEW.ordinary_pull_token IS NULL
+BEGIN
+    DELETE FROM pulled_removals WHERE workspace_id=NEW.workspace_id;
+END;
 ";
 
 // `read_here` is 1 once the person read the message while signed out, until a
@@ -6464,7 +6474,7 @@ mod tests {
             ),
             (
                 "v2-pulled-removals",
-                "8b8be1034611a67a09ab9e0b801d055ab66491829062401cd2dc09479340ef74",
+                "01b4ee4f53348ec35e2815addc50d700c3b04b638818fd1b124db60613d848c7",
             ),
         ];
         assert_eq!(BASELINE_MIGRATIONS.len(), pinned.len());

@@ -180,7 +180,7 @@ fn assert_recorded(home: &Home, version: &str, path: &str, bytes: &str) {
 
 /// These tests put one folder under two spellings, so they need a disk that
 /// ignores case, as Windows and macOS have.
-fn disk_ignores_case(home: &Home) -> bool {
+pub(super) fn disk_ignores_case(home: &Home) -> bool {
     std::fs::create_dir(home.root().join("probe")).expect("probe");
     let ignores = home.root().join("PROBE").is_dir();
     std::fs::remove_dir(home.root().join("probe")).expect("probe");
@@ -204,7 +204,7 @@ async fn record_renames(home: &Home, version: &str, files: &[(&str, &str)]) {
 
 /// Rename the folder as the app does: capture is held while the disk changes,
 /// then History records each file.
-async fn rename_in_app(home: &Home, version: &str, files: &[(&str, &str)]) {
+pub(super) async fn rename_in_app(home: &Home, version: &str, files: &[(&str, &str)]) {
     rename_in_app_unseen(home, version, files).await;
     settled(home).await;
 }
@@ -239,7 +239,7 @@ async fn wait_for_files(home: &Home, expected: &[&str]) {
 }
 
 /// Capture records a change on disk by itself.
-async fn wait_for_history(home: &Home, expected: &[&str]) {
+pub(super) async fn wait_for_history(home: &Home, expected: &[&str]) {
     wait_for("History", || history(home, "main"), expected).await;
 }
 

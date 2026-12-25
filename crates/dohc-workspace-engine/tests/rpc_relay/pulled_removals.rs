@@ -1,7 +1,8 @@
 //! A pull changes History first and the folder after. A file it removed is not
 //! a new one when capture finds it in between.
 use super::folder_case::{
-    apply_pull, files, history, look, push, rename_on_disk, sync, text, two_devices,
+    apply_pull, disk_ignores_case, files, history, look, push, rename_in_app, rename_on_disk, sync,
+    text, two_devices, wait_for_history,
 };
 use super::*;
 use crate::capture_after_switch::{Home, WS};
@@ -84,15 +85,68 @@ async fn stopping_before_the_files_go_keeps_them_removed() {
         std::fs::remove_file(there.root().join(path)).expect("delete");
     }
     write_file(there.root(), "docs/z.md", b"docs/b.md\n");
-    let cursor = json!({"workspaceId": WS, "pendingCursor": page["pendingCursor"]});
-    there.call("sync.commitCursor", cursor).await;
-    look(&there).await;
-    assert_both_have(&relay, &here, &there, &left).await;
-
+    // One put back before the page is done counts once it is, with nothing
+    // else on disk to make capture look: it has seen the last change here.
     write_file(there.root(), "docs/pic.png", &[137, 80, 78, 71, 0, 1, 2]);
     look(&there).await;
-    let restored = ["docs/pic.png", "docs/sub/c.md", "docs/z.md"];
+    write_file(there.root(), "docs/new.md", b"new\n");
+    wait_for_history(&there, &["docs/new.md", "docs/sub/c.md", "docs/z.md"]).await;
+    let cursor = json!({"workspaceId": WS, "pendingCursor": page["pendingCursor"]});
+    there.call("sync.commitCursor", cursor).await;
+    let restored = ["docs/new.md", "docs/pic.png", "docs/sub/c.md", "docs/z.md"];
+    wait_for_history(&there, &restored).await;
     assert_both_have(&relay, &here, &there, &restored).await;
+    here.close().await;
+    there.close().await;
+}
+
+/// Without sync, nothing deletes the files a pull left, so they are the
+/// person's again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stopping_sync_before_the_files_go_keeps_the_files() {
+    let relay = FakeRelay::start(RelayState::default());
+    let (here, mut there, _) = removed_in_history(&relay).await;
+    there.close().await;
+    let params = json!({
+        "rootDir": there.root().to_string_lossy(), "workspaceId": WS, "abandonOrdinaryPull": true,
+    });
+    let opened = call_with_busy_retry(
+        &there.transport,
+        RequestContext::unbounded(),
+        request(1, "workspace.open", None, params),
+    )
+    .await
+    .expect("open without sync");
+    there.handle = serde_json::from_value(opened.result["workspace"].clone()).expect("handle");
+    look(&there).await;
+    let recorded = history(&there, "main");
+    for path in REMOVED {
+        assert!(recorded.iter().any(|file| file == path), "{path}");
+    }
+    here.close().await;
+    there.close().await;
+}
+
+/// On a disk that ignores case, a scan calls every folder what History does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_removed_file_stays_removed_when_its_folder_is_renamed_in_case() {
+    let relay = FakeRelay::start(RelayState::default());
+    let (here, there) = two_devices(&relay).await;
+    if !disk_ignores_case(&here) {
+        return;
+    }
+    std::fs::remove_file(here.root().join("docs/a.md")).expect("delete");
+    look(&here).await;
+    let renamed = ["Docs/b.md", "Docs/pic.png", "Docs/sub/c.md"];
+    let kept = ["docs/b.md", "docs/pic.png", "docs/sub/c.md"];
+    let pairs: Vec<_> = kept.into_iter().zip(renamed).collect();
+    rename_in_app(&here, "main", &pairs).await;
+    push(&here, &relay).await;
+
+    apply_pull(&there).await;
+    look(&there).await;
+    assert_eq!(history(&there, "main"), renamed);
+    assert_both_have(&relay, &here, &there, &renamed).await;
     here.close().await;
     there.close().await;
 }

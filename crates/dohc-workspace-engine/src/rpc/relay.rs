@@ -411,6 +411,28 @@ fn direct_write_json(write: &dohc_engine_sync::DirectWriteReport) -> Value {
     }
 }
 
+/// The files a pull's page removed.
+fn removed_paths(page: &[dohc_engine_sync::MomentMaterializationChange]) -> Vec<String> {
+    page.iter()
+        .filter(|change| change.operation == "delete")
+        .map(|change| change.path.clone())
+        .collect()
+}
+
+/// Have capture look at the files a pull removed once the pull is done with
+/// them. Until then it leaves one that is back alone.
+fn look_again(open: &OpenWorkspace, removed: Vec<String>) {
+    if removed.is_empty() {
+        return;
+    }
+    if let Some(files) = lock(&open.capture)
+        .as_ref()
+        .and_then(|capture| capture.live_files())
+    {
+        files.notify_paths(removed);
+    }
+}
+
 fn relay_cursor_json(cursor: &RelayCursor) -> Value {
     json!({
         "kind": "relay",
@@ -1793,6 +1815,7 @@ impl EngineService {
             () = cancellation.token.cancelled() => return Err(cancellation.interruption("sync.materializePendingCursor")),
             guard = Arc::clone(&open.capture_apply_gate).lock_owned() => guard,
         };
+        let removed = removed_paths(&paths);
         // The page stops for cancellation only before it changes anything.
         Self::read_under_ctx(
             &cancellation,
@@ -1807,6 +1830,7 @@ impl EngineService {
             ),
         )
         .await?;
+        look_again(&open, removed);
         if !Arc::ptr_eq(&open, &self.open(Some(bound_handle))?) {
             return Err(workspace_unavailable());
         }
@@ -1867,6 +1891,7 @@ impl EngineService {
                 () = cancellation.token.cancelled() => return Err(cancellation.interruption("sync.commitCursor")),
                 guard = Arc::clone(&open.capture_apply_gate).lock_owned() => guard,
             };
+            let removed = removed_paths(&page_paths);
             Self::read_under_ctx(
                 &cancellation,
                 "sync.commitCursor",
@@ -1879,6 +1904,7 @@ impl EngineService {
                 ),
             )
             .await?;
+            look_again(&open, removed);
         }
         let consumed =
             self.consume_pending_cursor(bound_handle, &open.workspace_id, kind, &token)?;

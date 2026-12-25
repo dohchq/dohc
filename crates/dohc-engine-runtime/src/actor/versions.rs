@@ -1957,7 +1957,13 @@ fn record_page_on_disk(
     let outcome = store.write_with(&dohc_engine_storage::NoFaults, |tx| {
         if removals {
             for change in changes {
-                dohc_engine_storage::pulled_removals::clear_in(tx, workspace_id, &change.path)?;
+                dohc_engine_storage::pulled_removals::clear_in(
+                    tx,
+                    workspace_id,
+                    &change.version_id,
+                    &change.path,
+                    &path_collision_key(&change.path),
+                )?;
             }
         }
         for (path, sha) in &seen {

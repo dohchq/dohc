@@ -926,8 +926,15 @@ impl EngineService {
                     )
                     .await?
                 {
-                    // The update the pull held back can run now.
+                    // The update the pull held back can run now, and capture
+                    // can record the files it was to delete.
                     self.collections_changed(ctx, &open).await;
+                    if let Some(files) = lock(&open.capture)
+                        .as_ref()
+                        .and_then(|capture| capture.live_files())
+                    {
+                        files.request_rescan();
+                    }
                 }
                 return Ok(open_result(&handle, Some(local_state_ready)));
             }

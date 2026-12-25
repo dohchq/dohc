@@ -652,7 +652,13 @@ pub(crate) fn record_materialization_changes(
         return Ok(());
     }
     for change in changes.iter().filter(|change| change.operation == "delete") {
-        dohc_engine_storage::pulled_removals::note_in(tx, &envelope.workspace_id, &change.path)?;
+        dohc_engine_storage::pulled_removals::note_in(
+            tx,
+            &envelope.workspace_id,
+            &change.version_id,
+            &change.path,
+            &dohc_engine_files::floor::path_collision_key(&change.path),
+        )?;
     }
     let encoded = serde_json::to_string(
         &changes
