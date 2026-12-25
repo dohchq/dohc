@@ -375,17 +375,18 @@ fn an_answer_to_a_question_elsewhere_leaves_one_question_here() {
     }
 }
 
+const NOTE: &str = "what happens in the film";
+
 /// A home where a note has replaced the film `start`.
 fn home_with_a_note(start: &File) -> (ScratchDir, std::path::PathBuf, EngineStore) {
     let (scratch, path, mut engine) = home();
     receive(&mut engine, &film_change(None, start));
-    let words = "what happens in the film";
-    let sha = hex_sha256(words.as_bytes());
+    let sha = hex_sha256(NOTE.as_bytes());
     engine
         .write_with(&NoFaults, |tx| {
             tx.execute(
                 "INSERT INTO blobs(sha256,byte_length,text) VALUES (?1,?2,?3)",
-                params![sha, words.len() as i64, words],
+                params![sha, NOTE.len() as i64, NOTE],
             )
             .map_err(StorageError::persist_public)
         })
@@ -427,6 +428,26 @@ fn an_answer_elsewhere_closes_questions_about_a_note_that_is_open_here() {
         let here = "SELECT path||' '||latest_moment_id FROM snapshots WHERE version_id='main'";
         assert_eq!(text(&engine, here), "film.md note");
     }
+}
+
+#[test]
+fn a_note_deleted_on_two_computers_leaves_no_question() {
+    let start = file("start", "film.mov", 0);
+    let mut note = change("film", "gone", Some(&file("note", "film.md", 1)), None);
+    let (_scratch, _path, mut engine) = home_with_a_note(&start);
+    for (field, value) in [
+        ("BlobSha256", json!(hex_sha256(NOTE.as_bytes()))),
+        ("ContentKind", json!("text")),
+    ] {
+        for before in ["payloadBefore", "payloadAfter", "before"] {
+            note.payload[format!("{before}{field}")] = value.clone();
+        }
+    }
+    receive(&mut engine, &change("film", "deleted", Some(&start), None));
+    assert_eq!(questions(&engine), 1);
+    receive(&mut engine, &note);
+    assert_eq!(questions(&engine), 0);
+    assert_eq!(main_files(&engine), "");
 }
 
 #[test]
