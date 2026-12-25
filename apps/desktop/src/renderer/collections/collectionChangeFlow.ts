@@ -54,7 +54,7 @@ const hex = (bytes: ArrayBuffer) =>
 const sha256 = async (text: string) =>
   hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
 
-/** The `datasetChangeDigest` dohc prepares from these files, for the renderer, which has no node:crypto. */
+/** `datasetChangeDigest` of `describeDatasetRevision`, for the renderer, which has no node:crypto. */
 export async function collectionChangeDigest(input: {
   definition: unknown;
   revision: number;
@@ -66,7 +66,7 @@ export async function collectionChangeDigest(input: {
   const [definitionSha256, schemaSha256, operationsSha256, migrationSha256] = await Promise.all([
     sha256(datasetDefinitionDigestContent(definition)),
     sha256(input.schemaSql),
-    sha256(completeDatasetOperations({ ...input, definition })),
+    sha256(input.operationSource),
     sha256(input.migrationSql),
   ]);
   const revisionSha256 = await sha256(
@@ -299,14 +299,17 @@ async function changeState(
         : readText(api, selection.workspaceId, proposal.migrationPath),
     ]);
     if (schemaSql !== null && operationSource !== null && migrationSql !== null) {
-      const digest = await collectionChangeDigest({
-        definition,
-        revision: head.revision + 1,
-        schemaSql,
-        operationSource,
-        migrationSql,
-      }).catch(() => null);
-      if (digest === proposal.changeSha256) return { kind: "waiting" };
+      const files = { definition, schemaSql, operationSource };
+      // The files as they are, or with the code dohc adds.
+      for (const source of new Set([operationSource, completeDatasetOperations(files)])) {
+        const digest = await collectionChangeDigest({
+          ...files,
+          revision: head.revision + 1,
+          operationSource: source,
+          migrationSql,
+        }).catch(() => null);
+        if (digest === proposal.changeSha256) return { kind: "waiting" };
+      }
     }
   }
   const latest = input.paths

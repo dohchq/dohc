@@ -7,10 +7,7 @@ import {
   parseDatasetRevision,
   type DatasetRevision,
 } from "@dohc/security-contract/dataset";
-import {
-  completeDatasetOperations,
-  generateDatasetOperations,
-} from "@dohc/security-contract/dataset-operations";
+import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
 
 /** Prepare a separate source revision. Only owner approval can activate the public read action. */
 export function generateDatasetRelationChoices(input: {
@@ -63,13 +60,8 @@ export function generateDatasetRelationChoices(input: {
     );
   const operationSource = ruled
     ? generateDatasetOperations(parsed)
-    : completeDatasetOperations({
-        definition: parsed,
-        schemaSql: input.schemaSql,
-        operationSource:
-          input.operationSource +
-          `\n;(() => {\nconst settings = ${JSON.stringify({ name, table: quote(target.sqlName), key: quote(key.sqlColumn), label: quote(label.sqlColumn), keyFieldId: key.fieldId, labelFieldId: label.fieldId, numeric: key.type === "number" })};\n${READ_SOURCE}\n})();\n`,
-      });
+    : input.operationSource +
+      `\n;(() => {\nconst settings = ${JSON.stringify({ name, table: quote(target.sqlName), key: quote(key.sqlColumn), label: quote(label.sqlColumn), keyFieldId: key.fieldId, labelFieldId: label.fieldId, numeric: key.type === "number" })};\n${READ_SOURCE}\n})();\n`;
   const descriptorPath = posix.join(directory, "revision.json"),
     migrationPath = posix.join(directory, "migration.sql"),
     migrationSql = "SELECT 1;";

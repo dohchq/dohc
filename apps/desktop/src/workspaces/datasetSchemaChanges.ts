@@ -377,8 +377,9 @@ export function generateDatasetSchemaChange(input: {
     generated && executableChange
       ? generateDatasetSources(definition)
       : { definition: parseDatasetDefinition(definition), files: {} as Record<string, string> };
-  const operationSource =
-    generated && executableChange
+  const operationSource = !executableChange
+    ? input.operationSource
+    : generated
       ? next.files[definition.operationsPath]!
       : completeDatasetOperations({
           definition: next.definition,

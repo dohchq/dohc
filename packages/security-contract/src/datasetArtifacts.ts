@@ -7,7 +7,12 @@ import {
   type DatasetDefinition,
   type DatasetRevision,
 } from "./dataset";
-import { hasGeneratedDatasetOperations } from "./datasetOperations";
+import {
+  completeDatasetOperations,
+  generateDatasetOperations,
+  hasGeneratedDatasetOperations,
+  unwrittenDatasetOperations,
+} from "./datasetOperations";
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 const ARTIFACT_BYTES = 256 * 1024;
@@ -65,6 +70,64 @@ export function describeDatasetRevision(input: {
   });
   revision.revisionSha256 = hash(datasetRevisionDigestContent(revision));
   return revision;
+}
+
+/**
+ * The operation source to ask approval for, given a Collection's files and the rules approved before.
+ * Those stay as they are until the files change them, so an update to dohc or a new name changes none.
+ */
+export function operationSourceToApprove(
+  files: { definition: DatasetDefinition; schemaSql: string; operationSource: string },
+  approved: DatasetRevision | null,
+): string {
+  const { definition, schemaSql, operationSource } = files;
+  if (
+    approved &&
+    hash(operationSource) === approved.operationsSha256 &&
+    hash(schemaSql) === approved.schemaSha256 &&
+    generateDatasetOperations(definition) === generateDatasetOperations(approved.definition)
+  )
+    return operationSource;
+  // One that never had code doesn't hold up another change.
+  const before = new Set(approved?.definition.operations.map(({ operationId }) => operationId));
+  const missing = unwrittenDatasetOperations(files).find(
+    ({ operationId }) => !before.has(operationId),
+  );
+  if (missing) {
+    const { sqlName } = definition.tables.find(({ tableId }) => tableId === missing.tableId)!;
+    throw new Error(
+      `${definition.operationsPath} has no code for ${missing.name}. Write it, or add this column to ${sqlName} in ${definition.schemaPath} and dohc writes it: "_record_version" INTEGER NOT NULL DEFAULT 1.`,
+    );
+  }
+  return completeDatasetOperations(files);
+}
+
+/**
+ * The revision a Collection's files describe, and the operation source it holds: the files as they are
+ * when that is the revision `revisionSha256` names, and otherwise with the code dohc adds.
+ */
+export function describeDatasetFiles(
+  files: Parameters<typeof describeDatasetRevision>[0],
+  revisionSha256: string | undefined,
+): { revision: DatasetRevision; operationSource: string } {
+  const describe = (operationSource: string) => ({
+    revision: describeDatasetRevision({ ...files, operationSource }),
+    operationSource,
+  });
+  const completed = describe(completeDatasetOperations(files));
+  if (
+    revisionSha256 === undefined ||
+    completed.revision.revisionSha256 === revisionSha256 ||
+    completed.operationSource === files.operationSource
+  )
+    return completed;
+  try {
+    const asTheyAre = describe(files.operationSource);
+    if (asTheyAre.revision.revisionSha256 === revisionSha256) return asTheyAre;
+  } catch {
+    // Nobody could approve them as they are, such as an empty source.
+  }
+  return completed;
 }
 
 /**

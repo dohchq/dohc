@@ -5,8 +5,7 @@ import {
   parseDatasetDefinition,
   type DatasetRevision,
 } from "@dohc/security-contract/dataset";
-import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
-import { completeDatasetOperations } from "@dohc/security-contract/dataset-operations";
+import { describeDatasetFiles } from "@dohc/security-contract/dataset-artifacts";
 import { isDatasetDescriptor } from "./datasetAddress";
 
 /** Why a Collection stays in the old workspace. */
@@ -79,9 +78,8 @@ export type NamedCollection = {
   datasetId: string | null;
   name: string;
   files: ReadonlyMap<string, string>;
-  /** Null when its files don't make a Collection. */
-  read: { schemaSql: string; operationSource: string } | null;
-  describe(revision: number): DatasetRevision | null;
+  /** The rules in its files when they are the approved ones. Null when they aren't, or don't make a Collection. */
+  approved(revision: DatasetRevision): { schemaSql: string; operationSource: string } | null;
 };
 
 /** Null for a dataset.json that isn't a Collection's. */
@@ -109,8 +107,7 @@ async function readNamed(
           : [],
       ),
     ),
-    read: null,
-    describe: () => null,
+    approved: () => null,
   });
   let text: string;
   let value: unknown;
@@ -135,14 +132,9 @@ async function readNamed(
     const sources = [definition.schemaPath, definition.operationsPath];
     // A source that stays behind, such as an untracked one, would leave the Collection broken.
     if (!sources.every((source) => files.has(source))) return unreadable(datasetId, sources);
-    const [schemaSql, authoredSource] = (await Promise.all(
+    const [schemaSql, operationSource] = (await Promise.all(
       sources.map((source) => readFile(join(rootPath, source), "utf8")),
     )) as [string, string];
-    const operationSource = completeDatasetOperations({
-      definition,
-      schemaSql,
-      operationSource: authoredSource,
-    });
     return {
       path,
       datasetId,
@@ -150,12 +142,17 @@ async function readNamed(
       files: new Map([
         [path, text],
         [definition.schemaPath, schemaSql],
-        [definition.operationsPath, authoredSource],
+        [definition.operationsPath, operationSource],
       ]),
-      read: { schemaSql, operationSource },
-      describe: (revision) => {
+      approved: ({ revision, revisionSha256 }) => {
         try {
-          return describeDatasetRevision({ definition, revision, schemaSql, operationSource });
+          const files = describeDatasetFiles(
+            { definition, revision, schemaSql, operationSource },
+            revisionSha256,
+          );
+          return files.revision.revisionSha256 === revisionSha256
+            ? { schemaSql, operationSource: files.operationSource }
+            : null;
         } catch {
           // Such as an empty schema. The other Collections can still come along.
           return null;
@@ -216,7 +213,7 @@ export async function planCollections(
   const notMoved = await source.notMoved().catch(() => null);
   signal?.throwIfAborted();
   for (const entry of named) {
-    const { datasetId, read } = entry;
+    const { datasetId } = entry;
     if (datasetId === null) leave(entry, "rules");
     else if (times.get(datasetId)! > 1) leave(entry, "duplicate");
     else if (notMoved === null) leave(entry, "failed");
@@ -224,14 +221,11 @@ export async function planCollections(
     else {
       const kept = await source.kept(datasetId).catch(() => "failed" as const);
       signal?.throwIfAborted();
+      const rules = kept && typeof kept !== "string" ? entry.approved(kept.revision) : null;
       if (kept === null) leave(entry, "no-copy");
       else if (typeof kept === "string") leave(entry, kept);
       else if (kept.archived) leave(entry, "archived");
-      else if (
-        read === null ||
-        entry.describe(kept.revision.revision)?.revisionSha256 !== kept.revision.revisionSha256
-      )
-        leave(entry, "rules");
+      else if (rules === null) leave(entry, "rules");
       else
         plan.coming.push({
           datasetId,
@@ -241,7 +235,7 @@ export async function planCollections(
           unsent: kept.unsent,
           start: async (startSignal = new AbortController().signal) => {
             const { bytes, savedAtMs } = await kept.records(startSignal);
-            return { start: { revision: kept.revision, ...read, records: bytes }, savedAtMs };
+            return { start: { revision: kept.revision, ...rules, records: bytes }, savedAtMs };
           },
         });
     }

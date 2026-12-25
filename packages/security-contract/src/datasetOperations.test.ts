@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { DatasetDefinition, DatasetOperation } from "./dataset";
-import { completeDatasetOperations, generateDatasetOperations } from "./datasetOperations";
+import {
+  completeDatasetOperations,
+  generateDatasetOperations,
+  unwrittenDatasetOperations,
+} from "./datasetOperations";
 
 const id = (number: number) => `00000000-0000-4000-8000-${String(number).padStart(12, "0")}`;
 const operation = (
@@ -71,24 +75,50 @@ describe("completeDatasetOperations", () => {
       read: expect.any(Function),
       edit: expect.any(Function),
     });
-    // The source's own operation wins, even written in a way the text doesn't show.
-    expect(
-      run(complete(`globalThis.operations = { finish: "own", ["re" + "ad"]: "own" };`)),
-    ).toMatchObject({ read: "own" });
+  });
+
+  // Whatever the text shows, the source's own operation is the one that runs.
+  it.each([
+    `globalThis.operations = { finish() {}, ["re" + "ad"]: "own" };`,
+    `globalThis.operations = Object.freeze(Object.fromEntries([["read", "own"]]));`,
+    `globalThis.operations = {}; Object.defineProperty(globalThis.operations, "read", { value: "own" });`,
+  ])("never replaces an operation of the source's own: %s", (source) => {
+    const ran = run(complete(source));
+    expect(ran.read).toBe("own");
+    expect(ran.edit).toEqual(expect.any(Function));
   });
 
   it.each([
     `globalThis.operations = { finish() {}, async read(ctx) {}, "edit": () => {} };`,
     `function read() {} const edit = () => {}; globalThis.operations = { finish() {}, read, edit };`,
     `globalThis.operations = {}; operations.read = () => {}; globalThis.operations["edit"] = () => {};`,
+    `(globalThis as any).operations = { async read<T>(ctx: Ctx, input: { id: string }): Record<string, T> {}, ["edit"]: edit } satisfies Rules;`,
+    `const own: Rules = { read() {}, edit }; globalThis.operations = { ...ownerOnly(own), finish() {} };`,
+    'globalThis.operations = { link: () => "https://a.b", accept: "image/*", sql: `${id("}")} /*`, read() {}, /** Edits. */ edit() {} };',
+    `const quote = (text) => text.replace(/* All. */ /["'{]/g, ""), half = 1 / 2; globalThis.operations = { read() {}, edit() {} };`,
     `globalThis.operations = Object.fromEntries([{ name: "read" }, { name: "edit" }].map(({ name }) => [name, () => {}]));`,
   ])("leaves a source that defines them all alone: %s", (source) => {
     expect(complete(source)).toBe(source);
   });
 
-  it("does not take a comment, a value or a call for an operation's code", () => {
+  // Someone else may have written it, and the window reads it too.
+  it.each(["/a[", '\\"', "/*", "operations = {", "`${"])(
+    "reads a long source quickly when it never closes what it opens: %s",
+    (part) => {
+      const source = part.repeat(200_000 / part.length);
+      expect(complete(source).startsWith(source)).toBe(true);
+    },
+  );
+
+  it("does not take a comment, a value, a call or a column for an operation's code", () => {
     const source = `// { read() {}, edit() {} }
-globalThis.operations = { finish(ctx, input) { if (input.kind === "edit") read(ctx); } };
+globalThis.operations = {
+  finish(ctx, { edit }) {
+    log(ctx, read(ctx));
+    ctx.db.execute("INSERT INTO log(id, read, edit)");
+    return { read: true, edit, name: "read" };
+  },
+};
 function read(ctx) {}
 `;
     expect(Object.keys(run(complete(source))).sort()).toEqual(["edit", "finish", "read"]);
@@ -116,13 +146,42 @@ function read(ctx) {}
     expect(complete(extended)).toBe(extended);
   });
 
-  it("asks for the version column its code needs, unless the source may have its own", () => {
-    const plain = "CREATE TABLE tasks(id TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL);";
-    expect(() => complete("globalThis.operations = { finish() {} };", undefined, plain)).toThrow(
-      'tasks/operations.js has no code for read. Write it, or add this column to tasks in tasks/schema.sql and dohc writes it: "_record_version" INTEGER NOT NULL DEFAULT 1.',
-    );
-    const looped = `globalThis.operations = { finish() {} };
-for (const name of ["read", "edit"]) globalThis.operations[name] = () => {};`;
+  it("leaves out what a table without the version column can't run", () => {
+    const plain = `CREATE TABLE tasks(id TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL DEFAULT ';');`;
+    const unwritten = (operationSource: string, schema = plain) =>
+      unwrittenDatasetOperations({
+        definition: define([...standard, finish]),
+        schemaSql: schema,
+        operationSource,
+      }).map(({ name }) => name);
+    const source = "globalThis.operations = { finish() {} };";
+    expect(complete(source, undefined, plain)).toBe(source);
+    expect(unwritten(source)).toEqual(["read", "edit"]);
+    // The text may not show all a source defines.
+    const looped = `${source}\nfor (const name of names) globalThis.operations[name] = () => {};`;
     expect(complete(looped, undefined, plain)).toBe(looped);
+    expect(unwritten(looped)).toEqual([]);
+    const noted = `CREATE TABLE tasks(id TEXT PRIMARY KEY, -- shown first; required
+      title TEXT DEFAULT ';', "_record_version" INTEGER NOT NULL DEFAULT 1);`;
+    expect(unwritten(source, noted)).toEqual([]);
+    // Code dohc wrote earlier runs on its own table, and a new table still needs the column.
+    const notes = { tableId: id(10), fieldIds: [id(12)] };
+    const definition = define([
+      ...standard,
+      { ...standard[0]!, ...notes, operationId: id(9), name: "notes" },
+    ]);
+    const [tasks] = definition.tables;
+    definition.tables.push({
+      ...tasks!,
+      ...{ tableId: notes.tableId, name: "Notes", sqlName: "notes" },
+      fields: tasks!.fields!.map((field, at) => ({ ...field, fieldId: id(11 + at) })),
+    });
+    expect(
+      unwrittenDatasetOperations({
+        definition,
+        schemaSql: `${schemaSql}\nCREATE TABLE notes(id TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL);`,
+        operationSource: generateDatasetOperations(define(standard)),
+      }).map(({ name }) => name),
+    ).toEqual(["notes"]);
   });
 });

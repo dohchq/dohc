@@ -33,7 +33,10 @@ import type {
   DatasetPressed,
   DatasetPressInput,
 } from "@dohc/app-backend-runtime/dataset-automation-claims";
-import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
+import {
+  describeDatasetRevision,
+  operationSourceToApprove,
+} from "@dohc/security-contract/dataset-artifacts";
 import {
   resolveCompatibleDatasetRevision,
   createDatasetHost,
@@ -126,10 +129,7 @@ import {
   type CollectionsAdmission,
   type CollectionsHolderCheck,
 } from "./collectionsHolder";
-import {
-  completeDatasetOperations,
-  hasGeneratedDatasetOperations,
-} from "@dohc/security-contract/dataset-operations";
+import { hasGeneratedDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import { DatasetPermissionsPage } from "@dohc/cli/dataset";
 import {
   advanceIntakeLocalBinding,
@@ -1344,13 +1344,19 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
         const schemaSql = decode(
           captured.files.find((file) => file.path === definition.schemaPath)!.bytes,
         );
-        const operationSource = completeDatasetOperations({
-          definition,
-          schemaSql,
-          operationSource: decode(
-            captured.files.find((file) => file.path === definition.operationsPath)!.bytes,
-          ),
-        });
+        const { datasetId } = definition;
+        const operationSource = operationSourceToApprove(
+          {
+            definition,
+            schemaSql,
+            operationSource: decode(
+              captured.files.find((file) => file.path === definition.operationsPath)!.bytes,
+            ),
+          },
+          host.datasetIds(owner, { workspaceId }).includes(datasetId)
+            ? host.approvedRevision(owner, { workspaceId, datasetId })
+            : null,
+        );
         const revision = describeDatasetRevision({
           definition,
           revision: 1,

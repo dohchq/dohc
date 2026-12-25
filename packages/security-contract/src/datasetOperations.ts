@@ -1,5 +1,11 @@
 import { APP_BACKEND_LONG_PAGE_ROWS } from "./appBackend";
-import { datasetColumnFields, parseDatasetDefinition, type DatasetDefinition } from "./dataset";
+import { authoredOperations } from "./authoredOperations";
+import {
+  datasetColumnFields,
+  parseDatasetDefinition,
+  type DatasetDefinition,
+  type DatasetOperation,
+} from "./dataset";
 
 /** Display names, source paths and buttons do not change executable rules. */
 export function generateDatasetOperations(value: DatasetDefinition): string {
@@ -41,44 +47,61 @@ const COMPLETED_START =
   "// dohc wrote this part: dataset.json declares these operations and the code above leaves them out.";
 const COMPLETED_END = "// End of the part dohc wrote.";
 const COMPLETED = new RegExp(`^${COMPLETED_START}\\r?\\n[^]*?^${COMPLETED_END}(?:\\r?\\n|$)`, "m");
-const COMMENTS = /\/\*[^]*?\*\/|\/\/.*/g;
 
-/**
- * A Collection's own source with dohc's code added for each read, create, edit and delete it declares
- * and leaves out. Approve and run this text, so the person sees the added code. What dohc wrote before
- * is replaced, so it follows the definition.
- */
-export function completeDatasetOperations(input: {
+interface DatasetFiles {
   definition: DatasetDefinition;
   schemaSql: string;
   operationSource: string;
-}): string {
-  const { definition, schemaSql } = input;
-  const generated = generatedDefinition(input.operationSource) !== null;
-  const own = generated ? "" : input.operationSource.replace(COMPLETED, "");
-  const code = own.replace(COMMENTS, " ");
-  const missing = definition.operations.filter(({ kind, name, tableId }) => {
-    if (kind === "action" || definesOperation(code, name)) return false;
+}
+
+/**
+ * A Collection's own source with dohc's code added for each read, create, edit and delete it declares
+ * and leaves out, so the rules a person approves hold all the code that runs. What dohc wrote before is
+ * replaced, so it follows the definition.
+ */
+export function completeDatasetOperations(files: DatasetFiles): string {
+  return complete(files).source;
+}
+
+/** The operations a Collection declares that nobody wrote and dohc can't, for want of a version column. */
+export function unwrittenDatasetOperations(files: DatasetFiles): DatasetOperation[] {
+  return complete(files).unwritten;
+}
+
+function complete({ definition, schemaSql, operationSource }: DatasetFiles): {
+  source: string;
+  unwritten: DatasetOperation[];
+} {
+  const generated = generatedDefinition(operationSource);
+  const own = generated ? "" : operationSource.replace(COMPLETED, "");
+  const authored = authoredOperations(own);
+  const unwritten: DatasetOperation[] = [];
+  const missing = definition.operations.filter((operation) => {
+    const { kind, name, tableId } = operation;
+    if (kind === "action" || authored.names.has(name)) return false;
     const { sqlName } = definition.tables.find((table) => table.tableId === tableId)!;
-    if (generated || !lacksRecordVersion(schemaSql, sqlName)) return true;
-    // Code that names it may define it in a way that reading the text can't tell.
-    if (code.includes(name)) return false;
-    throw new Error(
-      `${definition.operationsPath} has no code for ${name}. Write it, or add this column to ${sqlName} in ${definition.schemaPath} and dohc writes it: "_record_version" INTEGER NOT NULL DEFAULT 1.`,
-    );
+    if (
+      generated?.operations.some((before) => before.tableId === tableId) ||
+      !lacksRecordVersion(schemaSql, sqlName)
+    )
+      return true;
+    // Otherwise the source may define it in a way its text doesn't show.
+    if (authored.exact) unwritten.push(operation);
+    return false;
   });
-  if (!missing.length) return own;
+  if (!missing.length) return { source: generated ? operationSource : own, unwritten };
   // With no code of its own, a Collection gets everything dohc does for its generated rules.
-  if (missing.length === definition.operations.length && !code.trim())
-    return generateDatasetOperations(definition);
-  return `${!own || own.endsWith("\n") ? own : `${own}\n`}${COMPLETED_START}
+  if (missing.length === definition.operations.length && authored.empty)
+    return { source: generateDatasetOperations(definition), unwritten };
+  const source = `${!own || own.endsWith("\n") ? own : `${own}\n`}${COMPLETED_START}
 // To change one, write it above. dohc replaces this part.
 ;(() => {
-const authored = globalThis.operations;
-${generateDatasetOperations({ ...definition, operations: missing })}globalThis.operations = { ...globalThis.operations, ...authored };
+const authored = Object.getOwnPropertyDescriptors(globalThis.operations ?? {});
+${generateDatasetOperations({ ...definition, operations: missing })}Object.defineProperties(globalThis.operations, authored);
 })();
 ${COMPLETED_END}
 `;
+  return { source, unwritten };
 }
 
 /** The definition a source was generated for, or null for a source someone wrote or changed. */
@@ -93,26 +116,16 @@ function generatedDefinition(source: string): DatasetDefinition | null {
   }
 }
 
-/**
- * Whether code looks like it defines an operation: `{ name(`, `{ name:`, `{ name }`, `{ ["name"]:`,
- * `operations.name =`, or `name: "name"` in a definition the code goes through, as dohc's own does. The
- * source's own operations win when it runs, so one this misses still works.
- */
-function definesOperation(code: string, name: string): boolean {
-  const word = name.replace(/[.-]/g, "\\$&");
-  const quoted = `(["'\`])${word}\\1`;
-  return [
-    `[{,]\\s*(?:async\\s+)?${word}\\s*[(:,}]`,
-    `[{,]\\s*(?:async\\s+)?(?:${quoted}|\\[\\s*(["'\`])${word}\\2\\s*\\])\\s*[(:]`,
-    `operations(?:\\.${word}|\\[\\s*${quoted}\\s*\\])\\s*=(?!=)`,
-    `\\bname["']?\\s*:\\s*${quoted}`,
-  ].some((pattern) => new RegExp(pattern).test(code));
-}
-
 function lacksRecordVersion(schemaSql: string, sqlName: string): boolean {
-  const table = new RegExp(`\\btable\\b[^(]*\\b${sqlName}\\b`, "i");
-  const statements = schemaSql.split(";").filter((statement) => table.test(statement));
-  return statements.length > 0 && !statements.some((sql) => sql.includes("_record_version"));
+  const named = new RegExp(`\\b${sqlName}\\b`, "i");
+  const statements = schemaSql
+    .replace(/'(?:[^']|'')*'|--.*|\/\*(?:[^]*?\*\/|[^]*)/g, " ")
+    .split(";")
+    .filter((statement) => {
+      const head = statement.split("(", 1)[0]!;
+      return /\btable\b/i.test(head) && named.test(head);
+    });
+  return statements.length > 0 && !statements.some((sql) => /_record_version/i.test(sql));
 }
 
 /**

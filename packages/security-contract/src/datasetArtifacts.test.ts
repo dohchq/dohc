@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { describeDatasetRevision, verifyDatasetArtifacts } from "./datasetArtifacts";
+import {
+  describeDatasetFiles,
+  describeDatasetRevision,
+  operationSourceToApprove,
+  verifyDatasetArtifacts,
+} from "./datasetArtifacts";
 import type { DatasetDefinition } from "./dataset";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -88,5 +93,54 @@ describe("dataset revision artifact identity", () => {
     expect(() =>
       describeDatasetRevision({ ...fixture(), operationSource: "x".repeat(256 * 1024 + 1) }),
     ).toThrow(/artifact/);
+  });
+});
+
+describe("a Collection's files and the rules approved before", () => {
+  const files = () => {
+    const { definition, operationSource } = fixture();
+    definition.operations.push({ ...definition.operations[0]!, operationId: id(5), name: "all" });
+    const schemaSql = `CREATE TABLE items(id TEXT PRIMARY KEY NOT NULL, "_record_version" INTEGER NOT NULL DEFAULT 1);`;
+    return { definition, schemaSql, operationSource };
+  };
+
+  it("keeps the approved source until the files change the rules", () => {
+    // Approved before dohc wrote what a source leaves out.
+    const approved = describeDatasetRevision({ ...files(), revision: 1 });
+    const { definition, schemaSql, operationSource } = files();
+    expect(operationSourceToApprove(files(), approved)).toBe(operationSource);
+    definition.name = "Stock";
+    expect(operationSourceToApprove({ ...files(), definition }, approved)).toBe(operationSource);
+    const completed = operationSourceToApprove(files(), null);
+    expect(completed).toContain("// dohc wrote this part");
+    const edited = { ...files(), schemaSql: `${schemaSql}\n` };
+    expect(operationSourceToApprove(edited, approved)).toBe(completed);
+
+    for (const source of [operationSource, completed]) {
+      const revision = describeDatasetRevision({
+        ...files(),
+        revision: 3,
+        operationSource: source,
+      });
+      expect(describeDatasetFiles({ ...files(), revision: 3 }, revision.revisionSha256)).toEqual({
+        revision,
+        operationSource: source,
+      });
+    }
+    expect(describeDatasetFiles({ ...files(), revision: 3 }, undefined).operationSource).toBe(
+      completed,
+    );
+  });
+
+  it("refuses a new operation nobody wrote, not one the approved rules already had", () => {
+    const { schemaSql } = fixture();
+    const message =
+      'inventory/operations.js has no code for all. Write it, or add this column to items in inventory/schema.sql and dohc writes it: "_record_version" INTEGER NOT NULL DEFAULT 1.';
+    const approved = describeDatasetRevision(fixture());
+    expect(() => operationSourceToApprove({ ...files(), schemaSql }, null)).toThrow(message);
+    expect(() => operationSourceToApprove({ ...files(), schemaSql }, approved)).toThrow(message);
+    const before = describeDatasetRevision({ ...files(), schemaSql, revision: 1 });
+    const edited = { ...files(), schemaSql, operationSource: `${files().operationSource}\n` };
+    expect(operationSourceToApprove(edited, before)).toBe(edited.operationSource);
   });
 });

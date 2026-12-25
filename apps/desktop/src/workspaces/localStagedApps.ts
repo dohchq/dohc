@@ -23,8 +23,10 @@ import {
   type DatasetDefinition,
   type DatasetRevision,
 } from "@dohc/security-contract/dataset";
-import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
-import { completeDatasetOperations } from "@dohc/security-contract/dataset-operations";
+import {
+  describeDatasetRevision,
+  operationSourceToApprove,
+} from "@dohc/security-contract/dataset-artifacts";
 import { displayAppDatasetCapability } from "@dohc/security-contract/dataset-authorization";
 import type { DatasetCursor } from "@dohc/app-backend-runtime/journal";
 import type { MigrateDatasetInput } from "@dohc/app-backend-runtime/dataset-host";
@@ -826,15 +828,14 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
         const readCaptured = (path: string) =>
           decodeUtf8(captured.find((file) => file.path === path)!.bytes);
         const schemaSql = readCaptured(definition.schemaPath);
-        const operationSource = completeDatasetOperations({
-          definition,
-          schemaSql,
-          operationSource: readCaptured(definition.operationsPath),
-        });
 
         const existing = await deps.tryApprovedArtifacts(definition.datasetId, input.signal);
         deps.assertCurrent();
         input.signal.throwIfAborted();
+        const operationSource = operationSourceToApprove(
+          { definition, schemaSql, operationSource: readCaptured(definition.operationsPath) },
+          existing?.revision ?? null,
+        );
 
         if (!existing) {
           if (migrationPath !== null)
