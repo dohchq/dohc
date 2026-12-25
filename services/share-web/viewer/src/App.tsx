@@ -42,6 +42,7 @@ import {
   VersionMismatchError,
   ViewResponseError,
   api,
+  currentState,
   fileTitle,
   fileTree,
   isCanvasDrawing,
@@ -198,7 +199,7 @@ async function establishSession(
   pending: { secret: string | null },
   agentLink: { secret: string | null },
   signal?: AbortSignal,
-): Promise<string> {
+): Promise<{ session: string; current?: unknown }> {
   const fragment = location.hash.slice(1);
   if (/^[A-Za-z0-9_-]{43}$/u.test(fragment)) pending.secret = fragment;
   const secret = pending.secret;
@@ -209,7 +210,7 @@ async function establishSession(
         fetchShareWeb("/api/exchange", {
           method: "POST",
           credentials: "same-origin",
-          headers: { "content-type": "application/json" },
+          headers: { "content-type": "application/json", "x-dohc-link-files": "1" },
           body: JSON.stringify({ secret }),
           ...(signal ? { signal } : {}),
         }),
@@ -224,19 +225,19 @@ async function establishSession(
       if (response.status >= 400 && response.status < 500) pending.secret = null;
       throw (await versionMismatch(response)) ?? new Error("refused");
     }
-    const body = (await response.json()) as { session?: unknown };
+    const body = (await response.json()) as { session?: unknown; current?: unknown };
     if (typeof body.session !== "string" || !/^[A-Za-z0-9_-]{12}$/u.test(body.session)) {
       throw new Error("refused");
     }
     agentLink.secret = secret;
     pending.secret = null;
     history.replaceState(null, "", `/s/${body.session}${location.search}`);
-    return body.session;
+    return { session: body.session, current: body.current };
   }
   if (location.hash) scrubFragment();
   const pathSession = SESSION_PATH.exec(location.pathname)?.[1];
   if (!pathSession) throw new Error("refused");
-  return pathSession;
+  return { session: pathSession };
 }
 
 function relativeTime(timestamp: number, now: number): string {
@@ -520,12 +521,15 @@ export function App() {
     const controller = new AbortController();
     void (async () => {
       try {
-        const session = await establishSession(
+        const opened = await establishSession(
           pendingExchange.current,
           agentLink.current,
           controller.signal,
         );
-        const log = await loadCurrentState(session, controller.signal);
+        const { session } = opened;
+        // A short list comes with the answer that opened the link. Any other is asked for.
+        const log =
+          currentState(opened.current) ?? (await loadCurrentState(session, controller.signal));
         const files = filesFromAccumulator(log.fileAccumulator);
         if (current) {
           setSelectedPath(fileInHistory());

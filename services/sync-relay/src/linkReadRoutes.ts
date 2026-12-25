@@ -231,6 +231,10 @@ export function createLinkReadRoutes(
           (file) => visibleSharePath(fresh.effectiveSelector, file.path) !== null,
         );
         if (visible.length > linkCurrentFileLimit) return tooManyFiles();
+        // share-web asks for a short list only, so a longer one is refused before the work on each file.
+        const maxFiles = new URL(request.url).searchParams.get("maxFiles");
+        if (maxFiles !== null && visible.length > Number(maxFiles))
+          return linkRefusal("link_too_many_files");
         const files = visible.map((file) => {
           const path = presentation.projectPath(file.path);
           const blobSha256 = layouts.project(

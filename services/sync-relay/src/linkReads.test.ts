@@ -439,6 +439,28 @@ async function readRemainingBytes(
 }
 
 describe("relay capability reads", () => {
+  it("refuses a list longer than the reader asked for before the work on each file", async () => {
+    const storage = await newStorage();
+    const h = handler(storage);
+    const { capability } = await seed(h);
+    // The folder marker is hidden from the link, so it doesn't count.
+    await putBlob(h, "rule\n");
+    await putBlob(h, "# second\n");
+    await appendMoments(h, [
+      moment(3, "docs/.dohc-access", "rule\n", 1_300, { objectId: "object-rule" }),
+      moment(4, "docs/second.md", "# second\n", 1_400, { objectId: "object-second" }),
+    ]);
+    const perFile = vi.spyOn(storage, "currentFileObjectId");
+    const list = (query: string) => h(linkRequest(capability, `/sync/link/current${query}`));
+    const long = await list("?maxFiles=1");
+    expect(long.status).toBe(413);
+    expect(await json(long)).toMatchObject({ code: "link_too_many_files" });
+    expect(perFile).not.toHaveBeenCalled();
+    const whole = await (await list("")).text();
+    expect(JSON.parse(whole).files).toHaveLength(2);
+    expect(await (await list("?maxFiles=2")).text()).toBe(whole);
+  });
+
   it("keeps a folder marker out of a link's listing, blobs and current feed", async () => {
     const storage = await newStorage();
     const h = handler(storage);

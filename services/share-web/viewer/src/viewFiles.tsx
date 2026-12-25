@@ -485,8 +485,16 @@ export async function loadCurrentState(
       (await tooManyFiles(response)) ??
       new ViewResponseError(response.status)
     );
-  const body = (await response.json()) as Record<string, unknown>;
-  const meta = viewMeta(body);
+  const loaded = currentState(await response.json());
+  if (!loaded) throw new Error("refused");
+  return loaded;
+}
+
+/** The current files in a server's answer, or null when it isn't a complete list. */
+export function currentState(value: unknown): LoadedCurrentState | null {
+  const meta = viewMeta(value);
+  if (!meta) return null;
+  const body = value as Record<string, unknown>;
   const fileAccumulator = accumulatorFromCurrentFiles(body.files);
   if (
     body.ok !== true ||
@@ -497,10 +505,9 @@ export async function loadCurrentState(
     typeof body.epochLogFloor !== "number" ||
     !Number.isSafeInteger(body.epochLogFloor) ||
     body.epochLogFloor < 0 ||
-    body.nextCursor < body.epochLogFloor ||
-    !meta
+    body.nextCursor < body.epochLogFloor
   ) {
-    throw new Error("refused");
+    return null;
   }
   return {
     meta,

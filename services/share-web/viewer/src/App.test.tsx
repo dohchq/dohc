@@ -296,6 +296,88 @@ describe("App", () => {
     expect(link.reads).toEqual(["/api/view/current", HELD_LOG, NEXT_HELD_LOG]);
   });
 
+  describe("opened with a link's secret", () => {
+    const secret = "m".repeat(43);
+    const file = shared("plan.md", "a"),
+      edited = "c".repeat(64);
+    const list = { ok: true, ...DEFAULT_META, files: [file], nextCursor: 7, epochLogFloor: 0 };
+    /** Answers each exchange in turn, in front of the link's other reads. */
+    function openLink(...answers: Response[]) {
+      const link = heldEditLink([file], {
+        [file.blobSha256]: "Fly on Friday.",
+        [edited]: "Fly on Saturday.",
+      });
+      const others = fetch;
+      const exchanges: RequestInit[] = [];
+      let revoked = false;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn<typeof fetch>(async (input, init) => {
+          const path = fullRequestPath(input);
+          if (path === "/api/exchange") {
+            exchanges.push(init!);
+            return answers.shift()!;
+          }
+          return revoked && path === "/api/view/current"
+            ? new Response(null, { status: 404 })
+            : others(input, init);
+        }),
+      );
+      history.replaceState(null, "", `/s/#${secret}`);
+      return { ...link, exchanges, revoke: () => (revoked = true) };
+    }
+    const asksForFiles = expect.objectContaining({
+      headers: expect.objectContaining({ "x-dohc-link-files": "1" }),
+      body: JSON.stringify({ secret }),
+    });
+
+    it("shows the files that came with the opening answer and follows from them", async () => {
+      const link = openLink(jsonResponse({ ok: true, session: SESSION, current: list }));
+      await renderApp();
+      await settle(() => link.waits(HELD_LOG) && container.textContent.includes("Fly on Friday."));
+      expect(link.reads).toEqual([HELD_LOG]);
+      // An edit made just after the list was read.
+      await link.answer(HELD_LOG, [changed(9, file, "write", edited)], 9);
+      await settle(() => container.textContent.includes("Fly on Saturday."));
+      expect(link.reads).not.toContain("/api/view/current");
+    });
+
+    it.each([
+      ["left out, as by an older server", undefined],
+      ["not an object", "files"],
+      ["without its files", { ...list, files: undefined }],
+      ["with a broken file", { ...list, files: [{ ...file, blobSha256: "short" }] }],
+      ["without a place to follow from", { ...list, nextCursor: undefined }],
+      ["not marked ok", { ...list, ok: false }],
+    ])("asks once for a list %s", async (_name, current) => {
+      const link = openLink(jsonResponse({ ok: true, session: SESSION, current }));
+      await renderApp();
+      await settle(() => link.waits(HELD_LOG) && container.textContent.includes("Fly on Friday."));
+      expect(link.exchanges).toEqual([asksForFiles]);
+      expect(link.reads).toEqual(["/api/view/current", HELD_LOG]);
+    });
+
+    it("says a link revoked before its list was read isn't available", async () => {
+      const link = openLink(jsonResponse({ ok: true, session: SESSION }));
+      link.revoke();
+      await renderApp();
+      expect(container.querySelector("main.state")?.textContent).toBe(LINK_UNAVAILABLE);
+      expect(link.exchanges).toEqual([asksForFiles]);
+    });
+
+    it("tries again with the same secret after the opening answer was cut off", async () => {
+      const cut = new Response(
+        new ReadableStream({ start: (body) => body.error(new TypeError("terminated")) }),
+      );
+      const link = openLink(cut, jsonResponse({ ok: true, session: SESSION, current: list }));
+      await renderApp(() => buttonNamed("Try again") !== undefined);
+      clickButton("Try again");
+      await settle(() => container.textContent.includes("Fly on Friday."));
+      expect(link.exchanges).toEqual([asksForFiles, asksForFiles]);
+      expect(link.reads).not.toContain("/api/view/current");
+    });
+  });
+
   it("keeps typed text when a Collection file changed just after the file read", async () => {
     const file = shared("trip/packing/collection.yaml", "a"),
       current = "b".repeat(64),
