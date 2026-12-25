@@ -1107,6 +1107,30 @@ describe("App", () => {
       expect(new Set(reads()).size).toBe(reads().length);
     });
 
+    it("starts a long catch-up again when the link changes to Edit halfway", async () => {
+      const link = timedLink();
+      await renderApp();
+      show("hidden");
+      await pass(HOLD_MS);
+      link.cursor = 7 + 201 * 500;
+      link.sent.length = 0;
+      link.instead = (path) => {
+        const next = Number(/log\?since=(\d+)/u.exec(path)?.[1] ?? link.cursor) + 500;
+        if (next > link.cursor) return undefined;
+        const last = next === link.cursor;
+        if (!path.includes("current=true") || next !== 7 + 200 * 500)
+          return logOpsPage([], next, !last);
+        // The file moves in the last page. A View link's log leaves its old path out before then.
+        link.access = "edit";
+        const payload = { objectId: link.file.objectId, file: null };
+        return logOpsPage([{ relaySeq: next, opKind: "file.current", payload }], next, true);
+      };
+      show("visible");
+      await settle(() => link.sent.some((path) => path.includes(`since=${String(link.cursor)}&`)));
+      expect(container.textContent).toContain("Edit file");
+      expect(container.textContent).toContain("plan.md");
+    });
+
     it("sends no more waiting reads after the server was busy", async () => {
       const link = timedLink();
       await renderApp();

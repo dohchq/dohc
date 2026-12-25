@@ -719,7 +719,9 @@ export function App() {
           const loaded = { ...(log.hasMore ? previous : log), meta };
           const shown = commit(previous, loaded, expectedVersion, accessVersionAtStart);
           if (shown === null) continue;
-          halfway = log.hasMore ? { shown, log } : null;
+          // Edit reads another kind of log, so changing to or from it starts again from the list shown.
+          const sameLog = (shown.meta.access === "edit") === (previous.meta.access === "edit");
+          halfway = log.hasMore && sameLog ? { shown, log } : null;
           retryDelayMs = RETRY_INITIAL_MS;
           const remainingMs = holdMs - (Date.now() - requestStartedAtMs);
           holdMs = VIEW_LOG_HOLD_MS;
