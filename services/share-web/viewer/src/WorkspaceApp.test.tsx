@@ -145,6 +145,8 @@ function server(
     // The view session the page must send, where it is not the member's.
     session?: string;
     collections?: Array<{ datasetId: string; name: string }>;
+    // What the log answers after a change number, when a read does not wait.
+    log?: (since: number) => unknown;
   } = {},
 ) {
   let signedIn = options.signedIn ?? true,
@@ -231,7 +233,14 @@ function server(
       if (url.pathname === "/api/view/log")
         return url.searchParams.has("hold")
           ? hold("log", url, signal)
-          : jsonResponse({ ops: [], nextCursor: 7, hasMore: false, epochLogFloor: 0 });
+          : jsonResponse(
+              options.log?.(Number(url.searchParams.get("since"))) ?? {
+                ops: [],
+                nextCursor: 7,
+                hasMore: false,
+                epochLogFloor: 0,
+              },
+            );
       const sha = url.pathname.slice("/api/view/blob/".length);
       return new Response(TEXT[sha] ?? "", { headers: { "content-type": "text/plain" } });
     }
@@ -634,6 +643,36 @@ it("stops editing when the person loses Edit, and keeps the unsent text to copy,
   );
   expect(recovery()!.querySelector("textarea")?.value).toContain("Leave at ten.");
   expect(container.querySelector('[aria-label="Discarded edits"]')).toBeNull();
+});
+
+it("keeps the open file while it reads a long catch-up that removes and restores it", async () => {
+  const plan = FILES[0]!;
+  // The file is gone in the last change of the first 200 pages, and back in the next page.
+  const log = (since: number) => {
+    const change = (file: unknown) => ({
+      relaySeq: since + 1,
+      opKind: "file.current",
+      payload: { objectId: plan.objectId, file },
+    });
+    const ops = since === 206 ? [change(null)] : since === 207 ? [change(plan)] : [];
+    return { ops, nextCursor: since + 1, hasMore: since < 207, epochLogFloor: 0 };
+  };
+  server({ log });
+  await render();
+  await opened();
+  const open = () => container.querySelector(".file.selected")?.textContent;
+  expect(open()).toBe("plan.md");
+  const nextRead = (since: string) =>
+    settle(() => following("log")[0]?.url.searchParams.get("since") === since);
+
+  await act(async () => following("log")[0]!.answer(log(7)));
+  await nextRead("207");
+  expect(open()).toBe("plan.md");
+
+  await act(async () => following("log")[0]!.answer(log(207)));
+  await nextRead("208");
+  expect(open()).toBe("plan.md");
+  expect(text()).toContain("Leave at nine.");
 });
 
 it("says the membership ended and shows none of the workspace once the member is removed", async () => {
