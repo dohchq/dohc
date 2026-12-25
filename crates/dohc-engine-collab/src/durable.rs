@@ -126,6 +126,20 @@ pub struct Marker {
     pub base_relay_confirmed_absent: bool,
 }
 
+impl Marker {
+    /// This lineage's place in the relay's order, when it has one. An earlier
+    /// version brought an answer back without saying where it began. It comes
+    /// first, as `reinstall_lineage_in_tx` now records.
+    pub fn place(&self) -> Option<i64> {
+        self.base_relay_seq.or_else(|| {
+            (self.lineage_parent_claim_id.is_some()
+                && self.base_origin_id.is_none()
+                && !self.base_relay_confirmed_absent)
+                .then_some(0)
+        })
+    }
+}
+
 /// A reconstructed durable doc plus the lineage metadata it was rebuilt from.
 #[derive(Debug)]
 pub struct PersistedDoc {
@@ -1716,7 +1730,7 @@ fn claim_base_with_coordinate_in_tx(
                             )?;
                             return Ok(ClaimOutcome::Resumed);
                         }
-                        let local_relay_seq = match marker.base_relay_seq {
+                        let local_relay_seq = match marker.place() {
                             Some(relay_seq) => relay_seq,
                             None if marker.base_relay_confirmed_absent => {
                                 replace_base_snapshot(
@@ -1736,14 +1750,6 @@ fn claim_base_with_coordinate_in_tx(
                                     losing_lineage_claim_id: stored,
                                     winner,
                                 });
-                            }
-                            // An earlier version brought this answer back without
-                            // saying where it began. It comes first, as
-                            // `reinstall_lineage_in_tx` now records.
-                            None if marker.lineage_parent_claim_id.is_some()
-                                && marker.base_origin_id.is_none() =>
-                            {
-                                0
                             }
                             None => return Err(CollabError::BaseRelaySequencePending),
                         };
@@ -1887,7 +1893,8 @@ pub fn is_ordered_by_base_in(
 }
 
 /// Persist an exact base origin and, when supplied, its authenticated relay
-/// position. The claim id must still be active in this transaction.
+/// position, unless the lineage already has an earlier one. The claim id must
+/// still be active in this transaction.
 pub fn record_base_coordinate_in_tx(
     tx: &Transaction<'_>,
     record: BaseCoordinateRecord<'_>,
@@ -1917,10 +1924,11 @@ pub fn record_base_coordinate_in_tx(
             observed: marker.lineage_claim_id,
         });
     }
-    let replace = marker.base_origin_id.is_none()
-        || marker.base_origin_seq.is_none()
-        || matches!((relay_seq, marker.base_relay_seq), (Some(new), Some(old)) if new < old)
-        || matches!((relay_seq, marker.base_relay_seq), (Some(_), None));
+    let replace = match (relay_seq, marker.place()) {
+        (Some(new), Some(old)) => new < old,
+        (Some(_), None) => true,
+        (None, _) => marker.base_origin_id.is_none() || marker.base_origin_seq.is_none(),
+    };
     if replace {
         tx.execute(
             "UPDATE ydoc_docs SET base_origin_id=?4,base_origin_seq=?5, \

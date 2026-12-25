@@ -1055,7 +1055,7 @@ impl<'a> NoteCheck<'a> {
 fn comes_before(base: &RelayBase<'_>, marker: &dohc_engine_collab::Marker) -> bool {
     marker.lineage_claim_status == dohc_engine_collab::LineageClaimStatus::Exact
         && marker
-            .base_relay_seq
+            .place()
             .map_or(base.unsent, |held| base.relay_seq < held)
 }
 

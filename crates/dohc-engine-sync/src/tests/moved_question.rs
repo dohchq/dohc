@@ -1264,21 +1264,78 @@ fn a_history_that_arrives_after_an_earlier_version_brought_a_note_back() {
         let answer = if who == A { KeepCurrent } else { ApplyIncoming };
         answers(&mut d, who, &ask, answer, "back").expect(&case);
         sync(&mut d);
-        d.stores[B]
-            .write_with(&NoFaults, |tx| {
-                tx.execute(
-                    "UPDATE ydoc_docs SET base_origin_id=NULL,base_origin_seq=NULL, \
-                     base_relay_seq=NULL WHERE lineage_parent_claim_id IS NOT NULL",
-                    [],
-                )
-                .map_err(SyncError::persist)
-            })
-            .expect("what the earlier version stored");
+        stored_by_an_earlier_version(&mut d, B);
         assert_eq!(place_of(&d, B), None, "{case}");
         let had = [A, B].map(|who| history_of(&d, who));
         another_history(&mut d);
         sync(&mut d);
         assert_eq!([A, B].map(|who| history_of(&d, who)), had, "{case}");
+        d.edits(A, "order", "Print 50.", "next", 3_000);
+        sync(&mut d);
+        assert_eq!(file(&d, B), file(&d, A), "{case}");
+    }
+}
+
+/// An earlier version of dohc did not store where an answer it brought back began.
+fn stored_by_an_earlier_version(d: &mut Devices, who: usize) {
+    d.stores[who]
+        .write_with(&NoFaults, |tx| {
+            tx.execute(
+                "UPDATE ydoc_docs SET base_origin_id=NULL,base_origin_seq=NULL, \
+                 base_relay_seq=NULL WHERE lineage_parent_claim_id IS NOT NULL",
+                [],
+            )
+            .map_err(SyncError::persist)
+        })
+        .expect("what the earlier version stored");
+}
+
+/// A brought-back note comes first in the relay's order. A computer that was away
+/// sends the same first history again, and the note applies that before another
+/// history that comes earlier in the relay's order. It still comes first.
+#[test]
+fn the_first_history_again_after_a_deleted_note_is_back() {
+    for earlier_version in [false, true] {
+        let case = format!("brought back by an earlier version: {earlier_version}");
+        let (mut d, ..) = asked_apart(Kind::Note, false);
+        let [ask] = shown(&mut d, A).try_into().ok().expect("one question");
+        answers(&mut d, A, &ask, KeepCurrent, "earlier").expect("the earlier answer");
+        sync(&mut d);
+        d.edits(A, "order", "Print 42.", "edit", 2_000);
+        d.deletes(B, "order", "gone", 2_000);
+        sync(&mut d);
+        let [ask] = shown(&mut d, A).try_into().ok().expect("one question");
+        answers(&mut d, A, &ask, KeepCurrent, "back").expect(&case);
+        sync(&mut d);
+        if earlier_version {
+            stored_by_an_earlier_version(&mut d, B);
+        }
+        let place = place_of(&d, B);
+        assert_eq!(place, (!earlier_version).then_some(0), "{case}");
+        let had = [A, B].map(|who| history_of(&d, who));
+        let base = |op: &&ReplicationEnvelope| {
+            op.op_kind == "ydoc.update" && op.payload["isBaseState"] == true
+        };
+        let mut again = d
+            .relay
+            .iter()
+            .find(base)
+            .expect("its first history")
+            .clone();
+        another_history(&mut d);
+        let last = d.relay.last().expect("the other history").recorded_at_ms;
+        d.relay
+            .last_mut()
+            .expect("the other history")
+            .recorded_at_ms = last + 1;
+        again.origin_id = "device-f".to_owned();
+        again.origin_seq = 0;
+        again.recorded_at_ms = last;
+        d.relay.push(again);
+        sync(&mut d);
+        assert_eq!([A, B].map(|who| history_of(&d, who)), had, "{case}");
+        assert_eq!(place_of(&d, B), place, "{case}");
+        assert_eq!(d.open(), [0; 3], "{case}");
         d.edits(A, "order", "Print 50.", "next", 3_000);
         sync(&mut d);
         assert_eq!(file(&d, B), file(&d, A), "{case}");
