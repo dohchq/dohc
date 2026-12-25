@@ -484,3 +484,26 @@ test("notices sit at the window's corner on a canvas, and beside the side panel 
     await home.close();
   }
 });
+
+// Only a built viewer loads the canvas with its stylesheet, so no unit test sees this one fail.
+test("a canvas whose stylesheet didn't download opens after Reload", async ({
+  browser,
+}, testInfo) => {
+  const home = await openHome(browser, testInfo);
+  const { viewer, failures, newPage, signIn, shoot } = home;
+  try {
+    const page = await newPage();
+    const stylesheet = /\/s\/assets\/OwnerCanvas-[^/]+\.css$/;
+    await page.route(stylesheet, (route) => route.abort());
+    await page.goto(`${viewer}/s/workspace/owner/${workspaceId}?canvas=${TRIP}`);
+    await signIn(page, "ana@example.test");
+    await expect(page.getByRole("alert")).toContainText("dohc could not open this canvas.");
+    await shoot(page, "canvas-not-downloaded");
+    await page.unroute(stylesheet);
+    await page.getByRole("button", { name: "Reload" }).click();
+    await expect(page.locator(".cv-bar h1")).toHaveText("Lisbon trip");
+    expect(failures).toEqual([]);
+  } finally {
+    await home.close();
+  }
+});

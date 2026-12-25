@@ -81,8 +81,31 @@ import { WorkspaceList, WorkspacesOpening } from "./WorkspaceList";
 import "./join.css";
 import "./workspace.css";
 
-// Someone reading files never loads the canvas.
-const OwnerCanvas = lazy(() => import("./OwnerCanvas"));
+type Canvas = typeof import("./OwnerCanvas").default;
+let ownerCanvas: Promise<Canvas> | undefined;
+// On its own, because Vite treats a `then` on an import as part of it, and a failed stylesheet would skip the handler.
+const importCanvas = () => import("./OwnerCanvas");
+/**
+ * The canvas, or the page that says it didn't download. Someone reading files never loads it.
+ * It is imported once: after a failed stylesheet, a second import would draw the canvas without one.
+ */
+const loadOwnerCanvas = () =>
+  (ownerCanvas ??= importCanvas().then(
+    (module) => module.default,
+    () => CanvasNotLoaded,
+  ));
+// A browser can keep a failed import failed until the page reloads, so trying again here could not work.
+function CanvasNotLoaded({ kept }: { kept: ReactNode }) {
+  return (
+    <StatePage icon="alert" failed title="dohc could not open this canvas.">
+      <p>Check your connection, then choose Reload.</p>
+      <button className="handoff-button secondary" type="button" onClick={() => location.reload()}>
+        Reload
+      </button>
+      {kept}
+    </StatePage>
+  );
+}
 // The live editor loads only once a page opens for editing.
 const MemberLivePage = lazy(() => import("./MemberLivePage"));
 const DiscardDraft = lazy(() =>
@@ -533,6 +556,13 @@ function MemberEntry({
     if (targetKey) check();
     return () => request.current?.abort();
   }, [targetKey]);
+  // The canvas downloads while the account is checked. It is state, not `lazy`, because React holds a lazy
+  // component back for up to 300 ms after its fallback, even one already downloaded.
+  const opensCanvas = target?.kind === "owner" && target.canvas !== undefined;
+  const [OwnerCanvas, setOwnerCanvas] = useState<Canvas | null>(null);
+  useEffect(() => {
+    if (opensCanvas) void loadOwnerCanvas().then((canvas) => setOwnerCanvas(() => canvas));
+  }, [opensCanvas]);
   const signIn = (credentials: { email: string; password: string }) => {
     const controller = start("sign-in");
     lists.forgetDeleted();
@@ -729,26 +759,26 @@ function MemberEntry({
         onSessionEnded={sessionEnded}
       />
     );
-  if (target.kind === "owner" && target.canvas !== undefined)
+  if (target.kind === "owner" && target.canvas !== undefined) {
+    if (!OwnerCanvas) return <WorkspaceOpening />;
     return (
-      <Suspense fallback={<WorkspaceOpening />}>
-        <OwnerCanvas
-          key={`${account.id}\n${targetKey}`}
-          workspaceId={target.workspaceId}
-          asked={target.canvas}
-          account={account}
-          signingOut={closing || pending === "sign-out"}
-          signOutError={error === SIGN_OUT_FAILED ? error : null}
-          onSignOut={(through) => void signOut(through)}
-          onSessionEnded={sessionEnded}
-          onCollectionDirty={onCollectionDirty}
-          onUnsent={(path, text, discarded) => onUnsent(account.id, path, text, discarded)}
-          nameFor={nameFor}
-          toastSlot={toastSlot}
-          kept={kept}
-        />
-      </Suspense>
+      <OwnerCanvas
+        key={`${account.id}\n${targetKey}`}
+        workspaceId={target.workspaceId}
+        asked={target.canvas}
+        account={account}
+        signingOut={closing || pending === "sign-out"}
+        signOutError={error === SIGN_OUT_FAILED ? error : null}
+        onSignOut={(through) => void signOut(through)}
+        onSessionEnded={sessionEnded}
+        onCollectionDirty={onCollectionDirty}
+        onUnsent={(path, text, discarded) => onUnsent(account.id, path, text, discarded)}
+        nameFor={nameFor}
+        toastSlot={toastSlot}
+        kept={kept}
+      />
     );
+  }
   return (
     <MemberWorkspace
       key={`${account.id}\n${targetKey}`}
