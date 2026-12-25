@@ -751,6 +751,151 @@ fn security_policy_binary_excalidraw_and_degraded_fail_closed() {
 }
 
 #[test]
+fn records_only_search_skips_files_only_when_no_file_record_can_match() {
+    let (scratch, mut store) = setup_store();
+    let root = scratch.path();
+    for (object_id, path) in [
+        ("obj-page", "Notes/harbor.md"),
+        ("obj-pending", "Tasks/harbor-task.md"),
+        ("obj-contact", "Contacts/harbor-master.md"),
+    ] {
+        write_text(
+            &mut store,
+            object_id,
+            path,
+            "# Harbor\n\nHarbor lantern 12.\n",
+            10,
+        );
+    }
+    let add_record = |store: &mut EngineStore, collection: &str, path: &str, object: &str, id| {
+        store
+            .write_with(&NoFaults, |tx| -> Result<(), StorageError> {
+                tx.execute(
+                    "INSERT INTO collections(workspace_id,version_id,collection_path,schema_path,schema_status,degradation_reasons_json) \
+                     VALUES (?1,?2,?3,?3||'/collection.yaml','valid','[]')",
+                    params![WS, VER, collection],
+                )
+                .map_err(StorageError::corrupt_public)?;
+                tx.execute(
+                    "INSERT INTO collection_records(workspace_id,version_id,record_id,collection_path,file_path,object_id,adoption_state,index_initialized) \
+                     VALUES (?1,?2,?3,?4,?5,?6,iif(?3 IS NULL,'pending','adopted'),?3 IS NOT NULL)",
+                    params![WS, VER, id, collection, path, object],
+                )
+                .map_err(StorageError::corrupt_public)?;
+                tx.execute(
+                    "INSERT INTO collection_record_fields(workspace_id,version_id,record_id,field_name,value_json,validation_status) \
+                     SELECT ?1,?2,?3,'berth','\"Harbor lantern 12\"','valid' WHERE ?3 IS NOT NULL",
+                    params![WS, VER, id],
+                )
+                .map_err(StorageError::corrupt_public)?;
+                Ok(())
+            })
+            .expect("add record");
+    };
+    // A file still waiting for its record ID counts as a page.
+    add_record(
+        &mut store,
+        "Tasks",
+        "Tasks/harbor-task.md",
+        "obj-pending",
+        None::<&str>,
+    );
+    drain_links_sync(&mut store);
+    rebuild_search_index(&mut store, root);
+
+    let search = |store: &EngineStore, query: &str, collection: Option<&str>| {
+        let request = RetrievalRequest {
+            surfaces: Some(vec![RetrievalKind::Record]),
+            collection_path: collection.map(str::to_owned),
+            ..default_req(query)
+        };
+        let response = store
+            .read_with(|conn| {
+                retrieve_workspace_on_conn(
+                    conn,
+                    &read_engine_search_policy(root),
+                    WS,
+                    VER,
+                    &request,
+                    None,
+                    false,
+                    &CancellationToken::new(),
+                )
+            })
+            .expect("search");
+        let ids: Vec<String> = response.results.into_iter().map(|hit| hit.id).collect();
+        (ids, response.complete)
+    };
+    // What the skipped queries would have answered: no rows, and nothing cut short.
+    let skipped_queries_find_nothing = |store: &EngineStore, query: &str, collection| {
+        let parsed = parse_query(query).expect("query");
+        let mask = SurfaceMask::from_request(
+            &RetrievalRequest {
+                surfaces: Some(vec![RetrievalKind::Record]),
+                ..default_req(query)
+            },
+            collection,
+        );
+        store
+            .read_with(|conn| -> Result<(), SearchError> {
+                assert!(!has_file_records(conn, WS, VER, collection)?);
+                let nothing = (Vec::new(), false);
+                if let Some(any) = fts_match_or(&parsed.fts_terms) {
+                    let found =
+                        query_file_fts_ranked(conn, WS, VER, &any, &mask, None, collection, 1)?;
+                    assert_eq!(found, nothing);
+                }
+                let short =
+                    query_file_fts_short_scan(conn, WS, VER, &parsed, &mask, None, collection, 1)?;
+                assert_eq!(short, nothing);
+                let paths = query_path_and_title_candidates(
+                    conn, WS, VER, &parsed, &mask, None, collection,
+                )?;
+                assert_eq!(paths, nothing);
+                let fields =
+                    query_record_field_candidates(conn, WS, VER, &parsed, &mask, None, collection)?;
+                assert_eq!(fields, nothing);
+                Ok(())
+            })
+            .expect("queries");
+    };
+    let queries = ["harbor", "harbor lantern", "12"];
+    for query in queries {
+        skipped_queries_find_nothing(&store, query, None);
+        assert_eq!(search(&store, query, None), (Vec::new(), true));
+    }
+
+    add_record(
+        &mut store,
+        "Contacts",
+        "Contacts/harbor-master.md",
+        "obj-contact",
+        Some("rec_cccccccccccccccccccccccccc"),
+    );
+    let contact = vec!["record:rec_cccccccccccccccccccccccccc".to_owned()];
+    for query in queries {
+        assert_eq!(search(&store, query, None), (contact.clone(), true));
+        assert_eq!(
+            search(&store, query, Some("Contacts")),
+            (contact.clone(), true)
+        );
+        skipped_queries_find_nothing(&store, query, Some("Tasks"));
+        assert_eq!(search(&store, query, Some("Tasks")), (Vec::new(), true));
+    }
+
+    // Without the table that holds the text, only a skipped file search answers.
+    store
+        .mutate_with_connection(|conn| {
+            conn.execute_batch("DROP TABLE engine_search_files_fts")
+                .map_err(StorageError::corrupt_public)
+        })
+        .expect("drop file text");
+    for query in queries {
+        assert_eq!(search(&store, query, Some("Tasks")), (Vec::new(), true));
+    }
+}
+
+#[test]
 #[ignore = "20,000-file retrieval latency and recall benchmark; run explicitly with --ignored --nocapture"]
 fn benchmark_twenty_thousand_files_retrieval() {
     const TOTAL_FILES: usize = 20_000;

@@ -1,6 +1,7 @@
-import type { AppBackendJson, AppBackendRefusal } from "./appBackend";
+import type { AppBackendCaller, AppBackendJson, AppBackendRefusal } from "./appBackend";
 import {
   datasetColumnFields,
+  type AppDatasetBinding,
   type DatasetColumnField,
   type DatasetDefinition,
   type DatasetOperation,
@@ -19,6 +20,9 @@ export interface NamedDatasetCall {
 }
 
 type Row = { [key: string]: AppBackendJson };
+
+// The host takes and gives no JSON with these as keys, so a field with such a name keeps its id in an answer.
+const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 // The host refuses a longer refusal, measured in UTF-8.
 const REFUSAL_BYTES = 1024;
@@ -99,7 +103,7 @@ function expected(
       return `${start} { id, expectedVersion }.`;
     default:
       return listed(
-        `${start} { limit (1 to 100), after (the last nextCursor), search, filters: [{ field, value }], sort: { field, direction }, range: { field, start, end } }, all optional. Fields: `,
+        `${start} { limit (1 to 100), after (the last nextCursor), search, filters: [{ field, value }], sort: { field, direction }, range: { field, start, end }, group: { field, value } }, all optional, or { groupBy: field, limit (1 to 8) } for its distinct values. Fields: `,
         wanted,
       );
   }
@@ -119,6 +123,7 @@ export function resolveNamedDatasetCall(
   { generated }: { generated: boolean },
 ): NamedDatasetCall | { refused: AppBackendRefusal } {
   const operation = definition.operations.find((entry) => entry.name === call.operation);
+  if (operation && generated) return nameDatasetFields(definition, operation, call.input, true);
   if (!operation)
     return {
       refused: {
@@ -129,35 +134,67 @@ export function resolveNamedDatasetCall(
         ),
       },
     };
-  if (!generated)
-    return {
-      operationId: operation.operationId,
-      readOnly: operation.readOnly,
-      input: call.input,
-      result: (value) => value,
-      refusal: (value) => value,
-    };
+  return {
+    operationId: operation.operationId,
+    readOnly: operation.readOnly,
+    input: call.input,
+    result: (value) => value,
+    refusal: (value) => value,
+  };
+}
 
+/**
+ * Reads the call of an app that names fields, for an operation dohc wrote. `definition` is the one the app was
+ * approved with, so its names hold after someone renames a field. Only the owner is told what the operation
+ * takes when a call is wrong: a visitor may not know the Collection's other names and options. One who has to
+ * sign in first hears only that, as the operation answers them, and can't try names out.
+ */
+export function nameAppDatasetCall(
+  definition: DatasetDefinition,
+  binding: Pick<AppDatasetBinding, "createFields">,
+  operationId: string,
+  input: AppBackendJson,
+  caller: { kind: AppBackendCaller["kind"]; appUserId?: string },
+): NamedDatasetCall | { refused: AppBackendRefusal } {
+  const operation = definition.operations.find((entry) => entry.operationId === operationId)!;
+  const own = operation.rowFilter?.equals ?? operation.rowStamp?.value;
+  if (own === "caller.id" && caller.kind === "link" && !caller.appUserId)
+    return { refused: { code: "sign_in_required", message: "Sign in to use this." } };
+  const form = binding.createFields?.find((entry) => entry.operationId === operationId);
+  return nameDatasetFields(
+    definition,
+    form ? { ...operation, fieldIds: form.fieldIds } : operation,
+    input,
+    caller.kind === "owner",
+  );
+}
+
+function nameDatasetFields(
+  definition: DatasetDefinition,
+  operation: DatasetOperation,
+  given: AppBackendJson,
+  explained: boolean,
+): NamedDatasetCall | { refused: AppBackendRefusal } {
   const table = definition.tables.find((entry) => entry.tableId === operation.tableId)!;
   const fields = datasetColumnFields(table).filter((field) =>
     operation.fieldIds.includes(field.fieldId),
   );
   const ids = new Map(fields.map((field) => [field.name, field.fieldId]));
-  const names = new Map(fields.map((field) => [field.fieldId, field.name]));
+  const names = new Map(
+    fields.flatMap(({ fieldId, name }) => (UNSAFE_KEYS.has(name) ? [] : [[fieldId, name]])),
+  );
   const fieldId = (name: string) => {
     const id = ids.get(name);
-    if (id === undefined)
+    if (id === undefined) {
+      const problem = `${operation.name} has no field ${quoted(clip(name, 64))}.`;
       throw new CallRefused({
         code: "unknown_field",
-        message: expected(
-          `${operation.name} has no field ${quoted(clip(name, 64))}. `,
-          operation,
-          table,
-          fields,
-        ),
+        message: explained ? expected(`${problem} `, operation, table, fields) : problem,
       });
+    }
     return id;
   };
+  const fieldName = (id: string) => fields.find((field) => field.fieldId === id)?.name ?? id;
   // { field, ... } as the operation spells it. Any other shape is the operation's to refuse.
   const named = (value: AppBackendJson): AppBackendJson => {
     if (!isRow(value) || typeof value.field !== "string" || Object.hasOwn(value, "fieldId"))
@@ -172,12 +209,14 @@ export function resolveNamedDatasetCall(
         )
       : values;
 
-  const input = isRow(call.input) ? { ...call.input } : call.input;
+  const input = isRow(given) ? { ...given } : given;
   try {
     if (isRow(input) && operation.kind === "read") {
       if (Array.isArray(input.filters)) input.filters = input.filters.map(named);
       if (input.sort !== undefined) input.sort = named(input.sort);
       if (input.range !== undefined) input.range = named(input.range);
+      if (input.group !== undefined) input.group = named(input.group);
+      if (typeof input.groupBy === "string") input.groupBy = fieldId(input.groupBy);
     } else if (isRow(input) && isRow(input.values))
       input.values = Object.fromEntries(
         Object.entries(input.values).map(([name, value]) => [fieldId(name), value]),
@@ -200,14 +239,17 @@ export function resolveNamedDatasetCall(
             : row,
         );
       if (Object.hasOwn(answer, "priorValues")) answer.priorValues = byName(answer.priorValues!);
-      if (isRow(answer.range) && typeof answer.range.fieldId === "string") {
-        const { fieldId: id, ...rest } = answer.range;
-        answer.range = { field: names.get(id as string) ?? (id as string), ...rest };
+      for (const key of ["range", "group"]) {
+        const asked = answer[key];
+        if (!isRow(asked) || typeof asked.fieldId !== "string") continue;
+        const { fieldId: id, ...rest } = asked;
+        answer[key] = { field: fieldName(id as string), ...rest };
       }
+      if (typeof answer.groupBy === "string") answer.groupBy = fieldName(answer.groupBy);
       return answer;
     },
     refusal: (value) =>
-      value.code === "invalid_input"
+      explained && value.code === "invalid_input"
         ? { code: value.code, message: expected("", operation, table, fields) }
         : value,
   };

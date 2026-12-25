@@ -67,6 +67,10 @@ const SHORT_QUERY_CHAT_SCAN_CAP: usize = 1000;
 const CANDIDATE_TEXT_CAP_BYTES: i64 = 256 * 1024;
 pub(crate) const SCHEMA_TEXT_CAP_BYTES: i64 = 64 * 1024;
 const TOTAL_HYDRATED_BYTES_BUDGET: usize = 8 * 1024 * 1024;
+/// A search's own page cache, as SQLite's negative KiB form, like the
+/// writer's. Search looks notes up by object ID across the whole store, and
+/// SQLite's default 2 MiB keeps dropping pages it is about to read again.
+const SEARCH_CACHE_SIZE_KIB: i64 = -16_000;
 const MAX_MATCHED_FIELDS: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -778,6 +782,10 @@ impl ActorHandle {
                 return Err(RuntimeError::Cancelled);
             }
             let mut store = HeldReader::open(held)?;
+            store.read_with(|conn| {
+                conn.pragma_update(None, "cache_size", SEARCH_CACHE_SIZE_KIB)
+                    .map_err(StorageError::corrupt_public)
+            })?;
             let resolver = prepared_resolver.map(cache::Prepared::build);
             let cancel = token.clone();
             store.set_read_progress_handler(1000, Some(move || cancel.is_cancelled()))?;
@@ -1567,6 +1575,12 @@ fn collect_file_and_record_candidates(
     pool: &mut CandidatePool,
     token: &CancellationToken,
 ) -> Result<(), RuntimeError> {
+    // Without pages, every query below keeps only file records. A home with
+    // none would walk every text match and every path just to drop them all.
+    if !mask.page && !has_file_records(conn, workspace_id, version_id, collection_filter)? {
+        return Ok(());
+    }
+
     let mut candidate_objects: Vec<(String, bool)> = Vec::new();
     let mut seen_objects: HashSet<String> = HashSet::new();
 
@@ -1865,6 +1879,32 @@ fn collect_file_and_record_candidates(
         });
     }
     Ok(())
+}
+
+/// Whether this version has a file record, in `collection_filter` when given.
+fn has_file_records(
+    conn: &Connection,
+    workspace_id: &str,
+    version_id: &str,
+    collection_filter: Option<&str>,
+) -> Result<bool, SearchError> {
+    let found = match collection_filter {
+        Some(collection) => conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM collection_records \
+                           WHERE workspace_id = ?1 AND version_id = ?2 \
+                             AND record_id IS NOT NULL AND collection_path = ?3)",
+            params![workspace_id, version_id, collection],
+            |row| row.get(0),
+        ),
+        None => conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM collection_records \
+                           WHERE workspace_id = ?1 AND version_id = ?2 \
+                             AND record_id IS NOT NULL)",
+            params![workspace_id, version_id],
+            |row| row.get(0),
+        ),
+    };
+    Ok(found?)
 }
 
 fn append_file_scope_sql(

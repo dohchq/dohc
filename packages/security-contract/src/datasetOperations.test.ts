@@ -4,6 +4,7 @@ import {
   DATASET_ARTIFACT_BYTES,
   brokenDatasetOperations,
   completeDatasetOperations,
+  dohcDatasetOperations,
   generateDatasetOperations,
 } from "./datasetOperations";
 
@@ -134,6 +135,7 @@ function read(ctx) {}
     `globalThis.operations = { read() {}, edit() {} };
 globalThis.operations = { finish() { return globalThis.operations.edit(); } };`,
     "const edit = 1, tag = () => edit; function read() {} globalThis.operations = { finish: tag`${edit, read()}` };",
+    `const use = ["read", "edit"]; globalThis.operations = { finish(ctx, at) { return this[use[at]](ctx); } };`,
   ])("does not take other text for an operation's code: %s", (source) => {
     expect(Object.keys(run(complete(source))).sort()).toEqual(["edit", "finish", "read"]);
   });
@@ -222,4 +224,38 @@ globalThis.operations = { finish() { return globalThis.operations.edit(); } };`,
       }).unwritten.map(({ name }) => name),
     ).toEqual(["notes"]);
   });
+});
+
+it("knows which approved operations run dohc's code", () => {
+  const byDohc = (operationSource: string, operations = [...standard, finish]) => [
+    ...dohcDatasetOperations({ definition: define(operations), schemaSql, operationSource }),
+  ];
+  const own = "globalThis.operations = { finish() {}, read() {} };";
+  expect(byDohc(own)).toEqual([]);
+  expect(byDohc(complete(own))).toEqual(["edit"]);
+  expect(byDohc(complete("", standard), standard)).toEqual(["read", "edit"]);
+  // Someone can also keep the file dohc generated and add code below it.
+  const generated = generateDatasetOperations(define(standard));
+  expect(byDohc(`${generated}\nglobalThis.operations.edit = () => {};`)).toEqual(["read"]);
+  // The text doesn't show every operation these define, so any may be the author's.
+  const hidden = `{ finish() {}, ["re" + "ad"]() {} }`;
+  expect(byDohc(complete(`globalThis.operations = ${hidden};`))).toEqual([]);
+  for (const more of [
+    `Object.assign(globalThis.operations, ${hidden});`,
+    "globalThis[`operations`].read = () => {};",
+    `(globalThis as any)["oper" + "ations"].read = () => {};`,
+    `const all = globalThis; all["oper" + "ations"].read = () => {};`,
+    "this[`operations`].read = () => {};",
+    String.raw`globalThis.operations["\u0072ead"] = () => {};`,
+    String.raw`globalThis.\u006fperations.read = () => {};`,
+    `eval("globalThis." + "operations.read = () => {}");`,
+  ])
+    expect(byDohc(`${generated}\n${more}`)).toEqual([]);
+  // Other uses of the global object, and of `this`, hide nothing.
+  expect(
+    byDohc(
+      `${generated}\nclass Rules { get id() { return this.key + this["name"]; } }
+(globalThis as unknown as { operations: Rules }).operations.edit = () => globalThis.crypto.randomUUID();`,
+    ),
+  ).toEqual(["read"]);
 });

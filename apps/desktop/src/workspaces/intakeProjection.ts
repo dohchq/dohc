@@ -247,6 +247,7 @@ export async function prepareIntake(
             revisionSha256: projected.revisionSha256,
             operationIds: [operation.operationId],
             createFields: [{ operationId: operation.operationId, fieldIds }],
+            ...(capability.fieldNames ? { fieldNames: true } : {}),
           },
           projected,
         ),
@@ -257,7 +258,14 @@ export async function prepareIntake(
   // Entries are delivered to the local list under these rules, so they must still be current.
   if (readApproved(revision.datasetId).revisionSha256 !== revision.revisionSha256)
     throw new Error("The list changed while dohc prepared the app. Prepare it again.");
-  const { name: _name, operations: _operations, alias: _alias, ...local } = capability;
+  // Entries reach the local list by field ID, whatever the form's visitors send.
+  const {
+    name: _name,
+    operations: _operations,
+    alias: _alias,
+    fieldNames: _names,
+    ...local
+  } = capability;
   return {
     candidate,
     files: prepared.files,

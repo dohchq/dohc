@@ -400,12 +400,17 @@ describe("a call by name", () => {
       fieldIds: [1, 2].map((n) => `00000000-0000-4000-8000-00000000001${n}`),
     })),
   });
-  const approved = describeDatasetRevision({
-    definition: generatedDefinition,
-    revision: 3,
-    schemaSql: files["data/schema.sql"]!,
-    operationSource: files["data/operations.js"]!,
+  const schemaSql = files["data/schema.sql"]!;
+  const rulesOf = (
+    definition: DatasetDefinition,
+    revision: number,
+    operationSource = files["data/operations.js"]!,
+  ) => ({
+    revision: describeDatasetRevision({ definition, revision, schemaSql, operationSource }),
+    schemaSql,
+    operationSource,
   });
+  const approved = rulesOf(generatedDefinition, 3);
   const title = "00000000-0000-4000-8000-000000000011";
   const maker = "00000000-0000-4000-8000-000000000012";
   const request = {
@@ -417,9 +422,9 @@ describe("a call by name", () => {
     idempotencyKey: "ship-1",
   };
   const answer = { result: { id: "a", version: 1 }, revision: 7, replayed: false };
-  function calls(invoke: (input: LocalDatasetInvocation) => Promise<unknown>) {
+  function calls(invoke: (input: LocalDatasetInvocation) => Promise<unknown>, rules = approved) {
     const remote = {
-      approvedRevision: vi.fn(async () => approved),
+      approvedRules: vi.fn(async () => rules),
       invoke: vi.fn(invoke),
     };
     return { remote, f: fixture(remote as unknown as OwnerDatasetData) };
@@ -450,13 +455,31 @@ describe("a call by name", () => {
       datasetId,
       operationId: "00000000-0000-4000-8000-000000000022",
       revision: 3,
-      revisionSha256: approved.revisionSha256,
+      revisionSha256: approved.revision.revisionSha256,
       input: { id: "a", expectedVersion: 1, values: { [title]: "Ship" } },
       idempotencyKey: "ship-1",
       agent: { depth: 1 },
     });
     // The owner's data answers, never this computer's own store.
     expect(f.host.invoke).not.toHaveBeenCalled();
+  });
+
+  it("takes names for what dohc wrote beside someone's own code, which gets its input as sent", async () => {
+    const own = `${files["data/operations.js"]!}
+globalThis.operations.editTask = (ctx, input) => input;`;
+    const { remote, f } = calls(
+      async () => ({ ...answer, result: { rows: [{ id: "a", values: { [title]: "Ship" } }] } }),
+      rulesOf(generatedDefinition, 3, own),
+    );
+    const input = { sort: { field: "Title", direction: "asc" } };
+    expect(await f.handler("agent", { ...request, operation: "listTasks", input })).toMatchObject({
+      result: { rows: [{ values: { Title: "Ship" } }] },
+    });
+    expect(remote.invoke.mock.calls[0]![0].input).toEqual({
+      sort: { fieldId: title, direction: "asc" },
+    });
+    await f.handler("agent", { ...request, operation: "editTask" });
+    expect(remote.invoke.mock.calls[1]![0].input).toEqual(request.input);
   });
 
   it("asks for a key before a change and makes one for a read", async () => {
@@ -511,16 +534,11 @@ describe("a call by name", () => {
       fields.find((field) => field.fieldId === fieldId)!,
     );
     [first!.name, second!.name] = [second!.name, first!.name];
-    const onServer = describeDatasetRevision({
-      definition: swapped,
-      revision: 4,
-      schemaSql: files["data/schema.sql"]!,
-      operationSource: files["data/operations.js"]!,
-    });
+    const onServer = rulesOf(swapped, 4);
     function behind(server: () => Promise<typeof approved>) {
       const made = calls(async () => ({ ...answer, result: { rows: [], nextCursor: null } }));
       const asked = vi.fn(server);
-      made.remote.approvedRevision.mockImplementation((async (
+      made.remote.approvedRules.mockImplementation((async (
         _id: string,
         options?: { current?: boolean },
       ) => (options?.current ? asked() : approved)) as never);
@@ -533,7 +551,7 @@ describe("a call by name", () => {
       expect(asked).toHaveBeenCalledOnce();
       expect(remote.invoke.mock.calls[0]![0]).toMatchObject({
         revision: 4,
-        revisionSha256: onServer.revisionSha256,
+        revisionSha256: onServer.revision.revisionSha256,
         input: { values: { [maker]: "Ship" } },
       });
     });
@@ -542,12 +560,7 @@ describe("a call by name", () => {
       const { remote, f, asked } = behind(async () => {
         const later = structuredClone(swapped);
         later.tables[0]!.fields.find(({ fieldId }) => fieldId === title)!.name = "Owner";
-        return describeDatasetRevision({
-          definition: later,
-          revision: 5,
-          schemaSql: files["data/schema.sql"]!,
-          operationSource: files["data/operations.js"]!,
-        });
+        return rulesOf(later, 5);
       });
       const read = (field: string) =>
         f.handler("agent", {

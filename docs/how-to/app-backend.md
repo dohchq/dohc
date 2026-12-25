@@ -135,8 +135,8 @@ dohc dataset history '{"workspaceId":"WORKSPACE_ID","datasetPath":"fundraiser/da
 dohc dataset permissions '{"workspaceId":"WORKSPACE_ID","datasetPath":"fundraiser/dataset.json"}'
 ```
 
-A wrong operation name changes nothing and answers with the ones the Collection has. So does a wrong field or value where dohc made every operation.
-An action you wrote gets `input` unchanged, so it decides what a wrong value does. In a Collection with one, every operation takes field IDs.
+A wrong operation name changes nothing and answers with the ones the Collection has. So does a wrong field or value where dohc wrote the operation.
+An operation you wrote gets `input` unchanged, so it decides what a wrong value does.
 Add `expectedDatasetId` to refuse a call when another Collection now has that path. Add it to every retry.
 Use `dohc dataset invoke` with the operation's ID and approved revision when a script must stop if the rules change.
 Generate a fresh retry key for each intended change. Keep the same key and exact input after a lost response.
@@ -329,7 +329,7 @@ They cannot send emails or payments. See [runtime limits and isolation](../../pa
 ## Connect a custom app
 
 Put `app.publish.json` in the app folder. Declare the frontend entry, source inputs, and a `dataset` binding.
-Include `"version": 6`, the current app level. See [app level](../reference/workspace-file-versions.md#app-level) for what it means.
+Include `"version": 7`, the current app level. See [app level](../reference/workspace-file-versions.md#app-level) for what it means.
 Write entryPath, inputs, and packageMap paths relative to the app folder. Start a path with `../` to include a file beside it.
 After moving or renaming a dataset folder, update its path in commands and app manifests.
 An old path reports a broken reference. dohc does not rewrite app source when files move.
@@ -340,6 +340,7 @@ Published apps keep their approved grants and do not need their audience to read
 
 The binding names the workspace-relative `datasetPath` ending in `dataset.json`, the approved `revision` and `revisionSha256`, and permitted `operationIds`.
 Use the [fundraiser declaration](../../examples/fundraiser/app.publish.json) as an example.
+Add `"fieldNames": true` to let the app use [field names in place of field IDs](../reference/app-kit.md#field-names-fieldnames).
 No private app database path or backend capability is declared.
 Then [approve and open the app](#approve-and-open-the-local-app).
 

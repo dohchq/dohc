@@ -767,6 +767,7 @@ it("refuses a Personal app actions the member's grant does not show, owner actio
       { operationIds: [id(5)], linkReads: [{ operationId: id(5), fieldIds: [id(4)] }] },
       /cannot use linkReads/,
     ],
+    ["names", { operations: ["read"], fieldNames: true }, /cannot use fieldNames/],
     ["hidden", { datasetPath: "budget/dataset.json", operations: ["read"] }, /not found/],
     [
       "by-id",
