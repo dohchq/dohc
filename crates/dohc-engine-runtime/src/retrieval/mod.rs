@@ -1888,21 +1888,23 @@ fn has_file_records(
     version_id: &str,
     collection_filter: Option<&str>,
 ) -> Result<bool, SearchError> {
-    let sql = match collection_filter {
-        Some(_) => {
+    let found = match collection_filter {
+        Some(collection) => conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM collection_records \
                            WHERE workspace_id = ?1 AND version_id = ?2 \
-                             AND record_id IS NOT NULL AND collection_path = ?3)"
-        }
-        None => {
+                             AND record_id IS NOT NULL AND collection_path = ?3)",
+            params![workspace_id, version_id, collection],
+            |row| row.get(0),
+        ),
+        None => conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM collection_records \
                            WHERE workspace_id = ?1 AND version_id = ?2 \
-                             AND record_id IS NOT NULL)"
-        }
+                             AND record_id IS NOT NULL)",
+            params![workspace_id, version_id],
+            |row| row.get(0),
+        ),
     };
-    let mut bindings = vec![workspace_id, version_id];
-    bindings.extend(collection_filter);
-    Ok(conn.query_row(sql, rusqlite::params_from_iter(bindings), |row| row.get(0))?)
+    Ok(found?)
 }
 
 fn append_file_scope_sql(

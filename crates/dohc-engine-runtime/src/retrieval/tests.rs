@@ -778,8 +778,14 @@ fn records_only_search_skips_files_only_when_no_file_record_can_match() {
                 .map_err(StorageError::corrupt_public)?;
                 tx.execute(
                     "INSERT INTO collection_records(workspace_id,version_id,record_id,collection_path,file_path,object_id,adoption_state,index_initialized) \
-                     VALUES (?1,?2,?3,?4,?5,?6,'adopted',1)",
+                     VALUES (?1,?2,?3,?4,?5,?6,iif(?3 IS NULL,'pending','adopted'),?3 IS NOT NULL)",
                     params![WS, VER, id, collection, path, object],
+                )
+                .map_err(StorageError::corrupt_public)?;
+                tx.execute(
+                    "INSERT INTO collection_record_fields(workspace_id,version_id,record_id,field_name,value_json,validation_status) \
+                     SELECT ?1,?2,?3,'berth','\"Harbor lantern 12\"','valid' WHERE ?3 IS NOT NULL",
+                    params![WS, VER, id],
                 )
                 .map_err(StorageError::corrupt_public)?;
                 Ok(())
@@ -874,6 +880,17 @@ fn records_only_search_skips_files_only_when_no_file_record_can_match() {
             (contact.clone(), true)
         );
         skipped_queries_find_nothing(&store, query, Some("Tasks"));
+        assert_eq!(search(&store, query, Some("Tasks")), (Vec::new(), true));
+    }
+
+    // Without the table that holds the text, only a skipped file search answers.
+    store
+        .mutate_with_connection(|conn| {
+            conn.execute_batch("DROP TABLE engine_search_files_fts")
+                .map_err(StorageError::corrupt_public)
+        })
+        .expect("drop file text");
+    for query in queries {
         assert_eq!(search(&store, query, Some("Tasks")), (Vec::new(), true));
     }
 }
