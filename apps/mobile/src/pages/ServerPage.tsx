@@ -92,6 +92,7 @@ import { usePagePeople } from "./pagePeople";
 import { resolvePageLink } from "./pageLinks";
 import { pageTimings, timingOwner } from "./pageTimings";
 import { propertySave } from "./propertySave";
+import { usePageReconnect } from "./usePageReconnect";
 import {
   explanationOf,
   labelOf,
@@ -1104,19 +1105,7 @@ function PageScreen(props: {
 
   // What stopped editing, under the header, with Try again when another open may work.
   const { state: feedState } = useFeed();
-  const prevReach = useRef(feedState.reach);
-  useEffect(() => {
-    const prior = prevReach.current;
-    prevReach.current = feedState.reach;
-    if (
-      prior !== "answering" &&
-      feedState.reach === "answering" &&
-      liveState.phase === "lost" &&
-      (liveState.reason === "offline" || liveState.reason === "connection")
-    ) {
-      live?.retry();
-    }
-  }, [feedState.reach, liveState.phase, liveState.reason, live]);
+  const tryAgain = usePageReconnect(live, visible, feedState.reach);
 
   const canShareLink = data !== null && !deleted;
   const shareLink = () => {
@@ -1141,7 +1130,7 @@ function PageScreen(props: {
         icon="lock"
         text={explanationOf(markKey)}
         {...(liveState.reason === "live_host_full"
-          ? { action: documentWords.tryAgain, onAction: () => live?.retry() }
+          ? { action: documentWords.tryAgain, onAction: tryAgain }
           : {})}
       />
     ) : lostReason !== null ? (
@@ -1152,7 +1141,7 @@ function PageScreen(props: {
           openProblem(lostReason),
         )}
         action={documentWords.tryAgain}
-        onAction={() => live?.retry()}
+        onAction={tryAgain}
       />
     ) : null;
 

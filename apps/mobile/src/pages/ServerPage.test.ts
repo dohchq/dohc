@@ -3,12 +3,12 @@ import { confirmWords } from "@dohc/interface-words/confirmations";
 import { documentWords } from "@dohc/interface-words/documents";
 import { act, createElement as h, useLayoutEffect, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SignIn } from "../server/account";
 import { keptDisk } from "../server/testKeptDisk";
 import { editorPool } from "./editorPool";
-import { outgoing, type FromPage, type LiveFacts } from "./liveBridge";
-import { facts, liveServer, ready } from "./liveFixtures";
+import type { FromPage, LiveFacts } from "./liveBridge";
+import { facts, liveServer, OPEN, pageSide, ready } from "./liveFixtures";
 import { createPageDrafts } from "./pageDrafts";
 import { createScopedEnds } from "./pageLive";
 import { ServerPage } from "./ServerPage";
@@ -16,7 +16,7 @@ import { ServerPage } from "./ServerPage";
 // The signed-in page screen over a server that opens pages. The web view is a stand-in that says what the real one does.
 
 class Page {
-  private readonly live = outgoing<FromPage>(1, (message) => this.say(message));
+  private readonly live = pageSide({ receive: (message) => this.say(message as FromPage) });
   constructor(readonly id: number) {}
   say(message: object) {
     editorPool.message(this.id, JSON.stringify(message));
@@ -26,8 +26,8 @@ class Page {
     this.scripts.push(script);
     if (script.startsWith("window.__dohcPage = ")) this.say({ kind: "painted" });
   }
-  report(next: LiveFacts) {
-    this.live({ type: "state", facts: next });
+  report(next: LiveFacts, connection = 1) {
+    this.live(connection)({ type: "state", facts: next });
   }
 }
 
@@ -46,6 +46,13 @@ const world = vi.hoisted(() => ({
   peopleOf: null as string | null,
   /** The pages the screen holds live in the store, by view. */
   heldLive: [] as string[],
+  /** The page is in front, and what its store says of the server. */
+  visible: true,
+  reach: "answering",
+  /** What the strip under the header offers. */
+  tryAgain: undefined as (() => void) | undefined,
+  /** The page's menu, by icon. */
+  menu: {} as Record<string, () => void>,
 }));
 
 vi.mock("react-native", () => ({
@@ -76,12 +83,15 @@ vi.mock("react-native-teleport", () => ({
   },
 }));
 vi.mock("expo-file-system", () => ({ File: class {} }));
-vi.mock("../conversation/useVisible", () => ({ useVisible: () => true }));
+vi.mock("../conversation/useVisible", () => ({ useVisible: () => world.visible }));
 vi.mock("expo-router", () => {
   const Pass = ({ children }: { children?: ReactNode }) => h("div", null, children);
   const Nothing = () => null;
-  const Menu = Object.assign(Nothing, { MenuAction: Nothing });
-  const Toolbar = Object.assign(Pass, { Button: Nothing, Menu, MenuAction: Nothing });
+  const MenuAction = ({ icon, onPress }: { icon: string; onPress: () => void }) => {
+    world.menu[icon] = onPress;
+    return null;
+  };
+  const Toolbar = Object.assign(Pass, { Button: Nothing, Menu: Pass, MenuAction });
   return {
     Stack: { Screen: Nothing, Toolbar },
     useIsFocused: () => true,
@@ -99,11 +109,19 @@ vi.mock("../account/AccountProvider", () => ({
 }));
 vi.mock("../AndroidHeader", () => ({}));
 vi.mock("../backCloses", () => ({ useBackCloses: () => {} }));
-vi.mock("../chats/Workspaces", () => ({ useShownWorkspaces: () => ({ current: null }) }));
+vi.mock("../chats/Workspaces", () => ({
+  useShownWorkspaces: () => ({ current: { fileWritesAvailable: true } }),
+}));
 vi.mock("../collections/DocumentCollectionScreens", () => ({ PropertyEditorSheet: () => null }));
 vi.mock("../confirm", () => ({}));
 vi.mock("../copy", () => ({ useCopiedMark: () => [false, () => {}] }));
-vi.mock("../home/FileNameSheet", () => ({ useFileLifecycle: () => ({ sheet: null }) }));
+vi.mock("../home/FileNameSheet", () => ({
+  // The person confirms at once, and the change itself never answers.
+  useFileLifecycle: () => {
+    const change = (file: { before(): Promise<void> }) => void file.before();
+    return { sheet: null, openRename: change, confirmDelete: change };
+  },
+}));
 vi.mock("../icons", () => ({}));
 vi.mock("../notices/Toast", () => ({ useShowToast: () => () => {} }));
 vi.mock("../openWebLink", () => ({}));
@@ -122,7 +140,7 @@ vi.mock("../workspace/useView", async () => {
   const { views } = await import("../server/workspaceData");
   const collections = world.read([]);
   return {
-    useFeed: () => ({ state: { reach: "answering" } }),
+    useFeed: () => ({ state: { reach: world.reach } }),
     useKeptContentProblem: () => null,
     useProblemText: () => () => "",
     useView: (view: unknown) => (view === views.documentCollections ? collections : world.page),
@@ -147,12 +165,16 @@ vi.mock("./pageParts", () => ({
   Mark: () => null,
   PageLoading: () => null,
   pageStyles: {},
-  Strip: ({ text }: { text: string }) => h("p", null, text),
+  Strip: ({ text, onAction }: { text: string; onAction?: () => void }) => {
+    world.tryAgain = onAction;
+    return h("p", null, text);
+  },
 }));
 
 let server: ReturnType<typeof liveServer>;
 let screen: HTMLElement;
 let unmount: () => Promise<void>;
+let draw: () => Promise<void>;
 let drafts: ReturnType<typeof createPageDrafts>;
 
 const settle = () => act(async () => void (await new Promise((done) => setTimeout(done, 5))));
@@ -169,6 +191,8 @@ beforeEach(async () => {
   };
   world.page = world.read({ kind: "page", markdown: "Hello", objectId: "obj-1" });
   world.alerts = [];
+  world.visible = true;
+  world.reach = "answering";
   drafts = createPageDrafts({ store: keptDisk().launch(), held: () => false });
   world.stores = {
     pageDrafts: drafts,
@@ -186,10 +210,13 @@ beforeEach(async () => {
   screen = document.createElement("div");
   const root = createRoot(screen);
   unmount = () => act(async () => root.unmount());
-  await act(async () => root.render(h(ServerPage)));
+  draw = () => act(async () => root.render(h(ServerPage)));
+  await draw();
 });
 afterEach(async () => {
   await unmount();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -307,4 +334,121 @@ it("asks about edits kept for a page that no longer opens, and deletes them only
   expect(await drafts.count(signIn)).toBe(1);
   await act(async () => world.alerts[0]!.at(-1)!.onPress?.());
   expect(await drafts.count(signIn)).toBe(0);
+});
+
+describe("reconnecting by itself", () => {
+  const asks = () => server.server.paths().filter((path) => path === OPEN).length;
+  const wait = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+  const drop = () => act(async () => server.latest().close());
+  const show = (visible: boolean) => {
+    world.visible = visible;
+    return draw();
+  };
+  const reach = (next: string) => {
+    world.reach = next;
+    return draw();
+  };
+  /** A page that was live for a minute, on a clock the test moves. */
+  async function steady() {
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
+    const page = await editing();
+    vi.useFakeTimers();
+    await wait(60_000);
+    expect(asks()).toBe(1);
+    return page;
+  }
+  /** The next connection opens, and its page is live. */
+  async function liveAgain(page: Page) {
+    await act(async () => server.latest().open());
+    await act(async () => page.report(facts("live"), server.sockets.length));
+    expect(world.heldLive).toEqual(["page:Notes/Plan.md"]);
+  }
+
+  it("asks once after a drop in front, and is live again without a tap", async () => {
+    const page = await steady();
+    await drop();
+    await wait(999);
+    expect(asks()).toBe(1);
+    await wait(1);
+    expect(asks()).toBe(2);
+    await liveAgain(page);
+    await wait(60_000);
+    expect(asks()).toBe(2);
+  });
+
+  it("asks nothing while hidden, and once on return", async () => {
+    const page = await steady();
+    await show(false);
+    await drop();
+    await reach("offline");
+    await reach("answering");
+    await wait(10 * 60_000);
+    expect(asks()).toBe(1);
+    await show(true);
+    await wait(1_000);
+    expect(asks()).toBe(2);
+    await liveAgain(page);
+  });
+
+  it("drops a wait when the page is hidden", async () => {
+    await steady();
+    await drop();
+    await wait(500);
+    await show(false);
+    await wait(60_000);
+    expect(asks()).toBe(1);
+  });
+
+  it("asks once for a drop it hears of after the return", async () => {
+    const page = await steady();
+    await show(false);
+    await wait(60_000);
+    await show(true);
+    await wait(250);
+    await drop();
+    await wait(1_000);
+    expect(asks()).toBe(2);
+    await liveAgain(page);
+  });
+
+  it("asks once when the server answers again before the wait is over", async () => {
+    const page = await steady();
+    await reach("offline");
+    await drop();
+    await wait(500);
+    await reach("answering");
+    expect(asks()).toBe(2);
+    await liveAgain(page);
+    await wait(60_000);
+    expect(asks()).toBe(2);
+  });
+
+  it("still offers Try again, which asks at once and once", async () => {
+    const page = await steady();
+    await drop();
+    await act(async () => world.tryAgain!());
+    expect(asks()).toBe(2);
+    await liveAgain(page);
+    await wait(60_000);
+    expect(asks()).toBe(2);
+  });
+
+  it("asks nothing after the page closes", async () => {
+    await steady();
+    await drop();
+    await unmount();
+    await wait(60_000);
+    expect(asks()).toBe(1);
+  });
+
+  it.each([
+    ["rename", "pencil"],
+    ["delete", "trash"],
+  ])("asks nothing once a %s starts", async (_change, icon) => {
+    await steady();
+    await drop();
+    await act(async () => world.menu[icon]!());
+    await wait(60_000);
+    expect(asks()).toBe(1);
+  });
 });
