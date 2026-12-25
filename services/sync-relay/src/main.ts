@@ -103,6 +103,7 @@ import { sweepInBatches } from "./chatWakes";
 import { startServerCopies, type ServerCopies } from "./serverCopies";
 import { untilRelayAnswers } from "./relayAnswers";
 import { readAccountLimitConfig } from "./accountLimitConfig";
+import { ACCOUNT_POOL_IDLE_MS } from "./accountPoolConfig";
 import {
   startRelay,
   type AccountLookups,
@@ -501,6 +502,7 @@ const accountResolvers: {
         connectionString: process.env.POSTGRES_URL ?? DEV_POSTGRES_URL,
         // A request waiting for a connection Postgres can't give fails instead of hanging.
         connectionTimeoutMillis: 5_000,
+        idleTimeoutMillis: ACCOUNT_POOL_IDLE_MS,
       });
       pool.on("error", () => undefined);
       if (expectedNamespace !== undefined || process.env.DOHC_POSTGRES_HOST)
