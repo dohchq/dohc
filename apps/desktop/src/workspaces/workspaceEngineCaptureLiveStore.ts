@@ -1075,13 +1075,20 @@ export function createCaptureLiveStores(
           metadata: adapterMetadata(metadata),
         });
       });
+      // The engine refuses to read a long text back while it records a new home.
+      const body = withheldBodies();
+      body.offer(input.text);
       return {
         materialized: raw.materialized,
         deduped: raw.deduped,
         materializeOutcome: raw.materializeOutcome,
         object: raw.object,
         snapshot: snapshotFromWire(raw.snapshot, input.metadata),
-        moment: momentFromWire(input.workspaceId, await hydratedMoment(raw.moment), input.metadata),
+        moment: momentFromWire(
+          input.workspaceId,
+          await hydratedMoment(raw.moment, body),
+          input.metadata,
+        ),
       };
     },
 

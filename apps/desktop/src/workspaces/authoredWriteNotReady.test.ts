@@ -110,13 +110,14 @@ describe("writeAuthoredFile while capture is still taking in files", () => {
         workspaceId,
         loopback: new VersionedLoopbackEngine(),
         beforeRequest: (request) => {
-          if (flush && request.method === "capture.flush") throw flush;
+          if (flush && ["capture.flush", VERSIONED_METHOD.textReadBlob].includes(request.method))
+            throw flush;
           requests.push(request);
         },
       }),
     });
-    const write = (name: string, createOnly: boolean) =>
-      capture.writeAuthoredFile(join(root, name), "typed\n", PERSON, {
+    const write = (name: string, createOnly: boolean, text = "typed\n") =>
+      capture.writeAuthoredFile(join(root, name), text, PERSON, {
         typedNotReady: true,
         createOnly,
       });
@@ -135,6 +136,10 @@ describe("writeAuthoredFile while capture is still taking in files", () => {
       expect(await readFile(join(root, "Untitled.md"), "utf8")).toBe("typed\n");
       const sent = requests.filter(({ method }) => method === VERSIONED_METHOD.textWrite);
       expect(sent).toMatchObject([{ params: { path: "Untitled.md", createOnly: true } }]);
+      // The engine leaves a long text out of its answer, and refuses to read it back for now.
+      const long = "typed\n".repeat(40_000);
+      await write("Long.md", true, long);
+      expect(await readFile(join(root, "Long.md"), "utf8")).toBe(long);
       // The engine still decides whether the name is free.
       await expect(write("Untitled.md", true)).rejects.toMatchObject({
         code: "target-path-exists",

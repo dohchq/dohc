@@ -122,7 +122,7 @@ export interface EngineWorkspaceRunOptions {
   retryTransportErrors?: boolean;
   /**
    * Wait for initial capture for a bounded caller. Enable only
-   * for a read whose initial-capture refusal occurs before any side effect.
+   * for a call whose initial-capture refusal occurs before any side effect.
    */
   retryInitialCapture?: boolean;
   /**

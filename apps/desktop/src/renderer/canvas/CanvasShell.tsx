@@ -1522,10 +1522,11 @@ function Desk({
       (c) => appKey(current.layout.id, c.id) === openingApp.key,
     );
     const source = card && sourceFor(card);
+    // A widget placed while a new home is recorded opens once it can be looked up.
+    const waits = card && !source && opening;
     if (
       !canAskFor(current) ||
-      source?.kind !== "app" ||
-      source.path !== openingApp.root ||
+      !(waits || (source?.kind === "app" && source.path === openingApp.root)) ||
       !running.some((v) => v.key === openingApp.key) ||
       (expanded && expanded !== card?.id)
     ) {
@@ -2431,18 +2432,17 @@ function Desk({
       const { center, size } = viewOf(canvas);
       const threads = await threadsToClear(canvas);
       const items: { source: Source; reference: string }[] = [];
+      // A new home records its files first, which can hold an item back.
+      const waiting = "canvas-adding:" + crypto.randomUUID();
       let slow = false;
+      const timer = setTimeout(() => {
+        if (!live.current) return;
+        slow = true;
+        const what = pending.length === 1 ? sourceName(pending[0]!) : pending.length + " items";
+        notice(`Adding ${what} to ${layout.title}…`, undefined, { identity: waiting });
+      }, SLOW_PLACE_MS);
       for (let i = 0; i < pending.length; i += 16) {
         const batch = pending.slice(i, i + 16);
-        // A new home records its files first, which can hold an item back.
-        const waiting = "canvas-adding:" + crypto.randomUUID();
-        const left = () => !live.current || (visit !== undefined && visit !== openRequest.current);
-        const timer = setTimeout(() => {
-          if (left()) return;
-          slow = true;
-          const what = batch.length === 1 ? sourceName(batch[0]!) : batch.length + " items";
-          notice(`Adding ${what} to ${layout.title}…`, undefined, { identity: waiting });
-        }, SLOW_PLACE_MS);
         const results = await Promise.allSettled(
           batch.map(async (source) => {
             const reference = await referenceFor(workspaceId, source);
@@ -2450,9 +2450,7 @@ function Desk({
             return reference;
           }),
         );
-        clearTimeout(timer);
-        clearReport(waiting);
-        if (left()) return;
+        if (!live.current) return;
         for (const [j, result] of results.entries()) {
           const source = batch[j]!;
           const identity = addNoticeIdentity(canvas, source);
@@ -2483,11 +2481,16 @@ function Desk({
           items.push({ source, reference: result.value });
         }
       }
+      clearTimeout(timer);
+      clearReport(waiting);
       const pages: View[] = [];
       let appCard: string | undefined;
       let alreadyPlaced = false;
       // What took this long doesn't take someone from what they do now.
-      const inFront = intent !== "background" && !(slow && departures.current !== departuresBefore);
+      const inFront =
+        intent !== "background" &&
+        (visit === undefined || visit === openRequest.current) &&
+        !(slow && departures.current !== departuresBefore);
       const { changed: placedAll } = change(canvas, (now) => {
         const match = intent === "reference" ? intent : "view";
         // A single new card gets its own free space below. Don't shrink it to fit a stack.
