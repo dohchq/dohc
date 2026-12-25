@@ -1,3 +1,4 @@
+import { GENERAL_CHANNEL_WIRE_ID } from "@dohc/security-contract/chat-wire-ids";
 import { afterEach, expect, it, vi } from "vitest";
 import { CHAT_HISTORY_WINDOWS } from "./namedRecipientChat";
 import type { SyncRelayHandler } from "./server";
@@ -17,7 +18,13 @@ import {
   testHandler,
   testStorage,
 } from "./testing";
-import { fileChanges, many, seedLog, watchWindows } from "./testing/chatHistory";
+import {
+  expectHiddenChatUnseen,
+  fileChanges,
+  many,
+  seedLog,
+  watchWindows,
+} from "./testing/chatHistory";
 
 // A page of older messages reads on past windows with none, so one request
 // finds them however many files changed since. These read as the home's owner
@@ -154,6 +161,24 @@ it("keeps the line of a message deleted since, however far back it is", async ()
   expect(ids(page)).toEqual(["m-2", "m-1", "m-0"]);
   expect(page.messages.map((message) => message.body)).toEqual(["hello", null, "hello"]);
   expect(page.messages[1]!.deletedAtMs).toEqual(expect.any(Number));
+});
+
+it("shows nothing of where chats outside Groups have messages", async () => {
+  const { storage, h } = await fixture([chatThreadCreate("t-general", GENERAL_CHANNEL_WIRE_ID)]);
+  await expectHiddenChatUnseen(storage, WORKSPACE, {
+    seen: (id) => say(id),
+    hidden: (id, pad) => say(id, "t-general", { pad }),
+    windows: CHAT_HISTORY_WINDOWS,
+    read: ({ limit, before }) =>
+      chat(
+        h,
+        messages({
+          channelWireId: GROUP,
+          limit: String(limit),
+          ...(before === undefined ? {} : { before: String(before) }),
+        }),
+      ),
+  });
 });
 
 it("walks each message once, both ways, past gaps of every size", async () => {

@@ -272,7 +272,7 @@ async function expectCode(response: Response, status: number, code: string): Pro
   expect(await json(response)).toMatchObject({ code });
 }
 
-// A link agent reads chat only forward, through its wait.
+// A link agent's wait reads forward. It reads back through the route link visitors use: linkChat.test.ts.
 it("shows a waiting link agent nothing of where other chats have messages", async () => {
   const f = await fixture();
   const agent = await connect(f, "read-only");
