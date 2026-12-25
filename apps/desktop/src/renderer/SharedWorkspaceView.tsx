@@ -20,6 +20,7 @@ import {
   type CheckSharedViewAccessResult,
   type KeptShareEdit,
   type MyShareChangeRow,
+  type NoticeRow,
   type RefreshSharedViewPayload,
   type WorkspaceSummary,
 } from "../ipc/bridgeContract";
@@ -89,6 +90,7 @@ export type SharedWorkspaceViewProps = {
   workspaces: WorkspaceSummary[];
   refreshWorkspaceRegistry: () => Promise<WorkspaceSummary[]>;
   onSwitchWorkspace?: (workspace: WorkspaceSummary, target?: NoticeTarget) => void;
+  sentNotices?: readonly NoticeRow[];
   // A Notice target or deep link to handle once. A new id handles it again.
   activation?: { id: number; target: NoticeTarget };
   onActivationHandled?: (id: number) => void;
@@ -1246,6 +1248,7 @@ function View(props: SharedWorkspaceViewProps) {
                   onChanged={() => setSentRevision((value) => value + 1)}
                   showSuccess={showSuccessNotice}
                   reportError={reportShellError}
+                  sentNotices={props.sentNotices}
                   report={reportShellFailure}
                   clear={clearIdentity}
                 />

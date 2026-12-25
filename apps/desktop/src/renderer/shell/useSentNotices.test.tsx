@@ -61,11 +61,10 @@ async function arrive(next: NoticeRow[], nextAccount: string | null = account) {
 }
 
 describe("sent notices in a window", () => {
-  it("leaves an app that waits for a person to its own workspace's notices", async () => {
+  it("shows no toast of its own for an app that waits, which its own workspace tells of", async () => {
     const { result } = renderHook(() => useSentNotices(true));
     await waitFor(() => expect(result.current.settled).toBe(true));
     await arrive([{ ...notice("w"), store: "local", kind: "app-waits" }, notice("a")]);
-    expect(result.current.notices.map(({ noticeId }) => noticeId)).toEqual(["a"]);
     expect(result.current.toast?.noticeId).toBe("a");
   });
 

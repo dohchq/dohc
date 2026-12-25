@@ -40,6 +40,7 @@ import {
   grantRefusal,
   unreadRules,
   type AppApprover,
+  type AppWaits,
   type ListRules,
 } from "../workspaces/appApproval";
 import { resolveDatasetReferences } from "../workspaces/datasetAddress";
@@ -177,8 +178,8 @@ export function createLocalOwnerAppPublicationHandler<
     alias: string | undefined,
     signal: AbortSignal,
   ): Promise<AppDatasetCapability>;
-  /** Keeps what an app waits for a person to allow, in words, or null once it waits no more. It never fails. */
-  waits?(workspaceId: string, appRoot: string, words: string | null): Promise<void>;
+  /** Keeps what an app waits for a person to allow, or null once it waits no more. It never fails. */
+  waits?(workspaceId: string, appRoot: string, asks: AppWaits | null): Promise<void>;
   /** Reads the app's files from somewhere other than the workspace, as a Personal app's folder. */
   appSource?(workspace: Workspace, adapter: VersionedLiveAdapter): SourceAdapter;
   /** Optional migration authority for workspaces whose Collections live on a server or locally. */
@@ -861,7 +862,7 @@ export function createLocalOwnerAppPublicationHandler<
         current();
       }
       // Nothing waits once the source and its lists are as approved, or the app is gone. A widget's check can't tell.
-      if (!input.sourceIfApproved) {
+      if (!input.sourceIfApproved && versionId === "main") {
         const files = source
           ? null
           : await deps
@@ -1061,8 +1062,11 @@ export function createLocalOwnerAppPublicationHandler<
       if (!prepared)
         throw new Error("dohc could not capture this app. Restart dohc and try again.");
       const candidate = prepared.candidate;
-      const refused = appGrantRefusal(deps.appSource ? "member" : "approve", candidate, fromWindow);
-      if (refused) throw grantRefusal(refused, candidate);
+      const door = deps.appSource ? "member" : "approve";
+      const refused = appGrantRefusal(door, candidate, fromWindow);
+      // No one can allow an earlier version or a Room's run from the notice.
+      if (refused)
+        throw storedHistory || room ? new Error(refused.reason) : grantRefusal(refused, candidate);
       if (
         room &&
         (candidate.versionId !== "main" ||
@@ -1121,13 +1125,13 @@ export function createLocalOwnerAppPublicationHandler<
       const compared =
         approved &&
         (await compareApp(approved.apps, candidate, boundedListRules(openRules, operation.signal)));
-      current();
       const asksNothing = compared?.change
         ? !compared.change.adds.length
-        : compared?.approvalRevision === 0 &&
-          !candidate.capabilities.length &&
-          !carriesAppGrant(candidate);
-      if (asksNothing && !storedHistory) await settled(candidate);
+        : compared?.approvalRevision === 0 && !candidate.capabilities.length && !candidate.signIn;
+      // An agent can't renew a grant only the window gives, so that app still waits.
+      if (asksNothing && !storedHistory && !appGrantRefusal(door, candidate, false))
+        await settled(candidate);
+      current();
       const clear = () => {
         pending.delete(approvalId);
         operation.signal.removeEventListener("abort", clear);

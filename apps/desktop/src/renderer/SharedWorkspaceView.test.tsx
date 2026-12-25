@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { useContext, useState } from "react";
+import { cloneElement, useContext, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type {
+  NoticeRow,
   RefreshSharedViewPayload,
   RefreshSharedViewResult,
   WorkspaceSummary,
@@ -1998,25 +1999,28 @@ it("says that a person's own app waits, and opens Your apps, only while they hav
     body: "It asks to use Stock.",
     target: { path: "trip" },
     readAtMs: null,
-  };
-  fake("listNotices").mockResolvedValue({ account: null, notices: [wait] });
+  } as NoticeRow;
+  const sentNotices = [wait];
+  const shared = (workspace: WorkspaceSummary) => cloneElement(show(workspace), { sentNotices });
   fake("publishOwnerApp").mockImplementation(async (request: { action: string }) =>
     request.action === "personalFolder"
       ? { kind: "personalFolder", path: "C:/apps", apps: [] }
       : { kind: "localChecked", review: "unapproved", approval: null, ended: [] },
   );
   const own = withShare({ access: "view", personalApps: true });
-  const view = render(show(own));
+  const view = render(shared(own));
   await waitFor(() =>
     expect(screen.getByTestId("notices").textContent).toContain("It asks to use Stock."),
   );
   fireEvent.click(within(screen.getByTestId("notices")).getByRole("button", { name: "Your apps" }));
   await screen.findByRole("dialog", { name: "Your apps" });
   // The app isn't listed, as when its folder is gone. Main looks, and ends the wait.
-  expect(called("publishOwnerApp")).toContainEqual([
-    { action: "checkLocal", workspaceId: ID, appRoot: "trip" },
-  ]);
-  view.rerender(show(withShare({ access: "view", personalApps: true, ended: true })));
+  const checks = () =>
+    called("publishOwnerApp").filter(([request]) => request.action === "checkLocal");
+  await waitFor(() =>
+    expect(checks()).toEqual([[{ action: "checkLocal", workspaceId: ID, appRoot: "trip" }]]),
+  );
+  view.rerender(shared(withShare({ access: "view", personalApps: true, ended: true })));
   await waitFor(() =>
     expect(screen.queryByTestId("notices")?.textContent ?? "").not.toContain("Stock"),
   );

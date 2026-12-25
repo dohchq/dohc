@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { APP_WAITS_KIND } from "../../ipc/bridgeConstants";
 import { isRefusalNoticeKind } from "../../notices/refusalNoticeKind";
 import { sharingWords } from "@dohc/interface-words/sharing";
 import type { AutomationControlsTarget } from "@dohc/workspace-contracts/relay";
@@ -220,6 +221,7 @@ export function useSentNoticeProps(input: {
     () =>
       (sentNotices?.notices ?? [])
         .filter((notice) => !isRefusalNoticeKind(notice.kind) || notice.workspaceId !== workspaceId)
+        .filter((notice) => notice.kind !== APP_WAITS_KIND)
         .map(describe),
     [describe, sentNotices?.notices, workspaceId],
   );
@@ -587,7 +589,12 @@ export function useSentNoticeProps(input: {
   const onReadSentNotice = useCallback((notice: NoticeRow) => read([notice]), [read]);
 
   const onReadAllSentNotices = useCallback(
-    () => read((sentNotices?.notices ?? []).filter((notice) => notice.readAtMs === null)),
+    () =>
+      read(
+        (sentNotices?.notices ?? []).filter(
+          (notice) => notice.readAtMs === null && notice.kind !== APP_WAITS_KIND,
+        ),
+      ),
     [read, sentNotices?.notices],
   );
 

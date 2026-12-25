@@ -679,6 +679,7 @@ export function useShellError(workspaceId: string, retrySharedView?: () => void)
       repeat?: boolean;
       quiet?: boolean;
       message: string;
+      change?: true;
       cause?: unknown;
       command?: string;
       details?: ReadonlyArray<ErrorDetailField>;
@@ -732,6 +733,7 @@ export function useShellError(workspaceId: string, retrySharedView?: () => void)
               ? null
               : (failure.retry ?? null),
           ...(failure.retryStays ? { retryStays: true } : {}),
+          ...(failure.change ? { change: true } : {}),
           ...(failure.command ? { command: failure.command } : {}),
           ...(failure.paths?.length ? { paths: failure.paths } : {}),
           ...(failure.rows?.length ? { rows: failure.rows } : {}),

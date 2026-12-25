@@ -690,7 +690,7 @@ import {
   syncedLiveReloadRoster,
 } from "./workspaces/liveReloadPolicy";
 import { captureLiveBuild } from "./workspaces/liveBuildCapture";
-import { checkKeptRules } from "./workspaces/appApproval";
+import { checkKeptRules, type AppWaits } from "./workspaces/appApproval";
 import {
   CollectionAutomations,
   type CollectionAutomationsOptions,
@@ -13094,11 +13094,11 @@ function registerIpcHandlers(): AgentDoors {
       },
     };
   };
-  const waits = (workspaceId: string, appRoot: string, words: string | null) =>
+  const waits = (workspaceId: string, appRoot: string, asks: AppWaits | null) =>
     noticeStore()
-      .setAppWaits(workspaceId, appRoot, words)
+      .setAppWaits(workspaceId, appRoot, asks)
       // An open access card shows what the app asks for now.
-      .then((asks) => void (asks && words && windowEmit.localAppsChanged({ workspaceId })))
+      .then((changed) => void (changed && asks && windowEmit.localAppsChanged({ workspaceId })))
       .catch((error) => console.warn("[desktop] app waits notice:", error));
   const localPublication = createLocalOwnerAppPublicationHandler<
     DesktopRendererWorkspaceOperation["workspace"],

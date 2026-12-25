@@ -1,4 +1,5 @@
 import {
+  chmod,
   mkdir,
   mkdtemp,
   readFile,
@@ -320,9 +321,9 @@ async function memberWorkspace() {
     compile: (request) => compileClosedApp(request),
     openFolder,
     propose,
-    waits: async (_workspaceId, appRoot, words) => {
-      if (words === null) waiting.delete(appRoot);
-      else waiting.set(appRoot, words);
+    waits: async (_workspaceId, appRoot, asks) => {
+      if (asks === null) waiting.delete(appRoot);
+      else waiting.set(appRoot, asks.words);
     },
     verify: () => ({ compileDataset, datasetRuntime: {}, runBrowser }),
   });
@@ -1259,4 +1260,20 @@ it("ends the wait of a Personal app never approved, once its folder is gone", as
   await rm(join(m.directory, "personal-apps", "local", "trip"), { recursive: true });
   await expect(m.check()).rejects.toThrow("exactly as personalFolder lists it");
   expect(m.waiting.size).toBe(0);
+}, 60_000);
+
+it("keeps a Personal app's wait while its folder can't be read", async () => {
+  const m = await tripApp();
+  await m.save(["read"]);
+  await m.approve("trip");
+  await m.save(["read", "edit"]);
+  await expect(m.approve("trip", "agent")).rejects.toThrow(APP_ACCESS);
+  const folder = join(m.directory, "personal-apps", "local", "trip");
+  await chmod(folder, 0o000);
+  try {
+    expect((await m.check()).source).toBeUndefined();
+    expect(m.waiting.size).toBe(1);
+  } finally {
+    await chmod(folder, 0o755);
+  }
 }, 60_000);

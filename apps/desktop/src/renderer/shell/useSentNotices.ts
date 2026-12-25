@@ -98,9 +98,7 @@ export function useSentNotices(enabled: boolean): SentNotices {
     const request = requests.next();
     let list: Listed;
     try {
-      const { account, notices } = await bridge().listNotices({});
-      // useAppWaitNotices shows these, in their own workspace.
-      list = { account, notices: notices.filter(({ kind }) => kind !== APP_WAITS_KIND) };
+      list = await bridge().listNotices({});
     } catch (error) {
       if (!requests.isCurrent(request)) return;
       setSettled(true);
@@ -115,6 +113,7 @@ export function useSentNotices(enabled: boolean): SentNotices {
         ? undefined
         : list.notices.find(
             (notice) =>
+              notice.kind !== APP_WAITS_KIND &&
               !seen.has(noticeKey(list.account, notice)) &&
               notice.readAtMs === null &&
               nowMs - notice.createdAtMs < SENT_NOTICE_TOAST_MS,

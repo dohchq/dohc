@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { APP_ACCESS_CHANGE_LIMITS, type AppAccessChange } from "@dohc/cli/app-publication";
 import {
   datasetRevisionsCompatibleWithSources,
@@ -40,24 +41,30 @@ export const asksFor = (parts: readonly string[]) => {
   return shown.length < 2 ? shown.join("") : `${shown.slice(0, -1).join(", ")} and ${shown.at(-1)}`;
 };
 
-/** A refusal that waits for a person. `waits` says in a notice what the refusal compared. */
+/** What an app waits for: words for its notice, and a digest that also tells apart requests that read the same. */
+export type AppWaits = { words: string; request: string };
+
+/** A refusal that waits for a person, with what it compared. */
 export class AppWaitsError extends Error {
-  readonly waits: string;
-  constructor(
-    message: string,
-    readonly appRoot: string,
-    asks: readonly string[],
-  ) {
+  readonly appRoot: string;
+  readonly waits: AppWaits;
+  constructor(message: string, app: AppPublicationCandidate, asks: readonly string[]) {
     super(message);
-    this.waits = asks.length ? `It asks to ${asksFor(asks)}.` : "Its approval was removed.";
+    this.appRoot = app.appRoot;
+    const all = [asks, app.capabilities, app.external, app.workSummary, app.agent, app.signIn];
+    const request = createHash("sha256").update(JSON.stringify(all)).digest("hex");
+    this.waits = {
+      words: asks.length ? `It asks to ${asksFor(asks)}.` : "Its approval was removed.",
+      request,
+    };
   }
 }
 
 /** The refusal of a grant. One only dohc's window gives waits for a person too. */
-export const grantRefusal = (refused: AppGrantRefusal, candidate: AppPublicationCandidate) => {
-  const { capabilities, appRoot } = candidate;
-  return refused.rule === "window" && candidate.versionId === "main"
-    ? new AppWaitsError(refused.reason, appRoot, addedAppAccess({ capabilities }, candidate))
+export const grantRefusal = (refused: AppGrantRefusal, app: AppPublicationCandidate) => {
+  const held = { capabilities: app.capabilities, ...(app.signIn ? { signIn: app.signIn } : {}) };
+  return refused.rule === "window" && app.versionId === "main"
+    ? new AppWaitsError(refused.reason, app, addedAppAccess(held, app))
     : new Error(refused.reason);
 };
 
@@ -87,7 +94,7 @@ export function assertMayApprove(
   }
   const waits = candidate.versionId === "main" && !by.restoring;
   const refusal = (message: string, asks: readonly string[]) =>
-    waits ? new AppWaitsError(message, candidate.appRoot, asks) : new Error(message);
+    waits ? new AppWaitsError(message, candidate, asks) : new Error(message);
   if (!approval.active && approval.revision > 0)
     throw refusal(
       `This app's approval was removed. Only a person can approve it again, in dohc: ${reach} and choose App access.`,

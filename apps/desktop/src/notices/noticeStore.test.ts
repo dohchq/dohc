@@ -16,6 +16,7 @@ import {
   NOTICE_LIST_ROW_LIMIT,
   type NoticeReach,
 } from "@dohc/workspace-contracts/relay";
+import { agentNotices } from "./agentNotices";
 import { switcherNameFor } from "../automations/automationNotices";
 import {
   SHARE_CHAT_REFUSED,
@@ -773,6 +774,7 @@ describe("the relay hands an agent wake to one owner computer", () => {
 });
 
 describe("an app that waits for a person", () => {
+  const asks = (words: string, request = words) => ({ words, request });
   const opened = async (directory: string) => {
     const changed = vi.fn();
     const store = createNoticeStore({
@@ -787,7 +789,7 @@ describe("an app that waits for a person", () => {
   it("keeps one row for each app and workspace, new only when it asks for something else", async () => {
     const directory = await createTestScratch("app-waits-");
     const { store, changed, rows } = await opened(directory);
-    expect(await store.setAppWaits("w", "apps/board", "It asks to use Stock.")).toBe(true);
+    expect(await store.setAppWaits("w", "apps/board", asks("It asks to use Stock."))).toBe(true);
     const [first] = await rows();
     expect(first).toMatchObject({
       store: "local",
@@ -799,13 +801,13 @@ describe("an app that waits for a person", () => {
       readAtMs: null,
     });
     for (let i = 0; i < 10; i++)
-      expect(await store.setAppWaits("w", "apps/board", "It asks to use Stock.")).toBe(false);
+      expect(await store.setAppWaits("w", "apps/board", asks("It asks to use Stock."))).toBe(false);
     expect(await rows()).toEqual([first]);
     expect(changed).toHaveBeenCalledOnce();
-    await store.setAppWaits("w", "apps/other", "It asks to use Stock.");
-    await store.setAppWaits("v", "apps/board", "It asks to use Stock.");
+    await store.setAppWaits("w", "apps/other", asks("It asks to use Stock."));
+    await store.setAppWaits("v", "apps/board", asks("It asks to use Stock."));
     expect(await rows()).toHaveLength(3);
-    await store.setAppWaits("w", "apps/board", "It asks to use Prices.");
+    await store.setAppWaits("w", "apps/board", asks("It asks to use Prices."));
     const next = (await rows()).find(
       (row) => row.workspaceId === "w" && row.target?.path === "apps/board",
     )!;
@@ -818,24 +820,57 @@ describe("an app that waits for a person", () => {
   it("survives a restart as it was, and a dismissed request stays dismissed until it is settled", async () => {
     const directory = await createTestScratch("app-waits-");
     const before = await opened(directory);
-    await before.store.setAppWaits("w", "board", "It asks to use Stock.");
+    await before.store.setAppWaits("w", "board", asks("It asks to use Stock."));
     const [row] = await before.rows();
     await before.store.mark([row!], "read", null);
     const { store, rows } = await opened(directory);
     expect(await rows()).toEqual([{ ...row, readAtMs: expect.any(Number) }]);
     await store.mark([row!], "dismissed", null);
-    await store.setAppWaits("w", "board", "It asks to use Stock.");
+    await store.setAppWaits("w", "board", asks("It asks to use Stock."));
     expect(await rows()).toEqual([]);
     await store.setAppWaits("w", "board", null);
-    await store.setAppWaits("w", "board", "It asks to use Stock.");
+    await store.setAppWaits("w", "board", asks("It asks to use Stock."));
     expect(await rows()).toHaveLength(1);
   });
 
   it("holds names of any length", async () => {
     const { store, rows } = await opened(await createTestScratch("app-waits-"));
-    await store.setAppWaits("w", `apps/${"n".repeat(300)}`, `It asks to use ${"L".repeat(900)}.`);
+    await store.setAppWaits(
+      "w",
+      `apps/${"n".repeat(300)}`,
+      asks(`It asks to use ${"L".repeat(900)}.`),
+    );
     const [row] = await rows();
     expect(row!.title.length).toBeLessThanOrEqual(120);
     expect(row!.body.length).toBeLessThanOrEqual(500);
+  });
+
+  it("never saves a row it couldn't read back, which would cost the whole list", async () => {
+    const directory = await createTestScratch("app-waits-");
+    const before = await opened(directory);
+    await before.store.setAppWaits("w", "board", asks("It asks to use Stock."));
+    for (const appRoot of [" Board", `${"\u6f22".repeat(60)}/`.repeat(12) + "x"])
+      expect(await before.store.setAppWaits("w", appRoot, asks("It asks to use Stock."))).toBe(
+        false,
+      );
+    const { rows } = await opened(directory);
+    expect((await rows()).map(({ title }) => title)).toEqual(["board waits for you"]);
+  });
+
+  it("tells apart requests that read the same, and leaves agents out", async () => {
+    const { store, rows } = await opened(await createTestScratch("app-waits-"));
+    await store.setAppWaits("w", "board", asks("It asks to use Stock.", "read"));
+    await store.mark(await rows(), "dismissed", null);
+    await store.setAppWaits("w", "board", asks("It asks to use Stock.", "read"));
+    expect(await rows()).toEqual([]);
+    await store.setAppWaits("w", "board", asks("It asks to use Stock.", "edit"));
+    expect(await rows()).toHaveLength(1);
+    const home = {
+      workspaceId: "w",
+      rootPath: "/w",
+      kind: "personal",
+      mode: "local-first",
+    } as const;
+    expect(agentNotices(await rows(), [home], "w")).toEqual([]);
   });
 });

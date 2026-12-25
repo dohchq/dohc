@@ -1,9 +1,10 @@
 import { CircleCheck, CircleDashed, TriangleAlert, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { NoticeRow } from "../ipc/bridgeContract";
 import { bridge } from "./bridge";
 import { LazyOwnerAppReviewDialog } from "./canvas/lazyModals";
 import { dialogPanel, Overlay, PortalOverlays } from "./Overlay";
-import { useAppWaitNotices } from "./shell/useAppWaitNotices";
+import { useAppWaitNotices, waitsIn } from "./shell/useAppWaitNotices";
 import type { useShellError } from "./shell/useShellError";
 import { GhostButton, IconButton, RetryRow, SecondaryButton } from "./ui/controls";
 import { useFocusSurface } from "./ui/focusReturn";
@@ -21,6 +22,7 @@ export function YourApps(props: {
   /** Who an app can be offered to, or null while this person can't offer one. */
   owner: string | null;
   disabled: boolean;
+  sentNotices: readonly NoticeRow[] | undefined;
   /** An offer was sent or taken back, so the proposals shown are out of date. */
   onChanged: () => void;
   showSuccess: Shell["showSuccessNotice"];
@@ -28,7 +30,7 @@ export function YourApps(props: {
   report: Shell["reportShellFailure"];
   clear: Shell["clearIdentity"];
 }) {
-  const { workspaceId, owner, onChanged, showSuccess, reportError } = props;
+  const { workspaceId, owner, sentNotices, onChanged, showSuccess, reportError } = props;
   const [open, setOpen] = useState(false);
   // Each time it opens, and Try again in Notices, reads the list and every app in it anew.
   const [reads, setReads] = useState(0);
@@ -39,14 +41,11 @@ export function YourApps(props: {
   const button = useRef<HTMLButtonElement>(null);
   useAppWaitNotices({
     workspaceId,
+    notices: sentNotices,
     place: "Your apps",
-    open: (appRoot) => {
+    open: () => {
       button.current?.focus();
       show();
-      // An app whose folder is gone isn't listed. Main then ends its wait.
-      void bridge()
-        .publishOwnerApp({ action: "checkLocal", workspaceId, appRoot })
-        .catch(() => undefined);
     },
     report: props.report,
     clear: props.clear,
@@ -71,6 +70,14 @@ export function YourApps(props: {
     load: async () => {
       const result = await bridge().publishOwnerApp({ action: "personalFolder", workspaceId });
       if (result.kind !== "personalFolder") throw new Error("dohc could not list your apps.");
+      // No row checks an app whose folder is gone, so main is asked to end its wait.
+      for (const notice of sentNotices ?? []) {
+        const appRoot = notice.target?.path ?? "";
+        if (waitsIn(workspaceId)(notice) && !result.apps.some((app) => app.appRoot === appRoot))
+          void bridge()
+            .publishOwnerApp({ action: "checkLocal", workspaceId, appRoot })
+            .catch(() => undefined);
+      }
       return result.apps;
     },
   });

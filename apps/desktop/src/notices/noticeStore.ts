@@ -50,6 +50,7 @@ import {
   type NoticeRef,
 } from "../ipc/bridgeContract";
 import { APP_WAITS_KIND } from "../ipc/bridgeConstants";
+import type { AppWaits } from "../workspaces/appApproval";
 import { relayRequest } from "../workspaces/relayRequest";
 import { isRefusalNoticeKind, MARKDOWN_SAVE_PENDING } from "./refusalNoticeKind";
 
@@ -116,9 +117,9 @@ export interface NoticeStore {
   // Throws when the notice breaks the relay's rules, before keeping it.
   postNotice(input: PostNoticeInput): Promise<void>;
   setShareMoveFailure(workspaceId: string, failed: boolean): Promise<void>;
-  // One row for each app that waits. The same words again change nothing, also
+  // One row for each app that waits. The same request again changes nothing, also
   // once dismissed. Answers whether anything changed.
-  setAppWaits(workspaceId: string, appRoot: string, words: string | null): Promise<boolean>;
+  setAppWaits(workspaceId: string, appRoot: string, asks: AppWaits | null): Promise<boolean>;
   // The rows and the key of the signed-in account they belong to, read
   // from one session.
   list(): Promise<{ account: string | null; notices: NoticeRow[] }>;
@@ -1061,16 +1062,19 @@ export function createNoticeStore(deps: {
   // Keeps the one local row of this kind and target, or none without words.
   async function setLocalNotice(
     { kind, workspaceId, target }: Pick<LocalRow, "kind" | "workspaceId" | "target">,
-    words: { title: string; body: string } | null,
+    words: Pick<LocalRow, "title" | "body" | "detail"> | null,
   ): Promise<boolean> {
     const matches = (row: LocalRow) =>
       row.kind === kind && row.workspaceId === workspaceId && row.target.path === target.path;
     const changed = await locked(async () => {
       const local = await loadLocal();
-      if (local.rows.find(matches)?.body === words?.body) return false;
+      const held = local.rows.find(matches);
+      if (held ? words && held.detail === words.detail : !words) return false;
       const next = { ...local, rows: local.rows.filter((row) => !matches(row)) };
       const noticeId = kind + ":" + randomUUID();
       if (words) addLocal(next, { noticeId, kind, workspaceId, ...words, target }, nowMs());
+      // One row that can't be read back would cost the whole list.
+      if (!LocalFile.safeParse(next).success) return false;
       await saveLocal(next);
       return true;
     });
@@ -1087,12 +1091,16 @@ export function createNoticeStore(deps: {
     );
   }
 
-  function setAppWaits(workspaceId: string, appRoot: string, words: string | null) {
+  function setAppWaits(workspaceId: string, appRoot: string, asks: AppWaits | null) {
     const ends = " waits for you";
     const name = cutText(basename(appRoot), NOTICE_TITLE_MAX_CHARS - ends.length);
     return setLocalNotice(
       { kind: APP_WAITS_KIND, workspaceId, target: { path: appRoot } },
-      words === null ? null : { title: name + ends, body: cutText(words, NOTICE_BODY_MAX_CHARS) },
+      asks && {
+        title: name + ends,
+        body: cutText(asks.words, NOTICE_BODY_MAX_CHARS),
+        detail: asks.request,
+      },
     );
   }
 

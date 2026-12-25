@@ -6,6 +6,7 @@ import { APP_WAITS_KIND } from "../../ipc/bridgeConstants";
 import type { MarkNoticesPayload, NoticeRow } from "../../ipc/bridgeContract";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { useAppWaitNotices } from "./useAppWaitNotices";
+import { useSentNotices } from "./useSentNotices";
 import { useShellError } from "./useShellError";
 
 let rows: NoticeRow[];
@@ -49,6 +50,7 @@ const start = (workspaceId = "w") =>
       const shell = useShellError(workspaceId, () => {});
       useAppWaitNotices({
         workspaceId,
+        notices: useSentNotices(true).notices,
         place: "App access",
         open,
         report: shell.reportShellFailure,
@@ -91,7 +93,13 @@ it("shows one toast and row for an app that waits, and opens its place", async (
   await changed();
   expect(seen(view)).toHaveLength(1);
   const [error] = view.result.current.shellErrors;
-  expect(error).toMatchObject({ tone: "warning", retry: null, action: { label: "App access" } });
+  // Nothing failed, so it offers no report.
+  expect(error).toMatchObject({
+    tone: "warning",
+    change: true,
+    retry: null,
+    action: { label: "App access" },
+  });
   act(() => view.result.current.runShellErrorAction(error!.id));
   expect(open).toHaveBeenCalledExactlyOnceWith("board");
   // Opening it leaves the row. Main takes it away once nothing waits.

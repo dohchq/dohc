@@ -2,6 +2,7 @@
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { NoticeRow } from "../ipc/bridgeContract";
 import type {
   OwnerAppPublicationRequest,
   OwnerAppPublicationResult,
@@ -63,6 +64,7 @@ const checked = (appRoot: string, state: string): Checked => {
 
 /** Each app's state in main, which an approval or an agent changes. */
 let apps: Record<string, string>;
+let sentNotices: NoticeRow[] | undefined;
 /** The approvals' revision, which something else can move on. */
 let revision = 1;
 const listeners = new Set<(event: { workspaceId: string }) => void>();
@@ -128,12 +130,7 @@ const api = {
     return () => listeners.delete(listener);
   }),
   onWorkspaceActivity: vi.fn(() => () => {}),
-  listNotices: vi.fn(async (): Promise<{ account: null; notices: unknown[] }> => ({
-    account: null,
-    notices: [],
-  })),
   markNotices: vi.fn(async () => undefined),
-  onNoticesChanged: vi.fn(() => () => {}),
 };
 const reportError = vi.fn();
 const report = vi.fn();
@@ -146,6 +143,7 @@ function Shown({ owner }: { owner: string | null }) {
       workspaceId="ws"
       owner={owner}
       disabled={false}
+      sentNotices={sentNotices}
       onChanged={() => {}}
       showSuccess={() => () => {}}
       reportError={reportError}
@@ -173,6 +171,7 @@ const buttons = (appRoot: string) =>
 
 beforeEach(() => {
   apps = {};
+  sentNotices = undefined;
   revision = 1;
   listeners.clear();
   vi.stubGlobal("dohcDesktop", api);
@@ -424,15 +423,18 @@ it("returns focus to Your apps when a notice that is gone by then opened the lis
     body: "It asks to use Stock.",
     target: { path: "board" },
     readAtMs: null,
-  };
+  } as NoticeRow;
   apps = { board: "new" };
-  api.listNotices.mockResolvedValueOnce({ account: null, notices: [wait] });
+  sentNotices = [wait];
   show();
   const toast = document.body.appendChild(document.createElement("button"));
   toast.focus();
   await waitFor(() => expect(report).toHaveBeenCalledOnce());
   act(() => report.mock.lastCall![0].action.run());
-  await screen.findByRole("dialog", { name: "Your apps" });
+  await screen.findByTestId("your-app-board");
+  await row("board").findByText("Waits for you");
+  // Its own row checked it.
+  expect(actions("checkLocal")).toHaveLength(1);
   toast.remove();
   await user.keyboard("{Escape}");
   expect(screen.queryByRole("dialog")).toBeNull();

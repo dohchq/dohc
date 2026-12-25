@@ -20,6 +20,7 @@ import { localDatasetAppStorage } from "../workspaces/localDatasetApps";
 import { STORE_PATH } from "../workspaces/localDatasetFolders";
 import { createLocalDatasetHost, type LocalDatasetHost } from "../workspaces/localDatasetHost";
 import { prepareLocalAppPublication } from "../workspaces/ownerAppPublication";
+import { createNoticeStore } from "../notices/noticeStore";
 import { createLocalOwnerAppPublicationHandler } from "./localOwnerAppPublication";
 
 const { DatabaseSync } = createRequire(import.meta.url)(
@@ -127,6 +128,13 @@ async function home() {
     signal: new AbortController().signal,
     assertCurrent() {},
   };
+  const hooks: { kept?: () => void } = {};
+  const notices = createNoticeStore({
+    directory: join(rootPath, "notices"),
+    session: async () => null,
+    installId: () => "install-laptop",
+    onChanged() {},
+  });
   /** What each app waits for, as its notice says it. */
   const waiting = new Map<string, string>();
   const rules = { hang: false, saved: "reads" as "reads" | "hangs" | "fails" };
@@ -146,9 +154,12 @@ async function home() {
     flushCapture: async () => ({ deferredWrites: [] }),
     withAdapter: async (_workspace, work) => work(adapter()),
     compile: compileClosedApp,
-    waits: async (_workspaceId, appRoot, words) => {
-      if (words === null) waiting.delete(appRoot);
-      else waiting.set(appRoot, words);
+    waits: async (...asked) => {
+      const [, appRoot, asks] = asked;
+      if (asks === null) waiting.delete(appRoot);
+      else waiting.set(appRoot, asks.words);
+      await notices.setAppWaits(...asked);
+      hooks.kept?.();
     },
   });
   let edits = 0;
@@ -265,6 +276,8 @@ async function home() {
     host,
     rules,
     waiting,
+    hooks,
+    notices,
     handler,
     operation,
     files,
@@ -1036,9 +1049,9 @@ describe("an app that waits for a person", () => {
   });
 
   it("names at most three things and a count", async () => {
-    expect(new AppWaitsError("", "app", ["use A", "use B", "use C", "use D", "use E"]).waits).toBe(
-      "It asks to use A, use B, use C and 2 more.",
-    );
+    expect(
+      new AppWaitsError("", {} as never, ["use A", "use B", "use C", "use D", "use E"]).waits.words,
+    ).toBe("It asks to use A, use B, use C and 2 more.");
   });
 
   it("stops when the person removes the approval, and says so if an agent asks again", async () => {
@@ -1172,5 +1185,89 @@ describe("an app that waits for a person", () => {
     h.save(null);
     await h.person.prepare();
     expect(h.waiting.size).toBe(0);
+  });
+
+  it("asks again after a dismissal once the request differs, also where its words don't", async () => {
+    const h = await home();
+    const listed = async () => (await h.notices.list()).notices;
+    const refuse = () => expect(h.open(h.scout)).rejects.toThrow("no one has approved yet");
+    const dismiss = async () => h.notices.mark(await listed(), "dismissed", null);
+    h.save([LIST]);
+    await refuse();
+    await dismiss();
+    // The same request, whatever else changed in the app.
+    h.save([LIST]);
+    await refuse();
+    expect(await listed()).toEqual([]);
+    // Editing the list reads the same as reading it.
+    h.save([LIST, ADD]);
+    await refuse();
+    expect((await listed()).map(({ body }) => body)).toEqual(["It asks to use Trip costs."]);
+  });
+
+  it("leaves none when an earlier version or a Room's run needs a grant only the window gives", async () => {
+    const h = await home();
+    h.save([LIST], { workSummary: true });
+    await h.open(h.person);
+    h.save([LIST]);
+    await h.open(h.person);
+    const words = "Approve it in the dohc window";
+    await expect(
+      h.scout.call({
+        action: "reviewReactivation",
+        workspaceId: "w",
+        publicationId: (await h.check()).history![0]!.publicationId,
+      }),
+    ).rejects.toThrow(words);
+    h.save(null, { workSummary: true });
+    await expect(
+      h.handler(
+        { action: "prepareLocal", workspaceId: "w", appRoot: "app" },
+        "room:run",
+        h.operation,
+        agent,
+        false,
+        { created: new Map(), check() {} } as never,
+      ),
+    ).rejects.toThrow(words);
+    expect(h.waiting.size).toBe(0);
+  });
+
+  it("keeps no review for a caller that left while its wait ended", async () => {
+    const h = await home();
+    h.save([LIST]);
+    await h.open(h.person);
+    h.save([LIST]);
+    const leaving = new AbortController();
+    h.hooks.kept = () => leaving.abort();
+    await expect(
+      h.handler(
+        { action: "prepareLocal", workspaceId: "w", appRoot: "app" },
+        "window",
+        { ...h.operation, signal: leaving.signal },
+        null,
+        true,
+      ),
+    ).rejects.toThrow();
+    expect(h.handler.hasReview("w")).toBe(false);
+  });
+
+  it("stays when the card opens an app whose grant only the window can renew", async () => {
+    const h = await home();
+    h.save([LIST], { workSummary: true });
+    await h.open(h.person);
+    h.save([LIST], { workSummary: true });
+    await expect(h.scout.prepare()).rejects.toThrow("Approve it in the dohc window");
+    expect((await h.person.prepare()).change).toEqual({ adds: [], drops: [] });
+    expect(h.waiting.size).toBe(1);
+    await h.open(h.person);
+    expect(h.waiting.size).toBe(0);
+  });
+
+  it("names the refused grant, not a visitor sign-in the app also has", async () => {
+    const h = await home();
+    h.save([LIST], { signIn: true, agent: true });
+    await expect(h.scout.prepare()).rejects.toThrow("Approve it in the dohc window");
+    expect(h.waiting.get("app")).toBe("It asks to message an agent.");
   });
 });

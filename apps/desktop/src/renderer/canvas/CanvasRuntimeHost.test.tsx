@@ -3,6 +3,8 @@ import "../../testing/legendListMock";
 import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import type { NoticeRow } from "../../ipc/bridgeContract";
+import type { SentNotices } from "../shell/useSentNotices";
 import type { Editor } from "@tiptap/core";
 import * as Y from "yjs";
 import { markdownToYDoc } from "@dohc/ydoc-projection";
@@ -267,6 +269,7 @@ function renderHost(
     closeSheets?: () => void;
     openAgentSettings?: (agentId?: string) => void;
     showAppAccess?: (appRoot: string, versionId?: string) => void;
+    sentNotices?: SentNotices;
     openChat?: (target: {
       channelId?: string | null;
       threadId?: string;
@@ -299,6 +302,7 @@ function renderHost(
         ]}
         settings={{ settings: DEFAULT_USER_SETTINGS, source: "default" }}
         accountDeletion={accountDeletion}
+        sentNotices={options?.sentNotices}
         refreshWorkspaceRegistry={async () => [WORKSPACE]}
         onSwitchWorkspace={options?.onSwitchWorkspace}
         ready={options?.ready ?? true}
@@ -1253,27 +1257,25 @@ describe("CanvasRuntimeHost", () => {
   );
 
   it("opens Main's App access for an app that waits", async () => {
-    setupBridge({
-      listNotices: vi.fn(async () => ({
-        account: null,
-        notices: [
-          {
-            store: "local",
-            noticeId: "app-waits:1",
-            kind: "app-waits",
-            workspaceId: WORKSPACE.workspaceId,
-            title: "board waits for you",
-            body: "It asks to use Stock.",
-            target: { path: "apps/board" },
-            readAtMs: null,
-          },
-        ],
-      })),
-    });
+    setupBridge();
     const showAppAccess = vi.fn();
-    renderHost(vi.fn(), { showAppAccess });
-    const toast = await screen.findByTestId("workspace-shell-notice");
-    fireEvent.click(within(toast).getByRole("button", { name: "App access" }));
+    const wait = {
+      store: "local",
+      noticeId: "app-waits:1",
+      kind: "app-waits",
+      workspaceId: WORKSPACE.workspaceId,
+      title: "board waits for you",
+      body: "It asks to use Stock.",
+      target: { path: "apps/board" },
+      readAtMs: null,
+    } as NoticeRow;
+    renderHost(vi.fn(), {
+      showAppAccess,
+      sentNotices: { notices: [wait], settled: true } as unknown as SentNotices,
+    });
+    fireEvent.click(await screen.findByTestId("notice-center-toggle"));
+    const center = await screen.findByTestId("notice-center");
+    fireEvent.click(await within(center).findByRole("button", { name: "App access" }));
     expect(showAppAccess).toHaveBeenCalledExactlyOnceWith("apps/board", "main");
   });
 

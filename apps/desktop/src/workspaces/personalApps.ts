@@ -29,7 +29,7 @@ import {
 import type { ClosedAppBuild, ClosedAppBuildRequest } from "./closedAppCompiler";
 import type { LocalAppLaunchBackend, LocalAppLaunchHost } from "./localAppLaunch";
 import { datasetTypes, DATASET_TYPES_FOLDER } from "./datasetTypes";
-import type { AppApprover } from "./appApproval";
+import type { AppApprover, AppWaits } from "./appApproval";
 import {
   createLocalAppStore,
   type LocalAppKind,
@@ -101,7 +101,11 @@ async function walk(folder: string, under: string | undefined) {
   const visit = async (relative: string) => {
     const entries = await readdir(join(folder, ...relative.split("/").filter(Boolean)), {
       withFileTypes: true,
-    }).catch(() => []);
+    }).catch((error: NodeJS.ErrnoException) => {
+      // An app's folder that can't be read is not an app without files.
+      if (relative === under && error.code !== "ENOENT") throw error;
+      return [];
+    });
     for (const entry of entries) {
       if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
       const path = relative ? `${relative}/${entry.name}` : entry.name;
@@ -613,7 +617,7 @@ export function createPersonalAppPublication<
     operation: Operation,
     input: { submitId: string; files: OfferedFile[] },
   ): ReturnType<typeof sendShareProposal>;
-  waits?(workspaceId: string, appRoot: string, words: string | null): Promise<void>;
+  waits?(workspaceId: string, appRoot: string, asks: AppWaits | null): Promise<void>;
   verify?(): Pick<VerifyLocalAppFrontendDeps, "compileDataset" | "datasetRuntime" | "runBrowser">;
 }) {
   const folderOf = (workspace: Workspace) =>
