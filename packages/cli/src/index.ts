@@ -962,7 +962,11 @@ export async function executeCli(options: CliExecutionOptions): Promise<CliExecu
 
 async function runCliProcess(argv = process.argv.slice(2)): Promise<void> {
   const cancellation = new AbortController();
-  const stop = () => cancellation.abort();
+  const stop = () => {
+    cancellation.abort();
+    // A watch that still reads its request from stdin ends too.
+    process.stdin.destroy();
+  };
   const watching = isWatchCommand(argv);
   if (watching) {
     process.once("SIGINT", stop);

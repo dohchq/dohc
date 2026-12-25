@@ -57,7 +57,7 @@ describe("CLI waits", () => {
     const last = Promise.withResolvers<typeof empty>();
     const looking = Promise.withResolvers<void>();
     let calls = 0;
-    const wait = { subscribe: f.subscribe, empty, ready, lookAgain: true, timeoutMs: 1 };
+    const wait = { subscribe: f.subscribe, empty, ready, lastLookMs: 25_000, timeoutMs: 1 };
     const pending = f.waiters.wait({
       ...wait,
       query: async () => {
@@ -70,6 +70,10 @@ describe("CLI waits", () => {
     await expect(f.waiters.wait({ ...wait, query: async () => empty })).rejects.toThrow("Too many");
     last.resolve({ messages: ["quiet"], cursor: "next" });
     expect((await pending).messages).toEqual(["quiet"]);
+
+    calls = 0;
+    const never = async () => (++calls === 1 ? empty : new Promise<typeof empty>(() => {}));
+    expect(await f.waiters.wait({ ...wait, lastLookMs: 1, query: never })).toEqual(empty);
     expect(f.waiters.size).toBe(0);
   });
 

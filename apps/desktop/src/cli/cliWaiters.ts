@@ -20,8 +20,8 @@ export class CliWaiters {
     ready(result: Result): boolean;
     empty: Result;
     timeoutMs: number;
-    /** Ends with one more look when time runs out, for changes that nothing signals. */
-    lookAgain?: boolean;
+    /** How long one more look may take when time runs out, for changes that nothing signals. */
+    lastLookMs?: number;
     signal?: AbortSignal;
     refresh?(): void;
   }): Promise<Result> {
@@ -51,11 +51,12 @@ export class CliWaiters {
         else resolve(result!);
       };
       const cancel = () => finish(undefined, new Error(`${this.subject} wait cancelled.`));
-      const timer = ending
+      let timer = ending
         ? undefined
         : setTimeout(() => {
-            if (!input.lookAgain) return finish(empty);
+            if (input.lastLookMs === undefined) return finish(empty);
             ending = true;
+            timer = setTimeout(() => finish(empty), input.lastLookMs);
             void query();
           }, input.timeoutMs);
       const query = async () => {

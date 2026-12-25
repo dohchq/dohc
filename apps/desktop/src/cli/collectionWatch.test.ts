@@ -6,8 +6,13 @@ import { watchCollection } from "./collectionWatch";
 
 const sha256 = "a".repeat(64);
 
-/** A Collection whose History lists `revisions` and ends each page after `pageEnds` entries. */
-function collection(revisions: number[], headRevision: number, pageEnds = 100) {
+/** A Collection whose History lists `revisions` and ends each page before their sizes pass `room`. */
+function collection(
+  revisions: number[],
+  headRevision: number,
+  room = 100,
+  size: (revision: number) => number = () => 1,
+) {
   const state = { revisions, headRevision, datasetId: "stock", looks: 0 };
   const watch = (args: { afterRevision?: number; timeoutMs?: number }) =>
     watchCollection(
@@ -19,7 +24,9 @@ function collection(revisions: number[], headRevision: number, pageEnds = 100) {
         state.looks += 1;
         const { beforeRevision = Infinity, limit = 50 } = request;
         const older = state.revisions.filter((revision) => revision < beforeRevision).toReversed();
-        const page = older.slice(0, Math.min(limit, pageEnds));
+        let used = 0;
+        const fits = older.findIndex((revision) => (used += size(revision)) > room);
+        const page = older.slice(0, Math.min(limit, fits < 0 ? limit : fits));
         return {
           kind: "history",
           datasetId: state.datasetId,
@@ -93,6 +100,12 @@ it("answers fewer changes when they are large, so one look stays short", async (
   expect(revisionsOf(batch)).toEqual([1, 2, 3, 4, 5]);
   expect(batch.afterRevision).toBe(5);
   expect(state.looks).toBe(4);
+
+  // Small changes after large ones say little about what fits.
+  const mixed = collection(revisions, 50, 64, (revision) => (revision <= 10 ? 12 : 1));
+  const first = await mixed.watch({ afterRevision: 0, timeoutMs: 0 });
+  expect(revisionsOf(first)).toEqual([1]);
+  expect(mixed.state.looks).toBe(5);
 });
 
 it("refuses to wait for a revision the Collection has not reached", async () => {

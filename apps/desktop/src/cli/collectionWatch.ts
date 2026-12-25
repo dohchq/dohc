@@ -11,6 +11,9 @@ import { CliCommandError } from "./socketAdmission";
 
 // The revisions one answer covers. The next request gets the rest at once.
 const BATCH = 50;
+// A wait ends well within the 90 s the CLI gives a request, also when each read of a server's History
+// takes its longest, 15 s. The next request looks at once, so it has more time to answer.
+const LAST_LOOK_MS = 30_000;
 
 /**
  * Wait until a Collection has changes after `afterRevision`, or after now. Each look reads History
@@ -44,10 +47,10 @@ export async function watchCollection(
       stopped.throwIfAborted();
       const page = await history({ beforeRevision: to + 1, limit: to - from });
       const entries = page.entries.filter(({ revision }) => revision > from);
-      // A page of large changes ends early, without the oldest. Answer fewer, so none is skipped
-      // and one look stays short.
+      // A page of large changes ends early, without the oldest. Answer fewer, so none is skipped,
+      // and a lot fewer, so one look takes at most three pages.
       if (page.nextBeforeRevision !== null && page.nextBeforeRevision > from + 1) {
-        to = from + Math.max(1, Math.min(entries.length, Math.floor((to - from) / 2)));
+        to = from + Math.max(1, Math.min(entries.length, Math.floor((to - from) / 8)));
         continue;
       }
       if (entries.length > 0)
@@ -82,7 +85,7 @@ export async function watchCollection(
     timeoutMs: timeoutMs ?? DATASET_WATCH_MAX_TIMEOUT_MS,
     // Rules approved with an app, and a save on the workspace's server that has yet to reach this
     // computer, send no signal.
-    lookAgain: true,
+    lastLookMs: LAST_LOOK_MS,
     signal,
   });
 }
