@@ -55,7 +55,7 @@ import { createMarkdown } from "./CanvasFooter";
 import { normalizeBrowserUrl } from "./browserUrl";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { calendarDate } from "../collections/calendarDateChoice";
-import { useWorkspaceSession } from "../workspace/workspaceSession";
+import { useWorkspaceSession, type WorkspaceSession } from "../workspace/workspaceSession";
 import { importCanvasFiles } from "./canvasImport";
 import {
   containingFolder,
@@ -530,6 +530,30 @@ export function CanvasAdd({
     manual: true,
     load: (signal) => findContent(ctx.workspaceId, phrase, signal),
   });
+  const [lastContent, keepContent] = useState<{
+    session: WorkspaceSession;
+    found: NonNullable<typeof content.value>;
+    failed: boolean;
+  }>();
+  if (content.value && content.value !== lastContent?.found) {
+    keepContent({ session, found: content.value, failed: false });
+  } else if (lastContent && (!phrase || lastContent.session !== session)) {
+    keepContent(undefined);
+  } else if (lastContent && content.error && !lastContent.failed) {
+    // A retry clears the error but not the matches from before it.
+    keepContent({ ...lastContent, failed: true });
+  }
+  const searchingText = !!phrase && phrase.length <= 1000 && !content.value && !content.error;
+  // Until the new words are searched, the last matches that also hold them stay.
+  const matched = useMemo(() => {
+    if (!searchingText || !lastContent || lastContent.failed) return content.value;
+    const text = phrase.toLowerCase();
+    const { files, lines } = lastContent.found;
+    return {
+      files: new Map([...files].filter(([, line]) => line.toLowerCase().includes(text))),
+      lines,
+    };
+  }, [content.value, lastContent, phrase, searchingText]);
   // Table records live outside the search index, so each table answers for its own.
   const canFindRecords =
     !!phrase && phrase.length <= MOST_RECORD_SEARCH && !tables.error && !!tables.value?.length;
@@ -587,7 +611,7 @@ export function CanvasAdd({
     records.retry,
   ]);
   const searching =
-    (!!phrase && phrase.length <= 1000 && !content.value && !content.error) ||
+    searchingText ||
     (canRecall && !recall.value && !recall.error) ||
     (canFindRecords && !records.value && !records.error);
   useLayoutEffect(() => {
@@ -795,13 +819,13 @@ export function CanvasAdd({
         const namedNote =
           literalNote || (noteName && foldCase(title) === foldCase(noteName + ".md"));
         if (!inScope(path)) continue;
-        const excerpt = content.value?.files.get(path);
+        const excerpt = matched?.files.get(path);
         const byName = !needle || namedNote || folded.includes(needle);
         if (!byName && !excerpt) continue;
         const group = implementation.has(path) && !(needle && foldCase(title).includes(needle));
         const bucket = literalNote ? literalNotes : group ? grouped : byName ? items : excerpts;
         const untitled = excerpt && /^Untitled(?: \d+)?\.md$/i.test(title);
-        const line = byName ? undefined : content.value?.lines.get(path);
+        const line = byName ? undefined : matched?.lines.get(path);
         bucket.push({
           title: untitled ? excerpt : title,
           excerpt: untitled ? title : excerpt,
@@ -829,7 +853,7 @@ export function CanvasAdd({
     }
     return { list, sourceCount: grouped.length };
   }, [
-    content.value,
+    matched,
     recall.value,
     canRecall,
     foundRecords,
@@ -1155,7 +1179,10 @@ export function CanvasAdd({
                 }}
                 onKeyDown={(event) => {
                   if (event.nativeEvent.isComposing) return;
-                  const first = results.current?.querySelector<HTMLButtonElement>(".cv-add-entry");
+                  // Better matches may still be on the way, so Enter skips the kept ones.
+                  const first = results.current?.querySelector<HTMLButtonElement>(
+                    event.key === "Enter" ? ".cv-add-entry:not([data-kept])" : ".cv-add-entry",
+                  );
                   if (event.key === "ArrowDown") {
                     event.preventDefault();
                     first?.focus();
@@ -1309,6 +1336,7 @@ export function CanvasAdd({
                     <button
                       className="cv-add-entry"
                       disabled={spotlight && locating}
+                      data-kept={(searchingText && !!item.line) || undefined}
                       title={source.path}
                       aria-label={[
                         `${action} ${title}`,
