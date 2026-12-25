@@ -1746,6 +1746,11 @@ fn apply_moment_append(
             },
         )?;
     }
+    if payload.answers_moment_id.is_some() {
+        // One question shows the answer now. Another can still offer the other
+        // version that it is about.
+        close_questions_about_an_earlier_save(tx, envelope, payload)?;
+    }
     large_files::show_file_here_in_tx(
         tx,
         &envelope.workspace_id,
@@ -3864,6 +3869,7 @@ fn close_questions_about_an_earlier_save(
                 return Ok(false);
             };
             Ok(payload.before_latest_moment_id.as_deref() == Some(offered)
+                || payload.answers_moment_id.as_deref() == Some(offered)
                 || crate::conflict_resolve_v1::made_by_the_resolver(tx, envelope, offered)?)
         },
     )

@@ -299,6 +299,86 @@ fn an_answer_that_deletes_the_film_settles_it_everywhere() {
     an_answer_settles_it(None);
 }
 
+/// Another film has the name here, so this computer has a question about each.
+#[test]
+fn an_answer_that_deletes_two_films_settles_both_their_questions() {
+    for deletes_later in [false, true] {
+        let (_scratch, _path, mut engine) = home();
+        let other = file("other", "film.mov", 0);
+        receive(&mut engine, &change("other", "other", None, Some(&other)));
+        let [first, second] = [("first", 1), ("second", 2)].map(|(id, film)| {
+            let made = file(id, "film.mov", film);
+            receive(&mut engine, &film_change(None, &made));
+            made
+        });
+        assert_eq!(questions(&engine), 2);
+        if deletes_later {
+            let kept = file("answer", "film.mov", 1);
+            receive(
+                &mut engine,
+                &answer(film_change(Some(&first), &kept), second.moment),
+            );
+            assert_eq!(questions(&engine), 1);
+            receive(&mut engine, &change("film", "deleted", Some(&kept), None));
+        } else {
+            let op = change("film", "answer", Some(&first), None);
+            receive(&mut engine, &answer(op, second.moment));
+        }
+        assert_eq!(questions(&engine), 0);
+        assert_eq!(main_files(&engine), "film.mov 0 other");
+    }
+}
+
+/// A third computer has its own version, so it has a question about each of the
+/// two that someone chose between.
+#[test]
+fn an_answer_to_a_question_elsewhere_leaves_one_question_here() {
+    let start = file("start", "film.mov", 0);
+    let mine = file("mine", "film.mov", 1);
+    let third = file("third", "film.mov", 3);
+    let moved = file("moved", "cut.mov", 3);
+    // The other computers may keep what this one has, or something else.
+    for (kept, left) in [(&mine, 0), (&third, 1), (&moved, 1)] {
+        for swapped in [false, true] {
+            let (_scratch, _path, mut engine) = home();
+            receive(&mut engine, &film_change(None, &start));
+            receive(&mut engine, &film_change(Some(&start), &mine));
+            let [first, second] = [("first", 2), ("second", 0)].map(|(id, film)| {
+                let made = file(id, "cut.mov", film);
+                receive(&mut engine, &film_change(Some(&start), &made));
+                made
+            });
+            assert_eq!(questions(&engine), 2);
+            let (from, other) = if swapped {
+                (&second, &first)
+            } else {
+                (&first, &second)
+            };
+            let chosen = file("answer", kept.path, kept.film);
+            receive(
+                &mut engine,
+                &answer(film_change(Some(from), &chosen), other.moment),
+            );
+            assert_eq!(questions(&engine), left);
+            assert_eq!(main_files(&engine), "film.mov 1 mine");
+            if left == 1 {
+                let offered = "SELECT incoming_latest_moment_id FROM conflicts WHERE status='open'";
+                assert_eq!(text(&engine, offered), "answer");
+                // Then it is deleted there, and the question shows that.
+                receive(&mut engine, &change("film", "deleted", Some(&chosen), None));
+                assert_eq!(questions(&engine), 1);
+                assert_eq!(
+                    text(
+                        &engine,
+                        "SELECT CAST(incoming_exists AS TEXT) FROM conflicts WHERE status='open'"
+                    ),
+                    "0"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn an_answer_about_a_deleted_film_settles_it_everywhere() {
     let start = file("start", "film.mov", 0);

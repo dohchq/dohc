@@ -295,6 +295,25 @@ it("takes an edit of text by the rules for text, also where another version has 
   }
 });
 
+it("keeps the new name of text when an edit under the old one arrives late", () => {
+  for (const versionId of ["main", "draft"]) {
+    for (const replaces of [true, false]) {
+      const home = largeFileHome(() => replaces);
+      try {
+        const text = { payloadAfterContentKind: "text", versionId };
+        const start = home.change("m0", null, { path: "old.md", sha: sha("a") }, text);
+        const moved = home.change("m1", start, { path: "new.md", sha: sha("a") }, text);
+        home.change("m2", start, { path: "old.md", sha: sha("b") }, text);
+        expect(home.files(versionId)).toEqual(["new.md=a"]);
+        home.change("m3", moved, { path: "new.md", sha: sha("c") }, text);
+        expect(home.files(versionId)).toEqual(["new.md=c"]);
+      } finally {
+        home.db.close();
+      }
+    }
+  }
+});
+
 it("never lists a large file under two names, whichever computer renamed it first", () => {
   for (const kept of ["cut", "end", "deleted"] as const) {
     const home = largeFileHome();
