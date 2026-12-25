@@ -166,7 +166,7 @@ impl ActorHandle {
             // Open-time replay runs before the files layer starts. The
             // switch path calls the same tolerant per-job executor with a
             // selected durable job set and watcher suppression enabled.
-            let replayed = replay_pending_materializations(
+            replay_pending_materializations(
                 store,
                 &root_dir,
                 MaterializationReplayScope {
@@ -183,13 +183,7 @@ impl ActorHandle {
                 None,
                 false,
             )
-            .map(|summary| summary.completed);
-            if let Err(error) =
-                super::capture::finish_pulled_removals(store, &root_dir, &workspace_id, now_ms)
-            {
-                eprintln!("engine: the files a sync removed could not be deleted: {error}");
-            }
-            replayed
+            .map(|summary| summary.completed)
         })
         .await
     }

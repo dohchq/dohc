@@ -206,17 +206,17 @@ pub fn load_key_file(engine_dir: &std::path::Path) -> Result<Option<SecretDataKe
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = || match file.metadata() {
-            Ok(metadata) => Ok(metadata.permissions().mode() & 0o777),
+        let open_to_others = || match file.metadata() {
+            Ok(metadata) => Ok(metadata.permissions().mode() & 0o077 != 0),
             Err(_) => Err(CryptoError::KeyFileMalformed),
         };
         // Setting the mode it already has still changes the file, and a change
         // to this one makes capture scan the whole workspace. A scan that reads
         // the key would ask for the next.
-        if mode()? != 0o600 {
+        if open_to_others()? {
             let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
         }
-        if mode()? & 0o077 != 0 {
+        if open_to_others()? {
             return Err(CryptoError::KeyFileMalformed);
         }
     }

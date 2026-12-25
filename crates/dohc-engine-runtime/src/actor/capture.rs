@@ -9,16 +9,10 @@ use super::versioned::{
     with_local_file_batch_cache_evict, with_local_file_mutation_cache_evict,
     with_local_file_mutation_cache_reset,
 };
-use super::versions::{
-    ensure_mutation_version_on_store, has_head, load_projection_secret_key,
-    materialize_relay_page_on_store,
-};
+use super::versions::{ensure_mutation_version_on_store, has_head, load_projection_secret_key};
 use crate::error::RuntimeError;
 use crate::search::index::update_file_search_index_for_capture;
-use crate::search::{
-    SearchPolicySnapshot, delete_file_search_index, read_engine_search_policy,
-    resolve_effective_policy, upsert_file_search_index,
-};
+use crate::search::{SearchPolicySnapshot, delete_file_search_index, upsert_file_search_index};
 use dohc_engine_collab::{DocKey, LeaseRegistry};
 use dohc_engine_crypto::SecretDataKey;
 use dohc_engine_domain::{
@@ -2668,126 +2662,47 @@ fn ensure_no_pending_pulled_removal(
         return Ok(());
     }
     let sha256 = dohc_engine_storage::hex_sha256(disk);
-    if pulled_copy(conn, workspace, &removed, &sha256)? {
-        return Err(waits_for_pull());
+    for (version, path) in removed {
+        if dohc_engine_storage::pulled_removals::history_holds_in(
+            conn, workspace, &version, &path, &sha256,
+        )? {
+            return Err(waits_for_pull());
+        }
     }
     Ok(())
 }
 
-fn pulled_copy(
-    conn: &Connection,
-    workspace: &str,
-    removed: &[(String, String)],
-    sha256: &str,
-) -> Result<bool, StorageError> {
-    for (version, path) in removed {
-        if dohc_engine_storage::pulled_removals::history_holds_in(
-            conn, workspace, version, path, sha256,
-        )? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-/// [`pulled_copy`] for a protected file, which only `key` can compare.
-fn pulled_secret_copy(
+/// [`ensure_no_pending_pulled_removal`] for a protected file, which only `key`
+/// can compare.
+fn ensure_no_pending_pulled_secret_removal(
     store: &mut EngineStore,
     key: &SecretDataKey,
-    workspace: &str,
-    removed: &[(String, String)],
-    byte_length: usize,
-    sha256: &str,
-) -> Result<bool, DomainError> {
+    input: &CaptureSecret,
+) -> Result<(), RuntimeError> {
+    let removed = store.read_with(|conn| {
+        pulled_removals_at(conn, &input.workspace_id, &input.version_id, &input.path)
+    })?;
+    if removed.is_empty() {
+        return Ok(());
+    }
+    let text = input.text.as_bytes();
+    let sha256 = dohc_engine_storage::hex_sha256(text);
     let secrets = SecretFileStore::new(store, key);
     for (version, path) in removed {
         // A plain file's name can share its key with a protected one's.
-        if classify_engine_file_path(path) == PathClassification::Secret
+        if classify_engine_file_path(&path) == PathClassification::Secret
             && secrets.secret_sha256_recorded(
-                workspace,
-                Some(version),
-                path,
-                byte_length,
-                sha256,
-            )?
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-/// Take off disk the copies a pull left there when dohc stopped before the step
-/// that does. The next pull would, but it can need a server, and until then no
-/// version change could read the folder. A file with other content is an edit,
-/// and stays for capture.
-pub(super) fn finish_pulled_removals(
-    store: &mut EngineStore,
-    root_dir: &std::path::Path,
-    workspace: &str,
-    now_ms: i64,
-) -> Result<(), RuntimeError> {
-    if !store.read_with(|conn| dohc_engine_storage::pulled_removals::any_in(conn, workspace))? {
-        return Ok(());
-    }
-    let version = VersionedTextStore::new(store)
-        .get_active_version(workspace)?
-        .version_id;
-    let left = store.read_with(|conn| {
-        dohc_engine_storage::pulled_removals::left_in(conn, workspace, &version)
-    })?;
-    let policy = read_engine_search_policy(root_dir);
-    let mut changes = Vec::new();
-    for path in left {
-        let secret = classify_engine_file_path(&path) == PathClassification::Secret;
-        let tracked = secret
-            || resolve_effective_policy(
+                &input.workspace_id,
+                Some(&version),
                 &path,
-                policy.files_policy.as_deref(),
-                policy.visibility_policy.as_deref(),
-            )
-            .tracked;
-        if !tracked {
-            continue;
-        }
-        let Ok(Some(sha256)) =
-            dohc_engine_files::materialize::write_precondition_sha256(root_dir, &path)
-        else {
-            continue;
-        };
-        let removed =
-            store.read_with(|conn| pulled_removals_at(conn, workspace, &version, &path))?;
-        let copy = if secret {
-            let byte_length = std::fs::metadata(root_dir.join(&path)).map_or(0, |file| file.len());
-            pulled_secret_copy(
-                store,
-                &load_projection_secret_key(store)?,
-                workspace,
-                &removed,
-                usize::try_from(byte_length).unwrap_or(usize::MAX),
+                text.len(),
                 &sha256,
             )?
-        } else {
-            store.read_with(|conn| pulled_copy(conn, workspace, &removed, &sha256))?
-        };
-        if copy {
-            changes.push(dohc_engine_sync::MomentMaterializationChange {
-                version_id: version.clone(),
-                path,
-                operation: "delete",
-                content_kind: if secret { "secret" } else { "text" },
-            });
+        {
+            return Err(waits_for_pull());
         }
     }
-    materialize_relay_page_on_store(
-        store,
-        workspace,
-        root_dir,
-        changes,
-        &(),
-        now_ms,
-        &CancellationToken::new(),
-    )
+    Ok(())
 }
 
 fn ensure_capture_target_not_leased(
@@ -2865,29 +2780,15 @@ fn capture_secret_on_store(
     }
     // The actor's writer runs the switch and the pull too, so neither can
     // change the path between this read and the capture's write.
-    let removed = store.read_with(|conn| {
+    store.read_with(|conn| {
         ensure_no_pending_switch_placement(
             conn,
             &input.workspace_id,
             &input.path,
             input.text.as_bytes(),
-        )?;
-        pulled_removals_at(conn, &input.workspace_id, &input.version_id, &input.path)
-            .map_err(RuntimeError::from)
+        )
     })?;
-    let text = input.text.as_bytes();
-    if !removed.is_empty()
-        && pulled_secret_copy(
-            store,
-            key,
-            &input.workspace_id,
-            &removed,
-            text.len(),
-            &dohc_engine_storage::hex_sha256(text),
-        )?
-    {
-        return Err(waits_for_pull());
-    }
+    ensure_no_pending_pulled_secret_removal(store, key, input)?;
     SecretFileStore::new(store, key)
         .capture_secret_with(input, faults, |tx, result| {
             journal_secret_put_outbound_in_tx(tx, result)

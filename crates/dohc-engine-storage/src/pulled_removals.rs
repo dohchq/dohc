@@ -55,21 +55,6 @@ pub fn clear_in(
     Ok(())
 }
 
-/// Every path a pull took out of `version_id` and may have left on disk.
-pub fn left_in(
-    conn: &Connection,
-    workspace_id: &str,
-    version_id: &str,
-) -> Result<Vec<String>, StorageError> {
-    conn.prepare_cached("SELECT path FROM pulled_removals WHERE workspace_id=?1 AND version_id=?2")
-        .and_then(|mut statement| {
-            statement
-                .query_map([workspace_id, version_id], |row| row.get(0))?
-                .collect()
-        })
-        .map_err(StorageError::corrupt_public)
-}
-
 /// The paths a pull took out of `version_id`, and may not have taken off disk
 /// yet, that a disk can name `path`. None when the version has a file there.
 /// Each comes with every version whose History can hold the copy on disk:

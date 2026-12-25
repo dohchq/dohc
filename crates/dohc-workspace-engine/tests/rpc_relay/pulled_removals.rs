@@ -82,7 +82,7 @@ async fn a_scan_before_the_files_go_keeps_them_removed() {
 }
 
 /// dohc can stop before the files go, and open again with no server to go on
-/// with.
+/// with. The next sync finishes the page.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn stopping_before_the_files_go_keeps_them_removed() {
     let relay = FakeRelay::start(RelayState::default());
@@ -91,12 +91,13 @@ async fn stopping_before_the_files_go_keeps_them_removed() {
     // An edit, to text only the draft had.
     write_file(there.root(), "docs/a.md", IN_DRAFT.as_bytes());
     there.reopen().await;
-    assert_eq!(files(&there), ["docs/a.md", "docs/sub/c.md"]);
-    // It reads the whole folder first, so a file that still waited would stop it.
-    there.create_version("Other").await;
-    there.switch("main").await.expect("switch back");
-
+    look(&there).await;
     let kept = ["docs/a.md", "docs/sub/c.md", "docs/z.md"];
+    assert_eq!(history(&there, "main"), kept);
+    let mut on_disk = REMOVED.to_vec();
+    on_disk.push("docs/sub/c.md");
+    assert_eq!(files(&there), on_disk);
+
     assert_both_have(&relay, &here, &there, &kept).await;
     assert_eq!(text(&here, "docs/a.md"), IN_DRAFT);
     here.close().await;
