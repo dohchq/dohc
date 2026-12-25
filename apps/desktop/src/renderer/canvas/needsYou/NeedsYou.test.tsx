@@ -14,7 +14,13 @@ import { fitToasts } from "../../workbench/toastClearance";
 import { WorkspaceSessionProvider } from "../../workspace/workspaceSession";
 import { IconPicker } from "../../IconPicker";
 import { RECHECK_MS } from "./needsYouStack";
-import { NeedsYou, useNeedsYouStore, type NeedsYouHome, type NeedsYouStores } from "./NeedsYou";
+import {
+  NeedsYou,
+  UNHEARD_MS,
+  useNeedsYouStore,
+  type NeedsYouHome,
+  type NeedsYouStores,
+} from "./NeedsYou";
 
 // Main says whether the window has focus.
 vi.mock("../../windowFocus", async (original) => ({
@@ -155,9 +161,9 @@ function stubHome(asked: Asked[], threads: WaitingAgentQuestions["waiting"] = []
       resolve(id, option);
       await changed({ chatChanged: true });
     },
-    async threadsChange(waiting: WaitingAgentQuestions["waiting"]) {
+    async threadsChange(waiting: WaitingAgentQuestions["waiting"], complete = true) {
       home.waiting = waiting;
-      home.complete = true;
+      home.complete = complete;
       home.revision += 1;
       await act(async () => {
         for (const listener of waits) listener(read());
@@ -1106,5 +1112,27 @@ it("keeps toasts above the list only while they would cover it", async () => {
     expect(room()).toBe("");
   } finally {
     box.mockRestore();
+  }
+});
+
+it("only says T3 Code hasn’t answered when it takes a while", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"], shouldAdvanceTime: true });
+  try {
+    const home = stubHome([], [branch]);
+    show();
+    const list = await openList();
+    await list.findByText("Which branch should I use?");
+    // Each answer has dohc ask T3 Code what still waits, which takes a moment.
+    fireEvent.click(list.getByRole("radio", { name: /Rebase/u }));
+    fireEvent.click(list.getByRole("button", { name: "Answer" }));
+    await home.threadsChange([], false);
+    await list.findByText("Checking T3 Code…");
+    expect(list.queryByText(/hasn’t heard from T3 Code/u)).toBeNull();
+    await act(async () => vi.advanceTimersByTime(UNHEARD_MS + 200));
+    expect(await list.findByText(/hasn’t heard from T3 Code/u)).toBeTruthy();
+    await home.threadsChange([]);
+    expect(await list.findByText("All clear")).toBeTruthy();
+  } finally {
+    vi.useRealTimers();
   }
 });

@@ -45,6 +45,9 @@ export type NeedsYouHome = {
   openPath: (path: string) => void;
 };
 
+/** How long T3 Code may take to say what waits before the list mentions it. Each answer has dohc ask again. */
+export const UNHEARD_MS = 5_000;
+
 /** Each home's list. It outlives the desk, which starts afresh when a home reloads or the person switches homes. */
 export type NeedsYouStores = Map<string, NeedsYouStore & { report: { current: Report } }>;
 const windowStores: NeedsYouStores = new Map();
@@ -165,6 +168,17 @@ function useSources(workspaceId: string, { stack, drafts }: NeedsYouStore) {
     const timer = setTimeout(() => void readThreads(), Math.max(0, recheckAt - Date.now()) + 100);
     return () => clearTimeout(timer);
   }, [recheckAt, readThreads]);
+  // T3 Code is asked again after each answer, which is only worth a word when it takes long.
+  const hearing = threadRead?.complete === false;
+  const [unheard, setUnheard] = useState(false);
+  useEffect(() => {
+    if (!hearing) return;
+    const timer = setTimeout(() => setUnheard(true), UNHEARD_MS);
+    return () => {
+      clearTimeout(timer);
+      setUnheard(false);
+    };
+  }, [hearing]);
   // A new read forgets the last failure. It stays on show until that read has an answer.
   const failed = useRef({ chats: false, threads: false });
   if (!chats.pending) failed.current.chats = chats.error !== null;
@@ -174,7 +188,8 @@ function useSources(workspaceId: string, { stack, drafts }: NeedsYouStore) {
     checking: chatRead === undefined || threadRead === undefined,
     // There may be more than the lists name.
     cut: chatRead?.truncated === true,
-    unheard: threadRead?.complete === false,
+    hearing,
+    unheard: hearing && unheard,
     retry: () => {
       void chats.retryIfFailed();
       void threads.retryIfFailed();
@@ -439,7 +454,7 @@ function Rest({
         dohc hasn’t heard from T3 Code yet, so more questions may be waiting there.
       </p>,
     );
-  if (lines.length === 0 && unsure)
+  if (lines.length === 0 && (unsure || sources.hearing))
     lines.push(
       <p key="unsure" className="cv-needs-clear">
         Checking T3 Code…
