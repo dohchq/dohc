@@ -1,6 +1,7 @@
 import type { LiveObjectBinding } from "@dohc/live-session-contract/live-object-binding";
 import { jsonResponse, readBoundedJson, type TokenBucketLimiter } from "@dohc/service-http";
 import { LINK_REFUSALS } from "@dohc/security-contract/link-refusal";
+import { openLivePage } from "./accountFileWrites";
 import { badRequest, errorResponse, notFound, relayError } from "./errors";
 import type { LinkAuthorityResolver, PersonalAuthority } from "./linkAuthority";
 import {
@@ -49,6 +50,7 @@ const REFUSAL_MESSAGES: Record<string, string> = {
     "Live editing would change this file's Markdown. The owner can edit the file and retry.",
   "live-edit-unadmitted": LINK_REFUSALS.link_live_stopped.error,
   "document-unavailable": "The document is no longer at this path.",
+  "session-host-diverged": "The server's live editing copy needs its operator.",
   "workspace-changed": "The workspace changed. The owner must open the document again.",
   "live-history-over-budget":
     "This document's edit history is too long for this server to check, so live editing can't start for it.",
@@ -243,21 +245,23 @@ export function createPersonalLiveDocumentRoute(input: {
       return answerResponse({ status: "refused", reason: "live_hosting_unsupported" });
     // The body is in, so the fence is read again, and the transaction authorizes at that epoch.
     const current = await linkAuthority.freshPersonal(authority);
-    let row: ServiceHostEnrollment;
+    let row: ServiceHostEnrollment | null;
     try {
-      row = storage.ensureOwnedLiveDocument({
+      row = openLivePage(storage, {
         intent: "personal-open",
         personal: credential(current),
         workspaceId,
         path,
         nowMs: nowMs(),
         guard: () => request.signal.throwIfAborted(),
+        diverged: readiness.diverged,
       });
     } catch (error) {
       if (error instanceof LiveHostingRefusal)
         return answerResponse({ status: "refused", reason: error.reason });
       throw error;
     }
+    if (!row) return answerResponse({ status: "preparing" });
     const now = evaluate(row.workspaceId, row.objectId);
     if (now !== null) return answerResponse(now);
     // Past either limit, or without the registry to end it, the open has still committed, and answers at once.

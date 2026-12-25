@@ -1128,6 +1128,24 @@ export function listCurrentFileLogRowsByBlob(
     .map((row) => ({ path: String(row.file_path), row: rowToLogRow(row) }));
 }
 
+/** Whether any file stored here is this object's. */
+export function hasCurrentFile(
+  storage: StorageContext,
+  input: { workspaceId: string; versionId: string; objectId: string },
+): boolean {
+  return (
+    storage.db
+      .prepare(
+        `SELECT 1 FROM sync_relay_object_moments moment INDEXED BY idx_sync_relay_object_moments_latest
+         JOIN sync_relay_current_files current
+           ON current.workspace_id = moment.workspace_id AND current.version_id = moment.version_id
+          AND current.path = moment.path AND current.state_relay_seq = moment.relay_seq
+         WHERE moment.workspace_id = ? AND moment.version_id = ? AND moment.object_id = ? LIMIT 1`,
+      )
+      .get(input.workspaceId, input.versionId, input.objectId) !== undefined
+  );
+}
+
 /** Whether the log row at `relaySeq` produced the current file at `path`. */
 export function isCurrentFileState(
   storage: StorageContext,

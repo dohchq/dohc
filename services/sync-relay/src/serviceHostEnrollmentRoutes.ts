@@ -45,7 +45,11 @@ import {
 import { ServiceActivationDamaged } from "./storage/serviceActivation";
 import { LiveRoomUnsavedError, type LiveRooms } from "./liveRoom";
 import { liveEditors } from "./liveEditors";
-import { retireIdleLiveNote, type AccountFileWriteLiveHost } from "./accountFileWrites";
+import {
+  openLivePage,
+  retireIdleLiveNote,
+  type AccountFileWriteLiveHost,
+} from "./accountFileWrites";
 
 /**
  * Stops a live-hosted note through the real Stop sequence: saves live-room edits first, waits for
@@ -1061,7 +1065,7 @@ export function createServiceHostEnrollmentRoutes(options: {
       const note = () => {
         const objectId = storage.objectIdAtPathInVersion({ workspaceId, versionId: "main", path });
         return (
-          retained ??
+          storage.readServiceHostEnrollment(workspaceId, path) ??
           (objectId === undefined
             ? null
             : storage.readServiceHostEnrollmentByObjectId(workspaceId, objectId))
@@ -1082,7 +1086,17 @@ export function createServiceHostEnrollmentRoutes(options: {
       if (input.open === true) {
         // A refusal is an answer, not an error: the desktop stops asking until its owner opens the document again or Resumes.
         try {
-          row = storage.ensureOwnedLiveDocument({ ...common, intent: "owner-open" });
+          const opened = openLivePage(storage, {
+            ...common,
+            intent: "owner-open",
+            diverged,
+          });
+          if (!opened) {
+            host.reconcile();
+            // The desktop asks again after this. "preparing" would tell it the page is hosted.
+            throw relayError("server_busy");
+          }
+          row = opened;
         } catch (error) {
           if (!(error instanceof LiveHostingRefusal)) throw error;
           const found = note();

@@ -362,6 +362,7 @@ export async function fixture(
         resolveActor: actor,
         readinessLimits: { maxPendingRequests: 8, maxPendingPerUser: 4, timeoutMs: 5000 },
         hostsMemberDocuments: () => false,
+        diverged: () => false,
         publicOrigin: audience,
         hosts: new Set([relayHost]),
         tickets,

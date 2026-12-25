@@ -764,6 +764,11 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
       });
     return result;
   }
+  releaseDeletedServiceHostEnrollment(
+    input: Parameters<typeof serviceHostEnrollmentStorage.releaseDeletedServiceHostEnrollment>[1],
+  ) {
+    return serviceHostEnrollmentStorage.releaseDeletedServiceHostEnrollment(this, input);
+  }
   clearDrainedDeletedServiceHostEnrollment(
     input: Parameters<
       typeof serviceHostEnrollmentStorage.clearDrainedDeletedServiceHostEnrollment

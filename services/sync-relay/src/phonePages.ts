@@ -5,6 +5,7 @@ import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-document
 import type { NamedLiveBrowserLimits } from "@dohc/ydoc-projection/named-live-browser-transport";
 import { validateUserWritePath } from "@dohc/workspace-core";
 import { hiddenFile } from "./accountFeed";
+import { openLivePage } from "./accountFileWrites";
 import { badRequest, notFound, RelayError } from "./errors";
 import type { createLiveTickets } from "./liveTickets";
 import { serviceHostReadiness, type ServiceHostReadinessHost } from "./serviceHostEnrollmentRoutes";
@@ -70,7 +71,7 @@ export function createPhonePages(options: {
 }): PhonePages {
   const { storage, host } = options;
   const waitMs = options.waitMs ?? PHONE_PAGE_WAIT_MS;
-  const { state } = serviceHostReadiness({
+  const { diverged, state } = serviceHostReadiness({
     storage,
     history: options.history,
     host,
@@ -131,7 +132,7 @@ export function createPhonePages(options: {
             : "live-document-without-lineage",
         );
       }
-      let row: ServiceHostEnrollment;
+      let row: ServiceHostEnrollment | null;
       try {
         const base = {
           workspaceId,
@@ -140,12 +141,13 @@ export function createPhonePages(options: {
           guard: () => signal.throwIfAborted(),
         };
         // The owner's open, never their Resume: a Pause or Stop stays in force.
-        row = storage.ensureOwnedLiveDocument({
+        row = openLivePage(storage, {
           ...base,
           intent: "owner-open",
           ownerUserId: caller.userId,
           allowServerSeed: true,
           ownerAccountLimit: PHONE_OWNER_DOCUMENTS_PER_ACCOUNT,
+          diverged,
           reclaimableStarting: (enrollment) => host.blocked(enrollment) === "seed-fidelity",
         });
       } catch (error) {
@@ -153,6 +155,7 @@ export function createPhonePages(options: {
         throw error;
       }
       host.reconcile();
+      if (!row) return preparing;
       if (row.objectId !== objectId) return refused("document-unavailable");
       const now = state(row);
       if (now.status === "ready")
