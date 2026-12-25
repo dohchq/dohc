@@ -2236,9 +2236,9 @@ const DATASET_HELP: Record<CliDatasetRequest["action"], JsonVerbHelp> = {
     ],
     take: [{ field: "afterRevision", from: "watch", path: "afterRevision" }],
     notes: [
-      "Prints one line of JSON for each batch of changes, oldest first. Each change has its revision, operation, time, author, and the tables it changed. Read the records with call or sql.",
+      "Prints one line of JSON for each batch of changes, oldest first. Each change has its revision, operation and time, and its author and the tables it changed when History knows them. Read the records with call or sql.",
       "Pass afterRevision to start with the changes since that revision, such as headRevision from history.",
-      "On the workspace's server, a change can take up to 25 seconds to show.",
+      "A change to rules, or one on the workspace's server, can take up to 25 seconds to show.",
     ],
   },
   historyRevision: { summary: "Show the saved source of one past revision." },
@@ -3940,7 +3940,7 @@ export function parseCliArguments(
     (commandName === "chat" && (verbName === "watch" || env.DOHC_CHAT_ACTOR === "agent"));
   const body = verb.parse({ ...readVerbInput(`${commandName} ${verbName}`, verb, tokens), env });
   // A watch that keeps running takes its secret from the environment.
-  if (global.agentSecret !== undefined && body.verb === "watch" && !body.once)
+  if (global.agentSecret !== undefined && verbName === "watch" && !tokens.includes("--once"))
     fail("A watch keeps running, so set DOHC_AGENT_SECRET instead of --agent-secret");
   return {
     actor: agent ? "agent" : "human",

@@ -14,7 +14,8 @@ export class CliWaiters {
 
   wait<Result>(input: {
     subscribe(listener: () => void): () => void;
-    query(): Promise<Result>;
+    /** `stopped` aborts once the wait is over, so a long look can end early. */
+    query(stopped: AbortSignal): Promise<Result>;
     /** Whether an answer ends the wait. */
     ready(result: Result): boolean;
     empty: Result;
@@ -33,9 +34,11 @@ export class CliWaiters {
       let dirty = false;
       let empty = input.empty;
       let unsubscribe = () => {};
+      const stopped = new AbortController();
       const finish = (result?: Result, error?: unknown) => {
         if (finished) return;
         finished = true;
+        stopped.abort();
         clearTimeout(timer);
         unsubscribe();
         input.signal?.removeEventListener("abort", cancel);
@@ -53,7 +56,7 @@ export class CliWaiters {
         try {
           while (dirty && !finished) {
             dirty = false;
-            const result = await input.query();
+            const result = await input.query(stopped.signal);
             if (input.ready(result)) finish(result);
             else {
               empty = result;

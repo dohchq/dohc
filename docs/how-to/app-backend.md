@@ -151,7 +151,7 @@ To act when records change, let a script or an agent wait for them instead of re
 dohc dataset watch '{"workspaceId":"WORKSPACE_ID","datasetPath":"fundraiser/dataset.json"}'
 ```
 
-It prints one line of JSON for each batch of changes until you stop it. Each change says who made it, with which operation, and which tables it changed.
+It prints one line of JSON for each batch of changes until you stop it. Each change names its operation, and who made it and which tables it changed when History knows. A Collection on the workspace's server does not say which tables.
 Add `--once` to end at the first changes. Pass the last `afterRevision` it printed to continue from there without missing a change.
 An agent connected through MCP waits with `dohc_dataset` and the action `watch`, up to 25 seconds a call.
 For work that should run whether or not an agent is waiting, use an [automation](../../skills/dohc/references/automations.md).

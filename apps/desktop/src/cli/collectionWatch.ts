@@ -23,26 +23,30 @@ export async function watchCollection(
   signal?: AbortSignal,
 ): Promise<DatasetChanges> {
   const { action: _, afterRevision, timeoutMs, ...collection } = request;
+  let start = afterRevision ?? 0;
   const history = async (page: { beforeRevision?: number; limit: number }) => {
     const result = await answer({ ...collection, ...page, action: "history", tables: true });
     if (result.kind !== "history") throw new Error("Collection history is unavailable.");
+    if (result.headRevision < start)
+      throw new CliCommandError(
+        `This Collection is at revision ${result.headRevision}, before revision ${start}. Watch again without afterRevision.`,
+      );
     return result;
   };
   const { datasetId, headRevision } = await history({ limit: 1 });
-  const start = afterRevision ?? headRevision;
+  // Another Collection can take this one's path during the wait.
+  collection.expectedDatasetId = datasetId;
+  start = afterRevision ?? headRevision;
 
-  const changesSinceStart = async (): Promise<DatasetChanges> => {
+  const changesSinceStart = async (stopped?: AbortSignal): Promise<DatasetChanges> => {
     const head = (await history({ limit: 1 })).headRevision;
-    if (head < start)
-      throw new CliCommandError(
-        `This Collection is at revision ${head}, before revision ${start}. Watch again without afterRevision.`,
-      );
     // A revision can have no entry, as when its rules were checked and stayed the same.
     for (let from = start; from < head;) {
       const to = Math.min(from + BATCH, head);
       const changes: DatasetChanges["changes"] = [];
       let before: number | null = to + 1;
       while (before !== null && before > from + 1) {
+        stopped?.throwIfAborted();
         const page = await history({ beforeRevision: before, limit: before - from - 1 });
         for (const entry of page.entries)
           if (entry.revision > from)
@@ -62,7 +66,7 @@ export async function watchCollection(
     return { kind: "changes", datasetId, changes: [], afterRevision: head };
   };
 
-  return waiters.wait({
+  const waited = await waiters.wait({
     subscribe: (listener) =>
       subscribeCollectionChanges(collection.workspaceId, datasetId, listener),
     query: changesSinceStart,
@@ -71,4 +75,7 @@ export async function watchCollection(
     timeoutMs: timeoutMs ?? DATASET_WATCH_MAX_TIMEOUT_MS,
     signal,
   });
+  // Nothing signals some changes, such as rules approved with an app, or a save on the workspace's
+  // server that has yet to reach this computer.
+  return waited.changes.length > 0 || timeoutMs === 0 ? waited : changesSinceStart(signal);
 }

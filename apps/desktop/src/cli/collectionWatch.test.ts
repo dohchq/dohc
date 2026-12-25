@@ -1,5 +1,5 @@
 import type { DatasetResult } from "@dohc/cli/dataset";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { signalCollectionChange } from "../workspaces/collectionChangeSignals";
 import { CliWaiters } from "./cliWaiters";
 import { watchCollection } from "./collectionWatch";
@@ -8,18 +8,21 @@ const sha256 = "a".repeat(64);
 
 /** A Collection whose History lists `revisions` and ends each page after `pageEnds` entries. */
 function collection(revisions: number[], headRevision: number, pageEnds = 100) {
-  const state = { revisions, headRevision };
+  const state = { revisions, headRevision, datasetId: "stock", looks: 0 };
   const watch = (args: { afterRevision?: number; timeoutMs?: number }) =>
     watchCollection(
       { action: "watch", workspaceId: "ws", datasetPath: "stock/dataset.json", ...args },
       async (request): Promise<DatasetResult> => {
         if (request.action !== "history") throw new Error(request.action);
+        if (request.expectedDatasetId && request.expectedDatasetId !== state.datasetId)
+          throw new Error("Another Collection is there.");
+        state.looks += 1;
         const { beforeRevision = Infinity, limit = 50 } = request;
         const older = state.revisions.filter((revision) => revision < beforeRevision).toReversed();
         const page = older.slice(0, Math.min(limit, pageEnds));
         return {
           kind: "history",
-          datasetId: "stock",
+          datasetId: state.datasetId,
           headRevision: state.headRevision,
           entries: page.map((revision) => ({
             revision,
@@ -84,8 +87,33 @@ it("catches up oldest first without skipping a change", async () => {
 });
 
 it("refuses to wait for a revision the Collection has not reached", async () => {
-  const { watch } = collection([1, 2], 2);
+  const { state, watch } = collection([1, 2], 2);
   await expect(watch({ afterRevision: 9 })).rejects.toThrow(
     "This Collection is at revision 2, before revision 9. Watch again without afterRevision.",
   );
+  expect(state.looks).toBe(1);
+});
+
+it("looks once more when its time runs out, since some changes send no signal", async () => {
+  vi.useFakeTimers();
+  try {
+    const { state, watch } = collection([1], 1);
+    const waiting = watch({});
+    await vi.waitUntil(() => state.looks === 2);
+    state.revisions = [1, 2];
+    state.headRevision = 2;
+    await vi.advanceTimersByTimeAsync(25_000);
+    expect(revisionsOf(await waiting)).toEqual([2]);
+
+    // Another Collection's changes are not this one's.
+    const moved = watch({});
+    const refused = expect(moved).rejects.toThrow("Another Collection is there.");
+    await vi.waitUntil(() => state.looks === 6);
+    state.datasetId = "another";
+    state.headRevision = 3;
+    await vi.advanceTimersByTimeAsync(25_000);
+    await refused;
+  } finally {
+    vi.useRealTimers();
+  }
 });

@@ -2924,7 +2924,7 @@ Returns `{ kind: "history", datasetId, name?, lineage?, olderRecordedAtMs?, arch
 
 Wait for a Collection's records or rules to change. Repeat until interrupted.
 
-Set `afterRevision` to `afterRevision` from `watch`. Prints one line of JSON for each batch of changes, oldest first. Each change has its revision, operation, time, author, and the tables it changed. Read the records with call or sql. Pass afterRevision to start with the changes since that revision, such as headRevision from history. On the workspace's server, a change can take up to 25 seconds to show.
+Set `afterRevision` to `afterRevision` from `watch`. Prints one line of JSON for each batch of changes, oldest first. Each change has its revision, operation and time, and its author and the tables it changed when History knows them. Read the records with call or sql. Pass afterRevision to start with the changes since that revision, such as headRevision from history. A change to rules, or one on the workspace's server, can take up to 25 seconds to show.
 
 - `--once`: Return after the first changes. With timeoutMs, up to 25000, return when the time runs out too.
 

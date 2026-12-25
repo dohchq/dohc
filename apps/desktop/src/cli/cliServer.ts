@@ -5151,7 +5151,8 @@ const serverWaiters = new WeakMap<CliServerOptions, ServerWaiters>();
 function waitersFor(options: CliServerOptions): ServerWaiters {
   let waiters = serverWaiters.get(options);
   if (!waiters) {
-    waiters = { chat: new CliWaiters("Chat"), collections: new CliWaiters("Collection") };
+    // Together below MAX_SOCKET_CONNECTIONS, since each wait holds its connection open.
+    waiters = { chat: new CliWaiters("Chat"), collections: new CliWaiters("Collection", 16) };
     serverWaiters.set(options, waiters);
   }
   return waiters;

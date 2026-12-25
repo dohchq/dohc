@@ -1,7 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import { parseCliArguments } from "./args";
 import { executeCli } from "./index";
-import { CLI_PROTOCOL_VERSION, cliRequestSchema, type CliRequestWithoutToken } from "./protocol";
+import {
+  CLI_JSON_SCHEMA_VERSION,
+  CLI_PROTOCOL_VERSION,
+  cliRequestSchema,
+  type CliRequestWithoutToken,
+} from "./protocol";
 
 const message = {
   threadId: "th_1",
@@ -150,6 +155,10 @@ describe("dataset watch", () => {
   };
 
   it("prints a line for each batch and continues after it, in the same Collection", async () => {
+    const secret = ["--agent-id", "terminal", "--agent-secret", "c".repeat(64)];
+    const refused = await run(secret, []);
+    expect(refused.result.stderr).toContain("set DOHC_AGENT_SECRET instead of --agent-secret");
+
     const { result, printed, asked } = await run([], [batch(3), batch(4, [change]), batch(4)]);
     expect(result.exitCode).toBe(0);
     expect(printed).toHaveLength(1);
@@ -172,6 +181,11 @@ describe("dataset watch", () => {
   it("ends at the first changes with --once, however long they take", async () => {
     const { result, asked } = await run(["--once"], [batch(3), batch(3), batch(4, [change])]);
     expect(asked).toHaveLength(3);
-    expect(JSON.parse(result.stdout)).toMatchObject({ changes: [change], afterRevision: 4 });
+    expect(result.stdout).toMatch(/^\{.*\}\n$/u);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      schemaVersion: CLI_JSON_SCHEMA_VERSION,
+      changes: [change],
+      afterRevision: 4,
+    });
   });
 });

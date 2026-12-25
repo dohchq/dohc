@@ -918,15 +918,13 @@ export async function executeCli(options: CliExecutionOptions): Promise<CliExecu
         const asked = request.args.request;
         if ("kind" in batch && batch.kind === "changes") {
           const { changes, afterRevision, datasetId } = batch;
-          if (!command.once && changes.length > 0)
-            writeStdout(
-              `${JSON.stringify({ schemaVersion: CLI_JSON_SCHEMA_VERSION, ...batch })}\n`,
-            );
+          const line = `${JSON.stringify({ schemaVersion: CLI_JSON_SCHEMA_VERSION, ...batch })}\n`;
           // Once waits for as long as the first change takes, unless the caller set a time.
-          if (!command.once || (changes.length === 0 && asked.timeoutMs === undefined)) {
-            request.args.request = { ...asked, afterRevision, expectedDatasetId: datasetId };
-            continue;
-          }
+          if (command.once && (changes.length > 0 || asked.timeoutMs !== undefined))
+            return { exitCode: 0, stdout: line, stderr: "" };
+          if (changes.length > 0) writeStdout(line);
+          request.args.request = { ...asked, afterRevision, expectedDatasetId: datasetId };
+          continue;
         }
       }
       const warning = result && "warning" in result ? result.warning : null;
@@ -965,7 +963,9 @@ export async function executeCli(options: CliExecutionOptions): Promise<CliExecu
 async function runCliProcess(argv = process.argv.slice(2)): Promise<void> {
   const cancellation = new AbortController();
   const stop = () => cancellation.abort();
-  const watching = (argv[0] === "chat" || argv[0] === "dataset") && argv[1] === "watch";
+  const watching = argv.some(
+    (word, index) => (word === "chat" || word === "dataset") && argv[index + 1] === "watch",
+  );
   if (watching) {
     process.once("SIGINT", stop);
     process.once("SIGTERM", stop);

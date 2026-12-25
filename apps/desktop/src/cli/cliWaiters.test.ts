@@ -55,9 +55,13 @@ describe("CLI waits", () => {
   it("bounds waits and releases the slot on cancellation", async () => {
     const f = fixture(1);
     const controller = new AbortController();
+    let stopped: AbortSignal | undefined;
     const pending = f.waiters.wait({
       subscribe: f.subscribe,
-      query: async () => empty,
+      query: async (signal) => {
+        stopped = signal;
+        return empty;
+      },
       empty,
       timeoutMs: 25_000,
       ready,
@@ -75,6 +79,7 @@ describe("CLI waits", () => {
     const rejected = expect(pending).rejects.toThrow();
     controller.abort();
     await rejected;
+    expect(stopped?.aborted).toBe(true);
     expect(
       await f.waiters.wait({
         subscribe: f.subscribe,
