@@ -311,6 +311,11 @@ export function memberDatasetCapability(
     throw new Error(
       `Personal apps cannot use linkReads or createFields. Remove them from ${description.name}'s entry in app.publish.json.`,
     );
+  // What a member sees of a Collection doesn't say whose code an action runs.
+  if (reference.fieldNames)
+    throw new Error(
+      `Personal apps cannot use fieldNames. Remove it from ${description.name}'s entry in app.publish.json, and use field IDs.`,
+    );
   if (
     reference.revision !== undefined &&
     (reference.revision !== description.revision ||

@@ -38,8 +38,8 @@ import {
 import { generateDatasetSources } from "../workspaces/datasetGenerator";
 import { writeDatasetTypes } from "../workspaces/datasetTypes";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
-import { hasGeneratedDatasetRevision } from "@dohc/security-contract/dataset-authorization";
 import { resolveNamedDatasetCall } from "@dohc/security-contract/dataset-call";
+import { dohcDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import { generateDatasetFormSources } from "../workspaces/datasetFormGenerator";
 import { shareViewIsPresent } from "../workspaces/shareViewMarker";
 import {
@@ -1930,12 +1930,13 @@ export function createDatasetHandler<
           }
           if (input.action === "call") {
             const byName = async (fromServer: boolean) => {
-              const revision = await data.approvedRevision(input.datasetId, {
+              const { revision, ...files } = await data.approvedRules(input.datasetId, {
                 current: fromServer,
               });
               current();
-              const call = resolveNamedDatasetCall(revision.definition, input, {
-                generated: hasGeneratedDatasetRevision(revision),
+              const { definition } = revision;
+              const call = resolveNamedDatasetCall(definition, input, {
+                generated: dohcDatasetOperations({ definition, ...files }).has(input.operation),
               });
               return { revision, call };
             };

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AppBackendJson } from "./appBackend";
 import { parseDatasetDefinition, type DatasetColumnField, type DatasetOperation } from "./dataset";
-import { resolveNamedDatasetCall, type NamedDatasetCall } from "./datasetCall";
+import { nameAppDatasetCall, resolveNamedDatasetCall, type NamedDatasetCall } from "./datasetCall";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const field = (
@@ -103,6 +103,7 @@ describe("a generated operation called by name", () => {
         ],
         sort: { field: "Title", direction: "asc" },
         range: { field: "Due", start: "2026-01-01", end: "2026-02-01" },
+        group: { field: "Status", value: "Done" },
       }),
     );
     expect(read.input).toEqual({
@@ -115,17 +116,28 @@ describe("a generated operation called by name", () => {
       ],
       sort: { fieldId: id(4), direction: "asc" },
       range: { fieldId: id(6), start: "2026-01-01", end: "2026-02-01" },
+      group: { fieldId: id(5), value: "Done" },
     });
     expect(
       read.result({
         rows: [{ id: "a", version: 1, values: { [id(4)]: "Ship", [id(5)]: "Done" } }],
         nextCursor: { id: "a", value: "Ship" },
         range: { fieldId: id(6), start: "2026-01-01", end: "2026-02-01" },
+        group: { fieldId: id(5), value: "Done" },
       }),
     ).toEqual({
       rows: [{ id: "a", version: 1, values: { Title: "Ship", Status: "Done" } }],
       nextCursor: { id: "a", value: "Ship" },
       range: { field: "Due", start: "2026-01-01", end: "2026-02-01" },
+      group: { field: "Status", value: "Done" },
+    });
+    const counts = resolved(call("listTasks", { groupBy: "Status", limit: 8 }));
+    expect(counts.input).toEqual({ groupBy: id(5), limit: 8 });
+    const groups = ["Done", "To do"];
+    expect(counts.result({ groupBy: id(5), groups, nextGroupCursor: null })).toEqual({
+      groupBy: "Status",
+      groups,
+      nextGroupCursor: null,
     });
   });
 
@@ -146,10 +158,26 @@ describe("a generated operation called by name", () => {
       { filters: [{ field: "Owner", value: "me" }] },
       { sort: { field: "Owner", direction: "asc" } },
       { range: { field: "Owner", start: "a", end: "b" } },
+      { group: { field: "Owner", value: "me" } },
+      { groupBy: "Owner" },
     ];
     for (const input of reads)
       expect(refused(call("listTasks", input)).message).toMatch(/^listTasks has no field "Owner"/);
   });
+});
+
+it("tells an app's visitor only which name was wrong, and a form only its own fields", () => {
+  const named = (binding: Parameters<typeof nameAppDatasetCall>[1], owner: boolean) =>
+    nameAppDatasetCall(tasks(), binding, id(20), { values: { Status: "Done" } }, { owner });
+  const form = { createFields: [{ operationId: id(20), fieldIds: [id(4)] }] };
+  const refusal = { code: "invalid_input", message: "Check the fields and try again." };
+  const visit = resolved(named({}, false));
+  expect(visit.input).toEqual({ values: { [id(5)]: "Done" } });
+  expect(visit.refusal(refusal)).toEqual(refusal);
+  expect(refused(named(form, false)).message).toBe('addTask has no field "Status".');
+  expect(refused(named(form, true)).message).toBe(
+    'addTask has no field "Status". addTask takes { values } with Title (text, required).',
+  );
 });
 
 it("gives someone's own operation its input, and its answer, untouched", () => {

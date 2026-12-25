@@ -8,23 +8,25 @@ Place `app.publish.json` inside the app folder. Modern manifests omit `inputs`, 
 
 ```json
 {
-  "version": 6,
+  "version": 7,
   "entryPath": "src/App.tsx",
   "dataset": {
     "kind": "dataset",
     "datasetPath": "tracker/dataset.json",
-    "operations": ["listExpenses", "createExpense"]
+    "operations": ["listExpenses", "createExpense"],
+    "fieldNames": true
   }
 }
 ```
 
 Rules:
 
-- Always include `"version": 6` and `"entryPath"` (relative to the app folder, no leading `/`). `version` is the app level: the oldest dohc the app runs on. 6 is the current level. When you write or change an app's code, set `version` to 6 if it is lower, because the code may use what older levels lack. Never lower it. When dohc says an app "needs a newer version of dohc", check with `dohc_check_for_update` (`dohc update check`). If an update is available, start it with `dohc_download_update` (`dohc update download`), then check again until `status` is `"ready"` before telling the person **Restart to update** is ready; if the check or download fails, is refused, or no update is available yet, report the reason or ask the person to update dohc. Do not edit the app.
+- Always include `"version": 7` and `"entryPath"` (relative to the app folder, no leading `/`). `version` is the app level: the oldest dohc the app runs on. 7 is the current level. When you write or change an app's code, set `version` to 7 if it is lower, because the code may use what older levels lack. Never lower it. When dohc says an app "needs a newer version of dohc", check with `dohc_check_for_update` (`dohc update check`). If an update is available, start it with `dohc_download_update` (`dohc update download`), then check again until `status` is `"ready"` before telling the person **Restart to update** is ready; if the check or download fails, is refused, or no update is available yet, report the reason or ask the person to update dohc. Do not edit the app.
 - `inputs` is optional. When omitted, dohc discovers the app folder's source files automatically. When provided, every path is relative to the app folder and must include `entryPath`.
 - `packageMap` is optional and defaults to `{}`.
 - `dataset.datasetPath` is relative to the workspace root and ends in `dataset.json`.
 - Use either `operations: ["opName", ...]` (recommended) or `operationIds: ["<UUID>", ...]`, never both. Omit `revision` and `revisionSha256` so `prepareLocal`, `prepare`, and `stage` pin the latest approved Collection revision automatically.
+- Set `"fieldNames": true` in new apps. For the operations dohc wrote, the app then sends field names and gets them back: `values: { "Amount": 4.5 }`, and `field: "Amount"` in place of `fieldId` in `filters`, `sort`, `range` and `group`. Operations you wrote get their input unchanged. An approved app keeps the names it was approved with after a rename. Leave the key out of a Personal app, which uses field IDs, and out of an app whose code already uses them.
 - An app can bind up to 16 Collections using `datasets` instead of `dataset`: an object map `"datasets": { "<alias>": { "kind": "dataset", "datasetPath": "...", "operations": [...] } }` (call `backend.invoke` with `dataset: "<alias>"`).
 - Only one of `dataset`, `datasets`, or `collection` may appear.
 - For typed rows, run `dohc dataset types '{"workspaceId":"...","datasetPath":"..."}'`. It writes `.dohc/types/<name>-<datasetId>.d.ts` from the approved revision and returns the exact `path`. Import it with `import type { FieldIds, Row, Operations } from "<relative path>/.dohc/types/<name>-<datasetId>"` and run it again after each approved change. Give a custom `action` a `contract` in `dataset.json` to type it with `Input<"name">` and `Output<"name">`. A contract is `{ "input": type, "output": type }`. A type is `"string"`, `"number"`, `"boolean"`, `"unknown"`, `{ "enum": [...] }`, `{ "array": type }`, `{ "nullable": type }`, or `{ "object": { "key": type }, "optional": ["key"] }`. dohc does not check values against it, so the action still checks its input.

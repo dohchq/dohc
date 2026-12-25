@@ -141,7 +141,7 @@ async function fixture(used = definition, schemaSql = generateDatasetSchema(used
     operationSource,
   });
   await host.activate("owner", { workspaceId: "workspace", revision, schemaSql, operationSource });
-  const bind = () =>
+  const bind = (extra: { fieldNames?: true } = {}) =>
     host.setBinding("owner", {
       ...scope,
       appId: "app",
@@ -152,6 +152,7 @@ async function fixture(used = definition, schemaSql = generateDatasetSchema(used
         revisionSha256: revision.revisionSha256,
         operationIds: [LIST],
         linkReads: [{ operationId: LIST, fieldIds: definition.operations[0]!.fieldIds }],
+        ...extra,
       },
     });
   bind();
@@ -538,6 +539,21 @@ it("reads on when every record it held is gone", async () => {
   await page({ limit: 10, after: { id: "r00009", value: "r00009" } });
   await f.write.removeMany([...rows(20).keys()]);
   expect(await list({ limit: 10 })).toEqual(await f.whole({}));
+});
+
+it("keeps a sorted list for an app that uses field names", async () => {
+  const f = await fixture();
+  f.bind({ fieldNames: true });
+  await f.write.addMany(rows(60));
+  const { list, calls } = app(f);
+  const input = { limit: 20, sort: { field: "title", direction: "desc" } };
+  await list(input);
+  await f.write.edit("r00030", { [TITLE]: "zebra" });
+  calls.length = 0;
+  const shown = await list(input);
+  expect(shown).toEqual(await f.whole(input));
+  expect(shown.rows[0]).toMatchObject({ id: "r00030", values: { title: "zebra" } });
+  expect(calls).toHaveLength(1);
 });
 
 it("orders records named by number as the host does", async () => {

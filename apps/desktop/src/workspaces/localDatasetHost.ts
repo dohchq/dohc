@@ -1762,9 +1762,9 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
         assertCurrent();
         return host.approvedArtifacts(owner, { workspaceId, datasetId });
       },
-      async approvedRevision(datasetId: string) {
+      async approvedRules(datasetId: string) {
         assertCurrent();
-        return host.approvedRevision(owner, { workspaceId, datasetId });
+        return host.approvedArtifacts(owner, { workspaceId, datasetId });
       },
       prepareRecovery(input: Parameters<typeof recovery.prepare>[0]) {
         return tracked(async () => {

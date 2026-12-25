@@ -50,9 +50,9 @@ In a workspace you own, use `dohc_call`, or `dohc dataset call '<JSON>'` with a 
 { "datasetPath": "tasks/dataset.json", "operation": "editTask", "input": { "id": "ID", "expectedVersion": 1, "values": { "Status": "Done" } }, "idempotencyKey": "<another new key>" }
 ```
 
-- If you don't know a name, call with your best guess. Where dohc made every operation, a wrong operation, field or value changes nothing, and the answer lists what the Collection takes.
-- Where someone wrote the code for any operation (`backend.ts` or `operations.js`), `input` reaches all of them unchanged, so fields go by ID and a guess may save. Read that code first.
-- Generated operations take the input shapes above with `field` in place of `fieldId` and field names as the keys of `values`, and answer the same way. For `group` and `groupBy`, use `invoke`. `limit` is 1 to 100, and `after` takes the `nextCursor` of the page before.
+- If you don't know a name, call with your best guess. A wrong operation name changes nothing, and the answer lists the ones there are. So does a wrong field or value where dohc wrote the operation, with what it takes.
+- An operation someone wrote in `backend.ts` or `operations.js` gets `input` unchanged, and a guess may save. Read its code first.
+- Generated operations take the input shapes above with `field` in place of `fieldId` and field names as the keys of `values`, and answer the same way. `limit` is 1 to 100, and `after` takes the `nextCursor` of the page before.
 - `id` and `expectedVersion` are a read row's `id` and `version`.
 - Every change needs a new `idempotencyKey`, never used before, such as a short name and random characters. If no answer comes, send the same call with the same key and `expectedDatasetId`, and it saves once. If that is refused, read the records before you use a new key.
 - `replayed: true` means an earlier call with that key saved the change, and this one changed nothing.

@@ -982,6 +982,17 @@ it("resolves named operations and auto-pinned revisions from app.publish.json da
     operationIds: [id(5), id(6)],
     createFields: [{ operationId: id(5), fieldIds: [id(4)] }],
   });
+  // The app's choice to use field names reaches the approved binding and the published app.
+  const byName = resolveAppDatasetReferenceBinding(
+    parseAppDatasetReference({ ...ref, fieldNames: true }),
+    approved.datasetId,
+    approved,
+  );
+  expect(byName).toEqual({ ...pinned, fieldNames: true });
+  expect(
+    verifyAppDatasetCapability(resolveAppDatasetCapability(byName, approved), approved).fieldNames,
+  ).toBe(true);
+  expect(() => parseAppDatasetReference({ ...ref, fieldNames: false })).toThrow();
 
   // Unknown operation or field names and ambiguous field names produce clear errors.
   expect(() =>

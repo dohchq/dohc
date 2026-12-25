@@ -4,6 +4,7 @@ import {
   DATASET_ARTIFACT_BYTES,
   brokenDatasetOperations,
   completeDatasetOperations,
+  dohcDatasetOperations,
   generateDatasetOperations,
 } from "./datasetOperations";
 
@@ -222,4 +223,18 @@ globalThis.operations = { finish() { return globalThis.operations.edit(); } };`,
       }).unwritten.map(({ name }) => name),
     ).toEqual(["notes"]);
   });
+});
+
+it("knows which approved operations run dohc's code", () => {
+  const byDohc = (operationSource: string, operations = [...standard, finish]) => [
+    ...dohcDatasetOperations({ definition: define(operations), schemaSql, operationSource }),
+  ];
+  const own = "globalThis.operations = { finish() {}, read() {} };";
+  expect(byDohc(own)).toEqual([]);
+  expect(byDohc(complete(own))).toEqual(["edit"]);
+  expect(byDohc(complete("", standard), standard)).toEqual(["read", "edit"]);
+  // Someone can also keep the file dohc generated and add code below it.
+  const below = `${generateDatasetOperations(define(standard))}
+Object.assign(globalThis.operations, { finish() {}, edit() {} });`;
+  expect(byDohc(below)).toEqual(["read"]);
 });

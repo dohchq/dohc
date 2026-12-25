@@ -42,7 +42,11 @@ import {
   type AppPreviewVisitor,
   type LocalAppAction,
 } from "./localAppLaunch";
-import { createSyncedVisitorPreview, type SyncedVisitorPreviewSeed } from "./syncedVisitorPreview";
+import {
+  createSyncedVisitorPreview,
+  PREVIEW_UNAVAILABLE,
+  type SyncedVisitorPreviewSeed,
+} from "./syncedVisitorPreview";
 import { PREVIEW_READ_ONLY } from "./localPreviewStore";
 import type { AppDatasetCapability } from "@dohc/security-contract/app-publication";
 import type { LocalDatasetAgent } from "./localDatasetHost";
@@ -215,6 +219,8 @@ export interface ServerOwnerDatasetCopy {
     revisionSha256: string;
     operationId: string;
     input: JsonValue;
+    /** Whether the app names fields. */
+    fieldNames?: true;
     minRevision?: number;
     signal: AbortSignal;
   }): Promise<{ result: unknown; revision: number; replayed: boolean; profile?: "bulk" } | null>;
@@ -537,6 +543,8 @@ export function createServerDatasetApps(options: {
     signal?: AbortSignal,
   ) {
     current(publicationId, expected);
+    // The server runs this as the owner's own request, which names no fields. The copy here reads the app's names.
+    if (cap.fieldNames) throw new LocalAppUnavailableError(PREVIEW_UNAVAILABLE);
     const { catchUp: _, ...result } = (await callServer(cap.datasetId, signal, () => {
       current(publicationId, expected);
       return options.server.owner(
@@ -636,6 +644,7 @@ export function createServerDatasetApps(options: {
             revisionSha256: cap.revisionSha256,
             operationId,
             input,
+            ...(cap.fieldNames ? { fieldNames: true } : {}),
             ...(floor !== undefined ? { minRevision: floor } : {}),
             signal: stop,
           })

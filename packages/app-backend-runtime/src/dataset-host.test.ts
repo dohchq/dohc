@@ -1,5 +1,8 @@
 import { privateFolder } from "./private-folder.test-helper";
-import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
+import {
+  completeDatasetOperations,
+  generateDatasetOperations,
+} from "@dohc/security-contract/dataset-operations";
 import { generateDatasetSchema } from "@dohc/security-contract/dataset-schema";
 import type { JsonValue } from "./protocol.js";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -1192,6 +1195,117 @@ it("enforces a form's create-field subset before operation execution", async () 
   await expect(invoke({ values: { [id(4)]: "allowed" } })).resolves.toMatchObject({
     result: { accepted: true },
     revision: 1,
+  });
+});
+
+it("takes field names from an app that asks, for the operations dohc wrote", async () => {
+  const f = await fixture();
+  const own = structuredClone(definition);
+  // The owner's private list stays theirs to code. dohc writes the other three.
+  own.operations[0]!.fieldIds = [id(4), id(5)];
+  const files = {
+    schemaSql: schemaSql.replace(");", ',"_record_version" INTEGER NOT NULL DEFAULT 1);'),
+    operationSource:
+      "globalThis.operations={privateRead(ctx,input){return {asked:input,rows:ctx.db.query('SELECT * FROM items')};}};",
+  };
+  files.operationSource = completeDatasetOperations({ definition: own, ...files });
+  const rules = (revision: number) => ({
+    workspaceId: scope.workspaceId,
+    revision: describeDatasetRevision({ definition: own, revision, ...files }),
+    ...files,
+  });
+  const first = rules(1);
+  await f.host.activate("owner", first);
+  const binding = {
+    ...f.binding([id(6), id(7), id(9)]),
+    revisionSha256: first.revision.revisionSha256,
+    fieldNames: true as const,
+  };
+  f.host.setBinding("owner", { ...scope, appId: "form", binding });
+  const invoke = (context: Context, operationId: string, input: JsonValue, key = "read") =>
+    f.host.invoke(context, {
+      ...scope,
+      revision: 1,
+      revisionSha256: first.revision.revisionSha256,
+      operationId,
+      input,
+      idempotencyKey: key,
+      access: { kind: "app", appId: "form" },
+    });
+  const add = { values: { Value: "Bread", Secret: "rye" } };
+  // The app keeps a submission as it sent it, and learns from it that dohc saved the record.
+  const attempts = createDatasetAttempts({ db: f.db, transaction: f.transaction, account() {} });
+  const attempt = (request: object) =>
+    attempts.request(
+      {
+        ...scope,
+        appId: "form",
+        principalKey: "friend",
+        operationId: id(6),
+        revisionSha256: first.revision.revisionSha256,
+      },
+      request,
+      () => {},
+    );
+  const kept = attempt({ action: "save", idempotencyKey: "add", input: add });
+  const added = await invoke("friend", id(6), add, "add");
+  expect(attempt({ action: "resume" }).committedToken).toBe(kept.attempt!.token);
+  expect(await invoke("friend", id(6), add, "add")).toEqual({ ...added, replayed: true });
+  const list = async (context: Context = "owner") =>
+    (await invoke(context, id(7), { filters: [{ field: "Value", value: "Bread" }] })).result;
+  const listed = { rows: [{ values: { ID: expect.any(String), Value: "Bread" } }] };
+  expect(await list()).toMatchObject(listed);
+  expect(await invoke("owner", id(9), { filters: "Value" })).toMatchObject({
+    result: { asked: { filters: "Value" }, rows: [{ value: "Bread", secret: "rye" }] },
+  });
+
+  // Only the owner is told what the operation takes. An id is no name here.
+  const wrong = { values: { [id(4)]: "Milk" } };
+  await expect(invoke("friend", id(6), wrong)).rejects.toMatchObject({
+    refusal: { code: "unknown_field", message: `create has no field "${id(4)}".` },
+  });
+  await expect(invoke("owner", id(6), wrong)).rejects.toMatchObject({
+    refusal: { message: expect.stringContaining("Value (text, required), Secret (text") },
+  });
+
+  // The app keeps the names it was approved with after someone renames a field.
+  own.tables[0]!.fields[1]!.name = "Item";
+  const second = rules(2);
+  const renamed = await f.host.prepareMigration("owner", {
+    ...second,
+    expected: f.journal.head(scope, () => {}).cursor,
+    migrationSql: "SELECT 1;",
+  });
+  await f.host.approveMigration("owner", {
+    ...scope,
+    candidateId: renamed.candidateId,
+    checkpointSha256: renamed.checkpointSha256,
+  });
+  expect(await list()).toMatchObject(listed);
+
+  f.host.setBinding("owner", {
+    ...scope,
+    appId: "form",
+    binding: {
+      ...binding,
+      operationIds: [id(6)],
+      revision: 2,
+      revisionSha256: second.revision.revisionSha256,
+      createFields: [{ operationId: id(6), fieldIds: [id(4)] }],
+    },
+  });
+  const submit = (values: Record<string, string>) =>
+    f.host.invoke("friend", {
+      ...scope,
+      revision: 2,
+      revisionSha256: second.revision.revisionSha256,
+      operationId: id(6),
+      input: { values },
+      idempotencyKey: "submit",
+      access: { kind: "app", appId: "form" },
+    });
+  await expect(submit({ Item: "Milk", Secret: "x" })).rejects.toMatchObject({
+    refusal: { message: 'create has no field "Secret".' },
   });
 });
 

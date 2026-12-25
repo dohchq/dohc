@@ -74,6 +74,11 @@ export const DatasetCatalogPage = z
 interface FromWindow {
   onlyHere?: boolean;
 }
+export interface DatasetRules {
+  revision: DatasetRevision;
+  schemaSql: string;
+  operationSource: string;
+}
 export interface OwnerDatasetData {
   prepareMigrationCandidate?(
     input: Parameters<RuntimeDatasetHost["prepareMigration"]>[1],
@@ -157,10 +162,10 @@ export interface OwnerDatasetData {
     checkpointSha256: string;
   }>;
   /**
-   * The approved rules without their source. A synced Collection's copy answers with the ones it
+   * The approved rules and the source they run. A synced Collection's copy answers with the ones it
    * has, also offline. With `current`, its server does.
    */
-  approvedRevision(datasetId: string, options?: { current?: boolean }): Promise<DatasetRevision>;
+  approvedRules(datasetId: string, options?: { current?: boolean }): Promise<DatasetRules>;
   /**
    * With `after`, the owner's server returns the journal from there, when it fits.
    */
@@ -626,7 +631,7 @@ export function createRemoteDatasetData(input: {
       return result;
     },
     approvedArtifacts,
-    approvedRevision: async (datasetId) => (await approvedArtifacts(datasetId)).revision,
+    approvedRules: approvedArtifacts,
     async activate({ revision, schemaSql, operationSource, approvalAgent }) {
       if (input.shareId !== undefined)
         throw new Error("Only the Owner or an Admin can create a Collection.");
@@ -1058,7 +1063,7 @@ export function createDatasetAuthorityRouter(
         | "list"
         | "describe"
         | "approvedArtifacts"
-        | "approvedRevision"
+        | "approvedRules"
         | "prepareMigrationCandidate"
         | "approveMigrationCandidate"
         | "discardMigrationCandidate"
@@ -1254,8 +1259,8 @@ export function routeEachDataset(
     },
     history: async (value) => (await target(value.datasetId)).history(value),
     approvedArtifacts: async (datasetId) => (await target(datasetId)).approvedArtifacts(datasetId),
-    approvedRevision: async (datasetId, options) =>
-      (await target(datasetId)).approvedRevision(datasetId, options),
+    approvedRules: async (datasetId, options) =>
+      (await target(datasetId)).approvedRules(datasetId, options),
     prepareMigrationCandidate: async (value) => {
       const authority = await target(value.revision.datasetId);
       if (!authority.prepareMigrationCandidate)

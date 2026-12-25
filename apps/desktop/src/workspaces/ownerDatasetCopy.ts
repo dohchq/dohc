@@ -15,14 +15,17 @@ import {
   describeApprovedDataset,
   parseDatasetRevision,
   parseDatasetDescription,
+  type DatasetDefinition,
   type DatasetDescription,
 } from "@dohc/security-contract/dataset";
+import { dohcDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import { createHash } from "node:crypto";
 import { atomicReplaceFile } from "../atomicReplaceFile";
 import { mkdtemp, open, rename, rm, writeFile } from "node:fs/promises";
 import { readOwnedFile } from "@dohc/workspace-core/owned-file";
 import { join, resolve } from "node:path";
 import { z } from "zod";
+import { runWithFieldNames } from "./appFieldNames";
 import type { DatasetCatchUp, OwnerDatasetData } from "./remoteDataset";
 import { DatasetCopyOfflineError, DatasetCopyRefusedError } from "./remoteDatasetReplica";
 import { NothingSent } from "../ipc/changeAccount";
@@ -669,6 +672,20 @@ export async function createOwnerDatasetCopy(
       replayed: false as const,
     };
   };
+  let naming: { sha256: string; definition: DatasetDefinition; named: ReadonlySet<string> } | null =
+    null;
+  // The copy's rules, and the operations dohc wrote in them: those take field names from an app that asks.
+  const namingRules = () => {
+    const { checkpoint } = replica.state()!;
+    const sha256 = checkpoint.cursor.approvedRevisionHash;
+    if (naming?.sha256 !== sha256) {
+      const { definition } = parseDatasetRevision(JSON.parse(checkpoint.definitionJson));
+      const { schemaSql, source: operationSource } = checkpoint;
+      const named = dohcDatasetOperations({ definition, schemaSql, operationSource });
+      naming = { sha256, definition, named };
+    }
+    return naming;
+  };
   // The copy's Collection at the app's revision, once caught up past `floor`; otherwise null, and it updates.
   const ready = (
     input: { revision: number; revisionSha256: string; signal: AbortSignal },
@@ -719,6 +736,8 @@ export async function createOwnerDatasetCopy(
       revisionSha256: string;
       operationId: string;
       input: JsonValue;
+      /** Whether the app that reads names fields. */
+      fieldNames?: true;
       ownerUserId?: string;
       minRevision?: number;
       signal: AbortSignal;
@@ -729,7 +748,12 @@ export async function createOwnerDatasetCopy(
         if (dataset) void update();
         return null;
       }
-      return runRead(operation.name, input, input.signal);
+      const read = (json: JsonValue) =>
+        runRead(operation.name, { ...input, input: json }, input.signal);
+      const rules = input.fieldNames && namingRules();
+      return rules && rules.named.has(operation.name)
+        ? runWithFieldNames({ ...input, ...rules, binding: {}, owner: true }, read)
+        : read(input.input);
     },
     /** Whether this copy could answer at the app's revision, past no write floor: live, unarchived, its file present. */
     isReady(input: { revision: number; revisionSha256: string; signal: AbortSignal }) {
@@ -1067,7 +1091,7 @@ export async function createOwnerDatasetCopy(
             throw error;
           }
         },
-        async approvedRevision(datasetId, options) {
+        async approvedRules(datasetId, options) {
           selected(datasetId);
           await current(signal);
           if (archived)
@@ -1075,16 +1099,20 @@ export async function createOwnerDatasetCopy(
               "This Collection is archived. Reconnect and restore it before using its records.",
             );
           const saved = replica.state();
-          const known = saved && parseDatasetRevision(JSON.parse(saved.checkpoint.definitionJson));
+          const known = saved && {
+            revision: parseDatasetRevision(JSON.parse(saved.checkpoint.definitionJson)),
+            schemaSql: saved.checkpoint.schemaSql,
+            operationSource: saved.checkpoint.source,
+          };
           // Signed out, a change is refused before it goes anywhere, so the copy's rules do.
           if (known && (!options?.current || signedOut)) return known;
-          const approved = await remote.approvedRevision(datasetId).catch((error: unknown) => {
+          const approved = await remote.approvedRules(datasetId).catch((error: unknown) => {
             authorize(signal);
             throw error instanceof TypeError ? unreachable() : error;
           });
           authorize(signal);
           // The copy reads only under rules it has. An update already running may predate these.
-          if (approved.revisionSha256 !== replica.state()?.cursor.approvedRevisionHash)
+          if (approved.revision.revisionSha256 !== replica.state()?.cursor.approvedRevisionHash)
             await within(firstOpenMs, (updating ?? Promise.resolve()).then(update));
           authorize(signal);
           return approved;

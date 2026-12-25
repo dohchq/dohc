@@ -36,6 +36,8 @@ import {
   type AppPublicationCandidate,
 } from "@dohc/security-contract/app-publication";
 import type { DatasetRevision } from "@dohc/security-contract/dataset";
+import { nameAppDatasetCall } from "@dohc/security-contract/dataset-call";
+import { dohcDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import { isShareablePath } from "@dohc/security-contract/share-selector";
 import { isSharedWithMePath } from "@dohc/workspace-core";
 import type { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
@@ -599,6 +601,8 @@ export async function createDryRunAppHost(
   );
   type DryDatasetState = {
     resolved: DryRunDataset;
+    /** The actions the app names fields for. */
+    named: ReadonlySet<string>;
     compiledSource: string;
     currentDb: Uint8Array;
     dbRevision: number;
@@ -650,6 +654,9 @@ export async function createDryRunAppHost(
     current();
     dryDatasets.set(cap.datasetId, {
       resolved,
+      named: cap.fieldNames
+        ? dohcDatasetOperations({ ...resolved, definition: resolved.revision.definition })
+        : new Set(),
       compiledSource,
       currentDb,
       dbRevision: 0,
@@ -762,7 +769,18 @@ export async function createDryRunAppHost(
         if (!canSeedOp(capability.datasetId, operation))
           throw new Error(`You can't run "${operation.name}" here.`);
         const json = parseAppBackendJson(step.input === undefined ? {} : step.input);
-        await runOp(state, operation, json, seedSignal);
+        // A seed gives an action what the app would, with every field it takes.
+        const named = state.named.has(operation.name)
+          ? nameAppDatasetCall(
+              state.resolved.revision.definition,
+              {},
+              operation.operationId,
+              json,
+              { owner: true },
+            )
+          : { input: json };
+        if ("refused" in named) throw new Error(named.refused.message);
+        await runOp(state, operation, named.input, seedSignal);
       } else {
         if (!seedCollection)
           throw new Error("This app has no document Collection to add records to.");
@@ -969,11 +987,31 @@ export async function createDryRunAppHost(
             );
           return { attempt: null };
         }
+        const named = datasetState.named.has(operation.name)
+          ? nameAppDatasetCall(
+              datasetState.resolved.revision.definition,
+              selectedCapability,
+              operation.operationId,
+              parsed.input,
+              { owner: true },
+            )
+          : undefined;
+        if (named && "refused" in named) {
+          recordHint("backend.invoke", parsed.operation, {
+            reasonCode: "runtime_error",
+            diagnosticCode: "broker_runtime_error",
+            detail: named.refused.message,
+            remedy:
+              "Name the fields as the Collection does, or remove fieldNames and use field IDs.",
+          });
+          throw new AppBackendRuntimeError(named.refused);
+        }
+        const callInput = named ? named.input : parsed.input;
         const restricted = selectedCapability.createFields?.find(
           (entry) => entry.operationId === operation.operationId,
         );
         if (restricted) {
-          const reqInput = parsed.input;
+          const reqInput = callInput;
           if (
             !reqInput ||
             typeof reqInput !== "object" ||
@@ -999,7 +1037,7 @@ export async function createDryRunAppHost(
           .catch(() => {})
           .then(async () => {
             const receiptKey = parsed.idempotencyKey;
-            const payloadHash = sha256(JSON.stringify([operation.operationId, parsed.input]));
+            const payloadHash = sha256(JSON.stringify([operation.operationId, callInput]));
             const existing = !operation.readOnly
               ? datasetState.receipts.get(receiptKey)
               : undefined;
@@ -1017,13 +1055,15 @@ export async function createDryRunAppHost(
               return { ...existing.response, replayed: true };
             }
             try {
-              const result = await runOp(datasetState, operation, parsed.input, signal);
+              const answer = await runOp(datasetState, operation, callInput, signal);
+              const result = named ? named.result(answer) : answer;
               const response = { result, revision: datasetState.dbRevision, replayed: false };
               if (!operation.readOnly && datasetState.receipts.size < 256)
                 datasetState.receipts.set(receiptKey, { payloadSha256: payloadHash, response });
               return response;
             } catch (error) {
-              if (isAppBackendRuntimeError(error)) throw error;
+              if (isAppBackendRuntimeError(error))
+                throw named ? new AppBackendRuntimeError(named.refusal(error.refusal)) : error;
               recordHint("backend.invoke", parsed.operation, {
                 reasonCode: "runtime_error",
                 diagnosticCode: "broker_runtime_error",
