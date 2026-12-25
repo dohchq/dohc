@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 
 use dohc_engine_collab::{DocKey, author_coverage};
 use dohc_engine_domain::{
-    DomainError, FileContentKind, SetAsideFile, VersionedTextStore, held_paths_in, is_set_aside_in,
-    set_aside_files_in, set_aside_in_tx, set_aside_paths_in, was_set_aside_in,
+    DomainError, FileContentKind, SetAsideFile, VersionedTextStore, deleted_while_set_aside_in,
+    held_paths_in, is_set_aside_in, set_aside_files_in, set_aside_in_tx, set_aside_paths_in,
+    was_set_aside_in,
 };
 use dohc_engine_files::floor::path_collision_key;
 use dohc_engine_files::reconcile::is_access_marker;
@@ -399,14 +400,15 @@ pub(super) fn sets_aside_write(
     }
     let path = job.target_path.as_str();
     if job.operation == MaterializationOperation::Delete {
-        // A switch planned its deletions with the rows in view.
-        let aside = !job.job_id.starts_with("version-switch-")
-            && match active_version(store, workspace_id)? {
-                Some(active) => {
-                    store.read_with(|conn| was_set_aside_in(conn, workspace_id, &active, path))?
-                }
-                None => false,
-            };
+        // A switch planned its deletions with the rows in view. Any other is
+        // named by its moment, and can wait for a version not shown now.
+        let aside = match job.job_id.split_once("mat_") {
+            Some((family, moment_id)) if !family.starts_with("version-switch-") => store
+                .read_with(|conn| {
+                    deleted_while_set_aside_in(conn, workspace_id, moment_id, path)
+                })?,
+            _ => false,
+        };
         if !aside && name_fits(root_dir, path) {
             return Ok(QueuedWrite::Runs);
         }
@@ -489,7 +491,7 @@ impl Extend<String> for Spellings {
 pub(super) struct SwitchLeaves {
     /// The target version's files that the folder still can't hold.
     still: HashMap<String, SetAsideReason>,
-    /// Files the folder doesn't have, of the versions it may show.
+    /// Files of the version shown that the folder doesn't have.
     missing: HashSet<String>,
     /// Paths set aside once. A row can outlive its file, and another file can
     /// have come under another spelling since.
@@ -517,9 +519,9 @@ impl SwitchLeaves {
         store.read_with(|conn| {
             for version_id in HashSet::from([previous_version_id, disk_version_id]) {
                 rows.extend(set_aside_paths_in(conn, workspace_id, version_id)?);
-                let files = set_aside_files_in(conn, workspace_id, version_id)?;
-                missing.extend(files.into_iter().map(|file| file.path));
             }
+            let files = set_aside_files_in(conn, workspace_id, disk_version_id)?;
+            missing.extend(files.into_iter().map(|file| file.path));
             if !rows.0.is_empty() {
                 held.extend(held_paths_in(conn, workspace_id, disk_version_id)?);
             }

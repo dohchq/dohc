@@ -3,7 +3,7 @@
 use dohc_engine_collab::{ContentKind, LeaseRegistry, Regime, Ydoc};
 use dohc_engine_domain::{
     CaptureIngest, CaptureRetire, ChangeActorKind, ChangeAttribution, CreateNamedVersion,
-    DeleteTextFile, ListMomentsQuery, WriteText, write_text_in_tx,
+    DeleteTextFile, ListMomentsQuery, RollbackTextFileMutation, WriteText, write_text_in_tx,
 };
 use dohc_engine_runtime::{
     ActiveVersionSwitch, ActorHandle, CancellationToken, NoFaults, RuntimeError, VersionSwitch,
@@ -83,6 +83,10 @@ impl Home {
 
     /// Record a protected file whose name the folder can't hold.
     async fn write_protected(&self, path: &str) {
+        self.change_protected(path, "KEY=one", "first").await;
+    }
+
+    async fn change_protected(&self, path: &str, text: &str, moment: &str) {
         let key = dohc_engine_crypto::create_key_file(&self.disk(".dohc/engine")).unwrap();
         self.actor
             .write_secret_file(
@@ -90,8 +94,8 @@ impl Home {
                     workspace_id: WS.into(),
                     version_id: "main".into(),
                     path: path.into(),
-                    text: "KEY=one".into(),
-                    moment_id: "first".into(),
+                    text: text.into(),
+                    moment_id: moment.into(),
                     metadata_origin: "api".into(),
                     metadata_summary: None,
                     metadata_correlation_id: None,
@@ -101,6 +105,27 @@ impl Home {
                     root_dir: self.scratch.path().into(),
                 },
                 key,
+                Arc::new(NoFaults),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+    }
+
+    async fn delete_protected(&self, version: &str, path: &str) {
+        self.actor
+            .delete_secret_file(
+                self.scratch.path().into(),
+                dohc_engine_domain::SecretDelete {
+                    workspace_id: WS.into(),
+                    version_id: version.into(),
+                    path: path.into(),
+                    moment_id: format!("gone-{version}"),
+                    metadata_origin: "api".into(),
+                    metadata_summary: None,
+                    metadata_correlation_id: None,
+                    now_ms: 41,
+                },
                 Arc::new(NoFaults),
                 CancellationToken::new(),
             )
@@ -1243,24 +1268,7 @@ async fn deleting_a_protected_one_never_stops_the_queue() {
         home.receive("main", "plan.md", "sync").await;
         home.write_protected(&path).await;
         home.named_version("draft").await;
-        home.actor
-            .delete_secret_file(
-                home.scratch.path().into(),
-                dohc_engine_domain::SecretDelete {
-                    workspace_id: WS.into(),
-                    version_id: "draft".into(),
-                    path: path.clone(),
-                    moment_id: "gone".into(),
-                    metadata_origin: "api".into(),
-                    metadata_summary: None,
-                    metadata_correlation_id: None,
-                    now_ms: 41,
-                },
-                Arc::new(NoFaults),
-                CancellationToken::new(),
-            )
-            .await
-            .unwrap();
+        home.delete_protected("draft", &path).await;
         assert_eq!(home.queued(), [path.clone()]);
         // A folder of the person's own can't be read as a file.
         if path == "names~1/.env" {
@@ -1272,6 +1280,92 @@ async fn deleting_a_protected_one_never_stops_the_queue() {
 
         assert_eq!(home.queued(), [""; 0]);
     }
+}
+
+/// A version change can come before a deletion reaches the folder.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deletion_waits_for_its_own_version() {
+    let home = Home::new().await;
+    let path = "names~1/.env";
+    home.receive("main", "plan.md", "sync").await;
+    home.write_protected(path).await;
+    home.named_version("draft").await;
+    home.delete_protected("main", path).await;
+    home.switch("draft").await;
+    std::fs::create_dir(home.disk("names~1")).unwrap();
+    std::fs::write(home.disk(path), "KEY=one").unwrap();
+    home.page(&[]).await;
+    assert_eq!(home.set_aside().await, []);
+    home.delete_protected("draft", path).await;
+
+    home.switch("main").await;
+    home.replay().await;
+    home.switch("draft").await;
+    home.replay().await;
+
+    assert_eq!(home.on_disk(path), None);
+}
+
+/// A change to a version that isn't shown leaves the folder's files be.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn undoing_a_change_elsewhere_sets_nothing_aside() {
+    let home = Home::new().await;
+    for path in ["plan.md", "renders/a.md"] {
+        home.receive("main", path, "sync").await;
+    }
+    home.page(&["plan.md", "renders/a.md"]).await;
+    home.named_version("draft").await;
+    home.allow_everything();
+    home.page(&[]).await;
+    assert_eq!(home.set_aside().await, []);
+    let edit = WriteText {
+        moment_id: "edited".into(),
+        text: "edited".into(),
+        ..written_elsewhere("draft", "plan.md", "api")
+    };
+    home.actor
+        .versioned_text_write(edit, Arc::new(NoFaults), CancellationToken::new())
+        .await
+        .unwrap();
+
+    home.actor
+        .versioned_text_rollback(
+            RollbackTextFileMutation {
+                workspace_id: WS.into(),
+                version_id: "draft".into(),
+                path: "plan.md".into(),
+                mutation_moment_id: "edited".into(),
+                request_id: None,
+                metadata_origin: "api".into(),
+                author_json: None,
+            },
+            home.scratch.path().into(),
+            Arc::new(()),
+            Arc::new(NoFaults),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(home.set_aside().await, []);
+}
+
+/// dohc can stop between writing the file and ending its row.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_protected_one_replaces_text_that_history_holds() {
+    let home = Home::new().await;
+    let path = "names~1/.env";
+    home.write_protected(path).await;
+    home.change_protected(path, "KEY=two", "second").await;
+    std::fs::create_dir(home.disk("names~1")).unwrap();
+    std::fs::write(home.disk(path), "KEY=one").unwrap();
+
+    home.page(&[]).await;
+
+    assert_eq!(home.on_disk(path).as_deref(), Some("KEY=two"));
+    assert_eq!(home.set_aside().await, []);
 }
 
 /// Making the folder by its very name makes the pulled file fit.

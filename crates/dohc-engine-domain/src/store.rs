@@ -72,8 +72,9 @@ pub(crate) use capture_write::{
 };
 
 pub use set_aside::{
-    FileContentKind, SetAsideFile, end_set_aside_in_tx, file_kind_in, held_paths_in,
-    is_set_aside_in, set_aside_files_in, set_aside_in_tx, set_aside_paths_in, was_set_aside_in,
+    FileContentKind, SetAsideFile, deleted_while_set_aside_in, end_set_aside_in_tx, file_kind_in,
+    held_paths_in, is_set_aside_in, set_aside_files_in, set_aside_in_tx, set_aside_paths_in,
+    was_set_aside_in,
 };
 
 pub use delete_rename::{

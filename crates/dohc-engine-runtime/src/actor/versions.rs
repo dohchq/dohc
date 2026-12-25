@@ -9,7 +9,7 @@ use super::set_aside::{
 };
 use super::switch_files::{
     SkippedFile, SwitchBlock, VersionSwitch, finish_active_version_on_store, is_secret_switch_job,
-    switch_blocks, target_kind, unwritten_files, waiting_write_blocks,
+    recorded_secret_on_disk, switch_blocks, target_kind, unwritten_files, waiting_write_blocks,
 };
 use crate::error::RuntimeError;
 use crate::search::{read_engine_search_policy, resolve_effective_policy};
@@ -2079,9 +2079,12 @@ pub(super) fn materialize_relay_page_on_store(
     for change in arriving {
         let (version, path) = (change.version_id.clone(), change.path.clone());
         // No copy is kept of a protected file that is replaced, so one arrives
-        // only where nothing stands.
-        let approved = (change.content_kind == "secret")
-            .then(|| HashMap::from([(path.clone(), Preimage::Absent)]));
+        // only where nothing stands, or over text that History holds.
+        let approved = (change.content_kind == "secret").then(|| {
+            let stands = recorded_secret_on_disk(store, workspace_id, root_dir, &path);
+            let stands = stands.ok().flatten().unwrap_or(Preimage::Absent);
+            HashMap::from([(path.clone(), stands)])
+        });
         let arrived = materialize_page_on_store(
             store,
             workspace_id,

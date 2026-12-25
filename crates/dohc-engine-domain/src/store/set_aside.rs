@@ -159,6 +159,25 @@ pub fn was_set_aside_in(
     .map_err(DomainError::sql_corrupt)
 }
 
+/// Whether `path` has a row in the version whose `moment_id` deleted its file.
+pub fn deleted_while_set_aside_in(
+    conn: &Connection,
+    workspace_id: &str,
+    moment_id: &str,
+    path: &str,
+) -> Result<bool, DomainError> {
+    conn.prepare_cached(
+        "SELECT EXISTS (SELECT 1 FROM set_aside_files \
+         WHERE workspace_id = ?1 AND path = ?3 AND version_id IN (\
+           SELECT version_id FROM moments WHERE workspace_id = ?1 AND moment_id = ?2 \
+           UNION ALL \
+           SELECT version_id FROM secret_moments WHERE workspace_id = ?1 AND moment_id = ?2))",
+    )
+    .map_err(DomainError::sql_corrupt)?
+    .query_row(params![workspace_id, moment_id, path], |row| row.get(0))
+    .map_err(DomainError::sql_corrupt)
+}
+
 /// Set the file at `path` aside. Returns false, and changes nothing, when the
 /// version has no file there. The caller cancels the writes queued for it.
 pub fn set_aside_in_tx(
