@@ -307,6 +307,25 @@ describe("a relay with a second copy", () => {
     expect(kinds(await startAgain(relay, s3))).toEqual(["full"]);
   });
 
+  it("doesn't read SQLite's log after a write that failed while the relay looked for room", async () => {
+    const { relay, s3 } = await startedBefore();
+    const started = await start(relay, s3);
+    const { filesystemSpace: real } =
+      await vi.importActual<typeof import("./relaySnapshot")>("./relaySnapshot");
+    let reads: ReturnType<typeof vi.spyOn> | undefined;
+    vi.mocked(filesystemSpace).mockImplementationOnce(async (path) => {
+      const room = await real(path);
+      ownerOf(started).fail(new Error("disk I/O error"));
+      reads = vi.spyOn(RelayCommitReader.prototype, "rest") as never;
+      return room;
+    });
+    write(started, "PRAGMA user_version = 7");
+    await expect(started.saved()).rejects.toThrow("closed");
+    await started.close();
+    expect(reads).toBeDefined();
+    expect(reads).not.toHaveBeenCalled();
+  });
+
   it("makes a full copy while the relay goes on writing, and adds each commit after it", async () => {
     const { relay, s3 } = await startedBefore();
     const started = await start(relay, s3);
@@ -549,6 +568,29 @@ describe("a relay with a second copy", () => {
     expect(lines.at(-1)).toContain("The relay's second copy doesn't have everything yet.");
     s3.behavior.fault = undefined;
     await started.saved();
+  });
+
+  it("goes on saying it when a later change still waits", async () => {
+    const { relay, s3 } = await startedBefore();
+    const started = await start(relay, s3);
+    const timers = vi.spyOn(globalThis, "setInterval"),
+      ended = vi.spyOn(globalThis, "clearInterval");
+    let sent = 0;
+    s3.behavior.fault = ({ method }) => {
+      if (method !== "PUT") return;
+      sent += 1;
+      if (sent > 1) return 403;
+      // The first change is stored. This one isn't.
+      claim(started);
+      return;
+    };
+    claim(started);
+    const at = timers.mock.calls.findIndex(([, every]) => every === 30_000);
+    await vi.waitFor(() => expect(sent).toBeGreaterThan(2), 10_000);
+    expect(ended).not.toHaveBeenCalledWith(timers.mock.results[at]!.value);
+    s3.behavior.fault = undefined;
+    await started.saved();
+    await vi.waitFor(() => expect(ended).toHaveBeenCalledWith(timers.mock.results[at]!.value));
   });
 
   it.each<[string, (relay: Deployment) => void, string]>([

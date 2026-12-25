@@ -606,6 +606,26 @@ describe("another program that keeps writing", () => {
     await started.close();
   });
 
+  it("makes no second copy when something clears SQLite's log just before the new number", async () => {
+    const { relay, s3 } = await startedBefore();
+    const started = await start(relay, s3);
+    const other = another(relay);
+    const { raise } = RelayWriteOwner.prototype;
+    vi.spyOn(RelayWriteOwner.prototype, "raise").mockImplementationOnce(function (
+      this: RelayWriteOwner,
+    ) {
+      // The commit with the new number then starts SQLite's log again.
+      other.exec("PRAGMA wal_checkpoint(PASSIVE)");
+      raise.call(this);
+    });
+    write(started, "PRAGMA user_version = 7000");
+    await started.saved();
+    claim(started);
+    await started.saved();
+    expect(fullCopies(await expectComplete(relay, s3))).toBe(2);
+    expect(notes(relay, "outside")).toEqual([]);
+  });
+
   it("counts each time that something clears SQLite's log while a full copy is made", async () => {
     const { relay, s3 } = await startedBefore();
     const time = clock();
