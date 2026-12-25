@@ -33,7 +33,8 @@ export interface SupervisorOwnership extends WorkerOwnership {
 const SESSION = ".dohc-worker-session.json",
   MANIFEST = ".dohc-worker.json",
   LOCK = ".dohc-worker-lock.sqlite";
-const PENDING = /^\.dohc-worker\.json\.[a-f0-9-]{36}\.tmp$/;
+const PENDING =
+  /^\.dohc-worker\.json\.[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\.tmp$/;
 const format = "dohc-dataset-worker-v1";
 // A record or lock decides which process owns a folder, so it counts only if
 // this user owns it, no other user can write it, and it has one name: the
@@ -158,6 +159,7 @@ function emptyPending(path: string, record: string): boolean {
  * FAT disk SQLite writes one byte to an empty file it opens, and still counts it as empty.
  */
 function unfinished(path: string): boolean {
+  if (emptyPending(path, MANIFEST)) return true;
   const name = basename(path);
   if (name !== LOCK && !PENDING.test(name)) return false;
   const info = lstatSync(path);

@@ -144,6 +144,7 @@ it("starts after a full disk left owner files with nothing in them, and removes 
   await expect(acquireSupervisorOwnership(root)).rejects.toThrow("missing or damaged");
   expect(await readFile(join(worker, "app.sqlite"), "utf8")).toBe("keep");
   await rm(join(worker, "app.sqlite"));
+  await writeFile(join(worker, `${RECORD}.backup.tmp`), "", { mode: 0o600 });
   await writeFile(session, "", { mode: 0o600 });
   owned(await acquireSupervisorOwnership(root));
   expect((await readdir(root)).sort()).toEqual([
@@ -249,6 +250,7 @@ it("starts after a creation stopped before its record was named", async () => {
 });
 it.each([
   { name: `${RECORD}.backup.tmp`, size: 4 },
+  { name: `${RECORD}.${"a".repeat(36)}.tmp`, size: 4 },
   { name: `${RECORD}.4e6ff8bb-8410-46d8-84f1-fc1736bccd4b.tmp`, size: 4097 },
 ])("keeps a file dohc did not make: $name with $size bytes", async ({ name, size }) => {
   const root = await fixture(),
