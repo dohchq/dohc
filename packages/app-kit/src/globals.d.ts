@@ -115,6 +115,8 @@ interface OperationContext {
   readonly nowMs: number;
   /** The same in every retry of this call. */
   readonly requestId: string;
+  /** 43 random characters, new each time an operation runs. */
+  readonly secret: string;
 }
 
 type OperationValue = string | number | boolean | null;
