@@ -56,3 +56,60 @@ describe("sign-up page", () => {
     });
   });
 });
+
+// Send the emailed-link form, have the server refuse it for asking too often, and return what the page says.
+async function refusedEmail(retryAfter: string | null, status = 429) {
+  let submit: ((event: { preventDefault(): void }) => Promise<void>) | null = null;
+  const shown = { className: "", textContent: "" };
+  const elements: Record<string, unknown> = {
+    "magic-form": {
+      querySelector: () => ({ disabled: false }),
+      addEventListener: (_: string, handler: typeof submit) => {
+        submit = handler;
+      },
+    },
+    "magic-email": { value: "ada@example.test" },
+    status: shown,
+  };
+  runInNewContext(ACCOUNT_JS, {
+    document: {
+      body: { dataset: {} },
+      getElementById: (id: string) => elements[id] ?? null,
+      querySelectorAll: () => [],
+    },
+    location: { host: "server.example.test", assign: () => {} },
+    fetch: async () =>
+      Response.json(
+        { message: "Too many requests. Please try again later." },
+        { status, headers: retryAfter === null ? {} : { "X-Retry-After": retryAfter } },
+      ),
+    AbortSignal,
+  });
+  await submit!({ preventDefault() {} });
+  expect(shown.className).toBe("status error");
+  return shown.textContent;
+}
+
+describe("asking too often", () => {
+  it.each([
+    ["1", "1 minute"],
+    ["60", "1 minute"],
+    ["61", "2 minutes"],
+    ["3540", "59 minutes"],
+    ["3541", "1 hour"],
+    ["3600", "1 hour"],
+  ])("turns %s seconds into %s", async (seconds, wait) => {
+    expect(await refusedEmail(seconds)).toBe(`Too many tries. Try again in ${wait}.`);
+  });
+
+  it.each([null, "", "0", "-5", "soon", "3601", "Infinity"])(
+    "keeps the server's message when the wait is %j",
+    async (seconds) => {
+      expect(await refusedEmail(seconds)).toBe("Too many requests. Please try again later.");
+    },
+  );
+
+  it("leaves other refusals alone", async () => {
+    expect(await refusedEmail("60", 400)).toBe("Too many requests. Please try again later.");
+  });
+});
