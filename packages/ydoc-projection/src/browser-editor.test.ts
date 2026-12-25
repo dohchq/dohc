@@ -35,6 +35,7 @@ beforeAll(() => {
   if (!HTMLElement.prototype.scrollIntoView) {
     HTMLElement.prototype.scrollIntoView = () => {};
   }
+  document.elementFromPoint ??= () => null;
 });
 
 function setup(
@@ -995,4 +996,52 @@ describe("mountLiveBodyEditor with a change from someone else", () => {
       here.cleanup();
     }
   });
+
+  /** Past the 20 ms after which the editor puts its own caret back. */
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 60));
+
+  it("types where a tap put the caret, even when the editor hears of it late", async () => {
+    const page = setup("Alpha line\n\nBravo line\n", { phone: true });
+    try {
+      document.addEventListener("selectionchange", unmoved, true);
+      page.textbox.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+      page.textbox.focus();
+      window.getSelection()!.collapse(page.textbox.querySelectorAll("p")[1]!.firstChild, 5);
+      await settled();
+      page.paste("!");
+      expect(yDocToMarkdown(page.doc)).toBe("Alpha line\n\nBravo! line\n");
+    } finally {
+      document.removeEventListener("selectionchange", unmoved, true);
+      page.cleanup();
+    }
+  });
+
+  it.each(["no tap", "a tap while read-only", "a tap a while ago"])(
+    "goes back to its own caret when it takes focus after %s",
+    async (tap) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const page = setup("Alpha line\n\nBravo line\n", { phone: true });
+      const lines = page.textbox.querySelectorAll("p");
+      try {
+        page.setCaretAt(lines[1]!.firstChild!, 5);
+        await settled();
+        page.textbox.blur();
+        if (tap === "a tap while read-only") page.setEditable(false);
+        if (tap !== "no tap")
+          page.textbox.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+        if (tap === "a tap while read-only") page.setEditable(true);
+        if (tap === "a tap a while ago") vi.setSystemTime(Date.now() + 2_000);
+        document.addEventListener("selectionchange", unmoved, true);
+        page.textbox.focus();
+        window.getSelection()!.collapse(lines[0]!.firstChild, 2);
+        await settled();
+        page.paste("!");
+        expect(yDocToMarkdown(page.doc)).toBe("Alpha line\n\nBravo! line\n");
+      } finally {
+        document.removeEventListener("selectionchange", unmoved, true);
+        page.cleanup();
+        vi.useRealTimers();
+      }
+    },
+  );
 });
