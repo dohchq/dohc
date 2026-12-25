@@ -1,9 +1,43 @@
-import { expect } from "vitest";
+import { expect, vi } from "vitest";
 import type { SyncRelayStorage } from "../storage";
 import { CHAT_HISTORY_SCAN_WINDOW } from "../storage/log";
-import { inspectDatabase, json, storagePath, type ChatOp } from "./index";
+import { inspectDatabase, json, storagePath, writeAfterTransaction, type ChatOp } from "./index";
 
 const MIB = 1024 * 1024;
+
+export const many = <T>(count: number, make: (index: number) => T): T[] =>
+  Array.from({ length: count }, (_, index) => make(index));
+
+export const fileChanges = (count: number): ChatOp[] =>
+  many(count, (index) => ({ opKind: "moment.append", payload: { path: `notes/${index}.md` } }));
+
+/** Puts rows straight into the log, numbered from 0 under `originId`. A page of chat reads only the log. */
+export function seedLog(
+  storage: SyncRelayStorage,
+  workspaceId: string,
+  originId: string,
+  ops: readonly ChatOp[],
+): void {
+  const db = inspectDatabase(storagePath(storage));
+  const insert = db.prepare(`INSERT INTO sync_relay_log
+    (workspace_id, origin_id, origin_seq, op_kind, payload_json, recorded_at_ms) VALUES (?, ?, ?, ?, ?, 1)`);
+  db.exec("BEGIN");
+  ops.forEach((op, seq) =>
+    insert.run(workspaceId, originId, seq, op.opKind, JSON.stringify(op.payload)),
+  );
+  db.exec("COMMIT");
+  db.close();
+}
+
+/** Counts the windows a page of one Group reads, and runs `act` once, after the first ends. */
+export function watchWindows(storage: SyncRelayStorage, act: () => void = () => {}) {
+  const read = storage.fetchChatMessages.bind(storage);
+  return vi.spyOn(storage, "fetchChatMessages").mockImplementation((input) => {
+    writeAfterTransaction(storage, act);
+    act = () => {};
+    return read(input);
+  });
+}
 
 /** Turns a seeded message into a file change of the same size, so nothing else in the log differs. */
 export function becomeFileChange(storage: SyncRelayStorage, originId: string, originSeq: number) {
@@ -25,8 +59,8 @@ export function becomeFileChange(storage: SyncRelayStorage, originId: string, or
 /**
  * Reads back through a chat twice: while a row the reader can't see is a
  * message, and once it is a file change of the same size. The answers must be
- * the same bytes at each limit a page stops at: its messages, 2,000 rows and
- * 4 MiB. The 2,000 rows are of every kind; only the home's owner's are not.
+ * the same bytes at each limit a page stops at: its messages, and a last window
+ * of 2,000 rows or 4 MiB. Either way the cursor names a row of any kind.
  */
 export async function expectHiddenChatUnseen(
   storage: SyncRelayStorage,
@@ -34,37 +68,36 @@ export async function expectHiddenChatUnseen(
   reader: {
     seen(messageId: string): ChatOp;
     hidden(messageId: string, pad?: string): ChatOp;
+    /** The windows one answer reads. */
+    windows: number;
     /** The page size the reader gets, when it can't ask for one. */
     limit?: number;
     read(page: { limit: number; before?: number }, query: string): Promise<Response>;
   },
 ): Promise<void> {
-  const { seen, hidden, limit = 1 } = reader;
-  const many = (count: number, make: (index: number) => ChatOp) =>
-    Array.from({ length: count }, (_, index) => make(index));
-  const db = inspectDatabase(storagePath(storage));
-  // Rows go straight in: a page reads only the log.
-  const insert = db.prepare(`INSERT INTO sync_relay_log
-    (workspace_id, origin_id, origin_seq, op_kind, payload_json, recorded_at_ms) VALUES (?, ?, ?, ?, ?, 1)`);
-  for (const [name, row, newer] of [
-    ["messages", hidden("hidden-0"), many(limit, (index) => seen(`seen-0-${index}`))],
+  const { seen, hidden, windows, limit = 1 } = reader;
+  const filler = (windows - 1) * CHAT_HISTORY_SCAN_WINDOW;
+  // Oldest first: a message the reader sees, the hidden row, and what came after it.
+  for (const [name, row, newer, firstCursor] of [
+    ["messages", hidden("hidden-0"), many(limit, (index) => seen(`seen-0-${index}`)), 3],
     [
       "rows",
       hidden("hidden-1"),
-      many(CHAT_HISTORY_SCAN_WINDOW - 1, (index) => hidden(`hidden-1-${index}`)),
+      many(filler + CHAT_HISTORY_SCAN_WINDOW - 1, (index) => hidden(`hidden-1-${index}`)),
+      2,
     ],
     [
       "bytes",
       hidden("hidden-2", "x".repeat(2 * MIB)),
-      [hidden("hidden-2-0", "x".repeat(2.5 * MIB))],
+      [
+        hidden("hidden-2-big", "x".repeat(2.5 * MIB)),
+        ...many(filler, (index) => hidden(`hidden-2-${index}`)),
+      ],
+      3,
     ],
   ] as const) {
     const start = storage.shareLogHead(workspaceId);
-    db.exec("BEGIN");
-    [seen(`seen-${name}`), row, ...newer].forEach((op, seq) =>
-      insert.run(workspaceId, `hidden-${name}`, seq, op.opKind, JSON.stringify(op.payload)),
-    );
-    db.exec("COMMIT");
+    seedLog(storage, workspaceId, `hidden-${name}`, [seen(`seen-${name}`), row, ...newer]);
     const walk = async () => {
       const answers: string[] = [];
       let before: number | undefined;
@@ -84,11 +117,8 @@ export async function expectHiddenChatUnseen(
     const asMessage = await walk();
     expect(asMessage.join(), name).toContain(`"seen-${name}"`);
     expect(asMessage.join(), name).not.toContain('"hidden-');
+    expect(JSON.parse(asMessage[0]!), name).toMatchObject({ olderCursor: start + firstCursor });
     becomeFileChange(storage, `hidden-${name}`, 1);
-    const asFile = await walk();
-    expect(asFile, name).toEqual(asMessage);
-    if (name === "rows")
-      expect(JSON.parse(asFile[0]!), name).toMatchObject({ olderCursor: start + 2 });
+    expect(await walk(), name).toEqual(asMessage);
   }
-  db.close();
 }

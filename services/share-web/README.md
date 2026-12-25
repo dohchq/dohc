@@ -342,20 +342,18 @@ Share-web forwards only recognized account cookies and its trusted relay exchang
   Messages appear in descending relay sequence order. The limit defaults to 100 and cannot exceed 100.
   Save the first page's `nextCursor` to follow new messages.
   Pass `before=<olderCursor>` to read older pages. Stop when `olderCursor` is null.
-  Each page scans at most 2,000 workspace log rows or 4 MiB of them, and resolves earliest thread bindings once in SQL.
-  The home's owner may read every Group, so their pages count only chat rows: messages, deleted messages and deletes.
-  Everyone else's pages count rows of every kind, so a cursor never shows where chats they can't read have messages.
+  Each page scans windows of at most 2,000 workspace log rows, up to 8 of them, and stops at the first with a message.
+  It checks access again before each window and resolves earliest thread bindings once per window in SQL.
   The relay applies the share filter before returning messages.
   Each message names its thread's `lane`, `posts` or `chat`, and `parentMessageId`, the chat message a reply answers, or null.
   Empty pages can advance through other channels. Follow and older cursors include those scanned rows.
-  The owner's first `nextCursor` is the end of the workspace log, even when the workspace has no messages.
+  The first page's `nextCursor` is its first window's, so following hears a message that arrives while the page reads on.
   Older-page watermarks must not replace the saved following cursor.
 - `GET /api/named-chat/messages?shareId=<id>&channelWireId=<wire-id>&since=<nextCursor>&hold=30000&limit=50` follows new messages.
   The response is `{shareId, channelWireId, messages, deleted, nextCursor, hasMore}`.
   `deleted` lists `{messageId, threadId, deletedAtMs, relaySeq}` for each message deleted in the pages the read scanned.
   A delete names the message, not its place in the log, so a follow that has passed the message still hears of it.
   Messages appear in ascending relay sequence order. Save each returned cursor, including on empty pages.
-  Everyone's follow page counts log rows of every kind, so file changes and new Groups move its cursor too.
   If `hasMore` is true, read the next page immediately.
   Hold defaults to zero and accepts integer milliseconds from zero through 30,000.
   A caught-up read waits for workspace log activity or the timeout.

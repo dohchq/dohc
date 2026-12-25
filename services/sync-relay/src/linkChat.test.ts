@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { DiscussionActivityHub } from "./discussionActivity";
 import { authorizeLinkChatAction, authorizeLinkShareAction } from "./shareAuthorization";
 import { hashLinkProfileSecret } from "./linkSecurity";
+import { CHAT_HISTORY_WINDOWS } from "./namedRecipientChat";
 import { LINK_CHAT_MESSAGE_ID_PREFIX, LINK_CHAT_ORIGIN_PREFIX } from "./relayLogInputs";
 import type { OpenSyncRelayStorageOptions, SyncRelayStorage } from "./storage";
 import {
@@ -24,7 +25,7 @@ import {
   type ChatOp,
   type HandlerOverrides,
 } from "./testing";
-import { expectHiddenChatUnseen } from "./testing/hiddenChat";
+import { expectHiddenChatUnseen, fileChanges, seedLog, watchWindows } from "./testing/chatHistory";
 import { holdLogReaders } from "./testing/logWakes";
 
 const OWNER = "acct-owner-7f3a";
@@ -202,6 +203,23 @@ async function parkFollow(f: Fixture, capability: string) {
 }
 
 describe("link chat on a Group share", () => {
+  it("opens with its messages after 2,500 file changes, and stops reading once the visitor has gone", async () => {
+    const f = await fixture();
+    const { exchanged } = await groupLink(f);
+    const read = (signal?: AbortSignal) =>
+      readChat(f, String(exchanged.capabilityToken), history, { signal });
+    seedLog(f.storage, workspaceId, "files", fileChanges(2_500));
+    const opened = await read();
+    expect(opened.status).toBe(200);
+    expect(await json(opened)).toMatchObject({
+      messages: [{ messageId: "agent-reply" }, { messageId: "owner-first" }],
+    });
+    const gone = new AbortController();
+    const windows = watchWindows(f.storage, () => gone.abort());
+    await read(gone.signal).catch(() => undefined);
+    expect(windows).toHaveBeenCalledTimes(1);
+  });
+
   it("shows a link nothing of where other chats have messages", async () => {
     const f = await fixture();
     const { exchanged } = await groupLink(f);
@@ -209,6 +227,7 @@ describe("link chat on a Group share", () => {
       seen: (id) => chatMessageAppend(id, "thread-team", "hello", { authorUserId: OWNER }),
       hidden: (id, pad) =>
         chatMessageAppend(id, "thread-private", "SENTINEL", { authorUserId: OWNER, pad }),
+      windows: CHAT_HISTORY_WINDOWS,
       read: (_page, query) => readChat(f, String(exchanged.capabilityToken), `${history}&${query}`),
     });
   });

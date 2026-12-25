@@ -22,7 +22,7 @@ import {
   type ChatOp,
   type HandlerOverrides,
 } from "./testing";
-import { becomeFileChange } from "./testing/hiddenChat";
+import { becomeFileChange } from "./testing/chatHistory";
 
 const OWNER = "acct-owner-agent-chat";
 const MEMBER = "acct-member-agent-chat";

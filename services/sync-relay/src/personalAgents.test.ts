@@ -51,7 +51,7 @@ import {
   type ChatOp,
   type HandlerOverrides,
 } from "./testing";
-import { expectHiddenChatUnseen } from "./testing/hiddenChat";
+import { expectHiddenChatUnseen } from "./testing/chatHistory";
 
 const OWNER = "owner";
 const DELETION_KEY = "personal-agent-deletion-key-at-least-32-bytes";
@@ -1250,6 +1250,7 @@ describe("a personal agent in a canvas Room", () => {
       seen: (id) => ownerSays(id, "thread-room", "hello"),
       hidden: (id, pad) =>
         chatMessageAppend(id, "thread-room", "from Ben", { authorUserId: BEN, pad }),
+      windows: 1,
       read: (page) => tool(f, agent, "chat", { workspaceId: WS_A, channelWireId: ROOM, ...page }),
     });
   });

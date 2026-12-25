@@ -818,21 +818,12 @@ export function hasRefusedSettlement(
 
 export const CHAT_HISTORY_SCAN_WINDOW = 2_000;
 export const CHAT_HISTORY_SCAN_BYTES = 4 * 1024 * 1024;
-// The rows a chat page keeps. idx_sync_relay_log_chat_messages holds the same kinds.
-const CHAT_PAGE_KINDS =
-  "op_kind IN ('chat.message.append', 'chat.message.tombstone', 'chat.message.delete')";
 
 export interface ChatPageInput {
   workspaceId: string;
   cursor: number | null;
   direction: "older" | "newer";
   limit: number;
-  /**
-   * The server checked that the reader may read every Group, as the home's
-   * owner may. Older pages then scan chat rows alone. Anyone else's cursors
-   * would show them where chats they can't read have messages.
-   */
-  everyGroup?: boolean;
 }
 
 /**
@@ -897,39 +888,16 @@ export function fetchThreadMessages(
 
 // The messages of one scan window whose thread's first create matches `place`,
 // with deleted messages and the deletes an open follow learns them from.
-// A window holds rows of every kind, so its cursors say nothing about chats the
-// reader can't see. Only `everyGroup` narrows an older one to chat rows. A newer
-// one never narrows: a browser reads its Group list again when its follow moves,
-// and a new Group has no message yet.
 function fetchPlacedMessages(
   storage: StorageContext,
   input: ChatPageInput,
   place: { sql: string; params: string[] },
   authorUserId?: string,
 ): FetchLogPageResult & { latestCursor: number } {
-  const chatOnly =
-    input.everyGroup === true && input.direction === "older" && authorUserId === undefined;
-  const read = () => readPlacedMessages(storage, input, place, authorUserId, chatOnly);
-  // The end of the log, the window and its messages come from one moment.
-  return chatOnly ? storage.readShareTx(read) : read();
-}
-
-function readPlacedMessages(
-  storage: StorageContext,
-  input: ChatPageInput,
-  place: { sql: string; params: string[] },
-  authorUserId: string | undefined,
-  chatOnly: boolean,
-): FetchLogPageResult & { latestCursor: number } {
   const older = input.direction === "older";
-  // Named, because SQLite can pass over it once the log has statistics.
-  const chatIndex = chatOnly ? "INDEXED BY idx_sync_relay_log_chat_messages" : "";
-  // A chat window can end before the log does, and the reader follows from the end of the log.
-  const latest = chatOnly ? (input.cursor ?? storage.shareLogHead(input.workspaceId)) : null;
   const coordinates = storage.db
-    .prepare(`SELECT relay_seq, octet_length(payload_json) AS payload_bytes FROM sync_relay_log ${chatIndex}
-    WHERE workspace_id = ? ${chatOnly ? `AND ${CHAT_PAGE_KINDS}` : ""}
-      ${input.cursor === null ? "" : `AND relay_seq ${older ? "<" : ">"} ?`}
+    .prepare(`SELECT relay_seq, octet_length(payload_json) AS payload_bytes FROM sync_relay_log
+    WHERE workspace_id = ? ${input.cursor === null ? "" : `AND relay_seq ${older ? "<" : ">"} ?`}
     ORDER BY relay_seq ${older ? "DESC" : "ASC"} LIMIT ?`)
     .iterate(
       input.workspaceId,
@@ -956,16 +924,16 @@ function readPlacedMessages(
     return {
       rows: [],
       nextCursor: input.cursor ?? 0,
-      latestCursor: latest ?? input.cursor ?? 0,
+      latestCursor: input.cursor ?? 0,
       hasMore: false,
     };
   const first = window[0]!,
     edge = window[window.length - 1]!;
   const matches = storage.db
     .prepare(`WITH window_messages AS MATERIALIZED (
-      SELECT m.* FROM sync_relay_log m ${chatIndex}
+      SELECT m.* FROM sync_relay_log m
       WHERE m.workspace_id = ? AND m.relay_seq BETWEEN ? AND ?
-        AND m.${CHAT_PAGE_KINDS}
+        AND m.op_kind IN ('chat.message.append', 'chat.message.tombstone', 'chat.message.delete')
         AND json_valid(m.payload_json)
         ${authorUserId === undefined ? "" : "AND json_extract(m.payload_json, '$.authorUserId') = ?"}
     ), window_threads AS MATERIALIZED (
@@ -996,7 +964,7 @@ function readPlacedMessages(
   return {
     rows,
     nextCursor: truncated ? rows[rows.length - 1]!.relaySeq : edge,
-    latestCursor: latest ?? Math.max(first, edge),
+    latestCursor: Math.max(first, edge),
     hasMore: truncated || byteLimited || window.length === CHAT_HISTORY_SCAN_WINDOW,
   };
 }
