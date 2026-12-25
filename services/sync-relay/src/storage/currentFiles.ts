@@ -235,6 +235,7 @@ interface CurrentFileStatements {
   key: ReturnType<SqliteDb["prepare"]>;
   remove: ReturnType<SqliteDb["prepare"]>;
   ofObject: ReturnType<SqliteDb["prepare"]>;
+  isAt: ReturnType<SqliteDb["prepare"]>;
   begunWith: ReturnType<SqliteDb["prepare"]>;
   follows: ReturnType<SqliteDb["prepare"]>;
 }
@@ -342,6 +343,15 @@ export function currentFileStatements(db: SqliteDb): CurrentFileStatements {
         AND f.path = m.path AND f.state_relay_seq = m.relay_seq
        WHERE m.workspace_id = ? AND m.object_id = ? AND m.version_id = ?
        ORDER BY m.relay_seq DESC LIMIT 1`,
+    ),
+    // Text can be listed under two names after a late edit.
+    isAt: db.prepare(
+      `SELECT 1
+       FROM sync_relay_current_files f
+       JOIN sync_relay_object_moments m
+         ON m.workspace_id = f.workspace_id AND m.version_id = f.version_id
+        AND m.path = f.path AND m.relay_seq = f.state_relay_seq
+       WHERE f.workspace_id = ? AND f.version_id = ? AND f.path = ? AND m.object_id = ?`,
     ),
     // What is where the version began with this file, and what put it there. The
     // file can come after changes to it, and every change follows it.
@@ -552,7 +562,12 @@ export function applyCurrentFileOp(
     if (!objectMomentFromMomentValue(payload)) return noEffect;
     const here = currentFileOf(statements, workspaceId, objectId, versionId, largeFiles);
     // Another file at the name it starts from is not the file it is about.
-    if (!here && before && statements.get.get(workspaceId, versionId, before.path)) return noEffect;
+    const startsAtAnother =
+      before &&
+      before.path !== here?.path &&
+      statements.get.get(workspaceId, versionId, before.path) &&
+      !statements.isAt.get(workspaceId, versionId, before.path, objectId);
+    if (!here && startsAtAnother) return noEffect;
     // Text is never large, also where another version has the file large, so it
     // goes by the rules for any note.
     const isText = here?.content_kind === "text" && payload.payloadAfterContentKind === "text";
@@ -564,7 +579,7 @@ export function applyCurrentFileOp(
       differs &&
       !isNote &&
       comesAfter(statements, { workspaceId, objectId, versionId, payload, here });
-    if (differs && !follows && !isText) return noEffect;
+    if (differs && !follows && (!isText || startsAtAnother)) return noEffect;
     if (here && follows) {
       const replaced = { path: String(here.path), sha256: String(here.blob_sha256) };
       const to = operation === "delete" ? null : trackedPath(payload.payloadAfterPath);

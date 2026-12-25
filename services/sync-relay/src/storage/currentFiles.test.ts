@@ -358,6 +358,25 @@ it("takes a note that was once large no further than any note after a refused mo
   expect(never).toEqual(once);
 });
 
+it("leaves a note alone when one that was once large was refused its name", () => {
+  for (const next of ["edited", "moved", "deleted"] as const) {
+    const home = largeFileHome();
+    try {
+      const text = { payloadBeforeContentKind: "text", payloadAfterContentKind: "text" };
+      const start = home.change("m0", null, { path: "a.md", sha: sha("a") }, text);
+      const other = { ...text, objectId: "other" };
+      home.change("n0", null, { path: "b.md", sha: sha("a") }, other);
+      const refused = home.change("m1", start, { path: "b.md", sha: sha("a") }, text);
+      const edited = { path: "b.md", sha: sha("b") };
+      const moved = { path: "c.md", sha: sha("a") };
+      home.change("m2", refused, { edited, moved, deleted: null }[next], text);
+      expect(home.files()).toEqual(["a.md=a", "b.md=a"]);
+    } finally {
+      home.db.close();
+    }
+  }
+});
+
 it("never lists a large file under two names, whichever computer renamed it first", () => {
   for (const kept of ["cut", "end", "deleted"] as const) {
     const home = largeFileHome();
