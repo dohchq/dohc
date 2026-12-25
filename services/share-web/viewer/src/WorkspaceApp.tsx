@@ -3,16 +3,29 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent,
   type ReactNode,
 } from "react";
 import type { Ended } from "./ChatChannel";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
+import { ConfirmDialog, type ConfirmWords } from "./ConfirmDialog";
 import { HomeSearch, useSearchShortcut } from "./HomeSearch";
 import { DohcMark, Icon } from "./icons";
 import { MemberChats, MemberComments, useMemberListing, LISTING_FAILED } from "./MemberChats";
+import {
+  DELETED,
+  KeptListsContext,
+  leaveWords,
+  signOutWords,
+  useKeptLists,
+  useKeptSlot,
+  useListChanges,
+} from "./KeptListChanges";
+import { ListChanges } from "./listChanges";
 import {
   CollectionList,
   CollectionTable,
@@ -35,6 +48,7 @@ import {
 import { forgetCanvases } from "./lastCanvas";
 import { accountUser, namedRequest } from "./namedRecipient";
 import { SignInForm, signInErrorMessage } from "./NamedSignIn";
+import { navigate } from "./navigate";
 import { WORKSPACES_PATH } from "./pages";
 import { DEVICES_HASH } from "./workspacesWire";
 import { RETRY_INITIAL_MS, RETRY_MAX_MS } from "./retry";
@@ -94,6 +108,8 @@ type View =
 // What the grant's own read and the account's session say after a refusal of the files.
 // An open grant answers with its reach, which says whether the level changed.
 type Confirmed = { open: ViewMeta } | "ended" | "signed-out" | "failed" | { other: string };
+/** Leaves what's open, then signs out. `asked` when the person already agreed to lose what a list holds. */
+export type SignOutThrough = (leave: () => void, asked: boolean) => void;
 type Tab = "files" | "page" | "comments" | "chats";
 type Side = "comments" | "chats";
 const TABS: { id: Tab; label: string; panel: string }[] = [
@@ -323,18 +339,61 @@ export default function WorkspaceApp({ target }: { target: WorkspaceTarget | nul
     collectionDirtyRef.current = dirty;
     setCollectionDirty(dirty);
   }, []);
-  const holding = unsent.some((item) => !item.discarded) || collectionDirty;
+  // The list changes submitted here and not confirmed yet. They outlive a list and a canvas, not this page.
+  const [lists] = useState(() => new ListChanges());
+  const [question, setQuestion] = useState<{
+    words: ConfirmWords;
+    answer(yes: boolean): void;
+  } | null>(null);
+  const keptLists = useMemo(
+    () => ({
+      lists,
+      ask: (words: ConfirmWords) =>
+        new Promise<boolean>((resolve) =>
+          setQuestion((open) => {
+            // One question at a time. An earlier one still open counts as a no.
+            open?.answer(false);
+            return { words, answer: resolve };
+          }),
+        ),
+    }),
+    [lists],
+  );
+  const decide = (yes: boolean) => {
+    question?.answer(yes);
+    setQuestion(null);
+  };
+  const listChanges = useListChanges(lists)!.changes.length;
+  const keptListChanges = useKeptSlot(keptLists, signedIn);
+  // A page out of view keeps none of them on it, since whoever comes back may be someone else.
+  useEffect(() => {
+    const hide = () => flushSync(() => lists.hide()),
+      back = () => lists.back(),
+      turned = () => (document.visibilityState === "hidden" ? hide() : back());
+    window.addEventListener("pagehide", hide);
+    window.addEventListener("pageshow", back);
+    window.addEventListener("focus", back);
+    document.addEventListener("visibilitychange", turned);
+    return () => {
+      window.removeEventListener("pagehide", hide);
+      window.removeEventListener("pageshow", back);
+      window.removeEventListener("focus", back);
+      document.removeEventListener("visibilitychange", turned);
+    };
+  }, [lists]);
+  const holding = unsent.some((item) => !item.discarded) || collectionDirty || listChanges > 0;
   useEffect(() => {
     if (!holding) return;
     const warn = (event: BeforeUnloadEvent) => {
-      if (!collectionDirtyRef.current && !unsent.some((item) => !item.discarded)) return;
+      if (!collectionDirtyRef.current && !lists.warns() && !unsent.some((item) => !item.discarded))
+        return;
       event.preventDefault();
       event.returnValue = "";
     };
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
-  }, [holding, unsent]);
-  const kept = shown.length ? (
+  }, [holding, unsent, lists]);
+  const keptText = shown.length ? (
     <UnsentEdits
       unsent={shown}
       onDiscard={(id) => discarded(id, true)}
@@ -342,12 +401,20 @@ export default function WorkspaceApp({ target }: { target: WorkspaceTarget | nul
       onForget={(id) => setUnsent((list) => list.filter((item) => item.id !== id))}
     />
   ) : null;
+  const kept =
+    keptText || keptListChanges ? (
+      <>
+        {keptText}
+        {keptListChanges}
+      </>
+    ) : null;
   return (
-    <>
+    <KeptListsContext.Provider value={keptLists}>
       <MemberEntry
         target={target}
         onUnsent={keep}
         onCollectionDirty={updateCollectionDirty}
+        typing={collectionDirtyRef}
         onAccount={setSignedIn}
         toastSlot={toastSlot}
         kept={kept}
@@ -358,7 +425,17 @@ export default function WorkspaceApp({ target }: { target: WorkspaceTarget | nul
       <div className="workspace-corner">
         <div className="toast-slot" ref={setToastSlot} />
       </div>
-    </>
+      {question && (
+        <div className="link-page list-question">
+          <ConfirmDialog
+            key={question.words.title}
+            words={question.words}
+            cancel={() => decide(false)}
+            confirm={() => decide(true)}
+          />
+        </div>
+      )}
+    </KeptListsContext.Provider>
   );
 }
 
@@ -367,6 +444,7 @@ function MemberEntry({
   target,
   onUnsent,
   onCollectionDirty,
+  typing,
   onAccount,
   toastSlot,
   kept,
@@ -376,6 +454,8 @@ function MemberEntry({
   target: WorkspaceTarget | null;
   onUnsent(accountId: string, path: string, text: string, discarded?: boolean): void;
   onCollectionDirty(dirty: boolean): void;
+  /** Whether a list has a change that wasn't submitted. */
+  typing: { readonly current: boolean };
   onAccount(id: string | null): void;
   toastSlot: HTMLElement | null;
   kept: ReactNode;
@@ -384,9 +464,15 @@ function MemberEntry({
   nameFor(path: string): string;
 }) {
   const [account, setAccount] = useState<Account | null | undefined>(undefined);
-  useEffect(() => {
-    if (account !== undefined) onAccount(account?.id ?? null);
-  }, [account, onAccount]);
+  const { lists, ask } = useKeptLists()!;
+  const { deleted } = useListChanges(lists)!;
+  // Another account this browser is now signed in to, as from another tab.
+  const [other, setOther] = useState<string | null>(null);
+  useLayoutEffect(() => {
+    if (account === undefined) return;
+    onAccount(account?.id ?? null);
+    lists.setAccount(account?.id ?? null);
+  }, [account, onAccount, lists]);
   const [pending, setPending] = useState<"account" | "sign-in" | "sign-out" | null>(
     target ? "account" : null,
   );
@@ -427,6 +513,7 @@ function MemberEntry({
   }, [targetKey]);
   const signIn = (credentials: { email: string; password: string }) => {
     const controller = start("sign-in");
+    lists.forgetDeleted();
     void namedRequest("/api/account/sign-in", controller.signal, credentials).then(
       () => {
         // Leaving the list for a canvas would make the browser ask about text this tab still holds.
@@ -442,10 +529,40 @@ function MemberEntry({
       },
     );
   };
-  const signOut = () => {
+  // What the server says when the page checks who is signed in. A sign-in or sign-out under way settles that itself.
+  lists.onUser = (user) => {
+    if (!account || pending !== null) return;
+    if (user === null) sessionEnded();
+    else setOther(user.id === account.id ? null : user.name);
+  };
+  /**
+   * Signs out, once the person agreed to lose the list changes this tab holds. `through` leaves what's open first, and
+   * hears whether that question already covered a list being edited. The changes go only once signing out worked.
+   */
+  const signOut = async (through: SignOutThrough = (leave) => leave()) => {
+    let asked = false;
+    // Another account may have signed in since, and a sign-out would be theirs.
+    const mine = async () => {
+      if (!lists.count || (await lists.ready())) return true;
+      if (lists.count) setError(SIGN_OUT_FAILED);
+      return false;
+    };
+    if (!(await mine())) return;
+    if (lists.count) {
+      asked = true;
+      if (!(await ask(signOutWords(lists.count, typing.current))) || !(await mine())) return;
+    }
+    through(leaveAccount, asked);
+  };
+  const leaveAccount = () => {
     const controller = start("sign-out");
+    lists.pause(true);
     void namedRequest("/api/account/sign-out", controller.signal, {}).then(
       () => {
+        lists.clear();
+        lists.forgetDeleted();
+        lists.pause(false);
+        setOther(null);
         if (account) forgetCanvases(account.id);
         if (current(controller)) {
           setAccount(null);
@@ -453,19 +570,25 @@ function MemberEntry({
         }
       },
       () => {
+        lists.pause(false);
         if (current(controller)) {
           setPending(null);
           setError(SIGN_OUT_FAILED);
         }
+        // Only the answer may have been lost.
+        if (lists.count) void lists.check();
       },
     );
   };
   const sessionEnded = useCallback(() => {
     request.current?.abort();
     setAccount(null);
+    setOther(null);
     setPending(null);
     setError(SESSION_ENDED);
-  }, []);
+    // The page is refused, and only the server's word on the account deletes a change.
+    if (lists.count) void lists.check();
+  }, [lists]);
 
   if (!target)
     return (
@@ -502,6 +625,7 @@ function MemberEntry({
                 : "Sign in to open this workspace"}
             </h1>
             {hint && <p>{hint}</p>}
+            {deleted && <p role="status">{DELETED}</p>}
             <SignInForm
               busy={pending !== null}
               error={error === SESSION_ENDED || error === CHECK_FAILED ? null : error}
@@ -531,6 +655,21 @@ function MemberEntry({
         </main>
       </div>
     );
+  if (other !== null)
+    return (
+      <StatePage icon="users" title={`This browser is now signed in as ${other}.`}>
+        <p>Sign in as {account.name} to keep working here.</p>
+        <button
+          className="handoff-button secondary"
+          type="button"
+          disabled={pending === "sign-out"}
+          onClick={() => void signOut()}
+        >
+          {pending === "sign-out" ? "Signing out…" : "Switch account"}
+        </button>
+        {error === SIGN_OUT_FAILED && <LaunchFailure role="alert" message={SWITCH_FAILED} />}
+      </StatePage>
+    );
   if (target.kind === "list")
     return (
       <WorkspaceList
@@ -538,7 +677,7 @@ function MemberEntry({
         landing={landing}
         signingOut={pending === "sign-out"}
         signOutError={error === SIGN_OUT_FAILED ? error : null}
-        onSignOut={signOut}
+        onSignOut={() => void signOut()}
         onSessionEnded={sessionEnded}
       />
     );
@@ -552,7 +691,7 @@ function MemberEntry({
           account={account}
           signingOut={pending === "sign-out"}
           signOutError={error === SIGN_OUT_FAILED ? error : null}
-          onSignOut={signOut}
+          onSignOut={(through) => void signOut(through)}
           onSessionEnded={sessionEnded}
           onCollectionDirty={onCollectionDirty}
           onUnsent={(path, text, discarded) => onUnsent(account.id, path, text, discarded)}
@@ -569,7 +708,7 @@ function MemberEntry({
       account={account}
       signingOut={pending === "sign-out"}
       signOutError={error === SIGN_OUT_FAILED ? error : null}
-      onSignOut={signOut}
+      onSignOut={(through) => void signOut(through)}
       onSessionEnded={sessionEnded}
       onUnsent={(path, text, discarded) => onUnsent(account.id, path, text, discarded)}
       onCollectionDirty={onCollectionDirty}
@@ -815,7 +954,7 @@ function MemberWorkspace({
   account: Account;
   signingOut: boolean;
   signOutError: string | null;
-  onSignOut(): void;
+  onSignOut(through?: SignOutThrough): void;
   onSessionEnded(): void;
   onUnsent(path: string, text: string, discarded?: boolean): void;
   onCollectionDirty(dirty: boolean): void;
@@ -841,6 +980,11 @@ function MemberWorkspace({
     retry: retryFiles,
     recheck: recheckFiles,
   } = useMemberFiles(session, account.id, attempt, onSessionEnded);
+  const { lists, ask } = useKeptLists()!;
+  // Nobody else learns of this account's changes, and none of them can be sent.
+  useLayoutEffect(() => {
+    if (view.status === "other-account") lists.clear();
+  }, [view.status, lists]);
   // A toast closed while the reads still fail stays closed until the files catch up.
   const [behindDismissed, setBehindDismissed] = useState(false);
   useEffect(() => {
@@ -932,14 +1076,27 @@ function MemberWorkspace({
   useEffect(() => {
     if (listing.found === "failed") setListingDismissed(false);
   }, [listing.found]);
-  const guardLeave = (action: () => void) => {
-    if (selectedCollection && tableDirty.current) {
+  const guardLeave = (action: () => void, asked = false) => {
+    if (!asked && selectedCollection && tableDirty.current) {
       setLeavingCollection(() => action);
       return;
     }
     (leave.current ?? ((run) => run()))(action);
   };
-  const signOut = () => guardLeave(onSignOut);
+  // Another page doesn't keep the list changes this one holds, so it asks in one question with any typing.
+  const leaveTo = async (path: string) => {
+    const go = () => {
+      lists.allowLeaving();
+      navigate.to(path);
+    };
+    if (!lists.count) return guardLeave(go);
+    if (!(await ask(leaveWords(lists.count, tableDirty.current)))) return;
+    tableDirty.current = false;
+    onCollectionDirty(false);
+    setTableReset((n) => n + 1);
+    guardLeave(go, true);
+  };
+  const signOut = () => onSignOut(guardLeave);
   // A file whose text is gone has changed. The follow brings its new text; this says whether to wait for it.
   const refreshStale = useCallback(
     async (path: string, blobSha256: string) => {
@@ -999,7 +1156,12 @@ function MemberWorkspace({
         {/* The one step a browser can take here: another account the owner invited. */}
         <p className="join-aside">
           Signed in as <span className="join-name">{account.name}</span> ·{" "}
-          <button className="join-link" type="button" disabled={signingOut} onClick={onSignOut}>
+          <button
+            className="join-link"
+            type="button"
+            disabled={signingOut}
+            onClick={() => onSignOut()}
+          >
             Sign out
           </button>
         </p>
@@ -1017,7 +1179,7 @@ function MemberWorkspace({
           className="handoff-button secondary"
           type="button"
           disabled={signingOut}
-          onClick={onSignOut}
+          onClick={() => onSignOut()}
         >
           {signingOut ? "Signing out…" : "Switch account"}
         </button>
@@ -1055,7 +1217,7 @@ function MemberWorkspace({
           className="handoff-button secondary"
           type="button"
           disabled={signingOut}
-          onClick={onSignOut}
+          onClick={() => onSignOut()}
         >
           {signingOut ? "Signing out…" : "Switch account"}
         </button>
@@ -1213,7 +1375,7 @@ function MemberWorkspace({
                   !event.altKey
                 ) {
                   event.preventDefault();
-                  guardLeave(() => window.location.assign(ownerCanvasPath(target.workspaceId)));
+                  void leaveTo(ownerCanvasPath(target.workspaceId));
                 }
               }}
             >
@@ -1234,7 +1396,7 @@ function MemberWorkspace({
                 !event.altKey
               ) {
                 event.preventDefault();
-                guardLeave(() => window.location.assign(WORKSPACES_PATH));
+                void leaveTo(WORKSPACES_PATH);
               }
             }}
           >
@@ -1255,6 +1417,7 @@ function MemberWorkspace({
           target={collectionTarget}
           selected={selectedCollection?.datasetId ?? null}
           disabled={signingOut}
+          onRefused={owner ? lists.refused : undefined}
           onOpen={openCollection}
         />
         <div className="workspace-account">
@@ -1313,6 +1476,7 @@ function MemberWorkspace({
                   key={`${selectedCollection.datasetId}:${tableReset}`}
                   target={collectionTarget}
                   collection={selectedCollection}
+                  onRefused={owner ? lists.refused : undefined}
                   onDirty={(dirty) => {
                     tableDirty.current = dirty;
                     onCollectionDirty(dirty);
@@ -1478,8 +1642,7 @@ function MemberWorkspace({
       {searchDialog((path) => {
         // A page that arrived since this list was read opens by its address, which reads the list again.
         if (files.files.some((file) => file.path === path)) choose(path);
-        else if (owner)
-          guardLeave(() => window.location.assign(ownerFilePath(target.workspaceId, path)));
+        else if (owner) void leaveTo(ownerFilePath(target.workspaceId, path));
       }, true)}
       {missing &&
         toastSlot &&

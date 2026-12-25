@@ -1,12 +1,16 @@
+import { collectionWords } from "@dohc/interface-words/collections";
+import { sharingWords } from "@dohc/interface-words/sharing";
 import { parseTypedNumber, typedNumberText } from "@dohc/workspace-contracts/typed-number";
-import { LiveAuthorityUnavailableError } from "@dohc/ydoc-projection/named-live-browser-transport";
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { flushSync } from "react-dom";
 import { fetchShareWeb } from "./apiVersion";
+import { call, type CollectionTarget, type OnRefused } from "./collectionCall";
 import { Icon } from "./icons";
-import { namedRequest } from "./namedRecipient";
+import { ACCOUNT_UNCHECKED, KeptChange, useKeptLists, useListChanges } from "./KeptListChanges";
+import { sameRecord, type ListAnswer, type ListChange, type Settled } from "./listChanges";
 import "./namedCollections.css";
 
-export type CollectionTarget = { grantId: string } | { workspaceId: string };
+export type { CollectionTarget } from "./collectionCall";
 export type Collection = { datasetId: string; name: string };
 /** One table of a Collection and the search, filters and sort a widget saved with it. */
 export type CollectionWidget = {
@@ -50,24 +54,32 @@ type DescribedTable = {
 type Described = {
   revision: number;
   revisionSha256: string;
+  /** Another one after the list is restored. A server from before histories names none. */
+  history?: string;
   tables: DescribedTable[];
 };
 type Row = { id: string; version: number; values: Record<string, unknown> };
-type Answer = {
-  saved?: { id?: string | number; version?: number; priorValue?: unknown };
-  refused?: { code: string; message: string };
-  rulesChanged?: true;
-};
 type Saved = { rowId: string; field: Field; version: number; undo?: { value: unknown } };
 type DraftValue = string | boolean | string[] | Array<string | number>;
 type Editing = {
+  /** The row as last read, so the editor stays when a reload no longer lists it. */
+  row: Row;
   rowId: string;
   fieldId: string;
   version: number;
   draft: DraftValue;
   saving?: boolean;
-  notice?: "uncertain" | "stale" | "gone" | string;
+  notice?: keyof typeof NOTICES | string;
   attempt?: { value: unknown };
+  /** The history of the list that `version` belongs to. */
+  history: string | undefined;
+  /** The unsent change this editor opened, which stays kept until another replaces it. */
+  from?: ListChange;
+  /** The row must be read before this is sent, as `from` may have saved, until `fresh`. */
+  checkFirst?: boolean;
+  fresh?: boolean;
+  /** What the row held when it was read again. */
+  now?: string;
 };
 type DeleteAttempt = {
   datasetId: string;
@@ -94,11 +106,18 @@ type CreateAttempt = {
     values: Record<string, unknown>;
     revision: number;
     revisionSha256: string;
+    history?: string;
     idempotencyKey: string;
   };
 };
 type Creating = {
   drafts: Record<string, DraftValue>;
+  /** The history of the list the form opened under, or last asked about. */
+  history: string | undefined;
+  /** The unsent record this form opened, which stays kept until another replaces it. */
+  from?: ListChange;
+  /** `from` moved on, so its record may be in the list already. */
+  checkFirst?: boolean;
   saving?: boolean;
   uncertain?: boolean;
   notice?: string;
@@ -120,37 +139,24 @@ const NOTICES: Record<string, string> = {
   uncertain: "dohc could not confirm the save. Try again to send the same change.",
   stale: "This row changed since it loaded.",
   gone: "This row is gone. Copy your value to keep it.",
+  restored: collectionWords.saveRestoredBody,
+  unchecked: collectionWords.saveUncheckedBody,
+  check: collectionWords.mayHaveSaved,
 };
+/** What only reading the row again settles. */
+const LOAD_ROW = new Set(["stale", "restored", "unchecked", "check"]);
+const MOVED =
+  "This record was sent or discarded elsewhere on this page, so nothing was sent from here.";
+const BUSY = "This row has another change that isn't confirmed. Settle that one first.";
+const named = (history: string | undefined) => (history === undefined ? {} : { history });
 const REFUSALS: Record<string, string> = { stale_record: "stale", not_found: "gone" };
 
 export function targetKey(target: CollectionTarget): string {
   return "grantId" in target ? `g:${target.grantId}` : `w:${target.workspaceId}`;
 }
 
-/** Runs when the server refuses a request, since the refusal does not say why. */
-type OnRefused = (() => void) | undefined;
 /** The statuses `namedRequest` reads as a refusal. */
 const refused = (response: Response) => [401, 403, 404].includes(response.status);
-
-async function call(
-  target: CollectionTarget,
-  operation: string,
-  args: object,
-  signal: AbortSignal,
-  onRefused: OnRefused,
-) {
-  const value = (await namedRequest("/api/named/collections", signal, {
-    ...target,
-    operation,
-    args,
-  }).catch((cause: unknown) => {
-    if (cause instanceof LiveAuthorityUnavailableError) onRefused?.();
-    throw cause;
-  })) as { ok?: unknown; result?: unknown } | null;
-  if (value?.ok !== true || !value.result || typeof value.result !== "object")
-    throw Error("Unavailable");
-  return value.result as Record<string, unknown>;
-}
 
 async function uploadAttachment(
   target: CollectionTarget,
@@ -578,10 +584,19 @@ export function CollectionTable(props: {
   collection: Collection;
   /** Opens only this table, as the widget saved it. */
   widget?: CollectionWidget;
+  /** Whether this has typing, a delete or an upload that leaving would lose. A kept change isn't one. */
   onDirty(dirty: boolean): void;
   onRefused?: OnRefused;
+  /** False while this is only a closed preview, whose changes then show beside it. */
+  onScreen?: boolean;
 }) {
-  const { target, collection, widget } = props;
+  const { target, collection, widget, onScreen = true } = props;
+  const keptLists = useKeptLists();
+  // Only the account's own home keeps a change. Access to a received list can end while one waits.
+  const kept = "workspaceId" in target ? keptLists : null,
+    lists = kept?.lists ?? null;
+  const snapshot = useListChanges(lists),
+    hidden = snapshot?.hidden === true;
   const savedView = JSON.stringify([
     widget?.view?.search || undefined,
     widget?.view?.filters?.length ? widget.view.filters : undefined,
@@ -612,7 +627,12 @@ export function CollectionTable(props: {
     uploads = useRef<AbortController | null>(null),
     downloads = useRef<AbortController | null>(null),
     cells = useRef(new Map<string, HTMLButtonElement>()),
-    refocus = useRef<string | null>(null);
+    refocus = useRef<string | null>(null),
+    reading = useRef<AbortController | null>(null),
+    historyNow = useRef<string | undefined>(undefined),
+    // The changes this list itself submitted, whose answer it brings back to the person.
+    submitted = useRef(new Set<string>()),
+    mounted = useRef(true);
   const table = described?.tables.find((table) => table.tableId === tableId);
   const supportedCreateFields = (table?.createFields ?? []).filter((field) =>
     EDITORS.has(field.type),
@@ -621,11 +641,24 @@ export function CollectionTable(props: {
     (field) => field.required && !EDITORS.has(field.type),
   );
 
-  const load = async (after?: unknown, chosen = tableId) => {
+  // The unsent changes to this table, each on its record or above the table.
+  const changes = (snapshot?.changes ?? []).filter(
+    ({ accountId, workspaceId, request }) =>
+      accountId === lists?.account &&
+      "workspaceId" in target &&
+      workspaceId === target.workspaceId &&
+      request.datasetId === collection.datasetId &&
+      request.tableId === tableId,
+  );
+  const changeOf = (recordId: string) =>
+    changes.find((change) => sameRecord(change, { ...change.request, recordId }));
+
+  /** `quiet` keeps what shows until the read is done, so it never takes the page from someone typing. */
+  const load = async (after?: unknown, chosen = tableId, quiet = false): Promise<void> => {
     reads.current?.abort();
-    const controller = (reads.current = new AbortController()),
+    const controller = (reads.current = reading.current = new AbortController()),
       slow = setTimeout(() => setState((state) => (state === "loading" ? "slow" : state)), 150);
-    if (!after) setState("loading");
+    if (!after && !quiet) setState("loading");
     try {
       const rules = (await call(
         target,
@@ -634,6 +667,9 @@ export function CollectionTable(props: {
         controller.signal,
         props.onRefused,
       )) as unknown as Described;
+      if (controller.signal.aborted) return;
+      // The cursor and the rows on screen are the earlier list's.
+      if (after && rules.history !== historyNow.current) return await load(undefined, chosen);
       const picked = widget
         ? rules.tables.find((table) => table.tableId === widget.tableId)
         : (rules.tables.find((table) => table.tableId === chosen) ?? rules.tables[0]);
@@ -673,6 +709,9 @@ export function CollectionTable(props: {
         page = await records({});
       }
       if (controller.signal.aborted || !page) return;
+      if (page.status === "ready" && page.history !== rules.history) throw Error("Unavailable");
+      if (historyNow.current !== rules.history) setSaved(null);
+      historyNow.current = rules.history;
       setUnfiltered(!queried && Object.keys(query).length > 0);
       setDescribed(rules);
       setTableId(picked.tableId);
@@ -693,9 +732,11 @@ export function CollectionTable(props: {
       setNext(page.nextCursor ?? null);
       setState("ready");
     } catch {
-      if (!controller.signal.aborted) setState("failed");
+      if (!controller.signal.aborted)
+        setState((state) => (quiet && state === "ready" ? state : "failed"));
     } finally {
       clearTimeout(slow);
+      if (reading.current === controller) reading.current = null;
     }
   };
 
@@ -720,6 +761,7 @@ export function CollectionTable(props: {
     setUploadError({});
     setDownloadingCell(null);
     setSaved(null);
+    historyNow.current = undefined;
     void load();
     return () => {
       reads.current?.abort();
@@ -730,15 +772,22 @@ export function CollectionTable(props: {
   }, [key, collection.datasetId, widget?.tableId, savedView]);
 
   const editField = table?.fields.find((field) => field.fieldId === editing?.fieldId),
-    editRow = rows?.find((row) => row.id === editing?.rowId);
+    editRow = rows?.find((row) => row.id === editing?.rowId) ?? editing?.row;
   const editDirty =
     !!editing &&
     !!editField &&
     !!editRow &&
     (editing.saving === true ||
-      editing.notice !== undefined ||
-      !draftsEqual(toDraft(editField, editRow.values[editField.fieldId]), editing.draft));
-  const createDirty = creating !== null;
+      // What an unsent change holds stays kept when its editor closes.
+      (editing.from
+        ? !draftsEqual(editing.from.drafts as DraftValue, editing.draft)
+        : editing.notice !== undefined ||
+          !draftsEqual(toDraft(editField, editRow.values[editField.fieldId]), editing.draft)));
+  const createDirty =
+    creating !== null &&
+    (!creating.from ||
+      creating.saving === true ||
+      JSON.stringify(creating.from.drafts) !== JSON.stringify(creating.drafts));
   const deleteDirty =
     deleting?.saving === true ||
     (deleting?.uncertain === true && !!rows?.some((row) => row.id === deleting.rowId));
@@ -750,9 +799,104 @@ export function CollectionTable(props: {
   }, [dirty]);
   useEffect(() => {
     if (editing || !refocus.current) return;
-    cells.current.get(refocus.current)?.focus();
+    const cell = cells.current.get(refocus.current);
+    // The cell comes back once its change is saved. Whoever moved on by then keeps their place.
+    if (!cell && lists) return;
+    if (!lists || document.activeElement === document.body) cell?.focus();
     refocus.current = null;
-  }, [editing]);
+  }, [editing, snapshot, saved]);
+
+  const here = changes.filter(
+    (change) =>
+      change.kind === "create" ||
+      change.id === editing?.from?.id ||
+      (rows?.some((row) => row.id === change.request.recordId) &&
+        table?.fields.some((field) => field.fieldId === change.request.fieldId)),
+  );
+  const token = useRef({}),
+    shownIds = onScreen && state === "ready" ? here.map((change) => change.id) : [];
+  useEffect(() => lists?.show(token.current, shownIds), [lists, shownIds.join()]);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      lists?.show(token.current, null);
+    };
+  }, [lists]);
+
+  /** Opens the form or editor an unsent change came from, with what it held. The change stays kept. */
+  const reopen = (change: ListChange, loadRow = false) => {
+    const row = rows?.find((row) => change.kind === "edit" && row.id === change.request.recordId);
+    if (change.kind === "edit" && !row) return;
+    cancelUploads();
+    setSaved(null);
+    setTableNotice(null);
+    setDeleting(null);
+    if (change.kind === "create") {
+      setEditing(null);
+      return setCreating({
+        drafts: change.drafts as Creating["drafts"],
+        history: change.request.history,
+        from: change,
+      });
+    }
+    const { recordId, fieldId, expectedVersion, history } = change.request;
+    const code = change.why?.kind === "refused" ? change.why.code : "";
+    const edit: Editing = {
+      row: row!,
+      rowId: recordId,
+      fieldId,
+      version: expectedVersion,
+      draft: change.drafts as DraftValue,
+      history,
+      from: change,
+      checkFirst: change.state === "check",
+      notice: change.state === "refused" ? REFUSALS[code] : undefined,
+    };
+    setCreating(null);
+    setEditing(edit);
+    if (loadRow) void reloadRow(edit);
+  };
+
+  const settled = ({ change, answer }: Settled) => {
+    const { request } = change;
+    if (request.datasetId !== collection.datasetId) return;
+    const mine = submitted.current.delete(change.id),
+      busy = editing !== null || creating !== null || deleting !== null;
+    if (answer.refused) {
+      const refused = lists?.get(change.id);
+      if (mine && !busy && refused?.state === "refused") reopen(refused);
+      return;
+    }
+    if (!answer.saved || change.kind === "create") return void load(undefined, tableId, true);
+    if (request.tableId !== tableId) return;
+    const { fieldId, recordId, value } = change.request,
+      { version, priorValue } = answer.saved;
+    // A read on its way may have started before this saved.
+    if (reading.current || request.history !== historyNow.current || typeof version !== "number")
+      return void load(undefined, tableId, true);
+    const field = table?.fields.find((field) => field.fieldId === fieldId);
+    // The kept change goes next, so its row already shows the value then.
+    flushSync(() => {
+      setRows(
+        (current) =>
+          current?.map((each) =>
+            each.id === recordId && version >= each.version
+              ? { ...each, version, values: { ...each.values, [fieldId]: value } }
+              : each,
+          ) ?? null,
+      );
+      if (mine && field)
+        setSaved({
+          rowId: recordId,
+          field,
+          version,
+          ...(field.reversible && priorValue !== undefined && !busy
+            ? { undo: { value: priorValue ?? null } }
+            : {}),
+        });
+    });
+  };
 
   const close = () => {
     cancelUploads();
@@ -760,30 +904,78 @@ export function CollectionTable(props: {
     setEditing(null);
   };
 
-  const save = async (edit: Editing, field: Field, value = fromDraft(field, edit.draft)) => {
-    if (!described || !table) return;
-    if (field.type === "number" && typeof value === "number" && !Number.isFinite(value))
+  const editRequest = (edit: Editing, field: Field, value: unknown) => ({
+    datasetId: collection.datasetId,
+    tableId: table!.tableId,
+    recordId: edit.rowId,
+    fieldId: field.fieldId,
+    value,
+    expectedVersion: edit.version,
+    revision: described!.revision,
+    revisionSha256: described!.revisionSha256,
+    ...named(edit.history),
+    idempotencyKey: crypto.randomUUID(),
+  });
+
+  /** Why the row must be read again before this editor's value goes anywhere, or null. */
+  const loadFirst = (edit: Editing) => {
+    if (edit.history !== described!.history) return "restored";
+    if (edit.fresh) return null;
+    if (edit.checkFirst) return "check";
+    return edit.from && described!.history === undefined ? "unchecked" : null;
+  };
+
+  const submitEdit = async (edit: Editing, field: Field) => {
+    if (!described || !table || edit.saving) return;
+    // The same change again, with its key.
+    if (edit.notice === "uncertain") return save(edit, field, edit.attempt?.value);
+    const first = loadFirst(edit);
+    if (first) return setEditing({ ...edit, notice: first });
+    const value = fromDraft(field, edit.draft);
+    if (typeof value === "number" && !Number.isFinite(value))
       return setEditing({ ...edit, notice: "Enter a number" });
+    if (!lists || !("workspaceId" in target)) return save(edit, field, value);
+    setTableNotice(null);
+    setEditing({ ...edit, saving: true, notice: undefined });
+    const result = await lists.submit(
+      {
+        kind: "edit",
+        accountId: lists.account ?? "",
+        workspaceId: target.workspaceId,
+        list: collection.name,
+        field: field.name,
+        text: shown(value, field, files, relations),
+        drafts: edit.draft,
+        request: editRequest(edit, field, value),
+      },
+      edit.from,
+    );
+    if (typeof result === "object") {
+      submitted.current.add(result.sent);
+      refocus.current = `${edit.rowId}:${field.fieldId}`;
+    }
+    setEditing((open) => {
+      if (open?.rowId !== edit.rowId || open.fieldId !== edit.fieldId) return open;
+      if (typeof result === "object") return null;
+      const stopped = { ...open, saving: false };
+      if (result === "moved")
+        return { ...stopped, from: undefined, checkFirst: true, fresh: false, notice: "check" };
+      return { ...stopped, notice: result === "busy" ? BUSY : ACCOUNT_UNCHECKED };
+    });
+  };
+
+  const save = async (edit: Editing, field: Field, value: unknown) => {
+    if (!described || !table) return;
     const attempt =
       edit.attempt && JSON.stringify(edit.attempt.value) === JSON.stringify(value)
         ? edit.attempt
-        : {
-            datasetId: collection.datasetId,
-            tableId: table.tableId,
-            recordId: edit.rowId,
-            fieldId: field.fieldId,
-            value,
-            expectedVersion: edit.version,
-            revision: described.revision,
-            revisionSha256: described.revisionSha256,
-            idempotencyKey: crypto.randomUUID(),
-          };
+        : editRequest(edit, field, value);
     writes.current?.abort();
     const controller = (writes.current = new AbortController());
     const sending: Editing = { ...edit, saving: true, attempt };
     setTableNotice(null);
     setEditing(sending);
-    let answer: Answer;
+    let answer: ListAnswer;
     try {
       answer = (await call(
         target,
@@ -791,7 +983,7 @@ export function CollectionTable(props: {
         attempt,
         controller.signal,
         props.onRefused,
-      )) as Answer;
+      )) as ListAnswer;
     } catch {
       if (controller.signal.aborted) return;
       return setEditing({ ...sending, saving: false, notice: "uncertain" });
@@ -828,6 +1020,10 @@ export function CollectionTable(props: {
       });
       return void load();
     }
+    if (answer.historyChanged) {
+      setEditing({ ...sending, saving: false, attempt: undefined, notice: "restored" });
+      return void load();
+    }
     const refused = answer.refused;
     setEditing({
       ...sending,
@@ -845,6 +1041,13 @@ export function CollectionTable(props: {
         open?.rowId === edit.rowId && open.fieldId === edit.fieldId ? { ...open, ...change } : open,
       );
     try {
+      const rules = (await call(
+        target,
+        "collection",
+        { datasetId: collection.datasetId },
+        controller.signal,
+        props.onRefused,
+      )) as unknown as Described;
       const page = await call(
         target,
         "collectionRecords",
@@ -857,10 +1060,28 @@ export function CollectionTable(props: {
         props.onRefused,
       );
       if (controller.signal.aborted) return;
+      if (page.status !== "ready" || page.history !== rules.history) throw Error("Unavailable");
+      // The rest of the table is the earlier list's, so it starts again too.
+      if (rules.history !== historyNow.current) void load(undefined, tableId, true);
+      else if (rules.tables.some((each) => each.tableId === table.tableId)) setDescribed(rules);
       const current = (page.rows as Row[] | undefined)?.[0];
       if (!current) return update({ notice: "gone" });
       setRows((list) => list?.map((row) => (row.id === current.id ? current : row)) ?? null);
-      update({ version: current.version, attempt: undefined, notice: undefined });
+      const field = table.fields.find((field) => field.fieldId === edit.fieldId);
+      update({
+        row: current,
+        version: current.version,
+        history: rules.history,
+        fresh: true,
+        now: shown(
+          current.values[edit.fieldId],
+          field,
+          { ...files, ...(page.files as Record<string, string> | undefined) },
+          { ...relations, ...(page.relations as typeof relations | undefined) },
+        ),
+        attempt: undefined,
+        notice: undefined,
+      });
     } catch {
       if (!controller.signal.aborted) {
         update({ notice: "dohc could not load the current row. Try again." });
@@ -868,43 +1089,124 @@ export function CollectionTable(props: {
     }
   };
 
+  /** What the form gives each field, or null once it says what's missing. */
+  const createValues = (form: Creating) => {
+    const values: Record<string, unknown> = {};
+    for (const field of supportedCreateFields) {
+      const value = fromDraft(field, form.drafts[field.fieldId] ?? "");
+      if (field.type === "number" && typeof value === "number" && !Number.isFinite(value)) {
+        setCreating({ ...form, notice: `Enter a number for ${field.name}` });
+        return null;
+      }
+      if (
+        field.required &&
+        (value === null || value === "" || (Array.isArray(value) && value.length === 0))
+      ) {
+        setCreating({ ...form, notice: `${field.name} is required.` });
+        return null;
+      }
+      values[field.fieldId] = value;
+    }
+    return values;
+  };
+  const createRequest = (values: Record<string, unknown>) => ({
+    datasetId: collection.datasetId,
+    tableId: table!.tableId,
+    values,
+    revision: described!.revision,
+    revisionSha256: described!.revisionSha256,
+    ...named(described!.history),
+    idempotencyKey: crypto.randomUUID(),
+  });
+
+  /**
+   * Adds the form's record to a list in the account's own home. It asks first when the list was, or may have been,
+   * restored since the form opened. `agreed` names what a yes covered: that history, and the change it replaces.
+   */
+  const addKept = async (agreed?: string): Promise<void> => {
+    if (!kept || !("workspaceId" in target) || !described || !table || !creating || creating.saving)
+      return;
+    const form = creating,
+      values = createValues(form);
+    if (!values) return;
+    const now = described.history,
+      asking = JSON.stringify([now ?? null, form.from?.request.idempotencyKey ?? null]);
+    const doubt = form.checkFirst
+      ? collectionWords.mayBeInList
+      : form.history !== now
+        ? collectionWords.addRestoredBody
+        : form.from && now === undefined
+          ? collectionWords.addUncheckedBody
+          : null;
+    if (doubt && agreed !== asking) {
+      const yes = await kept.ask({
+        title: collectionWords.addRestoredTitle,
+        body: [doubt],
+        keep: "Cancel",
+        discard: collectionWords.create,
+      });
+      // Restored once more while it asked, it asks again.
+      if (yes && mounted.current) await latest.current.addKept(asking);
+      return;
+    }
+    setTableNotice(null);
+    setCreating({ ...form, saving: true, notice: undefined });
+    const result = await kept.lists.submit(
+      {
+        kind: "create",
+        accountId: kept.lists.account ?? "",
+        workspaceId: target.workspaceId,
+        list: collection.name,
+        text: supportedCreateFields
+          .map((field) => [field.name, shown(values[field.fieldId], field, files, relations)])
+          .filter(([, value]) => value)
+          .map(([name, value]) => `${name}: ${value}`)
+          .join("\n"),
+        drafts: form.drafts,
+        request: createRequest(values),
+      },
+      form.from,
+    );
+    if (typeof result === "object") {
+      submitted.current.add(result.sent);
+      return setCreating(null);
+    }
+    setCreating({
+      ...form,
+      saving: false,
+      ...(result === "moved"
+        ? { from: undefined, checkFirst: true, notice: MOVED }
+        : { notice: ACCOUNT_UNCHECKED }),
+    });
+  };
+
+  const latest = useRef({ settled, addKept });
+  latest.current = { settled, addKept };
+  useEffect(() => lists?.onSettled((each) => latest.current.settled(each)), [lists]);
+
   const submitCreate = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (kept) return addKept();
     if (!described || !table || !creating || creating.saving) return;
     const wasUncertain = creating.uncertain === true;
     let attempt: CreateAttempt;
     if (wasUncertain && creating.attempt) {
       attempt = creating.attempt;
     } else {
-      const values: Record<string, unknown> = {};
-      for (const field of supportedCreateFields) {
-        const value = fromDraft(field, creating.drafts[field.fieldId] ?? "");
-        if (field.type === "number" && typeof value === "number" && !Number.isFinite(value)) {
-          return setCreating({ ...creating, notice: `Enter a number for ${field.name}` });
-        }
-        if (
-          field.required &&
-          (value === null || value === "" || (Array.isArray(value) && value.length === 0))
-        ) {
-          return setCreating({ ...creating, notice: `${field.name} is required.` });
-        }
-        values[field.fieldId] = value;
-      }
+      const values = createValues(creating);
+      if (!values) return;
+      if (creating.history !== described.history)
+        return setCreating({
+          ...creating,
+          history: described.history,
+          attempt: undefined,
+          notice: collectionWords.addRestoredBody,
+        });
       const serialized = JSON.stringify(values);
       attempt =
         creating.attempt && creating.attempt.serialized === serialized
           ? creating.attempt
-          : {
-              serialized,
-              args: {
-                datasetId: collection.datasetId,
-                tableId: table.tableId,
-                values,
-                revision: described.revision,
-                revisionSha256: described.revisionSha256,
-                idempotencyKey: crypto.randomUUID(),
-              },
-            };
+          : { serialized, args: createRequest(values) };
     }
     writes.current?.abort();
     const controller = (writes.current = new AbortController());
@@ -916,7 +1218,7 @@ export function CollectionTable(props: {
     };
     setTableNotice(null);
     setCreating(sending);
-    let answer: Answer;
+    let answer: ListAnswer;
     try {
       answer = (await call(
         target,
@@ -924,7 +1226,7 @@ export function CollectionTable(props: {
         attempt.args,
         controller.signal,
         props.onRefused,
-      )) as Answer;
+      )) as ListAnswer;
     } catch {
       if (controller.signal.aborted) return;
       return setCreating({
@@ -953,6 +1255,22 @@ export function CollectionTable(props: {
           uncertain: false,
           attempt: undefined,
           notice: "The Collection's rules changed. Check the values and save again.",
+        });
+      }
+      return void load();
+    }
+    if (answer.historyChanged) {
+      if (wasUncertain) {
+        setCreating(null);
+        setTableNotice(`${collectionWords.historyChanged} ${collectionWords.mayBeInList}`);
+      } else {
+        setCreating({
+          ...sending,
+          saving: false,
+          uncertain: false,
+          attempt: undefined,
+          history: undefined,
+          notice: collectionWords.addRestoredBody,
         });
       }
       return void load();
@@ -992,7 +1310,7 @@ export function CollectionTable(props: {
     const sending: Deleting = { ...item, saving: true, notice: undefined, attempt };
     setTableNotice(null);
     setDeleting(sending);
-    let answer: Answer;
+    let answer: ListAnswer;
     try {
       answer = (await call(
         target,
@@ -1000,7 +1318,7 @@ export function CollectionTable(props: {
         attempt,
         controller.signal,
         props.onRefused,
-      )) as Answer;
+      )) as ListAnswer;
     } catch {
       if (controller.signal.aborted) return;
       return setDeleting({
@@ -1290,8 +1608,7 @@ export function CollectionTable(props: {
     };
     const submit = (event: FormEvent<HTMLFormElement>) => {
       event.preventDefault();
-      if (!edit.saving)
-        void save(edit, field, edit.notice === "uncertain" ? edit.attempt?.value : undefined);
+      void submitEdit(edit, field);
     };
     const primaryField = table!.fields[0];
     const label = `${field.name}, ${shown(row.values[primaryField?.fieldId ?? ""], primaryField, files, relations) || "this row"}`;
@@ -1320,14 +1637,49 @@ export function CollectionTable(props: {
         {notice && (
           <p role="alert">
             {notice}
-            {edit.notice === "stale" && (
+            {LOAD_ROW.has(edit.notice!) && (
               <button type="button" className="named-link" onClick={() => void reloadRow(edit)}>
                 Load current row
               </button>
             )}
           </p>
         )}
+        {edit.now !== undefined && (
+          <p className="named-collection-note">
+            {sharingWords.valueNow(edit.now || collectionWords.emptyValue)}
+          </p>
+        )}
+        {kept && edit.from && !edit.saving && (
+          <KeptChange
+            change={edit.from}
+            kept={kept}
+            open
+            said={notice !== undefined || edit.fresh}
+            onDiscard={close}
+          />
+        )}
       </form>
+    );
+  };
+  /** An unsent change on its record or above the table, with what opens its editor or form again. */
+  const keptChange = (change: ListChange) => {
+    const checks = change.state === "check",
+      edits = change.kind === "edit";
+    return (
+      <KeptChange
+        key={change.id}
+        change={change}
+        kept={kept!}
+        enter={
+          edits || table?.canCreate
+            ? {
+                label: !checks ? "Edit" : edits ? "Load current row" : collectionWords.addAgain,
+                run: () => reopen(change, checks && edits),
+                disabled: dirty,
+              }
+            : undefined
+        }
+      />
     );
   };
 
@@ -1367,7 +1719,10 @@ export function CollectionTable(props: {
               setTableNotice(null);
               setEditing(null);
               setDeleting(null);
-              setCreating({ drafts: initialCreateDrafts(supportedCreateFields) });
+              setCreating({
+                drafts: initialCreateDrafts(supportedCreateFields),
+                history: described?.history,
+              });
             }}
           >
             New record
@@ -1402,7 +1757,11 @@ export function CollectionTable(props: {
         </p>
       )}
       {tableNotice && <p role="alert">{tableNotice}</p>}
-      {creating && table && (
+      {!hidden &&
+        changes
+          .filter((change) => change.kind === "create" && change.id !== creating?.from?.id)
+          .map(keptChange)}
+      {creating && table && !(hidden && creating.from) && (
         <form
           className="named-create-form"
           aria-label={`New ${table.name} record`}
@@ -1450,8 +1809,26 @@ export function CollectionTable(props: {
             </button>
           </div>
           {creating.notice && <p role="alert">{creating.notice}</p>}
+          {kept && creating.from && !creating.saving && (
+            <KeptChange
+              change={creating.from}
+              kept={kept}
+              open
+              said={creating.notice !== undefined}
+              onDiscard={() => {
+                cancelUploads();
+                setCreating(null);
+              }}
+            />
+          )}
         </form>
       )}
+      {/* A reload can leave the row being edited out. What was typed stays. */}
+      {editing &&
+        editField &&
+        !(hidden && editing.from) &&
+        !rows?.some((row) => row.id === editing.rowId) &&
+        editor(editField, editing.row, editing)}
       {saved && (
         <p role="status" className="named-collection-saved">
           Saved
@@ -1459,10 +1836,19 @@ export function CollectionTable(props: {
             <button
               className="named-link"
               onClick={() => {
-                const { rowId, field, version, undo } = saved;
+                const { rowId, field, version, undo } = saved,
+                  row = rows?.find((row) => row.id === rowId);
                 setSaved(null);
+                if (!row) return;
                 void save(
-                  { rowId, fieldId: field.fieldId, version, draft: toDraft(field, undo!.value) },
+                  {
+                    row,
+                    rowId,
+                    fieldId: field.fieldId,
+                    version,
+                    draft: toDraft(field, undo!.value),
+                    history: described?.history,
+                  },
                   field,
                   undo!.value,
                 );
@@ -1491,77 +1877,103 @@ export function CollectionTable(props: {
               </tr>
             </thead>
             <tbody>
-              {rows.map((row) => (
-                <tr key={row.id}>
-                  {table.fields.map((field) => {
-                    const at = `${row.id}:${field.fieldId}`,
-                      rawValue = row.values[field.fieldId],
-                      attachmentFileId =
-                        field.type === "attachment" && typeof rawValue === "string"
-                          ? rawValue
-                          : null,
-                      text = shown(rawValue, field, files, relations);
-                    const triggerDownload = () => {
-                      if (!attachmentFileId || downloadingCell !== null) return;
-                      downloads.current?.abort();
-                      const controller = (downloads.current = new AbortController());
-                      setTableNotice(null);
-                      setDownloadingCell(at);
-                      const filename = files[attachmentFileId] ?? "attachment";
-                      void downloadAttachment(
-                        target,
-                        {
-                          datasetId: collection.datasetId,
-                          tableId: table.tableId,
-                          recordId: row.id,
-                          fieldId: field.fieldId,
-                          fileId: attachmentFileId,
-                        },
-                        filename,
-                        controller.signal,
-                        props.onRefused,
-                      )
-                        .catch(() => {
-                          if (!controller.signal.aborted && downloads.current === controller) {
-                            setTableNotice(`dohc could not download ${filename}. Try again.`);
-                          }
-                        })
-                        .finally(() => {
-                          if (downloads.current === controller) {
-                            downloads.current = null;
-                            setDownloadingCell(null);
-                          }
-                        });
-                    };
-                    return (
-                      <td key={field.fieldId}>
-                        {editing?.rowId === row.id && editing.fieldId === field.fieldId ? (
-                          editor(field, row, editing)
-                        ) : field.editable && EDITORS.has(field.type) ? (
-                          <div className={attachmentFileId ? "named-attachment-cell" : undefined}>
-                            <button
-                              ref={(cell) =>
-                                void (cell ? cells.current.set(at, cell) : cells.current.delete(at))
-                              }
-                              className="named-cell"
-                              aria-label={`Edit ${field.name}: ${text || "empty"}`}
-                              disabled={dirty}
-                              onClick={() => {
-                                cancelUploads();
-                                setSaved(null);
-                                setTableNotice(null);
-                                setDeleting(null);
-                                setEditing({
-                                  rowId: row.id,
-                                  fieldId: field.fieldId,
-                                  version: row.version,
-                                  draft: toDraft(field, rawValue),
-                                });
-                              }}
-                            >
-                              {text}
-                            </button>
-                            {attachmentFileId && (
+              {rows.map((row) => {
+                const change = changeOf(row.id);
+                return (
+                  <tr key={row.id}>
+                    {table.fields.map((field) => {
+                      const at = `${row.id}:${field.fieldId}`,
+                        rawValue = row.values[field.fieldId],
+                        attachmentFileId =
+                          field.type === "attachment" && typeof rawValue === "string"
+                            ? rawValue
+                            : null,
+                        text = shown(rawValue, field, files, relations);
+                      const triggerDownload = () => {
+                        if (!attachmentFileId || downloadingCell !== null) return;
+                        downloads.current?.abort();
+                        const controller = (downloads.current = new AbortController());
+                        setTableNotice(null);
+                        setDownloadingCell(at);
+                        const filename = files[attachmentFileId] ?? "attachment";
+                        void downloadAttachment(
+                          target,
+                          {
+                            datasetId: collection.datasetId,
+                            tableId: table.tableId,
+                            recordId: row.id,
+                            fieldId: field.fieldId,
+                            fileId: attachmentFileId,
+                          },
+                          filename,
+                          controller.signal,
+                          props.onRefused,
+                        )
+                          .catch(() => {
+                            if (!controller.signal.aborted && downloads.current === controller) {
+                              setTableNotice(`dohc could not download ${filename}. Try again.`);
+                            }
+                          })
+                          .finally(() => {
+                            if (downloads.current === controller) {
+                              downloads.current = null;
+                              setDownloadingCell(null);
+                            }
+                          });
+                      };
+                      return (
+                        <td key={field.fieldId}>
+                          {editing?.rowId === row.id &&
+                          editing.fieldId === field.fieldId &&
+                          !(hidden && editing.from) ? (
+                            editor(field, row, editing)
+                          ) : !hidden &&
+                            change?.kind === "edit" &&
+                            change.request.fieldId === field.fieldId ? (
+                            keptChange(change)
+                          ) : field.editable && EDITORS.has(field.type) ? (
+                            <div className={attachmentFileId ? "named-attachment-cell" : undefined}>
+                              <button
+                                ref={(cell) =>
+                                  void (cell
+                                    ? cells.current.set(at, cell)
+                                    : cells.current.delete(at))
+                                }
+                                className="named-cell"
+                                aria-label={`Edit ${field.name}: ${text || "empty"}`}
+                                disabled={dirty || change !== undefined}
+                                onClick={() => {
+                                  cancelUploads();
+                                  setSaved(null);
+                                  setTableNotice(null);
+                                  setDeleting(null);
+                                  setCreating(null);
+                                  setEditing({
+                                    row,
+                                    history: described?.history,
+                                    rowId: row.id,
+                                    fieldId: field.fieldId,
+                                    version: row.version,
+                                    draft: toDraft(field, rawValue),
+                                  });
+                                }}
+                              >
+                                {text}
+                              </button>
+                              {attachmentFileId && (
+                                <button
+                                  type="button"
+                                  className="named-link"
+                                  disabled={dirty || downloadingCell !== null}
+                                  onClick={triggerDownload}
+                                >
+                                  {downloadingCell === at ? "Downloading…" : "Download"}
+                                </button>
+                              )}
+                            </div>
+                          ) : attachmentFileId ? (
+                            <div className="named-attachment-cell">
+                              <span>{text}</span>
                               <button
                                 type="button"
                                 className="named-link"
@@ -1570,68 +1982,57 @@ export function CollectionTable(props: {
                               >
                                 {downloadingCell === at ? "Downloading…" : "Download"}
                               </button>
-                            )}
-                          </div>
-                        ) : attachmentFileId ? (
-                          <div className="named-attachment-cell">
-                            <span>{text}</span>
+                            </div>
+                          ) : (
+                            text
+                          )}
+                        </td>
+                      );
+                    })}
+                    {table.canDelete && (
+                      <td>
+                        {deleting?.rowId === row.id ? (
+                          <div className="named-delete-confirm">
+                            <p>Delete this record? This cannot be undone.</p>
                             <button
                               type="button"
-                              className="named-link"
-                              disabled={dirty || downloadingCell !== null}
-                              onClick={triggerDownload}
+                              className="handoff-button danger"
+                              disabled={deleting.saving}
+                              onClick={() => void confirmDelete(deleting)}
                             >
-                              {downloadingCell === at ? "Downloading…" : "Download"}
+                              {deleting.saving ? "Deleting…" : "Confirm delete"}
                             </button>
+                            <button
+                              type="button"
+                              className="handoff-button secondary"
+                              disabled={deleting.saving}
+                              onClick={() => setDeleting(null)}
+                            >
+                              Cancel
+                            </button>
+                            {deleting.notice && <p role="alert">{deleting.notice}</p>}
                           </div>
                         ) : (
-                          text
+                          <button
+                            type="button"
+                            className="named-link"
+                            disabled={dirty || change !== undefined}
+                            onClick={() => {
+                              setSaved(null);
+                              setTableNotice(null);
+                              setCreating(null);
+                              setEditing(null);
+                              setDeleting({ rowId: row.id, version: row.version });
+                            }}
+                          >
+                            Delete
+                          </button>
                         )}
                       </td>
-                    );
-                  })}
-                  {table.canDelete && (
-                    <td>
-                      {deleting?.rowId === row.id ? (
-                        <div className="named-delete-confirm">
-                          <p>Delete this record? This cannot be undone.</p>
-                          <button
-                            type="button"
-                            className="handoff-button danger"
-                            disabled={deleting.saving}
-                            onClick={() => void confirmDelete(deleting)}
-                          >
-                            {deleting.saving ? "Deleting…" : "Confirm delete"}
-                          </button>
-                          <button
-                            type="button"
-                            className="handoff-button secondary"
-                            disabled={deleting.saving}
-                            onClick={() => setDeleting(null)}
-                          >
-                            Cancel
-                          </button>
-                          {deleting.notice && <p role="alert">{deleting.notice}</p>}
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          className="named-link"
-                          disabled={dirty}
-                          onClick={() => {
-                            setSaved(null);
-                            setTableNotice(null);
-                            setEditing(null);
-                            setDeleting({ rowId: row.id, version: row.version });
-                          }}
-                        >
-                          Delete
-                        </button>
-                      )}
-                    </td>
-                  )}
-                </tr>
-              ))}
+                    )}
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
           {next !== null && (

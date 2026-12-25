@@ -815,6 +815,46 @@ is open, its first send goes without asking.
 See the [kept change tests](../../apps/mobile/src/collections/keptChanges.test.ts)
 and the [phone Collection tests](../../services/sync-relay/src/phoneCollections.test.ts).
 
+## A browser page keeps unconfirmed changes to the owner's lists
+
+In a home the account owns, share-web keeps a submitted edit or new record in
+the open page's memory until the server confirms it or the person discards it.
+It stays when the person moves to another canvas or list on that page. It never
+sends itself again: Try again repeats the identical request and key, after
+reading the list's description. List histories work as on the phone, above,
+with the same words and the same accepted limit.
+
+Nothing is written to browser storage, since a browser may be shared and its
+storage can be cleared or blocked. So a reload, leaving the page, signing out,
+or a browser that drops the tab loses the change. Each kept change says so, or
+says it after two seconds while it is still sending, and the browser warns
+before a reload or a close where it can. A phone browser that drops a tab gives
+no warning.
+
+Each change names the account and home it belongs to. A page that goes out of
+view hides its changes. When the page comes back or gets focus while it holds a
+change, it asks the server who is signed in before it shows or sends any, and
+before it signs out. If another account is signed in, the page deletes the
+changes and shows nothing about them. If nobody is, it deletes them and says
+only that unsent list changes were deleted. A check that gets no answer deletes
+nothing. The server still decides what each request may do from its cookie.
+
+Two cases are decided and accepted:
+
+- Sign out counts only the changes its own tab holds, and says that other tabs
+  aren't checked. Those tabs delete theirs at their next check.
+- If the same account signs out and in again while a tab is out of view, the
+  tab still holds its changes. Another account that signs in during that gap can
+  neither see nor send them.
+
+A list opened through an invitation or a joined workspace keeps nothing this
+way, because that access can end while a change waits. An open editor there
+still asks before the person leaves it. Deletions, Undo, file uploads still
+running and text that hasn't been submitted aren't kept either.
+
+See the [kept change tests](../../services/share-web/viewer/src/KeptListChanges.test.tsx)
+and the [browser test](../../services/share-web/e2e/owner-canvas.spec.ts).
+
 ## A phone lists only the workspaces its account owns
 
 The phone lists the workspaces its account owns (`GET /sync/account/workspaces`).

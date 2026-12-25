@@ -261,3 +261,114 @@ test("an owner opens their canvas in a browser and works on it at laptop width",
     await home.close();
   }
 });
+
+test("a list change the server hasn't confirmed stays while the page is open, and never goes to another account", async ({
+  browser,
+}, testInfo) => {
+  const home = await openHome(browser, testInfo);
+  const { viewer, failures, newPage, signIn, budget, shoot } = home;
+  const amounts = async (item: string) =>
+    (await budget.ownerRows())
+      .filter((row) => row.values[ITEM] === item)
+      .map((row) => row.values[AMOUNT]);
+  try {
+    const page = await newPage();
+    await page.goto(`${viewer}/s/workspace/owner/${workspaceId}?canvas=${TRIP}`);
+    await signIn(page, "ana@example.test");
+    const list = page.locator('section.cv-card[aria-label="Trip budget"]'),
+      kept = page.getByRole("group", { name: "Unsent list changes" }),
+      question = page.getByRole("dialog"),
+      go = (name: string) => page.locator(".cv-tabs").getByRole("button", { name }).click();
+    await expect(list.getByRole("button", { name: "Edit Amount: 960" })).toBeVisible();
+
+    // The server saves a new record, and its answer never arrives.
+    const collections = "**/api/named/collections";
+    await page.route(collections, async (route) => {
+      if (!route.request().postData()!.includes("collectionCreate")) return route.continue();
+      await route.fetch();
+      await route.abort();
+      await page.unroute(collections);
+    });
+    await list.getByRole("button", { name: "New record" }).click();
+    const form = list.locator(".named-create-form");
+    await form.getByLabel("Item").fill("Ferry");
+    await form.getByLabel("Amount").fill("44");
+    await form.getByRole("button", { name: "Save record" }).click();
+    await expect(list.getByText("dohc could not confirm this change.")).toBeVisible();
+    await shoot(page, "kept-record-in-list");
+    await go("Work");
+    await expect(kept).toContainText("Ferry");
+    await shoot(page, "kept-record-beside-canvas");
+    await page.setViewportSize({ width: 390, height: 780 });
+    await shoot(page, "kept-record-phone");
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth),
+    ).toBeLessThanOrEqual(0);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await kept.getByRole("button", { name: "Try again" }).click();
+    await expect(kept).toHaveCount(0);
+    expect(await amounts("Ferry")).toEqual([44]);
+
+    // An edit that never reaches the server. Leaving asks first, and so does the browser on a reload.
+    await go("Lisbon trip");
+    await page.route(collections, (route) =>
+      route.request().postData()!.includes("collectionEdit") ? route.abort() : route.continue(),
+    );
+    await list.getByRole("button", { name: "Edit Amount: 960" }).click();
+    await list.getByRole("textbox", { name: "Amount, Hotel" }).fill("1010");
+    await page.keyboard.press("Enter");
+    await expect(list.getByText("dohc could not confirm this change.")).toBeVisible();
+    await shoot(page, "kept-edit-in-list");
+    await page.getByRole("link", { name: "Files", exact: true }).click();
+    await expect(question).toContainText("Leaving this page loses it.");
+    await shoot(page, "leave-question");
+    await question.getByRole("button", { name: "Cancel" }).click();
+    const warned = page.waitForEvent("dialog");
+    void page.reload().catch(() => {});
+    const warning = await warned;
+    expect(warning.type()).toBe("beforeunload");
+    await warning.dismiss();
+    await expect(list.getByText("1010")).toBeVisible();
+
+    // The last canvas goes away elsewhere. Its page stays while it holds the edit.
+    const canvases = "**/api/named/canvases";
+    await page.route(canvases, async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({
+        response,
+        json: { ...(await response.json()), canvases: [], canvas: null },
+      });
+    });
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await expect(kept).toContainText("1010");
+    await expect(page).toHaveURL(/canvas=/);
+    await shoot(page, "kept-edit-no-canvas");
+    await page.unroute(canvases);
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await expect(list.getByText("1010")).toBeVisible();
+
+    // Signing out says what this tab holds. Another account signs in from a second tab instead.
+    await page.getByRole("button", { name: "Sign out" }).click();
+    await expect(question).toContainText("Signing out deletes this tab's copy.");
+    await shoot(page, "sign-out-question");
+    await question.getByRole("button", { name: "Cancel" }).click();
+    const other = await page.context().newPage();
+    await other.goto(`${viewer}/workspaces`);
+    await other.getByRole("button", { name: "Sign out" }).click();
+    await signIn(other, "sam@example.test");
+    await expect(other.getByRole("button", { name: "Sign out" })).toBeVisible();
+    await page.unroute(collections);
+    await page.bringToFront();
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(page.getByText("This browser is now signed in as")).toBeVisible();
+    await expect(page.getByText("1010")).toHaveCount(0);
+    await shoot(page, "other-account");
+    expect(await amounts("Hotel")).toEqual([960]);
+    expect(
+      await page.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage })),
+    ).not.toContain("1010");
+    expect(failures).toEqual([]);
+  } finally {
+    await home.close();
+  }
+});

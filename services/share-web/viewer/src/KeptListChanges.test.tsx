@@ -1,0 +1,935 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { newCanvas, type Card } from "@dohc/workspace-contracts/canvas";
+import type { BrowserCanvases } from "@dohc/workspace-contracts/canvas-view";
+import "./OwnerCanvas";
+import WorkspaceApp from "./WorkspaceApp";
+import { navigate } from "./navigate";
+import { jsonResponse, setControlValue, settle } from "./testing";
+import { ownerCanvasPath, ownerPagePath, workspaceTarget } from "./workspaceTarget";
+
+// A list change in the owner's own home, from the moment it's submitted until the server confirms it: what the open
+// page keeps, what it sends again, and what it never shows or sends under another account.
+
+const HOME = "home-1",
+  TRIP = "11111111-1111-4111-8111-111111111111",
+  WORK = "22222222-2222-4222-8222-222222222222",
+  BUDGET = "c".repeat(43),
+  FIRST = "1".repeat(64),
+  RESTORED = "2".repeat(64);
+const LOST = "Kept only while this page stays open.";
+
+type Write = {
+  operation: string;
+  idempotencyKey: string;
+  recordId?: string;
+  fieldId?: string;
+  value?: unknown;
+  values?: Record<string, unknown>;
+  expectedVersion?: number;
+  history?: string;
+};
+type Row = { id: string; version: number; values: Record<string, unknown> };
+/** How the server treats the next write: as usual, never reaching it, or saving it and losing the answer. */
+type Fate = "lost-request" | "lost-answer" | "held" | object;
+
+let host: HTMLDivElement,
+  root: Root,
+  narrow: boolean,
+  user: { id: string; name: string } | null,
+  sessionFails: boolean,
+  signOutFails: boolean,
+  canvases: string[],
+  rows: Row[],
+  nextCursor: unknown,
+  history_: string | undefined,
+  /** What the rows' own answer names, when it differs from the rules. */
+  rowsHistory: (() => string | undefined) | null,
+  receipts: Map<string, object>,
+  writes: Write[],
+  fates: Fate[],
+  listFails: boolean,
+  release: (() => void) | null;
+
+function apply(write: Write): object {
+  // As the server does it: a change names the history it was made in, and a key answers once.
+  if (write.history !== undefined && write.history !== history_) return { historyChanged: true };
+  const before = receipts.get(write.idempotencyKey);
+  if (before) return before;
+  let answer: object;
+  if (write.operation === "collectionCreate") {
+    const id = `row-${rows.length + 1}`;
+    rows = [...rows, { id, version: 1, values: write.values! }];
+    answer = { saved: { id, version: 1 } };
+  } else {
+    const row = rows.find((each) => each.id === write.recordId);
+    if (!row) return { refused: { code: "not_found", message: "Gone." } };
+    if (row.version !== write.expectedVersion)
+      return { refused: { code: "stale_record", message: "Changed." } };
+    const priorValue = row.values[write.fieldId!];
+    const next = {
+      ...row,
+      version: row.version + 1,
+      values: { ...row.values, [write.fieldId!]: write.value },
+    };
+    rows = rows.map((each) => (each === row ? next : each));
+    answer = { saved: { version: next.version, priorValue } };
+  }
+  receipts.set(write.idempotencyKey, answer);
+  return answer;
+}
+
+const never = (signal: AbortSignal | null | undefined) =>
+  new Promise<Response>((_, reject) =>
+    signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError"))),
+  );
+
+async function answer(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  const url = new URL(String(input), "https://share.test"),
+    body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+  const canvas = (id: string): NonNullable<BrowserCanvases["canvas"]> => ({
+    layout: {
+      ...newCanvas(id === TRIP ? "Trip" : "Work", id),
+      cards:
+        id === TRIP
+          ? [
+              {
+                id: "00000000-0000-4000-8000-000000000001",
+                reference: BUDGET,
+                z: 1,
+                bounds: { x: 0, y: 0, width: 600, height: 400 },
+              } as Card,
+            ]
+          : [],
+    },
+    objectId: "object-canvas",
+    revision: "f".repeat(64),
+    hasDrawing: false,
+    room: null,
+    references:
+      id === TRIP
+        ? {
+            [BUDGET]: {
+              kind: "collection",
+              datasetId: "budget",
+              tableId: "costs",
+              name: "Trip budget",
+            },
+          }
+        : {},
+  });
+  switch (url.pathname) {
+    case "/api/account/session":
+      return sessionFails ? jsonResponse({ ok: false }, 503) : jsonResponse({ user });
+    case "/api/account/sign-in":
+      user = { id: "ana", name: "Ana" };
+      return jsonResponse({ ok: true });
+    case "/api/account/sign-out":
+      if (signOutFails) return jsonResponse({ ok: false }, 503);
+      user = null;
+      return jsonResponse({ ok: true });
+    case "/api/named/canvases": {
+      if (user?.id !== "ana") return jsonResponse({ ok: false }, 404);
+      const asked = body.canvasId as string | undefined,
+        id = asked ? (canvases.includes(asked) ? asked : null) : (canvases[0] ?? null);
+      return jsonResponse({
+        ok: true,
+        userId: "ana",
+        workspaceId: HOME,
+        cursor: 7,
+        epochLogFloor: 0,
+        canvases: canvases.map((each) => ({
+          id: each,
+          title: each === TRIP ? "Trip" : "Work",
+          status: "ready" as const,
+        })),
+        canvas: id ? canvas(id) : null,
+      } satisfies BrowserCanvases);
+    }
+    case "/api/view/current":
+      return jsonResponse({
+        ok: true,
+        access: "edit",
+        reach: "all",
+        subjectName: "Trips",
+        effectiveSelector: { paths: [], versionId: null, wholeWorkspace: true },
+        lastSettledKnown: false,
+        lastSettledAtMs: null,
+        files: [],
+        nextCursor: 7,
+        epochLogFloor: 0,
+      });
+    case "/api/view/log":
+      return url.searchParams.has("hold")
+        ? never(init?.signal)
+        : jsonResponse({ ops: [], nextCursor: 7, hasMore: false, epochLogFloor: 0 });
+    case "/api/named-chat/channels":
+      return jsonResponse({
+        shareId: `owner:${HOME}`,
+        userId: "ana",
+        maxPostBytes: 9000,
+        maxBodyBytes: 8000,
+        moderates: true,
+        channels: [],
+      });
+    case "/api/named-chat/wakes":
+      return jsonResponse({ ...body, wakes: [] });
+    case "/api/named/collections": {
+      const { operation, args } = body as { operation: string; args: Record<string, unknown> };
+      if (user?.id !== "ana") return jsonResponse({ ok: false }, 401);
+      if (operation === "collections")
+        return jsonResponse({
+          ok: true,
+          result: { collections: [{ datasetId: "budget", name: "Trip budget" }], nextCursor: null },
+        });
+      const named = (value: string | undefined) => (value === undefined ? {} : { history: value });
+      if (operation === "collection") {
+        if (listFails) throw new TypeError("fetch failed");
+        return jsonResponse({
+          ok: true,
+          result: {
+            datasetId: "budget",
+            name: "Trip budget",
+            revision: 1,
+            revisionSha256: "a".repeat(64),
+            ...named(history_),
+            tables: [
+              {
+                tableId: "costs",
+                name: "Costs",
+                primaryFieldId: "item",
+                canCreate: true,
+                canDelete: true,
+                fields: [
+                  { fieldId: "item", name: "Item", type: "text", editable: true, reversible: true },
+                  {
+                    fieldId: "amount",
+                    name: "Amount",
+                    type: "number",
+                    editable: true,
+                    reversible: true,
+                  },
+                ],
+                createFields: [
+                  { fieldId: "item", name: "Item", type: "text" },
+                  { fieldId: "amount", name: "Amount", type: "number" },
+                ],
+              },
+            ],
+          },
+        });
+      }
+      if (operation === "collectionRecords")
+        return jsonResponse({
+          ok: true,
+          result: {
+            status: "ready",
+            ...named(rowsHistory ? rowsHistory() : history_),
+            rows: args.recordId ? rows.filter((row) => row.id === args.recordId) : rows,
+            nextCursor: args.after ? null : nextCursor,
+            files: {},
+          },
+        });
+      const write = { operation, ...args } as Write;
+      writes.push(write);
+      const fate = fates.shift();
+      if (fate === "lost-request") throw new TypeError("fetch failed");
+      if (fate === "held")
+        await new Promise<void>((resolve, reject) => {
+          release = resolve;
+          init?.signal?.addEventListener("abort", () =>
+            reject(new DOMException("Aborted", "AbortError")),
+          );
+        });
+      if (fate && typeof fate === "object") {
+        if ("status" in fate) return jsonResponse({ ok: false }, fate.status as number);
+        return jsonResponse({ ok: true, result: fate });
+      }
+      const result = apply(write);
+      if (fate === "lost-answer") throw new TypeError("fetch failed");
+      return jsonResponse({ ok: true, result });
+    }
+  }
+  throw Error(`Unexpected ${url.pathname}`);
+}
+
+beforeEach(() => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  narrow = false;
+  user = { id: "ana", name: "Ana" };
+  sessionFails = signOutFails = listFails = false;
+  canvases = [TRIP, WORK];
+  rows = [
+    { id: "hotel", version: 4, values: { item: "Hotel", amount: 960 } },
+    { id: "train", version: 2, values: { item: "Train", amount: 80 } },
+  ];
+  nextCursor = null;
+  history_ = FIRST;
+  rowsHistory = null;
+  receipts = new Map();
+  writes = [];
+  fates = [];
+  release = null;
+  visible("visible");
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: query.includes("max-width") ? narrow : false,
+    media: query,
+    addEventListener() {},
+    removeEventListener() {},
+  }));
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  Object.defineProperties(HTMLDialogElement.prototype, {
+    showModal: {
+      configurable: true,
+      value(this: HTMLDialogElement) {
+        this.open = true;
+      },
+    },
+    close: {
+      configurable: true,
+      value(this: HTMLDialogElement) {
+        this.open = false;
+      },
+    },
+  });
+  vi.stubGlobal("fetch", vi.fn(answer));
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  host.remove();
+  localStorage.clear();
+  sessionStorage.clear();
+  history.replaceState(null, "", "/");
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
+  Reflect.deleteProperty(HTMLDialogElement.prototype, "close");
+});
+
+function visible(state: "visible" | "hidden") {
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
+}
+const sleep = async () => {
+  visible("hidden");
+  await act(async () => void document.dispatchEvent(new Event("visibilitychange")));
+};
+const wake = async () => {
+  visible("visible");
+  await act(async () => void document.dispatchEvent(new Event("visibilitychange")));
+};
+const focus = () => act(async () => void window.dispatchEvent(new Event("focus")));
+
+const text = () => document.body.textContent!;
+const shows = (words: string) => settle(() => text().includes(words));
+const button = (name: string, within: ParentNode = document) =>
+  [...within.querySelectorAll("button")].find(
+    (each) => each.getAttribute("aria-label") === name || each.textContent === name,
+  );
+const press = async (name: string, within?: ParentNode) => {
+  await settle(() => button(name, within) !== undefined);
+  await act(async () => button(name, within)!.click());
+};
+const dialog = () => document.querySelector("dialog");
+const asked = () => settle(() => dialog() !== null);
+const slot = () => host.querySelector('[aria-label="Unsent list changes"]');
+const cards = () => host.querySelector("section.cv-card")!;
+
+async function open(path: string) {
+  history.replaceState(null, "", path);
+  const target = workspaceTarget(location.pathname, location.search)!;
+  await act(async () => root.render(<WorkspaceApp target={target} />));
+}
+const openTrip = async () => {
+  await open(ownerCanvasPath(HOME, TRIP));
+  await settle(() => button("Edit Amount: 960") !== undefined);
+};
+const goTo = async (name: "Trip" | "Work") => {
+  await press(name, host.querySelector(".cv-tabs")!);
+  await settle(() => host.querySelector("h1")?.textContent === name);
+  if (name === "Trip") await settle(() => host.querySelector("table") !== null);
+};
+async function edit(value: string, cell = "Edit Amount: 960") {
+  await press(cell);
+  setControlValue(host.querySelector<HTMLInputElement>(".named-cell-editor input")!, value);
+  await act(async () => host.querySelector<HTMLFormElement>(".named-cell-editor")!.requestSubmit());
+}
+async function fill(item: string) {
+  setControlValue(host.querySelector<HTMLTextAreaElement>(".named-create-form textarea")!, item);
+  await act(async () => host.querySelector<HTMLFormElement>(".named-create-form")!.requestSubmit());
+}
+async function add(item: string) {
+  await press("New record");
+  await fill(item);
+}
+const items = () => rows.map((row) => row.values.item);
+const leaving = () => {
+  const event = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(event);
+  return event.defaultPrevented;
+};
+
+describe("moving to another canvas and back", () => {
+  it.each(["lost-request", "lost-answer"] as const)(
+    "keeps an edit after a %s, and Try again saves it once",
+    async (fate) => {
+      await openTrip();
+      fates = [fate];
+      await edit("1010");
+      await shows("dohc could not confirm this change.");
+      expect(text()).toContain(LOST);
+      await goTo("Work");
+      expect(slot()!.textContent).toContain("Trip budget");
+      expect(slot()!.textContent).toContain("1010");
+      expect(slot()!.textContent).toContain(LOST);
+      await goTo("Trip");
+      await settle(() => slot() === null);
+      await press("Try again");
+      await settle(() => button("Edit Amount: 1010") !== undefined);
+      expect(writes.map((write) => write.idempotencyKey)).toEqual([
+        writes[0]!.idempotencyKey,
+        writes[0]!.idempotencyKey,
+      ]);
+      expect(rows[0]).toMatchObject({ version: 5, values: { amount: 1010 } });
+      expect(text()).not.toContain(LOST);
+    },
+  );
+
+  it.each(["lost-request", "lost-answer"] as const)(
+    "keeps a new record after a %s, and Try again adds it once",
+    async (fate) => {
+      await openTrip();
+      fates = [fate];
+      await add("Ferry");
+      await shows("dohc could not confirm this change.");
+      await goTo("Work");
+      await press("Try again", slot()!);
+      await settle(() => slot() === null);
+      expect(items()).toEqual(["Hotel", "Train", "Ferry"]);
+      expect(writes[1]).toEqual(writes[0]);
+      await goTo("Trip");
+      await settle(() => button("Edit Item: Ferry") !== undefined);
+    },
+  );
+
+  it("keeps a change still being saved, and shows it saved on the way back", async () => {
+    await openTrip();
+    fates = ["held"];
+    await edit("1010");
+    await goTo("Work");
+    expect(slot()!.textContent).toContain("Saving");
+    await act(async () => release!());
+    await settle(() => slot() === null);
+    await goTo("Trip");
+    await settle(() => button("Edit Amount: 1010") !== undefined);
+    expect(writes).toHaveLength(1);
+  });
+
+  it("keeps a refused edit to change and send with a new key, never the same one again", async () => {
+    await openTrip();
+    fates = [{ refused: { code: "invalid", message: "Too much." } }];
+    await edit("9999");
+    await shows("Too much.");
+    await goTo("Work");
+    expect(slot()!.textContent).toContain("9999");
+    expect(button("Try again", slot()!)).toBeUndefined();
+    await goTo("Trip");
+    await press("Edit");
+    const input = host.querySelector<HTMLInputElement>(".named-cell-editor input")!;
+    expect(input.value).toBe("9999");
+    setControlValue(input, "1200");
+    await press("Save");
+    await settle(() => button("Edit Amount: 1200") !== undefined);
+    expect(writes[1]!.idempotencyKey).not.toBe(writes[0]!.idempotencyKey);
+  });
+
+  it("asks only about typing that wasn't submitted", async () => {
+    await openTrip();
+    fates = ["lost-request"];
+    await edit("1010");
+    await shows("dohc could not confirm this change.");
+    await press("Edit Amount: 80");
+    setControlValue(host.querySelector<HTMLInputElement>(".named-cell-editor input")!, "90");
+    await press("Work", host.querySelector(".cv-tabs")!);
+    await asked();
+    expect(dialog()!.textContent).toContain("Discard your unsaved changes?");
+    await press("Discard", dialog()!);
+    await settle(() => slot() !== null);
+    expect(slot()!.textContent).toContain("1010");
+    expect(slot()!.textContent).not.toContain("90");
+  });
+
+  it("stays on the canvas page when the last canvas goes away elsewhere, until nothing is kept", async () => {
+    const moved = vi.spyOn(navigate, "replace").mockReturnValue();
+    await openTrip();
+    fates = ["lost-request"];
+    await edit("1010");
+    await shows("dohc could not confirm this change.");
+    canvases = [];
+    await act(async () => void window.dispatchEvent(new Event("online")));
+    await settle(() => slot() !== null);
+    expect(slot()!.textContent).toContain("1010");
+    expect(moved).not.toHaveBeenCalled();
+    await press("Discard", slot()!);
+    await asked();
+    await press("Discard", dialog()!);
+    await settle(() => moved.mock.calls.length > 0);
+    expect(moved).toHaveBeenCalledWith(ownerPagePath(HOME));
+  });
+
+  it("shows a change beside the canvas while its list is a closed preview on a phone", async () => {
+    narrow = true;
+    await open(ownerCanvasPath(HOME, TRIP));
+    await press("Open Trip budget");
+    fates = ["lost-request"];
+    await edit("1010");
+    await shows("dohc could not confirm this change.");
+    expect(slot()).toBeNull();
+    await act(async () => {
+      history.replaceState(null, "");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    await settle(() => slot() !== null);
+    expect(button("Try again", slot()!)).toBeDefined();
+  });
+});
+
+describe("one record at a time", () => {
+  it("blocks another edit or a delete of a record whose change isn't settled, and no other record", async () => {
+    await openTrip();
+    fates = ["lost-request"];
+    await edit("1010");
+    await shows("dohc could not confirm this change.");
+    expect(button("Edit Item: Hotel")!.disabled).toBe(true);
+    expect(button("Edit Item: Train")!.disabled).toBe(false);
+    const deletes = [...host.querySelectorAll("button")].filter(
+      (each) => each.textContent === "Delete",
+    );
+    expect(deletes.map((each) => each.disabled)).toEqual([true, false]);
+  });
+
+  it("sends once however fast Try again is pressed", async () => {
+    await openTrip();
+    fates = ["lost-request", "held"];
+    await edit("1010");
+    await shows("dohc could not confirm this change.");
+    const again = button("Try again")!;
+    await act(async () => {
+      again.click();
+      again.click();
+    });
+    await settle(() => release !== null);
+    await act(async () => release!());
+    await settle(() => button("Edit Amount: 1010") !== undefined);
+    expect(writes).toHaveLength(2);
+  });
+
+  it("asks to check the list before a record refused on a later try is added again", async () => {
+    await openTrip();
+    fates = ["lost-answer", { refused: { code: "invalid", message: "No." } }];
+    await add("Ferry");
+    await press("Try again");
+    await shows("This may already be in the list. Check before adding it again.");
+    expect(button("Try again")).toBeUndefined();
+    await press("Add again");
+    expect(host.querySelector<HTMLTextAreaElement>(".named-create-form textarea")!.value).toBe(
+      "Ferry",
+    );
+    await press("Save record");
+    await settle(() => writes.length === 3 && !text().includes(LOST));
+    expect(writes[2]!.idempotencyKey).not.toBe(writes[0]!.idempotencyKey);
+  });
+
+  it("keeps today's words and Load current row when someone else changed the row first", async () => {
+    await openTrip();
+    rows[0] = { id: "hotel", version: 7, values: { item: "Hotel", amount: 500 } };
+    await edit("1010");
+    await shows("This row changed since it loaded.");
+    await press("Load current row");
+    await shows("It now says: 500");
+    await press("Save");
+    await settle(() => rows[0]!.values.amount === 1010);
+    expect(writes[1]).toMatchObject({ expectedVersion: 7, value: 1010 });
+  });
+});
+
+describe("the account", () => {
+  async function kept(value = "1010") {
+    await openTrip();
+    fates = ["lost-request"];
+    await edit(value);
+    await shows("dohc could not confirm this change.");
+    writes = [];
+  }
+
+  it.each(["comes back to the tab", "uses Back"])(
+    "never shows or sends one account's change after another signs in and someone %s",
+    async (how) => {
+      await kept();
+      if (how === "uses Back")
+        await act(async () => void window.dispatchEvent(new Event("pagehide")));
+      else await sleep();
+      expect(text()).not.toContain("1010");
+      user = { id: "lee", name: "Lee" };
+      visible("visible");
+      await act(async () => {
+        if (how === "uses Back") window.dispatchEvent(new Event("pageshow"));
+        else document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await shows("This browser is now signed in as Lee.");
+      expect(text()).not.toContain("1010");
+      expect(text()).not.toContain("list changes");
+      expect(leaving()).toBe(false);
+      await press("Switch account");
+      await settle(() => host.querySelector('input[type="password"]') !== null);
+      expect(dialog()).toBeNull();
+      expect(writes).toEqual([]);
+    },
+  );
+
+  it.each(["Try again", "Sign out"])(
+    "with two windows side by side, %s checks the account before it does anything",
+    async (action) => {
+      await kept();
+      user = { id: "lee", name: "Lee" };
+      await act(async () => {
+        window.dispatchEvent(new Event("focus"));
+        button(action)!.click();
+      });
+      await shows("This browser is now signed in as Lee.");
+      expect(writes).toEqual([]);
+      expect(dialog()).toBeNull();
+      expect(user).toEqual({ id: "lee", name: "Lee" });
+    },
+  );
+
+  it.each(["Save", "Save record"])("%s waits for the same check", async (name) => {
+    await openTrip();
+    await press(name === "Save" ? "Edit Amount: 960" : "New record");
+    const input = host.querySelector<HTMLInputElement>(
+      ".named-cell-editor input, .named-create-form textarea",
+    )!;
+    setControlValue(input, "1010");
+    user = { id: "lee", name: "Lee" };
+    await focus();
+    await press(name);
+    await shows("This browser is now signed in as Lee.");
+    expect(writes).toEqual([]);
+  });
+
+  it("deletes nothing when the account can't be checked, and says the change is still here", async () => {
+    await kept();
+    sessionFails = true;
+    await sleep();
+    await wake();
+    await shows("still in this tab");
+    expect(text()).not.toContain("1010");
+    expect(leaving()).toBe(true);
+    sessionFails = false;
+    await press("Try again", slot()!);
+    await shows("dohc could not confirm this change.");
+    expect(text()).toContain("1010");
+    expect(writes).toEqual([]);
+  });
+
+  it("keeps typing in an editor across a switch to another tab", async () => {
+    await openTrip();
+    fates = [{ refused: { code: "invalid", message: "Too much." } }];
+    await edit("9999");
+    await shows("Too much.");
+    if (!host.querySelector(".named-cell-editor")) await press("Edit");
+    setControlValue(host.querySelector<HTMLInputElement>(".named-cell-editor input")!, "1200");
+    await sleep();
+    expect(host.querySelector(".named-cell-editor")).toBeNull();
+    await wake();
+    await settle(() => host.querySelector(".named-cell-editor") !== null);
+    expect(host.querySelector<HTMLInputElement>(".named-cell-editor input")!.value).toBe("1200");
+  });
+
+  it("deletes a change once the session ended, and says so without naming the list or the value", async () => {
+    await kept();
+    await sleep();
+    user = null;
+    await wake();
+    await shows(
+      "Unsent list changes in this tab were deleted because this browser is no longer signed in.",
+    );
+    expect(text()).not.toContain("1010");
+    expect(text()).not.toContain("Trip budget");
+    expect(leaving()).toBe(false);
+    setControlValue(host.querySelector<HTMLInputElement>('input[type="email"]')!, "ana@home.test");
+    setControlValue(host.querySelector<HTMLInputElement>('input[type="password"]')!, "password");
+    await act(async () => host.querySelector("form")!.requestSubmit());
+    await settle(() => host.querySelector("table") !== null);
+    expect(text()).not.toContain("were deleted because");
+    expect(slot()).toBeNull();
+    expect(button("Edit Amount: 960")!.disabled).toBe(false);
+  });
+
+  it("checks the account when only reading the list is refused", async () => {
+    nextCursor = "next";
+    await kept();
+    user = { id: "lee", name: "Lee" };
+    await press("Load more");
+    await shows("This browser is now signed in as Lee.");
+    expect(text()).not.toContain("1010");
+  });
+
+  it("keeps a change after a refused request while the same account is signed in", async () => {
+    await openTrip();
+    fates = [{ status: 404 }];
+    await edit("1010");
+    await shows("dohc could not confirm this change.");
+    await settle(() => button("Try again") !== undefined);
+    await press("Try again");
+    await settle(() => rows[0]!.values.amount === 1010);
+    expect(writes[1]!.idempotencyKey).toBe(writes[0]!.idempotencyKey);
+  });
+});
+
+describe("signing out", () => {
+  it("asks nothing when this tab keeps no change", async () => {
+    await openTrip();
+    await press("Sign out");
+    await settle(() => host.querySelector('input[type="password"]') !== null);
+    expect(dialog()).toBeNull();
+    expect(text()).not.toContain("list change");
+  });
+
+  it("says what this tab holds, in one question with an open editor, and deletes only after it worked", async () => {
+    await openTrip();
+    fates = ["lost-request"];
+    await edit("1010");
+    await shows("dohc could not confirm this change.");
+    await press("Edit Amount: 80");
+    setControlValue(host.querySelector<HTMLInputElement>(".named-cell-editor input")!, "90");
+    await press("Sign out");
+    await asked();
+    expect(dialog()!.textContent).toContain(
+      "1 list change in this tab hasn't been confirmed. Signing out deletes this tab's copy. It may already be saved. Other tabs aren't checked.",
+    );
+    await press("Cancel", dialog()!);
+    expect(user).not.toBeNull();
+    expect(text()).toContain("1010");
+
+    signOutFails = true;
+    await press("Sign out");
+    await asked();
+    await press("Sign out", dialog()!);
+    await shows("dohc could not sign you out.");
+    expect(dialog()).toBeNull();
+    expect(text()).toContain("1010");
+    expect(host.querySelector<HTMLInputElement>(".named-cell-editor input")!.value).toBe("90");
+
+    signOutFails = false;
+    await press("Sign out");
+    await asked();
+    await press("Sign out", dialog()!);
+    await settle(() => host.querySelector('input[type="password"]') !== null);
+    expect(text()).not.toContain("were deleted");
+    expect(leaving()).toBe(false);
+  });
+
+  it("ignores an answer that arrives after signing out", async () => {
+    await openTrip();
+    fates = ["held"];
+    await edit("1010");
+    await settle(() => release !== null);
+    await press("Sign out");
+    await asked();
+    await press("Sign out", dialog()!);
+    await settle(() => host.querySelector('input[type="password"]') !== null);
+    await act(async () => release!());
+    expect(slot()).toBeNull();
+    expect(leaving()).toBe(false);
+  });
+});
+
+describe("leaving the page", () => {
+  it("has the browser warn while a change is kept, and asks once before a link", async () => {
+    const moved = vi.spyOn(navigate, "to").mockReturnValue();
+    await openTrip();
+    expect(leaving()).toBe(false);
+    fates = ["lost-request"];
+    await edit("1010");
+    await shows("dohc could not confirm this change.");
+    expect(leaving()).toBe(true);
+    const files = [...host.querySelectorAll("a")].find((each) => each.textContent === "Files")!;
+    await act(async () => files.click());
+    await asked();
+    expect(dialog()!.textContent).toContain("Leaving this page loses");
+    await press("Cancel", dialog()!);
+    expect(moved).not.toHaveBeenCalled();
+    expect(leaving()).toBe(true);
+    await act(async () => files.click());
+    await asked();
+    await press("Leave", dialog()!);
+    // The browser doesn't ask what the person just answered.
+    expect(moved).toHaveBeenCalledWith(expect.stringContaining(ownerPagePath(HOME)));
+    expect(leaving()).toBe(false);
+  });
+});
+
+describe("a list restored meanwhile", () => {
+  const restore = () => {
+    history_ = RESTORED;
+    receipts.clear();
+  };
+
+  it("never sends a change into a restored list, and lets the person check first", async () => {
+    await openTrip();
+    fates = ["lost-answer"];
+    await add("Ferry");
+    await shows("dohc could not confirm this change.");
+    restore();
+    await press("Try again");
+    await shows("This Collection was restored");
+    expect(items()).toEqual(["Hotel", "Train", "Ferry"]);
+    await settle(() => button("Edit Item: Ferry") !== undefined);
+    await press("Add again");
+    await press("Save record");
+    await asked();
+    expect(dialog()!.textContent).toContain("Add this record?");
+    const sent = writes.length;
+    await press("Cancel", dialog()!);
+    expect(writes).toHaveLength(sent);
+    await press("Save record");
+    await asked();
+    await press("Create", dialog()!);
+    await settle(() => writes.length === sent + 1);
+    expect(writes.at(-1)).toMatchObject({ history: RESTORED });
+    expect(writes.at(-1)!.idempotencyKey).not.toBe(writes[0]!.idempotencyKey);
+  });
+
+  it("has an edit load the restored row before it can be saved again", async () => {
+    await openTrip();
+    fates = ["lost-request"];
+    await edit("1010");
+    await shows("dohc could not confirm this change.");
+    restore();
+    rows[0] = { id: "hotel", version: 4, values: { item: "Hotel", amount: 300 } };
+    await press("Try again");
+    await shows("This Collection was restored");
+    expect(rows[0]!.values.amount).toBe(300);
+    await press("Load current row");
+    await shows("It now says: 300");
+    await press("Save");
+    await settle(() => rows[0]!.values.amount === 1010);
+    expect(writes.at(-1)).toMatchObject({ history: RESTORED });
+  });
+
+  it("asks before a form opened under the earlier history adds its record", async () => {
+    await openTrip();
+    await press("New record");
+    fates = [{ historyChanged: true }];
+    restore();
+    await fill("Ferry");
+    await shows("This Collection was restored");
+    await press("Discard");
+    await asked();
+    await press("Discard", dialog()!);
+    await settle(() => !text().includes(LOST));
+    // A new form starts under the restored list, so it doesn't ask.
+    await add("Bus");
+    await settle(() => items().includes("Bus"));
+    expect(dialog()).toBeNull();
+    expect(items()).not.toContain("Ferry");
+  });
+
+  it("asks about Try again when the change names no history", async () => {
+    history_ = undefined;
+    await openTrip();
+    fates = ["lost-answer"];
+    await add("Ferry");
+    await shows("dohc could not confirm this change.");
+    expect(writes[0]).not.toHaveProperty("history");
+    restore();
+    await press("Try again");
+    await asked();
+    expect(dialog()!.textContent).toContain("Send this change again?");
+    await press("Cancel", dialog()!);
+    await settle(() => button("Try again") !== undefined);
+    expect(writes).toHaveLength(1);
+  });
+
+  it("sends nothing once the server stops naming histories", async () => {
+    await openTrip();
+    fates = ["lost-request"];
+    await edit("1010");
+    await shows("dohc could not confirm this change.");
+    history_ = undefined;
+    await press("Try again");
+    await shows("It may have saved.");
+    expect(writes).toHaveLength(1);
+  });
+
+  it("sends nothing when the list's description can't be read", async () => {
+    await openTrip();
+    fates = ["lost-request"];
+    await edit("1010");
+    await shows("dohc could not confirm this change.");
+    await goTo("Work");
+    listFails = true;
+    await press("Try again", slot()!);
+    await settle(() => button("Try again", slot()!) !== undefined);
+    expect(writes).toHaveLength(1);
+    listFails = false;
+    await press("Try again", slot()!);
+    await settle(() => slot() === null);
+    expect(rows[0]!.values.amount).toBe(1010);
+  });
+
+  it("starts the table again when Load more meets another history, and takes Undo away", async () => {
+    nextCursor = "next";
+    await openTrip();
+    await edit("1010");
+    await settle(() => button("Undo") !== undefined);
+    restore();
+    rows = [{ id: "bus", version: 1, values: { item: "Bus", amount: 12 } }];
+    nextCursor = null;
+    await press("Load more");
+    await settle(() => button("Edit Item: Bus") !== undefined);
+    expect(button("Edit Item: Hotel")).toBeUndefined();
+    expect(button("Undo")).toBeUndefined();
+  });
+
+  it("fails a read whose rules and rows are of different histories", async () => {
+    rowsHistory = () => RESTORED;
+    await open(ownerCanvasPath(HOME, TRIP));
+    await settle(() => cards()?.textContent?.includes("dohc could not load") === true);
+    rowsHistory = null;
+    await press("Try again");
+    await settle(() => button("Edit Amount: 960") !== undefined);
+  });
+});
+
+it("keeps a change between a list and the files in Files", async () => {
+  await open(ownerPagePath(HOME));
+  await press("Trip budget");
+  await settle(() => button("Edit Amount: 960") !== undefined);
+  fates = ["lost-request"];
+  await edit("1010");
+  await shows("dohc could not confirm this change.");
+  expect(slot()).toBeNull();
+  await press("Sign out");
+  await asked();
+  expect(dialog()!.textContent).toContain("1 list change in this tab hasn't been confirmed.");
+  await press("Cancel", dialog()!);
+  await act(async () => host.querySelector<HTMLAnchorElement>("a.workspace-canvas")!.click());
+  await asked();
+  expect(dialog()!.textContent).toContain("Leaving this page loses");
+  await press("Cancel", dialog()!);
+  await press("Try again");
+  await settle(() => button("Edit Amount: 1010") !== undefined);
+});
