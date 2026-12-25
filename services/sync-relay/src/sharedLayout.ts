@@ -60,13 +60,15 @@ const layoutField =
 
 /**
  * Whether a file that was a canvas layout still reads as one, valid or broken.
- * Two of a layout's own field names are enough, so a cut, conflicted or
- * re-encoded layout still counts. Never ask this about any other file.
+ * JSON's first brace or two of a layout's own field names are enough, so a cut,
+ * conflicted or re-encoded layout still counts. Never ask this about any other file.
  */
 export function readsAsLayout(bytes: Uint8Array) {
   const text = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
     .toString("latin1")
     .replaceAll("\0", "");
+  // Only white space or a byte order mark can come before it.
+  if (/^[\s\xef\xbb\xbf\xfe\xff]*\{/.test(text)) return true;
   const names = new Set<string>();
   for (const [, name] of text.matchAll(layoutField)) if (names.add(name!).size > 1) return true;
   return false;

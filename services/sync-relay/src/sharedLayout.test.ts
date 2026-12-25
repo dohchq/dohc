@@ -8,6 +8,7 @@ it.each([
   ["the smallest layout", Buffer.from(layout)],
   ["a layout with merge markers", Buffer.from("<<<<<<< mine\n" + layout + "=======\n" + layout)],
   ["one list's view", Buffer.from('{"kind":"board","search":"private name"}')],
+  ["a layout cut off after one name", Buffer.from('\ufeff\n{"search":"private name"')],
 ])("reads %s as a layout", (_, bytes) => {
   expect(readsAsLayout(bytes)).toBe(true);
 });

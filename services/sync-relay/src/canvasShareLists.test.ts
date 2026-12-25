@@ -657,6 +657,53 @@ describe("recipient canvas layouts", () => {
     expect(await blobStatus(h, id, raw)).toBe(404);
   });
 
+  it.each(["refused", "taken"])(
+    "keeps a layout private that is cut off after one name, its first move %s",
+    async (first) => {
+      const { h } = await seedCanvas();
+      const id = await createShare(h, OWNER, WORKSPACE, {
+        recipientUserId: RECIPIENT,
+        paths: [CANVAS],
+        access: "edit",
+      });
+      const { raw } = example("Whole");
+      const cut = '\n{"search":"only mine"';
+      for (const text of [raw, cut]) await putBlob(h, OWNER, WORKSPACE, text);
+      const layout = "canvas-22222222-2222-4333-8444-555555555555/canvas.dohc.json";
+      const [from, to] = [`${CANVAS}/other.md`, `${CANVAS}/last.md`];
+      const other = { objectId: "object-other" };
+      await appendLog(h, OWNER, WORKSPACE, [
+        ...(first === "refused"
+          ? [
+              moment(layout, original, { objectId: "object-taken" }),
+              moment(layout, cut, other),
+              moment(from, cut, {
+                ...other,
+                operation: "rename",
+                beforePath: layout,
+                beforeContent: cut,
+              }),
+            ]
+          : [
+              moment(layout, raw, other),
+              moment(from, cut, {
+                ...other,
+                operation: "rename",
+                beforePath: layout,
+                beforeContent: raw,
+              }),
+            ]),
+        moment(to, raw, { ...other, operation: "rename", beforePath: from, beforeContent: cut }),
+      ]);
+      const { text } = await readLog(h, id);
+      expect(text).toContain("last.md");
+      for (const content of [cut, raw]) {
+        expect.soft(text).not.toContain(sha256(content));
+        expect.soft(await blobStatus(h, id, content)).toBe(404);
+      }
+    },
+  );
+
   it("shares a copy of a layout and a file that only looks like one as they are", async () => {
     const { h } = await seedCanvas();
     const id = await createShare(h, OWNER, WORKSPACE, {
