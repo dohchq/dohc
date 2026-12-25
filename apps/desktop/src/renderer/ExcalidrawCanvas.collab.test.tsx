@@ -7,12 +7,13 @@ import type { PresenceTransport } from "./collab/presenceChannel";
 
 const excalidraw = vi.hoisted(() => {
   let rendering = false;
-  const updateScene = vi.fn(() => {
+  const view = { elements: [] as unknown[] };
+  const updateScene = vi.fn((scene: { elements?: readonly unknown[] }) => {
     if (rendering) {
       throw new Error("The Excalidraw API was used during child render.");
     }
+    if (scene.elements) view.elements = [...scene.elements];
   });
-  const view = { elements: [] as unknown[] };
   const api = {
     updateScene,
     addFiles: vi.fn(),

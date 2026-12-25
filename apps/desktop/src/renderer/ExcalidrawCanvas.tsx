@@ -355,7 +355,8 @@ export default function ExcalidrawCanvas(props: ExcalidrawCanvasProps) {
       }).map((element) => {
         const edit = edited.get(element.id);
         edited.delete(element.id);
-        return edit && !revisionDominates(element, edit.version, edit.versionNonce)
+        // An equal one is no edit, and the canvas's copy may lack a connection to what just arrived.
+        return edit && revisionDominates(edit, element.version, element.versionNonce)
           ? edit
           : element;
       });
