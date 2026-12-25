@@ -18,6 +18,7 @@ import {
 } from "./model";
 import { RETRY_BUDGET_MS, RETRY_INITIAL_MS, RETRY_MAX_MS } from "./retry";
 import { LINK_REFUSALS, parseLinkRefusal } from "@dohc/security-contract/link-refusal";
+import { untilVisible } from "./viewFiles";
 
 class VerifiedLinkRefusal extends Error {
   constructor(
@@ -166,6 +167,12 @@ async function followDiscussionActivity(
   let holdMs = 0;
   let retryDelayMs = RETRY_INITIAL_MS;
   while (isCurrent() && !signal.aborted) {
+    if (document.visibilityState === "hidden") {
+      await untilVisible(signal);
+      // Reads what was missed at once, then waits for more.
+      holdMs = 0;
+      continue;
+    }
     const search = new URLSearchParams({
       since: String(since),
       hold: String(holdMs),

@@ -203,6 +203,21 @@ export function waitForRetry(delayMs: number, signal?: AbortSignal): Promise<voi
   });
 }
 
+/** Waits until the tab is showing, or until the signal aborts. */
+export function untilVisible(signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const check = () => {
+      if (document.visibilityState === "hidden" && !signal.aborted) return;
+      document.removeEventListener("visibilitychange", check);
+      signal.removeEventListener("abort", check);
+      resolve();
+    };
+    document.addEventListener("visibilitychange", check);
+    signal.addEventListener("abort", check);
+    check();
+  });
+}
+
 export async function apiWithThrottleRetry(
   session: string,
   path: string,

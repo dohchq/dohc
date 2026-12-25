@@ -48,6 +48,7 @@ import {
   loadCurrentState,
   loadLog,
   loadMeta,
+  untilVisible,
   useBlobPreviewCache,
   useNarrow,
   versionMismatch,
@@ -660,8 +661,15 @@ export function App() {
     refreshReadyStateRef.current = refresh;
     void (async () => {
       let retryDelayMs = RETRY_INITIAL_MS;
+      let stale = false;
       for (;;) {
         if (!current) return;
+        // Everyone on a link shares a few waiting reads, so a hidden tab starts none.
+        if (document.visibilityState === "hidden") {
+          stale = true;
+          await untilVisible(sessionController.signal);
+          continue;
+        }
         if (refreshInFlight) {
           // oxlint-disable-next-line typescript/await-thenable -- await needed: refresh() assigns refreshInFlight, which TypeScript's narrowing misses
           await refreshInFlight;
@@ -669,6 +677,16 @@ export function App() {
         }
         const previous = readyStateRef.current;
         if (!previous || previous.session !== readySession) return;
+        if (stale) {
+          if (await refresh()) {
+            stale = false;
+            retryDelayMs = RETRY_INITIAL_MS;
+          } else {
+            await waitForRetry(retryDelayMs, sessionController.signal).catch(() => undefined);
+            retryDelayMs = Math.min(retryDelayMs * 2, RETRY_MAX_MS);
+          }
+          continue;
+        }
         const expectedVersion = operationVersion;
         const requestController = new AbortController();
         followerController = requestController;
@@ -706,7 +724,10 @@ export function App() {
           ) {
             try {
               const meta = await loadMeta(readySession, sessionController.signal);
-              if (meta.access !== "edit" && (await refresh())) continue;
+              if (meta.access !== "edit") {
+                stale = true;
+                continue;
+              }
             } catch {
               /* The terminal response below handles removed access. */
             }
