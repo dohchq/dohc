@@ -214,6 +214,7 @@ import type {
   Placement,
   Point,
   Source,
+  TypeAheadHold,
 } from "./types";
 import {
   createCanvasUndo,
@@ -241,7 +242,13 @@ import {
   appVersion,
 } from "./canvasPlacement";
 import { beside, freeSpace, tidyCards, tidySome, viewport, world } from "./stageGeometry";
-import { endTypeAhead, isTypingAhead, takeTypeAhead, type TypeAheadHold } from "./typeAhead";
+import {
+  endTypeAhead,
+  holdTypeAhead,
+  isTypingAhead,
+  refuseTypeAhead,
+  takeTypeAhead,
+} from "./typeAhead";
 import "./shell.css";
 
 type CanvasActions = Required<
@@ -1163,15 +1170,22 @@ function Desk({
     [],
   );
   const focusHold = useRef<TypeAheadHold>(undefined);
+  // Typing in another home or version is never for a note in this one.
+  useEffect(() => endTypeAhead, []);
   const focusCreatedFile = useCallback((page: PageEditor | null) => {
     setFocusFile(undefined);
-    // A note doesn't start with a space, which Markdown would have to escape.
-    const typed = takeTypeAhead(focusHold.current).replace(/^ +/, "");
-    if (!page) return;
-    if (typed && page.editor.insertTypedText(typed, typed.length, "end"))
-      return page.editor.focus();
+    const hold = focusHold.current;
+    const typing = isTypingAhead();
+    const taken = takeTypeAhead(hold, (typed) => {
+      // This opens the note at the path now, which can be another one.
+      if (!page || (hold?.blank && page.editor.getMarkdown().trim())) return false;
+      return page.editor.insertTypedText(typed, typed.length, "end");
+    });
+    // Typing is for a newer note now.
+    if (!page || hold?.replaced) return;
+    if (taken && typing) return page.editor.focus();
     const target = document.activeElement;
-    if (!target || target === document.body) page.editor.focus("start");
+    if (!target || target === document.body) page.editor.focus(taken ? "end" : "start");
   }, []);
   // Counts each press on the desk and sheet opened, so work that finishes later can tell the person moved on.
   const departures = useRef(0);
@@ -2381,7 +2395,7 @@ function Desk({
       try {
         await place(input, at, intent, hold, heading, scrollTarget);
       } finally {
-        if (focusHold.current !== hold) takeTypeAhead(hold);
+        if (focusHold.current !== hold && !hold?.refused) hold?.end();
       }
     };
     const place = async (
@@ -2424,6 +2438,7 @@ function Desk({
           if (result.status === "rejected") {
             // Trying again repeats the refusal, so there is no Try again.
             const refused = isWorkFileRefused(result.reason);
+            if (hold) refuseTypeAhead(hold);
             if (!isUnanswered(result.reason)) refuseOn(canvas, []);
             report(
               refused
@@ -2432,7 +2447,13 @@ function Desk({
               result.reason,
               refused
                 ? null
-                : () => void open(source, at, intent === "openApp" ? undefined : intent),
+                : () =>
+                    void open(
+                      source,
+                      at,
+                      intent === "openApp" ? undefined : intent,
+                      hold && live.current ? holdTypeAhead(hold.note) : undefined,
+                    ),
               identity,
             );
             continue;
@@ -2471,8 +2492,13 @@ function Desk({
           const left = !hold && departures.current !== departuresBefore;
           if (intent === "edit" && placed.layout !== now && !hold?.replaced && !left) {
             // Library returns focus to Add. Space must not reopen it while the editor loads.
+            // Someone who stopped typing for the note keeps the focus they chose.
             const target = document.activeElement;
-            if (target instanceof HTMLElement && target.matches(".cv-add-button, .cv-stage"))
+            if (
+              (!hold || isTypingAhead()) &&
+              target instanceof HTMLElement &&
+              target.matches(".cv-add-button, .cv-stage")
+            )
               target.blur();
             setFocusFile(focus.id);
             focusHold.current = hold;
