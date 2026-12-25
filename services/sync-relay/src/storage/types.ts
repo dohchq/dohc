@@ -1283,7 +1283,7 @@ export interface SyncRelayStorage {
     after: number;
     through: number;
     limit: number;
-  }): Array<{ journalCursor: number; objectId: string; path: string }>;
+  }): Array<{ journalCursor: number; objectId: string; path: string; receivedAtMs: number }>;
   accountFeedThreadPaths(
     workspaceId: string,
     threadId: string,
