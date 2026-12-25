@@ -529,6 +529,11 @@ pub(crate) fn apply_moment_envelope_in_batch(
                 .as_deref(),
             relay_namespace,
         )?;
+        if payload.answers_moment_id.is_some() {
+            // However the answer was applied, another question can still offer
+            // one of the two versions that it is about.
+            close_questions_about_an_earlier_save(tx, envelope, &payload)?;
+        }
         if let Some(before) = &withheld {
             crate::hosted::record_withheld_before_in_tx(
                 tx,
@@ -1745,11 +1750,6 @@ fn apply_moment_append(
                 recorded_at_ms: payload.recorded_at_ms,
             },
         )?;
-    }
-    if payload.answers_moment_id.is_some() {
-        // One question shows the answer now. Another can still offer the other
-        // version that it is about.
-        close_questions_about_an_earlier_save(tx, envelope, payload)?;
     }
     large_files::show_file_here_in_tx(
         tx,

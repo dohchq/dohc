@@ -337,43 +337,39 @@ fn an_answer_to_a_question_elsewhere_leaves_one_question_here() {
     let mine = file("mine", "film.mov", 1);
     let third = file("third", "film.mov", 3);
     let moved = file("moved", "cut.mov", 3);
-    // The other computers may keep what this one has, or something else.
-    for (kept, left) in [(&mine, 0), (&third, 1), (&moved, 1)] {
-        for swapped in [false, true] {
-            let (_scratch, _path, mut engine) = home();
-            receive(&mut engine, &film_change(None, &start));
-            receive(&mut engine, &film_change(Some(&start), &mine));
-            let [first, second] = [("first", 2), ("second", 0)].map(|(id, film)| {
-                let made = file(id, "cut.mov", film);
-                receive(&mut engine, &film_change(Some(&start), &made));
-                made
-            });
-            assert_eq!(questions(&engine), 2);
-            let (from, other) = if swapped {
-                (&second, &first)
-            } else {
-                (&first, &second)
-            };
-            let chosen = file("answer", kept.path, kept.film);
-            receive(
-                &mut engine,
-                &answer(film_change(Some(from), &chosen), other.moment),
-            );
-            assert_eq!(questions(&engine), left);
-            assert_eq!(main_files(&engine), "film.mov 1 mine");
-            if left == 1 {
-                let offered = "SELECT incoming_latest_moment_id FROM conflicts WHERE status='open'";
-                assert_eq!(text(&engine, offered), "answer");
-                // Then it is deleted there, and the question shows that.
-                receive(&mut engine, &change("film", "deleted", Some(&chosen), None));
-                assert_eq!(questions(&engine), 1);
-                assert_eq!(
-                    text(
-                        &engine,
-                        "SELECT CAST(incoming_exists AS TEXT) FROM conflicts WHERE status='open'"
-                    ),
-                    "0"
+    for (path, films) in [("film.mov", [2, 4]), ("cut.mov", [2, 0])] {
+        let two = [
+            file("first", path, films[0]),
+            file("second", path, films[1]),
+        ];
+        // The other computers may keep what this one has, or something else.
+        for (kept, left) in [(&mine, 0), (&third, 1), (&moved, 1)] {
+            for [from, other] in [[&two[0], &two[1]], [&two[1], &two[0]]] {
+                let (_scratch, _path, mut engine) = home();
+                receive(&mut engine, &film_change(None, &start));
+                receive(&mut engine, &film_change(Some(&start), &mine));
+                for made in &two {
+                    receive(&mut engine, &film_change(Some(&start), made));
+                }
+                assert_eq!(questions(&engine), 2);
+                let chosen = file("answer", kept.path, kept.film);
+                receive(
+                    &mut engine,
+                    &answer(film_change(Some(from), &chosen), other.moment),
                 );
+                assert_eq!(questions(&engine), left);
+                assert!(main_files(&engine).starts_with("film.mov 1 "));
+                if left == 1 {
+                    let offered =
+                        "SELECT incoming_latest_moment_id FROM conflicts WHERE status='open'";
+                    assert_eq!(text(&engine, offered), "answer");
+                    // Then it is deleted there, and the question shows that.
+                    receive(&mut engine, &change("film", "deleted", Some(&chosen), None));
+                    assert_eq!(questions(&engine), 1);
+                    let there =
+                        "SELECT CAST(incoming_exists AS TEXT) FROM conflicts WHERE status='open'";
+                    assert_eq!(text(&engine, there), "0");
+                }
             }
         }
     }
