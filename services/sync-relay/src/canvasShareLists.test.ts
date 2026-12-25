@@ -534,6 +534,57 @@ describe("recipient canvas layouts", () => {
     expect(await blobStatus(h, id, json)).toBe(200);
   });
 
+  it.each([false, true])(
+    "keeps a once large file itself after a refused move to the layout's place, a layout: %s",
+    async (isLayout) => {
+      const storage = await testStorage({ largeFiles: true });
+      const { db } = storage as StorageContext;
+      const handler = testHandler(storage);
+      // Every computer here takes large files.
+      const h = (incoming: Request) => {
+        incoming.headers.set("x-dohc-file-parts", "1");
+        return handler(incoming);
+      };
+      await claimWorkspace(h, OWNER, WORKSPACE);
+      const { raw, clean } = example("Private");
+      const content = isLayout ? raw : "a small film";
+      for (const text of [original, content]) await putBlob(h, OWNER, WORKSPACE, text);
+      const id = await createShare(h, OWNER, WORKSPACE, {
+        recipientUserId: RECIPIENT,
+        paths: ["films"],
+      });
+      const film = {
+        objectId: "object-film",
+        operation: "rename" as const,
+        beforeContent: content,
+      };
+      const follows = (momentId: string) => ({ payload: { beforeLatestMomentId: momentId } });
+      await appendLog(h, OWNER, WORKSPACE, [
+        moment(LAYOUT, original, { objectId: "object-layout" }),
+        moment("films/a.mov", content, { objectId: "object-film", momentId: "made" }),
+      ]);
+      db.prepare("INSERT INTO sync_relay_large_file_objects VALUES (?,?)").run(
+        WORKSPACE,
+        "object-film",
+      );
+      await appendLog(h, OWNER, WORKSPACE, [
+        moment(LAYOUT, content, {
+          ...film,
+          ...follows("made"),
+          momentId: "refused",
+          beforePath: "films/a.mov",
+        }),
+        moment("films/b.mov", content, { ...film, ...follows("refused"), beforePath: LAYOUT }),
+      ]);
+      const { ops } = await readLog(h, id);
+      expect(ops.at(-1)!.payload).toMatchObject({
+        path: "films/b.mov",
+        payloadAfterBlobSha256: sha256(isLayout ? clean : content),
+      });
+      expect(await blobStatus(h, id, content)).toBe(isLayout ? 404 : 200);
+    },
+  );
+
   it("keeps a page a page that only refused changes put in the layout's place", async () => {
     const { h } = await seedCanvas();
     const recipient = { recipientUserId: RECIPIENT, paths: [CANVAS] };

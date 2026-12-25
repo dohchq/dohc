@@ -1,6 +1,7 @@
 import { isCanvasLayoutPath } from "../canvasPaths";
 import { readsAsLayout, type BlobSource } from "../sharedLayout";
 import { notRefusedSql, objectMomentFromMomentPayload, refusedChange } from "./currentFiles";
+import { hasLargeFileTables } from "./fileLayouts";
 import { reusePreparedStatements } from "./preparedStatements";
 import type { SqliteDb } from "./types";
 
@@ -64,8 +65,14 @@ export function recordMomentLayouts(
     blobSha256: payload.payloadBeforeBlobSha256,
     objectId: payload.beforeObjectId ?? payload.objectId,
   };
-  for (const side of [before, after]) recordLayout(db, workspaceId, side, byText);
+  recordLayout(db, workspaceId, before, byText || startsElsewhere(db, relaySeq));
+  recordLayout(db, workspaceId, after, byText);
 }
+
+// A file that once was large can follow a change that was refused, from a place it never had here.
+const startsElsewhere = (db: SqliteDb, relaySeq: number) =>
+  hasLargeFileTables(db) &&
+  !!db.prepare("SELECT 1 FROM sync_relay_large_file_replacements WHERE relay_seq=?").get(relaySeq);
 
 export function recordLayoutSnapshots(db: SqliteDb, workspaceId: string, payloadJson: string) {
   const forkSnapshots: unknown = JSON.parse(payloadJson)?.forkSnapshots;
