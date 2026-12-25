@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { createReceivedIdentity } from "./receivedIdentity";
 import { TokenBucketLimiter } from "@dohc/service-http";
+import { newCanvas, print } from "@dohc/workspace-contracts/canvas";
 
 import { filesFromAccumulator, foldLogOps, type RelayOp } from "../../share-web/viewer/src/model";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { DiscussionActivityHub } from "./discussionActivity";
-import { LINK_SESSION_TTL_MS } from "./linkSecurity";
+import { LINK_SESSION_TTL_MS, LinkEgressRateLimiter } from "./linkSecurity";
 import { type SyncRelayHandler } from "./server";
 import { type SyncRelayStorage } from "./storage";
 
@@ -768,4 +769,135 @@ describe("relay capability reads", () => {
       expect(revoked.status, `revoked ${path}`).toBe(404);
     }
   });
+});
+
+describe("a link's visitor who already holds the file", () => {
+  // Three stream chunks, so a download can stop partway.
+  const PHOTO = "x".repeat(3 * 64 * 1024);
+  const held = (sha: string, tag = `"${sha}"`) =>
+    [`/sync/link/blobs/${sha}`, { headers: { "if-none-match": tag } }] as const;
+  const usedUp = () => new LinkEgressRateLimiter(1, 0.000_001, 10);
+  const status = async (response: Promise<Response>) => (await response).status;
+
+  it("is told so with the download allowance used up, and nothing is read or charged", async () => {
+    const storage = await newStorage();
+    const h = handler(storage, {
+      linkGrantEgressRateLimiter: new LinkEgressRateLimiter(PHOTO.length, 0.000_001, 10),
+    });
+    const { capability } = await seed(h);
+    const sha = await putBlob(h, PHOTO);
+    await appendMoments(h, [moment(3, "docs/photo.txt", PHOTO, 1_300)]);
+    const blobReads = vi.spyOn(storage, "getBlob");
+    const reopen = async () => {
+      blobReads.mockClear();
+      for (const tag of [`"${sha}"`, `W/"${sha}"`]) {
+        const response = await h(linkRequest(capability, ...held(sha, tag)));
+        expect(response.status).toBe(304);
+        expect(response.headers.get("etag")).toBe(`"${sha}"`);
+        expect(response.headers.get("cache-control")).toBe("private, no-cache");
+      }
+      expect(blobReads).not.toHaveBeenCalled();
+    };
+    const download = () => h(linkRequest(capability, `/sync/link/blobs/${sha}`));
+
+    await reopen();
+    // A download that stops gives back what it didn't send, and one that never started gives back everything.
+    await (await download()).body!.cancel();
+    const whole = await download();
+    expect(whole.status).toBe(200);
+    expect(await whole.text()).toBe(PHOTO);
+
+    expect(await status(download())).toBe(429);
+    await reopen();
+    // Someone with another version still needs the bytes.
+    expect(await status(h(linkRequest(capability, ...held(sha, `"${"0".repeat(64)}"`))))).toBe(429);
+  });
+
+  it("learns nothing about a file outside the share, or once the link is revoked", async () => {
+    const storage = await newStorage();
+    const h = handler(storage, { linkGrantEgressRateLimiter: usedUp() });
+    const { capability, sharedSha, hiddenSha } = await seed(h);
+    const missing = "0".repeat(64);
+    const refused = async (sha: string) => {
+      for (const tag of [`"${sha}"`, "*"])
+        await capabilityRefusalBody(await h(linkRequest(capability, ...held(sha, tag))));
+    };
+    await refused(hiddenSha);
+    await refused(missing);
+    expect(await status(h(linkRequest(capability, ...held(sharedSha))))).toBe(304);
+
+    // Revoked after the file was found and before the answer.
+    const readShareTx = storage.readShareTx.bind(storage);
+    vi.spyOn(storage, "readShareTx").mockImplementationOnce((read) => {
+      const found = readShareTx(read);
+      expect(storage.revokeShare("share-0", Date.now())).toBe(true);
+      return found;
+    });
+    await refused(sharedSha);
+  });
+
+  it("gets no answer about a canvas layout before the file it is made from is read", async () => {
+    const storage = await newStorage();
+    const h = handler(storage);
+    const canvas = newCanvas("Shop");
+    const folder = `canvas-${canvas.id}`;
+    const { capability } = await seed(h, "view", { paths: [folder] });
+    const layout = print(canvas);
+    await putBlob(h, layout);
+    await appendMoments(h, [moment(3, `${folder}/canvas.dohc.json`, layout, 1_300)]);
+    const { files } = await json(await h(linkRequest(capability, "/sync/link/current")));
+    const [{ blobSha256 }] = files as [{ blobSha256: string }];
+    const blobReads = vi.spyOn(storage, "getBlob");
+    expect(await status(h(linkRequest(capability, ...held(blobSha256))))).toBe(304);
+    expect(blobReads).toHaveBeenCalledOnce();
+  });
+
+  it("needs Edit for an earlier revision", async () => {
+    const h = handler(await newStorage(), {
+      publicEditRelease: { version: 1 },
+      relayExchangeKey: EXCHANGE_KEY,
+      namedBrowserSessionLimits: {
+        maxSessions: 8,
+        retentionMs: 60_000,
+        maxPendingRequests: 4,
+        maxRequestBytes: 8192,
+        maxResponseBytes: 16384,
+        timeoutMs: 1000,
+      },
+      linkGrantEgressRateLimiter: usedUp(),
+    });
+    const { capability, grantId, sharedSha } = await seed(h, "edit");
+    const editedSha = await putBlob(h, "# edited\n");
+    await appendMoments(h, [
+      moment(3, "docs/shared.md", "# edited\n", 1_300, {
+        objectId: "object-shared",
+        beforePath: "docs/shared.md",
+        beforeContent: "# shared\n",
+      }),
+    ]);
+    expect(await status(h(linkRequest(capability, ...held(sharedSha))))).toBe(304);
+    const retuned = await h(
+      request(
+        OWNER,
+        `/sync/shares/share-0/links/${grantId}/retune`,
+        jsonBody({ workspaceId: WORKSPACE, access: "view", expectedDependentGrantIds: [] }),
+      ),
+    );
+    expect(retuned.status).toBe(200);
+    for (const tag of [`"${sharedSha}"`, "*"])
+      await capabilityRefusalBody(await h(linkRequest(capability, ...held(sharedSha, tag))));
+    expect(await status(h(linkRequest(capability, ...held(editedSha))))).toBe(304);
+  });
+
+  it.each(["linkReadRateLimiter", "linkGrantReadRateLimiter"] as const)(
+    "still counts against the request limit in %s",
+    async (limiter) => {
+      const h = handler(await newStorage(), {
+        [limiter]: new TokenBucketLimiter(1, 0.000_001, 10),
+      });
+      const { capability, sharedSha } = await seed(h);
+      expect(await status(h(linkRequest(capability, ...held(sharedSha))))).toBe(304);
+      expect(await status(h(linkRequest(capability, ...held(sharedSha))))).toBe(429);
+    },
+  );
 });
