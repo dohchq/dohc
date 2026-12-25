@@ -839,6 +839,7 @@ import {
 import { createChatWrites } from "./workspaces/chatWrites";
 import { localPersonOwnsWorkspace } from "./workspaces/localPersonOwns";
 import { createNoticeStore, type NoticeSession, type NoticeStore } from "./notices/noticeStore";
+import { createSharedAppWaits } from "./notices/sharedAppWaits";
 import { createWorkspaceRefusalNotices } from "./notices/workspaceRefusalNotices";
 import { noticeReachFor } from "./notices/noticeReach";
 import { agentNotices } from "./notices/agentNotices";
@@ -2778,12 +2779,22 @@ function rosterContext(workspaceId: string): unknown {
 const roomRosters = roomWiring(() => shareRosters, signalChatWrite);
 // Each open workspace's copy of the grants its owner gave, for the automation
 // reach check.
+const sharedAppWaits = createSharedAppWaits({
+  store: noticeStore,
+  shares: (workspaceId) => shareRosters.observation(workspaceId).listing,
+  refresh: (workspaceId) => shareRosters.sharesNow(workspaceId),
+  canvasTitle: async (workspaceId, folder) => {
+    const root = findWorkspace(workspaceId)?.rootPath;
+    return (root && (await readCanvasLayout(root, folder))?.layout.title) || folder;
+  },
+});
 const shareRosters = createShareRosters({
   findWorkspace,
   context: rosterContext,
   saveRoster: setWorkspaceShareRoster,
   markRosterPulled: markWorkspaceShareRosterPulled,
   listRoster: async (workspace) => {
+    sharedAppWaits.listingShares(workspace.workspaceId);
     let credentials: CloudSessionCredentials;
     try {
       ({ credentials } = await remoteForWorkspace(workspace, { allowPaused: true }));
@@ -2828,6 +2839,7 @@ const shareRosters = createShareRosters({
   onListed: (workspaceId) => {
     collectionAutomationsOf(workspaceId)?.rosterChanged();
     roomSharingChanged(workspaceId);
+    void sharedAppWaits.sharesListed(workspaceId);
   },
   // Agents' watches and threads read again what a Room held back.
   onRoomListed: roomRosters.onRoomListed,
@@ -12352,6 +12364,7 @@ function registerIpcHandlers(): AgentDoors {
 
   let installedAppCompiler: ReturnType<typeof createInstalledAppCompiler> | undefined;
   const ownerPublicationDependencies = {
+    waits: sharedAppWaits,
     registerHandler: handleIpc,
     assertTrustedSender,
     withRendererWorkspaceOperation,

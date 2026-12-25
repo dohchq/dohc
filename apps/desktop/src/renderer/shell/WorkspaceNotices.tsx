@@ -166,7 +166,7 @@ export interface WorkspaceNoticesProps {
   // Opens what a row is about. Resolves to null once it opened, or to a
   // sentence for the row.
   onOpenTarget: (target: NoticeTarget, signal: AbortSignal) => RowOpen;
-  onOpenAppAccess: (appRoot: string) => void;
+  onOpenAppAccess: Parameters<typeof useAppWaitNotices>[0]["open"];
   // Merges of private copies that wait for an answer.
   privateCopyNotices?: readonly StatusNotice[] | undefined;
   // Optional toolbar container to portal the Notices bell into (e.g. canvas top
@@ -523,6 +523,7 @@ export function useWorkspaceNotices(props: WorkspaceNoticesProps): WorkspaceNoti
 
   useAppWaitNotices({
     workspaceId,
+    sessionKey: props.sessionKey,
     notices: props.sentNotices?.notices,
     place: "App access",
     open: props.onOpenAppAccess,

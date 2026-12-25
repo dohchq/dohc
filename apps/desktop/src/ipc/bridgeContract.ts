@@ -8513,6 +8513,16 @@ export const RefusalCoordinate = z.union([
   }),
 ]);
 export type RefusalCoordinate = z.infer<typeof RefusalCoordinate>;
+// An app that waits for Publish app, or with a canvas for Manage apps. `live` is what people had when the agent asked.
+export const SharedAppWait = z.object({
+  // The only account that sees it.
+  account: z.string().min(1).max(8_192),
+  grantId: z.string().max(128).nullable(),
+  live: z.string().max(128).nullable(),
+  reference: z.string().max(128).optional(),
+  canvas: z.string().max(128).optional(),
+});
+export type SharedAppWait = z.infer<typeof SharedAppWait>;
 export const NoticeRow = z.object({
   store: NoticeStoreName,
   refusalCoordinates: z.array(RefusalCoordinate).optional(),
@@ -8529,6 +8539,7 @@ export const NoticeRow = z.object({
   detail: z.string().max(262_144).optional(),
   // Null once the person can no longer open what the notice pointed at.
   target: NoticeTargetShape.nullable(),
+  sharedApp: SharedAppWait.optional(),
   createdAtMs: z.number().int().nonnegative(),
   readAtMs: z.number().int().nonnegative().nullable(),
   // This person posted it from this computer. Try again on a failed run

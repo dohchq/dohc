@@ -54,6 +54,7 @@ import { DialogBoundary } from "../DialogBoundary";
 import { dialogPanel, Overlay } from "../Overlay";
 import { closeTopOverlay, onOverlayClose, onOverlayOpen } from "../overlayStack";
 import { closeTopMenu } from "../ui/useDismiss";
+import { canvasFolder } from "@dohc/workspace-contracts/canvas";
 import { isMain } from "../../canvasLayout";
 import { saveDraftsBeforeVersionChange } from "../pendingEditorDrafts";
 import { settleYDocDeliveries } from "../pendingYDocDeliveries";
@@ -160,6 +161,7 @@ export interface CanvasDeskCallbacks {
   // Settings › Agents, at the personal agent whose id is given.
   openAgentSettings: (agentId?: string) => void;
   showAppAccess: (appRoot: string, versionId?: string) => void;
+  showPublish: (appRoot: string) => void;
   openCanvasHistory: () => void;
   placeFileOnCanvas: (path: string) => void;
   importFiles: () => void;
@@ -855,7 +857,17 @@ export function CanvasRuntimeHost(props: {
     reviewingAccountDeletion: props.accountDeletion.reviewing,
     onChangePrivacy: changePrivacy,
     onOpenTarget: openNoticeTarget,
-    onOpenAppAccess: (appRoot) => deskRef.current?.showAppAccess(appRoot, "main"),
+    onOpenAppAccess: (appRoot, shared) => {
+      if (!shared) return deskRef.current?.showAppAccess(appRoot, "main");
+      if (!shared.canvas) return deskRef.current?.showPublish(appRoot);
+      const folder = canvasFolder(shared.canvas);
+      openShareTarget({
+        kind: "paths",
+        paths: [folder],
+        label: deskCanvasTitles?.get(folder),
+        canvas: { id: shared.canvas, appsFor: shared.grantId },
+      });
+    },
     privateCopyNotices: privateCopyReviews.notices,
     bellContainer: workspaceStopped ? null : bellSlot,
   });

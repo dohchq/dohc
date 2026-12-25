@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { randomBytes, randomUUID } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { datasetDefinitionFromDrafts } from "../src/renderer/collections/datasetDefinitionFromDrafts";
 import { fieldCells } from "./helpers/dataCollection";
@@ -29,6 +29,9 @@ import {
 const OWNER = "canvas-synced-publish-owner";
 const LIST = "Orders";
 const APP = "orders-form";
+const BOARD = "orders-board";
+const CANVAS = "Autumn market orders, suppliers and volunteers in one place";
+const PERSON = "a.volunteer.with.a.very.long.address.for.the.autumn.market@example-community.test";
 
 test("@canvas-synced-publish a synced canvas publishes an app from the widget menu and manages it in Settings", async ({}, info) => {
   test.setTimeout(300_000);
@@ -146,11 +149,43 @@ test("@canvas-synced-publish a synced canvas publishes an app from the widget me
         (error: DohcCliFailure) => error.stdout + error.stderr,
       );
     const PUBLISH_APP = "open the app’s widget menu and choose Publish app";
+    const waits = page.getByTestId("workspace-shell-notice").filter({ hasText: "waits for you" });
+    const center = page.getByTestId("notice-center");
+    const waiting = async (count: number) => {
+      await page.getByTestId("notice-center-toggle").click();
+      await expect(center.getByText("waits for you")).toHaveCount(count);
+    };
+    /** The whole window, for the notice in both themes. */
+    const shots = async (name: string) => {
+      for (const theme of ["dark", "light"]) {
+        await page.evaluate((value) => {
+          document.documentElement.dataset.theme = value;
+        }, theme);
+        await page.screenshot({
+          path: info.outputPath(`${name}-${theme}.png`),
+          animations: "disabled",
+        });
+      }
+    };
     await test.step("An agent can't open the app's list to a link, and makes no link for it", async () => {
       const refusal = await refused();
       expect(refusal).toContain(`asks to use ${LIST}, and no one has shared that yet`);
       expect(refusal).toContain(PUBLISH_APP);
       expect(await cli("app", "list", { appRoot: APP })).toMatchObject({ publications: [] });
+      // The person hears it too, and it opens Publish app.
+      await expect(waits).toContainText(`${APP} waits for you`);
+      await expect(waits).toContainText(`For people with the link, it asks to use ${LIST}.`);
+      await shots("0-link-notice");
+      await waits.getByRole("button", { name: "Dismiss workspace notice" }).click();
+      await waiting(1);
+      await shots("0-link-notices");
+      await center.getByRole("button", { name: "Publish app" }).click();
+      const dialog = page.getByTestId("app-publication-dialog");
+      await expect(dialog.getByTestId("app-publish-link")).toBeVisible();
+      await dialog.getByRole("button", { name: "Close", exact: true }).click();
+      // Looking isn't publishing.
+      await waiting(1);
+      await page.keyboard.press("Escape");
     });
 
     const appUrl =
@@ -194,6 +229,8 @@ test("@canvas-synced-publish a synced canvas publishes an app from the widget me
         }
         await dialog.getByRole("button", { name: "Close", exact: true }).click();
         await expect(dialog).toBeHidden();
+        await waiting(0);
+        await page.keyboard.press("Escape");
         return url;
       });
 
@@ -221,7 +258,106 @@ test("@canvas-synced-publish a synced canvas publishes an app from the widget me
       expect(await deploy()).toMatchObject({ kind: "deployed", first: false, unchanged: true });
     });
 
+    await test.step("An app an agent can't include for a person opens that person's apps", async () => {
+      const { dataset } = await cli<{
+        dataset: { datasetId: string; operations: Array<{ operationId: string; name: string }> };
+      }>("dataset", "describe", { datasetPath: `${LIST}/dataset.json` });
+      const list = dataset.operations.find((entry) => entry.name === "records.list")!;
+      const folder = join(workspace.rootPath, BOARD);
+      await mkdir(folder);
+      await writeFile(join(folder, "index.js"), "document.body.textContent = 'Orders board';");
+      await writeFile(
+        join(folder, "app.publish.json"),
+        JSON.stringify({
+          entryPath: "index.js",
+          inputs: ["index.js"],
+          packageMap: {},
+          dataset: {
+            kind: "dataset",
+            datasetPath: `${LIST}/dataset.json`,
+            operationIds: [list.operationId],
+          },
+        }),
+      );
+      await writeFile(join(folder, "dohc.json"), JSON.stringify({ title: BOARD }));
+      await approveAppInWindow(page, workspaceId, BOARD);
+      await placeCanvasApp(page, BOARD);
+
+      const current = page.locator("[data-current-canvas]");
+      const canvasFolder = `canvas-${await current.getAttribute("data-current-canvas")}`;
+      await page
+        .getByRole("navigation", { name: "Open canvases" })
+        .getByRole("button", { name: (await current.getAttribute("aria-label"))!, exact: true })
+        .click({ button: "right" });
+      await page.getByRole("menuitem", { name: "Rename", exact: true }).click();
+      await page.keyboard.press("ControlOrMeta+A");
+      await page.keyboard.type(CANVAS);
+      await page.keyboard.press("Enter");
+      await expect(current).toHaveAttribute("aria-label", CANVAS);
+
+      const sharing = ["share", "canvas", CANVAS, "--to", PERSON, "--list", dataset.datasetId];
+      const { shareId, grantId } = JSON.parse(
+        (await runDohcCli(workspace, ["--json", ...sharing])).stdout,
+      ) as { shareId: string; grantId: string };
+      const layout = join(workspace.rootPath, canvasFolder, "canvas.dohc.json");
+      const { cards } = JSON.parse(await readFile(layout, "utf8")) as {
+        cards: Array<{ reference: string }>;
+      };
+      const include = async () => {
+        const { generation } = await cli<{ generation: number }>("app", "list", {
+          canvasGrantId: grantId,
+        });
+        const canvas = {
+          reference: cards.at(-1)!.reference,
+          generation,
+          expectedCurrentPublicationId: null,
+        };
+        const prepared = await cli<{ approvalId: string; candidateDigest: string }>(
+          "app",
+          "prepare",
+          { appRoot: BOARD, shareId, grantId, canvas },
+        );
+        const { approvalId, candidateDigest } = prepared;
+        return cli("app", "approve", { approvalId, candidateDigest });
+      };
+      const refusal = await include().then(
+        () => "included",
+        (error: DohcCliFailure) => error.stdout + error.stderr,
+      );
+      expect(refusal).toContain("no one has shared that yet. Only a person can include it");
+      expect(refusal).not.toContain(PERSON);
+      await expect(waits).toContainText(`${BOARD} waits for you`);
+      await expect(waits).toContainText(`For ${PERSON}, it asks to use ${LIST}.`);
+      await shots("3-person-notice");
+      await waits.getByRole("button", { name: "Dismiss workspace notice" }).click();
+      await waiting(1);
+      await shots("3-person-notices");
+      // Agents don't read who it is for.
+      expect((await runDohcCli(workspace, ["notices", "list", "--json"])).stdout).not.toContain(
+        PERSON,
+      );
+
+      await center.getByRole("button", { name: "Manage apps" }).click();
+      const apps = page.getByRole("region", { name: `Apps for ${PERSON}` });
+      await expect(apps.getByText(BOARD, { exact: true })).toBeInViewport({ ratio: 1 });
+      await expect(apps.getByRole("button", { name: "Done" })).toBeInViewport({ ratio: 1 });
+      await expect(apps).toBeFocused();
+      await expect(
+        page.getByTestId("share-dialog").getByRole("heading", { name: `Share ${CANVAS}` }),
+      ).toBeVisible();
+      await shots("4-manage-apps");
+      const row = apps.locator("div").filter({ hasText: BOARD }).first();
+      await row.getByRole("button", { name: "Review" }).click();
+      await apps.getByRole("button", { name: "Include app" }).click();
+      await expect(apps.getByText("Included")).toBeVisible();
+      await page.getByTestId("share-dialog").getByRole("button", { name: "Close" }).click();
+      await waiting(0);
+      await page.keyboard.press("Escape");
+    });
+
     expect(desktop.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);
+    // The app's own log names neither the person nor what waits.
+    expect(desktop.logs.filter((entry) => JSON.stringify(entry).includes(PERSON))).toEqual([]);
     await desktop.close();
     desktop = null;
     await test.step("A visitor submits while the synced owner is closed", async () => {

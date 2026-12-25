@@ -184,6 +184,7 @@ function TestDesk(props: {
   openCanvasSettings: () => void;
   openAgentSettings?: (agentId?: string) => void;
   showAppAccess?: (appRoot: string, versionId?: string) => void;
+  showPublish?: (appRoot: string) => void;
   closeSheets?: () => void;
   openChat?: (target: { channelId?: string | null; threadId?: string; messageId?: string }) => void;
   openSearch?: () => void;
@@ -204,6 +205,7 @@ function TestDesk(props: {
       openCanvasSettings,
       openAgentSettings: (agentId) => desk.current.openAgentSettings?.(agentId),
       showAppAccess: (...app) => desk.current.showAppAccess?.(...app),
+      showPublish: (appRoot) => desk.current.showPublish?.(appRoot),
       openCanvasHistory: vi.fn(),
       placeFileOnCanvas: vi.fn(),
       importFiles: vi.fn(),
@@ -271,6 +273,7 @@ function renderHost(
     closeSheets?: () => void;
     openAgentSettings?: (agentId?: string) => void;
     showAppAccess?: (appRoot: string, versionId?: string) => void;
+    showPublish?: (appRoot: string) => void;
     sentNotices?: SentNotices;
     openChat?: (target: {
       channelId?: string | null;
@@ -321,6 +324,7 @@ function renderHost(
               closeSheets={options?.closeSheets}
               openAgentSettings={options?.openAgentSettings}
               showAppAccess={options?.showAppAccess}
+              showPublish={options?.showPublish}
               openChat={options?.openChat}
               openSearch={options?.openSearch}
               closeTop={options?.closeTop}
@@ -1304,6 +1308,61 @@ describe("CanvasRuntimeHost", () => {
     const center = await screen.findByTestId("notice-center");
     fireEvent.click(await within(center).findByRole("button", { name: "App access" }));
     expect(showAppAccess).toHaveBeenCalledExactlyOnceWith("apps/board", "main");
+  });
+
+  it("opens Publish app, or a person's apps in Share, for a shared app that waits", async () => {
+    const status = { connected: true, sessionKey: "me", settled: true, workspaceSynced: true };
+    const cloudStatus = vi.fn(async (): Promise<unknown> => status);
+    const session = new Set<(event: object) => void>();
+    const onCloudSessionChanged = vi.fn((listener: (event: object) => void) => {
+      session.add(listener);
+      return () => session.delete(listener);
+    });
+    setupBridge({ cloudStatus, onCloudSessionChanged });
+    const showPublish = vi.fn();
+    const canvas = "11111111-2222-4333-8444-555555555555";
+    const wait = (share: string, sharedApp: NoticeRow["sharedApp"]) =>
+      ({
+        store: "local",
+        noticeId: `app-waits:${share}`,
+        kind: "app-waits",
+        workspaceId: WORKSPACE.workspaceId,
+        title: "board waits for you",
+        body: share,
+        target: { path: "apps/board", share },
+        sharedApp,
+        readAtMs: 1,
+      }) as NoticeRow;
+    const notices = [
+      wait("link", { account: "me", grantId: null, live: null }),
+      wait("g", { account: "me", grantId: "g", live: null, reference: "r", canvas }),
+    ];
+    renderHost(vi.fn(), {
+      showPublish,
+      sentNotices: { notices, settled: true } as unknown as SentNotices,
+    });
+    fireEvent.click(await screen.findByTestId("notice-center-toggle"));
+    const center = await screen.findByTestId("notice-center");
+    fireEvent.click(await within(center).findByRole("button", { name: "Publish app" }));
+    expect(showPublish).toHaveBeenCalledExactlyOnceWith("apps/board");
+    fireEvent.click(await screen.findByTestId("notice-center-toggle"));
+    fireEvent.click(
+      await within(await screen.findByTestId("notice-center")).findByRole("button", {
+        name: "Manage apps",
+      }),
+    );
+    expect(await screen.findByTestId("share-dialog")).toBeTruthy();
+    fireEvent.click(
+      within(screen.getByTestId("share-dialog")).getByRole("button", { name: "Close" }),
+    );
+    fireEvent.click(await screen.findByTestId("notice-center-toggle"));
+    expect(await screen.findAllByText("board waits for you")).toHaveLength(2);
+    // Another account signs in. Its list and status haven't loaded, so the window still holds the old rows.
+    cloudStatus.mockReturnValue(new Promise(() => {}));
+    act(() =>
+      session.forEach((tell) => tell({ sessionKey: "other", phase: "changing", settled: false })),
+    );
+    expect(screen.queryByText("board waits for you")).toBeNull();
   });
 
   // A Notice from another workspace, such as a mention, names the message but
