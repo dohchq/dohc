@@ -580,7 +580,10 @@ describe("a relay with a second copy", () => {
       if (method !== "PUT") return;
       sent += 1;
       if (sent > 1) return 403;
-      // The first change is stored. This one isn't.
+      // The first change is stored. This one isn't, and no time passes until that is noticed.
+      const now = performance.now();
+      const still = vi.spyOn(performance, "now").mockReturnValue(now);
+      setTimeout(() => still.mockRestore(), 100);
       claim(started);
       return;
     };
