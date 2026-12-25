@@ -1178,7 +1178,10 @@ export async function startAutomationServer(options: AutomationServerOptions) {
       // The owner's desktop reads author history and sends switch-off notices.
       onSwitchedOff: () => undefined,
       onHoldsChanged: () => reportHolds(self()),
-      onAutomationsChanged: () => undefined,
+      onAutomationsChanged: () => {
+        // Its place may be free now.
+        if (!self().executor.hasAutomations()) copies.reconcile();
+      },
       onSchedulesChanged: () => scheduler.wake(),
       hostCanRun: async () => true,
       personName: (userId) => ws.names.get(userId) ?? userId,
@@ -1689,9 +1692,12 @@ export async function startAutomationServer(options: AutomationServerOptions) {
     });
   }
 
+  // The workspaces whose closing copy may still finish a run.
+  const closing = new Set<string>();
   async function close(ws: Hosted): Promise<void> {
     if (ws.closed) return;
     ws.closed = true;
+    closing.add(ws.replica.workspaceId);
     if (hosted.get(ws.replica.workspaceId) === ws) hosted.delete(ws.replica.workspaceId);
     clearTimeout(ws.retryTimer);
     clearTimeout(ws.syncTimer);
@@ -1703,6 +1709,7 @@ export async function startAutomationServer(options: AutomationServerOptions) {
     await ws.syncing?.catch(() => undefined);
     await ws.adapter.close();
     await ws.reporting.catch(() => undefined);
+    closing.delete(ws.replica.workspaceId);
   }
 
   // A copy opened, closed, was replaced, or changed why it is kept: its
@@ -1716,6 +1723,8 @@ export async function startAutomationServer(options: AutomationServerOptions) {
     const opening = current ? close(current) : Promise.resolve();
     void opening
       .then(() => {
+        // A handover may have waited for this close.
+        if (current && !closed) copies.reconcile();
         if (
           !closed &&
           !workspaceIsDeleted(storage, workspaceId) &&
@@ -1748,15 +1757,20 @@ export async function startAutomationServer(options: AutomationServerOptions) {
 
   let capacityReporting = Promise.resolve();
   const excluded = new Map<string, { ownerUserId: string; noticeId: string }>();
-  // A copy that no longer pulls still runs the automations it last read. So
-  // a workspace that deletes its last automations file keeps its place until
-  // its open copy has read that.
+  // A copy that no longer pulls still runs the automations it last read, so
+  // it stays wanted until it has read that the last ones are gone.
   const stillAutomates = (ws: Hosted) =>
     !ws.closed &&
     hostOf(ws)?.installId === AUTOMATION_SERVER_INSTALL_ID &&
     (ws.executor.schedules() === null || ws.executor.hasAutomations());
-  // Every workspace that needs a place, those that have one first, so a new
-  // one waits instead of taking it.
+  // The workspaces the last pass, or the server before it stopped, gave a place.
+  let placed = new Set(
+    storage
+      .listAutomationWorkspaces()
+      .filter((row) => row.unwantedSinceMs === null && row.reasons.includes("automation"))
+      .map((row) => row.workspaceId),
+  );
+  // Those that have a place come first, so a new one waits instead of taking it.
   const allWantedWorkspaces = () => {
     const wanted = [
       ...new Set([
@@ -1766,21 +1780,19 @@ export async function startAutomationServer(options: AutomationServerOptions) {
         ...(options.datasetHost?.automations.wantedWorkspaces() ?? []),
       ]),
     ].filter((id) => !workspaceIsDeleted(storage, id));
-    const placed = new Set(
-      storage
-        .listAutomationWorkspaces()
-        .filter((row) => row.unwantedSinceMs === null && row.reasons.includes("automation"))
-        .map((row) => row.workspaceId),
-    );
     return [...wanted.filter((id) => placed.has(id)), ...wanted.filter((id) => !placed.has(id))];
   };
   function runningWorkspaces(): string[] {
     const all = allWantedWorkspaces();
+    placed = new Set(all.slice(0, AUTOMATION_SERVER_MAX_WORKSPACES));
     const waiting = new Set(all.slice(AUTOMATION_SERVER_MAX_WORKSPACES));
     capacityReporting = capacityReporting
       .then(async () => {
         if (closed) return;
         for (const workspaceId of waiting) {
+          // It gets no copy to release a handover. With none open or closing, nothing runs here.
+          if (!hosted.has(workspaceId) && !closing.has(workspaceId))
+            storage.endHandoverWithoutCopy({ workspaceId, nowMs: nowMs() });
           if (excluded.has(workspaceId)) continue;
           const info = storage.automationWorkspaceInfo(workspaceId);
           if (!info) continue;
@@ -1819,7 +1831,7 @@ export async function startAutomationServer(options: AutomationServerOptions) {
       .catch((error: unknown) =>
         options.onError("tell owners which workspaces wait for server capacity", error),
       );
-    return all.slice(0, AUTOMATION_SERVER_MAX_WORKSPACES);
+    return [...placed];
   }
 
   const copies = await startServerCopies({

@@ -93,6 +93,23 @@ async function setup(options?: { nowMs?: () => number; automationServerEnabled?:
   };
 }
 
+/** Gives every place the server has to other workspaces with automations. */
+async function fillServer({ storage, handler }: Awaited<ReturnType<typeof setup>>) {
+  for (let i = 0; i < AUTOMATION_SERVER_MAX_WORKSPACES; i += 1) {
+    const workspaceId = `ws-cap-${i}`;
+    storage.workspaces.claim({ workspaceId, ownerUserId: "owner", createdAtMs: 1 });
+    await addAutomations(handler, "owner", workspaceId);
+    storage.chooseAutomationHost({
+      workspaceId,
+      ownerUserId: "owner",
+      installId: AUTOMATION_SERVER_INSTALL_ID,
+      generation: 0,
+      server: { label: "dohc server" },
+      nowMs: 1_760_000_000_000,
+    });
+  }
+}
+
 function publicHookRequest(token: string, init: RequestInit = {}): Request {
   return new Request(`https://sync.example.com/sync/hooks/${token}`, {
     method: "POST",
@@ -1530,7 +1547,6 @@ describe("incoming webhooks relay routes and drain", () => {
 
     // 2. Workspace whose active automation host is a desktop computer -> POST create returns 409.
     const { storage, handler } = await setup({ automationServerEnabled: true });
-    await addAutomations(handler, "owner", "ws-1");
     storage.checkInAutomationComputer({
       workspaceId: "ws-1",
       ownerUserId: "owner",
@@ -1655,19 +1671,7 @@ describe("incoming webhooks relay routes and drain", () => {
 
     // 4. Server automation capacity full -> POST create returns 503 and inserts no webhook.
     const full = await setup({ automationServerEnabled: true });
-    for (let i = 0; i < AUTOMATION_SERVER_MAX_WORKSPACES; i += 1) {
-      const wsId = `ws-cap-${i}`;
-      full.storage.workspaces.claim({ workspaceId: wsId, ownerUserId: "owner", createdAtMs: 1 });
-      await addAutomations(full.handler, "owner", wsId);
-      full.storage.chooseAutomationHost({
-        workspaceId: wsId,
-        ownerUserId: "owner",
-        installId: AUTOMATION_SERVER_INSTALL_ID,
-        generation: 0,
-        server: { label: "dohc server" },
-        nowMs: 1_760_000_000_000,
-      });
-    }
+    await fillServer(full);
     const createWhenFull = await full.handler(
       request("owner", "/sync/ws-1/webhooks", {
         ...jsonBody({ name: "Over Capacity", collectionPath: "Incoming" }),
@@ -1676,6 +1680,39 @@ describe("incoming webhooks relay routes and drain", () => {
     );
     expect(createWhenFull.status).toBe(503);
     expect(countRows(storagePath(full.storage), "sync_relay_incoming_webhooks")).toBe(0);
+  });
+
+  it("turns on no webhook the server has no place for, though the server is the workspace's host", async () => {
+    const full = await setup();
+    const send = (path: string, method: string, body: Record<string, unknown>) =>
+      full.handler(request("owner", `/sync/ws-1/webhooks${path}`, { ...jsonBody(body), method }));
+    const create = () => send("", "POST", { name: "Orders", collectionPath: "Incoming" });
+    const created = await create();
+    expect(created.status).toBe(201);
+    const { webhook } = (await created.json()) as { webhook: { webhookId: string } };
+    const pause = (paused: boolean) => send(`/${webhook.webhookId}`, "PATCH", { paused });
+    expect((await pause(true)).status).toBe(200);
+    await fillServer(full);
+
+    expect((await create()).status).toBe(503);
+    const resumed = await pause(false);
+    expect(resumed.status).toBe(503);
+    expect(await resumed.text()).toContain("Free a workspace slot");
+    expect(full.storage.incomingWebhooks.list("ws-1")).toMatchObject([{ paused: true }]);
+
+    // A copy that once ran automations holds no place now.
+    const identity = { replicationEpoch: "epoch-1", streamIdentity: "stream-1" };
+    full.storage.claimWorkspaceIdentity({ workspaceId: "ws-1", ...identity });
+    full.storage.joinAutomationWorkspace({
+      workspaceId: "ws-1",
+      nowMs: 1,
+      reasons: ["automation"],
+    });
+    expect((await pause(false)).status).toBe(503);
+    // One that runs some takes no second place, however many others wait.
+    await addAutomations(full.handler, "owner", "ws-1", identity);
+    expect((await pause(false)).status).toBe(200);
+    expect((await create()).status).toBe(201);
   });
 });
 

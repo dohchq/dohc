@@ -580,10 +580,10 @@ After a host move, an unused copy closes after one day and remains for 30 more d
 
 The server hosts at most 64 workspaces and runs at most 4 automations concurrently, one per workspace.
 Only workspaces with automations or an incoming webhook count toward the 64.
-A workspace gets its host at the first check-in after its first automation syncs, which can take about a minute.
 Each workspace can start a burst of 120 runs, then one run every 10 seconds, or 360 an hour.
 Excess runs wait. The owner receives a notice at most once a day when the workspace reaches its run limit.
 At the workspace limit, newly assigned schedules run on the owner's computer.
+A workspace already assigned to the server waits for a place, and its owner gets a notice.
 
 Check a running deployment with `node scripts/check-self-host.mjs --running`.
 The automation check reports whether the engine daemon is up and a replica pass has completed.

@@ -655,20 +655,17 @@ function place(storage: StorageContext, workspaceId: string, installId: string |
     .run(workspaceId, installId);
 }
 
-// Whether workspace `id` has an automations file, in any version.
-const hasAutomationsFile = (id: string) => `EXISTS (
-  SELECT 1 FROM sync_relay_current_files WHERE workspace_id = ${id}
-    AND (path='automations.yaml' OR path GLOB '*/automations.yaml'))`;
-
-// The workspaces that take one of the server's places: it is their host and
-// they have an automations file, or an incoming webhook that is on or still
-// has deliveries to make, or it is handing them over. A host record alone
-// takes none.
-function placesTaken(storage: StorageContext): string[] {
+// The workspaces that need one of the server's places: it is handing them
+// over, or it is their host and they have an automations file, in any version,
+// or an incoming webhook that is on or still has deliveries to make. A host
+// record alone needs none, so more than it has places for can come to need one.
+export function needPlaces(storage: StorageContext): string[] {
   return storage.db
     .prepare(
       `SELECT h.workspace_id FROM sync_relay_automation_hosts h
-     WHERE h.handover_from = ?1 OR (h.install_id = ?1 AND (${hasAutomationsFile("h.workspace_id")}
+     WHERE h.handover_from = ?1 OR (h.install_id = ?1 AND (
+       EXISTS (SELECT 1 FROM sync_relay_current_files f WHERE f.workspace_id = h.workspace_id
+         AND (f.path='automations.yaml' OR f.path GLOB '*/automations.yaml'))
        OR EXISTS (SELECT 1 FROM sync_relay_incoming_webhooks w WHERE w.workspace_id = h.workspace_id
          AND (w.paused = 0 OR EXISTS (SELECT 1 FROM sync_relay_webhook_deliveries d
            WHERE d.webhook_id = w.webhook_id AND d.state IN ('pending', 'accepted'))))))
@@ -680,18 +677,18 @@ function placesTaken(storage: StorageContext): string[] {
 
 /** The workspaces this server runs automations or incoming webhooks for, or is handing over. */
 export function serverHostedWorkspaces(storage: StorageContext): string[] {
-  return storage.readTx(() => placesTaken(storage));
+  return storage.readTx(() => needPlaces(storage));
 }
 
-function serverHasRoom(storage: StorageContext, workspaceId: string): boolean {
-  const others = placesTaken(storage).filter((id) => id !== workspaceId);
+export function serverHasRoom(storage: StorageContext, workspaceId: string): boolean {
+  const others = needPlaces(storage).filter((id) => id !== workspaceId);
   return others.length < AUTOMATION_SERVER_MAX_WORKSPACES;
 }
 
-// `installId` starts because the server stopped running automations
-// without a release. The server ran in this process, so it ran nothing after
-// this process's clock reads now, nor after the latest schedule mark it
-// recorded, which guards against a clock that went back across a restart:
+// `installId` starts because the server stopped running automations, or runs
+// none for this workspace, without a release. The server ran in this process,
+// so it ran nothing after this process's clock reads now, nor after the latest
+// schedule mark it recorded, which guards against a clock that went back across a restart:
 // the relay records the later of the two as released, and the computer
 // starts after it, as after a release. The progress never goes back, and a
 // computer whose clock runs behind never runs again what the server ran.
@@ -721,6 +718,18 @@ function startWithoutHandover(
     tookOver: true,
     groups: "{}",
     reach: null,
+  });
+}
+
+/** Ends a handover from a server with no copy to release it: the computer starts after now. */
+export function endHandoverWithoutCopy(
+  storage: StorageContext,
+  input: { workspaceId: string; nowMs: number },
+): void {
+  storage.tx(() => {
+    const host = readHost(storage, input.workspaceId);
+    if (host?.handoverFrom === AUTOMATION_SERVER_INSTALL_ID)
+      startWithoutHandover(storage, input.workspaceId, host, host.installId, input.nowMs);
   });
 }
 
@@ -815,12 +824,11 @@ export function readAutomationHost(
 
 // Records the computer as seen now. A new computer past the bound makes room
 // by forgetting the one seen longest ago that is neither the host nor
-// handing over. A workspace with no automations file needs no host, so it
-// gets none and hands over to none. With `claim`, a host is recorded if none
-// is: the server while it runs automations and has room, or else this
-// computer. While the server runs automations, a computer the relay placed as
-// the host hands over to it now, since that computer is on to release. While
-// it does not, a record that still counts on the server is repaired first.
+// handing over. With `claim`, a host is recorded if none is: the server
+// while it runs automations and has room, or else this computer. While the
+// server runs automations, a computer the relay placed as the host hands
+// over to it now, since that computer is on to release. While it does not,
+// a record that still counts on the server is repaired first.
 export function checkInAutomationComputer(
   storage: StorageContext,
   input: AutomationHostCheckInInput,
@@ -830,12 +838,8 @@ export function checkInAutomationComputer(
     const { workspaceId, installId } = input;
     if (installId === AUTOMATION_SERVER_INSTALL_ID)
       throw badRequest("installId is reserved for the server");
-    const automates =
-      storage.db.prepare(`SELECT 1 WHERE ${hasAutomationsFile("?")}`).get(workspaceId) !==
-      undefined;
-    const claims = input.claim && automates;
     if (!input.server)
-      repairWithoutServer(storage, workspaceId, claims ? installId : null, input.nowMs);
+      repairWithoutServer(storage, workspaceId, input.claim ? installId : null, input.nowMs);
     const host = readHost(storage, workspaceId);
     const known = storage.db
       .prepare(
@@ -869,7 +873,7 @@ export function checkInAutomationComputer(
          label = excluded.label, last_seen_ms = excluded.last_seen_ms`,
       )
       .run(workspaceId, installId, input.label, input.nowMs);
-    if (claims && !host) {
+    if (input.claim && !host) {
       const toServer = input.server !== null && serverHasRoom(storage, workspaceId);
       writeHost(
         storage,
@@ -884,7 +888,6 @@ export function checkInAutomationComputer(
       place(storage, workspaceId, toServer ? null : installId);
     } else if (
       input.server &&
-      automates &&
       host?.installId === installId &&
       host.handoverFrom === null &&
       placement(storage, workspaceId) === installId &&
@@ -923,9 +926,11 @@ export function chooseAutomationHost(
     const { workspaceId, installId } = input;
     const host = readHost(storage, workspaceId);
     requireGeneration(host, input.generation);
+    const running = host === null ? null : (host.handoverFrom ?? host.installId);
     if (installId === AUTOMATION_SERVER_INSTALL_ID) {
       if (!input.server) throw badRequest(AUTOMATION_SERVER_OFF);
-      if (!serverHasRoom(storage, workspaceId)) {
+      // Choosing the server back while it still hands over takes no new place.
+      if (running !== installId && !serverHasRoom(storage, workspaceId)) {
         throw badRequest(AUTOMATION_SERVER_FULL);
       }
     } else {
@@ -937,7 +942,6 @@ export function chooseAutomationHost(
       if (!known) throw badRequest("installId is not one of this workspace's computers");
     }
     place(storage, workspaceId, null);
-    const running = host === null ? null : (host.handoverFrom ?? host.installId);
     if (host !== null && running === AUTOMATION_SERVER_INSTALL_ID && !input.server) {
       startWithoutHandover(storage, workspaceId, host, installId, input.nowMs);
       return readState(storage, input);

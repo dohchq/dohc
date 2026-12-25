@@ -469,8 +469,8 @@ const AUTOMATIONS_FILE = "Tasks/automations.yaml";
 const AUTOMATIONS_TEXT = "version: 1\nautomations: []\n";
 
 /**
- * Gives a workspace an automations file. Without one it gets no automation
- * host. `identity` names the workspace's sync identity once it has one.
+ * Gives a workspace an automations file. Without one it takes no place on the
+ * server. `identity` names the workspace's sync identity once it has one.
  */
 export async function addAutomations(
   h: SyncRelayHandler,

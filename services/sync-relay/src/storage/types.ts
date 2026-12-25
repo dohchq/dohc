@@ -1109,6 +1109,7 @@ export interface SyncRelayStorage {
   releaseAutomationHost(
     input: import("./automationHosts").AutomationHostReleaseInput,
   ): import("@dohc/workspace-contracts/relay").RelayAutomationHostState;
+  endHandoverWithoutCopy(input: { workspaceId: string; nowMs: number }): void;
   takeOverAutomationHost(
     input: import("./automationHosts").AutomationHostTakeOverInput,
   ): import("@dohc/workspace-contracts/relay").RelayAutomationHostState;

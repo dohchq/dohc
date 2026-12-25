@@ -55,7 +55,6 @@ async function relay(
   const storage = await testStorage();
   const h = testHandler(storage, { nowMs: () => clock, ...overrides });
   await claimWorkspace(h, "owner", WORKSPACE);
-  await addAutomations(h, "owner", WORKSPACE);
   return { h, storage };
 }
 
@@ -361,37 +360,24 @@ describe("a server that runs automations", () => {
     });
   });
 
-  it("gives no place to a workspace without automations, however many ask", async () => {
+  it("takes no place for a workspace without automations, and runs its first ones with no check-in after", async () => {
     const { on, storage } = await relays();
     for (let index = 0; index < 100; index++) {
       const workspaceId = `plain-${index}`;
       await claimWorkspace(on, "owner", workspaceId);
       const asked = await checkIn(on, "laptop", true, "Laptop", workspaceId);
-      expect(asked.host, workspaceId).toBeNull();
+      expect(asked.host?.installId, workspaceId).toBe("server");
     }
-    expect(countRows(storagePath(storage), "sync_relay_automation_hosts")).toBe(0);
-    expect((await checkIn(on, "laptop", true)).host?.installId).toBe("server");
-    expect(storage.serverHostedWorkspaces()).toEqual([WORKSPACE]);
-
-    // The next automations file brings its workspace a host at the next check-in.
-    await addAutomations(on, "owner", "plain-0");
-    expect((await checkIn(on, "laptop", true, "Laptop", "plain-0")).host?.installId).toBe("server");
+    expect(countRows(storagePath(storage), "sync_relay_automation_hosts")).toBe(100);
+    expect(storage.serverHostedWorkspaces()).toEqual([]);
+    await addAutomations(on, "owner", "plain-99");
+    expect(storage.serverHostedWorkspaces()).toEqual(["plain-99"]);
   });
 
-  it("leaves a workspace on its computer while every place is taken by automations", async () => {
+  it("leaves a workspace on its computer while automations hold every place, then hands it over once", async () => {
     const { on, storage } = await relays();
-    fillServer(storage);
-    expect((await checkIn(on, "laptop", true)).host?.installId).toBe("laptop");
-  });
-
-  it("hands a computer's workspace over once, when it gets its first automations", async () => {
-    const { off, on, storage } = await relays();
-    // An earlier relay placed computers as hosts of workspaces without automations.
-    await claimWorkspace(on, "owner", "plain");
-    const db = inspectDatabase(storagePath(storage));
-    db.exec(`INSERT INTO sync_relay_automation_hosts (workspace_id, install_id, generation) VALUES ('plain', 'laptop', 1);
-      INSERT INTO sync_relay_automation_host_placements (workspace_id, install_id) VALUES ('plain', 'laptop')`);
-    const next = async (h = on) => (await checkIn(h, "laptop", true, "Laptop", "plain")).host;
+    const server = fillServer(storage);
+    const next = async () => (await checkIn(on, "laptop", true)).host;
     const placed = {
       installId: "laptop",
       generation: 1,
@@ -399,9 +385,10 @@ describe("a server that runs automations", () => {
       releasedThroughMs: null,
     };
     expect(await next()).toEqual(placed);
+    await addAutomations(on, "owner", WORKSPACE);
+    expect(await next()).toEqual(placed);
 
-    await addAutomations(on, "owner", "plain");
-    expect(await next(off), "a server that runs no automations takes none").toEqual(placed);
+    server.makeRoom();
     const handing = { ...placed, installId: "server", generation: 2, handoverFrom: "laptop" };
     expect(await next()).toEqual(handing);
     expect(await next(), "asking again starts no second handover").toEqual(handing);
@@ -414,17 +401,20 @@ describe("a server that runs automations", () => {
       reach: REACH,
     };
     // The server starts after the last due time the computer ran.
-    const released = {
-      installId: "server",
-      generation: 3,
-      handoverFrom: null,
-      releasedThroughMs: 9_000,
-    };
-    expect(await state(await send(on, "release", release, "owner", "plain"))).toMatchObject({
-      host: released,
-    });
-    expect((await send(on, "release", release, "owner", "plain")).status).toBe(409);
+    const released = { ...handing, generation: 3, handoverFrom: null, releasedThroughMs: 9_000 };
+    expect((await state(await send(on, "release", release))).host).toEqual(released);
+    expect((await send(on, "release", release)).status).toBe(409);
     expect(await next()).toEqual(released);
+  });
+
+  it("lets the owner call off a move from the server while other workspaces need every place", async () => {
+    const { on, storage } = await relays();
+    await checkIn(on, "laptop", true);
+    fillServer(storage);
+    const moving = await state(await send(on, "choose", { installId: "laptop", generation: 1 }));
+    expect(moving.host).toMatchObject({ installId: "laptop", handoverFrom: "server" });
+    const back = await state(await send(on, "choose", { installId: "server", generation: 2 }));
+    expect(back.host).toMatchObject({ installId: "server", handoverFrom: null });
   });
 
   describe("once it stops running automations", () => {

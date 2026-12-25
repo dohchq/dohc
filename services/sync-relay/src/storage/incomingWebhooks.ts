@@ -34,7 +34,13 @@ import {
   parseStoredAnyShareSelectorJson,
 } from "../shareFilter";
 import { accountIsFenced, workspaceIsDeleted } from "./accountDeletion";
-import { chooseAutomationHost, type AutomationServer } from "./automationHosts";
+import {
+  chooseAutomationHost,
+  needPlaces,
+  serverHasRoom,
+  type AutomationServer,
+} from "./automationHosts";
+import { currentAutomationWorkspace } from "./automationWorkspaces";
 import { bindTo, type Bound, type StorageContext } from "./context";
 import {
   currentFileObjectId,
@@ -416,6 +422,15 @@ function workspaceHasServerAutomationHost(storage: StorageContext, workspaceId: 
   return (
     host !== null && host.installId === AUTOMATION_SERVER_INSTALL_ID && host.handoverFrom === null
   );
+}
+
+// Whether the server can run a webhook here: it has a place free, or the
+// workspace already needs one and its copy holds it.
+function serverHasPlace(storage: StorageContext, workspaceId: string): boolean {
+  if (serverHasRoom(storage, workspaceId)) return true;
+  const copy = currentAutomationWorkspace(storage, workspaceId);
+  const holds = copy?.unwantedSinceMs === null && copy.reasons.includes("automation");
+  return holds && needPlaces(storage).includes(workspaceId);
 }
 
 export function normalizeIncomingWebhookCollectionPath(rawPath: string): string | null {
@@ -950,6 +965,9 @@ function createIncomingWebhook(
     if (!workspaceHasServerAutomationHost(storage, input.workspaceId)) {
       return { ok: false, reason: "host-not-server" };
     }
+    if (!serverHasPlace(storage, input.workspaceId)) {
+      return { ok: false, reason: "automation-server-full" };
+    }
     const countRow = storage.db
       .prepare("SELECT COUNT(*) AS count FROM sync_relay_incoming_webhooks WHERE workspace_id = ?")
       .get(input.workspaceId);
@@ -1027,6 +1045,7 @@ export type UpdateIncomingWebhookResult =
         | "collection-shared"
         | "form-signing"
         | "automation-server-disabled"
+        | "automation-server-full"
         | "host-not-server";
     }
   | { readonly ok: false; readonly reason: "dataset-problem"; readonly problem: string };
@@ -1089,6 +1108,9 @@ function updateIncomingWebhook(
       }
       if (!workspaceHasServerAutomationHost(storage, input.workspaceId)) {
         return { ok: false, reason: "host-not-server" };
+      }
+      if (wasPaused && !serverHasPlace(storage, input.workspaceId)) {
+        return { ok: false, reason: "automation-server-full" };
       }
     }
     if (!nextPaused && targetShared(storage, input.workspaceId, input.ownerUserId, existing)) {

@@ -927,6 +927,15 @@ export function createIncomingWebhookRoutes(options: {
               },
               503,
             );
+          case "automation-server-full":
+            return webhookJson(
+              {
+                ok: false,
+                error:
+                  "This server has reached its automation workspace capacity. Free a workspace slot before resuming an incoming webhook.",
+              },
+              503,
+            );
           case "host-not-server":
             return webhookJson(
               {
