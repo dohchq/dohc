@@ -458,6 +458,7 @@ function leftValue({ value, text }: TableAbandonedDraft): AppBackendJson {
 const DataTable = memo(TableView);
 const NO_BUTTONS: readonly string[] = [];
 const NO_ROWS: ReadonlyMap<string, TransactionalRow> = new Map();
+const noButton = () => null;
 
 /** A new record by the first thing the person typed in it, such as `the new record “Lisbon”`. */
 function newRecord(write: QueuedWrite): string {
@@ -812,7 +813,6 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   // What this list last showed, until its first read ends. Only the table and the notes draw it: everything else
   // goes by `page`, so nothing edits, finds or links to a record that no read has shown yet.
   const [lastPage, setLastPage] = useState<TransactionalPage | null>(null);
-  const drawn = page ?? lastPage;
   const [busy, setBusy] = useState(false);
   // The last read of records that failed, until a read succeeds: its words, the toast's retry, and the wait a reopening Collection set.
   const [failure, setFailure] = useState<LoadFailure | null>(null);
@@ -1017,6 +1017,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     fields.every((field) => field.type !== "attachment" && field.type !== "relation")
       ? lastRows
       : null;
+  const drawn = page ?? (keptRows ? lastPage : null);
   const rowsKey = (next: Query) =>
     JSON.stringify([
       dataset.datasetId,
@@ -1033,6 +1034,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   const loadIdentity = `collection-load:${dataset.datasetId}:${tableId}`;
   /** A read of records failed: the page says so in place, and Notices keeps one row for it. */
   function failLoad(words: string, cause: unknown, retry: () => void): void {
+    lastRows?.forget(dataset.datasetId);
     const wait = readCollectionReopenWait(cause);
     setFailure({
       words: wait?.words ?? readCollectionStorageFull(cause) ?? words,
@@ -1066,7 +1068,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     readActive.current = abort;
     const mine = ++sequence.current,
       shows = view.readStarted(),
-      since = keptRows?.now() ?? 0;
+      since = keptRows?.start() ?? 0;
     locked.current = true;
     setBusy(true);
     setReplacing(replaces);
@@ -1359,8 +1361,11 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     const next = { after: null, search, filters: view?.filters, sort: view?.sort ?? undefined };
     const last = sameView || visual || !read ? null : (keptRows?.find(rowsKey(next)) ?? null);
     setLastPage(last);
-    // The rows show with the search, filters and sort they were read with.
-    if (last) setQuery(next);
+    // The rows show with the search, filters and sort they were read with, and they are the first ones.
+    if (last) {
+      setQuery(next);
+      setPrevious([]);
+    }
     void load(next, [], sameView && placement !== undefined);
   }, [activeViewKey]);
   useEffect(() => {
@@ -1387,7 +1392,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     const mine = ++sequence.current,
       next = currentQuery.current,
       shows = view.readStarted(),
-      since = keptRows?.now() ?? 0;
+      since = keptRows?.start() ?? 0;
     try {
       const asked = request(read, pageInput(next), crypto.randomUUID());
       const response = await invoke(asked, abort.signal);
@@ -1718,6 +1723,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   }
   /** The host confirmed a change. The table shows it once a read does. */
   function confirmed(write: QueuedWrite, receipt: AppBackendJson): void {
+    // Main says so a moment later, and another canvas with this Collection can open before it does.
+    lastRows?.forget(dataset.datasetId);
     // Undo holds only under the rules its edit ran under.
     const current =
       write.request?.revision === dataset.revision &&
@@ -2855,22 +2862,6 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     recordPanel.element.current?.querySelector<HTMLElement>(fields)?.focus({ preventScroll: true });
   }, [editShown]);
 
-  // The row this panel actually loaded, including when it is off the current page.
-  const recordId =
-    openKey !== null && details && JSON.stringify(details.id) === openKey ? details.id : undefined;
-  // The view shows one settled set of records: the table's page or board, or the record open in the panel.
-  const canLink =
-    props.owner &&
-    table &&
-    read &&
-    !offline &&
-    !failure &&
-    !editor &&
-    !otherPanelOpen &&
-    (openKey === null
-      ? !!page || visual
-      : recordId !== undefined && detailsUnavailable?.id !== openKey);
-
   // The widget offers its own menu action only while it can show History.
   // A new record keeps its panel, including while the canvas sheet is open.
   const historyAction = useRef(props.history?.onOpen);
@@ -3751,7 +3742,11 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   const letters =
     placement?.compact &&
     !toolsOpen &&
-    (canLink || lastPage) &&
+    props.owner &&
+    !offline &&
+    !failure &&
+    !editor &&
+    !otherPanelOpen &&
     drawn &&
     !visual &&
     openKey === null &&
@@ -4142,7 +4137,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
               subscribeToDiscardedWrites={queue.subscribeToDiscarded}
               hostCells={hostCells}
               fieldMarks={tableMarks}
-              renderButton={renderButton}
+              renderButton={page ? renderButton : noButton}
               onOpenRecord={openRecord}
               onRecordMenu={openRowMenu}
               openRecordId={openKey}

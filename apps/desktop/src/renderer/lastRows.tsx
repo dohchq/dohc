@@ -10,40 +10,49 @@ const MAX_LISTS = 8;
 const MAX_PAGE_LENGTH = 250_000;
 
 export class LastRows {
-  private readonly pages = new Map<string, { datasetId: string; page: TransactionalPage }>();
-  // The changes heard so far, and how many there were at the newest one to each Collection, and to all of them.
-  private heard = 0;
-  private readonly changedAt = new Map<string, number>();
-  private allChangedAt = 0;
+  // A null page is one not worth keeping. Its read still counts, so an older one can't take its place.
+  private readonly lists = new Map<
+    string,
+    { datasetId: string; page: TransactionalPage | null; since: number }
+  >();
+  // One count for reads as they start and changes as they are heard, so each read knows what came after it.
+  private count = 0;
+  private readonly forgotten = new Map<string, number>();
+  private allForgotten = 0;
 
-  /** Where the changes stand as a read starts. `keep` takes it with what the read found. */
-  now(): number {
-    return this.heard;
+  /** A read starts. `keep` takes the number with what the read found. */
+  start(): number {
+    return ++this.count;
   }
 
   find(key: string): TransactionalPage | null {
-    return this.pages.get(key)?.page ?? null;
+    return this.lists.get(key)?.page ?? null;
   }
 
-  /** Keeps what a read found, unless its Collection changed since the read started: the rows can be from before that. */
+  /** Keeps what a read found, unless a change or a newer read overtook it: the rows can be from before that. */
   keep(key: string, datasetId: string, page: TransactionalPage, since: number): void {
-    if (Math.max(this.allChangedAt, this.changedAt.get(datasetId) ?? 0) > since) return;
-    this.pages.delete(key);
-    if (page.rows.length === 0 || JSON.stringify(page).length > MAX_PAGE_LENGTH) return;
-    this.pages.set(key, { datasetId, page });
-    if (this.pages.size > MAX_LISTS) this.pages.delete(this.pages.keys().next().value!);
+    const overtaken = Math.max(
+      this.allForgotten,
+      this.forgotten.get(datasetId) ?? 0,
+      this.lists.get(key)?.since ?? 0,
+    );
+    if (overtaken > since) return;
+    const fits = page.rows.length > 0 && JSON.stringify(page).length <= MAX_PAGE_LENGTH;
+    this.lists.delete(key);
+    this.lists.set(key, { datasetId, page: fits ? page : null, since });
+    if (this.lists.size > MAX_LISTS) this.lists.delete(this.lists.keys().next().value!);
   }
 
-  /** Records or fields changed in one Collection, or in any of them when none is named. */
-  changed(datasetId?: string): void {
-    this.heard++;
+  /** The rows of one Collection changed or could not be read, or those of any Collection when none is named. */
+  forget(datasetId?: string): void {
+    this.count++;
     if (datasetId === undefined) {
-      this.allChangedAt = this.heard;
-      this.pages.clear();
+      this.allForgotten = this.count;
+      this.lists.clear();
       return;
     }
-    this.changedAt.set(datasetId, this.heard);
-    for (const [key, kept] of this.pages) if (kept.datasetId === datasetId) this.pages.delete(key);
+    this.forgotten.set(datasetId, this.count);
+    for (const [key, list] of this.lists) if (list.datasetId === datasetId) this.lists.delete(key);
   }
 }
 
@@ -63,7 +72,7 @@ export function LastRowsProvider({
   const [rows] = useState(() => new LastRows());
   useEffect(() => {
     const changed = (event: { workspaceId: string; datasetId?: string | undefined }) => {
-      if (event.workspaceId === workspaceId) rows.changed(event.datasetId);
+      if (event.workspaceId === workspaceId) rows.forget(event.datasetId);
     };
     const stops = [
       bridge().onCollectionRecordsChanged(changed),

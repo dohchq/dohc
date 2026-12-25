@@ -237,10 +237,13 @@ describe("a list that comes back to a canvas", () => {
     fireEvent.paste(grid(), { clipboardData });
     expect(editor()).toBeNull();
     expect(screen.queryByRole("button", { name: "Send it" })).toBeNull();
-    expect(within(grid()).queryByRole("button", { name: "New record" })).toBeNull();
+    const add = () =>
+      within(grid()).getByRole<HTMLButtonElement>("button", { name: "Add record" }).disabled;
+    expect(add()).toBe(true);
 
     await at.answer(found("Alice"));
     expect(at.writes).toHaveLength(0);
+    expect(add()).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Send it" }));
     expect(press).toHaveBeenCalledOnce();
     // The paste that did nothing then works now.
@@ -308,6 +311,11 @@ describe("a list that comes back to a canvas", () => {
     expect(at.props.onError).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     nothingHeld();
+    // Nor does the next visit show what the list no longer could.
+    await at.fail(new Error("Access revoked"));
+    at.leave();
+    at.comeBack();
+    nothingHeld();
     await at.answer(found("Alicia", 4));
     expect(cell("Alicia")).toBeTruthy();
   });
@@ -343,6 +351,44 @@ describe("a list that comes back to a canvas", () => {
     expect(screen.getByRole("complementary").textContent).toContain("Lisbon");
   });
 
+  it("draws the first page again after a board, by its own numbers and with no button, though a later page and a record were open", async () => {
+    const buttons = { fields: ["Send"], render: () => <button>Send it</button> };
+    const more = {
+      ...(found("Alice") as object),
+      nextCursor: { id: 1, value: 1 },
+    } as AppBackendJson;
+    const at = await left({ buttons }, more);
+    at.comeBack();
+    await at.answer(more);
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await at.answer(found("Bea"));
+    fireEvent.click(screen.getByRole("button", { name: "Open Bea" }));
+    expect(screen.getByRole("complementary", { name: "Bea" })).toBeTruthy();
+    at.comeBack({ placementView: { value: { ...view, kind: "board" }, change: vi.fn() } });
+    expect(screen.queryByRole("grid")).toBeNull();
+    at.comeBack({ buttons });
+    expect(cell("Alice")).toBeTruthy();
+    expect(screen.getByText("Rows 1–1")).toBeTruthy();
+    grid().scrollTop = 120;
+    // Alice's row on the page is not the record open in the panel, and neither runs anything yet.
+    expect(within(grid()).queryByRole("button", { name: "Send it" })).toBeNull();
+    await at.answer(more);
+    expect(grid().scrollTop).toBe(120);
+    expect(within(grid()).getByRole("button", { name: "Send it" })).toBeTruthy();
+  });
+
+  it("runs no button on a row it last showed while that record is open in the panel", async () => {
+    const buttons = { fields: ["Send"], render: () => <button>Send it</button> };
+    const at = await left({ buttons });
+    at.comeBack();
+    await at.answer(found("Alice"));
+    fireEvent.click(screen.getByRole("button", { name: "Open Alice" }));
+    at.comeBack({ placementView: { value: { ...view, kind: "board" }, change: vi.fn() } });
+    at.comeBack();
+    expect(cell("Alice")).toBeTruthy();
+    expect(within(grid()).queryByRole("button", { name: "Send it" })).toBeNull();
+  });
+
   it("draws a small text list as notes from what it last showed, with nothing to edit yet", async () => {
     const text: TransactionalDatasetDescription = {
       ...dataset,
@@ -358,12 +404,17 @@ describe("a list that comes back to a canvas", () => {
     });
     at.comeBack();
     expect(screen.getByRole("article").textContent).toContain("Alice");
-    for (const button of within(screen.getByRole("article")).queryAllByRole<HTMLButtonElement>(
-      "button",
-    ))
-      expect(button.disabled).toBe(true);
+    const pencil = () => within(screen.getByRole("article")).getByRole<HTMLButtonElement>("button");
+    expect(pencil().disabled).toBe(true);
+    // A side panel has no place beside the notes, so they give way to it.
+    const automations = { open: true, count: 1, onToggle: vi.fn(), close: vi.fn() };
+    const placementView = { value: view, compact: true, change: vi.fn() };
+    at.comeBack({ placementView, automations, panel: () => <p>What runs here</p> });
+    expect(screen.getByText("What runs here")).toBeTruthy();
+    at.comeBack({ placementView });
     await at.answer(found("Alicia", 4));
     expect(screen.getByRole("article").textContent).toContain("Alicia");
+    expect(pencil().disabled).toBe(false);
   });
 });
 
@@ -391,6 +442,43 @@ describe("what a list may not show when it comes back", () => {
     at.leave();
     at.comeBack();
     nothingHeld();
+  });
+
+  it("a value this list just changed, before main says it did", async () => {
+    const at = home();
+    await at.answer(found("Alice"));
+    fireEvent.click(cell("Alice"));
+    fireEvent.keyDown(grid(), { key: "F2" });
+    const input = editor()!.querySelector("input")!;
+    fireEvent.change(input, { target: { value: "Ali" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(at.reads).toHaveLength(2));
+    at.leave();
+    at.comeBack();
+    nothingHeld();
+  });
+
+  it.each<[string, Partial<PageProps>]>([
+    ["its fields change", { dataset: { ...dataset, revision: 2, revisionSha256: "b".repeat(64) } }],
+    [
+      "it gets another filter",
+      {
+        placementView: {
+          value: { ...view, filters: [{ fieldId: "note", value: "Later" }] },
+          change: vi.fn(),
+        },
+      },
+    ],
+    ["it moves to a server", { onServer: true }],
+    ["it stops being this person's", { owner: false }],
+  ])("the rows once %s during the read", async (_, change) => {
+    const at = await left();
+    at.comeBack();
+    expect(cell("Alice")).toBeTruthy();
+    at.comeBack(change);
+    nothingHeld();
+    await at.answer(found("Alicia", 4));
+    expect(cell("Alicia")).toBeTruthy();
   });
 
   it("nothing is lost to a change in another Collection or another home", async () => {
@@ -463,20 +551,28 @@ describe("the rows a home keeps", () => {
     nextCursor: null,
   });
 
-  it("takes no older read over a newer one", () => {
+  it("takes no older read over a newer one, nor one from before a change", () => {
     const rows = new LastRows();
-    const older = rows.now();
-    rows.changed("work");
-    rows.keep("list", "work", page("new"), rows.now());
+    const [older, newer] = [rows.start(), rows.start()];
+    rows.keep("list", "work", page("new"), newer);
     rows.keep("list", "work", page("old"), older);
     expect(rows.find("list")).toEqual(page("new"));
+    const before = rows.start();
+    rows.forget("work");
+    rows.keep("list", "work", page("old"), before);
+    expect(rows.find("list")).toBeNull();
+    // A newer read that found nothing counts too.
+    const [first, second] = [rows.start(), rows.start()];
+    rows.keep("list", "work", { rows: [], nextCursor: null }, second);
+    rows.keep("list", "work", page("old"), first);
+    expect(rows.find("list")).toBeNull();
   });
 
   it("keeps eight lists, and drops the one shown longest ago", () => {
     const rows = new LastRows();
-    for (let n = 0; n < 8; n++) rows.keep(`list ${n}`, "work", page(`${n}`), rows.now());
-    rows.keep("list 0", "work", page("again"), rows.now());
-    rows.keep("list 8", "work", page("8"), rows.now());
+    for (let n = 0; n < 8; n++) rows.keep(`list ${n}`, "work", page(`${n}`), rows.start());
+    rows.keep("list 0", "work", page("again"), rows.start());
+    rows.keep("list 8", "work", page("8"), rows.start());
     expect(rows.find("list 0")).toEqual(page("again"));
     expect(rows.find("list 1")).toBeNull();
     expect(rows.find("list 8")).toEqual(page("8"));
@@ -485,9 +581,9 @@ describe("the rows a home keeps", () => {
   it("keeps no page of long text and no empty page, nor what the list showed before", () => {
     const rows = new LastRows();
     for (const next of [page("x".repeat(250_001)), { rows: [], nextCursor: null }]) {
-      rows.keep("list", "work", page("Alice"), rows.now());
+      rows.keep("list", "work", page("Alice"), rows.start());
       expect(rows.find("list")).toEqual(page("Alice"));
-      rows.keep("list", "work", next, rows.now());
+      rows.keep("list", "work", next, rows.start());
       expect(rows.find("list")).toBeNull();
     }
   });
