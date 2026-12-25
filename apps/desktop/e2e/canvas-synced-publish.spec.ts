@@ -86,6 +86,12 @@ test("@canvas-synced-publish a synced canvas publishes an app from the widget me
     ).toBeVisible();
     await waitForCliEndpoint(workspace.homeDir);
 
+    /** No folder moved, so dohc never says that a shared app's link couldn't follow one, not even for a moment. */
+    const noMoveNotice = async () => {
+      const { notices } = await page.evaluate(() => window.dohcDesktop!.listNotices({}));
+      expect(notices.filter(({ kind }) => kind === "share-move-failed")).toEqual([]);
+      expect(desktop!.logs.filter(({ text }) => text.includes("shared app move"))).toEqual([]);
+    };
     const cli = async <T = Record<string, unknown>>(command: string, verb: string, input: object) =>
       JSON.parse(
         (
@@ -356,6 +362,7 @@ test("@canvas-synced-publish a synced canvas publishes an app from the widget me
     });
 
     expect(desktop.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);
+    await noMoveNotice();
     // The app's own log names neither the person nor what waits.
     expect(desktop.logs.filter((entry) => JSON.stringify(entry).includes(PERSON))).toEqual([]);
     await desktop.close();
@@ -379,6 +386,7 @@ test("@canvas-synced-publish a synced canvas publishes an app from the widget me
       await expect(names.filter({ hasText: "Synced Canvas Visitor" })).toHaveCount(1);
     };
     await test.step("The synced owner reopens the canvas and sees one response", expectOneOrder);
+    await noMoveNotice();
 
     await test.step("Settings → Published apps reopens the synced publication and stops an active visitor", async () => {
       await page.getByRole("button", { name: "Workspace menu", exact: true }).click();

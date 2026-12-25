@@ -4059,7 +4059,8 @@ function engineForWorkspace(
       void chatWakes.pulled({ applied, recovered });
       void noticeStore().sync();
       if (recovered) receivedShareAcquisition.relayAnswered();
-      if (recovered && !uploadRefused) void resumeShareMoves(workspace);
+      if ((recovered || workspaceShareMoves?.waits(workspace)) && !uploadRefused)
+        void resumeShareMoves(workspace);
       refreshShareLabels();
       automationHosts.relayAnswered(workspace.workspaceId);
       collectionAutomationsOf(workspace.workspaceId)?.relayAnswered();
@@ -8902,7 +8903,7 @@ const recordShareMove: RecordShareMove = async (workspace, from, to) => {
 };
 function resumeShareMoves(workspace: EngineWorkspace): Promise<void> | undefined {
   const entry = findWorkspace(workspace.workspaceId);
-  if (entry?.remote && !shareViewIsPresent(entry.shareView))
+  if (entry && !shareViewIsPresent(entry.shareView))
     return workspaceShareMoves?.resume(workspace).catch(() => undefined);
 }
 const shareCopyReader = createShareCopyReader<RegistryEntry>({

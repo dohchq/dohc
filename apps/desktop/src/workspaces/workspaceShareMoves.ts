@@ -6,10 +6,17 @@ import { z } from "zod";
 import { sharingWords } from "@dohc/interface-words/sharing";
 import { isShareablePath } from "@dohc/security-contract/share-selector";
 import { atomicWriteFile } from "../atomicReplaceFile";
+import { WORKSPACE_NOT_SYNCED } from "../ipc/errorWords";
 import { absentAsNull, diskSpelling } from "./diskSpelling";
+import { relayIsAway } from "./relayWorkspaceProbe";
 import { withExclusiveWorkspaceOperation } from "./workspaceAssets";
 import { historyPathAdmission, readWorkspaceEnginePolicy } from "./workspaceEnginePolicyFile";
-import { localStateDir, type LocalStateWorkspace } from "./workspaceLocalState";
+import {
+  localStateDir,
+  LocalStateUnavailableError,
+  readOwnedLocalState,
+  type LocalStateWorkspace,
+} from "./workspaceLocalState";
 import { MAX_ENGINE_CAPTURE_BINARY_BYTES } from "./workspaceEngineCaptureLimits";
 
 const Path = z.string().refine(isShareablePath);
@@ -74,14 +81,27 @@ async function movedFiles(root: string, path: string, to = path) {
   return files;
 }
 
-const queuePath = async (workspace: LocalStateWorkspace) =>
-  join(await localStateDir(workspace), "share-moves.json");
-async function readQueue(path: string): Promise<ShareMove[]> {
-  const entry = await lstat(path).catch(absentAsNull);
-  if (entry && !entry.isFile()) throw new Error(sharingWords.appLinkMoveRecordError);
-  const body = entry ? await readFile(path, "utf8") : null;
-  return body === null ? [] : Queue.parse(JSON.parse(body));
-}
+const QUEUE = "share-moves.json";
+/** Reading doesn't wait for the engine to open the home. Only writing needs that. */
+const readQueue = (workspace: LocalStateWorkspace): Promise<ShareMove[]> =>
+  readOwnedLocalState(workspace.rootPath, async (dir) => {
+    const path = dir && join(dir, QUEUE);
+    const entry = path && (await lstat(path).catch(absentAsNull));
+    if (!entry) return [];
+    if (!entry.isFile()) throw new Error(sharingWords.appLinkMoveRecordError);
+    return Queue.parse(JSON.parse(await readFile(path, "utf8")));
+  });
+const writeQueue = async (workspace: LocalStateWorkspace, queue: ShareMove[]) =>
+  atomicWriteFile(join(await localStateDir(workspace), QUEUE), JSON.stringify(queue));
+
+/** The home isn't open or its server isn't there now, so nothing says that the link can't follow. */
+const notYet = (error: unknown) =>
+  relayIsAway(error) ||
+  error instanceof LocalStateUnavailableError ||
+  (error instanceof Error &&
+    (error.name === "AbortError" ||
+      ("code" in error && error.code === WORKSPACE_NOT_SYNCED) ||
+      ("status" in error && [502, 503, 504].includes(error.status as number))));
 
 export function createWorkspaceShareMoves(
   follow: (workspace: LocalStateWorkspace, move: ShareMove) => Promise<void>,
@@ -91,16 +111,18 @@ export function createWorkspaceShareMoves(
   ) => void | Promise<void>,
 ) {
   const running = new Map<string, Promise<void>>();
+  const waiting = new Set<string>();
   const resume = (workspace: LocalStateWorkspace): Promise<void> => {
     const root = workspace.rootPath;
     const active = running.get(root);
     if (active) return active;
+    waiting.delete(root);
     const locked = <T>(work: () => Promise<T>) =>
       withExclusiveWorkspaceOperation(root, work, { markOnSuccess: false });
     const pending = (async () => {
       for (;;) {
         const next = await locked(async () => {
-          const queue = await readQueue(await queuePath(workspace));
+          const queue = await readQueue(workspace);
           let [move] = queue;
           if (!move) {
             await report(workspace, null);
@@ -126,14 +148,14 @@ export function createWorkspaceShareMoves(
         if (!next) return;
         if (next.matches) await follow(workspace, next.move);
         await locked(async () => {
-          const path = await queuePath(workspace);
-          const queue = await readQueue(path);
-          await atomicWriteFile(path, JSON.stringify(queue.slice(next.count)));
+          const queue = await readQueue(workspace);
+          await writeQueue(workspace, queue.slice(next.count));
         });
       }
     })()
       .catch(async (error: unknown) => {
-        await report(workspace, { error });
+        if (notYet(error)) waiting.add(root);
+        else await report(workspace, { error });
         throw error;
       })
       .finally(() => {
@@ -147,13 +169,13 @@ export function createWorkspaceShareMoves(
     const files = await movedFiles(workspace.rootPath, from, to);
     if (files === null) throw new Error(sharingWords.appLinkMoveTooLarge(MAX_MOVED_FILES));
     if (!files.length) return;
-    const path = await queuePath(workspace);
-    const queue = await readQueue(path);
+    const queue = await readQueue(workspace);
     queue.push({ sequence: (queue.at(-1)?.sequence ?? 0) + 1, from, to, files });
-    await atomicWriteFile(path, JSON.stringify(queue));
+    await writeQueue(workspace, queue);
     return () => resume(workspace).catch(() => undefined);
   };
-  const pending = async (workspace: LocalStateWorkspace) =>
-    (await readQueue(await queuePath(workspace))).length > 0;
-  return { record, resume, pending };
+  const pending = async (workspace: LocalStateWorkspace) => (await readQueue(workspace)).length > 0;
+  /** Whether a move waits for the home or its server, to resume after the next pull. */
+  const waits = (workspace: LocalStateWorkspace) => waiting.has(workspace.rootPath);
+  return { record, resume, pending, waits };
 }
