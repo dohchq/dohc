@@ -311,6 +311,38 @@ describe("the order changes go in", () => {
   });
 });
 
+it("asks a list that shows an offline copy to read a saved change once, though another placement is online", async () => {
+  const online = host(),
+    offline = host({ offline: true }),
+    { queue } = open(online),
+    second = open(host());
+  queue.enqueue(edit(row(1, 2), name, "Alicia"));
+  second.page.sync(offline);
+  online.calls[0]!.answer.resolve({ result: { id: 1, version: 3 } });
+  await vi.waitFor(() => expect(offline.read).toHaveBeenCalled());
+  // An offline copy can be older than the saved value, so it answers with -1.
+  for (let reads = 0; reads < offline.read.mock.calls.length && reads < 5; reads += 1)
+    second.page.readShown(-1, []);
+  expect(offline.read).toHaveBeenCalledOnce();
+  expect(second.page.statuses.get("1", "name")).toMatchObject({ value: "Alicia" });
+});
+
+it("leaves the read after a reconnect to the list once an offline copy answered the read of a saved change", async () => {
+  const rules = host(),
+    { queue, page } = open(rules);
+  queue.enqueue(edit(row(1, 2), name, "Alicia"));
+  rules.calls[0]!.answer.resolve({ result: { id: 1, version: 3 } });
+  await vi.waitFor(() => expect(rules.read).toHaveBeenCalledOnce());
+  page.readShown(-1, []);
+  page.sync(host({ offline: true }));
+  page.readShown(-1, []);
+  const back = host();
+  page.sync(back);
+  expect(back.read).not.toHaveBeenCalled();
+  page.readShown(page.readStarted(), [row(1, 3)]);
+  expect(page.statuses.get("1", "name")).toBeUndefined();
+});
+
 describe("the version a record's next change goes with", () => {
   it("gives a read's version, after a receipt with none, to the changes that waited for it and to no change made after", async () => {
     const rules = host(),

@@ -77,7 +77,11 @@ import type {
 } from "@dohc/workspace-contracts";
 import type { CollectionTableView } from "./collectionTableViews";
 import { filterFields, QuickFilter, useColumnTools } from "./collections/QuickFilter";
-import { readCollectionReopenWait, readCollectionStorageFull } from "../ipc/errorWords";
+import {
+  isDatasetRateLimited,
+  readCollectionReopenWait,
+  readCollectionStorageFull,
+} from "../ipc/errorWords";
 import { EmptyState, FieldError, IconButton, PrimaryButton, SecondaryButton } from "./ui/controls";
 import { CopyButton } from "./ui/CopyButton";
 import { Menu, type MenuEntry, type MenuItem } from "./ui/Menu";
@@ -253,7 +257,12 @@ export interface TransactionalCollectionPageProps extends CollectionResources {
   invoke(
     request: TransactionalInvoke,
     signal: AbortSignal,
-  ): Promise<{ result: AppBackendJson; revision?: number; asked?: number }>;
+  ): Promise<{
+    result: AppBackendJson;
+    revision?: number;
+    asked?: number;
+    copy?: DatasetCopyStatus;
+  }>;
   /** `identity` names one row in Notices, which a newer report with it replaces. */
   onError(fallback: string, error: unknown, retry: (() => void) | null, identity?: string): void;
   /** The records loaded, so the row their last failed load left in Notices goes. */
@@ -308,6 +317,9 @@ const NEW_RECORD_OPEN = "Create or cancel the new record first.";
 const RECORDS_LOADING = "Wait for the records to load.";
 const FILE_UPLOADING = "Wait for the file to upload.";
 const RECORDS_FAILED = "dohc could not load the records. Refresh to try again.";
+// How soon a list reads again after the server refused its read for asking too often. That is slower than the
+// server gives one person's requests back, so the list never holds them at the limit.
+const READ_AGAIN_MS = 5_000;
 type PreviousPages = Array<{ after: TransactionalCursor | null; end: number }>;
 type Query = {
   after: TransactionalCursor | null;
@@ -956,6 +968,31 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   const alive = useRef(true),
     sequence = useRef(0),
     readActive = useRef<AbortController | null>(null);
+  // The one read that waits after the server refused the last for asking too often. Any other read replaces it.
+  const readAgain = useRef<ReturnType<typeof setTimeout>>(undefined);
+  function cancelReadAgain(): void {
+    clearTimeout(readAgain.current);
+    readAgain.current = undefined;
+  }
+  // The shown records were read under rules that have changed since, which may hide some of them now.
+  const underOldRules = useRef(false);
+  // The records whose deletion a share confirmed, each with the page's newest read then. They stay out of what
+  // the page reads until its server answers a read that started later, since an offline copy can be older.
+  const deleted = useRef(new Map<string, number>());
+  function readRows(
+    { result, copy }: Awaited<ReturnType<typeof invoke>>,
+    fieldIds: readonly string[],
+    started: number,
+  ): TransactionalPage {
+    const loaded = parsePage(result, fieldIds);
+    if (!copy?.offline)
+      for (const [key, newest] of deleted.current)
+        if (newest < started) deleted.current.delete(key);
+    return {
+      ...loaded,
+      rows: loaded.rows.filter((row) => !deleted.current.has(JSON.stringify(row.id))),
+    };
+  }
   // A full read of records holds the page's own controls. A change never does.
   const locked = useRef(false);
   // The read in flight replaces a placement's rows with another search, filter or sort, so the old rows take no edits.
@@ -970,6 +1007,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     return () => {
       alive.current = false;
       sequence.current++;
+      cancelReadAgain();
       readActive.current?.abort();
       openRecordRead.current?.abort();
     };
@@ -1058,6 +1096,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   }
   async function load(next: Query, history = previous, replaces = false): Promise<void> {
     if (!read || !alive.current) return;
+    cancelReadAgain();
     readActive.current?.abort();
     if (visual) {
       // A table read still in flight is stale now: it must not settle, or end a load, on the view's behalf.
@@ -1084,19 +1123,20 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       const asked = request(read, pageInput(next), crypto.randomUUID());
       const response = await invoke(asked, abort.signal);
       if (!alive.current || sequence.current !== mine || abort.signal.aborted) return;
-      const loaded = parsePage(response.result, read.fieldIds);
+      const loaded = readRows(response, read.fieldIds, mine);
       nowShows(asked, response, JSON.stringify(asked.input));
       if (replaces) {
         const grid = tableBox.current?.querySelector('[role="grid"]');
         if (grid) grid.scrollTop = 0;
       }
       setPage(loaded);
+      underOldRules.current = false;
       keepRows(next, loaded, since);
       setPageReadVersion((value) => value + 1);
       setQuery(next);
       setPrevious(history);
       settle();
-      showRead(shows, loaded.rows);
+      showRead(response.copy?.offline ? -1 : shows, loaded.rows);
       shown = loaded.rows;
     } catch (cause) {
       if (alive.current && sequence.current === mine && !abort.signal.aborted) {
@@ -1191,17 +1231,11 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   const priorContract = useRef(contractKey);
   // What the shown records were read under. A person who may no longer change them still reads the same ones.
   const readKey = useMemo(
-    () =>
-      JSON.stringify([
-        dataset.revision,
-        dataset.revisionSha256,
-        read,
-        table?.fields,
-        props.copy?.offline ?? false,
-      ]),
-    [dataset.revision, dataset.revisionSha256, read, table?.fields, props.copy?.offline],
+    () => JSON.stringify([dataset.revision, dataset.revisionSha256, read, table?.fields]),
+    [dataset.revision, dataset.revisionSha256, read, table?.fields],
   );
-  const priorRead = useRef(readKey);
+  const priorRead = useRef(readKey),
+    priorOffline = useRef(offline);
   // The fields the shown records, Undo and a board or calendar were read under.
   const priorFields = useRef(table?.fields ?? []);
   // Changing the grouping or date field leaves the current quick filters in place.
@@ -1232,8 +1266,13 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     const now = new Map((table?.fields ?? []).map((field) => [field.fieldId, field]));
     const stale = staleUnder(priorFields.current, table?.fields ?? []);
     priorFields.current = table?.fields ?? [];
-    const sameRead = priorRead.current === readKey && readActive.current === null;
+    if (priorRead.current !== readKey) underOldRules.current = true;
+    const sameRead =
+      priorRead.current === readKey &&
+      priorOffline.current === offline &&
+      readActive.current === null;
     priorRead.current = readKey;
+    priorOffline.current = offline;
     sequence.current++;
     readActive.current?.abort();
     openRecordRead.current?.abort();
@@ -1265,6 +1304,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         : null;
     });
     if (visual) {
+      // The view reads again, so what a read stopped here would have shown no longer counts.
+      visualRead.current = Number.POSITIVE_INFINITY;
       const used = [
         shownView?.kind === "board" ? shownView.groupBy : shownView?.dateField,
         query.sort?.fieldId,
@@ -1389,10 +1430,13 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
    *
    * After a change to the fields, or to records by this page, the page's
    * last read is stale, so a failure is reported in `failure`'s words, as a
-   * load's is.
+   * load's is. A server that refused only for being asked too often said
+   * nothing of the records, so the page keeps those read under the rules
+   * in force and reads again soon.
    */
   async function reread(failure?: string): Promise<void> {
     if (!read || !alive.current || locked.current) return;
+    cancelReadAgain();
     readActive.current?.abort();
     const abort = new AbortController();
     readActive.current = abort;
@@ -1404,14 +1448,15 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       const asked = request(read, pageInput(next), crypto.randomUUID());
       const response = await invoke(asked, abort.signal);
       if (!alive.current || sequence.current !== mine || abort.signal.aborted) return;
-      const loaded = parsePage(response.result, read.fieldIds);
+      const loaded = readRows(response, read.fieldIds, mine);
       nowShows(asked, response, JSON.stringify(asked.input));
       setPage(loaded);
+      underOldRules.current = false;
       keepRows(next, loaded, since);
       setPageReadVersion((value) => value + 1);
       settle();
       showOpenRecord(loaded.rows);
-      showRead(shows, loaded.rows);
+      showRead(response.copy?.offline ? -1 : shows, loaded.rows);
     } catch (cause) {
       // Otherwise nothing to say: the change happened elsewhere, and the page still shows its last read.
       if (
@@ -1421,6 +1466,13 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         abort.signal.aborted
       )
         return;
+      if (page !== null && !underOldRules.current && isDatasetRateLimited(cause)) {
+        readAgain.current = setTimeout(() => {
+          readAgain.current = undefined;
+          void rereadNow.current(failure);
+        }, READ_AGAIN_MS);
+        return;
+      }
       setPage(null);
       setDetails(null);
       failLoad(failure, cause, () => {
@@ -1430,6 +1482,9 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       if (readActive.current === abort) readActive.current = null;
     }
   }
+  // The rules may change while a read waits, so it runs as the page is then.
+  const rereadNow = useRef(reread);
+  rereadNow.current = reread;
   /**
    * The open record shows what a read found of it. One the read left out, as
    * a Calendar record moved to another month or a record on another page, is
@@ -1463,7 +1518,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   /**
    * Tells the queue the page shows a read's records, which ends the time of confirmed values on their
    * cells. An open record the read left out has no row to show them, so it takes them first, with the
-   * version its receipt gave. `shows`: what the queue gave when the read started.
+   * version its receipt gave. `shows`: what the queue gave when the read started, or -1 for an offline
+   * copy, which can be older than those values.
    */
   function showRead(shows: number, rows: readonly TransactionalRow[]): void {
     const key = openKeyRef.current;
@@ -1659,7 +1715,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       return;
     changedVersion.current = props.recordsChanged;
     if (visual) setVisualChanged((value) => value + 1);
-    else void reread();
+    // A read that waits for the server shows this too, and clears the list if access is lost.
+    else if (readAgain.current === undefined) void reread();
   }, [props.recordsChanged, busy, visualBusy, resourceBusy]);
   // A read the queue asked for while another read held the page, which runs once that one ends.
   const readWanted = useRef(false);
@@ -1672,7 +1729,9 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     }
     readWanted.current = false;
     if (visual) setVisualChanged((value) => value + 1);
-    else void reread(`dohc could not load ${table?.name ?? "this Collection"}.`);
+    // A read that waits for the server shows this change too.
+    else if (readAgain.current === undefined)
+      void reread(`dohc could not load ${table?.name ?? "this Collection"}.`);
   }
   useEffect(() => {
     if (readWanted.current && !busy && !visualBusy) readForQueue();
@@ -1730,6 +1789,18 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   }
   /** The host confirmed a change. The table shows it once a read does. */
   function confirmed(write: QueuedWrite, receipt: AppBackendJson): void {
+    // The read that leaves a deleted record out may have to wait for a share's server.
+    if (write.kind === "delete" && !props.owner && write.record) {
+      const { key } = write.record;
+      deleted.current.set(key, sequence.current);
+      setPage(
+        (current) =>
+          current && {
+            ...current,
+            rows: current.rows.filter((row) => JSON.stringify(row.id) !== key),
+          },
+      );
+    }
     // Undo holds only under the rules its edit ran under.
     const current =
       write.request?.revision === dataset.revision &&
@@ -1751,7 +1822,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     const made = rowCreates.current.get(write.id);
     const key = rowCreates.current.delete(write.id) ? receiptKey(receipt) : null;
     if (key === null) return;
-    rowMade.current.push({ key, at: view.readStarted() });
+    rowMade.current.push({ key, at: offline ? -1 : view.readStarted() });
     made?.(key);
   }
   /**
@@ -4085,7 +4156,11 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
                 onError={failLoad}
                 onLoaded={settle}
                 read={(input, signal) => {
-                  visualRead.current = Math.min(visualRead.current, view.readStarted());
+                  // A loading read can outlast the connection it started with, so this asks how the page is now.
+                  visualRead.current = Math.min(
+                    visualRead.current,
+                    priorOffline.current ? -1 : view.readStarted(),
+                  );
                   return invoke(request(read, input, crypto.randomUUID()), signal);
                 }}
                 openRecord={openKey}

@@ -15,9 +15,13 @@ import {
 } from "./TransactionalCollectionPage";
 import type { CollectionTableView } from "./collectionTableViews";
 import { admitCollectionChanges, openCollectionChangeShell } from "./collectionChangeShells";
+import { deferred } from "../testing/deferred";
+// What the board draws over its records' values, as for a change the queue saved.
+const drawn = vi.hoisted(() => ({ statuses: undefined as BoardViewProps["cellStatuses"] }));
 vi.mock("@dohc/collection-views", () => ({
   BoardView: (props: BoardViewProps) => (
     <div
+      ref={() => void (drawn.statuses = props.cellStatuses)}
       data-testid="board"
       data-open-record={props.openRecordId ?? ""}
       data-field-names={props.schema.fields
@@ -621,6 +625,105 @@ it("routes board moves through approved edits with the real version, then offers
     operationId: "edit",
     input: { id: 4, expectedVersion: 7, values: { status: "Done" } },
   });
+});
+it.each([
+  ["a read in place", false],
+  ["a Refresh", true],
+])(
+  "shows where someone else moved a card since, once online after the connection dropped, while %s is out",
+  async (_what, refreshes) => {
+    const never = new Promise<void>(() => {});
+    const server = { status: "Todo", version: 7, reads: 0, hold: Promise.resolve() };
+    const result = setup(async ({ operationId, input }): Promise<{ result: AppBackendJson }> => {
+      if (operationId === "edit") {
+        const priorValues = { status: server.status };
+        server.status = (input as { values: { status: string } }).values.status;
+        return { result: { id: 4, version: ++server.version, priorValues } };
+      }
+      server.reads += 1;
+      const { status, version, hold } = server;
+      await hold;
+      const group = (input as Record<string, AppBackendJson>).group as { value: string };
+      const rows = [{ id: 4, version, values: { name: "Task", status } }];
+      return { result: { ...empty, group, rows: group.value === status ? rows : [] } };
+    });
+    const show = (offline: boolean, recordsVersion?: number) =>
+      result.rerender(
+        <TransactionalCollectionPage
+          {...result.props}
+          copy={offline ? { offline: true, savedAtMs: 1 } : undefined}
+          recordsVersion={recordsVersion}
+        />,
+      );
+    await enabled("Move 4");
+    // The move saves, and the read that would show it is still out as the connection drops. So is the next one.
+    server.hold = never;
+    const opened = server.reads;
+    fireEvent.click(screen.getByRole("button", { name: "Move 4" }));
+    await waitFor(() => expect(server.reads).toBe(opened + 1));
+    expect(drawn.statuses!.get("4", "status")?.value).toBe("Done");
+    show(true);
+    await waitFor(() => expect(server.reads).toBe(opened + 2));
+    const refresh = deferred<void>();
+    if (refreshes) {
+      server.hold = refresh.promise;
+      show(true, 1);
+      await waitFor(() => expect(server.reads).toBe(opened + 3));
+    }
+
+    Object.assign(server, { status: "Todo", version: 9, hold: Promise.resolve(), reads: 0 });
+    show(false, refreshes ? 1 : undefined);
+    await act(async () => refresh.resolve());
+    await waitFor(() => expect(drawn.statuses!.get("4", "status")).toBeUndefined());
+    await viewIdle("board");
+    // At most a whole read of the two columns and one more.
+    expect(server.reads).toBeLessThanOrEqual(4);
+  },
+);
+it("keeps a saved move on a board when the connection drops while a Refresh is out", async () => {
+  const saved = deferred<void>(),
+    refresh = deferred<void>();
+  // The reads never show the move, as an offline copy from before it does not.
+  const server = { reads: 0, hold: Promise.resolve() };
+  const result = setup(async ({ operationId, input }): Promise<{ result: AppBackendJson }> => {
+    if (operationId === "edit") {
+      await saved.promise;
+      return { result: { id: 4, version: 8, priorValues: { status: "Todo" } } };
+    }
+    server.reads += 1;
+    await server.hold;
+    const group = (input as Record<string, AppBackendJson>).group as { value: string };
+    const rows = [{ id: 4, version: 7, values: { name: "Task", status: "Todo" } }];
+    return { result: { ...empty, group, rows: group.value === "Todo" ? rows : [] } };
+  });
+  const show = (offline: boolean, recordsVersion?: number) =>
+    result.rerender(
+      <TransactionalCollectionPage
+        {...result.props}
+        copy={offline ? { offline: true, savedAtMs: 1 } : undefined}
+        recordsVersion={recordsVersion}
+      />,
+    );
+  await enabled("Move 4");
+  const opened = server.reads;
+  show(true);
+  await waitFor(() => expect(server.reads).toBe(opened + 2));
+  await act(async () => {});
+  // Online again, the read in place gives way to a Refresh, and the move saves while that is out.
+  server.hold = refresh.promise;
+  show(false);
+  await enabled("Move 4");
+  fireEvent.click(screen.getByRole("button", { name: "Move 4" }));
+  show(false, 1);
+  await waitFor(() => expect(server.reads).toBe(opened + 4));
+  await act(async () => saved.resolve());
+  show(true, 1);
+  await act(async () => refresh.resolve());
+  // The Refresh still ends with its second column, and the copy is read after it.
+  await waitFor(() => expect(server.reads).toBe(opened + 8));
+  await viewIdle("board");
+  await act(async () => {});
+  expect(drawn.statuses!.get("4", "status")?.value).toBe("Done");
 });
 it("moves a card back once its move has saved, when Undo is pressed before that", async () => {
   const edits: { input: AppBackendJson; answer: (result: AppBackendJson) => void }[] = [];
