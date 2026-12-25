@@ -512,6 +512,28 @@ describe("recipient canvas layouts", () => {
     expect(await blobStatus(h, id, original)).toBe(404);
   });
 
+  it("keeps a JSON file itself when the server refused to put it in the layout's place", async () => {
+    const { h } = await seedCanvas();
+    const recipient = { recipientUserId: RECIPIENT, paths: [CANVAS] };
+    const id = await createShare(h, OWNER, WORKSPACE, { ...recipient, access: "edit" });
+    const [path, json] = [`${CANVAS}/settings.json`, '{"theme":"dark"}'];
+    const file = { objectId: "object-settings" };
+    await putBlob(h, OWNER, WORKSPACE, json);
+    await appendLog(h, OWNER, WORKSPACE, [
+      moment(path, json, file),
+      moment(LAYOUT, json, {
+        ...file,
+        operation: "rename",
+        beforePath: path,
+        beforeContent: json,
+      }),
+    ]);
+    const { ops } = await readLog(h, id);
+    const saved = ops.filter(({ payload }) => payload.path === path).at(-1)!;
+    expect(saved.payload.payloadAfterBlobSha256).toBe(sha256(json));
+    expect(await blobStatus(h, id, json)).toBe(200);
+  });
+
   it("keeps a page a page that only refused changes put in the layout's place", async () => {
     const { h } = await seedCanvas();
     const recipient = { recipientUserId: RECIPIENT, paths: [CANVAS] };

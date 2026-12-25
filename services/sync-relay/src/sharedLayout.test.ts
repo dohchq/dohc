@@ -13,9 +13,11 @@ it.each([
   expect(readsAsLayout(bytes)).toBe(true);
 });
 
-it("reads a note as another file", () => {
-  const note = "# The old shop\n\nSearch the cards for a view: we closed it in May.\n";
-  expect(readsAsLayout(Buffer.from(note))).toBe(false);
+it.each([
+  ["a note", "# The old shop\n\nSearch the cards for a view: we closed it in May.\n"],
+  ["a whole JSON file", '\ufeff{"theme":"dark","since":"caf\u00e9"}\n'],
+])("reads %s as another file", (_, text) => {
+  expect(readsAsLayout(Buffer.from(text))).toBe(false);
 });
 
 const id = (n: number) => `00000000-0000-4000-8000-00000000000${n}`;
