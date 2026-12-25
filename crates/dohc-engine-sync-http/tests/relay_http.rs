@@ -1442,3 +1442,100 @@ fn a_file_is_offered_by_its_parts_and_a_relay_without_them_says_so() {
     assert_eq!(offer("old-relay"), Err(RelayError::LargeFilesUnsupported));
     assert_eq!(offer("no-room"), Err(RelayError::QuotaExceeded));
 }
+
+/// A page of typed updates, with the bytes of each in its row when `sent` gives them.
+fn typed_page(updates: &[Vec<u8>], sent: impl Fn(&[u8]) -> Option<String>) -> TestResponse {
+    let rows = updates.iter().enumerate().map(|(seq, bytes)| {
+        let mut row = remote_row(
+            "peer",
+            seq as i64,
+            "ydoc.update",
+            json!({
+                "versionId": "main",
+                "objectId": "note",
+                "path": "note.md",
+                "contentKind": "richdoc",
+                "updateBlobSha256": hex_sha256(bytes),
+                "lineageClaimId": "a".repeat(64),
+                "isBaseState": false
+            }),
+        );
+        if let Some(update) = sent(bytes) {
+            row["update"] = json!(update);
+        }
+        row
+    });
+    log_page(rows.collect(), updates.len() as i64, false)
+}
+
+fn base64_of(bytes: &[u8]) -> String {
+    base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes)
+}
+
+/// Answers every download from `updates`, and counts the downloads.
+fn typed_server(
+    updates: Vec<Vec<u8>>,
+    sent: impl Fn(&[u8]) -> Option<String> + Send + Sync + 'static,
+) -> (FakeServer, Arc<Mutex<usize>>) {
+    let downloads = Arc::new(Mutex::new(0));
+    let counted = Arc::clone(&downloads);
+    let server = FakeServer::start(move |request| {
+        if let Some((_, digest)) = request.path().split_once("/blobs/") {
+            *counted.lock().unwrap() += 1;
+            let found = updates.iter().find(|bytes| hex_sha256(bytes) == digest);
+            return TestResponse::bytes(found.expect("a known update").clone());
+        }
+        assert!(request.target.contains("updates=true"));
+        typed_page(&updates, &sent)
+    });
+    (server, downloads)
+}
+
+#[test]
+fn typed_updates_that_come_with_their_page_are_not_downloaded() {
+    let updates: Vec<Vec<u8>> = (0..500).map(|key| format!("key {key}").into()).collect();
+    let fetch = |sent: fn(&[u8]) -> Option<String>| {
+        let (_scratch, path, mut engine) = open_store();
+        seed_identity(&mut engine, &json!({}));
+        let (server, downloads) = typed_server(updates.clone(), sent);
+        RelaySyncClient::new(transport(&server))
+            .fetch_pull(&mut engine, "ws", &NoFaults)
+            .expect("fetch the page");
+        // What a page brought is stored, and the cursor waits for its rows to apply.
+        drop(engine);
+        let engine = EngineStore::open(&path, 2_000).expect("reopen");
+        assert!(read_relay_cursor(&engine, "ws").expect("cursor").is_none());
+        for bytes in &updates {
+            let stored = engine.get_binary_blob(&hex_sha256(bytes)).expect("read");
+            assert_eq!(stored.as_ref(), Some(bytes));
+        }
+        *downloads.lock().unwrap()
+    };
+    assert_eq!(fetch(|bytes| Some(base64_of(bytes))), 0);
+    // An older relay sends none, and one that can't be read counts as not sent.
+    assert_eq!(fetch(|_| None), 500);
+    assert_eq!(
+        fetch(|bytes| Some(if bytes == b"key 7" {
+            "not base64".to_owned()
+        } else {
+            base64_of(bytes)
+        })),
+        1
+    );
+}
+
+#[test]
+fn a_typed_update_that_is_not_the_one_its_row_names_is_refused() {
+    let (_scratch, _path, mut engine) = open_store();
+    seed_identity(&mut engine, &json!({}));
+    let update = b"typed".to_vec();
+    let digest = hex_sha256(&update);
+    let (server, downloads) = typed_server(vec![update], |_| Some(base64_of(b"wrong")));
+    let fetched = RelaySyncClient::new(transport(&server)).fetch_pull(&mut engine, "ws", &NoFaults);
+    assert!(matches!(fetched, Err(RelayError::BlobInvalid)));
+    assert_eq!(*downloads.lock().unwrap(), 0);
+    for name in [digest, hex_sha256(b"wrong")] {
+        assert!(!engine.has_binary_blob(&name).expect("read"));
+    }
+    assert!(read_relay_cursor(&engine, "ws").expect("cursor").is_none());
+}
