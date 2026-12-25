@@ -55,6 +55,20 @@ const definition = parseDatasetDefinition(
       { name: "keys", table: "entries", kind: "read", fields: [] },
       { name: "stats", table: "entries", kind: "action", readOnly: true },
       {
+        name: "batch",
+        table: "entries",
+        kind: "action",
+        readOnly: true,
+        contract: { input: { array: "string" } },
+      },
+      {
+        name: "sized",
+        table: "entries",
+        kind: "action",
+        readOnly: true,
+        contract: { input: { object: { length: "number" } } },
+      },
+      {
         name: "total",
         table: "entries",
         kind: "action",
@@ -80,7 +94,8 @@ const files = {
   definition,
   schemaSql: "",
   operationSource: `globalThis.operations = {
-  close: (ctx) => null, remove: (ctx) => null, stats: (ctx) => null, total: (ctx) => ({ cents: 1 }),
+  close: (ctx) => null, remove: (ctx) => null, stats: (ctx) => null, batch: (ctx) => null,
+  sized: (ctx) => null, total: (ctx) => ({ cents: 1 }),
 };`,
 };
 const books = (capability: Partial<AppCollection["capability"]>): AppCollection => ({
@@ -141,6 +156,8 @@ useDatasetMutation("change", names).mutate({ id: 1, expectedVersion: 1, values: 
 export const changed: DatasetOutput<"change", "names"> = { id: 1, version: 2, priorValues: { memo: "a" } };
 export const cents: number | undefined = useDatasetQuery("total", { year: 2026 }, names).data?.cents;
 useDatasetPages("total", { year: 2026 }, names);
+useDatasetPages("sized", { length: 1 }, names);
+useDatasetQuery("batch", ["a"], names);
 
 // Someone's own operation takes and answers anything, and a call that names its types gets those.
 useDatasetMutation("close", ids).mutate("anything");
@@ -178,6 +195,14 @@ useDatasetQuery("keys", {}, names).data?.rows[0]?.values.memo;
 useDatasetPages("total", null, names);
 // @ts-expect-error pages need an object to add their cursor to
 useDatasetPages("stats", "anything", names);
+// @ts-expect-error pages need an object to add their cursor to
+useDatasetPages("batch", ["a"], names);
+// @ts-expect-error pages need an object to add their cursor to
+useDatasetPages("sized", "abc", names);
+// @ts-expect-error pages need an object to add their cursor to
+useDatasetPages("sized", ["a"], names);
+// @ts-expect-error this action takes no such key
+useDatasetPages("total", { year: 2026, month: 1 }, names);
 // @ts-expect-error a number key is the caller's to give
 useDatasetMutation("add", ids).mutate({ values: { "${id.cents}": 5 } });
 // @ts-expect-error the form leaves this field out

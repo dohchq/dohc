@@ -1121,6 +1121,11 @@ type Known<Name extends string, Alias extends string, Key extends string, Own> =
 type AliasOf<Name extends string, Alias extends string> =
   {} extends Record<Name, 1> ? string : Alias;
 
+/** An object with keys, not a list or text: `useDatasetPages` adds its cursor to the input. */
+interface Keyed {
+  readonly [Symbol.iterator]?: never;
+}
+
 export interface DatasetQueryOptions<Alias extends string = string> {
   readonly enabled?: boolean;
   readonly dataset?: Alias;
@@ -1272,7 +1277,7 @@ export function useDatasetPages<
   Alias extends string = "",
 >(
   operation: Operation<Name, Alias, ReadNames<Alias>>,
-  input?: Extract<Known<Name, Alias, "input", Readonly<Record<string, unknown>>>, object>,
+  input?: Extract<Known<Name, Alias, "input", Readonly<Record<string, unknown>>>, object> & Keyed,
   options?: DatasetQueryOptions<AliasOf<Name, Alias>>,
 ): DatasetQueryState<readonly Known<Name, Alias, "output", Page>[]> {
   return useDatasetRead(operation, input, options, readAllPages);
