@@ -10,7 +10,7 @@ import { load } from "js-yaml";
 import { requireCiPassVerdict } from "../tools/rust-engine-program/require-ci-pass-verdict.mjs";
 import { JS_SHARDS } from "./verification/shards.mjs";
 import { CLOUD_JOB_GRAPH } from "./verification/cloud-aggregate.mjs";
-import { RUST_SHARDS } from "./verification/cloud-rust.mjs";
+import { RUST_READER_SHARD, RUST_SHARDS } from "./verification/cloud-rust.mjs";
 
 // The checkout a verdict is being accepted for. The checker refuses to run
 // without one, so every call here supplies it.
@@ -359,6 +359,16 @@ test("the final CI check rejects failed, cancelled, missing, and unexpectedly sk
     1,
     "merge_group rejects missing gate selection just like pull_request",
   );
+});
+
+test("the Rust test jobs are the planner's shards, and the reader shard installs what its tests need", () => {
+  const job = load(workflow).jobs["rust-tests"];
+  assert.deepEqual(
+    job.strategy.matrix.shard,
+    Array.from({ length: RUST_SHARDS }, (_, index) => index),
+  );
+  const install = job.steps.find((step) => step.name === "Install dependencies");
+  assert.equal(install.if, `matrix.shard == ${RUST_READER_SHARD}`);
 });
 
 test("workflows reject self-hosted runner labels", async () => {
