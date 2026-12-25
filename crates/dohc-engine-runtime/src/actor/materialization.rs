@@ -1,4 +1,5 @@
 use super::ActorHandle;
+use super::set_aside::QueuedWrite;
 use super::switch_files::{BlockedFile, is_secret_switch_job, waiting_write_blocks};
 use super::versions::{projection_target_alias, switch_projection_job_id};
 use crate::error::RuntimeError;
@@ -1240,6 +1241,8 @@ fn replay_materializations(
         // Writes this replay cancelled as superseded, before it reached them.
         let mut superseded: HashSet<String> = HashSet::new();
         let mut stopped_projection_paths: HashSet<String> = HashSet::new();
+        // Whether a write brings a file that is set aside.
+        let mut arrives = false;
         // Whether the workspace is a hosted replica, read at the first
         // projection write.
         let mut is_hosted: Option<bool> = None;
@@ -1324,7 +1327,7 @@ fn replay_materializations(
                 summary.parked += 1;
                 continue;
             }
-            if super::set_aside::sets_aside_write(
+            match super::set_aside::sets_aside_write(
                 store,
                 root_dir,
                 scope.workspace_id,
@@ -1332,9 +1335,13 @@ fn replay_materializations(
                 selected.is_none(),
                 now_ms,
             )? {
-                prepared.discard(&job.job_id);
-                summary.completed += 1;
-                continue;
+                QueuedWrite::Runs => {}
+                QueuedWrite::Arrives => arrives = true,
+                QueuedWrite::Cancelled => {
+                    prepared.discard(&job.job_id);
+                    summary.completed += 1;
+                    continue;
+                }
             }
             let switch_secret = job.job_id.starts_with("version-switch-secret-mat_");
             let ordinary_secret = job.job_id.starts_with("secret-mat_");
@@ -1771,6 +1778,9 @@ fn replay_materializations(
             }
         }
         name_failed(&mut summary, jobs.len());
+        if arrives {
+            super::versions::record_page_on_disk(store, scope.workspace_id, root_dir, &[], now_ms)?;
+        }
         if workspace_recovery {
             reconcile_settlement_attempts(store, scope.workspace_id, now_ms, faults)?;
         }
@@ -2057,9 +2067,9 @@ pub(super) fn materialize_pending_job(
         return (false, PostCommitMaterializeOutcome::Skipped);
     }
     match super::set_aside::sets_aside_write(store, root_dir, workspace_id, job, false, now_ms) {
-        Ok(false) => {}
+        Ok(QueuedWrite::Runs | QueuedWrite::Arrives) => {}
         // History has the change, and the folder can't hold the file.
-        Ok(true) => return (true, PostCommitMaterializeOutcome::Superseded),
+        Ok(QueuedWrite::Cancelled) => return (true, PostCommitMaterializeOutcome::Superseded),
         Err(error) => {
             eprintln!(
                 "engine: setting a file aside failed for {}: {error}",

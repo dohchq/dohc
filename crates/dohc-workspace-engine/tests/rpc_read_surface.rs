@@ -437,19 +437,39 @@ async fn the_read_surface_reflects_rpc_writes_and_autonomous_capture() {
         .await;
         assert_eq!(answer, json!({ "recorded": held }), "{path}");
     }
-    id += 1;
-    let ordinary = transport
-        .call(
-            RequestContext::unbounded(),
-            request(
-                id,
-                "secrets.recorded",
-                Some(handle.clone()),
-                json!({ "workspaceId": WORKSPACE_ID, "path": "notes/a.md", "text": "captured text" }),
-            ),
+    // No disk has room for a name this long.
+    let unnameable = format!("{}/.env", "p".repeat(300));
+    for (path, set_aside) in [(".env", false), (unnameable.as_str(), true)] {
+        id += 1;
+        let answer = call(
+            &transport,
+            &handle,
+            id,
+            "secrets.setAside",
+            json!({ "workspaceId": WORKSPACE_ID, "versionId": "main", "path": path }),
         )
         .await;
-    assert!(ordinary.is_err(), "an ordinary path is refused");
+        assert_eq!(answer, json!({ "setAside": set_aside }), "{path}");
+    }
+    for (method, params) in [
+        (
+            "secrets.recorded",
+            json!({ "workspaceId": WORKSPACE_ID, "path": "notes/a.md", "text": "captured text" }),
+        ),
+        (
+            "secrets.setAside",
+            json!({ "workspaceId": WORKSPACE_ID, "versionId": "main", "path": "notes/a.md" }),
+        ),
+    ] {
+        id += 1;
+        let ordinary = transport
+            .call(
+                RequestContext::unbounded(),
+                request(id, method, Some(handle.clone()), params),
+            )
+            .await;
+        assert!(ordinary.is_err(), "{method} refuses an ordinary path");
+    }
 
     // Fail closed: live secret state with a missing key file is
     // corrupt/misrestored — materialize must error, never read as empty.

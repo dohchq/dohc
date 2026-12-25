@@ -1,15 +1,18 @@
 //! A pulled file that this computer's folder can't hold: the rest of the page
 //! arrives, and nothing here ever records that file as deleted or edited.
-use dohc_engine_collab::LeaseRegistry;
+use dohc_engine_collab::{ContentKind, LeaseRegistry, Regime, Ydoc};
 use dohc_engine_domain::{
-    CaptureIngest, CaptureRetire, CreateNamedVersion, DeleteTextFile, ListMomentsQuery, WriteText,
+    CaptureIngest, CaptureRetire, ChangeActorKind, ChangeAttribution, CreateNamedVersion,
+    DeleteTextFile, ListMomentsQuery, WriteText, write_text_in_tx,
 };
 use dohc_engine_runtime::{
-    ActiveVersionSwitch, ActorHandle, CancellationToken, NoFaults, WorkspaceSupervisor,
+    ActiveVersionSwitch, ActorHandle, CancellationToken, NoFaults, RuntimeError, VersionSwitch,
+    WorkspaceSupervisor, YdocOpenState, YdocSettleOutcome,
 };
-use dohc_engine_storage::EngineStore;
+use dohc_engine_storage::{EngineStore, FaultAction, FaultInjector, FaultPoint};
 use dohc_engine_sync::MomentMaterializationChange;
-use dohc_engine_testkit::{ScratchDir, engine_db_path};
+use dohc_engine_testkit::{ScratchDir, ScriptedFaults, engine_db_path};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{path::PathBuf, sync::Arc};
 
 const WS: &str = "set-aside";
@@ -68,23 +71,9 @@ impl Home {
 
     /// Record what another computer wrote, as applying a page does.
     async fn receive(&self, version: &str, path: &str, origin: &str) {
-        let short: String = path.chars().take(20).collect();
         self.actor
             .versioned_text_write(
-                WriteText {
-                    workspace_id: WS.into(),
-                    version_id: version.into(),
-                    object_id: format!("object-{short}"),
-                    path: path.into(),
-                    text: format!("{short} from {version}"),
-                    moment_id: format!("moment-{version}-{short}"),
-                    metadata_origin: origin.into(),
-                    metadata_summary: None,
-                    metadata_correlation_id: None,
-                    author_json: None,
-                    now_ms: 10,
-                    request_id: None,
-                },
+                written_elsewhere(version, path, origin),
                 Arc::new(NoFaults),
                 CancellationToken::new(),
             )
@@ -308,6 +297,18 @@ impl Home {
     }
 
     async fn switch(&self, version: &str) {
+        self.try_switch(version, Arc::new(NoFaults))
+            .await
+            .unwrap()
+            .complete()
+            .expect("every file switched");
+    }
+
+    async fn try_switch(
+        &self,
+        version: &str,
+        faults: Arc<dyn FaultInjector>,
+    ) -> Result<VersionSwitch, RuntimeError> {
         self.actor
             .set_active_version(
                 ActiveVersionSwitch {
@@ -317,13 +318,133 @@ impl Home {
                     self_writes: Arc::new(()),
                     now_ms: 60,
                 },
-                Arc::new(NoFaults),
+                faults,
+                CancellationToken::new(),
+            )
+            .await
+    }
+
+    async fn open_page(&self, path: &str) -> YdocOpenState {
+        self.actor
+            .ydoc_open_state(
+                WS.into(),
+                40,
+                true,
+                None,
+                "main".into(),
+                path.into(),
+                Some(ContentKind::Plaintext),
                 CancellationToken::new(),
             )
             .await
             .unwrap()
-            .complete()
-            .expect("every file switched");
+    }
+
+    /// `who` types at the start of an open page.
+    async fn type_in(&self, page: &YdocOpenState, path: &str, who: &str, typed: &str) {
+        self.actor
+            .ydoc_record_update(
+                page.key.clone(),
+                path.into(),
+                ContentKind::Plaintext,
+                Regime::LocalOnly,
+                Ydoc::wire().plaintext_insert(0, typed),
+                Some(who.into()),
+                Some(ChangeAttribution {
+                    actor_kind: ChangeActorKind::Agent,
+                    on_behalf_of: Some("person".into()),
+                    depth: 0,
+                    run: None,
+                    agent_run_id: None,
+                }),
+                None,
+                false,
+                None,
+                None,
+                41,
+                Arc::new(NoFaults),
+                CancellationToken::new(),
+                None,
+            )
+            .await
+            .unwrap();
+    }
+
+    async fn save(
+        &self,
+        page: &YdocOpenState,
+        path: &str,
+        faults: Arc<dyn FaultInjector>,
+    ) -> Result<YdocSettleOutcome, RuntimeError> {
+        self.actor
+            .ydoc_settle(
+                self.scratch.path().into(),
+                page.key.clone(),
+                path.into(),
+                ContentKind::Plaintext,
+                page.lineage_claim_id.clone(),
+                page.head_blob_sha256.clone(),
+                "typing".into(),
+                Arc::new(()),
+                42,
+                faults,
+                CancellationToken::new(),
+                None,
+                None,
+            )
+            .await
+    }
+
+    /// Whether the moment of what bob types next names alice too.
+    async fn names_alice_again(&mut self, path: &str) -> bool {
+        let page = self.open_page(path).await;
+        self.type_in(&page, path, "bob", "more ").await;
+        self.save(&page, path, Arc::new(NoFaults)).await.unwrap();
+        let mut authors = String::new();
+        self.edit_store(|tx| {
+            authors = tx
+                .query_row(
+                    "SELECT author_json FROM moments ORDER BY moment_order DESC LIMIT 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+        });
+        assert!(authors.contains("bob"), "{authors}");
+        authors.contains("alice")
+    }
+}
+
+fn written_elsewhere(version: &str, path: &str, origin: &str) -> WriteText {
+    let short: String = path.chars().take(20).collect();
+    WriteText {
+        workspace_id: WS.into(),
+        version_id: version.into(),
+        object_id: format!("object-{short}"),
+        path: path.into(),
+        text: format!("{short} from {version}"),
+        moment_id: format!("moment-{version}-{short}"),
+        metadata_origin: origin.into(),
+        metadata_summary: None,
+        metadata_correlation_id: None,
+        author_json: None,
+        now_ms: 10,
+        request_id: None,
+    }
+}
+
+/// Stops dohc right after one of the commits a call makes, counted from 1.
+struct StopAfterCommit(AtomicUsize);
+
+impl FaultInjector for StopAfterCommit {
+    fn poll(&self, point: FaultPoint) -> FaultAction {
+        if point == FaultPoint::StorageAfterCommitBeforeAck
+            && self.0.fetch_sub(1, Ordering::AcqRel) == 1
+        {
+            FaultAction::Crash
+        } else {
+            FaultAction::Continue
+        }
     }
 }
 
@@ -641,6 +762,49 @@ async fn a_version_change_brings_one_that_fits_now_where_nothing_stands() {
     assert_eq!(home.set_aside().await, []);
 }
 
+/// The other version can spell the name of the person's own file otherwise.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_version_that_spells_it_otherwise_leaves_the_persons_own_file() {
+    let home = Home::new().await;
+    home.receive("main", "plan.md", "sync").await;
+    home.named_version("draft").await;
+    home.receive("main", "renders/a.md", "sync").await;
+    home.page(&["plan.md", "renders/a.md"]).await;
+    home.receive("draft", "renders/A.md", "sync").await;
+    std::fs::create_dir(home.disk("renders")).unwrap();
+    std::fs::write(home.disk("renders/a.md"), "mine").unwrap();
+    home.allow_everything();
+    let one_file = home.disk("renders/A.md").exists();
+
+    home.switch("draft").await;
+
+    assert_eq!(home.on_disk("renders/a.md").as_deref(), Some("mine"));
+    let waiting = one_file.then(|| ("waiting", vec!["renders/A.md".to_owned()]));
+    assert_eq!(home.set_aside().await, Vec::from_iter(waiting));
+    home.switch("main").await;
+    assert_eq!(home.on_disk("renders/a.md").as_deref(), Some("mine"));
+}
+
+/// dohc can stop between the switch and the write that brings the file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_that_a_later_start_brings_is_no_longer_set_aside() {
+    let mut home = Home::new().await;
+    home.receive("main", "renders/a.md", "sync").await;
+    home.page(&["renders/a.md"]).await;
+    home.named_version("draft").await;
+    home.allow_everything();
+    let faults = ScriptedFaults::crash_at(FaultPoint::MaterializeAfterJobCommit);
+    let _ = home.try_switch("draft", faults.clone()).await;
+    assert!(faults.fired());
+    assert_eq!(home.on_disk("renders/a.md"), None);
+
+    home.edit_store(|_| {});
+    home.replay().await;
+
+    assert!(home.on_disk("renders/a.md").is_some());
+    assert_eq!(home.set_aside().await, []);
+}
+
 /// A version made on another computer comes without a word about what is set
 /// aside here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -771,12 +935,14 @@ async fn a_new_file_there_and_gone_again_leaves_the_persons_own_file() {
 /// A page's answer has a limit, and one rule can hold thousands of files.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_page_brings_no_more_than_it_has_room_for() {
-    let home = Home::new().await;
+    let mut home = Home::new().await;
     let files: Vec<String> = (0..1100).map(|n| format!("renders/{n:04}.md")).collect();
     let files: Vec<&str> = files.iter().map(String::as_str).collect();
-    for path in &files {
-        home.receive("main", path, "sync").await;
-    }
+    home.edit_store(|tx| {
+        for path in &files {
+            write_text_in_tx(tx, &written_elsewhere("main", path, "sync")).unwrap();
+        }
+    });
     home.page(&files).await;
     home.allow_everything();
 
@@ -879,10 +1045,39 @@ async fn one_that_could_not_be_written_leaves_no_write_behind() {
     );
 }
 
+/// Rules that change by then must not let its write bring it back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_queued_write_for_one_that_is_gone_never_brings_it_back() {
+    let mut home = Home::new().await;
+    let path = "renders/a.md";
+    home.receive("main", path, "ydoc").await;
+    home.page(&[path]).await;
+    home.receive_deletion(path).await;
+    home.edit_store(|tx| {
+        tx.execute("DELETE FROM materialization_jobs", []).unwrap();
+        tx.execute(
+            "INSERT INTO materialization_jobs (job_id, target_path, content_sha256, \
+               preimage_present, preimage_sha256, target_generation, status, \
+               created_at_ms, completed_at_ms, operation, workspace_id) \
+             SELECT 'ydoc-mat_' || moment_id, path, after_blob_sha256, 0, NULL, moment_order, \
+               'pending', 10, NULL, 'write', workspace_id \
+             FROM moments WHERE path = ?1 AND operation = 'write'",
+            [path],
+        )
+        .unwrap();
+    });
+    assert_eq!(home.queued(), [path]);
+    home.allow_everything();
+
+    home.replay().await;
+
+    assert_eq!(home.on_disk(path), None);
+    assert_eq!(home.queued(), [""; 0]);
+}
+
 /// A page that is set aside can still be open: another computer edits it live.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn typing_in_one_is_saved_in_history_only() {
-    use dohc_engine_collab::{ContentKind, Regime, Ydoc};
     let mut home = Home::new().await;
     for path in ["renders/mine.txt", "renders/none.txt"] {
         home.receive("main", path, "sync").await;
@@ -892,68 +1087,18 @@ async fn typing_in_one_is_saved_in_history_only() {
     std::fs::write(home.disk("renders/mine.txt"), "mine").unwrap();
 
     for path in ["renders/mine.txt", "renders/none.txt"] {
-        let state = home
-            .actor
-            .ydoc_open_state(
-                WS.into(),
-                40,
-                true,
-                None,
-                "main".into(),
-                path.into(),
-                Some(ContentKind::Plaintext),
-                CancellationToken::new(),
-            )
-            .await
-            .unwrap();
+        let page = home.open_page(path).await;
         for typed in ["one ", "two "] {
-            home.actor
-                .ydoc_record_update(
-                    state.key.clone(),
-                    path.into(),
-                    ContentKind::Plaintext,
-                    Regime::LocalOnly,
-                    Ydoc::wire().plaintext_insert(0, typed),
-                    None,
-                    None,
-                    None,
-                    false,
-                    None,
-                    None,
-                    41,
-                    Arc::new(NoFaults),
-                    CancellationToken::new(),
-                    None,
-                )
-                .await
-                .unwrap();
+            home.type_in(&page, path, "alice", typed).await;
             // Saving again with nothing typed since changes nothing.
             for changes in [1, 0] {
                 let before = home.moments().await;
-                let settled = home
-                    .actor
-                    .ydoc_settle(
-                        home.scratch.path().into(),
-                        state.key.clone(),
-                        path.into(),
-                        ContentKind::Plaintext,
-                        state.lineage_claim_id.clone(),
-                        state.head_blob_sha256.clone(),
-                        "typing".into(),
-                        Arc::new(()),
-                        42,
-                        Arc::new(NoFaults),
-                        CancellationToken::new(),
-                        None,
-                        None,
-                    )
-                    .await
-                    .expect("the page is saved");
-                let dohc_engine_runtime::YdocSettleOutcome::Settled(settled) = settled else {
+                let saved = home.save(&page, path, Arc::new(NoFaults)).await;
+                let YdocSettleOutcome::Settled(saved) = saved.expect("the page is saved") else {
                     panic!("nothing else changed the page");
                 };
-                assert!(!settled.materialized);
-                assert!(settled.content.unwrap().contains(typed));
+                assert!(!saved.materialized);
+                assert!(saved.content.unwrap().contains(typed));
                 assert_eq!(home.moments().await, before + changes);
             }
         }
@@ -969,6 +1114,120 @@ async fn typing_in_one_is_saved_in_history_only() {
             vec!["renders/mine.txt".to_owned(), "renders/none.txt".to_owned()]
         )]
     );
+}
+
+/// Once a moment has a change, the next one must not name its authors again,
+/// wherever dohc stops while it saves the page.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_change_saved_in_history_names_its_authors_once() {
+    let path = "renders/a.txt";
+    for commit in 1.. {
+        let mut home = Home::new().await;
+        home.receive("main", path, "sync").await;
+        home.page(&[path]).await;
+        let page = home.open_page(path).await;
+        home.type_in(&page, path, "alice", "typed ").await;
+        let before = home.moments().await;
+        let stop = Arc::new(StopAfterCommit(AtomicUsize::new(commit)));
+        if home.save(&page, path, stop).await.is_ok() {
+            assert!(commit > 1);
+            break;
+        }
+        home.edit_store(|_| {});
+        home.replay().await;
+        let saved = home.moments().await > before;
+        assert_eq!(
+            home.names_alice_again(path).await,
+            !saved,
+            "after commit {commit}"
+        );
+    }
+}
+
+/// A saved change can still wait for its write when a rule leaves the page
+/// out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn setting_a_saved_page_aside_names_its_authors_once() {
+    let path = "renders/a.txt";
+    for placed_by_page in [false, true] {
+        let mut home = Home::new().await;
+        home.allow_everything();
+        home.receive("main", path, "sync").await;
+        home.page(&[path]).await;
+        let page = home.open_page(path).await;
+        home.type_in(&page, path, "alice", "typed ").await;
+        let stop = ScriptedFaults::crash_at(FaultPoint::MaterializeAfterJobCommit);
+        assert!(home.save(&page, path, stop).await.is_err());
+        assert_eq!(home.queued(), [path]);
+
+        std::fs::write(home.disk(".dohc/files.toml"), RULES).unwrap();
+        if placed_by_page {
+            home.page(&[path]).await;
+        } else {
+            home.replay().await;
+        }
+        assert_eq!(home.queued(), [""; 0]);
+        assert!(!home.names_alice_again(path).await);
+    }
+}
+
+/// Deleted in a version the folder doesn't show, one waits until it does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deleting_a_protected_one_never_stops_the_queue() {
+    let mut home = Home::new().await;
+    let key =
+        dohc_engine_crypto::create_key_file(&home.scratch.path().join(".dohc/engine")).unwrap();
+    let path = format!("{}/.env", "p".repeat(300));
+    home.receive("main", "plan.md", "sync").await;
+    let write = dohc_engine_domain::SecretWrite {
+        workspace_id: WS.into(),
+        version_id: "main".into(),
+        path: path.clone(),
+        text: "KEY=one".into(),
+        moment_id: "first".into(),
+        metadata_origin: "api".into(),
+        metadata_summary: None,
+        metadata_correlation_id: None,
+        now_ms: 40,
+    };
+    let disk = dohc_engine_runtime::SecretWriteDisk::Queue {
+        root_dir: home.scratch.path().into(),
+    };
+    home.actor
+        .write_secret_file(
+            write,
+            disk,
+            key,
+            Arc::new(NoFaults),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    home.named_version("draft").await;
+    home.actor
+        .delete_secret_file(
+            home.scratch.path().into(),
+            dohc_engine_domain::SecretDelete {
+                workspace_id: WS.into(),
+                version_id: "draft".into(),
+                path: path.clone(),
+                moment_id: "gone".into(),
+                metadata_origin: "api".into(),
+                metadata_summary: None,
+                metadata_correlation_id: None,
+                now_ms: 41,
+            },
+            Arc::new(NoFaults),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(home.queued(), [path]);
+
+    home.switch("draft").await;
+    home.replay().await;
+
+    assert_eq!(home.queued(), [""; 0]);
 }
 
 /// A protected file whose name this disk can't hold is changed in History.

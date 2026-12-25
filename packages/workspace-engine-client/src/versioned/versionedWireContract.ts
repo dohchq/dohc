@@ -34,6 +34,7 @@ export const VERSIONED_METHOD = {
   secretsStateExists: "secrets.stateExists",
   secretsMaterialize: "secrets.materialize",
   secretsRecorded: "secrets.recorded",
+  secretsSetAside: "secrets.setAside",
   secretsDelete: "secrets.delete",
   secretsFork: "secrets.fork",
   secretsCompare: "secrets.compare",
@@ -266,6 +267,12 @@ type SecretsRecordedParams = JsonObject & {
   workspaceId: string;
   path: string;
   text: string;
+};
+
+type SecretsSetAsideParams = JsonObject & {
+  workspaceId: string;
+  versionId: string;
+  path: string;
 };
 
 type SecretsDeleteParams = JsonObject & {
@@ -515,6 +522,7 @@ export type VersionedMethodParamsMap = {
   [VERSIONED_METHOD.secretsStateExists]: WorkspaceOnlyParams;
   [VERSIONED_METHOD.secretsMaterialize]: SecretsMaterializeParams;
   [VERSIONED_METHOD.secretsRecorded]: SecretsRecordedParams;
+  [VERSIONED_METHOD.secretsSetAside]: SecretsSetAsideParams;
   [VERSIONED_METHOD.secretsDelete]: SecretsDeleteParams;
   [VERSIONED_METHOD.secretsFork]: SecretsForkParams;
   [VERSIONED_METHOD.secretsCompare]: SecretsCompareParams;
@@ -566,6 +574,7 @@ export type VersionedMethodResultMap = {
   [VERSIONED_METHOD.secretsStateExists]: boolean;
   [VERSIONED_METHOD.secretsMaterialize]: SecretsMaterializeResult;
   [VERSIONED_METHOD.secretsRecorded]: typeof SecretsRecordedResultSchema.Type;
+  [VERSIONED_METHOD.secretsSetAside]: typeof SecretsSetAsideResultSchema.Type;
   [VERSIONED_METHOD.secretsDelete]: SecretDeleteResult;
   [VERSIONED_METHOD.secretsFork]: SecretsForkResult;
   [VERSIONED_METHOD.secretsCompare]: SecretCompareResult;
@@ -1045,6 +1054,7 @@ const SecretsMaterializeResultSchema = Schema.NullOr(
   ]),
 );
 const SecretsRecordedResultSchema = mutableStruct({ recorded: Schema.Boolean });
+const SecretsSetAsideResultSchema = mutableStruct({ setAside: Schema.Boolean });
 const SecretDeleteResultSchema = mutableStruct({
   moment: Schema.NullOr(SecretMomentRecordSchema),
 });
@@ -1234,6 +1244,7 @@ const VersionedResultSchemas = {
   [VERSIONED_METHOD.secretsStateExists]: Schema.Boolean,
   [VERSIONED_METHOD.secretsMaterialize]: SecretsMaterializeResultSchema,
   [VERSIONED_METHOD.secretsRecorded]: SecretsRecordedResultSchema,
+  [VERSIONED_METHOD.secretsSetAside]: SecretsSetAsideResultSchema,
   [VERSIONED_METHOD.secretsDelete]: SecretDeleteResultSchema,
   [VERSIONED_METHOD.secretsFork]: EmptyObjectSchema,
   [VERSIONED_METHOD.secretsCompare]: SecretCompareResultSchema,

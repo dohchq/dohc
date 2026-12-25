@@ -120,15 +120,24 @@ pub fn is_set_aside_in(
     version_id: &str,
     path: &str,
 ) -> Result<bool, DomainError> {
-    let row: bool = conn
-        .prepare_cached(
-            "SELECT EXISTS (SELECT 1 FROM set_aside_files \
-             WHERE workspace_id = ?1 AND version_id = ?2 AND path = ?3)",
-        )
-        .map_err(DomainError::sql_corrupt)?
-        .query_row(params![workspace_id, version_id, path], |row| row.get(0))
-        .map_err(DomainError::sql_corrupt)?;
-    Ok(row && file_kind_in(conn, workspace_id, version_id, path)?.is_some())
+    Ok(was_set_aside_in(conn, workspace_id, version_id, path)?
+        && file_kind_in(conn, workspace_id, version_id, path)?.is_some())
+}
+
+/// Whether `path` has a row, even one whose file is gone since.
+pub fn was_set_aside_in(
+    conn: &Connection,
+    workspace_id: &str,
+    version_id: &str,
+    path: &str,
+) -> Result<bool, DomainError> {
+    conn.prepare_cached(
+        "SELECT EXISTS (SELECT 1 FROM set_aside_files \
+         WHERE workspace_id = ?1 AND version_id = ?2 AND path = ?3)",
+    )
+    .map_err(DomainError::sql_corrupt)?
+    .query_row(params![workspace_id, version_id, path], |row| row.get(0))
+    .map_err(DomainError::sql_corrupt)
 }
 
 /// Set the file at `path` aside. Returns false, and changes nothing, when the

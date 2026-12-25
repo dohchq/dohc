@@ -1203,7 +1203,7 @@ fn plan_plaintext_switch(
         previous_version_id,
         disk_version_id,
         root_dir,
-        |path| previous_content.contains_key(path),
+        previous_content.keys().map(String::as_str),
     )?;
     let mut previous_inner = PreviousPaths::new(workspace_id, previous_version_id);
     let mut projections = Vec::new();
@@ -1312,7 +1312,7 @@ fn plan_plaintext_switch(
             if token.is_cancelled() {
                 return Err(RuntimeError::Cancelled);
             }
-            if leaves.unheld.contains(&path)
+            if leaves.unheld(root_dir, &path)
                 || !name_fits(root_dir, &path)
                 || holds
                     .get(&path)
@@ -1452,7 +1452,7 @@ fn plan_secret_switch(
         previous_version_id,
         previous_version_id,
         root_dir,
-        |path| previous.iter().any(|stat| stat.path == path),
+        previous.iter().map(|stat| stat.path.as_str()),
     )?;
     let mut previous_inner = PreviousPaths::new(workspace_id, previous_version_id);
     let mut projections = Vec::new();
@@ -1552,7 +1552,7 @@ fn plan_secret_switch(
         if token.is_cancelled() {
             return Err(RuntimeError::Cancelled);
         }
-        if leaves.unheld.contains(&stat.path)
+        if leaves.unheld(root_dir, &stat.path)
             || !name_fits(root_dir, &stat.path)
             || holds
                 .get(&stat.path)
@@ -2151,7 +2151,7 @@ pub(super) fn heads_on_disk<'a>(
 /// holds is no longer, and one the folder still can't hold is not looked at:
 /// what is there is the person's own. The page is done with every path it
 /// changed, so capture records what appears at one it removed as new again.
-fn record_page_on_disk(
+pub(super) fn record_page_on_disk(
     store: &mut EngineStore,
     workspace_id: &str,
     root_dir: &std::path::Path,

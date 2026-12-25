@@ -4,17 +4,20 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use dohc_engine_collab::{DocKey, author_coverage};
 use dohc_engine_domain::{
     DomainError, FileContentKind, SetAsideFile, VersionedTextStore, is_set_aside_in,
-    set_aside_files_in, set_aside_in_tx, set_aside_paths_in,
+    set_aside_files_in, set_aside_in_tx, set_aside_paths_in, was_set_aside_in,
 };
+use dohc_engine_files::floor::path_collision_key;
 use dohc_engine_files::reconcile::is_access_marker;
 use dohc_engine_files::search_policy::read_engine_search_policy;
 use dohc_engine_files::{
-    SetAsideReason, has_short_name, name_fits, name_is_impossible, set_aside_reason,
+    SetAsideReason, has_short_name, may_share_entry, name_fits, name_is_impossible,
+    set_aside_reason,
 };
 use dohc_engine_storage::{
-    EngineStore, MaterializationJob, MaterializationOperation, NoFaults, TxnOutcome,
+    EngineStore, MaterializationJob, MaterializationOperation, NoFaults, StorageError, TxnOutcome,
     cancel_pending_jobs_for_path,
 };
 use dohc_engine_sync::MomentMaterializationChange;
@@ -263,8 +266,47 @@ pub(super) fn set_aside_all_in_tx(
 ) -> Result<(), DomainError> {
     for (path, reason) in files {
         set_aside_in_tx(tx, workspace_id, version_id, path, reason.as_str())?;
-        cancel_pending_jobs_for_path(tx, workspace_id, path, now_ms)?;
+        end_writes_in_tx(tx, workspace_id, path, now_ms)?;
     }
+    Ok(())
+}
+
+/// Cancel the writes queued at `path`. A page saved but not yet written is
+/// done: its moment names its authors, so the next one must not name them
+/// again, as it would after a write that failed.
+pub(super) fn end_writes_in_tx(
+    tx: &Transaction<'_>,
+    workspace_id: &str,
+    path: &str,
+    now_ms: i64,
+) -> Result<(), DomainError> {
+    let saved = tx
+        .prepare_cached(
+            "SELECT m.version_id, m.object_id FROM materialization_jobs j \
+             JOIN moments m ON m.workspace_id = ?1 AND m.moment_id = substr(j.job_id, 10) \
+             JOIN ydoc_docs d ON d.workspace_id = m.workspace_id \
+               AND d.version_id = m.version_id AND d.object_id = m.object_id \
+               AND d.settle_seq = m.moment_order \
+             WHERE j.workspace_id IN (?1, '') AND j.target_path = ?2 AND j.status = 'pending' \
+               AND j.operation = 'write' AND j.job_id GLOB 'ydoc-mat_*'",
+        )
+        .and_then(|mut statement| {
+            statement
+                .query_map([workspace_id, path], |row| {
+                    Ok(DocKey {
+                        workspace_id: workspace_id.to_owned(),
+                        version_id: row.get(0)?,
+                        object_id: row.get(1)?,
+                    })
+                })?
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .map_err(StorageError::corrupt_public)?;
+    for key in saved {
+        author_coverage::supersede_in(tx, &key, now_ms)
+            .map_err(|error| DomainError::Storage(StorageError::persist_public(error)))?;
+    }
+    cancel_pending_jobs_for_path(tx, workspace_id, path, now_ms)?;
     Ok(())
 }
 
@@ -281,7 +323,7 @@ pub(super) fn cancel_failed_arrivals(
     let outcome = store.write_with(&NoFaults, |tx| {
         for path in paths {
             if is_set_aside_in(tx, workspace_id, version_id, path)? {
-                cancel_pending_jobs_for_path(tx, workspace_id, path, now_ms)?;
+                end_writes_in_tx(tx, workspace_id, path, now_ms)?;
             }
         }
         Ok::<_, DomainError>(())
@@ -327,9 +369,17 @@ pub(super) fn set_aside_impossible_names(
     set_aside(store, workspace_id, &active, &files, now_ms)
 }
 
-/// Whether the queued write `job` is for a file the folder can't hold. If so
-/// it is cancelled and the file set aside, because retrying it would hold up
-/// everything queued behind it.
+/// What becomes of a queued write.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum QueuedWrite {
+    Runs,
+    /// It runs, and brings a file that is set aside.
+    Arrives,
+    Cancelled,
+}
+
+/// End the queued `job` when the folder can't hold its file, because retrying
+/// it would hold up everything queued behind it. A write's file is set aside.
 ///
 /// A switch's write, and one that brings a file set aside, was planned with
 /// the row in view, so it runs while the file still fits. `replayed` says the
@@ -343,45 +393,53 @@ pub(super) fn sets_aside_write(
     job: &MaterializationJob,
     replayed: bool,
     now_ms: i64,
-) -> Result<bool, RuntimeError> {
-    if job.operation != MaterializationOperation::Write || store.is_passive() {
-        return Ok(false);
+) -> Result<QueuedWrite, RuntimeError> {
+    if store.is_passive() {
+        return Ok(QueuedWrite::Runs);
     }
     let path = job.target_path.as_str();
+    if job.operation == MaterializationOperation::Delete {
+        if name_fits(root_dir, path) {
+            return Ok(QueuedWrite::Runs);
+        }
+        // The folder has no file under this name, so none is left to delete.
+        store.mark_materialization_complete(&job.job_id, now_ms)?;
+        return Ok(QueuedWrite::Cancelled);
+    }
     let impossible = name_is_impossible(path);
     let Some(active) = active_version(store, workspace_id)? else {
-        return Ok(false);
+        return Ok(QueuedWrite::Runs);
     };
     let reason = if impossible {
         SetAsideReason::Name
-    } else if store.read_with(|conn| is_set_aside_in(conn, workspace_id, &active, path))? {
+    } else if store.read_with(|conn| was_set_aside_in(conn, workspace_id, &active, path))? {
         if job.job_id.starts_with("version-switch-") {
             let policy = read_engine_search_policy(root_dir);
             let secret = job.job_id.starts_with("version-switch-secret-mat_");
             if !policy.is_degraded() && set_aside_reason(root_dir, path, secret, &policy).is_none()
             {
-                return Ok(false);
+                return Ok(QueuedWrite::Arrives);
             }
         }
         // The row keeps its reason. The next pull writes the file if it fits.
         let outcome = store.write_with(&NoFaults, |tx| {
-            cancel_pending_jobs_for_path(tx, workspace_id, path, now_ms)
+            end_writes_in_tx(tx, workspace_id, path, now_ms)
         })?;
         if matches!(outcome, TxnOutcome::Crashed { .. }) {
             return Err(RuntimeError::OperationCrashed);
         }
-        return Ok(true);
+        return Ok(QueuedWrite::Cancelled);
     } else {
         let pulled = ["ydoc-mat_", "sync-mat_"]
             .iter()
             .any(|family| job.job_id.starts_with(family));
         if !replayed || !pulled {
-            return Ok(false);
+            return Ok(QueuedWrite::Runs);
         }
         let policy = read_engine_search_policy(root_dir);
         match set_aside_reason(root_dir, path, false, &policy) {
             Some(reason) => reason,
-            None => return Ok(false),
+            None => return Ok(QueuedWrite::Runs),
         }
     };
     set_aside(
@@ -391,44 +449,74 @@ pub(super) fn sets_aside_write(
         &[(path.to_owned(), reason)],
         now_ms,
     )?;
-    Ok(true)
+    Ok(QueuedWrite::Cancelled)
+}
+
+/// Paths, found under every spelling that reaches the same file.
+#[derive(Clone, Default)]
+struct Spellings(HashMap<String, Vec<String>>);
+
+impl Spellings {
+    fn reach(&self, root_dir: &Path, path: &str) -> bool {
+        self.0.get(&path_collision_key(path)).is_some_and(|paths| {
+            paths
+                .iter()
+                .any(|other| other == path || may_share_entry(root_dir, other, path))
+        })
+    }
+}
+
+impl Extend<String> for Spellings {
+    fn extend<T: IntoIterator<Item = String>>(&mut self, paths: T) {
+        for path in paths {
+            self.0
+                .entry(path_collision_key(&path))
+                .or_default()
+                .push(path);
+        }
+    }
 }
 
 /// What a version switch leaves alone.
 pub(super) struct SwitchLeaves {
     /// Paths the folder doesn't have the previous version's file at.
-    pub(super) unheld: HashSet<String>,
+    unheld: Spellings,
     /// The target version's files that the folder still can't hold.
     still: HashMap<String, SetAsideReason>,
     /// Paths where anything in the folder is the person's own.
-    own: HashSet<String>,
+    own: Spellings,
 }
 
 impl SwitchLeaves {
-    /// `disk_version_id` is the version the folder shows, and `held` says
-    /// whether the previous version has a file at a path.
-    pub(super) fn load(
+    /// `disk_version_id` is the version the folder shows, and `previous` the
+    /// paths of the previous version's files.
+    pub(super) fn load<'a>(
         store: &EngineStore,
         workspace_id: &str,
         target_version_id: &str,
         previous_version_id: &str,
         disk_version_id: &str,
         root_dir: &Path,
-        held: impl Fn(&str) -> bool,
+        previous: impl IntoIterator<Item = &'a str>,
     ) -> Result<Self, RuntimeError> {
         let unheld = store.read_with(|conn| {
-            let mut paths = set_aside_paths_in(conn, workspace_id, previous_version_id)?;
-            paths.extend(set_aside_paths_in(conn, workspace_id, disk_version_id)?);
+            let mut paths = Spellings::default();
+            for version_id in HashSet::from([previous_version_id, disk_version_id]) {
+                paths.extend(set_aside_paths_in(conn, workspace_id, version_id)?);
+            }
             Ok::<_, DomainError>(paths)
         })?;
         let SetAsideNow { still, fits } =
             set_aside_now(store, workspace_id, target_version_id, root_dir)?;
-        let shown = target_version_id == disk_version_id;
+        let mut held = Spellings::default();
+        if !fits.is_empty() && target_version_id != disk_version_id {
+            held.extend(previous.into_iter().map(str::to_owned));
+        }
         let mut own = unheld.clone();
         own.extend(
             fits.into_iter()
                 .map(|file| file.path)
-                .filter(|path| shown || !held(path)),
+                .filter(|path| !held.reach(root_dir, path)),
         );
         let still = still
             .into_iter()
@@ -441,12 +529,19 @@ impl SwitchLeaves {
         Ok(Self { unheld, still, own })
     }
 
+    /// Whether what the folder has at `path`, if anything, is not the previous
+    /// version's file.
+    pub(super) fn unheld(&self, root_dir: &Path, path: &str) -> bool {
+        self.unheld.reach(root_dir, path)
+    }
+
     /// Why the target version's file at `path` stays out of the folder, if it
     /// does. One that fits is written, unless something of the person's stands
     /// at its path or in the way of its folder. The next pull brings that one.
     pub(super) fn keeps_out(&self, root_dir: &Path, path: &str) -> Option<SetAsideReason> {
         self.still.get(path).copied().or_else(|| {
-            (self.own.contains(path) && !nothing_at(root_dir, path)).then(|| reason_before(path))
+            (self.own.reach(root_dir, path) && !nothing_at(root_dir, path))
+                .then(|| reason_before(path))
         })
     }
 }

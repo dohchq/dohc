@@ -219,6 +219,26 @@ impl ActorHandle {
         .await
     }
 
+    /// Whether the folder can't hold the version's protected file at `path`,
+    /// so History alone has it.
+    pub async fn secret_file_set_aside(
+        &self,
+        root_dir: PathBuf,
+        workspace_id: String,
+        version_id: String,
+        path: String,
+    ) -> Result<bool, RuntimeError> {
+        self.run(move |store, _| {
+            let path = validate_secret_path(&path)?;
+            store
+                .read_with(|conn| {
+                    folder_misses_secret(conn, &root_dir, &workspace_id, &version_id, &path)
+                })
+                .map_err(RuntimeError::from)
+        })
+        .await
+    }
+
     pub async fn write_secret_file(
         &self,
         input: SecretWrite,

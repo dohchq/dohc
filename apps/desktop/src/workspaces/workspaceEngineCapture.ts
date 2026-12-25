@@ -3311,23 +3311,6 @@ export function createWorkspaceEngineCapture(
     }
   }
   const secretKeyFileExists = () => presentOnDisk(SECRET_KEY_RELATIVE_PATH);
-  // Whether the disk has a file under this very name. A name like one Windows
-  // makes for a longer name can also reach that other file.
-  async function storedOnDisk(path: string): Promise<boolean> {
-    const folders = path.split("/");
-    const file = folders.pop()!;
-    let folder = rootPath;
-    for (const name of folders) {
-      const key = pathCollisionKey(name);
-      const stored = await folderEntriesOrNone(folder);
-      if (!stored.some((entry) => pathCollisionKey(entry) === key)) return false;
-      folder = join(folder, name);
-    }
-    return (await folderEntriesOrNone(folder)).includes(file);
-  }
-  // Whether History alone can have a file at this path.
-  const missesDisk = async (path: string) =>
-    nameIsImpossible(path) || (!nameFitsDisk(path) && !(await storedOnDisk(path)));
 
   async function planSecretMaterialization(
     targetVersionId: string,
@@ -3724,7 +3707,10 @@ export function createWorkspaceEngineCapture(
         }
         mergedFileCount += 1;
         replacedProtectedPaths.push(path);
-        if (activeVersionId === targetVersionId && !(await missesDisk(path))) {
+        if (
+          activeVersionId === targetVersionId &&
+          !(await secrets.secretFileSetAside({ workspaceId, versionId: targetVersionId, path }))
+        ) {
           const materialized = await secrets.materializeSecretFile({
             workspaceId,
             versionId: targetVersionId,
@@ -5917,7 +5903,11 @@ export function createWorkspaceEngineCapture(
       }
       const secretPath = secretMoment.path;
       const secretCorrelationId = `restore-${createId()}`;
-      const historyOnly = await missesDisk(secretPath);
+      const historyOnly = await secrets.secretFileSetAside({
+        workspaceId,
+        versionId: activeVersionId,
+        path: secretPath,
+      });
       const disk = historyOnly
         ? ({ kind: "absent" } as const)
         : await readDiskSecretState(rootPath, secretPath);
@@ -8286,7 +8276,7 @@ export function createWorkspaceEngineCapture(
           throw new ProtectedCopyFinalError("This kept change is no longer available.");
         const { path } = copy;
         const policy = await readPolicyForTask();
-        assertEngineWritablePath(path, policy, { protected: true });
+        assertEngineWritablePath(path, policy, { protected: true, fits: true });
         const engine = await engineStore();
         const activeVersionId = await activeVersionIdOf(engine);
         if (copy.versionId !== activeVersionId) {
@@ -8302,9 +8292,16 @@ export function createWorkspaceEngineCapture(
         await engine.flushCapture?.();
         const secrets = secretStoreFor();
         const correlationId = `restore-${createId()}`;
+        const historyOnly = await secrets.secretFileSetAside({
+          workspaceId,
+          versionId: activeVersionId,
+          path,
+        });
         // Save what is on disk first, so Restore never loses an edit
         // capture has not saved yet, and History can bring it back.
-        const disk = await readContainedSecretState(rootPath, path);
+        const disk = historyOnly
+          ? ({ kind: "absent" } as const)
+          : await readContainedSecretState(rootPath, path);
         if (disk.kind === "unreadable") throw new Error(`dohc could not read ${path} on disk.`);
         if (disk.kind === "untracked-content") {
           throw new Error(
@@ -8324,7 +8321,7 @@ export function createWorkspaceEngineCapture(
             text: disk.text,
             metadata: saved,
           });
-        } else {
+        } else if (!historyOnly) {
           await secrets.deleteSecretFile({
             workspaceId,
             versionId: activeVersionId,
@@ -8347,8 +8344,11 @@ export function createWorkspaceEngineCapture(
             correlationId,
           },
         });
-        if (disk.kind !== "text" || disk.text !== copy.text) {
-          await materialize([{ kind: "write", path, text: copy.text, protected: true }], policy);
+        if (!historyOnly && (disk.kind !== "text" || disk.text !== copy.text)) {
+          await materialize(
+            [{ kind: "write", path, text: copy.text, protected: true, fits: true }],
+            policy,
+          );
         }
         await protectedCopies.remove(id);
         await reportProtectedCopies();

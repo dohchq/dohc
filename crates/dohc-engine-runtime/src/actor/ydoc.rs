@@ -3601,17 +3601,14 @@ fn reconcile_author_coverage(
 
 /// Leave a page that is set aside out of the folder. History has its text, so
 /// its writes end as done rather than failed, and its authors stay credited.
-fn end_writes_of_page_set_aside(
+fn end_write_of_page_set_aside(
     store: &mut EngineStore,
     key: &DocKey,
-    path: &str,
     now_ms: i64,
     faults: &dyn FaultInjector,
 ) -> Result<(), RuntimeError> {
     match store.write_with(faults, |tx| {
-        dohc_engine_collab::author_coverage::supersede_in(tx, key, now_ms)?;
-        dohc_engine_storage::cancel_pending_jobs_for_path(tx, &key.workspace_id, path, now_ms)?;
-        Ok::<_, RuntimeError>(())
+        dohc_engine_collab::author_coverage::supersede_in(tx, key, now_ms)
     })? {
         TxnOutcome::Committed(()) => Ok(()),
         TxnOutcome::Crashed { .. } => Err(RuntimeError::OperationCrashed),
@@ -4139,7 +4136,7 @@ fn ydoc_settle_attempt_on_store(
         dohc_engine_domain::is_set_aside_in(conn, &key.workspace_id, &key.version_id, path)
     })?;
     if aside {
-        end_writes_of_page_set_aside(store, key, path, now_ms, faults)?;
+        end_write_of_page_set_aside(store, key, now_ms, faults)?;
     } else {
         reconcile_author_coverage(store, key, now_ms, faults)?;
     }
@@ -4745,6 +4742,10 @@ fn ydoc_settle_attempt_on_store(
             coverage: Coverage::AwaitingWrite { moment_id: &result.moment.moment_id, accepted_prefix: settles_prefix },
         }, now_ms)
         .map_err(|error| DomainError::Storage(StorageError::persist_public(error)))?;
+        if aside {
+            dohc_engine_collab::author_coverage::supersede_in(tx, key, now_ms)
+                .map_err(|error| DomainError::Storage(StorageError::persist_public(error)))?;
+        }
         if uses_consent {
             write_obligations::record_in(tx, &WriteObligation {
                 kind: WriteObligationKind::WitnessRefresh,
@@ -4873,7 +4874,6 @@ fn ydoc_settle_attempt_on_store(
     let prepared =
         pending_temp.map_or_else(PreparedTemps::default, |temp| temp.finish(store, &job));
     let job_outcome = if aside {
-        end_writes_of_page_set_aside(store, key, path, now_ms, faults)?;
         Ok(JobOutcome::Blocked)
     } else {
         materialize_one_prepared(
