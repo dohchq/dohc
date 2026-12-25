@@ -29,10 +29,9 @@ export interface LogEnd {
   place: LogPlace;
   hash: string;
 }
-type Waiting = RelayState & { sinceMs: number } & (
-    | { kind: "commits"; commits: RelayCommit[]; bytes: number }
-    | { kind: "full" }
-  );
+type Waiting = RelayState & { sinceMs: number } &
+  // Only commits that wait keep their pages in memory.
+  ({ kind: "commits"; commits: RelayCommit[]; bytes: number } | { kind: "full" });
 
 const MiB = 1024 * 1024;
 export const LOG_LIMITS = {
@@ -66,6 +65,8 @@ export class SecondCopyLog {
   #storedCount = 0;
   #waiters: { count: number; resolve: () => void; reject: (error: unknown) => void }[] = [];
   #sending = false;
+  /** Settles when the sender has nothing left to do, and never rejects. */
+  #running: Promise<void> = Promise.resolve();
   #problem: unknown;
 
   constructor(options: {
@@ -107,11 +108,17 @@ export class SecondCopyLog {
 
   /** Adds the commits that bring the relay to this state. They must follow what was added before. */
   add(commits: RelayCommit[], { stamp, nonce }: RelayState): void {
+    this.stopped.throwIfAborted();
     // Every commit raises the relay's commit number by one, so counting finds a missing one.
-    if (!this.#added || stamp !== this.#added.stamp + commits.length)
+    if (
+      !this.#added ||
+      stamp !== this.#added.stamp + commits.length ||
+      (!commits.length && nonce !== this.#added.nonce)
+    )
       throw new Error("The second copy needs a full copy before these commits.");
     let bytes = 0;
     for (const { pages } of commits) for (const page of pages.values()) bytes += page.length;
+    if (bytes > this.#limits.commitsBytes) return this.addFullCopy({ stamp, nonce });
     this.#push({ kind: "commits", commits, bytes, stamp, nonce, sinceMs: performance.now() });
   }
 
@@ -132,9 +139,13 @@ export class SecondCopyLog {
     );
   }
 
-  /** Stops sending. What was not stored yet stays in the relay's own log. */
-  close(): void {
+  /**
+   * Stops sending. What was not stored yet stays in the relay's own log. Resolves once no request is on its way and
+   * no full copy is on this disk.
+   */
+  close(): Promise<void> {
     this.#stopWith(new Error("The second copy was closed."));
+    return this.#running;
   }
 
   #push(waiting: Waiting): void {
@@ -142,7 +153,7 @@ export class SecondCopyLog {
     this.#waiting.push(waiting);
     this.#added = { stamp: waiting.stamp, nonce: waiting.nonce };
     this.#addedCount += 1;
-    void this.#send();
+    if (!this.#sending) this.#running = this.#send();
   }
 
   #stopWith(error: unknown): void {
@@ -152,7 +163,6 @@ export class SecondCopyLog {
   }
 
   async #send(): Promise<void> {
-    if (this.#sending) return;
     this.#sending = true;
     try {
       while (this.#waiting.length) await this.#sendNext(this.#waiting[0]!);
@@ -164,15 +174,15 @@ export class SecondCopyLog {
   }
 
   async #sendNext(first: Waiting): Promise<void> {
-    if (first.kind === "full" || first.bytes > this.#limits.commitsBytes) {
+    if (first.kind === "full") {
       const asked = this.#waiting.length;
       const { parts, ...state } = await this.#keepTrying(() => this.#sendParts());
       // The relay goes on while it is copied, so the copy can already hold commits that were added since.
+      if (!this.#waiting.some((one) => one.stamp === state.stamp && one.nonce === state.nonce))
+        throw new Error("The full copy doesn't match any state that was added.");
       let covered = 0;
-      for (const { kind, stamp, nonce } of this.#waiting) {
+      for (const { kind, stamp } of this.#waiting) {
         if (stamp > state.stamp || (covered >= asked && kind === "full")) break;
-        if (stamp === state.stamp && nonce !== state.nonce)
-          throw new Error("The full copy holds a different commit under the same number.");
         covered += 1;
       }
       if (covered < asked) throw new Error("The full copy is older than the relay.");
@@ -197,7 +207,7 @@ export class SecondCopyLog {
   /** Stores the next object of the log, which brings the second copy to this state and covers the first few waiting. */
   async #sendObject(content: LogContent, state: RelayState, covered: number): Promise<void> {
     const { key, namespace, generation, writer } = this.#options;
-    const object: LogObject = {
+    const place: LogPlace = {
       namespace,
       generation,
       index: this.#nextIndex,
@@ -205,12 +215,12 @@ export class SecondCopyLog {
       previous: this.#end?.hash ?? "",
       stamp: state.stamp,
       nonce: state.nonce,
-      ...content,
     };
+    const object: LogObject = { ...place, ...content };
     assertFollows(namespace, this.#end, object);
     const sealed = await sealLogObject(key, object);
-    await this.#store(logName(generation, object.index), sealed);
-    this.#end = { place: object, hash: objectHash(sealed) };
+    await this.#store(logName(generation, place.index), sealed);
+    this.#end = { place, hash: objectHash(sealed) };
     this.#waiting.splice(0, covered);
     this.#storedCount += covered;
     const ready = this.#waiters.filter(({ count }) => count <= this.#storedCount);
@@ -229,6 +239,7 @@ export class SecondCopyLog {
     const prefix = `${fullCopyPrefix(generation, this.#nextIndex)}${randomUUID()}/`;
     const copy = await fullCopy();
     try {
+      this.stopped.throwIfAborted();
       const file = await open(copy.path);
       try {
         const { size } = await file.stat();
@@ -252,14 +263,25 @@ export class SecondCopyLog {
             part.sha256 = objectHash(sealed);
           }
         };
-        const sent = await Promise.allSettled(Array.from({ length: partsAtOnce }, sendSome));
-        for (const result of sent) if (result.status === "rejected") throw result.reason;
+        // After a failure, the others only finish the part they are at.
+        const failures: unknown[] = [];
+        const sending = Array.from({ length: partsAtOnce }, () =>
+          sendSome().catch((error: unknown) => {
+            failures.push(error);
+            next = parts.length;
+          }),
+        );
+        await Promise.all(sending);
+        if (failures.length) throw failures[0];
         return { parts, stamp: copy.stamp, nonce: copy.nonce };
       } finally {
-        await file.close();
+        await file.close().catch(() => {});
       }
     } finally {
-      copy.remove();
+      // A copy that can't be removed must not hide an earlier error, or have everything sent again.
+      try {
+        copy.remove();
+      } catch {}
     }
   }
 
@@ -267,8 +289,8 @@ export class SecondCopyLog {
   #store(name: string, sealed: Buffer): Promise<void> {
     return this.#keepTrying(async () => {
       const { bucket } = this.#options;
-      if ((await bucket.put(name, sealed)) === "exists") {
-        const there = await bucket.get(name);
+      if ((await bucket.put(name, sealed, this.stopped)) === "exists") {
+        const there = await bucket.get(name, this.stopped);
         if (!there) throw new Error(`The storage says that ${name} exists, but doesn't return it.`);
         // Our own bytes are an earlier try whose answer was lost.
         if (!there.equals(sealed)) this.#stopWith(await this.#takenBy(there));
@@ -279,11 +301,16 @@ export class SecondCopyLog {
   }
 
   async #takenBy(sealed: Buffer): Promise<Error> {
-    const { key, generation, writer, writers } = this.#options;
-    const other = await openLogObject(key, generation, this.#nextIndex, sealed).catch(() => null);
+    const { key, namespace, generation, writer, writers } = this.#options;
+    let earlier: string | undefined;
+    try {
+      const other = await openLogObject(key, generation, this.#nextIndex, sealed);
+      assertFollows(namespace, this.#end, other);
+      earlier = other.writer;
+    } catch {}
     // An object that an earlier start sent just before it died can arrive after this start read the log. This start
     // never uses its own id for two objects in one place, so its own id means that a copy of this server is running.
-    if (other && other.writer !== writer && writers.has(other.writer))
+    if (earlier !== undefined && earlier !== writer && writers.has(earlier))
       return new Error(
         "An object from this server's last run arrived late. Start the server again.",
       );

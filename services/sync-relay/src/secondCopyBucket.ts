@@ -12,10 +12,10 @@ export interface SecondCopyBucket {
   /**
    * Stores an object unless its name is taken. "exists" can also mean that an earlier try of this same call
    * arrived and its answer was lost, so read the object to see whose it is. After an error the object may
-   * still arrive, so only the same bytes may be sent under that name again.
+   * still arrive, so only the same bytes may be sent under that name again. Aborting the signal is such an error.
    */
-  put(name: string, body: Buffer): Promise<"created" | "exists">;
-  get(name: string): Promise<Buffer | null>;
+  put(name: string, body: Buffer, signal?: AbortSignal): Promise<"created" | "exists">;
+  get(name: string, signal?: AbortSignal): Promise<Buffer | null>;
   /** Every name that starts with the prefix and sorts after `after`, in order. */
   list(prefix: string, after?: string): Promise<string[]>;
 }
@@ -53,6 +53,7 @@ export function openSecondCopyBucket(
     query: Record<string, string>,
     body: Buffer,
     signal: AbortSignal,
+    onSize: (bytes: number) => void,
   ) => {
     const headers: Record<string, string> = {
       host: bucket.endpoint.host,
@@ -77,6 +78,7 @@ export function openSecondCopyBucket(
           headers: { ...headers, authorization, "content-length": String(body.length) },
         },
         (response) => {
+          onSize(Number(response.headers["content-length"] ?? 0));
           const chunks: Buffer[] = [];
           response.on("data", (chunk: Buffer) => chunks.push(chunk));
           response.on("error", reject);
@@ -97,26 +99,46 @@ export function openSecondCopyBucket(
     path: string,
     query: Record<string, string> = {},
     body: Buffer = Buffer.alloc(0),
+    stopped?: AbortSignal,
   ) => {
-    // A large upload may take a second longer for each MiB, or a slow connection could never finish it.
-    const allowedMs = tryForMs + Math.ceil(body.length / 1024);
-    const until = performance.now() + allowedMs,
-      signal = AbortSignal.timeout(allowedMs);
+    const late = new AbortController(),
+      signal = stopped ? AbortSignal.any([late.signal, stopped]) : late.signal,
+      started = performance.now();
+    let until = 0,
+      timer: NodeJS.Timeout | undefined;
+    // A large object may take a second longer for each MiB, or a slow connection could never finish it.
+    const allowFor = (bytes: number) => {
+      const end = started + tryForMs + Math.ceil(bytes / 1024);
+      if (end <= until) return;
+      until = end;
+      clearTimeout(timer);
+      timer = setTimeout(
+        () => late.abort(new Error("The time is up.")),
+        Math.max(0, until - performance.now()),
+      );
+    };
+    allowFor(body.length);
     let failure: unknown;
-    for (let wait = 100; ; wait = Math.min(wait * 2, 2_000)) {
-      try {
-        const answer = await sendOnce(method, path, query, body, signal);
-        if (!passing(answer)) return answer;
-        failure = refused(answer);
-      } catch (error) {
-        // Running out of time says less than the failure before it.
-        if (!signal.aborted || failure === undefined) failure = error;
+    try {
+      for (let wait = 100; ; wait = Math.min(wait * 2, 2_000)) {
+        try {
+          stopped?.throwIfAborted();
+          const answer = await sendOnce(method, path, query, body, signal, allowFor);
+          if (!passing(answer)) return answer;
+          failure = refused(answer);
+        } catch (error) {
+          stopped?.throwIfAborted();
+          // Running out of time says less than the failure before it.
+          if (!signal.aborted || failure === undefined) failure = error;
+        }
+        if (performance.now() + wait >= until)
+          throw new Error("The second copy's storage could not be reached in time.", {
+            cause: failure,
+          });
+        await delay(wait, undefined, { signal: stopped });
       }
-      if (performance.now() + wait >= until)
-        throw new Error("The second copy's storage could not be reached in time.", {
-          cause: failure,
-        });
-      await delay(wait);
+    } finally {
+      clearTimeout(timer);
     }
   };
 
@@ -126,14 +148,14 @@ export function openSecondCopyBucket(
   };
 
   return {
-    async put(name, body) {
-      const answer = await send("PUT", objectPath(name), {}, body);
+    async put(name, body, signal) {
+      const answer = await send("PUT", objectPath(name), {}, body, signal);
       if (answer.status === 200) return "created";
       if (answer.status === 412) return "exists";
       throw refused(answer);
     },
-    async get(name) {
-      const answer = await send("GET", objectPath(name));
+    async get(name, signal) {
+      const answer = await send("GET", objectPath(name), {}, undefined, signal);
       if (answer.status === 200) return answer.body;
       // A missing bucket is also a 404, and must not look like an empty place in the log.
       if (answer.status === 404 && errorCode(answer) === "NoSuchKey") return null;

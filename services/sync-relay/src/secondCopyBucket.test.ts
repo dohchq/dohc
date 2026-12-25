@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
 import { signS3Request } from "./relaySnapshot";
@@ -21,6 +21,8 @@ async function fakeS3(
     pageSize?: number;
     /** Looks whether a name is free, then stores a little later, as storage without a real condition would. */
     lateStoreMs?: number;
+    /** Waits this long in the middle of an object that is read. */
+    slowReadMs?: number;
     ignoresCondition?: boolean;
     /** Answers "taken" but replaces the object anyway. */
     replacesOnRefusal?: boolean;
@@ -100,7 +102,13 @@ async function fakeS3(
       if (name) {
         const there = asOf(behavior.readsBehind).includes(name) && !missing.has(name);
         if (!there && behavior.remembersMissing) missing.add(name);
-        return there ? answer(200, objects.get(name)) : fail(404, "NoSuchKey");
+        if (!there) return fail(404, "NoSuchKey");
+        const stored = objects.get(name)!;
+        if (!behavior.slowReadMs) return answer(200, stored);
+        response.writeHead(200, { "content-length": stored.length });
+        response.write(stored.subarray(0, stored.length / 2));
+        await pause(behavior.slowReadMs);
+        return void response.end(stored.subarray(stored.length / 2));
       }
       if (query["list-type"] !== "2") return fail(400, "InvalidArgument");
       const all = asOf(behavior.listsBehind)
@@ -225,10 +233,38 @@ describe("second copy storage calls", () => {
     expect(denied.requests).toHaveLength(1);
   });
 
-  it("gives a large upload more time", async () => {
+  it("gives a large object more time, both ways", async () => {
+    const small = Buffer.alloc(10),
+      large = randomBytes(2 * 1024 * 1024);
     const bucket = (await fakeS3({ lateStoreMs: 600 })).open({ tryForMs: 200 });
-    await expect(bucket.put("log/1", Buffer.alloc(1))).rejects.toThrow(/in time/);
-    expect(await bucket.put("log/2", Buffer.alloc(2 * 1024 * 1024))).toBe("created");
+    await expect(bucket.put("log/1", small)).rejects.toThrow(/in time/);
+    expect(await bucket.put("log/2", large)).toBe("created");
+
+    const s3 = await fakeS3({ slowReadMs: 600 }),
+      reader = s3.open({ tryForMs: 200 });
+    s3.objects.set("log/1", small).set("log/2", large);
+    await expect(reader.get("log/1")).rejects.toThrow(/in time/);
+    expect((await reader.get("log/2"))?.equals(large)).toBe(true);
+  });
+
+  it("stops at once when it is told to, during a request and between two", async () => {
+    for (const fault of ["silent", 503] as const) {
+      const s3 = await fakeS3({ fault: () => fault }),
+        bucket = s3.open({ silentForMs: 60_000 }),
+        stop = new AbortController(),
+        started = performance.now();
+      const calls = [
+        bucket.put("log/1", Buffer.alloc(1), stop.signal),
+        bucket.get("log/1", stop.signal),
+      ];
+      setTimeout(() => stop.abort(new Error("told to stop")), 150);
+      for (const { reason } of (await Promise.allSettled(calls)) as PromiseRejectedResult[])
+        expect(String(reason)).toMatch(/told to stop|aborted/);
+      expect(performance.now() - started).toBeLessThan(5_000);
+      const { length } = s3.requests;
+      await pause(300);
+      expect(s3.requests).toHaveLength(length);
+    }
   });
 });
 

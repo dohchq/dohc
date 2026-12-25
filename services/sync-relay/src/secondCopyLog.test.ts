@@ -9,6 +9,7 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs";
+import { open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
@@ -43,11 +44,13 @@ function folder(): string {
 /** A bucket in memory. `before` can fail or hold a write, and `after` can lose its answer. */
 function memoryBucket() {
   const objects = new Map<string, Buffer>(),
-    sent: { name: string; body: Buffer }[] = [];
+    sent: { name: string; body: Buffer }[] = [],
+    signals: (AbortSignal | undefined)[] = [];
   const faults: { before?: (name: string) => unknown; after?: (name: string) => unknown } = {};
   const bucket: SecondCopyBucket = {
-    async put(name, body) {
+    async put(name, body, signal) {
       sent.push({ name, body });
+      signals.push(signal);
       await faults.before?.(name);
       const taken = objects.has(name);
       if (!taken) objects.set(name, Buffer.from(body));
@@ -58,7 +61,7 @@ function memoryBucket() {
     list: async (prefix, after = "") =>
       [...objects.keys()].filter((name) => name.startsWith(prefix) && name > after).sort(),
   };
-  return { bucket, objects, sent, faults };
+  return { bucket, objects, sent, signals, faults };
 }
 type Memory = ReturnType<typeof memoryBucket>;
 
@@ -265,17 +268,33 @@ describe("sending the log", () => {
     ]);
   });
 
-  it("stops when a full copy doesn't match the relay", async () => {
-    for (const [at, message] of [
-      [state(4), "older than the relay"],
-      [state(5, "other"), "different commit"],
-    ] as const) {
+  it("stops when a full copy holds a state that was never added", async () => {
+    for (const at of [state(4), state(6, "other"), state(7), state(9)]) {
       const memory = memoryBucket(),
         log = openLog(memory, { fullCopy: async () => fullCopy(at) });
       log.addFullCopy(state(5));
-      await expect(log.saved()).rejects.toThrow(message);
+      log.add([commit(6)], state(6));
+      // The log has no place between commits that were added together.
+      log.add([commit(7), commit(8)], state(8));
+      await expect(log.saved()).rejects.toThrow("doesn't match any state");
       expect(await memory.bucket.list("log/")).toEqual([]);
     }
+  });
+
+  it("stops when a full copy misses what was added before it was made", async () => {
+    const memory = memoryBucket(),
+      copies = [state(5), state(6)],
+      log = openLog(memory, { fullCopy: async () => fullCopy(copies.shift()!) });
+    log.addFullCopy(state(5));
+    await log.saved();
+    const release = holdWrites(memory);
+    log.add([commit(6)], state(6));
+    await onItsWay(memory, 2);
+    log.addFullCopy(state(6));
+    log.add([commit(7)], state(7));
+    release();
+    await expect(log.saved()).rejects.toThrow("older than the relay");
+    expect((await readLog(memory)).end!.place.stamp).toBe(6);
   });
 
   it("refuses commits that leave a gap, and a log without a full copy at its start", async () => {
@@ -284,6 +303,7 @@ describe("sending the log", () => {
     log.addFullCopy(state(5));
     expect(() => log.add([commit(7)], state(7))).toThrow("needs a full copy");
     expect(() => log.add([], state(6))).toThrow("needs a full copy");
+    expect(() => log.add([], state(5, "other"))).toThrow("needs a full copy");
     log.add([commit(6)], state(6));
     await log.saved();
   });
@@ -375,9 +395,68 @@ describe("sending the log", () => {
   });
 });
 
+describe("a full copy that fails", () => {
+  it("isn't sent again when only its removal failed", async () => {
+    const memory = memoryBucket();
+    let copies = 0;
+    const log = openLog(memory, {
+      fullCopy: async () => {
+        copies += 1;
+        const remove = () => {
+          throw new Error("in use");
+        };
+        return { ...fullCopy(state(5)), remove };
+      },
+    });
+    log.addFullCopy(state(5));
+    await log.saved();
+    expect(copies).toBe(1);
+    expect(log.problem).toBeUndefined();
+  });
+
+  it("doesn't send the rest of its parts", async () => {
+    const memory = memoryBucket(),
+      probe = await open(fullCopy(state(5)).path);
+    const read = vi.spyOn(Object.getPrototypeOf(probe) as typeof probe, "read");
+    await probe.close();
+    cleanups.push(() => read.mockRestore());
+    const sentBefore: number[] = [];
+    const log = openLog(memory, {
+      fullCopy: async () => {
+        sentBefore.push(memory.sent.length);
+        if (sentBefore.length === 1) read.mockRejectedValueOnce(new Error("can't be read"));
+        return fullCopy(state(5), "x".repeat(400));
+      },
+      limits: { partBytes: 10 },
+    });
+    log.addFullCopy(state(5));
+    await log.saved();
+    expect(sentBefore.length).toBe(2);
+    expect(sentBefore[1]).toBeLessThan(10);
+  });
+
+  it("is gone from this disk once the log is closed", async () => {
+    const memory = memoryBucket(),
+      copy = fullCopy(state(5)),
+      log = openLog(memory, { fullCopy: async () => copy });
+    const release = holdWrites(memory);
+    log.addFullCopy(state(5));
+    const saved = expect(log.saved()).rejects.toThrow("was closed");
+    await vi.waitFor(() => expect(memory.sent.length).toBe(1));
+    let closed = false;
+    const closing = log.close().then(() => (closed = true));
+    await saved;
+    expect([closed, existsSync(copy.path)]).toEqual([false, true]);
+    expect(memory.signals.every((signal) => signal!.aborted)).toBe(true);
+    release();
+    await closing;
+    expect(existsSync(copy.path)).toBe(false);
+  });
+});
+
 describe("a place that is taken", () => {
   /** A log with a full copy, whose next place another writer takes first. */
-  async function takenBy(writer: string | Buffer) {
+  async function takenBy(writer: string | Buffer, link: Partial<LogObject> = {}) {
     const memory = memoryBucket(),
       log = openLog(memory);
     log.addFullCopy(state(5));
@@ -395,7 +474,8 @@ describe("a place that is taken", () => {
           kind: "commits",
           from: 5,
           commits: [commit(1)],
-        });
+          ...link,
+        } as LogObject);
     memory.objects.set(logName(1, 2), theirs);
     log.add([commit(6)], state(6));
     const error: unknown = await log.saved().catch((reason: unknown) => reason);
@@ -421,6 +501,13 @@ describe("a place that is taken", () => {
     expect(String(error)).toContain("Start the server again");
     expect(error).not.toBeInstanceOf(RelayHistoryChangedError);
     expect(log.stopped.aborted).toBe(true);
+  });
+
+  it("trusts this disk's last run only when its object fits the log", async () => {
+    for (const link of [{ previous: objectHash(Buffer.from("other")) }, { namespace: "other" }]) {
+      const { error } = await takenBy("earlier-start", link);
+      expect(error).toBeInstanceOf(RelayHistoryChangedError);
+    }
   });
 
   it("doesn't take missing bytes for another server", async () => {
