@@ -1273,6 +1273,31 @@ bounds sustained and completed allocations without replacing host memory limits.
 Snapshot evaluations (`child.ts`) on standalone Node with `DEFAULT_MEMSTATUS=0` rely
 on `deadlineMs` and `PRAGMA max_page_count`.
 
+## An action can wait for a person each time
+
+An owner's action with `needsApproval` saves only with a person's yes. The host
+that keeps the Collection checks it after the action ran and before anything is
+saved, against the rules approved now, whatever rules the caller is bound to. A
+saved receipt still answers a retry. Batches, apps, automations and webhooks
+have no way to carry a yes, so the host refuses them.
+
+The yes is the `approved` field of one invocation, never part of a request an
+app, command or agent sends. The desktop's main process sets it in two cases: a
+person ran the action in dohc's window, or they chose **Run** for a call that
+waits there. Waiting calls live in memory. Only operations of the window can list
+and answer them, so an agent can't answer its own. The server takes the field only
+from the owner signed in on a desktop, and trusts that desktop to have asked.
+
+While the approved rules have such an action, commands and agents can't approve
+other rules for that Collection, delete it, or approve a staged app that changes
+them. A window can.
+
+This is a check on what an agent does through dohc, not a sandbox. The owner's
+agent keeps the Collection's other owner operations, and a program that runs as
+the same user on the computer can reach the files under `.dohc` itself. See the
+[host](../../packages/app-backend-runtime/src/dataset-host.ts) and the
+[waiting calls](../../apps/desktop/src/workspaces/actionApprovals.ts).
+
 ## Admins approve Collection rules as themselves
 
 On a relay-hosted Collection, the Owner or an active Admin can create it and

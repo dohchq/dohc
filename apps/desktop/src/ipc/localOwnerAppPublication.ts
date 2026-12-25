@@ -7,6 +7,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { isUtf8 } from "node:buffer";
 import { writableLocalHome } from "../workspaces/shareWriteGate";
 import { WORKSPACE_TEXT_EDITOR_MAX_BYTES } from "../workspaces/workspaceTextLimits";
+import { assertRulesOpenToCommands } from "../workspaces/actionApprovals";
 import type { OwnerAppPublicationRequest } from "./ownerAppPublicationContract";
 import { OwnerAppPublicationResult, type StagedAppSummary } from "@dohc/cli/app-publication";
 import type { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
@@ -515,6 +516,22 @@ export function createLocalOwnerAppPublicationHandler<
         const useServerAuthority = local.appHostKind
           ? local.appHostKind() === "server" && !!migration
           : !!migration;
+        const tryApprovedArtifacts = async (datasetId: string) => {
+          try {
+            if (useServerAuthority && migration) {
+              if (local.keptDatasetIds?.().includes(datasetId))
+                throw new Error(
+                  "All Collections used by this app must be active on the same host.",
+                );
+              return await migration.approvedArtifacts(datasetId);
+            }
+            if (!local.approvedArtifacts) return null;
+            return local.approvedArtifacts(datasetId);
+          } catch (error) {
+            if (collectionNotSetUp(error)) return null;
+            throw error;
+          }
+        };
         return createLocalStagedApps({
           workspaceId: operation.workspace.workspaceId,
           workspaceRoot: rootPath,
@@ -526,22 +543,7 @@ export function createLocalOwnerAppPublicationHandler<
               throw new Error("Collection preflight is unavailable on this device.");
             await local.preflightCreate(preflightInput);
           },
-          tryApprovedArtifacts: async (datasetId) => {
-            try {
-              if (useServerAuthority && migration) {
-                if (local.keptDatasetIds?.().includes(datasetId))
-                  throw new Error(
-                    "All Collections used by this app must be active on the same host.",
-                  );
-                return await migration.approvedArtifacts(datasetId);
-              }
-              if (!local.approvedArtifacts) return null;
-              return local.approvedArtifacts(datasetId);
-            } catch (error) {
-              if (collectionNotSetUp(error)) return null;
-              throw error;
-            }
-          },
+          tryApprovedArtifacts,
           prepareCreate: async (createInput) => {
             if (!local.prepare)
               throw new Error("Collection creation is unavailable on this device.");
@@ -579,6 +581,13 @@ export function createLocalOwnerAppPublicationHandler<
             // Anyone may name the approval they reviewed. A person's window must.
             if (fromWindow || reviewed !== undefined)
               assertCompared(local.apps, candidate.appRoot, reviewed);
+            // Before any Collection changes, so a refusal leaves all of them as they were.
+            if (!fromWindow)
+              for (const [datasetId, { revision }] of staged) {
+                const approved = (await tryApprovedArtifacts(datasetId))?.revision;
+                if (approved && approved.revisionSha256 !== revision.revisionSha256)
+                  assertRulesOpenToCommands(approved.definition);
+              }
             const by = await approver(local.apps, candidate, { staged });
             local.apps.checkApproval(candidate, by);
             return by;

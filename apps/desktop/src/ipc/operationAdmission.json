@@ -308,5 +308,7 @@
   "desktop:read-private-copy-review": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "device.private.copy.review.read" },
   "desktop:read-private-copy-review-file": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "device.private.copy.review.file.read" },
   "desktop:show-private-copy-folder": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "device.private.copy.folder.show" },
-  "desktop:settle-private-copy-review": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "device.private.copy.review.settle" }
+  "desktop:settle-private-copy-review": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "device.private.copy.review.settle" },
+  "desktop:list-action-requests": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "dataset.action.requests.list" },
+  "desktop:settle-action-request": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "dataset.action.request.settle" }
 }

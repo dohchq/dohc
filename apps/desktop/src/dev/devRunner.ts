@@ -7,9 +7,14 @@ import { diagnosticOf } from "@dohc/app-backend-runtime";
 import { compileDatasetOperations } from "@dohc/app-backend-runtime/dataset-compiler";
 import { JournalError } from "@dohc/app-backend-runtime/journal";
 import type { StagedAppSummary } from "@dohc/cli/app-publication";
+import type { JsonValue } from "@dohc/app-backend-runtime";
+import { needsPerson } from "../workspaces/actionApprovals";
 import { compileClosedApp } from "../workspaces/closedAppCompiler";
 import { createLocalAppLaunchHost, type LocalAppLaunchSession } from "../workspaces/localAppLaunch";
-import { createLocalDatasetHost } from "../workspaces/localDatasetHost";
+import {
+  createLocalDatasetHost,
+  type LocalDatasetInvocation,
+} from "../workspaces/localDatasetHost";
 import { createLocalStagedApps, DatasetSchemaChangedError } from "../workspaces/localStagedApps";
 import { copiedRecords } from "../workspaces/privateCopyRecords";
 import { readLocalStateFrom } from "../workspaces/workspaceLocalState";
@@ -19,7 +24,7 @@ import type { AppCollection } from "./operationTypes";
 /** One operation to run after a build: `name`, or `alias.name` in an app with several Collections. */
 export interface DevCall {
   name: string;
-  input: unknown;
+  input: JsonValue;
 }
 /** A Collection that started with the records a private copy holds, and when dohc took them. */
 export interface DevRecords {
@@ -229,6 +234,7 @@ async function openStore(options: DevAppOptions, lifetime: AbortSignal) {
     closing.push(() => launcher.close());
     return {
       apps: host.apps,
+      invoke: host.invoke,
       approvedArtifacts: host.approvedArtifacts,
       staged,
       launcher,
@@ -247,7 +253,16 @@ interface DevBuild {
   sourceRevision: string;
   /** The Collections were as the last build left them. */
   unchanged: boolean;
-  operations: Map<string, { operation: string; dataset?: string }>;
+  operations: Map<
+    string,
+    {
+      asApp: { operation: string; dataset?: string };
+      asOwner: Pick<
+        LocalDatasetInvocation,
+        "datasetId" | "revision" | "revisionSha256" | "operationId"
+      >;
+    }
+  >;
 }
 
 /** Why dohc-dev can't run this app at all, or what it runs without. */
@@ -323,11 +338,11 @@ function createDevApp(options: DevAppOptions) {
     );
     const operations: DevBuild["operations"] = new Map();
     for (const capability of collections) {
-      const dataset = capability.alias;
-      for (const { name } of capability.operations)
+      const { alias: dataset, datasetId, revision, revisionSha256 } = capability;
+      for (const { name, operationId } of capability.operations)
         operations.set(dataset === undefined ? name : `${dataset}.${name}`, {
-          operation: name,
-          ...(dataset === undefined ? {} : { dataset }),
+          asApp: { operation: name, ...(dataset === undefined ? {} : { dataset }) },
+          asOwner: { datasetId, revision, revisionSha256, operationId },
         });
     }
     return {
@@ -348,17 +363,20 @@ function createDevApp(options: DevAppOptions) {
           throw new Error(
             `This app has no operation "${name}". Its operations: ${[...app.operations.keys()].join(", ") || "none"}.`,
           );
-        const { result } = (await store.apps.request(
-          app.publicationId,
-          "invoke",
-          {
-            authorityRevision: app.authorityRevision,
-            ...target,
-            idempotencyKey: randomUUID(),
-            input,
-          },
-          signal,
-        )) as { result: unknown };
+        const call = { idempotencyKey: randomUUID(), input };
+        const { authorityRevision } = app;
+        const { result } = (await store.apps
+          .request(
+            app.publicationId,
+            "invoke",
+            { authorityRevision, ...target.asApp, ...call },
+            signal,
+          )
+          .catch((error: unknown) => {
+            // Whoever passed --call is the person who would say yes in dohc's window.
+            if (!needsPerson(error)) throw error;
+            return store.invoke({ ...target.asOwner, ...call, approved: true, signal });
+          })) as { result: unknown };
         report({ event: "call", operation: name, ok: true, result });
       } catch (error) {
         signal.throwIfAborted();

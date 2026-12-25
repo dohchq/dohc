@@ -6,6 +6,7 @@ import { retrievalOperations } from "./retrievalOperations";
 import { agentRunHistoryOperations } from "./agentRunHistoryOperations";
 import { heldChangeOperations } from "./heldChangeOperations";
 import { privateCopyReviewOperations } from "./privateCopyReviewOperations";
+import { actionRequestOperations } from "./actionRequestOperations";
 import {
   shareHandoffOperations,
   shareMountOperations,
@@ -114,6 +115,7 @@ export const OPERATION_TABLES = [
   agentRunHistoryOperations,
   heldChangeOperations,
   privateCopyReviewOperations,
+  actionRequestOperations,
   workspaceSyncOperations,
   workspaceCopyOperations,
   workspaceFolderNameOperations,

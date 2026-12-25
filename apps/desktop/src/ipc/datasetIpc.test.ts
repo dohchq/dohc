@@ -6,7 +6,7 @@ import { invalidateDatasetAddresses } from "../workspaces/datasetAddress";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
 import { describe, expect, it, vi } from "vitest";
 import { CollectionServerUnreachableError, isDatasetOwnerOnly, readError } from "./errorWords";
-import { createDatasetHandler } from "./datasetIpc";
+import { createDatasetHandler, type HeldDatasetCall } from "./datasetIpc";
 import { type LocalDatasetHost, type LocalDatasetInvocation } from "../workspaces/localDatasetHost";
 import { generateDatasetSources } from "../workspaces/datasetGenerator";
 import { type AppDatasetCapability, type DatasetDefinition } from "@dohc/security-contract/dataset";
@@ -40,6 +40,7 @@ function fixture(
     | "signedInAccount"
     | "dataForWorkspace"
     | "collectionRulesChanged"
+    | "askPerson"
   > = {},
 ) {
   const abort = new AbortController();
@@ -422,12 +423,20 @@ describe("a call by name", () => {
     idempotencyKey: "ship-1",
   };
   const answer = { result: { id: "a", version: 1 }, revision: 7, replayed: false };
-  function calls(invoke: (input: LocalDatasetInvocation) => Promise<unknown>, rules = approved) {
+  function calls(
+    invoke: (input: LocalDatasetInvocation) => Promise<unknown>,
+    rules = approved,
+    extra: Parameters<typeof fixture>[5] = {},
+  ) {
     const remote = {
       approvedRules: vi.fn(async () => rules),
+      describe: vi.fn(async () => rules.revision.definition),
+      approvedArtifacts: vi.fn(async () => rules),
+      deleteDataset: vi.fn(async () => ({ deleted: true, datasetId })),
       invoke: vi.fn(invoke),
     };
-    return { remote, f: fixture(remote as unknown as OwnerDatasetData) };
+    const data = remote as unknown as OwnerDatasetData;
+    return { remote, f: fixture(data, undefined, undefined, undefined, undefined, extra) };
   }
 
   it("runs the approved operation with ids and answers with names", async () => {
@@ -462,6 +471,76 @@ describe("a call by name", () => {
     });
     // The owner's data answers, never this computer's own store.
     expect(f.host.invoke).not.toHaveBeenCalled();
+  });
+
+  describe("of an action that needs a person's yes", () => {
+    const [create, ...others] = generatedDefinition.operations;
+    const rules = rulesOf(
+      {
+        ...generatedDefinition,
+        operations: [{ ...create!, kind: "action", needsApproval: true }, ...others],
+      },
+      3,
+      'globalThis.operations = { createTask: () => "saved" };',
+    );
+    const saves = async ({ approved }: LocalDatasetInvocation) => {
+      if (approved) return { ...answer, result: "saved" };
+      throw new AppBackendRuntimeError({ code: "needs_approval", message: "Needs a yes." });
+    };
+    const yes = (mock: { calls: Array<[LocalDatasetInvocation]> }) =>
+      mock.calls.map(([{ approved }]) => approved);
+
+    it("asks a person about a command's call, and runs the same call once they said yes", async () => {
+      const askPerson = vi.fn(async (_call: HeldDatasetCall) => ({
+        code: "needs_approval",
+        message: "dohc is asking.",
+      }));
+      const { remote, f } = calls(saves, rules, { askPerson });
+      const agent = { depth: 0, agentId: "codex" };
+      expect(await f.handler("agent", request, agent)).toEqual({
+        ...{ kind: "refused", code: "needs_approval", message: "dohc is asking." },
+      });
+      const held = askPerson.mock.calls[0]![0];
+      expect(held).toMatchObject({ collection: "Tasks", action: "createTask", agent });
+      // A caller can't say yes for a person.
+      await expect(f.handler("agent", { ...held.request, approved: true }, agent)).rejects.toThrow(
+        /Unrecognized key/,
+      );
+      expect(await f.handler("agent", held.request, agent)).toMatchObject({ kind: "refused" });
+      expect(askPerson.mock.calls[1]![0]).toEqual(held);
+      expect(yes(remote.invoke.mock)).toEqual([undefined, undefined]);
+
+      expect(await f.handler("agent", held.request, held.agent, true)).toMatchObject({
+        ...{ kind: "invoked", result: "saved" },
+      });
+      expect(remote.invoke.mock.lastCall![0]).toMatchObject({
+        ...{ approved: true, agent, input: request.input, idempotencyKey: "ship-1" },
+      });
+      expect(askPerson).toHaveBeenCalledTimes(2);
+    });
+
+    it("takes a person's own click in the window as their yes", async () => {
+      const { remote, f } = calls(saves, rules);
+      expect(await f.handler("window", request)).toMatchObject({ kind: "invoked" });
+      expect(yes(remote.invoke.mock)).toEqual([undefined, true]);
+    });
+
+    it("lets only the window delete its Collection", async () => {
+      const cursor = {
+        ...{ workspaceId: "workspace", datasetId, hostEpoch: "epoch", revision: 7 },
+        ...{ approvedRevisionHash: rules.revision.revisionSha256, digest: "b".repeat(64) },
+      };
+      const remove = {
+        ...{ action: "delete", workspaceId: "workspace", datasetPath: "data/dataset.json" },
+        ...{ expected: cursor, reviewToken: "c".repeat(64), acknowledge: true },
+      };
+      const askPerson = vi.fn();
+      const command = calls(saves, rules, { askPerson });
+      await expect(command.f.handler("agent", remove)).rejects.toThrow(/only a person can change/);
+      expect(command.remote.deleteDataset).not.toHaveBeenCalled();
+      const inWindow = calls(saves, rules);
+      expect(await inWindow.f.handler("window", remove)).toMatchObject({ kind: "deleted" });
+    });
   });
 
   it("takes names for what dohc wrote beside someone's own code, which gets its input as sent", async () => {
