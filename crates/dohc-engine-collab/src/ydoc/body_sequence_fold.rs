@@ -21,6 +21,9 @@ const MOST_CHANGES: usize = 1_000;
 /// follows. A block with more changes times letters is written as one range.
 const MOST_BLOCK_WORK: usize = 100_000_000;
 
+/// The most pairs of lines a fold weighs at once.
+const MOST_PAIRS: usize = 1_000_000;
+
 enum Wanted {
     Unit(u16, usize),
     Inline(usize),
@@ -131,23 +134,32 @@ fn same(before: &Trace, target: &Target, at: usize, wanted: usize) -> bool {
     }
 }
 
-fn lettered(tag: &str) -> bool {
-    matches!(tag, PARAGRAPH | "heading" | "codeBlock")
+/// How far the kinds of two blocks, with their settings and containers, are
+/// apart: one container for another of its family, such as a header cell for a
+/// cell, is near.
+fn kinds_apart(before: &Trace, target: &Target, had: usize, given: usize) -> u32 {
+    let (had, given) = (&before.lines[had], &target.lines[given]);
+    let had_in = had.frames.iter().map(|frame| before.frames[*frame].kind);
+    let given_in = given.frames.iter().map(|frame| target.frames[*frame].kind);
+    let alike = had.tag == given.tag
+        && had.frames.len() == given.frames.len()
+        && (had_in.clone().zip(given_in.clone()))
+            .all(|(had, given)| body_sequence_writer::same_family(had, given))
+        && given.attributes.iter().all(|(name, value)| {
+            matches!(*name, "type" | "path") || had.attributes.get(name) == Some(value)
+        });
+    match alike {
+        true => u32::from(!had_in.eq(given_in)),
+        false => CHANGED,
+    }
 }
 
-/// `same`, but a block that holds no letters, such as an equation, is one only
-/// with its own settings.
+/// `same`, and for a boundary also of one kind.
 fn alike(before: &Trace, target: &Target, at: usize, wanted: usize) -> bool {
-    let (Slot::Line(had), Wanted::Line(given)) = (&before.slots[at], &target.slots[wanted]) else {
-        return same(before, target, at, wanted);
-    };
-    let (had, given) = (&before.lines[*had], &target.lines[*given]);
-    let mut settings = given.attributes.iter();
-    (lettered(had.tag) && lettered(given.tag))
-        || had.tag == given.tag
-            && settings.all(|(name, value)| {
-                matches!(*name, "type" | "path") || had.attributes.get(name) == Some(value)
-            })
+    match (&before.slots[at], &target.slots[wanted]) {
+        (Slot::Line(had), Wanted::Line(given)) => kinds_apart(before, target, *had, *given) == 0,
+        _ => same(before, target, at, wanted),
+    }
 }
 
 type Same = fn(&Trace, &Target, usize, usize) -> bool;
@@ -157,7 +169,10 @@ type Same = fn(&Trace, &Target, usize, usize) -> bool;
 fn end_of(before: &Trace, target: &Target) -> usize {
     let have = before.slots.len();
     let shown = match target.slots.last() {
-        Some(Wanted::Line(line)) => !lettered(target.lines[*line].tag),
+        Some(Wanted::Line(line)) => {
+            let line = &target.lines[*line];
+            line.tag != PARAGRAPH || !line.frames.is_empty()
+        }
         last => last.is_some(),
     };
     match before.lines.last() {
@@ -233,14 +248,12 @@ fn trimmed(before: &Trace, target: &Target, change: Change, same: Same) -> Chang
     let clean = |slid: usize| {
         let change = at(start - slid, end + slid);
         match deletes {
-            true => [change.had.start, change.had.end].iter().all(|&at| {
-                let slot = before.slots.get(at);
-                slot.is_none_or(|slot| matches!(slot, Slot::Line(_)))
-            }),
-            false => [change.given.start, change.given.end].iter().all(|&at| {
-                let slot = target.slots.get(at);
-                slot.is_none_or(|slot| matches!(slot, Wanted::Line(_)))
-            }),
+            true => [change.had.start, change.had.end]
+                .iter()
+                .all(|&at| at == before.slots.len() || had_part(before, at).starts_a_line()),
+            false => [change.given.start, change.given.end]
+                .iter()
+                .all(|&at| at == target.slots.len() || given_part(target, at).starts_a_line()),
         }
     };
     let slid = (0..=slid).find(|&slid| clean(slid)).unwrap_or(0);
@@ -286,45 +299,148 @@ impl Part<'_> {
     }
 }
 
-/// Where each line in `range` starts, and a hash lines of one content share: of
-/// what a line holds, or of a block's own settings where it holds nothing. An
-/// empty paragraph, and an empty line inside a block, has none.
+fn had_part(before: &Trace, at: usize) -> Part<'_> {
+    match &before.slots[at] {
+        Slot::Line(at) => Part::Boundary(before.lines[*at].tag, &before.lines[*at].attributes),
+        Slot::Unit(unit, _) => Part::Unit(*unit),
+        Slot::Inline(at) => Part::Item(before.inline[*at].0, &before.inline[*at].1),
+        Slot::Skipped => Part::Skipped,
+    }
+}
+
+fn given_part(target: &Target, at: usize) -> Part<'_> {
+    match &target.slots[at] {
+        Wanted::Line(at) => Part::Boundary(target.lines[*at].tag, &target.lines[*at].attributes),
+        Wanted::Unit(unit, _) => Part::Unit(*unit),
+        Wanted::Inline(at) => Part::Item(target.inline[*at].0, &target.inline[*at].1),
+    }
+}
+
+/// A line, as lines are weighed against each other.
+struct Weighed {
+    at: usize,
+    /// The block it is in.
+    block: usize,
+    /// A hash of what it holds, or of a block's own settings where it holds
+    /// nothing.
+    holds: u64,
+    ends: [u64; 2],
+}
+
+/// Each line in `range`, whose first slot starts a line in block `block`.
 fn lines_in<'a>(
     range: Range<usize>,
+    mut block: usize,
     part: impl Fn(usize) -> Part<'a>,
-) -> Vec<(usize, Option<u64>)> {
+) -> Vec<Weighed> {
     let starts = |at: &usize| *at == range.start || part(*at).starts_a_line();
     let mut starts: Vec<usize> = range.clone().filter(starts).collect();
     starts.push(range.end);
-    let hashed = |line: &[usize]| {
-        let (first, holds) = (part(line[0]), line[1] > line[0] + 1);
-        let from = match first {
-            _ if holds && first.starts_a_line() => line[0] + 1,
-            Part::Boundary(tag, _) if tag != PARAGRAPH => line[0],
-            _ if holds => line[0],
-            _ => return (line[0], None),
-        };
-        let hash = (from..line[1]).fold(0, |hash, at| part(at).hashed(hash));
-        (line[0], Some(hash))
+    let weighed = |line: &[usize]| {
+        let (at, first) = (line[0], part(line[0]));
+        block += usize::from(at > range.start && matches!(first, Part::Boundary(..)));
+        let lettered = matches!(
+            first,
+            Part::Boundary(PARAGRAPH | "heading" | "codeBlock", _)
+        );
+        let inner = matches!(first, Part::Boundary(..)) && !lettered;
+        let from = at + usize::from(first.starts_a_line() && !inner);
+        let slot = |at: usize| part(at).hashed(0);
+        Weighed {
+            at,
+            block,
+            holds: (from..line[1]).fold(0, |hash, at| part(at).hashed(hash)),
+            ends: match from < line[1] {
+                true => [slot(from), slot(line[1] - 1)],
+                false => [0; 2],
+            },
+        }
     };
-    starts.windows(2).map(hashed).collect()
+    starts.windows(2).map(weighed).collect()
 }
 
-/// How often a line stands on the two sides.
-#[derive(Clone, Copy)]
-enum Standing {
-    Once,
-    AsOften,
-    More,
+/// The lines of `had` and `given` that stand for each other when as few lines
+/// as can be are added, taken away or changed. Of two ways that change as many,
+/// the one that pairs lines more alike.
+fn paired(
+    had: &[Weighed],
+    given: &[Weighed],
+    cost: impl Fn(&Weighed, &Weighed) -> u32,
+) -> Vec<(usize, usize)> {
+    let (mut line, mut wanted) = (0, 0);
+    let mut pairs = Vec::new();
+    // Past the most pairs, lines that stand once on each side split the rest.
+    let mut splits = Vec::new();
+    if had.len() * given.len() > MOST_PAIRS {
+        let mut places: HashMap<u64, [Vec<usize>; 2]> = HashMap::new();
+        for (side, lines) in [(0, had), (1, given)] {
+            for (at, line) in lines.iter().enumerate() {
+                places.entry(line.holds).or_default()[side].push(at);
+            }
+        }
+        let once = places.into_values().filter_map(|[line, wanted]| {
+            let (&[line], &[wanted]) = (&line[..], &wanted[..]) else {
+                return None;
+            };
+            (cost(&had[line], &given[wanted]) == 0).then_some((line, wanted))
+        });
+        splits.extend(once);
+        splits.sort_unstable();
+        splits = in_order(&splits);
+    }
+    splits.push((had.len(), given.len()));
+    for (to, wanted_to) in splits {
+        let equal = |&(at, wanted): &(usize, usize)| cost(&had[at], &given[wanted]) == 0;
+        let start = (line..to).zip(wanted..wanted_to).take_while(equal).count();
+        pairs.extend((line..line + start).zip(wanted..));
+        (line, wanted) = (line + start, wanted + start);
+        let end = (line..to).rev().zip((wanted..wanted_to).rev());
+        let end = end.take_while(equal).count();
+        let (rows, columns) = (to - end - line + 1, wanted_to - end - wanted + 1);
+        if (rows - 1) * (columns - 1) <= MOST_PAIRS {
+            let mut costs = vec![0_u32; rows * columns];
+            let step = |at: usize, to: usize| cost(&had[line + at], &given[wanted + to]);
+            for at in 0..rows {
+                for to in 0..columns {
+                    costs[at * columns + to] = match (at, to) {
+                        (0, _) | (_, 0) => (at + to) as u32 * CHANGED,
+                        _ => {
+                            let above = (at - 1) * columns + to;
+                            let one = costs[above].min(costs[at * columns + to - 1]) + CHANGED;
+                            one.min(costs[above - 1] + step(at - 1, to - 1))
+                        }
+                    };
+                }
+            }
+            let (mut at, mut to) = (rows - 1, columns - 1);
+            let first = pairs.len();
+            while at > 0 && to > 0 {
+                let here = costs[at * columns + to];
+                let above = (at - 1) * columns + to;
+                if here == costs[at * columns + to - 1] + CHANGED {
+                    to -= 1;
+                } else if here == costs[above] + CHANGED {
+                    at -= 1;
+                } else {
+                    (at, to) = (at - 1, to - 1);
+                    pairs.push((line + at, wanted + to));
+                }
+            }
+            pairs[first..].reverse();
+        } else if rows == columns {
+            pairs.extend((line..to - end).zip(wanted..));
+        }
+        pairs.extend((to - end..=to).zip(wanted_to - end..));
+        (line, wanted) = (to + 1, wanted_to + 1);
+    }
+    pairs
 }
 
-/// Every range the fold replaces, in order. Lines that hold the same on both
-/// sides stay and split what changed around them: first each line that stands
-/// once on each side, then, between two of those, each one that stands as
-/// often on both. Where lines were added or taken away, one that stands more
-/// often on one side stays too: matched from both ends, or where it stands from
-/// the start or the end when that changes fewer lines. Between two lines that
-/// stay, as many lines as there were are each changed on their own.
+/// What a line that is added, taken away or changed costs.
+const CHANGED: u32 = 1 << 10;
+
+/// Every range the fold replaces, in order: each line that is added, taken away
+/// or changed, by the reading of the save that has the fewest of those.
 fn changed(before: &Trace, target: &Target, have: usize) -> Vec<Change> {
     let whole = Change {
         had: 0..have,
@@ -336,98 +452,32 @@ fn changed(before: &Trace, target: &Target, have: usize) -> Vec<Change> {
         let changes = Vec::from_iter(changes.then_some(whole));
         return within_work(before, target, changes, have);
     }
-    let had = |at: usize| match &before.slots[at] {
-        Slot::Line(at) => Part::Boundary(before.lines[*at].tag, &before.lines[*at].attributes),
-        Slot::Unit(unit, _) => Part::Unit(*unit),
-        Slot::Inline(at) => Part::Item(before.inline[*at].0, &before.inline[*at].1),
-        Slot::Skipped => Part::Skipped,
-    };
-    let given = |at: usize| match &target.slots[at] {
-        Wanted::Line(at) => Part::Boundary(target.lines[*at].tag, &target.lines[*at].attributes),
-        Wanted::Unit(unit, _) => Part::Unit(*unit),
-        Wanted::Inline(at) => Part::Item(target.inline[*at].0, &target.inline[*at].1),
-    };
+    let had = |at: usize| had_part(before, at);
+    let given = |at: usize| given_part(target, at);
     let starts = |at: &usize| had(*at).starts_a_line();
     let start = (0..whole.had.start).rev().find(starts).unwrap_or(0);
     let end = (whole.had.end..have).find(starts).unwrap_or(have);
     let given_end = whole.given.end + end - whole.had.end;
-    let had = lines_in(start..end, had);
-    let given = lines_in(start..given_end, given);
-    let had_at = |line: usize| had.get(line).map_or(end, |line| line.0);
-    let given_at = |line: usize| given.get(line).map_or(given_end, |line| line.0);
-    let equal = |&(line, wanted): &(usize, usize)| {
-        let (at, to) = (had_at(line), given_at(wanted));
-        let length = had_at(line + 1) - at;
-        length == given_at(wanted + 1) - to
-            && (0..length).all(|slot| alike(before, target, at + slot, to + slot))
-    };
-    let stay = |lines: Range<usize>, wanted: Range<usize>, by: Standing| {
-        if matches!(by, Standing::More) && lines.len() == wanted.len() {
-            return Vec::new();
+    // What stands before `start` is alike on both sides, block for block.
+    let blocks = before.lines.partition_point(|line| line.slot <= start);
+    let had = lines_in(start..end, blocks, had);
+    let given = lines_in(start..given_end, blocks, given);
+    let cost = |line: &Weighed, wanted: &Weighed| {
+        let near = |end: usize| u32::from(line.ends[end] != wanted.ends[end]);
+        if line.holds != wanted.holds {
+            return CHANGED + near(0) + near(1);
         }
-        let mut places: HashMap<u64, [Vec<usize>; 2]> = HashMap::new();
-        for (side, lines, all) in [(0, lines.clone(), &had), (1, wanted.clone(), &given)] {
-            for line in lines {
-                if let Some(hash) = all[line].1 {
-                    places.entry(hash).or_default()[side].push(line);
-                }
-            }
-        }
-        let mut from_ends: Vec<(usize, usize)> = places
-            .into_values()
-            .filter(|[had, given]| match by {
-                Standing::Once => (had.len(), given.len()) == (1, 1),
-                Standing::AsOften => had.len() == given.len(),
-                Standing::More => true,
-            })
-            .flat_map(|[had, given]| {
-                let both = had.len().min(given.len());
-                let past = [had.len() - both, given.len() - both];
-                (0..both).map(move |at| match at < both.div_ceil(2) {
-                    true => (had[at], given[at]),
-                    false => (had[past[0] + at], given[past[1] + at]),
-                })
-            })
-            .collect();
-        from_ends.sort_unstable();
-        let mut stays = in_order(&from_ends);
-        if matches!(by, Standing::More) {
-            let held = |&(line, wanted): &(usize, usize)| {
-                had[line].1.is_some() && had[line].1 == given[wanted].1
-            };
-            let from_start = lines.clone().zip(wanted.clone()).filter(held).collect();
-            let from_end = lines.clone().rev().zip(wanted.clone().rev());
-            let mut from_end: Vec<_> = from_end.filter(held).collect();
-            from_end.reverse();
-            let changed = |stays: &Vec<(usize, usize)>| {
-                let (mut line, mut to, mut changed) = (lines.start, wanted.start, 0);
-                for &(stay, stay_wanted) in stays.iter().chain([&(lines.end, wanted.end)]) {
-                    changed += (stay - line).max(stay_wanted - to);
-                    (line, to) = (stay + 1, stay_wanted + 1);
-                }
-                changed
-            };
-            for other in [from_start, from_end] {
-                if changed(&other) < changed(&stays) {
-                    stays = other;
-                }
-            }
-        }
-        stays.retain(equal);
-        stays
-    };
-    let past = (had.len(), given.len());
-    let mut stays = vec![past];
-    for by in [Standing::Once, Standing::AsOften, Standing::More] {
-        let (mut line, mut wanted) = (0, 0);
-        let between = |next: (usize, usize)| {
-            let mut found = stay(line..next.0, wanted..next.1, by);
-            found.push(next);
-            (line, wanted) = (next.0 + 1, next.1 + 1);
-            found
+        let kind = (line.block.checked_sub(1), wanted.block.checked_sub(1));
+        let kind = match kind {
+            (Some(line), Some(wanted)) => kinds_apart(before, target, line, wanted),
+            _ => 0,
         };
-        stays = stays.into_iter().flat_map(between).collect();
-    }
+        let starts_alike = same(before, target, line.at, wanted.at);
+        kind + u32::from(!starts_alike) * (CHANGED - 1)
+    };
+    let pairs = paired(&had, &given, cost);
+    let had_at = |line: usize| had.get(line).map_or(end, |line| line.at);
+    let given_at = |line: usize| given.get(line).map_or(given_end, |line| line.at);
     let mut changes: Vec<Change> = Vec::new();
     let mut add = |lines: Range<usize>, wanted: Range<usize>| {
         let change = Change {
@@ -446,16 +496,17 @@ fn changed(before: &Trace, target: &Target, have: usize) -> Vec<Change> {
         }
     };
     let (mut line, mut wanted) = (0, 0);
-    for (stay, stay_wanted) in stays {
-        if stay - line == stay_wanted - wanted {
-            for (line, wanted) in (line..stay).zip(wanted..) {
-                add(line..line + 1, wanted..wanted + 1);
-            }
-        } else {
-            add(line..stay, wanted..stay_wanted);
+    for (at, to) in pairs {
+        add(line..at, wanted..to);
+        if at < had.len() {
+            add(at..at + 1, to..to + 1);
         }
-        (line, wanted) = (stay + 1, stay_wanted + 1);
+        (line, wanted) = (at + 1, to + 1);
     }
+    let changes = changes
+        .into_iter()
+        .map(|change| trimmed(before, target, change, same))
+        .collect();
     let changes = within_work(before, target, changes, have);
     match changes.len() > MOST_CHANGES {
         true => {
@@ -464,6 +515,14 @@ fn changed(before: &Trace, target: &Target, have: usize) -> Vec<Change> {
         }
         false => changes,
     }
+}
+
+/// Whether a letter that stays gets other marks. Nobody sees marks in a code
+/// block, nor beside inline code.
+fn restyled(before: &Trace, target: &Target, had: u32, given: usize) -> bool {
+    let (had, shown) = (&before.marks[had as usize], &target.marks[given]);
+    let coded = had.contains_key("code") && shown.contains_key("code");
+    had != shown && !target.hidden[given] && !coded
 }
 
 /// `changes`, with those of a block that takes too much work made one. Letters
@@ -477,12 +536,12 @@ fn within_work(before: &Trace, target: &Target, changes: Vec<Change>, have: usiz
         else {
             continue;
         };
-        if before.marks[*had as usize] == target.marks[*given] {
+        if !restyled(before, target, *had, *given) {
             continue;
         }
         let marks = Some((had, given));
         match cuts.last_mut() {
-            Some((run, _)) if marks == last && run.had.end == at => {
+            Some((run, _)) if marks == last && run.had.end == at && run.given.end == wanted => {
                 (run.had.end, run.given.end) = (at + 1, wanted + 1);
             }
             _ => {
@@ -591,11 +650,10 @@ pub(super) fn plan<T: ReadTxn>(
         else {
             continue;
         };
-        let (had, shown) = (&before.marks[*had as usize], &target.marks[*given]);
-        let coded = had.contains_key("code") && shown.contains_key("code");
-        if had == shown || target.hidden[*given] || coded {
+        if !self::restyled(&before, &target, *had, *given) {
             continue;
         }
+        let (had, shown) = (&before.marks[*had as usize], &target.marks[*given]);
         restyled.insert(before.lines.partition_point(|line| line.slot <= at));
         let mut diff: Attrs = shown
             .iter()

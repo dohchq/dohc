@@ -640,7 +640,7 @@ fn saves_of_other_lines_come_out_whole_beside_each_other() {
         ("around images", "Aa\n\n![one](one.png)\n\n![two](two.png)\n\n![six](six.png)\n\nZz\n", ["Aa one\n\nNew\n\n![one](one.png)\n\n![two](two.png)\n\n![six](six.png)\n\nZz one\n", "Aa\n\n![one](one.png)\n\n![two](two.png) seen\n\n![six](six.png)\n\nZz\n"], "Aa one\n\nNew\n\n![one](one.png)\n\n![two](two.png) seen\n\n![six](six.png)\n\nZz one\n"),
         ("lines apart by hard breaks", "one  \ntwo  \nthree  \nfour  \nfive\n", ["one!  \ntwo  \nthree  \nfour  \nfive!\n", "one  \ntwo  \nTHREE  \nfour  \nfive\n"], "one!  \ntwo  \nTHREE  \nfour  \nfive!\n"),
         ("around a math block", "Aa\n\n$$\nx\n$$\n\nZz\n", ["Aa one\n\nNew\n\n$$\nx\n$$\n\nZz one\n", "Aa\n\n$$\ny\n$$\n\nZz\n"], "Aa one\n\nNew\n\n$$\ny\n$$\n\nZz one\n"),
-        ("around a run of repeated lines that grew", "Aa\n\nxx\n\nxx\n\nxx\n\nxx\n\nZz\n", ["Aa one\n\nxx\n\nxx\n\nxx\n\nxx\n\nxx\n\nZz one\n", "Aa\n\nxx first\n\nxx\n\nxx\n\nxx last\n\nZz\n"], "Aa one\n\nxx first\n\nxx\n\nxx\n\nxx\n\nxx last\n\nZz one\n"),
+        ("around a run of repeated lines that grew", "Aa\n\nxx\n\nxx\n\nxx\n\nxx\n\nZz\n", ["Aa one\n\nxx\n\nxx\n\nxx\n\nxx\n\nxx\n\nZz one\n", "Aa\n\nxx first\n\nxx\n\nxx third\n\nxx\n\nZz\n"], "Aa one\n\nxx first\n\nxx\n\nxx third\n\nxx\n\nxx\n\nZz one\n"),
     ];
     let mut wrong = Vec::new();
     let written = |file: &str| markdown_of(&seeded(2, file));
@@ -717,6 +717,29 @@ fn a_save_keeps_what_a_peer_types_in_the_empty_line_below_the_last() {
     assert_eq!(merged(&ours, &theirs), [whole, whole]);
 }
 
+/// A note's own last block can be empty too. The empty line below it is not it.
+#[test]
+fn words_typed_below_an_empty_last_block_stay_below_it() {
+    let mut wrong = Vec::new();
+    for end in EMPTY_ENDS {
+        let file = |first: &str| format!("{first}\n\n{end}\n");
+        let live = seeded(2, &file("One"));
+        add_empty_line(&live);
+        let (ours, theirs) = peers(&live);
+        fold(&ours, &file("Two"));
+        edited(&theirs, |txn, sequence, _| {
+            let end = sequence.len(txn);
+            sequence.insert(txn, end, "Typed");
+        });
+        let whole = markdown_of(&seeded(2, &(file("Two") + "\nTyped\n")));
+        let merged = merged(&ours, &theirs);
+        if merged != [whole.clone(), whole.clone()] {
+            wrong.push(format!("{end:?}: {merged:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// Saves two computers make of one live page, which keeps an empty line below
 /// its last one. Merged in either order, both are whole.
 #[test]
@@ -762,6 +785,33 @@ fn saves_beside_a_live_empty_line_and_equal_lines_come_out_whole() {
                 lines(&["xx", "xx", "BB", "xx", "xx"]),
             ],
             lines(&["AA", "xx", "BB", "xx", "xx", "New"]),
+        ),
+        (
+            "headings that say the same as a line of a paragraph",
+            "A\nxx\n\n# xx\n\n## xx\n\n### xx\n\nZ\n".to_owned(),
+            [
+                "N\n\nB\nY\n\n# xx\n\n## xx\n\n### xx\n\nM\n\nL\n\nC\n".to_owned(),
+                "A\nxx\n\n# xx\n\n## BB\n\n### xx\n\nZ\n".to_owned(),
+            ],
+            "N\n\nB\nY\n\n# xx\n\n## BB\n\n### xx\n\nM\n\nL\n\nC\n".to_owned(),
+        ),
+        (
+            "a line of code moved to the top",
+            "```\nfirst\nkeep\nmoved\n```\n".to_owned(),
+            [
+                "```\nmoved\nadded\nkeep\n```\n".to_owned(),
+                "```\nfirst\nkeep!\nmoved\n```\n".to_owned(),
+            ],
+            "```\nmoved\nadded\nkeep!\n```\n".to_owned(),
+        ),
+        (
+            "a repeated line between others that change",
+            lines(&["xx", "xx", "aa"]),
+            [
+                lines(&["cc", "xx", "dd", "ee"]),
+                lines(&["xx", "xx!", "aa"]),
+            ],
+            lines(&["cc", "xx!", "dd", "ee"]),
         ),
         (
             "a line above one paragraph that repeats its first",
@@ -1179,4 +1229,336 @@ fn a_block_with_too_many_changes_of_formatting_is_written_as_one_range() {
         let letters = update.windows(4).any(|bytes| bytes == b"word");
         assert_eq!(letters, !apart, "{words} words");
     }
+}
+
+/// A line of a random note: how its block is written, and what it says.
+type Said = (&'static str, String);
+
+/// What a save makes of one line: blocks put above and below it, and what
+/// stands in its place.
+#[derive(Clone, Default)]
+struct LineEdit {
+    above: Vec<Said>,
+    lines: Vec<Said>,
+    below: Vec<Said>,
+}
+
+const ALONE: [&str; 7] = ["", "# ", "## ", "### ", "- ", "> ", "$"];
+const TOGETHER: [&str; 4] = ["```", "\n", "  \n", "|"];
+const EMPTY_ENDS: [&str; 8] = [
+    "- a\n- ",
+    "- [ ] ",
+    "> a\n>\n> &nbsp;",
+    "> [!note] t\n>",
+    "| h | c |\n| --- | --- |\n| t |  |",
+    "```\n```",
+    "- [x] a\n- [ ] ",
+    "1. ",
+];
+
+fn written(blocks: &[Vec<Said>], end: &str) -> String {
+    let block = |lines: &Vec<Said>| {
+        let kind = lines[0].0;
+        let said: Vec<&str> = lines.iter().map(|line| line.1.as_str()).collect();
+        match kind {
+            "$" => format!("$$\n{}\n$$", said[0]),
+            "```" => format!("```\n{}\n```", said.join("\n")),
+            "|" => said
+                .join(" | b |\n| ")
+                .replacen(" | b |", " | b |\n| --- | --- |", 1),
+            "\n" | "  \n" => said.join(kind),
+            _ => format!("{kind}{}", said[0]),
+        }
+    };
+    let block = |lines: &Vec<Said>| match lines[0].0 {
+        "|" if lines.len() == 1 => format!("| {} | b |\n| --- | --- |", lines[0].1),
+        "|" => format!("| {} | b |", block(lines)),
+        _ => block(lines),
+    };
+    let mut blocks: Vec<String> = blocks.iter().map(block).collect();
+    blocks.extend((!end.is_empty()).then(|| end.to_owned()));
+    blocks.join("\n\n") + "\n"
+}
+
+/// The lines a note shows, in any order, each with the kind of its block.
+fn shown_lines(markdown: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut within = "";
+    for line in markdown.lines() {
+        let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        if line.starts_with("```") || line == "$$" {
+            let fence = if line == "$$" { "$" } else { "`" };
+            within = if within.is_empty() { fence } else { "" };
+        } else if !line.trim_matches(['|', '-', ' ', '>', '\\']).is_empty() {
+            lines.push(format!("{within}{line}"));
+        }
+    }
+    lines.sort_unstable();
+    lines
+}
+
+/// Whether a save can only be read as leaving each line in `lines` where
+/// `from` says it went, as the reading that changes the fewest lines.
+fn says_where(had: &[Said], given: &[(Said, Option<usize>)], lines: &[usize]) -> bool {
+    let (rows, columns) = (had.len() + 1, given.len() + 1);
+    let costs = |same: &dyn Fn(usize, usize) -> bool| {
+        let mut costs = vec![vec![0_usize; columns]; rows];
+        for (at, to) in (0..rows).flat_map(|at| (0..columns).map(move |to| (at, to))) {
+            costs[at][to] = match (at, to) {
+                (0, _) | (_, 0) => at + to,
+                _ => (costs[at - 1][to - 1] + usize::from(!same(at - 1, to - 1)))
+                    .min(costs[at - 1][to] + 1)
+                    .min(costs[at][to - 1] + 1),
+            };
+        }
+        costs
+    };
+    let same = |at: usize, to: usize| had[at] == given[to].0;
+    let ahead = costs(&same);
+    let behind = costs(&|at, to| same(had.len() - 1 - at, given.len() - 1 - to));
+    let least = ahead[had.len()][given.len()];
+    let behind = |at: usize, to: usize| behind[had.len() - at][given.len() - to];
+    lines.iter().all(|&at| {
+        let Some(from) = given.iter().position(|line| line.1 == Some(at)) else {
+            return false;
+        };
+        (0..=given.len()).all(|to| {
+            let deleted = ahead[at][to] + 1 + behind(at + 1, to) == least;
+            let step = usize::from(to == given.len() || !same(at, to));
+            let paired = to < given.len() && ahead[at][to] + step + behind(at + 1, to + 1) == least;
+            !deleted && paired == (to == from && step == 0)
+        })
+    })
+}
+
+/// How random saves of lines apart came out.
+#[derive(Debug, Default)]
+struct Tally {
+    checked: usize,
+    clear: usize,
+    refused: Vec<String>,
+    differ: Vec<String>,
+    broken: Vec<String>,
+    broken_unclear: Vec<String>,
+}
+
+fn random_mixed_saves(seed: u64, rounds: usize) -> Tally {
+    let mut state = seed;
+    let mut random = |below: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % below as u64) as usize
+    };
+    let marked = ["ab", "**ab** c", "a *b*", "`ab`", "**a**X", "é😀"];
+    let mut tally = Tally::default();
+    for round in 0..rounds {
+        let mut names = 0;
+        let mut fresh = |random: &mut dyn FnMut(usize) -> usize, kind: &str| {
+            names += 1;
+            let word = match kind {
+                "$" | "```" => "ab",
+                _ => marked[random(marked.len())],
+            };
+            format!("{word} n{names}")
+        };
+        let mut base: Vec<Vec<Said>> = Vec::new();
+        for _ in 0..3 + random(5) {
+            let (kind, count) = match random(3) {
+                0 => (TOGETHER[random(4)], 1 + random(5)),
+                _ => (ALONE[random(7)], 1),
+            };
+            let mut say = || match random(3) < round % 3 {
+                true => ["xx", "yy"][random(2)].to_owned(),
+                false => fresh(&mut random, kind),
+            };
+            base.push((0..count).map(|_| (kind, say())).collect());
+        }
+        let end = match random(2) {
+            0 => EMPTY_ENDS[random(EMPTY_ENDS.len())],
+            _ => "",
+        };
+        let flat: Vec<Said> = base.concat();
+        let mut edits: [Vec<Option<LineEdit>>; 2] =
+            [vec![None; flat.len()], vec![None; flat.len()]];
+        for who in [1, 0] {
+            for _ in 0..1 + random([6, 2][who]) {
+                let (at, to) = (random(flat.len()), random(flat.len()));
+                let taken = |at: usize| {
+                    let near = at.saturating_sub(1)..(at + 2).min(flat.len());
+                    edits[1 - who][near].iter().any(Option::is_some)
+                };
+                if taken(at) {
+                    continue;
+                }
+                let (kind, said) = &flat[at];
+                let alone = ALONE.contains(kind);
+                let first = edits[who][at].is_none();
+                let mut edit = edits[who][at].clone().unwrap_or_else(|| LineEdit {
+                    lines: vec![flat[at].clone()],
+                    ..LineEdit::default()
+                });
+                let block = {
+                    let mut lines = 0;
+                    base.iter().find_map(|block| {
+                        lines += block.len();
+                        (at < lines).then(|| (lines - block.len(), lines - 1))
+                    })
+                };
+                let (start, last) = block.expect("its block");
+                match random(7) {
+                    0 if first => edit.lines.clear(),
+                    1 if first => edit.lines = vec![(*kind, fresh(&mut random, kind))],
+                    2 if first => edit.lines = vec![(*kind, format!("{said}!"))],
+                    3 if alone || (at == start && random(2) == 0) => {
+                        let kind = ALONE[random(7)];
+                        edit.above.push((kind, fresh(&mut random, kind)));
+                    }
+                    3 => edit.lines.insert(0, (*kind, fresh(&mut random, kind))),
+                    4 if alone || (at == last && random(2) == 0) => {
+                        let kind = ALONE[random(7)];
+                        edit.below.push((kind, fresh(&mut random, kind)));
+                    }
+                    4 => edit.lines.push((*kind, fresh(&mut random, kind))),
+                    5 if first && alone => edit.lines = vec![(ALONE[random(6)], said.clone())],
+                    6 if first && at.abs_diff(to) > 1 && !taken(to) && edits[who][to].is_none() => {
+                        let place = flat[to].0;
+                        let mut there = LineEdit::default();
+                        match ALONE.contains(&place) {
+                            true => {
+                                let kind = if alone { *kind } else { "" };
+                                there.above.push((kind, said.clone()));
+                            }
+                            false => there.lines.push((place, said.clone())),
+                        }
+                        there.lines.push(flat[to].clone());
+                        edits[who][to] = Some(there);
+                        edit.lines.clear();
+                    }
+                    _ => continue,
+                }
+                edits[who][at] = Some(edit);
+            }
+        }
+        let apply = |edits: &[&Vec<Option<LineEdit>>]| {
+            let (mut blocks, mut from, mut at) = (Vec::new(), Vec::new(), 0);
+            for block in &base {
+                let (mut above, mut lines, mut below) = (Vec::new(), Vec::new(), Vec::new());
+                for line in block {
+                    match edits.iter().find_map(|edits| edits[at].clone()) {
+                        None => lines.push((line.clone(), Some(at))),
+                        Some(edit) => {
+                            above.extend(edit.above.into_iter().map(|said| (said, None)));
+                            lines.extend(edit.lines.into_iter().map(|said| {
+                                let kept = said == *line;
+                                (said, kept.then_some(at))
+                            }));
+                            below.extend(edit.below.into_iter().map(|said| (said, None)));
+                        }
+                    }
+                    at += 1;
+                }
+                from.extend(above.iter().chain(&lines).chain(&below).cloned());
+                let said = |lines: Vec<(Said, Option<usize>)>| -> Vec<Said> {
+                    lines.into_iter().map(|line| line.0).collect()
+                };
+                blocks.extend(said(above).into_iter().map(|line| vec![line]));
+                match ALONE.contains(&block[0].0) {
+                    true => blocks.extend(said(lines).into_iter().map(|line| vec![line])),
+                    false if lines.is_empty() => {}
+                    false => blocks.push(said(lines)),
+                }
+                blocks.extend(said(below).into_iter().map(|line| vec![line]));
+            }
+            (blocks, from)
+        };
+        let [(mine, my_lines), (other, other_lines)] = [apply(&[&edits[0]]), apply(&[&edits[1]])];
+        if mine == base || other == base || mine.is_empty() || other.is_empty() {
+            continue;
+        }
+        let [mine, other] = [written(&mine, end), written(&other, end)];
+        let mut both = shown_lines(&markdown_of(&seeded(
+            2,
+            &written(&apply(&[&edits[0], &edits[1]]).0, end),
+        )));
+        let types = random(3) == 0;
+        if types {
+            both.push("Typed".to_owned());
+            both.sort_unstable();
+        }
+        // Each line one save changes, and the lines beside it.
+        let changed = |who: usize| -> Vec<usize> {
+            let near = |at: usize| at.saturating_sub(1)..(at + 2).min(flat.len());
+            let changed = |at: &usize| edits[who][near(*at)].iter().any(Option::is_some);
+            (0..flat.len()).filter(changed).collect()
+        };
+        let clear = says_where(&flat, &my_lines, &changed(1))
+            && says_where(&flat, &other_lines, &changed(0));
+        let live = seeded(2, &written(&base, end));
+        add_empty_line(&live);
+        tally.checked += 1;
+        tally.clear += usize::from(clear);
+        for order in [[1, 2], [2, 1]] {
+            let [ours, theirs] = order.map(|client| copy(&live, CLIENTS[client]));
+            let told = |gave: &dyn std::fmt::Debug| {
+                format!(
+                    "{round} {order:?} typed {types}: {:?}\n  {mine:?}\n  {other:?}\n  gave {gave:?}",
+                    written(&base, end)
+                )
+            };
+            let mut read = true;
+            for (doc, file) in [(&ours, &mine), (&theirs, &other)] {
+                read &= doc
+                    .rewrite_content_to_markdown_for_fold(ContentKind::Richdoc, file)
+                    .is_ok();
+            }
+            if !read {
+                tally.refused.push(told(&"refused"));
+                break;
+            }
+            if types {
+                edited(&theirs, |txn, sequence, _| {
+                    let at = sequence.len(txn);
+                    sequence.insert(txn, at, "Typed");
+                });
+            }
+            let merged = merged(&ours, &theirs);
+            if merged[0] != merged[1] {
+                tally.differ.push(told(&merged));
+                break;
+            }
+            if shown_lines(&merged[0]) != both {
+                match clear {
+                    true => tally.broken.push(told(&merged[0])),
+                    false => tally.broken_unclear.push(told(&merged[0])),
+                }
+                break;
+            }
+        }
+    }
+    tally
+}
+
+/// Two saves of a live page whose changes stand at least two lines apart merge
+/// into both: each line somebody wrote, and no other. The lines are of every
+/// kind, and many say the same. Where one save can be read in two ways that
+/// change as few lines, and one of them touches a line beside the other save's,
+/// it doesn't say that they stand apart, and isn't held to it.
+#[test]
+fn random_saves_of_mixed_lines_apart_merge_into_both() {
+    let tally = random_mixed_saves(0x0bad_cafe_u64, 1_000);
+    let some = |all: &[String]| all.iter().take(4).cloned().collect::<Vec<_>>().join("\n");
+    println!(
+        "MIXED checked {} clear {} refused {} differ {} broken {} unclear {}",
+        tally.checked,
+        tally.clear,
+        tally.refused.len(),
+        tally.differ.len(),
+        tally.broken.len(),
+        tally.broken_unclear.len()
+    );
+    assert!(tally.refused.is_empty(), "{}", some(&tally.refused));
+    assert!(tally.differ.is_empty(), "{}", some(&tally.differ));
+    assert!(tally.broken.is_empty(), "{}", some(&tally.broken));
+    assert!(tally.clear > 400, "{tally:?}");
 }
