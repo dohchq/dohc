@@ -368,8 +368,9 @@ function initialize(input: OpenRequest): DatasetCursor {
   progress("opening the records");
   db = new DatabaseSync(sqliteFilePath(path), databaseOptions);
   // Disposable worker projection: the host journal holds authoritative durability, and snapshots checkpoint before copying.
+  // Synchronous goes off first, or the change to WAL waits for the disk.
   db.exec(
-    `PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; PRAGMA hard_heap_limit=${SQLITE_HARD_HEAP_LIMIT_BYTES}; PRAGMA busy_timeout=0; PRAGMA journal_mode=WAL; PRAGMA synchronous=OFF;`,
+    `PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; PRAGMA hard_heap_limit=${SQLITE_HARD_HEAP_LIMIT_BYTES}; PRAGMA busy_timeout=0; PRAGMA synchronous=OFF; PRAGMA journal_mode=WAL;`,
   );
   const compileOptions = db
     .prepare("PRAGMA compile_options")
