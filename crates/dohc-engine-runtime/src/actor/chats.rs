@@ -8,9 +8,9 @@ use dohc_engine_domain::{
     ChatProjectionFileAccess, ChatReaction, ChatStagePublication, ChatThread, ChatThreadLane,
     ChatThreadProjection, ChatThreadReadState, CreateFileThread, DispatchClaim, DispatchRecovery,
     FileChatThread, FollowTargetKind, LinkedChatStore, MarkAccountThreadRead, MarkThreadRead,
-    MentionCursor, PendingBookmarkRow, ResolveDecision, RunRecordLink, SaveBookmark, SendMessage,
-    SetFollow, SetReaction, StartChannelThread, StreamPage, StreamPosition, ThreadDispatchPause,
-    ThreadWithChannel, UnreadFileThread,
+    MentionCursor, OpenQuestions, PendingBookmarkRow, ResolveDecision, RunRecordLink, SaveBookmark,
+    SendMessage, SetFollow, SetReaction, StartChannelThread, StreamPage, StreamPosition,
+    ThreadDispatchPause, ThreadWithChannel, UnreadFileThread,
 };
 use dohc_engine_storage::NoFaults;
 use tokio_util::sync::CancellationToken;
@@ -411,6 +411,20 @@ impl ActorHandle {
         self.run_chats(move |chats| {
             chats
                 .list_thread_decisions(&workspace_id, &thread_id, after, limit)
+                .map_err(RuntimeError::from)
+        })
+        .await
+    }
+
+    /// The open questions the owner's own agents asked in this home.
+    pub async fn chat_open_questions(
+        &self,
+        workspace_id: String,
+        owner_user_id: Option<String>,
+    ) -> Result<OpenQuestions, RuntimeError> {
+        self.run_chats(move |chats| {
+            chats
+                .open_questions(&workspace_id, owner_user_id.as_deref())
                 .map_err(RuntimeError::from)
         })
         .await

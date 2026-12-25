@@ -390,6 +390,8 @@ async function owner() {
           headers: { host: publicHost, origin: audience, cookie: ownerCookie },
           perMessageDeflate: false,
         });
+        // The transport stops listening before it closes, and Node throws an error nobody hears.
+        this.on("error", () => undefined);
         sockets.push(this);
       }
     },

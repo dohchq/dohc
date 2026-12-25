@@ -519,6 +519,7 @@ export function serverChats(
       return placement?.kind === "placed" ? placement.path : null;
     },
     dispatch: (threadId) => readThreadDispatchState(adapter, workspaceId, threadId),
+    ownerOnlyThreads: async (objectId) => new Set(storage.ownerOnlyThreads(workspaceId, objectId)),
     writable: false,
     provisioned: () => undefined,
     errorDetail: "operation-only",

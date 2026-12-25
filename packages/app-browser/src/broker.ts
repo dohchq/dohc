@@ -233,7 +233,8 @@ function attachBroker(
       sign = sort?.direction === "desc" ? -1 : 1;
     const keyOf = (row: ListRow): ListKey => ({
       id: row.id,
-      value: sort ? row.values[String(sort.fieldId)] : row.id,
+      // An app that names fields sorts by `field`, and its rows are keyed the same way.
+      value: sort ? row.values[String(sort.fieldId ?? sort.field)] : row.id,
     });
     const compare = (a: ListKey, b: ListKey): number => {
       // Empty values come first in both directions.

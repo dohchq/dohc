@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
+import { waitingApps } from "../testing/waitingApps";
 import {
   APP_PUBLICATION_MAX_REQUEST_BYTES,
   parseAppPublicationCandidate,
@@ -135,7 +136,9 @@ function harness() {
   );
   let handler!: (event: { sender: { id: number } }, payload: unknown) => unknown;
   const sharesChanged = vi.fn<(workspaceId: string) => void>();
+  const { waiting, waits } = waitingApps();
   const shared = {
+    waits,
     sharesChanged,
     remoteForWorkspace: remote,
     currentCredentialGeneration: () => credentialGeneration,
@@ -198,6 +201,7 @@ function harness() {
     upload,
     relay,
     sharesChanged,
+    waiting,
     invoke,
     cli,
     prepare,
@@ -463,9 +467,17 @@ it("lets an agent update what a canvas recipient has, and leaves the first inclu
     `This app asks to use Responses, and no one has shared that yet. ${refusal}`,
   );
   expect(h.upload).not.toHaveBeenCalled();
+  const at = {
+    account: "https://account.example#https://relay.example#owner",
+    grantId: "g",
+    live: null,
+    reference: canvas.reference,
+  };
+  expect([...h.waiting]).toEqual([["app for g", { says: "It asks to use Responses.", at }]]);
 
   const first = await include(h.invoke, null);
   if (first.kind !== "published") throw Error("Expected a publication");
+  expect(h.waiting.size).toBe(0);
   const relay = h.relay.getMockImplementation()!;
   const sent = h.relay.mock.calls.findLast(([, path]) => path.endsWith("/app-publications"))!;
   const { candidate } = JSON.parse(String(sent[2]!.body));
@@ -477,9 +489,39 @@ it("lets an agent update what a canvas recipient has, and leaves the first inclu
   h.source.set("app/index.js", Buffer.from("document.body.textContent='later';"));
   await expect(include(agent, first.publicationId)).resolves.toMatchObject({ kind: "published" });
   using([id(5), id(6)]);
-  await expect(include(agent, first.publicationId)).rejects.toThrow(
-    `which the version people have now can't. ${refusal}`,
-  );
+  const ask = async () => {
+    await expect(include(agent, first.publicationId)).rejects.toThrow(
+      `which the version people have now can't. ${refusal}`,
+    );
+    expect(h.waiting.get("app for g")?.at).toEqual({ ...at, live: first.publicationId });
+  };
+  /** Opens Manage apps for a person who has these apps. */
+  const manage = async (canvasGrantId: string, publicationIds: string[]) => {
+    h.relay.mockResolvedValueOnce({
+      generation: 7,
+      apps: publicationIds.map((publicationId) => ({
+        reference: canvas.reference,
+        publicationId,
+        authorityRevision: 1,
+      })),
+    });
+    await h.invoke({ action: "list", workspaceId: "w", canvasGrantId });
+    return h.waiting.size;
+  };
+  await ask();
+  expect(await manage("g", [first.publicationId])).toBe(1);
+  expect(await manage("other", [])).toBe(1);
+  expect(await manage("g", ["f".repeat(64)])).toBe(0);
+  await ask();
+  expect(await manage("g", [])).toBe(0);
+  await ask();
+  await h.invoke({
+    action: "withdraw",
+    workspaceId: "w",
+    publicationId: first.publicationId,
+    expectedAuthorityRevision: 1,
+  });
+  expect(h.waiting.size).toBe(0);
 });
 
 describe("owner app publication", () => {

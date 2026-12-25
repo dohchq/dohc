@@ -67,7 +67,7 @@ export function createWorkspaceVersionActions(deps: WorkspaceVersionActionDepend
         // copy's merge after some of its files.
         if (
           (error instanceof VersionFilesError && error.outcome.kind === "unwritten") ||
-          (error instanceof MergeStoppedError && error.done.length > 0)
+          error instanceof MergeStoppedError
         )
           deps.notifyRenderer({ workspaceId });
         throw error;

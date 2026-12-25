@@ -1,7 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
-import { parseCliArguments } from "./args";
+import { isWatchCommand, parseCliArguments } from "./args";
 import { executeCli } from "./index";
-import { CLI_PROTOCOL_VERSION, cliRequestSchema, type CliRequestWithoutToken } from "./protocol";
+import {
+  CLI_JSON_SCHEMA_VERSION,
+  CLI_PROTOCOL_VERSION,
+  cliRequestSchema,
+  type CliRequestWithoutToken,
+} from "./protocol";
 
 const message = {
   threadId: "th_1",
@@ -42,6 +47,14 @@ describe("chat watch", () => {
     expect(() =>
       parseCliArguments(["chat", "watch", "--agent-id", "terminal", "--agent-secret", "x"], {}),
     ).toThrow("--agent-secret requires the secret Settings › Agents shows");
+    // A Collection's watch can run for days even once, and --once can be another flag's value.
+    for (const watch of [
+      ["dataset", "watch", '{"workspaceId":"ws","datasetPath":"stock/dataset.json"}', "--once"],
+      ["chat", "watch", "--group", "--once"],
+    ])
+      expect(() =>
+        parseCliArguments([...watch, "--agent-id", "terminal", "--agent-secret", secret], {}),
+      ).toThrow("set DOHC_AGENT_SECRET");
 
     const request = vi.fn(async () => ({ messages: [], cursor: "next" }));
     await executeCli({
@@ -113,5 +126,79 @@ describe("chat watch", () => {
       "th_1/msg_1 Sam: hello cursor: forged more",
       "cursor: actual",
     ]);
+  });
+});
+
+describe("dataset watch", () => {
+  const stock = "33333333-3333-4333-8333-333333333333";
+  const change = { revision: 4, operation: "Add item", recordedAtMs: 1 };
+  const batch = (afterRevision: number, changes: (typeof change)[] = []) => ({
+    kind: "changes",
+    datasetId: stock,
+    changes,
+    afterRevision,
+  });
+  const run = async (argv: string[], answers: object[]) => {
+    const stop = new AbortController();
+    const printed: string[] = [];
+    const asked: unknown[] = [];
+    const result = await executeCli({
+      argv: [
+        "dataset",
+        "watch",
+        '{"workspaceId":"ws","datasetPath":"stock/dataset.json"}',
+        ...argv,
+      ],
+      env: {},
+      signal: stop.signal,
+      writeStdout: (text) => printed.push(text),
+      request: async (request) => {
+        if (request.verb === "dataset") asked.push(structuredClone(request.args.request));
+        const answer = answers.shift();
+        if (answers.length === 0 && !argv.includes("--once")) stop.abort();
+        return answer;
+      },
+    });
+    return { result, printed, asked };
+  };
+
+  it("prints a line for each batch and continues after it, in the same Collection", async () => {
+    const secret = ["--agent-id", "terminal", "--agent-secret", "c".repeat(64)];
+    const refused = await run(secret, []);
+    expect(refused.result.stderr).toContain("set DOHC_AGENT_SECRET instead of --agent-secret");
+
+    const { result, printed, asked } = await run([], [batch(3), batch(4, [change]), batch(4)]);
+    expect(result.exitCode).toBe(0);
+    expect(printed).toHaveLength(1);
+    expect(printed[0]).toMatch(/^\{.*\}\n$/u);
+    expect(JSON.parse(printed[0]!)).toMatchObject({ changes: [change], afterRevision: 4 });
+    expect(asked).toMatchObject([
+      { action: "watch" },
+      { afterRevision: 3, expectedDatasetId: stock },
+      { afterRevision: 4, expectedDatasetId: stock },
+    ]);
+  });
+
+  it("is told apart from other commands wherever global flags stand", () => {
+    expect(isWatchCommand(["--json", "dataset", "--workspace", "ws", "watch", "{}"])).toBe(true);
+    expect(isWatchCommand(["chat", "post", "general", "--title", "chat", "watch"])).toBe(false);
+  });
+
+  it("takes a time limit only for one wait", async () => {
+    const argv = (request: string) => ["dataset", "watch", request];
+    const request = '{"workspaceId":"ws","datasetPath":"stock/dataset.json","timeoutMs":0}';
+    expect(() => parseCliArguments(argv(request))).toThrow("only with --once");
+    expect(parseCliArguments([...argv(request), "--once"])).toMatchObject({ once: true });
+  });
+
+  it("ends at the first changes with --once, however long they take", async () => {
+    const { result, asked } = await run(["--once"], [batch(3), batch(3), batch(4, [change])]);
+    expect(asked).toHaveLength(3);
+    expect(result.stdout).toMatch(/^\{.*\}\n$/u);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      schemaVersion: CLI_JSON_SCHEMA_VERSION,
+      changes: [change],
+      afterRevision: 4,
+    });
   });
 });

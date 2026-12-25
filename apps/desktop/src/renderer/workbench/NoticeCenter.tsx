@@ -3,7 +3,7 @@ import { middleClick } from "../ui/middleClick";
 import { modalReturnTarget } from "../modalFocus";
 import { onOverlayOpen } from "../overlayStack";
 import { createPortal, flushSync } from "react-dom";
-import { onComposerRoomChange } from "./toastClearance";
+import { fitToasts, onComposerRoomChange } from "./toastClearance";
 import { resumeKeyboardMark } from "../keyboardNavigation";
 import { automationReachCopy } from "../automationReachCopy";
 import {
@@ -816,7 +816,7 @@ const TOAST_STACK_CLASS: Record<NoticeHostPlacement, string> = {
     "fixed bottom-[max(3.5rem,calc(var(--dohc-composer-room,0px)+0.75rem))] right-3 z-60 flex flex-col items-end gap-2",
   // Clears the 61px bottom-right floating Add/zoom bar while staying clear of the top-right canvas menu.
   // In a narrow window the canvas tabs take a second row above that bar.
-  top: "fixed bottom-[max(5rem,calc(var(--dohc-composer-room,0px)+5rem))] [@media(max-width:660px)]:bottom-[max(8.75rem,calc(var(--dohc-composer-room,0px)+0.75rem))] right-5 z-60 flex flex-col items-end gap-2",
+  top: "fixed bottom-[max(5rem,calc(var(--dohc-composer-room,0px)+0.75rem))] [@media(max-width:660px)]:bottom-[max(8.75rem,calc(var(--dohc-composer-room,0px)+0.75rem))] right-5 z-60 flex flex-col items-end gap-2",
 };
 
 const HEADER_ACTION_CLASS = `shrink-0 rounded-md px-1.5 py-0.5 text-[12px] text-muted transition-colors hover:bg-hover hover:text-ink ${ROW_PRESS}`;
@@ -1343,6 +1343,7 @@ export function NoticeCenter(props: {
     if (!stack) return;
     const root = document.documentElement;
     const measure = () => {
+      fitToasts(stack.offsetHeight);
       const room =
         stack.offsetHeight > 0
           ? Math.ceil(window.innerHeight - stack.getBoundingClientRect().top)
@@ -1357,6 +1358,7 @@ export function NoticeCenter(props: {
     return () => {
       observer?.disconnect();
       stopRoom();
+      fitToasts(0);
       root.style.removeProperty("--dohc-toast-room");
     };
   }, [open]);

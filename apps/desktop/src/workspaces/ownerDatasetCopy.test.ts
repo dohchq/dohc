@@ -4,8 +4,11 @@ import { tmpdir } from "node:os";
 import { expect, it, vi } from "vitest";
 import { fixture, limits } from "../../../../services/sync-relay/src/datasetTestFixture";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
+import { completeDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import { parseDatasetDescription, type DatasetDefinition } from "@dohc/security-contract/dataset";
+import { compileDatasetOperations } from "@dohc/app-backend-runtime/dataset-compiler";
 import type { DatasetReplicaSource } from "@dohc/app-backend-runtime/replica";
+import { NothingSent } from "../ipc/changeAccount";
 import type { OwnerDatasetData } from "./remoteDataset";
 import { createOwnerDatasetCopy } from "./ownerDatasetCopy";
 import { DatasetCopyOfflineError, DatasetCopyRefusedError } from "./remoteDatasetReplica";
@@ -42,6 +45,7 @@ it("persists real owner reads across restart, catches up, refuses offline writes
     directory: join(directory, "host"),
     blobDirectory: join(directory, "host", "blobs"),
     limits,
+    compileOperations: compileDatasetOperations,
     onShutdownError(error) {
       throw error;
     },
@@ -101,11 +105,21 @@ it("persists real owner reads across restart, catches up, refuses offline writes
         readOnly: true,
         fieldIds: [id(4)],
       },
+      {
+        operationId: id(8),
+        name: "count",
+        label: "Count",
+        kind: "action",
+        tableId: id(2),
+        access: "owner",
+        readOnly: true,
+        fieldIds: [],
+      },
     ],
   };
   const schemaSql = "CREATE TABLE entries(id INTEGER PRIMARY KEY,name TEXT NOT NULL);",
     operationSource =
-      "globalThis.operations={add(ctx,input){ctx.db.execute('INSERT INTO entries(name) VALUES(?)',[input.name]);return null;},read(ctx){return ctx.db.query('SELECT * FROM entries ORDER BY id');}};";
+      "globalThis.operations={add(ctx,input){ctx.db.execute('INSERT INTO entries(name) VALUES(?)',[input.name]);return null;},read(ctx){return ctx.db.query('SELECT * FROM entries ORDER BY id');},count(ctx){return ctx.db.query('SELECT count(*) AS entries FROM entries')[0];}};";
   const revision = describeDatasetRevision({ definition, revision: 1, schemaSql, operationSource });
   const heardChanges: Array<{ revision?: number }> = [];
   const options = {
@@ -171,9 +185,9 @@ it("persists real owner reads across restart, catches up, refuses offline writes
   const remote = {
     invoke,
     invokeMany,
-    async approvedRevision() {
+    async approvedRules() {
       if (offline) throw new TypeError("fetch failed");
-      return (await host.approvedArtifacts(actor, scope)).revision;
+      return host.approvedArtifacts(actor, scope);
     },
     async describe() {
       if (denied) throw new Error("Workspace not found.");
@@ -240,6 +254,22 @@ it("persists real owner reads across restart, catches up, refuses offline writes
     const { archived: _archived, ...authorityDescription } = await remote.describe(id(1));
     expect(inspect.dataset).toEqual(authorityDescription);
     expect(inspect.dataset.tables[0]!.fields[0]).not.toHaveProperty("sqlColumn");
+    // The operations as a person approved them follow the records.
+    await expect.poll(() => readdir(options.directory)).toContain("operations.source");
+    // An older dohc's copy lacks them. dohc writes no action, so one still runs by name offline.
+    await copy.close();
+    await rm(join(options.directory, "operations.source"));
+    copy = await createOwnerDatasetCopy(options);
+    offline = true;
+    const rulesFor = (operation: string) =>
+      copy.data(remote, source, signal).approvedRules(id(1), { operation });
+    expect((await rulesFor("count")).revision).toEqual(revision);
+    await expect(rulesFor("read")).rejects.toThrow("could not reach relay");
+    offline = false;
+    found = changed();
+    await copy.data(remote, source, signal).inspect!(id(1));
+    await found;
+    await expect.poll(() => readdir(options.directory)).toContain("operations.source");
     await copy.close();
     copy = await createOwnerDatasetCopy(options);
     offline = true;
@@ -251,7 +281,11 @@ it("persists real owner reads across restart, catches up, refuses offline writes
     expect(parseDatasetDescription(offlineDescription.dataset)).toEqual(inspect.dataset);
     expect(offlineDescription.copy).toMatchObject({ offline: true, host: "relay" });
     // A call by name finds its operation in the copy too, so it reads offline.
-    expect(await copy.data(remote, source, signal).approvedRevision(id(1))).toEqual(revision);
+    expect(await copy.data(remote, source, signal).approvedRules(id(1))).toEqual({
+      revision,
+      schemaSql,
+      operationSource,
+    });
     const read = { ...pinned, operationId: id(6), input: {}, idempotencyKey: "read" };
     expect(await copy.data(remote, source, signal).invoke(read)).toMatchObject({
       result: [{ id: 1, name: "Mom" }],
@@ -259,8 +293,11 @@ it("persists real owner reads across restart, catches up, refuses offline writes
     });
     await expect(
       copy.data(remote, source, signal).invoke({ ...read, operationId: id(5) }),
-    ).rejects.toThrow(
-      "dohc did not save this change. This Collection is read-only until relay is reachable.",
+    ).rejects.toSatisfy(
+      (error) =>
+        error instanceof NothingSent &&
+        error.message ===
+          "dohc did not save this change. This Collection is read-only until relay is reachable.",
     );
     expect(sent).toHaveBeenCalledOnce();
     offline = false;
@@ -369,8 +406,9 @@ it("persists real owner reads across restart, catches up, refuses offline writes
       baseVersion: 1,
       label: "Saved the edit",
       undo: false,
+      order: 1,
     };
-    await copy.saveOfflineWrites(id(2), [unsent], signal);
+    await copy.saveOfflineWrites(id(2), { put: [unsent], remove: [] });
     denied = true;
     found = changed();
     await copy.data(remote, source, signal).invoke(read);
@@ -381,7 +419,7 @@ it("persists real owner reads across restart, catches up, refuses offline writes
         .data(remote, source, signal)
         .invoke({ ...pinned, operationId: id(5), input: { name: "No" }, idempotencyKey: "no" }),
     ).rejects.toThrow("read-only until dohc can update its copy on this device");
-    expect((await copy.readOfflineWrites(id(2), signal)).writes).toEqual([unsent]);
+    expect(await copy.readOfflineWrites(id(2), signal)).toMatchObject([unsent]);
     await copy.close();
     copy = await createOwnerDatasetCopy({ ...options, slowMs: 100 });
     found = changed();
@@ -396,10 +434,7 @@ it("persists real owner reads across restart, catches up, refuses offline writes
       await copy.data(remote, source, signal).invoke(read);
       await found;
       expect(await copy.data(remote, source, signal).invoke(read)).toMatchObject(kept);
-      expect(await copy.readOfflineWrites(id(2), signal)).toMatchObject({
-        writes: [unsent],
-        serverOnline: false,
-      });
+      expect(await copy.readOfflineWrites(id(2), signal)).toMatchObject([unsent]);
       // The network drops before that answer, so the page hears it is offline, not refused.
       denied = false;
       offline = true;
@@ -418,10 +453,7 @@ it("persists real owner reads across restart, catches up, refuses offline writes
     found = changed();
     await copy.data(remote, source, signal).invoke(read);
     await found;
-    expect(await copy.readOfflineWrites(id(2), signal)).toMatchObject({
-      writes: [unsent],
-      serverOnline: true,
-    });
+    expect(await copy.readOfflineWrites(id(2), signal)).toMatchObject([unsent]);
     expect(await copy.data(remote, source, signal).invoke(read)).toMatchObject({
       result: kept.result,
       copy: { offline: false },
@@ -429,7 +461,11 @@ it("persists real owner reads across restart, catches up, refuses offline writes
     // A call by name goes by the rules this copy has, and by the server's when it asks for those.
     await copy.close();
     copy = await createOwnerDatasetCopy(options);
-    expect(await copy.data(remote, source, signal).approvedRevision(id(1))).toEqual(revision);
+    expect(await copy.data(remote, source, signal).approvedRules(id(1))).toEqual({
+      revision,
+      schemaSql,
+      operationSource,
+    });
     const renamed = structuredClone(definition);
     renamed.tables[0]!.name = "People";
     const next = describeDatasetRevision({
@@ -452,27 +488,27 @@ it("persists real owner reads across restart, catches up, refuses offline writes
       checkpointSha256: change.checkpointSha256,
     });
     const rules = (options?: { current: boolean }) =>
-      copy.data(remote, source, signal).approvedRevision(id(1), options);
+      copy.data(remote, source, signal).approvedRules(id(1), options);
     const update = Promise.withResolvers<void>();
     held = update.promise;
-    expect(await rules()).toEqual(revision);
+    expect(await rules()).toMatchObject({ revision });
     // The update already running began before the rename, so the copy waits for the next one too.
     const asked = rules({ current: true });
     held = undefined;
     update.resolve();
-    expect(await asked).toEqual(next);
+    expect(await asked).toMatchObject({ revision: next });
     const latest = { ...read, revision: 2, revisionSha256: next.revisionSha256 };
     expect(await copy.data(remote, source, signal).invoke(latest)).toMatchObject({
       result: kept.result,
     });
-    expect(await rules()).toEqual(next);
+    expect(await rules()).toMatchObject({ revision: next });
     archived = true;
     await vi.waitFor(() => expect(rules()).rejects.toThrow("This Collection is archived."));
     archived = false;
-    await vi.waitFor(() => expect(rules()).resolves.toEqual(next));
+    await vi.waitFor(() => expect(rules()).resolves.toMatchObject({ revision: next }));
     // A server out of reach leaves the rules this copy has.
     offline = true;
-    expect(await rules()).toEqual(next);
+    expect(await rules()).toMatchObject({ revision: next });
     await expect(rules({ current: true })).rejects.toThrow("dohc could not reach relay");
   } finally {
     await copy.close();
@@ -593,6 +629,9 @@ it.each(["status", "closing"])(
       },
     };
     const remote = {
+      async approvedRules() {
+        return host.approvedArtifacts(actor, scope);
+      },
       async describe() {
         if (offline) throw new TypeError("fetch failed");
         return host.describe(actor, scope);
@@ -625,6 +664,7 @@ it.each(["status", "closing"])(
       expect(await copy.data(remote, source, signal).invoke(read)).toMatchObject({
         result: [{ id: 1 }],
       });
+      await expect.poll(() => readdir(options.directory)).toContain("operations.source");
       expect(await copy.data(remote, source, signal).deletionStatus!({ datasetId: id(1) })).toEqual(
         { deleted: false },
       );
@@ -637,10 +677,11 @@ it.each(["status", "closing"])(
           (error) => ({ error }),
         );
       await started;
-      await copy.saveOfflineWrites(
-        "items",
-        [
+      await copy.saveOfflineWrites("items", {
+        remove: [],
+        put: [
           {
+            order: 1,
             key: "66666666-6666-4666-8666-666666666666",
             kind: "edit",
             record: { id: 1, key: "1" },
@@ -651,8 +692,7 @@ it.each(["status", "closing"])(
             undo: false,
           },
         ],
-        signal,
-      );
+      });
       host.archiveDataset(actor, scope);
       const preview = host.deletePreview(actor, scope),
         deletion = {
@@ -686,6 +726,7 @@ it.each(["status", "closing"])(
           (name) =>
             name.startsWith("read-") ||
             name === "archived.json" ||
+            name === "operations.source" ||
             name === "offline-writes.json" ||
             /^[a-f0-9-]{36}\.sqlite$/.test(name),
         ),
@@ -712,6 +753,7 @@ it("runs read-only SQL, EXPLAIN, and records traces on the synced owner copy", a
     directory: join(directory, "host"),
     blobDirectory: join(directory, "host", "blobs"),
     limits,
+    compileOperations: compileDatasetOperations,
     onShutdownError(error) {
       throw error;
     },
@@ -916,6 +958,7 @@ it("serves warm app reads locally via readIfReady, survives short-lived IPC abor
     directory: join(directory, "server"),
     blobDirectory: join(directory, "server", "blobs"),
     limits,
+    compileOperations: compileDatasetOperations,
     onShutdownError(error) {
       throw error;
     },
@@ -975,11 +1018,27 @@ it("serves warm app reads locally via readIfReady, survives short-lived IPC abor
         readOnly: true,
         fieldIds: [id(3), id(4)],
       },
+      {
+        operationId: id(7),
+        name: "find",
+        label: "Find",
+        kind: "read",
+        tableId: id(2),
+        access: "owner",
+        readOnly: true,
+        fieldIds: [id(3), id(4)],
+      },
     ],
   };
-  const schemaSql = "CREATE TABLE entries(id INTEGER PRIMARY KEY, name TEXT NOT NULL);";
-  const operationSource =
-    "globalThis.operations={add(ctx,input){ctx.db.execute('INSERT INTO entries(name) VALUES(?)',[input.name]);return null;},list(ctx){return {caller:ctx.caller,rows:ctx.db.query('SELECT id, name FROM entries ORDER BY id')};}};";
+  const schemaSql =
+    'CREATE TABLE entries(id INTEGER PRIMARY KEY, name TEXT NOT NULL, "_record_version" INTEGER NOT NULL DEFAULT 1);';
+  // dohc writes `find`.
+  const operationSource = completeDatasetOperations({
+    definition,
+    schemaSql,
+    operationSource:
+      "globalThis.operations={add(ctx,input){ctx.db.execute('INSERT INTO entries(name) VALUES(?)',[input.name]);return null;},list(ctx,input){return {caller:ctx.caller,asked:input,rows:ctx.db.query('SELECT id, name FROM entries ORDER BY id')};}};",
+  });
   const revision = describeDatasetRevision({ definition, revision: 1, schemaSql, operationSource });
   const copyDir = join(directory, "copy");
   await mkdir(copyDir);
@@ -1018,6 +1077,9 @@ it("serves warm app reads locally via readIfReady, survives short-lived IPC abor
     },
   };
   const remote = {
+    async approvedRules() {
+      return host.approvedArtifacts(actor, scope);
+    },
     async describe(_datasetId: string, metadata?: { includeArchived?: boolean }) {
       return host.describe(actor, { ...scope, ...metadata });
     },
@@ -1098,6 +1160,25 @@ it("serves warm app reads locally via readIfReady, survives short-lived IPC abor
         revision: uiWrite.revision,
       });
 
+    // An app that names fields does so here as on its server, for the operations dohc wrote.
+    const names = { ...pinned, fieldNames: true as const };
+    const sort = { field: "Name", direction: "desc" };
+    expect(await copy.readIfReady({ ...names, operationId: id(7), input: { sort } })).toMatchObject(
+      {
+        result: { rows: [{ values: { Name: "Second" } }, { values: { Name: "First" } }] },
+      },
+    );
+    await expect(
+      copy.readIfReady({
+        ...names,
+        operationId: id(7),
+        input: { sort: { field: id(4), direction: "desc" } },
+      }),
+    ).rejects.toMatchObject({ refusal: { code: "unknown_field" } });
+    expect(await copy.readIfReady({ ...names, input: { sort } })).toMatchObject({
+      result: { asked: { sort } },
+    });
+
     // Missing dataset.json stops warm local reads until restored.
     expect(copy.isReady(pinned)).toBe(true);
     // previewSeed returns verified snapshot bytes + revision + sources strictly locally with zero relay captures.
@@ -1112,7 +1193,7 @@ it("serves warm app reads locally via readIfReady, survives short-lived IPC abor
     expect(seed!.snapshotBytes.byteLength).toBeGreaterThan(0);
     expect(seed!.revision.revisionSha256).toBe(revision.revisionSha256);
     expect(seed!.schemaSql).toContain("CREATE TABLE");
-    expect(seed!.operationSource).toContain("entries");
+    expect(seed!.operationSource).toBe(operationSource);
     // A mismatched revision fails closed with null without contacting the relay.
     expect(
       await copy.previewSeed({

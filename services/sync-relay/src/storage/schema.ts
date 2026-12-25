@@ -49,6 +49,7 @@ import { initializeChatAgentListSchema, initializeChatWakeSchema } from "./chatW
 import { initializeCanvasListFolderSchema } from "./canvasListFolders";
 import { initializeCanvasShareSchema } from "./canvasShares";
 import { initializeSharedCollectionSchema } from "./sharedCollections";
+import { initializeSharedComments } from "./sharedComments";
 import { initializeCurrentFileKeySchema, rebuildObjectPlaces } from "./currentFiles";
 import {
   initializePushDeviceSchema,
@@ -1437,6 +1438,10 @@ export function initializeSyncRelaySchema(db: SqliteDb): void {
       CREATE INDEX IF NOT EXISTS idx_sync_relay_log_thread_id
         ON sync_relay_log(workspace_id, json_extract(payload_json, '$.threadId'), relay_seq)
         WHERE op_kind = 'chat.thread.create' AND json_valid(payload_json);
+      CREATE INDEX IF NOT EXISTS idx_sync_relay_log_thread_files
+        ON sync_relay_log(workspace_id, COALESCE(json_extract(payload_json, '$.linkedObjectId'),
+          json_extract(payload_json, '$.linkedPath')))
+        WHERE op_kind = 'chat.thread.create' AND json_valid(payload_json);
       CREATE INDEX IF NOT EXISTS idx_sync_relay_log_channel_creates
         ON sync_relay_log(workspace_id, relay_seq)
         WHERE op_kind = 'chat.channel.create';
@@ -1787,6 +1792,7 @@ export function initializeSyncRelaySchema(db: SqliteDb): void {
   initializeCanvasListFolderSchema(db);
   initializeCanvasShareSchema(db);
   initializeSharedCollectionSchema(db);
+  initializeSharedComments(db);
   db.exec(`
       CREATE INDEX IF NOT EXISTS idx_sync_relay_link_handoff_codes_result_grant
         ON sync_relay_link_handoff_codes(result_grant_id)

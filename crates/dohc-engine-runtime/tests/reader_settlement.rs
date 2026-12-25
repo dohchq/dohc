@@ -247,6 +247,32 @@ async fn real_reader_settles_without_edits_and_revalidates_after_restart() {
     }
 }
 
+/// Adds `count` paragraphs to `doc` in one transaction. Appending them one at a
+/// time walks the whole note for each, which took most of a minute for 40,000.
+fn append_paragraphs(doc: &dohc_engine_collab::Ydoc, count: usize) {
+    use yrs::types::xml::{XmlElementPrelim, XmlFragment, XmlTextPrelim};
+    let note = yrs::Doc::new();
+    note.transact_mut()
+        .apply_update(yrs::Update::decode_v1(&doc.encode_full_state()).unwrap())
+        .unwrap();
+    let before = note.transact().state_vector();
+    let body = note.get_or_insert_xml_fragment("body");
+    {
+        let mut txn = note.transact_mut();
+        // Each goes in front of the last, where an insert has nothing to walk.
+        for paragraph in (0..count).rev() {
+            let element = body.insert(&mut txn, 0, XmlElementPrelim::empty("paragraph"));
+            element.insert(
+                &mut txn,
+                0,
+                XmlTextPrelim::new(format!("Paragraph {paragraph}")),
+            );
+        }
+    }
+    doc.apply(&note.transact().encode_state_as_update_v1(&before))
+        .unwrap();
+}
+
 /// A note past the reader's capacity would fill its 512 MB heap and crash
 /// it. The reader refuses the note before its heap fills, and the engine
 /// hears capacity once and does not ask again.
@@ -260,10 +286,9 @@ async fn real_reader_refuses_a_note_over_its_capacity_once_without_a_crash() {
         .unwrap()
         .doc;
     // Each paragraph weighs three structs and one block element, so 40,000
-    // weigh 360,000 against the reader's 280,000.
-    for paragraph in 0..40_000 {
-        doc.richdoc_append_paragraph(&format!("Paragraph {paragraph}"));
-    }
+    // weigh 360,000 against the reader's 280,000. That is also past the 316,000
+    // that fill its heap, so a refusal that came too late would crash it.
+    append_paragraphs(&doc, 40_000);
     store
         .write_with(&NoFaults, |tx| {
             dohc_engine_collab::record_update_in_tx(

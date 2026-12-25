@@ -1446,6 +1446,8 @@ const WorkspaceResultSchemas = {
     deferredWrites: Schema.mutable(Schema.Array(Schema.NonEmptyString)),
     heldFiles: Schema.mutable(Schema.Array(CaptureFileHoldSchema)),
     outsideChanges: Schema.mutable(Schema.Array(OutsideChangeSchema)),
+    // Files over the size History keeps, which still has an older version.
+    outgrownFiles: Schema.mutable(Schema.Array(Schema.NonEmptyString)),
     running: Schema.Boolean,
     degraded: Schema.Boolean,
     terminal: Schema.Boolean,

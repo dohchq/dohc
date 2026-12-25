@@ -333,6 +333,7 @@ export const RELAY_ROUTES = {
   bootstrap: { tier: "owner", pattern: "/sync/:workspaceId/bootstrap" },
   epoch: { tier: "owner", pattern: "/sync/:workspaceId/epoch" },
   presence: { tier: "owner", pattern: "/sync/:workspaceId/presence" },
+  "owner-only-threads": { tier: "owner", pattern: "/sync/:workspaceId/owner-only-threads" },
   keys: { tier: "owner", pattern: "/sync/:workspaceId/keys" },
   "workspace-secrets": { tier: "desktop-owner", pattern: "/sync/:workspaceId/secrets" },
   "workspace-secret": {

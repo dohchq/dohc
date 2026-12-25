@@ -14,6 +14,7 @@ import { createLocalStagedApps, DatasetSchemaChangedError } from "../workspaces/
 import { copiedRecords } from "../workspaces/privateCopyRecords";
 import { readLocalStateFrom } from "../workspaces/workspaceLocalState";
 import { createDevSources, type DevSources } from "./devSources";
+import type { AppCollection } from "./operationTypes";
 
 /** One operation to run after a build: `name`, or `alias.name` in an app with several Collections. */
 export interface DevCall {
@@ -26,6 +27,8 @@ export interface DevRecords {
   savedAtMs: number;
 }
 export type DevEvent =
+  /** `--new` wrote the app into this folder. */
+  | { event: "created"; folder: string }
   | { event: "ready"; url: string; operations: string[]; records: DevRecords[]; ms: number }
   /** `restarted` when the tables or a migration changed, so the Collections started over. */
   | { event: "rebuilt"; ms: number; restarted?: { records: DevRecords[] } }
@@ -53,6 +56,8 @@ export interface DevAppOptions {
   migrations: Readonly<Record<string, string>>;
   /** The installed package's runtime files. Without them, the repository's own. */
   runtime?: { child: string; persistentChild: string };
+  /** Hears the app's Collections after each build that works, for the app's editor. */
+  built?(collections: readonly AppCollection[]): Promise<void>;
   report(event: DevEvent): void;
   signal: AbortSignal;
 }
@@ -222,7 +227,14 @@ async function openStore(options: DevAppOptions, lifetime: AbortSignal) {
       },
     });
     closing.push(() => launcher.close());
-    return { apps: host.apps, staged, launcher, records, close };
+    return {
+      apps: host.apps,
+      approvedArtifacts: host.approvedArtifacts,
+      staged,
+      launcher,
+      records,
+      close,
+    };
   } catch (error) {
     await close();
     throw error;
@@ -302,9 +314,15 @@ function createDevApp(options: DevAppOptions) {
       // Whoever runs dohc-dev runs their own code on a store of its own. It holds no work summary to protect.
       fromWindow: true,
     });
+    const collections = summary.capabilities.filter((capability) => capability.kind === "dataset");
+    await options.built?.(
+      collections.map((capability) => {
+        const { revision, ...rules } = store.approvedArtifacts(capability.datasetId);
+        return { capability, definition: revision.definition, ...rules };
+      }),
+    );
     const operations: DevBuild["operations"] = new Map();
-    for (const capability of summary.capabilities) {
-      if (capability.kind !== "dataset") continue;
+    for (const capability of collections) {
       const dataset = capability.alias;
       for (const { name } of capability.operations)
         operations.set(dataset === undefined ? name : `${dataset}.${name}`, {

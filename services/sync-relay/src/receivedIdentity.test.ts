@@ -23,7 +23,12 @@ it("uses the accepted full HMAC, separates recipient/source/domain, and rotates 
   );
   expect(identity.source(["user", "owner"], "w")).not.toBe("w");
 });
-const selector: ShareSelector = { paths: ["docs"], versionId: null, access: "view" as const };
+const selector: ShareSelector = {
+  paths: ["docs"],
+  versionId: null,
+  access: "view" as const,
+  threadShown: () => true,
+};
 const chat: ChatShareThreadResolver = {
   channelKind: () => "channel",
   threadChannelWireId: () => "channel",

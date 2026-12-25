@@ -42,6 +42,8 @@ import type { CloudCredentials } from "./cloudCredentialStore";
 import { credentialScopedOperation } from "./credentialScopedOperation";
 import { RELAY_FETCH_TIMEOUT_MS } from "./sharedChannels";
 import { RelaySessionError } from "../mainChatIpcHandlers";
+import { LET_GO, NothingSent } from "../ipc/changeAccount";
+import { wasLetGo } from "./offlineCollectionWrites";
 import { retryAfterMs } from "./retryAfter";
 import type { DatasetTransferReceipt, DatasetTransferTarget } from "./localDatasetTransfer";
 import type {
@@ -68,6 +70,15 @@ export const DatasetCatalogPage = z
   })
   .strict();
 
+/** `onlyHere`: the window took the Collection for one on this computer alone, so a server's refuses the change unsent. */
+interface FromWindow {
+  onlyHere?: boolean;
+}
+export interface DatasetRules {
+  revision: DatasetRevision;
+  schemaSql: string;
+  operationSource: string;
+}
 export interface OwnerDatasetData {
   prepareMigrationCandidate?(
     input: Parameters<RuntimeDatasetHost["prepareMigration"]>[1],
@@ -84,7 +95,11 @@ export interface OwnerDatasetData {
   inspect?(
     datasetId: string,
     options?: { includeArchived?: boolean },
-  ): Promise<{ dataset: DatasetDescription; copy?: import("@dohc/cli/dataset").DatasetCopyStatus }>;
+  ): Promise<{
+    dataset: DatasetDescription;
+    copy?: import("@dohc/cli/dataset").DatasetCopyStatus;
+    place?: DatasetPlace;
+  }>;
   historyRevision?(input: {
     datasetId: string;
     revisionSha256: string;
@@ -147,20 +162,26 @@ export interface OwnerDatasetData {
     checkpointSha256: string;
   }>;
   /**
-   * The approved rules without their source. A synced Collection's copy answers with the ones it
-   * has, also offline. With `current`, its server does.
+   * The approved rules and the source they run. A synced Collection's copy answers with the ones it
+   * has, also offline. With `current`, its server does. A copy that lacks the source's text still answers
+   * when `operation` is an action, with the compiled source it runs.
    */
-  approvedRevision(datasetId: string, options?: { current?: boolean }): Promise<DatasetRevision>;
-  /** With `after`, the owner's server returns the journal from there, when it fits. */
+  approvedRules(
+    datasetId: string,
+    options?: { current?: boolean; operation?: string },
+  ): Promise<DatasetRules>;
+  /**
+   * With `after`, the owner's server returns the journal from there, when it fits.
+   */
   invoke(
-    input: LocalDatasetInvocation & { after?: DatasetCursor },
+    input: LocalDatasetInvocation & { after?: DatasetCursor } & FromWindow,
   ): Promise<DatasetInvocationResult & { catchUp?: DatasetCatchUp; place?: DatasetPlace }>;
   /** Runs one write on many records. Each row answers its own outcome, in order. */
   invokeMany?(
-    input: LocalDatasetBatch,
+    input: LocalDatasetBatch & FromWindow,
   ): Promise<{ rows: DatasetRowOutcome[]; place?: DatasetPlace }>;
   upload(
-    input: Extract<DatasetRequest, { action: "upload" }> & { signal?: AbortSignal },
+    input: Extract<DatasetRequest, { action: "upload" }> & { signal?: AbortSignal } & FromWindow,
   ): Promise<{ file: AppBackendFile; replayed: boolean }>;
   file(
     input: Extract<DatasetRequest, { action: "file" }> & { signal?: AbortSignal },
@@ -360,6 +381,8 @@ export function createRemoteDatasetData(input: {
     const signal = invocation.signal
       ? AbortSignal.any([input.signal, invocation.signal])
       : input.signal;
+    // Nothing waits between this and the request, so what a window let go of by now never leaves this computer.
+    if (wasLetGo(idempotencyKey)) throw new NothingSent(LET_GO);
     const { catchUp, ...result } = z.record(z.string(), z.unknown()).parse(
       await request(
         `${path(datasetId)}/invoke`,
@@ -612,7 +635,7 @@ export function createRemoteDatasetData(input: {
       return result;
     },
     approvedArtifacts,
-    approvedRevision: async (datasetId) => (await approvedArtifacts(datasetId)).revision,
+    approvedRules: approvedArtifacts,
     async activate({ revision, schemaSql, operationSource, approvalAgent }) {
       if (input.shareId !== undefined)
         throw new Error("Only the Owner or an Admin can create a Collection.");
@@ -1044,7 +1067,7 @@ export function createDatasetAuthorityRouter(
         | "list"
         | "describe"
         | "approvedArtifacts"
-        | "approvedRevision"
+        | "approvedRules"
         | "prepareMigrationCandidate"
         | "approveMigrationCandidate"
         | "discardMigrationCandidate"
@@ -1125,6 +1148,50 @@ export function createDatasetAuthorityRouter(
   });
 }
 
+/**
+ * A Collection on the server at `host`, as the window's page needs it: it says where it is, and refuses a
+ * change from a page that still takes it for one on this computer. That page kept no copy of the change, so
+ * a lost answer would lose it. The page reads the Collection again and sends the change after keeping it.
+ */
+export function onServer(data: OwnerDatasetData, host: string): OwnerDatasetData {
+  const place = { kind: "server" as const, host };
+  const refusing =
+    <Input extends FromWindow, Result>(send: (input: Input) => Promise<Result>) =>
+    async ({ onlyHere, ...input }: Input): Promise<Result> => {
+      if (onlyHere)
+        throw new NothingSent({
+          code: "moved",
+          message: `This Collection is on ${host} now. Try again.`,
+        });
+      return send(input as Input);
+    };
+  const { invokeMany } = data;
+  return {
+    ...data,
+    inspect: async (datasetId, options) => ({
+      ...(data.inspect
+        ? await data.inspect(datasetId, options)
+        : { dataset: await data.describe(datasetId, options) }),
+      place,
+    }),
+    invoke: refusing((input) => data.invoke(input)),
+    upload: refusing((input) => data.upload(input)),
+    ...(invokeMany && { invokeMany: refusing((input) => invokeMany.call(data, input)) }),
+  };
+}
+
+const unsent = new WeakSet<Error>();
+/** Marks a failure to reach a Collection's server before anything was sent there, so a change knows nothing ran. */
+export async function reachingServer<T>(work: () => Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    if (error instanceof Error) unsent.add(error);
+    throw error;
+  }
+}
+export const failedBeforeServer = (error: unknown) => error instanceof Error && unsent.has(error);
+
 /** Sends each Collection's work to the data `target` gives for it, and the list to `list`. */
 export function routeEachDataset(
   target: (datasetId: string) => Promise<Parameters<typeof createDatasetAuthorityRouter>[0]>,
@@ -1196,8 +1263,8 @@ export function routeEachDataset(
     },
     history: async (value) => (await target(value.datasetId)).history(value),
     approvedArtifacts: async (datasetId) => (await target(datasetId)).approvedArtifacts(datasetId),
-    approvedRevision: async (datasetId, options) =>
-      (await target(datasetId)).approvedRevision(datasetId, options),
+    approvedRules: async (datasetId, options) =>
+      (await target(datasetId)).approvedRules(datasetId, options),
     prepareMigrationCandidate: async (value) => {
       const authority = await target(value.revision.datasetId);
       if (!authority.prepareMigrationCandidate)

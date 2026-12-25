@@ -61,8 +61,6 @@ export function createLargeFiles<Workspace extends { rootPath: string }, Window>
     input: { path: string; upgrade: boolean },
     signal: AbortSignal | undefined,
   ): Promise<unknown>;
-  // Brings the engine up to date with the disk.
-  capture(workspace: Workspace): Promise<unknown>;
   ask(window: Window): Promise<boolean>;
 }) {
   // Files copied in after a yes, which then go on a canvas without a second question.
@@ -117,19 +115,14 @@ export function createLargeFiles<Workspace extends { rootPath: string }, Window>
       signal?.throwIfAborted();
       if (!enabled && !copiedAfterYes && !(await agree(workspace, window)))
         throw new LargeFileDeclinedError(basename(path));
-      const track = async () => {
-        signal?.throwIfAborted();
-        await deps.track(workspace, { path, upgrade: !enabled }, signal);
-      };
+      signal?.throwIfAborted();
       try {
-        await track();
+        await deps.track(workspace, { path, upgrade: !enabled }, signal);
       } catch (error) {
         if (refusal(error) === "large-file-excluded")
           throw new LargeFileExcludedError(basename(path));
-        // The engine still holds the smaller file this one grew from.
+        // One that grew too large keeps the version other devices have.
         if (refusal(error) !== "large-file-replaces-synced") throw error;
-        await deps.capture(workspace);
-        await track();
       }
     },
   };

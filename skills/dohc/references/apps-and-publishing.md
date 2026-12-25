@@ -8,26 +8,28 @@ Place `app.publish.json` inside the app folder. Modern manifests omit `inputs`, 
 
 ```json
 {
-  "version": 6,
+  "version": 7,
   "entryPath": "src/App.tsx",
   "dataset": {
     "kind": "dataset",
     "datasetPath": "tracker/dataset.json",
-    "operations": ["listExpenses", "createExpense"]
+    "operations": ["listExpenses", "createExpense"],
+    "fieldNames": true
   }
 }
 ```
 
 Rules:
 
-- Always include `"version": 6` and `"entryPath"` (relative to the app folder, no leading `/`). `version` is the app level: the oldest dohc the app runs on. 6 is the current level. When you write or change an app's code, set `version` to 6 if it is lower, because the code may use what older levels lack. Never lower it. When dohc says an app "needs a newer version of dohc", check with `dohc_check_for_update` (`dohc update check`). If an update is available, start it with `dohc_download_update` (`dohc update download`), then check again until `status` is `"ready"` before telling the person **Restart to update** is ready; if the check or download fails, is refused, or no update is available yet, report the reason or ask the person to update dohc. Do not edit the app.
+- Always include `"version": 7` and `"entryPath"` (relative to the app folder, no leading `/`). `version` is the app level: the oldest dohc the app runs on. 7 is the current level. When you write or change an app's code, set `version` to 7 if it is lower, because the code may use what older levels lack. Never lower it. When dohc says an app "needs a newer version of dohc", check with `dohc_check_for_update` (`dohc update check`). If an update is available, start it with `dohc_download_update` (`dohc update download`), then check again until `status` is `"ready"` before telling the person **Restart to update** is ready; if the check or download fails, is refused, or no update is available yet, report the reason or ask the person to update dohc. Do not edit the app.
 - `inputs` is optional. When omitted, dohc discovers the app folder's source files automatically. When provided, every path is relative to the app folder and must include `entryPath`.
 - `packageMap` is optional and defaults to `{}`.
 - `dataset.datasetPath` is relative to the workspace root and ends in `dataset.json`.
 - Use either `operations: ["opName", ...]` (recommended) or `operationIds: ["<UUID>", ...]`, never both. Omit `revision` and `revisionSha256` so `prepareLocal`, `prepare`, and `stage` pin the latest approved Collection revision automatically.
+- Set `"fieldNames": true` in new apps. For the operations dohc wrote, the app then sends field names and gets them back: `values: { "Amount": 4.5 }`, `field: "Amount"` in place of `fieldId` in `filters`, `sort`, `range` and `group`, and `groupBy: "Amount"`. Operations you wrote get their input unchanged. Write those as `globalThis.operations.name = ...`: if a loop, a spread or `Object.assign` adds any, or a variable is named `operations`, every operation of that Collection uses field IDs. An approved app keeps the names it was approved with after a rename. Leave the key out of a Personal app, which uses field IDs, and out of an app whose code already uses them.
 - An app can bind up to 16 Collections using `datasets` instead of `dataset`: an object map `"datasets": { "<alias>": { "kind": "dataset", "datasetPath": "...", "operations": [...] } }` (call `backend.invoke` with `dataset: "<alias>"`).
 - Only one of `dataset`, `datasets`, or `collection` may appear.
-- For typed rows, run `dohc dataset types '{"workspaceId":"...","datasetPath":"..."}'`. It writes `.dohc/types/<name>-<datasetId>.d.ts` from the approved revision and returns the exact `path`. Import it with `import type { FieldIds, Row, Operations } from "<relative path>/.dohc/types/<name>-<datasetId>"` and run it again after each approved change. Give a custom `action` a `contract` in `dataset.json` to type it with `Input<"name">` and `Output<"name">`. A contract is `{ "input": type, "output": type }`. A type is `"string"`, `"number"`, `"boolean"`, `"unknown"`, `{ "enum": [...] }`, `{ "array": type }`, `{ "nullable": type }`, or `{ "object": { "key": type }, "optional": ["key"] }`. dohc does not check values against it, so the action still checks its input.
+- For typed rows, run `dohc dataset types '{"workspaceId":"...","datasetPath":"..."}'`. It writes `.dohc/types/<name>-<datasetId>.d.ts` from the approved revision and returns the exact `path`. Import it with `import type { FieldIds, Row, Operations } from "<relative path>/.dohc/types/<name>-<datasetId>"` and run it again after each approved change. `Row` and `FieldIds` describe records by field ID, so an app with `fieldNames` declares its own row type. Give a custom `action` a `contract` in `dataset.json` to type it with `Input<"name">` and `Output<"name">`. A contract is `{ "input": type, "output": type }`. A type is `"string"`, `"number"`, `"boolean"`, `"unknown"`, `{ "enum": [...] }`, `{ "array": type }`, `{ "nullable": type }`, or `{ "object": { "key": type }, "optional": ["key"] }`. dohc does not check values against it, so the action still checks its input.
 - For public share-link apps, list only `access: "link"` operations. Never include owner-only reads in a public app manifest.
 - Don't put the app's icon, title, or summary here: `app.publish.json` refuses unknown keys. They go in the app folder's `dohc.json`, as `{ "title": "Signups", "icon": "🎟️", "summary": "Collect event RSVPs and meal choices" }` (`icon` is a single emoji; `summary` is a short single-line tagline up to 140 characters), which stays outside the app's approval unless this file lists it among its inputs.
 
@@ -138,7 +140,7 @@ Every app runs in a sandboxed `srcdoc` iframe with an opaque origin (`window.ori
 
 ## Verifying an app frontend (`dohc_publish_app` `verifyFrontend`)
 
-`verifyFrontend` works in a workspace you own, and for a Personal app on a canvas shared with you: pass `personal: true` and its `appRoot` from `personalFolder`, on Main. A Personal app runs only your own actions. A canvas share never holds its lists' rule files, so there an app that uses a shared list fails with `collection_rules_unavailable` once the frontend compiles; go on to `prepareLocal` and `approve`. Without `personal`, `appRoot` names an app in the shared folder: in a share you received, pass the app's `appRoot`; it runs at your share level against an empty copy built from the rule files in the share, never the owner's approved rules, and warns with `collection_rules_as_shared`. When the share doesn't hold those files, the frontend still compiles and verification fails with `collection_rules_not_shared`. Apps that call outside services can't be verified there. Before publishing or handing an app to a user, verify its compiled frontend inside dohc's real sandboxed document, CSP, and `dohc-app-channel` broker with `{ action: "verifyFrontend", workspaceId, appRoot }` (candidate source) or `{ action: "verifyFrontend", workspaceId, publicationId }` (active local publication). Specify exactly one of `appRoot` or `publicationId`.
+`verifyFrontend` works in a workspace you own, and for a Personal app on a canvas shared with you: pass `personal: true` and its `appRoot` from `personalFolder`, on Main. A Personal app runs only your own actions. A canvas share never holds its lists' rule files, so there an app that uses a shared list fails with `collection_rules_unavailable` once the frontend compiles; go on to `prepareLocal`, then `approve` an update within its access, or say that it waits for the person in **Your apps**. Without `personal`, `appRoot` names an app in the shared folder: in a share you received, pass the app's `appRoot`; it runs at your share level against an empty copy built from the rule files in the share, never the owner's approved rules, and warns with `collection_rules_as_shared`. When the share doesn't hold those files, the frontend still compiles and verification fails with `collection_rules_not_shared`. Apps that call outside services can't be verified there. Before publishing or handing an app to a user, verify its compiled frontend inside dohc's real sandboxed document, CSP, and `dohc-app-channel` broker with `{ action: "verifyFrontend", workspaceId, appRoot }` (candidate source) or `{ action: "verifyFrontend", workspaceId, publicationId }` (active local publication). Specify exactly one of `appRoot` or `publicationId`.
 
 - Runs completely offline against a fresh, empty ephemeral Collection database (never reads or mutates live Collection rows, uploaded files, or workspace files).
 - Catches manifest/input errors, bundle compile errors, CSP violations (inline scripts, native form submission without `event.preventDefault()`), uncaught page/console errors, broken `dohc-app-channel` handshakes, malformed broker messages, and unapproved operations.
@@ -237,7 +239,9 @@ A Room agent can only `deploy` what the owner already shares with unchanged acce
 
 "Personal app" means a private local app on work someone else owns: a canvas someone shared with you by name. A named share qualifies until it ends. Copies opened from a share link don't build Personal apps, and neither do shares of a saved version. It does not apply to a workspace you own (`role: "owner"`), even if that workspace is named "Personal".
 
-You can build private Personal apps on this computer. `personalFolder` returns your Personal app folder on this computer. `prepareLocal`, `listLocal`, and `checkLocal` take one of its subfolders as `appRoot`, `verifyFrontend` takes it with `personal: true`, and `approve`, `cancel`, `launchLocal`, and `withdraw` work as they do in a workspace you own, except that you can still approve what a Personal app asks for. A Personal app stays on this computer, never syncs, and runs only the Collection actions your own access allows.
+You can build private Personal apps on this computer. `personalFolder` returns your Personal app folder on this computer. `prepareLocal`, `listLocal`, and `checkLocal` take one of its subfolders as `appRoot`, `verifyFrontend` takes it with `personal: true`, and `approve`, `cancel`, `reviewReactivation`, `launchLocal`, and `withdraw` work as they do in a workspace you own. A Personal app stays on this computer, never syncs, and runs only the Collection actions your own access allows.
+
+You can open a Personal app that asks for nothing, and update one within the access its person gave. `approve` refuses a new app that uses a list, wider access, and an app whose approval was removed. A list's changed rules wait too, because a Personal app can't read them. Tell the person what the app asks for and that it waits in dohc: they choose **Your apps** above that canvas, then **App access** beside the app. Then stop. They open, review and stop their apps there.
 
 On a canvas shared with you, name a list the share includes by its `datasetId`, from `dohc_links_work` and the `dohc_collection_access` `describe`, which also lists the actions you can use:
 
@@ -249,7 +253,7 @@ The share's level caps what the app does: changing records needs the share at Ed
 
 ### Offer a Personal app to the canvas's owner (`offer`)
 
-When the person wants the canvas's owner to have the app, send it with `{ action: "offer", workspaceId, appRoot, operationId: "<fresh UUID>" }`. Ask the person first: the owner, and everyone on the canvas once it's accepted, can read the app's files. The person can also choose **Offer an app** above the canvas.
+When the person wants the canvas's owner to have the app, send it with `{ action: "offer", workspaceId, appRoot, operationId: "<fresh UUID>" }`. Ask the person first: the owner, and everyone on the canvas once it's accepted, can read the app's files. The person can also choose **Your apps** above the canvas, then **Offer to owner**.
 
 - It needs a canvas shared with them by name at Edit, and an `app.publish.json` in the app.
 - It sends only the app's files, never list records. It stops if one looks like it holds a secret or sits outside the app's folder.

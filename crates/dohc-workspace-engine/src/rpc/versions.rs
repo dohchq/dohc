@@ -942,13 +942,12 @@ impl VersionFence {
                 driver.request_manifest_refresh();
             }
             match reconcile {
-                Err(capture_driver::SwitchReconcileError::TooLarge { path, bytes }) if !undo => {
+                Err(capture_driver::SwitchReconcileError::TooLarge { path, bytes, limit })
+                    if !undo =>
+                {
                     return Ok(VersionFenceOutcome::Blocked(vec![BlockedFile {
                         path,
-                        block: SwitchBlock::TooLarge {
-                            bytes,
-                            limit: dohc_engine_domain::MAX_SECRET_FILE_BYTES as u64,
-                        },
+                        block: SwitchBlock::TooLarge { bytes, limit },
                     }]));
                 }
                 reconciled => reconciled

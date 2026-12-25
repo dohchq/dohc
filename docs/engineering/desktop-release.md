@@ -549,9 +549,10 @@ recurs on one computer still adds a report on each launch.
 
 ### Upload source maps
 
-A production build writes hidden source maps beside its files. The installer
-leaves them out. When `DOHC_POSTHOG_KEY` is set, add these so PostHog can show
-original source lines:
+When `DOHC_POSTHOG_KEY` is set, a production build writes hidden source maps
+beside its files. The installer leaves them out. A build without the key sends no
+error reports, so it writes no source maps. With the key, add these so PostHog
+can show original source lines:
 
 | Name | Kind | Value |
 | --- | --- | --- |
@@ -572,7 +573,8 @@ chunk ID. No later step may rebuild `apps/desktop/dist`.
 
 Without `DOHC_POSTHOG_KEY`, the step uploads nothing. With the key but without
 `POSTHOG_CLI_API_KEY` or `POSTHOG_CLI_PROJECT_ID`, the step fails. To fix it,
-add the missing value or clear the key. A dry run uploads nothing. It only
+add the missing value or clear the key. The step also fails if the build wrote no
+source maps because it ran without the key. A dry run uploads nothing. It only
 downloads and checks the CLI and runs `posthog-cli --version`, so a CLI that
 cannot download or fails its checksum fails the dry run before it can fail a
 release.

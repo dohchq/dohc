@@ -18,14 +18,14 @@ On a shared host, `pnpm verify:pr` runs its quick checks, then hands the commit 
 - The same commit with the same gates joins the existing request or reuses its pass.
 - A run that fails because of the machine, such as low disk or Docker not answering, is retried after 30 s, 2 min, 5 min, then every 15 min. A run that fails a check is reported at once and never retried.
 - A run fails after two hours awake.
-- No run starts while free disk is under 40 GB. A second run starts only with 10 GB of free memory.
+- No run starts while free disk is under 40 GB. A second run starts only with 10 GB of free memory. A run with no other beside it waits up to 15 minutes for that much, then starts anyway. On a machine under 30 GiB, the floor is a third of its memory.
 
 Commands:
 
 - `pnpm verify:queue status` shows the service, the running requests, the line, and wait times.
 - `pnpm verify:queue cancel <id>` stops one of your own requests. Never cancel another agent's request.
 
-Each attempt keeps its evidence in `requests/<id>/attempts/<n>` in the queue root. The request's `status.json` holds the verdict. `history.jsonl` in the queue root records every run, with its load.
+Each attempt keeps its evidence in `requests/<id>/attempts/<n>` in the queue root. The request's `status.json` holds the verdict. `history.jsonl` in the queue root records every run, with its load: the lowest free memory, when it first fell so low that a failed check isn't trusted (`lowMemAt`), and for how many seconds (`lowMemSeconds`).
 
 The code is in [`queue-service.mjs`](../../scripts/verification/queue-service.mjs), [`queue-monitor.mjs`](../../scripts/verification/queue-monitor.mjs), and [`queue-supervisor.mjs`](../../scripts/verification/queue-supervisor.mjs).
 

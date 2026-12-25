@@ -6,6 +6,7 @@ import type { RegistryEntry } from "./registryStore";
 import { usableShareMountRecord } from "./shareMounts";
 import { canOfferApps } from "./shareProposals";
 import {
+  personalAppsAllowed,
   readableShareLevel,
   shareViewGranterEmail,
   shareViewIdentityIsIntact,
@@ -103,6 +104,7 @@ export function workspaceSummaryFor(entry: RegistryEntry): WorkspaceSummary {
       ...(damaged
         ? { damaged: true as const }
         : { access: level, canSendChanges, genericChatWritable }),
+      ...(!damaged && personalAppsAllowed(raw) ? { personalApps: true as const } : {}),
       ...(canSendChanges && canOfferApps(raw) ? { canOfferApps: true as const } : {}),
       ...(!damaged && recordedShareSelector(raw.grantedSelector)?.wholeWorkspace === true
         ? {

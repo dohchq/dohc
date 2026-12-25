@@ -163,6 +163,8 @@ export interface AppDatasetBinding {
   createFields?: Array<{ operationId: string; fieldIds: string[] }>;
   /** Owner-approved reads for this app's link audience, including their exact fields. */
   linkReads?: Array<{ operationId: string; fieldIds: string[] }>;
+  /** The app names fields in the operations dohc wrote, there and back, instead of giving their ids. */
+  fieldNames?: true;
 }
 /**
  * What Review app says an operation does, read from the approved revision: its kind, its label,
@@ -1388,7 +1390,7 @@ export function parseDatasetBindingReference(value: unknown): AppDatasetBinding 
   const row = record(
     parseAppBackendJson(value, DATASET_METADATA_MAX_BYTES),
     ["kind", "datasetId", "revision", "revisionSha256", "operationIds"],
-    ["createFields", "linkReads"],
+    ["createFields", "linkReads", "fieldNames"],
     "dataset",
   );
   if (row.kind !== "dataset") fail('dataset.kind must be "dataset".');
@@ -1403,8 +1405,7 @@ export interface AppDatasetNamedCreateFields {
 export type AppDatasetSource =
   | { datasetPath: string; datasetId?: undefined }
   | { datasetId: string; datasetPath?: undefined };
-export type AppDatasetReference = AppDatasetSource &
-  (
+export type AppDatasetReference = AppDatasetSource & { fieldNames?: true } & (
     | {
         kind: "dataset";
         revision?: number;
@@ -1437,6 +1438,7 @@ export function parseAppDatasetReference(value: unknown): AppDatasetReference {
       "operations",
       "createFields",
       "linkReads",
+      "fieldNames",
     ],
     "dataset",
   );
@@ -1456,6 +1458,7 @@ export function parseAppDatasetReference(value: unknown): AppDatasetReference {
         revisionSha256: digest(row.revisionSha256, "dataset.revisionSha256"),
       }
     : {};
+  const names = parseFieldNames(row);
   const hasIds = Object.hasOwn(row, "operationIds");
   const hasNames = Object.hasOwn(row, "operations");
   if (hasIds === hasNames) fail("dataset must specify either operationIds or operations.");
@@ -1472,6 +1475,7 @@ export function parseAppDatasetReference(value: unknown): AppDatasetReference {
       kind: "dataset",
       ...source,
       ...pin,
+      ...names,
       operationIds,
     };
     if (Object.hasOwn(row, "linkReads")) {
@@ -1496,6 +1500,7 @@ export function parseAppDatasetReference(value: unknown): AppDatasetReference {
     kind: "dataset",
     ...source,
     ...pin,
+    ...names,
     operations,
   };
   if (Object.hasOwn(row, "createFields")) {
@@ -1560,6 +1565,7 @@ export function resolveAppDatasetReferenceBinding(
       operationIds: reference.operationIds,
       ...(reference.createFields ? { createFields: reference.createFields } : {}),
       ...(reference.linkReads ? { linkReads: reference.linkReads } : {}),
+      ...(reference.fieldNames ? { fieldNames: true } : {}),
     });
   }
 
@@ -1604,7 +1610,14 @@ export function resolveAppDatasetReferenceBinding(
     revisionSha256: approved.revisionSha256,
     operationIds,
     ...(createFields ? { createFields } : {}),
+    ...(reference.fieldNames ? { fieldNames: true } : {}),
   });
+}
+
+function parseFieldNames(row: Record<string, unknown>): { fieldNames?: true } {
+  if (!Object.hasOwn(row, "fieldNames")) return {};
+  if (row.fieldNames !== true) fail("dataset.fieldNames must be true, or left out.");
+  return { fieldNames: true };
 }
 
 function parseLinkReads(
@@ -1674,6 +1687,7 @@ function parseBindingFields(row: Record<string, unknown>): Omit<AppDatasetBindin
       1,
       "dataset.operationIds",
     ).map((entry, index) => uuid(entry, `dataset.operationIds[${index}]`)),
+    ...parseFieldNames(row),
   };
   unique(result.operationIds, "dataset.operationIds", "operationIds");
   if (Object.hasOwn(row, "linkReads")) {
@@ -1707,7 +1721,7 @@ export function parseAppDatasetCapability(value: unknown): AppDatasetCapability 
   const row = record(
     parseAppBackendJson(value, DATASET_METADATA_MAX_BYTES),
     ["kind", "datasetId", "revision", "revisionSha256", "operationIds", "operations", "name"],
-    ["alias", "createFields", "linkReads"],
+    ["alias", "createFields", "linkReads", "fieldNames"],
     "capability",
   );
   const { operations: values, name, alias, ...reference } = row;

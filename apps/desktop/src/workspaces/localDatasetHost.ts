@@ -33,7 +33,10 @@ import type {
   DatasetPressed,
   DatasetPressInput,
 } from "@dohc/app-backend-runtime/dataset-automation-claims";
-import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
+import {
+  describeDatasetRevision,
+  operationSourceToApprove,
+} from "@dohc/security-contract/dataset-artifacts";
 import {
   resolveCompatibleDatasetRevision,
   createDatasetHost,
@@ -1341,8 +1344,18 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
         const schemaSql = decode(
           captured.files.find((file) => file.path === definition.schemaPath)!.bytes,
         );
-        const operationSource = decode(
-          captured.files.find((file) => file.path === definition.operationsPath)!.bytes,
+        const { datasetId } = definition;
+        const operationSource = operationSourceToApprove(
+          {
+            definition,
+            schemaSql,
+            operationSource: decode(
+              captured.files.find((file) => file.path === definition.operationsPath)!.bytes,
+            ),
+          },
+          host.datasetIds(owner, { workspaceId }).includes(datasetId)
+            ? host.approvedRevision(owner, { workspaceId, datasetId })
+            : null,
         );
         const revision = describeDatasetRevision({
           definition,
@@ -1749,9 +1762,9 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
         assertCurrent();
         return host.approvedArtifacts(owner, { workspaceId, datasetId });
       },
-      async approvedRevision(datasetId: string) {
+      async approvedRules(datasetId: string) {
         assertCurrent();
-        return host.approvedRevision(owner, { workspaceId, datasetId });
+        return host.approvedArtifacts(owner, { workspaceId, datasetId });
       },
       prepareRecovery(input: Parameters<typeof recovery.prepare>[0]) {
         return tracked(async () => {

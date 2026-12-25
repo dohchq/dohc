@@ -1,3 +1,4 @@
+import { canvasFolder } from "@dohc/workspace-contracts/canvas";
 import {
   INCOMING_WEBHOOK_PAUSED_NOTICE_PREFIX,
   isAutomationControlsTarget,
@@ -18,6 +19,8 @@ export type NoticeTarget =
   | { to: "chat"; thread: string; channel?: string | null; message?: string; run?: string }
   // A Group, DM, or agent chat as a whole.
   | { to: "chat-channel"; channel: string }
+  // A thread widget on a canvas of this computer's person, settled or not.
+  | { to: "thread-widget"; canvas: string; link: string }
   // A Collection's views, by its folder.
   | { to: "collection"; path: string }
   // An automation's runs in the ⚡ panel, at a run this computer ran.
@@ -87,12 +90,33 @@ export const AUTOMATION_NOTICE_KINDS: ReadonlySet<string> = new Set([
 export const opensControls = (notice: NoticeRow) =>
   notice.target !== null && isAutomationControlsTarget(notice.target);
 
+// Main posts these when a thread linked to a canvas waits on the person. They
+// stay on this computer, as the link does. The path names the canvas and the
+// record its widget.
+export const THREAD_WIDGET_NOTICE_PREFIX = "thread-widget-waiting:";
+export const isThreadWidgetNotice = (notice: Pick<NoticeRow, "store" | "noticeId">) =>
+  notice.store === "local" && notice.noticeId.startsWith(THREAD_WIDGET_NOTICE_PREFIX);
+
+// Main posts these when the thread behind a Room's agent waits on the person.
+export const AGENT_WAITING_NOTICE_PREFIX = "agent-waiting:";
+// A question the home's Needs you list holds too, beside the canvas tabs.
+export const isWaitingNotice = (notice: Pick<NoticeRow, "store" | "noticeId">) =>
+  isThreadWidgetNotice(notice) ||
+  (notice.store === "local" && notice.noticeId.startsWith(AGENT_WAITING_NOTICE_PREFIX));
+
 // The places a sent notice can open. An agent's list carries all but a
-// settings page.
+// settings page and a thread widget.
 export type SentNoticeTarget = Extract<
   NoticeTarget,
   {
-    to: "file" | "folder" | "chat" | "automation" | "automation-controls" | "automations-settings";
+    to:
+      | "file"
+      | "folder"
+      | "chat"
+      | "automation"
+      | "automation-controls"
+      | "automations-settings"
+      | "thread-widget";
   }
 >;
 
@@ -107,6 +131,11 @@ export function sentNoticeTarget(
   place: Extract<SentNoticePlace, { kind: "workspace" }>,
   controls: boolean,
 ): SentNoticeTarget | null {
+  if (isThreadWidgetNotice(notice)) {
+    const canvas = place.path?.split("/")[0]?.slice(canvasFolder("").length);
+    const link = notice.target?.record;
+    return canvas && link ? { to: "thread-widget", canvas, link } : null;
+  }
   const { thread, message, run } = notice.target ?? {};
   if (
     thread !== undefined &&

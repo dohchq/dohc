@@ -1,15 +1,11 @@
-const listeners = new Map<string, Set<() => void>>();
+import { ChangeSignals } from "./changeSignals";
+
+const chatWrites = new ChangeSignals();
 
 export function signalChatWrite(workspaceId: string): void {
-  for (const listener of listeners.get(workspaceId) ?? []) listener();
+  chatWrites.signal(workspaceId);
 }
 
 export function subscribeChatWrites(workspaceId: string, listener: () => void): () => void {
-  const workspaceListeners = listeners.get(workspaceId) ?? new Set<() => void>();
-  listeners.set(workspaceId, workspaceListeners);
-  workspaceListeners.add(listener);
-  return () => {
-    workspaceListeners.delete(listener);
-    if (workspaceListeners.size === 0) listeners.delete(workspaceId);
-  };
+  return chatWrites.subscribe(workspaceId, listener);
 }

@@ -86,6 +86,7 @@ export function createSharedAppVerifier<
             versionId: "main",
             datasetPath: reference.datasetPath,
             revision: reference.revision ?? 1,
+            revisionSha256: reference.revisionSha256,
             signal,
             readable: sharedPath,
             missing: () => new CollectionRulesNotSharedError(),
@@ -97,9 +98,14 @@ export function createSharedAppVerifier<
         async resolveDatasetCapability(reference, datasetId, alias) {
           const read = rules.get(datasetId)!;
           // Owner-only actions are never available, and changes need Edit. The app keeps its
-          // createFields. Its linkReads give no recipient authority.
+          // createFields and fieldNames. Its linkReads give no recipient authority.
           const capability = memberDatasetCapability(
-            { ...reference, createFields: undefined, linkReads: undefined },
+            {
+              ...reference,
+              createFields: undefined,
+              linkReads: undefined,
+              fieldNames: undefined,
+            },
             datasetId,
             { ...read.revision.definition, ...read.revision, tables: [] },
             // A pinned share's preview refuses each change when it runs instead.
@@ -114,9 +120,11 @@ export function createSharedAppVerifier<
             ),
             read.revision,
           );
-          return createFields
-            ? parseAppDatasetCapability({ ...capability, createFields })
-            : capability;
+          return parseAppDatasetCapability({
+            ...capability,
+            ...(createFields ? { createFields } : {}),
+            ...(reference.fieldNames ? { fieldNames: true } : {}),
+          });
         },
         datasetCaller: () => ({ access, helper: true }),
         approvedArtifacts: async (datasetId) => ({ ...rules.get(datasetId)!, active: true }),

@@ -298,6 +298,7 @@ async function harness(
       mergeRemovals: [],
       heldFiles: [],
       outsideChanges: [],
+      outgrownFiles: [],
       retainedCopies: { count: 0, bytes: 0 },
     })),
     clearCaptureRecovery: vi.fn<VersionedLiveAdapter["clearCaptureRecovery"]>(

@@ -114,8 +114,9 @@ impl PoolGauge {
         self.hashed.fetch_add(1, Ordering::AcqRel);
     }
 
-    /// The peak number of files hashed concurrently since construction. A test
-    /// asserts this never exceeds the configured pool size.
+    /// The peak number of files hashed concurrently since construction, by
+    /// every pool that counts here. A test asserts this never exceeds the
+    /// configured pool size.
     pub fn max_concurrent(&self) -> usize {
         self.max_in_flight.load(Ordering::Acquire)
     }
@@ -167,6 +168,16 @@ impl HashPool {
         read_buffer_bytes: usize,
         max_file_bytes: u64,
     ) -> Result<Self, FilesError> {
+        Self::with_gauge(workers, read_buffer_bytes, max_file_bytes, Arc::default())
+    }
+
+    /// Like [`HashPool::new`], counting into another pool's gauge.
+    pub(crate) fn with_gauge(
+        workers: usize,
+        read_buffer_bytes: usize,
+        max_file_bytes: u64,
+        gauge: Arc<PoolGauge>,
+    ) -> Result<Self, FilesError> {
         if workers == 0 || read_buffer_bytes == 0 {
             return Err(FilesError::PoolUnavailable {
                 reason: "hash pool needs a non-zero worker count and buffer size",
@@ -182,29 +193,30 @@ impl HashPool {
         let (job_tx, job_rx) = sync_channel::<Job>(workers);
         let (result_tx, result_rx) = sync_channel::<Indexed>(workers);
         let job_rx = Arc::new(std::sync::Mutex::new(job_rx));
-        let gauge = Arc::new(PoolGauge::default());
 
-        let mut handles = Vec::with_capacity(workers);
+        // Built before its threads, so a failed start still joins the ones that
+        // did start.
+        let mut pool = HashPool {
+            workers,
+            job_tx: Some(job_tx),
+            result_rx,
+            handles: Vec::with_capacity(workers),
+            gauge,
+        };
         for n in 0..workers {
             let job_rx = Arc::clone(&job_rx);
             let result_tx = result_tx.clone();
-            let gauge = Arc::clone(&gauge);
+            let gauge = Arc::clone(&pool.gauge);
             let handle = std::thread::Builder::new()
                 .name(format!("dohc-hash-{n}"))
                 .spawn(move || worker_main(&job_rx, &result_tx, &gauge, config))
                 .map_err(|_| FilesError::PoolUnavailable {
                     reason: "could not spawn hash worker thread",
                 })?;
-            handles.push(handle);
+            pool.handles.push(handle);
         }
 
-        Ok(HashPool {
-            workers,
-            job_tx: Some(job_tx),
-            result_rx,
-            handles,
-            gauge,
-        })
+        Ok(pool)
     }
 
     /// The fixed pool size.

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { PrivateCopyRecords } from "@dohc/workspace-contracts/private-copy";
 import { parseDatasetRevision } from "@dohc/security-contract/dataset";
@@ -77,10 +77,7 @@ async function read(
     throw new Error("This computer has no copy of its records. Open it in dohc first.");
   if (kept.archived) throw new Error("It is archived.");
   // That copy keeps the approved operations only as dohc compiled them.
-  const { revision, revisionSha256 } = kept.revision;
-  const files = folders.find(
-    (at) => at.describe(revision)?.revisionSha256 === revisionSha256,
-  )?.read;
+  const files = folders.map((at) => at.approved(kept.revision)).find((rules) => rules !== null);
   if (!files) throw new Error("Its files have changes nobody approved yet.");
   const { bytes, savedAtMs } = await kept.records(new AbortController().signal);
   return { start: { revision: kept.revision, ...files, records: bytes }, savedAtMs };
@@ -94,7 +91,6 @@ async function store(folder: string, { start, savedAtMs }: Read): Promise<void> 
   const { records, ...rules } = start;
   const file = `records-${randomUUID().slice(0, 8)}.sqlite`;
   const { name } = rules.revision.definition;
-  await mkdir(folder, { recursive: true, mode: 0o700 });
   const database = join(folder, file);
   try {
     await writeFile(database, records, { mode: 0o600, flush: true });
@@ -133,10 +129,13 @@ export async function takeRecords(
   },
   nowMs: number,
 ): Promise<PrivateCopyRecords> {
-  const folder = await localStateFolder(copy, FOLDER, {
-    path: `.dohc/local/${FOLDER}`,
-    lead: "dohc could not copy this workspace's records.",
-  });
+  // Never where a link leads: the folder is one an agent can write in.
+  const own = (name: string) =>
+    localStateFolder(copy, name, {
+      path: `.dohc/local/${name}`,
+      lead: "dohc could not copy this workspace's records.",
+    });
+  const folder = await own(FOLDER);
   const recordsLeftOut: PrivateCopyRecords["recordsLeftOut"] = [];
   const seen = new Set<string>();
   const absent = new Set<string>();
@@ -157,7 +156,7 @@ export async function takeRecords(
         await (collections ??= workspace.collections()),
         nowMs,
       );
-      if (found) await store(join(folder, datasetId), found);
+      if (found) await store(await own(`${FOLDER}/${datasetId}`), found);
       else absent.add(datasetId);
     } catch (error) {
       recordsLeftOut.push({

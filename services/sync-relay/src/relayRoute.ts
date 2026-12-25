@@ -115,6 +115,7 @@ export type SyncRelayRoute =
   | OwnerCollectionWriteRoute
   | WorkspaceProposalRoute
   | { route: "presence"; workspaceId: string }
+  | { route: "owner-only-threads"; workspaceId: string }
   | { route: "share-presence"; shareId: string }
   | MessageDeleteRoute
   | BrowserWorkspacesRoute
@@ -641,6 +642,9 @@ export function parseRoute(request: Pick<Request, "url">): SyncRelayRoute {
   }
   if (parts.length === 3 && parts[2] === "presence") {
     return { route: "presence", workspaceId };
+  }
+  if (parts.length === 3 && parts[2] === "owner-only-threads") {
+    return { route: "owner-only-threads", workspaceId };
   }
   if (parts.length === 3 && parts[2] === "keys") {
     return { route: "keys", workspaceId };

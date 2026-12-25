@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ComponentProps } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -621,6 +621,30 @@ it("routes board moves through approved edits with the real version, then offers
     operationId: "edit",
     input: { id: 4, expectedVersion: 7, values: { status: "Done" } },
   });
+});
+it("moves a card back once its move has saved, when Undo is pressed before that", async () => {
+  const edits: { input: AppBackendJson; answer: (result: AppBackendJson) => void }[] = [];
+  setup(({ operationId, input }: TransactionalInvoke): Promise<{ result: AppBackendJson }> => {
+    if (operationId === "edit")
+      return new Promise((resolve) =>
+        edits.push({ input: input!, answer: (result) => resolve({ result }) }),
+      );
+    const group = (input as Record<string, AppBackendJson>).group as { value: string };
+    const rows =
+      group.value === "Todo"
+        ? [{ id: 4, version: 7, values: { name: "Task", status: "Todo" } }]
+        : [];
+    return Promise.resolve({ result: { ...empty, group, rows } });
+  });
+  await enabled("Move 4");
+  const move = screen.getByRole("button", { name: "Move 4" });
+  fireEvent.click(move);
+  expect(fireEvent.keyDown(move, { key: "z", ctrlKey: true })).toBe(false);
+  expect(edits).toHaveLength(1);
+  await act(async () => edits[0]!.answer({ id: 4, version: 8, priorValues: { status: "Todo" } }));
+  expect(edits.slice(1).map(({ input }) => input)).toEqual([
+    { id: 4, expectedVersion: 8, values: { status: "Todo" } },
+  ]);
 });
 it("does not move offline records and refuses an authored read that ignores board filtering", async () => {
   const invoke = vi.fn(async () => ({

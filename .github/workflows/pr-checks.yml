@@ -111,7 +111,9 @@ jobs:
               - 'rust-toolchain.toml'
               - 'deny.toml'
               - 'tools/rust-engine-program/**'
-              - 'scripts/verification/**'
+              # No Rust job reads the JavaScript shard times or the phone UI scripts.
+              - 'scripts/verification/!(shard-times.json|ios-ui.mjs|android-ui.mjs)'
+              - 'scripts/verification/*/**'
               - 'packages/ydoc-projection/**'
               # The live fixture oracles and dependency setup are Rust inputs.
               - 'packages/security-contract/**'
@@ -220,7 +222,6 @@ jobs:
               - '.node-version'
               - '.nvmrc'
               - 'patches/**'
-              - 'scripts/verification/**'
               - '.github/workflows/pr-checks.yml'
             # The editing-together check and the share page's end-to-end tests. Every
             # path here is also in js, so shared preparation has built the engine and
@@ -531,7 +532,9 @@ jobs:
           path: ${{ steps.pnpm-store.outputs.path }}
           key: node-cache-${{ runner.os }}-x64-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
           restore-keys: node-cache-${{ runner.os }}-x64-pnpm-
+      # The last worker only lints. The others run rustc to check the prepared engine.
       - name: Rust toolchain
+        if: matrix.shard != 13
         run: rustup show active-toolchain || rustup toolchain install
       - name: Install dependencies
         run: pnpm install --frozen-lockfile && pnpm --filter @dohc/app-backend-runtime build
@@ -621,8 +624,6 @@ jobs:
           - 0
           - 1
           - 2
-          - 3
-          - 4
     env:
       NEXTEST_PROFILE: without-confinement
       CARGO_INCREMENTAL: '0'
@@ -788,21 +789,15 @@ jobs:
         working-directory: apps/mobile/android
         run: ./gradlew compileDebugSources --no-daemon --console=plain --stacktrace
 
-  # Headless browsers against a dohc server of its own on the runner. One leg has people edit one
-  # shared note together; the other runs the share page's end-to-end tests. Neither is part of a
-  # gate's time: the job has its own filter and its own limit.
+  # Headless browsers against a dohc server of its own on the runner. People edit one shared note
+  # together, then the share page's end-to-end tests run, whether or not the first suite passed.
+  # Neither is part of a gate's time: the job has its own filter and its own limit.
   together:
-    name: ${{ matrix.suite }}
+    name: editing together and share page
     needs: [changes]
     if: (github.event_name == 'workflow_dispatch' && (inputs.gate == 'all' || inputs.gate == 'together')) || needs.changes.outputs.together == 'true'
     runs-on: ${{ fromJSON((vars.BLACKSMITH_ENABLED == 'true' || (github.event_name == 'workflow_dispatch' && inputs.runner_provider == 'blacksmith')) && format('["blacksmith-{0}vcpu-ubuntu-2404"]', inputs.runner_size == '8' && '8' || '4') || '["ubuntu-24.04"]') }}
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        suite:
-          - editing together
-          - share page
+    timeout-minutes: 25
     env:
       DOHC_CONFINEMENT_SUITES: exclude
       CARGO_INCREMENTAL: '0'
@@ -852,26 +847,28 @@ jobs:
           path: ${{ runner.temp }}
           run-id: ${{ github.run_id }}
           github-token: ${{ github.token }}
-      - name: Unpack the prepared engine and share page
+      - id: unpack-prepared
+        name: Unpack the prepared engine and share page
         run: |
           tar -I zstd -xf "$RUNNER_TEMP/javascript-prepared.tar.zst"
           mkdir -p apps/desktop/target/debug
           cp target/debug/dohc-workspace-engine apps/desktop/target/debug/dohc-workspace-engine
+      # A hung suite ends here, so the share page's tests still have time to run.
       - name: Edit together
-        if: matrix.suite == 'editing together'
+        timeout-minutes: 10
         env:
           DOHC_REQUIRE_ENGINE_E2E: '1'
         run: pnpm test:together
       # The viewer is already built, so this starts Playwright without the package's build step.
       - name: Open and use share links
-        if: matrix.suite == 'share page'
+        if: ${{ !cancelled() && steps.unpack-prepared.outcome == 'success' }}
         working-directory: services/share-web
         env:
           DOHC_SHARE_WEB_PREBUILT_VIEWER: '1'
         run: node ../../apps/desktop/scripts/run-playwright.mjs --config playwright.config.ts
       # Words and service output only: traces and screenshots stay on the runner.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: always() && matrix.suite == 'editing together'
+        if: always()
         with:
           name: editing-together-${{ github.run_attempt }}
           path: test-results/together-report.json

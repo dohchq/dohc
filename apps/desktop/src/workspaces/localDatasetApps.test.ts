@@ -237,6 +237,7 @@ async function fixture(
     operationIds = [id(6)],
     fieldIds = [id(4), id(5)],
     versionId = "main",
+    fieldNames = false,
   ) {
     const generated = generateDatasetFormSources({
       datasetPath: "data/dataset.json",
@@ -251,6 +252,7 @@ async function fixture(
     const manifest = JSON.parse(files.get(`${appRoot}/app.publish.json`)!);
     manifest.dataset.operationIds = operationIds;
     if (!operationIds.includes(id(6))) delete manifest.dataset.createFields;
+    if (fieldNames) manifest.dataset.fieldNames = true;
     files.set(`${appRoot}/app.publish.json`, JSON.stringify(manifest));
     return prepareLocalAppPublication(
       { workspaceId: "w", appRoot, versionId },
@@ -707,6 +709,29 @@ describe("an app the owner runs as a share link's visitor", () => {
     // The owner's own read stays the owner's, and the owner, who reaches every record, sees what each visitor added.
     await expect(names(a, "list")).rejects.toThrow(/not approved|access/);
     expect((await names(undefined, "list")).sort()).toEqual(["Ann", "Bo"]);
+  });
+
+  it("takes field names from an app that asks, and from a preview of its version", async () => {
+    const f = await fixture(undefined, undefined, { customRead: false });
+    const open = async (versionId: string) =>
+      f.host.apps.activate(
+        await f.prepareApp("named", [id(6), id(7)], [id(4)], versionId, true),
+        new AbortController().signal,
+        { window: true },
+      );
+    const call = (app: typeof f.published, operation: string, input: unknown) =>
+      f.host.apps.request(app.publicationId, "invoke", {
+        authorityRevision: app.authorityRevision,
+        operation,
+        idempotencyKey: operation,
+        input,
+      });
+    const app = await open("main");
+    await call(app, "submit", { values: { Name: "Ann" } });
+    for (const opened of [app, await open("feature")])
+      expect(
+        await call(opened, "list", { filters: [{ field: "Name", value: "Ann" }] }),
+      ).toMatchObject({ result: { rows: [{ values: { Name: "Ann" } }] } });
   });
 
   it("tells the app who signed in, and its sign-out asks the tab to open signed out", async () => {

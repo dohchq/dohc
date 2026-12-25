@@ -93,6 +93,7 @@ function fixture(
       createdAtMs: message.createdAtMs,
     }));
   }
+  const ownerOnlyThreads = vi.fn(async () => new Set(["thread"]));
   const roomPostDelivery = vi.fn<
     (workspaceId: string, messageId: string) => "waiting" | "not-sent" | "withheld" | undefined
   >(() => undefined);
@@ -137,6 +138,21 @@ function fixture(
         options: ["Monday", "Tuesday"],
       },
     ]),
+    listOpenQuestions: vi.fn<DesktopLinkedChatStore["listOpenQuestions"]>(
+      async ({ workspaceId }) => ({
+        questions: [
+          {
+            workspaceId,
+            threadId: thread.id,
+            messageId: "question",
+            askedAtMs: 1,
+            channelId: null,
+            lane: "posts",
+          },
+        ],
+        truncated: false,
+      }),
+    ),
     listThreadAttachments: vi.fn<DesktopLinkedChatStore["listThreadAttachments"]>(async () => []),
     listFollows: vi.fn<DesktopLinkedChatStore["listFollows"]>(async () => []),
     listChannelThreads: vi.fn<DesktopLinkedChatStore["listChannelThreads"]>(async () => []),
@@ -459,6 +475,7 @@ function fixture(
     forwardedThreadIds,
     waitingThreadIds,
     subscribeChatWrites: () => () => undefined,
+    ownerOnlyThreads,
   });
   async function invoke(channel: string, payload: unknown, event: Event = { sender }) {
     const handler = handlers.get(channel);
@@ -467,6 +484,7 @@ function fixture(
   }
   return {
     invoke,
+    ownerOnlyThreads,
     recentAgentWork,
     forwardedThreadIds,
     waitingThreadIds,
@@ -524,6 +542,20 @@ const mutations = [
     method: "setReaction",
   },
 ] as const;
+
+it("reads once which comments on a file only the owner reads, and doesn't know for a file without an id", async () => {
+  const h = fixture();
+  const ask = () =>
+    h.invoke(chatOperations.listOwnerOnlyComments.channel, {
+      workspaceId: "workspace",
+      path: "notes/a.md",
+    });
+  expect(await ask()).toEqual({ threadIds: ["thread"] });
+  expect(h.ownerOnlyThreads.mock.calls).toEqual([["workspace", "object"]]);
+  h.captureMethods.fileObjectIdForPath.mockResolvedValue(null);
+  expect(await ask()).toEqual({ threadIds: null });
+  expect(h.ownerOnlyThreads).toHaveBeenCalledOnce();
+});
 
 describe("registered chat writes", () => {
   // Each handler must hand its write to chatWrites rather than the store: a
@@ -621,6 +653,68 @@ describe("a file's comments in one read", () => {
       workspaceId: "workspace",
       objectId: "object",
     });
+  });
+});
+
+describe("a home's open questions", () => {
+  const list = (test: ReturnType<typeof fixture>, payload: object = {}) =>
+    test.invoke(chatOperations.listOpenQuestions.channel, { workspaceId: "workspace", ...payload });
+  const remote = { serverUrl: "https://cloud.test", ownerUserId: "owner" };
+
+  it.each([
+    ["never synced", {}, null],
+    ["syncs", { remote }, "owner"],
+    ["paused its sync", { pausedRemote: remote }, "owner"],
+  ])("reads a home that %s as the account it records", async (_name, entry, ownerUserId) => {
+    const test = fixture();
+    Object.assign(test.workspace, entry);
+    expect(await list(test, { ownerUserId: "forged" })).toEqual({
+      questions: [
+        {
+          workspaceId: "workspace",
+          threadId: "thread",
+          messageId: "question",
+          askedAtMs: 1,
+          channelId: null,
+          lane: "posts",
+        },
+      ],
+      truncated: false,
+    });
+    expect(test.storeMethods.listOpenQuestions).toHaveBeenCalledWith({
+      workspaceId: "workspace",
+      ownerUserId,
+    });
+  });
+
+  it("passes on that the list was cut short", async () => {
+    const test = fixture();
+    test.storeMethods.listOpenQuestions.mockResolvedValue({ questions: [], truncated: true });
+    expect(await list(test)).toEqual({ questions: [], truncated: true });
+  });
+
+  it.each(["view", "comment", "edit", "ended"] as const)(
+    "refuses a received share at %s access before reading it",
+    async (kind) => {
+      const test = fixture(kind);
+      await expect(list(test)).rejects.toThrow(
+        "Open questions are listed only in your own workspaces.",
+      );
+      expect(test.storeMethods.listOpenQuestions).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    [
+      "a joined workspace",
+      { shareId: "share", recipientUserId: "owner", grantedSelector: { wholeWorkspace: true } },
+    ],
+    ["a share whose record is damaged", null],
+  ])("refuses %s before reading it", async (_name, shareView) => {
+    const test = fixture();
+    Object.assign(test.workspace, { remote, shareView });
+    await expect(list(test)).rejects.toThrow();
+    expect(test.storeMethods.listOpenQuestions).not.toHaveBeenCalled();
   });
 });
 

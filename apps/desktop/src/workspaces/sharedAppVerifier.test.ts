@@ -241,7 +241,8 @@ it("verifies a received share's app offline against the share's Collection rules
   const view = receivedShare({
     paths: ["trip", "trips"],
     access: "view",
-    files: app(reads(["whoami"])),
+    // The share's own code gets its input as sent, though the app names fields for dohc's.
+    files: app(reads(["whoami"], { fieldNames: true })),
     invoke: ["whoami"],
   });
   expect(await view.invoke({ action: "verifyFrontend", appRoot: "trip" })).toMatchObject({

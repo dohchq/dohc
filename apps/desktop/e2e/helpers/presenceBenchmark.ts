@@ -681,6 +681,8 @@ export async function createPresenceFixture(options: {
               });
               sockets.add(socket);
               socket.once("close", () => sockets.delete(socket));
+              // The transport stops listening before it closes, as in namedDesktopLive.ts.
+              socket.on("error", () => undefined);
               return socket as unknown as globalThis.WebSocket;
             },
           });

@@ -195,6 +195,8 @@ export function createShareRosters(dependencies: {
   /** What the folder's record says about whether the workspace ever synced. */
   syncHistory(workspace: RegistryEntry): Promise<SyncHistory>;
   logError(workspaceId: string, error: unknown): void;
+  /** Shares changed. The listing that says how may take a while. */
+  onChanged?(workspaceId: string): void;
   /** A listing answered, so claims waiting to check who can edit can run. */
   onListed?(workspaceId: string): void;
   /** A listing answered after `checkRoom` asked, so agents waiting on a Room can read again. */
@@ -826,6 +828,7 @@ export function createShareRosters(dependencies: {
         const state = stateFor(id);
         state.changeGeneration += 1;
         state.invalidated = true;
+        dependencies.onChanged?.(id);
         void refresh(id);
       };
       if (workspaceId !== null) invalidate(workspaceId);

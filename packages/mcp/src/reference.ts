@@ -68,6 +68,7 @@ export const DATASET_RESULTS: Record<DatasetAction, DatasetKind[]> = {
   sql: ["sql"],
   trace: ["trace"],
   history: ["history"],
+  watch: ["changes"],
   historyRevision: ["history-revision"],
   prepareHistoryRestore: ["migration-prepared"],
   permissions: ["permissions"],
@@ -1008,9 +1009,9 @@ function verbReturns(command: string, name: string, spec: CliVerbSpec): string {
   if (!Object.hasOwn(cliResultSchemas, spec.verb))
     throw new Error(`dohc ${command} ${name} has no result schema.`);
   const result = jsonSchema(cliResultSchemas[spec.verb as CliSocketVerb], "output");
-  const shapes = (branches(result) ?? [result]).map((branch) =>
-    shapeText(branch).replace(/^\{ /, "{ schemaVersion, "),
-  );
+  const shapes = (branches(result) ?? [result])
+    .flatMap((branch) => branches(branch) ?? [branch])
+    .map((branch) => shapeText(branch).replace(/^\{ /, "{ schemaVersion, "));
   const socketNote = command === "access" ? ` Uses socket verb \`${spec.verb}\`.` : "";
   return `With \`--json\`, prints ${shapes.map((shape) => `\`${shape}\``).join(" or ")}.${socketNote}`;
 }

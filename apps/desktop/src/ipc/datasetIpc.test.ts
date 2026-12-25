@@ -11,10 +11,11 @@ import { type LocalDatasetHost, type LocalDatasetInvocation } from "../workspace
 import { generateDatasetSources } from "../workspaces/datasetGenerator";
 import { type AppDatasetCapability, type DatasetDefinition } from "@dohc/security-contract/dataset";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
-import type { OwnerDatasetData } from "../workspaces/remoteDataset";
+import { onServer, reachingServer, type OwnerDatasetData } from "../workspaces/remoteDataset";
 import type { NamedDatasetData } from "../workspaces/namedDataset";
 import { DatasetResult, type DatasetPlace } from "@dohc/cli/dataset";
 import { AppBackendRuntimeError } from "@dohc/app-backend-runtime";
+import { LET_GO, NothingSent } from "./changeAccount";
 import { PersistentRuntimeError } from "@dohc/app-backend-runtime/persistent";
 
 const datasetId = "00000000-0000-4000-8000-000000000001";
@@ -36,6 +37,9 @@ function fixture(
     | "withMainVersionLock"
     | "governanceForWorkspace"
     | "callerKey"
+    | "signedInAccount"
+    | "dataForWorkspace"
+    | "collectionRulesChanged"
   > = {},
 ) {
   const abort = new AbortController();
@@ -396,12 +400,17 @@ describe("a call by name", () => {
       fieldIds: [1, 2].map((n) => `00000000-0000-4000-8000-00000000001${n}`),
     })),
   });
-  const approved = describeDatasetRevision({
-    definition: generatedDefinition,
-    revision: 3,
-    schemaSql: files["data/schema.sql"]!,
-    operationSource: files["data/operations.js"]!,
+  const schemaSql = files["data/schema.sql"]!;
+  const rulesOf = (
+    definition: DatasetDefinition,
+    revision: number,
+    operationSource = files["data/operations.js"]!,
+  ) => ({
+    revision: describeDatasetRevision({ definition, revision, schemaSql, operationSource }),
+    schemaSql,
+    operationSource,
   });
+  const approved = rulesOf(generatedDefinition, 3);
   const title = "00000000-0000-4000-8000-000000000011";
   const maker = "00000000-0000-4000-8000-000000000012";
   const request = {
@@ -413,9 +422,9 @@ describe("a call by name", () => {
     idempotencyKey: "ship-1",
   };
   const answer = { result: { id: "a", version: 1 }, revision: 7, replayed: false };
-  function calls(invoke: (input: LocalDatasetInvocation) => Promise<unknown>) {
+  function calls(invoke: (input: LocalDatasetInvocation) => Promise<unknown>, rules = approved) {
     const remote = {
-      approvedRevision: vi.fn(async () => approved),
+      approvedRules: vi.fn(async () => rules),
       invoke: vi.fn(invoke),
     };
     return { remote, f: fixture(remote as unknown as OwnerDatasetData) };
@@ -446,13 +455,31 @@ describe("a call by name", () => {
       datasetId,
       operationId: "00000000-0000-4000-8000-000000000022",
       revision: 3,
-      revisionSha256: approved.revisionSha256,
+      revisionSha256: approved.revision.revisionSha256,
       input: { id: "a", expectedVersion: 1, values: { [title]: "Ship" } },
       idempotencyKey: "ship-1",
       agent: { depth: 1 },
     });
     // The owner's data answers, never this computer's own store.
     expect(f.host.invoke).not.toHaveBeenCalled();
+  });
+
+  it("takes names for what dohc wrote beside someone's own code, which gets its input as sent", async () => {
+    const own = `${files["data/operations.js"]!}
+globalThis.operations.editTask = (ctx, input) => input;`;
+    const { remote, f } = calls(
+      async () => ({ ...answer, result: { rows: [{ id: "a", values: { [title]: "Ship" } }] } }),
+      rulesOf(generatedDefinition, 3, own),
+    );
+    const input = { sort: { field: "Title", direction: "asc" } };
+    expect(await f.handler("agent", { ...request, operation: "listTasks", input })).toMatchObject({
+      result: { rows: [{ values: { Title: "Ship" } }] },
+    });
+    expect(remote.invoke.mock.calls[0]![0].input).toEqual({
+      sort: { fieldId: title, direction: "asc" },
+    });
+    await f.handler("agent", { ...request, operation: "editTask" });
+    expect(remote.invoke.mock.calls[1]![0].input).toEqual(request.input);
   });
 
   it("asks for a key before a change and makes one for a read", async () => {
@@ -507,16 +534,11 @@ describe("a call by name", () => {
       fields.find((field) => field.fieldId === fieldId)!,
     );
     [first!.name, second!.name] = [second!.name, first!.name];
-    const onServer = describeDatasetRevision({
-      definition: swapped,
-      revision: 4,
-      schemaSql: files["data/schema.sql"]!,
-      operationSource: files["data/operations.js"]!,
-    });
+    const onServer = rulesOf(swapped, 4);
     function behind(server: () => Promise<typeof approved>) {
       const made = calls(async () => ({ ...answer, result: { rows: [], nextCursor: null } }));
       const asked = vi.fn(server);
-      made.remote.approvedRevision.mockImplementation((async (
+      made.remote.approvedRules.mockImplementation((async (
         _id: string,
         options?: { current?: boolean },
       ) => (options?.current ? asked() : approved)) as never);
@@ -529,7 +551,7 @@ describe("a call by name", () => {
       expect(asked).toHaveBeenCalledOnce();
       expect(remote.invoke.mock.calls[0]![0]).toMatchObject({
         revision: 4,
-        revisionSha256: onServer.revisionSha256,
+        revisionSha256: onServer.revision.revisionSha256,
         input: { values: { [maker]: "Ship" } },
       });
     });
@@ -538,12 +560,7 @@ describe("a call by name", () => {
       const { remote, f, asked } = behind(async () => {
         const later = structuredClone(swapped);
         later.tables[0]!.fields.find(({ fieldId }) => fieldId === title)!.name = "Owner";
-        return describeDatasetRevision({
-          definition: later,
-          revision: 5,
-          schemaSql: files["data/schema.sql"]!,
-          operationSource: files["data/operations.js"]!,
-        });
+        return rulesOf(later, 5);
       });
       const read = (field: string) =>
         f.handler("agent", {
@@ -636,6 +653,30 @@ it("keeps recovery owner-only and rejects mismatched approval scope", async () =
     }),
   ).rejects.toThrow(/original workspace/);
   expect(f.host.prepareRecovery).toHaveBeenCalledOnce();
+});
+
+it("says a Collection changed when a recovery brings back an earlier one", async () => {
+  const collectionRulesChanged = vi.fn();
+  const f = fixture(undefined, undefined, undefined, undefined, undefined, {
+    collectionRulesChanged,
+  });
+  const prepared = await f.handler("window", {
+    workspaceId: "workspace",
+    action: "prepareRecovery",
+    sourcePath: "C:/private/backup.dohc-recovery",
+  });
+  if (prepared.kind !== "recovery-prepared" || !prepared.recovery)
+    throw Error("missing preparation");
+  const { revision: _, ...claim } = prepared.recovery;
+  expect(collectionRulesChanged).not.toHaveBeenCalled();
+  f.host.claimRecovery.mockResolvedValueOnce({ targetCursor: claim.sourceCursor });
+  await f.handler("window", {
+    workspaceId: "workspace",
+    action: "claimRecovery",
+    ...claim,
+    oldHostStopped: true,
+  });
+  expect(collectionRulesChanged).toHaveBeenCalledExactlyOnceWith("workspace", datasetId);
 });
 
 it("allows owner sql and trace while refusing both on shared views", async () => {
@@ -865,3 +906,203 @@ function appCandidate(appRoot: string, capabilities: AppDatasetCapability[]) {
     capabilities,
   };
 }
+
+describe("a change and the account it was made in", () => {
+  const change = {
+    action: "invoke",
+    workspaceId: "workspace",
+    datasetPath: "data/dataset.json",
+    operationId: datasetId,
+    revision: 1,
+    revisionSha256: "a".repeat(64),
+    input: {},
+    idempotencyKey: "typed",
+  };
+  const answer = { result: [], revision: 1, replayed: false };
+  function home(signedIn: string | null, data?: () => Promise<OwnerDatasetData>) {
+    const state = { signedIn };
+    const invoke = vi.fn(async (_input: object) => answer);
+    const invokeMany = vi.fn(async (_input: object) => ({ rows: [] }));
+    const upload = vi.fn();
+    const f = fixture(undefined, undefined, undefined, undefined, undefined, {
+      signedInAccount: () => state.signedIn,
+      dataForWorkspace:
+        data ?? (async () => ({ invoke, invokeMany, upload }) as unknown as OwnerDatasetData),
+    });
+    return { ...f, state, invoke, invokeMany, upload };
+  }
+
+  it.each([["ben"], [null]])("sends nothing of ana's while %s is signed in", async (signedIn) => {
+    const f = home(signedIn);
+    expect(await f.handler("window", { ...change, account: "ana" })).toMatchObject({
+      kind: "refused",
+      code: "other_account",
+    });
+    const { input: _, idempotencyKey: __, ...many } = change;
+    await expect(
+      f.handler("window", {
+        ...many,
+        action: "invokeMany",
+        rows: [{ input: {}, idempotencyKey: "row" }],
+        account: "ana",
+      }),
+    ).rejects.toThrow("another account");
+    for (const send of [f.invoke, f.invokeMany, f.upload]) expect(send).not.toHaveBeenCalled();
+  });
+
+  it("marks only its own answers as ones that sent nothing, whatever code a list refuses with", async () => {
+    expect(await home("ben").handler("window", { ...change, account: "ana" })).toHaveProperty(
+      "nothingSent",
+      true,
+    );
+    const refusing = (error: Error) => async () =>
+      ({ invoke: vi.fn(async () => Promise.reject(error)) }) as unknown as OwnerDatasetData;
+    const refusal = { code: "let_go", message: "Not today.", nothingSent: true };
+    expect(
+      await home("ana", refusing(new AppBackendRuntimeError(refusal))).handler("window", {
+        ...change,
+        account: "ana",
+      }),
+    ).toEqual({ kind: "refused", code: "let_go", message: "Not today." });
+    expect(
+      await home("ana", refusing(new NothingSent(LET_GO))).handler("window", {
+        ...change,
+        account: "ana",
+      }),
+    ).toEqual({ kind: "refused", ...LET_GO, nothingSent: true });
+  });
+
+  it("sends nothing made while signed out to a list on a server", async () => {
+    const f = home(null);
+    expect(await f.handler("window", { ...change, account: null })).toMatchObject({
+      kind: "refused",
+      code: "other_account",
+    });
+    expect(f.invoke).not.toHaveBeenCalled();
+  });
+
+  it("sends the account's own change, and never its name", async () => {
+    const f = home("ana");
+    expect(await f.handler("window", { ...change, account: "ana" })).toMatchObject({
+      kind: "invoked",
+    });
+    expect(f.invoke.mock.calls[0]![0]).not.toHaveProperty("account");
+  });
+
+  it("asks again right before it sends, after its last wait", async () => {
+    const invoke = vi.fn(async () => answer);
+    const f = home("ana", async () => {
+      f.state.signedIn = "ben";
+      return { invoke } as unknown as OwnerDatasetData;
+    });
+    expect(await f.handler("window", { ...change, account: "ana" })).toMatchObject({
+      kind: "refused",
+      code: "other_account",
+    });
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("knows nothing ran when the session went before the list's server was reached", async () => {
+    const f = home("ana", () =>
+      reachingServer(async () => {
+        f.state.signedIn = null;
+        throw Error("Sign in to your server first.");
+      }),
+    );
+    expect(await f.handler("window", { ...change, account: "ana" })).toMatchObject({
+      kind: "refused",
+      code: "other_account",
+      nothingSent: true,
+    });
+    // Still signed in, the failure is its own.
+    const offline = home("ana", () =>
+      reachingServer(async () => {
+        throw Error("Offline.");
+      }),
+    );
+    await expect(offline.handler("window", { ...change, account: "ana" })).rejects.toThrow(
+      "Offline.",
+    );
+  });
+
+  it.each([["ben"], [null]])(
+    "says a list moved before it asks who is signed in, with %s signed in",
+    async (signedIn) => {
+      const f = home(signedIn, () =>
+        reachingServer(async () => {
+          throw Error("Sign in to the account that synced this workspace.");
+        }),
+      );
+      expect(
+        await f.handler("window", { ...change, account: "ana", onlyHere: true }),
+      ).toMatchObject({ kind: "refused", code: "moved", nothingSent: true });
+    },
+  );
+
+  const field = "00000000-0000-4000-8000-000000000004";
+  const { operationId: _, input: __, idempotencyKey: ___, ...asked } = change;
+  const uploads = {
+    ...asked,
+    action: "upload",
+    name: "ticket.txt",
+    contentType: "text/plain",
+    bytes: new Uint8Array([1]),
+    idempotencyKey: "file",
+    fieldId: field,
+  };
+  const imports = {
+    ...asked,
+    action: "invokeMany",
+    operationId: datasetId,
+    rows: [{ input: {}, idempotencyKey: "row" }],
+  };
+  /** The list, with a field for files. */
+  const withFiles = async () => ({
+    tables: [{ fields: [{ fieldId: field, type: "attachment" }] }],
+    operations: [{ fieldIds: [field], readOnly: false }],
+  });
+
+  it.each([
+    ["a file, nobody signed in", uploads, null, null],
+    ["a file, the session run out", uploads, "ana", null],
+    ["a file, someone else signed in", uploads, "ana", "ben"],
+    ["an import, nobody signed in", imports, null, null],
+    ["an import, the session run out", imports, "ana", null],
+    ["an import, someone else signed in", imports, "ana", "ben"],
+  ])("a list on this computer takes %s", async (_what, request, account, signedIn) => {
+    const upload = vi.fn(async (_input: object) => ({ file: {}, replayed: false })),
+      invokeMany = vi.fn(async (_input: object) => ({ rows: [] })),
+      invoke = vi.fn();
+    const f = home(
+      signedIn,
+      async () =>
+        ({ upload, invokeMany, invoke, describe: withFiles }) as unknown as OwnerDatasetData,
+    );
+    const send = request === uploads ? upload : invokeMany;
+    await f.handler("window", { ...request, account, onlyHere: true });
+    expect(send).toHaveBeenCalledOnce();
+    expect(send.mock.calls[0]![0]).not.toHaveProperty("account");
+    // Once the list is on a server, neither goes there unseen.
+    const there = home(signedIn, async () =>
+      onServer(
+        { upload, invokeMany, invoke, describe: withFiles } as unknown as OwnerDatasetData,
+        "relay.example",
+      ),
+    );
+    await expect(there.handler("window", { ...request, account, onlyHere: true })).rejects.toThrow(
+      "on relay.example now",
+    );
+    await expect(there.handler("window", { ...request, account })).rejects.toThrow(
+      "another account",
+    );
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it("still runs a change to a list on this computer after another account signed in", async () => {
+    const f = home("ben");
+    expect(await f.handler("window", { ...change, account: "ana", onlyHere: true })).toMatchObject({
+      kind: "invoked",
+    });
+    expect(f.invoke).toHaveBeenCalledOnce();
+  });
+});

@@ -478,6 +478,27 @@ describe("an account read's deadline", () => {
   });
 });
 
+it("tells the phone which chats on a shared file only the owner reads", async () => {
+  const { engine, h, storage } = await relay();
+  const { onPage } = await seedTrip(engine);
+  const asked = vi.spyOn(storage, "ownerOnlyThreads");
+  for (const [answered, ownerOnly] of [
+    [[onPage.id], true],
+    [[], undefined],
+  ] as const) {
+    asked.mockReturnValue([...answered]);
+    const read = await answer(
+      await h(op("trip", "fileChats", { path: "docs/plan.md" })),
+      "fileChats",
+    );
+    const threads = read.threads as { id: string; ownerOnly?: boolean }[];
+    expect(threads.map((thread) => [thread.id, thread.ownerOnly])).toEqual([
+      [onPage.id, ownerOnly],
+    ]);
+    expect(asked).toHaveBeenLastCalledWith("trip", "object-plan");
+  }
+});
+
 describe("secret files through the server's copy", () => {
   it("reads a secret file's page exactly as a missing one, without asking the engine", async () => {
     const { engine, h } = await relay();

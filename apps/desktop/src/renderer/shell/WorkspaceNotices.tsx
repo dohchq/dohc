@@ -49,6 +49,7 @@ import { useDocumentSaveNotices } from "./useDocumentSaveNotices";
 import { useKeptCopyNotices } from "./useKeptCopyNotices";
 import { useLiveEditingSteps, type StatusReads } from "./useLiveEditingSteps";
 import { useMergeRemovalNotices } from "./useMergeRemovalNotices";
+import { useOutgrownFileNotices } from "./useOutgrownFileNotices";
 import { useOutsideChangeNotices } from "./useOutsideChangeNotices";
 import { usePhoneAppNotices } from "./usePhoneAppNotices";
 import { useProtectedCopyNotices } from "./useProtectedCopyNotices";
@@ -57,6 +58,7 @@ import { useRetainedCopiesNotice } from "./useRetainedCopiesNotice";
 import { useScheduleHostNotice } from "./useScheduleHostNotice";
 import type { SentNotices } from "./useSentNotices";
 import { useSentNoticeProps, type NoticeShare } from "./useSentNoticeProps";
+import { useAppWaitNotices } from "./useAppWaitNotices";
 import { useSettingsFileNotices } from "./useSettingsFileNotices";
 import { useShareMounts } from "./useShareMounts";
 import {
@@ -165,6 +167,7 @@ export interface WorkspaceNoticesProps {
   // Opens what a row is about. Resolves to null once it opened, or to a
   // sentence for the row.
   onOpenTarget: (target: NoticeTarget, signal: AbortSignal) => RowOpen;
+  onOpenAppAccess: Parameters<typeof useAppWaitNotices>[0]["open"];
   // Merges of private copies that wait for an answer.
   privateCopyNotices?: readonly StatusNotice[] | undefined;
   // Optional toolbar container to portal the Notices bell into (e.g. canvas top
@@ -515,6 +518,16 @@ export function useWorkspaceNotices(props: WorkspaceNoticesProps): WorkspaceNoti
   usePhoneAppNotices({
     workspaceId,
     apps: syncStatus ? syncStatus.appsNotSent : null,
+    report: reportShellFailure,
+    clear: clearIdentity,
+  });
+
+  useAppWaitNotices({
+    workspaceId,
+    sessionKey: props.sessionKey,
+    notices: props.sentNotices?.notices,
+    place: "App access",
+    open: props.onOpenAppAccess,
     report: reportShellFailure,
     clear: clearIdentity,
   });
@@ -980,6 +993,12 @@ export function useWorkspaceNotices(props: WorkspaceNoticesProps): WorkspaceNoti
   useOutsideChangeNotices({
     workspaceId,
     changes: syncStatus?.outsideChanges,
+    reportShellFailure,
+    clearIdentity,
+  });
+  useOutgrownFileNotices({
+    workspaceId,
+    paths: syncStatus?.outgrownFiles,
     reportShellFailure,
     clearIdentity,
   });

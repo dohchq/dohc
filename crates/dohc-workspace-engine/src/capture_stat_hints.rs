@@ -182,10 +182,12 @@ pub(crate) fn is_persistable(
     entry: &dohc_engine_files::StatHintEntry,
     narrowed: impl Fn(&str) -> bool,
 ) -> bool {
-    entry.mtime_ms > 0
-        && entry.path.len() <= MAX_PATH_BYTES
-        && is_tracked(&entry.path)
-        && !narrowed(&entry.path)
+    entry.mtime_ms > 0 && may_persist(&entry.path, narrowed)
+}
+
+/// Whether anything about the file at `path` may reach disk.
+pub(crate) fn may_persist(path: &str, narrowed: impl Fn(&str) -> bool) -> bool {
+    path.len() <= MAX_PATH_BYTES && is_tracked(path) && !narrowed(path)
 }
 
 /// A lowercase 64-digit hex SHA-256, as the store and scanner write it.

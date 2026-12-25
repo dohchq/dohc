@@ -31,6 +31,7 @@
     "apps/desktop/src/renderer/FileInspector.tsx | readWorkspaceText",
     "apps/desktop/src/renderer/HeldNoteDrop.tsx | heldNoteChange:review",
     "apps/desktop/src/renderer/JoinSyncedWorkspace.tsx | cloudStatus",
+    "apps/desktop/src/renderer/listAccount.ts | cloudStatus",
     "apps/desktop/src/renderer/NewWorkspaceCard.tsx | getDefaultWorkspaceRoot",
     "apps/desktop/src/renderer/NewWorkspaceCard.tsx | suggestWorkspaceFolderName",
     "apps/desktop/src/renderer/OpenSharedView.tsx | cloudStatus",

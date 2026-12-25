@@ -104,7 +104,7 @@ function relay({ action, body }: Call): Response {
             workspaceId: body.workspaceId,
             threadId: body.threadId,
             filePath: THREAD_FILES[body.threadId],
-            messages: [message(5, { threadId: body.threadId })],
+            messages: [message(5, { threadId: body.threadId, ownerOnly: true })],
             olderCursor: 4,
           }
         : { ok: true, messages: [message(5)], olderCursor: null },
@@ -291,7 +291,7 @@ it("says a View agent can read but not post, in a channel, in a thread or on a f
   ).toMatchObject({
     ok: true,
     path: "docs/gone.md",
-    messages: [message(5, { threadId: "thread-gone" })],
+    messages: [message(5, { threadId: "thread-gone", ownerOnly: true })],
   });
 });
 

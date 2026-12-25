@@ -1,3 +1,5 @@
+import type { CanvasContext } from "./canvas/types";
+
 /** Where a change to a Data Collection reports how it ended: a toast, and a row in Notices. */
 export interface CollectionChangeReports {
   /**
@@ -15,7 +17,7 @@ export interface CollectionChangeReports {
   ): void;
   /** Removes the row in Notices a report with this identity left. */
   onSettled?(identity: string): void;
-  onNotice?(message: string): void;
+  onNotice?: CanvasContext["notice"];
 }
 
 // The open shell's reports, by workspace, and whether main takes the

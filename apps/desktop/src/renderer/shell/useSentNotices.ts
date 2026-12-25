@@ -5,6 +5,7 @@ import {
   type NoticeRef,
   type NoticeRow,
 } from "../../ipc/bridgeContract";
+import { APP_WAITS_KIND } from "../../ipc/bridgeConstants";
 import { bridge } from "../bridge";
 import { useRequestSequence } from "../useRequestSequence";
 
@@ -112,6 +113,7 @@ export function useSentNotices(enabled: boolean): SentNotices {
         ? undefined
         : list.notices.find(
             (notice) =>
+              notice.kind !== APP_WAITS_KIND &&
               !seen.has(noticeKey(list.account, notice)) &&
               notice.readAtMs === null &&
               nowMs - notice.createdAtMs < SENT_NOTICE_TOAST_MS,

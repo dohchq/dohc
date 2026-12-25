@@ -9,7 +9,7 @@ import {
   traceSuccess,
   type DatasetReplicaSource,
 } from "@dohc/app-backend-runtime/replica";
-import { AppBackendRuntimeError, type JsonValue } from "@dohc/app-backend-runtime";
+import type { JsonValue } from "@dohc/app-backend-runtime";
 import type { DatasetCursor, JournalExportRecord } from "@dohc/app-backend-runtime/journal";
 import {
   describeApprovedDataset,
@@ -17,20 +17,27 @@ import {
   parseDatasetDescription,
   type DatasetDescription,
 } from "@dohc/security-contract/dataset";
+import {
+  DATASET_ARTIFACT_BYTES,
+  dohcDatasetOperations,
+  generateDatasetOperations,
+} from "@dohc/security-contract/dataset-operations";
 import { createHash } from "node:crypto";
 import { atomicReplaceFile } from "../atomicReplaceFile";
 import { mkdtemp, open, rename, rm, writeFile } from "node:fs/promises";
 import { readOwnedFile } from "@dohc/workspace-core/owned-file";
 import { join, resolve } from "node:path";
 import { z } from "zod";
-import type { DatasetCatchUp, OwnerDatasetData } from "./remoteDataset";
+import { runWithFieldNames } from "./appFieldNames";
+import type { DatasetCatchUp, DatasetRules, OwnerDatasetData } from "./remoteDataset";
 import { DatasetCopyOfflineError, DatasetCopyRefusedError } from "./remoteDatasetReplica";
+import { NothingSent } from "../ipc/changeAccount";
 import { CollectionServerUnreachableError } from "../ipc/errorWords";
 import {
   pendingOfflineWriteKeysInFolder,
   createOfflineCollectionWriteStore,
 } from "./offlineCollectionWrites";
-import type { PersistedOfflineWrite } from "../ipc/offlineCollectionWritesContract";
+import type { OfflineCollectionWritesChange } from "../ipc/offlineCollectionWritesContract";
 
 // A read this soon after this computer's own change brought the copy to the
 // server's head needs no update from the server.
@@ -72,25 +79,11 @@ const NEVER_SENT = new Set([
   "ENETUNREACH",
   "EHOSTUNREACH",
 ]);
-/** A change made while the server is out of reach: refused here, so nothing ran and nothing waits to be sent. */
-const offline = (host: string) =>
-  new AppBackendRuntimeError({
+/** A change this computer can't send now: refused here, so nothing ran and nothing waits to be sent. */
+const notSaved = (until: string) =>
+  new NothingSent({
     code: "offline",
-    message: `dohc did not save this change. This Collection is read-only until ${host} is reachable.`,
-  });
-/** A change made while this computer can't bring its copy up to date, refused the same way. */
-const copyNotUpdated = () =>
-  new AppBackendRuntimeError({
-    code: "offline",
-    message:
-      "dohc did not save this change. This Collection is read-only until dohc can update its copy on this device.",
-  });
-/** A change made with no one signed in, refused the same way. */
-const signedOutChange = () =>
-  new AppBackendRuntimeError({
-    code: "offline",
-    message:
-      "dohc did not save this change. This Collection is read-only until you connect your server.",
+    message: `dohc did not save this change. This Collection is read-only until ${until}.`,
   });
 /** A signed-out read of what this computer did not keep, refused as any read that needs a session. */
 const signInFirst = () => new Error("Sign in to your server first.");
@@ -104,6 +97,9 @@ function neverSent(error: unknown): boolean {
 
 type Capture = Awaited<ReturnType<DatasetReplicaSource["capture"]>>;
 type Page = Awaited<ReturnType<DatasetReplicaSource["page"]>>;
+type Checkpoint = NonNullable<
+  ReturnType<Awaited<ReturnType<typeof createDatasetReplica>>["state"]>
+>["checkpoint"];
 
 /**
  * Brings in everything the copy's catch-up needs from the server into files in
@@ -216,6 +212,8 @@ async function prefetch(
 export async function createOwnerDatasetCopy(
   options: Parameters<typeof createDatasetReplica>[0] & {
     onChanged?(change?: { revision?: number }): void;
+    /** Saved list changes dohc couldn't read were moved to `path`. */
+    onListChangesSetAside?(path: string): void;
     /** Opened with no one signed in: it shows what this computer kept, asks the server nothing, and changes nothing. */
     signedOut?: boolean;
     /** Whether another of the owner's computers is connected, so changes can come from it. */
@@ -241,6 +239,7 @@ export async function createOwnerDatasetCopy(
   const replicaRoot = resolve(options.directory);
   let denied = false,
     closing = false,
+    closed = false,
     confirmed: { cursor: DatasetCursor; atMs: number } | null = null,
     changes = 0,
     pending = 0,
@@ -293,8 +292,16 @@ export async function createOwnerDatasetCopy(
       `dohc could not reach ${host} for this Collection. Check your connection, then try again.`,
     );
   const refused = () =>
-    signedOut ? signedOutChange() : notUpdated() ? copyNotUpdated() : offline(host);
-  const markerPath = join(options.directory, "archived.json");
+    notSaved(
+      signedOut
+        ? "you connect your server"
+        : notUpdated()
+          ? "dohc can update its copy on this device"
+          : `${host} is reachable`,
+    );
+  const markerPath = join(options.directory, "archived.json"),
+    // The copy holds only what dohc built from the operations a person approved, so their text is kept here.
+    operationsPath = join(options.directory, "operations.source");
   const binding = createHash("sha256")
     .update(JSON.stringify([options.scope, options.ownerKey, new URL(options.origin).origin]))
     .digest("hex");
@@ -306,6 +313,7 @@ export async function createOwnerDatasetCopy(
     })
     .strict();
   let archived: z.infer<typeof markerSchema> | null = null,
+    savedOperations: string | null = null,
     metadataPending: Promise<unknown> = Promise.resolve();
   try {
     // The saved status only marks the copy archived and describes it while
@@ -318,6 +326,11 @@ export async function createOwnerDatasetCopy(
       if (archived.dataset.datasetId !== options.scope.datasetId)
         throw Error("The saved status belongs to another Collection.");
     }
+    // Used only where its hash is the approved one. The server has it too, so a file dohc can't read is as none.
+    const operations = await readOwnedFile(operationsPath, DATASET_ARTIFACT_BYTES).catch(
+      () => null,
+    );
+    if (operations?.status === "read") savedOperations = operations.content;
   } catch (error) {
     await replica.close();
     throw error;
@@ -327,13 +340,33 @@ export async function createOwnerDatasetCopy(
     metadataPending = result.catch(() => undefined);
     return result;
   };
+  const save = async (path: string, content: string, signal?: AbortSignal) => {
+    let temporary: string | undefined;
+    try {
+      await atomicReplaceFile(
+        path,
+        async (file) => {
+          temporary = file;
+          await writeFile(file, content, { flag: "wx", mode: 0o600 });
+        },
+        {
+          rename: async (source, target) => {
+            authorize(signal);
+            await rename(source, target);
+          },
+        },
+      );
+    } finally {
+      if (temporary) await rm(temporary, { force: true });
+    }
+  };
   const clearArchive = async () => {
     await rm(markerPath, { force: true });
     archived = null;
   };
-  const authorize = (signal: AbortSignal) => {
+  const authorize = (signal?: AbortSignal) => {
     options.assertOwner();
-    signal.throwIfAborted();
+    signal?.throwIfAborted();
     if (denied || closing)
       throw Error(
         "This Collection copy is unavailable. Restore access, then reopen the workspace.",
@@ -343,7 +376,12 @@ export async function createOwnerDatasetCopy(
     directory: options.directory,
     binding,
     hostEpoch: () => replica.state()?.cursor.hostEpoch ?? null,
-    authorize,
+    // A save already accepted goes on while the copy closes, until closing stops waiting for it.
+    authorize(signal) {
+      if (!closing) return authorize(signal);
+      if (denied || closed) throw Error("This Collection copy is closed. Reopen the workspace.");
+    },
+    ...(options.onListChangesSetAside ? { onSetAside: options.onListChangesSetAside } : {}),
   });
   const revoke = async () => {
     denied = true;
@@ -355,6 +393,8 @@ export async function createOwnerDatasetCopy(
     await metadataPending;
     await replica.revoke();
     await clearArchive();
+    savedOperations = null;
+    await rm(operationsPath, { force: true });
     await offlineWrites.clear();
   };
   const describe = (definitionJson: string): DatasetDescription => {
@@ -379,29 +419,62 @@ export async function createOwnerDatasetCopy(
       authorize(signal);
       if ("archived" in dataset && dataset.archived === true) {
         const value = markerSchema.parse({ binding, dataset, savedAtMs: Date.now() });
-        let temporary: string | undefined;
-        try {
-          await atomicReplaceFile(
-            markerPath,
-            async (path) => {
-              temporary = path;
-              await writeFile(path, JSON.stringify(value), { flag: "wx", mode: 0o600 });
-            },
-            {
-              rename: async (source, target) => {
-                authorize(signal);
-                await rename(source, target);
-              },
-            },
-          );
-          archived = value;
-        } finally {
-          if (temporary) await rm(temporary, { force: true });
-        }
+        await save(markerPath, JSON.stringify(value), signal);
+        archived = value;
       } else if (archived) await clearArchive();
       authorize(signal);
       return dataset;
     });
+  let approved: { sha256: string; rules: DatasetRules; named: ReadonlySet<string> } | null = null;
+  // The rules as a person approved them, and the operations dohc wrote in them, which take field names from an
+  // app that asks. Null until this computer has the text of operations that hold a person's own code.
+  const approvedHere = ({ definitionJson, schemaSql, cursor }: Checkpoint) => {
+    const sha256 = cursor.approvedRevisionHash;
+    if (approved?.sha256 === sha256) return approved;
+    const revision = parseDatasetRevision(JSON.parse(definitionJson));
+    const { definition } = revision;
+    const operationSource = [generateDatasetOperations(definition), savedOperations].find(
+      (text) =>
+        text !== null &&
+        createHash("sha256").update(text).digest("hex") === revision.operationsSha256,
+    );
+    if (!operationSource) return null;
+    const rules = { revision, schemaSql, operationSource };
+    return (approved = { sha256, rules, named: dohcDatasetOperations({ definition, ...rules }) });
+  };
+  // dohc writes no action, so a call to one needs only the compiled code this copy runs.
+  const actionRules = ({ definitionJson, schemaSql, source }: Checkpoint, operation?: string) => {
+    const revision = parseDatasetRevision(JSON.parse(definitionJson));
+    return revision.definition.operations.some(
+      ({ name, kind }) => name === operation && kind === "action",
+    )
+      ? { revision, schemaSql, operationSource: source }
+      : null;
+  };
+  let fetchingOperations = false;
+  // Asks the server once for the text of a person's own operations. Until it is here, the server answers in the
+  // copy's place what needs it, and the next update asks again.
+  const fetchOperations = async (remote: OwnerDatasetData, signal: AbortSignal) => {
+    const lacking = () => {
+      const saved = replica.state();
+      return !!saved && !approvedHere(saved.checkpoint);
+    };
+    if (fetchingOperations || !lacking()) return;
+    fetchingOperations = true;
+    try {
+      const { operationSource } = await remote.approvedRules(options.scope.datasetId);
+      await enqueueMetadata(async () => {
+        authorize(signal);
+        const before = savedOperations;
+        savedOperations = operationSource;
+        // The rules changed again meanwhile.
+        if (lacking()) savedOperations = before;
+        else await save(operationsPath, operationSource, signal);
+      });
+    } finally {
+      fetchingOperations = false;
+    }
+  };
   // What a read shows now, without asking the server. A copy that can't be
   // brought up to date takes no change either, as the page would not show it.
   // A server that refused still counts as refusing while the next try waits for its answer.
@@ -515,6 +588,7 @@ export async function createOwnerDatasetCopy(
       reachable = true;
       updateFailed = false;
       failure = null;
+      void fetchOperations(remote, both).catch(() => undefined);
       const nextCursor = replica.state()?.cursor;
       if (
         before.cursor &&
@@ -718,6 +792,8 @@ export async function createOwnerDatasetCopy(
       revisionSha256: string;
       operationId: string;
       input: JsonValue;
+      /** Whether the app that reads names fields. */
+      fieldNames?: true;
       ownerUserId?: string;
       minRevision?: number;
       signal: AbortSignal;
@@ -728,43 +804,51 @@ export async function createOwnerDatasetCopy(
         if (dataset) void update();
         return null;
       }
-      return runRead(operation.name, input, input.signal);
+      const read = (json: JsonValue) =>
+        runRead(operation.name, { ...input, input: json }, input.signal);
+      if (!input.fieldNames) return read(input.input);
+      const here = approvedHere(replica.state()!.checkpoint);
+      if (!here) return null;
+      if (!here.named.has(operation.name)) return read(input.input);
+      const { definition } = here.rules.revision;
+      const caller = { kind: "owner" as const };
+      return runWithFieldNames({ ...input, definition, binding: {}, caller }, read);
     },
     /** Whether this copy could answer at the app's revision, past no write floor: live, unarchived, its file present. */
     isReady(input: { revision: number; revisionSha256: string; signal: AbortSignal }) {
       return ready(input, 0) !== null;
     },
-    async readOfflineWrites(
-      tableId: string,
+    readOfflineWrites: (tableId: string, signal: AbortSignal) =>
+      offlineWrites.read(tableId, signal),
+    /**
+     * Asks the server now which epoch it is in, and says which of the saved changes were made under
+     * another one. Neither the copy's own state nor its files decide it, so a copy that is behind, or a
+     * disk that hangs, can't answer for the server.
+     */
+    async verifyOfflineWrites(
+      keys: readonly string[],
+      source: DatasetReplicaSource,
       signal: AbortSignal,
-      readOptions?: { verifyServer?: boolean },
-    ) {
+    ): Promise<{ serverOnline: boolean; otherEpoch: string[]; gone: string[] }> {
       authorize(signal);
-      let serverOnline = reachable === true && !signedOut && !notUpdated();
-      if (readOptions?.verifyServer && !signedOut && !notUpdated()) {
-        const wait = updating ?? (reachable !== true ? update() : null);
-        if (wait) {
-          await new Promise<void>((resolve, reject) => {
-            const onAbort = () => reject(signal.reason);
-            signal.addEventListener("abort", onAbort, { once: true });
-            void wait.finally(() => {
-              signal.removeEventListener("abort", onAbort);
-              resolve();
-            });
-          });
-        }
+      let epoch: string;
+      try {
+        epoch = parseRecoveryCursor((await source.capture(signal)).head).hostEpoch;
+      } catch {
         authorize(signal);
-        serverOnline = reachable === true && !signedOut && !notUpdated();
+        return { serverOnline: false, otherEpoch: [], gone: [] };
       }
-      const stored = await offlineWrites.read(tableId, signal);
-      return { ...stored, serverOnline };
+      authorize(signal);
+      return { serverOnline: true, ...offlineWrites.check(keys, epoch) };
     },
     saveOfflineWrites: (
       tableId: string,
-      entries: readonly PersistedOfflineWrite[],
-      signal: AbortSignal,
-      saveOptions?: { allowSubsetOnly?: boolean },
-    ) => offlineWrites.save(tableId, entries, signal, saveOptions),
+      change: OfflineCollectionWritesChange,
+      saveOptions?: { removeOnly?: boolean; arrival?: number },
+    ) => {
+      authorize();
+      return offlineWrites.save(tableId, change, saveOptions);
+    },
     /**
      * Strictly local verified snapshot + approved revision sources for isolated visitor preview.
      * Never initiates a network sync or touches the relay; returns null if the local copy isn't warm.
@@ -772,6 +856,8 @@ export async function createOwnerDatasetCopy(
     async previewSeed(input: {
       revision: number;
       revisionSha256: string;
+      /** Whether the app names fields. */
+      fieldNames?: true;
       signal: AbortSignal;
     }): Promise<{
       snapshotBytes: Uint8Array;
@@ -814,11 +900,13 @@ export async function createOwnerDatasetCopy(
       const revision = parseDatasetRevision(JSON.parse(snap.checkpoint.definitionJson));
       if (revision.revision !== input.revision || revision.revisionSha256 !== input.revisionSha256)
         return null;
+      const here = approvedHere(snap.checkpoint);
+      if (!here && input.fieldNames) return null;
       return {
         snapshotBytes: snap.bytes,
         revision,
         schemaSql: snap.checkpoint.schemaSql,
-        operationSource: snap.checkpoint.source,
+        operationSource: here?.rules.operationSource ?? snap.checkpoint.source,
       };
     },
     /**
@@ -859,7 +947,13 @@ export async function createOwnerDatasetCopy(
       await updating;
       await Promise.allSettled([...confirmations]);
       await metadataPending;
-      await offlineWrites.drain();
+      // A disk that hangs can't hold a workspace switch or quit.
+      let late: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        offlineWrites.drain(),
+        new Promise<void>((resolve) => (late = setTimeout(resolve, 5_000))),
+      ]).finally(() => clearTimeout(late));
+      closed = true;
       await replica.close();
     },
     data(
@@ -925,7 +1019,7 @@ export async function createOwnerDatasetCopy(
             writes.record(options.scope, traceFailure(opName, "owner", started, error));
             if (neverSent(error)) {
               unreachableNow();
-              throw offline(host);
+              throw notSaved(`${host} is reachable`);
             }
             if (error instanceof TypeError) {
               // The server may have taken it; the copy shows it once the server answers.
@@ -1060,7 +1154,7 @@ export async function createOwnerDatasetCopy(
             throw error;
           }
         },
-        async approvedRevision(datasetId, options) {
+        async approvedRules(datasetId, options) {
           selected(datasetId);
           await current(signal);
           if (archived)
@@ -1068,16 +1162,20 @@ export async function createOwnerDatasetCopy(
               "This Collection is archived. Reconnect and restore it before using its records.",
             );
           const saved = replica.state();
-          const known = saved && parseDatasetRevision(JSON.parse(saved.checkpoint.definitionJson));
+          const known =
+            saved &&
+            (approvedHere(saved.checkpoint)?.rules ??
+              actionRules(saved.checkpoint, options?.operation));
           // Signed out, a change is refused before it goes anywhere, so the copy's rules do.
           if (known && (!options?.current || signedOut)) return known;
-          const approved = await remote.approvedRevision(datasetId).catch((error: unknown) => {
+          if (signedOut) throw signInFirst();
+          const approved = await remote.approvedRules(datasetId).catch((error: unknown) => {
             authorize(signal);
             throw error instanceof TypeError ? unreachable() : error;
           });
           authorize(signal);
           // The copy reads only under rules it has. An update already running may predate these.
-          if (approved.revisionSha256 !== replica.state()?.cursor.approvedRevisionHash)
+          if (approved.revision.revisionSha256 !== replica.state()?.cursor.approvedRevisionHash)
             await within(firstOpenMs, (updating ?? Promise.resolve()).then(update));
           authorize(signal);
           return approved;

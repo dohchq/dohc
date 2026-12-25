@@ -55,6 +55,7 @@ import {
 } from "./serviceHostEnrollment";
 import { retireAgentConnectionsInTransaction } from "./agentConnections";
 import { canvasShareOf, claimCanvasDataGrants, retuneCanvasRoom } from "./canvasShares";
+import { nameLinkCopy, startSharing } from "./sharedComments";
 import type { ShareAccess } from "@dohc/security-contract/share-selector";
 
 function dependentGrantIdsMatch(
@@ -92,6 +93,7 @@ export function createShare(
       userId: input.grant.principalUserId,
       email: input.email ?? input.grant.principalEmail,
     });
+    startSharing(storage, input.grant.grantId);
     return true;
   });
 }
@@ -733,6 +735,7 @@ export function promoteShareGrant(
            WHERE grant_id = ?`,
       )
       .run(grant.grantId);
+    nameLinkCopy(storage, grant.grantId);
     return { ok: true, grant: storage.getShareGrant(grant.grantId)! };
   });
 }

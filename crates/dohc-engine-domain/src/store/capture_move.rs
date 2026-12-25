@@ -94,7 +94,7 @@ pub fn capture_move_admit_in_tx(
         return Ok(Err(Refusal::TargetTaken));
     }
     if tracked_file_takes_text_name(tx, ws, &object_id, to)? {
-        return Ok(Err(Refusal::NotTrackable));
+        return Ok(Err(Refusal::TextName));
     }
     let (pending, held, conflict): (bool, bool, bool) = tx
         .query_row(CLAIMED_SQL, params![ws, ver, from, to, object_id], |row| {
