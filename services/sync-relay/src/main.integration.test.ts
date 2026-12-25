@@ -24,11 +24,10 @@ const {
 } = relayProcessFixture();
 
 /**
- * Speaks just enough of the Postgres protocol to answer every statement with no rows, except those `fails` names and
- * the settings each new connection checks, which it answers as a database that stores commits safely. A connection
- * that goes silent stays open and never answers again.
+ * Speaks just enough of the Postgres protocol to answer every statement with no rows, except those `drops` cuts off
+ * and the settings each new connection checks, which it answers as a database that stores commits safely.
  */
-async function emptyPostgres(fails: (sql: string) => "cut" | "silent" | false): Promise<string> {
+async function emptyPostgres(drops: (sql: string) => boolean): Promise<string> {
   const message = (type: string, body: string | Buffer = "") => {
     const head = Buffer.alloc(5);
     head.write(type);
@@ -80,9 +79,7 @@ async function emptyPostgres(fails: (sql: string) => "cut" | "silent" | false): 
         if (!started) socket.write(Buffer.concat([message("R", "\0\0\0\0"), ready]));
         else if (type === "Q" || type === "S") {
           const sql = type === "Q" ? text[0]! : parsed;
-          const failure = fails(sql);
-          if (failure === "cut") return void socket.destroy();
-          if (failure === "silent") return void socket.pause();
+          if (drops(sql)) return void socket.destroy();
           socket.write(Buffer.concat([settings(sql), message("C", "SELECT 0\0"), ready]));
         }
         started = true;
@@ -96,14 +93,9 @@ async function emptyPostgres(fails: (sql: string) => "cut" | "silent" | false): 
 }
 
 describe.skipIf(loopbackListenDenied)("sync relay main process", () => {
-  it.each([
-    ["breaks", "cut", "A database connection failed."],
-    ["stops answering", "silent", "A sign-in check could not finish."],
-  ] as const)("fails only the request whose database connection %s", async (_, failure, logged) => {
+  it("fails only the request whose database connection breaks", async () => {
     let lookups = 0;
-    const postgres = await emptyPostgres(
-      (sql) => /from "session"/.test(sql) && ++lookups === 1 && failure,
-    );
+    const postgres = await emptyPostgres((sql) => /from "session"/.test(sql) && ++lookups === 1);
     const relay = await spawnRunningRelay(
       join(await tempRoot("lost-database-connection"), "relay.sqlite"),
       {
@@ -123,7 +115,7 @@ describe.skipIf(loopbackListenDenied)("sync relay main process", () => {
     expect(await read()).toEqual([401, null]);
     expect(lookups).toBe(2);
     await relay.settleOutput();
-    expect(relay.stderr()).toContain(`[sync-relay] ${logged}`);
+    expect(relay.stderr()).toContain("[sync-relay] A database connection failed.");
   });
 
   // The transport must cap request bodies at the stream. A client streaming

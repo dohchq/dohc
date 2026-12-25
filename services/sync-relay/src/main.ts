@@ -32,7 +32,7 @@ import {
   sweepAppSignIns,
 } from "@dohc/workspace-auth/appAuth";
 import { DEV_POSTGRES_URL } from "@dohc/workspace-auth/devPostgres";
-import { accountStoreGuard, replaceUnanswered } from "@dohc/workspace-auth/accountStore";
+import { accountStoreGuard } from "@dohc/workspace-auth/accountStore";
 import { createSignInTurns } from "@dohc/workspace-auth/signInTurns";
 import { createSmtpSender, smtpSettingsFromEnv } from "@dohc/workspace-auth/smtp";
 import { SHARE_INVITATION_EMAIL_TIMEOUT_MS } from "./shareInvitationEmail";
@@ -505,7 +505,6 @@ const accountResolvers: {
         ...ACCOUNT_POOL,
       });
       pool.on("error", () => undefined);
-      replaceUnanswered(pool);
       if (expectedNamespace !== undefined || process.env.DOHC_POSTGRES_HOST)
         (await pool.connect()).release();
       const auth = createWorkspaceAuth({
