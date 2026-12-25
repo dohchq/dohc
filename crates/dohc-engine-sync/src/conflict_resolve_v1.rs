@@ -5025,6 +5025,7 @@ pub fn commit_local_conflict_resolve_v1_in_tx(
         &prepared.built,
         prepared.pre_effect_moment_order,
     )?;
+    show_answered_files_in_tx(tx, &local_expected, &prepared.built.validated.shadows)?;
     close_settled_questions(tx, &local_expected, None)?;
     Ok(record_facts)
 }
