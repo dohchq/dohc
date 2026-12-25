@@ -500,6 +500,15 @@ describe("heavy check slots", { concurrency: 4 }, () => {
       ["e2e/five.spec.ts"],
     ])
       assert.equal(focusedRun(names, root, root), false, names.join(" "));
+    // A trailing slash keeps a folder's name whole: "man/" is one file, and "man" is also the six in "many".
+    mkdirSync(join(root, "src/man"));
+    writeFileSync(join(root, "src/man/0.test.ts"), "");
+    for (const name of ["man", "src/man", "./src/man", join(root, "src/man")]) {
+      assert.equal(focusedRun([name], root, root), false, name);
+      assert.equal(focusedRun([`${name}/`], root, root), true, `${name}/`);
+    }
+    // vitest reads backslashes in a filter as slashes on Windows only.
+    assert.equal(focusedRun(["src\\man\\"], root, root), process.platform === "win32");
     // vitest resolves a filter against the working directory, not its root.
     const [parent, folder] = [dirname(root), basename(root)];
     assert.equal(focusedRun([`${folder}/src/many`], root, parent), false);

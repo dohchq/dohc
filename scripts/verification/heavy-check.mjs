@@ -21,7 +21,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, globSync, readFileSync } from "node:fs";
 import { constants as osConstants } from "node:os";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
   acquireSlot,
@@ -156,24 +156,33 @@ export function vitestPlan(parseCLI, args, watchByDefault) {
 }
 
 /**
- * Whether vitest's file filters match only a few test files, by vitest's own rule: part of the path, in any case. No
- * match is not focused: a filter this reads wrongly then waits for a slot instead of passing the limit. `outside` are
- * the test files the config includes from outside its root, relative to it.
+ * Whether vitest's file filters match only a few test files, by the rule of vitest's own `filterFiles`. No match is
+ * not focused: a filter this reads wrongly then waits for a slot instead of passing the limit. `outside` are the test
+ * files the config includes from outside its root, relative to it.
  */
 export function focusedRun(filters, root = process.cwd(), cwd = process.cwd(), outside = []) {
-  const plain = (path) => path.replaceAll("\\", "/").toLowerCase();
-  const names = filters.flatMap((filter) => {
+  const slash = (path) => path.replaceAll("\\", "/");
+  const names = filters.map((filter) => {
     const name = filter.replace(/:\d+$/u, "");
-    return [plain(name), plain(relative(root, resolve(cwd, name)))];
+    const plain = process.platform === "win32" ? slash(name) : name;
+    const local = slash(relative(root, resolve(cwd, slash(name))));
+    // Only a trailing slash tells the folder "note/" from the start of "notebook".
+    const parts = [plain, plain.endsWith("/") ? posix.join(local, "/") : local];
+    return { plain, parts: parts.map((part) => part.toLocaleLowerCase()) };
   });
   // Every package that calls checkWorkers keeps its vitest files here. Playwright and node:test run the others.
   const files = globSync("**/src/**/*.test.{ts,tsx}", {
     cwd: root,
     exclude: (path) => basename(path) === "node_modules",
   });
-  const matches = [...files, ...outside].filter((file) =>
-    names.some((name) => plain(file).includes(name)),
-  ).length;
+  const matches = [...files, ...outside].filter((file) => {
+    const local = slash(file).toLocaleLowerCase();
+    return names.some(
+      ({ plain, parts }) =>
+        (isAbsolute(plain) && slash(resolve(root, file)).startsWith(plain)) ||
+        parts.some((part) => local.includes(part)),
+    );
+  }).length;
   return matches > 0 && matches <= focusedFiles;
 }
 
