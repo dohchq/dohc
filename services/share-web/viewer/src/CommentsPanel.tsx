@@ -171,6 +171,7 @@ async function followDiscussionActivity(
       await untilVisible(signal);
       // Reads what was missed at once, then waits for more.
       holdMs = 0;
+      retryDelayMs = RETRY_INITIAL_MS;
       continue;
     }
     const search = new URLSearchParams({

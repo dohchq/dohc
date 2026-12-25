@@ -41,6 +41,7 @@ import {
   VIEW_LOG_HOLD_MS,
   VersionMismatchError,
   ViewResponseError,
+  api,
   fileTitle,
   fileTree,
   isCanvasDrawing,
@@ -661,13 +662,16 @@ export function App() {
     refreshReadyStateRef.current = refresh;
     void (async () => {
       let retryDelayMs = RETRY_INITIAL_MS;
-      let stale = false;
+      let holdMs = VIEW_LOG_HOLD_MS;
+      let reload = false;
       for (;;) {
         if (!current) return;
         // Everyone on a link shares a few waiting reads, so a hidden tab starts none.
         if (document.visibilityState === "hidden") {
-          stale = true;
           await untilVisible(sessionController.signal);
+          // Reads what was missed at once, then waits for more.
+          holdMs = 0;
+          retryDelayMs = RETRY_INITIAL_MS;
           continue;
         }
         if (refreshInFlight) {
@@ -677,9 +681,9 @@ export function App() {
         }
         const previous = readyStateRef.current;
         if (!previous || previous.session !== readySession) return;
-        if (stale) {
+        if (reload) {
           if (await refresh()) {
-            stale = false;
+            reload = false;
             retryDelayMs = RETRY_INITIAL_MS;
           } else {
             await waitForRetry(retryDelayMs, sessionController.signal).catch(() => undefined);
@@ -700,8 +704,10 @@ export function App() {
             MAX_LOG_PAGES,
             requestController.signal,
             previous.epochLogFloor,
-            VIEW_LOG_HOLD_MS,
+            holdMs,
             previous.meta.access !== "edit",
+            // This loop tries again itself, so a tab hidden meanwhile stops asking.
+            api,
           );
           readingLog = false;
           const accessVersionAtStart = accessVersionRef.current;
@@ -710,9 +716,10 @@ export function App() {
             continue;
           }
           retryDelayMs = RETRY_INITIAL_MS;
-          const elapsedMs = Date.now() - requestStartedAtMs;
-          if (log.nextCursor === previous.nextCursor && elapsedMs < VIEW_LOG_HOLD_MS) {
-            await waitForRetry(VIEW_LOG_HOLD_MS - elapsedMs, sessionController.signal);
+          const remainingMs = holdMs - (Date.now() - requestStartedAtMs);
+          holdMs = VIEW_LOG_HOLD_MS;
+          if (log.nextCursor === previous.nextCursor && remainingMs > 0) {
+            await waitForRetry(remainingMs, sessionController.signal);
           }
         } catch (error: unknown) {
           if (!current || operationVersion !== expectedVersion) continue;
@@ -725,7 +732,8 @@ export function App() {
             try {
               const meta = await loadMeta(readySession, sessionController.signal);
               if (meta.access !== "edit") {
-                stale = true;
+                applyDiscussionAccess(readySession, meta.access);
+                reload = true;
                 continue;
               }
             } catch {
@@ -733,19 +741,7 @@ export function App() {
             }
           }
           if (error instanceof EpochFloorChangedError) {
-            const reloaded = await refresh();
-            if (reloaded) {
-              retryDelayMs = RETRY_INITIAL_MS;
-              continue;
-            }
-            const latest = readyStateRef.current;
-            if (!latest || latest.session !== readySession) return;
-            try {
-              await waitForRetry(retryDelayMs, sessionController.signal);
-            } catch {
-              return;
-            }
-            retryDelayMs = Math.min(retryDelayMs * 2, RETRY_MAX_MS);
+            reload = true;
             continue;
           }
           if (refuseIfTerminal(error)) return;
@@ -771,7 +767,7 @@ export function App() {
       followerController?.abort();
       sessionController.abort();
     };
-  }, [readySession]);
+  }, [readySession, applyDiscussionAccess]);
 
   const ready = state.status === "ready" ? state : null;
   const meta = ready?.meta ?? null;

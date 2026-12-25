@@ -209,10 +209,12 @@ export function untilVisible(signal: AbortSignal): Promise<void> {
     const check = () => {
       if (document.visibilityState === "hidden" && !signal.aborted) return;
       document.removeEventListener("visibilitychange", check);
+      window.removeEventListener("pageshow", check);
       signal.removeEventListener("abort", check);
       resolve();
     };
     document.addEventListener("visibilitychange", check);
+    window.addEventListener("pageshow", check);
     signal.addEventListener("abort", check);
     check();
   });
@@ -331,13 +333,15 @@ export async function loadLog(
   expectedEpochLogFloor?: number,
   holdMs?: number,
   currentOnly = false,
+  /** Makes the read that waits. Pass `api` to hear at once that the server is busy. */
+  firstRead = apiWithThrottleRetry,
 ): Promise<LoadedLog> {
   let cursor = initialCursor;
   let pageNumber = 0;
   let foldEpochLogFloor: number | undefined;
   while (maxPages === undefined || pageNumber < maxPages) {
     pageNumber += 1;
-    const response = await apiWithThrottleRetry(
+    const response = await (pageNumber === 1 ? firstRead : apiWithThrottleRetry)(
       session,
       `/api/view/log?since=${cursor}&limit=500${currentOnly ? "&current=true" : ""}${
         pageNumber === 1 && holdMs !== undefined ? `&hold=${String(holdMs)}` : ""
