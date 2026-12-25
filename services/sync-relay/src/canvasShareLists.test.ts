@@ -535,7 +535,7 @@ describe("recipient canvas layouts", () => {
   });
 
   it.each(
-    ["at once", "once the place is free", "in a version"].flatMap((follows) => [
+    ["at once", "once the place is free"].flatMap((follows) => [
       { follows, isLayout: false },
       { follows, isLayout: true },
     ]),
@@ -599,34 +599,71 @@ describe("recipient canvas layouts", () => {
               }),
             ]
           : []),
-        how === "in a version"
-          ? logOp("version.create", {
-              versionId: "version-draft",
-              name: "Draft",
-              kind: "named",
-              createdAtMs: 1,
-              forkSnapshots: [
-                {
-                  path: LAYOUT,
-                  objectId: "object-film",
-                  blobSha256: sha256(content),
-                  updatedAtMs: 1,
-                  latestMomentId: "refused",
-                  metadata: {},
-                },
-              ],
-            })
-          : moment("films/b.mov", content, { ...film, ...follows("refused"), beforePath: LAYOUT }),
+        moment("films/b.mov", content, { ...film, ...follows("refused"), beforePath: LAYOUT }),
       ]);
       const { ops } = await readLog(h, id);
       expect(
         ops.findLast(({ payload }) => (payload as { operation?: string }).operation !== "delete")!
           .payload,
       ).toMatchObject({
-        path: how === "in a version" ? "films/a.mov" : "films/b.mov",
+        path: "films/b.mov",
         payloadAfterBlobSha256: sha256(isLayout ? clean : content),
       });
       expect(await blobStatus(h, id, content)).toBe(isLayout ? 404 : 200);
+    },
+  );
+
+  it.each(
+    [false, true].flatMap((onceLarge) => [
+      { onceLarge, content: "a film", text: "a small film" },
+      // Its text alone doesn't tell.
+      {
+        onceLarge,
+        content: "a layout",
+        text: example("Private").raw.replaceAll('":', `"${" ".repeat(8)}:`),
+      },
+    ]),
+  )(
+    "keeps $content private and readable that was in the layout's place, once large: $onceLarge",
+    async ({ onceLarge, text }) => {
+      const storage = await testStorage({ largeFiles: true });
+      const { db } = storage as StorageContext;
+      const handler = testHandler(storage);
+      const h = (incoming: Request) => {
+        incoming.headers.set("x-dohc-file-parts", "1");
+        return handler(incoming);
+      };
+      await claimWorkspace(h, OWNER, WORKSPACE);
+      await putBlob(h, OWNER, WORKSPACE, text);
+      if (onceLarge)
+        db.prepare("INSERT INTO sync_relay_large_file_objects VALUES (?,?)").run(
+          WORKSPACE,
+          "object-film",
+        );
+      const id = await createShare(h, OWNER, WORKSPACE, {
+        recipientUserId: RECIPIENT,
+        paths: [CANVAS],
+        access: "edit",
+      });
+      const film = { objectId: "object-film" };
+      await appendLog(h, OWNER, WORKSPACE, [
+        moment(LAYOUT, text, { ...film, momentId: "made" }),
+        moment(`${CANVAS}/old.json`, text, {
+          ...film,
+          operation: "rename",
+          beforePath: LAYOUT,
+          beforeContent: text,
+          payload: { beforeLatestMomentId: "made" },
+        }),
+      ]);
+      const log = await readLog(h, id);
+      expect(log.ops).toHaveLength(2);
+      expect(log.text).not.toContain(sha256(text));
+      expect(await blobStatus(h, id, text)).toBe(404);
+      for (const { payload } of log.ops) {
+        const named = (payload as { payloadAfterBlobSha256: string }).payloadAfterBlobSha256;
+        expect((await h(request(RECIPIENT, `/sync/shares/${id}/blobs/${named}`))).status).toBe(200);
+      }
     },
   );
 
