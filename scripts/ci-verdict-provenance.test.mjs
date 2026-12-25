@@ -150,11 +150,20 @@ test("every JavaScript worker but the last, which only lints, installs the Rust 
 test("a push to main runs every gate and never stops a run in progress", () => {
   const { on, jobs, concurrency } = load(workflow);
   const push = workflowContext({ event: "push" });
+  Object.assign(push.github, { event: {}, ref: "refs/heads/main", run_id: 7, run_attempt: 1 });
   assert.deepEqual(on.push, { branches: ["main"] });
   assert.equal(workflowExpression(jobs.changes.if, push), true);
   for (const [gate, selected] of Object.entries(jobs.changes.outputs))
     assert.equal(workflowExpression(selected, push), true, gate);
   assert.equal(workflowExpression(concurrency["cancel-in-progress"], push), false);
+  // Actions reads a missing property as empty; JavaScript throws on it.
+  push.github.event = { pull_request: {}, merge_group: {} };
+  const group = (run) =>
+    concurrency.group.replace(/\$\{\{.*?\}\}/g, (part) =>
+      workflowExpression(part, { ...push, github: { ...push.github, ...run } }),
+    );
+  assert.equal(group({ run_id: 8 }), group({}), "the newest merge replaces a waiting run");
+  assert.notEqual(group({ run_attempt: 2 }), group({}), "a re-run waits on its own");
 });
 
 test("the final CI check rejects failed, cancelled, missing, and unexpectedly skipped gates", (t) => {

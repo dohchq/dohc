@@ -56,7 +56,8 @@ New updates to ready, same-repository PRs now run on Blacksmith.
 Existing PRs need another push, a reopen, or a ready-for-review event to start checks.
 Drafts and forks start no automatic checks. Converting a PR to draft cancels its older run.
 New commits cancel older runs for the same PR.
-There are no automatic main-branch, nightly, macOS, or release builds in this workflow.
+Each push to main also runs on Blacksmith, with every gate.
+There are no automatic nightly, macOS, or release builds in this workflow.
 Its one Windows job, `Windows package`, runs on GitHub's runner and not on Blacksmith.
 
 Run a manual benchmark from the Actions page, or use:
@@ -69,7 +70,7 @@ The `gate` input accepts `all`, `js`, `rust`, `android`, `together`, or `windows
 The `runner_provider` input accepts `github` (default) or `blacksmith` for a manual opt-in.
 The default does not override `BLACKSMITH_ENABLED=true`.
 The `runner_size` input accepts `4` or `8` vCPUs for manual Blacksmith runs.
-Manual runs execute the requested gates. Automatic PR runs execute the gates that the changed files select.
+Manual runs execute the requested gates. Automatic PR runs execute the gates that the changed files select. Main runs execute every gate.
 The cloud timing targets and ceilings apply to these runs. Read the timing verdict as [the verification procedure](verify-agent-work.md#verify-a-pull-request) describes.
 
 Compare cold and warm runs before choosing larger runners or shorter timeouts.

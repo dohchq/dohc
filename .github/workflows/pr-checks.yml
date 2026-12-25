@@ -37,7 +37,8 @@ on:
         default: "4"
 
 concurrency:
-  group: pr-checks-${{ github.event_name }}-${{ github.event.pull_request.number || github.event.merge_group.head_sha || github.ref }}-${{ inputs.gate || 'selected' }}
+  # Re-running an old main run must not replace the newest merge's waiting run.
+  group: pr-checks-${{ github.event_name }}-${{ github.event.pull_request.number || github.event.merge_group.head_sha || (github.event_name == 'push' && github.run_attempt > 1 && github.run_id) || github.ref }}-${{ inputs.gate || 'selected' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
