@@ -26,6 +26,19 @@ npm install --save-dev https://github.com/dohchq/dohc/releases/download/<tag>/do
 Commit `.npmrc`, `package.json` and `package-lock.json`. Everyone else runs `npm ci`, then `npx --no -- dohc-dev my-app`.
 Keep the `--no`. dohc doesn't publish dohc-dev on npm, and without it npx can fetch and run someone else's package of that name.
 
+## Start a new app
+
+```sh
+dohc-dev my-app --new
+```
+
+This writes a small task list into `my-app` and runs it: a page, a table, the operations dohc writes from `dataset.json`, and one operation of its own. `my-app` must be new or empty, apart from `.git`.
+Change any of it. To check it from a script or an agent, add `--check`:
+
+```sh
+dohc-dev my-app --check --call 'addTask={"values":{"Title":"Tea"}}' --call listTasks
+```
+
 ## Run an app
 
 ```sh
@@ -38,7 +51,19 @@ dohc-dev --help
 `my-app` holds an `app.publish.json`. Paths in it start at the workspace folder.
 dohc-dev looks for the dohc workspace around `my-app`. Without one, it uses the folder that holds `my-app`. Use `--root` to choose another.
 
-Add `--json` to get one JSON object per line: `ready` (with the link and the operations), `rebuilt`, `unchanged`, `failed`, `call`, `refused`, `crashed`, `warning` and `checked`.
+Add `--json` to get one JSON object per line: `created`, `ready` (with the link and the operations), `rebuilt`, `unchanged`, `failed`, `call`, `refused`, `crashed`, `warning` and `checked`.
+
+## Types in your editor
+
+A new app's `tsconfig.json` extends `./.dohc/types/tsconfig.json`. dohc-dev writes that file each time it starts, so your editor and `tsc` know React, the `dohc/*` modules, and the `ctx` each operation gets. With TypeScript 5.9 or newer installed, `tsc -p my-app` checks them. dohc-dev itself doesn't.
+
+For an app you already have, add a `tsconfig.json` with this line and start dohc-dev once:
+
+```json
+{ "extends": "./.dohc/types/tsconfig.json" }
+```
+
+`.dohc/types` holds its own `.gitignore`, because its paths point to the dohc-dev on your computer. Everyone else gets theirs the first time they run the app.
 
 ## Run it on real records
 
@@ -57,7 +82,8 @@ Keep the file. dohc needs it when you approve the change in your workspace.
 
 ## What to expect
 
-- Records are temporary. dohc-dev removes them when it stops, or on its next run if it was killed. A change to a Collection's tables starts them over, then runs each `--call` again. Your files are only read.
+- Records are temporary. dohc-dev removes them when it stops, or on its next run if it was killed. A change to a Collection's tables starts them over, then runs each `--call` again.
+- dohc-dev only reads your files. It writes in your app's folder for `--new`, and `.dohc/types` when your `tsconfig.json` asks for it.
 - The page can't reach the internet unless you pass `--allow-network`. In a private copy with records, that also needs `--empty`. The same operations run as in dohc.
 - `--check` builds the app, loads its page and runs its operations. It does not run the page's own code.
 - An app that names its Collection's `revision` in `app.publish.json` is held to it. Remove `revision` and `revisionSha256` there to change the Collection's files.

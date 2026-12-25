@@ -26,6 +26,8 @@ export interface DevRecords {
   savedAtMs: number;
 }
 export type DevEvent =
+  /** `--new` wrote the app into this folder. */
+  | { event: "created"; folder: string }
   | { event: "ready"; url: string; operations: string[]; records: DevRecords[]; ms: number }
   /** `restarted` when the tables or a migration changed, so the Collections started over. */
   | { event: "rebuilt"; ms: number; restarted?: { records: DevRecords[] } }
