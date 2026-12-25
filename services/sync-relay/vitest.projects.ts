@@ -15,9 +15,9 @@ import { join } from "node:path";
 // - the relay's one live validator closed, because it stays closed.
 //
 // A count or list that a test helper keeps in its module also outlives a file.
-// vitest.sharedSetup.ts starts those again; add a new one there. A test helper
-// that registers hooks when it is imported does so once per worker, so its hooks
-// would run for one file only.
+// vitest.sharedSetup.ts restarts the one tests read; add another there. A test helper
+// that registers hooks or calls vi.setConfig when it is imported does so once per
+// worker, so they would hold for one file only.
 const LEAVES = [
   /\bvi\s*\.\s*(?:mock|doMock|resetModules|hoisted)\s*\(/u,
   /\bvi\s*\.\s*(?:useFakeTimers|setSystemTime|stubGlobal|stubEnv)\s*\(/u,
@@ -29,14 +29,15 @@ const LEAVES = [
   /^\s*(?:globalThis|[A-Z]\w*\.prototype)\s*\.\s*\w+\s*=(?!=)/mu,
   /\bliveValidation\s*\.\s*close\s*\(/u,
 ];
-const TOP_LEVEL_HOOK = /^(?:beforeAll|beforeEach|afterEach|afterAll)\s*\(/mu;
+const TOP_LEVEL_HOOK = /^(?:beforeAll|beforeEach|afterEach|afterAll|vi\s*\.\s*setConfig)\s*\(/mu;
 const IMPORTED = /\b(?:from|import)\s*\(?\s*["']\.{1,2}\/([^"']+)["']/gu;
 
-const moduleName = (path: string): string =>
-  path
-    .replace(/\.[cm]?[jt]s$/u, "")
-    .split("/")
-    .at(-1) ?? "";
+// A folder's index module takes the folder's name, the way `import "./testing"` names it.
+function moduleName(path: string): string {
+  const parts = path.replace(/\.[cm]?[jt]s$/u, "").split("/");
+  const name = parts.at(-1) ?? "";
+  return name === "index" && parts.length > 1 ? (parts.at(-2) ?? name) : name;
+}
 const imports = (source: string): string[] =>
   [...source.matchAll(IMPORTED)].map((match) => moduleName(match[1]!));
 const leaves = (source: string): boolean => LEAVES.some((pattern) => pattern.test(source));
