@@ -1,5 +1,15 @@
+import { canvasBackground } from "@dohc/workspace-contracts/canvas";
 import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
-import { AppWindow, Globe, History, LockKeyhole, MessageCircle, Table2 } from "lucide-react";
+import {
+  AppWindow,
+  Globe,
+  History,
+  LockKeyhole,
+  MessageCircle,
+  Play,
+  Square,
+  Table2,
+} from "lucide-react";
 import {
   Suspense,
   useCallback,
@@ -26,12 +36,14 @@ import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
 import { documentCollectionFolder } from "../collections/useCreateCollectionRecord";
 import type { HeadingTarget } from "../MarkdownView";
 import { basenameOf } from "../path";
+import { useReducedMotion } from "../useReducedMotion";
 import type { RefreshCauses } from "../refreshCauses";
 import type { PathAllows } from "../shell/pathAllows";
 import { LazySharedCanvasList } from "../shell/lazyViews";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { CanvasFileIcon } from "./CanvasArtwork";
+import { backgroundPictureUrl, CanvasBackground } from "./CanvasBackground";
 import { CanvasFile, type FileContext } from "./CanvasFile";
 import { CanvasStage, type CanvasStageHandle } from "./CanvasStage";
 import { CanvasZoom } from "./CanvasZoom";
@@ -40,9 +52,12 @@ import { sourceName } from "./canvasReport";
 import { readLayout, resolveCards } from "./canvasStore";
 import { SharedCanvasApp } from "./SharedCanvasApp";
 import { SharedRoomPanel } from "./SharedRoomPanel";
-import { readError } from "../../ipc/errorWords";
+import { isActionRefused, readError } from "../../ipc/errorWords";
 import { RetryRow } from "../ui/controls";
 import { bridge } from "../bridge";
+import { keepSeenCanvases, seenShare, useSeenCanvas, useStandIns } from "./seen";
+import { useSeenStart } from "./CanvasBrowser";
+import { SeenFolder } from "./seenFile";
 import type { Camera, Placement, Report, Source } from "./types";
 import { CanvasHistory } from "./CanvasHistory";
 import { useSharedMoves } from "./useSharedMoves";
@@ -54,10 +69,26 @@ type Props = {
   canvasId: string;
   files: readonly WorkspaceFileEntry[];
   folders: readonly string[];
+  // Who the share is for. Null while it shows a saved version, which says nothing about changes.
+  viewer: string | undefined | null;
   // Moves when a pull or a version change may have changed what the canvas shows.
   revision: number;
-  // Moves with it, and on every manual Refresh, so a list reads its grant again.
+  // Moves on every manual Refresh, sign-in and changed level, and soon after files change: the Room
+  // and apps check their access again.
+  checks: number;
+  // Moves with it except as files change, so a list reads its grant again. Each read counts against
+  // the few requests the owner's server gives this person and their agent for a list.
   listRevision: number;
+  // When what last moved it began.
+  listSince: number;
+  // Moves soon after files change. A list that couldn't be shown reads again.
+  looked: number;
+  // Whether the owner's server knows this person now.
+  signedIn: boolean;
+  // What the server last said each list gives this person, by its id. A list whose entry changes reads again.
+  listGrants: ReadonlyMap<string, string>;
+  // Moves when following the canvas's Room failed, or works again.
+  roomChecks: number;
   // What the share's own Files view refreshes on, and whether access ended.
   refreshCauses: RefreshCauses;
   accessEnded: boolean;
@@ -89,10 +120,17 @@ const LATER: Record<"room" | "browser", string> = {
 // A received canvas. It reads the layout and looks up the widgets' sources in the
 // share's copy, and writes to neither. A person with Edit moves and resizes the
 // widgets open to them by asking the server, which changes the owner's layout.
+/** A web page in a received canvas shows only its address. */
+function SharedAddress({ source }: { source: { url: string; profile: string } }) {
+  useSeenStart(source);
+  return <p className="wrap-anywhere select-text">{source.url}</p>;
+}
+
 export function SharedCanvas(props: Props) {
   const { workspaceId, canvasId, files, folders, revision, allowsFor, onOpenFile } = props;
-  const { listRevision, refreshCauses, accessEnded, report, notice, changeReports } = props;
-  const { canArrange, pull } = props;
+  const { checks, listRevision, listSince, looked, signedIn, listGrants, roomChecks } = props;
+  const { refreshCauses, accessEnded, report, notice, changeReports } = props;
+  const { canArrange, pull, viewer } = props;
   const { collectionFolders, renderCollection } = props;
   const collectionAt = useCallback(
     (path: string) => {
@@ -140,6 +178,10 @@ export function SharedCanvas(props: Props) {
   // A granted list's changes report here, and go only while this person may make them.
   useCanvasListChanges(workspaceId, writable, changeReports);
 
+  const stage = useRef<CanvasStageHandle>(null);
+  // Widgets whose move was refused, which shake once they are back in their place.
+  const [sentBack, setSentBack] = useState<readonly string[]>([]);
+  useEffect(() => void stage.current?.refuse(sentBack), [sentBack]);
   const onScreen = useRef<readonly Placement[]>([]);
   const { held, move } = useSharedMoves({
     enabled: canArrange,
@@ -157,9 +199,17 @@ export function SharedCanvas(props: Props) {
       while (read !== reading.current);
       if (saved.current === before) throw new Error("The canvas could not be read again.");
     },
-    onChanged: () =>
-      report("This widget changed before your move was saved. Move it again if you still want to."),
-    onFailed: (error) => report("dohc could not move this widget.", error),
+    onChanged: (ids) => {
+      report("This widget changed before your move was saved. Move it again if you still want to.");
+      setSentBack(ids);
+    },
+    onFailed: (error, ids) => {
+      report("dohc could not move this widget.", error);
+      if (isActionRefused(error)) setSentBack(ids);
+    },
+    onDropped: (ids, error) => {
+      if (error === undefined || isActionRefused(error)) setSentBack(ids);
+    },
   });
 
   const value = canvas.value;
@@ -188,6 +238,15 @@ export function SharedCanvas(props: Props) {
   useLayoutEffect(() => {
     onScreen.current = placements;
   }, [placements]);
+  const seenIn = viewer === null ? null : seenShare(workspaceId, viewer);
+  const seen = useSeenCanvas(workspaceId, seenIn, canvasId);
+  useStandIns(workspaceId, seenIn);
+  useEffect(() => {
+    keepSeenCanvases(workspaceId, new Set([canvasId]));
+  }, [workspaceId, canvasId]);
+  useEffect(() => {
+    if (value) seen.keep(new Set(value.layout.cards.map((card) => card.id)));
+  }, [seen, value]);
   const [available, setAvailable] = useState(new Map<string, string>());
   const mark = useCallback((id: string, reference: string | null) => {
     setAvailable((previous) => {
@@ -208,7 +267,7 @@ export function SharedCanvas(props: Props) {
   const askRoom = room.retry;
   useEffect(() => {
     if (hasRoom && !accessEnded) void askRoom();
-  }, [askRoom, hasRoom, listRevision, accessEnded]);
+  }, [askRoom, hasRoom, checks, roomChecks, accessEnded]);
   // A failed check holds until a later one succeeds, so a Try again posts nothing meanwhile.
   const [failure, setFailure] = useState<unknown>(null);
   useEffect(() => {
@@ -242,7 +301,6 @@ export function SharedCanvas(props: Props) {
     </RetryRow>
   ) : null;
   const [titles, setTitles] = useState<Record<string, string>>({});
-  const stage = useRef<CanvasStageHandle>(null);
   const zoomLabel = useRef<HTMLButtonElement>(null);
   const camera = useRef<Camera>({ x: 0, y: 0, zoom: 1 });
   const fitted = useRef(false);
@@ -341,6 +399,10 @@ export function SharedCanvas(props: Props) {
               writable={writable}
               compact={expanded !== id && bounds.width < 520}
               revision={listRevision}
+              since={listSince}
+              looked={looked}
+              grant={listGrants.get(list.datasetId)}
+              follows={signedIn && !accessEnded}
               report={report}
               onTitle={(title) =>
                 setTitles((old) => (old[id] === title ? old : { ...old, [id]: title }))
@@ -357,7 +419,7 @@ export function SharedCanvas(props: Props) {
             placementId={id}
             reference={reference}
             knownApp={source?.kind === "app"}
-            revision={listRevision}
+            revision={checks}
             mark={mark}
           />
         );
@@ -389,7 +451,18 @@ export function SharedCanvas(props: Props) {
           );
       }
       const collection = source?.kind === "file" ? collectionAt(source.path) : null;
-      if (collection !== null) return <div className="cv-file">{renderCollection(collection)}</div>;
+      if (source?.kind === "file" && collection !== null)
+        return (
+          <div className="cv-file">
+            <SeenFolder
+              workspaceId={workspaceId}
+              schemaPath={source.path}
+              files={files}
+              revision={refreshCauses}
+            />
+            {renderCollection(collection)}
+          </div>
+        );
       return source?.kind === "file" ? (
         <div className="cv-file">
           <CanvasFile
@@ -408,14 +481,19 @@ export function SharedCanvas(props: Props) {
               ? LATER[source.kind]
               : "This item isn't part of this share."}
           </p>
-          {source?.kind === "browser" && <p className="wrap-anywhere select-text">{source.url}</p>}
+          {source?.kind === "browser" && <SharedAddress source={source} />}
         </div>
       );
     },
     [
       ctx,
       revision,
+      checks,
       listRevision,
+      listSince,
+      looked,
+      signedIn,
+      listGrants,
       allowsFor,
       collectionAt,
       renderCollection,
@@ -435,32 +513,80 @@ export function SharedCanvas(props: Props) {
     ],
   );
 
+  const reduced = useReducedMotion();
+  const found = useMemo(
+    () =>
+      canvasBackground(
+        canvasFolder(canvasId),
+        new Set(files.flatMap((file) => (file.kind === "file" ? [file.path] : []))),
+      ),
+    [files, canvasId],
+  );
+  const page = found?.page;
+  // Someone else's code waits for this person to start it, each time they open
+  // the canvas and each time it changes, is deleted or their access ends.
+  const [playing, setPlaying] = useState(false);
+  const stopPlaying = useCallback(() => setPlaying(false), []);
+  const playable = !!page && !accessEnded;
+  useEffect(() => {
+    if (!playable) stopPlaying();
+  }, [playable, stopPlaying]);
+  const picture =
+    found?.picture && backgroundPictureUrl(workspaceId, found.picture, String(revision));
+  const background = useMemo(
+    () =>
+      page || picture ? (
+        <CanvasBackground
+          workspaceId={workspaceId}
+          picture={picture}
+          page={page}
+          pageRevision={String(revision)}
+          play={playing && playable}
+          onScreen={!expanded}
+          onReplaced={stopPlaying}
+          report={report}
+        />
+      ) : undefined,
+    [workspaceId, picture, page, revision, playing, playable, expanded, stopPlaying, report],
+  );
+
   return (
-    <div className="cv-shared" role="region" aria-labelledby={`cv-shared-${canvasId}`}>
+    <div
+      className="cv-shared"
+      role="region"
+      aria-labelledby={`cv-shared-${canvasId}`}
+      data-cv-backdrop={background && (page ? "live" : "still")}
+    >
       <h2 id={`cv-shared-${canvasId}`} className="cv-shared-title">
         {value?.layout.title ?? "Canvas"}
       </h2>
-      {value && writable && (
-        <>
-          <button
-            type="button"
-            className="cv-btn cv-shared-history"
-            onClick={() => showHistory(true)}
-          >
-            <History size={15} aria-hidden /> History
-          </button>
-          {history && (
-            <CanvasHistory
-              close={() => showHistory(false)}
-              ctx={{ ...ctx, folder: canvasFolder(canvasId), title: value.layout.title }}
-            />
+      {value && (
+        <div className="cv-shared-actions">
+          {playable && !reduced && !expanded && (
+            <button type="button" className="cv-btn" onClick={() => setPlaying(!playing)}>
+              {playing ? <Square size={15} aria-hidden /> : <Play size={15} aria-hidden />}
+              {playing ? "Stop background" : "Play background"}
+            </button>
           )}
-        </>
+          {writable && (
+            <button type="button" className="cv-btn" onClick={() => showHistory(true)}>
+              <History size={15} aria-hidden /> History
+            </button>
+          )}
+        </div>
+      )}
+      {value && writable && history && (
+        <CanvasHistory
+          close={() => showHistory(false)}
+          ctx={{ ...ctx, folder: canvasFolder(canvasId), title: value.layout.title }}
+        />
       )}
       {value ? (
         <CanvasStage
           ref={stage}
+          background={background}
           placements={placements}
+          seen={seen}
           camera={camera.current}
           zoomLabel={zoomLabel}
           activeId={active}

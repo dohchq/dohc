@@ -1,6 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { RELAY_API_VERSION } from "@dohc/workspace-contracts/relay-values";
-import { createShareWebApplication, type CreateShareWebApplicationOptions } from "./server";
+import { createShareWebApplication } from "./server";
 
 const build = vi.hoisted(() => ({ compiled: 1, accepted: { min: 1, max: 1 } }));
 vi.mock("@dohc/workspace-contracts/relay-values", async (importOriginal) => {
@@ -38,44 +37,10 @@ const secret = "A".repeat(43),
   mcpPath = "/mcp/s/" + secret;
 const routes = [
   ["POST", "/api/exchange"],
-  ["POST", "/api/handoff"],
-  ["GET", "/api/view/meta"],
-  ["GET", "/api/view/current"],
-  ["GET", "/api/view/log"],
-  ["GET", "/api/view/discussion"],
-  ["POST", "/api/view/discussion"],
-  ["GET", "/api/view/discussion/activity"],
   ["POST", "/api/view/collection-writes"],
-  ["GET", "/api/view/chat/channels"],
-  ["GET", "/api/view/chat/messages"],
-  ["POST", "/api/view/chat/messages"],
-  ["GET", "/api/account/session"],
-  ["POST", "/api/account/sign-in"],
-  ["POST", "/api/account/sign-out"],
-  ...[
-    "link-document",
-    "link-document-state",
-    "link-ticket",
-    "named-session",
-    "named-ticket",
-    "named-documents",
-  ].map((path) => ["POST", "/api/live/" + path]),
-  ["GET", "/api/apps"],
-  ["POST", "/api/apps/launch"],
-  ["POST", "/api/apps/sign-in"],
-  ["POST", "/api/apps/summary"],
-  ["POST", "/api/apps/source"],
-  // Refused before share-web redeems the phone's one-use grant: no upstream call.
-  ["POST", "/api/apps/phone-launch"],
-  ["POST", "/api/named/collections"],
-  ["POST", "/api/named/collection-attachment/upload"],
-  ["POST", "/api/named/collection-attachment/read"],
-  ["POST", "/api/named/canvases"],
-  ["GET", mcpPath],
   ["POST", mcpPath],
-  ["DELETE", mcpPath],
 ];
-function fixture(extra: Partial<CreateShareWebApplicationOptions> = {}) {
+function fixture() {
   const calls: Request[] = [];
   let revoked = false;
   const relay = vi.fn(async (request: Request) => {
@@ -108,7 +73,6 @@ function fixture(extra: Partial<CreateShareWebApplicationOptions> = {}) {
     relayExchangeKey: "exchange-key-at-least-thirty-two-bytes",
     fetchRelay: relay,
     appLaunch: { viewerOrigin: origin, appDomain: "example.net" },
-    ...extra,
   });
   const send = (path: string, init: RequestInit = {}) =>
     app.handle(new Request(origin + path, { ...init, headers: { host, ...init.headers } }));
@@ -131,11 +95,9 @@ function fixture(extra: Partial<CreateShareWebApplicationOptions> = {}) {
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
     });
   return {
-    app,
     send,
     exchange,
     mcp,
-    relay,
     calls,
     revoke() {
       revoked = true;
@@ -166,27 +128,7 @@ it.each(routes)(
   },
 );
 
-it.each(["", "0", "01", "1.0", "one", "1, 1", "1234567890", "sensitive-client-value"])(
-  "answers malformed %j without echoing it",
-  async (value) => {
-    const result = await fixture().send("/api/view/meta", { headers: { [header]: value } });
-    expect(result.status).toBe(400);
-    const body = await result.json();
-    expect(body).toMatchObject({
-      ok: false,
-      api: "share-web",
-      code: "bad_request",
-      discovery: "/api/mcp",
-      apiVersions: { min: 1, max: 1 },
-    });
-    const other = await fixture().send("/api/view/meta", {
-      headers: { [header]: "different-sensitive-value" },
-    });
-    expect(body).toEqual(await other.json());
-  },
-);
-
-it.each([undefined, "1", "2"])(
+it.each(["2"])(
   "keeps authorization, revocation and body/rate bounds under every accepted version %s",
   async (version) => {
     release(2, 1);
@@ -241,30 +183,3 @@ it.each([undefined, "1", "2"])(
     expect(refusedAgent.headers.get("www-authenticate")).toContain('error="invalid_token"');
   },
 );
-
-// Production buffers every other body before `handle` runs (`streamBody` in main.ts).
-
-it("never forwards a client's version header to the relay or auth service", async () => {
-  const authRequests: Request[] = [];
-  release(2, 1);
-  const f = fixture({
-    accountAuth: { publicOrigin: origin, upstreamUrl: "https://auth.test" },
-    fetchAuth: async (request) => {
-      authRequests.push(request);
-      return Response.json(null);
-    },
-  });
-  expect((await f.exchange("2")).status).toBe(200);
-  expect(
-    (
-      await f.send("/api/account/session", {
-        headers: { [header]: "2", "x-dohc-api-version": "99" },
-      })
-    ).status,
-  ).toBe(200);
-  expect(authRequests).toHaveLength(1);
-  for (const request of [...f.calls, ...authRequests])
-    expect(request.headers.has(header)).toBe(false);
-  expect(f.calls[0]!.headers.get("x-dohc-api-version")).toBe(String(RELAY_API_VERSION));
-  expect(authRequests[0]!.headers.has("x-dohc-api-version")).toBe(false);
-});

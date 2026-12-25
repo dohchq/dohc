@@ -174,7 +174,7 @@ const TRANSPORT_REBIND_INITIAL_BACKOFF_MS = 100;
 export const TRANSPORT_REBIND_MAX_BACKOFF_MS = 1_000;
 export const WORKSPACE_OPEN_DEADLINE_MS = 2_000;
 
-export class EngineWorkspaceRebindError extends Error {
+class EngineWorkspaceRebindError extends Error {
   readonly workspaceId: string;
 
   constructor(workspaceId: string, cause: unknown) {
@@ -474,11 +474,14 @@ export class EngineWorkspaceSessions {
     this.workspaceOpenDeadlineMs = deadline ?? WORKSPACE_OPEN_DEADLINE_MS;
   }
 
-  /** Checks publication without opening a workspace or calling the daemon. */
-  hasAvailableClient(): boolean {
+  /**
+   * Checks publication without opening a workspace or calling the daemon. Given
+   * a client, whether that one is still published.
+   */
+  hasAvailableClient(client?: EngineDaemonClient): boolean {
     try {
-      this.source.currentClient();
-      return true;
+      const available = this.source.currentClient();
+      return client === undefined || available === client;
     } catch {
       return false;
     }

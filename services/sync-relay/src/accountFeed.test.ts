@@ -167,6 +167,36 @@ describe("whether saves left the file list as it was", () => {
   const paths = (storage: Awaited<ReturnType<typeof relay>>["storage"]) =>
     storage.accountFeedFilePaths("trip").map(({ objectId, path }) => [objectId, path]);
 
+  it("pages through every file deleted as a page, newest first, whatever arrived later", async () => {
+    const { storage, save } = await relay();
+    const files = [
+      ["a", "a.md"],
+      ["photo", "photo.png"],
+      ["back", "back.md"],
+      ["renamed", "renamed.md"],
+      ["twice", "twice.md"],
+      ["b", "b.MD"],
+    ] as const;
+    await save(...files.map(([id, path]) => create(path, id)));
+    for (const [id, path] of files) await save(change(id, path, path, "delete"));
+    // These can't say whether the page is back: a restore, and a rename from a computer that was offline.
+    await save(create("back.md", "back"));
+    await save(change("renamed", "renamed.md", "renamed.txt", "rename"));
+    await save(change("twice", "twice.md", "twice.txt", "rename"));
+    await save(change("twice", "twice.txt", "twice.txt", "delete"));
+    const seen: string[] = [];
+    for (let before = Number.MAX_SAFE_INTEGER; ;) {
+      const [row] = storage.accountDeletedPageRows({ workspaceId: "trip", before, limit: 1 });
+      if (!row) break;
+      seen.push(row.objectId);
+      before = row.relaySeq;
+    }
+    expect(seen).toEqual(["twice", "b", "renamed", "back", "a"]);
+    expect(storage.accountDeletedPageRows({ workspaceId: "other", before: 1e9, limit: 9 })).toEqual(
+      [],
+    );
+  });
+
   it("says so for new content only, whatever the file", async () => {
     const { save } = await relay();
     await save(create("a.md", "a"), create("Tasks/collection.yaml", "schema"));

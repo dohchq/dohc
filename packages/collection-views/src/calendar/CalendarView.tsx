@@ -13,13 +13,24 @@ import { isValid } from "date-fns/isValid";
 import { parse } from "date-fns/parse";
 import { startOfWeek } from "date-fns/startOfWeek";
 import { enUS } from "date-fns/locale/en-US";
-import type { CollectionRecord, CollectionSchema } from "@dohc/workspace-contracts";
+import type {
+  CollectionRecord,
+  CollectionSchema,
+  CollectionValue,
+} from "@dohc/workspace-contracts";
 import { deriveColumns } from "../columns";
 import { DATE_VALUE_FORMAT, day, nearestDay } from "./dates";
 import { recordLabel } from "../recordLabel";
 import { fieldDisplayText } from "../table/cells";
 import type { CollectionCellChange, TableCellStatus, TableCellStatuses } from "../table/TableView";
-import { NO_STATUSES, shownValue, StatusMark, useStatusesChange } from "../table/TableView";
+import {
+  NO_STATUSES,
+  seenValue,
+  shownValue,
+  StatusMark,
+  useStatusesChange,
+} from "../table/TableView";
+import { refuseDrag } from "../motion";
 import { optionColor, optionTone } from "../values";
 import "react-big-calendar/lib/css/react-big-calendar.css";
 import "react-big-calendar/lib/addons/dragAndDrop/styles.css";
@@ -81,6 +92,8 @@ export interface CalendarRecordEvent {
   end: Date;
   dotClass?: string;
   status?: TableCellStatus;
+  /** The stored date the person sees it at. A drag keeps the event it picked up. */
+  seen: CollectionValue;
 }
 
 const localizer = dateFnsLocalizer({
@@ -108,7 +121,10 @@ const iconButtonClass =
 
 function CalendarEventPill({ event }: EventProps<CalendarRecordEvent>) {
   return (
-    <span className="flex w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[12px] text-ink transition-colors duration-75 hover:bg-hover">
+    <span
+      data-record-id={event.record.id}
+      className="flex w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[12px] text-ink transition-colors duration-75 hover:bg-hover"
+    >
       {event.dotClass ? (
         <span aria-hidden className={`size-1.5 shrink-0 rounded-full ${event.dotClass}`} />
       ) : null}
@@ -284,7 +300,15 @@ export function CalendarView({
           dotClass = optionTone(optionColor(selectField, selectIndexed.value)).dot;
         }
       }
-      dated.push({ record, title, start, end: start, dotClass, status: dateStatus });
+      dated.push({
+        record,
+        title,
+        start,
+        end: start,
+        dotClass,
+        status: dateStatus,
+        seen: seenValue(dateField, dateEntry, dateStatus),
+      });
     }
     return { events: dated, undated: missing };
   }, [records, dateField, titleField, selectField, personLabel, statuses, changes]);
@@ -296,8 +320,15 @@ export function CalendarView({
     [setView],
   );
 
+  // A drag that was refused ends in a click, which opens nothing.
+  const dragged = useRef(false);
   const handleSelectEvent = useMemo(
-    () => (onOpenRecord ? (event: CalendarRecordEvent) => onOpenRecord(event.record) : undefined),
+    () =>
+      onOpenRecord
+        ? (event: CalendarRecordEvent) => {
+            if (!dragged.current) onOpenRecord(event.record);
+          }
+        : undefined,
     [onOpenRecord],
   );
 
@@ -315,9 +346,15 @@ export function CalendarView({
       const day = args.start instanceof Date ? args.start : new Date(args.start);
       if (!isValid(day)) return;
       const value = format(day, DATE_VALUE_FORMAT);
-      const { record, start } = args.event;
+      const { record, start, seen } = args.event;
       if (value === format(start, DATE_VALUE_FORMAT)) return;
-      onCellChange({ recordId: record.id, recordPath: record.path, field: dateField, value });
+      onCellChange({
+        recordId: record.id,
+        recordPath: record.path,
+        field: dateField,
+        value,
+        openedOn: seen,
+      });
     },
     [dateField, onCellChange],
   );
@@ -435,7 +472,16 @@ export function CalendarView({
           ))}
         </div>
       </div>
-      <div className="min-h-0 flex-1">
+      <div
+        className="min-h-0 flex-1"
+        onPointerDown={(event) => {
+          dragged.current = false;
+          if (onCellChange) return;
+          refuseDrag(event, (event.target as Element).closest(".rbc-event"), () => {
+            dragged.current = true;
+          });
+        }}
+      >
         <DnDCalendar
           localizer={localizer}
           events={events}

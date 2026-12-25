@@ -1,4 +1,13 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent,
+} from "react";
 import { createPortal } from "react-dom";
 import type { AppDatasetCapability } from "@dohc/security-contract/dataset";
 import { Clock, RefreshCw } from "lucide-react";
@@ -8,6 +17,7 @@ import { AppInspectionError, readAppInspectionError } from "../../ipc/errorWords
 import { bridge } from "../bridge";
 import { pendingEditorDraftPaths } from "../pendingEditorDrafts";
 import { retainedOrphanedDraftPaths } from "../orphanedDrafts";
+import { refuseWidget } from "../reducedMotion";
 import { PrimaryButton, SecondaryButton } from "../ui/controls";
 import { useRequestSequence } from "../useRequestSequence";
 import { basenameOf } from "../path";
@@ -21,7 +31,8 @@ import { LazyOwnerAppReviewDialog } from "./lazyModals";
 import { useReviewStatus } from "./useReviewStatus";
 import { useRoomAgentId } from "./CanvasRoom";
 import type { DateChoice } from "../collections/calendarDateChoice";
-import { savedView, tableView } from "./canvasPlacement";
+import { isMain } from "../../canvasLayout";
+import { appVersion, savedView, tableView } from "./canvasPlacement";
 import { WidgetMenuItems } from "./WidgetSettings";
 import type { CollectionTableView } from "../collectionTableViews";
 import type { CanvasContext, Placement } from "./types";
@@ -32,6 +43,9 @@ export type OpenAppRequest = {
   root: string;
   consume: (start?: (current: () => boolean) => Promise<void>) => void;
 };
+
+// How long a source check waits for an app's automatic live reload to start.
+const LIVE_RELOAD_START_MS = 10_000;
 
 type LiveProps = {
   ctx: CanvasContext;
@@ -137,12 +151,14 @@ function appUses(lists: readonly AppDatasetCapability[]) {
 function OpenApp({
   ctx,
   appRoot,
+  versionId,
   title,
   details,
   opened,
 }: {
   ctx: CanvasContext;
   appRoot: string;
+  versionId?: string;
   title: string;
   details: () => void;
   opened: () => void;
@@ -160,6 +176,8 @@ function OpenApp({
     retry,
   } = useWorkspaceQuery(useWorkspaceSession(), {
     key: appRoot,
+    // Only Main's app opens from its widget. Another version's preview goes through App access.
+    manual: !isMain(versionId),
     load: async (signal) => {
       const result = await inspectApp(workspaceId, appRoot, () => !signal.aborted);
       if (!result) return null;
@@ -193,12 +211,18 @@ function OpenApp({
   }, [appEdits, appRoot, retry]);
   const value = !error && inspection?.kind === "openingAccess" ? inspection : null;
   const repair = !error && inspection?.kind === "missingDoctype" ? inspection : null;
-  const edit = async (text: string, expectedContentHash: string, undo?: string) => {
+  const edit = async (
+    text: string,
+    expectedContentHash: string,
+    card: Element | null,
+    undo?: string,
+  ) => {
     if (!appEdits?.live.current || appEdits.pending.has(appRoot)) return;
     if (
       pendingEditorDraftPaths(workspaceId).includes(relativePath) ||
       retainedOrphanedDraftPaths(workspaceId).includes(relativePath)
     ) {
+      refuseWidget(card);
       ctx.report("Save or recover your edits to " + relativePath + " first.", null);
       return;
     }
@@ -214,11 +238,12 @@ function OpenApp({
       });
       if (!appEdits.live.current) return;
       if (saved.status !== "written") {
+        refuseWidget(card);
         ctx.report("The page changed. Check " + relativePath + " before trying again.", null);
       } else if (undo !== undefined) {
         ctx.notice(
           "Added the first line to " + relativePath + ".",
-          () => void edit(undo, saved.contentHash),
+          () => void edit(undo, saved.contentHash, card),
         );
       } else {
         ctx.notice("Removed the added line from " + relativePath + ".");
@@ -230,12 +255,12 @@ function OpenApp({
       if (appEdits.live.current) for (const update of appEdits.listeners) update(appRoot);
     }
   };
-  const addDoctype = () => {
+  const addDoctype = (event: MouseEvent<HTMLButtonElement>) => {
     if (!repair || busy) return;
     const { text, contentHash } = repair;
     const newline = text.match(/\r\n?|\n/)?.[0] ?? "\n";
     const fixed = text.replace(/^\uFEFF?/, (bom) => bom + "<!doctype html>" + newline);
-    void edit(fixed, contentHash, text);
+    void edit(fixed, contentHash, event.currentTarget.closest(".cv-card"), text);
   };
   const open = async () => {
     if (!value || busy) return;
@@ -330,13 +355,14 @@ function CanvasApp({
   ctx,
   placement,
   appRoot,
+  versionId,
   openingApp,
   openRequest,
   cancelAppOpen,
   focused,
   visible,
   onTitle,
-}: LiveProps & { appRoot: string }) {
+}: LiveProps & { appRoot: string; versionId?: string }) {
   const { workspaceId, report } = ctx;
   const [review, setReview] = useState(false);
   function showReview() {
@@ -363,7 +389,7 @@ function CanvasApp({
   const view = useAppView({
     workspaceId,
     appRoot,
-    versionId: "main",
+    versionId: versionId ?? "main",
     canvasPlacementId: placement.id,
     agentId: roomAgentId,
     enabled: true,
@@ -398,12 +424,13 @@ function CanvasApp({
       return;
     }
     if (view.state.status === "temporary") openingApp.consume(view.openSession);
-    else if (view.state.status === "unapproved" && !view.state.ended)
+    else if (view.state.status === "unapproved" && !view.state.ended && isMain(versionId))
       openingApp.consume((current) => openStandaloneApp(workspaceId, appRoot, current));
     else openingApp.consume();
   }, [
     openingApp,
     appRoot,
+    versionId,
     visible,
     review,
     workspaceId,
@@ -413,18 +440,34 @@ function CanvasApp({
   ]);
   const temporary = view.state.status === "open" && view.state.temporary;
   const automatic = view.state.status === "open" && view.state.autoUpdate;
-  const launch = view.state.status === "open" ? view.state.launch : undefined;
-  const started = useRef<number | undefined>(undefined);
+  const launch = view.state.status === "open" ? view.state.launch : 0;
+  const started = useRef(0);
+  // The latest launch whose automatic live reload has answered or run out of time, whether it turned on or not. An
+  // earlier launch can answer after a later one has run out of time.
+  const [answered, setAnswered] = useState(0);
   const { framed, liveReload, toggleLiveReload } = view;
   useEffect(() => {
     if (!automatic || !framed || started.current === launch) return;
     started.current = launch;
-    if (!liveReload) void toggleLiveReload();
+    void (async () => {
+      if (!liveReload) await toggleLiveReload();
+      setAnswered((latest) => Math.max(latest, launch));
+    })();
   }, [automatic, framed, launch, liveReload, toggleLiveReload]);
+  // An app whose page never finishes loading never starts live reload, so its changes still need the check.
+  useEffect(() => {
+    if (!automatic) return;
+    const timer = setTimeout(() => setAnswered(launch), LIVE_RELOAD_START_MS);
+    return () => clearTimeout(timer);
+  }, [automatic, launch]);
+  // Live reload keeps its own watch on the source. A check while it starts would scan the whole home for nothing and
+  // hold up the other apps still opening.
+  const reloading = liveReload || (automatic && answered !== launch);
   const source = useReviewStatus(
     workspaceId,
     appRoot,
-    visible && !review && !liveReload && !temporary && view.state.status === "open",
+    visible && !review && !reloading && !temporary && view.state.status === "open",
+    versionId,
   );
   const canLiveReload = view.state.status === "open" && view.state.liveReload;
   const canVisitors = view.state.status === "open" && view.state.visitors;
@@ -537,6 +580,7 @@ function CanvasApp({
           <OpenApp
             ctx={ctx}
             appRoot={appRoot}
+            versionId={versionId}
             title={title}
             details={showReview}
             opened={() => changed((count) => count + 1)}
@@ -553,8 +597,10 @@ function CanvasApp({
       {review &&
         createPortal(
           <LazyOwnerAppReviewDialog
+            // A review belongs to one version's app. Another version starts over, and this one's is cancelled.
             workspaceId={workspaceId}
             appRoot={appRoot}
+            version={appVersion(versionId, ctx.openVersion)}
             title={title}
             reportError={report}
             onLocalChange={() => changed((count) => count + 1)}
@@ -577,6 +623,7 @@ const sameLive = (a: LiveProps, b: LiveProps) => {
   if (x?.kind === "app" && y?.kind === "app")
     return (
       x.path === y.path &&
+      x.versionId === y.versionId &&
       a.openingApp === b.openingApp &&
       a.openRequest === b.openRequest &&
       a.cancelAppOpen === b.cancelAppOpen &&
@@ -595,6 +642,7 @@ const sameLive = (a: LiveProps, b: LiveProps) => {
         "open",
         "openSettings",
         "openChat",
+        "openVersion",
       ])
     );
   if (x?.kind === "table" && y?.kind === "table")
@@ -636,7 +684,15 @@ export const CanvasLive = memo(function CanvasLive(props: LiveProps) {
   const openSettings = ctx.openSettings;
   const onOpenScheduleSettings = useCallback(() => openSettings("automations"), [openSettings]);
   if (source?.kind === "app")
-    return <CanvasApp key={placement.id} {...props} appRoot={source.path} />;
+    return (
+      // Another version's copy starts over, so no open, review or approval carries across.
+      <CanvasApp
+        key={JSON.stringify([placement.id, source.versionId])}
+        {...props}
+        appRoot={source.path}
+        versionId={source.versionId}
+      />
+    );
   if (source?.kind !== "table") return null;
   return (
     <div className="cv-live cv-live-table">

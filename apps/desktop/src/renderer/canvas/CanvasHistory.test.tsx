@@ -70,6 +70,7 @@ function setup(lists?: { id: string; name: string; open(): void }[]) {
       files: [
         source,
         folder + "/canvas.dohc.json",
+        folder + "/canvas.background.html",
         folder + "/removed.doc",
         folder + "/private.txt",
       ].map((path) => ({ kind: "file", path })),
@@ -79,6 +80,7 @@ function setup(lists?: { id: string; name: string; open(): void }[]) {
       open,
       refresh: vi.fn(),
       report: vi.fn(),
+      refuseAdd: vi.fn(),
       notice: vi.fn(),
       openSettings: vi.fn(),
     };
@@ -128,6 +130,7 @@ it("shows this folder's actual changes, opens only listed current files and page
       timelinePage(
         [
           file(folder + "/canvas.dohc.json"),
+          file(folder + "/canvas.background.html"),
           file(folder + "-other/offsite.txt"),
           file(source, { personAuthorName: undefined, agentAuthorName: "Nova" }),
           file(folder + "/removed.doc", { operation: "delete" }),
@@ -150,6 +153,7 @@ it("shows this folder's actual changes, opens only listed current files and page
     );
   const { container, open } = setup();
   await screen.findByText("Layout saved");
+  expect(screen.getByText("Background saved")).toBeTruthy();
   expect(screen.getByText("Print fair")).toBeTruthy();
   expect(screen.getByText("Nova")).toBeTruthy();
   expect(screen.getByText("Finish for ana@example.com")).toBeTruthy();

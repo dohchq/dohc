@@ -204,6 +204,8 @@ export type CaptureVersionedTextStore = VersionedTextStore & {
     nextCursor: HistoryCursor | null;
     latestMomentOrder: number;
   }>;
+  // Syncs every engine write so far, so a power cut can't undo it.
+  makeWritesDurable(): Promise<void>;
   // `signal` replaces the store's own cancel for this flush.
   flushCapture?(options?: { signal?: AbortSignal }): Promise<void>;
   reconcileCapture?(): Promise<void>;
@@ -482,11 +484,12 @@ function momentSummaryFromWire(
 }
 
 function conflictFromWire(conflict: ConflictRecord): VersionedTextConflictRecord {
-  const { resolution, waitingVersion, ...record } = conflict;
+  const { resolution, waitingVersion, review, ...record } = conflict;
   return {
     ...record,
     // An older engine and a resolve answer send none.
     waitingVersion: waitingVersion ?? null,
+    review: review ?? null,
     base: conflictStateFromWire(conflict.base),
     current: conflictStateFromWire(conflict.current),
     incoming: conflictStateFromWire(conflict.incoming),
@@ -979,6 +982,8 @@ export function createCaptureLiveStores(
     },
     ensureMainVersion: (input: { workspaceId: string }) =>
       runMutation(async (adapter) => await adapter.ensureMainVersion(input)),
+    makeWritesDurable: () =>
+      runMutation(async (adapter) => await adapter.makeAutomationWritesDurable()),
     getMainVersion: (input: { workspaceId: string }) =>
       runRead(async (adapter) => await adapter.getMainVersion(input)),
     getActiveVersion: (input: { workspaceId: string }) =>
@@ -1421,6 +1426,7 @@ export function createCaptureLiveStores(
         | { kind: "keep-current" }
         | { kind: "apply-incoming" }
         | { kind: "apply-merged"; text: string };
+      reviewId?: string;
       metadata: ActorNeutralWriteMetadata;
     }) {
       const existing = await findOpenConflict(input.workspaceId, input.conflictId);
@@ -1434,6 +1440,7 @@ export function createCaptureLiveStores(
               ...(input.resolution.kind === "apply-merged"
                 ? { mergedText: input.resolution.text }
                 : {}),
+              ...(input.reviewId !== undefined ? { reviewId: input.reviewId } : {}),
               objectId: `object-${randomUUID()}`,
               writeMomentId: `moment-${randomUUID()}`,
               deleteMomentId: `moment-${randomUUID()}`,

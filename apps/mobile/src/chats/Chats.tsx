@@ -1,3 +1,5 @@
+import { agentStateWords } from "@dohc/interface-words/notices";
+import { agentIdForChannelWireId } from "@dohc/security-contract/chat-wire-ids";
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import { LegendList } from "@legendapp/list/react-native";
 import { haptics } from "../haptics";
@@ -11,8 +13,12 @@ import {
   type NativeSyntheticEvent,
 } from "react-native";
 import { useAccount, useSignIn } from "../account/AccountProvider";
+import type { AgentState } from "../agents/agentState";
+import { Sight } from "../agents/Sight";
+import { useAgentStates } from "../agents/useAgentStates";
 import { unsentChats } from "../conversation/outboxMessages";
 import { useOutboxState } from "../conversation/useOutbox";
+import { useVisible } from "../conversation/useVisible";
 import { ActionPill } from "../notices/ActionPill";
 import { OfflineBand } from "../notices/OfflineBand";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -170,14 +176,18 @@ export function ServerChats() {
           .join("\n")
       : "";
   const keepRow = useKeptRows();
+  const agentsIn = useAgentStates(useVisible());
   const sections = useMemo(() => {
     if (!current) return [];
     const marked = new Set(unsent ? unsent.split("\n") : []);
-    const row = (group: ChatGroup) =>
-      keepRow({
+    const row = (group: ChatGroup) => {
+      const agents = agentsIn(group.threadIds);
+      return keepRow({
         ...chatRow(group),
         ...(marked.has(group.id) && { unsent: true }),
+        ...(agents && rowAgents(group, agents)),
       });
+    };
     const workspaceSections = groups
       ? SECTIONS.map((section) => ({
           ...section,
@@ -185,7 +195,7 @@ export function ServerChats() {
         })).filter((section) => section.rows.length > 0)
       : null;
     return workspaceSections;
-  }, [current, groups, unsent, keepRow]);
+  }, [current, groups, unsent, keepRow, agentsIn]);
   const otherSections = useMemo(
     () =>
       !current || choosingWorkspace || workspaces.status !== "ready" || !signIn.isCurrent()
@@ -239,6 +249,27 @@ export function ServerChats() {
       refresh={data ? { refreshing: pulling, onRefresh: refresh } : undefined}
     />
   );
+}
+
+/** An agent's own chat already names it, so its row says "Working" while only that agent works there. */
+function rowAgents(group: ChatGroup, { kind, name, agentId, text, finish }: AgentState) {
+  const ends = finish !== undefined && { agentFinish: finish };
+  if (
+    agentId !== undefined &&
+    group.channelWireId !== undefined &&
+    agentIdForChannelWireId(group.channelWireId) === agentId
+  )
+    return {
+      agentKind: kind,
+      agentText: kind === "done" ? agentStateWords.doneHere : agentStateWords.workingHere,
+      ...ends,
+    };
+  return {
+    agentKind: kind,
+    agentText: text,
+    ...(name !== undefined && { agentName: name }),
+    ...ends,
+  };
 }
 
 const SECTIONS: readonly {
@@ -429,18 +460,20 @@ export function ChatsScreen({
       <ChatsHeader workspace={current} scrolled={scrolled} />
       {notice}
       {showList ? (
-        <LegendList
-          data={items}
-          keyExtractor={keyOf}
-          getItemType={typeOf}
-          estimatedItemSize={44}
-          recycleItems
-          scrollEventThrottle={32}
-          onScroll={onScroll}
-          contentContainerStyle={{ paddingTop: 0, paddingBottom: insets.bottom + 24 }}
-          {...(refresh ?? {})}
-          renderItem={renderItem}
-        />
+        <Sight>
+          <LegendList
+            data={items}
+            keyExtractor={keyOf}
+            getItemType={typeOf}
+            estimatedItemSize={44}
+            recycleItems
+            scrollEventThrottle={32}
+            onScroll={onScroll}
+            contentContainerStyle={{ paddingTop: 0, paddingBottom: insets.bottom + 24 }}
+            {...(refresh ?? {})}
+            renderItem={renderItem}
+          />
+        </Sight>
       ) : null}
     </View>
   );

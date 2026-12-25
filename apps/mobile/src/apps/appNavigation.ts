@@ -11,7 +11,8 @@ export { outsideLink };
 // One refused load is a request: the bootstrap asks the phone to show a table or record the app reaches by navigating
 // its own page to `/open-collection` on the launch host (services/share-web/src/appLaunch.ts). The app's sandboxed frame
 // can't navigate the page, so only the bootstrap can ask; a frame's own load of that address does nothing. The same
-// way, `/ended` says the session ended with the app still there, and the phone opens it again.
+// way, `/ended` says the session ended with the app still there, and the phone opens it again, and `/shown` says the app's
+// own document has loaded in its frame, where a load event says only that the bootstrap has.
 
 export interface LoadRequest {
   readonly url: string;
@@ -32,15 +33,19 @@ export interface CollectionRequest {
 const TABLE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const DATASET = /^[a-z][a-z0-9_-]{0,63}$/;
 
-/** Whether a load is the bootstrap's own page saying its session ended with its app still there. */
-export function sessionEnded(request: LoadRequest, bootstrap: string): boolean {
+/** Whether a load is the bootstrap's own page saying `word`, with nothing more. */
+export function bootstrapSays(
+  word: "/ended" | "/shown",
+  request: LoadRequest,
+  bootstrap: string,
+): boolean {
   try {
     const url = new URL(request.url);
     return (
       request.isTopFrame &&
       url.protocol === "https:" &&
       url.host === new URL(bootstrap).host &&
-      url.pathname === "/ended" &&
+      url.pathname === word &&
       !url.search &&
       !url.hash &&
       !url.username &&

@@ -18,7 +18,15 @@ import { OptionColorPicker } from "../colorPicker";
 import { recordLabel } from "../recordLabel";
 import { asText, FieldValue, fieldDisplayText } from "../table/cells";
 import type { CollectionCellChange, TableCellStatus, TableCellStatuses } from "../table/TableView";
-import { NO_STATUSES, shownValue, StatusMark, useStatusesChange } from "../table/TableView";
+import {
+  NO_STATUSES,
+  seenValue,
+  shownValue,
+  StatusMark,
+  useOpenedOn,
+  useStatusesChange,
+} from "../table/TableView";
+import { refuseDrag } from "../motion";
 import {
   FieldTypeIcon,
   groupedNumber,
@@ -467,6 +475,7 @@ const BoardCard = memo(function BoardCard({
     <div
       ref={canDrag ? ref : undefined}
       role="listitem"
+      data-record-id={record.id}
       tabIndex={canDrag ? 0 : undefined}
       aria-label={name}
       aria-current={open ? "true" : undefined}
@@ -474,13 +483,13 @@ const BoardCard = memo(function BoardCard({
       className={`group/card relative flex cursor-pointer flex-col gap-2 rounded-lg border border-line bg-bg p-3 transition-colors duration-75 hover:border-subtle aria-[current=true]:border-ink dark:bg-panel dark:hover:border-subtle ${
         isDragging ? "opacity-50" : ""
       }`}
-      onPointerDown={
-        onOpen
-          ? () => {
-              dragged.current = false;
-            }
-          : undefined
-      }
+      onPointerDown={(event) => {
+        dragged.current = false;
+        if (!canDrag)
+          refuseDrag(event, event.currentTarget, () => {
+            dragged.current = true;
+          });
+      }}
       onClick={
         onOpen
           ? () => {
@@ -793,6 +802,13 @@ export function BoardView({
   }, [columns]);
 
   const [draggingId, setDraggingId] = useState<string | null>(null);
+  // The column a card stood in when it was picked up. It can move under the pointer.
+  const openedOn = useOpenedOn(draggingId, () => {
+    const record = draggingId === null ? undefined : cardIndex.get(draggingId)?.record;
+    if (!record) return null;
+    const indexed = record.values.find((entry) => entry.field === groupBy);
+    return seenValue(groupBy, indexed, statuses.get(record.id, groupBy));
+  });
   const handleDragStart = (event: DragStartEvent) => {
     const id = event.operation.source?.id;
     setDraggingId(typeof id === "string" ? id : null);
@@ -811,6 +827,7 @@ export function BoardView({
       recordPath: entry.record.path,
       field: groupBy,
       value: column.value,
+      ...openedOn.changed(),
     });
   };
 

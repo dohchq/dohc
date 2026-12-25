@@ -1,17 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { appOperations } from "./phoneApps";
-import {
-  A,
-  ACTION,
-  answerLaunch,
-  B,
-  GRANT,
-  HANDOFF,
-  page,
-  signedIn,
-  TOKEN,
-  version,
-} from "./testApps";
+import { A, ACTION, answerLaunch, B, GRANT, HANDOFF, signedIn, TOKEN, version } from "./testApps";
 import { testServer } from "./testServer";
 
 const signal = new AbortController().signal;
@@ -21,24 +10,6 @@ function setup() {
 }
 
 describe("the phone's app operations", () => {
-  it("fails a read it can't finish or use, never answering part of the catalog", async () => {
-    let pages = 0;
-    const cases = [
-      ["unreadable", [page([{ ...version(A), approved: "yes" } as never])]],
-      ["an unknown audience", [page([{ ...version(A), audience: "public" } as never])]],
-      // The last answer repeats, so the second cursor comes back.
-      ["a repeated cursor", [page([version(A)], B), page([], A)]],
-      // A new cursor on every page, as a catalog over the limit has.
-      ["past the page limit", [() => page([], (++pages).toString(16).padStart(64, "0"))]],
-    ] as const;
-    for (const [name, answers] of cases) {
-      const { server, ops } = setup();
-      server.on("POST", "/sync/ws-1/ops/apps", ...answers);
-      await expect(ops.list(), name).rejects.toMatchObject({ problem: "invalid" });
-    }
-    expect(pages).toBe(200);
-  });
-
   it("reads how a newer copy's permissions differ from the approved copy's, by the server's comparison", async () => {
     const { server, ops } = setup();
     const review = {

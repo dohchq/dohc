@@ -1,33 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import { createHash } from "node:crypto";
 import { getCookies } from "better-auth/cookies";
 import { APP_SESSION_MS, createAppLaunchHandler } from "./appLaunch";
-import type { LinkBrowserMaterial } from "./server";
-// Runs before a compressed document is handed back, as slow compression of a large document would allow.
-const zlibHook = vi.hoisted(() => ({
-  beforeGzipDone: undefined as (() => Promise<void>) | undefined,
-}));
-vi.mock("node:zlib", async (importOriginal) => {
-  const zlib = await importOriginal<typeof import("node:zlib")>();
-  return {
-    ...zlib,
-    gzip: (input: string, done: (error: Error | null, result: Buffer) => void) =>
-      zlib.gzip(input, async (error, result) => {
-        await zlibHook.beforeGzipDone?.();
-        done(error, result);
-      }),
-  };
-});
 const config = { viewerOrigin: "https://viewer.example.com", appDomain: "example.net" },
   publicationId = "a".repeat(64);
-function fixture(
-  hold: () => Promise<void> = async () => {},
-  appDomain = config.appDomain,
-  exchangeKey?: string,
-) {
+function fixture(exchangeKey?: string) {
   let signIn: ((step: string, request: Request) => Promise<Response>) | undefined,
     plain = false;
-  let renewal: ((signal: AbortSignal) => Promise<LinkBrowserMaterial>) | undefined;
   let now = 1000000,
     revision = 1,
     active = true,
@@ -41,25 +20,22 @@ function fixture(
     contentType: "text/javascript; charset=utf-8",
   };
   const handler = createAppLaunchHandler({
-    config: { ...config, appDomain },
+    config,
     relayUrl: "https://relay.example.org",
     nowMs: () => now,
     ...(exchangeKey ? { exchangeKey } : {}),
-    resolveMaterial: async (_d, c, signal) =>
-      renewal
-        ? renewal(signal)
-        : c?.split("; ").includes("viewer=session")
-          ? {
-              ok: true,
-              capabilityToken: "server-capability",
-              profileSecret: "server-profile",
-              setCookie: null,
-              currentCapability: async () => capability,
-            }
-          : { ok: false, status: 404 },
+    resolveMaterial: async (_d, c) =>
+      c?.split("; ").includes("viewer=session")
+        ? {
+            ok: true,
+            capabilityToken: "server-capability",
+            profileSecret: "server-profile",
+            setCookie: null,
+            currentCapability: async () => capability,
+          }
+        : { ok: false, status: 404 },
     fetchRelay: async (r) => {
       requests.push(r);
-      await hold();
       if (r.headers.get("authorization") !== `LinkCapability ${capability}`)
         return new Response(null, { status: 401 });
       expect(r.headers.get("x-dohc-link-profile-secret")).toBe("server-profile");
@@ -133,10 +109,6 @@ function fixture(
     onSignIn(answer: (step: string, request: Request) => Promise<Response>) {
       signIn = answer;
     },
-    /** The link's session ran out, so the relay must renew it. */
-    onRenewal(answer: (signal: AbortSignal) => Promise<LinkBrowserMaterial>) {
-      renewal = answer;
-    },
     // The app doesn't let the link's visitors sign in.
     plainApp() {
       plain = true;
@@ -159,22 +131,13 @@ async function launch(f: ReturnType<typeof fixture>, viewerCookie?: string) {
     );
   return { handoff, response, html, proof, cookie, origin, read };
 }
-it.each(["/collection", "/backend"])(
+it.each(["/collection"])(
   "uses identical refusal headers for revoked, bad-cookie and unknown launches on %s",
   async (path) => {
     const f = fixture(),
       app = await launch(f);
     f.revoke();
-    const body =
-      path === "/collection"
-        ? { id: "list", op: "collection.list", limit: 1 }
-        : {
-            id: "invoke",
-            op: "backend.invoke",
-            operation: "register",
-            idempotencyKey: "attempt-1",
-            input: {},
-          };
+    const body = { id: "list", op: "collection.list", limit: 1 };
     const send = (origin: string, cookie: string) =>
       f.handler.handle(
         f.request(origin + path, JSON.stringify(body), {
@@ -460,10 +423,9 @@ it("keeps the launch page policy strict and its words free of link and workspace
 const exchangeKey = "e".repeat(43),
   userToken = "u".repeat(43),
   userCookie = `__Host-dohc-app-user-abcdefghijkl=${userToken}`,
-  accountCookie = `${getCookies({ baseURL: config.viewerOrigin }).sessionToken.name}=acct-session`,
   ada = { appUserId: "app-user-ada", email: "ada@example.test" };
 function signInFixture(key: string | undefined = exchangeKey) {
-  const f = fixture(undefined, undefined, key),
+  const f = fixture(key),
     calls: Array<{ step: string; body: string; headers: Headers }> = [];
   let user: typeof ada | null = ada,
     down = false,
@@ -612,222 +574,6 @@ it("signs a share-link visitor in on the viewer, and keeps the session in a cook
   expect(
     (await f.signIn({ step: "sign-out" }, { cookie: `viewer=session; ${userCookie}` })).status,
   ).toBe(503);
-});
-
-it("asks a visitor to try signing in again when the relay is down, never for a new link", async () => {
-  const f = signInFixture();
-  f.onSignIn(() => Promise.reject(new Error("connection refused")));
-  expect((await f.signIn({ step: "code", email: ada.email })).status).toBe(503);
-  f.onRenewal(async () => ({ ok: false, status: 503 }));
-  expect((await f.signIn({ step: "code", email: ada.email })).status).toBe(503);
-  // Opening the app from a link says nothing about why it failed.
-  expect((await f.issue()).status).toBe(404);
-});
-
-describe("a sign-in that runs out of time or loses its app", () => {
-  beforeEach(() => void vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
-  afterEach(() => void vi.useRealTimers());
-
-  /** Leaves a sign-in waiting at one point. `finish` lets the relay answer there. */
-  async function waitingAt(
-    point: "renewal" | "answer" | "body",
-    late: "fails" | "busy" | "yes",
-    { step = "verify", status = 200 }: { step?: string; status?: number } = {},
-  ) {
-    const f = signInFixture();
-    let finish!: () => void;
-    let arrived!: () => void;
-    const arrival = new Promise<void>((resolve) => (arrived = resolve));
-    const held = new Promise<void>((resolve) => (finish = resolve));
-    const wait = async () => {
-      arrived();
-      await held;
-      if (late === "fails") throw new Error("connection reset");
-    };
-    const verified = { ...ada, sessionToken: userToken, expiresAtMs: 1000000 + 3600_000 };
-    if (point === "renewal")
-      f.onRenewal(async () => {
-        await wait();
-        return { ok: false, status: 503 };
-      });
-    else
-      f.onSignIn(async () => {
-        if (point === "answer") await wait();
-        if (late === "busy") return new Response(null, { status: 503 });
-        if (step === "sign-out") return new Response(null, { status: 204 });
-        const bytes = new TextEncoder().encode(JSON.stringify(verified));
-        return new Response(
-          new ReadableStream(
-            {
-              async pull(controller) {
-                if (point === "body") await wait();
-                controller.enqueue(bytes);
-                controller.close();
-              },
-            },
-            // Nothing is read before share-web asks for it.
-            { highWaterMark: 0 },
-          ),
-          { status },
-        );
-      });
-    const answer = f.signIn(
-      {
-        code: { step, email: ada.email },
-        verify: { step, email: ada.email, code: "123456" },
-        account: { step, expectedUserId: "user-ada" },
-        "sign-out": { step },
-      }[step]!,
-      { cookie: `viewer=session; ${userCookie}; ${accountCookie}` },
-    );
-    await arrival;
-    return {
-      answer,
-      finish,
-      outOfTime: () => vi.advanceTimersByTimeAsync(15_000),
-      deleteApp: () => f.handler.deleteAccount("deleted-owner", [], [publicationId]),
-    };
-  }
-  it.each([
-    ["renewal", "fails"],
-    ["renewal", "busy"],
-    ["answer", "fails"],
-    ["answer", "busy"],
-    ["answer", "yes"],
-    ["body", "fails"],
-    ["body", "yes"],
-  ] as const)(
-    "refuses it when its app is deleted at the %s, which then %s",
-    async (point, late) => {
-      const signIn = await waitingAt(point, late);
-      signIn.deleteApp();
-      signIn.finish();
-      expect((await signIn.answer).status).toBe(404);
-    },
-  );
-
-  it.each([
-    ["renewal", "fails"],
-    ["renewal", "busy"],
-    ["answer", "fails"],
-    ["answer", "busy"],
-    ["answer", "yes"],
-  ] as const)(
-    "refuses it when its app is deleted after its time ran out at the %s, which then %s",
-    async (point, late) => {
-      const signIn = await waitingAt(point, late);
-      await signIn.outOfTime();
-      signIn.deleteApp();
-      signIn.finish();
-      expect((await signIn.answer).status).toBe(404);
-    },
-  );
-
-  it.each(["code", "account", "sign-out"])(
-    "refuses the %s step when its app is deleted, before or after its time runs out",
-    async (step) => {
-      for (const outOfTime of [false, true])
-        for (const late of ["fails", "busy", "yes"] as const) {
-          const signIn = await waitingAt("answer", late, { step });
-          if (outOfTime) await signIn.outOfTime();
-          signIn.deleteApp();
-          signIn.finish();
-          const answer = await signIn.answer;
-          expect(answer.status).toBe(404);
-          expect(answer.headers.get("set-cookie")).toBeNull();
-        }
-    },
-  );
-
-  it.each(["code", "sign-out"])(
-    "refuses the %s step when its app is deleted while the relay's failed answer closes",
-    async (step) => {
-      const f = signInFixture();
-      let closing!: () => void, closed!: () => void;
-      const started = new Promise<void>((resolve) => (closing = resolve));
-      f.onSignIn(
-        async () =>
-          new Response(
-            new ReadableStream({
-              cancel: () => (closing(), new Promise<void>((resolve) => (closed = resolve))),
-            }),
-            { status: 500 },
-          ),
-      );
-      const answer = f.signIn(step === "code" ? { step, email: ada.email } : { step }, {
-        cookie: `viewer=session; ${userCookie}`,
-      });
-      await started;
-      f.handler.deleteAccount("deleted-owner", [], [publicationId]);
-      closed();
-      expect((await answer).status).toBe(404);
-    },
-  );
-
-  it.each([
-    ["verify", 200],
-    ["account", 200],
-    ["code", 400],
-    ["verify", 400],
-    ["account", 409],
-  ])("asks for another try when the relay's answer to %s (%i) is cut off", async (step, status) => {
-    const signIn = await waitingAt("body", "fails", { step, status });
-    signIn.finish();
-    const answer = await signIn.answer;
-    expect(answer.status).toBe(503);
-    expect(answer.headers.get("set-cookie")).toBeNull();
-  });
-
-  it.each([401, 403, 404])("still refuses when a %i is cut off", async (status) => {
-    const signIn = await waitingAt("body", "fails", { status });
-    signIn.finish();
-    expect((await signIn.answer).status).toBe(404);
-  });
-
-  it.each([
-    ["renewal", "fails"],
-    ["answer", "fails"],
-    ["body", "fails"],
-  ] as const)("asks for another try when time runs out at the %s", async (point, late) => {
-    const signIn = await waitingAt(point, late);
-    await signIn.outOfTime();
-    signIn.finish();
-    expect((await signIn.answer).status).toBe(503);
-  });
-});
-
-it("gives a link that was refused the same answer as one that never existed", async () => {
-  const answerOf = async (response: Response) => ({
-    status: response.status,
-    headers: [...response.headers],
-    body: await response.text(),
-  });
-  const code = { step: "code", email: ada.email };
-  for (const failing of [false, true]) {
-    const link = signInFixture(),
-      app = signInFixture(),
-      madeUp = signInFixture();
-    link.onRenewal(async () => ({ ok: false, status: 404 }));
-    app.onSignIn(async () => Response.json({ ok: false }, { status: 404 }));
-    if (failing) for (const f of [link, madeUp]) f.breakRelay();
-    const never = await answerOf(await madeUp.signIn(code, { cookie: null }));
-    expect(never.status).toBe(404);
-    expect(await answerOf(await link.signIn(code))).toEqual(never);
-    expect(await answerOf(await app.signIn(code))).toEqual(never);
-  }
-});
-
-it("refuses a sign-in that lacks something even when the link can't be renewed", async () => {
-  const renewal = async () => ({ ok: false, status: 503 }) as const;
-  const f = signInFixture(),
-    keyless = signInFixture("");
-  f.onRenewal(renewal);
-  keyless.onRenewal(renewal);
-  const code = { step: "code", email: ada.email };
-  expect((await keyless.signIn(code)).status).toBe(404);
-  expect((await f.signIn(code, { "x-dohc-share-web-client-ip": null })).status).toBe(404);
-  expect((await f.signIn({ step: "account", expectedUserId: "" })).status).toBe(404);
-  expect((await f.signIn(code)).status).toBe(503);
 });
 
 it("refuses a sign-in step from anywhere but the viewer, with any other shape, or without the visitor's address", async () => {

@@ -22,6 +22,7 @@ import {
 const D = "00000000-0000-4000-8000-000000000001";
 const OPS = "/sync/ws-1/ops";
 const SHA = "a".repeat(64);
+const HISTORY = "1".repeat(64);
 const field = (fieldId: string, name: string, type: string, editable: boolean) => ({
   fieldId,
   name,
@@ -52,12 +53,17 @@ const describedAs = (revision: number): Answer => ({
       name: "Registrations",
       revision,
       revisionSha256: SHA,
+      history: HISTORY,
       tables: [table("t-people", "People"), table("t-notes", "Notes")],
     },
   },
 });
 const description = describedAs(3);
-const ok = (result: unknown): Answer => ({ status: 200, body: { ok: true, result } });
+/** Every read names the list's one history. */
+const ok = (result: object): Answer => ({
+  status: 200,
+  body: { ok: true, result: { ...result, history: HISTORY } },
+});
 const records = (
   names: string[],
   next: string | null,
@@ -119,6 +125,31 @@ function pages(server: ReturnType<typeof testServer>) {
 }
 
 describe("a Collection's records", () => {
+  it("says when storage is full, and keeps other failures as they were", async () => {
+    const { server, collections } = setup();
+    const failed = async (code: string) => {
+      server.on("POST", `${OPS}/collectionRecords`, { status: 503, body: { ok: false, code } });
+      await collections.open(D);
+      await collections.reload();
+      return collections.view()?.problem;
+    };
+    expect(await failed("dataset_storage_full")).toEqual({ cause: "storage-full", more: false });
+    expect(await failed("server_busy")).toEqual({ cause: "server-busy", more: false });
+  });
+
+  it("says when storage is full as one record reloads", async () => {
+    const { server, collections } = setup();
+    server.on("POST", `${OPS}/collectionRecords`, records(["a0"], null));
+    await collections.open(D);
+    collections.openRecord(collections.view()!.rows[0]!);
+    server.on("POST", `${OPS}/collectionRecords`, {
+      status: 503,
+      body: { ok: false, code: "dataset_storage_full" },
+    });
+    expect(await collections.reloadRecord()).toBe(false);
+    expect(collections.view()?.problem?.cause).toBe("storage-full");
+  });
+
   it.each(["ready", "missing", "no-read"])(
     "keeps All work’s selected table separate from a widget query (%s)",
     async (result) => {
@@ -314,6 +345,8 @@ describe("a record's change", () => {
   async function answered(collections: WorkspaceCollections) {
     while (state(collections)?.kind === "saving") await new Promise((done) => setTimeout(done, 0));
   }
+  const again = (collections: WorkspaceCollections) =>
+    collections.sendAgain(collections.unsent()[0]!.id);
   const edits = (server: ReturnType<typeof testServer>) =>
     server.calls.filter((call) => call.path === EDIT).map((call) => call.body);
   /** Opens the field's editor and saves `value` at once. */
@@ -363,6 +396,7 @@ describe("a record's change", () => {
       expectedVersion: 1,
       revision: 3,
       revisionSha256: SHA,
+      history: HISTORY,
       idempotencyKey: expect.stringMatching(UUID),
     });
     expect(state(collections)).toEqual({ kind: "saved", version: 2, priorValue: "a0" });
@@ -394,10 +428,10 @@ describe("a record's change", () => {
     expect(state(collections)).toEqual({ kind: "failed", problem: "offline" });
     // The record shows what the server last said.
     expect(collections.view()?.opened?.record.values).toEqual({ "f-name": "a0" });
-    collections.retry(KEY);
+    await again(collections);
     await answered(collections);
     expect(state(collections)).toEqual({ kind: "failed", problem: "server-busy" });
-    collections.retry(KEY);
+    await again(collections);
     await answered(collections);
     expect(state(collections)).toEqual({ kind: "saved", version: 2 });
     const [first, ...tries] = edits(server);
@@ -411,21 +445,26 @@ describe("a record's change", () => {
     change(collections, "f-name", "Maya");
     await answered(collections);
     expect(state(collections)).toEqual({ kind: "refused", ...refusal });
-    collections.discard(KEY);
+    expect(await collections.discard(KEY)).toBe(true);
     expect(collections.changes().size).toBe(0);
     change(collections, "f-name", "Maya");
     await answered(collections);
-    expect(state(collections)).toEqual({ kind: "rulesChanged" });
-    // Try again is only for a change with no answer.
-    collections.retry(KEY);
+    // It may have saved, but the new rules take no replay of it.
+    expect(state(collections)).toEqual({ kind: "failed", problem: null });
+    expect(collections.unsent()).toMatchObject([{ check: true, why: { kind: "rulesChanged" } }]);
+    expect(await again(collections)).toBe("kept");
     expect(edits(server)).toHaveLength(2);
   });
 
-  it.each<[string, Answer]>([
-    ["got no answer", "offline"],
-    ["was refused", ok({ refused: { code: "stale_record", message: "This record changed." } })],
-    ["met new rules", ok({ rulesChanged: true })],
-  ])("keeps a change that %s until it saves or is discarded", async (_, answer) => {
+  it.each<[string, Answer, boolean]>([
+    ["got no answer", "offline", false],
+    [
+      "was refused",
+      ok({ refused: { code: "stale_record", message: "This record changed." } }),
+      true,
+    ],
+    ["met new rules", ok({ rulesChanged: true }), false],
+  ])("keeps a change that %s until it saves or is discarded", async (_, answer, retypes) => {
     const { server, collections } = await onRecord();
     const other = collections.edit("f-note")!;
     server.on("POST", EDIT, answer, ok({ saved: { version: 2, priorValue: "a0" } }));
@@ -434,18 +473,23 @@ describe("a record's change", () => {
     const kept = collections.changes().get(KEY);
     expect(collections.edit("f-note")).toBeNull();
     collections.change(other, "Vegetarian");
-    expect(collections.changes().get(KEY)).toBe(kept);
+    expect(collections.changes().get(KEY)).toStrictEqual(kept);
     expect(edits(server)).toHaveLength(1);
-    // Its own field can be entered again, and then the others can too.
+    // Its own field can be entered again once it can't have saved, and then the others can too.
+    if (!retypes) {
+      expect(collections.edit("f-name")).toBeNull();
+      await collections.discard(KEY);
+    }
     change(collections, "f-name", "Maya R");
     await answered(collections);
     expect(state(collections)?.kind).toBe("saved");
     expect(collections.edit("f-note")).not.toBeNull();
   });
 
-  it("doesn't save over a newer value the person hasn't seen when a failed change is entered again", async () => {
+  it("doesn't save over a newer value the person hasn't seen when a refused change is entered again", async () => {
     const { server, collections } = await onRecord();
-    server.on("POST", EDIT, "offline", ok({ saved: { version: 2, priorValue: "a0" } }));
+    const refused = ok({ refused: { code: "constraint", message: "Too short." } });
+    server.on("POST", EDIT, refused, ok({ saved: { version: 2, priorValue: "a0" } }));
     change(collections, "f-name", "Maya");
     await answered(collections);
     server.on(
@@ -467,11 +511,11 @@ describe("a record's change", () => {
     const { server, collections } = await onRecord();
     server.on("POST", EDIT, ok({ saved: { version: 2, priorValue: "a0" } }));
     const edit = collections.edit("f-name")!;
-    expect(collections.change(edit, "Maya")).toBe(true);
+    expect(collections.change(edit, "Maya")).toBe("taken");
     await answered(collections);
     const again = collections.edit("f-name")!;
     collections.stop();
-    expect(collections.change(again, "Maya R")).toBe(false);
+    expect(collections.change(again, "Maya R")).toBe("gone");
     expect(edits(server)).toHaveLength(1);
   });
 
@@ -489,7 +533,7 @@ describe("a record's change", () => {
     const kept = collections.changes().get(KEY)!;
     expect(await collections.reloadRecord()).toBe(true);
     // A refused deletion's Reload stops here: the field still shows what was typed.
-    expect(collections.changes().get(KEY)).toBe(kept);
+    expect(collections.changes().get(KEY)).toStrictEqual(kept);
     expect(collections.reopen(kept)).toBe(true);
     // Its editor says the record holds Zoe now, until this change is sent or dropped.
     expect(kept.reread).toBeUndefined();
@@ -532,7 +576,7 @@ describe("a record's change", () => {
     );
     expect(await collections.reloadRecord()).toBe(true);
     expect(collections.reopen(kept)).toBe(false);
-    expect(collections.changes().get(KEY)).toBe(kept);
+    expect(collections.changes().get(KEY)).toStrictEqual(kept);
   });
 
   it("keeps a confirmed edit over an older read that lands after it, from the table or Reload", async () => {
@@ -637,7 +681,7 @@ describe("a new record and a deletion", () => {
     const filters = [{ fieldId: "f-paid", value: false }];
     await collections.open(D, { tableId: "t-people", kind: "table", filters });
     server.on("POST", CREATE, adds(stored));
-    expect(await collections.create()).toBe(true);
+    expect(await collections.create(collections.newRecord()!)).toBe("opened");
     await read(collections);
     expect(bodies(server, RECORDS).at(-1)).toEqual({ datasetId: D, tableId: "t-people", filters });
     expect(names(collections.view()?.rows)).toEqual(["a0", "a1"]);
@@ -646,13 +690,14 @@ describe("a new record and a deletion", () => {
   it("adds a record with a random key and the rules' stamp, lists it first, and opens it as the server has it", async () => {
     const { server, collections, stored } = await onList();
     server.on("POST", CREATE, adds(stored));
-    expect(await collections.create()).toBe(true);
+    expect(await collections.create(collections.newRecord()!)).toBe("opened");
     expect(bodies(server, CREATE)).toEqual([
       {
         datasetId: D,
         tableId: "t-people",
         revision: 3,
         revisionSha256: SHA,
+        history: HISTORY,
         idempotencyKey: expect.stringMatching(UUID),
       },
     ]);

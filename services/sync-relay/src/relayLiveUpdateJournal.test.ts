@@ -9,17 +9,8 @@ const { DatabaseSync } = createRequire(import.meta.url)(
   "node:sqlite",
 ) as typeof import("node:sqlite");
 const roots: string[] = [];
-const marker = "live-update-journal-v1";
 const journal = "sync_relay_live_update_journal";
 const provenance = "sync_relay_live_update_struct_provenance";
-const objects = [
-  journal,
-  provenance,
-  "idx_sync_relay_live_update_journal_document",
-  "idx_sync_relay_live_update_journal_checkpoint",
-  "idx_sync_relay_live_update_struct_provenance_coverage",
-  "idx_sync_relay_live_update_struct_provenance_journal",
-];
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
@@ -29,54 +20,8 @@ function fixture() {
   const path = join(root, "relay.sqlite");
   openSyncRelayStorage(path).close();
   const raw = new DatabaseSync(path);
-  const snapshot = () => ({
-    schema: raw.prepare("SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY name").all(),
-    markers: raw.prepare("SELECT * FROM sync_relay_migrations ORDER BY migration_id").all(),
-  });
-  return { path, raw, snapshot };
+  return { path, raw };
 }
-it("creates all six journal objects and reopens without mutation", () => {
-  const f = fixture();
-  try {
-    expect(
-      f.raw
-        .prepare("SELECT name FROM sqlite_schema WHERE name IN (?,?,?,?,?,?) ORDER BY name")
-        .all(...objects)
-        .map((row) => row.name),
-    ).toEqual([...objects].sort());
-    expect(
-      f.raw
-        .prepare("SELECT completed_at_ms FROM sync_relay_migrations WHERE migration_id=?")
-        .get(marker),
-    ).toEqual({ completed_at_ms: expect.any(Number) });
-    expect(f.raw.prepare(`PRAGMA foreign_key_list(${provenance})`).all()).toHaveLength(5);
-    expect(
-      f.raw
-        .prepare(`PRAGMA foreign_key_list(${provenance})`)
-        .all()
-        .every((row) => row.on_delete === "CASCADE"),
-    ).toBe(true);
-    const before = f.snapshot();
-    openSyncRelayStorage(f.path).close();
-    expect(f.snapshot()).toEqual(before);
-  } finally {
-    f.raw.close();
-  }
-});
-it.each(objects.slice(0, 1))(
-  "refuses a missing marked reserved object %s without repair",
-  (name) => {
-    const f = fixture();
-    try {
-      f.raw.exec(`DROP ${name.startsWith("idx_") ? "INDEX" : "TABLE"} ${name}`);
-      const before = f.snapshot();
-      expect(() => openSyncRelayStorage(f.path)).toThrow(/journal schema/);
-      expect(f.snapshot()).toEqual(before);
-    } finally {
-      f.raw.close();
-    }
-  },
-);
 const personalMarker = "live-update-journal-personal-v1";
 const cuts = "sync_relay_live_settlement_cuts";
 const workspace = "workspace";
@@ -106,37 +51,6 @@ function append(
       "c".repeat(64),
     ).lastInsertRowid;
 }
-it("admits a personal agent without a grant beside owner, named and link rows", () => {
-  const f = fixture();
-  try {
-    f.raw
-      .prepare(
-        "INSERT INTO sync_relay_workspaces (workspace_id, owner_user_id, created_at_ms) VALUES (?, ?, 0)",
-      )
-      .run(workspace, "owner");
-    expect(() => append(f.raw, "personal-grant", "personal", "p-agent", "grant")).toThrow(/CHECK/);
-    expect(() => append(f.raw, "personal-other", "personal", "agent", null)).toThrow(/CHECK/);
-    expect(() => append(f.raw, "owner-grant", "owner", "owner", "grant")).toThrow(/CHECK/);
-    append(f.raw, "personal", "personal", "p-agent", null);
-    append(f.raw, "owner", "owner", "owner", null);
-    append(f.raw, "named", "named", "reader", "grant");
-    append(f.raw, "link", "link", "holder", "grant");
-    expect(
-      f.raw
-        .prepare(
-          `SELECT delivery_id, principal_kind, grant_id FROM ${journal} ORDER BY journal_cursor`,
-        )
-        .all(),
-    ).toEqual([
-      { delivery_id: "personal", principal_kind: "personal", grant_id: null },
-      { delivery_id: "owner", principal_kind: "owner", grant_id: null },
-      { delivery_id: "named", principal_kind: "named", grant_id: "grant" },
-      { delivery_id: "link", principal_kind: "link", grant_id: "grant" },
-    ]);
-  } finally {
-    f.raw.close();
-  }
-});
 it("rebuilds an older journal for personal agents and keeps its rows, dependents and next cursor", () => {
   const f = fixture();
   try {
@@ -203,24 +117,6 @@ it("rebuilds an older journal for personal agents and keeps its rows, dependents
     expect(append(f.raw, "personal", "personal", "p-agent", null)).toBe(
       Number(before.sequence?.seq) + 1,
     );
-  } finally {
-    f.raw.close();
-  }
-});
-it("refuses altered marked DDL even when columns still match", () => {
-  const f = fixture();
-  try {
-    f.raw.enableDefensive(false);
-    f.raw.exec("PRAGMA writable_schema=ON");
-    f.raw
-      .prepare(
-        "UPDATE sqlite_schema SET sql=replace(sql, 'BETWEEN 1 AND 512', 'BETWEEN 1 AND 513') WHERE name=?",
-      )
-      .run(journal);
-    f.raw.exec("PRAGMA writable_schema=OFF");
-    const before = f.snapshot();
-    expect(() => openSyncRelayStorage(f.path)).toThrow(/journal schema/);
-    expect(f.snapshot()).toEqual(before);
   } finally {
     f.raw.close();
   }

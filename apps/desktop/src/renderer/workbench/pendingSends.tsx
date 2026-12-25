@@ -17,7 +17,7 @@ import type {
   SendChatMessageResult,
   StartChannelThreadResult,
 } from "../../ipc/bridgeContract";
-import { CHAT_SESSION_HELD, refusalCode } from "../../ipc/errorWords";
+import { CHAT_SESSION_HELD, isUnanswered, refusalCode } from "../../ipc/errorWords";
 import type { NoticeTarget } from "../../notices/noticeTarget";
 import { bridge } from "../bridge";
 import { ipcErrorMessage } from "../ipcError";
@@ -44,6 +44,8 @@ export interface PendingSend extends PendingSendInput {
   stamp?: string | null;
   state: "queued" | "sending" | "held" | "failed" | "lost";
   reason?: string;
+  // dohc or its server said no to the message, rather than not answering.
+  refused?: boolean;
   maySent?: boolean;
   lookFirst?: boolean;
 }
@@ -230,6 +232,7 @@ function createStore(workspaceId: string) {
       state: "failed",
       reason: ipcErrorMessage(error, "dohc could not send this message."),
       maySent: found === undefined,
+      refused: found === null && !isUnanswered(error),
     });
   };
 
@@ -269,13 +272,14 @@ function createStore(workspaceId: string) {
     visible: (row: PendingSend) =>
       row.state !== "lost" &&
       (row.stamp === undefined ? !session.known : session.known && row.stamp === session.key),
-    send(input: PendingSendInput) {
+    send(input: PendingSendInput): string {
       const known = session.known;
+      const id = `message-${crypto.randomUUID()}`;
       rows = [
         ...rows,
         {
           ...input,
-          id: `message-${crypto.randomUUID()}`,
+          id,
           ...(input.start ? { newThreadId: `thread-${crypto.randomUUID()}` } : {}),
           ...(known ? { stamp: session.key } : {}),
           state: known && !session.changing ? "queued" : "held",
@@ -283,6 +287,7 @@ function createStore(workspaceId: string) {
       ];
       changed();
       pump();
+      return id;
     },
     retry(id: string) {
       const row = rows.find((each) => each.id === id);
@@ -296,6 +301,7 @@ function createStore(workspaceId: string) {
           lookFirst: true,
           state: session.changing ? "held" : "queued",
           reason: undefined,
+          refused: undefined,
           maySent: false,
         },
       ];

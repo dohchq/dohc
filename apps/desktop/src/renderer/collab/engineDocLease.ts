@@ -34,6 +34,7 @@ import {
   bindEngineYDoc,
   ENGINE_SOURCED_ORIGIN,
   EngineYDocDeliveryRefusedError,
+  EngineYDocUpdateTooLargeError,
   type EngineRemovalInProgress,
   type EngineYDocBinding,
   type EngineYDocTransport,
@@ -337,6 +338,7 @@ export type EngineDocLeaseSnapshot = {
   saveState: SaveState;
   saveSlow: boolean;
   saveError: string | null;
+  saveUnanswered: boolean;
   authorCapacity: boolean;
   deletion: {
     token: number;
@@ -495,6 +497,7 @@ function emptyLeaseSnapshot(requestKey: string): EngineDocLeaseSnapshot {
     saveState: UNKNOWN_SAVE_STATE,
     saveSlow: false,
     saveError: null,
+    saveUnanswered: false,
     authorCapacity: false,
     deletion: null,
     readOnlyTransition: null,
@@ -676,6 +679,7 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
     state: SaveState,
     error: string | null = null,
     authorCapacity = false,
+    saveUnanswered = false,
   ): void => {
     if (state.kind === "error" && error)
       state = saveProblem("error", error, "issueId" in state ? state.issueId : null);
@@ -683,7 +687,8 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
     if (
       saveStateEqual(snapshot.saveState, state) &&
       snapshot.saveError === error &&
-      snapshot.authorCapacity === authorCapacity
+      snapshot.authorCapacity === authorCapacity &&
+      snapshot.saveUnanswered === saveUnanswered
     )
       return;
     saveStateRef.current = state;
@@ -692,6 +697,7 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
       saveState: state,
       saveSlow: current.saveSlow && state.kind === "saving",
       saveError: error,
+      saveUnanswered,
       authorCapacity,
     }));
   };
@@ -1071,6 +1077,8 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
       reportSaveState(
         saveProblem("error", "dohc could not confirm the file was saved."),
         readError(error).words,
+        false,
+        !(error instanceof EngineYDocUpdateTooLargeError),
       );
     }
     enqueueRecoverySnapshot(bytes, true, recovery.transition, sceneRecovery);
@@ -1230,6 +1238,7 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
               ? DOCUMENT_TOO_DENSE_WORDS
               : null),
         event.authorCapacity,
+        event.saveFailure?.unanswered,
       );
       return;
     }
@@ -1480,6 +1489,7 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
           // before open returns, so subscribe before opening the transport.
           unsubscribeSaveState = bridge().onEngineYDocSaveState(onSaveState);
           const bound = await bindEngineYDoc(transport, undefined, {
+            target: { workspaceId, path },
             onDeliveryFailure: captureDeliveryFailure,
             onDeliveryPendingChange,
             hasUnresolvedCheckpoint: () => typingUnresolved,

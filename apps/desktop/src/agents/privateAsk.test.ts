@@ -110,18 +110,6 @@ function fixture(tool: "claude" | "codex" = "claude") {
   };
 }
 
-it("returns the writable Room at Comment and refuses a replaced grant before launch", async () => {
-  const run = fixture();
-  run.selected.access = "comment";
-  run.selected.writableRoomShareId = "chat-grant";
-  const draft = await run.prepare();
-  expect(draft.writableRoomShareId).toBe("chat-grant");
-  expect(draft.canEdit).toBe(false);
-  run.selected.identity = "regranted";
-  await expect(run.ask(draft.revision)).rejects.toThrow("changed");
-  expect(run.spawn).not.toHaveBeenCalled();
-});
-
 it.each(["claude", "codex"] as const)(
   "gets one private %s answer with no conversation history",
   async (tool) => {

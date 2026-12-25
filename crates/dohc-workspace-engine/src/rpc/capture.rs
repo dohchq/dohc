@@ -9,6 +9,7 @@ use crate::rpc::request::landed_wait_until;
 use crate::rpc::request::now_ms;
 use crate::rpc::request::parse;
 use crate::rpc::request::validated_author;
+use crate::rpc::versions::blocked_json;
 use crate::rpc::workspace::CaptureHold;
 use crate::rpc::workspace::CaptureHolds;
 use crate::rpc::workspace::OpenWorkspace;
@@ -413,8 +414,9 @@ impl EngineService {
         Ok(json!({ "replaced": true }))
     }
 
-    /// `files.materializeHeads`: bring text files to their heads where the
-    /// disk still holds what the caller approved, in one actor turn.
+    /// `files.materializeHeads`: bring text and large files to their heads where the
+    /// disk still holds what the caller approved, in one actor turn. Answers the
+    /// files that could not take their write, by reason, as a version change does.
     pub(super) async fn files_materialize_heads(
         &self,
         ctx: &RequestContext,
@@ -446,7 +448,8 @@ impl EngineService {
             () = cancellation.token.cancelled() => return Err(cancellation.interruption("files.materializeHeads (queued)")),
             guard = Arc::clone(&open.capture_apply_gate).lock_owned() => guard,
         };
-        open.actor
+        let written = open
+            .actor
             .materialize_approved_heads(
                 open.workspace_id.clone(),
                 open.root.clone(),
@@ -454,9 +457,14 @@ impl EngineService {
                 Arc::new(self.self_writes.scoped(&open.root)),
                 now_ms()?,
             )
-            .await
-            .map_err(map_runtime)?;
-        Ok(json!({ "materialized": true }))
+            .await;
+        match written {
+            Ok(()) => Ok(json!({ "materialized": true })),
+            Err(dohc_engine_runtime::RuntimeError::PageFilesBlocked(blocked)) => {
+                Ok(blocked_json(blocked))
+            }
+            Err(error) => Err(map_runtime(error)),
+        }
     }
 
     pub(super) async fn capture_duplicate_file(

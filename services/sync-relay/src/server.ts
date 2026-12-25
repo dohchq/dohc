@@ -41,9 +41,10 @@ import { createNamedRecipientChat } from "./namedRecipientChat";
 import { createPushDeviceRoutes } from "./pushDeviceRoutes";
 import {
   PUSH_DEVICE_PREFERENCES_PATH,
+  PUSH_ANDROID_DEVICES_PATH,
   PUSH_DEVICES_PATH,
 } from "@dohc/workspace-contracts/push-subscriptions";
-import type { ApnsConfig } from "./pushConfig";
+import type { AndroidPushConfig, ApnsConfig } from "./pushConfig";
 import { createNamedRecipientDocuments } from "./namedRecipientDocuments";
 import { TokenBucketLimiter, type DeclaredHttpsTransport } from "@dohc/service-http";
 import { createCanvasMoveRoutes } from "./canvasMoveRoutes";
@@ -119,11 +120,16 @@ import {
   createAccountOperationRateLimiter,
   createAccountOperationRoute,
 } from "./accountOperationRoutes";
+import { createActiveRuns } from "./activeRuns";
 import { createChatWakeRoutes, createChatWakeWaits } from "./chatWakeRoutes";
 import type { ServerCopies } from "./serverCopies";
 import type { AccountFileWriteLiveHost } from "./accountFileWrites";
+import type { PeopleOnPage } from "./phonePagePeople";
 import type { PhonePages } from "./phonePages";
-import { createAccountSessionRoutes } from "./accountSessionRoutes";
+import {
+  createAccountSessionRoutes,
+  createBrowserAccountDevicesRoute,
+} from "./accountSessionRoutes";
 import { createAccountUsageRoute } from "./accountLimitRoutes";
 import type { OwnerLiveSockets } from "./namedLiveRoutes";
 import { bearerAccountSession, createAccountWorkspaceRoutes } from "./accountWorkspaceRoutes";
@@ -191,6 +197,10 @@ import {
 } from "./linkSecurity";
 import { DiscussionActivityHub } from "./discussionActivity";
 import { createMessageDeleteRoute } from "./messageDeleteRoute";
+import {
+  BROWSER_ACCOUNT_DEVICE_REMOVE_ROUTE,
+  BROWSER_ACCOUNT_DEVICES_ROUTE,
+} from "@dohc/security-contract/account-devices";
 import { createBrowserWorkspacesRoute } from "./browserWorkspacesRoute";
 import { PresenceHub } from "./presence";
 import { OwnerListeners } from "./ownerListeners";
@@ -251,6 +261,7 @@ export interface CreateSyncRelayHandlerOptions {
   billingUrl?: string | null;
   // The phone's APNs topic and environments. Absent means phone alerts are unavailable here.
   apnsConfig?: ApnsConfig;
+  androidPush?: AndroidPushConfig;
   nowMs?: () => number;
   // A clock that only moves forward, for idle windows. Defaults to performance.now().
   elapsedMs?: () => number;
@@ -330,6 +341,8 @@ export interface CreateSyncRelayHandlerOptions {
   serverCopies?: () => ServerCopies | undefined;
   // A phone's page opens for live editing; undefined while this server hosts no live pages for the phone.
   phonePages?: () => PhonePages | undefined;
+  /** Who has a page open on this relay's live connections now. */
+  peopleOnPage?: PeopleOnPage;
   // The self-hosted live host, for retiring idle enrollments on owner file lifecycle mutations.
   liveHost?: () => AccountFileWriteLiveHost | undefined;
   // An account's reads and writes through those copies, keyed by sign-in.
@@ -365,6 +378,7 @@ export function createSyncRelayHandler({
   credentialFence,
   billingUrl = null,
   apnsConfig,
+  androidPush,
   nowMs = () => Date.now(),
   elapsedMs,
   resolveUserIdByEmail,
@@ -463,6 +477,7 @@ export function createSyncRelayHandler({
   workspaceSecretsChanged = () => undefined,
   serverCopies = () => undefined,
   phonePages,
+  peopleOnPage,
   liveHost,
   liveSockets,
   accountOperationRateLimiter = createAccountOperationRateLimiter(),
@@ -1025,6 +1040,11 @@ export function createSyncRelayHandler({
     : undefined;
   const accountFeedWaits = createAccountFeedWaits(storage, discussionActivity);
   const chatWakeWaits = createChatWakeWaits(storage, discussionActivity);
+  const activeRuns = createActiveRuns({
+    storage,
+    nowMs,
+    changed: (accountId) => chatWakeWaits.wakeRuns(accountId),
+  });
   // A credential change makes the account's held feed, wake, and Notice reads check it now.
   const wakeAccountWaits = (userId: string) => {
     accountFeedWaits.wakeAccount(userId);
@@ -1032,19 +1052,30 @@ export function createSyncRelayHandler({
     noticeWaits.wakeAccount(userId);
   };
   const accountUsageSessions = resolvePhoneCapableAccountSession ?? resolveAccountSession;
-  const respondToAccountSessions =
+  const accountSessionOptions =
     resolvePhoneCapableAccountSession && accountSessions
-      ? createAccountSessionRoutes({
+      ? {
           storage,
           resolveAccountSession: resolvePhoneCapableAccountSession,
           sessions: accountSessions,
+          limiter: accountOperationRateLimiter,
           feedWaits: { wakeAccount: wakeAccountWaits },
           nowMs,
           sockets: ownerSockets,
-          revoked: (userId, sessionId) => {
+          revoked: (userId: string, sessionId: string) => {
             ownerListeners.endSession(userId, sessionId);
             phoneApps.end({ userId, sessionId });
           },
+        }
+      : undefined;
+  const respondToAccountSessions =
+    accountSessionOptions && createAccountSessionRoutes(accountSessionOptions);
+  const browserAccountDevices =
+    accountSessionOptions && shareWebOrigin && relayExchangeKeyHash
+      ? createBrowserAccountDevicesRoute({
+          ...accountSessionOptions,
+          publicOrigin: shareWebOrigin,
+          hasExchangeKey: hasValidRelayExchangeKey,
         })
       : undefined;
   const namedCollections =
@@ -1092,6 +1123,7 @@ export function createSyncRelayHandler({
         limiter: accountOperationRateLimiter,
         feedWaits: accountFeedWaits,
         wakeWaits: chatWakeWaits,
+        runs: activeRuns,
         lookupUserDisplayName,
         refreshMentionAccountNames,
         serverUrl: relayPublicOrigin,
@@ -1110,6 +1142,8 @@ export function createSyncRelayHandler({
           : {}),
         phoneCollections,
         ...(phonePages ? { phonePages } : {}),
+        ...(peopleOnPage ? { peopleOnPage } : {}),
+        lookupPresenceName: lookupAccountDisplayName,
         ...(liveHost ? { liveHost } : {}),
         liveRooms,
         ...(shareWebOrigin && relayExchangeKeyHash
@@ -1125,6 +1159,7 @@ export function createSyncRelayHandler({
         storage,
         resolveAccountSession,
         waits: chatWakeWaits,
+        runs: activeRuns,
         nowMs,
         limiter: accountOperationRateLimiter,
       })
@@ -1198,6 +1233,7 @@ export function createSyncRelayHandler({
         storage,
         resolveAccountSession: resolvePhoneCapableAccountSession,
         apns: apnsConfig,
+        android: androidPush,
         nowMs,
       })
     : undefined;
@@ -2183,6 +2219,7 @@ export function createSyncRelayHandler({
       : undefined,
     "account-operation": respondToAccountOperation,
     "chat-runners": respondToChatWakes,
+    "chat-runs": respondToChatWakes,
     "chat-wakes": respondToChatWakes,
     "chat-wake": respondToChatWakes,
     notices: respondToNoticeRoute,
@@ -2328,6 +2365,14 @@ export function createSyncRelayHandler({
       if (pathname === NAMED_CANVASES_PATH) {
         return namedCanvases ? await namedCanvases(request) : errorResponse(notFound());
       }
+      if (
+        pathname === BROWSER_ACCOUNT_DEVICES_ROUTE ||
+        pathname === BROWSER_ACCOUNT_DEVICE_REMOVE_ROUTE
+      ) {
+        return browserAccountDevices
+          ? await browserAccountDevices(request)
+          : errorResponse(notFound());
+      }
       if (pathname === "/sync/live/named-documents") {
         return namedDocuments ? await namedDocuments(request) : errorResponse(notFound());
       }
@@ -2336,6 +2381,7 @@ export function createSyncRelayHandler({
       }
       if (
         pathname === `/sync${PUSH_DEVICES_PATH}` ||
+        pathname === `/sync${PUSH_ANDROID_DEVICES_PATH}` ||
         pathname === `/sync${PUSH_DEVICE_PREFERENCES_PATH}`
       ) {
         return pushDevices ? await pushDevices(request) : errorResponse(notFound());
@@ -2374,6 +2420,7 @@ export function createSyncRelayHandler({
     dispose() {
       accountFeedWaits.close();
       appEventWaits?.close();
+      activeRuns.close();
       chatWakeWaits.close();
       noticeWaits.close();
       return personalAgents.dispose();
@@ -2381,6 +2428,7 @@ export function createSyncRelayHandler({
     endPhoneAppLaunches: (scope: PhoneAppLaunchScope) => phoneApps.end(scope),
     deleteAccount(userId: string, workspaceIds: readonly string[], shareIds: readonly string[]) {
       // Held reads check the fenced account now.
+      activeRuns.deleteAccount(userId);
       wakeAccountWaits(userId);
       ownerListeners.deleteAccount(userId);
       personalAgents.deleteAccount(userId);

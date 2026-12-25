@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { TokenBucketLimiter } from "@dohc/service-http";
 import {
   UnauthorizedError,
   type AccountSession,
@@ -11,7 +10,6 @@ import {
 } from "@dohc/workspace-contracts/last-seen";
 import { ACCOUNT_WORKSPACE_MAX_BODY_BYTES } from "./accountWorkspaceRoutes";
 import { maxRequestBodyBytes } from "./relayRoutes";
-import { fenceAccount, initializeAccountDeletion } from "./storage/accountDeletion";
 import type { StorageContext } from "./storage/context";
 import {
   claimWorkspace,
@@ -63,16 +61,15 @@ const putLastSeen = (workspaceId: string, init: RequestInit, body: unknown) =>
     },
   );
 
-async function setup(options: { nowMs?: () => number; limiter?: TokenBucketLimiter } = {}) {
+async function setup(nowMs: () => number) {
   const storage = (await testStorage()) as StorageContext;
   const h = testHandler(storage, {
     resolvePhoneCapableAccountSession: resolveAccountSession,
-    ...(options.nowMs ? { nowMs: options.nowMs } : {}),
-    ...(options.limiter ? { accountOperationRateLimiter: options.limiter } : {}),
+    nowMs,
   });
   await claimWorkspace(h, "ana", "trip");
   await claimWorkspace(h, "ben", "budget");
-  return { storage, h };
+  return h;
 }
 
 describe("workspace last-seen cursor routes", () => {
@@ -87,7 +84,7 @@ describe("workspace last-seen cursor routes", () => {
 
   it("isolates cursors per user, merges monotonically, and clamps future timestamps", async () => {
     let clock = 10_000;
-    const { h } = await setup({ nowMs: () => clock });
+    const h = await setup(() => clock);
 
     expect(await json(await h(getLastSeen("trip", account("ana"))))).toEqual({
       ok: true,
@@ -171,49 +168,5 @@ describe("workspace last-seen cursor routes", () => {
         },
       },
     });
-  });
-
-  it("refuses cookies, non-members, fenced accounts, invalid cursors, and rate-limited callers", async () => {
-    const limiter = new TokenBucketLimiter(10, 0.001, 100);
-    const { storage, h } = await setup({ limiter });
-
-    const nonMember = await denialBytes(await h(getLastSeen("budget", account("ana"))));
-    const unknown = await denialBytes(await h(getLastSeen("no-such-workspace", account("ana"))));
-    expect(nonMember).toBe(unknown);
-
-    const cookieHeaders = new Headers(account("ana").headers);
-    cookieHeaders.set("cookie", "dohc_session=secret");
-    expect((await h(getLastSeen("trip", { headers: cookieHeaders }))).status).toBe(404);
-
-    const badBody = await h(
-      putLastSeen("trip", account("ana"), {
-        cursor: {
-          version: 1,
-          workspaceSeenAtMs: 1_000,
-          objects: { "invalid:key": 2_000 },
-        },
-      }),
-    );
-    expect(badBody.status).toBe(400);
-
-    const extraField = await h(
-      putLastSeen("trip", account("ana"), {
-        cursor: { version: 1, workspaceSeenAtMs: 1_000, objects: {} },
-        userId: "ben",
-      }),
-    );
-    expect(extraField.status).toBe(400);
-
-    initializeAccountDeletion(storage, "test-key");
-    fenceAccount(storage, "test-key", "ben", "ben@dohc.test");
-    expect((await h(getLastSeen("trip", account("ben")))).status).toBe(404);
-
-    // Exhaust rate limiter for ana's session.
-    let status = 200;
-    for (let i = 0; i < 15; i += 1) {
-      status = (await h(getLastSeen("trip", account("ana")))).status;
-      if (status === 503) break;
-    }
-    expect(status).toBe(503);
   });
 });

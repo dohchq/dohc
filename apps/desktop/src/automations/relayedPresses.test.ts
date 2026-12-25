@@ -1,67 +1,16 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type {
-  RelayAutomationPress,
-  RelayButtonInspectionRequest,
-} from "@dohc/workspace-contracts/relay";
-import type { CollectionAutomationPress } from "@dohc/automation-executor/collection-automations";
+import type { RelayAutomationPress } from "@dohc/workspace-contracts/relay";
 import {
   createRelayedPressHost,
-  type HeldClaim,
   type PressHostSeam,
   type RelayedPressFailure,
   type RelayedPressHost,
 } from "@dohc/automation-executor/relayed-presses";
-import { automationPressRelay, relayPressTransport } from "./relayedPresses";
+import { relayPressTransport } from "./relayedPresses";
 import { SHARED_BUTTON_UNCHECKED } from "@dohc/automation-executor/button-presser";
 
 const WORKSPACE = "ws-1";
 const HASH = "0123456789abcdef";
-
-it("drops a late relayed press receipt after switching away", async () => {
-  let finish!: (response: Response) => void;
-  let started!: () => void;
-  const ready = new Promise<void>((resolve) => {
-    started = resolve;
-  });
-  const response = new Promise<Response>((resolve) => {
-    finish = resolve;
-  });
-  const routes = automationPressRelay({
-    baseUrl: "https://relay.test",
-    token: "recipient-session",
-    fetch: () => {
-      started();
-      return response;
-    },
-  });
-  let current = true;
-  const sync = vi.fn(async (_current: () => boolean) => {});
-  const pressing = routes.press(
-    "share",
-    {
-      pressId: "press",
-      automationId: "finish",
-      collectionPath: "Tasks",
-      definitionHash: HASH,
-      recordId: "task",
-      confirmed: [],
-    },
-    { sync, isCurrent: () => current },
-  );
-  await ready;
-  current = false;
-  finish(
-    Response.json({
-      ok: true,
-      pressId: "press",
-      state: "settled",
-      outcome: "failed",
-      createdAtMs: 1,
-    }),
-  );
-  await pressing;
-  expect(sync).not.toHaveBeenCalled();
-});
 
 const press = (id: string, state: "pending" | "accepted" = "pending"): RelayAutomationPress => ({
   hostPressId: id,
@@ -78,12 +27,9 @@ const press = (id: string, state: "pending" | "accepted" = "pending"): RelayAuto
 function fakeRelay(options: {
   lists?: RelayAutomationPress[][];
   accept?: (ids: string[]) => string[];
-  failSettles?: number;
-  inspections?: RelayButtonInspectionRequest[];
 }) {
   const lists = [...(options.lists ?? [])];
   const calls: Array<{ path: string; body: unknown }> = [];
-  let failSettles = options.failSettles ?? 0;
   const waiters = new Set<() => void>();
   const changed = () => {
     for (const waiter of [...waiters]) waiter();
@@ -99,7 +45,7 @@ function fakeRelay(options: {
         new Response(JSON.stringify({ ok: true, ...value }), { status: 200 });
       if (url.pathname.endsWith("/automation-presses")) {
         const next = lists.shift();
-        if (next) return ok({ presses: next, inspections: options.inspections ?? [] });
+        if (next) return ok({ presses: next, inspections: [] });
         return await new Promise<Response>((_resolve, reject) => {
           init?.signal?.addEventListener("abort", () => reject(new Error("aborted")), {
             once: true,
@@ -110,13 +56,7 @@ function fakeRelay(options: {
         const ids = body!.hostPressIds as string[];
         return ok({ accepted: options.accept ? options.accept(ids) : ids });
       }
-      if (url.pathname.endsWith("/settle")) {
-        if (failSettles > 0) {
-          failSettles -= 1;
-          return new Response("{}", { status: 503 });
-        }
-        return ok({ state: "settled" });
-      }
+      if (url.pathname.endsWith("/settle")) return ok({ state: "settled" });
       return new Response("{}", { status: 404 });
     },
   );
@@ -143,15 +83,15 @@ function fakeRelay(options: {
   };
 }
 
-function fakeHost(options: { runs?: boolean; generation?: number } = {}) {
-  let runs = options.runs ?? true;
+function fakeHost(generation = 1) {
+  let runs = true;
   let notify = () => undefined as void;
   let holds = 0;
   const events: string[] = [];
   const seam: PressHostSeam = {
     runsHere: async () => runs,
     stillRuns: () => runs,
-    generation: () => (runs ? (options.generation ?? 1) : null),
+    generation: () => (runs ? generation : null),
     hold: () => {
       if (!runs) return null;
       holds += 1;
@@ -189,36 +129,21 @@ type PressInput = {
   pressedBy: string;
 };
 
-function hostWith(
-  relay: ReturnType<typeof fakeRelay>,
-  host = fakeHost(),
-  options: {
-    press?: (
-      input: PressInput,
-      watch: (claimId: string) => void,
-    ) => Promise<CollectionAutomationPress>;
-    heldClaim?: (press: RelayAutomationPress) => Promise<HeldClaim>;
-  } = {},
-) {
+function hostWith(relay: ReturnType<typeof fakeRelay>, host = fakeHost()) {
   const failures: RelayedPressFailure[] = [];
   const presses: PressInput[] = [];
   const loop = createRelayedPressHost({
     workspaceId: WORKSPACE,
     host: host.seam,
     transport: async () => relayPressTransport(relay.connection, WORKSPACE, "laptop"),
-    heldClaim: options.heldClaim ?? (async () => null),
+    heldClaim: async () => null,
     press: async (input, watch) => {
       presses.push(input);
       host.events.push("press");
-      const pressed = await (
-        options.press ??
-        (async (_input, register) => {
-          register(`claim-${input.pressId}`);
-          return { busy: false, claimId: `claim-${input.pressId}`, settled: null };
-        })
-      )(input, watch);
+      const claimId = `claim-${input.pressId}`;
+      watch(claimId);
       relay.changed();
-      return { pressed, field: "Mark paid" };
+      return { pressed: { busy: false, claimId, settled: null }, field: "Mark paid" };
     },
     inspect: async (ids) => ids.map(() => ({ kind: "unchecked", reason: SHARED_BUTTON_UNCHECKED })),
     notifyFailure: async (failure) => {
@@ -240,7 +165,7 @@ const settles = (relay: ReturnType<typeof fakeRelay>) =>
 describe("relayed press host", () => {
   it("accepts at its host generation under a hold, runs the press as the verified user's, and settles it", async () => {
     const relay = fakeRelay({ lists: [[press("p1")]] });
-    const host = fakeHost({ generation: 7 });
+    const host = fakeHost(7);
     const { loop, presses, failures } = hostWith(relay, host);
     loop.start();
     await relay.until(() => presses.length === 1);

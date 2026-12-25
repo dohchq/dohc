@@ -4,6 +4,8 @@
 const one = (count: number, single: string, several: string): string =>
   count === 1 ? single : several;
 
+const RECENTLY_DELETED = "Recently deleted";
+
 export const confirmWords = {
   cancel: "Cancel",
   // workbench/Explorer.tsx. The body is the phone's: a delete on the server leaves no trash.
@@ -13,6 +15,15 @@ export const confirmWords = {
     `Delete ${paths.length === 1 ? (paths[0]?.split("/").pop() ?? "") : `${paths.length} items`}?`,
   deleteFilesBody: (count: number, workspace: string) =>
     `${one(count, "It goes", "They go")} from ${workspace} for everyone now. There is no trash to restore ${one(count, "it", "them")} from.`,
+  /** For a page on a server that lists deleted pages. */
+  deletePageBody: (workspace: string) =>
+    `It goes from ${workspace} for everyone now. You can restore it from ${RECENTLY_DELETED}.`,
+  recentlyDeleted: RECENTLY_DELETED,
+  noDeletedPages: "No deleted pages to restore.",
+  deletedOn: (when: string) => `Deleted ${when}`,
+  restore: "Restore",
+  showOlder: "Show older",
+  restoreNameTaken: "Another file has this name now. Rename it to restore this page.",
   // The phone's chat demo.
   leave: "Leave",
   leaveConversationTitle: (peer: string) => `Leave your conversation with ${peer}?`,

@@ -25,8 +25,8 @@ export interface UnendedCloudSession {
 export interface CloudSessionEndOptions {
   /** Settles once the chat runners of the account that just left are withdrawn, or that has failed. */
   runnersWithdrawn(): Promise<void>;
-  /** The server did not confirm. Called at most once for each sign-in. */
-  unconfirmed(session: UnendedCloudSession): void;
+  /** The server did not confirm. Null when dohc can't tell whose sign-in it was. Called at most once for each. */
+  unconfirmed(session: UnendedCloudSession | null): void;
   log(error: unknown): void;
   fetch?: typeof fetch;
   timeout?(ms: number): AbortSignal;
@@ -34,7 +34,7 @@ export interface CloudSessionEndOptions {
 
 export interface CloudSessionEnd {
   /** Ends exactly this sign-in, by its own token, so a newer one is never touched. Never rejects. */
-  end(credentials: RemovedSignIn): Promise<void>;
+  end(removed: RemovedSignIn): Promise<void>;
   /** Quit: waits for no withdrawal any more, and gives what is left SESSION_END_QUIT_MS. */
   stop(): Promise<void>;
 }
@@ -45,8 +45,10 @@ export function createCloudSessionEnd(options: CloudSessionEndOptions): CloudSes
   const quitting = new AbortController();
   const running = new Set<Promise<void>>();
 
-  async function request({ serverUrl, token }: RemovedSignIn) {
-    if (!token) throw new Error("This computer could not read the sign-in it removed.");
+  async function request(removed: RemovedSignIn) {
+    if (removed === "unreadable" || !removed.token)
+      throw new Error("This computer could not read the sign-in it removed.");
+    const { serverUrl, token } = removed;
     const response = await fetchImpl(`${serverUrl}/api/auth/sign-out`, {
       method: "POST",
       headers: { authorization: `Bearer ${token}` },
@@ -62,15 +64,22 @@ export function createCloudSessionEnd(options: CloudSessionEndOptions): CloudSes
   }
 
   return {
-    end(credentials) {
+    end(removed) {
       const ending = (async () => {
-        const limit = AbortSignal.any([quitting.signal, timeout(SESSION_END_WAIT_MS)]);
-        await Promise.race([options.runnersWithdrawn().catch(options.log), aborted(limit)]);
+        // With no token to send, there is nothing the withdrawal has to come before.
+        if (removed !== "unreadable" && removed.token) {
+          const limit = AbortSignal.any([quitting.signal, timeout(SESSION_END_WAIT_MS)]);
+          await Promise.race([options.runnersWithdrawn().catch(options.log), aborted(limit)]);
+        }
         try {
-          await request(credentials);
+          await request(removed);
         } catch (error) {
           options.log(error);
-          options.unconfirmed({ serverUrl: credentials.serverUrl, email: credentials.email });
+          options.unconfirmed(
+            removed === "unreadable"
+              ? null
+              : { serverUrl: removed.serverUrl, email: removed.email },
+          );
         }
       })().finally(() => running.delete(ending));
       running.add(ending);

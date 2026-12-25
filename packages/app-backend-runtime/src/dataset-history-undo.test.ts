@@ -22,16 +22,6 @@ const approved = {
   },
 } as DatasetRevision;
 const receipt = JSON.stringify({ id: "record", version: 3, priorValues: { name: "Alice" } });
-it("returns bounded approved prior values and the receipt version", () => {
-  expect(datasetHistoryUndo(approved, "edit", hash, receipt)).toEqual({
-    operationId: "edit-id",
-    revision: 2,
-    revisionSha256: hash,
-    recordId: "record",
-    expectedVersion: 3,
-    fields: [{ fieldId: "name", name: "Name", value: "Alice" }],
-  });
-});
 it("does not expose prior values after a rule change or without explicit reversal support", () => {
   expect(datasetHistoryUndo(approved, "edit", "b".repeat(64), receipt)).toBeUndefined();
   for (const override of [

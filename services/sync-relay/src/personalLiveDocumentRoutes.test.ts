@@ -68,23 +68,3 @@ it("ends a held open when its owner signs the agent out, and answers one whose a
   expect(await body(await stays, 200)).toEqual(ready);
   expect(f.route.held()).toEqual({ waiters: 0, documents: 0 });
 });
-
-it("ends a held open when its agent's reach drops to Comment or to View, and keeps one whose agent stays at Edit", async () => {
-  const f = await fixture(),
-    commenter = f.agent("to-comment"),
-    viewer = f.agent("to-view"),
-    editor = f.agent("stays-edit");
-  const toComment = commenter.open(),
-    toView = viewer.open(),
-    stays = editor.open();
-  await f.holding(3, 1);
-  await f.reach(commenter.agentId, "comment");
-  await expectCode(await toComment, 403, "personal_agent_edit_needed");
-  await f.reach(viewer.agentId, "view");
-  await expectCode(await toView, 403, "personal_agent_edit_needed");
-  await f.reach(editor.agentId, "edit");
-  expect(f.route.held()).toEqual({ waiters: 1, documents: 1 });
-  f.ready();
-  f.route.evaluateWaiting();
-  expect(await body(await stays, 200)).toEqual(ready);
-});

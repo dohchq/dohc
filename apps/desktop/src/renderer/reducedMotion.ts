@@ -1,15 +1,18 @@
+import { prefersReducedMotion, refuse } from "@dohc/collection-views/motion";
+
 // scrollIntoView's `behavior` is JS, not CSS, so the stylesheet's
 // prefers-reduced-motion reset does not reach it: an explicit "smooth" must
 // be downgraded by hand when the OS asks for less motion.
-export function prefersReducedMotion(): boolean {
-  if (typeof document !== "undefined") {
-    const native = document.documentElement.dataset.systemReducedMotion;
-    if (native !== undefined) return native === "true";
-  }
-  return (
-    typeof window !== "undefined" &&
-    (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false)
-  );
+export {
+  prefersReducedMotion,
+  refuse,
+  refuseClick,
+  refuseDrag,
+} from "@dohc/collection-views/motion";
+
+/** Shakes the title bar of the widget `within` is in, for what has nothing nearer to shake. */
+export function refuseWidget(within: Element | null | undefined): void {
+  refuse(within?.closest(".cv-card")?.querySelector(".cv-head"));
 }
 
 export const MOTION = { quick: 100, enter: 130, exit: 120, move: 160 } as const;
@@ -24,7 +27,7 @@ export function animate(
   el: Element,
   keyframes: Keyframe[],
   token: keyof typeof MOTION,
-  options?: Pick<KeyframeAnimationOptions, "composite" | "fill">,
+  options?: Pick<KeyframeAnimationOptions, "composite" | "fill" | "duration">,
 ) {
   if (prefersReducedMotion() || typeof el.animate !== "function") return null;
   const exit = token === "exit";
@@ -34,6 +37,24 @@ export function animate(
     fill: exit ? "forwards" : "none",
     ...options,
   });
+}
+
+const GLOW_MS = 900;
+/** One light over `el`, fading once. With reduced motion it holds still, then goes. */
+export function glow(el: Element) {
+  if (typeof el.animate !== "function") return null;
+  const still = prefersReducedMotion();
+  return el.animate([{ opacity: 1 }, { opacity: still ? 1 : 0 }], {
+    duration: still ? ACK_MS : GLOW_MS,
+  });
+}
+
+/** A light that moves and fades as `frames` say. With reduced motion it is lit evenly, for `stillMs`. */
+export function flash(el: Element, frames: Keyframe[], ms: number, stillMs: number) {
+  if (typeof el.animate !== "function") return null;
+  return prefersReducedMotion()
+    ? el.animate([{ opacity: 1 }, { opacity: 1 }], { duration: stillMs })
+    : el.animate(frames, { duration: ms });
 }
 
 // GTK updates Electron's native preference without notifying existing media

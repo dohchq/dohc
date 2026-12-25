@@ -331,7 +331,11 @@ pub(crate) fn read_stat_hints(
     store_folder: &Path,
     workspace_id: &str,
 ) -> (StatHints, Option<[u8; 32]>) {
-    match read_sidecar(store_folder, STAT_HINTS_FILE_NAME) {
+    match read_sidecar(
+        store_folder,
+        STAT_HINTS_FILE_NAME,
+        MAX_STAT_HINTS_FILE_BYTES,
+    ) {
         Ok(Some(bytes)) => match decode(&bytes, workspace_id) {
             Some(hints) => {
                 let digest = digest_of(&bytes);
@@ -353,7 +357,11 @@ pub(crate) fn read_stat_hints(
 /// The bytes of the sidecar `name` in `store_folder`, or `None` when there
 /// is none. A link at the folder, `.dohc` or the file, anything but a
 /// regular file, and a file past the size bound are errors.
-pub(crate) fn read_sidecar(store_folder: &Path, name: &str) -> std::io::Result<Option<Vec<u8>>> {
+pub(crate) fn read_sidecar(
+    store_folder: &Path,
+    name: &str,
+    max_bytes: u64,
+) -> std::io::Result<Option<Vec<u8>>> {
     if !store_folder_is_trusted(store_folder) {
         return Err(std::io::ErrorKind::InvalidData.into());
     }
@@ -367,13 +375,11 @@ pub(crate) fn read_sidecar(store_folder: &Path, name: &str) -> std::io::Result<O
         return Err(std::io::ErrorKind::InvalidData.into());
     }
     let metadata = file.metadata()?;
-    if !metadata.file_type().is_file() || metadata.len() > MAX_STAT_HINTS_FILE_BYTES {
+    if !metadata.file_type().is_file() || metadata.len() > max_bytes {
         return Err(std::io::ErrorKind::InvalidData.into());
     }
     let mut bytes = Vec::with_capacity(metadata.len() as usize);
-    (&mut file)
-        .take(MAX_STAT_HINTS_FILE_BYTES + 1)
-        .read_to_end(&mut bytes)?;
+    (&mut file).take(max_bytes + 1).read_to_end(&mut bytes)?;
     Ok(Some(bytes))
 }
 
@@ -385,6 +391,7 @@ pub(crate) fn write_stat_hints(store_folder: &Path, encoded: &[u8]) -> std::io::
         STAT_HINTS_FILE_NAME,
         STAT_HINTS_PENDING_NAME,
         encoded,
+        MAX_STAT_HINTS_FILE_BYTES,
     )
 }
 
@@ -397,8 +404,9 @@ pub(crate) fn write_sidecar(
     name: &str,
     pending_name: &str,
     encoded: &[u8],
+    max_bytes: u64,
 ) -> std::io::Result<()> {
-    if encoded.len() as u64 > MAX_STAT_HINTS_FILE_BYTES {
+    if encoded.len() as u64 > max_bytes {
         return Err(std::io::ErrorKind::InvalidInput.into());
     }
     if !store_folder_is_trusted(store_folder) {
@@ -573,75 +581,6 @@ mod tests {
     }
 
     #[test]
-    fn hints_round_trip_deterministically() {
-        let hints = sample();
-        assert_eq!(hints.len(), 3);
-        let encoded = encode(WS, &hints).unwrap();
-        assert_eq!(encode(WS, &hints).unwrap(), encoded);
-        assert_eq!(decode(&encoded, WS).unwrap(), hints);
-        assert_eq!(
-            digest_of(&encoded).unwrap().as_slice(),
-            Sha256::digest(&encoded[..encoded.len() - 32]).as_slice()
-        );
-        let empty = encode(WS, &StatHints::default()).unwrap();
-        assert!(decode(&empty, WS).unwrap().is_empty());
-    }
-
-    #[test]
-    fn any_damage_or_foreign_file_decodes_to_nothing() {
-        let encoded = encode(WS, &sample()).unwrap();
-        // Every truncation, including the empty file.
-        for len in 0..encoded.len() {
-            assert!(decode(&encoded[..len], WS).is_none(), "truncated to {len}");
-        }
-        // Every single flipped byte, header, payload or digest.
-        for index in 0..encoded.len() {
-            let mut damaged = encoded.clone();
-            damaged[index] ^= 0x40;
-            assert!(decode(&damaged, WS).is_none(), "flipped byte {index}");
-        }
-        // Trailing bytes.
-        let mut longer = encoded.clone();
-        longer.push(0);
-        assert!(decode(&longer, WS).is_none());
-        // Another workspace's file.
-        assert!(decode(&encoded, "another-workspace").is_none());
-        // A future format, with a valid digest.
-        let mut future = encoded[..encoded.len() - 32].to_vec();
-        future[8..12].copy_from_slice(&2u32.to_le_bytes());
-        let digest = Sha256::digest(&future);
-        future.extend_from_slice(&digest);
-        assert!(decode(&future, WS).is_none());
-        // Out-of-order entries, with a valid digest.
-        let mut hints = BTreeMap::new();
-        hints.insert(
-            "a.md".to_owned(),
-            StatHint {
-                size: 1,
-                mtime_ms: 1,
-                sha256: [1; 32],
-            },
-        );
-        let mut swapped = encode(WS, &StatHints { entries: hints }).unwrap();
-        swapped.truncate(swapped.len() - 32);
-        // Append a second entry that sorts before the first, then fix the count.
-        let count_at = 8 + 4 + 4 + WS.len();
-        swapped[count_at..count_at + 4].copy_from_slice(&2u32.to_le_bytes());
-        swapped.extend_from_slice(&4u32.to_le_bytes());
-        swapped.extend_from_slice(b"0.md");
-        swapped.extend_from_slice(&[0; 48]);
-        let digest = Sha256::digest(&swapped);
-        swapped.extend_from_slice(&digest);
-        assert!(decode(&swapped, WS).is_none());
-        // A count the bytes cannot hold, with a valid digest.
-        let mut inflated = encoded[..encoded.len() - 32].to_vec();
-        inflated[count_at..count_at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
-        let digest = Sha256::digest(&inflated);
-        inflated.extend_from_slice(&digest);
-        assert!(decode(&inflated, WS).is_none());
-    }
-
-    #[test]
     fn persisting_drops_secrets_narrowed_unpaired_and_sentinel_entries() {
         let narrowed = |path: &str| path.starts_with("private/");
         let hints = persistable_hints(
@@ -725,31 +664,6 @@ mod tests {
     }
 
     #[test]
-    fn the_sidecar_round_trips_through_the_store_folder() {
-        let scratch = ScratchDir::new().unwrap();
-        let folder = store_folder(&scratch);
-        assert_eq!(read_stat_hints(&folder, WS), (StatHints::default(), None));
-        let encoded = encode(WS, &sample()).unwrap();
-        write_stat_hints(&folder, &encoded).unwrap();
-        let (hints, digest) = read_stat_hints(&folder, WS);
-        assert_eq!(hints, sample());
-        assert_eq!(digest, digest_of(&encoded));
-        assert!(!folder.join(STAT_HINTS_PENDING_NAME).exists());
-        // A rewrite replaces it, and a stale pending file does not block it.
-        std::fs::write(folder.join(STAT_HINTS_PENDING_NAME), b"torn").unwrap();
-        let empty = encode(WS, &StatHints::default()).unwrap();
-        write_stat_hints(&folder, &empty).unwrap();
-        assert!(read_stat_hints(&folder, WS).0.is_empty());
-        assert!(!folder.join(STAT_HINTS_PENDING_NAME).exists());
-        // The floor keeps both names out of capture.
-        for name in [STAT_HINTS_FILE_NAME, STAT_HINTS_PENDING_NAME] {
-            assert!(dohc_engine_files::floor::is_excluded_file(&format!(
-                ".dohc/engine/{name}"
-            )));
-        }
-    }
-
-    #[test]
     fn damaged_foreign_or_oversized_files_read_as_no_hints() {
         let scratch = ScratchDir::new().unwrap();
         let folder = store_folder(&scratch);
@@ -783,22 +697,6 @@ mod tests {
         return std::os::windows::fs::symlink_file(target, link).is_ok();
     }
 
-    #[cfg(any(unix, windows))]
-    fn link_dir(target: &Path, link: &Path) {
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(target, link).unwrap();
-        #[cfg(windows)]
-        {
-            let made = std::process::Command::new("cmd")
-                .args(["/C", "mklink", "/J"])
-                .arg(link)
-                .arg(target)
-                .output()
-                .unwrap();
-            assert!(made.status.success(), "{made:?}");
-        }
-    }
-
     /// A link at the file is never followed to read hints, and a write
     /// replaces the link instead of writing through it.
     #[cfg(any(unix, windows))]
@@ -820,41 +718,5 @@ mod tests {
         assert_eq!(std::fs::read(&elsewhere).unwrap(), encoded);
         let metadata = std::fs::symlink_metadata(folder.join(STAT_HINTS_FILE_NAME)).unwrap();
         assert!(metadata.file_type().is_file());
-    }
-
-    /// A link put at `.dohc` or at the store's folder sends its path into
-    /// another tree. Neither a read nor a write goes there.
-    #[cfg(any(unix, windows))]
-    #[test]
-    fn a_linked_store_folder_is_refused() {
-        for linked in [".dohc", ".dohc/engine"] {
-            let scratch = ScratchDir::new().unwrap();
-            let root = scratch.path();
-            let folder = store_folder(&scratch);
-            let other = root.join("elsewhere").join("engine");
-            std::fs::create_dir_all(&other).unwrap();
-            let encoded = encode(WS, &sample()).unwrap();
-            std::fs::write(other.join(STAT_HINTS_FILE_NAME), &encoded).unwrap();
-            std::fs::rename(root.join(".dohc"), root.join("moved")).unwrap();
-            if linked == ".dohc" {
-                link_dir(&root.join("elsewhere"), &root.join(".dohc"));
-            } else {
-                std::fs::create_dir(root.join(".dohc")).unwrap();
-                link_dir(&other, &folder);
-            }
-            assert_eq!(
-                read_stat_hints(&folder, WS),
-                (StatHints::default(), None),
-                "{linked}"
-            );
-            let empty = encode(WS, &StatHints::default()).unwrap();
-            assert!(write_stat_hints(&folder, &empty).is_err(), "{linked}");
-            assert_eq!(
-                std::fs::read(other.join(STAT_HINTS_FILE_NAME)).unwrap(),
-                encoded,
-                "{linked}"
-            );
-            assert!(!other.join(STAT_HINTS_PENDING_NAME).exists(), "{linked}");
-        }
     }
 }

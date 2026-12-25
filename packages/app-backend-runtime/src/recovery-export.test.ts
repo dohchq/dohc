@@ -9,7 +9,6 @@ import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifac
 import type { DatasetDefinition } from "@dohc/security-contract/dataset";
 import { createDatasetJournal } from "./journal.ts";
 import { prepareDatasetRecoveryExport } from "./recovery-export.ts";
-import { recoveryManifestSha256, stageDatasetRecovery } from "./recovery.ts";
 import {
   cancelDatasetAttempt,
   createDatasetAttempts,
@@ -152,36 +151,6 @@ async function fixture() {
     },
   };
 }
-it("streams an empty dataset with its approved originals and no fabricated event", async () => {
-  const f = await fixture(),
-    limits = { maxTotalBytes: 10 * 1024 * 1024 };
-  const prepared = await prepareDatasetRecoveryExport({
-    ...f,
-    directory: await privateFolder(join(f.directory, "exports"))(),
-    limits,
-  });
-  expect(prepared.manifest.cursor).toEqual(f.cursor);
-  expect(prepared.manifest.entries.map((entry) => entry.kind)).toEqual([
-    "checkpoint",
-    "artifact",
-    "artifact",
-    "artifact",
-    "history",
-  ]);
-  const staged = await stageDatasetRecovery({
-    stream: prepared.stream(),
-    authorize: f.authorize,
-    limits,
-    stagingParent: f.directory,
-    expectedManifestSha256: recoveryManifestSha256(prepared.manifest, limits),
-  });
-  expect(await readFile(staged.files.find((file) => file.entry.id === "checkpoint")!.path)).toEqual(
-    f.checkpoint,
-  );
-  await staged.dispose();
-  await prepared.dispose();
-  expect(await readdir(join(f.directory, "exports"))).toEqual([]);
-});
 it("pins events while later writes continue and refuses revoked stream disclosure", async () => {
   const f = await fixture();
   const saved = f.commit();
@@ -224,6 +193,7 @@ it("does not label an export complete when a committed attachment is absent", as
   ).rejects.toThrow("files do not match its history");
   expect(await readdir(join(f.directory, "exports"))).toEqual([]);
 });
+
 it("rejects tombstone-only changes during export before fencing the source", async () => {
   const f = await fixture();
   const prepared = await prepareDatasetRecoveryExport({

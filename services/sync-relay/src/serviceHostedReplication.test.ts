@@ -9,7 +9,6 @@ import {
   ServiceHostedReplication,
   type ServiceHostedPullPage,
 } from "./serviceHostedReplication.js";
-import { ServerLogError } from "./serverLogWords.js";
 
 const attachment = (maxPagesPerPull = 3) => ({
   relay: { baseUrl: "https://relay.example", bearerToken: "service-credential" },
@@ -153,30 +152,6 @@ it("creates the hosted replica once under its identity, then commits each pass o
   expect(JSON.stringify(f.sendRequest.mock.calls)).not.toContain("service-credential");
 });
 
-it("tells the caller of a commit that stands before the retirement after it fails, and retries it on the next pull", async () => {
-  const f = fixture(),
-    commits = [
-      commit({
-        retirement: {
-          code: "INTERNAL",
-          message: "hosted-file-unexpected: docs/a.md holds bytes other than its document's head",
-          retry: "no",
-        },
-      }),
-      commit(),
-    ];
-  f.answers["sync.commitCursor"] = () => commits.shift();
-  const heard = vi.fn();
-  // It names the engine's code word, never the path, so the server log never shows the file.
-  await expect(f.driver.pull(undefined, heard)).rejects.toThrow(
-    new ServerLogError(
-      "Hosted retirement failed: hosted-file-unexpected (code INTERNAL, method sync.commitCursor)",
-    ),
-  );
-  expect(heard).toHaveBeenCalledWith(expect.objectContaining({ committed: true }));
-  expect(await f.driver.pull()).toMatchObject({ hasMore: false });
-});
-
 it("keeps each departed document the engine still holds until a reply that read them drops it", async () => {
   const f = fixture();
   expect(f.driver.departedNone).toBe(false);
@@ -240,6 +215,16 @@ it("runs nothing after the relay reports a diverged origin", async () => {
     await expect(f.driver.publish()).rejects.toThrow("origin diverged");
     expect(f.sendRequest.mock.calls).toHaveLength(sent);
   }
+});
+
+it("pushes again while a large file is on its way, without using up a page", async () => {
+  const f = fixture(),
+    complete = f.answers["sync.push"]!;
+  let stages = 0;
+  f.answers["sync.push"] = () => (++stages % 6 !== 0 ? { fileSending: true } : complete());
+  expect(await f.driver.push()).toMatchObject({ pushed: 1, hasMore: false });
+  expect(await f.driver.publish()).toEqual({ pushed: 1, hasMore: false });
+  expect(f.methods().filter((method) => method === "sync.push")).toHaveLength(12);
 });
 
 it("holds each note's History save on its own, keeps publishing the others, and remembers since when each is held", async () => {

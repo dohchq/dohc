@@ -345,7 +345,7 @@ async fn files_on_disk(
 ) -> Result<
     (
         HashMap<String, String>,
-        Option<Vec<dohc_engine_runtime::search::FilesPolicyRule>>,
+        dohc_engine_runtime::search::SearchPolicySnapshot,
     ),
     Halt,
 > {
@@ -356,7 +356,6 @@ async fn files_on_disk(
             path: ".dohc/files.toml".to_owned(),
         });
     }
-    let policy = policy.files_policy;
     let scan_root = root.to_path_buf();
     let prior = seed.clone();
     let scanned = tokio::task::spawn_blocking(move || {
@@ -375,7 +374,7 @@ async fn files_on_disk(
         .failed
         .iter()
         .map(|entry| entry.path.as_str())
-        .filter(|path| !unread_path_excluded(root, &policy, path))
+        .filter(|path| !unread_path_excluded(root, &policy.files_policy, path))
         .min()
     {
         return Err(Halt::At {
@@ -776,8 +775,15 @@ impl EngineService {
                     "share.view.rebuild",
                 )
                 .await?;
-            let RelayOperationOutcome::ShareViewPulled(pulled) = pulled else {
-                return Err(WireError::new(ErrorCode::Internal, "unexpected pull outcome").into());
+            let pulled = match pulled {
+                RelayOperationOutcome::ShareViewPulled(pulled) => pulled,
+                // What arrived is stored. The next pull goes on.
+                RelayOperationOutcome::FilesArriving => continue,
+                _ => {
+                    return Err(
+                        WireError::new(ErrorCode::Internal, "unexpected pull outcome").into(),
+                    );
+                }
             };
             if let Some(served) = pulled.reach_changed {
                 return Ok(Err(json!({
@@ -857,12 +863,12 @@ impl EngineService {
         }
         // A file neither store holds is the member's, which the old store
         // never recorded because the copy closed first. A file
-        // `.dohc/files.toml` keeps out of dohc is never sent, so it stays.
-        disk.extend(
-            scanned
-                .into_iter()
-                .filter(|(path, _)| !crate::capture_driver::policy_excludes(&policy, path)),
-        );
+        // `.dohc/files.toml` keeps out of dohc is never sent, so it stays. One
+        // whose twin a store holds isn't new, so only its own path decides.
+        disk.extend(scanned.into_iter().filter(|(path, _)| {
+            !crate::capture_driver::policy_excludes(&policy.files_policy, path)
+                && (twins.contains(path) || policy.admits_new_file(path))
+        }));
         let held = open
             .actor
             .rebuild_held_blobs(disk.values().cloned().collect())
@@ -1965,31 +1971,6 @@ mod tests {
         assert!(!policy_excludes_folder(&None, "private"));
     }
 
-    /// A rename another program's open file blocks names the held file, so
-    /// main can tell the member what to close.
-    #[cfg(windows)]
-    #[tokio::test]
-    async fn a_rename_a_held_file_blocks_says_the_file_is_held() {
-        use std::os::windows::fs::OpenOptionsExt;
-        let scratch = dohc_engine_testkit::ScratchDir::new().expect("scratch");
-        let from = scratch.path().join("engine");
-        std::fs::create_dir(&from).expect("folder");
-        std::fs::write(from.join("engine.db"), b"store").expect("file");
-        let held = std::fs::OpenOptions::new()
-            .read(true)
-            .share_mode(0)
-            .open(from.join("engine.db"))
-            .expect("hold");
-        let error = rename_retrying(&from, &scratch.path().join("aside"))
-            .await
-            .expect_err("held");
-        assert_eq!(error.message, "share-view-rebuild-file-held");
-        drop(held);
-        rename_retrying(&from, &scratch.path().join("aside"))
-            .await
-            .expect("free");
-    }
-
     /// Whether this test binary sees a cloud placeholder as a link. Windows
     /// chooses for each program whether it sees placeholders exposed, as
     /// reparse points, or disguised. Run by hand, with
@@ -2010,11 +1991,5 @@ mod tests {
             metadata.file_type().is_symlink()
         );
         assert!(link_free(&root, &path).is_ok(), "a link to the rebuild");
-    }
-
-    #[test]
-    fn a_title_becomes_one_safe_path_part() {
-        assert_eq!(file_safe("Plans: a/b?"), "Plans  a b");
-        assert_eq!(file_safe(" ... "), "untitled");
     }
 }

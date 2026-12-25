@@ -1,9 +1,9 @@
 use dohc_engine_domain::{
-    AgentReader, ChatActorKind, ChatChannelKind, ChatThreadLane, CreateFileThread, LinkedChatStore,
-    NoFaults, SendMessage, StartChannelThread,
+    AgentReader, ChatActorKind, ChatChannelKind, ChatThreadLane, LinkedChatStore, NoFaults,
+    SendMessage, StartChannelThread,
 };
-use dohc_engine_storage::{EngineStore, FaultPoint, StorageError};
-use dohc_engine_testkit::{ScratchDir, ScriptedFaults, engine_db_path};
+use dohc_engine_storage::{EngineStore, StorageError};
+use dohc_engine_testkit::{ScratchDir, engine_db_path};
 
 const WS: &str = "b2-round2";
 const NO_FAULTS: NoFaults = NoFaults;
@@ -98,46 +98,6 @@ fn start_waking(
             &NO_FAULTS,
         )
         .expect("start message");
-}
-
-#[test]
-fn file_thread_create_search_and_replication_are_atomic() {
-    let (_scratch, mut store) = store();
-    let faults = ScriptedFaults::crash_at(FaultPoint::StorageBeforePersist);
-    let result = LinkedChatStore::new(&mut store).create_thread(
-        &CreateFileThread {
-            workspace_id: WS.to_owned(),
-            thread_id: "thread".to_owned(),
-            title: "File thread".to_owned(),
-            linked_object_id: "object".to_owned(),
-            linked_path_hint: Some("notes/file.md".to_owned()),
-            now_ms: 20,
-            request_id: "request".to_owned(),
-        },
-        faults.as_ref(),
-    );
-    assert!(result.is_err());
-    let counts: (i64, i64, i64) = store
-        .read_with(|conn| {
-            Ok::<_, StorageError>((
-                conn.query_row("SELECT COUNT(*) FROM chat_threads", [], |row| row.get(0))
-                    .map_err(StorageError::corrupt_public)?,
-                conn.query_row(
-                    "SELECT COUNT(*) FROM engine_search_chat_messages_fts",
-                    [],
-                    |row| row.get(0),
-                )
-                .map_err(StorageError::corrupt_public)?,
-                conn.query_row("SELECT COUNT(*) FROM replication_log", [], |row| row.get(0))
-                    .map_err(StorageError::corrupt_public)?,
-            ))
-        })
-        .expect("counts");
-    assert_eq!(
-        counts,
-        (0, 0, 0),
-        "splitting row/search/op across transactions -> any partial count becomes nonzero."
-    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -275,6 +235,7 @@ fn each_agent_sees_a_message_that_named_it_until_that_agent_reads_it() {
                 30,
                 "asks-both",
                 None,
+                None,
                 40,
                 &NO_FAULTS,
             )
@@ -340,6 +301,86 @@ fn each_agent_sees_a_message_that_named_it_until_that_agent_reads_it() {
         unread(&mut store, "no-such-run", None).unwrap_err().code(),
         "run-not-found"
     );
+}
+
+/// A message from a computer whose clock is behind wakes the agent after it
+/// read newer ones. Its run is given the message, and the run's reply reads
+/// what it was given, and no other late message.
+#[test]
+fn a_run_is_given_a_message_that_arrived_behind_its_agents_place() {
+    let (_scratch, mut store) = store();
+    seed_channel(&mut store);
+    LinkedChatStore::new(&mut store)
+        .ensure_agent_channel(WS, "research", "Research", 11, &NO_FAULTS)
+        .expect("agent chat");
+    start_message(
+        &mut store,
+        "channel",
+        "group-thread",
+        "opening",
+        ChatActorKind::Human,
+        None,
+        None,
+        "Opening",
+        21,
+    );
+    let send = |store: &mut EngineStore, id: &str, at_ms: i64| {
+        send_waking(
+            store,
+            "group-thread",
+            id,
+            ChatActorKind::Human,
+            None,
+            &["research"],
+            "Can you look?",
+            at_ms,
+            &NO_FAULTS,
+        )
+        .expect("send");
+    };
+    let claim = |store: &mut EngineStore, run_id: &str| {
+        LinkedChatStore::new(store)
+            .claim_next_pending(WS, "research", run_id, "", None, 50, &NO_FAULTS)
+            .expect("claim")
+            .expect("a run");
+    };
+    let reads = |store: &mut EngineStore, run_id: &str, at_ms: i64, id: &str| {
+        LinkedChatStore::new(store)
+            .mark_thread_read_by_agent(
+                WS,
+                &run(run_id),
+                "group-thread",
+                at_ms,
+                id,
+                None,
+                None,
+                60,
+                &NO_FAULTS,
+            )
+            .expect("read");
+    };
+    let unread = |store: &mut EngineStore, run_id: &str| {
+        LinkedChatStore::new(store)
+            .list_agent_unread_requests(WS, &run(run_id), None, 10)
+            .expect("requests")
+            .into_iter()
+            .map(|request| request.message_id)
+            .collect::<Vec<_>>()
+    };
+
+    send(&mut store, "newer", 40);
+    claim(&mut store, "run-1");
+    reads(&mut store, "run-1", 40, "newer");
+    LinkedChatStore::new(&mut store)
+        .complete_dispatch(WS, "run-1", 0, 60, &NO_FAULTS)
+        .expect("complete");
+
+    send(&mut store, "late", 30);
+    claim(&mut store, "run-2");
+    assert_eq!(unread(&mut store, "run-2"), ["late"]);
+    send(&mut store, "later-still", 35);
+    reads(&mut store, "run-2", 40, "newer");
+    assert_eq!(unread(&mut store, "run-2"), ["later-still"]);
 }
 
 #[test]

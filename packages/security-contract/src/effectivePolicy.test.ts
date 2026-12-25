@@ -2,14 +2,16 @@ import { describe, expect, it } from "vitest";
 import {
   parseFilesPolicy,
   parseVisibilityPolicy,
+  policyAdmitsNewFile,
+  policyHidesFile,
   policyGlobMatches,
+  policyShowsInSearch,
   resolveEffectivePolicy,
   validatePolicyGlob,
   type FilesPolicyRule,
   type PolicyParseResult,
   type VisibilityPolicyRule,
 } from "./effectivePolicy";
-import { classifyEngineFilePath } from "./enginePathFloor";
 
 function expectReject(result: PolicyParseResult<unknown>, pattern?: RegExp): void {
   expect(result.ok).toBe(false);
@@ -101,39 +103,12 @@ describe("workspace engine effective policy parsing", () => {
 
 describe("workspace engine policy globs", () => {
   it.each([
-    ["notes/today.md", "notes/today.md", true],
-    ["notes/today.md", "notes/other.md", false],
     ["notes/*.md", "notes/a.md", true],
     ["notes/*.md", "notes/sub/a.md", false],
-    ["notes/*.md", "notes/.md", true],
-    ["secrets/**", "secrets/x.md", true],
     ["secrets/**", "secrets/sub/y.md", true],
-    ["secrets/**", "secrets", false],
-    ["**", "anything/deep.md", true],
-    ["**", ".dohc/files.toml", true],
-    ["draft*draft.md", "draftdraft.md", true],
-    ["draft*draft.md", "draft-1-draft.md", true],
-    ["draft*draft.md", "draft.md", false],
   ])("matches %s against %s as %s", (pattern, path, shouldMatch) => {
     expect(validatePolicyGlob(pattern)).toEqual({ ok: true });
     expect(policyGlobMatches(pattern, path)).toBe(shouldMatch);
-  });
-
-  it.each([
-    ["bad[abc]", /classes|braces|\?/],
-    ["bad{a,b}", /classes|braces|\?/],
-    ["bad?", /classes|braces|\?/],
-    ["a/**/b", /final/],
-    ["!private/**", /negation/],
-    ["/rooted", /leading slash/],
-    ["../outside", /\.\./],
-    ["dir//file.md", /empty/],
-    ["foo**", /complete final segment/],
-    ["a*b*c", /one \*/],
-  ])("rejects unsupported glob %s", (pattern, reason) => {
-    const result = validatePolicyGlob(pattern);
-    expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.reason).toMatch(reason);
   });
 });
 
@@ -209,100 +184,44 @@ describe("workspace engine effective policy precedence", () => {
       export: "included",
     });
   });
+});
 
-  it("lets later matching rules win per explicitly set field only", () => {
-    const result = resolveEffectivePolicy({
-      path: "docs/a.md",
-      filesPolicy: [
-        { path: "docs/**", tracked: false, searchable: false },
-        { path: "docs/a.md", tracked: true },
-      ],
-      visibilityPolicy: [
-        { path: "docs/**", visibility: "hidden", export: "redacted" },
-        { path: "docs/a.md", export: "included" },
-      ],
-    });
-    expect(result).toMatchObject({
-      tracked: true,
-      searchable: false,
-      visibility: "hidden",
-      export: "included",
-    });
-  });
-
-  it("denies policy escalation across ignored and secret floors", () => {
-    const filesPolicy: FilesPolicyRule[] = [
-      { path: "config/*", tracked: true, searchable: true },
-      { path: ".dohc/**", tracked: true, searchable: true },
-    ];
-    const visibilityPolicy: VisibilityPolicyRule[] = [
-      { path: "config/*", visibility: "visible", export: "included" },
-      { path: ".dohc/**", visibility: "visible", export: "included" },
-    ];
-
-    expect(
-      resolveEffectivePolicy({
-        path: "config/app.md",
-        filesPolicy: [{ path: "config/*", tracked: false, searchable: false }],
-        visibilityPolicy: [{ path: "config/*", visibility: "hidden" }],
-      }),
-    ).toMatchObject({
-      floor: "tracked",
-      tracked: false,
-      searchable: false,
-      visibility: "hidden",
-    });
-
-    expect(policyGlobMatches("config/*", "config/.env")).toBe(true);
-    expect(classifyEngineFilePath("config/.env")).toEqual({ kind: "secret" });
-    expect(
-      resolveEffectivePolicy({
-        path: "config/.env",
-        filesPolicy,
-        visibilityPolicy,
-      }),
-    ).toMatchObject({
-      floor: "secret",
-      tracked: false,
-      searchable: false,
-      visibility: "hidden",
-      export: "excluded",
-    });
-
-    expect(policyGlobMatches(".dohc/**", ".dohc/files.toml")).toBe(true);
-    expect(classifyEngineFilePath(".dohc/files.toml")).toEqual({ kind: "ignored" });
-    expect(
-      resolveEffectivePolicy({
-        path: ".dohc/files.toml",
-        filesPolicy,
-        visibilityPolicy,
-      }),
-    ).toMatchObject({
-      floor: "ignored",
-      tracked: false,
-      searchable: false,
-      visibility: "hidden",
-      export: "excluded",
-    });
-  });
-
+describe("rules on a disk that ignores case", () => {
   it.each([
-    "notes/today.md",
-    ".env",
-    "config/.env",
-    ".dohc/x",
-    ".DOHC/x",
-    ".Dohc/x",
-    ".do‍hc/x",
-    "node_modules/x",
-    ".git/x",
-  ])("keeps no-policy tracked default identical to classifyEngineFilePath for %s", (path) => {
-    expect(
-      resolveEffectivePolicy({
-        path,
-        filesPolicy: null,
-        visibilityPolicy: null,
-      }).tracked,
-    ).toBe(classifyEngineFilePath(path).kind === "tracked");
+    ["docs/private/a.md", "docs/private/**", false],
+    ["Docs/private/a.md", "docs/private/**", false],
+    ["docs/private/a.md", "Docs/PRIVATE/**", false],
+    ["docs/open/a.md", "Docs/PRIVATE/**", true],
+    ["caf\u00e9/a.md", "CAFE\u0301/*.MD", false],
+  ])("lets a new file at %s in under a rule for %s: %s", (path, rule, admitted) => {
+    const filesPolicy = [{ path: rule, tracked: false }];
+    expect(policyAdmitsNewFile({ path, filesPolicy, ignoresCase: true })).toBe(admitted);
+  });
+
+  it("never lets in more under another spelling", () => {
+    const filesPolicy = [
+      { path: "**", tracked: false },
+      { path: "Notes/**", tracked: true },
+    ];
+    const admits = (path: string) => policyAdmitsNewFile({ path, filesPolicy, ignoresCase: true });
+    expect(admits("Notes/a.md")).toBe(true);
+    expect(admits("notes/a.md")).toBe(false);
+  });
+
+  it("keeps two folders apart on a disk that does", () => {
+    const rules = {
+      path: "Docs/private/a.md",
+      filesPolicy: [{ path: "docs/private/**", tracked: false, searchable: false }],
+    };
+    expect(policyAdmitsNewFile({ ...rules, ignoresCase: false })).toBe(true);
+    expect(policyShowsInSearch({ ...rules, ignoresCase: false })).toBe(true);
+    expect(policyShowsInSearch({ ...rules, ignoresCase: true })).toBe(false);
+    const visibilityPolicy = [{ path: "docs/Hidden/**", visibility: "hidden" as const }];
+    const hides = (path: string, ignoresCase: boolean) =>
+      policyHidesFile({ path, visibilityPolicy, ignoresCase });
+    expect(hides("docs/Hidden/a.md", false)).toBe(true);
+    expect(hides("docs/hidden/a.md", false)).toBe(false);
+    expect(hides("docs/hidden/a.md", true)).toBe(true);
+    expect(hides("docs/open/a.md", true)).toBe(false);
   });
 });

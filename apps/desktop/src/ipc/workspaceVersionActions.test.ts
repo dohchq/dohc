@@ -2,6 +2,12 @@ import { VersionFilesError } from "@dohc/workspace-engine-client";
 import { describe, expect, it } from "vitest";
 import type { VersionChange } from "../versionRounds";
 import {
+  ApprovedFilesChangedError,
+  MergeStoppedError,
+  type ApprovedFiles,
+  type CopyStep,
+} from "../workspaces/privateCopyFiles";
+import {
   createWorkspaceVersionActions,
   type WorkspaceVersionActionDependencies,
 } from "./workspaceVersionActions";
@@ -27,13 +33,13 @@ function setup(options: { fails?: Error; current?: () => void } = {}) {
       return result;
     };
   const capture = {
-    createVersion: write("create", { versions: [], activeVersionId: "draft" }),
     switchVersion: write("switch", { activeVersionId: "draft", changedFileCount: 2 }),
     finishVersionSwitch: async (versionId: string) =>
       versionId === "main" ? await write("finish", ON_MAIN)() : null,
     mergeVersionIntoMain: write("merge", MERGED),
     updateVersionFromMain: write("update", MERGED),
     setVersionArchived: write("archive", undefined),
+    writeApprovedFiles: write("merge copy", {}),
     resolveConflict: write("resolve", {
       conflict: {} as never,
       remaining: { conflicts: [], nextAfterConflictId: null },
@@ -42,8 +48,8 @@ function setup(options: { fails?: Error; current?: () => void } = {}) {
   const deps: WorkspaceVersionActionDependencies = {
     requireEngineCapture: async () => ({ capture }),
     // The round as versionRounds runs it, recording what it tells the windows.
-    versionRound: async (_workspaceId, change, announce) => {
-      steps.push("round");
+    versionRound: async (_workspaceId, change, announce, asker) => {
+      steps.push(asker === undefined ? "round" : `round without ${asker}`);
       let told: VersionChange | undefined;
       try {
         const result = await change();
@@ -69,8 +75,8 @@ function setup(options: { fails?: Error; current?: () => void } = {}) {
 }
 
 describe("workspace version actions", () => {
-  it.each(["window", "agent"] as const)(
-    "writes nothing once the %s door's workspace has moved on",
+  it.each([{ window: 4 }, "agent"] as const)(
+    "writes nothing once the %j door's workspace has moved on",
     async (door) => {
       const h = setup({
         current: () => {
@@ -101,6 +107,17 @@ describe("workspace version actions", () => {
     ]);
   });
 
+  it("has every other window save before one window changes the version", async () => {
+    const h = setup();
+    await h.actions.switch(h.operation, { versionId: "draft" }, { window: 4 });
+    expect(h.steps.filter((step) => step !== "pending ws-1")).toEqual([
+      "round without 4",
+      "switch",
+      "repaint ws-1",
+      'told {"activeVersionId":"draft"}',
+    ]);
+  });
+
   it("repaints the window only when files stopped a change part way", async () => {
     const files = [{ path: "a.md" }];
     const left = new VersionFilesError({
@@ -111,16 +128,36 @@ describe("workspace version actions", () => {
       kind: "blocked",
       files: [{ reason: "open", count: 1, files }],
     });
-    const made = new VersionFilesError(refused.outcome);
-    made.versionMade = true;
     for (const [fails, repaints] of [
       [left, true],
-      [made, true],
       [refused, false],
     ] as const) {
       const h = setup({ fails });
-      await expect(h.actions.create(h.operation, { name: "Draft" }, "agent")).rejects.toBe(fails);
+      await expect(h.actions.switch(h.operation, { versionId: "draft" }, "agent")).rejects.toBe(
+        fails,
+      );
       expect(h.steps.includes("repaint ws-1")).toBe(repaints);
+    }
+  });
+
+  it("asks the windows to save before a private copy's merge, and syncs what it wrote", async () => {
+    const approved = {} as ApprovedFiles;
+    const deleted: CopyStep = {
+      ...{ change: "deleted", path: "a.md" },
+      before: { kind: "text", sha256: "a" },
+    };
+    const h = setup();
+    await h.actions.mergeCopy(h.operation, approved);
+    expect(h.steps.slice(0, 3)).toEqual(["round", "merge copy", "repaint ws-1"]);
+    expect(h.steps).toContain("sync ws-1");
+    for (const [fails, repaints] of [
+      [new MergeStoppedError([deleted], new Error("The disk is full.")), true],
+      [new MergeStoppedError([], new Error("The disk is full.")), false],
+      [new ApprovedFilesChangedError(["a.md"]), false],
+    ] as const) {
+      const stopped = setup({ fails });
+      await expect(stopped.actions.mergeCopy(stopped.operation, approved)).rejects.toBe(fails);
+      expect(stopped.steps.includes("repaint ws-1")).toBe(repaints);
     }
   });
 });

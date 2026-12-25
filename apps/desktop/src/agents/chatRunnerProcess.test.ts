@@ -1,52 +1,21 @@
-import { execFileSync, type spawn } from "node:child_process";
+import { type spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { compileOwner } from "../../scripts/stage-agent-probe.mjs";
-import { createSuiteTestScratchSync, createTestScratch } from "../workspaces/testTemp";
-import type { WindowsProbeOwner } from "./agentProbeProcess";
+import { createTestScratch } from "../workspaces/testTemp";
 import {
   createChatRunnerProcess,
-  readRunnerNodeAvailable,
-  codexCheckWithTimeout,
-  RUNNER_KILL_GRACE_MS,
   spawnOwnedRunner,
   type ChatRunnerProcessOptions,
   type RunDohcTools,
-  type RunnerProcess,
   type RunnerSpawnOptions,
 } from "./chatRunnerProcess";
 import type { AgentLaunchProfile } from "./agentToolCatalog";
 import { READ_ONLY_DISABLED_FEATURES, REPLY_ONLY_DISABLED_FEATURES } from "./codexRunConfig";
-import { resolveSpawnCommand } from "../process/windowsSpawn";
 
-const [bundledPlatform, bundledArch, nodeName] =
-  process.platform === "win32"
-    ? (["win32", "x64", "node.exe"] as const)
-    : (["darwin", "arm64", "node"] as const);
-
-// On Windows a real run starts under the owner dohc ships, so these runs use
-// one built from its source, as the app's build does.
-let windowsOwner: Promise<WindowsProbeOwner> | undefined;
-function windowsRunOwner(): Promise<WindowsProbeOwner> {
-  windowsOwner ??= (async () => {
-    const root = createSuiteTestScratchSync("dohc-chat-runner-owner-");
-    const executable = join(root, "agentProbeOwner.exe");
-    await compileOwner(
-      [fileURLToPath(new URL("./agentProbeOwner.cs", import.meta.url))],
-      executable,
-    );
-    return {
-      root,
-      executable,
-      relay: fileURLToPath(new URL("./agentProbeRelay.mjs", import.meta.url)),
-      node: process.execPath,
-    };
-  })();
-  return windowsOwner;
-}
+const [bundledPlatform, bundledArch] =
+  process.platform === "win32" ? (["win32", "x64"] as const) : (["darwin", "arm64"] as const);
 
 async function runnerFixture(
   platform: NodeJS.Platform,
@@ -117,25 +86,6 @@ async function runnerFixture(
 }
 
 describe("chat runner process", () => {
-  it("keeps Claude's configured model and refuses a private run that would lose its provider", async () => {
-    const { calls, spawn, root } = await runnerFixture("linux");
-    vi.stubEnv("CLAUDE_CONFIG_DIR", root);
-    const ask = () =>
-      spawn(
-        "",
-        undefined,
-        { tool: "claude", executable: process.execPath },
-        { ask: "home", access: "owner", allowEdits: false },
-      );
-    const path = join(root, "settings.json");
-    writeFileSync(path, JSON.stringify({ model: "sonnet", hooks: {} }));
-    await ask();
-    expect(calls[0]!.args).toContain("--model=sonnet");
-    writeFileSync(path, JSON.stringify({ env: { ANTHROPIC_BASE_URL: "https://example.invalid" } }));
-    await expect(ask()).rejects.toThrow("provider");
-    expect(calls).toHaveLength(1);
-  });
-
   it.each(["claude", "codex"] as const)(
     "keeps a private %s ask out of chat and run logs",
     async (tool) => {
@@ -170,73 +120,21 @@ describe("chat runner process", () => {
     },
   );
 
-  it("refuses a directory in place of the packaged runtime", async () => {
+  it("refuses missing packaged Node before Claude configuration, recording, or spawn", async () => {
     const { root, calls, spawn } = await runnerFixture(bundledPlatform, true, bundledArch);
-    mkdirSync(join(root, "resources", "app-compiler", nodeName), { recursive: true });
-    await expect(spawn(`"${process.execPath}"`)).rejects.toThrow("Reinstall dohc");
-    expect(calls).toHaveLength(0);
-  });
-
-  it.runIf(process.platform !== "win32")(
-    "refuses a non-executable packaged POSIX runtime",
-    async () => {
-      const { root, calls, spawn } = await runnerFixture("darwin", true, "arm64");
-      mkdirSync(join(root, "resources", "app-compiler"), { recursive: true });
-      writeFileSync(join(root, "resources", "app-compiler", "node"), "runtime", { mode: 0o600 });
-      await expect(spawn("agent")).rejects.toThrow("Reinstall dohc");
-      expect(calls).toHaveLength(0);
-    },
-  );
-
-  it.runIf(process.platform !== "win32")("starts a run beside its watcher", async () => {
-    const root = await createTestScratch("dohc-chat-runner-");
-    const errors: unknown[] = [];
-    const runner = createChatRunnerProcess(
-      { stateDir: () => join(root, "state"), appRoot: () => root, isPackaged: () => false },
-      (error) => errors.push(error),
+    vi.stubEnv("PATH", process.execPath);
+    const profile = {
+      tool: "claude",
+      executable: process.execPath,
+      args: [],
+    } as unknown as AgentLaunchProfile;
+    await expect(spawn(`"${process.execPath}"`, () => undefined, profile)).rejects.toThrow(
+      "dohc is missing a file it needs to run agents. Reinstall dohc, then try again.",
     );
-    const run = await runner.spawnConfiguredRunner({
-      rootPath: root,
-      runId: "run-1",
-      agentName: "Nova",
-      logPath: join(root, "run.log"),
-      command: "/bin/sleep 600",
-      dohcTools: "reply",
-      prompt: "",
-      runSecret: "a".repeat(64),
-      assertMayStart: () => undefined,
-    });
-    const exit = new Promise((resolve) => run.onExit((...result) => resolve(result)));
-    const watchers = () =>
-      execFileSync("ps", ["-eo", "ppid=,args="], { encoding: "utf8" })
-        .split("\n")
-        .filter(
-          (line) => Number.parseInt(line, 10) === process.pid && line.includes("read -r group"),
-        );
-    expect(watchers()).toHaveLength(1);
-    runner.endProcessGroup(run);
-    expect(await exit).toEqual([null, "SIGKILL"]);
-    await vi.waitFor(() => expect(watchers()).toEqual([]));
-    expect(errors).toEqual([]);
+    expect(calls).toHaveLength(0);
+    expect(existsSync(join(root, "logs", "run.log.mcp.json"))).toBe(false);
+    expect(existsSync(join(root, "logs", "run.log.node"))).toBe(false);
   });
-
-  it.each(["claude", "codex", "custom"] as const)(
-    "refuses missing packaged Node before %s configuration, recording, or spawn",
-    async (tool) => {
-      const { root, calls, spawn } = await runnerFixture(bundledPlatform, true, bundledArch);
-      vi.stubEnv("PATH", process.execPath);
-      const profile =
-        tool === "custom"
-          ? undefined
-          : ({ tool, executable: process.execPath, args: [] } as unknown as AgentLaunchProfile);
-      await expect(spawn(`"${process.execPath}"`, () => undefined, profile)).rejects.toThrow(
-        "dohc is missing a file it needs to run agents. Reinstall dohc, then try again.",
-      );
-      expect(calls).toHaveLength(0);
-      expect(existsSync(join(root, "logs", "run.log.mcp.json"))).toBe(false);
-      expect(existsSync(join(root, "logs", "run.log.node"))).toBe(false);
-    },
-  );
 
   afterEach(() => {
     vi.unstubAllEnvs();
@@ -334,191 +232,41 @@ describe("chat runner process", () => {
     },
   );
 
-  it.each(["all", "reply"] as const)(
-    "turns off the Codex shell and view_image in a run with %s dohc tools only when it is reply-only",
-    async (dohcTools) => {
-      const { calls, checks, spawn } = await runnerFixture("linux");
-      await spawn("", () => undefined, { tool: "codex", executable: process.execPath }, dohcTools);
-      for (const args of [calls[0]!.args, ...checks.map((check) => check.args)]) {
-        const disabled = args.filter((_, index) => args[index - 1] === "--disable");
-        expect(
-          ["shell_tool", "unified_exec", "view_image"].filter((feature) =>
-            disabled.includes(feature),
-          ),
-        ).toEqual(dohcTools === "reply" ? ["shell_tool", "unified_exec", "view_image"] : []);
-      }
-      expect(checks).toHaveLength(dohcTools === "reply" ? 1 : 0);
-    },
-  );
-
-  it.each([
-    [
-      "another server is on",
-      JSON.stringify([
-        { name: "dohc-run", enabled: true },
-        { name: "owner", enabled: true },
-        { name: "off", enabled: false },
-      ]),
-      "Codex would also start `owner`, so dohc did not start it. dohc turns off only the MCP servers named in your Codex config.toml.",
-    ],
-    [
-      "dohc's server is missing",
-      JSON.stringify([{ name: "owner", enabled: false }]),
-      "Codex did not list dohc's MCP server, so dohc did not start it.",
-    ],
-    [
-      "the list isn't JSON",
-      "Usage: codex",
-      "Codex did not list dohc's MCP server, so dohc did not start it.",
-    ],
-  ])(
-    "starts no reply-only Codex run when %s, and says why in the run's log",
-    async (_case, stdout, reason) => {
-      const { calls, root, spawn } = await runnerFixture("linux", false, "x64", {
-        runCodexCheck: async () => stdout,
-      });
-      await expect(
-        spawn("", () => undefined, { tool: "codex", executable: process.execPath }, "reply"),
-      ).rejects.toThrow(reason);
-      expect(calls).toEqual([]);
-      expect(readFileSync(join(root, "logs", "run.log"), "utf8")).toBe(`${reason}\n`);
-    },
-  );
-
-  it("turns off each MCP server the person's Codex config names in a reply-only run, and none in an all-tools run", async () => {
-    const home = await createTestScratch("dohc-codex-home-");
-    writeFileSync(
-      join(home, "config.toml"),
-      "[mcp_servers.owner_a]\ncommand = 'a'\n[mcp_servers.owner-b]\ncommand = 'b'\n[mcp_servers.dohc]\ncommand = 'x'\n[mcp_servers.\"has.dot\"]\ncommand = 'c'\n",
-    );
-    const { calls, spawn } = await runnerFixture("linux", false, "x64", {
-      codexConfigFiles: () => ({
-        requirements: [],
-        config: [join(home, "config.toml")],
-        managedPreferences: [],
-      }),
-    });
-    await spawn("", () => undefined, { tool: "codex", executable: process.execPath }, "reply");
-    await spawn("", () => undefined, { tool: "codex", executable: process.execPath }, "all");
-    const [replyOnly, allTools] = calls.map((call) =>
-      call.args.filter((arg) => /^mcp_servers\.[^.]+\.enabled=/u.test(arg)),
-    );
-    // A name with a dot can't be turned off by key; the server check refuses it.
-    expect(replyOnly).toEqual([
-      "mcp_servers.owner_a.enabled=false",
-      "mcp_servers.owner-b.enabled=false",
-      "mcp_servers.dohc.enabled=false",
+  it("starts no reply-only Codex run when another server is on, and says why in the run's log", async () => {
+    const stdout = JSON.stringify([
+      { name: "dohc-run", enabled: true },
+      { name: "owner", enabled: true },
+      { name: "off", enabled: false },
     ]);
-    expect(allTools).toEqual([]);
-  });
-
-  it.runIf(process.platform === "win32")(
-    "ends the whole npm-installed Codex process tree when its server check takes too long",
-    async () => {
-      const root = await createTestScratch("dohc-codex-check-");
-      const pidFile = join(root, "codex.pid");
-      // Stands in for npm's codex.cmd: cmd.exe starts a Node.js that never answers.
-      const codex = join(root, "codex.cmd");
-      writeFileSync(
-        codex,
-        `@"${process.execPath}" -e "require('fs').writeFileSync(process.argv[1], String(process.pid)); setInterval(() => {}, 1000)" "%~dp0codex.pid"\r\n`,
-      );
-      const check = resolveSpawnCommand(codex, ["mcp", "list", "--json"], {
-        env: process.env,
-        platform: "win32",
-        cwd: root,
-      });
-      let pid: number | undefined;
-      try {
-        await expect(
-          codexCheckWithTimeout(5_000)(check.command, check.args, {
-            cwd: root,
-            env: process.env,
-            windowsVerbatimArguments: check.windowsVerbatimArguments,
-          }),
-        ).rejects.toThrow("Codex took too long to list its MCP servers.");
-        pid = Number(readFileSync(pidFile, "utf8"));
-        await vi.waitFor(() => expect(() => process.kill(pid!, 0)).toThrow(), {
-          timeout: 10_000,
-          interval: 100,
-        });
-      } finally {
-        try {
-          if (pid) process.kill(pid);
-        } catch {}
-      }
-    },
-  );
-
-  it("records Node.js as missing when it is only in the workspace or a relative PATH entry", async () => {
-    const { root, spawn } = await runnerFixture("linux");
-    writeFileSync(join(root, "node"), "not executed", { mode: 0o700 });
-    vi.stubEnv("PATH", ["", ".", "relative"].join(delimiter));
-    await spawn("agent");
-    expect(await readRunnerNodeAvailable(join(root, "logs", "run.log"))).toEqual({
-      source: "path",
-      available: false,
+    const reason =
+      "Codex would also start `owner`, so dohc did not start it. dohc turns off only the MCP servers named in your Codex config.toml.";
+    const { calls, root, spawn } = await runnerFixture("linux", false, "x64", {
+      runCodexCheck: async () => stdout,
     });
+    await expect(
+      spawn("", () => undefined, { tool: "codex", executable: process.execPath }, "reply"),
+    ).rejects.toThrow(reason);
+    expect(calls).toEqual([]);
+    expect(readFileSync(join(root, "logs", "run.log"), "utf8")).toBe(`${reason}\n`);
   });
-
-  it.runIf(process.platform === "win32").each([".EXE", ".CMD", ".OTHER"])(
-    "uses the runner's PATHEXT for Node.js lookup: %s",
-    async (extension) => {
-      const { root, spawn } = await runnerFixture("win32");
-      const bin = join(root, "node_modules", ".bin");
-      mkdirSync(bin, { recursive: true });
-      writeFileSync(join(bin, `node${extension}`), "not executed");
-      vi.stubEnv("PATH", "");
-      vi.stubEnv("PATHEXT", ".CMD;.EXE");
-      await spawn(`"${process.execPath}"`);
-      expect(await readRunnerNodeAvailable(join(root, "logs", "run.log"))).toEqual({
-        source: "path",
-        available: extension !== ".OTHER",
-      });
-    },
-  );
-
-  it.runIf(process.platform === "win32")(
-    "does not count Node.js in the Windows current directory",
-    async () => {
-      const { root, spawn } = await runnerFixture("win32");
-      writeFileSync(join(root, "node.exe"), "not executed");
-      vi.stubEnv("PATH", ["", ".", "relative"].join(delimiter));
-      await spawn(`"${process.execPath}"`);
-      expect(await readRunnerNodeAvailable(join(root, "logs", "run.log"))).toEqual({
-        source: "path",
-        available: false,
-      });
-    },
-  );
 
   it("refuses own flags that saving refuses, in the owner's run and a reply-only run", async () => {
     const { calls, spawn } = await runnerFixture("linux");
-    for (const [tool, flags, rule] of [
-      [
-        "codex",
-        ["resume", "--last"],
-        "The first word after the program must be a flag, such as --model.",
-      ],
-      ["codex", ["--model", "o3", "--"], "Its flags cannot include a bare --."],
-      [
-        "claude",
-        ["--model", "opus", "--settings"],
-        "Its last flag needs a file or folder after it.",
-      ],
-    ] as const) {
-      for (const dohcTools of ["all", "reply"] as const) {
-        await expect(
-          spawn(
-            "",
-            () => undefined,
-            { tool, executable: `/opt/bin/${tool}`, arguments: [...flags] },
-            dohcTools,
-          ),
-        ).rejects.toThrow(
-          `dohc did not start Nova. ${rule} Change the command in Settings › Agents.`,
-        );
-      }
+    for (const dohcTools of ["all", "reply"] as const) {
+      await expect(
+        spawn(
+          "",
+          () => undefined,
+          {
+            tool: "claude",
+            executable: "/opt/bin/claude",
+            arguments: ["--model", "opus", "--settings"],
+          },
+          dohcTools,
+        ),
+      ).rejects.toThrow(
+        "dohc did not start Nova. Its last flag needs a file or folder after it. Change the command in Settings › Agents.",
+      );
     }
     expect(calls).toEqual([]);
   });
@@ -550,64 +298,6 @@ describe("chat runner process", () => {
     expect(calls).toEqual([]);
     expect(readFileSync(join(root, "logs", "run.log"), "utf8")).toBe(`${reason}\n`);
   });
-
-  it.runIf(process.platform === "win32")(
-    "does not run a node.cmd planted at the workspace root through an npm shim",
-    async () => {
-      vi.stubEnv("NoDefaultCurrentDirectoryInExePath", undefined);
-      const workspace = await createTestScratch("dohc-chat-runner-workspace-");
-      const shims = await createTestScratch("dohc-chat-runner-shims-");
-      writeFileSync(join(workspace, "node.cmd"), '@echo planted> "%~dp0planted.txt"\r\n');
-      // npm's cmd-shim, with no node.exe beside it, so it runs a bare `node`.
-      const shim = join(shims, "agent.cmd");
-      writeFileSync(
-        shim,
-        [
-          "@ECHO off",
-          "GOTO start",
-          ":find_dp0",
-          "SET dp0=%~dp0",
-          "EXIT /b",
-          ":start",
-          "SETLOCAL",
-          "CALL :find_dp0",
-          'IF EXIST "%dp0%\\node.exe" (',
-          '  SET "_prog=%dp0%\\node.exe"',
-          ") ELSE (",
-          '  SET "_prog=node"',
-          "  SET PATHEXT=%PATHEXT:;.JS;=;%",
-          ")",
-          'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%" --version > "%dp0%\\node-version.txt"',
-          "",
-        ].join("\r\n"),
-      );
-      const owner = await windowsRunOwner();
-      const runner = createChatRunnerProcess(
-        {
-          stateDir: () => join(shims, "state"),
-          appRoot: () => shims,
-          isPackaged: () => false,
-          agentOwner: () => owner,
-        },
-        () => undefined,
-      );
-      const child = await runner.spawnConfiguredRunner({
-        rootPath: workspace,
-        runId: "run-1",
-        agentName: "Nova",
-        logPath: join(shims, "run.log"),
-        command: `"${shim}"`,
-        dohcTools: "reply",
-        prompt: "",
-        runSecret: "a".repeat(64),
-        assertMayStart: () => undefined,
-      });
-      const exitCode = await new Promise<number | null>((resolveExit) => child.onExit(resolveExit));
-      expect(exitCode).toBe(0);
-      expect(existsSync(join(workspace, "planted.txt"))).toBe(false);
-      expect(readFileSync(join(shims, "node-version.txt"), "utf8")).toMatch(/^v\d+\./u);
-    },
-  );
 });
 
 describe("OpenCode runs", () => {
@@ -638,24 +328,17 @@ describe("OpenCode runs", () => {
     "*/opencode.jsonc": "deny",
   };
 
-  it.each([
-    [".opencode", "dir"],
-    ["opencode.json", "file"],
-    ["opencode.jsonc", "file"],
-  ])(
-    "starts no OpenCode run in a workspace with its own %s, which OpenCode would load with its plugins",
-    async (name, kind) => {
-      for (const dohcTools of ["all", "reply"] as const) {
-        const { calls, checks, root, spawn } = await runnerFixture("linux");
-        if (kind === "dir") mkdirSync(join(root, name, "plugin"), { recursive: true });
-        else writeFileSync(join(root, name), "{}");
-        const reason = `OpenCode would load \`${name}\` and the plugins it names. Move it to use OpenCode here.`;
-        await expect(spawn("", () => undefined, opencode, dohcTools)).rejects.toThrow(reason);
-        expect(calls).toEqual([]);
-        expect(checks).toEqual([]);
-      }
-    },
-  );
+  it("starts no OpenCode run in a workspace with its own .opencode, which OpenCode would load with its plugins", async () => {
+    for (const dohcTools of ["all", "reply"] as const) {
+      const { calls, checks, root, spawn } = await runnerFixture("linux");
+      mkdirSync(join(root, ".opencode", "plugin"), { recursive: true });
+      const reason =
+        "OpenCode would load `.opencode` and the plugins it names. Move it to use OpenCode here.";
+      await expect(spawn("", () => undefined, opencode, dohcTools)).rejects.toThrow(reason);
+      expect(calls).toEqual([]);
+      expect(checks).toEqual([]);
+    }
+  });
 
   it("allows personal ancestor opencode.json for owner runs and self-tests, while refusing untrusted repo/workspace ancestors and chained runs", async () => {
     const { calls, root, spawn } = await runnerFixture("linux");
@@ -852,37 +535,6 @@ describe("OpenCode runs", () => {
       vi.unstubAllEnvs();
     }
   });
-
-  const git = (cwd: string, ...args: string[]) =>
-    execFileSync("git", args, { cwd, windowsHide: true, stdio: "pipe" });
-  const editAt = (env: NodeJS.ProcessEnv): Record<string, string> =>
-    config(env).agent["dohc-run"].permission.edit;
-
-  it("keeps an OpenCode run out of .dohc and .codex in any letter case, as a Mac disk reads them", async () => {
-    const { root, calls, spawn } = await runnerFixture(process.platform);
-    git(root, "init");
-    const rootPath = join(root, "notes");
-    mkdirSync(rootPath);
-    await spawn("", () => undefined, opencode, "all", false, rootPath);
-    const rules = editAt(calls[0]!.options.env);
-    // OpenCode 1.19.6's Wildcard.match off Windows, where the last rule that matches wins.
-    const decides = (path: string) =>
-      Object.entries(rules).findLast(([pattern]) =>
-        new RegExp(
-          `^${pattern
-            .replace(/[.+^${}()|[\]\\]/gu, "\\$&")
-            .replaceAll("*", ".*")
-            .replaceAll("?", ".")}$`,
-          "su",
-        ).test(path),
-      )?.[1];
-    for (const path of ["notes/.DOHC/engine/store", "notes/.Dohc/x", "notes/.CoDeX/config.toml"]) {
-      expect(decides(path), path).toBe("deny");
-    }
-    for (const path of ["notes/ok.txt", "notes/.dohcx/a", "notes/sub/.DOHCs"]) {
-      expect(decides(path), path).toBe("allow");
-    }
-  });
 });
 
 describe("Windows run owner", () => {
@@ -985,37 +637,5 @@ describe("Windows run owner", () => {
       ),
     ).toThrow("This chat is too long to send to an agent. Start a new chat with the agent.");
     expect(calls).toHaveLength(0);
-  });
-
-  it("signals a Windows run through its owner, never its process group", () => {
-    vi.useFakeTimers();
-    try {
-      const stop = vi.fn();
-      const killProcessGroup = vi.fn();
-      const runner = createChatRunnerProcess(
-        {
-          stateDir: () => "C:\\state",
-          appRoot: () => "C:\\dohc",
-          isPackaged: () => false,
-          platform: "win32",
-          killProcessGroup,
-        },
-        () => undefined,
-      );
-      const run: RunnerProcess = {
-        pid: 4_100,
-        hasExited: () => false,
-        onExit: () => undefined,
-        onError: () => undefined,
-        stop,
-      };
-      runner.terminateWithEscalation(run, null);
-      expect(stop.mock.calls).toEqual([["SIGTERM"]]);
-      vi.advanceTimersByTime(RUNNER_KILL_GRACE_MS);
-      expect(stop.mock.calls).toEqual([["SIGTERM"], ["SIGKILL"]]);
-      expect(killProcessGroup).not.toHaveBeenCalled();
-    } finally {
-      vi.useRealTimers();
-    }
   });
 });

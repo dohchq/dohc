@@ -100,6 +100,18 @@ function discoverAppInputs(
     a < b ? -1 : a > b ? 1 : 0,
   );
 }
+/**
+ * Whether the app in `appRoot` is built from `path`: publishing's own answer for that one file.
+ * `manifest` is its app.publish.json, or null without one. One dohc can't read selects as none does.
+ */
+export function appIsBuiltFrom(appRoot: string, manifest: Uint8Array | null, path: string) {
+  let inputs: readonly string[] | undefined;
+  try {
+    if (manifest)
+      ({ inputs } = parseAppPublicationDeclaration(manifest, appRoot, { folder: [path] }));
+  } catch {}
+  return (inputs ?? discoverAppInputs(appRoot, "", [path], [])).includes(path);
+}
 export interface OwnerPublicationSelection {
   workspaceId: string;
   appRoot: string;
@@ -119,6 +131,11 @@ export interface OwnerPublicationGrant {
 type SourceAdapter = Pick<
   VersionedLiveAdapter,
   "captureSourceMetadata" | "hydrateCapturedSources" | "listTextFileMetadata" | "workspace"
+>;
+/** What an app's captured source says before it compiles: its revision and everything it asks to use. */
+export type AppSourceAccess = Pick<
+  AppPublicationCandidate,
+  "sourceRevision" | "capabilities" | "external" | "workSummary" | "agent" | "signIn"
 >;
 export interface AppPublicationPreparationDependencies {
   deferredWrites: readonly string[];
@@ -143,6 +160,8 @@ export interface AppPublicationPreparationDependencies {
   onCollectionSchema?(text: string): void;
   onManifest?(): void;
   onSelected?(paths: readonly string[], kind: "source" | "descriptor"): void;
+  /** Runs once the source and access of an app in the home are known. Throwing stops before it compiles. A received share has compiled by then. */
+  beforeCompile?(source: AppSourceAccess): Promise<void>;
 }
 /** A received share holds the app but not the Collection rule files it binds. */
 export class CollectionRulesNotSharedError extends Error {}
@@ -440,9 +459,17 @@ export async function prepareLocalAppPublication(
 export async function readLocalAppSource(
   input: Pick<OwnerPublicationSelection, "workspaceId" | "appRoot"> & { versionId: string },
   dependencies: SourceDependencies,
-): Promise<{ sourceRevision: string; sourcePaths: string[] }> {
-  const { metadata } = await selectAppSources(input, input.versionId, localAllowed, dependencies);
+): Promise<{ sourceRevision: string; sourcePaths: string[]; datasets: AppDatasetReference[] }> {
+  const { declared, metadata } = await selectAppSources(
+    input,
+    input.versionId,
+    localAllowed,
+    dependencies,
+  );
   return {
+    datasets:
+      declared.datasets?.map(({ reference }) => reference) ??
+      (declared.dataset ? [declared.dataset] : []),
     sourceRevision: metadata.sourceDigest,
     sourcePaths: metadata.files.map((file) => file.path),
   };
@@ -849,6 +876,17 @@ async function prepareAppSources(
       parseAppCollectionCapability({ ...declared.collection, schemaSha256: file.sha256 }),
     );
   }
+  const access = {
+    capabilities,
+    ...(declared.external ? { external: declared.external } : {}),
+    ...(declared.workSummary ? { workSummary: true as const } : {}),
+    ...(declared.agent ? { agent: true as const } : {}),
+    ...(declared.signIn ? { signIn: true as const } : {}),
+  };
+  await dependencies.beforeCompile?.({
+    sourceRevision: selected.metadata.sourceDigest,
+    ...access,
+  });
   const built = sharedBuild || (await compileApp());
   const candidate = parseAppPublicationCandidate(
     {
@@ -871,11 +909,7 @@ async function prepareAppSources(
           })),
       dependencies: built.dependencyLock.map((file) => file.path),
       files: built.files.map(({ bytes: _, ...file }) => file),
-      capabilities,
-      ...(declared.external ? { external: declared.external } : {}),
-      ...(declared.workSummary ? { workSummary: true } : {}),
-      ...(declared.agent ? { agent: true } : {}),
-      ...(declared.signIn ? { signIn: true } : {}),
+      ...access,
     },
     APP_PUBLICATION_LIMITS,
   );

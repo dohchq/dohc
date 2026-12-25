@@ -15,6 +15,8 @@ export const CAPABILITY_WAYS = [
 ] as const;
 export const CAPABILITY_ID_PATTERN = /^[a-z][a-z0-9]*(?:\.[a-z][a-z0-9]*)+$/;
 export const RETIRED_CAPABILITY_IDS: readonly string[] = [
+  // Private copies replaced new Versions.
+  "version.create",
   "version.try",
   "version.try.read",
   "version.try.dismiss",
@@ -306,9 +308,6 @@ const LISTED_CAPABILITIES = {
   "file.observation.retry": capability("Retry reading a workspace's file changes."),
   "version.list": capability("List workspace versions.", {
     mcp: { owner: ["dohc_list_versions"] },
-  }),
-  "version.create": capability("Create a workspace version.", {
-    mcp: { owner: ["dohc_create_version"] },
   }),
   "version.switch": capability("Switch workspace versions.", {
     mcp: { owner: ["dohc_switch_version"] },
@@ -1042,6 +1041,19 @@ const LISTED_CAPABILITIES = {
   "device.ended.copy.keep": capability(
     "Keep the files of a received copy whose share or membership ended as the person's own folder.",
   ),
+  "device.private.copy.create": capability(
+    "Copy a workspace's files into a private folder on this computer.",
+  ),
+  "device.private.copy.list": capability("List the private copies on this computer."),
+  "device.private.copy.update": capability("Bring a workspace's changes into its private copy."),
+  "device.private.copy.review": capability("List what a private copy changed."),
+  "device.private.copy.resolve": capability(
+    "Settle a file that a workspace and its private copy both changed.",
+  ),
+  "device.private.copy.merge": capability(
+    "Ask a person to approve a private copy's changes, then merge them into the workspace.",
+  ),
+  "device.private.copy.finish": capability("Move a private copy to this computer's trash."),
   "device.privacy.open": capability("Open macOS privacy settings at Files & Folders."),
   "account.delete.preview": capability(
     "Review what deleting the connected server account removes.",
@@ -1049,6 +1061,10 @@ const LISTED_CAPABILITIES = {
   "account.delete": capability("Delete the connected server account with its password."),
   "account.usage.read": capability(
     "Read what the connected server account stores against its plan's limits.",
+  ),
+  "account.devices.list": capability("List where the connected server account is signed in."),
+  "account.devices.remove": capability(
+    "End one of the connected server account's sign-ins, such as a lost phone's.",
   ),
   "account.homes.list": capability(
     "List the homes the connected server account owns that this computer hasn't opened.",

@@ -33,6 +33,23 @@ export const noticesWords = {
   marksFailed: "dohc could not save your changes to notices.",
   /** In a mention's row when the read that would offer Reply failed. The row keeps Open, with Try again. */
   targetReadFailed: "dohc could not read this message.",
+  /** The open questions the account's agents asked, answered one after another. */
+  needsYou: "Needs you",
+  /** `more`: the server has, or may have, more than it lists. */
+  questionsNeedYou: (count: number, more: boolean) =>
+    more
+      ? `${count} or more questions need you`
+      : count === 1
+        ? "1 question needs you"
+        : `${count} questions need you`,
+  /** Keeps the question, and any answer begun, for later. */
+  skip: "Skip",
+  skippedQuestions: (count: number) =>
+    count === 1 ? "You skipped 1 question." : `You skipped ${count} questions.`,
+  showSkipped: "Show skipped",
+  questionReadFailed: "dohc could not read this question.",
+  questionsReadFailed: "dohc could not check for open questions.",
+  moreQuestions: "There may be more questions than dohc can list. Check your chats.",
 } as const;
 
 /**
@@ -97,6 +114,23 @@ export const phoneSyncBody: Record<keyof typeof syncProblemSentence, string> = {
   serverNeedsUpdate: `${syncProblemSentence.serverNeedsUpdate} Messages wait on this phone until then.`,
 };
 
+/**
+ * The phone's: what a chat's row and a canvas's Room card say of the agents in it. Working is said only of an agent the
+ * server says runs now.
+ */
+export const agentStateWords = {
+  /** After the agent's name, which is cut short before this is. */
+  isWorking: "is working",
+  /** For a moment, after its name, as a job the person watched finishes with the agent's reply. */
+  isDone: "is done",
+  /** The same on the agent's own chat. */
+  doneHere: "Done",
+  manyWorking: (count: number) => `${count} agents working`,
+  /** On an agent's own chat, whose name is already there. */
+  workingHere: "Working",
+  needsYou: "Needs you",
+} as const;
+
 /** A wake's agent: its current name, or "An agent" when no computer declares it now. Never an older name. */
 const wakeAgent = (name: string | null) => name ?? "An agent";
 
@@ -141,6 +175,8 @@ export const chatWords = {
   you: "You",
   /** A message on its way: a request may have reached the server. */
   sending: "Sending",
+  answersSending: (count: number) =>
+    count === 1 ? "1 answer is still sending." : `${count} answers are still sending.`,
   /** The server has answered "pending" for a long time. It may still be saved. */
   stillSending: "Still sending",
   /**
@@ -157,6 +193,17 @@ export const chatWords = {
   unsentInChat: "message not sent",
   /** Kept on the phone, withheld: nothing sends it until Send, unless `notSentMaySendOnReopen` says otherwise. */
   notSent: "This message has not been sent.",
+  /** The title of the alert about a reply typed in an alert that wasn't sent. A tap shows the reply. */
+  replyNotSent: "Not sent",
+  /** Over the reply's words, once a tap on that alert shows them and the phone can't save them as a draft. */
+  replyNotKept: "dohc could not save your unsent reply on this phone.",
+  /** As above, when the phone can't tell: it was being kept for sending as the app ended. */
+  replyMaybeSent: "May not have been sent",
+  /** As above, for a reply the phone keeps and the server may already have. dohc asks again when it opens. */
+  replyWaiting: "Still sending. Open dohc to finish.",
+  /** The alert, without the reply, when the server ended the session while one was being sent. */
+  replyEnded: "dohc was signed out",
+  replyEndedBody: "Your last reply may not have been sent. Sign in and check the chat.",
   /** Withheld, but the phone's storage may still hold it ready to send, as after a failed commit or Discard. */
   notSentMaySendOnReopen:
     "This message has not been sent. It may send if you close dohc and open it again.",
@@ -176,7 +223,7 @@ export const chatWords = {
     "dohc could not delete the messages waiting on this phone. Try again in Settings.",
   deleteDamagedTitle: "Delete messages waiting on this phone?",
   deleteDamagedBody:
-    "Messages and notes for Incoming that haven't been sent will be lost, and so will unsaved changes to sketches. Messages the server has stay in their chats.",
+    "Messages, notes and photos for Incoming that haven't been sent will be lost for every account on this phone, and so will unsaved changes to sketches and pages and unconfirmed changes to Collections. Messages the server has stay in their chats.",
   deleteDamagedConfirm: "Delete messages",
   /** The damaged file's delete failed: it stays, still damaged, with Try again. */
   deleteDamagedFailed: "dohc could not delete the damaged file.",

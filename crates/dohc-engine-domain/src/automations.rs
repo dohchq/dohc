@@ -3853,9 +3853,11 @@ pub fn list_automation_schedule_marks(
     store.read_with(|conn| list_automation_schedule_marks_in_tx(conn, workspace_id))
 }
 
-/// Sync earlier engine writes without changing claim recovery timestamps.
-/// A dataset or a relay copy can write for a claim held outside this engine.
-pub fn make_automation_writes_durable(
+/// Sync every earlier engine write without changing claim recovery timestamps.
+/// A dataset or a relay copy can write for a claim held outside this engine,
+/// and a pull's files are written right after it. Both toggle one row, stored
+/// under the name of its first use.
+pub fn make_writes_durable(
     store: &mut EngineStore,
     workspace_id: &str,
     faults: &dyn FaultInjector,
@@ -3916,67 +3918,4 @@ pub fn reclaim_running_automations(
             now_ms,
         )
     })?)
-}
-
-#[cfg(test)]
-mod lifecycle_prefix_tests {
-    use super::*;
-
-    #[test]
-    fn lifecycle_skips_moment_queries_for_unrelated_prefixes() {
-        let dir = dohc_engine_testkit::ScratchDir::new().unwrap();
-        let mut store =
-            dohc_engine_storage::EngineStore::open(&dir.path().join("engine.db"), 1).unwrap();
-        crate::VersionedTextStore::new(&mut store)
-            .ensure_main_version("ws", "main", 1, &dohc_engine_storage::NoFaults)
-            .unwrap();
-        store
-            .write_with(&dohc_engine_storage::NoFaults, |tx| {
-                tx.execute(
-                    "INSERT INTO automation_subscriptions \
-                     (workspace_id, automation_id, prefix, created_at_ms, on_added, on_changed, on_removed) \
-                     VALUES ('ws', 'auto-1', 'subscribed', 1, 1, 0, 1)",
-                    [],
-                )
-                .map_err(DomainError::sql_persist)?;
-                // Shadow `moments` with a temp view lacking its columns so any
-                // moment lookup fails with a SQL error.
-                tx.execute_batch("CREATE TEMP VIEW moments AS SELECT 1 AS invalid_col;")
-                    .map_err(DomainError::sql_persist)?;
-
-                let unrelated = vec![
-                    CollectionRecordLifecycle {
-                        kind: CollectionRecordLifecycleKind::Added,
-                        record_id: "rec_aaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
-                        collection_path: "other".into(),
-                        object_id: "obj-1".into(),
-                        removed_fields: Vec::new(),
-                    },
-                    CollectionRecordLifecycle {
-                        kind: CollectionRecordLifecycleKind::Removed,
-                        record_id: "rec_bbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
-                        collection_path: "subscribed_extra".into(),
-                        object_id: "obj-2".into(),
-                        removed_fields: Vec::new(),
-                    },
-                ];
-                let claims = claim_record_lifecycle_in_tx(tx, "ws", "main", &unrelated, 200)?;
-                assert!(claims.is_empty());
-
-                // Confirm the trap fires when a prefix actually matches.
-                let matching = vec![CollectionRecordLifecycle {
-                    kind: CollectionRecordLifecycleKind::Added,
-                    record_id: "rec_cccccccccccccccccccccccccc".into(),
-                    collection_path: "subscribed/sub".into(),
-                    object_id: "obj-3".into(),
-                    removed_fields: Vec::new(),
-                }];
-                assert!(
-                    claim_record_lifecycle_in_tx(tx, "ws", "main", &matching, 200).is_err(),
-                    "matching prefix must query moments"
-                );
-                Ok::<_, DomainError>(())
-            })
-            .unwrap();
-    }
 }

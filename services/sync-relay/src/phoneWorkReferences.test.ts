@@ -1,3 +1,4 @@
+import { currentAccountFeedCursor } from "./accountFeed";
 import { canvasReferences } from "./phoneWorkReferences";
 import { afterEach, describe, expect, it } from "vitest";
 import { PHONE_READS } from "@dohc/workspace-contracts/phone-reads";
@@ -6,6 +7,7 @@ import {
   type AccountSession,
   type ResolveAccountSession,
 } from "@dohc/workspace-auth/session";
+import { saveAccountName } from "./storage/accountNames";
 import type { StorageContext } from "./storage/context";
 import {
   appendLog,
@@ -186,8 +188,18 @@ describe("a phone's work links", () => {
     const unavailable = Object.fromEntries(references.map((ref) => [ref, null]));
     expect(await cards("ana")).toEqual({
       ...unavailable,
-      [refs.plan]: { kind: "file", path: "docs/plan.md", objectId: "plan" },
-      [refs.secret]: { kind: "file", path: "private/secret.md", objectId: "secret" },
+      [refs.plan]: {
+        kind: "file",
+        path: "docs/plan.md",
+        objectId: "plan",
+        currentChange: { id: "moment-0" },
+      },
+      [refs.secret]: {
+        kind: "file",
+        path: "private/secret.md",
+        objectId: "secret",
+        currentChange: { id: "moment-1" },
+      },
     });
     const bytes = (expected: string) =>
       h(
@@ -198,6 +210,160 @@ describe("a phone's work links", () => {
       );
     expect((await bytes("another-object")).status).toBe(404);
     expect(await (await bytes("plan")).text()).toBe("docs/plan.md");
+  });
+
+  it("keeps a file where it is when a stale move or deletion lost to another save", async () => {
+    const { h, read } = await fixture();
+    const place = { [refs.plan]: { kind: "file", path: "docs/plan.md" } };
+    expect(await read("ana", [refs.plan])).toEqual(place);
+    const stale = { objectId: "plan", beforeContent: "Older", beforePath: "docs/plan.md" };
+    await putBlob(h, "ana", ws, "Older");
+    await appendLog(h, "ana", ws, [
+      moment("docs/moved.md", "Older", { ...stale, momentId: "stale-move", operation: "rename" }),
+    ]);
+    expect(await read("ana", [refs.plan])).toEqual(place);
+    const gone = { ...stale, operation: "delete", afterContent: null, afterPath: null } as const;
+    await appendLog(h, "ana", ws, [moment("docs/plan.md", "", { ...gone, momentId: "stale" })]);
+    expect(await read("ana", [refs.plan])).toEqual(place);
+    // One made from what the file holds does delete it.
+    const real = { ...gone, beforeContent: "docs/plan.md", momentId: "real" };
+    await appendLog(h, "ana", ws, [moment("docs/plan.md", "", real)]);
+    expect(await read("ana", [refs.plan])).toEqual({ [refs.plan]: null });
+  });
+
+  it("gives a placed file's latest change, and its author only when the log records one", async () => {
+    const { h, storage } = await fixture();
+    saveAccountName(storage, "ben", "Ben", 1);
+    const change = async (reference = refs.plan, user = "ana") => {
+      const response = await h(ask(ws, user, { references: [reference], canvas: true }));
+      const { result } = (await json(response)) as { result: unknown };
+      const found = PHONE_READS.workReferences.parse(result).references[reference];
+      return found?.kind === "file" ? found.currentChange : found;
+    };
+    let n = 0;
+    // The fixture wrote the page's path as its first text. Each save starts from the one before, as a computer's does.
+    let held = "docs/plan.md";
+    const write = async (options: {
+      authors?: unknown;
+      admitted?: unknown;
+      versionId?: string;
+    }) => {
+      const momentId = `change-${++n}`;
+      const text = `Plan ${n}`;
+      await putBlob(h, "ana", ws, text);
+      await appendLog(h, "ana", ws, [
+        moment("docs/plan.md", text, {
+          objectId: "plan",
+          momentId,
+          versionId: options.versionId ?? "main",
+          beforeContent: held,
+          beforePath: "docs/plan.md",
+        }),
+      ]);
+      if (!options.versionId) held = text;
+      // The relay alone writes most of these, so they are put on the row it already admitted.
+      storage.db
+        .prepare(
+          `UPDATE sync_relay_log SET admitted_author_snapshot_json = ?,
+             payload_json = CASE WHEN ? IS NULL THEN payload_json ELSE json_set(payload_json, '$.authors', json(?)) END
+           WHERE workspace_id = ? AND json_extract(payload_json, '$.momentId') = ?`,
+        )
+        .run(
+          options.admitted ? JSON.stringify(options.admitted) : null,
+          ...(options.authors
+            ? [JSON.stringify(options.authors), JSON.stringify(options.authors)]
+            : [null, null]),
+          ws,
+          momentId,
+        );
+      return momentId;
+    };
+    const owner = { kind: "human", humanId: "ana", humanName: "Ana" };
+    const mine = { kind: "agent", agentId: "a", onBehalfOf: "ana" };
+    for (const [authors, by] of [
+      [undefined, undefined],
+      [[{ kind: "unattributed" }], undefined],
+      ["Ben", undefined],
+      [[null], undefined],
+      [[owner], { kind: "you" }],
+      [[mine], { kind: "agent", yours: true }],
+      [[{ ...mine, agentName: "Scout" }], { kind: "agent", name: "Scout", yours: true }],
+      [[{ kind: "agent", agentId: "a" }], { kind: "agent" }],
+      [
+        [{ kind: "named", userId: "ben", grantId: "g", grantGeneration: 1 }],
+        { kind: "person", name: "Ben" },
+      ],
+      [[{ kind: "named", userId: "gone", grantId: "g", grantGeneration: 1 }], undefined],
+      // Only the relay's own record says whose agent someone else's is.
+      [[{ ...mine, onBehalfOf: "ben", agentName: "Ana" }], undefined],
+      [[{ kind: "automation", automationId: "x", depth: 0 }], { kind: "automation" }],
+      [[{ kind: "link", grantId: "g", grantGeneration: 1, principalId: "p" }], { kind: "link" }],
+    ] as const)
+      expect([authors, await write({ authors }).then(() => change())]).toEqual([
+        authors,
+        { id: `change-${n}`, ...(by ? { by } : {}) },
+      ]);
+    for (const [admitted, by] of [
+      [[{ kind: "human", humanId: "cy", humanName: "Cy" }], { kind: "person", name: "Cy" }],
+      [[{ kind: "human", humanId: "cy", humanName: "Unnamed" }], undefined],
+      [[{ kind: "link", publicPrincipalId: "p", label: "Ana" }], { kind: "link" }],
+      // The owner's part gives way, and two other authors name neither.
+      [[owner, { ...mine, agentName: "Scout" }], { kind: "agent", name: "Scout", yours: true }],
+      [
+        [
+          { kind: "human", humanId: "ben", humanName: "Ben" },
+          { kind: "agent", agentId: "b", agentName: "Bot", onBehalfOf: "ben" },
+        ],
+        { kind: "person", name: "Ben" },
+      ],
+      [[{ kind: "human", humanId: "ben", humanName: "Ben" }, mine], undefined],
+      // Someone else's agent chose its own name, so whoever it works for is named.
+      [[{ ...mine, onBehalfOf: "ben", agentName: "Ana" }], { kind: "person", name: "Ben" }],
+      [
+        [
+          { kind: "human", humanId: "cy", humanName: "Cy" },
+          { kind: "agent", agentId: "b", onBehalfOf: "cy" },
+        ],
+        { kind: "person", name: "Cy" },
+      ],
+      [
+        [
+          { kind: "link", publicPrincipalId: "p", label: "Ana" },
+          { kind: "agent", agentId: "b", agentName: "Ana", onBehalfOf: "p" },
+        ],
+        { kind: "link" },
+      ],
+      // Two people who share a name are still two.
+      [
+        [
+          { kind: "human", humanId: "cy", humanName: "Sam" },
+          { kind: "human", humanId: "di", humanName: "Sam" },
+        ],
+        undefined,
+      ],
+      [[{ kind: "unattributed" }, mine], undefined],
+    ] as const) {
+      // The relay's record wins over what the row's writer claimed.
+      await write({ admitted, authors: [mine] });
+      expect([admitted, await change()]).toEqual([
+        admitted,
+        { id: `change-${n}`, ...(by ? { by } : {}) },
+      ]);
+    }
+    const latest = n;
+    await write({ versionId: "draft" });
+    expect(await change()).toMatchObject({ id: `change-${latest}` });
+    expect(await change(refs.env)).toBeNull();
+    for (const user of ["ben", "cara"])
+      expect((await h(ask(ws, user, { references: [refs.plan], canvas: true }))).status).toBe(404);
+    // A canvas answer says which feed changes it holds.
+    const canvas = await json(await h(ask(ws, "ana", { references: [refs.plan], canvas: true })));
+    expect(canvas).toMatchObject({ cursor: currentAccountFeedCursor(storage, ws) });
+    // A chat's link to the same file carries no change.
+    const chat = (await json(await h(ask(ws, "ana", { references: [refs.plan] })))) as {
+      result: { references: Record<string, unknown> };
+    };
+    expect(chat.result.references[refs.plan]).toEqual({ kind: "file", path: "docs/plan.md" });
   });
 
   it("answers anyone but the owner as a missing workspace", async () => {

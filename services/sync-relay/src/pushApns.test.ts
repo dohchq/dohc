@@ -329,6 +329,296 @@ it("sends one alert with Apple's headers, a signed provider token, and only iden
   ).not.toContain("example.com");
 });
 
+const asks = (messageId: string, authorUserId = "owner"): ChatOp[] => [
+  chatMessageAppend(messageId, "team-thread", "Tuesday or Friday, @Kim?", {
+    authorUserId,
+    authorKind: "agent",
+    authorDisplayName: "Claude",
+  }),
+  decides(messageId, "open", 2),
+];
+const decides = (messageId: string, state: "open" | "resolved", atMs: number): ChatOp => ({
+  opKind: "chat.decision.set",
+  payload: { threadId: "team-thread", messageId, state, atMs },
+});
+
+it("keeps an open question's alert for the delivery's whole 15 minutes, apart from the chat's other alerts", async () => {
+  const f = await relay();
+  const from = Date.now();
+  // Both wait to send, and the later message doesn't drop the question.
+  f.append("w-owner", asks("question"), "owner-agent");
+  f.say("alice", "owner", "later", "team-thread", "@Kim lunch?");
+  const sender = f.sender();
+  while (await sender.runOnce());
+  await sender.close();
+  const [question, later] = f.apple.requests.map(({ headers, body }) => ({
+    messageId: (JSON.parse(body) as { messageId: string }).messageId,
+    group: (JSON.parse(body) as { aps: Record<string, string> }).aps["thread-id"],
+    replaces: headers["apns-collapse-id"],
+    lastsS: Number(headers["apns-expiration"]) - Math.floor(from / 1000),
+  }));
+  expect(question).toMatchObject({ messageId: "question" });
+  expect(question!.lastsS).toBeGreaterThanOrEqual(15 * 60 - 1);
+  expect(question!.lastsS).toBeLessThanOrEqual(15 * 60 + 5);
+  expect(later).toMatchObject({ messageId: "later", group: question!.group });
+  expect(later!.lastsS).toBeLessThanOrEqual(65);
+  expect(later!.replaces).not.toBe(question!.replaces);
+  expect(f.rows().map((row) => row.state)).toEqual(["sent", "sent"]);
+});
+
+it("sends no alert for a question already answered, also when the answer comes as it is being sent", async () => {
+  const f = await relay();
+  f.append("w-owner", [...asks("early"), decides("early", "resolved", 3)], "owner-agent");
+  const first = f.sender();
+  await first.runOnce();
+  await first.close();
+  f.append("w-owner", asks("late"), "owner-agent");
+  const second = f.sender({
+    sessionIsValid: async () => {
+      f.append("w-owner", [decides("late", "resolved", 3)], "owner");
+      return true;
+    },
+  });
+  await second.runOnce();
+  await second.close();
+  expect(f.apple.requests).toEqual([]);
+  // The first was never queued.
+  expect(f.rows().map((row) => [row.message_id, row.state])).toEqual([["late", "dropped"]]);
+});
+
+it("tries an open question again behind a newer alert, until it is answered", async () => {
+  const f = await relay();
+  f.append("w-owner", asks("question"), "owner-agent");
+  let nowMs = Date.now();
+  f.apple.answer(() => ({ status: 500 }));
+  const sender = f.sender({ now: () => nowMs });
+  const states = () => f.rows().map((row) => row.state);
+  await sender.runOnce();
+  f.say("alice", "owner", "later", "team-thread", "@Kim lunch?");
+  nowMs += 10_000;
+  await sender.runOnce();
+  expect(states()).toEqual(["pending", "pending"]);
+  f.append("w-owner", [decides("question", "resolved", 3)], "owner");
+  nowMs += 60_000;
+  f.apple.answer(() => ({ status: 200 }));
+  while (await sender.runOnce());
+  await sender.close();
+  expect(states()).toEqual(["dropped", "sent"]);
+});
+
+it("treats a question from anyone but the owner's own agent as any other message", async () => {
+  const f = await relay();
+  // More than the owner's phone may have waiting.
+  const many = Array.from({ length: 120 }, (_, n) => asks(`q-${n}`, "alice"));
+  f.append("w-owner", many.flat(), "alice-agent");
+  f.say("bob", "owner", "elsewhere", "other-thread", "@Kim hello");
+  const from = Date.now();
+  const sender = f.sender();
+  while (await sender.runOnce());
+  await sender.close();
+  const sent = f.apple.requests.map(({ headers, body }) => ({
+    messageId: (JSON.parse(body) as { messageId: string }).messageId,
+    short: Number(headers["apns-expiration"]) <= Math.floor(from / 1000) + 65,
+  }));
+  expect(sent).toEqual([
+    { messageId: "q-119", short: true },
+    { messageId: "elsewhere", short: true },
+  ]);
+});
+
+it("keeps an older alert that a question doesn't replace, and drops one an ordinary message does", async () => {
+  const f = await relay();
+  const sent = async () => {
+    const before = f.apple.requests.length;
+    const sender = f.sender();
+    while (await sender.runOnce());
+    await sender.close();
+    return f.apple.requests
+      .slice(before)
+      .map(({ body }) => (JSON.parse(body) as { messageId: string }).messageId);
+  };
+  // Answered before its alert went, so it would leave the mention with none.
+  f.say("alice", "owner", "mention", "team-thread", "@Kim lunch?");
+  f.append("w-owner", [...asks("answered"), decides("answered", "resolved", 3)], "owner-agent");
+  expect(await sent()).toEqual(["mention"]);
+
+  f.say("alice", "owner", "older", "team-thread", "@Kim lunch?");
+  f.agent("owner", "first", "agent-thread");
+  f.agent("owner", "second", "agent-thread");
+  f.say("alice", "owner", "newer", "team-thread", "@Kim dinner?");
+  expect(await sent()).toEqual(["second", "newer"]);
+});
+
+it.each([
+  ["with its answers in the same batch", 110, true],
+  ["with its answers after it, though it filled every place", 100, false],
+] as const)(
+  "lets a backlog of answered questions hold up no other alert, %s",
+  async (_, count, together) => {
+    const f = await relay();
+    const ids = Array.from({ length: count }, (_each, n) => `q-${n}`);
+    const answers = ids.map((id) => decides(id, "resolved", 3));
+    f.append(
+      "w-owner",
+      [...ids.flatMap((id) => asks(id)), ...(together ? answers : [])],
+      "owner-agent",
+    );
+    if (!together) f.append("w-owner", answers, "owner");
+    f.append("w-owner", asks("open"), "owner-agent");
+    f.say("alice", "owner", "mention", "other-thread", "@Kim lunch?");
+    const nowMs = Date.now();
+    const sender = f.sender({ now: () => nowMs });
+    while (await sender.runOnce());
+    await sender.close();
+    expect(
+      f.apple.requests.map(({ body }) => (JSON.parse(body) as { messageId: string }).messageId),
+    ).toEqual(["open", "mention"]);
+  },
+);
+
+it("tries no alert again for a question answered while Apple had it", async () => {
+  const f = await relay();
+  f.append("w-owner", asks("question"), "owner-agent");
+  f.apple.answer(() => {
+    f.append("w-owner", [decides("question", "resolved", 3)], "owner");
+    return { status: 500 };
+  });
+  const sender = f.sender();
+  await sender.runOnce();
+  await sender.close();
+  expect(f.rows().map((row) => [row.state, row.attempts])).toEqual([["dropped", 1]]);
+});
+
+it("alerts for a question with more decisions than it reads as for any other message", async () => {
+  const f = await relay();
+  f.append("w-owner", asks("question"), "owner-agent");
+  for (let batch = 0; batch < 3; batch += 1)
+    f.append(
+      "w-owner",
+      Array.from({ length: 400 }, (_, n) => decides("question", "open", 3 + batch * 400 + n)),
+      "alice",
+    );
+  const from = Date.now();
+  const sender = f.sender();
+  await sender.runOnce();
+  await sender.close();
+  const expiration = Number(f.apple.requests[0]!.headers["apns-expiration"]);
+  expect(expiration).toBeLessThanOrEqual(Math.floor(from / 1000) + 65);
+});
+
+it("counts a decision only in the thread that holds the question", async () => {
+  const f = await relay();
+  const [message] = asks("question");
+  const elsewhere = decides("question", "resolved", 3);
+  elsewhere.payload = { ...elsewhere.payload, threadId: "other-thread" };
+  f.append("w-owner", [message!, elsewhere], "owner-agent");
+  const from = Date.now();
+  const sender = f.sender();
+  await sender.runOnce();
+  expect(f.apple.requests).toHaveLength(1);
+  const expiration = Number(f.apple.requests[0]!.headers["apns-expiration"]);
+  expect(expiration).toBeLessThanOrEqual(Math.floor(from / 1000) + 65);
+
+  // So the chat's next message replaces it while it waits.
+  const [waiting] = asks("waiting");
+  const other = decides("waiting", "open", 3);
+  other.payload = { ...other.payload, threadId: "other-thread" };
+  f.append("w-owner", [waiting!, other], "owner-agent");
+  f.say("alice", "owner", "newer", "team-thread", "@Kim dinner?");
+  while (await sender.runOnce());
+  await sender.close();
+  expect(f.rows().map((row) => [row.message_id, row.state])).toEqual([
+    ["question", "sent"],
+    ["waiting", "dropped"],
+    ["newer", "sent"],
+  ]);
+});
+
+it("counts a decision that reached the log before its question", async () => {
+  const f = await relay();
+  const [message, open] = asks("question");
+  f.append("w-owner", [open!, message!], "owner-agent");
+  f.say("alice", "owner", "later", "team-thread", "@Kim lunch?");
+  const from = Date.now();
+  const sender = f.sender();
+  while (await sender.runOnce());
+  await sender.close();
+  expect(f.rows().map((row) => [row.message_id, row.state])).toEqual([
+    ["question", "sent"],
+    ["later", "sent"],
+  ]);
+  const expiration = Number(f.apple.requests[0]!.headers["apns-expiration"]);
+  expect(expiration).toBeGreaterThanOrEqual(Math.floor(from / 1000) + 15 * 60 - 1);
+});
+
+it("lets a newer message replace a question the owner's automation asked", async () => {
+  const f = await relay();
+  const question = asks("question");
+  question[0]!.payload = { ...question[0]!.payload, authorKind: "automation" };
+  f.append("w-owner", question, "owner-agent");
+  f.say("alice", "owner", "later", "team-thread", "@Kim lunch?");
+  expect(f.rows().map((row) => [row.message_id, row.state])).toEqual([
+    ["question", "dropped"],
+    ["later", "pending"],
+  ]);
+});
+
+it("offers Reply only in the alert of the owner's own agent's open text question, with its words shown", async () => {
+  const f = await relay();
+  const category = async (messageId: string) => {
+    const sender = f.sender();
+    while (await sender.runOnce());
+    await sender.close();
+    const sent = JSON.parse(f.apple.requests.at(-1)!.body) as {
+      aps: { category?: string };
+      messageId: string;
+    };
+    expect(sent.messageId).toBe(messageId);
+    return sent.aps.category;
+  };
+  f.append("w-owner", asks("text"), "owner-agent");
+  expect(await category("text")).toBe("dohc.question");
+  const [message, open] = asks("poll");
+  open!.payload = { ...open!.payload, options: ["Tuesday", "Friday"] };
+  f.append("w-owner", [message!, open!], "owner-agent");
+  expect(await category("poll")).toBeUndefined();
+  f.append("w-owner", asks("hers", "alice"), "alice-agent");
+  expect(await category("hers")).toBeUndefined();
+  f.agent("owner", "said", "agent-thread");
+  expect(await category("said")).toBeUndefined();
+  f.storage.updatePushNotificationPreferences({
+    userId: "owner",
+    sessionId: "owner-phone",
+    patch: { showPreviews: false },
+    nowMs: Date.now(),
+  });
+  f.append("w-owner", asks("hidden"), "owner-agent");
+  expect(await category("hidden")).toBeUndefined();
+});
+
+it.each(["answered", "open"])(
+  "sends no alert for an %s question from before a restore",
+  async (state) => {
+    const f = await relay();
+    f.append("w-owner", asks("question"), "owner-agent");
+    if (state === "answered") f.append("w-owner", [decides("question", "resolved", 3)], "owner");
+    expect(
+      f.storage.rotateWorkspaceIdentity({
+        workspaceId: "w-owner",
+        ownerUserId: "owner",
+        replicationEpoch: "epoch-2",
+        streamIdentity: "stream-2",
+        rotatedAtMs: Date.now(),
+      }),
+    ).toBe("rotated");
+    const sender = f.sender();
+    await sender.runOnce();
+    await sender.close();
+    expect(f.apple.requests).toEqual([]);
+    expect(f.rows().map((row) => row.state)).toEqual(["dropped"]);
+  },
+);
+
 type Stage = "provider token and connection" | "name lookup" | "session check";
 type Change = (f: Awaited<ReturnType<typeof relay>>) => void | Promise<void>;
 const changes: Array<[string, Change]> = [

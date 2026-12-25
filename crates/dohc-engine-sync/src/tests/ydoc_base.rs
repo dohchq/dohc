@@ -740,7 +740,8 @@ fn resolve_seed_conflict_with_faults(
         &input,
         faults,
         |tx, conflict, _| {
-            crate::prepare_local_conflict_resolve_v1_in_tx(tx, &input, conflict).map_err(map_error)
+            crate::prepare_local_conflict_resolve_v1_in_tx(tx, &input, conflict, false)
+                .map_err(map_error)
         },
         |tx, result, prepared| {
             crate::commit_local_conflict_resolve_v1_in_tx(tx, &prepared, result)

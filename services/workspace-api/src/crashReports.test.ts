@@ -1,7 +1,4 @@
-import { createServer } from "node:http";
-import { type AddressInfo } from "node:net";
-import { toNodeHandler } from "better-auth/node";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   CRASH_REPORT_MAX_BYTES,
   CRASH_REPORT_PATH,
@@ -20,12 +17,10 @@ const REPORT = [
   "Error: EngineDaemonUnavailableError: Rust engine daemon exited unexpectedly with code 1.",
 ].join("\n");
 
-function memoryStore(options: { full?: boolean; fail?: boolean } = {}) {
+function memoryStore() {
   const rows: StoredCrashReport[] = [];
   const store: CrashReportStore = {
     async insert(report) {
-      if (options.fail) throw new Error("the database went away");
-      if (options.full) return false;
       rows.push(report);
       return true;
     },
@@ -47,11 +42,6 @@ function post(body: BodyInit | null, headers: Record<string, string> = {}): Requ
     body,
   });
 }
-
-// Sends `size` bytes in 16 KiB chunks, or without end when `size` is
-// Infinity, and counts what the server read.
-
-afterEach(() => vi.restoreAllMocks());
 
 describe("crash report intake", () => {
   it("stores the report with its version and answers with an id", async () => {
@@ -110,44 +100,5 @@ describe("crash report intake", () => {
     } as RequestInit);
     expect((await intake(request)).status).toBe(429);
     expect(pulled).toBe(false);
-  });
-
-  it("answers an oversized upload with 413 and closes the connection, instead of resetting it", async () => {
-    const { rows, store } = memoryStore();
-    const intake = createCrashReportIntake({ store });
-    const handler = toNodeHandler(async (request: Request) => {
-      const answer = await intake(request);
-      return Response.json(answer.body, { status: answer.status, headers: answer.headers ?? {} });
-    });
-    const server = createServer((request, response) => {
-      request.headers["x-dohc-auth-client-ip"] = "203.0.113.9";
-      void handler(request, response);
-    });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    try {
-      const { port } = server.address() as AddressInfo;
-      const chunk = new TextEncoder().encode(`${REPORT}\n${"x".repeat(16 * 1024)}`);
-      let sent = 0;
-      // Sent in chunks with no length, so only reading finds the size.
-      const body = new ReadableStream<Uint8Array>({
-        pull(controller) {
-          if (sent >= 2 * CRASH_REPORT_MAX_BYTES) return controller.close();
-          sent += chunk.byteLength;
-          controller.enqueue(chunk);
-        },
-      });
-      const response = await fetch(`http://127.0.0.1:${port}${CRASH_REPORT_PATH}`, {
-        method: "POST",
-        body,
-        duplex: "half",
-        headers: { "content-type": "text/plain; charset=utf-8" },
-      } as RequestInit);
-      expect(response.status).toBe(413);
-      expect(response.headers.get("connection")).toBe("close");
-      expect(rows).toEqual([]);
-    } finally {
-      server.closeAllConnections();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
   });
 });

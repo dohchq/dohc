@@ -126,6 +126,18 @@ function fixture(shareId?: string) {
 }
 
 describe("remote Collection authority", () => {
+  it("never asks a server for the tables of its changes, which an older one would refuse", async () => {
+    const f = fixture();
+    f.relay.mockResolvedValueOnce({
+      datasetId: id(1),
+      headRevision: 0,
+      entries: [],
+      nextBeforeRevision: null,
+    });
+    await f.data.history({ datasetId: id(1), limit: 50, tables: true });
+    expect(f.relay.mock.lastCall![1]).toMatch(/\/history\?limit=50$/);
+  });
+
   it("sends the owner's agent with a change it makes, for the server to record", async () => {
     const f = fixture();
     await f.data.invoke({

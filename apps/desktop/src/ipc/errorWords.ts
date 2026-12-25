@@ -1,3 +1,4 @@
+import { DATASET_STORAGE_FULL } from "@dohc/security-contract/dataset";
 import { RESERVED_WORKSPACE_ID_TITLE } from "@dohc/workspace-core";
 import type { DaemonErrorCode } from "@dohc/workspace-engine-client";
 import type { DatasetListRefusal } from "@dohc/cli/dataset";
@@ -680,6 +681,18 @@ export function readCollectionReopenWait(error: unknown): { words: string; waitM
     : null;
 }
 
+/** A Collection its server can't open because storage is full, with the server's words for whose and who can fix it. */
+export function collectionStorageFullError(words: string): Error {
+  return Object.assign(new Error(words), {
+    name: "DatasetStorageFullError",
+    code: DATASET_STORAGE_FULL,
+  });
+}
+export function readCollectionStorageFull(error: unknown): string | null {
+  const { code, message } = parse(error);
+  return code === DATASET_STORAGE_FULL ? message : null;
+}
+
 /**
  * Why this computer cannot use a workspace's Collections: no computer keeps
  * them yet, another one keeps them, this computer joined a workspace whose
@@ -987,6 +1000,17 @@ export function isT3CodeCannotAllowHere(error: unknown): boolean {
 
 export const CHAT_SESSION_HELD = "chat-session-held";
 
+const ACTION_REFUSED = "action-refused";
+
+/** What the person just asked for is not allowed, and `words` say why. Not for a call that failed. */
+export function actionRefusedError(words: string, cause?: unknown): Error {
+  return Object.assign(new Error(words, { cause }), { code: ACTION_REFUSED });
+}
+
+export function isActionRefused(error: unknown): boolean {
+  return parse(error).code === ACTION_REFUSED;
+}
+
 /** The code an error carries, read back from the string main's IPC boundary sends. */
 export function refusalCode(error: unknown): string | undefined {
   return parse(error).code;
@@ -1019,17 +1043,6 @@ export function isPathTaken(error: unknown): boolean {
 /** A merge failed after some of the version's files were already in Main. */
 export function isMergeStoppedPartway(error: unknown): boolean {
   return parse(error).name === "MergeStoppedPartwayError";
-}
-
-/** The engine's refusal of a new version's name: another version has it, or it cannot name a version. */
-export function versionNameRefusal(error: unknown): "taken" | "invalid" | null {
-  const { name, code } = parse(error);
-  if (name !== "VersionedTextStoreError") return null;
-  return code === "version-name-conflict"
-    ? "taken"
-    : code === "invalid-version-name"
-      ? "invalid"
-      : null;
 }
 
 /** A share's refusal of a write: the file is read-only inside dohc, not on disk. */
@@ -1242,6 +1255,14 @@ const FATAL_ENGINE_UNAVAILABLE = new Set([
 const TRANSIENT_PEEK_NAMES = wordSet(
   "EngineRequestDeadlineError EngineWorkspaceRetryDeadlineError EngineWorkspaceRebuildingError EngineWorkspaceFolderTimeoutError EngineRequestError EngineClientError PersistentRuntimeError CollectionServerUnreachableError DatasetReopenWaitError CollectionMoveUnfinishedError RelayUnreachableError RelayWorkspaceUnavailableError TimeoutError NetworkError",
 );
+const UNANSWERED_CODES = wordSet(
+  "WORKSPACE_UNAVAILABLE DEADLINE_EXCEEDED OVERLOADED SESSION_EXPIRED CANCELLED RELAY_NO_PROGRESS RELAY_INVALID_RESPONSE transport-error ETIMEDOUT ECONNRESET ECONNREFUSED ENOTFOUND EPIPE",
+);
+const UNANSWERED_NAMES = wordSet(
+  "EngineDaemonUnavailableError EngineRequestDeadlineError EngineWorkspaceRetryDeadlineError EngineWorkspaceRebuildingError EngineWorkspaceFolderTimeoutError EngineWorkspaceShuttingDownError EngineWorkspaceSessionsClosedError CollectionServerUnreachableError DatasetReopenWaitError RelayUnreachableError AbortError TimeoutError NetworkError LargeFileDeclinedError",
+);
+const UNANSWERED_MESSAGE =
+  /^The workspace engine is (?:not running|unavailable)|\b(?:timed out|fetch failed|failed to fetch|network (?:error|failure|request failed)|temporarily unavailable|ECONN\w+|ETIMEDOUT|failed \(5\d\d\))/i;
 const PERMANENT_PEEK_MESSAGE =
   /\b(?:outside\b.*(?:shared|scope|workspace)|no longer available|not found|does not exist|no such file|forbidden|unauthorized|permission|access (?:denied|ended|changed|refused)|not permitted|not allowed|owner only|open the original workspace|not a (?:detected )?app|collection reference broken|collection source unavailable|version changed)\b/i;
 const TRANSIENT_PEEK_PLAIN_EXACT = new Set([
@@ -1250,6 +1271,23 @@ const TRANSIENT_PEEK_PLAIN_EXACT = new Set([
 ]);
 const TRANSIENT_PEEK_PLAIN_MESSAGE =
   /^The workspace engine is not running\.?$|^The workspace engine is unavailable\.?|\b(?:timed? ?out|timeout|overloaded|network(?: error| request failed| failure)?|fetch failed|failed to fetch|temporarily unavailable|ECONN\w*|ETIMEDOUT|EBUSY|EAGAIN)\b/i;
+
+/**
+ * The call got no answer, or none about what it asked, or the person turned it down themselves, so dohc
+ * did not say no to it.
+ */
+export function isUnanswered(error: unknown): boolean {
+  const { name, code, message, stopped } = parse(error);
+  if (stopped !== undefined || UNANSWERED_NAMES.has(name)) return true;
+  if (code !== undefined)
+    return (
+      UNANSWERED_CODES.has(code) ||
+      (name === "PersistentRuntimeError" && /^(?:worker|queue)_/.test(code)) ||
+      // An automation's own wait, as for the computer that runs it.
+      (name === "Error" && /^(?:busy|engine|roster|held|moved)$/.test(code))
+    );
+  return (name === "Error" || name === "TypeError") && UNANSWERED_MESSAGE.test(message);
+}
 
 export function isTransientPeekReadError(error: unknown): boolean {
   const { name, code, message } = parse(error);

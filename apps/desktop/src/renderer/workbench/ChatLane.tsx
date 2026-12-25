@@ -26,6 +26,7 @@ import {
   type ChatMessageListHandle,
   type ChatReactionControls,
 } from "./chatMessages";
+import { useSeenWidget } from "../canvas/seen";
 import { RetryRow } from "../ui/controls";
 import { FailedRunLine, failedRunEnd, WaitingLine, type ChatWorking } from "./ChatThreadPanel";
 import { isWorkspaceGroup } from "@dohc/security-contract/chat-wire-ids";
@@ -42,7 +43,7 @@ import { agentMentionId, type Agent } from "../../settings/userSettings";
 import { useAgentOffer } from "./AgentOffer";
 import { AgentThreadLines } from "./AgentThreadLines";
 import { DecisionStatus } from "./ChatPosts";
-import { DECLINE_POLL_BODY, MultiPollDock, useBatchPolls } from "./MultiPollDock";
+import { DECLINE_POLL_BODY, MultiPollDock, takeAnswers, useBatchPolls } from "./MultiPollDock";
 import { COLLECTION_CHANGE_FILE } from "../collections/collectionChangeFlow";
 import { CollectionChangeCard } from "./CollectionChangeCard";
 import {
@@ -103,10 +104,11 @@ export function ChatLane(props: {
   // Agent replies are paused on this computer, which holds each request
   // instead of the busy agent.
   dispatchPaused?: boolean;
-  // The unsent message and poll, kept by the Room. The text is a store, so a
-  // keystroke renders only the composer.
+  // The unsent message, poll and answers to polls, kept by the Room. The text
+  // is a store, so a keystroke renders only the composer.
   draft: {
     text: TextDraft;
+    answers: TextDraft;
     poll: ComposerPollDraft | null;
     onPollChange: (poll: ComposerPollDraft | null) => void;
   };
@@ -167,7 +169,7 @@ export function ChatLane(props: {
   const messages = view.shown?.messages ?? NO_MESSAGES;
   const decisions = view.shown?.decisions ?? NO_DECISIONS;
   const runs = view.shown?.runs ?? NO_RUNS;
-  const { text, poll, onPollChange: setPoll } = props.draft;
+  const { text, answers, poll, onPollChange: setPoll } = props.draft;
   const [sending, setSending] = useState(false);
   // Every response is guarded by the mount token so a slow answer for a group
   // the user left never repaints the one they opened.
@@ -277,6 +279,7 @@ export function ChatLane(props: {
   }, [liveRunId, messages, runs]);
 
   const pending = usePendingSends();
+  const widget = useSeenWidget();
   const conversation = `group:${channelId}`;
   const onLocalPost = room.onLocalPost;
   const send = useCallback(() => {
@@ -286,7 +289,7 @@ export function ChatLane(props: {
     const options = asked ? pollChoicesToSend(asked) : null;
     if (asked && !options) return;
     const references = extractChatFileReferences(body);
-    pending.send({
+    const id = pending.send({
       conversation,
       ...(threadId ? { threadId } : { start: { channelId, lane: "chat" } }),
       body,
@@ -297,11 +300,23 @@ export function ChatLane(props: {
         ? { to: "chat", thread: threadId, channel: channelId }
         : { to: "chat-channel", channel: channelId },
     });
+    widget?.mine(id);
     onLocalPost?.();
     text.set("");
     setPoll(null);
     listRef.current?.scrollToEnd();
-  }, [channelId, conversation, pending, poll, setPoll, text, threadId, routing, onLocalPost]);
+  }, [
+    channelId,
+    conversation,
+    pending,
+    poll,
+    setPoll,
+    text,
+    threadId,
+    routing,
+    onLocalPost,
+    widget,
+  ]);
   usePendingSaved((saved) => {
     const rootId = saved.conversation.startsWith("reply:") ? saved.conversation.slice(6) : null;
     if (saved.conversation !== conversation && !messages.some((each) => each.id === rootId)) return;
@@ -350,7 +365,7 @@ export function ChatLane(props: {
       const target = root ?? threadId;
       if (!target) return false;
       const references = extractChatFileReferences(body);
-      pending.send({
+      const id = pending.send({
         conversation: `reply:${rootId}`,
         queue: conversation,
         threadId: target,
@@ -359,9 +374,10 @@ export function ChatLane(props: {
         ...(references.length > 0 ? { fileReferences: references } : {}),
         target: { to: "chat", thread: target, channel: channelId },
       });
+      widget?.mine(id);
       return true;
     },
-    [answerInReply, channelId, conversation, messages, pending, postThreadIds, threadId],
+    [answerInReply, channelId, conversation, messages, pending, postThreadIds, threadId, widget],
   );
 
   const sendPollAnswers = useCallback(
@@ -377,6 +393,10 @@ export function ChatLane(props: {
       if (input.resolves.length === 0 || sending || loading) return false;
       const references = input.fileScanText ? extractChatFileReferences(input.fileScanText) : [];
       const current = token.current;
+      const sent = takeAnswers(
+        answers,
+        input.resolves.map(({ messageId }) => messageId),
+      );
       setSending(true);
       try {
         const saved = await answer(
@@ -389,6 +409,7 @@ export function ChatLane(props: {
           },
           input.words,
         );
+        if (saved) sent();
         if (saved && current === token.current) {
           input.onSaved?.();
           listRef.current?.scrollToEnd();
@@ -398,7 +419,7 @@ export function ChatLane(props: {
         if (current === token.current) setSending(false);
       }
     },
-    [answer, loading, sending],
+    [answer, answers, loading, sending],
   );
 
   const answerSinglePoll = useCallback(
@@ -577,6 +598,7 @@ export function ChatLane(props: {
   );
   const batch = useBatchPolls({
     resetKey: `${workspaceId}:${channelId}`,
+    answers,
     messages: messageDelete.shown(messages),
     decisionsByMessage,
     isExcluded: isExcludedFromBatch,
@@ -594,7 +616,6 @@ export function ChatLane(props: {
     if (!first) return;
     const formatted = formatBatch();
     if (!formatted) return;
-    const resolvedIds = new Set(formatted.resolves.map((entry) => entry.messageId));
     void sendPollAnswers({
       threadId: first.message.threadId,
       body: formatted.body,
@@ -605,7 +626,7 @@ export function ChatLane(props: {
         unshown: "Sent your answers. dohc could not show them yet.",
         failed: "dohc could not send your answers.",
       },
-      onSaved: () => clearBatch(resolvedIds),
+      onSaved: clearBatch,
     });
   }, [batchPolls, clearBatch, formatBatch, sendPollAnswers]);
 
@@ -613,7 +634,6 @@ export function ChatLane(props: {
     const first = batchPolls[0];
     if (!first) return;
     const resolves = batchPolls.map((poll) => ({ messageId: poll.message.id }));
-    const resolvedIds = new Set(resolves.map((entry) => entry.messageId));
     void sendPollAnswers({
       threadId: first.message.threadId,
       body: DECLINE_POLL_BODY,
@@ -623,7 +643,7 @@ export function ChatLane(props: {
         unshown: "Sent your reply. dohc could not show it yet.",
         failed: "dohc could not send that reply.",
       },
-      onSaved: () => clearBatch(resolvedIds),
+      onSaved: clearBatch,
     });
   }, [batchPolls, clearBatch, sendPollAnswers]);
 
@@ -665,7 +685,7 @@ export function ChatLane(props: {
               )
               .at(-1);
       const inBatch = batch.pollIds.has(message.id);
-      const stagedDraft = batch.drafts.get(message.id);
+      const stagedDraft = readOnly ? undefined : batch.drafts.get(message.id);
       const selectedOption = stagedDraft?.mode === "option" ? stagedDraft.option : undefined;
       const declined =
         decision?.state === "resolved" &&

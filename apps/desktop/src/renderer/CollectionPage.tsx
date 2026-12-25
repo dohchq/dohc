@@ -10,6 +10,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ReactNode,
 } from "react";
 import { LayoutList, PanelsTopLeft, SlidersHorizontal, Undo2, Zap } from "lucide-react";
 import {
@@ -110,11 +111,15 @@ import { useAutomationsPanelState } from "./collections/useAutomationsPanelState
 import { RecordButton } from "./collections/RecordButton";
 import { CalendarNeedsDateField } from "./collections/CalendarNeedsDateField";
 import { useAutomationButtons, useButtonStates } from "./collections/useAutomationButtons";
+import { useSeenWidget } from "./canvas/seen";
+import { seenRecord } from "./canvas/seenFile";
 import { RecordPanel } from "./collections/RecordPanel";
 import { findCollectionRecord, type RecordPlace } from "./collections/findCollectionRecord";
 import { invalidateRelationPeekCache } from "./collections/relationPeekCache";
 import { RelationPeekCard, type SameCollectionPeekContext } from "./collections/RelationPeekCard";
 import { useRecordPanel } from "./collections/useRecordPanel";
+import { useRefusals } from "./collections/useRefusals";
+import { useRefused } from "./useRefused";
 
 // The collection surface behind a tab://collection/<path> tab uses the shared
 // @dohc/collection-views components bound to the desktop's collections.*
@@ -196,6 +201,8 @@ export interface NewRecordOptions {
     partial?: boolean;
     /** The record a failed resume belongs to. Its only retry is that resume. */
     recordId?: string;
+    /** No answer came, as with no connection, so nothing said no. */
+    unanswered?: boolean;
   }): boolean;
 }
 
@@ -248,7 +255,7 @@ export interface CollectionPageProps {
     collectionPath: string,
     created?: (record: { path: string; recordId: string }) => void,
     options?: NewRecordOptions,
-  ) => void;
+  ) => void | Promise<void>;
   // The md file IS the record. A record opens in the panel beside its view,
   // with its fields; this opens its file as its own Page, as the panel's
   // Open as page does.
@@ -271,6 +278,16 @@ export interface CollectionPageProps {
   onAutomationFocused: () => void;
 }
 
+function DraftRow(props: { refused: boolean; children: ReactNode }) {
+  const row = useRef<HTMLDivElement>(null);
+  useRefused(row, props.refused);
+  return (
+    <div ref={row} className="flex items-center gap-2 text-[12px] text-muted">
+      {props.children}
+    </div>
+  );
+}
+
 export function CollectionPage({
   readOnly = false,
   receivedShare = false,
@@ -281,7 +298,7 @@ export function CollectionPage({
   collectionPath,
   activeViewName,
   onActiveViewChange,
-  onNewRecord,
+  onNewRecord: makeNewRecord,
   onOpenRecord,
   onOpenFile,
   onOpenScheduleSettings,
@@ -707,6 +724,38 @@ export function CollectionPage({
   // The global host finishes accepted edits after this page unmounts.
   const lineage = useCollectionWriteLineage(workspaceId);
   const localSettlements = useRef(0);
+  // On a received canvas, the widget compares its records with those it last showed.
+  const seen = useSeenWidget();
+  const ownFile = async <T,>(path: string, write: () => Promise<T>) => {
+    const written = seen?.writing();
+    try {
+      const result = await write();
+      seen?.mine(seenRecord(path));
+      return result;
+    } finally {
+      written?.([]);
+    }
+  };
+  const onNewRecord: CollectionPageProps["onNewRecord"] = useCallback(
+    async (path, created, options) => {
+      const written = seen?.writing();
+      try {
+        await makeNewRecord(
+          path,
+          (record) => {
+            seen?.mine(seenRecord(record.path));
+            created?.(record);
+          },
+          options,
+        );
+      } finally {
+        written?.([]);
+      }
+    },
+    [makeNewRecord, seen],
+  );
+  const pageAnchor = useRef<HTMLDivElement | null>(null);
+  const refused = useRefusals(pageAnchor);
   const enqueueCellChange = useCallback(
     // `settled`: the write landed, or is kept in the list of unsaved changes with its value. It runs once.
     (
@@ -718,6 +767,7 @@ export function CollectionPage({
     ) => {
       const editId = ++nextEditId.current;
       const key = JSON.stringify([change.recordId, change.recordPath, change.field]);
+      const written = seen?.writing();
       // Undo waits for the newest edit to land, and then puts back that edit's field.
       setUndo(null);
       enqueueCollectionFieldWrite(
@@ -728,6 +778,15 @@ export function CollectionPage({
         lineage,
         (before) => {
           localSettlements.current++;
+          // One that changed nothing would leave its name to quiet someone else's edit.
+          const unchanged =
+            undoing === "remove-field"
+              ? before && before.value === undefined
+              : before && JSON.stringify(before.value) === JSON.stringify(change.value);
+          if (!unchanged) seen?.mine(seenRecord(change.recordPath));
+          if (createOption !== undefined)
+            seen?.mine(seenRecord(`${collectionPath}/collection.yaml`));
+          written?.([]);
           if (createOption !== undefined || opensNewRecord) pendingPaths.current = null;
           else pendingPaths.current?.add(change.recordPath);
           completedEdits.current.set(key, Math.max(completedEdits.current.get(key) ?? 0, editId));
@@ -747,13 +806,17 @@ export function CollectionPage({
         () => {
           for (const listener of discardListeners.current) listener(editId);
         },
-        settled,
+        () => {
+          written?.([]);
+          settled?.();
+        },
         opensNewRecord,
         undoing,
+        () => refused({ recordId: change.recordId, fields: [change.field] }),
       );
       return editId;
     },
-    [workspaceId, collectionPath, lineage],
+    [workspaceId, collectionPath, lineage, seen, refused],
   );
   // File and version operations disable new edits until their paths settle.
   const writesPaused = useCollectionWritesPaused(workspaceId);
@@ -768,6 +831,7 @@ export function CollectionPage({
   const stopUndoKeys = useRef<(() => void) | null>(null);
   // The frame holds the record panel too, where an edit can leave focus.
   const setPageAnchor = useCallback((node: HTMLDivElement | null) => {
+    pageAnchor.current = node;
     stopUndoKeys.current?.();
     const frame = node?.closest("section");
     stopUndoKeys.current = frame
@@ -835,7 +899,7 @@ export function CollectionPage({
     (field?: string, value?: CollectionValue) => {
       // The record the panel shows as the person asks. One they open meanwhile keeps the panel, and its focus.
       const asked = panelShows.current;
-      onNewRecord(
+      void onNewRecord(
         collectionPath,
         (record) => {
           if (field !== undefined && value !== undefined && value !== null)
@@ -851,10 +915,16 @@ export function CollectionPage({
           // The view reads its records first, so the panel finds the new one among them.
           if (pageOpen.current) void refreshStore().then(show, show);
         },
-        { open: false },
+        {
+          open: false,
+          onFailure: ({ unanswered }) => {
+            if (!unanswered) refused({});
+            return false;
+          },
+        },
       );
     },
-    [onNewRecord, collectionPath, enqueueCellChange, refreshStore],
+    [onNewRecord, collectionPath, enqueueCellChange, refreshStore, refused],
   );
   const newRecord = useCallback(
     () => (tableSide.current ? tableSide.current.start() : makeRecord()),
@@ -901,7 +971,9 @@ export function CollectionPage({
       retry: (() => void) | null,
       left?: { field: string; text: string },
       made = false,
+      unanswered = false,
     ) => {
+      if (!unanswered) refused({});
       if (collectionChangeShell(workspaceId)) {
         const message = made
           ? `${reason} You typed: ${typed}`
@@ -933,6 +1005,7 @@ export function CollectionPage({
           : null);
       if (refusal !== null) {
         if (typed !== "") keep(values, typed, refusal, null);
+        else refused({});
         return;
       }
       // The creation is out until the file is made or the creation fails. A resume that ends later is the same one.
@@ -951,7 +1024,7 @@ export function CollectionPage({
         };
         void refreshStore().then(read, read);
       };
-      now.onNewRecord(
+      void now.onNewRecord(
         collectionPath,
         (record) => {
           made(record.recordId);
@@ -979,7 +1052,10 @@ export function CollectionPage({
           onFailure: (failure) => {
             ended();
             // A record with nothing typed in it has nothing to keep, so the shell reports it as it does any creation.
-            if (typed === "") return false;
+            if (typed === "") {
+              if (!failure.unanswered) refused({});
+              return false;
+            }
             // No row is left to say why, so what it held is kept with the failure. A file that exists and is not
             // finished keeps the shell's own resume, which writes these values when it finishes. Where nothing
             // was made, Try again makes the record again.
@@ -990,6 +1066,7 @@ export function CollectionPage({
               failure.retry ?? (failure.partial ? null : () => void save(values, made)),
               undefined,
               failure.partial,
+              failure.unanswered,
             );
             return true;
           },
@@ -1025,7 +1102,7 @@ export function CollectionPage({
         return `The ${field} field changed, so its value left this row. A notice has what you typed.`;
       },
     };
-  }, [collectionPath, store, workspaceId, pageLineage]);
+  }, [collectionPath, store, workspaceId, pageLineage, refused]);
   // Why the page may not write now, read when the new row is saved or gives a value back.
   const mayNotWrite = useRef<() => string | null>(() => null);
   // A board column's New: the record starts with the column's value, written
@@ -1269,6 +1346,7 @@ export function CollectionPage({
         });
         return;
       }
+      refused({ recordId: record.id, fields: [field] });
       const said = `dohc did not save what you typed in the ${field} field of ${recordLabel(record)}. ${refusal}`;
       // The window shows another workspace by now, so this workspace's shell takes no notice. The list of unsaved
       // changes outlives it, and keeps the text for its own workspace.
@@ -1333,18 +1411,21 @@ export function CollectionPage({
       if (draft.truncated) throw new Error("This record draft is too large to discard with Undo.");
       if (draft.notUtf8)
         throw new Error("This record draft isn't UTF-8 text, so Undo could not restore it.");
-      await bridge().deleteWorkspacePath({ workspaceId, relativePath: record.path });
+      await ownFile(record.path, () =>
+        bridge().deleteWorkspacePath({ workspaceId, relativePath: record.path }),
+      );
       if (!draftActions.isCurrent(request)) return;
       await refreshStore();
       if (draftActions.isCurrent(request))
         onNotice("Record draft discarded on this device", () => {
           if (!draftActions.isCurrent(request)) return;
-          void bridge()
-            .createWorkspaceFile({
+          void ownFile(record.path, () =>
+            bridge().createWorkspaceFile({
               workspaceId,
               relativePath: record.path,
               initialText: draft.text,
-            })
+            }),
+          )
             .then(() => {
               if (draftActions.isCurrent(request)) void refreshStore();
             })
@@ -2005,7 +2086,7 @@ export function CollectionPage({
           data-testid="collection-record-drafts"
         >
           {recordDrafts.map((record) => (
-            <div key={record.path} className="flex items-center gap-2 text-[12px] text-muted">
+            <DraftRow key={record.path} refused={record.creationDelivery === "refused"}>
               <button
                 type="button"
                 className="truncate text-ink hover:underline"
@@ -2040,7 +2121,7 @@ export function CollectionPage({
                   Discard draft
                 </SecondaryButton>
               ) : null}
-            </div>
+            </DraftRow>
           ))}
         </div>
       ) : null}

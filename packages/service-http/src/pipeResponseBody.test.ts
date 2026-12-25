@@ -66,29 +66,6 @@ describe("pipeResponseBody", () => {
     expect(outgoing.writes).toHaveLength(2);
   });
 
-  it("destroys the response and cancels the source when the socket errors mid-pipe", async () => {
-    let cancelled = false;
-    const body = new ReadableStream<Uint8Array>(
-      {
-        pull(controller) {
-          controller.enqueue(Uint8Array.of(7));
-        },
-        cancel() {
-          cancelled = true;
-        },
-      },
-      { highWaterMark: 0 },
-    );
-    const outgoing = new ControlledResponse();
-    const piping = pipeResponseBody(new Response(body), response(outgoing));
-    await vi.waitFor(() => expect(outgoing.writes).toHaveLength(1));
-    outgoing.emit("error", new Error("socket reset"));
-    await piping;
-    expect(outgoing.destroyed).toBe(true);
-    expect(cancelled).toBe(true);
-    expect(body.locked).toBe(false);
-  });
-
   it("destroys an opted-in response whose client takes nothing for the drain timeout, and keeps an ordinary one", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {

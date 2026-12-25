@@ -8,7 +8,6 @@ export const USAGE_MAX_COUNT = 2_147_483_647;
 // Adapters must also exclude polling, autosave, retries, and failed results.
 // An issued id alone is never permission to count an invocation.
 export const USAGE_ACTION_IDS = [
-  "version.create",
   "version.switch",
   "version.compare",
   "version.merge",
@@ -239,7 +238,7 @@ export const UsageQuery = z
 export type UsageQuery = z.infer<typeof UsageQuery>;
 
 // Noon avoids daylight-saving transitions while walking local calendar dates.
-export function calendarDays(from: string, through: string): string[] {
+function calendarDays(from: string, through: string): string[] {
   const date = new Date(`${from}T12:00:00`);
   const days: string[] = [];
   while (localUsageDay(date) <= through && days.length <= USAGE_RETENTION_DAYS) {

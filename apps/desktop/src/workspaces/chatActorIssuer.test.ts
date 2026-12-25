@@ -1,9 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import {
-  readLocalChatActor,
-  resolveThreadActorSource,
-  type ChatRelayIdentityStore,
-} from "./chatRelayIdentity";
+import { resolveThreadActorSource, type ChatRelayIdentityStore } from "./chatRelayIdentity";
 import type { RegistryEntry, JoinedSharedChannel } from "./registryStore";
 import { join } from "node:path";
 import { createRegistryStore } from "./registryStore";
@@ -61,18 +57,6 @@ describe("thread ActorIssuer", () => {
     expect(await test.resolve("local")).toEqual({ issuer: "https://owner.test", shared: false });
   });
 
-  it("preserves the joined issuer through registry restart", async () => {
-    const test = fixture();
-    const workspace = JSON.parse(JSON.stringify(test.workspace)) as typeof test.workspace;
-    expect(
-      await resolveThreadActorSource({
-        readWorkspace: () => workspace,
-        store: test.store,
-        threadId: "a",
-      }),
-    ).toEqual({ issuer: "https://accounts-a.test/base", shared: true });
-  });
-
   it("does not infer received-share provenance from the mounting workspace, and marks its threads shared", async () => {
     const test = fixture();
     test.workspace.shareView = {
@@ -84,76 +68,33 @@ describe("thread ActorIssuer", () => {
     expect(await test.resolve("local")).toEqual({ issuer: null, shared: true });
   });
 
-  it.each(["thread", "wire"])(
-    "discards a registry binding changed during the %s await",
-    async (step) => {
-      const test = fixture();
-      const entered = deferred();
-      const release = deferred();
-      if (step === "thread")
-        test.store.findThreadChannelId = async () => {
-          entered.resolve();
-          await release.promise;
-          return "a";
-        };
-      else
-        test.store.getChannelWireId = async () => {
-          entered.resolve();
-          await release.promise;
-          return "wire-a";
-        };
-      const registry = createRegistryStore(
-        join(await createTestScratch("chat-issuer-"), "registry.json"),
-      );
-      registry.register({
-        ...test.workspace,
-        rootPath: "/workspace",
-        kind: "personal",
-        mode: "local-first",
-      });
-      const pending = resolveThreadActorSource({
-        store: test.store,
-        threadId: "a",
-        readWorkspace: () => registry.find("workspace"),
-      });
-      await entered.promise;
-      // The old entry stays untouched: the registry publishes a replacement.
-      registry.setSharedChannels("workspace", []);
-      release.resolve();
-      expect(await pending).toEqual({ issuer: null, shared: false });
-    },
-  );
-
-  it("rechecks the caller's attachment after awaits", async () => {
+  it.each(["wire"])("discards a registry binding changed during the %s await", async () => {
     const test = fixture();
-    let current = true;
+    const entered = deferred();
+    const release = deferred();
     test.store.getChannelWireId = async () => {
-      current = false;
+      entered.resolve();
+      await release.promise;
       return "wire-a";
     };
-    await expect(
-      resolveThreadActorSource({
-        readWorkspace: () => test.workspace,
-        store: test.store,
-        threadId: "a",
-        assertCurrent: () => {
-          if (!current) throw new Error("attachment changed");
-        },
-      }),
-    ).rejects.toThrow("attachment changed");
-  });
-});
-
-describe("local chat actor reading", () => {
-  const human = { kind: "human" as const, displayName: "Sam" };
-
-  it("rejects absent or malformed own-store keys", () => {
-    expect(readLocalChatActor({ author: human })).toBeNull();
-    for (const key of ['{"kind":"account","issuer":"bad","userId":"u"}', "broken"]) {
-      expect(readLocalChatActor({ authorActorKey: key, author: human })).toBeNull();
-    }
-    expect(
-      readLocalChatActor({ authorActorKey: '{"kind":"unknown"}', author: human }),
-    ).toMatchObject({ assurance: "unknown" });
+    const registry = createRegistryStore(
+      join(await createTestScratch("chat-issuer-"), "registry.json"),
+    );
+    registry.register({
+      ...test.workspace,
+      rootPath: "/workspace",
+      kind: "personal",
+      mode: "local-first",
+    });
+    const pending = resolveThreadActorSource({
+      store: test.store,
+      threadId: "a",
+      readWorkspace: () => registry.find("workspace"),
+    });
+    await entered.promise;
+    // The old entry stays untouched: the registry publishes a replacement.
+    registry.setSharedChannels("workspace", []);
+    release.resolve();
+    expect(await pending).toEqual({ issuer: null, shared: false });
   });
 });

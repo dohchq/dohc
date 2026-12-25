@@ -177,10 +177,6 @@ enum Command {
         unless_revision: Option<u64>,
         reply: oneshot::Sender<Option<StatHintSnapshot>>,
     },
-    FillFileIdentities {
-        limit: usize,
-        reply: oneshot::Sender<bool>,
-    },
     Close,
 }
 
@@ -489,18 +485,6 @@ impl FilesHandle {
         reply_rx.await.map_err(|_| FilesError::ActorUnavailable)
     }
 
-    /// Read the identity of up to `limit` settled files the manifest names
-    /// without one. See [`ReconcileController::fill_file_identities`].
-    /// Returns whether files remain.
-    pub async fn fill_file_identities(&self, limit: usize) -> Result<bool, FilesError> {
-        let (reply, reply_rx) = oneshot::channel();
-        self.tx
-            .send(Command::FillFileIdentities { limit, reply })
-            .await
-            .map_err(|_| FilesError::ActorUnavailable)?;
-        reply_rx.await.map_err(|_| FilesError::ActorUnavailable)
-    }
-
     /// Snapshot reconcile + pool state.
     pub async fn stats(&self) -> Result<FilesStats, FilesError> {
         let (reply, reply_rx) = oneshot::channel();
@@ -685,9 +669,6 @@ fn worker_main(
                     entries: controller.stat_hints(),
                 });
                 let _ = reply.send(snapshot);
-            }
-            Command::FillFileIdentities { limit, reply } => {
-                let _ = reply.send(controller.fill_file_identities(&root, limit));
             }
             Command::Close => {
                 state.store(LifecycleState::Draining.as_u8(), Ordering::Release);

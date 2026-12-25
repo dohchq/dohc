@@ -214,7 +214,6 @@ async function readToken(path: string): Promise<string> {
 
 // A version change waits up to 30 s for open windows to save before it runs.
 const VERSION_CHANGE_VERBS: ReadonlySet<CliVerb> = new Set([
-  "versionCreate",
   "versionSwitch",
   "versionMerge",
   "versionUpdate",
@@ -224,7 +223,7 @@ const VERSION_CHANGE_VERBS: ReadonlySet<CliVerb> = new Set([
 
 // How long the CLI and MCP wait for the desktop's answer to a verb, in
 // milliseconds. Undefined waits until it answers.
-export function responseWaitMs(verb: CliVerb): number | undefined {
+function responseWaitMs(verb: CliVerb): number | undefined {
   const wait = declaredWait(verb);
   if (wait === "until-answered") return undefined;
   if (wait !== undefined) return wait;

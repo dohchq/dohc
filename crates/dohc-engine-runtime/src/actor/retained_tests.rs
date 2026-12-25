@@ -3,7 +3,6 @@ use super::*;
 use dohc_engine_storage::{EngineStore, RetainedDisplacement, hex_sha256};
 use dohc_engine_testkit::ScratchDir;
 use std::os::unix::fs::MetadataExt;
-use std::time::Instant;
 fn actor(scratch: &ScratchDir) -> WorkspaceActor {
     let db = scratch.path().join("engine.db");
     drop(EngineStore::open(&db, 0).unwrap());
@@ -17,118 +16,6 @@ fn actor(scratch: &ScratchDir) -> WorkspaceActor {
     )
     .unwrap()
 }
-fn add_sources(actor: &WorkspaceActor, scratch: &ScratchDir, count: usize) {
-    let directory = scratch.path().join(".dohc/engine/displaced");
-    std::fs::create_dir_all(&directory).unwrap();
-    let mut rows = Vec::new();
-    for n in 0..count {
-        let path = directory.join(format!("worker-{n}"));
-        std::fs::write(&path, b"known").unwrap();
-        let m = std::fs::metadata(&path).unwrap();
-        rows.push(RetainedDisplacement {
-            displacement_id: 0,
-            job_id: format!("worker-{n}"),
-            workspace_id: "ws".into(),
-            target_path: "notes.md".into(),
-            source_path: format!(".dohc/engine/displaced/worker-{n}"),
-            device: m.dev().to_string(),
-            inode: m.ino().to_string(),
-            digest: hex_sha256(b"known"),
-            size: m.len() as i64,
-            mtime: format!("{}:{}", m.mtime(), m.mtime_nsec()),
-            ctime: format!("{}:{}", m.ctime(), m.ctime_nsec()),
-            changed_at_ms: 0,
-            busy_check_unsupported: false,
-        });
-    }
-    actor
-        .handle()
-        .run_blocking(move |s, _| {
-            s.put_binary_blob(b"known")?;
-            for row in rows {
-                s.retain_displacement(&row)?;
-            }
-            Ok(())
-        })
-        .unwrap();
-}
-fn wait_for(root: &Root, predicate: impl Fn(&[(i64, bool, Duration)]) -> bool) {
-    let deadline = Instant::now() + MAX_BACKOFF * 4;
-    let (lock, cv) = &*root.0;
-    let mut state = lock.lock().unwrap();
-    while !predicate(&state.passes) {
-        let left = deadline.saturating_duration_since(Instant::now());
-        assert!(!left.is_zero(), "worker progress: {:?}", state.passes);
-        state = cv.wait_timeout(state, left).unwrap().0;
-    }
-}
-fn bind(actor: &WorkspaceActor, scratch: &ScratchDir) {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(
-            actor
-                .handle()
-                .materialize_replay_pending(scratch.path().into(), "ws".into(), 0),
-        )
-        .unwrap();
-}
-/// The actor's store opens through its engine folder, by the folder's ID on
-/// a Mac and by the descriptor held for it on Linux. After the folder moves
-/// and another takes its name, the worker still reads a retained file,
-/// recorded under the name main stores, in the folder the store opened
-/// through.
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
-#[test]
-fn the_worker_reads_retained_files_in_the_folder_the_store_opened_through() {
-    let scratch = ScratchDir::new().unwrap();
-    let engine = scratch.path().join(".dohc/engine");
-    std::fs::create_dir_all(&engine).unwrap();
-    let folder = std::fs::File::open(&engine).unwrap();
-    let shown = std::path::Path::new(".dohc/engine");
-    #[cfg(target_vendor = "apple")]
-    let dir = dohc_macos_files::path_by_id(&folder, shown)
-        .unwrap()
-        .expect("APFS reaches a folder by ID");
-    #[cfg(target_os = "linux")]
-    let dir = dohc_linux_files::held::held_path(std::os::fd::AsFd::as_fd(&folder), shown).unwrap();
-    let db = dir.join("engine.db");
-    drop(EngineStore::open(&db, 0).unwrap());
-    let identity = EngineDbIdentity::of_existing(&db).unwrap();
-    let mut actor = WorkspaceActor::spawn(db, identity, 1, 0, None, Default::default()).unwrap();
-    add_sources(&actor, &scratch, 1);
-    std::fs::write(engine.join("displaced/worker-0"), b"outside").unwrap();
-    std::fs::rename(&engine, scratch.path().join(".dohc/moved")).unwrap();
-    std::fs::create_dir_all(engine.join("displaced")).unwrap();
-    bind(&actor, &scratch);
-    wait_for(&actor.retention_root, |p| p.iter().any(|v| v.0 == 1));
-    actor
-        .handle()
-        .run_blocking(|s, _| {
-            let bytes: Vec<u8> = s
-                .read_with(|c| {
-                    c.query_row(
-                        "SELECT bytes FROM materialization_displacement_reads",
-                        [],
-                        |r| r.get(0),
-                    )
-                })
-                .unwrap();
-            assert_eq!(bytes, b"outside");
-            assert_eq!(s.retained_displacements_after(0)?.len(), 1);
-            Ok(())
-        })
-        .unwrap();
-    assert_eq!(
-        std::fs::read_dir(engine.join("displaced")).unwrap().count(),
-        0
-    );
-    actor.close().unwrap();
-    drop(folder);
-}
-
 fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()

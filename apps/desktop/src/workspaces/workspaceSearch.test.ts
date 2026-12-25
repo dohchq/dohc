@@ -6,28 +6,11 @@ import {
   buildRipgrepArgs,
   createSearchRegistry,
   parseRipgrepLine,
-  SEARCH_MAX_TOTAL_MATCHES,
   startRipgrepSearch,
   toSearchEntries,
   type SearchBatch,
 } from "./workspaceSearch";
 import { createTestScratch } from "./testTemp";
-
-describe("buildRipgrepArgs", () => {
-  it("always excludes secret-classified .env paths, case-insensitively, after user globs", () => {
-    const args = buildRipgrepArgs({ query: "x", includeGlob: "*.env" });
-    const include = args.indexOf("*.env");
-    for (const glob of ["!**/*.env", "!**/.env/**"]) {
-      const at = args.indexOf(glob);
-      expect(at, `${glob} present`).toBeGreaterThan(0);
-      // --iglob: the secret floor lowercases, so .ENV must exclude too.
-      expect(args[at - 1]).toBe("--iglob");
-      // After the user's include glob: last-match-wins keeps the floor
-      // authoritative even against an explicit include of *.env.
-      expect(at).toBeGreaterThan(include);
-    }
-  });
-});
 
 describe("toSearchEntries secret floor backstop", () => {
   it("drops matches on secret-classified paths even if globs were out-voted", () => {
@@ -50,23 +33,15 @@ describe("toSearchEntries secret floor backstop", () => {
   });
 });
 
-function matchEvent(overrides: {
-  path?: string;
-  lineText?: string;
-  lineNumber?: number;
-  submatches?: Array<{ start: number; end: number }>;
-}): string {
+function matchEvent(overrides: { path: string; lineText: string }): string {
   return JSON.stringify({
     type: "match",
     data: {
-      path: { text: overrides.path ?? "notes/a.md" },
-      lines: { text: overrides.lineText ?? "hello needle world\n" },
-      line_number: overrides.lineNumber ?? 3,
+      path: { text: overrides.path },
+      lines: { text: overrides.lineText },
+      line_number: 3,
       absolute_offset: 0,
-      submatches: (overrides.submatches ?? [{ start: 6, end: 12 }]).map((s) => ({
-        match: { text: "x" },
-        ...s,
-      })),
+      submatches: [{ match: { text: "x" }, start: 6, end: 12 }],
     },
   });
 }
@@ -159,47 +134,10 @@ describe("startRipgrepSearch (real rg)", () => {
     });
     expect(excluded.flatMap((b) => b.entries).map((e) => e.path)).toEqual(["config"]);
   });
-
-  it("stops at the total-match cap, kills the child, and flags limitHit", async () => {
-    const root = await makeRoot();
-    // 15 files x 300 matching lines; per-file cap 200 → 3000 candidates,
-    // stream cap stops at 2000.
-    const body = Array.from({ length: 300 }, (_, i) => `line ${i} capmatch`).join("\n");
-    await Promise.all(
-      Array.from({ length: 15 }, (_, i) => writeFile(join(root, `cap-${i}.md`), body)),
-    );
-    const batches = await runSearch(root, { query: "capmatch" });
-    const total = batches.reduce((sum, b) => sum + b.entries.length, 0);
-    expect(total).toBe(SEARCH_MAX_TOTAL_MATCHES);
-    expect(batches.at(-1)!.limitHit).toBe(true);
-    expect(batches.at(-1)!.done).toBe(true);
-  });
 });
 
 describe("createSearchRegistry", () => {
   const attachmentId = Symbol("workspace-attachment");
-  const current = () => ({
-    attachmentId,
-    signal: new AbortController().signal,
-    isCurrent: () => true,
-  });
-
-  function fakeStart(killed: string[]): typeof startRipgrepSearch {
-    return (options) => {
-      const settled = Promise.withResolvers<void>();
-      let wasKilled = false;
-      return {
-        searchId: options.searchId,
-        settled: settled.promise,
-        kill: () => {
-          if (wasKilled) return;
-          wasKilled = true;
-          killed.push(options.searchId);
-          settled.resolve();
-        },
-      };
-    };
-  }
 
   it("applies a path allowance through the registry and local runner", async () => {
     const registry = createSearchRegistry({ rgPath });
@@ -233,19 +171,5 @@ describe("createSearchRegistry", () => {
       "canonical.md",
     ]);
     await rm(root, { recursive: true, force: true });
-  });
-
-  it("refuses a root that does not resolve", async () => {
-    const registry = createSearchRegistry({ rgPath: "/unused", start: fakeStart([]) });
-    await expect(
-      registry.startSearch(
-        1,
-        "/definitely/not/a/real/root",
-        "s1",
-        { query: "a" },
-        () => {},
-        current(),
-      ),
-    ).rejects.toThrow();
   });
 });

@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use dohc_engine_domain::{DeleteTextFile, DomainError, VersionedTextStore, WriteBinary, WriteText};
 use dohc_engine_storage::text;
 use dohc_engine_storage::{
-    EngineStore, FaultInjector, FaultPoint, StorageError, TxnOutcome, hex_sha256,
+    EngineStore, FILE_PART_BYTES, FaultInjector, FaultPoint, StorageError, TxnOutcome, hex_sha256,
 };
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
@@ -17,7 +17,10 @@ use crate::cursor::{
 };
 use crate::error::GENERIC_REPLAY_REFUSAL_CODE;
 use crate::hydration::VerifiedBlob;
-use crate::journal::{crashes, list_replication_ops, read_sync_identity};
+use crate::journal::{
+    crashes, list_replication_ops, list_replication_ops_within, read_sync_identity,
+};
+use crate::model::{MAX_PUSH_BATCH_BYTES, push_op_bytes};
 use crate::references::{MomentRefs, VersionCreateRefs, YdocRefs, conflict_open_sides};
 pub use dohc_engine_domain::work_references::WorkReferenceMapping;
 use dohc_engine_domain::work_references::{
@@ -278,6 +281,8 @@ pub const MAX_SHARE_BLOB_BATCH: usize = MAX_BLOB_DOWNLOAD_BATCH;
 pub struct BlobDownloadSpec {
     pub sha256: String,
     pub limit_bytes: usize,
+    /// The position of one part, of a file the relay stores in parts.
+    pub part: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -293,6 +298,16 @@ pub struct BlobDownloadBatchRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlobDownloadResponse {
     pub bytes: Vec<u8>,
+    /// Set instead of `bytes` for a file the relay stores in parts.
+    pub parts: Option<FileParts>,
+}
+
+/// How a file over the ordinary limit is made of parts. Untrusted until
+/// `put_file_from_parts` has read every one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileParts {
+    pub byte_length: u64,
+    pub part_sha256s: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -834,6 +849,9 @@ pub trait RelayTransport {
             .into_iter()
             .try_for_each(|request| self.upload_blob(request))
     }
+    /// Answers every blob, in order. Files take their time, so for a batch that
+    /// is not `likely_small` this may answer only the first ones, at least one:
+    /// never of a hosted pull, or of a file's parts.
     fn download_blobs(
         &self,
         req: BlobDownloadBatchRequest,
@@ -946,15 +964,81 @@ pub struct RelaySyncClient<T> {
 ///
 /// It also keeps a received canvas's Comments that the request's last run
 /// recorded and sent, while their answer waits for the next run.
+///
+/// The [`WholeFiles`] last longer than the request.
 #[derive(Clone, Default)]
 pub struct PullContinuation(
     std::sync::Arc<std::sync::Mutex<Option<SuspendedPull>>>,
     std::sync::Arc<std::sync::Mutex<Option<FetchPullToken>>>,
-    std::sync::Arc<std::sync::Mutex<SharePageBlobRefusals>>,
+    ShareRefusals,
     std::sync::Arc<std::sync::Mutex<Option<ShareLogReads>>>,
     std::sync::Arc<std::sync::Mutex<Option<AwaitedSharePush>>>,
     std::sync::Arc<std::sync::Mutex<Option<PreparedPullHydration>>>,
+    WholeFiles,
 );
+
+/// The files of a received share's page that were refused for good. Several
+/// pulls may be needed to bring the page, and each must go on to the files
+/// behind those, not ask for them again.
+#[derive(Clone, Default)]
+pub struct ShareRefusals(std::sync::Arc<std::sync::Mutex<SharePageBlobRefusals>>);
+
+impl ShareRefusals {
+    /// Forgets them, unless another pull is reading its page.
+    pub fn clear(&self) {
+        if let Ok(mut refusals) = self.0.try_lock() {
+            *refusals = SharePageBlobRefusals::default();
+        }
+    }
+}
+
+/// What the fetches that bring one page know about its large files. Several
+/// may be needed, as a fetch stops after a while. The last one clears it.
+#[derive(Clone, Default)]
+pub struct WholeFiles(std::sync::Arc<std::sync::Mutex<PageFiles>>);
+
+#[derive(Default)]
+struct PageFiles {
+    /// Files kept here in parts that were read and found whole.
+    whole: BTreeSet<String>,
+    /// Files that are still arriving.
+    arriving: BTreeMap<String, PartsLeft>,
+}
+
+struct PartsLeft {
+    /// How many the last batch left to download.
+    count: usize,
+    /// How often more than that were missing afterwards.
+    losses: usize,
+}
+
+impl PageFiles {
+    /// Notes how many parts a read of the stored ones found missing. Whether
+    /// the file can still arrive: a disk that loses what it stores would
+    /// otherwise have it downloaded forever.
+    fn found_missing(&mut self, sha256: &str, count: usize) -> bool {
+        let left = self
+            .arriving
+            .entry(sha256.to_owned())
+            .or_insert(PartsLeft { count, losses: 0 });
+        left.losses += usize::from(count > left.count);
+        left.count = count;
+        if left.losses < MAX_FILE_PART_LOSSES {
+            return true;
+        }
+        // The next pull tries again from the start.
+        self.arriving.remove(sha256);
+        false
+    }
+}
+
+impl WholeFiles {
+    fn lock(&self) -> std::sync::MutexGuard<'_, PageFiles> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct StoreMutationStamp {
@@ -983,8 +1067,58 @@ fn store_mutation_stamp(store: &EngineStore) -> Result<StoreMutationStamp, Relay
 struct MissingBlob {
     sha256: String,
     kinds: Vec<BlobKind>,
+    /// Whether it is only a file's own content.
+    file: bool,
     constraint: &'static str,
     limit_bytes: usize,
+}
+
+/// A file over the ordinary limit that this pull is downloading in parts.
+struct ArrivingFile {
+    sha256: String,
+    parts: FileParts,
+    /// Positions still to download. When none are, the stored parts are read
+    /// again, and any that turn out damaged come back here.
+    left: Vec<usize>,
+}
+
+impl ArrivingFile {
+    fn new(sha256: &str, parts: FileParts) -> Result<Self, RelayError> {
+        let length = usize::try_from(parts.byte_length).map_err(|_| RelayError::InvalidResponse)?;
+        if length <= blob_ceiling(BlobKind::Binary).1
+            || length > dohc_engine_storage::MAX_BLOB_BYTES
+            || parts.part_sha256s.len() != length.div_ceil(FILE_PART_BYTES)
+            || !parts.part_sha256s.iter().all(|part| valid_sha256(part))
+        {
+            return Err(RelayError::InvalidResponse);
+        }
+        Ok(Self {
+            sha256: sha256.to_owned(),
+            parts,
+            left: Vec::new(),
+        })
+    }
+}
+
+impl PullContinuation {
+    /// An empty one for a request that goes by what earlier ones read.
+    pub fn after(whole_files: &WholeFiles, share_refusals: &ShareRefusals) -> Self {
+        Self {
+            2: share_refusals.clone(),
+            6: whole_files.clone(),
+            ..Self::default()
+        }
+    }
+
+    /// Whether a suspended fetch has stored part of a large file. Another
+    /// fetch goes on from there, so stopping this one loses nothing.
+    pub fn stored_file_parts(&self) -> bool {
+        self.5
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|fetch| fetch.stored_parts)
+    }
 }
 
 /// Prepared ordinary pull page and its missing-blob download progress retained
@@ -1005,7 +1139,7 @@ struct PreparedPullHydration {
     reference_page: (Vec<WorkReferenceMapping>, Option<String>, bool),
     repairs: BaseRepairAnswers,
     blob_refs: BTreeMap<String, BTreeSet<BlobKind>>,
-    typed_updates: BTreeSet<String>,
+    uses: BlobUses,
     /// The batch before held no blob over `SMALL_BLOB_BYTES`. Until one has, a
     /// batch downloads as files do: large updates that wait for each other can
     /// miss the deadline, and a retry must then get them as it always did.
@@ -1013,6 +1147,31 @@ struct PreparedPullHydration {
     pending: Vec<MissingBlob>,
     next_blob_index: usize,
     stamp: StoreMutationStamp,
+    arriving: Vec<ArrivingFile>,
+    /// How many parts to ask for at once, and when the last were asked for.
+    part_batch: usize,
+    parts_asked_at: Option<std::time::Instant>,
+    stored_parts: bool,
+    stored_file: bool,
+}
+
+impl PreparedPullHydration {
+    /// Looks again for what this page still needs, except the files that are
+    /// already arriving.
+    fn look_again(
+        &mut self,
+        store: &EngineStore,
+        whole_files: &WholeFiles,
+    ) -> Result<(), RelayError> {
+        let (pending, stamp) =
+            build_missing_blob_inventory(store, &self.blob_refs, &self.uses.files, whole_files)?;
+        self.pending = pending;
+        self.pending
+            .retain(|blob| self.arriving.iter().all(|file| file.sha256 != blob.sha256));
+        self.next_blob_index = 0;
+        self.stamp = stamp;
+        Ok(())
+    }
 }
 
 /// A received canvas's recorded Comments that only this request has sent,
@@ -1152,10 +1311,6 @@ fn pull_objects(page: &[ReplicationEnvelope]) -> BTreeSet<String> {
     }
     objects
 }
-
-#[cfg(test)]
-#[path = "tests/prepared_base_repairs.rs"]
-mod prepared_base_repair_tests;
 
 #[cfg(test)]
 #[path = "tests/received_list_references.rs"]
@@ -1357,6 +1512,7 @@ impl PullContinuation {
     ) -> std::sync::MutexGuard<'_, SharePageBlobRefusals> {
         let mut refusals = self
             .2
+            .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let page = (share_id.to_owned(), page_cursor);
@@ -1490,12 +1646,15 @@ pub struct PushWorkspaceProgress {
     seed_claims: Option<(Vec<crate::SeedClaim>, bool)>,
     reference_probe: Option<Vec<WorkReferenceMapping>>,
     registered_references: BTreeSet<String>,
-    started: std::time::Instant,
+    /// Preparation and uploads leave the rest to the next push from then on.
+    prepare_until: std::time::Instant,
     acknowledged: usize,
     confirmed_identity: Option<crate::SyncIdentity>,
     confirmed_blobs: BTreeSet<String>,
     page: Option<PreparedPushPage>,
     batch_size: usize,
+    /// Refusals in answers already read, which no later run reads again.
+    refusals: Vec<crate::ReplicationRefusal>,
     file_versions_selected: bool,
     writer_cache_reset_required: bool,
 }
@@ -1520,6 +1679,12 @@ impl PushWorkspaceProgress {
         true
     }
 
+    /// Ends preparation now: the push appends the changes whose files are
+    /// there, if any, and asks for no more than the first missing file.
+    pub fn end_preparation(&mut self) {
+        self.prepare_until = std::time::Instant::now();
+    }
+
     /// Sticky across I/O continuations, including failed enrollment work.
     pub fn writer_cache_reset_required(&self) -> bool {
         self.writer_cache_reset_required
@@ -1533,12 +1698,13 @@ impl Default for PushWorkspaceProgress {
             seed_claims: None,
             reference_probe: None,
             registered_references: BTreeSet::new(),
-            started: std::time::Instant::now(),
+            prepare_until: std::time::Instant::now() + PUSH_PRE_APPEND_BUDGET,
             acknowledged: 0,
             confirmed_identity: None,
             confirmed_blobs: BTreeSet::new(),
             page: None,
             batch_size: crate::MAX_PUSH_OPS_PER_BATCH,
+            refusals: Vec::new(),
             file_versions_selected: false,
             writer_cache_reset_required: false,
         }
@@ -1572,6 +1738,7 @@ fn select_file_versions(
     }
 }
 
+/// The ops of one append, so its answer finds the request that asked for it.
 struct PreparedPushPage {
     identity: crate::SyncIdentity,
     origin_id: String,
@@ -1583,7 +1750,10 @@ struct PreparedPushPage {
     missing: BTreeSet<String>,
     inventory: VecDeque<Vec<String>>,
     uploaded_ops: usize,
+    /// How many of the ops go, once their blobs are there.
     sending: Option<usize>,
+    /// The append itself went, not only what it needs first.
+    appending: bool,
 }
 
 fn base_repair_collab_error(error: dohc_engine_collab::CollabError) -> SyncError {
@@ -2455,8 +2625,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         }
         let mut origins = list_workspace_origins(store, workspace_id).map_err(local)?;
         let mut pushed = 0_usize;
-        let mut owner_admission_pending = Vec::new();
-        let mut publication_refusals = Vec::new();
+        let mut owner_admission_pending: Vec<crate::OwnerAdmissionPending> = Vec::new();
         let mut resume_needed = false;
         if progress.work_references.is_none() {
             progress.work_references = Some(if hosted {
@@ -2537,9 +2706,17 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             let mut attempt = 0_u8;
 
             loop {
+                // An append already sent is worth its answer, however late.
+                let appending = progress.page.as_ref().is_some_and(|page| {
+                    page.identity == identity
+                        && page.origin_id == origin_id
+                        && page.cursor == cursor
+                        && page.appending
+                });
                 if progress.acknowledged >= MAX_PUSH_OPS_PER_PASS
                     || (progress.acknowledged > 0
-                        && progress.started.elapsed() >= PUSH_PRE_APPEND_BUDGET)
+                        && !appending
+                        && std::time::Instant::now() >= progress.prepare_until)
                 {
                     resume_needed |= cursor < local_max || !origins.is_empty();
                     break 'origins;
@@ -2559,13 +2736,19 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 if !cached {
                     // Reprove the original bounded page after every write. New
                     // appends enter the next page, after this one is acknowledged.
-                    let limit = previous
-                        .map_or(MAX_PUSH_OPS_PER_PASS - progress.acknowledged, |page| {
-                            page.ops.len()
-                        });
-                    let mut ops =
-                        list_replication_ops(store, workspace_id, &origin_id, cursor, limit)
-                            .map_err(local)?;
+                    let limit = previous.map_or(
+                        (MAX_PUSH_OPS_PER_PASS - progress.acknowledged).min(progress.batch_size),
+                        |page| page.ops.len(),
+                    );
+                    let mut ops = list_replication_ops_within(
+                        store,
+                        workspace_id,
+                        &origin_id,
+                        cursor,
+                        limit,
+                        MAX_PUSH_BATCH_BYTES,
+                    )
+                    .map_err(local)?;
                     if ops.is_empty() {
                         break;
                     }
@@ -2601,6 +2784,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                         missing: BTreeSet::new(),
                         uploaded_ops: 0,
                         sending: None,
+                        appending: false,
                     };
                     if retained && let Some(previous) = progress.page.take() {
                         page.missing = previous.missing;
@@ -2622,138 +2806,174 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 let page = progress.page.as_mut().ok_or(RelayError::InvalidResponse)?;
                 let count = match page.sending {
                     Some(count) => count,
-                    None => self.upload_push_prefix(
-                        store,
-                        workspace_id,
-                        &identity,
-                        page,
-                        progress.started,
-                        &mut progress.confirmed_blobs,
-                    )?,
+                    None => self
+                        .upload_push_prefix(
+                            store,
+                            workspace_id,
+                            &identity,
+                            page,
+                            progress.prepare_until,
+                            &mut progress.confirmed_blobs,
+                        )?
+                        .min(progress.batch_size),
                 };
                 page.sending = Some(count);
-                let prefix = &page.prefix;
-                let blocked = prefix.pending.is_some() || prefix.budget_exhausted;
-                let ops = &page.ops[..count];
-                if let Some(pending) = &prefix.pending {
-                    resume_needed |= pending.history_held.is_some() && !hosted;
-                    owner_admission_pending.push(pending.clone());
-                }
-                if ops.is_empty() {
+                // Ops left out of this append are listed and proven again after
+                // its answer, so what ends the prefix counts only once every
+                // op before it goes.
+                let ends_prefix = count == page.prefix.allowed_ops;
+                let budget_exhausted = ends_prefix && page.prefix.budget_exhausted;
+                let pending = page.prefix.pending.clone().filter(|_| ends_prefix);
+                if count == 0 {
+                    owner_admission_pending.extend(pending);
                     break;
                 }
-                let mut conflict = false;
-                let mut batch_start = 0;
-                while batch_start < ops.len() {
-                    let batch =
-                        &ops[batch_start..(batch_start + progress.batch_size).min(ops.len())];
-                    if let Some(chunk) = progress.reference_probe.clone() {
+                if let Some(chunk) = progress.reference_probe.clone() {
+                    register_reference_probe(
+                        &self.transport,
+                        workspace_id,
+                        &identity,
+                        &chunk,
+                        &mut progress.registered_references,
+                    )?;
+                    progress.reference_probe = None;
+                }
+                let mut references = if hosted {
+                    Vec::new()
+                } else {
+                    references_for_batch(
+                        store,
+                        workspace_id,
+                        &page.ops[..count],
+                        progress.work_references.as_deref().unwrap_or_default(),
+                        &progress.registered_references,
+                    )?
+                };
+                if references.len() > dohc_engine_domain::work_references::WORK_REFERENCE_BATCH {
+                    if count > 1 {
+                        progress.batch_size = count / 2;
+                        page.sending = None;
+                        continue;
+                    }
+                    // A large message's targets precede it in the log. Register them in
+                    // bounded probes before admitting that one message.
+                    for chunk in
+                        references.chunks(dohc_engine_domain::work_references::WORK_REFERENCE_BATCH)
+                    {
+                        progress.reference_probe = Some(chunk.to_vec());
                         register_reference_probe(
                             &self.transport,
                             workspace_id,
                             &identity,
-                            &chunk,
+                            chunk,
                             &mut progress.registered_references,
                         )?;
                         progress.reference_probe = None;
                     }
-                    let mut references = if hosted {
-                        Vec::new()
-                    } else {
-                        references_for_batch(
-                            store,
-                            workspace_id,
-                            batch,
-                            progress.work_references.as_deref().unwrap_or_default(),
-                            &progress.registered_references,
-                        )?
-                    };
-                    if references.len() > dohc_engine_domain::work_references::WORK_REFERENCE_BATCH
-                    {
-                        if batch.len() > 1 {
-                            progress.batch_size = (batch.len() / 2).max(1);
-                            continue;
-                        }
-                        // A large message's targets precede it in the log. Register them in
-                        // bounded probes before admitting that one message.
-                        for chunk in references
-                            .chunks(dohc_engine_domain::work_references::WORK_REFERENCE_BATCH)
-                        {
-                            progress.reference_probe = Some(chunk.to_vec());
-                            register_reference_probe(
-                                &self.transport,
-                                workspace_id,
-                                &identity,
-                                chunk,
-                                &mut progress.registered_references,
-                            )?;
-                            progress.reference_probe = None;
-                        }
-                        references.clear();
-                    }
-                    let response = match self.push_log(
+                    references.clear();
+                }
+                page.appending = true;
+                let batch = &page.ops[..count];
+                let answer = self.push_log(
+                    hosted,
+                    PushRequest {
+                        work_references: references.clone(),
+                        workspace_id: workspace_id.to_owned(),
+                        replication_epoch: identity.replication_epoch.clone(),
+                        stream_identity: identity.stream_identity.clone(),
+                        origin_id: origin_id.clone(),
+                        after_seq: cursor,
+                        ops: batch.to_vec(),
+                    },
+                );
+                if answer == Err(RelayError::Conflict) && attempt == 0 {
+                    let probe = self.push_log(
                         hosted,
-                        PushRequest {
-                            work_references: references.clone(),
-                            workspace_id: workspace_id.to_owned(),
-                            replication_epoch: identity.replication_epoch.clone(),
-                            stream_identity: identity.stream_identity.clone(),
-                            origin_id: origin_id.clone(),
-                            after_seq: cursor,
-                            ops: batch.to_vec(),
-                        },
-                    ) {
-                        Ok(response) => response,
-                        Err(RelayError::SettlementProofBudget) if batch.len() > 1 => {
-                            progress.batch_size = (batch.len() / 2).max(1);
-                            continue;
-                        }
-                        Err(RelayError::Conflict) if attempt == 0 => {
-                            conflict = true;
-                            break;
-                        }
-                        Err(error) => return Err(error),
-                    };
-                    validate_push_response(&response, batch, local_max, hosted)?;
-                    confirm_reference_registration(
-                        &references,
-                        &mut progress.registered_references,
-                        &response,
+                        push_probe_request(workspace_id, &identity, &origin_id, cursor),
                     )?;
-                    if response.current_max_origin_seq > local_max {
+                    validate_probe_response(&probe)?;
+                    if probe.current_max_origin_seq > local_max
+                        || probe.current_max_origin_seq >= cursor
+                    {
                         return Err(RelayError::OriginDiverged);
                     }
-                    if crashes(faults, FaultPoint::SyncAfterPushBeforeCursorPersist) {
-                        return Ok(SyncPassOutcome::CrashedAfterRemoteCommit);
-                    }
-                    // The relay answers refusals only for the rows a push
-                    // carries. Its maximum can pass this batch after an answer
-                    // that never arrived, so resend the rows after it.
-                    let answered = batch
-                        .last()
-                        .map(|op| op.origin_seq)
-                        .ok_or(RelayError::InvalidResponse)?;
-                    match crate::cursor::write_pushed_seq_with_refusals(
+                    match rewind_pushed_seq(
                         store,
                         workspace_id,
                         &origin_id,
-                        answered,
-                        &response.settlement_refusals,
-                        &response.hosted_refusals,
-                        batch,
+                        probe.current_max_origin_seq,
                         faults,
-                        leases,
-                        now_ms,
                     )
                     .map_err(local)?
                     {
-                        TxnOutcome::Committed(declined) => sharing_declined.extend(declined),
+                        TxnOutcome::Committed(()) => {}
                         TxnOutcome::Crashed { .. } => {
                             return Ok(SyncPassOutcome::CrashedAfterRemoteCommit);
                         }
                     }
-                    publication_refusals.extend(response.settlement_refusals.iter().map(
-                        |refusal| crate::ReplicationRefusal {
+                    cursor = probe.current_max_origin_seq;
+                    progress.page = None;
+                    attempt = attempt.saturating_add(1);
+                    continue;
+                }
+                let response = match answer {
+                    Ok(response) => response,
+                    // A server or proxy may take less at once than dohc's
+                    // relay. The smaller append is a new one, so past the time
+                    // to start one it waits for the next push, unless this
+                    // push has got nothing through yet.
+                    Err(RelayError::SettlementProofBudget | RelayError::PayloadTooLarge)
+                        if count > 1 =>
+                    {
+                        progress.batch_size = count / 2;
+                        page.sending = None;
+                        page.appending = false;
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
+                validate_push_response(&response, batch, local_max, hosted)?;
+                confirm_reference_registration(
+                    &references,
+                    &mut progress.registered_references,
+                    &response,
+                )?;
+                if response.current_max_origin_seq > local_max {
+                    return Err(RelayError::OriginDiverged);
+                }
+                if crashes(faults, FaultPoint::SyncAfterPushBeforeCursorPersist) {
+                    return Ok(SyncPassOutcome::CrashedAfterRemoteCommit);
+                }
+                // The relay answers refusals only for the rows a push
+                // carries. Its maximum can pass this batch after an answer
+                // that never arrived, so resend the rows after it.
+                let answered = batch
+                    .last()
+                    .map(|op| op.origin_seq)
+                    .ok_or(RelayError::InvalidResponse)?;
+                match crate::cursor::write_pushed_seq_with_refusals(
+                    store,
+                    workspace_id,
+                    &origin_id,
+                    answered,
+                    &response.settlement_refusals,
+                    &response.hosted_refusals,
+                    batch,
+                    faults,
+                    leases,
+                    now_ms,
+                )
+                .map_err(local)?
+                {
+                    TxnOutcome::Committed(declined) => sharing_declined.extend(declined),
+                    TxnOutcome::Crashed { .. } => {
+                        return Ok(SyncPassOutcome::CrashedAfterRemoteCommit);
+                    }
+                }
+                progress
+                    .refusals
+                    .extend(response.settlement_refusals.iter().map(|refusal| {
+                        crate::ReplicationRefusal {
                             workspace_id: workspace_id.to_owned(),
                             origin_id: refusal.origin_id.clone(),
                             origin_seq: refusal.origin_seq,
@@ -2761,86 +2981,57 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                             reason: crate::RefusalReason::InvalidInput {
                                 reason: crate::settlement_publication::REFUSAL_MESSAGE.to_owned(),
                             },
-                        },
-                    ));
-                    publication_refusals.extend(
-                        response
-                            .hosted_refusals
-                            .iter()
-                            .map(|refusal| crate::hosted::push_refusal(workspace_id, refusal)),
-                    );
-                    if !enrollment_prepared {
-                        sharing_declined.extend(
-                            crate::live_audit::enrollment::prepare_exports(
-                                store,
-                                workspace_id,
-                                faults,
-                                leases,
-                                now_ms,
-                                &mut progress.writer_cache_reset_required,
-                            )
-                            .map_err(local)?,
-                        );
-                        enrollment_prepared = true;
-                        select_file_versions(
-                            &mut progress.file_versions_selected,
+                        }
+                    }));
+                progress.refusals.extend(
+                    response
+                        .hosted_refusals
+                        .iter()
+                        .map(|refusal| crate::hosted::push_refusal(workspace_id, refusal)),
+                );
+                if !enrollment_prepared {
+                    sharing_declined.extend(
+                        crate::live_audit::enrollment::prepare_exports(
                             store,
                             workspace_id,
                             faults,
-                        )?;
-                        for added in list_workspace_origins(store, workspace_id).map_err(local)? {
-                            if seen_origins.insert(added.clone()) {
-                                origins.push_back(added);
-                            }
+                            leases,
+                            now_ms,
+                            &mut progress.writer_cache_reset_required,
+                        )
+                        .map_err(local)?,
+                    );
+                    enrollment_prepared = true;
+                    select_file_versions(
+                        &mut progress.file_versions_selected,
+                        store,
+                        workspace_id,
+                        faults,
+                    )?;
+                    for added in list_workspace_origins(store, workspace_id).map_err(local)? {
+                        if seen_origins.insert(added.clone()) {
+                            origins.push_back(added);
                         }
                     }
-                    local_max =
-                        local_max_origin_seq(store, workspace_id, &origin_id).map_err(local)?;
-                    pushed = pushed
-                        .checked_add(response.inserted)
-                        .ok_or(RelayError::InvalidResponse)?;
-                    cursor = answered;
-                    progress.acknowledged += batch.len();
-                    batch_start += batch.len();
                 }
-                if !conflict {
-                    resume_needed |= count < prefix.allowed_ops || prefix.budget_exhausted;
-                    progress.page = None;
-                    if blocked {
-                        break;
-                    }
-                    continue;
-                }
-
-                let probe = self.push_log(
-                    hosted,
-                    push_probe_request(workspace_id, &identity, &origin_id, cursor),
-                )?;
-                validate_probe_response(&probe)?;
-                if probe.current_max_origin_seq > local_max
-                    || probe.current_max_origin_seq >= cursor
-                {
-                    return Err(RelayError::OriginDiverged);
-                }
-                match rewind_pushed_seq(
-                    store,
-                    workspace_id,
-                    &origin_id,
-                    probe.current_max_origin_seq,
-                    faults,
-                )
-                .map_err(local)?
-                {
-                    TxnOutcome::Committed(()) => {}
-                    TxnOutcome::Crashed { .. } => {
-                        return Ok(SyncPassOutcome::CrashedAfterRemoteCommit);
-                    }
-                }
-                cursor = probe.current_max_origin_seq;
+                local_max = local_max_origin_seq(store, workspace_id, &origin_id).map_err(local)?;
+                pushed = pushed
+                    .checked_add(response.inserted)
+                    .ok_or(RelayError::InvalidResponse)?;
+                cursor = answered;
+                progress.acknowledged += count;
                 progress.page = None;
-                attempt = attempt.saturating_add(1);
+                resume_needed |= budget_exhausted;
+                if budget_exhausted || pending.is_some() {
+                    owner_admission_pending.extend(pending);
+                    break;
+                }
             }
         }
+        resume_needed |= !hosted
+            && owner_admission_pending
+                .iter()
+                .any(|pending| pending.history_held.is_some());
 
         if let Some(references) = &progress.work_references
             && !references.is_empty()
@@ -2906,12 +3097,12 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     .map_err(local)?,
             holds_work: false,
             applied: 0,
-            refused: publication_refusals.len(),
+            refused: progress.refusals.len(),
             skipped: 0,
             conflicts_opened: 0,
             pending_cursor: None,
             changed_paths: Vec::new(),
-            refusals: publication_refusals,
+            refusals: std::mem::take(&mut progress.refusals),
             record_facts: Vec::new(),
             sharing_declined,
         })
@@ -2931,7 +3122,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         loop {
             let (claims, full) = match &progress.seed_claims {
                 Some(page) => page.clone(),
-                None if progress.started.elapsed() >= PUSH_PRE_APPEND_BUDGET => return Ok(()),
+                None if std::time::Instant::now() >= progress.prepare_until => return Ok(()),
                 None => {
                     let TxnOutcome::Committed(page) = store
                         .write_with(&dohc_engine_storage::NoFaults, |tx| {
@@ -3119,6 +3310,9 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             }
         }
 
+        if applied > 0 || !changed_paths.is_empty() {
+            make_pull_durable(store, workspace_id, faults)?;
+        }
         let holds_work = crate::deferred::has_unapplied(store, workspace_id)?;
         let pending_cursor = RelayCursor {
             cursor,
@@ -3388,10 +3582,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 // network I/O released the writer could delete or insert a blob;
                 // re-probe the page's refs before continuing downloads.
                 if store_mutation_stamp(store)? != state.stamp {
-                    let (pending, stamp) = build_missing_blob_inventory(store, &state.blob_refs)?;
-                    state.pending = pending;
-                    state.next_blob_index = 0;
-                    state.stamp = stamp;
+                    state.look_again(store, &self.continuation.6)?;
                 }
                 state
             }
@@ -3464,8 +3655,13 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     BaseRepairPhase::Fetch(&mut repairs),
                 )?;
                 let blob_refs = blob_refs_to_apply(store, &ops)?;
-                let typed_updates = typed_update_blobs(&ops)?;
-                let (pending, stamp) = build_missing_blob_inventory(store, &blob_refs)?;
+                let uses = BlobUses::of(&ops)?;
+                let (pending, stamp) = build_missing_blob_inventory(
+                    store,
+                    &blob_refs,
+                    &uses.files,
+                    &self.continuation.6,
+                )?;
                 PreparedPullHydration {
                     workspace_id: workspace_id.to_owned(),
                     identity: identity.clone(),
@@ -3480,11 +3676,16 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     reference_page,
                     repairs,
                     blob_refs,
-                    typed_updates,
+                    uses,
                     last_batch_small: false,
                     pending,
                     next_blob_index: 0,
                     stamp,
+                    arriving: Vec::new(),
+                    part_batch: 1,
+                    parts_asked_at: None,
+                    stored_parts: false,
+                    stored_file: false,
                 }
             }
         };
@@ -3504,6 +3705,10 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             }
             return Err(error);
         }
+        if hydration.stored_file {
+            stored(store.write_with(faults, dohc_engine_storage::drop_unused_file_parts))?;
+        }
+        *self.continuation.6.lock() = PageFiles::default();
         hydration.ops.truncate(hydration.fetched_op_count);
         Ok(PreparedOrdinaryPull {
             identity,
@@ -3571,9 +3776,12 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 .map_err(local)?;
             let local_head =
                 local_max_origin_seq(store, workspace_id, &identity.origin_id).map_err(local)?;
-            Ok::<_, RelayError>((unadmitted, complete, local_head))
+            let page_reads =
+                crate::page_reads::of(store, workspace_id, &identity.origin_id, &held_ops)
+                    .map_err(local)?;
+            Ok::<_, RelayError>((unadmitted, complete, local_head, page_reads))
         })();
-        let (unadmitted, bootstrap_complete, local_head) = match prepared_state {
+        let (unadmitted, bootstrap_complete, local_head, page_reads) = match prepared_state {
             Ok(state) => state,
             Err(error) => {
                 held_ops.truncate(fetched);
@@ -3585,12 +3793,13 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         drop(held_ops);
         let pull_token = prepared.pull_token().to_owned();
         let ordered = merge_by_origin(ops);
-        let progress = Self::begin_apply(
+        let mut progress = Self::begin_apply(
             ordered.len(),
             durable_origins,
             Holding::ByOrigin,
             unadmitted,
         );
+        progress.page_reads = page_reads;
         Ok((
             Box::new(OrdinaryFetch {
                 local_head,
@@ -3764,17 +3973,29 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             Some(relay_namespace),
             faults,
             leases,
-        )? {
-            Applying::Done(pass) => *pass,
-            Applying::Suspended(pending) => {
+        ) {
+            Ok(Applying::Done(pass)) => *pass,
+            Ok(Applying::Suspended(pending)) => {
                 self.continuation
                     .keep(workspace_id, Fetched::Hosted(fetch), progress);
                 return Err(RelayError::ValidationPending(pending));
             }
-            Applying::Checking(check) => {
+            Ok(Applying::Checking(check)) => {
                 self.continuation
                     .keep(workspace_id, Fetched::Hosted(fetch), progress);
                 return Err(self.local(check));
+            }
+            Err(error) => {
+                if self
+                    .pending_preparation
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .is_some()
+                {
+                    self.continuation
+                        .keep(workspace_id, Fetched::Hosted(fetch), progress);
+                }
+                return Err(error);
             }
         };
         let HostedFetch {
@@ -4315,7 +4536,9 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             settlements: Default::default(),
             archived_protected: Vec::new(),
             unadmitted_bases,
+            page_reads: Default::default(),
             reader: Default::default(),
+            check_failed: false,
         }
     }
 
@@ -4330,6 +4553,40 @@ impl<T: RelayTransport> RelaySyncClient<T> {
     /// configuration names one.
     #[allow(clippy::too_many_arguments)]
     fn apply_pulled(
+        &self,
+        store: &mut EngineStore,
+        cache: &mut dohc_engine_collab::WriterDocCache,
+        workspace_id: &str,
+        identity: &crate::SyncIdentity,
+        queued: &[ReplicationEnvelope],
+        ordered: &[ReplicationEnvelope],
+        progress: &mut ApplyProgress,
+        relay_namespace: Option<&str>,
+        faults: &dyn FaultInjector,
+        leases: &dyn crate::LeaseProbe,
+    ) -> Result<Applying, RelayError> {
+        cache.pass_check_failed = Some(progress.check_failed.into());
+        let applying = self.apply_pulled_ops(
+            store,
+            cache,
+            workspace_id,
+            identity,
+            queued,
+            ordered,
+            progress,
+            relay_namespace,
+            faults,
+            leases,
+        );
+        progress.check_failed = cache
+            .pass_check_failed
+            .take()
+            .is_some_and(|failed| failed.get());
+        applying
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_pulled_ops(
         &self,
         store: &mut EngineStore,
         cache: &mut dohc_engine_collab::WriterDocCache,
@@ -4377,6 +4634,11 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 return Ok(Applying::Checking(check));
             }
             p.recovering = false;
+            if p.reader.failed()
+                && let Some(failed) = &cache.pass_check_failed
+            {
+                failed.set(true);
+            }
         }
         while !p.rounds_done {
             while let Some(&index) = p.round.get(p.next) {
@@ -4757,6 +5019,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     true,
                     relay_namespace,
                     &p.unadmitted_bases,
+                    &p.page_reads,
                 ),
             }
         };
@@ -5600,6 +5863,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             }
         };
         let mut pending = Vec::with_capacity(crate::MAX_PUSH_OPS_PER_BATCH);
+        let mut pending_bytes = 0_usize;
         let mut last_scanned = scanned;
         let mut batch_after = scanned;
         let mut after = scanned;
@@ -5634,18 +5898,21 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                         &op.op_kind,
                         op.payload,
                     )?;
-                    pending.push((
-                        op.origin_seq,
-                        ShareReplicationEnvelope {
-                            origin_id: identity.origin_id.clone(),
-                            origin_seq: dense_seq,
-                            op_kind: op.op_kind,
-                            payload,
-                            recorded_at_ms: op.recorded_at_ms,
-                        },
-                    ));
+                    let envelope = ShareReplicationEnvelope {
+                        origin_id: identity.origin_id.clone(),
+                        origin_seq: dense_seq,
+                        op_kind: op.op_kind,
+                        payload,
+                        recorded_at_ms: op.recorded_at_ms,
+                    };
+                    pending_bytes = pending_bytes.saturating_add(share_op_bytes(&envelope));
+                    pending.push((op.origin_seq, envelope));
                 }
-                if pending.len() == crate::MAX_PUSH_OPS_PER_BATCH {
+                // Sent once it reaches the size, so it can pass it by one op:
+                // the next op's number depends on this batch's answer.
+                if pending.len() == crate::MAX_PUSH_OPS_PER_BATCH
+                    || pending_bytes >= MAX_PUSH_BATCH_BYTES
+                {
                     let sent = self.send_shared_batch(
                         store,
                         workspace_id,
@@ -5661,6 +5928,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     dense_seq = sent.dense_seq;
                     batch_after = pending.last().map_or(batch_after, |(local, _)| *local);
                     pending.clear();
+                    pending_bytes = 0;
                 }
             }
             after = page_last;
@@ -5700,7 +5968,8 @@ impl<T: RelayTransport> RelaySyncClient<T> {
     /// op it won't take, such as a comment on a file the owner deleted. Then
     /// the ops go one at a time, and each one the relay refuses is set aside
     /// as a refusal, so it holds back no later op. A refused op takes no
-    /// relay sequence, so the ops after it stay dense.
+    /// relay sequence, so the ops after it stay dense. A batch too large for
+    /// the server or a proxy goes one op at a time too.
     ///
     /// With `record`, for any push but a membership's, the push moves past
     /// the batch and records it as unanswered in one write before it goes,
@@ -5756,6 +6025,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 });
             }
             Err(RelayError::ShareOperationRejected) => {}
+            Err(RelayError::PayloadTooLarge) if batch.len() > 1 => {}
             Err(error) => {
                 if record {
                     if self.transport.request_pending() {
@@ -5876,7 +6146,19 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             Some(_) => RecordedSend::Own { awaited: true },
             None => RecordedSend::Unanswered,
         };
-        if own != Some(true) && batch.len() <= crate::MAX_PUSH_OPS_PER_BATCH {
+        // Its own go as they went, to meet their answer. An earlier version
+        // recorded batches of any size, and one too large for a slow link
+        // would never get through whole.
+        let whole = match own {
+            Some(singly) => !singly,
+            None => {
+                batch.len() <= crate::MAX_PUSH_OPS_PER_BATCH
+                    && batch
+                        .split_last()
+                        .is_none_or(|(_, before)| share_batch_bytes(before) < MAX_PUSH_BATCH_BYTES)
+            }
+        };
+        if whole {
             match self.send_shared_ops(share_id, batch.iter().map(|(_, op)| op.clone()).collect()) {
                 Ok(pushed) => {
                     write_shared_push_record(
@@ -5895,7 +6177,10 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                         dense_seq,
                     });
                 }
-                Err(RelayError::ShareOperationRejected) => {
+                Err(refused)
+                    if refused == RelayError::ShareOperationRejected
+                        || (refused == RelayError::PayloadTooLarge && batch.len() > 1) =>
+                {
                     if own.is_some() {
                         send = RecordedSend::Own { awaited: false };
                     }
@@ -5932,7 +6217,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         self.send_shared_ops_singly(store, workspace_id, share_id, &batch, Some(held), faults)
     }
 
-    /// Sends a batch the relay refused whole one op at a time. Each op the
+    /// Sends a batch that didn't go whole one op at a time. Each op the
     /// relay refuses is set aside and takes no relay sequence.
     ///
     /// With `held`, the batch is recorded as unanswered. Each op's outcome
@@ -6272,6 +6557,9 @@ impl<T: RelayTransport> RelaySyncClient<T> {
     /// that stored it, as when two pulls of one share overlap. It may hold
     /// History of a file whose move an applied page already marked, so it
     /// stops too.
+    ///
+    /// A pull that stops partway is not synced here. Whoever finds its
+    /// in-flight marker syncs the store before it writes files.
     pub fn pull_share_view(
         &self,
         store: &mut EngineStore,
@@ -6528,6 +6816,9 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             )
             .map_err(reference_error)?;
         }
+        if applied > 0 || !changed.is_empty() {
+            make_pull_durable(store, workspace_id, faults)?;
+        }
         Ok(ShareViewPullOutcome {
             fetched,
             has_more: page.has_more || page.reference_has_more,
@@ -6564,7 +6855,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         workspace_id: &str,
         identity: &crate::SyncIdentity,
         page: &mut PreparedPushPage,
-        started: std::time::Instant,
+        prepare_until: std::time::Instant,
         confirmed: &mut BTreeSet<String>,
     ) -> Result<usize, RelayError> {
         let ops = &page.ops[..page.prefix.allowed_ops];
@@ -6583,10 +6874,8 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         }
         missing.retain(|sha| !confirmed.contains(sha));
         while page.uploaded_ops < ops.len() {
-            if page.uploaded_ops > 0 && started.elapsed() >= PUSH_PRE_APPEND_BUDGET {
-                break;
-            }
-            let width = if started.elapsed() >= PUSH_PRE_APPEND_BUDGET {
+            let out_of_time = std::time::Instant::now() >= prepare_until;
+            let width = if out_of_time {
                 1
             } else {
                 MAX_BLOB_UPLOAD_BATCH
@@ -6594,8 +6883,21 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             let end = (page.uploaded_ops + width).min(ops.len());
             let mut uploads = Vec::new();
             let mut upload_bytes = 0;
-            'blobs: for sha256 in collect_blob_refs(&ops[page.uploaded_ops..end])?.keys() {
-                if !missing.contains(sha256) {
+            // In the order of the changes, so that a large file holds up only the
+            // changes from its own on.
+            let mut wanted: Vec<String> = Vec::new();
+            for op in &ops[page.uploaded_ops..end] {
+                let refs = collect_blob_refs(std::slice::from_ref(op))?.into_keys();
+                wanted.extend(refs.filter(|sha256| missing.contains(sha256)));
+            }
+            if out_of_time && page.uploaded_ops > 0 && !wanted.is_empty() {
+                break;
+            }
+            'blobs: for sha256 in &wanted {
+                if uploads
+                    .iter()
+                    .any(|upload: &BlobUploadRequest| upload.sha256 == *sha256)
+                {
                     continue;
                 }
                 let mut bytes = None;
@@ -6657,9 +6959,21 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         faults: &dyn FaultInjector,
     ) -> Result<(), RelayError> {
         let blob_refs = blob_refs_to_apply(store, ops)?;
-        let pending = collect_missing_blobs(store, &blob_refs)?;
+        let files = BlobUses::of(ops)?.files;
+        let pending = collect_missing_blobs(store, &blob_refs, &files, &WholeFiles::default())?;
         for chunk in pending.chunks(MAX_BLOB_DOWNLOAD_BATCH) {
-            self.hydrate_missing_blob_chunk(store, workspace_id, identity, chunk, false, faults)?;
+            let received = self.hydrate_missing_blob_chunk(
+                store,
+                workspace_id,
+                identity,
+                chunk,
+                false,
+                faults,
+            )?;
+            // The hosted feed serves no document that ever held a large file.
+            if received.blobs != chunk.len() || !received.arriving.is_empty() {
+                return Err(RelayError::InvalidResponse);
+            }
         }
         Ok(())
     }
@@ -6672,21 +6986,25 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         state: &mut PreparedPullHydration,
         faults: &dyn FaultInjector,
     ) -> Result<(), RelayError> {
-        while state.next_blob_index < state.pending.len() {
-            if store_mutation_stamp(store)? != state.stamp {
-                let (pending, stamp) = build_missing_blob_inventory(store, &state.blob_refs)?;
-                state.pending = pending;
-                state.next_blob_index = 0;
-                state.stamp = stamp;
+        loop {
+            if !state.arriving.is_empty() {
+                self.receive_file_parts(store, workspace_id, identity, state, faults)?;
                 continue;
+            }
+            if store_mutation_stamp(store)? != state.stamp {
+                state.look_again(store, &self.continuation.6)?;
+                continue;
+            }
+            if state.next_blob_index >= state.pending.len() {
+                return Ok(());
             }
             let end = (state.next_blob_index + MAX_BLOB_DOWNLOAD_BATCH).min(state.pending.len());
             let chunk = &state.pending[state.next_blob_index..end];
             let likely_small = state.last_batch_small
                 && chunk
                     .iter()
-                    .all(|blob| state.typed_updates.contains(&blob.sha256));
-            let largest = self.hydrate_missing_blob_chunk(
+                    .all(|blob| state.uses.typed_updates.contains(&blob.sha256));
+            let received = self.hydrate_missing_blob_chunk(
                 store,
                 workspace_id,
                 identity,
@@ -6694,7 +7012,17 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 likely_small,
                 faults,
             )?;
-            state.last_batch_small = largest <= SMALL_BLOB_BYTES;
+            if !received
+                .arriving
+                .iter()
+                .all(|file| state.uses.files.contains(&file.sha256))
+            {
+                return Err(RelayError::InvalidResponse);
+            }
+            state.arriving = received.arriving;
+            // Part of a batch says nothing about the rest, which may be on its way.
+            state.last_batch_small =
+                received.blobs == chunk.len() && received.largest <= SMALL_BLOB_BYTES;
             let after_chunk = store_mutation_stamp(store)?;
             // Our own chunk writes only advance `total_changes`; a changed
             // `opening` or `PRAGMA data_version` means another connection wrote
@@ -6703,19 +7031,121 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             if after_chunk.opening != state.stamp.opening
                 || after_chunk.data_version != state.stamp.data_version
             {
-                let (pending, stamp) = build_missing_blob_inventory(store, &state.blob_refs)?;
-                state.pending = pending;
-                state.next_blob_index = 0;
-                state.stamp = stamp;
+                state.look_again(store, &self.continuation.6)?;
             } else {
-                state.next_blob_index = end;
+                state.next_blob_index += received.blobs;
                 state.stamp.total_changes = after_chunk.total_changes;
             }
+        }
+    }
+
+    /// Takes the last arriving file one step on: reads the parts already here,
+    /// or downloads and commits the next batch of those still missing.
+    fn receive_file_parts(
+        &self,
+        store: &mut EngineStore,
+        workspace_id: &str,
+        identity: &crate::SyncIdentity,
+        state: &mut PreparedPullHydration,
+        faults: &dyn FaultInjector,
+    ) -> Result<(), RelayError> {
+        let Some(file) = state.arriving.last_mut() else {
+            return Ok(());
+        };
+        let before = store_mutation_stamp(store)?;
+        if file.left.is_empty() {
+            file.left = stored(store.write_with(faults, |tx| {
+                dohc_engine_storage::put_file_from_parts(
+                    tx,
+                    &file.sha256,
+                    file.parts.byte_length,
+                    &file.parts.part_sha256s,
+                )
+            }))?;
+            let mut page = self.continuation.6.lock();
+            if file.left.is_empty() {
+                page.arriving.remove(&file.sha256);
+                page.whole.insert(file.sha256.clone());
+                state.arriving.pop();
+                state.stored_file = true;
+            } else if !page.found_missing(&file.sha256, file.left.len()) {
+                return Err(RelayError::BlobInvalid);
+            }
+        } else {
+            let batch = file.left.len().min(state.part_batch);
+            let asked_at = *state
+                .parts_asked_at
+                .get_or_insert_with(std::time::Instant::now);
+            let response = self.transport.download_blobs(BlobDownloadBatchRequest {
+                workspace_id: workspace_id.to_owned(),
+                replication_epoch: identity.replication_epoch.clone(),
+                stream_identity: identity.stream_identity.clone(),
+                likely_small: false,
+                blobs: file.left[..batch]
+                    .iter()
+                    .map(|position| BlobDownloadSpec {
+                        sha256: file.sha256.clone(),
+                        limit_bytes: FILE_PART_BYTES,
+                        part: Some(*position),
+                    })
+                    .collect(),
+            })?;
+            if response.results.len() != batch {
+                return Err(RelayError::InvalidResponse);
+            }
+            // Keep the parts before a failed one, so that a retry goes on.
+            let mut failed = None;
+            let mut received = Vec::with_capacity(batch);
+            for result in response.results {
+                match result {
+                    Ok(part) => received.push(part.bytes),
+                    Err(error) => {
+                        failed = Some(error);
+                        break;
+                    }
+                }
+            }
+            if !received.is_empty() {
+                stored(store.write_with(faults, |tx| {
+                    // An older build can't open the store from here on, so not
+                    // before there is a part to keep.
+                    dohc_engine_storage::enable_large_files_in_tx(tx, now_ms())?;
+                    for (position, bytes) in file.left.iter().zip(&received) {
+                        dohc_engine_storage::put_file_part(
+                            tx,
+                            &file.parts.part_sha256s[*position],
+                            bytes,
+                        )?;
+                    }
+                    Ok(())
+                }))?;
+            }
+            if let Some(error) = failed {
+                return Err(error);
+            }
+            file.left.drain(..batch);
+            if let Some(left) = self.continuation.6.lock().arriving.get_mut(&file.sha256) {
+                left.count = file.left.len();
+            }
+            state.stored_parts = true;
+            // A batch that a request's deadline cuts off is lost whole, so
+            // a slow connection asks for fewer parts at a time.
+            state.parts_asked_at = None;
+            state.part_batch = match asked_at.elapsed().as_secs() {
+                0 => (state.part_batch * 2).min(MAX_BLOB_DOWNLOAD_BATCH),
+                1..4 => state.part_batch,
+                _ => (state.part_batch / 2).max(1),
+            };
+        }
+        // Only this pull wrote since `before`, so its inventory still holds.
+        let after = store_mutation_stamp(store)?;
+        if before == state.stamp && after.data_version == before.data_version {
+            state.stamp = after;
         }
         Ok(())
     }
 
-    /// Stores one batch and returns the length of its largest blob.
+    /// Stores what the relay answers of one batch.
     fn hydrate_missing_blob_chunk(
         &self,
         store: &mut EngineStore,
@@ -6724,7 +7154,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         chunk: &[MissingBlob],
         likely_small: bool,
         faults: &dyn FaultInjector,
-    ) -> Result<usize, RelayError> {
+    ) -> Result<ReceivedBlobs, RelayError> {
         let first = chunk.first().ok_or(RelayError::InvalidResponse)?;
         let response = self
             .transport
@@ -6738,11 +7168,13 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     .map(|blob| BlobDownloadSpec {
                         sha256: blob.sha256.clone(),
                         limit_bytes: blob.limit_bytes,
+                        part: None,
                     })
                     .collect(),
             })
             .map_err(|error| relabel_ceiling(error, first.constraint, first.limit_bytes))?;
-        if response.results.len() != chunk.len() {
+        let blobs = response.results.len();
+        if blobs == 0 || blobs > chunk.len() || likely_small && blobs != chunk.len() {
             return Err(RelayError::InvalidResponse);
         }
 
@@ -6759,9 +7191,14 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         }
 
         let mut largest = 0;
+        let mut arriving = Vec::new();
         for (blob, result) in chunk.iter().zip(response.results) {
             let response = result
                 .map_err(|error| relabel_ceiling(error, blob.constraint, blob.limit_bytes))?;
+            if let Some(parts) = response.parts {
+                arriving.push(ArrivingFile::new(&blob.sha256, parts)?);
+                continue;
+            }
             // Refuse before hashing and before copying: a transport is not
             // trusted to bound its own response, and no kind can accept this.
             if response.bytes.len() > blob.limit_bytes {
@@ -6775,9 +7212,8 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             let verified = VerifiedBlob::verify(&blob.sha256, &response.bytes)
                 .map_err(|_| RelayError::BlobInvalid)?;
             for kind in &blob.kinds {
-                match verified
-                    .hydrate(store, *kind, faults)
-                    .map_err(|error| match error {
+                match verified.hydrate(store, *kind, blob.file, faults).map_err(
+                    |error| match error {
                         SyncError::BlobInvalid => RelayError::BlobInvalid,
                         SyncError::BlobTooLarge {
                             constraint,
@@ -6789,7 +7225,8 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                             observed: ObservedBytes::Exact(observed_bytes),
                         },
                         other => local(other),
-                    })? {
+                    },
+                )? {
                     TxnOutcome::Committed(()) => {}
                     TxnOutcome::Crashed { .. } => {
                         return Err(RelayError::Local("injected-crash".to_owned()));
@@ -6797,39 +7234,94 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 }
             }
         }
-        Ok(largest)
+        Ok(ReceivedBlobs {
+            blobs,
+            largest,
+            arriving,
+        })
     }
 }
 
-/// The blobs `ops` name only as typed updates. A document's full state, and any
-/// blob another op also names, is not one.
-fn typed_update_blobs(ops: &[ReplicationEnvelope]) -> Result<BTreeSet<String>, RelayError> {
-    let mut typed = BTreeSet::new();
-    let mut others = BTreeSet::new();
-    for op in ops {
-        let refs = collect_blob_refs(std::slice::from_ref(op))?.into_keys();
-        if op.op_kind == "ydoc.update"
-            && op.payload.get("isBaseState") == Some(&serde_json::Value::Bool(false))
-        {
-            typed.extend(refs);
-        } else {
-            others.extend(refs);
-        }
+/// What the relay answered of one batch.
+struct ReceivedBlobs {
+    blobs: usize,
+    /// The length of the largest one.
+    largest: usize,
+    /// The files that the relay holds in parts, which are still to download.
+    arriving: Vec<ArrivingFile>,
+}
+
+/// How often stored parts of one file may go missing before its download
+/// fails.
+const MAX_FILE_PART_LOSSES: usize = 3;
+
+pub(crate) fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as i64)
+}
+
+fn stored<T>(outcome: Result<TxnOutcome<T>, StorageError>) -> Result<T, RelayError> {
+    match outcome {
+        Ok(TxnOutcome::Committed(value)) => Ok(value),
+        Ok(TxnOutcome::Crashed { .. }) => Err(RelayError::Local("injected-crash".to_owned())),
+        Err(StorageError::BlobIntegrity { .. }) => Err(RelayError::BlobInvalid),
+        Err(error) => Err(local(error.into())),
     }
-    typed.retain(|sha256| !others.contains(sha256));
-    Ok(typed)
+}
+
+/// The blobs that ops name for one use only.
+pub(crate) struct BlobUses {
+    /// Typed updates. A document's full state is not one.
+    typed_updates: BTreeSet<String>,
+    /// A file's own content, the only blobs a relay may hold in parts.
+    pub(crate) files: BTreeSet<String>,
+}
+
+impl BlobUses {
+    pub(crate) fn of(ops: &[ReplicationEnvelope]) -> Result<Self, RelayError> {
+        let mut typed_updates = BTreeSet::new();
+        let mut files = BTreeSet::new();
+        let mut others = BTreeSet::new();
+        for op in ops {
+            let typed = op.op_kind == "ydoc.update"
+                && op.payload.get("isBaseState") == Some(&serde_json::Value::Bool(false));
+            let has_files = matches!(
+                op.op_kind.as_str(),
+                "moment.append" | "conflict.open" | "conflict.resolve" | "version.create"
+            );
+            for (sha256, kinds) in collect_blob_refs(std::slice::from_ref(op))? {
+                if typed {
+                    typed_updates.insert(sha256);
+                } else if has_files && kinds == BTreeSet::from([BlobKind::Binary]) {
+                    files.insert(sha256);
+                } else {
+                    others.insert(sha256);
+                }
+            }
+        }
+        others.extend(typed_updates.intersection(&files).cloned());
+        typed_updates.retain(|sha256| !others.contains(sha256));
+        files.retain(|sha256| !others.contains(sha256));
+        Ok(Self {
+            typed_updates,
+            files,
+        })
+    }
 }
 
 fn build_missing_blob_inventory(
     store: &EngineStore,
     blob_refs: &BTreeMap<String, BTreeSet<BlobKind>>,
+    files: &BTreeSet<String>,
+    whole_files: &WholeFiles,
 ) -> Result<(Vec<MissingBlob>, StoreMutationStamp), RelayError> {
     // Capture the mutation stamp BEFORE scanning `binary_blobs` and confirm it
     // stayed stable across the scan so a concurrent cross-connection deletion
     // cannot be silently absorbed into the baseline.
     for _ in 0..4 {
         let before = store_mutation_stamp(store)?;
-        let pending = collect_missing_blobs(store, blob_refs)?;
+        let pending = collect_missing_blobs(store, blob_refs, files, whole_files)?;
         let after = store_mutation_stamp(store)?;
         if after == before {
             return Ok((pending, before));
@@ -6840,14 +7332,25 @@ fn build_missing_blob_inventory(
     }))
 }
 
+/// `files` names a file's own content, which may be here in parts. What reads
+/// any other content needs it in one piece.
 fn collect_missing_blobs(
     store: &EngineStore,
     blob_refs: &BTreeMap<String, BTreeSet<BlobKind>>,
+    files: &BTreeSet<String>,
+    whole_files: &WholeFiles,
 ) -> Result<Vec<MissingBlob>, RelayError> {
     let mut pending = Vec::new();
     for (sha256, kinds) in blob_refs {
+        let file = files.contains(sha256);
         let mut missing = Vec::new();
         for &kind in kinds {
+            if kind != BlobKind::Text && is_large_or_in_parts(store, sha256, file)? {
+                if !file || !large_file_is_whole(store, sha256, whole_files)? {
+                    missing.push(kind);
+                }
+                continue;
+            }
             if local_blob_length(store, sha256, kind, true)?.is_none() {
                 missing.push(kind);
             }
@@ -6865,11 +7368,50 @@ fn collect_missing_blobs(
         pending.push(MissingBlob {
             sha256: sha256.clone(),
             kinds: missing,
+            file,
             constraint,
             limit_bytes,
         });
     }
     Ok(pending)
+}
+
+/// Whether the content here is in parts. For a file's own content, also whether
+/// it is past the ordinary limit: something else can have stored the same bytes
+/// in one row before.
+fn is_large_or_in_parts(store: &EngineStore, sha256: &str, file: bool) -> Result<bool, RelayError> {
+    store
+        .read_with(|conn| {
+            if file {
+                dohc_engine_storage::is_large_content(conn, sha256)
+            } else {
+                dohc_engine_storage::is_stored_in_parts(conn, sha256)
+            }
+        })
+        .map_err(|error| local(error.into()))
+}
+
+/// Whether a large file that is stored here can be used. It is read once per
+/// pull: apply goes by its recorded length, and one that is damaged in parts is
+/// downloaded again.
+fn large_file_is_whole(
+    store: &EngineStore,
+    sha256: &str,
+    whole_files: &WholeFiles,
+) -> Result<bool, RelayError> {
+    if whole_files.lock().whole.contains(sha256) {
+        return Ok(true);
+    }
+    match store
+        .read_with(|conn| dohc_engine_storage::copy_binary_blob(conn, sha256, &mut std::io::sink()))
+    {
+        Ok(_) => {
+            whole_files.lock().whole.insert(sha256.to_owned());
+            Ok(true)
+        }
+        Err(StorageError::BlobIntegrity { .. }) => Ok(false),
+        Err(error) => Err(local(error.into())),
+    }
 }
 
 /// A transport bounds a blob body without knowing which kind was asked for, so
@@ -7096,8 +7638,6 @@ pub(crate) fn local_blob_bytes(
     sha256: &str,
     kind: BlobKind,
 ) -> Result<Option<Vec<u8>>, RelayError> {
-    #[cfg(test)]
-    LOCAL_BLOB_BYTES_CALLS.with(|calls| calls.set(calls.get() + 1));
     store
         .read_with(|conn| match kind {
             BlobKind::Text => {
@@ -7147,20 +7687,6 @@ pub(crate) fn local_blob_bytes(
                 local(error)
             }
         })
-}
-
-#[cfg(test)]
-thread_local! {
-    static LOCAL_BLOB_BYTES_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(test)]
-pub(crate) fn take_local_blob_bytes_call_count() -> usize {
-    LOCAL_BLOB_BYTES_CALLS.with(|calls| {
-        let count = calls.get();
-        calls.set(0);
-        count
-    })
 }
 
 /// Read the stored length; with `validate_ceiling`, refuse one over the kind's
@@ -7437,7 +7963,7 @@ fn recompute_chat_projection_winners(
         let mut statement = tx
             .prepare(
                 "SELECT origin_id,origin_seq,op_kind,payload_json,recorded_at_ms \
-                 FROM replication_log WHERE workspace_id=?1 \
+                 FROM replication_log WHERE workspace_id=?1 AND apply_disposition='applied' \
                    AND op_kind IN ('chat.reaction.set','chat.decision.set', \
                                    'chat.follow.set','chat.feed.read.set', \
                                    'chat.thread.read.set') \
@@ -7768,6 +8294,17 @@ impl Holding {
     }
 }
 
+/// Sync what a pull applied. Its files are written right after it returns, so
+/// a power cut that undid the pull and kept the files would make the next
+/// capture record the other device's change as this person's edit.
+fn make_pull_durable(
+    store: &mut EngineStore,
+    workspace_id: &str,
+    faults: &dyn FaultInjector,
+) -> Result<(), RelayError> {
+    dohc_engine_domain::make_writes_durable(store, workspace_id, faults).map_err(domain)
+}
+
 #[derive(Default)]
 struct AppliedPass {
     applied: usize,
@@ -7862,8 +8399,12 @@ struct ApplyProgress {
     /// The documents whose waiting local base the relay can admit only
     /// after every base this pass holds, as its empty push showed.
     unadmitted_bases: crate::ydoc_apply::UnadmittedBases,
+    /// What the page's relay order says about its read marks.
+    page_reads: dohc_engine_domain::PageReads,
     /// What the pass's recoveries learned from the reader.
     reader: crate::moment_apply::open_artifacts::ReaderWait,
+    /// Whether the reader failed a check of a note this pass applied.
+    check_failed: bool,
 }
 
 enum Applying {
@@ -8780,6 +9321,14 @@ fn relay_may_hold_push(error: &RelayError) -> bool {
         | RelayError::UnknownServerCode(_)
         | RelayError::HttpsRequired => false,
     }
+}
+
+fn share_op_bytes(op: &ShareReplicationEnvelope) -> usize {
+    push_op_bytes(&op.op_kind, op.payload.to_string().len())
+}
+
+fn share_batch_bytes(batch: &[(i64, ShareReplicationEnvelope)]) -> usize {
+    batch.iter().map(|(_, op)| share_op_bytes(op)).sum()
 }
 
 struct SharedBatchSent {
@@ -11425,6 +11974,8 @@ mod wave2_relay_tests {
         /// Large blobs asked for all at once fail, and small ones beside them
         /// arrive.
         large_at_once_fails: bool,
+        /// The most blobs that the next answer has.
+        next_answer: AtomicUsize,
         pending: AtomicBool,
         yield_once_per_download: bool,
         cross_conn_delete_during_first_chunk:
@@ -11502,6 +12053,10 @@ mod wave2_relay_tests {
             let results = req
                 .blobs
                 .into_iter()
+                .take(
+                    self.next_answer
+                        .swap(MAX_BLOB_DOWNLOAD_BATCH, Ordering::SeqCst),
+                )
                 .map(|spec| {
                     let bytes = self
                         .blobs
@@ -11514,7 +12069,7 @@ mod wave2_relay_tests {
                     {
                         return Err(RelayError::InvalidResponse);
                     }
-                    Ok(BlobDownloadResponse { bytes })
+                    Ok(BlobDownloadResponse { bytes, parts: None })
                 })
                 .collect();
             Ok(BlobDownloadBatchResponse { results })
@@ -11620,6 +12175,7 @@ mod wave2_relay_tests {
             download_calls: AtomicUsize::new(0),
             requests: std::sync::Mutex::default(),
             large_at_once_fails: false,
+            next_answer: AtomicUsize::new(MAX_BLOB_DOWNLOAD_BATCH),
             pending: AtomicBool::new(false),
             yield_once_per_download: true,
             cross_conn_delete_during_first_chunk: std::sync::Mutex::new(Some((
@@ -11700,6 +12256,8 @@ mod wave2_relay_tests {
         store: EngineStore,
         ops: Vec<ReplicationEnvelope>,
         blobs: HashMap<String, Vec<u8>>,
+        /// The most blobs that the first answer of a fetch has.
+        first_answer: usize,
     }
 
     impl TypedPull {
@@ -11723,6 +12281,7 @@ mod wave2_relay_tests {
                 store,
                 ops: Vec::new(),
                 blobs: HashMap::new(),
+                first_answer: MAX_BLOB_DOWNLOAD_BATCH,
             };
             let base = pull.update(b"the whole note".to_vec(), None);
             (pull, base)
@@ -11788,6 +12347,7 @@ mod wave2_relay_tests {
                 download_calls: AtomicUsize::new(0),
                 requests: std::sync::Mutex::default(),
                 large_at_once_fails,
+                next_answer: AtomicUsize::new(self.first_answer),
                 pending: AtomicBool::new(false),
                 yield_once_per_download: true,
                 cross_conn_delete_during_first_chunk: std::sync::Mutex::default(),
@@ -11888,6 +12448,21 @@ mod wave2_relay_tests {
 
         fetched.unwrap();
         assert_eq!(all_at_once(&requests), [false, true, false, true]);
+    }
+
+    #[test]
+    fn part_of_a_batch_does_not_say_that_the_rest_is_small() {
+        let (mut pull, base) = TypedPull::new();
+        let base_bytes = pull.blobs[&base].clone();
+        pull.store.put_binary_blob(&base_bytes).unwrap();
+        pull.updates(3, 100, '0'..'4', &base);
+        pull.updates(8, SMALL_BLOB_BYTES + 1, '4'..'g', &base);
+        pull.first_answer = 3;
+
+        let (requests, fetched) = pull.fetch(false);
+
+        fetched.unwrap();
+        assert_eq!(all_at_once(&requests), [false, false]);
     }
 
     #[test]

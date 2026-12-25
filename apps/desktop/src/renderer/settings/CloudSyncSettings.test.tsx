@@ -44,6 +44,8 @@ vi.mock("./CloudUsageRow", () => ({
   ),
 }));
 const opened = vi.hoisted(() => vi.fn());
+// Its own test covers it.
+vi.mock("./AccountDevicesRow", () => ({ AccountDevicesRow: () => null }));
 vi.mock("../linkActivation", () => ({ openLinkExternally: opened }));
 const lease = vi.hoisted(() => ({ keepAgain: vi.fn(), stop: vi.fn() }));
 vi.mock("../collab/engineDocLease", () => ({ stopKeepingEngineDocs: lease.stop }));

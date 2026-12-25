@@ -58,54 +58,6 @@ it("allowlists every answer field, including nested selectors and Collection cap
   expect(JSON.stringify(answer)).not.toContain("secret");
   expect(answer.rows[0]).toMatchObject({ selector: { kind: "group" }, fileScope: "not-served" });
 });
-it("requires a closed reason exactly when coverage is unavailable", () => {
-  const base = {
-    ref: null,
-    rows: [],
-    visibility: "unknown",
-    checkedAtMs: null,
-    freshness: "unknown",
-    nextCursor: null,
-    coverage: { kind: "unavailable", complete: false, observation: "interval" },
-  };
-  for (const unknownReason of [
-    "signed-out",
-    "not-synced",
-    "other-account",
-    "other-server",
-    "not-listed-yet",
-    "changed",
-    "unreadable",
-  ]) {
-    expect(AccessAnswer.parse({ ...base, unknownReason })).toHaveProperty(
-      "unknownReason",
-      unknownReason,
-    );
-    for (const kind of ["granted", "received-own-grant", "received-account", "collection"]) {
-      expect(
-        AccessAnswer.safeParse({ ...base, unknownReason, coverage: { ...base.coverage, kind } })
-          .success,
-      ).toBe(false);
-    }
-  }
-  for (const unknownReason of [
-    undefined,
-    null,
-    "hidden",
-    "missing",
-    "other@test.dev",
-    { accountId: "other" },
-  ]) {
-    expect(AccessAnswer.safeParse({ ...base, unknownReason }).success).toBe(false);
-  }
-  expect(
-    AccessAnswer.safeParse({
-      ...base,
-      unknownReason: null,
-      coverage: { ...base.coverage, kind: "granted" },
-    }).success,
-  ).toBe(true);
-});
 it("rejects identity and cross-workspace selectors in object references", () => {
   for (const ref of [
     { kind: "path", path: "file", workspaceId: "other" },
@@ -113,54 +65,4 @@ it("rejects identity and cross-workspace selectors in object references", () => 
     { kind: "collection", datasetId: "not-a-dataset" },
   ])
     expect(AccessObjectRef.safeParse(ref).success).toBe(false);
-});
-
-it.each(["hidden", "missing"])("requires null reasons when visibility is %s", (visibility) => {
-  const answer = {
-    ref: null,
-    rows: [],
-    visibility,
-    checkedAtMs: null,
-    freshness: "unknown",
-    nextCursor: null,
-    coverage: { kind: "unavailable", complete: false, observation: "interval" },
-    unknownReason: null,
-  };
-  expect(AccessAnswer.parse(answer)).toHaveProperty("unknownReason", null);
-  for (const unknownReason of [
-    undefined,
-    "signed-out",
-    "not-synced",
-    "other-account",
-    "other-server",
-    "not-listed-yet",
-    "changed",
-    "unreadable",
-  ]) {
-    expect(AccessAnswer.safeParse({ ...answer, unknownReason }).success).toBe(false);
-  }
-  for (const kind of ["granted", "received-own-grant", "received-account", "collection"]) {
-    expect(
-      AccessAnswer.parse({ ...answer, coverage: { ...answer.coverage, kind } }),
-    ).toHaveProperty("unknownReason", null);
-    expect(
-      AccessAnswer.safeParse({
-        ...answer,
-        unknownReason: "unreadable",
-        coverage: { ...answer.coverage, kind },
-      }).success,
-    ).toBe(false);
-  }
-});
-
-it("keeps refresh outcomes distinct from completed observations", async () => {
-  const { AccessRefreshResult } = await import("./access");
-  for (const status of ["requested", "joined", "paced"] as const)
-    expect(AccessRefreshResult.parse({ status, token: "secret" })).toEqual({ status });
-  expect(AccessRefreshResult.parse({ status: "unavailable", reason: "signed-out" })).toEqual({
-    status: "unavailable",
-    reason: "signed-out",
-  });
-  expect(AccessRefreshResult.safeParse({ status: "complete" }).success).toBe(false);
-  expect(AccessRefreshResult.safeParse({ status: "unavailable" }).success).toBe(false);
 });

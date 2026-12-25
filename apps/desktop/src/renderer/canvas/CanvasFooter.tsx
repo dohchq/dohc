@@ -15,9 +15,10 @@ import {
   Table2,
 } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { isPathTaken } from "../../ipc/errorWords";
+import { isPathTaken, isUnanswered } from "../../ipc/errorWords";
 import { nextPagePath, pageFileStem } from "../workbench/new-file-name";
 import { bridge } from "../bridge";
+import { refuse } from "../reducedMotion";
 import { isContextMenuKey } from "../ui/keys";
 import { Menu, type MenuEntry } from "../ui/Menu";
 import { registerMenuCloser } from "../ui/useDismiss";
@@ -26,6 +27,7 @@ import { useTabDrag } from "./tabDrag";
 import { holdTypeAhead, takeTypeAhead } from "./typeAhead";
 import { pageTitle, quoteExcerpt } from "./browserUrl";
 import type { CanvasContext, Point } from "./types";
+import { CanvasPicture } from "./CanvasBackground";
 
 export const palette = ["Paper", "Mint", "Dusk", "Lakeside"] as const;
 type Style = (typeof palette)[number];
@@ -34,12 +36,26 @@ export type QuickSection = "Apps" | "Table" | "Board" | "Calendar" | "Browser";
 export function CanvasStyle({
   current,
   change,
+  custom,
 }: {
-  current: Style;
-  change: (style: Style) => void;
+  current: Style | "Custom";
+  change: (style: Style | "Custom") => void;
+  // The canvas's own background, when it has one: its picture's URL, if any.
+  custom?: { picture?: string };
 }) {
   return (
     <div className="cv-palette">
+      {custom && (
+        <button
+          data-paper="Custom"
+          aria-pressed={current === "Custom"}
+          onClick={() => change("Custom")}
+        >
+          <span>{custom.picture && <CanvasPicture url={custom.picture} />}</span>
+          Custom
+          {current === "Custom" && <Check size={15} />}
+        </button>
+      )}
       {palette.map((style) => (
         <button
           key={style}
@@ -110,6 +126,7 @@ export async function createMarkdown(
       }
       takeTypeAhead(hold);
       ctx.refresh();
+      if (!isUnanswered(cause)) ctx.refuseAdd();
       ctx.report("Couldn’t create a note.", cause, () => void createMarkdown(ctx, options));
       return;
     }
@@ -177,7 +194,13 @@ export function CanvasFooter({
   expanded: boolean;
   picker: ReactNode;
   createLabel: string;
-  tabs: { id: string; title: string; style?: Style; pinned: boolean; actions: () => MenuEntry[] }[];
+  tabs: {
+    id: string;
+    title: string;
+    style?: Style | "Custom";
+    pinned: boolean;
+    actions: () => MenuEntry[];
+  }[];
   moveCanvas: (from: string, to: string) => void;
   select: (id: string) => void;
   create: () => void;
@@ -320,7 +343,10 @@ export function CanvasFooter({
                     return;
                   event.preventDefault();
                   const next = tabs[index + (event.key === "ArrowLeft" ? -1 : 1)];
-                  if (next?.pinned !== tab.pinned) return;
+                  if (next?.pinned !== tab.pinned) {
+                    if (!event.repeat) refuse(event.currentTarget);
+                    return;
+                  }
                   moved.current = event.currentTarget;
                   moveCanvas(tab.id, next.id);
                 }}

@@ -65,6 +65,7 @@ import type { DesktopLinkedChatStore } from "../workspaces/liveLinkedChatStore";
 import type { LiveAgentDispatchStoreHandle } from "../agents/liveAgentDispatchStore";
 import type { AgentRunSlot } from "../agents/activeAgentRun";
 import {
+  type KeptPages,
   createOverDeletedFileWords,
   requirePublishedWrite,
   type WorkspaceEngineCapture,
@@ -304,6 +305,7 @@ interface DesktopCliServerDependencies<State> {
   onToolInvoked?: CliServerOptions["onToolInvoked"];
   serverAccount?: CliServerOptions["serverAccount"];
   endedCopies?: CliServerOptions["endedCopies"];
+  privateCopies?: CliServerOptions["privateCopies"];
   // Collections, app responses and app publication run in the operation the
   // call was admitted to.
   dataset?(
@@ -643,13 +645,23 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
     };
     const versions = dependencies.workspaceVersions;
     // A version change as an agent asks for it, on this workspace while it stays attached.
+    const keptPages: string[] = [];
     const asAgent = <Input, Result>(
       change: (
         operation: WorkspaceAuthorityOperation<RegistryEntry, State>,
         input: Input,
         door: VersionDoor,
       ) => Promise<Result>,
-    ) => attached((operation, input: Input) => change(operation, input, "agent"));
+    ) =>
+      attached((operation, input: Input) => {
+        const noted = <From>(from: From): From => {
+          keptPages.push(...((from as KeptPages | undefined)?.keptPages ?? []));
+          return from;
+        };
+        return change(operation, input, "agent").then(noted, (error: unknown) => {
+          throw noted(error);
+        });
+      });
     const writeNewFile = (
       path: string,
       text: string,
@@ -1176,6 +1188,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       ...(capture === null
         ? {}
         : {
+            keptPages,
             versions: {
               list: async (includeArchived) => {
                 const snapshot = await capture.listVersions(
@@ -1225,7 +1238,13 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
                     conflict.incoming.path,
                   ].every((path) => admitted(path));
                 const forAgents = (conflict: (typeof page.conflicts)[number]) => {
-                  const { waitingVersion, ...listed } = versionConflictForIpc(conflict);
+                  const { waitingVersion, review, incomingPath, ...sides } =
+                    versionConflictForIpc(conflict);
+                  const listed = {
+                    ...sides,
+                    ...(incomingPath === null ? {} : { incomingPath }),
+                    ...(review === null ? {} : { review }),
+                  };
                   if (waitingVersion === null) return listed;
                   // The conflict's own path, which a waiting move does not change.
                   const message = `A newer version of ${conflict.path} from another computer is waiting. It comes in after this conflict is resolved.`;
@@ -1236,13 +1255,6 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
                   conflicts: page.conflicts.filter(shown).map(forAgents),
                   nextAfterConflictId: page.nextAfterConflictId,
                 };
-              },
-              create: async (name) => {
-                const snapshot = await asAgent(versions.create)({ name });
-                const created = snapshot.versions.find(
-                  (version) => version.id === snapshot.activeVersionId,
-                )!;
-                return { id: created.id, name: created.name };
               },
               switch: (versionId) => asAgent(versions.switch)({ versionId }),
               merge: async (versionId) => {
@@ -1269,6 +1281,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
               resolve: async (conflictId, resolution) => {
                 await asAgent(versions.resolve)({
                   conflictId,
+                  reviewId: resolution.review,
                   resolution:
                     resolution.keep === "combined"
                       ? { kind: "apply-merged", text: resolution.text }
@@ -1634,6 +1647,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       onToolInvoked: dependencies.onToolInvoked,
       serverAccount: dependencies.serverAccount,
       endedCopies: dependencies.endedCopies,
+      privateCopies: dependencies.privateCopies,
       stateDir: stateDir(),
       listWorkspaces: () =>
         listWorkspaces().map(({ workspaceId, rootPath, shareView }) => ({

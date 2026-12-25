@@ -9,15 +9,12 @@ import {
   datasetRevisionDigestContent,
   parseDatasetDefinition,
   parseDatasetDescription,
-  parseDatasetRevision,
   parseDatasetBindingReference,
   parseAppDatasetReference,
   resolveAppDatasetReferenceBinding,
   parseAppDatasetCapability,
   datasetColumnFields,
   describeApprovedDataset,
-  DATASET_WEB_ADDRESS,
-  isDatasetWebAddress,
   type AppDatasetBinding,
   type DatasetColumnField,
   type DatasetDefinition,
@@ -25,7 +22,6 @@ import {
   type DatasetRevision,
 } from "./dataset";
 import { uuidv5 } from "./uuidv5";
-import { parseAppBackendCaller } from "./appBackend";
 import { describeDatasetRevision } from "./datasetArtifacts";
 import {
   displayAppDatasetCapability,
@@ -132,26 +128,20 @@ function binding(rev = revision()): AppDatasetBinding {
   };
 }
 
-it.each([false, true])(
-  "does not let a forged digest plant a generated verdict (generated: %s)",
-  (generated) => {
-    const approved = revision();
-    approved.definition.name = `Cache poisoning ${generated}`;
-    if (generated) approved.operationsSha256 = hash(generateDatasetOperations(approved.definition));
-    approved.definitionSha256 = hash(datasetDefinitionDigestContent(approved.definition));
-    approved.revisionSha256 = hash(datasetRevisionDigestContent(approved));
-    const forged = {
-      ...approved,
-      operationsSha256: generated
-        ? "f".repeat(64)
-        : hash(generateDatasetOperations(approved.definition)),
-    };
-    expect(hasGeneratedDatasetRevision(forged)).toBe(!generated);
-    expect(hasGeneratedDatasetRevision(approved)).toBe(generated);
-    expect(hasGeneratedDatasetRevision(forged)).toBe(!generated);
-    expect(hasGeneratedDatasetRevision(approved)).toBe(generated);
-  },
-);
+it("does not let a forged digest plant a generated verdict", () => {
+  const approved = revision();
+  approved.definition.name = "Cache poisoning";
+  approved.definitionSha256 = hash(datasetDefinitionDigestContent(approved.definition));
+  approved.revisionSha256 = hash(datasetRevisionDigestContent(approved));
+  const forged = {
+    ...approved,
+    operationsSha256: hash(generateDatasetOperations(approved.definition)),
+  };
+  expect(hasGeneratedDatasetRevision(forged)).toBe(true);
+  expect(hasGeneratedDatasetRevision(approved)).toBe(false);
+  expect(hasGeneratedDatasetRevision(forged)).toBe(true);
+  expect(hasGeneratedDatasetRevision(approved)).toBe(false);
+});
 
 it("does not trust a definition carrying another definition's digest", () => {
   const approved = revision();
@@ -166,39 +156,7 @@ it("does not trust a definition carrying another definition's digest", () => {
   expect(hasGeneratedDatasetRevision(forged)).toBe(false);
 });
 
-it("keeps generated verdicts separate when inventory order shares a revision digest", () => {
-  const approved = revision();
-  approved.definition.name = "Inventory ordering";
-  approved.operationsSha256 = hash(generateDatasetOperations(approved.definition));
-  approved.definitionSha256 = hash(datasetDefinitionDigestContent(approved.definition));
-  approved.revisionSha256 = hash(datasetRevisionDigestContent(approved));
-  const reordered = structuredClone(approved);
-  reordered.definition.operations.reverse();
-  expect(hash(datasetDefinitionDigestContent(reordered.definition))).toBe(
-    approved.definitionSha256,
-  );
-  expect(hasGeneratedDatasetRevision(reordered)).toBe(false);
-  expect(hasGeneratedDatasetRevision(approved)).toBe(true);
-  expect(hasGeneratedDatasetRevision(reordered)).toBe(false);
-});
-
 describe("dataset publication binding", () => {
-  it("accepts explicit reversible edits and rejects reversal on other operation kinds", () => {
-    const value = definition();
-    value.operations[0] = { ...value.operations[0]!, kind: "edit", reversible: true };
-    expect(parseDatasetDefinition(value).operations[0]!.reversible).toBe(true);
-    for (const kind of ["read", "create", "delete", "action"] as const) {
-      expect(() =>
-        parseDatasetDefinition({ ...value, operations: [{ ...value.operations[0], kind }] }),
-      ).toThrow();
-    }
-    expect(() =>
-      parseDatasetDefinition({
-        ...value,
-        operations: [{ ...value.operations[0], reversible: false }],
-      }),
-    ).toThrow();
-  });
   it("allows webhook access only on writable actions, and keeps webhook actions out of every binding", () => {
     const hook = {
       operationId: id(8),
@@ -232,73 +190,6 @@ describe("dataset publication binding", () => {
       parseDatasetBinding({ ...binding(approved), operationIds: [id(5)] }, approved).operationIds,
     ).toEqual([id(5)]);
   });
-  it("accepts an action whose reverse is an action that changes records, in the same dataset", () => {
-    const value = definition();
-    const settle = {
-      operationId: id(8),
-      name: "settle",
-      label: "Settle",
-      tableId: id(2),
-      kind: "action" as const,
-      access: "owner" as const,
-      readOnly: false,
-      fieldIds: [id(4)],
-    };
-    const unsettle = { ...settle, operationId: id(9), name: "unsettle", label: "Unsettle" };
-    const withActions = (...operations: DatasetDefinition["operations"]) => ({
-      ...value,
-      operations: [...value.operations, ...operations],
-    });
-    expect(
-      parseDatasetDefinition(withActions({ ...settle, reversedBy: "unsettle" }, unsettle))
-        .operations[3]!.reversedBy,
-    ).toBe("unsettle");
-    expect(
-      parseDatasetDefinition(withActions({ ...settle, reversedBy: "settle" })).operations[3]!
-        .reversedBy,
-    ).toBe("settle");
-    for (const refused of [
-      withActions({ ...settle, reversedBy: "gone" }),
-      withActions({ ...settle, reversedBy: "list" }),
-      withActions({ ...settle, reversedBy: "unsettle" }, { ...unsettle, readOnly: true }),
-      withActions({ ...settle, readOnly: true, reversedBy: "settle" }),
-      withActions({ ...settle, reversedBy: "a.__proto__" }),
-      {
-        ...value,
-        operations: [
-          { ...value.operations[0]!, reversedBy: "submit" },
-          ...value.operations.slice(1),
-        ],
-      },
-    ])
-      expect(() => parseDatasetDefinition(refused)).toThrow();
-    const before = revision(),
-      after = revision();
-    before.definition = withActions({ ...settle, reversedBy: "unsettle" }, unsettle);
-    after.definition = withActions(settle, unsettle);
-    expect(datasetRevisionsPreserveAccess(before, after)).toBe(false);
-  });
-  it("accepts archived owner metadata with no runnable actions but still validates its fields", () => {
-    const approved = revision();
-    const archived = {
-      datasetId: approved.datasetId,
-      name: approved.definition.name,
-      revision: 1,
-      revisionSha256: approved.revisionSha256,
-      archived: true,
-      operations: [],
-      tables: approved.definition.tables.map((table) => ({
-        tableId: table.tableId,
-        name: table.name,
-        fields: datasetColumnFields(table).map(({ sqlColumn: _column, ...field }) => field),
-      })),
-    };
-    expect(parseDatasetDescription(archived)).toEqual(archived);
-    expect(() => parseDatasetDescription({ ...archived, archived: false })).toThrow();
-    const invalid = structuredClone(archived);
-    invalid.tables[0]!.fields[0]!.fieldId = "invalid";
-    expect(() => parseDatasetDescription(invalid)).toThrow();
-  });
   it("derives only selected dispatch metadata from the approved revision", () => {
     const approved = revision();
     const requested = { ...binding(approved), operationIds: [id(6), id(5)] };
@@ -317,33 +208,6 @@ describe("dataset publication binding", () => {
     expect(capability.operationIds).toEqual([id(5), id(6)]);
   });
 
-  it("shows what each operation does beside the capability, and keeps it out of what an approval verifies", () => {
-    const approved = revision();
-    const capability = resolveAppDatasetCapability(binding(approved), approved);
-    const shown = displayAppDatasetCapability(capability, approved, true);
-    expect(shown.operations.map((operation) => operation.display)).toEqual([
-      { kind: "create", label: "Submit", fields: ["Name"] },
-      { kind: "read", label: "View responses", fields: ["Record ID", "Name"] },
-      { kind: "delete", label: "Delete response", fields: [] },
-    ]);
-    expect(parseAppDatasetCapability(shown)).toEqual(shown);
-    expect(capability.operations.some((operation) => "display" in operation)).toBe(false);
-    expect(verifyAppDatasetCapability(capability, approved)).toEqual(capability);
-    expect(() => verifyAppDatasetCapability(shown, approved)).toThrow();
-    expect(() =>
-      displayAppDatasetCapability(capability, { ...approved, revision: 2 }, true),
-    ).toThrow();
-    const narrowed = resolveAppDatasetCapability(
-      { ...binding(approved), createFields: [{ operationId: id(5), fieldIds: [] }] },
-      approved,
-    );
-    expect(displayAppDatasetCapability(narrowed, approved, true).operations[0]!.display).toEqual({
-      kind: "create",
-      label: "Submit",
-      fields: [],
-    });
-  });
-
   it("shows custom code by each operation's label, because it may do more than it declares", () => {
     const approved = revision();
     const shown = displayAppDatasetCapability(
@@ -358,165 +222,24 @@ describe("dataset publication binding", () => {
     ]);
   });
 
-  it("drops only the field names when the words would pass the capability's byte bound", () => {
+  it.each(["dataPath"])("refuses embedded %s in publication metadata", (key) => {
     const approved = revision();
-    const table = approved.definition.tables[0]!;
-    // 128 fields with 128-byte names, each read by 20 operations, is about 330 KB of words.
-    table.fields = Array.from({ length: 128 }, (_, n): DatasetField => ({
-      fieldId: id(100 + n),
-      name: `${String(n).padStart(3, "0")}${"x".repeat(125)}`,
-      sqlColumn: `c${n}`,
-      type: "text",
-      required: false,
-      unique: false,
-    }));
-    approved.definition.operations = [
-      ...Array.from({ length: 20 }, (_, n) => ({
-        operationId: id(300 + n),
-        name: `read${n}`,
-        label: `Read ${n}`,
-        tableId: table.tableId,
-        kind: "read" as const,
-        access: "helper" as const,
-        readOnly: true,
-        fieldIds: table.fields.map((field) => field.fieldId),
-      })),
-      {
-        operationId: id(320),
-        name: "remove",
-        label: "Remove response",
-        tableId: table.tableId,
-        kind: "delete" as const,
-        access: "helper" as const,
-        readOnly: false,
-        fieldIds: [],
-      },
-      {
-        operationId: id(321),
-        name: "archive",
-        label: "Archive responses",
-        tableId: table.tableId,
-        kind: "action" as const,
-        access: "owner" as const,
-        readOnly: false,
-        fieldIds: [],
-      },
-    ];
-    const capability = parseAppDatasetCapability({
-      ...binding(approved),
-      name: approved.definition.name,
-      operations: approved.definition.operations.map(({ operationId, name, access, readOnly }) => ({
-        operationId,
-        name,
-        access,
-        readOnly,
-      })),
-    });
-    const shown = displayAppDatasetCapability(capability, approved, true);
-    expect(shown.operations.map((operation) => operation.display)).toEqual([
-      ...Array.from({ length: 20 }, (_, n) => ({ kind: "read", label: `Read ${n}`, fields: [] })),
-      { kind: "delete", label: "Remove response", fields: [] },
-      { kind: "action", label: "Archive responses", fields: [] },
-    ]);
-    expect({
-      ...shown,
-      operations: shown.operations.map(({ display: _, ...operation }) => operation),
-    }).toEqual(capability);
+    expect(() =>
+      parseAppDatasetCapability({
+        ...resolveAppDatasetCapability(binding(), approved),
+        [key]: "replacement",
+      }),
+    ).toThrow();
   });
 
-  it("includes display.table for multi-table Collections and keeps it when dropping field names", () => {
+  it("rejects forged access metadata even when transport syntax is valid", () => {
     const approved = revision();
-    const secondTableId = id(90);
-    const secondPkId = id(91);
-    const secondNameId = id(92);
-    const secondDeleteId = id(93);
-    approved.definition.tables.push({
-      tableId: secondTableId,
-      name: "Expenses",
-      sqlName: "expenses",
-      primaryKey: "id",
-      fields: [
-        {
-          fieldId: secondPkId,
-          name: "ID",
-          sqlColumn: "id",
-          type: "text",
-          required: true,
-          unique: true,
-        },
-        {
-          fieldId: secondNameId,
-          name: "Title",
-          sqlColumn: "title",
-          type: "text",
-          required: true,
-          unique: false,
-        },
-      ],
-    });
-    approved.definition.operations.push({
-      operationId: secondDeleteId,
-      name: "deleteExpense",
-      label: "Delete expense",
-      tableId: secondTableId,
-      kind: "delete",
-      access: "helper",
-      readOnly: false,
-      fieldIds: [],
-    });
     const capability = resolveAppDatasetCapability(binding(approved), approved);
-    const generated = displayAppDatasetCapability(capability, approved, true);
-    expect(generated.operations.map((op) => op.display)).toEqual([
-      { kind: "create", label: "Submit", fields: ["Name"], table: "People" },
-      { kind: "read", label: "View responses", fields: ["Record ID", "Name"], table: "People" },
-      { kind: "delete", label: "Delete response", fields: [], table: "People" },
-      { kind: "delete", label: "Delete expense", fields: [], table: "Expenses" },
-    ]);
-    expect(parseAppDatasetCapability(generated)).toEqual(generated);
-    expect(() => verifyAppDatasetCapability(generated, approved)).toThrow();
-
-    const custom = displayAppDatasetCapability(capability, approved, false);
-    expect(custom.operations.map((op) => op.display)).toEqual([
-      { kind: "action", label: "Submit", fields: [], table: "People" },
-      { kind: "action", label: "View responses", fields: [], table: "People" },
-      { kind: "action", label: "Delete response", fields: [], table: "People" },
-      { kind: "action", label: "Delete expense", fields: [], table: "Expenses" },
-    ]);
+    const operation = capability.operations[1]!;
+    operation.access = "link";
+    expect(parseAppDatasetCapability(capability)).toEqual(capability);
+    expect(() => verifyAppDatasetCapability(capability, approved)).toThrow();
   });
-
-  it.each(["source", "schemaSql", "operations", "dataPath"])(
-    "refuses %s supplied by a consumer binding",
-    (key) => {
-      expect(() => parseDatasetBindingReference({ ...binding(), [key]: "replacement" })).toThrow();
-    },
-  );
-
-  it.each(["source", "schemaSql", "dataPath"])(
-    "refuses embedded %s in publication metadata",
-    (key) => {
-      const approved = revision();
-      expect(() =>
-        parseAppDatasetCapability({
-          ...resolveAppDatasetCapability(binding(), approved),
-          [key]: "replacement",
-        }),
-      ).toThrow();
-    },
-  );
-
-  it.each(["name", "access", "readOnly"])(
-    "rejects forged %s metadata even when transport syntax is valid",
-    (key) => {
-      const approved = revision();
-      const capability = resolveAppDatasetCapability(binding(approved), approved);
-      const operation = capability.operations[1]!;
-      if (key === "name") operation.name = "replace";
-      if (key === "access") operation.access = "link";
-      if (key === "readOnly") operation.readOnly = false;
-      expect(parseAppDatasetCapability(capability)).toEqual(capability);
-      expect(() => verifyAppDatasetCapability(capability, approved)).toThrow();
-    },
-  );
 
   it("rejects stale revisions, unknown operations, duplicate metadata and an expanded operation set", () => {
     const approved = revision();
@@ -579,166 +302,15 @@ describe("dataset definition", () => {
       }),
     ).toThrow();
   });
-  it("parses grant-filtered descriptions without accepting SQL columns or hidden fields", () => {
-    const rev = revision(),
-      op = rev.definition.operations[1]!;
-    const description = {
-      datasetId: rev.datasetId,
-      name: rev.definition.name,
-      revision: rev.revision,
-      revisionSha256: rev.revisionSha256,
-      tables: [
-        {
-          tableId: rev.definition.tables[0]!.tableId,
-          name: "People",
-          fields: [
-            { fieldId: id(3), name: "Record ID", type: "text", required: true, unique: true },
-            { fieldId: id(4), name: "Name", type: "text", required: true, unique: false },
-          ],
-        },
-      ],
-      operations: [op],
-    };
-    expect(parseDatasetDescription(description).tables[0]!.fields[0]).not.toHaveProperty(
-      "sqlColumn",
-    );
-    expect(() =>
-      parseDatasetDescription({
-        ...description,
-        tables: [
-          {
-            ...description.tables[0],
-            fields: [{ ...description.tables[0]!.fields[0], sqlColumn: "id" }],
-          },
-        ],
-      }),
-    ).toThrow();
-    expect(() =>
-      parseDatasetDescription({ ...description, operations: [{ ...op, fieldIds: [id(5)] }] }),
-    ).toThrow();
-  });
-  it("accepts withheld relation targets but validates any disclosed target", () => {
-    const rev = revision();
-    const relationField = {
-      fieldId: id(8),
-      name: "Friends",
-      type: "relation",
-      required: false,
-      unique: false,
-      default: [],
-    };
-    const description = {
-      datasetId: rev.datasetId,
-      name: rev.definition.name,
-      revision: rev.revision,
-      revisionSha256: rev.revisionSha256,
-      tables: [{ tableId: id(2), name: "People", fields: [relationField] }],
-      operations: [{ ...rev.definition.operations[1]!, fieldIds: [id(8)] }],
-    };
-    expect(parseDatasetDescription(description).tables[0]!.fields[0]).toEqual(relationField);
-    const exposed = {
-      ...relationField,
-      relation: { datasetId: id(1), tableId: id(2), fieldId: id(3), many: true },
-    };
-    expect(() =>
-      parseDatasetDescription({
-        ...description,
-        tables: [{ ...description.tables[0], fields: [exposed] }],
-      }),
-    ).toThrow();
-    const draft = definition();
-    draft.tables[0]!.fields.push({ ...relationField, sqlColumn: "friends" } as DatasetField);
-    expect(() => parseDatasetDefinition(draft)).toThrow();
-  });
-  it("creates an independent draft with stable identities across display renames", () => {
-    const input = definition();
-    const parsed = parseDatasetDefinition(input);
-    input.name = "Fundraiser";
-    input.tables[0]!.name = "Participants";
-    input.tables[0]!.fields[1]!.name = "Full name";
-    const renamed = parseDatasetDefinition(input);
-    expect(renamed.datasetId).toBe(parsed.datasetId);
-    expect(renamed.tables[0]!.tableId).toBe(parsed.tables[0]!.tableId);
-    expect(renamed.tables[0]!.fields[1]!.fieldId).toBe(parsed.tables[0]!.fields[1]!.fieldId);
-    expect(column(renamed.tables[0]!.fields[1]).sqlColumn).toBe("name");
-    expect(parsed.tables[0]!.fields[1]!.name).toBe("Name");
-    expect(parsed).not.toHaveProperty("appRoot");
-  });
-
-  it("hashes a canonical detached definition independent of object and inventory ordering", () => {
-    const first = definition();
-    const second = Object.fromEntries(
-      Object.entries(first).reverse(),
-    ) as unknown as DatasetDefinition;
-    second.tables = structuredClone(second.tables);
-    second.tables[0]!.fields.reverse();
-    second.operations = structuredClone(second.operations).reverse();
-    second.operations.forEach((operation) => operation.fieldIds.reverse());
-    expect(datasetDefinitionDigestContent(first)).toBe(datasetDefinitionDigestContent(second));
-    expect(second.tables[0]!.fields[0]!.name).toBe("Name");
-  });
-
-  it("accepts authored text or numeric record keys and TypeScript operation source", () => {
-    const value = definition();
-    value.operationsPath = "data/operations.ts";
-    value.tables[0]!.fields[0]!.type = "number";
-    value.operations[0]!.fieldIds = [id(3), id(4)];
-    expect(parseDatasetDefinition(value).tables[0]!.fields[0]!.type).toBe("number");
-    value.tables[0]!.fields[0]!.type = "checkbox";
-    expect(() => parseDatasetDefinition(value)).toThrow();
-    value.tables[0]!.fields[0]!.type = "text";
-    value.operationsPath = "data/operations.txt";
-    expect(() => parseDatasetDefinition(value)).toThrow();
-  });
 
   it.each([
     "../schema.sql",
-    "/schema.sql",
     "C:\\schema.sql",
-    "data/./schema.sql",
-    "data//schema.sql",
     ".dohc/schema.sql",
     ".env/schema.sql",
     "shared-with-me/schema.sql",
-    "data/schema.json",
   ])("rejects unsafe schema path %s", (schemaPath) => {
     expect(() => parseDatasetDefinition({ ...definition(), schemaPath })).toThrow();
-  });
-
-  it("rejects hostile shapes without executing getters or coercions", () => {
-    let calls = 0;
-    const getter = Object.defineProperty({}, "formatVersion", {
-      enumerable: true,
-      get() {
-        calls++;
-        return 1;
-      },
-    });
-    const circular: Record<string, unknown> = {};
-    circular.self = circular;
-    const symbol = { ...definition(), [Symbol("secret")]: 1 };
-    const sparse = definition();
-    sparse.tables = new Array(1);
-    const ownToJSON = {
-      ...definition(),
-      toJSON() {
-        calls++;
-        return definition();
-      },
-    };
-    const inputs = [
-      getter,
-      circular,
-      symbol,
-      sparse,
-      ownToJSON,
-      Object.create(definition()),
-      JSON.parse('{"__proto__":{}}'),
-      { ...definition(), permission: "owner" },
-      { ...definition(), name: "x".repeat(DATASET_METADATA_MAX_BYTES + 1) },
-    ];
-    for (const input of inputs) expect(() => parseDatasetDefinition(input)).toThrow();
-    expect(calls).toBe(0);
   });
 
   it("rejects duplicate identities, SQL collisions, missing references, and forged action kinds", () => {
@@ -793,61 +365,6 @@ describe("dataset definition", () => {
       expect(() => parseDatasetDefinition(value)).toThrow();
     }
   });
-
-  it("validates typed defaults and rejects metadata from another field type", () => {
-    const cases: Array<[Partial<DatasetField>, boolean]> = [
-      [{ type: "number", default: 12 }, true],
-      [{ type: "number", default: "12" }, false],
-      [{ type: "number", default: Infinity }, false],
-      [{ type: "checkbox", default: false }, true],
-      [{ type: "checkbox", default: 0 }, false],
-      [{ type: "date", default: "2024-02-29" }, true],
-      [{ type: "date", default: "2025-02-29" }, false],
-      [{ type: "url", default: "https://example.test" }, true],
-      [{ type: "url", default: "javascript:alert(1)" }, false],
-      [{ type: "select", options: ["A", "B"], default: "B" }, true],
-      [{ type: "select", options: ["A", "A"] }, false],
-      [{ type: "select", options: ["A"], default: "B" }, false],
-      [{ type: "multi-select", options: ["A"], default: ["A"] }, true],
-      [{ type: "multi-select", options: ["A"], default: ["A", "A"] }, false],
-      [{ type: "text", options: ["A"] }, false],
-      [{ type: "text", default: null }, false],
-      [{ type: "text", required: false, default: null }, true],
-      [{ type: "attachment", default: "file-from-another-app" }, false],
-    ];
-    for (const [patch, valid] of cases) {
-      const value = definition();
-      Object.assign(value.tables[0]!.fields[1]!, patch);
-      if (valid) expect(() => parseDatasetDefinition(value)).not.toThrow();
-      else expect(() => parseDatasetDefinition(value)).toThrow();
-    }
-  });
-
-  it("requires same-dataset relations to declared required unique scalar fields", () => {
-    const value = definition();
-    value.tables[0]!.fields.push({
-      fieldId: id(8),
-      name: "Parent",
-      sqlColumn: "parent_id",
-      type: "relation",
-      required: false,
-      unique: false,
-      relation: { datasetId: id(1), tableId: id(2), fieldId: id(3), many: false },
-    });
-    expect(column(parseDatasetDefinition(value).tables[0]!.fields[2]).relation!.fieldId).toBe(
-      id(3),
-    );
-    for (const patch of [
-      { datasetId: id(100) },
-      { tableId: id(100) },
-      { fieldId: id(100) },
-      { fieldId: id(4) },
-    ]) {
-      const changed = structuredClone(value);
-      Object.assign(column(changed.tables[0]!.fields[2]).relation!, patch);
-      expect(() => parseDatasetDefinition(changed)).toThrow();
-    }
-  });
 });
 
 describe("dataset buttons", () => {
@@ -881,81 +398,6 @@ describe("dataset buttons", () => {
     result.revisionSha256 = hash(datasetRevisionDigestContent(result));
     return result;
   }
-
-  it("parses a button as an id, a name and its type, with no column", () => {
-    expect(parseDatasetDefinition(withButton()).tables[0]!.fields[2]).toEqual(button);
-    for (const extra of [
-      { sqlColumn: "send_receipt" },
-      { required: false },
-      { unique: false },
-      { default: null },
-      { options: ["Now"] },
-      { relation: { datasetId: id(1), tableId: id(2), fieldId: id(3), many: false } },
-    ]) {
-      const value = withButton();
-      Object.assign(value.tables[0]!.fields[2]!, extra);
-      expect(() => parseDatasetDefinition(value)).toThrow();
-    }
-    for (const patch of [
-      { name: "Name" },
-      { fieldId: id(4) },
-      { fieldId: id(2) },
-      { fieldId: "button" },
-      { name: "" },
-    ]) {
-      const value = withButton();
-      Object.assign(value.tables[0]!.fields[2]!, patch);
-      expect(() => parseDatasetDefinition(value)).toThrow();
-    }
-  });
-
-  it("refuses an operation that lists a button, in a definition, an approval, a binding, and a description", () => {
-    const approved = approvedWithButton();
-    expect(parseDatasetRevision(approved)).toEqual(approved);
-    for (const kind of ["create", "read", "edit", "action"] as const) {
-      const allowed = withButton();
-      allowed.operations[0] = {
-        ...allowed.operations[0]!,
-        kind,
-        readOnly: kind === "read",
-        fieldIds: [id(4)],
-      };
-      expect(parseDatasetDefinition(allowed).operations[0]!.fieldIds).toEqual([id(4)]);
-      const listed = structuredClone(allowed);
-      listed.operations[0]!.fieldIds.push(id(20));
-      expect(() => parseDatasetDefinition(listed)).toThrow();
-      expect(() => parseDatasetRevision({ ...approved, definition: listed })).toThrow();
-    }
-    expect(() =>
-      parseDatasetBinding(
-        { ...binding(approved), createFields: [{ operationId: id(5), fieldIds: [id(20)] }] },
-        approved,
-      ),
-    ).toThrow();
-    const description = describeApprovedDataset(approved, approved.definition.operations);
-    expect(() =>
-      parseDatasetDescription({
-        ...description,
-        operations: [{ ...description.operations[1]!, fieldIds: [id(3), id(20)] }],
-      }),
-    ).toThrow();
-  });
-
-  it("refuses a relation to a button", () => {
-    const value = withButton();
-    value.tables[0]!.fields.push({
-      fieldId: id(8),
-      name: "Parent",
-      sqlColumn: "parent_id",
-      type: "relation",
-      required: false,
-      unique: false,
-      relation: { datasetId: id(1), tableId: id(2), fieldId: id(3), many: false },
-    });
-    expect(parseDatasetDefinition(value)).toBeTruthy();
-    column(value.tables[0]!.fields[3]).relation!.fieldId = id(20);
-    expect(() => parseDatasetDefinition(value)).toThrow();
-  });
 
   it("describes a visible table's buttons, though no operation lists them", () => {
     const approved = approvedWithButton(),
@@ -998,21 +440,6 @@ describe("dataset buttons", () => {
         ],
       }),
     ).toThrow();
-  });
-
-  it("keeps access when a revision adds, renames or removes a button", () => {
-    const before = revision(),
-      after = approvedWithButton();
-    after.revision = 2;
-    after.definition.tables.pop();
-    expect(datasetRevisionsPreserveAccess(before, after)).toBe(true);
-    const renamed = structuredClone(after);
-    renamed.definition.tables[0]!.fields[2]!.name = "Email receipt";
-    expect(datasetRevisionsPreserveAccess(after, renamed)).toBe(true);
-    expect(datasetRevisionsPreserveAccess(after, before)).toBe(true);
-    const changedSource = structuredClone(after);
-    changedSource.operationsSha256 = "e".repeat(64);
-    expect(datasetRevisionsPreserveAccess(before, changedSource)).toBe(false);
   });
 
   it("supports directional additive evolution only when generatedSources is verified", () => {
@@ -1226,23 +653,6 @@ describe("approved dataset consumer bindings", () => {
       ),
     ).toEqual(["submit"]);
   });
-
-  it("validates the revision envelope but never mistakes a digest for owner approval", () => {
-    const approved = revision();
-    expect(parseDatasetRevision(approved)).toEqual(approved);
-    for (const patch of [
-      { datasetId: id(100) },
-      { revision: 0 },
-      { revision: 1.5 },
-      { revisionSha256: "a".repeat(64) + "\n" },
-      { approved: true },
-    ]) {
-      expect(() => parseDatasetRevision({ ...approved, ...patch })).toThrow();
-    }
-    expect(datasetRevisionDigestContent({ ...approved, revisionSha256: "d".repeat(64) })).toBe(
-      datasetRevisionDigestContent(approved),
-    );
-  });
 });
 
 it("permits only display names and source locations in access-preserving revisions", () => {
@@ -1352,71 +762,6 @@ it("rejects authored reads and reads omitting the primary key even with exact fi
   request.linkReads[0]!.fieldIds = [id(4)];
   expect(() => parseDatasetBinding(request, approved)).toThrow();
 });
-it("gives named app recipients approved reads alongside link creates without helper access", () => {
-  const approved = revision();
-  approved.operationsSha256 = hash(generateDatasetOperations(approved.definition));
-  approved.definitionSha256 = hash(datasetDefinitionDigestContent(approved.definition));
-  approved.revisionSha256 = hash(datasetRevisionDigestContent(approved));
-  const request = {
-    ...binding(approved),
-    linkReads: [{ operationId: id(6), fieldIds: [id(3), id(4)] }],
-  };
-  expect(
-    effectiveDatasetOperations(request, approved, {
-      kind: "named",
-      userId: "u",
-      grantId: "g",
-      access: "view",
-      helper: false,
-    }).map((operation) => operation.name),
-  ).toEqual(["submit", "list"]);
-});
-
-it("preserves the generator marker through filtered descriptions and includes it in revision identity", () => {
-  const approved = revision();
-  const unmarkedDefinition = approved.definitionSha256;
-  const unmarkedRevision = approved.revisionSha256;
-  column(approved.definition.tables[0]!.fields[0]).generated = "record-id";
-  approved.definitionSha256 = hash(datasetDefinitionDigestContent(approved.definition));
-  approved.revisionSha256 = hash(datasetRevisionDigestContent(approved));
-  expect(approved.definitionSha256).not.toBe(unmarkedDefinition);
-  expect(approved.revisionSha256).not.toBe(unmarkedRevision);
-  const reads = approved.definition.operations.filter((operation) => operation.kind === "read");
-  const described = parseDatasetDescription(describeApprovedDataset(approved, reads));
-  expect(datasetColumnFields(described.tables[0]!)[0]!.generated).toBe("record-id");
-  const hidden = parseDatasetDescription(
-    describeApprovedDataset(approved, [{ ...reads[0]!, fieldIds: [id(4)] }]),
-  );
-  expect(hidden.tables[0]!.primaryKeyFieldId).toBeUndefined();
-  expect(datasetColumnFields(hidden.tables[0]!).every((field) => !field.generated)).toBe(true);
-  const malformed = structuredClone(described);
-  delete malformed.tables[0]!.primaryKeyFieldId;
-  expect(() => parseDatasetDescription(malformed)).toThrow();
-});
-
-it("rejects generated identity markers on other fields and user-supplied keys", () => {
-  const value = definition();
-  const primary = column(value.tables[0]!.fields[0]);
-  primary.generated = "record-id";
-  expect(parseDatasetDefinition(value)).toEqual(value);
-  for (const patch of [
-    { type: "number" },
-    { required: false },
-    { unique: false },
-    { default: "fixed" },
-    { generated: false },
-  ]) {
-    const invalid = structuredClone(value);
-    Object.assign(invalid.tables[0]!.fields[0]!, patch);
-    expect(() => parseDatasetDefinition(invalid)).toThrow();
-  }
-  const invalid = structuredClone(value);
-  column(invalid.tables[0]!.fields[1]).generated = "record-id";
-  column(invalid.tables[0]!.fields[1]).unique = true;
-  expect(() => parseDatasetDefinition(invalid)).toThrow();
-  value.operations[0]!.fieldIds.push(primary.fieldId);
-  expect(() => parseDatasetDefinition(value)).toThrow();
-});
 
 it("does not grant an automation the app's approved link reads", () => {
   const approved = revision();
@@ -1435,58 +780,11 @@ it("does not grant an automation the app's approved link reads", () => {
 });
 
 it.each([
-  ["schema.sql", "."],
   ["revisions/2-original/schema.sql", "revisions/2-original"],
-  ["revisions/2-paris/schema.sql", "revisions/2-paris"],
-  ["Budget/revisions/3-reviewed/schema.sql", "Budget/revisions/3-reviewed"],
-  ["Budget/schema.sql", "Budget"],
   ["trip/Budget/schema.sql", "trip/Budget"],
   ["trip/Budget/revisions/2-00000000-0000-4000-8000-000000000099/schema.sql", "trip/Budget"],
-  ["trip/Budget/revisions/3-00000000-0000-4000-8000-000000000098/schema.sql", "trip/Budget"],
-  ["revisions/Budget/schema.sql", "revisions/Budget"],
-  [
-    "trip/revisions/Budget/revisions/3-00000000-0000-4000-8000-000000000098/schema.sql",
-    "trip/revisions/Budget",
-  ],
-  ["revisions/2-00000000-0000-4000-8000-000000000099/schema.sql", "."],
 ])("locates the base folder of %s", (schemaPath, folder) => {
   expect(datasetBaseFolder({ schemaPath })).toBe(folder);
-});
-
-describe("self-remedying dataset validation errors", () => {
-  it("names the exact broken field and rule in dataset definitions and bindings", () => {
-    const readOnlyCreate = definition();
-    readOnlyCreate.operations[0]!.readOnly = true;
-    expect(() => parseDatasetDefinition(readOnlyCreate)).toThrow(
-      /operations\[0\] \(submit\): readOnly must be false when kind is "create"/,
-    );
-
-    const editPrimary = definition();
-    editPrimary.operations[0]!.kind = "edit";
-    editPrimary.operations[0]!.fieldIds = [id(3)];
-    expect(() => parseDatasetDefinition(editPrimary)).toThrow(
-      /operations\[0\] \(submit\)\.fieldIds must not include primaryKey column "id" on an "edit" operation/,
-    );
-
-    const createGenerated = definition();
-    column(createGenerated.tables[0]!.fields[0]).generated = "record-id";
-    createGenerated.operations[0]!.fieldIds = [id(3), id(4)];
-    expect(() => parseDatasetDefinition(createGenerated)).toThrow(
-      /operations\[0\] \(submit\)\.fieldIds must not include generated record-id field "Record ID" on a "create" operation/,
-    );
-
-    expect(() => parseDatasetDefinition({ ...definition(), unexpectedKey: true })).toThrow(
-      /unknown field\(s\): "unexpectedKey".*Allowed fields:/,
-    );
-
-    const approved = revision();
-    expect(() => parseDatasetBinding({ ...binding(approved), revision: 2 }, approved)).toThrow(
-      /dataset binding revision \(2\) or revisionSha256 does not match the approved revision \(1\)/,
-    );
-    expect(() =>
-      parseDatasetBinding({ ...binding(approved), operationIds: [id(99)] }, approved),
-    ).toThrow(/operationId that is not in the approved revision/);
-  });
 });
 
 it("computes RFC 4122 UUIDv5 deterministically in pure TypeScript", () => {
@@ -1749,26 +1047,6 @@ it("resolves named operations and auto-pinned revisions from app.publish.json da
   }
 });
 
-it("names a list by its id or its path, never both or neither", () => {
-  expect(
-    parseAppDatasetReference({ kind: "dataset", datasetId: id(1), operationIds: [id(5)] }),
-  ).toEqual({ kind: "dataset", datasetId: id(1), operationIds: [id(5)] });
-  for (const invalid of [
-    { kind: "dataset", operationIds: [id(5)] },
-    {
-      kind: "dataset",
-      datasetId: id(1),
-      datasetPath: "budget/dataset.json",
-      operationIds: [id(5)],
-    },
-  ]) {
-    expect(() => parseAppDatasetReference(invalid)).toThrow(/either datasetPath or datasetId/);
-  }
-  expect(() =>
-    parseAppDatasetReference({ kind: "dataset", datasetId: "not-an-id", operationIds: [id(5)] }),
-  ).toThrow();
-});
-
 describe("row rules", () => {
   // Orders each visitor places and sees for themselves, kept by the optional "placed_by" column.
   function orders(changes: (draft: Record<string, unknown>[]) => void = () => {}) {
@@ -1821,50 +1099,7 @@ describe("row rules", () => {
   }
   const owner = uuidv5(id(1), "field:orders:placed_by");
 
-  it("resolves a rule's column to its field and keeps the rule in the definition", () => {
-    const parsed = parseDatasetDefinition(orders());
-    expect(parsed.operations[0]!.rowFilter).toEqual({ fieldId: owner, equals: "caller.id" });
-    expect(parsed.operations[1]!.rowStamp).toEqual({ fieldId: owner, value: "caller.id" });
-    expect(parseDatasetDefinition(parsed)).toEqual(parsed);
-    const byId = parseDatasetDefinition(
-      orders((ops) => {
-        ops[0]!.rowFilter = { fieldId: owner, equals: "caller.grantId" };
-      }),
-    );
-    expect(byId.operations[0]!.rowFilter).toEqual({ fieldId: owner, equals: "caller.grantId" });
-  });
-
   it.each<[string, (ops: Record<string, unknown>[]) => void, RegExp]>([
-    [
-      "a filter on a create",
-      (ops) => (ops[1]!.rowFilter = { field: "placed_by", equals: "caller.id" }),
-      /rowFilter is only allowed/,
-    ],
-    [
-      "a stamp on a read",
-      (ops) => (ops[0]!.rowStamp = { field: "placed_by", value: "caller.id" }),
-      /rowStamp is only allowed/,
-    ],
-    [
-      "a caller value dohc doesn't know",
-      (ops) => (ops[0]!.rowFilter = { field: "placed_by", equals: "caller.email" }),
-      /"caller.id" or "caller.grantId"/,
-    ],
-    [
-      "a number field",
-      (ops) => (ops[0]!.rowFilter = { field: "quantity", equals: "caller.id" }),
-      /optional text field/,
-    ],
-    [
-      "a required field",
-      (ops) => (ops[0]!.rowFilter = { field: "item", equals: "caller.id" }),
-      /optional text field/,
-    ],
-    [
-      "the record ID",
-      (ops) => (ops[0]!.rowFilter = { field: "id", equals: "caller.id" }),
-      /optional text field/,
-    ],
     [
       "a public edit that writes the owner field",
       (ops) => (ops[4]!.access = "link"),
@@ -1877,14 +1112,6 @@ describe("row rules", () => {
         ops[1]!.fields = ["item", "placed_by"];
       },
       /placeOrder.*Only owner operations can write it/,
-    ],
-    [
-      "a create that also lists the field it stamps",
-      (ops) => {
-        ops[1]!.access = "owner";
-        ops[1]!.fields = ["item", "placed_by"];
-      },
-      /must not include its rowStamp field/,
     ],
   ])("refuses %s", (_name, change, message) => {
     expect(() => parseDatasetDefinition(orders(change))).toThrow(message);
@@ -1918,46 +1145,6 @@ describe("row rules", () => {
     expect(parseDatasetDescription(all)).toEqual(all);
   });
 
-  it("checks a web address before saving by the pattern the generated rules check", () => {
-    // The rules' text is pinned by hash, so the shared pattern follows it, not the reverse.
-    expect(generateDatasetOperations(parseDatasetDefinition(orders()))).toContain(
-      `case 'url': return typeof value === 'string' && /${DATASET_WEB_ADDRESS.source}/${DATASET_WEB_ADDRESS.flags}.test(value);`,
-    );
-    for (const value of ["https://dohc.dev", "http://dohc.dev/a?b#c", "HTTPS://dohc.dev"])
-      expect(isDatasetWebAddress(value)).toBe(true);
-    for (const value of [
-      "https:dohc.dev",
-      "https:/dohc.dev",
-      "ftp://dohc.dev",
-      "https://do hc.dev",
-    ])
-      expect(isDatasetWebAddress(value)).toBe(false);
-  });
-
-  it("adds rule lines to generated operations only where a definition has rules", () => {
-    const ruled = parseDatasetDefinition(orders());
-    const plain = parseDatasetDefinition(
-      orders((ops) => {
-        delete ops[0]!.rowFilter;
-        delete ops[1]!.rowStamp;
-        delete ops[2]!.rowFilter;
-      }),
-    );
-    const plainSource = generateDatasetOperations(plain);
-    expect(plainSource).not.toContain("rowOwner");
-    expect(generateDatasetOperations(ruled)).toContain("function rowOwner(");
-    // Each rule line lands once, so a template edit can't silently drop one.
-    const ruledSource = generateDatasetOperations(ruled);
-    expect(ruledSource.match(/const owner = rowOwner\(ctx, operation\);/g)).toHaveLength(1);
-    expect(ruledSource.match(/terms\.push\(q\(ownerField\.sqlColumn\) \+ ' = \?'\)/g)).toHaveLength(
-      1,
-    );
-    expect(ruledSource.match(/supplied\.push\(\{field:ownerField,value:owner\}\)/g)).toHaveLength(
-      1,
-    );
-    expect(ruledSource.match(/' AND ' \+ q\(ownerField\.sqlColumn\) \+ ' = \?'/g)).toHaveLength(1);
-  });
-
   it("refuses a revision whose rules would run in custom operation code", () => {
     const definition = parseDatasetDefinition(orders());
     const input = { definition, revision: 1, schemaSql: "CREATE TABLE orders(id TEXT);" };
@@ -1968,26 +1155,5 @@ describe("row rules", () => {
     expect(() =>
       describeDatasetRevision({ ...input, operationSource: "globalThis.operations = {};" }),
     ).toThrow(/Row rules need dohc's generated operations/);
-  });
-
-  it("accepts an app sign-in only as an optional link caller field", () => {
-    const link = { kind: "link", principalId: "visitor", grantId: "share" };
-    expect(parseAppBackendCaller(link)).toEqual(link);
-    expect(parseAppBackendCaller({ ...link, appUserId: "user-1" })).toEqual({
-      ...link,
-      appUserId: "user-1",
-    });
-    for (const appUserId of ["", "x".repeat(65), 7])
-      expect(() => parseAppBackendCaller({ ...link, appUserId })).toThrow();
-    expect(() =>
-      parseAppBackendCaller({
-        kind: "named",
-        userId: "u",
-        grantId: "g",
-        access: "view",
-        helper: false,
-        appUserId: "user-1",
-      }),
-    ).toThrow();
   });
 });

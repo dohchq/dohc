@@ -149,6 +149,7 @@ export const RELAY_ROUTES = {
   workspaces: { tier: "signed-in", pattern: "/sync/workspaces" },
   "workspace-name": { tier: "bearer", pattern: "/sync/workspaces/:workspaceId/name" },
   "chat-runners": { tier: "handler", pattern: "/sync/workspaces/:workspaceId/runners" },
+  "chat-runs": { tier: "handler", pattern: "/sync/workspaces/:workspaceId/runs" },
   "chat-wakes": { tier: "handler", pattern: "/sync/wakes" },
   "chat-wake": { tier: "handler", pattern: "/sync/wakes/:wakeId/:action" },
   "personal-agents": { tier: "handler", pattern: "/sync/personal-agents" },

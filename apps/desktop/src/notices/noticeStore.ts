@@ -14,6 +14,8 @@ import {
 import { NoticeNotSentError } from "@dohc/automation-executor/automation-chat";
 import { cutText } from "@dohc/workspace-contracts/names";
 import {
+  agentRunResult,
+  type AgentRunResult,
   isNoticeBody,
   isAutomationWake,
   AUTOMATION_WAKE_PREFIX,
@@ -80,6 +82,9 @@ export interface PostNoticeInput {
   title: string;
   body: string;
   target?: NoticeTarget;
+  // How an agent-run notice's run ended. The server keeps it for your other
+  // devices; this computer's own list doesn't.
+  runResult?: AgentRunResult;
   // Another person's relay user id. Absent, or your own id, sends the
   // notice to yourself.
   recipientUserId?: string;
@@ -152,6 +157,12 @@ const kindValues = Object.keys(NOTICE_KINDS) as [NoticeKind, ...NoticeKind[]];
 const postableKindValues = kindValues.filter(
   (kind): kind is PostableNoticeKind => NOTICE_KINDS[kind].recipients !== "relay",
 ) as [PostableNoticeKind, ...PostableNoticeKind[]];
+// A saved result from a newer dohc can name an outcome this one doesn't know. It
+// drops alone: refusing it would set the whole account file aside.
+const RunResult = z
+  .unknown()
+  .transform((value) => agentRunResult(value) ?? undefined)
+  .optional();
 // The relay's rules, checked before a notice is kept anywhere.
 const NoticeContent = z.object({
   noticeId: z
@@ -165,6 +176,7 @@ const NoticeContent = z.object({
   title: z.string().refine((value) => isNoticeLine(value, NOTICE_TITLE_MAX_CHARS)),
   body: z.string().refine(isNoticeBody),
   target: z.custom<NoticeTarget>(isNoticeTarget),
+  runResult: RunResult,
 });
 type NoticeContent = z.infer<typeof NoticeContent>;
 
@@ -181,6 +193,7 @@ const PostRequest = z
     title: z.string(),
     body: z.string(),
     target: NoticeTargetShape,
+    runResult: RunResult,
     originInstallId: z.string().min(1),
   })
   .and(Reach);
@@ -968,7 +981,7 @@ export function createNoticeStore(deps: {
                 : newerFormat
                   ? `${document?.path ? name : "This note"} uses a newer format than this version of dohc reads. dohc kept the change it received. Update dohc.`
                   : markdownHeld
-                    ? "Saving it would also change parts dohc cannot show."
+                    ? "Saving it might also change parts dohc cannot show."
                     : savePending
                       ? "The file still needs saving. dohc kept your edits. Open the note to save them."
                       : attributionRefused
@@ -1074,6 +1087,7 @@ export function createNoticeStore(deps: {
       title: input.title,
       body: input.body,
       target: input.target ?? {},
+      runResult: input.runResult,
     });
     // A session that changes while the notice is placed is read again.
     for (let attempt = 1; ; attempt += 1) {
@@ -1109,6 +1123,7 @@ export function createNoticeStore(deps: {
       title: content.title,
       body: content.body,
       target: content.target,
+      ...(content.runResult ? { runResult: content.runResult } : {}),
       originInstallId: deps.installId(),
     };
     // The owner's own computer names the workspace, so its owner is you.
@@ -1151,7 +1166,8 @@ export function createNoticeStore(deps: {
         return true;
       }
       const next: LocalFile = { ...local, rows: [...local.rows] };
-      addLocal(next, content, createdAtMs);
+      const { runResult: _runResult, ...row } = content;
+      addLocal(next, row, createdAtMs);
       await saveLocal(next);
       return true;
     });

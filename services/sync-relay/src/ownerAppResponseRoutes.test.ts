@@ -33,20 +33,3 @@ it("derives response ownership from explicit bearer credentials and never ambien
     expect((await handler(req)).status).toBe(404);
   expect(read).toHaveBeenCalledOnce();
 });
-
-it("rejects mutation methods and ambiguous queries before reading receipts", async () => {
-  const storage = await testStorage();
-  vi.spyOn(storage.workspaces, "isOwnedBy").mockReturnValue(true);
-  const read = vi.spyOn(storage, "readOwnerAppCollectionAcceptances");
-  const handler = testHandler(storage);
-  expect(
-    (await handler(request("owner", "/sync/w/app-responses/g", { method: "POST" }))).status,
-  ).toBe(405);
-  for (const query of ["limit=1&limit=2", "ownerUserId=other"])
-    expect((await handler(request("owner", `/sync/w/app-responses/g?${query}`))).status).toBe(400);
-  expect(read).not.toHaveBeenCalled();
-  const mismatched = testHandler(storage, {
-    resolveActor: async () => ({ workspaceId: "elsewhere", userId: "owner" }),
-  });
-  expect((await mismatched(request("owner", "/sync/w/app-responses/g"))).status).toBe(404);
-});

@@ -9,15 +9,9 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import * as fsPromises from "node:fs/promises";
-import { afterEach, expect, it, vi } from "vitest";
+import { join } from "node:path";
+import { afterEach, expect, it } from "vitest";
 import { DATASET_RECOVERY_EXTENSION, writeDatasetRecoveryExport } from "./datasetRecoveryExport";
-import { fakeFolderStat, folderIdentities, shortNamePairs } from "../testing/containmentCases";
-
-vi.mock("node:fs/promises", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:fs/promises")>()),
-}));
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -30,56 +24,6 @@ async function fixture() {
 }
 async function* chunks(...values: string[]) {
   for (const value of values) yield Buffer.from(value);
-}
-
-// pathContainment.test.ts covers every short-name pair; one proves this export uses it.
-for (const { name, parent, child } of shortNamePairs(
-  join(process.cwd(), "containment-folders"),
-  "LongFolderName",
-).slice(0, 1)) {
-  it.each(folderIdentities)(
-    `${name} keeps the export destination result for $name`,
-    async ({ identity }) => {
-      const inside = identity !== "different";
-      const root = await fixture(),
-        registered = join(root, "registered"),
-        path = join(root, "selection", "archive.dohc-recovery");
-      await mkdir(dirname(path));
-      const parentStat = await fsPromises.stat(root, { bigint: true }),
-        otherStat = await fsPromises.stat(dirname(path), { bigint: true });
-      const originalRealpath = fsPromises.realpath;
-      const realpathSpy = vi.spyOn(fsPromises, "realpath").mockImplementation(async (value) => {
-        if (String(value) === registered) return parent;
-        if (String(value) === dirname(path)) return child;
-        return originalRealpath(value);
-      });
-      const statPath = fakeFolderStat(identity, parent, parentStat, otherStat);
-      const statSpy = vi
-        .spyOn(fsPromises, "stat")
-        .mockImplementation(async (value) => statPath(value));
-      const openSpy = vi
-        .spyOn(fsPromises, "open")
-        .mockRejectedValue(new Error("destination ready"));
-      try {
-        await expect(
-          writeDatasetRecoveryExport({
-            workspaceRoots: [registered],
-            path,
-            stream: chunks("data"),
-            maxBytes: 1024,
-            signal: new AbortController().signal,
-            authorize() {},
-          }),
-        ).rejects.toThrow(inside ? "outside all workspaces" : "destination ready");
-        expect(openSpy).toHaveBeenCalledTimes(inside ? 0 : 1);
-        expect(statSpy).toHaveBeenCalled();
-      } finally {
-        openSpy.mockRestore();
-        statSpy.mockRestore();
-        realpathSpy.mockRestore();
-      }
-    },
-  );
 }
 
 it("streams a private recovery archive through a synced temp file and publishes atomically", async () => {

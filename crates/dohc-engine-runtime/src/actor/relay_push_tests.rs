@@ -12,6 +12,9 @@ pub(super) mod cache_tests;
 #[path = "relay_push_retention_tests.rs"]
 mod retention_tests;
 
+#[path = "relay_slow_upload_tests.rs"]
+mod slow_upload_tests;
+
 const WORKSPACE: &str = "ws";
 const ORIGIN: &str = "local";
 const PREFIX_OPS: usize = dohc_engine_sync::MAX_PUSH_OPS_PER_BATCH;
@@ -246,4 +249,164 @@ fn identity_change_does_not_acknowledge_an_old_deferred_append() {
         panic!("old stream preparation was reused");
     };
     assert_eq!(inventory.stream_identity, "new-stream");
+}
+
+/// Runs one push to its end the way the runtime does, over a way to the relay
+/// that refuses more than `most` ops at once as too large. The relay starts
+/// empty, takes no op that leaves a gap, and refuses the settlement of the op
+/// at `refused`. Returns the outcome and the ops the relay took, in order.
+fn push_over_a_way_that_takes(
+    store: &mut EngineStore,
+    most: usize,
+    refused: Option<i64>,
+) -> (SyncPassOutcome, Vec<i64>) {
+    let transport = DeferredRelayTransport::default();
+    let mut cache = WriterDocCache::new();
+    let mut taken: Vec<i64> = Vec::new();
+    for _ in 0..100 {
+        match execute_relay_operation(
+            store,
+            &mut cache,
+            transport.clone(),
+            push_operation(),
+            &LeaseRegistry::default(),
+            &ClaimAnnouncer::default(),
+            &mut crate::actor::live_application::Registry::default(),
+        ) {
+            Err(RuntimeError::Relay(RelayError::Local(reason))) if reason == RELAY_IO_PENDING => {}
+            Ok(mut outcome) => {
+                transport.apply_progress(&mut outcome);
+                let RelayOperationOutcome::Sync(outcome) = outcome else {
+                    panic!("unexpected push outcome: {outcome:?}");
+                };
+                return (outcome, taken);
+            }
+            other => panic!("unexpected bridge result: {other:?}"),
+        }
+        let request = transport.take_pending().expect("deferred request");
+        let held = taken.last().copied().unwrap_or(-1);
+        let answer = match &request {
+            RelayIoRequest::Push(push)
+                if push.ops.first().is_some_and(|op| op.origin_seq > held + 1) =>
+            {
+                Err(RelayError::Conflict)
+            }
+            RelayIoRequest::BlobsHave(_) => Ok(RelayIoResponse::BlobsHave(BlobHaveResponse {
+                missing: Vec::new(),
+            })),
+            RelayIoRequest::Push(push) if push.ops.len() > most => Err(RelayError::PayloadTooLarge),
+            RelayIoRequest::Push(push) => {
+                let sent = push.ops.iter().map(|op| op.origin_seq);
+                taken.extend(sent.clone());
+                Ok(RelayIoResponse::Push(PushResponse {
+                    registered_references: Vec::new(),
+                    settlement_refusals: sent
+                        .filter(|seq| Some(*seq) == refused)
+                        .map(
+                            |origin_seq| dohc_engine_sync::SettlementPublicationRefusal {
+                                origin_id: ORIGIN.to_owned(),
+                                origin_seq,
+                                moment_id: "unavailable".to_owned(),
+                                settlement_id: "unavailable".to_owned(),
+                                reason: "authorship-mismatch".to_owned(),
+                            },
+                        )
+                        .collect(),
+                    hosted_refusals: Vec::new(),
+                    accepted: push.ops.len(),
+                    inserted: push.ops.len(),
+                    skipped: 0,
+                    current_max_origin_seq: push.ops.last().map_or(held, |op| op.origin_seq),
+                }))
+            }
+            other => panic!("unexpected push request: {other:?}"),
+        };
+        transport.complete(request, answer);
+    }
+    panic!("the push never reached an outcome");
+}
+
+fn say(store: &mut EngineStore, messages: usize, letters: usize) {
+    for index in 0..messages {
+        dohc_engine_sync::journal_local_replication_op(
+            store,
+            WORKSPACE,
+            ORIGIN,
+            "epoch",
+            "stream",
+            "chat.message.append",
+            &serde_json::json!({"messageId": format!("m-{index}"), "body": "a".repeat(letters)}),
+            2_000,
+            &NoFaults,
+        )
+        .expect("journal a message");
+    }
+}
+
+/// The first seven messages fill an append, which halves to three. The long
+/// ones after them make the next appends hold fewer, so each must find its own
+/// answer whatever is listed after it.
+#[test]
+fn an_append_refused_as_too_large_goes_in_smaller_ones_that_each_go_once() {
+    let (_scratch, _path, mut store) = fixture_with_files(0);
+    say(&mut store, 7, 70_000);
+    say(&mut store, 2, 200_000);
+    let (outcome, taken) = push_over_a_way_that_takes(&mut store, 3, None);
+    assert_eq!(taken, (0..9).collect::<Vec<_>>());
+    assert!(
+        matches!(
+            outcome,
+            SyncPassOutcome::Complete {
+                pushed: 9,
+                has_more: false,
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+    assert_eq!(read_pushed_seq(&store, WORKSPACE, ORIGIN).unwrap(), 8);
+}
+
+#[test]
+fn a_push_reports_what_the_relay_refused_in_an_earlier_append() {
+    let (_scratch, _path, mut store) = fixture_with_files(5);
+    let (outcome, taken) = push_over_a_way_that_takes(&mut store, 2, Some(0));
+    assert!(taken.len() > 2, "more than one append");
+    let SyncPassOutcome::Complete {
+        refused, refusals, ..
+    } = outcome
+    else {
+        panic!("unexpected push outcome: {outcome:?}");
+    };
+    assert_eq!(refused, 1);
+    assert_eq!(refusals[0].origin_seq, 0);
+}
+
+/// A relay put back to an earlier state holds less than this device sent. The
+/// push goes back, sends what is missing, and comes to the append the relay
+/// first refused for the gap, unchanged.
+#[test]
+fn a_push_that_goes_back_for_what_the_relay_lost_reaches_the_end() {
+    let (_scratch, _path, mut store) = fixture_with_files(0);
+    say(&mut store, 4, 200_000);
+    store
+        .write_with(&NoFaults, |tx| {
+            tx.execute("UPDATE sync_relay_push_state SET pushed_seq=1", [])
+                .map_err(StorageError::persist_public)?;
+            Ok::<_, StorageError>(())
+        })
+        .expect("two messages sent before");
+    let (outcome, taken) = push_over_a_way_that_takes(&mut store, 500, None);
+    assert_eq!(taken, [0, 1, 2, 3]);
+    assert!(
+        matches!(
+            outcome,
+            SyncPassOutcome::Complete {
+                pushed: 4,
+                has_more: false,
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
 }

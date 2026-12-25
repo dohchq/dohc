@@ -1,19 +1,17 @@
-import type {
-  FileRow,
-  FolderInput,
-} from "../../../../desktop/src/renderer/workbench/file-tree-optimistic";
+import type { FolderInput } from "../../../../desktop/src/renderer/workbench/file-tree-optimistic";
+import type { DemoFile } from "../../demoFile";
 
 export type TreeNode = {
   segment: string; // last path segment (e.g. "team" or "anna.md")
   fullPath: string; // unique key for state/expand maps
-  file: FileRow | null; // the file that IS this node; null = folder
+  file: DemoFile | null; // the file that IS this node; null = folder
   children: TreeNode[];
 };
 
 type BuilderTreeNode = {
   segment: string;
   fullPath: string;
-  file: FileRow | null;
+  file: DemoFile | null;
   childrenBySegment: Map<string, BuilderTreeNode>;
 };
 
@@ -23,7 +21,7 @@ type BuilderTreeNode = {
 // Build a tree from files + explicit folder rows. Obsidian-style: folders are
 // first-class containers (can sit empty), files are leaves at their full path.
 export function buildTree(
-  files: ReadonlyArray<FileRow>,
+  files: ReadonlyArray<DemoFile>,
   folders: ReadonlyArray<FolderInput> = [],
 ): TreeNode {
   const root: BuilderTreeNode = {

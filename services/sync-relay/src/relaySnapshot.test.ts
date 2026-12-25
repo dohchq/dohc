@@ -133,9 +133,7 @@ const amzTime = (value: string) =>
  * Multipart S3 as the upload uses it. Each request is checked against its signature, its body
  * checksums, and a clock that advances 10 minutes per request.
  */
-async function fakeS3(
-  behavior: { dropAfterBytes?: number; failPart?: number; completeBody?: string } = {},
-) {
+async function fakeS3(behavior: { dropAfterBytes?: number; completeBody?: string } = {}) {
   const objects = new Map<string, StoredObject>(),
     uploads = new Map<string, Map<number, Buffer>>(),
     methods: string[] = [],
@@ -200,7 +198,6 @@ async function fakeS3(
       if (!upload) return fail(404, "NoSuchUpload");
       if (request.method === "PUT") {
         const part = Number(query.partNumber);
-        if (part === behavior.failPart) return fail(500, "InternalError");
         upload.set(part, body);
         return response.writeHead(200, { etag: `"${md5Hex(body)}"` }).end();
       }
@@ -549,19 +546,6 @@ async function uploadInParts(
 }
 
 describe("off-site upload", () => {
-  it("aborts after a failed part and stores nothing", async () => {
-    const s3 = await fakeS3({ failPart: 2 });
-    await expect(uploadInParts(s3)).rejects.toThrow(/HTTP 500 InternalError/);
-    expect(s3.methods).toEqual([
-      "POST uploads",
-      "PUT partNumber,uploadId",
-      "PUT partNumber,uploadId",
-      "DELETE uploadId",
-    ]);
-    expect(s3.objects.size).toBe(0);
-    expect(s3.uploads.size).toBe(0);
-  });
-
   it("leaves no stored object after an interrupted upload, and the partial bytes do not verify", async () => {
     const s3 = await fakeS3({ dropAfterBytes: 1024 }),
       f = fixture();

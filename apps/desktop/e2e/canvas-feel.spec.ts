@@ -1,4 +1,4 @@
-import { expect, test, type Locator } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -11,10 +11,15 @@ import {
   cleanupDesktopWorkspace,
   createCanvas,
   createCanvasList,
+  createSiblingWorkspaceDir,
   createTempWorkspace,
+  openCanvasSettings,
   openWorkspaceFromFirstRun,
   placeCanvasApp,
   placeCanvasFile,
+  seedWorkspaceManifest,
+  seedWorkspaceRegistry,
+  waitForWorkspaceReady,
   widgetMenu,
   writeWorkspaceFiles,
 } from "./helpers/workspace";
@@ -66,6 +71,7 @@ test("@canvas-feel a dragged widget lines up one gap beside its neighbor, except
         { steps: 12 },
       );
       await during();
+      await page.waitForTimeout(80); // Held still, so it isn't thrown.
       await page.mouse.up();
       await expect(guides).toHaveCount(0);
       const to = await placed(shed);
@@ -114,6 +120,7 @@ test("@canvas-feel the Undo and Redo keys take back moves and removals, and typi
     await page.mouse.move(x + 90, y + 60, { steps: 8 });
     // A press while a widget is held does nothing.
     await undo();
+    await page.waitForTimeout(80); // Held still, so it isn't thrown.
     await page.mouse.up();
     const dragged = await placed(garden);
     expect(dragged).not.toEqual(start);
@@ -259,6 +266,63 @@ test("@canvas-feel selected widgets move, tidy and go together, each with one Un
     await undo();
     await expect(garden).toContainText("Garden plan");
     expect(await places()).toEqual(start);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
+
+test("@canvas-feel a widget let go on the move slides on, and a held one stays", async () => {
+  const workspace = await createTempWorkspace();
+  let desktop: LaunchedDesktopApp | null = null;
+  try {
+    await writeWorkspaceFiles(workspace, [{ path: "Garden.md", contents: "# Garden plan\n" }]);
+    desktop = await launchDesktopApp({ workspace });
+    const { page } = desktop;
+    await openWorkspaceFromFirstRun(page, workspace);
+    await page.getByRole("button", { name: "New canvas", exact: true }).click();
+    const garden = await placeCanvasFile(page, "Garden.md");
+    await cameraStill(page);
+    await waitForVisibleAnimations(page);
+    const start = await placed(garden);
+    const zoom = (await garden.boundingBox())!.width / start.width;
+    // Each event says when it happened, so a slow computer can't turn a throw into a slow drag.
+    const input = await page.context().newCDPSession(page);
+    const toss = async (pause: number) => {
+      const grip = (await garden.locator(".cv-grip").boundingBox())!;
+      const x = grip.x + grip.width / 2;
+      const y = grip.y + grip.height / 2;
+      await page.mouse.move(x, y);
+      let at = Date.now();
+      const send = (
+        type: "mousePressed" | "mouseMoved" | "mouseReleased",
+        by: number,
+        wait: number,
+      ) =>
+        input.send("Input.dispatchMouseEvent", {
+          type,
+          x: x - by,
+          y,
+          button: "left",
+          buttons: type === "mouseReleased" ? 0 : 1,
+          clickCount: type === "mouseMoved" ? 0 : 1,
+          timestamp: (at += wait) / 1000,
+        });
+      await send("mousePressed", 0, 0);
+      for (let i = 1; i <= 4; i++) await send("mouseMoved", i * 30, 16);
+      await send("mouseReleased", 120, pause);
+    };
+    await toss(200);
+    const held = await placed(garden);
+    expect((held.x - start.x) * zoom).toBeCloseTo(-120, 0);
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(() => placed(garden)).toEqual(start);
+    await waitForVisibleAnimations(page);
+
+    await toss(8);
+    // The canvas saves only where it lands, so one Undo brings it back.
+    await expect.poll(async () => (await placed(garden)).x).toBeLessThan(held.x - 20 / zoom);
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(() => placed(garden)).toEqual(start);
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);
   }
@@ -642,6 +706,170 @@ test("@canvas-feel holding Z shows the whole canvas over a running app, and lett
     await page.keyboard.press("Shift+Digit2");
     await cameraStill(page);
     await expect.poll(nudge).toBeGreaterThan(before);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
+
+test("@canvas-feel a running app dropped on a tab is added there once, and stays where it was", async () => {
+  test.setTimeout(120_000);
+  const workspace = await createTempWorkspace();
+  let desktop: LaunchedDesktopApp | null = null;
+  try {
+    await writeWorkspaceFiles(workspace, [
+      { path: "demo/index.html", contents: "<!doctype html><title>Demo</title>Demo" },
+    ]);
+    desktop = await launchDesktopApp({ workspace });
+    const { app, page } = desktop;
+    await openWorkspaceFromFirstRun(page, workspace);
+    const add = page.getByRole("button", { name: "New canvas", exact: true });
+    await add.click();
+    await add.click();
+    const demo = await placeCanvasApp(page, "demo");
+    await expect(demo.getByTestId("app-view-webview")).toBeVisible();
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await cameraStill(page);
+    const guests = () =>
+      app.evaluate(({ webContents }) =>
+        webContents
+          .getAllWebContents()
+          .filter((contents) => contents.getType() === "webview")
+          .map((contents) => contents.id),
+      );
+    const running = await guests();
+    const home = await placed(demo);
+    await page.evaluate(() => {
+      const seen = window as unknown as { flights: number };
+      seen.flights = 0;
+      new MutationObserver((changes) => {
+        for (const { addedNodes } of changes)
+          for (const node of addedNodes)
+            if (node instanceof Element && node.matches(".cv-flight")) seen.flights++;
+      }).observe(document.body, { childList: true, subtree: true });
+    });
+    const flights = () => page.evaluate(() => (window as unknown as { flights: number }).flights);
+    const other = page.locator("[data-cv-tab]:not([aria-current])");
+    const notice = page.getByTestId("workspace-shell-notice");
+    const drop = async () => {
+      const grip = (await demo.locator(".cv-grip").boundingBox())!;
+      const tab = (await other.boundingBox())!;
+      await page.mouse.move(grip.x + 20, grip.y + 12);
+      await page.mouse.down();
+      await page.mouse.move(tab.x + tab.width / 2, tab.y + tab.height / 2, { steps: 12 });
+      await expect(other).toHaveAttribute("data-cv-reuse", "");
+      await page.mouse.up();
+    };
+    await drop();
+    await expect(notice).toContainText("Added to");
+    await expect.poll(flights).toBe(1);
+    await expect(page.locator(".cv-flight")).toHaveCount(0);
+    expect(await placed(demo)).toEqual(home);
+    expect(await guests()).toEqual(running);
+    // The canvas has it already, so nothing flies.
+    await drop();
+    await expect(notice).toContainText("already on");
+    await waitForVisibleAnimations(page);
+    expect(await flights()).toBe(1);
+    expect(await placed(demo)).toEqual(home);
+    await other.click();
+    await expect(page.locator("[data-current-canvas] .cv-card[data-cv-kind=app]")).toHaveCount(1);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
+
+// Counts what the page asks Web Audio for, from its first context on.
+const listen = (page: Page) =>
+  page.evaluateHandle(() => {
+    const heard = { contexts: [] as AudioContext[], tones: 0 };
+    const start = OscillatorNode.prototype.start;
+    OscillatorNode.prototype.start = function (when) {
+      heard.tones += 1;
+      start.call(this, when);
+    };
+    window.AudioContext = class extends AudioContext {
+      constructor() {
+        super();
+        heard.contexts.push(this);
+      }
+    };
+    return heard;
+  });
+
+test("@canvas-feel sound is off until chosen, rests when idle, and the choice holds in another home", async () => {
+  test.setTimeout(120_000);
+  const workspace = await createTempWorkspace();
+  const other = await createSiblingWorkspaceDir(workspace, "Other");
+  const switches = ["--mute-audio"];
+  const modifier = process.platform === "darwin" ? "Meta" : "Control";
+  let desktop: LaunchedDesktopApp | null = null;
+  try {
+    await writeWorkspaceFiles(workspace, [{ path: "Garden.md", contents: "# Garden plan\n" }]);
+    desktop = await launchDesktopApp({ workspace, switches });
+    const { page } = desktop;
+    await openWorkspaceFromFirstRun(page, workspace);
+    await createCanvas(page);
+    const garden = await placeCanvasFile(page, "Garden.md");
+    await cameraStill(page);
+    const heard = await listen(page);
+    const now = () =>
+      heard.evaluate(({ contexts, tones }) => ({ tones, states: contexts.map((c) => c.state) }));
+    // Says whether the window has focus, whatever else is open on this computer.
+    const focus = async (event: "focus" | "blur") => {
+      await desktop!.app.evaluate(
+        ({ BrowserWindow }, name) => BrowserWindow.getAllWindows()[0]!.emit(name),
+        event,
+      );
+      await expect(page.locator("html[data-window-inactive]")).toHaveCount(
+        event === "blur" ? 1 : 0,
+      );
+    };
+    const drag = async () => {
+      const grip = (await garden.locator(".cv-grip").boundingBox())!;
+      const x = grip.x + grip.width / 2;
+      const y = grip.y + grip.height / 2;
+      const from = await placed(garden);
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      // Held, this keeps the drag from snapping, so only the drop can sound.
+      await page.keyboard.down(modifier);
+      await page.mouse.move(x + 60, y + 40, { steps: 6 });
+      await page.mouse.up();
+      await page.keyboard.up(modifier);
+      await expect.poll(() => placed(garden)).not.toEqual(from);
+    };
+    await drag();
+    expect(await now()).toEqual({ tones: 0, states: [] });
+
+    const settings = await openCanvasSettings(page);
+    const sound = settings.getByRole("checkbox", { name: "Sound", exact: true });
+    await expect(sound).not.toBeChecked();
+    await focus("focus");
+    await sound.check();
+    await expect.poll(now).toEqual({ tones: 1, states: ["suspended"] });
+    await page.keyboard.press("Escape");
+    await expect(settings).toBeHidden();
+    await focus("blur");
+    await drag();
+    await focus("focus");
+    await drag();
+    await expect.poll(now).toEqual({ tones: 2, states: ["suspended"] });
+
+    await desktop.close();
+    desktop = null;
+    const id = "7f0f0f3e-6d0a-4c55-9d3b-2f1f5a0c9b11";
+    await seedWorkspaceManifest(other, id);
+    await seedWorkspaceRegistry(workspace, [{ workspaceId: id, rootPath: other.rootPath }]);
+    desktop = await launchDesktopApp({
+      workspace: { ...workspace, rootPath: other.rootPath },
+      switches,
+    });
+    await waitForWorkspaceReady(desktop.page);
+    const again = (await openCanvasSettings(desktop.page)).getByRole("checkbox", {
+      name: "Sound",
+      exact: true,
+    });
+    await expect(again).toBeChecked();
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);
   }

@@ -1,36 +1,50 @@
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import { MAX_INBOX_TITLE_CHARS, validateInboxUrl } from "@dohc/workspace-contracts/inbox";
 import { haptics } from "../haptics";
-import { usePreventRemove, useRouter } from "expo-router";
+import { useLocalSearchParams, usePreventRemove, useRouter } from "expo-router";
 import {
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
   type ComponentProps,
 } from "react";
-import { Keyboard, ScrollView, StyleSheet, Text, TextInput } from "react-native";
+import {
+  ActivityIndicator,
+  Image,
+  Keyboard,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from "react-native";
 import Animated, { FadeIn } from "react-native-reanimated";
 import { pressOpacity, ripple, TOUCH } from "../touch";
+import { hasCamera } from "../../modules/capture-shortcut";
 import { useAccountStatus, useAccountStores } from "../account/AccountProvider";
+import { captureShown } from "../captureLink";
 import { workspaceName } from "../chats/workspaceName";
 import { useShowing } from "../conversation/useVisible";
-import { Plus } from "../icons";
+import { ChevronDown, ImagePlus, Plus } from "../icons";
 import { useLatest } from "../useLatest";
 import {
   CAPTURE_MAX_BODY_BYTES,
   capturePayloadBytes,
   type QueuedCapture,
 } from "../server/captureQueue";
-import { canWriteFiles, newFileRequestId } from "../server/fileWrites";
-import { askDiscardEdits } from "../confirm";
+import { newFileRequestId } from "../server/fileWrites";
+import { askDiscardEdits, choose, dismissChoices } from "../confirm";
 import { ENTER_MS } from "../motion";
 import { sampleBuild } from "../sampleBuild";
 import { SpringPressable } from "../SpringPressable";
 import { useTheme } from "../theme";
 import { captureFields } from "./captureFields";
+import { pickCapturePhoto } from "./capturePhoto";
 import { SheetFrame, SheetModal } from "./FileNameSheet";
+import type { SharedItem } from "./sharedText";
 import {
   keepUnsent,
   settleUnsent,
@@ -43,6 +57,8 @@ const noSubscribe = () => () => {};
 interface CaptureProps {
   readonly open: boolean;
   readonly draft?: QueuedCapture | null;
+  /** What another app shared, to start from. */
+  readonly shared?: SharedItem | null;
   readonly onClose: () => void;
 }
 
@@ -66,7 +82,14 @@ export function CaptureScreen() {
     if (router.canGoBack()) router.back();
     else router.replace("/");
   };
-  const form = useCaptureForm({ open: true, onClose: () => setLeaving(() => leave) })!;
+  const { sharedText } = useAccountStores();
+  const { shared: id } = useLocalSearchParams<{ shared?: string }>();
+  const [shared] = useState(() => (id ? sharedText.get(Number(id)) : null));
+  // The form holds it now.
+  useEffect(() => {
+    if (shared) sharedText.remove(shared.id);
+  }, [shared, sharedText]);
+  const form = useCaptureForm({ open: true, shared, onClose: () => setLeaving(() => leave) })!;
   usePreventRemove((form.dirty || form.saving) && !leaving, ({ repeat }) => {
     if (form.saving) return;
     void askDiscardEdits().then((discard) => {
@@ -74,6 +97,8 @@ export function CaptureScreen() {
     });
   });
   useEffect(() => leaving?.(), [leaving]);
+  // It can go before it has finished opening, as when the session ends.
+  useEffect(() => captureShown, []);
   // Going back asks first when something is typed.
   return <SheetFrame {...form} onClose={leave} />;
 }
@@ -86,6 +111,7 @@ type CaptureForm = Omit<ComponentProps<typeof SheetModal>, "open"> & {
 function useCaptureForm(props: CaptureProps): CaptureForm | null {
   const { open, onClose } = props;
   const draft = open ? props.draft : null;
+  const shared = props.shared ?? null;
   const theme = useTheme();
   const { data, signIn, captureQueue, unsentCaptures } = useAccountStores();
   const { workspaces, currentWorkspaceId, choosingWorkspace } = useAccountStatus();
@@ -102,8 +128,18 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
   const [note, setNote] = useState("");
   const [title, setTitle] = useState("");
   const [link, setLink] = useState("");
+  // A JPEG as base64, and the one the form opened with.
+  const [photo, setPhoto] = useState<string | null>(null);
+  const [firstPhoto, setFirstPhoto] = useState<string | null>(null);
+  const [preparing, setPreparing] = useState(false);
+  // A draft's photo that couldn't be read. Add waits until it is added again or removed, so it never goes unnoticed.
+  const [unread, setUnread] = useState(false);
+  const picture = useMemo(() => photo && { uri: `data:image/jpeg;base64,${photo}` }, [photo]);
   const dirty =
-    note !== (draft?.body ?? "") || title !== (draft?.title ?? "") || link !== (draft?.url ?? "");
+    note !== (draft?.body ?? "") ||
+    title !== (draft?.title ?? "") ||
+    link !== (draft?.url ?? "") ||
+    photo !== firstPhoto;
   const [details, setDetails] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -111,61 +147,110 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
   const [request, setRequest] = useState<string | null>(null);
   // It stays with the home it was typed for, whichever home opens meanwhile.
   const [home, setHome] = useState<CaptureHome | null>(null);
+  const [chosen, setChosen] = useState(false);
   if (
     open &&
     current &&
+    !chosen &&
+    !(shared?.unclaimed && !home) &&
     current.workspaceId !== home?.id &&
-    (draft ? current.workspaceId === draft.workspaceId : !home || !(dirty || request))
+    (draft ? current.workspaceId === draft.workspaceId : !home || !(dirty || request || preparing))
   )
     setHome({ id: current.workspaceId, name: workspaceName(current) });
+  const homes =
+    workspaces.status === "ready"
+      ? workspaces.workspaces.filter(
+          (w) => w.showOnPhone && w.canOpen && (sampleBuild || w.fileWritesAvailable),
+        )
+      : [];
+  // The queue sends to any home. The open one also has to be answering.
   const writable =
-    live &&
-    signIn?.isCurrent() &&
-    !!data &&
-    current?.workspaceId === data.workspaceId &&
-    home?.id === data.workspaceId &&
-    (sampleBuild || canWriteFiles(data, current));
+    !!signIn?.isCurrent() &&
+    homes.some((w) => w.workspaceId === home?.id) &&
+    (home?.id !== currentWorkspaceId || (live && data?.workspaceId === home?.id));
   const allowed = useLatest(writable);
   // From a cold launch the note can be typed before the phone has read which home is open.
   const opening = workspaces.status === "loading" || choosingWorkspace;
 
   const typed = useLatest<UnsentCapture | null>(
-    dirty ? { note, title, link, home, request } : null,
+    dirty ? { note, title, link, photo, home, request } : null,
   );
   const pending = useRef(false);
   const queued = useRef(false);
+  const choosing = useRef(false);
+  // The menu names this account's homes, so it goes with the form.
+  useEffect(
+    () => () => {
+      if (!choosing.current) return;
+      choosing.current = false;
+      dismissChoices();
+    },
+    [open],
+  );
   useLayoutEffect(() => {
     pending.current = false;
     queued.current = false;
     // Clear on dismissal so the next native input mounts blank and editable for autofocus.
-    const kept = open && !draft && signIn ? takeUnsent(unsentCaptures, captureQueue, signIn) : null;
+    const kept =
+      open && !draft && !shared && signIn ? takeUnsent(unsentCaptures, captureQueue, signIn) : null;
     const start: UnsentCapture = kept ?? {
-      note: draft?.body ?? "",
-      title: draft?.title ?? "",
+      note: draft?.body ?? shared?.text ?? "",
+      title: draft?.title ?? shared?.title ?? "",
       link: draft?.url ?? "",
+      photo: null,
       home: null,
       request: draft?.stage === "withheld" ? draft.requestId : null,
     };
     setNote(start.note);
     setTitle(start.title);
     setLink(start.link);
+    setPhoto(start.photo);
+    setFirstPhoto(null);
+    // Set before the form first shows, so Add can't go without a draft's photo.
+    setPreparing(open && !!draft?.photo);
+    setUnread(false);
     setDetails(!!(start.title || start.link));
     setSaving(false);
     setHome(start.home);
+    setChosen(false);
     setError(
       draft?.stage === "withheld" ? workspaceWords.captureCouldntKeep : (draft?.reason ?? null),
     );
     setRequest(start.request);
-    if (!open || draft || !signIn) return;
+    // What another app shared goes with its sign-in, as it does before a form holds it.
+    if (!open || draft || shared || !signIn) return;
     const { epoch } = unsentCaptures;
     return () => {
       // The server ending the session takes the form down without asking. The same account finds its note again.
       if (!signIn.isCurrent() && !queued.current && typed.current)
         keepUnsent(unsentCaptures, captureQueue, signIn, typed.current, epoch);
     };
-  }, [open, draft, signIn, unsentCaptures, captureQueue, typed]);
+  }, [open, draft, shared, signIn, unsentCaptures, captureQueue, typed]);
+
+  // A draft's photo is read once its form opens. Add waits for it, so it is never left out.
+  useEffect(() => {
+    if (!open || !draft?.photo) return;
+    let stopped = false;
+    void captureQueue
+      .readPhoto(draft.requestId)
+      .catch(() => null)
+      .then((read) => {
+        if (stopped) return;
+        setPhoto(read);
+        setFirstPhoto(read);
+        setPreparing(false);
+        setUnread(read === null);
+        if (read === null) setError(workspaceWords.capturePhotoLost);
+      });
+    return () => {
+      stopped = true;
+    };
+  }, [open, draft, captureQueue]);
 
   if (!open) return null;
+
+  // Unknown until the server lists its homes in this session. The photo then waits on the phone.
+  const takesPhotos = homes.find((w) => w.workspaceId === home?.id)?.photoCaptureAvailable;
 
   const edit = (set: (next: string) => void) => (next: string) => {
     set(next);
@@ -177,10 +262,13 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
   };
 
   const submit = async () => {
-    if (pending.current || !allowed.current || !data?.isOpen() || !signIn?.isCurrent()) return;
+    if (pending.current || !allowed.current || !home || !signIn?.isCurrent()) return;
     const stillOpen = showing();
     if (!stillOpen()) return;
-    const fields = captureFields({ note, title, link });
+    if (preparing) return;
+    if (unread) return fail(workspaceWords.capturePhotoLost);
+    if (photo && takesPhotos === false) return fail(workspaceWords.capturePhotoUnsupported);
+    const fields = captureFields({ note, title, link }) ?? (photo ? { kind: "note" } : null);
     if (!fields) return fail(workspaceWords.captureEmptyError);
     if (fields.url) {
       try {
@@ -204,18 +292,19 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
     try {
       await captureQueue.enqueue({
         ...fields,
-        workspaceId: data.workspaceId,
+        workspaceId: home.id,
         requestId,
         ...(draft ? { replaces: [draft.requestId] } : {}),
+        ...(photo ? { photo } : {}),
       });
       queued.current = true;
-      if (!stillOpen() && !draft)
+      if (!stillOpen() && !draft && !shared)
         settleUnsent(unsentCaptures, captureQueue, signIn, requestId, true);
       if (!stillOpen() || !signIn.isCurrent()) return;
       haptics.landed();
       onClose();
     } catch {
-      if (!stillOpen() && !draft)
+      if (!stillOpen() && !draft && !shared)
         settleUnsent(unsentCaptures, captureQueue, signIn, requestId, false);
       if (!stillOpen() || !signIn.isCurrent()) return;
       pending.current = false;
@@ -223,6 +312,63 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
       fail(workspaceWords.captureCouldntKeep);
     }
   };
+
+  const addPhoto = async () => {
+    if (choosing.current || preparing) return;
+    const stillOpen = showing();
+    // Set before the menu, so the note's home stays the one it opened over.
+    setPreparing(true);
+    choosing.current = true;
+    const picked = hasCamera
+      ? await choose({
+          title: workspaceWords.captureAddPhoto,
+          options: [
+            { label: workspaceWords.captureTakePhoto },
+            { label: workspaceWords.captureChoosePhoto },
+          ],
+          menu: true,
+        })
+      : 1;
+    choosing.current = false;
+    if (!stillOpen()) return;
+    if (picked === null || pending.current || !signIn?.isCurrent()) return setPreparing(false);
+    const got = await pickCapturePhoto(picked === 0 ? "camera" : "library");
+    // The picker covers the form for as long as the person likes, and the session can end meanwhile.
+    if (!stillOpen() || !signIn?.isCurrent()) return;
+    setPreparing(false);
+    if (got.kind === "photo") {
+      setPhoto(got.base64);
+      setUnread(false);
+      setError(null);
+    } else if (got.kind === "camera-off") fail(workspaceWords.captureCameraOff);
+    else if (got.kind === "too-large") fail(workspaceWords.capturePhotoTooLarge);
+    else if (got.kind === "failed") fail(workspaceWords.capturePhotoFailed);
+  };
+
+  // A try already kept belongs to its home, and so does a draft.
+  const movable = !draft && !request && !saving && homes.some((w) => w.workspaceId !== home?.id);
+  const chooseHome = async () => {
+    const options = homes.map((w) => ({ label: workspaceName(w) }));
+    const stillOpen = showing();
+    choosing.current = true;
+    const picked = await choose({
+      title: workspaceWords.captureChooseHome,
+      options,
+      menu: true,
+    });
+    choosing.current = false;
+    if (!stillOpen() || pending.current) return;
+    const to = picked === null ? null : homes[picked];
+    if (!to) return;
+    setChosen(true);
+    setHome({ id: to.workspaceId, name: workspaceName(to) });
+  };
+  const unavailable = !writable && !opening && (home !== null || homes.length === 0);
+  const destination = home
+    ? workspaceWords.captureTo(home.name)
+    : homes.length > 0 && shared?.unclaimed
+      ? workspaceWords.captureChooseHome
+      : null;
 
   const inputStyle = [
     styles.input,
@@ -237,17 +383,28 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
     dirty,
     avoidKeyboard: true,
     onClose,
-    onAction: writable ? () => void submit() : undefined,
+    onAction: writable && !preparing ? () => void submit() : undefined,
     children: (
       <ScrollView
         contentContainerStyle={styles.form}
         keyboardShouldPersistTaps="handled"
         automaticallyAdjustKeyboardInsets
       >
-        {home ? (
-          <Text style={[styles.to, { color: theme.muted }]}>
-            {workspaceWords.captureTo(home.name)}
-          </Text>
+        {destination && movable ? (
+          <SpringPressable
+            onPress={() => void chooseHome()}
+            android_ripple={ripple(theme)}
+            style={({ pressed }) => [styles.more, pressOpacity(pressed)]}
+            accessibilityRole="button"
+            accessibilityHint={home ? workspaceWords.captureChooseHome : undefined}
+          >
+            <Text style={[styles.to, styles.choice, { color: home ? theme.muted : theme.accent }]}>
+              {destination}
+            </Text>
+            <ChevronDown size={16} color={theme.muted} strokeWidth={2} />
+          </SpringPressable>
+        ) : destination ? (
+          <Text style={[styles.to, { color: theme.muted }]}>{destination}</Text>
         ) : null}
         <TextInput
           value={note}
@@ -261,6 +418,54 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
           accessibilityLabel={workspaceWords.captureNoteLabel}
           style={[inputStyle, styles.multiline]}
         />
+        {unread && !error ? (
+          <Text style={[styles.error, { color: theme.danger }]} accessibilityRole="alert">
+            {workspaceWords.capturePhotoLost}
+          </Text>
+        ) : null}
+        {picture || unread ? (
+          <View style={styles.photo}>
+            {picture ? (
+              <Image
+                source={picture}
+                style={[styles.picture, { backgroundColor: theme.panel }]}
+                resizeMode="cover"
+                accessibilityLabel={workspaceWords.capturePhoto}
+              />
+            ) : null}
+            <SpringPressable
+              onPress={() => {
+                setPhoto(null);
+                setUnread(false);
+                setError(null);
+              }}
+              disabled={saving}
+              android_ripple={ripple(theme)}
+              style={({ pressed }) => [styles.more, styles.remove, pressOpacity(pressed)]}
+              accessibilityRole="button"
+            >
+              <Text style={[styles.moreText, { color: theme.danger }]}>
+                {workspaceWords.captureRemovePhoto}
+              </Text>
+            </SpringPressable>
+          </View>
+        ) : null}
+        {preparing ? (
+          <ActivityIndicator style={styles.preparing} />
+        ) : picture || takesPhotos === false ? null : (
+          <SpringPressable
+            onPress={() => void addPhoto()}
+            disabled={saving}
+            android_ripple={ripple(theme)}
+            style={({ pressed }) => [styles.more, pressOpacity(pressed)]}
+            accessibilityRole="button"
+          >
+            <ImagePlus size={18} color={theme.muted} strokeWidth={2} />
+            <Text style={[styles.moreText, { color: theme.muted }]}>
+              {workspaceWords.captureAddPhoto}
+            </Text>
+          </SpringPressable>
+        )}
         {details ? (
           <Animated.View entering={FadeIn.duration(ENTER_MS)} style={styles.details}>
             <Text style={[styles.label, { color: theme.muted }]}>
@@ -308,9 +513,14 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
             </Text>
           </SpringPressable>
         )}
-        {error || !(writable || opening) ? (
+        {photo && takesPhotos === undefined && home && !error && !unavailable ? (
+          <Text style={[styles.to, { color: theme.muted }]}>
+            {workspaceWords.capturePhotoWaiting}
+          </Text>
+        ) : null}
+        {error || unavailable ? (
           <Text style={[styles.error, { color: theme.danger }]} accessibilityRole="alert">
-            {writable || opening ? error : workspaceWords.captureUnavailable}
+            {unavailable ? workspaceWords.captureUnavailable : error}
           </Text>
         ) : null}
       </ScrollView>
@@ -321,6 +531,10 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
 const styles = StyleSheet.create({
   form: { padding: 16, gap: 10, paddingBottom: 48 },
   details: { gap: 10 },
+  photo: { flexDirection: "row", alignItems: "center", gap: 12 },
+  remove: { alignSelf: "center" },
+  picture: { width: 96, height: 96, borderRadius: 10 },
+  preparing: { alignSelf: "flex-start", height: TOUCH },
   more: {
     flexDirection: "row",
     alignItems: "center",
@@ -334,6 +548,7 @@ const styles = StyleSheet.create({
   },
   moreText: { fontSize: 17, flexShrink: 1 },
   to: { fontSize: 15, lineHeight: 20 },
+  choice: { flexShrink: 1 },
   label: { fontSize: 13, fontWeight: "600", marginTop: 4 },
   input: {
     fontSize: 17,

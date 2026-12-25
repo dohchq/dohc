@@ -1,6 +1,6 @@
 # Example apps
 
-Pick an app to run on your computer. Each one comes with the source code.
+Pick an app to run on your computer. Each one comes with its source code under the [MIT license](https://github.com/dohchq/dohc/blob/main/examples/LICENSE), so you can copy it into your own apps.
 
 ## Featured examples
 

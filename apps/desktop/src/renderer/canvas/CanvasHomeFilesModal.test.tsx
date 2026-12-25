@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { CanvasHomeFilesModal } from "./CanvasHomeFilesModal";
+import { recordShakes } from "../shakes.testSupport";
 
 const api = vi.hoisted(() => ({
   platform: "win32",
@@ -214,7 +215,13 @@ it("creates an untitled note at the top of the home in one click and opens it", 
   render(modal([], 0, undefined, onOpenFile));
   await waitFor(() => expect(rowPaths()).toContain("Untitled.md"));
 
-  fireEvent.click(screen.getByTestId("home-new-note"));
+  const button = screen.getByTestId("home-new-note");
+  api.createWorkspaceFile.mockRejectedValueOnce(new Error("The disk is full."));
+  const shaken = recordShakes();
+  fireEvent.click(button);
+  await waitFor(() => expect(shaken).toEqual([button]));
+  api.createWorkspaceFile.mockClear();
+  fireEvent.click(button);
   await waitFor(() => expect(onOpenFile).toHaveBeenCalledWith("Untitled 2.md"));
   expect(api.createWorkspaceFile).toHaveBeenCalledExactlyOnceWith({
     workspaceId: "home",

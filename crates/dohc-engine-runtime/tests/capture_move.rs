@@ -3,6 +3,8 @@
 
 use dohc_engine_collab::{DocKey, Lease, LeaseRegistry};
 use dohc_engine_domain::{CaptureIngestBinary, VersionedTextStore, derive_capture_object_id};
+use dohc_engine_files::{MAX_CAPTURE_TEXT_BYTES, RespelledFolder};
+use dohc_engine_runtime::actor::{RespelledFolders, RespelledFoldersOutcome};
 use dohc_engine_runtime::{
     ActorHandle, CaptureIngest, CaptureMove, CaptureMoveKind, CaptureMoveOutcome,
     CaptureMoveRefusal, CaptureRetire, NoFaults, RuntimeError, WorkspaceSupervisor,
@@ -77,6 +79,7 @@ impl Fixture {
                 LeaseRegistry::new(),
                 Arc::new(NoFaults),
                 Arc::new(()),
+                &mut dohc_engine_runtime::CaptureReader::default(),
             )
             .expect("capture")
             .deduped
@@ -789,4 +792,345 @@ fn a_move_that_crashed_before_its_commit_is_recorded_on_the_next_look() {
         fixture.moved(text_move(FROM, TO, "alpha")),
         CaptureMoveOutcome::Moved(_)
     ));
+}
+
+// In path order "(" comes before ".", so the access rules are not first by chance.
+const FOLDER: [&str; 3] = ["notes/.dohc-access", "notes/(sub)/b.md", "notes/a.md"];
+
+impl Fixture {
+    /// The workspace has `notes`, which the disk stores as `Notes`. `None` on a
+    /// disk that tells the two apart.
+    fn with_folder() -> Option<Self> {
+        let fixture = Fixture::new();
+        let root = fixture.scratch.path();
+        fixture.put(FROM, b"alpha");
+        if !root.join("NOTES").is_dir() {
+            return None;
+        }
+        fixture.put("notes/(sub)/b.md", b"beta");
+        fixture.capture("notes/(sub)/b.md", "beta", 11);
+        fixture.put("notes/.dohc-access", b"version: 1\n");
+        fixture.capture("notes/.dohc-access", "version: 1\n", 12);
+        // Its name only begins the same.
+        fixture.capture("notes-old/c.md", "gamma", 13);
+        std::fs::rename(root.join("notes"), root.join("Notes")).expect("rename the folder");
+        Some(fixture)
+    }
+
+    fn follow_with(
+        &self,
+        folders: &[(&str, &str)],
+        leases: &LeaseRegistry,
+        faults: Arc<dyn FaultInjector>,
+    ) -> Result<RespelledFoldersOutcome, RuntimeError> {
+        let input = RespelledFolders {
+            workspace_id: WS.to_owned(),
+            folders: folders
+                .iter()
+                .map(|(history, disk_name)| RespelledFolder {
+                    history: (*history).to_owned(),
+                    disk_name: (*disk_name).to_owned(),
+                })
+                .collect(),
+            correlation_id: "folder-1".to_owned(),
+            author_json: None,
+            now_ms: 20,
+        };
+        tokio::runtime::Runtime::new().expect("runtime").block_on(
+            self.handle.follow_respelled_folders(
+                input,
+                self.scratch.path().to_path_buf(),
+                leases.clone(),
+                faults,
+                Arc::new(ExistingRootGuard),
+            ),
+        )
+    }
+
+    fn follow(&self, folders: &[(&str, &str)]) -> RespelledFoldersOutcome {
+        self.follow_with(folders, &LeaseRegistry::new(), Arc::new(NoFaults))
+            .expect("follow the folder")
+    }
+
+    fn paths(&self) -> Vec<String> {
+        self.read(|db| {
+            db.prepare("SELECT path FROM path_aliases WHERE workspace_id=?1 ORDER BY path")
+                .unwrap()
+                .query_map([WS], |row| row.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        })
+    }
+}
+
+/// Everything in the folder goes along in one step, its access rules first, and
+/// each file stays the file it is.
+#[test]
+fn a_folder_the_disk_respells_takes_all_its_files_along() {
+    let Some(fixture) = Fixture::with_folder() else {
+        return;
+    };
+    let root = fixture.scratch.path();
+    std::fs::rename(root.join("Notes/(sub)"), root.join("Notes/(Sub)")).expect("rename inside it");
+    // Edited since capture looked. The next look records that.
+    fixture.put("Notes/a.md", b"alpha, edited");
+    let objects = FOLDER.map(|path| fixture.object(path));
+    let renamed = ["Notes/.dohc-access", "Notes/(Sub)/b.md", "Notes/a.md"];
+    let files = FOLDER.into_iter().zip(renamed);
+    assert_eq!(
+        fixture.follow(&[("notes", "Notes"), ("notes/(sub)", "(Sub)")]),
+        RespelledFoldersOutcome::Recorded(
+            files
+                .map(|(from, to)| (from.to_owned(), to.to_owned()))
+                .collect()
+        )
+    );
+    assert_eq!(renamed.map(|path| fixture.object(path)), objects);
+    assert_eq!(
+        fixture.paths(),
+        [
+            "Notes/(Sub)/b.md",
+            "Notes/.dohc-access",
+            "Notes/a.md",
+            "notes-old/c.md"
+        ]
+    );
+    let moments: Vec<String> = fixture.read(|db| {
+        db.prepare(
+            "SELECT m.path FROM moments m JOIN replication_log r \
+               ON json_extract(r.payload_json,'$.momentId')=m.moment_id AND r.imported=0 \
+             WHERE m.workspace_id=?1 AND m.operation='rename' \
+               AND m.metadata_correlation_id='folder-1' ORDER BY r.origin_seq",
+        )
+        .unwrap()
+        .query_map([WS], |row| row.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+    });
+    assert_eq!(
+        moments, renamed,
+        "one rename of each file is sent, in order"
+    );
+    assert_eq!(
+        std::fs::read(root.join("Notes/a.md")).unwrap(),
+        b"alpha, edited",
+        "nothing is written to disk"
+    );
+
+    let after = fixture.durable();
+    assert!(!fixture.capture("Notes/a.md", "alpha, edited", 30));
+    assert_ne!(fixture.durable(), after, "the edit is recorded");
+    // Asked again, as after a crash.
+    let after = fixture.durable();
+    assert_eq!(
+        fixture.follow(&[("notes", "Notes")]),
+        RespelledFoldersOutcome::Recorded(Vec::new())
+    );
+    assert_eq!(
+        fixture.follow(&[("Notes", "notes")]),
+        RespelledFoldersOutcome::Gone,
+        "the disk no longer has that name"
+    );
+    assert_eq!(fixture.durable(), after);
+}
+
+/// One file that can't be renamed keeps the whole folder's name, so the folder
+/// never has two.
+#[test]
+fn a_folder_with_a_file_that_must_wait_keeps_its_name() {
+    let cases: [(&str, Setup, CaptureMoveRefusal); 9] = [
+        (
+            "an open document",
+            |fixture, leases| {
+                let key = DocKey::new(WS, "main", fixture.object("notes/(sub)/b.md")).unwrap();
+                Some(leases.acquire(&key).unwrap())
+            },
+            CaptureMoveRefusal::LiveSession,
+        ),
+        (
+            "a file already at a new path",
+            |fixture, _| {
+                fixture.capture("Notes/(sub)/b.md", "beta", 14);
+                None
+            },
+            CaptureMoveRefusal::TargetTaken,
+        ),
+        (
+            "a write waiting for a file",
+            |fixture, _| {
+                fixture.seed(
+                    "INSERT INTO materialization_jobs (job_id, target_path, content_sha256, \
+                     preimage_present, target_generation, created_at_ms, workspace_id) \
+                     VALUES ('job-waiting', 'notes/(sub)/b.md', ?2, 0, 99, 14, ?1)",
+                    [WS, hex_sha256(b"beta").as_str()],
+                );
+                None
+            },
+            CaptureMoveRefusal::Pending,
+        ),
+        (
+            "an open conflict",
+            |fixture, _| {
+                fixture.seed(
+                    "INSERT INTO conflicts (workspace_id, conflict_id, path, \
+                     target_version_id, source_version_id, created_at_ms, updated_at_ms, \
+                     status, chosen_from, metadata_origin, base_exists, base_path, \
+                     current_exists, current_path, incoming_exists, incoming_path) \
+                     VALUES (?1, 'conflict-1', ?2, 'main', 'draft', 12, 12, 'open', \
+                     'current', 'merge', 0, ?2, 0, ?2, 1, ?2)",
+                    [WS, "notes/(sub)/b.md"],
+                );
+                None
+            },
+            CaptureMoveRefusal::Conflict,
+        ),
+        (
+            "a change from another device not on disk yet",
+            |fixture, _| {
+                fixture.seed(
+                    "UPDATE snapshots SET metadata_origin='sync' \
+                     WHERE workspace_id=?1 AND path='notes/(sub)/b.md'",
+                    [WS],
+                );
+                fixture.put("Notes/(sub)/b.md", b"older");
+                None
+            },
+            CaptureMoveRefusal::ContentChanged,
+        ),
+        (
+            "such a change with no file on disk",
+            |fixture, _| {
+                fixture.seed(
+                    "UPDATE snapshots SET metadata_origin='sync' \
+                     WHERE workspace_id=?1 AND path='notes/(sub)/b.md'",
+                    [WS],
+                );
+                std::fs::remove_file(fixture.scratch.path().join("Notes/(sub)/b.md")).unwrap();
+                None
+            },
+            CaptureMoveRefusal::ContentChanged,
+        ),
+        (
+            "a live page",
+            |fixture, _| {
+                fixture.seed(
+                    "INSERT INTO ydoc_owner_bindings (workspace_id, main_version_id, \
+                     object_id, lineage_claim_id, binding_json, relay_database_namespace, \
+                     binding_revision, accepted_cursor, native_head_sequence, \
+                     checkpoint_digest, max_pending_bytes, max_pending_age_ms) \
+                     VALUES (?1, 'main', ?2, ?3, '{}', 'relay', 1, 0, 0, ?3, 1, 1)",
+                    [
+                        WS,
+                        fixture.object("notes/(sub)/b.md").as_str(),
+                        hex_sha256(b"claim").as_str(),
+                    ],
+                );
+                None
+            },
+            CaptureMoveRefusal::LivePage,
+        ),
+        (
+            "a file dohc wrote that has grown too large to record",
+            |fixture, _| {
+                fixture.seed(
+                    "UPDATE snapshots SET metadata_origin='api' \
+                     WHERE workspace_id=?1 AND path='notes/(sub)/b.md'",
+                    [WS],
+                );
+                std::fs::File::create(fixture.scratch.path().join("Notes/(sub)/b.md"))
+                    .and_then(|file| file.set_len(MAX_CAPTURE_TEXT_BYTES + 1))
+                    .unwrap();
+                None
+            },
+            CaptureMoveRefusal::NotTrackable,
+        ),
+        (
+            "a rule for files in the folder",
+            |fixture, _| {
+                fixture.put(
+                    ".dohc/files.toml",
+                    b"[[rule]]\npath = \"notes/*.md\"\nsearchable = false\n",
+                );
+                None
+            },
+            CaptureMoveRefusal::NotTrackable,
+        ),
+    ];
+    for (case, setup, refusal) in cases {
+        let Some(fixture) = Fixture::with_folder() else {
+            return;
+        };
+        let leases = LeaseRegistry::new();
+        let _held = setup(&fixture, &leases);
+        let before = fixture.durable();
+        let outcome = fixture
+            .follow_with(&[("notes", "Notes")], &leases, Arc::new(NoFaults))
+            .unwrap_or_else(|error| panic!("{case}: {error:?}"));
+        assert_eq!(outcome, RespelledFoldersOutcome::Refused(refusal), "{case}");
+        assert_eq!(
+            fixture.durable(),
+            before,
+            "{case}: a refusal changes nothing"
+        );
+    }
+}
+
+/// A file another device sent counts once the disk has its bytes, whatever job
+/// put them there.
+#[test]
+fn a_folder_with_a_file_from_another_device_is_renamed_once_the_disk_has_it() {
+    let Some(fixture) = Fixture::with_folder() else {
+        return;
+    };
+    fixture.seed(
+        "UPDATE snapshots SET metadata_origin='sync' WHERE workspace_id=?1",
+        [WS],
+    );
+    let outcome = fixture.follow(&[("notes", "Notes")]);
+    assert!(
+        matches!(&outcome, RespelledFoldersOutcome::Recorded(files) if files.len() == 3),
+        "{outcome:?}"
+    );
+}
+
+/// A crash leaves the folder under its old name or its new one, never both.
+#[test]
+fn a_folder_rename_that_crashed_is_whole_or_not_there() {
+    for (point, recorded) in [
+        (FaultPoint::StorageBeforePersist, false),
+        (FaultPoint::StorageAfterCommitBeforeAck, true),
+    ] {
+        let Some(fixture) = Fixture::with_folder() else {
+            return;
+        };
+        let before = fixture.durable();
+        let faults = ScriptedFaults::crash_at(point);
+        let folders = [("notes", "Notes")];
+        let crashed = fixture.follow_with(&folders, &LeaseRegistry::new(), faults.clone());
+        assert!(faults.fired());
+        assert!(
+            matches!(crashed, Err(RuntimeError::OperationCrashed)),
+            "{crashed:?}"
+        );
+        if !recorded {
+            assert_eq!(fixture.durable(), before);
+        }
+        let outcome = fixture.follow(&folders);
+        let left = if recorded { 0 } else { 3 };
+        assert!(
+            matches!(&outcome, RespelledFoldersOutcome::Recorded(files) if files.len() == left),
+            "{outcome:?}"
+        );
+        assert_eq!(
+            fixture.paths(),
+            [
+                "Notes/(sub)/b.md",
+                "Notes/.dohc-access",
+                "Notes/a.md",
+                "notes-old/c.md"
+            ]
+        );
+    }
 }

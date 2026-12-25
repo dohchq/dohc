@@ -49,7 +49,12 @@ interface Props {
   /** The records a read in place found, so an open record shows its new values. */
   onReadInPlace(rows: readonly TransactionalRow[]): void;
   disabled: boolean;
-  read(input: AppBackendJson, signal: AbortSignal): Promise<{ result: AppBackendJson }>;
+  read(input: AppBackendJson, signal: AbortSignal): Promise<Answer>;
+  /**
+   * What the view shows now came from these answers, each cut to the part of it that shows. `look`:
+   * the view, page and month they are for.
+   */
+  onShows(answers: readonly ViewAnswer[], look: string): void;
   onBusy(busy: boolean): void;
   /** A read failed; the page shows it and offers `retry`. */
   onError(message: string, error: unknown, retry: () => void): void;
@@ -63,8 +68,16 @@ interface Props {
   calendarDay?: React.RefObject<string | null>;
   /** Shown in a canvas widget, which keeps only what its records need. */
   widget: boolean;
-  onMove(row: TransactionalRow, fieldId: string, value: AppBackendJson): void;
+  /** `openedOn`: the stored value the person had last seen when they began, when it may be another now. */
+  onMove(
+    row: TransactionalRow,
+    fieldId: string,
+    value: AppBackendJson,
+    openedOn?: AppBackendJson,
+  ): void;
   canMove(fieldId: string): boolean;
+  /** A card let go where the view can no longer move it. */
+  onRefused(recordId: string): void;
   cellStatuses: TableCellStatuses;
   /** Starts a new record with a value in one field: a board column's value, or a calendar day. */
   onNew(fieldId: string, value: AppBackendJson): void;
@@ -72,6 +85,8 @@ interface Props {
   canNew(fieldId: string): boolean;
   cardEntry?: { value: AppBackendJson; control: ReactNode };
 }
+type Answer = { result: AppBackendJson; revision?: number; asked?: number };
+type ViewAnswer = Answer & { input: AppBackendJson };
 type Position = { after: TransactionalCursor | null; history: Array<TransactionalCursor | null> };
 type Loaded = {
   columns: Column[];
@@ -81,6 +96,7 @@ type Loaded = {
   undated: boolean;
   moreGroups: boolean;
   nextGroup: GroupCursor | null;
+  answers: ViewAnswer[];
 };
 const beginning = (): Position => ({ after: null, history: [] });
 
@@ -132,17 +148,16 @@ function PagedView(props: Props & { navigation: ReturnType<typeof useCalendarNav
     const names = new Map(props.fields.map((field) => [field.fieldId, field.name]));
     return (fieldId: string) => names.get(fieldId) ?? fieldId;
   }, [fieldKey]);
-  const queryKey = JSON.stringify([
+  const look = JSON.stringify([
     props.view,
-    props.refresh,
     offset,
     groupAfter,
     positions,
     calendarPosition,
     month.getFullYear(),
     month.getMonth(),
-    attempt,
   ]);
+  const queryKey = JSON.stringify([look, props.refresh, attempt]);
   useLayoutEffect(
     () => () => {
       current.current++;
@@ -155,12 +170,25 @@ function PagedView(props: Props & { navigation: ReturnType<typeof useCalendarNav
     const base: Record<string, AppBackendJson> = {};
     if (view.search) base.search = view.search;
     if (view.filters.length) base.filters = view.filters;
-    const readPage = async (input: Record<string, AppBackendJson>) => {
+    const answers: ViewAnswer[] = [];
+    // `shows` is the part of an answer that shows, for one that does not show whole.
+    const readPage = async (
+      input: Record<string, AppBackendJson>,
+      shows = (result: AppBackendJson) => result,
+      into = answers,
+    ) => {
       signal.throwIfAborted();
-      const response = await read(input, signal);
+      const { result, revision, asked } = await read(input, signal);
       signal.throwIfAborted();
-      return response.result;
+      into.push({
+        input,
+        result: shows(result),
+        ...(revision === undefined ? {} : { revision }),
+        ...(asked === undefined ? {} : { asked }),
+      });
+      return result;
     };
+    const fieldIds = fields.map((field) => field.fieldId);
     let columns: Column[] = [],
       calendar: TransactionalPage | null = null,
       nearby: string[] = [],
@@ -171,13 +199,16 @@ function PagedView(props: Props & { navigation: ReturnType<typeof useCalendarNav
       const range = calendarRange(view.dateField!, month);
       const hasUndated = async () =>
         parsePage(
-          await readPage({
-            ...base,
-            limit: 1,
-            // Not one more filter, because a view may already hold as many as a read takes.
-            group: { fieldId: range.fieldId, value: null },
-          }),
-          fields.map((field) => field.fieldId),
+          await readPage(
+            {
+              ...base,
+              limit: 1,
+              // Not one more filter, because a view may already hold as many as a read takes.
+              group: { fieldId: range.fieldId, value: null },
+            },
+            (result) => ({ undated: parsePage(result, fieldIds, 1).rows.length > 0 }),
+          ),
+          fieldIds,
           1,
         ).rows.length > 0;
       const canBeUndated = !fields.find((field) => field.fieldId === range.fieldId)?.required;
@@ -189,25 +220,26 @@ function PagedView(props: Props & { navigation: ReturnType<typeof useCalendarNav
         ...(view.sort ? { sort: view.sort } : {}),
         ...(calendarPosition.after ? { after: { ...calendarPosition.after } } : {}),
       });
-      calendar = parseCalendarPage(
-        result,
-        fields.map((field) => field.fieldId),
-        range,
-      );
+      calendar = parseCalendarPage(result, fieldIds, range);
       // An empty month reads the nearest record on each side, so the calendar can offer to go there.
       // If either read fails, the offer is left out, because that side might hold the closer record.
+      const sides: ViewAnswer[] = [];
       const nearest = async (start: string, end: string, direction: "asc" | "desc") => {
         const outside = { fieldId: range.fieldId, start, end };
-        const value = parseCalendarPage(
-          await readPage({
-            ...base,
-            limit: 1,
-            range: outside,
-            sort: { fieldId: range.fieldId, direction },
-          }),
-          fields.map((field) => field.fieldId),
-          outside,
-        ).rows[0]?.values[range.fieldId];
+        const dayOf = (result: AppBackendJson) =>
+          parseCalendarPage(result, fieldIds, outside).rows[0]?.values[range.fieldId];
+        const value = dayOf(
+          await readPage(
+            {
+              ...base,
+              limit: 1,
+              range: outside,
+              sort: { fieldId: range.fieldId, direction },
+            },
+            (result) => ({ nearest: dayOf(result) ?? null }),
+            sides,
+          ),
+        );
         return typeof value === "string" ? [value] : [];
       };
       if (!calendar.rows.length && !calendarPosition.after) {
@@ -218,6 +250,7 @@ function PagedView(props: Props & { navigation: ReturnType<typeof useCalendarNav
               nearest(range.end, "9999-12-31", "asc"),
             ])
           ).flat();
+          answers.push(...sides);
         } catch {
           signal.throwIfAborted();
         }
@@ -268,10 +301,7 @@ function PagedView(props: Props & { navigation: ReturnType<typeof useCalendarNav
           JSON.stringify(acknowledged.value) !== JSON.stringify(value)
         )
           throw Error("This Collection's read action does not support boards. Update its rules.");
-        const page = parsePage(
-          result,
-          fields.map((field) => field.fieldId),
-        );
+        const page = parsePage(result, fieldIds);
         for (const row of page.rows) {
           const id = JSON.stringify(row.id);
           if (JSON.stringify(row.values[field.fieldId] ?? null) !== JSON.stringify(value))
@@ -285,7 +315,7 @@ function PagedView(props: Props & { navigation: ReturnType<typeof useCalendarNav
         columns.push({ value, page });
       }
     }
-    return { columns, calendar, nearby, undated, moreGroups, nextGroup };
+    return { columns, calendar, nearby, undated, moreGroups, nextGroup, answers };
   }
   const readLatest = useRef(readView);
   readLatest.current = readView;
@@ -309,6 +339,7 @@ function PagedView(props: Props & { navigation: ReturnType<typeof useCalendarNav
             return;
           }
           setLoaded(next);
+          latest.current.onShows(next.answers, look);
           latest.current.onLoaded();
           latest.current.onReadInPlace(
             next.calendar?.rows ?? next.columns.flatMap((column) => column.page.rows),
@@ -358,6 +389,7 @@ function PagedView(props: Props & { navigation: ReturnType<typeof useCalendarNav
         if (request !== current.current || abort.signal.aborted) return;
         rulesSeen.current = rules;
         setLoaded(next);
+        latest.current.onShows(next.answers, look);
         latest.current.onLoaded();
         latest.current.onReadInPlace(
           next.calendar?.rows ?? next.columns.flatMap((column) => column.page.rows),
@@ -380,9 +412,15 @@ function PagedView(props: Props & { navigation: ReturnType<typeof useCalendarNav
     loaded?.calendar?.rows ?? loaded?.columns.flatMap((column) => column.page.rows) ?? [];
   const indexed = new Map(rows.map((row) => [JSON.stringify(row.id), row]));
   const move = (change: CollectionCellChange) => {
-    if (disabled || !props.canMove(change.field)) return;
+    if (disabled || !props.canMove(change.field)) return props.onRefused(change.recordId);
     const row = indexed.get(change.recordId);
-    if (row) props.onMove(row, change.field, change.value as AppBackendJson);
+    if (row)
+      props.onMove(
+        row,
+        change.field,
+        change.value as AppBackendJson,
+        change.openedOn as AppBackendJson | undefined,
+      );
   };
   const groups: CollectionRecordGroup[] =
     loaded?.columns.map((column) => ({

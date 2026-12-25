@@ -12,8 +12,6 @@ type FixtureMethod =
   | "listEngineMoments"
   | "createWorkspaceFile"
   | "listWorkspaceVersions"
-  | "createWorkspaceVersion"
-  | "switchWorkspaceVersion"
   | "listChatChannels"
   | "createChatChannel"
   | "syncDms"
@@ -242,19 +240,7 @@ export async function provisionGoToFixture(options: FixtureOptions) {
       workspaceId: workspace.workspaceId,
     });
     assert.equal(initialVersions.versions.length, 1);
-    const main = initialVersions.versions[0]!;
-    assert.equal(main.name, "Main");
-    for (let n = 1; n < GO_TO_COUNTS.versions; n++) {
-      options.signal.throwIfAborted();
-      await call("createWorkspaceVersion", {
-        workspaceId: workspace.workspaceId,
-        name: "Fixture version " + n,
-      });
-    }
-    await call("switchWorkspaceVersion", {
-      workspaceId: workspace.workspaceId,
-      versionId: main.id,
-    });
+    assert.equal(initialVersions.versions[0]!.name, "Main");
     const initialChannels = await call("listChatChannels", { workspaceId: workspace.workspaceId });
     assert.equal(
       initialChannels.channels.filter((channel) => channel.kind === "channel").length,

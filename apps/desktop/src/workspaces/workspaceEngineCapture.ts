@@ -11,6 +11,7 @@ import {
 import type { HistoryCursor, WatcherStatusResult } from "@dohc/workspace-engine-client";
 import { hasRefusalInCauseChain, isTransientEngineCause } from "./engineCauses";
 import {
+  YDocSessionClosedError,
   openRestartSafeRustYDocSession,
   type RestartSafeYDocSession,
   type RestartSafeYDocSessionDeps,
@@ -23,6 +24,7 @@ import type { RecordEditSession } from "@dohc/automation-executor/collection-rec
 import { isCaptureRecoveryOrigin } from "@dohc/workspace-contracts/engine";
 import { loadMarkdownFrontmatter } from "@dohc/ydoc-projection/frontmatter";
 import { errorMessage } from "./workspaceError";
+import { writeApprovedFiles, type ApprovedFiles } from "./privateCopyFiles";
 import {
   HistoryStillPausedError,
   livePageBody,
@@ -157,6 +159,7 @@ import { isCanvasLayoutPath } from "../canvasFolder";
 import {
   historyMomentPathsAdmitted,
   historyPathAdmission,
+  policyAdmitsNewPath,
   readWorkspaceEnginePolicy,
   type WorkspaceEnginePolicySnapshot,
 } from "./workspaceEnginePolicyFile";
@@ -338,7 +341,13 @@ export interface WorkspaceVersionsSnapshot {
   activeVersionId: string;
 }
 
-export interface WorkspaceVersionSwitchResult {
+// The open pages whose unsaved text a version change kept in Notices. A change
+// that a later step refused has them on its error.
+export interface KeptPages {
+  keptPages?: string[] | undefined;
+}
+
+export interface WorkspaceVersionSwitchResult extends KeptPages {
   activeVersionId: string;
   changedFileCount: number;
 }
@@ -350,7 +359,7 @@ export interface WorkspaceVersionComparePage {
   nextAfterPath: string | null;
 }
 
-export interface WorkspaceVersionMergeResult {
+export interface WorkspaceVersionMergeResult extends KeptPages {
   mergedFileCount: number;
   unchangedFileCount: number;
   // How many files this merge left in conflict (new and re-surfaced). The
@@ -483,7 +492,7 @@ export type WorkspaceVersionConflictResolution =
   | { kind: "apply-incoming" }
   | { kind: "apply-merged"; text: string };
 
-export interface WorkspaceVersionConflictResolveOutcome {
+export interface WorkspaceVersionConflictResolveOutcome extends KeptPages {
   conflict: VersionedTextConflictRecord;
   // The first page of the conflicts still open after this resolution.
   remaining: WorkspaceVersionConflictPage;
@@ -633,6 +642,8 @@ export interface WorkspaceEngineCapture {
     // or deleted and replaced. The session stops reopening and saves nothing
     // more, so the caller sets the editor's text aside.
     onObjectChanged?: () => void;
+    // A version change released the session, after keeping its unsaved text.
+    onReleased?: () => void;
     // The file changed outside dohc, and capture holds that change until
     // this session closes. `unsaved` is whether the document has edits no
     // save carried. Called once per session.
@@ -691,7 +702,8 @@ export interface WorkspaceEngineCapture {
   // Creates a named version forked from the active version's current disk
   // state and makes it active. Disk content is untouched (the fork starts as
   // an identical copy).
-  createVersion(name: string): Promise<WorkspaceVersionsSnapshot>;
+  // Nothing in dohc offers this since private copies. Tests make older Versions with it.
+  createVersion(name: string): Promise<WorkspaceVersionsSnapshot & KeptPages>;
   // Captures current disk state into the active version, then rewrites the
   // workspace folder to the target version's engine-owned text files.
   switchVersion(versionId: string): Promise<WorkspaceVersionSwitchResult>;
@@ -758,7 +770,12 @@ export interface WorkspaceEngineCapture {
     conflictId: string,
     resolution: WorkspaceVersionConflictResolution,
     pair?: { sourceVersionId: string; targetVersionId: string },
+    // The review the choice was made from. A later change to the file refuses it.
+    reviewId?: string,
   ): Promise<WorkspaceVersionConflictResolveOutcome>;
+  // Writes the files a person approved from a private copy. Nothing is written
+  // unless every file is still as they saw it.
+  writeApprovedFiles(approved: ApprovedFiles): Promise<KeptPages>;
   // History reads: the active version's moment timeline and one
   // moment's full payload. Reads drain the capture chain first so the
   // timeline the UI paints always includes the batch whose onRecorded
@@ -944,7 +961,12 @@ export interface WorkspaceEngineCapture {
   // materializer before it commits that page's relay cursor. A failed page
   // remains available to the next pass instead of being skipped forever.
   runRelaySync<T>(task: (materializePage: MaterializeRelayPullPage) => Promise<T>): Promise<T>;
-  withVersionLock<T>(work: () => Promise<T>): Promise<T>;
+  // `changes` differs once the version changed, also when it changed back.
+  withVersionLock<T>(work: (changes: number) => Promise<T>): Promise<T>;
+  // Runs work that needs no engine while no other version can open, also once
+  // capture has stopped. It gets the version the engine last confirmed as open,
+  // null if it never did, or "" after a change of version it never answered.
+  withOpenVersion<T>(work: (versionId: string | null) => Promise<T>): Promise<T>;
   restoreLockedProtectedFiles(): Promise<void>;
   // Journaled edits only. Owner-outbox acknowledgements use their live lane.
   onDurableLocalChange(handler: (path: string) => void): () => void;
@@ -982,6 +1004,8 @@ export interface WorkspaceEngineCaptureOptions extends RestartSafeYDocSessionHoo
   openSettleGate?: () => Promise<void>;
   onError?: (context: string, error: unknown) => void;
   discardUnsentState?: (draftId: string) => Promise<void>;
+  // A version change kept this page's unsaved text in Notices.
+  onTextKept?: (path: string) => void;
   hasRetainedLiveDraft?: (path: string, objectId: string) => Promise<boolean>;
   aroundVersionSwitch?: <T>(work: () => Promise<T>) => Promise<T>;
   // Outcome of each background HISTORY-CAPTURE task (batch capture and
@@ -1049,6 +1073,25 @@ const ENGINE_MAIN_VERSION_ID = "main";
 // the close retry and the detached debt's payment — start from it.
 const TEARDOWN_RETRY_INITIAL_MS = 1_000;
 const TEARDOWN_RETRY_CAP_MS = 10_000;
+
+// Windows refused dohc's own read, write or delete of this file, because
+// another program has it open. The copy dohc keeps first has another name, and
+// a folder where the file goes is nothing to close. Only the names can match,
+// because Windows gives the real path of a file in a linked folder.
+function isHeldOpen(path: string, error: unknown): boolean {
+  if (process.platform !== "win32") return false;
+  for (let at = error; at instanceof Error; at = at.cause) {
+    const refused: NodeJS.ErrnoException = at;
+    if (refused.code === "EBUSY")
+      return (
+        refused.syscall !== "rmdir" &&
+        refused.syscall !== "scandir" &&
+        refused.path !== undefined &&
+        basename(refused.path).toLowerCase() === basename(path).toLowerCase()
+      );
+  }
+  return false;
+}
 
 function isFileLockedCause(error: unknown): boolean {
   return hasRefusalInCauseChain(error, isFileLockedRefusal);
@@ -1341,6 +1384,10 @@ export type HistoryBehindDiskReason =
   | "untracked"
   | "refused";
 
+/** Where the engine keeps a drawing's pictures (`scene_asset_ref_is_owned` in Rust). */
+const DRAWING_PICTURE_PATH =
+  /^assets\/excalidraw\/[0-9a-f]{64}\/[0-9a-f]{64}\.(?:svg|png|jpg|gif|webp|bmp|ico|avif|jfif|bin)$/u;
+
 const HISTORY_BEHIND_DISK = "history-behind-disk";
 
 function historyBehindDiskReason(code: string): HistoryBehindDiskReason | undefined {
@@ -1401,6 +1448,16 @@ export class HistoryBehindDiskError extends AuthoredTextChangedError {
     this.message = historyBehindDiskWords(path, reason, size);
     this.name = "HistoryBehindDiskError";
     this.writeAgainHelps = reason !== "held" && reason !== "conflict" && reason !== "too-big";
+  }
+}
+
+// An authored write named a version that is no longer the open one. Nothing was written.
+export class AuthoredVersionChangedError extends Error {
+  constructor() {
+    super(
+      "The workspace version changed. Ask your agent to switch back, or run dohc version switch with its name. Then try again.",
+    );
+    this.name = "AuthoredVersionChangedError";
   }
 }
 
@@ -1671,7 +1728,7 @@ export type DiskTextState =
       size?: number;
     }
   // Transiently unreadable (EACCES/EBUSY/...): leave engine state alone.
-  | { kind: "unreadable" };
+  | { kind: "unreadable"; error?: unknown };
 
 /**
  * What the engine can own of a file the caller names ABSOLUTELY, for an
@@ -1833,7 +1890,7 @@ async function readDiskSecretState(
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === "ENOENT" || code === "ENOTDIR") return { kind: "absent" };
-    return { kind: "unreadable" };
+    return { kind: "unreadable", error };
   }
 }
 
@@ -2351,6 +2408,11 @@ export function createWorkspaceEngineCapture(
     changedOutside: () => void;
     // Takes that change into the note, or holds it when the note cannot take it.
     takeOutsideWrite: () => void;
+    // Whether nothing outside dohc has changed or removed the file.
+    holdsItsFile: () => Promise<boolean>;
+    // Releases the document without a save, its unrecorded text in Notices
+    // first.
+    releaseKeeping: () => Promise<void>;
     // Whether the session is healthy with no unsaved edits, pending record writers, or outside changes.
     isClean: () => boolean;
   }
@@ -2760,8 +2822,30 @@ export function createWorkspaceEngineCapture(
   async function activeVersionIdOf(
     engine: Pick<VersionedTextStore, "getActiveVersion">,
   ): Promise<string> {
+    const at = versionChanges;
     const active = await engine.getActiveVersion({ workspaceId });
-    return active?.id ?? ENGINE_MAIN_VERSION_ID;
+    const versionId = active?.id ?? ENGINE_MAIN_VERSION_ID;
+    if (at === versionChanges && at % 2 === 0) confirmedVersionId = versionId;
+    return versionId;
+  }
+
+  // What withOpenVersion answers. Only this capture changes the open version, so it
+  // stays true while the engine is down. A read that overlaps a change confirms nothing.
+  let confirmedVersionId: string | null = null;
+  // Goes up as a change starts and again as it ends, so it is odd during one.
+  let versionChanges = 0;
+  async function openVersion(
+    engine: Pick<VersionedTextStore, "setActiveVersion">,
+    versionId: string,
+  ): Promise<void> {
+    versionChanges += 1;
+    confirmedVersionId = "";
+    try {
+      await engine.setActiveVersion({ workspaceId, versionId });
+      confirmedVersionId = versionId;
+    } finally {
+      versionChanges += 1;
+    }
   }
 
   // The engine writes what the last switch to the active version could not,
@@ -2770,7 +2854,7 @@ export function createWorkspaceEngineCapture(
     engine: Pick<VersionedTextStore, "setActiveVersion">,
     versionId: string,
   ): Promise<WorkspaceVersionSwitchResult> {
-    await engine.setActiveVersion({ workspaceId, versionId });
+    await openVersion(engine, versionId);
     return { activeVersionId: versionId, changedFileCount: 0 };
   }
 
@@ -2806,6 +2890,36 @@ export function createWorkspaceEngineCapture(
       onError("workspace policy validation", new Error(policy.errors.join("; ")));
     }
     return policy;
+  }
+
+  async function historyHasPath(
+    engine: Pick<CaptureVersionedTextStore, "resolveFiles">,
+    versionId: string,
+    path: string,
+  ): Promise<boolean> {
+    const { results } = await engine.resolveFiles({ workspaceId, versionId, targets: [{ path }] });
+    return results[0]?.status === "found";
+  }
+
+  // Whether History may record a write or a move to `path`: it holds a file
+  // there, or the rules let dohc start to keep one.
+  async function historyTakes(
+    engine: Pick<CaptureVersionedTextStore, "resolveFiles">,
+    versionId: string,
+    policy: WorkspaceEnginePolicySnapshot,
+    path: string,
+    from?: string,
+  ): Promise<boolean> {
+    return (
+      policyAdmitsNewPath(policy, path, from) || (await historyHasPath(engine, versionId, path))
+    );
+  }
+
+  async function assertHistoryTakes(...input: Parameters<typeof historyTakes>): Promise<void> {
+    if (await historyTakes(...input)) return;
+    throw new EngineWritePolicyError(
+      `History cannot record ${input[3]}, because files.toml leaves it out.`,
+    );
   }
 
   async function deleteIfTracked(
@@ -2959,6 +3073,7 @@ export function createWorkspaceEngineCapture(
     policy: WorkspaceEnginePolicySnapshot,
     // Keep a copy promises a copy, even of bytes History recorded earlier.
     copy: "unrecorded" | "always" = "unrecorded",
+    // Only sync passes this. It waits for a file it can't write, and names it.
     engineHeads?: { path: string; diskSha256: string | null }[],
   ): Promise<void> {
     let context:
@@ -3064,7 +3179,7 @@ export function createWorkspaceEngineCapture(
       if (disk.kind === "unreadable") {
         throw await OutsideWriteCopyError.from(
           path,
-          new Error(`Could not read ${path}`),
+          new Error(`Could not read ${path}`, { cause: disk.error }),
           rootPath,
           PROTECTED_COPIES_PATH,
         );
@@ -3135,9 +3250,10 @@ export function createWorkspaceEngineCapture(
         }
       } catch (error) {
         cancel();
-        if (error instanceof OutsideWriteCopyError) throw error;
+        const cause = engineHeads ? blockedByFile(operation.path, error) : error;
+        if (cause instanceof OutsideWriteCopyError) throw cause;
         throw new Error(`Could not update ${operation.path} on disk: ${errorMessage(error)}`, {
-          cause: error,
+          cause,
         });
       } finally {
         if (copied) await reportOutsideWriteCopies();
@@ -3222,15 +3338,55 @@ export function createWorkspaceEngineCapture(
     return { kind: "write", path: snapshot.path, text: snapshot.text };
   }
 
+  // Closes every open page before a version change. A page on its file saves to
+  // it. Any other never stops the change: Notices keeps its unsaved text.
+  async function closePagesForVersionChange(summary: string): Promise<void> {
+    let released = false;
+    for (const entry of [...liveYDocSessions.values()]) {
+      const onFile = await entry.holdsItsFile();
+      // Its engine can die, or its tab close it, during that look.
+      if (onFile && !entry.session.died() && liveYDocSessions.get(entry.path) === entry) {
+        try {
+          await liveDocuments.closeSessions([entry.path], summary, { failure: blockedByFile });
+          continue;
+        } catch (error) {
+          // The file can go after that look, or its tab can close it meanwhile.
+          if (!isConflictStaleTargetCause(error) && !(error instanceof YDocSessionClosedError))
+            throw error;
+        }
+      }
+      released = true;
+      await entry.releaseKeeping();
+    }
+    // History takes in what happened to those files before the version moves on.
+    if (released) await (await engineStore()).reconcileCapture?.();
+  }
+
+  // Runs a version change on the capture chain. Its answer, or its refusal,
+  // names the pages whose text it kept.
+  let keptPages: string[] = [];
+  function enqueueVersionChange<T extends object>(context: string, change: () => Promise<T>) {
+    return enqueueResult(context, async (): Promise<T & KeptPages> => {
+      const kept = (keptPages = []);
+      const named = () => (kept.length > 0 ? { keptPages: kept } : {});
+      try {
+        return Object.assign(await change(), named());
+      } catch (error) {
+        throw error instanceof Error ? Object.assign(error, named()) : error;
+      }
+    });
+  }
+
   // A version change closes the open notes before the engine checks the
-  // files, so a note's own file can stop it first. Name that file too.
-  function blockedByNoteFile(path: string, error: unknown): unknown {
-    if (!(error instanceof DaemonRefusalError)) return error;
-    const reason = isFileLockedRefusal(error)
-      ? "open"
-      : error.message === "file-write-incomplete"
-        ? "unwritten"
-        : null;
+  // files, so a note's own file can stop it first. Name that file too, as a
+  // received change does the file it could not write.
+  function blockedByFile(path: string, error: unknown): unknown {
+    const reason =
+      isFileLockedRefusal(error) || isHeldOpen(path, error)
+        ? "open"
+        : error instanceof DaemonRefusalError && error.message === "file-write-incomplete"
+          ? "unwritten"
+          : null;
     if (reason === null) return error;
     return new VersionFilesError(
       { kind: "blocked", files: [{ reason, count: 1, files: [{ path }] }] },
@@ -3337,8 +3493,7 @@ export function createWorkspaceEngineCapture(
       // A merge materializes results into the active
       // folder. Vacate live sessions first so a later settle can't overwrite
       // the merged result / reopen a stale lineage.
-      await liveDocuments.closeSessions(
-        "all",
+      await closePagesForVersionChange(
         intoMain ? "Saved latest edits before merging" : "Saved latest edits before updating",
       );
       const versions = await engine.listVersions({ workspaceId, includeArchived: true });
@@ -3397,7 +3552,12 @@ export function createWorkspaceEngineCapture(
       const respelled = new Set(
         deletedPaths.filter((path) => writtenKeys.has(pathCollisionKey(path))),
       );
-      const mergeSteps = changedPaths.filter((path) => !respelled.has(path));
+      // A renamed file leaves its old name before it takes the new one, so it stays one file.
+      const rest = changedPaths.filter((path) => !respelled.has(path));
+      const mergeSteps = [
+        ...rest.filter((path) => deleted.has(path)),
+        ...rest.filter((path) => !deleted.has(path)),
+      ];
       const ordered = await orderFileSteps(
         engine,
         mergeSteps.map((path) => ({ path, delete: deleted.has(path) })),
@@ -3551,10 +3711,12 @@ export function createWorkspaceEngineCapture(
         skippedProtectedPaths,
       };
     };
-    return enqueueResult(intoMain ? "merge version into Main" : "update version from Main", () =>
-      merge().catch((error: unknown) => {
-        throw mergedFileCount > 0 ? new MergeStoppedPartwayError(error) : error;
-      }),
+    return enqueueVersionChange(
+      intoMain ? "merge version into Main" : "update version from Main",
+      () =>
+        merge().catch((error: unknown) => {
+          throw mergedFileCount > 0 ? new MergeStoppedPartwayError(error) : error;
+        }),
     );
   }
 
@@ -4057,8 +4219,7 @@ export function createWorkspaceEngineCapture(
       // save refused over the missing file until a save writes the file,
       // Notices keeps a draft of the newest text, through a crash or any
       // close. The steps run in order, and each one retries the removal of
-      // drafts a newer one replaced.
-      let currentDraft: string | null = null;
+      // drafts the session no longer needs.
       let draftSteps: Promise<void> = Promise.resolve();
       const draftStep = (step: () => Promise<void>): void => {
         draftSteps = draftSteps.then(step).then(discardObsoleteDrafts);
@@ -4068,15 +4229,7 @@ export function createWorkspaceEngineCapture(
           if (entry === null || (await absentHeadDiskState(rootPath, input.path)) !== "missing")
             return;
           // A draft the store refused has told the person.
-          const draft = await entry.session.setTextAside().catch(() => null);
-          if (draft === null) return;
-          if (currentDraft !== null) obsoleteDrafts.add(currentDraft);
-          currentDraft = draft;
-        });
-      const retireTextSetAside = (): void =>
-        draftStep(async () => {
-          if (currentDraft !== null) obsoleteDrafts.add(currentDraft);
-          currentDraft = null;
+          await entry.session.setTextAside("deleted").catch(() => undefined);
         });
       const onSettled = async (
         result: {
@@ -4215,8 +4368,6 @@ export function createWorkspaceEngineCapture(
           undefined,
           digest.secret,
         );
-        // The file holds the text, so its draft goes.
-        retireTextSetAside();
         return true;
       };
       // Claim exactly what this settle can carry. The daemon serves one
@@ -4306,6 +4457,7 @@ export function createWorkspaceEngineCapture(
           versionId,
           path: input.path,
           ...(input.contentKind ? { contentKind: input.contentKind } : {}),
+          onDraftObsolete: (draft) => draftStep(async () => void obsoleteDrafts.add(draft)),
           onTypingUnresolved: () => reportSaveState("settling", 0, "status"),
           onDead: () => {
             if (
@@ -5208,6 +5360,33 @@ export function createWorkspaceEngineCapture(
         status: "live",
         orphaned: false,
         close: closeEntry,
+        holdsItsFile: async () => {
+          const disk = await digestSettledFile(rootPath, input.path);
+          if (disk.kind !== "sha256") return disk.kind === "unverifiable";
+          if ([lastKnownDiskSha, takenOutside?.sha].includes(disk.sha256)) return true;
+          // The host of a live page writes its file without a save here.
+          const head = await engine.readTextFile({ workspaceId, versionId, path: input.path });
+          return head?.sha256 === disk.sha256;
+        },
+        releaseKeeping: async () => {
+          await observationResync;
+          await Promise.all(liveEntry.recordWriters);
+          // An engine that opens again saves the notes its log is ahead of, but no
+          // drawing, and refuses a new version while one is.
+          const owed = !keepsTextInHistory && session.died() && (await liveEntry.holdsItsFile());
+          await session.evict(() => {
+            keptPages.push(input.path);
+            options.onTextKept?.(input.path);
+          });
+          if (liveYDocSessions.get(input.path) === liveEntry) liveYDocSessions.delete(input.path);
+          await draftSteps;
+          if (owed) {
+            scheduleDetachedLockedSettle();
+            await payDetachedLockedDebt();
+          }
+          reportSaveState("changed-on-disk", saveStateTokens, "status");
+          input.onReleased?.();
+        },
         armRemovalSuppression,
         changedOutside: () => {
           if (changedOutside) return;
@@ -5337,12 +5516,21 @@ export function createWorkspaceEngineCapture(
             throw new YDocSessionUnreleasedError(input.path, releaseError);
           }
         };
-        if (disk === "content") {
+        if (disk !== "missing") {
+          // A file on disk that the rules leave out opens in the plain editor.
+          const policy = await readPolicyForTask();
+          const tracked = policyTracksPath(input.path, policy);
+          const leftOut = !policyAdmitsNewPath(policy, input.path);
           const captureWillReachPath =
+            disk === "content" &&
             lineage === "existing" &&
-            policyTracksPath(input.path, await readPolicyForTask()) &&
+            tracked &&
             (await readDiskTextState(rootPath, input.path)).kind !== "untracked-content";
-          if (lineage === "absent" || captureWillReachPath) {
+          if (
+            (leftOut && (tracked || lineage === "absent")) ||
+            (disk === "content" && lineage === "absent") ||
+            captureWillReachPath
+          ) {
             await releaseOrRefuse();
             throw new YDocUncapturedArtifactError(input.path);
           }
@@ -5540,8 +5728,8 @@ export function createWorkspaceEngineCapture(
         // carrying this update is ARMED, deeper in and later. Merging them
         // would break one or the other.
         applyLocalUpdate: (update, onArmed, applyOptions) => {
+          session.applyLocalUpdate(update, onArmed, applyOptions);
           noteUpdate();
-          return session.applyLocalUpdate(update, onArmed, applyOptions);
         },
         applyDecidedLocalUpdate: (decide, onArmed, applyOptions) => {
           noteUpdate();
@@ -5893,6 +6081,12 @@ export function createWorkspaceEngineCapture(
           correlationId,
         };
         if (disk.kind === "text" || disk.kind === "binary") {
+          if (!(await historyTakes(engine, activeVersionId, policy, path))) {
+            return {
+              kind: "refused",
+              error: new RestorePolicyRefusalError({ reason: "path-not-admitted" }),
+            };
+          }
           await writeIfChanged(engine, activeVersionId, path, disk, saveMetadata);
         } else {
           try {
@@ -6871,8 +7065,12 @@ export function createWorkspaceEngineCapture(
         );
         continue;
       }
-      // A drawing is a `.excalidraw` path: every surface keeps scenes at that extension.
-      if (earliest.payload.before === null && liveDocumentKindForPath(path) === "scene") {
+      // A drawing is a `.excalidraw` path: every surface keeps scenes at that extension. Undo
+      // never removes one, so it leaves the pictures kept for drawings too.
+      if (
+        earliest.payload.before === null &&
+        (liveDocumentKindForPath(path) === "scene" || DRAWING_PICTURE_PATH.test(path))
+      ) {
         pushSkipped(
           path,
           "drawing",
@@ -7149,10 +7347,13 @@ export function createWorkspaceEngineCapture(
           try {
             return await step();
           } catch (error) {
-            throw writeOptions.typedNotReady ? new CaptureNotReadyError(error) : error;
+            if (error instanceof AuthoredVersionChangedError || !writeOptions.typedNotReady)
+              throw error;
+            throw new CaptureNotReadyError(error);
           }
         };
-        await beforeSend(async () => assertEngineWritablePath(path, await readPolicyForTask()));
+        const policy = await beforeSend(readPolicyForTask);
+        await beforeSend(async () => assertEngineWritablePath(path, policy));
         if (writeOptions.signal?.aborted) {
           throw new Error("The write was cancelled.");
         }
@@ -7160,6 +7361,12 @@ export function createWorkspaceEngineCapture(
         const versionId = await beforeSend(async () => {
           await engine.flushCapture?.({ signal: admittedCaptureWaitAbort.signal });
           const versionId = writeOptions.versionId ?? (await activeVersionIdOf(engine));
+          // A version switch ahead of this write can leave the content hash unchanged.
+          if (
+            writeOptions.expectedVersionId !== undefined &&
+            versionId !== writeOptions.expectedVersionId
+          )
+            throw new AuthoredVersionChangedError();
           // The engine puts a write on disk only over the text History holds.
           // A file changed outside dohc that capture has not taken in, such as
           // one edited while dohc was closed, would refuse the write as a
@@ -7170,17 +7377,9 @@ export function createWorkspaceEngineCapture(
             if (head?.sha256 !== expected)
               throw new Error(`History has not taken in ${path} as it is on disk yet.`);
           }
+          await assertHistoryTakes(engine, versionId, policy, path);
           return versionId;
         });
-        // A version switch ahead of this write can leave the content hash unchanged.
-        if (
-          writeOptions.expectedVersionId !== undefined &&
-          versionId !== writeOptions.expectedVersionId
-        ) {
-          throw new Error(
-            "The workspace version changed. Ask your agent to switch back, or run dohc version switch with its name. Then try again.",
-          );
-        }
         const metadata: ActorNeutralWriteMetadata = {
           origin: localFileOrApi(author),
           summary: `${writeOptions.createOnly ? "Created" : "Updated"} ${pathBasename(path)}`,
@@ -7345,6 +7544,13 @@ export function createWorkspaceEngineCapture(
               summary,
             });
             const policy = await readPolicyForTask();
+            // Paths of History's files that this change moved or deleted. History
+            // takes the file that comes to one, or back to it.
+            const vacated = new Set<string>();
+            const assertTakes = async (path: string, from?: string) => {
+              if (!vacated.has(path))
+                await assertHistoryTakes(engine, versionId, policy, path, from);
+            };
             const result = {
               value: await work({
                 policy,
@@ -7388,6 +7594,7 @@ export function createWorkspaceEngineCapture(
                   )) {
                     const disk = single ?? (await readable(file));
                     if (disk.kind === "untracked-content") continue;
+                    if (!(await historyTakes(engine, versionId, policy, file))) continue;
                     if (
                       disk.kind === "binary" &&
                       disk.byteLength > MAX_ENGINE_CAPTURE_BINARY_BYTES
@@ -7483,16 +7690,10 @@ export function createWorkspaceEngineCapture(
                     return null;
                   return { path };
                 },
-                hasPath: async (path) => {
-                  const resolved = await engine.resolveFiles({
-                    workspaceId,
-                    versionId,
-                    targets: [{ path }],
-                  });
-                  return resolved.results[0]?.status === "found";
-                },
+                hasPath: (path) => historyHasPath(engine, versionId, path),
                 duplicateFile: async (fromPath, toPath) => {
                   assertEngineWritablePath(toPath, policy);
+                  await assertHistoryTakes(engine, versionId, policy, toPath);
                   const duplicate = engine.duplicateFileUnderHold;
                   if (!duplicate) throw new Error("Restart dohc before duplicating this file.");
                   return duplicateWithRecovery(toPath, () =>
@@ -7506,6 +7707,7 @@ export function createWorkspaceEngineCapture(
                 },
                 moveFile: async (fromPath, toPath) => {
                   assertEngineWritablePath(toPath, policy);
+                  await assertTakes(toPath, fromPath);
                   const outcome = await moveFileUnderHold.call(engine, {
                     holdId,
                     fromPath,
@@ -7521,6 +7723,7 @@ export function createWorkspaceEngineCapture(
                 },
                 rename: async (fromPath, toPath) => {
                   assertEngineWritablePath(toPath, policy);
+                  await assertTakes(toPath, fromPath);
                   await engine.renameTextFile({
                     workspaceId,
                     versionId,
@@ -7530,19 +7733,21 @@ export function createWorkspaceEngineCapture(
                     metadata: authoredMetadata(`Renamed ${fromPath} to ${toPath}`),
                     author: authored.author,
                   });
+                  vacated.add(fromPath);
                 },
-                delete: async (path) =>
-                  (
-                    await engine.deleteTextFile({
-                      workspaceId,
-                      versionId,
-                      path,
-                      onlyIfAbsentOnDisk: true,
-                      captureHoldId: holdId,
-                      metadata: authoredMetadata(`Deleted ${pathBasename(path)}`),
-                      author: authored.author,
-                    })
-                  ).moment.id,
+                delete: async (path) => {
+                  const { moment } = await engine.deleteTextFile({
+                    workspaceId,
+                    versionId,
+                    path,
+                    onlyIfAbsentOnDisk: true,
+                    captureHoldId: holdId,
+                    metadata: authoredMetadata(`Deleted ${pathBasename(path)}`),
+                    author: authored.author,
+                  });
+                  vacated.add(path);
+                  return moment.id;
+                },
                 undoDelete: (path, momentId) =>
                   engine.rollbackTextFileMutation({
                     workspaceId,
@@ -7602,6 +7807,7 @@ export function createWorkspaceEngineCapture(
           });
           // A link or another spelling leads somewhere else.
           if (real.relative !== path) return false;
+          if (!(await historyTakes(engine, versionId, policy, path))) return false;
           const disk = await readDiskTextState(rootPath, path);
           if (disk.kind !== "text" && disk.kind !== "binary") return false;
           // Each file is its own row, as a file the window creates is.
@@ -7696,7 +7902,7 @@ export function createWorkspaceEngineCapture(
     },
 
     createVersion(name) {
-      return enqueueResult("create version", async () => {
+      return enqueueVersionChange("create version", async () => {
         const engine = await engineStore();
         const fromVersionId = await activeVersionIdOf(engine);
         const runSwitch = <T>(work: () => Promise<T>) =>
@@ -7706,9 +7912,7 @@ export function createWorkspaceEngineCapture(
           // so a session still live on the old version would settle a stale
           // projection into a version it no longer owns. Vacate live sessions
           // first, exactly as switchVersion does.
-          await liveDocuments.closeSessions("all", "Saved latest edits before creating a version", {
-            failure: blockedByNoteFile,
-          });
+          await closePagesForVersionChange("Saved latest edits before creating a version");
           await prepareVersionCopy(engine, fromVersionId);
           const version = await engine.createNamedVersion({
             workspaceId,
@@ -7725,12 +7929,7 @@ export function createWorkspaceEngineCapture(
           });
           // Create-and-switch: the fork is content-identical to the disk, so no
           // materialization is needed.
-          try {
-            await engine.setActiveVersion({ workspaceId, versionId: version.id });
-          } catch (error) {
-            if (error instanceof VersionFilesError) error.versionMade = true;
-            throw error;
-          }
+          await openVersion(engine, version.id);
           return versionsSnapshot(engine, true);
         });
       });
@@ -7746,7 +7945,7 @@ export function createWorkspaceEngineCapture(
     },
 
     switchVersion(versionId) {
-      return enqueueResult("switch version", async () => {
+      return enqueueVersionChange("switch version", async () => {
         const engine = await engineStore();
         const fromVersionId = await activeVersionIdOf(engine);
         if (versionId === fromVersionId) return finishSwitchTo(engine, versionId);
@@ -7767,9 +7966,7 @@ export function createWorkspaceEngineCapture(
           // now-active version (two-canonical / two-lineage corruption). Flush +
           // release every live session first so the switch starts from a quiesced,
           // single-canonical folder. A teardown failure fails the switch.
-          await liveDocuments.closeSessions("all", "Saved latest edits before switching versions", {
-            failure: blockedByNoteFile,
-          });
+          await closePagesForVersionChange("Saved latest edits before switching versions");
           // The daemon watcher owns the source version. Force it to settle
           // before comparing heads, otherwise both the changed-file count and
           // the version being left can be based on pre-save state.
@@ -7798,7 +7995,7 @@ export function createWorkspaceEngineCapture(
             scheduleCollectionAdoptions(engine);
           };
           try {
-            await engine.setActiveVersion({ workspaceId, versionId });
+            await openVersion(engine, versionId);
           } catch (error) {
             // This one changed the version, and only some files stayed behind.
             if (error instanceof VersionFilesError && error.outcome.kind === "unwritten")
@@ -7815,11 +8012,16 @@ export function createWorkspaceEngineCapture(
       return enqueueResult("hold active version", async () => {
         const lock = { held: true };
         try {
-          return await versionLock.run(lock, work);
+          return await versionLock.run(lock, () => work(versionChanges));
         } finally {
           lock.held = false;
         }
       });
+    },
+
+    withOpenVersion(work) {
+      const run = () => work(confirmedVersionId);
+      return stopped ? chain.then(run) : enqueueResult("hold open version", run);
     },
 
     compareVersions(sourceVersionId, compareOptions) {
@@ -7911,6 +8113,31 @@ export function createWorkspaceEngineCapture(
 
     updateVersionFromMain(versionId) {
       return mergeVersionPair(versionId, false);
+    },
+
+    writeApprovedFiles(approved) {
+      return enqueueVersionChange("merge a private copy", async () => {
+        const policy = await readPolicyForTask();
+        for (const step of approved.steps)
+          if (step.change !== "deleted") assertEngineWritablePath(step.path, policy);
+        const engine = await engineStore();
+        const versionId = await activeVersionIdOf(engine);
+        if (versionId !== ENGINE_MAIN_VERSION_ID)
+          throw new Error("Switch the workspace to Main before merging a private copy.");
+        await closePagesForVersionChange("Saved latest edits before merging");
+        // Look at the folder itself: the watcher can be behind another program.
+        await engine.reconcileCapture?.();
+        await engine.flushCapture?.();
+        await writeApprovedFiles(
+          engine,
+          { workspaceId, versionId, rootPath, assertPublished: requirePublishedWrite },
+          approved,
+        );
+        // Collections and links find the new files together. The files are in
+        // even if this fails, and the watcher looks again.
+        await engine.reconcileCapture?.().catch(() => undefined);
+        return {};
+      });
     },
 
     setVersionArchived(versionId, archived) {
@@ -8118,7 +8345,7 @@ export function createWorkspaceEngineCapture(
         } while (afterConflictId !== undefined);
         const combinable = open
           .filter(isLayout)
-          .flatMap(({ id, path, targetVersionId, base, current, incoming }) => {
+          .flatMap(({ id, path, targetVersionId, base, current, incoming, review }) => {
             // Settling one of several leaves the others out of date, so the person chooses.
             const alone = !open.some(
               (other) =>
@@ -8133,7 +8360,8 @@ export function createWorkspaceEngineCapture(
             )
               return [];
             try {
-              return [{ id, path, text: combineLayouts(base.text, current.text, incoming.text) }];
+              const text = combineLayouts(base.text, current.text, incoming.text);
+              return [{ id, path, text, reviewId: review?.id }];
             } catch {
               // Both changed one widget, so the person chooses.
               return [];
@@ -8142,12 +8370,13 @@ export function createWorkspaceEngineCapture(
         if (combinable.length === 0) return 0;
         await engine.flushCapture?.();
         let combined = 0;
-        for (const { id, path, text } of combinable) {
+        for (const { id, path, text, reviewId } of combinable) {
           try {
             const result = await engine.resolveTextConflict({
               workspaceId,
               conflictId: id,
               resolution: { kind: "apply-merged", text },
+              ...(reviewId !== undefined ? { reviewId } : {}),
               metadata: {
                 origin: "api",
                 summary: "Combined canvas changes made apart",
@@ -8157,7 +8386,7 @@ export function createWorkspaceEngineCapture(
             combined += 1;
             if (!result.placed) throw new Error("The combined layout is not in the folder.");
           } catch (error) {
-            // The canvas changed again after the conflict opened, so the person chooses.
+            // The canvas changed again meanwhile. A later pass combines what it is then.
             if (isConflictStaleTargetCause(error)) continue;
             onError(`combine canvas layout ${path}`, error);
           }
@@ -8167,17 +8396,18 @@ export function createWorkspaceEngineCapture(
       });
     },
 
-    resolveConflict(conflictId, resolution, pair) {
-      return enqueueResult("resolve conflict", async () => {
+    resolveConflict(conflictId, resolution, pair, reviewId) {
+      return enqueueVersionChange("resolve conflict", async () => {
         const engine = await engineStore();
         // The engine refuses to resolve a file an open document holds, so
         // vacate live sessions first, as a merge does.
-        await liveDocuments.closeSessions("all", "Saved latest edits before resolving a conflict");
+        await closePagesForVersionChange("Saved latest edits before resolving a conflict");
         await engine.flushCapture?.();
         const result = await engine.resolveTextConflict({
           workspaceId,
           conflictId,
           resolution,
+          ...(reviewId !== undefined ? { reviewId } : {}),
           metadata: {
             origin: "api",
             summary: "Resolved a merge conflict",
@@ -8461,7 +8691,14 @@ export function createWorkspaceEngineCapture(
         const failed: UndoAgentRunFailedItem[] = [];
         const ownRestoredMomentIds = new Set<string>();
         let dynamicSkipAdded = false;
-        for (const item of targetsToRestore) {
+        // Restoring a drawing also restores the images deleted with it, so an image left for
+        // later would look like someone else's file. Images already back are left alone.
+        const drawingsLast = targetsToRestore.toSorted(
+          (a, b) =>
+            Number(liveDocumentKindForPath(a.path) === "scene") -
+            Number(liveDocumentKindForPath(b.path) === "scene"),
+        );
+        for (const item of drawingsLast) {
           if (undoOptions.hasOtherWindow?.()) {
             skipped.push({
               path: item.path,
@@ -8774,6 +9011,7 @@ export function createWorkspaceEngineCapture(
         assertEngineWritablePath(path, policy);
         const engine = await engineStore();
         const versionId = await activeVersionIdOf(engine);
+        await assertHistoryTakes(engine, versionId, policy, path);
         let current = await engine.readTextFile({ workspaceId, versionId, path });
         if (current?.contentKind === "binary") {
           throw new Error(`Generated Markdown cannot replace a binary file: ${path}`);
@@ -8902,6 +9140,7 @@ export function createWorkspaceEngineCapture(
         assertEngineWritablePath(toPath, policy);
         const engine = await engineStore();
         const versionId = await activeVersionIdOf(engine);
+        await assertHistoryTakes(engine, versionId, policy, toPath, fromPath);
         let source = await engine.readTextFile({ workspaceId, versionId, path: fromPath });
         let destination = await engine.readTextFile({ workspaceId, versionId, path: toPath });
 
@@ -8925,6 +9164,7 @@ export function createWorkspaceEngineCapture(
               recoverDisk.text,
               input.recoverExistingText,
             );
+            await assertHistoryTakes(engine, versionId, policy, recoverPath);
             await writeIfChanged(engine, versionId, recoverPath, recoverDisk, {
               origin: "local-file",
               summary: `Recovered generated ${pathBasename(recoverPath)}`,
@@ -9172,6 +9412,12 @@ export function createWorkspaceEngineCapture(
           }
           const toCheck = validateUserWritePath(toPath);
           if (!toCheck.ok || toCheck.normalized !== toPath) {
+            return finishWithoutRollback;
+          }
+          if (
+            !(await historyTakes(engine, versionId, policy, fromPath)) ||
+            !(await historyTakes(engine, versionId, policy, toPath, fromPath))
+          ) {
             return finishWithoutRollback;
           }
           const disk = await readDiskTextState(rootPath, fromPath);

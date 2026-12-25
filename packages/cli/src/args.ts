@@ -53,7 +53,6 @@ import {
   cliWorkspaceIdSchema,
   APP_PUBLICATION_CAPABILITIES,
   APP_RESPONSE_CAPABILITIES,
-  MAX_VERSION_NAME_LENGTH,
   documentAgentNameSchema,
   documentEditTextSchema,
   requestIdSchema,
@@ -246,13 +245,13 @@ type CliCommandBody =
   | { verb: "versionList"; includeArchived?: boolean }
   | { verb: "versionCompare"; version: string; afterPath?: string }
   | { verb: "versionConflicts"; afterConflictId?: string }
-  | { verb: "versionCreate"; name: string }
   | { verb: "versionSwitch" | "versionMerge" | "versionUpdate"; version: string }
   | { verb: "versionArchive"; version: string; restore: boolean }
   | {
       verb: "versionResolve";
       conflictId: string;
       keep: "current" | "incoming" | "combined";
+      review?: string;
       text: string;
       stdin: boolean;
     }
@@ -2023,6 +2022,12 @@ function endedCopyAction(input: VerbInput, name: "trash" | "keep") {
   return { copyId: workspaceId, previewToken };
 }
 
+function copyName({ operands }: VerbInput, verb: string): { name?: string } {
+  const [name, ...extra] = operands;
+  noExtraArgs(extra, `copy ${verb}`);
+  return name === undefined ? {} : { name };
+}
+
 const ACCOUNT_DELETE_STRAY =
   "account delete takes only --server and --preview-token; dohc reads the password from stdin or asks for it";
 
@@ -2170,6 +2175,10 @@ function jsonVerb<Verb extends JsonRequestCommand["verb"]>(
 
 const workspaceNote =
   "Each verb takes one JSON object that names workspaceId (or - to read the JSON from stdin, recommended in PowerShell on Windows). Find workspaceId in .dohc/manifest.json at the workspace root.";
+const widerAccessNote =
+  "A new app that uses data, one that asks for more than its active approval allows, or one whose approval was removed waits for a person, who approves it in dohc under App access. approve and approveStaged refuse it from the CLI and MCP. Say what is waiting, then stop.";
+const sharedAccessNote =
+  "Outside dohc's window, people get only what the version they have now may use. A first version that uses data, one that asks for more, or a link whose app was unpublished waits for a person, who chooses Publish app in the app’s widget menu. Say what is waiting, then stop.";
 const migrationApproval = "Review the result, then approve it with approveMigration.";
 const agentLabelNote =
   "agentLabel is an optional label supplied by the agent. With --as-agent, and always through MCP, agentLabel is recorded as agent-declared. Without it, no agent identity is recorded. Automation runs cannot approve or publish.";
@@ -2460,6 +2469,7 @@ const APP_HELP: Record<OwnerAppPublicationRequest["action"], JsonVerbHelp> = {
     notes: [
       "review is unapproved, approved, changed once the source differs from the approval, or unchecked when the source could not be read. sourceError says why.",
       "approval is the approved row, and ended lists this app's rows no longer approved. staged is a staged review that waits on Main; approveStaged takes its stageId.",
+      "accessApproval on a row says who gave the app its access: person, agent, or unknown. An update within that access keeps it. collectionsChanged means the app now uses another Collection than its approval names, or one with newer rules; preparing the same source again takes them. active is false once those rules stopped the approved version.",
       "Reading the source first captures edits not yet saved to history. Set sourceIfApproved to true to skip it for an app with no approval here.",
       "It fails when this computer's approvals or staged reviews can't be read.",
       versionNote,
@@ -2468,7 +2478,9 @@ const APP_HELP: Record<OwnerAppPublicationRequest["action"], JsonVerbHelp> = {
   prepareLocal: {
     summary: "Prepare an app to open on this computer.",
     notes: [
-      "Review the source and any Collection access it asks for, then approve. The app folder holds app.publish.json, or only an index.html with nothing to build, which gets no workspace data.",
+      "Review the source and any Collection access it asks for, then approve an app that stays within its active approval, or a new one that uses no data. The app folder holds app.publish.json, or only an index.html with nothing to build, which gets no workspace data.",
+      "change lists what the build adds to its approval's access and what it drops. approve accepts it only when adds is empty.",
+      widerAccessNote,
       versionNote,
     ],
   },
@@ -2492,6 +2504,7 @@ const APP_HELP: Record<OwnerAppPublicationRequest["action"], JsonVerbHelp> = {
     ],
     notes: [
       "Applies each staged Collection change with durable receipts so interrupted runs resume cleanly, then activates the reviewed app bundle.",
+      widerAccessNote,
       agentLabelNote,
     ],
   },
@@ -2528,6 +2541,7 @@ const APP_HELP: Record<OwnerAppPublicationRequest["action"], JsonVerbHelp> = {
     summary: "Prepare an app for a link or a canvas recipient.",
     notes: [
       "For a link, shareId and grantId come from createLink. Review the result, then approve.",
+      sharedAccessNote,
       "For one canvas recipient, use their shareId and grantId. Pass canvas with the app widget reference, generation from list and expectedCurrentPublicationId (null to include, current ID to update). Review canvasPrepared and approve the exact build. Only previously shared list actions run. Source access stays separate. Use withdraw to remove it.",
     ],
   },
@@ -2539,6 +2553,7 @@ const APP_HELP: Record<OwnerAppPublicationRequest["action"], JsonVerbHelp> = {
     ],
     notes: [
       "Take approvalId and candidateDigest from prepare, prepareLocal, or reviewReactivation. Append the returned appQuery before the fragment of any link URL, including one returned by createLink.",
+      widerAccessNote,
       "For linkReads, select operationId from the prepared dataset capability's operations and fieldIds from each operation's fields[].fieldId. These selections expose reads to link holders.",
       agentLabelNote,
     ],
@@ -2547,7 +2562,8 @@ const APP_HELP: Record<OwnerAppPublicationRequest["action"], JsonVerbHelp> = {
     summary: "Verify an app and publish it on its share link in one step.",
     notes: [
       "Runs verifyFrontend, then prepares the app. An update with the same access and no likely secrets publishes at once and returns appQuery. An unchanged app returns unchanged true.",
-      "Otherwise returns deployReview with its reason: firstPublish, capabilitiesChanged, likelySecrets, or collectionAuthorityChanged. Show the review to the owner. On their yes, call deploy again with the same operationId, the approvalId, and the candidateDigest.",
+      "Otherwise returns deployReview with its reason: firstPublish, capabilitiesChanged (it uses less or its lists changed), or likelySecrets. Show the review to the owner. On their yes, call deploy again with the same operationId, the approvalId, and the candidateDigest.",
+      sharedAccessNote,
       "A first publication creates the link only after that yes. Reuse operationId on a retry so it returns the same link. appUrl is a bearer credential, returned only when deploy creates the link.",
       "Pass shareId and grantId when the app is live on more than one link. Pass expectedCurrentPublicationId from list to refuse if someone else updated the app first. linkReads defaults to the live version's.",
       "needsSync means the workspace doesn't sync with a server. An app that calls outside services with a workspace secret is shared only from the dohc window.",
@@ -2559,6 +2575,7 @@ const APP_HELP: Record<OwnerAppPublicationRequest["action"], JsonVerbHelp> = {
     notes: [
       "Defaults to the newest version the live one replaced, skipping versions the server operator disabled. Pass publicationId from list to choose another.",
       "Always returns deployReview for owner confirmation, because the stored bundle was never scanned for likely secrets on this computer. Confirm it with rollback, the approvalId, and the candidateDigest. Unavailable to Room agents.",
+      "An earlier version that uses more than the live one waits for a person, who publishes it from the app’s widget menu in dohc.",
       "Refused while the server operator holds your app publishing, and when another device or agent changed the live version first.",
       agentLabelNote,
     ],
@@ -3060,6 +3077,44 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
       keep: declaredWrite("endedCopyKeep", (input) => endedCopyAction(input, "keep")),
     },
   },
+  copy: {
+    summary: "Work on a private copy of a workspace, then ask a person to merge it.",
+    notes: [
+      "A copy is a folder with the workspace's files. The workspace changes only when a person approves a merge in dohc.",
+      "In a copy's folder you can leave its name out.",
+      "For code in git, use a git worktree instead.",
+      "For you and agents you run only.",
+    ],
+    verbs: {
+      create: declaredWrite("privateCopyCreate", ({ operands, flags }) => {
+        const [name, ...extra] = operands;
+        if (!name) fail("copy create requires a name, such as faster-checkout");
+        noExtraArgs(extra, "copy create");
+        return { name, ...(flags.has("--empty") ? { empty: true } : {}) };
+      }),
+      list: declaredWrite("privateCopyList", ({ operands }) => {
+        noExtraArgs(operands, "copy list");
+        return {};
+      }),
+      update: declaredWrite("privateCopyUpdate", (input) => copyName(input, "update")),
+      review: declaredWrite("privateCopyReview", (input) => copyName(input, "review")),
+      resolve: declaredWrite("privateCopyResolve", (input) => {
+        const [file, ...extra] = input.operands;
+        if (!file) fail("copy resolve requires a path from dohc copy update");
+        noExtraArgs(extra, "copy resolve");
+        const keep = lastValue(input, "--keep");
+        if (keep !== "copy" && keep !== "workspace")
+          fail("copy resolve requires --keep copy or --keep workspace");
+        const name = lastValue(input, "--copy");
+        return { file, keep, ...(name === undefined ? {} : { name }) };
+      }),
+      merge: declaredWrite("privateCopyMerge", (input) => copyName(input, "merge")),
+      finish: declaredWrite("privateCopyFinish", (input) => ({
+        ...copyName(input, "finish"),
+        ...(input.flags.has("--discard") ? { discard: true } : {}),
+      })),
+    },
+  },
   update: {
     summary: "Check for, download, and restart into a dohc update.",
     notes: ["It works from any folder and updates the dohc app on this computer."],
@@ -3490,7 +3545,8 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
     verbs: HISTORY_VERBS,
   },
   version: {
-    summary: "Read and change the workspace's versions and their open conflicts.",
+    summary:
+      "Compare, merge and archive the workspace's older versions, and settle conflicts. For new work, use dohc copy.",
     notes: [
       "Versions belong to the owning workspace.",
       "A change first saves the edits open in dohc, or refuses when dohc can't.",
@@ -3544,25 +3600,11 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
             text: "Continue after this conflict ID from the previous page.",
           },
         ],
-        notes: ["With --json, print each conflict's sides."],
+        notes: ["With --json, print each conflict's sides, and the review id of a sync conflict."],
         parse: (input) => {
           noExtraArgs(input.operands, "version conflicts");
           const afterConflictId = lastValue(input, "--after");
           return { verb: "versionConflicts", ...(afterConflictId ? { afterConflictId } : {}) };
-        },
-      },
-      create: {
-        verb: "versionCreate",
-        capabilityId: "version.create",
-        summary: "Create a version from the active one and switch to it.",
-        operands: "<name>",
-        parse: (input) => {
-          const [name, ...extra] = input.operands;
-          if (!name?.trim()) fail("version create requires a name");
-          noExtraArgs(extra, "version create");
-          if (name.trim().length > MAX_VERSION_NAME_LENGTH)
-            fail(`a version name has at most ${MAX_VERSION_NAME_LENGTH} characters`);
-          return { verb: "versionCreate", name: name.trim() };
         },
       },
       switch: {
@@ -3640,6 +3682,11 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
             text: "Keep current or incoming, as version conflicts names the sides.",
           },
           { name: "--text", value: "text", text: "Replace both sides with this combined text." },
+          {
+            name: "--review",
+            value: "review",
+            text: "Answer the sides as version conflicts printed them with this review id. Needed when the file changed after a sync conflict opened. Refuses if it changed again since.",
+          },
         ],
         notes: [
           "Use - to read the combined text from stdin. Give exactly one of --keep, --text or -.",
@@ -3653,6 +3700,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
             fail("version resolve takes - to read combined text from stdin");
           const keep = lastValue(input, "--keep");
           const text = lastValue(input, "--text");
+          const review = lastValue(input, "--review");
           if ([keep, text, body].filter((value) => value !== undefined).length !== 1)
             fail("use exactly one of --keep <side>, --text <text> or -");
           if (keep !== undefined && keep !== "current" && keep !== "incoming")
@@ -3661,6 +3709,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
             verb: "versionResolve",
             conflictId,
             keep: keep ?? "combined",
+            ...(review === undefined ? {} : { review }),
             text: text ?? "",
             stdin: body === "-",
           };

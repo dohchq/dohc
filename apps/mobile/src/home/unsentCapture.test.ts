@@ -1,6 +1,8 @@
 import { expect, it } from "vitest";
 import type { QueuedCapture } from "../server/captureQueue";
+import { accountWords } from "@dohc/interface-words/account";
 import {
+  countUnsent,
   createUnsentCaptures,
   keepUnsent,
   settleUnsent,
@@ -13,6 +15,7 @@ const typed: UnsentCapture = {
   note: "Paper bags",
   title: "",
   link: "",
+  photo: null,
   home: { id: "shop", name: "Print shop" },
   request: "r-1",
 };
@@ -21,7 +24,16 @@ function queueOf(...withheld: string[]) {
   const ids = new Set(withheld);
   const items = () =>
     [...ids].map((requestId) => ({ requestId, stage: "withheld" }) as QueuedCapture);
-  return { ids, state: () => ({ status: "ready", items: items(), lastEvent: null }) as const };
+  return {
+    ids,
+    state: () =>
+      ({
+        status: "ready",
+        items: items(),
+        lastEvent: null,
+        photoHomes: new Set<string>(),
+      }) as const,
+  };
 }
 
 it("gives a form back once, to the same account, with its home and a try the queue withholds", () => {
@@ -60,7 +72,7 @@ it("drops the text once the try it was typed for is kept or withheld, and at Sig
   settleUnsent(forms, queue, ana, "r-1", false);
   expect(takeUnsent(forms, queue, ana)).toBeNull();
   const { epoch } = forms;
-  forms.clear();
+  forms.clear([ana]);
   keepUnsent(forms, queue, ana, typed, epoch);
   expect(takeUnsent(forms, queue, ana)).toBeNull();
 });
@@ -74,4 +86,30 @@ it("keeps a newer form when an older one's try is saved late", () => {
   keepUnsent(forms, queue, ana, newer, forms.epoch);
   settleUnsent(forms, queue, ana, "r-1", true);
   expect(takeUnsent(forms, queue, ana)).toEqual(newer);
+});
+
+it("counts the form Sign out deletes, once, and leaves another account's", () => {
+  const forms = createUnsentCaptures();
+  const queue = queueOf("r-1");
+  const ben = { ...ana, userId: "ben" };
+  const photo = { ...typed, note: "", photo: "/9j/", request: null };
+  expect(countUnsent(forms, ana)).toBe(0);
+  // One the queue withholds is the queue's to count.
+  keepUnsent(forms, queue, ana, typed, forms.epoch);
+  expect(countUnsent(forms, ana)).toBe(0);
+  keepUnsent(forms, queue, ana, photo, forms.epoch);
+  keepUnsent(forms, queue, ben, photo, forms.epoch);
+  expect(countUnsent(forms, ana)).toBe(1);
+  const words = accountWords.signOutBody(
+    { unsent: 0, maySend: 0 },
+    countUnsent(forms, ana),
+    0,
+    0,
+    0,
+  );
+  expect(words).toBe("1 note or photo for Incoming hasn't been sent. Signing out deletes it.");
+  forms.clear([ana]);
+  expect([countUnsent(forms, ana), countUnsent(forms, ben)]).toEqual([0, 1]);
+  forms.clear(null);
+  expect(countUnsent(forms, ben)).toBe(0);
 });

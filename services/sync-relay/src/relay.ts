@@ -166,6 +166,7 @@ export interface RelayOptions {
     | "onWorkspaceCreated"
     | "billingUrl"
     | "apnsConfig"
+    | "androidPush"
     | "sendShareInvitationEmail"
     | "secretKeyring"
     | "appExternalTransport"
@@ -406,6 +407,7 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
     workspaceSecretsChanged: (workspaceId) => work?.automations?.secretsChanged(workspaceId),
     serverCopies: () => work?.copies,
     phonePages: () => phonePages,
+    ...(options.live ? { peopleOnPage: (page) => namedLive?.peopleOnPage(page) ?? [] } : {}),
     liveHost: () => hosts.selfHosted,
   });
   // The live routes, which the relay answers outside its application, and the browser session routes the application answers.

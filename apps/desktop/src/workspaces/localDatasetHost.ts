@@ -1,6 +1,14 @@
 import { createLocalDatasetHistoryReader } from "./localDatasetHistoryReader";
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, open as openFile, realpath, rm, writeFile } from "node:fs/promises";
+import {
+  lstat,
+  mkdtemp,
+  open as openFile,
+  readdir,
+  realpath,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -40,6 +48,7 @@ import {
   type JournalDb,
 } from "@dohc/app-backend-runtime/journal";
 import { createRecoveryInstaller } from "@dohc/app-backend-runtime/recovery-install";
+import { createDatasetReplica } from "@dohc/app-backend-runtime/replica";
 import { sqliteFilePath } from "@dohc/app-backend-runtime/sqlite-path";
 import {
   createDatasetSupervisor,
@@ -865,6 +874,19 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
     };
     let localApps: ReturnType<typeof createLocalApps>;
     const exportDirectory = () => folderOnce("exports");
+    let copying: Promise<unknown> | undefined;
+    // Removes the records that a copy left there when dohc stopped, before the first one here.
+    const copyDirectory = async () => {
+      const directory = await exportDirectory();
+      await (copying ??= (async () => {
+        for (const name of await readdir(directory))
+          if (name.startsWith("records-"))
+            await rm(join(directory, name), { recursive: true, force: true }).catch(
+              () => undefined,
+            );
+      })().catch(() => undefined));
+      return realpath(await mkdtemp(join(directory, "records-")));
+    };
     const host = createDatasetHost<LocalContext>({
       db,
       transaction,
@@ -1542,6 +1564,51 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
           ),
         );
       },
+      /**
+       * What startWithRecords needs to start this Collection elsewhere: its records
+       * now, as one SQLite database, and the approved rules they were saved under.
+       */
+      copyRecords(input: { datasetId: string; signal?: AbortSignal }) {
+        return tracked(() =>
+          trackDatasetOperation(input.datasetId, async () => {
+            const abort = signal(input.signal);
+            const scope = { workspaceId, datasetId: input.datasetId };
+            const { revision, schemaSql, operationSource } = host.approvedArtifacts(owner, scope);
+            // The checkpoint and the changes after it, put together outside the store.
+            const directory = await copyDirectory();
+            try {
+              const replica = await createDatasetReplica({
+                directory,
+                scope,
+                ownerKey: "local",
+                origin: "http://localhost",
+                assertOwner: assertCurrent,
+                runtime: options.persistentRuntime,
+              });
+              try {
+                await replica.catchUp(
+                  {
+                    capture: async () => host.replicaCapture(owner, scope),
+                    page: async ({ through, after, limit }) =>
+                      host.replicaPage(owner, { ...scope, through, after, limit }),
+                    blob: async ({ record, offset, length }) =>
+                      host.replicaBlob(owner, { ...scope, record, offset, length }),
+                  },
+                  abort,
+                );
+                const copy = await replica.snapshot(abort);
+                if (copy?.cursor.approvedRevisionHash !== revision.revisionSha256)
+                  throw new Error("This Collection's rules changed. Try again.");
+                return { revision, schemaSql, operationSource, records: copy.bytes };
+              } finally {
+                await replica.close();
+              }
+            } finally {
+              await rm(directory, { recursive: true, force: true, maxRetries: 8, retryDelay: 25 });
+            }
+          }),
+        );
+      },
       preflightCreate(input: {
         revision: DatasetRevision;
         schemaSql: string;
@@ -1658,6 +1725,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
         beforeRevision?: number;
         limit?: number;
         metadataOnly?: boolean;
+        tables?: boolean;
         signal?: AbortSignal;
       }) {
         assertCurrent();
@@ -2378,7 +2446,9 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
         charge(kind === "dataset" && resourceId ? resourceId : null, bytes),
       maxHistoryBytes: Math.min(64 * 1024 * 1024, Math.floor(maxStoredBytes / 8)),
       markWork: (...args) => workSummary.markApp(...args),
+      onApprovalChanged: () => previewStore.followMain(),
     });
+    const previewStore = createLocalPreviewStore(assertCurrent, appStore.approval);
     const appsOver = (store: LocalAppStore, preview: boolean) => {
       const collections = createLocalCollectionApps({
         db,
@@ -2545,7 +2615,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
       };
     };
     const main = appsOver(appStore, false);
-    const preview = appsOver(createLocalPreviewStore(assertCurrent), true);
+    const preview = appsOver(previewStore, true);
     previews = preview;
     apps = main.datasets;
     onServer = main.onServer;
@@ -2887,6 +2957,48 @@ export async function localDatasetStoreId(workspaceRoot: string): Promise<string
   });
 }
 
+type StoredApproval = {
+  appRoot: string;
+  publicationId: string;
+  candidate: AppPublicationCandidate;
+};
+/** Main's active approvals, or the one of `appRoot`, read without opening the store for work. */
+async function readActiveApprovals(
+  workspaceRoot: string,
+  appRoot?: string,
+): Promise<StoredApproval[]> {
+  return withStoreHere(await realpath(workspaceRoot), async (path) => {
+    if (path === null) return [];
+    const db = openStore(path, true);
+    try {
+      const exists = (table: string) =>
+        db.prepare("SELECT 1 FROM sqlite_master WHERE name=?").get(table) !== undefined;
+      if (!exists("local_app_roots")) return [];
+      return (["collection", "dataset", "unconnected"] as const).flatMap((kind) => {
+        const table = `local_${kind}_apps`;
+        if (!exists(table)) return [];
+        const rows = db
+          .prepare(
+            `SELECT r.app_root AS appRoot, p.publication_id AS publicationId, p.candidate FROM local_app_roots r JOIN ${table} p
+               ON r.active_kind=?1 AND p.publication_id=r.active_publication_id AND p.active=1 AND p.authority_revision=r.revision
+             WHERE ?2 IS NULL OR r.app_root=?2 ORDER BY appRoot`,
+          )
+          .all(kind, appRoot ?? null) as Array<Record<keyof StoredApproval, string>>;
+        return rows.map((row) => ({ ...row, candidate: JSON.parse(row.candidate) }));
+      });
+    } finally {
+      db.close();
+    }
+  });
+}
+
+export async function readLocalAppApproval(
+  workspaceRoot: string,
+  appRoot: string,
+): Promise<StoredApproval | null> {
+  return (await readActiveApprovals(workspaceRoot, appRoot))[0] ?? null;
+}
+
 export async function readLocalAppApprovals(workspaceRoot: string): Promise<
   Array<{
     appRoot: string;
@@ -2896,47 +3008,19 @@ export async function readLocalAppApprovals(workspaceRoot: string): Promise<
     manifestSha256: string | null;
   }>
 > {
-  return withStoreHere(await realpath(workspaceRoot), async (path) => {
-    if (path === null) return [];
-    const db = openStore(path, true);
-    try {
-      if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='local_app_roots'").get()) return [];
-      const active = (kind: string, table: string) =>
-        db.prepare("SELECT 1 FROM sqlite_master WHERE name=?").get(table)
-          ? (db
-              .prepare(
-                `SELECT r.app_root AS appRoot, p.candidate FROM local_app_roots r JOIN ${table} p
-                   ON r.active_kind=? AND p.publication_id=r.active_publication_id AND p.active=1 AND p.authority_revision=r.revision
-                 ORDER BY appRoot`,
-              )
-              .all(kind) as Array<{ appRoot: string; candidate: string }>)
-          : [];
-      const rows = [
-        ...active("collection", "local_collection_apps"),
-        ...active("dataset", "local_dataset_apps"),
-        ...active("unconnected", "local_unconnected_apps"),
-      ];
-      return rows.map(({ appRoot, candidate }) => {
-        const { capabilities, inputs, versionId, sourceRevision } = JSON.parse(
-          candidate,
-        ) as AppPublicationCandidate;
-        return {
-          appRoot,
-          versionId,
-          sourceRevision,
-          targets: capabilities.map((capability) =>
-            capability.kind === "dataset"
-              ? `dataset-id:${capability.datasetId}`
-              : `collection:${capability.collectionPath}`,
-          ),
-          manifestSha256:
-            inputs.find((input) => input.path === `${appRoot}/app.publish.json`)?.sha256 ?? null,
-        };
-      });
-    } finally {
-      db.close();
-    }
-  });
+  return (await readActiveApprovals(workspaceRoot)).map(({ appRoot, candidate }) => ({
+    appRoot,
+    versionId: candidate.versionId,
+    sourceRevision: candidate.sourceRevision,
+    targets: candidate.capabilities.map((capability) =>
+      capability.kind === "dataset"
+        ? `dataset-id:${capability.datasetId}`
+        : `collection:${capability.collectionPath}`,
+    ),
+    manifestSha256:
+      candidate.inputs.find((input) => input.path === `${appRoot}/app.publish.json`)?.sha256 ??
+      null,
+  }));
 }
 
 /**

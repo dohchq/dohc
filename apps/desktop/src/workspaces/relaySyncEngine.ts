@@ -1,6 +1,7 @@
 import {
   RelayApiVersionError,
   type RelayApiUpdate,
+  RelayIdentityMissingError,
   RelayOriginDivergedError,
   RelayUnauthorizedError,
   RelayUnreachableError,
@@ -15,17 +16,30 @@ import {
   type OwnerAdmissionPending,
   type SyncRelayConnection,
 } from "@dohc/workspace-contracts/relay";
+import { DaemonRefusalError, VersionFilesError } from "@dohc/workspace-engine-client";
 import { EngineWorkspaceShuttingDownError } from "@dohc/workspace-engine-client/daemon";
+import { syncBlockedWords } from "../cli/versionFilesWords";
 import { RelayBusyError, RelayLimitReachedError } from "./engineRelayClient";
 import type { WorkspaceEngineCapture } from "./workspaceEngineCapture";
 import { pushWithIdentity } from "./pushWithIdentity";
 import { startRelayWatch } from "./relayWatch";
+import { relayIsAway } from "./relayWorkspaceProbe";
 import type { RelayLogChange } from "./relayLogWait";
+
+// The files a received change waits for, once a person can free them.
+function blockedFilesWords(error: unknown): string | null {
+  for (let at = error; at instanceof Error; at = at.cause)
+    if (at instanceof VersionFilesError) return syncBlockedWords(at.outcome);
+  return null;
+}
 
 export interface RelaySyncOperations {
   claim(): Promise<void>;
   push(): Promise<PushWorkspaceToRelayResult>;
-  pull(runBatch: RunRelayPullBatch): Promise<PullWorkspaceFromRelayResult>;
+  pull(
+    runBatch: RunRelayPullBatch,
+    filesArriving: () => Promise<void>,
+  ): Promise<PullWorkspaceFromRelayResult>;
   recoverOrigin(): Promise<RecoverRelayOriginResult>;
 }
 
@@ -59,10 +73,11 @@ export interface CloudSyncEngineOptions {
   // work such as live chat bookmarks must be prompt, but is ancillary: a
   // failure is logged and contained so it cannot put relay sync into backoff.
   // `recovered` is true for the first successful pass after a failed one,
-  // which is when the relay answers again. `uploadRefused` is true when the
-  // relay had no room for this pass's upload, so nothing else sent now gets
-  // through. Such a pass counts as recovered only if the failure before it was
-  // another one, because each retry at the limit ends the same way.
+  // which is when the relay answers again. `uploadRefused` is true when this
+  // pass's upload failed, as when the relay had no room for it or it took too
+  // long, so nothing else sent now gets through. Such a pass counts as recovered
+  // only if the pass before it could not download either, because each retry of
+  // the upload can end the same way.
   afterSuccessfulPull?: (pass: {
     recovered: boolean;
     applied: boolean;
@@ -109,9 +124,10 @@ export interface CloudSyncEngineOptions {
 // that it is busy, which a later pass fixes by itself; "claim-refused" names a
 // refused setup; "workspace-unavailable" means the server answered that it
 // doesn't have the workspace for this account, whether it lost its storage or
-// access ended, and sync retries in case it comes back. Other failures are
-// "unknown"; their detail is the only
-// account of them. One failure runs from the first failed
+// access ended, and sync retries in case it comes back; "files-blocked" means
+// a received change can't be written because of files here that a person can
+// free, and its detail names them. Other failures are "unknown"; their detail
+// is the only account of them. One failure runs from the first failed
 // pass (`sinceMs`) until a pass succeeds, and `attempts` counts its failed
 // passes, so a surface can tell a blip from an outage.
 export interface CloudSyncFailure {
@@ -121,6 +137,7 @@ export interface CloudSyncFailure {
     | "limit-reached"
     | "claim-refused"
     | "workspace-unavailable"
+    | "files-blocked"
     | "unknown";
   detail: string;
   sinceMs: number;
@@ -146,6 +163,8 @@ export interface CloudSyncSnapshot {
   syncFailure: CloudSyncFailure | null;
   // A pass someone asked for with retryNow is running.
   retrying: boolean;
+  // Another of the owner's computers waits for this workspace's changes.
+  anotherListens?: true;
 }
 
 export interface CloudSyncEngine {
@@ -176,22 +195,58 @@ export interface CloudSyncEngine {
 
 const DRAIN_EMPTY_PASS_LIMIT = 8;
 
-type PushOutcome = { ran?: boolean; hasMore: boolean; sent?: number; held?: number };
+// Asking whether a server is back costs it nothing while it is away, so a long
+// outage doesn't lengthen the wait after it ends. A server that answers with a
+// failure still gets the longer waits.
+const MAX_UNREACHABLE_WAIT_MS = 30_000;
+
+type PushOutcome = {
+  ran?: boolean;
+  hasMore: boolean;
+  sent?: number;
+  held?: number;
+  fileSending?: boolean;
+};
 
 // While another computer listens, the first edit uploads at once and steady
 // edits follow at this pace. Each upload makes that computer pull.
 const WATCHED_UPLOAD_INTERVAL_MS = 1_000;
+
+// The server checks the same identity on a download.
+const IDENTITY_REFUSALS: ReadonlySet<string> = new Set([
+  "EPOCH_SUPERSEDED",
+  "IDENTITY_NOT_RECOGNIZED",
+  "STREAM_IDENTITY_MISMATCH",
+]);
+
+// A failed upload doesn't stop the download, except when the download would
+// meet the same answer or must wait until the failure is settled.
+function endsPass(error: Error): boolean {
+  return (
+    error instanceof RelayOriginDivergedError ||
+    error instanceof RelayUnauthorizedError ||
+    error instanceof RelayApiVersionError ||
+    error instanceof RelayIdentityMissingError ||
+    error instanceof RelayClaimRefusedError ||
+    error instanceof RelayWorkspaceUnavailableError ||
+    error instanceof EngineWorkspaceShuttingDownError ||
+    (error instanceof DaemonRefusalError && IDENTITY_REFUSALS.has(error.wireCode))
+  );
+}
 
 export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyncEngine {
   const operations = options.operations;
   const debounceMs = options.debounceMs ?? 1500;
   const initialBackoffMs = options.initialBackoffMs ?? 5000;
   const maxBackoffMs = options.maxBackoffMs ?? 5 * 60_000;
+  const longestWait = (unreachable: boolean) =>
+    unreachable ? Math.min(maxBackoffMs, MAX_UNREACHABLE_WAIT_MS) : maxBackoffMs;
   const nowMs = options.nowMs ?? (() => Date.now());
 
   let syncing = false;
   let claimingIdentity = false;
   let claimRefusal: RelayClaimRefusedError | null = null;
+  let claimFailure: unknown;
   let lastSyncedAtMs: number | null = null;
   let pendingChangeCount = 0;
   let uploadedChangeCount = 0;
@@ -201,10 +256,17 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
   let authExpired = false;
   let syncFailure: CloudSyncFailure | null = null;
   let retrying = false;
-  // The current pass's upload, refused at one of the relay's limits. The pass
-  // still pulls, then fails with this.
-  let uploadRefused: RelayLimitReachedError | null = null;
+  // The current pass's upload, refused at one of the relay's limits or failed
+  // on its way. The pass still pulls, then fails with this.
+  let uploadRefused: Error | null = null;
+  // Whether the last failure was an upload's alone, so downloads get through.
+  let onlyUploadFailed = false;
   let sharingDeclined: SharingDeclined[] = [];
+  // What the last push that wasn't waiting for a file said is held or declined.
+  let standing: Pick<PushWorkspaceToRelayResult, "ownerAdmissionPending" | "sharingDeclined"> = {
+    ownerAdmissionPending: [],
+    sharingDeclined: [],
+  };
   let ownerAdmissionPending: OwnerAdmissionPending[] = [];
   let stopped = false;
   let nextBackoffMs = initialBackoffMs;
@@ -269,6 +331,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
       },
       initialDelayMs: initialBackoffMs,
       maxDelayMs: maxBackoffMs,
+      longestAfter: (error) => longestWait(relayIsAway(error)),
       watched: setWatched,
       changed: (since) => {
         // The pass that pulls this change restarts the wait.
@@ -389,6 +452,12 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
 
   async function pushOnce() {
     const result = await pushWithIdentity({ push: () => operations.push(), claim });
+    if (result.fileSending) return { ...result, ...standing };
+    // Only these two. The rest of an answer is about its own push.
+    standing = {
+      ownerAdmissionPending: result.ownerAdmissionPending,
+      sharingDeclined: result.sharingDeclined,
+    };
     const held = result.ownerAdmissionPending.some((pending) => pending.historyHeld);
     const hasMore = result.hasMore && !held;
     uploadedChangeCount = hasMore && result.pushed > 0 ? uploadedChangeCount + result.pushed : 0;
@@ -415,7 +484,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
           lastWatchedStart = Date.now();
           const pushed = await pushOnce();
           countOwnAppends(pushed.pushed);
-          watchedDirty ||= pushed.pushed > 0 && pushed.hasMore;
+          watchedDirty ||= pushed.fileSending || (pushed.pushed > 0 && pushed.hasMore);
           watchedPushPaused = pushed.pushed === 0 && !watchedDirty;
           // A push reports every decline that stands, so one it leaves out has cleared.
           sharingDeclined = mergeSharingDeclined(pushed.sharingDeclined);
@@ -426,7 +495,11 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
           if (error instanceof RelayOriginDivergedError) {
             watchedPushPaused = true;
             queuePull();
-          } else handleFailure(error, undefined, true);
+          } else {
+            // Nothing was downloaded, so only a limit says the relay answers.
+            if (error instanceof RelayLimitReachedError) onlyUploadFailed = true;
+            handleFailure(error, undefined, true);
+          }
         } finally {
           if (visibleState() !== before && changeEvents === eventsBefore) emitChange();
         }
@@ -501,10 +574,13 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
   // After a pass someone asked for fails, `keepDueAtMs` is the automatic
   // pass it displaced: their retry says nothing new about the outage, so the
   // next automatic pass stays where it was, and the interval does not grow.
+  // Only a server that is away brings that pass forward.
   function scheduleBackoff(options?: { manual: true; keepDueAtMs: number | null }): void {
     if (stopped || authExpired || backoffTimer !== undefined) return;
     const keepDueAtMs = options?.keepDueAtMs ?? null;
-    const delay = keepDueAtMs === null ? nextBackoffMs : Math.max(0, keepDueAtMs - Date.now());
+    const longestMs = longestWait(syncFailure?.cause === "server-unreachable");
+    const wait = keepDueAtMs === null ? nextBackoffMs : Math.max(0, keepDueAtMs - Date.now());
+    const delay = Math.min(longestMs, wait);
     if (!options?.manual) nextBackoffMs = Math.min(maxBackoffMs, nextBackoffMs * 2);
     backoffDueAtMs = Date.now() + delay;
     retryQueued = true;
@@ -542,16 +618,22 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
       return;
     }
     // A live edit or a reopened journal can have work this session never counted.
-    if (uploadRefused || error instanceof RelayLimitReachedError)
+    // An upload that failed along with the download can have had nothing to send.
+    if (
+      onlyUploadFailed ||
+      uploadRefused instanceof RelayLimitReachedError ||
+      error instanceof RelayLimitReachedError
+    )
       pendingChangeCount = Math.max(1, pendingChangeCount);
     const claimRefused = error instanceof RelayClaimRefusedError;
     if (claimRefused) {
       claimRefusal = error;
     }
+    const blocked = blockedFilesWords(error);
     setSyncFailure({
       cause: claimRefused
         ? "claim-refused"
-        : error instanceof RelayUnreachableError
+        : error instanceof RelayUnreachableError && !onlyUploadFailed
           ? "server-unreachable"
           : error instanceof RelayBusyError
             ? "server-busy"
@@ -559,12 +641,12 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
               ? "workspace-unavailable"
               : error instanceof RelayLimitReachedError
                 ? "limit-reached"
-                : "unknown",
+                : blocked !== null
+                  ? "files-blocked"
+                  : "unknown",
       detail: claimRefused
         ? error.message
-        : error instanceof Error
-          ? `${error.name}: ${error.message}`
-          : String(error),
+        : (blocked ?? (error instanceof Error ? `${error.name}: ${error.message}` : String(error))),
       sinceMs: syncFailure?.sinceMs ?? nowMs(),
       attempts: syncFailure ? syncFailure.attempts + (countsAsAttempt ? 1 : 0) : 1,
     });
@@ -582,6 +664,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
       // The daemon reuses its durable identity if a previous claim lost its response.
       await operations.claim();
     } catch (error) {
+      claimFailure = error;
       if (error instanceof RelayClaimRefusedError) claimRefusal = error;
       throw error;
     } finally {
@@ -601,7 +684,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     pushed?: PushOutcome,
     guard?: { signal: AbortSignal },
   ): Promise<boolean> {
-    const beforePending = pendingChangeCount;
+    let beforePending = pendingChangeCount;
     const failureBefore = syncFailure;
     const bootstrapPass = bootstrapPullPending;
     // This pass pulls whatever change the relay reported before it started.
@@ -612,6 +695,8 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     let rebased = false;
     const push = async () => {
       uploadRefused = null;
+      claimFailure = undefined;
+      beforePending = pendingChangeCount;
       if (retryClaim) {
         retryClaim = false;
         await claim();
@@ -620,36 +705,55 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
       try {
         result = await pushOnce();
       } catch (error) {
-        if (!(error instanceof RelayLimitReachedError)) throw error;
+        if (!(error instanceof Error) || error === claimFailure || endsPass(error)) throw error;
         uploadRefused = error;
         return;
       }
-      passSharingDeclined.push(...result.sharingDeclined);
       passOwnerPending = result.ownerAdmissionPending;
       pushHasMore = result.hasMore;
       if (pushed) {
         pushed.ran = true;
         pushed.hasMore = result.hasMore;
-        pushed.sent = result.pushed;
+        pushed.fileSending = result.fileSending === true;
+        pushed.sent = (pushed.sent ?? 0) + result.pushed;
         pushed.held = result.ownerAdmissionPending.length;
       }
       if (watched) watchedDirty ||= result.hasMore;
     };
-    const passSharingDeclined: PushWorkspaceToRelayResult["sharingDeclined"] = [];
-    const pull = async () => {
+    let pageWritten = false;
+    const stoppedWaiting = new Error("The move stopped waiting while large files arrived.");
+    const endIfStopped = () => {
+      if (stopped) throw new EngineWorkspaceShuttingDownError();
+      if (guard?.signal.aborted) throw stoppedWaiting;
+    };
+    // Undefined when a move stopped waiting before everything had arrived.
+    const pull = async (): Promise<PullWorkspaceFromRelayResult | undefined> => {
       const ended = options.pullStarting?.();
       try {
-        return await operations.pull((apply) =>
-          options.capture.runRelaySync((materializePage) =>
-            apply(async (changed) => {
-              try {
-                await materializePage(changed);
-              } finally {
-                options.pagePulled?.(changed);
-              }
-            }),
-          ),
+        return await operations.pull(
+          (apply) =>
+            options.capture.runRelaySync((materializePage) =>
+              apply(async (changed) => {
+                try {
+                  await materializePage(changed);
+                } finally {
+                  pageWritten = true;
+                  options.pagePulled?.(changed);
+                }
+              }),
+            ),
+          // Large files can take many minutes. Edits made meanwhile don't wait for them,
+          // unless an upload failed. That one waits for its next try.
+          async () => {
+            endIfStopped();
+            if (bootstrapPass || uploadRefused !== null) return;
+            await push();
+            endIfStopped();
+          },
         );
+      } catch (error) {
+        if (error !== stoppedWaiting) throw error;
+        return undefined;
       } finally {
         ended?.();
       }
@@ -668,16 +772,19 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
         await push();
       }
     }
-    // A move that stopped waiting needs no pull. Unless it recovered the origin,
-    // the pass then changes nothing a person sees. A bootstrap engine stays
-    // pull-only, and the change it would have served waits for the next pull.
+    // A move that stopped waiting needs no pull, and neither does an engine
+    // stopped during an upload that failed. Unless it recovered the origin or
+    // wrote a page, the pass then changes nothing a person sees. A bootstrap
+    // engine stays pull-only, and the change it would have served waits for the
+    // next pull.
+    const pullUnneeded = () => guard?.signal.aborted || (stopped && uploadRefused !== null);
     const skipPull = () => {
       changeReported ??= servedChange;
       if (uploadRefused) throw uploadRefused;
-      return rebased;
+      return rebased || pageWritten;
     };
-    if (guard?.signal.aborted) return skipPull();
-    let pullResult: PullWorkspaceFromRelayResult;
+    if (pullUnneeded()) return skipPull();
+    let pullResult: PullWorkspaceFromRelayResult | undefined;
     try {
       pullResult = await pull();
     } catch (error) {
@@ -690,15 +797,15 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
       if (!bootstrapPass) {
         await push();
       }
-      if (guard?.signal.aborted) return skipPull();
+      if (pullUnneeded()) return skipPull();
       pullResult = await pull();
     }
+    if (!pullResult) return skipPull();
     // Only a fully successful pull (materialized + cursor committed inside
     // runRelaySync) completes the bootstrap; a throw above leaves the next
     // retry pull-only.
     bootstrapPullPending = false;
-    const recovered =
-      failureBefore !== null && !(uploadRefused && failureBefore.cause === "limit-reached");
+    const recovered = failureBefore !== null && !(uploadRefused && onlyUploadFailed);
     pulled = { cursor: pullResult.nextCursor, servedChange, recovered };
     // Before anything reads the open conflicts, so nobody is asked about two
     // changes to different widgets. The next pass uploads the result. A page
@@ -741,15 +848,16 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
         console.error(`[desktop] shared channel sync failed for ${options.rootDir}:`, error);
       }
     }
-    passSharingDeclined.push(...(pullResult.sharingDeclined ?? []));
     conflictCount = await options.capture.countOpenConflicts();
     ownerAdmissionPending = passOwnerPending;
-    if (uploadRefused) {
-      // Only an upload that got through says which declines have cleared.
-      sharingDeclined = mergeSharingDeclined([...sharingDeclined, ...passSharingDeclined]);
-      throw uploadRefused;
-    }
-    sharingDeclined = mergeSharingDeclined(passSharingDeclined);
+    // A push reports every decline that stands, so only one that got through
+    // says which have cleared.
+    sharingDeclined = mergeSharingDeclined([
+      ...standing.sharingDeclined,
+      ...(pullResult.sharingDeclined ?? []),
+    ]);
+    standing = { ...standing, sharingDeclined };
+    if (uploadRefused) throw uploadRefused;
     // A reopened journal can have more to push before this session sees
     // its first edit. Keep at least one pending until a pass drains it.
     pendingChangeCount = Math.max(
@@ -759,6 +867,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     // A bounded push that leaves changes behind has not synced them.
     if (!pushHasMore) lastSyncedAtMs = nowMs();
     nextBackoffMs = initialBackoffMs;
+    onlyUploadFailed = false;
     setSyncFailure(null);
     if (ownerAdmissionPending.length > 0 && !pushHasMore) scheduleBackoff();
     // A bounded push leaves the rest to another pass, and each pass releases
@@ -852,6 +961,9 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     const result = chain.then(async () => {
       try {
         if (stopped || (claimRefusal && !retry?.countsAsAttempt) || guard?.signal.aborted) return;
+        // Checked when its turn comes: the pass it waited for may have failed,
+        // and running now would repeat a failing upload ahead of its backoff.
+        if (guard && syncFailure) return;
         const retryClaim = claimRefusal !== null && retry?.countsAsAttempt === true;
         if (retry?.countsAsAttempt) claimRefusal = null;
         // A retry someone asked for keeps the automatic pass it displaces, in
@@ -886,8 +998,12 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
           files = received || conflictCount !== conflictsBefore;
         } catch (error) {
           failed = !(error instanceof EngineWorkspaceShuttingDownError);
+          // A pass that skipped its download learned nothing about the relay.
+          if (error !== uploadRefused) onlyUploadFailed = false;
+          else if (pulled !== undefined || error instanceof RelayLimitReachedError)
+            onlyUploadFailed = true;
           handleFailure(error, displacedDueAtMs, retry?.countsAsAttempt ?? true);
-          // The status names a pull that failed after a refused upload, but
+          // The status names a pull that failed after a failed upload, but
           // whoever waits here waits on the upload, and sync still retries.
           if (rethrow) throw stopped || !failed ? error : (uploadRefused ?? error);
         } finally {
@@ -911,8 +1027,9 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
         if (pulled !== undefined) {
           const { cursor, servedChange, recovered } = pulled;
           pulled = undefined;
-          // The pass can still fail after its pull, and then nothing recovered.
-          watchPast(cursor, servedChange, recovered && syncFailure === null);
+          // The pass can still fail after its pull, and then nothing recovered,
+          // unless only its upload failed.
+          watchPast(cursor, servedChange, recovered && (syncFailure === null || onlyUploadFailed));
         }
         scheduleIdlePull();
         scheduleWatchedUpload();
@@ -961,7 +1078,8 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
       // cursor moved. A held read it left alone may sit on a dead connection.
       const held = watch?.reading();
       await retryNow({ countsAsAttempt: false });
-      if (!syncFailure && held !== undefined && watch?.reading() === held) watch.probe();
+      const receives = !syncFailure || onlyUploadFailed;
+      if (receives && held !== undefined && watch?.reading() === held) watch.probe();
     },
 
     async pushRecorded() {
@@ -982,10 +1100,17 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
           throw new Error(
             "dohc could not send changes to your server because sync stopped for this workspace.",
           );
-        const pushed = { ran: false, hasMore: true, sent: 0, held: 0 };
+        const pushed: PushOutcome & { sent: number; held: number } = {
+          ran: false,
+          hasMore: true,
+          sent: 0,
+          held: 0,
+        };
         await runPass(true, false, undefined, pushed);
         if (!pushed.ran) continue;
-        emptyPasses = pushed.hasMore && pushed.sent === 0 ? emptyPasses + 1 : 0;
+        // A file on its way is progress. One that stops moving fails the pass.
+        emptyPasses =
+          pushed.hasMore && pushed.sent === 0 && !pushed.fileSending ? emptyPasses + 1 : 0;
         if (emptyPasses === DRAIN_EMPTY_PASS_LIMIT)
           throw new Error(
             `dohc could not send changes to your server. It took none of them ${DRAIN_EMPTY_PASS_LIMIT} times in a row and said more were waiting.`,
@@ -1022,6 +1147,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
         sharingDeclined: sharingDeclined.map((declined) => ({ ...declined })),
         syncFailure: syncFailure ? { ...syncFailure } : null,
         retrying,
+        ...(watched ? { anotherListens: true as const } : {}),
       };
     },
 

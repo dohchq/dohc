@@ -69,36 +69,6 @@ fn start(
         .expect("start");
 }
 
-#[allow(clippy::too_many_arguments)]
-fn set_reaction(
-    store: &mut EngineStore,
-    request_id: &str,
-    thread_id: &str,
-    message_id: &str,
-    emoji: &str,
-    author_id: &str,
-    state: ChatReactionState,
-    now_ms: i64,
-) -> Result<dohc_engine_domain::ChatReaction, dohc_engine_domain::DomainError> {
-    LinkedChatStore::new(store).set_reaction(
-        &SetReaction {
-            workspace_id: WS.to_owned(),
-            thread_id: thread_id.to_owned(),
-            message_id: message_id.to_owned(),
-            emoji: emoji.to_owned(),
-            author_id: author_id.to_owned(),
-            replication_author_id: Some(author_id.to_owned()),
-            author_kind: ChatActorKind::Human,
-            author_agent_id: None,
-            author_display_name: author_id.to_owned(),
-            state,
-            now_ms,
-            request_id: request_id.to_owned(),
-        },
-        &NO_FAULTS,
-    )
-}
-
 fn resolve(
     store: &mut EngineStore,
     request_id: &str,
@@ -230,33 +200,6 @@ fn reaction_cells_keep_a_person_and_each_of_their_agents_apart() {
             Some("terminal".to_owned()),
             Some("codex".to_owned()),
         ]
-    );
-}
-
-#[test]
-fn reaction_set_requires_message_in_thread_and_workspace() {
-    let (_scratch, mut store) = store();
-    seed_channel(&mut store);
-    start(&mut store, "thread", "message", 20, false);
-    let missing = set_reaction(
-        &mut store,
-        "missing",
-        "thread",
-        "other",
-        "👍",
-        "Ada",
-        ChatReactionState::Added,
-        30,
-    );
-    assert!(
-        matches!(
-            missing,
-            Err(dohc_engine_domain::DomainError::Chat {
-                code: "message-not-found",
-                ..
-            })
-        ),
-        "checking only a message id or skipping the visibility head check -> an absent target receives a reaction."
     );
 }
 

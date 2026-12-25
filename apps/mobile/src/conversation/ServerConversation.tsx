@@ -1,3 +1,4 @@
+import { useWatchAgents } from "../agents/useAgentStates";
 import { chatWords } from "@dohc/interface-words/notices";
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import type { PhoneChatWake, PhoneMentionCandidate } from "@dohc/workspace-contracts/chat-wakes";
@@ -1237,6 +1238,10 @@ function Stream({ groupId, name, room, writes }: StreamProps & { writes?: Screen
   );
   const writable = writes !== undefined && !writes.actions.blocked;
   const wakes = useChatWakes(wakeTarget, wakeThreads, visible, stream, writes?.writable ?? null);
+  useWatchAgents(
+    visible,
+    useMemo(() => new Set(items?.map((item) => item.message.threadId)), [items]),
+  );
   const lanes = useMemo(
     () => (shownLane ? <LaneSwitch lane={shownLane} onChoose={chooseLane} /> : null),
     [shownLane, chooseLane],
@@ -1313,6 +1318,12 @@ function Thread({
   const thread = state.value?.kind === "thread" ? state.value : null;
   const { data } = useAccountStores();
   const visible = useVisible();
+  const loaded = thread !== null;
+  useWatchAgents(
+    visible,
+    // Not while it only loads, or failed to.
+    useMemo(() => new Set(loaded ? [threadId] : []), [loaded, threadId]),
+  );
   // Every message that has been on screen, so the read position never moves back when the person scrolls up. A scroll
   // adds to it at once, and the read mark follows once scrolling rests, or when the thread hides or closes.
   const seen = useRef(new Set<string>());

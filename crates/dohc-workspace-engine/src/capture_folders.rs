@@ -1,5 +1,5 @@
-//! Gives a folder on disk the name History has for it, when the name changed
-//! in History.
+//! Keeps one name for a folder in History and on disk, whichever of them
+//! changed it.
 //!
 //! A pulled rename, or a version change, can leave a folder stored as `docs`
 //! that History calls `Docs`. Capture lists its files under History's name
@@ -9,9 +9,10 @@
 //!
 //! The same difference shows when a person renames the folder outside dohc.
 //! What tells them apart is the name the disk had when capture last settled
-//! there: if that is History's name, the disk changed since, and the folder is
-//! left alone. When nobody saw what the disk had, as for a folder a pull wrote
-//! a moment ago, it takes History's name.
+//! there: if that is History's name, the disk changed since, and History takes
+//! the disk's name. That waits too, for as long as a file inside can't be
+//! renamed in History, such as one with an open page. When nobody saw what the
+//! disk had, as for a folder a pull wrote a moment ago, it takes History's name.
 
 use dohc_engine_files::folder_names::{folder_key, folders_above, last_name};
 use dohc_engine_files::{
@@ -27,6 +28,10 @@ use tokio::time::Instant;
 
 /// How long a folder the disk refused to rename waits for the next try.
 const RETRY_INTERVAL: Duration = Duration::from_secs(10);
+
+/// The longest wait for a folder that can't be renamed in History. Each try can
+/// go through all of its files, so the waits grow up to this.
+const LONGEST_RETRY_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
 /// The folder names a capture layer lists files under, which it reads once, when
 /// it starts, and what History has called its folders since.
@@ -93,7 +98,7 @@ impl LayerNames {
 
 /// The last name of each folder on disk, by [`folder_key`]. `None` when the
 /// folder had several, so none of them says what the disk had.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct DiskNames(HashMap<String, Option<String>>);
 
 impl DiskNames {
@@ -140,6 +145,22 @@ impl DiskNames {
         )
     }
 
+    /// The names History took from the disk for `folders`, once it has renamed
+    /// `files`, each from its old path. A folder without any of them has only
+    /// protected files, and keeps its name in History.
+    pub(crate) fn recorded(folders: &[RespelledFolder], files: &[(String, String)]) -> Self {
+        let taken = folders.iter().filter(|folder| {
+            files
+                .iter()
+                .any(|(from, _)| is_below(from, &folder.history))
+        });
+        DiskNames(
+            taken
+                .map(|folder| (folder_key(&folder.history), Some(folder.disk_name.clone())))
+                .collect(),
+        )
+    }
+
     pub(crate) fn extend(&mut self, later: DiskNames) {
         self.0.extend(later.0);
     }
@@ -153,8 +174,8 @@ impl DiskNames {
     }
 }
 
-/// What a capture layer's opening scan found of folders whose name on disk is
-/// not History's only name for them.
+/// What a capture layer knows of folders whose name on disk is not History's
+/// only name for them.
 #[derive(Debug, Default)]
 pub(crate) struct LayerFolders {
     /// By [`folder_key`], the last name each had on disk when capture last
@@ -164,6 +185,10 @@ pub(crate) struct LayerFolders {
     /// inner.
     waiting: Vec<String>,
     retry_at: Option<Instant>,
+    /// The folders a person renamed on disk, for History to rename.
+    changed: Vec<RespelledFolder>,
+    /// When to try again, and the wait until then, after one was refused.
+    record_after: Option<(Instant, Duration)>,
 }
 
 impl LayerFolders {
@@ -187,7 +212,69 @@ impl LayerFolders {
         folders
             .waiting
             .sort_by_key(|folder| folder.split('/').count());
+        folders.seen(respelled);
         folders
+    }
+
+    /// Take in the folders a later scan of everything found. A scan of a few
+    /// files lists none, so one that is missing says nothing.
+    pub(crate) fn seen(&mut self, respelled: &[RespelledFolder]) {
+        for folder in respelled {
+            let name = last_name(&folder.history);
+            // Without a record, the disk had History's name for it when the
+            // layer started, or neither had the folder yet.
+            let settled = self.settled.get(&folder_key(&folder.history));
+            let by_a_person = folder.disk_name != name
+                && settled.is_none_or(|settled| settled.as_deref() == Some(name));
+            if by_a_person && !self.changed.contains(folder) {
+                self.changed.retain(|known| known.history != folder.history);
+                self.changed.push(folder.clone());
+                self.record_after = None;
+            }
+        }
+    }
+
+    /// The folders to rename in History now, each with those inside it, which
+    /// change along with it.
+    pub(crate) fn due_in_history(&self, now: Instant) -> Option<Vec<Vec<RespelledFolder>>> {
+        if self.changed.is_empty() || self.record_after.is_some_and(|(due, _)| now < due) {
+            return None;
+        }
+        let mut changed = self.changed.clone();
+        changed.sort_by_key(|folder| folder.history.split('/').count());
+        let mut together: Vec<Vec<RespelledFolder>> = Vec::new();
+        for folder in changed {
+            let outer = together
+                .iter_mut()
+                .find(|outer| is_below(&folder.history, &outer[0].history));
+            match outer {
+                Some(outer) => outer.push(folder),
+                None => together.push(vec![folder]),
+            }
+        }
+        Some(together)
+    }
+
+    /// Of the folders [`Self::due_in_history`] gave, keep the ones that could
+    /// not be renamed for another try. The others are done, or no longer have
+    /// that name on disk.
+    pub(crate) fn tried_in_history(&mut self, refused: &[Vec<RespelledFolder>], now: Instant) {
+        self.changed
+            .retain(|changed| refused.iter().flatten().any(|folder| folder == changed));
+        self.record_after = (!refused.is_empty()).then(|| {
+            let wait = self.record_after.map_or(RETRY_INTERVAL, |(_, wait)| {
+                LONGEST_RETRY_INTERVAL.min(wait * 2)
+            });
+            (now + wait, wait)
+        });
+    }
+
+    /// A page closed, which can be what a refused folder waited for. The next
+    /// look tries again.
+    pub(crate) fn page_closed(&mut self, now: Instant) {
+        if let Some((due, _)) = &mut self.record_after {
+            *due = now;
+        }
     }
 
     /// The folders to rename on disk now.
@@ -232,7 +319,7 @@ impl LayerFolders {
             .collect()
     }
 
-    fn settled_path(&self, path: &str) -> Option<String> {
+    pub(crate) fn settled_path(&self, path: &str) -> Option<String> {
         let mut settled = String::with_capacity(path.len());
         for folder in folders_above(path) {
             let name = match self.settled.get(&folder_key(folder)) {
@@ -245,6 +332,12 @@ impl LayerFolders {
         settled.push_str(last_name(path));
         Some(settled)
     }
+}
+
+/// Whether `path` is inside `folder`, spelled exactly so.
+fn is_below(path: &str, folder: &str) -> bool {
+    path.strip_prefix(folder)
+        .is_some_and(|below| below.starts_with('/'))
 }
 
 #[cfg(test)]
@@ -322,6 +415,67 @@ mod tests {
             settled(&folders, "Unknown/d.md").as_deref(),
             Some("Unknown/d.md")
         );
+    }
+
+    #[test]
+    fn history_follows_a_name_a_person_changed_and_no_other() {
+        let now = Instant::now();
+        let groups = |folders: &[&[(&str, &str)]]| {
+            let groups: Vec<_> = folders.iter().map(|group| respelled(group)).collect();
+            (!groups.is_empty()).then_some(groups)
+        };
+        let found = respelled(&[
+            ("mine/inner", "Inner"),
+            ("mine", "Mine"),
+            ("other", "Other"),
+            // Not a person's: History renamed it, or nobody saw what the disk had.
+            ("Pulled", "pulled"),
+            ("Unknown", "unknown"),
+        ]);
+        let before = DiskNames::of(["mine/inner/a.md", "other/b.md", "pulled/c.md"]);
+        let mut folders = LayerFolders::new(&found, &before);
+        let mine: &[_] = &[("mine", "Mine"), ("mine/inner", "Inner")];
+        let other: &[_] = &[("other", "Other")];
+        assert_eq!(folders.due_in_history(now), groups(&[mine, other]));
+
+        // One can't be renamed: it waits, longer each time, up to a point.
+        let mut wait = RETRY_INTERVAL;
+        let mut now = now;
+        while wait < LONGEST_RETRY_INTERVAL {
+            folders.tried_in_history(&[respelled(other)], now);
+            assert_eq!(
+                folders.due_in_history(now + wait - Duration::from_secs(1)),
+                None
+            );
+            now += wait;
+            assert_eq!(folders.due_in_history(now), groups(&[other]));
+            wait *= 2;
+        }
+        folders.tried_in_history(&[respelled(other)], now);
+        assert_eq!(
+            folders.due_in_history(now + LONGEST_RETRY_INTERVAL),
+            groups(&[other])
+        );
+
+        // The same look again changes nothing. A new name is tried at once.
+        folders.seen(&respelled(&[("other", "Other"), ("Pulled", "pulled")]));
+        assert_eq!(folders.due_in_history(now), None);
+        folders.seen(&respelled(&[("other", "OTHER")]));
+        assert_eq!(
+            folders.due_in_history(now),
+            groups(&[&[("other", "OTHER")]])
+        );
+        folders.tried_in_history(&[], now);
+        assert_eq!(folders.due_in_history(now + LONGEST_RETRY_INTERVAL), None);
+    }
+
+    #[test]
+    fn a_folder_takes_its_new_name_only_with_a_file_renamed_in_it() {
+        let folders = respelled(&[("docs", "Docs"), ("docs/keys", "Keys")]);
+        let files = [("docs/a.md".to_owned(), "Docs/a.md".to_owned())];
+        let names = DiskNames::recorded(&folders, &files);
+        assert_eq!(names.get("docs"), Some("Docs"));
+        assert_eq!(names.get("docs/keys"), None);
     }
 
     #[test]

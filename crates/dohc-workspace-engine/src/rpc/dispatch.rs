@@ -33,10 +33,14 @@ fn method_requires_initial_capture_ready(method: &str) -> bool {
             && method != "liveApplication.closeRecoveryStore")
         || method.starts_with("ydoc.ownerDelivery.")
         || method.starts_with("ydoc.ownerStop.")
-        // The main bootstrap is idempotent, and the active version is metadata
-        // no version operation can change while the import fences them.
+        // The main bootstrap is idempotent. The active version and the list are
+        // metadata the app reads before it shows a home. While the import fences
+        // every version operation, only Main can appear in them.
         || (method.starts_with("versions.")
-            && !matches!(method, "versions.ensureMain" | "versions.active"))
+            && !matches!(
+                method,
+                "versions.ensureMain" | "versions.active" | "versions.list"
+            ))
         || method.starts_with("conflicts.")
         || (method.starts_with("secrets.") && method != "secrets.write")
         || matches!(
@@ -1499,7 +1503,8 @@ impl EngineService {
                     "received shares do not stop owner documents",
                 ));
             }
-            if method.starts_with("automations.") {
+            // `makeDurable` only syncs the store, which a stopped pull needs.
+            if method.starts_with("automations.") && method != "automations.makeDurable" {
                 return Err(WireError::new(
                     ErrorCode::Forbidden,
                     "received shares do not execute automations",
@@ -1786,8 +1791,8 @@ mod tests {
     }
 
     #[test]
-    fn only_version_bootstrap_and_the_active_version_bypass_the_initial_capture_fence() {
-        for method in ["versions.ensureMain", "versions.active"] {
+    fn only_version_bootstrap_and_version_metadata_bypass_the_initial_capture_fence() {
+        for method in ["versions.ensureMain", "versions.active", "versions.list"] {
             assert!(!method_requires_initial_capture_ready(method), "{method}");
         }
         for method in [
@@ -1802,9 +1807,9 @@ mod tests {
             "ydoc.ownerStop.release",
             "ydoc.ownerStop.clear",
             "ydoc.ownerStop.retired",
-            "versions.list",
             "versions.createNamed",
             "versions.setActive",
+            "versions.setArchived",
             "collections.list",
             "collections.get",
             "collections.query",

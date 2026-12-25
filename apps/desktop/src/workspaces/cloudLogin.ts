@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
+import { signInUserAgent } from "@dohc/interface-words/devices";
 import {
   isCloudCredentialEmail,
   type CloudCredentials,
   type DeletedAccount,
   type RemovedSignIn,
+  type SavedAccount,
 } from "./cloudCredentialStore";
 import {
   canonicalCloudOrigin,
@@ -20,6 +22,13 @@ import { discoverServer } from "./serverDiscovery";
 // the renderer only ever sees status + email.
 
 const CLIENT_ID = "dohc-desktop";
+const SYSTEMS: Partial<Record<NodeJS.Platform, "Windows" | "Mac" | "Linux">> = {
+  win32: "Windows",
+  darwin: "Mac",
+  linux: "Linux",
+};
+// The server lists this computer by what the request that makes the session sends.
+const USER_AGENT = signInUserAgent(CLIENT_ID, SYSTEMS[process.platform] ?? null);
 
 // The invalid-session marker: a session the relay proved dead whose
 // credential record could not be deleted. It persists across restarts so the
@@ -34,7 +43,7 @@ export interface InvalidSessionMarker {
 export interface CloudLoginStore {
   load(): Promise<CloudCredentials | null>;
   // Whose sign-in is saved, even when its token can't be read.
-  loadAccount(): Promise<RemovedSignIn | null>;
+  loadAccount(): Promise<SavedAccount>;
   save(credentials: CloudCredentials): Promise<void>;
   clear(): Promise<void>;
   loadInvalidMarker(): Promise<InvalidSessionMarker | null>;
@@ -276,6 +285,14 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
   async function isDeletedAccount(account: DeletedAccount): Promise<boolean> {
     return (await knownDeletedAccounts()).some((deleted) => sameAccount(deleted, account));
   }
+  /** What Disconnect removes when it can't read a token. An account deleted from here has nothing left to end. */
+  async function signInWithoutToken(): Promise<RemovedSignIn | null> {
+    const account = await options.store.loadAccount();
+    if (account === null || account === "unreadable") return account;
+    if (await isDeletedAccount(account)) return null;
+    const { serverUrl, email } = account;
+    return email === undefined ? "unreadable" : { serverUrl, email };
+  }
   // Refuses the account in memory first, so this process refuses it even
   // when the record cannot be written. A later call writes it again.
   async function recordDeletedAccount(account: DeletedAccount): Promise<void> {
@@ -431,7 +448,7 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
       redirect: "error",
       credentials: "omit",
       signal: AbortSignal.timeout(10_000),
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", "user-agent": USER_AGENT },
       body: JSON.stringify(body),
     });
   }
@@ -628,11 +645,7 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
         pending = null;
         const saved = await loadSession();
         const removed =
-          saved === null
-            ? await options.store.loadAccount()
-            : (await sessionIsDead(saved))
-              ? null
-              : saved;
+          saved === null ? await signInWithoutToken() : (await sessionIsDead(saved)) ? null : saved;
         await options.store.clear();
         // The record is gone; a marker for it has nothing left to name.
         invalidatedSession = null;

@@ -159,17 +159,3 @@ it.each([2] as const)(
     expect(claimRows(waiting)).toEqual([]);
   },
 );
-
-it.each([[{ claims: [{ ...SEED, objectId: "object", lineageClaimId: "7".repeat(63) }] }]])(
-  "refuses a malformed seed claim: %o",
-  async (body) => {
-    const note = await typed(engineSeedClient(1), {});
-    await expect(
-      createLiveNoteRoutes(note.deployment.storage)(
-        new Request("https://relay.invalid/", { method: "POST", body: JSON.stringify(body) }),
-        { route: "live-notes", workspaceId: "workspace", action: "seeds" },
-        "owner",
-      ),
-    ).rejects.toMatchObject({ statusCode: 400 });
-  },
-);

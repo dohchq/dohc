@@ -358,8 +358,15 @@ export interface DatasetHostOptions<Context> {
     context: Context,
     allocation: DatasetScope & { bytes: number; capacityBytes: number },
   ): void;
-  /** Signed retained-byte delta; runs in the binding or grant transaction. */
-  accountMetadata?(context: Context, allocation: DatasetScope & { bytes: number }): void;
+  /**
+   * Signed retained-byte delta; runs in the binding or grant transaction.
+   * `archiving` marks the note that a Collection is archived, at most 1,280 bytes for each. Only an archived Collection
+   * can be deleted, so a host must not refuse it for lack of room.
+   */
+  accountMetadata?(
+    context: Context,
+    allocation: DatasetScope & { bytes: number; archiving?: true },
+  ): void;
   /** Remove host-private resources and refund their ledger inside the destruction transaction. */
   deleteResources?(context: Context, scope: DatasetScope): void;
   /** Checkpoint retention and signed catalog replacement delta, in the transition transaction. */
@@ -1641,6 +1648,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
                 Buffer.byteLength(reason) -
                 Buffer.byteLength(current.reason) +
                 (current.generation === 0 ? 256 : 0),
+              archiving: true,
             }),
           );
         db.prepare(
@@ -2462,6 +2470,10 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
         ...(archived ? { operations: [] } : {}),
       };
     },
+    /** Which run of saved changes the Collection is on. Restoring it starts another. For a caller already let in. */
+    hostEpoch(raw: DatasetScope): string {
+      return journal.head(scope(raw), () => undefined).cursor.hostEpoch;
+    },
     /** Every Collection the store keeps in the workspace, archived and still importing included. */
     keptDatasetIds(context: Context, raw: { workspaceId: string }): string[] {
       const workspaceId = text(raw.workspaceId);
@@ -2587,7 +2599,12 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
     },
     history(
       context: Context,
-      raw: DatasetScope & { beforeRevision?: number; limit?: number; metadataOnly?: boolean },
+      raw: DatasetScope & {
+        beforeRevision?: number;
+        limit?: number;
+        metadataOnly?: boolean;
+        tables?: boolean;
+      },
     ) {
       const key = scope(raw),
         limit = raw.limit ?? 50;
@@ -2609,7 +2626,15 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
           .get(key.workspaceId, key.datasetId);
         if (!head) throw new DatasetHostError("conflict", "Collection history is unavailable.");
         const before = raw.beforeRevision ?? Number.MAX_SAFE_INTEGER;
-        const page = readDatasetHistory(db, key, approved, before, limit, raw.metadataOnly);
+        const page = readDatasetHistory(
+          db,
+          key,
+          approved,
+          before,
+          limit,
+          raw.metadataOnly,
+          raw.tables,
+        );
         const name = raw.metadataOnly
           ? historyStatement(
               db,

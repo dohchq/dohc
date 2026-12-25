@@ -8,11 +8,14 @@ import {
   type PushMessage,
 } from "../chatMessageInterest";
 import type { StorageContext } from "./context";
+import { alertsOwnQuestion, readQuestion } from "./openQuestions";
+import { phoneGenerations } from "./pushDevices";
 import {
   phoneAlertAllowed,
   phoneAlertCategory,
   readPushNotificationPreferences,
 } from "./pushPreferences";
+import { PUSH_ANDROID_DEVICES } from "./pushSchema";
 import type { SqliteDb } from "./types";
 
 export const PUSH_DELIVERY_EXPIRY_MS = 15 * 60_000;
@@ -24,6 +27,9 @@ export const PUSH_SENDER_ATTEMPTS_PER_MINUTE = 6;
 const TABLE = "sync_relay_push_deliveries";
 const MARKER = "push-deliveries-v1";
 const NATIVE_MARKER = "push-native-deliveries-v1";
+/** SQL for whether a delivery goes to an Android phone, which nothing about Apple holds back. */
+const toAndroid = (delivery: string) =>
+  `EXISTS (SELECT 1 FROM ${PUSH_ANDROID_DEVICES} a WHERE a.generation = ${delivery}.generation)`;
 // Mentions match account names (accountNames.ts), so the names each
 // installation once kept are gone.
 const DROP_INSTALLATION_NAMES = "push-deliveries-v2";
@@ -171,6 +177,7 @@ function senderKey(storage: StorageContext, message: PushMessage): string {
   return `link:${String(grant ?? message.linkPrincipalId)}`;
 }
 
+/** Of a chat's waiting alerts, a phone gets the latest one, and each question its owner's own agent asked. */
 function dropOlderPhoneAlerts(
   storage: StorageContext,
   row: { generation: number; workspaceId: string; threadId: string },
@@ -178,11 +185,55 @@ function dropOlderPhoneAlerts(
 ): void {
   const thread = [row.generation, row.workspaceId, row.threadId] as const;
   storage.db
-    .prepare(`UPDATE ${TABLE} SET state = 'dropped' WHERE generation = ? AND workspace_id = ?
+    .prepare(`UPDATE ${TABLE} AS d SET state = 'dropped' WHERE generation = ? AND workspace_id = ?
       AND thread_id = ? AND state = 'pending' AND (lease_until_ms IS NULL OR lease_until_ms <= ?)
-      AND relay_seq < (SELECT max(relay_seq) FROM ${TABLE} WHERE generation = ? AND workspace_id = ?
-        AND thread_id = ? AND state = 'pending' AND expires_at_ms > ?)`)
+      AND relay_seq < (SELECT max(n.relay_seq) FROM ${TABLE} n WHERE n.generation = ? AND n.workspace_id = ?
+        AND n.thread_id = ? AND n.state = 'pending' AND n.expires_at_ms > ?
+        AND NOT ${alertsOwnQuestion("n")})
+      AND NOT ${alertsOwnQuestion("d")}`)
     .run(...thread, nowMs, ...thread, nowMs);
+}
+
+/** Whether the message is a question the account's own agent asked, answered by now. Its alert would say nothing new. */
+const answered = (storage: StorageContext, message: PushMessage | null, userId: string) =>
+  message !== null &&
+  isOwnAgentMessage(message, userId) &&
+  readQuestion(storage, message)?.open === false;
+
+/**
+ * Frees the places of the waiting alerts whose questions these decisions, as the log holds them, have answered. Runs
+ * inside the append transaction, once per question. One being sent is checked again as it goes, and if it must be tried
+ * again.
+ */
+export function dropAnsweredPhoneAlerts(
+  storage: StorageContext,
+  workspaceId: string,
+  decisions: readonly string[],
+  nowMs: number,
+): void {
+  if (decisions.length === 0) return;
+  const questions = new Map<string, readonly [string, string]>();
+  for (const json of decisions) {
+    let decision: { state?: unknown; threadId?: unknown; messageId?: unknown } | null;
+    try {
+      decision = JSON.parse(json) as typeof decision;
+    } catch {
+      continue;
+    }
+    const { state, threadId, messageId } = decision ?? {};
+    if (state === "resolved" && typeof threadId === "string" && typeof messageId === "string")
+      questions.set(JSON.stringify([threadId, messageId]), [threadId, messageId]);
+  }
+  const waiting = storage.db.prepare(`SELECT delivery_id, relay_seq, account_user_id FROM ${TABLE}
+    WHERE workspace_id = ? AND thread_id = ? AND message_id = ? AND installation_id IS NULL
+      AND state = 'pending' AND relay_seq IS NOT NULL AND (lease_until_ms IS NULL OR lease_until_ms <= ?)`);
+  const drop = storage.db.prepare(`UPDATE ${TABLE} SET state = 'dropped' WHERE delivery_id = ?`);
+  for (const [threadId, messageId] of questions.values())
+    for (const row of waiting.all(workspaceId, threadId, messageId, nowMs)) {
+      const message = readPushMessage(storage, Number(row.relay_seq));
+      if (answered(storage, message, String(row.account_user_id)))
+        drop.run(String(row.delivery_id));
+    }
 }
 
 interface DeliveryRow {
@@ -253,7 +304,7 @@ export function recordPushArrival(
   message: PushMessage,
   nowMs: number,
 ): void {
-  if (!storage.options.apnsConfigured) return;
+  if (!storage.options.apnsConfigured && !storage.options.androidVapidKeyId) return;
   const { workspaceId, threadId, messageId, relaySeq } = message;
   storage.db
     .prepare("DELETE FROM sync_relay_push_arrivals WHERE arrived_at_ms <= ?")
@@ -285,6 +336,7 @@ export function recordPushArrival(
       !isOwnAgentMessage(message, userId) ||
       !pushMessageAccess(storage, message, userId) ||
       !phoneCanShow(storage, userId, workspaceId, threadId) ||
+      answered(storage, message, userId) ||
       !phoneAlertAllowed(readPushNotificationPreferences(storage, userId, nowMs), {
         workspaceId,
         category: "agent",
@@ -318,20 +370,19 @@ export function recordPushDeliveries(
   reason: ChatMessageReason,
   nowMs: number,
 ): void {
-  const { pushConfigured, apnsConfigured } = storage.options;
+  const { pushConfigured } = storage.options;
   const { workspaceId, threadId, messageId, relaySeq } = message;
+  const phones = phoneGenerations(storage, userId, nowMs);
   const native =
-    apnsConfigured &&
+    phones.length > 0 &&
     phoneCanShow(storage, userId, workspaceId, threadId) &&
+    !answered(storage, message, userId) &&
     phoneAlertAllowed(readPushNotificationPreferences(storage, userId, nowMs), {
       workspaceId,
       category: phoneAlertCategory(message, userId, reason),
       nowMs,
     })
-      ? storage.db
-          .prepare(`SELECT generation FROM sync_relay_push_subscriptions
-          WHERE kind = 'apns' AND account_user_id = ? AND expires_at_ms > ?`)
-          .all(userId, nowMs)
+      ? phones.map((generation) => ({ installation_id: undefined, generation }))
       : [];
   const web =
     pushConfigured && reason !== "agent"
@@ -375,13 +426,8 @@ export function recordNoticePushDeliveries(
   },
 ): void {
   const { userId, workspaceId, threadId, messageId, nowMs } = input;
-  if (!storage.options.apnsConfigured || !phoneCanShow(storage, userId, workspaceId, threadId))
-    return;
-  const bindings = storage.db
-    .prepare(`SELECT generation FROM sync_relay_push_subscriptions
-      WHERE kind = 'apns' AND account_user_id = ? AND expires_at_ms > ?`)
-    .all(userId, nowMs);
-  if (!bindings.length) return;
+  const generations = phoneGenerations(storage, userId, nowMs);
+  if (!generations.length || !phoneCanShow(storage, userId, workspaceId, threadId)) return;
   const arrival = storage.db
     .prepare(`SELECT relay_seq, arrived_at_ms FROM sync_relay_push_arrivals
       WHERE workspace_id = ? AND thread_id = ? AND message_id = ?`)
@@ -395,7 +441,8 @@ export function recordNoticePushDeliveries(
       expiresAtMs <= nowMs ||
       !message ||
       !isOwnAgentMessage(message, userId) ||
-      !pushMessageAccess(storage, message, userId)
+      !pushMessageAccess(storage, message, userId) ||
+      answered(storage, message, userId)
     )
       return;
     relaySeq = message.relaySeq;
@@ -410,7 +457,7 @@ export function recordNoticePushDeliveries(
     })
   )
     return;
-  for (const binding of bindings)
+  for (const generation of generations)
     insertDelivery(
       storage,
       {
@@ -420,7 +467,7 @@ export function recordNoticePushDeliveries(
         relaySeq,
         userId,
         installationId: null,
-        generation: Number(binding.generation),
+        generation,
         reason: "agent",
         senderKey: `user:${userId}`,
         noticeId: input.noticeId,
@@ -470,7 +517,7 @@ export function claimPushDelivery(
           AND (lease_until_ms IS NULL OR lease_until_ms <= ?)
           AND NOT EXISTS (SELECT 1 FROM ${TABLE} o WHERE o.account_user_id = d.account_user_id AND o.state = 'pending' AND o.lease_until_ms > ?)
           AND coalesce((SELECT attempts FROM sync_relay_push_rate r WHERE r.account_user_id = d.account_user_id AND r.minute = ?), 0) < ?
-          AND relay_seq IS NOT NULL AND (? OR installation_id IS NOT NULL)
+          AND relay_seq IS NOT NULL AND (? OR installation_id IS NOT NULL OR ${toAndroid("d")})
           AND (installation_id IS NOT NULL OR coalesce((SELECT attempts FROM sync_relay_push_sender_rate s
             WHERE s.account_user_id = d.account_user_id AND s.sender_key = d.sender_key AND s.minute = ?), 0) < ?)
         ORDER BY sort_last, d.created_at_ms, d.rowid LIMIT 1`,
@@ -537,8 +584,14 @@ export function finishPushDelivery(
         delivery.deliveryId,
         delivery.leaseToken,
       ).changes;
-    if (finished && outcome === "retry" && delivery.installationId === null)
-      dropRetryBehindNewerPhoneAlert(storage, delivery.deliveryId);
+    if (finished && outcome === "retry" && delivery.installationId === null) {
+      // Answered while Apple had it, so another try would only take one from an alert that says something.
+      if (answered(storage, readPushMessage(storage, delivery.relaySeq), delivery.userId))
+        storage.db
+          .prepare(`UPDATE ${TABLE} SET state = 'dropped' WHERE delivery_id = ?`)
+          .run(delivery.deliveryId);
+      else dropRetryBehindNewerPhoneAlert(storage, delivery.deliveryId);
+    }
   });
 }
 
@@ -548,7 +601,8 @@ function dropRetryBehindNewerPhoneAlert(storage: StorageContext, deliveryId: str
       AND EXISTS (SELECT 1 FROM ${TABLE} n WHERE n.installation_id IS NULL
         AND n.generation = ${TABLE}.generation AND n.workspace_id = ${TABLE}.workspace_id
         AND n.thread_id = ${TABLE}.thread_id AND n.relay_seq > ${TABLE}.relay_seq
-        AND n.state IN ('pending', 'sent'))`)
+        AND n.state IN ('pending', 'sent') AND NOT ${alertsOwnQuestion("n")})
+      AND NOT ${alertsOwnQuestion(TABLE)}`)
     .run(deliveryId);
 }
 
@@ -580,7 +634,7 @@ export function nextPushDeliveryAt(
       UNION ALL
       SELECT min(CASE WHEN relay_seq IS NULL THEN expires_at_ms
       ELSE max(coalesce(lease_until_ms, 0), min(expires_at_ms, max(available_at_ms,
-        CASE WHEN installation_id IS NULL THEN ? ELSE 0 END,
+        CASE WHEN installation_id IS NULL AND NOT ${toAndroid("d")} THEN ? ELSE 0 END,
         coalesce((SELECT max(o.lease_until_ms) FROM ${TABLE} o WHERE o.account_user_id = d.account_user_id
           AND o.state = 'pending' AND o.lease_until_ms > ?), 0),
         CASE WHEN coalesce((SELECT attempts FROM sync_relay_push_rate r

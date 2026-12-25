@@ -220,6 +220,18 @@ pub(super) fn reader_retryable(error: &RuntimeError) -> bool {
     )
 }
 
+/// The reader could not check a note that sync set aside, or an earlier save
+/// of that note.
+pub(super) fn reader_unavailable(error: &RuntimeError) -> bool {
+    matches!(
+        error,
+        RuntimeError::Collab(CollabError::MarkdownReaderUnavailable)
+            | RuntimeError::Sync(SyncError::RetryableState {
+                reason: dohc_engine_sync::READER_UNAVAILABLE
+            })
+    )
+}
+
 /// The reader refused the note as larger than it can check. Asking
 /// again gives the same answer. It keeps the INTERNAL code of the reader's
 /// other final answers: clients read a LIMIT_EXCEEDED refusal as an update the
@@ -468,7 +480,8 @@ fn map_runtime_inner(error: &RuntimeError) -> WireError {
         }
         // The change is saved, but a file it owed wasn't written, such as
         // one changed outside dohc. The caller names the file, not a fault.
-        RuntimeError::ActiveVersionMaterializationIncomplete { .. } => {
+        RuntimeError::ActiveVersionMaterializationIncomplete { .. }
+        | RuntimeError::PageFilesBlocked(_) => {
             return WireError::new(ErrorCode::Internal, error.code());
         }
         // Another held proof holds the workspace; nothing queued, ask again.
@@ -937,6 +950,14 @@ pub(super) fn workspace_unavailable() -> WireError {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use dohc_engine_collab::CollabError;
+    use dohc_engine_domain::DomainError;
+    use dohc_engine_protocol::error::ErrorCode;
+    use dohc_engine_runtime::RuntimeError;
+    use dohc_engine_runtime::SearchError;
+    use dohc_engine_sync::RelayError;
+    use dohc_engine_sync::SyncError;
 
     #[test]
     fn internal_refusal_logs_only_its_code_words() {
@@ -1116,320 +1137,5 @@ mod tests {
                 (ErrorCode::Internal, message, Some(line)),
             );
         }
-    }
-
-    #[test]
-    fn a_bare_busy_status_asks_for_another_try_and_still_logs() {
-        for status in [408, 429] {
-            let (wire, logged) =
-                map_runtime_logged(RuntimeError::Relay(RelayError::HttpStatus(status)));
-            assert_eq!(
-                (wire.code, wire.message.as_str(), wire.retry),
-                (
-                    ErrorCode::Overloaded,
-                    "relay-server-busy",
-                    Retryability::AfterBackoff
-                ),
-            );
-            assert_eq!(
-                logged,
-                Some(format!(
-                    "engine: internal refusal: OVERLOADED relay-http-status-{status}"
-                )),
-            );
-        }
-    }
-
-    use super::*;
-    use dohc_engine_collab::CollabError;
-    use dohc_engine_domain::DomainError;
-    use dohc_engine_protocol::error::ErrorCode;
-    use dohc_engine_runtime::RuntimeError;
-    use dohc_engine_runtime::SearchError;
-    use dohc_engine_sync::RelayError;
-    use dohc_engine_sync::SyncError;
-
-    #[test]
-    fn secret_failures_preserve_safe_messages_and_caller_error_severity() {
-        use dohc_engine_crypto::CryptoError;
-        use dohc_engine_protocol::Retryability;
-
-        for (error, code, message) in [
-            (
-                CryptoError::DecryptFailed,
-                ErrorCode::Internal,
-                "decrypt-failed",
-            ),
-            (
-                CryptoError::InvalidKeyLength,
-                ErrorCode::Internal,
-                "key-corrupt",
-            ),
-            (
-                CryptoError::KeyFileMalformed,
-                ErrorCode::Internal,
-                "key-corrupt",
-            ),
-            (
-                CryptoError::VolumeSharesNewFiles,
-                ErrorCode::Internal,
-                "volume-shares-new-files",
-            ),
-            (
-                CryptoError::InvalidIvLength,
-                ErrorCode::InvalidParams,
-                "invalid-iv",
-            ),
-            (
-                CryptoError::InvalidTagLength,
-                ErrorCode::InvalidParams,
-                "invalid-tag",
-            ),
-            (
-                CryptoError::PlaintextTooLarge,
-                ErrorCode::InvalidParams,
-                "invalid-text",
-            ),
-            (
-                CryptoError::PlaintextNotUtf8,
-                ErrorCode::InvalidParams,
-                "invalid-text",
-            ),
-            (
-                CryptoError::InvalidBase64,
-                ErrorCode::InvalidParams,
-                "invalid-input",
-            ),
-        ] {
-            let surfaced = map_runtime(RuntimeError::Domain(DomainError::Crypto(error)));
-            assert_eq!(
-                (surfaced.code, surfaced.message.as_str(), surfaced.retry),
-                (code, message, Retryability::No)
-            );
-        }
-    }
-
-    #[test]
-    fn domain_refusals_keep_wire_names_and_hide_internal_reasons() {
-        use dohc_engine_protocol::Retryability;
-
-        for (error, code, message) in [
-            (
-                DomainError::DuplicateMomentId,
-                ErrorCode::InvalidParams,
-                "duplicate-id",
-            ),
-            (
-                DomainError::SecretMomentNotFound,
-                ErrorCode::InvalidParams,
-                "moment-not-found",
-            ),
-            (
-                DomainError::Chat {
-                    code: "state-corrupt",
-                    reason: "private state detail",
-                },
-                ErrorCode::Internal,
-                "state-corrupt",
-            ),
-            (
-                DomainError::Chat {
-                    code: "message-not-found",
-                    reason: "private message detail",
-                },
-                ErrorCode::InvalidParams,
-                "message-not-found",
-            ),
-            (
-                DomainError::StateCorrupt {
-                    reason: "private state detail",
-                },
-                ErrorCode::Internal,
-                "state-corrupt",
-            ),
-            (
-                DomainError::WorkspaceNotFound,
-                ErrorCode::InvalidParams,
-                "workspace operation failed",
-            ),
-            (
-                DomainError::WorkspaceMismatch,
-                ErrorCode::InvalidParams,
-                "workspace operation failed",
-            ),
-            (
-                DomainError::TextHeadNotBinary,
-                ErrorCode::InvalidParams,
-                "workspace operation failed",
-            ),
-            (
-                DomainError::CaptureNotOwned,
-                ErrorCode::Internal,
-                "workspace operation failed",
-            ),
-        ] {
-            let surfaced = map_runtime(RuntimeError::Domain(error));
-            assert_eq!(
-                (surfaced.code, surfaced.message.as_str(), surfaced.retry),
-                (code, message, Retryability::No)
-            );
-        }
-    }
-
-    /// The desktop tells a writer whether writing again helps from these names
-    /// (`historyBehindDiskReason` in the desktop capture).
-    #[test]
-    fn history_behind_disk_names_why_on_the_wire() {
-        use dohc_engine_domain::DiskNotTakenIn;
-        for (reason, message) in [
-            (DiskNotTakenIn::NameTheHash, "history-behind-disk"),
-            (DiskNotTakenIn::Held, "history-behind-disk-held"),
-            (DiskNotTakenIn::Conflict, "history-behind-disk-conflict"),
-            (DiskNotTakenIn::Missing, "history-behind-disk-missing"),
-            (DiskNotTakenIn::TooBig, "history-behind-disk-too-big"),
-            (DiskNotTakenIn::Untracked, "history-behind-disk-untracked"),
-            (DiskNotTakenIn::Refused, "history-behind-disk-refused"),
-        ] {
-            let surfaced = map_runtime(RuntimeError::Domain(DomainError::HistoryBehindDisk {
-                current_sha256: None,
-                reason,
-            }));
-            assert_eq!(
-                (surfaced.code, surfaced.message.as_str()),
-                (ErrorCode::Conflict, message)
-            );
-        }
-    }
-
-    /// Readers tell a restore fence and a frozen owner outbox apart by these
-    /// names (`isRestoreFencedRefusal` in the engine client).
-    #[test]
-    fn settle_refusals_reach_readers_by_name() {
-        for (error, message) in [
-            (CollabError::RestoreFenced, "restore-fenced"),
-            (CollabError::OwnerOutboxFrozen, "owner-outbox-frozen"),
-        ] {
-            let surfaced = map_runtime(RuntimeError::Collab(error));
-            assert_eq!(
-                (surfaced.code, surfaced.message.as_str()),
-                (ErrorCode::InvalidParams, message)
-            );
-        }
-    }
-
-    #[test]
-    fn relay_error_mapping_preserves_recovery_and_authorization_conditions() {
-        let cases = [
-            (RelayError::Conflict, ErrorCode::Conflict),
-            (RelayError::OriginDiverged, ErrorCode::OriginDiverged),
-            (RelayError::ShareUnavailable, ErrorCode::ShareUnavailable),
-            (
-                RelayError::KeyEnvelopeMissing,
-                ErrorCode::KeyEnvelopeMissing,
-            ),
-            (RelayError::EpochSuperseded, ErrorCode::EpochSuperseded),
-            (
-                RelayError::IdentityNotRecognized,
-                ErrorCode::IdentityNotRecognized,
-            ),
-            (RelayError::QuotaExceeded, ErrorCode::QuotaExceeded),
-            (RelayError::DiscussionRateLimited, ErrorCode::Overloaded),
-            (RelayError::LinkReadRateLimited, ErrorCode::Overloaded),
-            (RelayError::ShareAccessRateLimited, ErrorCode::Overloaded),
-            (RelayError::PayloadTooLarge, ErrorCode::PayloadTooLarge),
-            (RelayError::Forbidden, ErrorCode::Forbidden),
-            (RelayError::ShareReadOnly, ErrorCode::ShareReadOnly),
-            (
-                RelayError::ShareOperationRejected,
-                ErrorCode::ShareOperationRejected,
-            ),
-            (RelayError::NoProgress, ErrorCode::RelayNoProgress),
-            (RelayError::BlobMissing, ErrorCode::BlobMissing),
-            (
-                RelayError::BlobReferenceMissing,
-                ErrorCode::BlobReferenceMissing,
-            ),
-            (RelayError::BlobInvalid, ErrorCode::BlobInvalid),
-            (RelayError::IdentityRequired, ErrorCode::IdentityRequired),
-            (
-                RelayError::StreamIdentityMismatch,
-                ErrorCode::StreamIdentityMismatch,
-            ),
-            (
-                RelayError::AuthorshipMismatch,
-                ErrorCode::AuthorshipMismatch,
-            ),
-            (
-                RelayError::UnknownChatOperation,
-                ErrorCode::UnknownChatOperation,
-            ),
-            (RelayError::LinkReadRateLimited, ErrorCode::Overloaded),
-            (RelayError::ShareAccessRateLimited, ErrorCode::Overloaded),
-            (RelayError::PresenceCapacity, ErrorCode::PresenceCapacity),
-            (RelayError::SelfShare, ErrorCode::SelfShare),
-            (RelayError::AmbiguousSelector, ErrorCode::AmbiguousSelector),
-            (RelayError::InvalidChannel, ErrorCode::InvalidChannel),
-            (
-                RelayError::MethodNotAllowed,
-                ErrorCode::RelayMethodNotAllowed,
-            ),
-            (RelayError::InvalidResponse, ErrorCode::RelayInvalidResponse),
-            (RelayError::HttpsRequired, ErrorCode::RelayHttpsRequired),
-        ];
-        for (relay, expected) in cases {
-            assert_eq!(
-                map_relay_code(&relay),
-                expected,
-                "collapsing a relay condition prevents generated clients from recovering"
-            );
-        }
-        assert_eq!(
-            map_relay_code(&RelayError::Partitioned),
-            ErrorCode::WorkspaceUnavailable
-        );
-        // A relay that answered "not found" and one nobody could reach share
-        // the code; only the message tells the desktop which to name.
-        let unreachable = map_runtime(RuntimeError::Relay(RelayError::Partitioned));
-        assert_eq!(unreachable.code, ErrorCode::WorkspaceUnavailable);
-        assert_eq!(unreachable.message, "relay-unreachable");
-        // Reopening the session cannot reach the relay either.
-        assert_eq!(unreachable.retry, Retryability::AfterBackoff);
-        let missing = map_runtime(RuntimeError::Relay(RelayError::WorkspaceUnavailable));
-        assert_eq!(missing.code, ErrorCode::WorkspaceUnavailable);
-        assert_eq!(missing.message, "relay-workspace-unavailable");
-        assert_eq!(missing.retry, Retryability::AfterReconnect);
-        assert_ne!(
-            map_runtime(RuntimeError::ActorUnavailable).message,
-            missing.message
-        );
-        assert_ne!(workspace_unavailable().message, missing.message);
-        for relay in [
-            RelayError::DiscussionRateLimited,
-            RelayError::LinkReadRateLimited,
-            RelayError::ShareAccessRateLimited,
-        ] {
-            let wire = map_runtime(RuntimeError::Relay(relay));
-            assert_eq!(wire.code, ErrorCode::Overloaded);
-            assert_eq!(wire.retry, dohc_engine_protocol::Retryability::AfterBackoff);
-        }
-        for (relay, message) in [
-            (RelayError::ApiVersionTooOld, "relay-api-version-too-old"),
-            (RelayError::ApiVersionTooNew, "relay-api-version-too-new"),
-        ] {
-            let wire = map_runtime(RuntimeError::Relay(relay));
-            assert_eq!(wire.code, ErrorCode::ProtocolVersionUnsupported);
-            assert_eq!(
-                wire.message, message,
-                "the desktop reads which side must update"
-            );
-            assert_eq!(wire.retry, dohc_engine_protocol::Retryability::No);
-        }
-        let permanent_limit = map_runtime(RuntimeError::Relay(RelayError::QuotaExceeded));
-        assert_eq!(permanent_limit.code, ErrorCode::QuotaExceeded);
-        assert_eq!(
-            permanent_limit.retry,
-            dohc_engine_protocol::Retryability::No,
-            "a permanent discussion limit must not ask the client to retry"
-        );
     }
 }

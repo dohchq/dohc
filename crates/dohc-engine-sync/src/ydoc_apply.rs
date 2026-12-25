@@ -676,7 +676,7 @@ fn apply_deferred_base(
     faults: &dyn FaultInjector,
     search_policy: Option<&SearchPolicySnapshot>,
     recovery_leases: Option<&dyn crate::LeaseProbe>,
-    resolver: Option<&dohc_engine_collab::reader_resolver::ReaderResolver>,
+    check: NoteCheck<'_>,
     gate: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<(), SyncError>,
 ) -> Result<Option<YdocLineageReplacement>, SyncError> {
     let incoming_base = &dohc_engine_collab::IncomingBase::new(bytes);
@@ -714,7 +714,7 @@ fn apply_deferred_base(
                 relay_seq,
                 recorded_at_ms,
                 search_policy,
-                resolver,
+                check,
                 claim_failed: "parked Y.Doc base could not be claimed",
                 base_invalid: "parked Y.Doc base is invalid",
             },
@@ -839,7 +839,7 @@ struct RelayBase<'a> {
     relay_seq: i64,
     recorded_at_ms: i64,
     search_policy: Option<&'a SearchPolicySnapshot>,
-    resolver: Option<&'a dohc_engine_collab::reader_resolver::ReaderResolver>,
+    check: NoteCheck<'a>,
     /// What a failed claim and invalid base bytes are called on this route.
     /// The drain retries an error unless the base is refused for its note;
     /// arrival refuses the op and acknowledges it.
@@ -868,6 +868,94 @@ enum RelayBaseClaim {
     },
 }
 
+/// How sync asks the Markdown reader whether writing a note's projection
+/// keeps what its source file means. A check that cannot finish never counts
+/// as safe.
+#[derive(Clone, Copy)]
+pub struct NoteCheck<'a> {
+    resolver: Option<&'a dohc_engine_collab::reader_resolver::ReaderResolver>,
+    unfinished: UnfinishedCheck<'a>,
+}
+
+#[derive(Clone, Copy)]
+enum UnfinishedCheck<'a> {
+    /// Answers that writing the note is not safe, so a sync pass sets aside
+    /// that note alone, and notes the failure here.
+    SetAside(&'a std::cell::Cell<bool>),
+    /// Returns the error to a caller that keeps the work and tries it again.
+    Report,
+}
+
+impl<'a> NoteCheck<'a> {
+    /// Sets the note aside in a sync pass, where an error would stop every
+    /// other file. Elsewhere it stops only that note's own work.
+    pub(crate) fn setting_aside_in_pass(cache: &'a WriterDocCache) -> Self {
+        Self {
+            resolver: cache.reader_resolver.as_deref(),
+            unfinished: cache
+                .pass_check_failed
+                .as_ref()
+                .map_or(UnfinishedCheck::Report, UnfinishedCheck::SetAside),
+        }
+    }
+
+    pub fn reporting(
+        resolver: Option<&'a dohc_engine_collab::reader_resolver::ReaderResolver>,
+    ) -> Self {
+        Self {
+            resolver,
+            unfinished: UnfinishedCheck::Report,
+        }
+    }
+
+    /// A drain that recovers a closed document keeps its rows and tries again.
+    fn for_drain(cache: &'a WriterDocCache, recovering: bool) -> Self {
+        if recovering {
+            Self::reporting(cache.reader_resolver.as_deref())
+        } else {
+            Self::setting_aside_in_pass(cache)
+        }
+    }
+
+    /// Whether writing `doc` keeps what its source means.
+    fn is_safe(
+        self,
+        doc: &dohc_engine_collab::Ydoc,
+        key: &DocKey,
+        path: &str,
+    ) -> Result<bool, SyncError> {
+        use dohc_engine_collab::markdown_write_safety::check_witness;
+        match (
+            check_witness(doc, key, path, self.resolver),
+            self.unfinished,
+        ) {
+            (Err(CollabError::MarkdownReaderUnavailable), UnfinishedCheck::SetAside(failed)) => {
+                failed.set(true);
+                Ok(false)
+            }
+            (answer, _) => answer.map_err(map_collab_hard_error),
+        }
+    }
+
+    /// [`Self::is_safe`] for a write that recovery can still make later. Once
+    /// a check has failed in the pass, this waits for no other check, so a
+    /// failing reader stalls the pass once and not once for each note.
+    fn is_safe_now(
+        self,
+        doc: &dohc_engine_collab::Ydoc,
+        key: &DocKey,
+        path: &str,
+    ) -> Result<bool, SyncError> {
+        match (self.is_safe(doc, key, path), self.unfinished) {
+            (
+                Err(SyncError::MarkdownWitnessCheckPending { .. }),
+                UnfinishedCheck::SetAside(failed),
+            ) if failed.get() => Ok(false),
+            (answer, _) => answer,
+        }
+    }
+}
+
 /// Claim a relay base's lineage in the order both routes share. Local edits
 /// that wait on missing updates are kept beside the base. Otherwise the losing
 /// side is captured before any of its rows go, an unpublished lineage starts
@@ -887,7 +975,7 @@ fn claim_relay_base_in_tx(
         relay_seq,
         recorded_at_ms,
         search_policy,
-        resolver,
+        check,
         claim_failed,
         base_invalid,
     } = base;
@@ -917,7 +1005,7 @@ fn claim_relay_base_in_tx(
         origin_seq,
         recorded_at_ms,
         search_policy,
-        resolver,
+        check,
     )? {
         record_ydoc_conflict_count(
             tx,
@@ -1052,7 +1140,7 @@ fn claim_relay_base_in_tx(
         origin_seq,
         recorded_at_ms,
         search_policy,
-        resolver,
+        check,
     )?;
     let held = match conflicts_opened {
         Some(opened) => {
@@ -1077,7 +1165,7 @@ fn claim_relay_base_in_tx(
             origin_seq,
             recorded_at_ms,
             search_policy,
-            resolver,
+            check,
         )?,
     };
     Ok(RelayBaseClaim::Installed {
@@ -2230,7 +2318,7 @@ fn drain_deferred_ydoc(
                 faults,
                 search_policy.as_ref(),
                 recovery_leases,
-                cache.reader_resolver.as_deref(),
+                NoteCheck::for_drain(cache, recovery_leases.is_some()),
                 |tx| {
                     let lineage = dohc_engine_collab::read_marker_in(tx, key)
                         .map_err(map_collab_hard_error)?
@@ -2827,7 +2915,7 @@ fn project_final_drained_doc(
             search_policy,
             faults,
             recovery_leases,
-            cache.reader_resolver.as_deref(),
+            NoteCheck::for_drain(cache, recovery_leases.is_some()),
         );
         return Ok(Some((projected, marker.content_kind)));
     }
@@ -2854,7 +2942,7 @@ fn project_final_drained_doc(
         search_policy,
         faults,
         recovery_leases,
-        cache.reader_resolver.as_deref(),
+        NoteCheck::for_drain(cache, recovery_leases.is_some()),
     );
     Ok(Some((projected, kind)))
 }
@@ -2873,7 +2961,7 @@ fn write_final_drained_projection(
     search_policy: Option<&SearchPolicySnapshot>,
     faults: &dyn FaultInjector,
     recovery_leases: Option<&dyn crate::LeaseProbe>,
-    resolver: Option<&dohc_engine_collab::reader_resolver::ReaderResolver>,
+    check: NoteCheck<'_>,
 ) -> Result<TxnOutcome<crate::BaseOrigination>, SyncError> {
     store.write_with(faults, |tx| {
         if let Some(leases) = recovery_leases {
@@ -2891,7 +2979,7 @@ fn write_final_drained_projection(
             drain_seq,
             payload_recorded_at,
             search_policy,
-            resolver,
+            check,
         )?;
         if projection_coordinates.len() > 1 {
             crate::live_audit::annotate_drained_projection_in_tx(
@@ -4693,7 +4781,7 @@ pub(crate) fn ydoc_lineage_blocks_absent_delete_in_tx(
     Ok(!retained_scene)
 }
 
-enum YdocLineageCompleteness {
+pub(crate) enum YdocLineageCompleteness {
     Complete(Option<(dohc_engine_collab::Marker, dohc_engine_collab::Ydoc)>),
     DeferredUpdates,
     PendingDependencies,
@@ -4722,7 +4810,7 @@ pub fn workspace_has_ydoc_state_in_tx(
     .map_err(SyncError::corrupt)
 }
 
-fn ydoc_lineage_completeness_in_tx(
+pub(crate) fn ydoc_lineage_completeness_in_tx(
     tx: &rusqlite::Transaction<'_>,
     key: &DocKey,
 ) -> Result<YdocLineageCompleteness, SyncError> {
@@ -5225,7 +5313,15 @@ pub(crate) fn reconcile_imported_complete_resulting_head_in_tx(
     match resulting {
         ResultingHead::BinaryOrAbsent => retire_complete_ydoc_lineage_in_tx(tx, complete),
         ResultingHead::Text { path, text } => {
-            match imported_text_head_in_tx(tx, complete, path, text, None, false, None)? {
+            match imported_text_head_in_tx(
+                tx,
+                complete,
+                path,
+                text,
+                None,
+                false,
+                NoteCheck::reporting(None),
+            )? {
                 ImportedTextHead::Conflict(_) | ImportedTextHead::Recover(_) => {
                     Err(SyncError::RetryableState {
                         reason: "ydoc-resulting-head-pending",
@@ -5275,7 +5371,7 @@ pub(crate) fn imported_text_head_in_tx(
     text: &str,
     head_sha256: Option<&str>,
     continues_head: bool,
-    resolver: Option<&dohc_engine_collab::reader_resolver::ReaderResolver>,
+    check: NoteCheck<'_>,
 ) -> Result<ImportedTextHead, SyncError> {
     let key = &complete.key;
     ensure_adopted_owner_binding_unchanged(tx, key, Some(path))?;
@@ -5343,8 +5439,7 @@ pub(crate) fn imported_text_head_in_tx(
         &projection.markdown_write_safety,
         projection.witness_source_sha256.as_deref(),
         Some(head),
-    ) && !markdown_write_safety::check_witness(doc, key, path, resolver)
-        .map_err(map_collab_hard_error)?
+    ) && !check.is_safe(doc, key, path)?
     {
         if projection_held_in_tx(tx, key, &projection.content)? {
             return Ok(ImportedTextHead::Conflict(None));
@@ -5386,6 +5481,33 @@ pub(crate) fn apply_imported_text_head_in_tx(
             Ok(())
         }
     }
+}
+
+/// Archive the note's claimed lineage, so a late update to it becomes a
+/// recovery copy.
+pub(crate) fn archive_lineage_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    key: &DocKey,
+    now_ms: i64,
+) -> Result<(), SyncError> {
+    let complete = ensure_ydoc_lineage_complete_in_tx(tx, key)?;
+    let Some((marker, doc)) = complete.state.as_ref() else {
+        return Ok(());
+    };
+    let projection = project_ydoc_with_store(tx, key, doc, marker.content_kind)?;
+    let claim_id = marker
+        .lineage_claim_id
+        .as_deref()
+        .ok_or_else(|| local_corruption("exact Y.Doc lineage has no claim id"))?;
+    dohc_engine_collab::archive_active_lineage_in_tx(
+        tx,
+        key,
+        claim_id,
+        &hex_sha256(&doc.encode_state_vector()),
+        Some(&hex_sha256(projection.content.as_bytes())),
+        now_ms,
+    )
+    .map_err(map_collab_hard_error)
 }
 
 /// Whether no owner or live device binding names the object. An archive
@@ -5889,6 +6011,7 @@ fn open_base_conflict_in_tx(
             anchor: crate::moment_apply::CoalesceAnchor::SameObject {
                 diverging_object_id: &key.object_id,
                 incoming_branch_base: None,
+                saved_by: None,
             },
             conflict_id: &conflict_id,
             path: &snapshot.path,
@@ -5917,7 +6040,7 @@ fn preserve_base_sides_in_tx(
     origin_seq: i64,
     now_ms: i64,
     search_policy: Option<&SearchPolicySnapshot>,
-    resolver: Option<&dohc_engine_collab::reader_resolver::ReaderResolver>,
+    check: NoteCheck<'_>,
 ) -> Result<(Option<i64>, Vec<String>), SyncError> {
     let mut recovered_paths = Vec::new();
     // Equal projections need neither a choice nor a second copy.
@@ -5937,7 +6060,7 @@ fn preserve_base_sides_in_tx(
             origin_seq,
             now_ms,
             search_policy,
-            resolver,
+            check,
         )? {
             return Ok((Some(opened), recovered_paths));
         }
@@ -6020,7 +6143,7 @@ fn preserve_incomplete_base_in_tx(
     origin_seq: i64,
     now_ms: i64,
     search_policy: Option<&SearchPolicySnapshot>,
-    resolver: Option<&dohc_engine_collab::reader_resolver::ReaderResolver>,
+    check: NoteCheck<'_>,
 ) -> Result<Option<YdocApplyResult>, SyncError> {
     let Some(marker) =
         dohc_engine_collab::read_marker_in(tx, key).map_err(map_collab_hard_error)?
@@ -6072,7 +6195,7 @@ fn preserve_incomplete_base_in_tx(
         origin_seq,
         now_ms,
         search_policy,
-        resolver,
+        check,
     )?;
     let local_needs_recovery = !open && opened.is_none() && local != &incoming;
     let mut recovered_paths = Vec::new();
@@ -6221,7 +6344,7 @@ fn preserve_incomplete_base_in_tx(
             origin_seq,
             now_ms,
             search_policy,
-            resolver,
+            check,
         )?;
     }
     Ok(Some(YdocApplyResult {
@@ -7029,7 +7152,7 @@ fn conflict_replaced_lineage_in_tx(
     origin_seq: i64,
     now_ms: i64,
     search_policy: Option<&SearchPolicySnapshot>,
-    resolver: Option<&dohc_engine_collab::reader_resolver::ReaderResolver>,
+    check: NoteCheck<'_>,
 ) -> Result<Option<i64>, SyncError> {
     if open_sync_conflict_id(tx, key)?.is_some() {
         return Ok(None);
@@ -7069,8 +7192,7 @@ fn conflict_replaced_lineage_in_tx(
         &local_projection.markdown_write_safety,
         local_projection.witness_source_sha256.as_deref(),
         head_sha256,
-    ) && !markdown_write_safety::check_witness(local_doc, key, path, resolver)
-        .map_err(map_collab_hard_error)?
+    ) && !check.is_safe(local_doc, key, path)?
     {
         return Ok(None);
     }
@@ -7219,7 +7341,9 @@ pub(crate) fn record_lineage_side_in_tx(
 
 /// Keep a lineage projection the head cannot show as a recovery copy beside
 /// `path`, naming the authors its interval reserved. The lineage keeps its
-/// updates, and the head keeps its exact source.
+/// updates, and the head keeps its exact source. A hosted replica may not
+/// write a new file, and every edit in a claimed lineage it holds is on the
+/// relay, so the owner's computers make the copy.
 pub(crate) fn recover_lineage_side_in_tx(
     tx: &rusqlite::Transaction<'_>,
     complete: &CompleteYdocLineage,
@@ -7228,21 +7352,26 @@ pub(crate) fn recover_lineage_side_in_tx(
     now_ms: i64,
 ) -> Result<(), SyncError> {
     let key = &complete.key;
-    let authors = dohc_engine_collab::author_coverage::reserved_in(tx, key)
-        .map_err(map_collab_hard_error)?
-        .moment_json();
-    crate::ydoc_recovery::recover_unsettled_local_in_tx(
-        tx,
-        key,
-        complete
-            .state
-            .as_ref()
-            .and_then(|(marker, _)| marker.lineage_claim_id.as_deref()),
-        path,
-        content,
-        authors.as_deref(),
-        now_ms,
-    )?;
+    let on_relay = complete.state.as_ref().is_some_and(|(marker, _)| {
+        marker.lineage_claim_status == dohc_engine_collab::LineageClaimStatus::Exact
+    });
+    if !(on_relay && crate::hosted::is_hosted(tx, &key.workspace_id)?) {
+        let authors = dohc_engine_collab::author_coverage::reserved_in(tx, key)
+            .map_err(map_collab_hard_error)?
+            .moment_json();
+        crate::ydoc_recovery::recover_unsettled_local_in_tx(
+            tx,
+            key,
+            complete
+                .state
+                .as_ref()
+                .and_then(|(marker, _)| marker.lineage_claim_id.as_deref()),
+            path,
+            content,
+            authors.as_deref(),
+            now_ms,
+        )?;
+    }
     // The copy names these authors, so neither an unresolved settle attempt
     // nor a later projection may credit them again. The head holds other
     // text, so the settled hash stays the file's last settled text.
@@ -7255,6 +7384,82 @@ pub(crate) fn recover_lineage_side_in_tx(
         coverage: Coverage::Head,
     };
     settlement::record_settlement_in(tx, key, &settled, now_ms).map_err(map_collab_hard_error)
+}
+
+/// Before a delete, keep the edit sync held back from a note's file as a
+/// recovery copy beside `path`, and end the hold and its notice. An edit
+/// History has, or that is the text `deleted_sha256` the deleting computer
+/// saw, needs no copy. A delete that does not end the note, because it asks a
+/// question, leaves a hold it cannot copy. `false` when no hold ended.
+pub(crate) fn keep_held_edit_before_delete_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    key: &DocKey,
+    path: &str,
+    deleted_sha256: Option<&str>,
+    ends_note: bool,
+    now_ms: i64,
+) -> Result<bool, SyncError> {
+    use dohc_engine_collab::markdown_write_obligations as obligations;
+    let held: Vec<_> = obligations::pending_in(tx, &key.workspace_id)
+        .map_err(map_collab_hard_error)?
+        .into_iter()
+        .filter(|owed| owed.kind == obligations::Kind::SyncProjection && owed.key == *key)
+        .collect();
+    if held.is_empty() || (!ends_note && crate::hosted::is_hosted(tx, &key.workspace_id)?) {
+        return Ok(false);
+    }
+    let complete = match ensure_ydoc_lineage_complete_in_tx(tx, key) {
+        // Only a delete that ends the note must wait for all of it.
+        Err(SyncError::RetryableState { .. }) if !ends_note => return Ok(false),
+        complete => complete?,
+    };
+    let Some((marker, doc)) = complete.state.as_ref() else {
+        return Ok(false);
+    };
+    let claim = marker.lineage_claim_id.as_deref().unwrap_or("");
+    if !held.iter().any(|owed| owed.lineage_claim_id == claim) {
+        return Ok(false);
+    }
+    // Text no file can hold has no copy to leave. Refusing the delete for it
+    // would stop every later sync. A copy's size is checked before it writes.
+    let no_copy = match project_ydoc_with_store(tx, key, doc, marker.content_kind) {
+        Ok(projection)
+            if deleted_sha256 == Some(hex_sha256(projection.content.as_bytes()).as_str())
+                || projection_held_in_tx(tx, key, &projection.content)? =>
+        {
+            None
+        }
+        Ok(projection) => {
+            match recover_lineage_side_in_tx(tx, &complete, path, &projection.content, now_ms) {
+                Err(error @ SyncError::ProjectionTooLarge { .. }) => Some(error),
+                kept => {
+                    kept?;
+                    None
+                }
+            }
+        }
+        Err(error @ (SyncError::ProjectionTooLarge { .. } | SyncError::InvalidInput { .. })) => {
+            Some(error)
+        }
+        Err(error) => return Err(error),
+    };
+    if let Some(error) = no_copy {
+        if !ends_note {
+            return Ok(false);
+        }
+        eprintln!("engine: a deleted note's held edit has no recovery copy: {error}");
+    }
+    for owed in held.iter().filter(|owed| owed.lineage_claim_id == claim) {
+        obligations::complete_in(tx, owed, now_ms).map_err(map_collab_hard_error)?;
+    }
+    crate::refusal_notices::clear_lineage_in_tx(
+        tx,
+        &key.workspace_id,
+        &key.version_id,
+        &key.object_id,
+        claim,
+    )?;
+    Ok(true)
 }
 
 fn ydoc_current_side_request_id(conflict_id: &str) -> String {
@@ -7774,7 +7979,7 @@ fn project_retaining_markdown_hold_in_tx(
     origin_seq: i64,
     now_ms: i64,
     search_policy: Option<&SearchPolicySnapshot>,
-    resolver: Option<&dohc_engine_collab::reader_resolver::ReaderResolver>,
+    check: NoteCheck<'_>,
 ) -> Result<bool, SyncError> {
     tx.execute_batch("SAVEPOINT markdown_base_projection")
         .map_err(SyncError::persist)?;
@@ -7788,7 +7993,7 @@ fn project_retaining_markdown_hold_in_tx(
         origin_seq,
         now_ms,
         search_policy,
-        resolver,
+        check,
     ) {
         Ok(_) => {
             tx.execute_batch("RELEASE markdown_base_projection")
@@ -7852,25 +8057,40 @@ pub fn retry_markdown_projection_in_tx(
             reason: "missing Y.Doc dependencies",
         });
     }
+    // The note holds every edit that waits, so the file gets the version the
+    // newest one made. Under an older edit's version, another computer has
+    // that edit alone, and its delete would take the newer ones along.
+    let newest = dohc_engine_collab::markdown_write_obligations::pending_in(tx, &key.workspace_id)
+        .map_err(map_collab_hard_error)?
+        .into_iter()
+        .filter(|row| {
+            row.kind == owed.kind
+                && row.key == *key
+                && row.lineage_claim_id == owed.lineage_claim_id
+        })
+        .max_by_key(|row| row.order)
+        .map_or_else(|| owed.retry_inputs.clone(), |row| row.retry_inputs);
+    let newest: MarkdownProjectionRetry =
+        serde_json::from_value(newest).map_err(SyncError::corrupt)?;
     let created = project_and_write_in_tx(
         tx,
         key,
         &owed.path,
         &doc,
         marker.content_kind,
-        &inputs.origin_id,
-        inputs.origin_seq,
+        &newest.origin_id,
+        newest.origin_seq,
         now_ms,
         search_policy,
-        resolver,
+        NoteCheck::reporting(resolver),
     )?;
-    if created && inputs.provisional_author {
-        let moment = ydoc_apply_moment_id(key, &owed.path, &inputs.origin_id, inputs.origin_seq);
+    if created && newest.provisional_author {
+        let moment = ydoc_apply_moment_id(key, &owed.path, &newest.origin_id, newest.origin_seq);
         tx.execute("INSERT INTO engine_requests(request_id,payload_hash,result_seq,committed_at,kind) \
             VALUES ('sync-ydoc-provisional-author:'||json_array(?1,?2,?3),?4,?5,?6,'sync-ydoc-provisional-author') \
             ON CONFLICT(request_id) DO UPDATE SET payload_hash=excluded.payload_hash,result_seq=excluded.result_seq,\
             committed_at=excluded.committed_at WHERE engine_requests.kind='sync-ydoc-provisional-author'",
-            params![key.workspace_id,key.version_id,key.object_id,moment,inputs.origin_seq,now_ms])
+            params![key.workspace_id,key.version_id,key.object_id,moment,newest.origin_seq,now_ms])
             .map_err(SyncError::persist)?;
     }
     let sharing = crate::originate_ydoc_base_in_tx(
@@ -7905,7 +8125,7 @@ pub fn project_and_write_in_tx(
     origin_seq: i64,
     now_ms: i64,
     search_policy: Option<&SearchPolicySnapshot>,
-    resolver: Option<&dohc_engine_collab::reader_resolver::ReaderResolver>,
+    check: NoteCheck<'_>,
 ) -> Result<bool, SyncError> {
     require_resolved_local_settlement(tx, key, now_ms)?;
     let current = validate_ydoc_identity(tx, key, path)?;
@@ -8045,9 +8265,7 @@ pub fn project_and_write_in_tx(
         projection.witness_source_sha256.as_deref(),
         head_sha256,
     ) {
-        if !markdown_write_safety::check_witness(doc, key, path, resolver)
-            .map_err(map_collab_hard_error)?
-        {
+        if !check.is_safe_now(doc, key, path)? {
             return Err(SyncError::MarkdownWriteHeld {
                 key: Box::new(key.clone()),
                 path: path.to_owned(),
@@ -8666,7 +8884,7 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
         let incoming_base = dohc_engine_collab::IncomingBase::new(&bytes);
         let base_path = payload.path.clone();
         let base_payload = &payload;
-        let reader_resolver = cache.reader_resolver.clone();
+        let check = NoteCheck::setting_aside_in_pass(cache);
         let unadmitted = unadmitted.get(&key);
         let outcome = crate::apply_envelope_with(store, envelope, faults, move |tx, op| {
             if let Some(lineage) = dohc_engine_collab::read_marker_in(tx, &claim_key)
@@ -8781,7 +8999,7 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
                     relay_seq,
                     recorded_at_ms: op.recorded_at_ms,
                     search_policy: search_policy.as_ref(),
-                    resolver: reader_resolver.as_deref(),
+                    check,
                     claim_failed: BASE_BYTES_INVALID,
                     base_invalid: BASE_BYTES_INVALID,
                 },
@@ -9168,7 +9386,7 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
                     op.origin_seq,
                     op.recorded_at_ms,
                     search_policy.as_ref(),
-                    gate_cache.reader_resolver.as_deref(),
+                    NoteCheck::setting_aside_in_pass(gate_cache),
                 ) {
                     Ok(created) => {
                         if created && provisional_author {
@@ -9676,7 +9894,7 @@ fn validate_retryable_ydoc_identity(
 }
 
 /// Why a document's change waits when the reader could not check it.
-pub(crate) const READER_UNAVAILABLE: &str = "dohc could not verify this file. Try again.";
+pub const READER_UNAVAILABLE: &str = "dohc could not verify this file. Try again.";
 
 pub(crate) fn map_collab_hard_error(error: CollabError) -> SyncError {
     match error {

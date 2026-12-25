@@ -1,0 +1,645 @@
+//! A large file that arrives in parts: its download, stopped and gone on with,
+//! and the file it becomes on disk.
+use super::*;
+use dohc_engine_storage::Preimage;
+use dohc_engine_storage::{FILE_PART_BYTES, hex_sha256, is_large_file, is_stored_in_parts};
+use dohc_engine_sync::{FileParts, ReplicationEnvelope};
+use std::time::Duration;
+
+const PARTS: usize = 12;
+
+/// `PARTS` parts that differ from each other, the first one by `cut`.
+fn film(cut: u8) -> Vec<u8> {
+    let mut bytes: Vec<u8> = (0..PARTS * FILE_PART_BYTES - 5)
+        .map(|at| (at / FILE_PART_BYTES) as u8)
+        .collect();
+    bytes[0] = 100 + cut;
+    bytes
+}
+
+/// A relay whose log writes the film, one version a page, and then deletes it
+/// if `deleted`. Its every download takes `delay`.
+struct Relay {
+    films: Vec<Vec<u8>>,
+    deleted: bool,
+    delay: Duration,
+    /// The parts asked for since the last fetch began.
+    asked: Mutex<Vec<usize>>,
+    /// How often a list of parts was asked for since the last fetch began.
+    lists: Mutex<usize>,
+    /// Fails the download that asks for this part, once.
+    cut_off_at: Mutex<Option<usize>>,
+    /// Records other work here during each download.
+    busy: Mutex<Option<ActorHandle>>,
+    /// How long the log takes to answer.
+    log_takes: Mutex<Duration>,
+}
+
+impl Relay {
+    fn new(delay: Duration) -> Arc<Self> {
+        Self::with(vec![film(0)], false, delay)
+    }
+
+    fn with(films: Vec<Vec<u8>>, deleted: bool, delay: Duration) -> Arc<Self> {
+        Arc::new(Self {
+            films,
+            deleted,
+            delay,
+            asked: Mutex::default(),
+            lists: Mutex::default(),
+            cut_off_at: Mutex::default(),
+            busy: Mutex::default(),
+            log_takes: Mutex::default(),
+        })
+    }
+
+    fn asked(&self) -> Vec<usize> {
+        std::mem::take(&mut *self.asked.lock().unwrap())
+    }
+
+    fn lists(&self) -> usize {
+        std::mem::take(&mut *self.lists.lock().unwrap())
+    }
+
+    fn change(&self, at: usize) -> ReplicationEnvelope {
+        let after = self.films.get(at).map(|film| hex_sha256(film));
+        let before = at.checked_sub(1).map(|at| hex_sha256(&self.films[at]));
+        let present = before.is_some();
+        ReplicationEnvelope {
+            workspace_id: "ws".into(),
+            origin_id: "film-peer".into(),
+            origin_seq: at as i64,
+            op_kind: "moment.append".into(),
+            recorded_at_ms: 1_000 + at as i64,
+            relay_seq: Some(at as i64 + 1),
+            settlement_admission: None,
+            admitted_author_snapshot: None,
+            payload: serde_json::json!({
+                "momentId": format!("film-{at}"), "versionId": "main", "objectId": "film",
+                "objectCreatedAtMs": 1, "path": "film.mov", "recordedAtMs": 1_000 + at,
+                "operation": if after.is_some() { "write" } else { "delete" },
+                "payloadAfterBlobSha256": after.clone().unwrap_or_else(|| hex_sha256(b"")),
+                "payloadAfterPath": "film.mov",
+                "payloadAfterContentKind": if after.is_some() { "binary" } else { "text" },
+                "payloadBeforeBlobSha256": before,
+                "payloadBeforePath": present.then_some("film.mov"),
+                "payloadBeforeContentKind": present.then_some("binary"),
+                "metadata": {"origin": "sync"},
+                "beforePresent": if present { "present" } else { "absent" },
+                "beforeObjectId": present.then_some("film"),
+                "beforeVersionId": present.then_some("main"),
+                "beforePath": present.then_some("film.mov"),
+                "beforeContentKind": present.then_some("binary"),
+                "beforeBlobSha256": before,
+                "beforeUpdatedAtMs": present.then_some(999 + at),
+                "beforeLatestMomentId": present.then(|| format!("film-{}", at - 1)),
+                "beforeMetadata": present.then(|| serde_json::json!({"origin": "sync"})),
+            }),
+        }
+    }
+
+    fn pull(&self, after: i64) -> PullResponse {
+        let at = usize::try_from(after).unwrap_or(0);
+        let last = self.films.len() + usize::from(self.deleted);
+        PullResponse {
+            work_references: Vec::new(),
+            next_reference_after: None,
+            reference_has_more: false,
+            ops: (at < last).then(|| self.change(at)).into_iter().collect(),
+            next_cursor: last.min(at + 1) as i64,
+            has_more: at + 1 < last,
+        }
+    }
+
+    fn download(
+        &self,
+        request: &BlobDownloadBatchRequest,
+    ) -> Result<BlobDownloadBatchResponse, RelayError> {
+        let asked: Vec<usize> = request.blobs.iter().filter_map(|blob| blob.part).collect();
+        *self.lists.lock().unwrap() += usize::from(asked.is_empty());
+        self.asked.lock().unwrap().extend(&asked);
+        let mut cut_off_at = self.cut_off_at.lock().unwrap();
+        if cut_off_at.is_some_and(|part| asked.contains(&part)) {
+            *cut_off_at = None;
+            return Err(RelayError::ServerBusy);
+        }
+        Ok(BlobDownloadBatchResponse {
+            results: request
+                .blobs
+                .iter()
+                .map(|blob| {
+                    if blob.sha256 == hex_sha256(b"") {
+                        return Ok(BlobDownloadResponse {
+                            bytes: Vec::new(),
+                            parts: None,
+                        });
+                    }
+                    let film = self
+                        .films
+                        .iter()
+                        .find(|film| hex_sha256(film) == blob.sha256)
+                        .ok_or(RelayError::BlobMissing)?;
+                    let parts: Vec<&[u8]> = film.chunks(FILE_PART_BYTES).collect();
+                    Ok(match blob.part {
+                        Some(part) => BlobDownloadResponse {
+                            bytes: parts[part].to_vec(),
+                            parts: None,
+                        },
+                        None => BlobDownloadResponse {
+                            bytes: Vec::new(),
+                            parts: Some(FileParts {
+                                byte_length: film.len() as u64,
+                                part_sha256s: parts.iter().map(|part| hex_sha256(part)).collect(),
+                            }),
+                        },
+                    })
+                })
+                .collect(),
+        })
+    }
+
+    async fn answer(&self, request: RelayIoRequest) -> Result<RelayIoResponse, RelayError> {
+        match request {
+            RelayIoRequest::Pull(request) => {
+                let takes = *self.log_takes.lock().unwrap();
+                tokio::time::advance(takes).await;
+                Ok(RelayIoResponse::Pull(self.pull(request.cursor)))
+            }
+            RelayIoRequest::DownloadBlobs(request) | RelayIoRequest::DownloadFile(request) => {
+                tokio::time::advance(self.delay).await;
+                let busy = self.busy.lock().unwrap().clone();
+                if let Some(actor) = busy {
+                    write(
+                        &actor,
+                        "CREATE TEMP TABLE IF NOT EXISTS other_work (id);
+                         INSERT INTO other_work VALUES (1);"
+                            .to_owned(),
+                    )
+                    .await;
+                }
+                self.download(&request).map(RelayIoResponse::DownloadBlobs)
+            }
+            other => panic!("unexpected request: {other:?}"),
+        }
+    }
+}
+
+fn home() -> (dohc_engine_testkit::ScratchDir, std::path::PathBuf) {
+    let (scratch, path, mut store) = dohc_engine_testkit::open_store();
+    dohc_engine_domain::VersionedTextStore::new(&mut store)
+        .ensure_main_version("ws", "main", 1_000, &NoFaults)
+        .unwrap();
+    adopt_join_identity(
+        &mut store, "ws", "local", "epoch", "stream", 1_000, &NoFaults,
+    )
+    .unwrap();
+    (scratch, path)
+}
+
+async fn run(
+    actor: &ActorHandle,
+    relay: &Arc<Relay>,
+    operation: RelayOperation,
+) -> Result<RelayOperationOutcome, RuntimeError> {
+    let _held = relay_slow_link_tests::hold_clock();
+    let relay = Arc::clone(relay);
+    actor
+        .relay_with_io(
+            AnsweredBy::default(),
+            operation,
+            LeaseRegistry::default(),
+            CancellationToken::new(),
+            None,
+            move |request, _token| {
+                let relay = Arc::clone(&relay);
+                async move { relay.answer(request).await }
+            },
+        )
+        .await
+}
+
+/// Waits until earlier large writes left the store's log. While it is full, the
+/// store refuses work that a test then takes for a refusal of its own.
+async fn log_written(actor: &ActorHandle) {
+    for _ in 0..1_000 {
+        let written = actor
+            .run(|store, _cache| {
+                let busy: Result<i64, rusqlite::Error> = store.read_with(|conn| {
+                    conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
+                });
+                Ok(busy.is_ok_and(|busy| busy == 0))
+            })
+            .await;
+        if matches!(written, Ok(true)) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("the store's log stayed full");
+}
+
+async fn write(actor: &ActorHandle, sql: String) {
+    actor
+        .run(move |store, _cache| {
+            store.write_with(&NoFaults, |tx| {
+                tx.execute_batch(&sql)
+                    .map_err(dohc_engine_storage::StorageError::persist_public)
+            })?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+fn fetch() -> RelayOperation {
+    RelayOperation::FetchPull {
+        workspace_id: "ws".into(),
+        settle_repairs: false,
+    }
+}
+
+/// Applies a fetched page of `changes` changes and commits its cursor.
+async fn apply(
+    actor: &ActorHandle,
+    relay: &Arc<Relay>,
+    fetched: Result<RelayOperationOutcome, RuntimeError>,
+    changes: usize,
+) {
+    let Ok(RelayOperationOutcome::PullFetched(page)) = fetched else {
+        panic!("{fetched:?}");
+    };
+    let workspace_id = || "ws".to_owned();
+    let now_ms = 2_000;
+    let applying = RelayOperation::ApplyPull {
+        workspace_id: workspace_id(),
+        page,
+        now_ms,
+    };
+    let outcome = run(actor, relay, applying).await;
+    let Ok(RelayOperationOutcome::Sync(SyncPassOutcome::Complete {
+        applied,
+        pending_cursor: Some(cursor),
+        ..
+    })) = outcome
+    else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(applied, changes);
+    let committing = RelayOperation::CommitCursor {
+        workspace_id: workspace_id(),
+        cursor,
+        now_ms,
+    };
+    run(actor, relay, committing).await.unwrap();
+}
+
+/// Applies the fetched page and checks the film is whole and tracked.
+async fn arrives(
+    actor: &ActorHandle,
+    relay: &Arc<Relay>,
+    fetched: Result<RelayOperationOutcome, RuntimeError>,
+) {
+    apply(actor, relay, fetched, relay.films.len()).await;
+    let film = relay.films.last().unwrap();
+    let sha256 = hex_sha256(film);
+    let read = actor
+        .run(move |store, _cache| {
+            Ok(store.read_with(|conn| {
+                assert!(is_large_file(conn, "ws", "film")?);
+                assert!(is_stored_in_parts(conn, &sha256)?);
+                let mut read = Vec::new();
+                dohc_engine_storage::copy_binary_blob(conn, &sha256, &mut read)?;
+                Ok::<_, dohc_engine_storage::StorageError>(read)
+            })?)
+        })
+        .await
+        .unwrap();
+    assert!(read == *film);
+}
+
+/// Pulls what `films` and `deleted` add to the log.
+async fn pull(actor: &ActorHandle, films: &[Vec<u8>], deleted: bool) {
+    let relay = Relay::with(films.to_vec(), deleted, Duration::ZERO);
+    log_written(actor).await;
+    let fetched = run(actor, &relay, fetch()).await;
+    apply(actor, &relay, fetched, 1).await;
+}
+
+/// Brings the film on disk to what was pulled.
+async fn write_page(
+    actor: &ActorHandle,
+    root: &std::path::Path,
+    operation: &'static str,
+) -> Result<(), RuntimeError> {
+    log_written(actor).await;
+    actor
+        .materialize_relay_page(
+            "ws".into(),
+            root.into(),
+            vec![dohc_engine_sync::MomentMaterializationChange {
+                version_id: "main".into(),
+                path: "film.mov".into(),
+                operation,
+                content_kind: if operation == "write" {
+                    "binary"
+                } else {
+                    "text"
+                },
+            }],
+            Arc::new(()),
+            3_000,
+            CancellationToken::new(),
+        )
+        .await
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_long_download_answers_in_time_and_the_next_fetch_goes_on() {
+    let (_scratch, path) = home();
+    let supervisor = crate::WorkspaceSupervisor::new();
+    let actor = supervisor.open(&path, 1_100).unwrap().actor;
+    let relay = Relay::new(Duration::from_secs(6));
+
+    let mut fetches = 0;
+    let mut asked = Vec::new();
+    let fetched = loop {
+        let started = tokio::time::Instant::now();
+        let fetched = run(&actor, &relay, fetch()).await;
+        assert!(started.elapsed() < MAX_FILES_FETCH + relay.delay);
+        let parts = relay.asked();
+        assert!(!parts.is_empty(), "every fetch gets further");
+        asked.extend(parts);
+        fetches += 1;
+        if !matches!(fetched, Ok(RelayOperationOutcome::FilesArriving)) {
+            break fetched;
+        }
+    };
+    assert!(fetches > 1);
+    assert_eq!(
+        asked,
+        (0..PARTS).collect::<Vec<_>>(),
+        "each part comes once"
+    );
+    arrives(&actor, &relay, fetched).await;
+    supervisor.close(&path).unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_film_arrives_however_slow_the_list_of_its_parts() {
+    let (_scratch, path) = home();
+    let supervisor = crate::WorkspaceSupervisor::new();
+    let actor = supervisor.open(&path, 1_100).unwrap().actor;
+    // Even the list of parts takes longer than a fetch may.
+    let relay = Relay::new(MAX_FILES_FETCH * 2);
+    for part in 0..3 {
+        // One fetch may answer with only the list on its way.
+        let mut asked = Vec::new();
+        for _ in 0..2 {
+            let fetched = run(&actor, &relay, fetch()).await;
+            assert!(
+                matches!(fetched, Ok(RelayOperationOutcome::FilesArriving)),
+                "{fetched:?}"
+            );
+            asked = relay.asked();
+            if !asked.is_empty() {
+                break;
+            }
+        }
+        assert_eq!(asked, [part]);
+    }
+    supervisor.close(&path).unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_film_arrives_however_slow_the_log_is() {
+    let (_scratch, path) = home();
+    let supervisor = crate::WorkspaceSupervisor::new();
+    let actor = supervisor.open(&path, 1_100).unwrap().actor;
+    let relay = Relay::new(Duration::from_secs(1));
+    // No time of a fetch is left for its files.
+    *relay.log_takes.lock().unwrap() = MAX_FILES_FETCH;
+    let mut fetched = run(&actor, &relay, fetch()).await;
+    for _ in 0..PARTS * 2 {
+        if !matches!(fetched, Ok(RelayOperationOutcome::FilesArriving)) {
+            break;
+        }
+        fetched = run(&actor, &relay, fetch()).await;
+    }
+    arrives(&actor, &relay, fetched).await;
+    supervisor.close(&path).unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_file_whose_parts_keep_going_missing_fails() {
+    // The slower one stops after each part.
+    for (delay, lost) in [(6, 3), (8, 3), (8, 0)] {
+        parts_keep_going_missing(Duration::from_secs(delay), lost).await;
+    }
+}
+
+async fn parts_keep_going_missing(delay: Duration, lost: usize) {
+    let (_scratch, path) = home();
+    let supervisor = crate::WorkspaceSupervisor::new();
+    let actor = supervisor.open(&path, 1_100).unwrap().actor;
+    actor
+        .run(|store, _cache| Ok(store.enable_large_files(1_100)?))
+        .await
+        .unwrap();
+    let lost = hex_sha256(film(0).chunks(FILE_PART_BYTES).nth(lost).unwrap());
+    write(
+        &actor,
+        format!(
+            "CREATE TEMP TRIGGER lose_a_part AFTER INSERT ON main.file_parts \
+             WHEN NEW.sha256 = '{lost}' \
+             BEGIN DELETE FROM file_parts WHERE sha256 = '{lost}'; END"
+        ),
+    )
+    .await;
+    let relay = Relay::new(delay);
+    let mut fetched = run(&actor, &relay, fetch()).await;
+    for _ in 0..PARTS + 3 {
+        if !matches!(fetched, Ok(RelayOperationOutcome::FilesArriving)) {
+            break;
+        }
+        fetched = run(&actor, &relay, fetch()).await;
+    }
+    assert!(
+        matches!(fetched, Err(RuntimeError::Relay(RelayError::BlobInvalid))),
+        "{fetched:?}"
+    );
+    supervisor.close(&path).unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_fetches_of_one_page_read_a_stored_file_once() {
+    let (_scratch, path) = home();
+    let supervisor = crate::WorkspaceSupervisor::new();
+    let actor = supervisor.open(&path, 1_100).unwrap().actor;
+    let stored = film(0);
+    // No part of it is stored yet.
+    let new: Vec<u8> = stored.iter().map(|byte| byte ^ 0x80).collect();
+    let films = [stored.clone(), new, stored.clone()];
+    pull(&actor, &films[..1], false).await;
+
+    let relay = Relay::with(films[..2].to_vec(), false, MAX_FILES_FETCH * 2);
+    let mut fetched = run(&actor, &relay, fetch()).await;
+    // Only another read could find this.
+    write(
+        &actor,
+        format!(
+            "UPDATE file_parts SET bytes = zeroblob(length(bytes)) WHERE sha256 = '{}'",
+            hex_sha256(&stored[..FILE_PART_BYTES])
+        ),
+    )
+    .await;
+    while matches!(fetched, Ok(RelayOperationOutcome::FilesArriving)) {
+        fetched = run(&actor, &relay, fetch()).await;
+    }
+    assert_eq!(relay.asked(), (0..PARTS).collect::<Vec<_>>());
+    apply(&actor, &relay, fetched, 1).await;
+
+    // The next page needs it, and reads it again.
+    let relay = Relay::with(films.to_vec(), false, Duration::ZERO);
+    let fetched = run(&actor, &relay, fetch()).await;
+    assert_eq!(relay.asked(), [0]);
+    apply(&actor, &relay, fetched, 1).await;
+    supervisor.close(&path).unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn other_work_during_a_download_does_not_repeat_it() {
+    let (_scratch, path) = home();
+    let supervisor = crate::WorkspaceSupervisor::new();
+    let actor = supervisor.open(&path, 1_100).unwrap().actor;
+    let relay = Relay::new(Duration::ZERO);
+    *relay.busy.lock().unwrap() = Some(actor.clone());
+    let fetched = run(&actor, &relay, fetch()).await;
+    assert_eq!(relay.asked(), (0..PARTS).collect::<Vec<_>>());
+    assert_eq!(relay.lists(), 1);
+    arrives(&actor, &relay, fetched).await;
+    supervisor.close(&path).unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cut_off_fetch_leaves_its_parts_for_the_next() {
+    let (_scratch, path) = home();
+    let supervisor = crate::WorkspaceSupervisor::new();
+    let actor = supervisor.open(&path, 1_100).unwrap().actor;
+    let relay = Relay::new(Duration::ZERO);
+    *relay.cut_off_at.lock().unwrap() = Some(5);
+
+    let fetched = run(&actor, &relay, fetch()).await;
+    assert!(
+        matches!(fetched, Err(RuntimeError::Relay(RelayError::ServerBusy))),
+        "{fetched:?}"
+    );
+    let first = *relay.asked().first().unwrap();
+    assert_eq!(first, 0);
+    supervisor.close(&path).unwrap();
+
+    let supervisor = crate::WorkspaceSupervisor::new();
+    let actor = supervisor.open(&path, 1_200).unwrap().actor;
+    let fetched = run(&actor, &relay, fetch()).await;
+    let asked = relay.asked();
+    assert!(asked.contains(&5) && !asked.contains(&0), "{asked:?}");
+    arrives(&actor, &relay, fetched).await;
+    supervisor.close(&path).unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_received_film_is_written_replaced_and_deleted_on_disk() {
+    let (scratch, path) = home();
+    let root = scratch.path();
+    let disk = root.join("film.mov");
+    let supervisor = crate::WorkspaceSupervisor::new();
+    let actor = supervisor.open(&path, 1_100).unwrap().actor;
+    let films = [film(0), film(1)];
+    for (at, film) in films.iter().enumerate() {
+        pull(&actor, &films[..=at], false).await;
+        write_page(&actor, root, "write").await.unwrap();
+        assert!(std::fs::read(&disk).unwrap() == *film);
+    }
+    pull(&actor, &films, true).await;
+    write_page(&actor, root, "delete").await.unwrap();
+    assert!(!disk.exists());
+    supervisor.close(&path).unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_page_never_replaces_or_deletes_large_content_only_the_disk_has() {
+    let (scratch, path) = home();
+    let root = scratch.path();
+    let disk = root.join("film.mov");
+    let supervisor = crate::WorkspaceSupervisor::new();
+    let actor = supervisor.open(&path, 1_100).unwrap().actor;
+    let films = [film(0)];
+    let only_here = film(9);
+    std::fs::write(&disk, &only_here).unwrap();
+
+    pull(&actor, &films, false).await;
+    assert!(write_page(&actor, root, "write").await.is_err());
+    assert!(std::fs::read(&disk).unwrap() == only_here);
+
+    // Not even for a caller that read the file.
+    let approve = |sha256: String| {
+        actor.materialize_approved_heads(
+            "ws".into(),
+            root.into(),
+            std::collections::HashMap::from([("film.mov".into(), Preimage::Present(sha256))]),
+            Arc::new(()),
+            4_000,
+        )
+    };
+    log_written(&actor).await;
+    assert!(approve(hex_sha256(&only_here)).await.is_err());
+    assert!(std::fs::read(&disk).unwrap() == only_here);
+
+    // Nor for a copy in the store that is damaged.
+    write(
+        &actor,
+        format!(
+            "INSERT INTO binary_blobs (sha256, byte_length, bytes) VALUES ('{}', {1}, zeroblob({1}))",
+            hex_sha256(&only_here),
+            only_here.len()
+        ),
+    )
+    .await;
+    assert!(write_page(&actor, root, "write").await.is_err());
+    assert!(std::fs::read(&disk).unwrap() == only_here);
+    let shortened = "UPDATE binary_blobs SET byte_length=3, bytes=zeroblob(3) WHERE sha256='";
+    write(&actor, format!("{shortened}{}'", hex_sha256(&only_here))).await;
+    assert!(write_page(&actor, root, "write").await.is_err());
+    assert!(std::fs::read(&disk).unwrap() == only_here);
+
+    pull(&actor, &films, true).await;
+    assert!(write_page(&actor, root, "delete").await.is_err());
+    assert!(std::fs::read(&disk).unwrap() == only_here);
+    supervisor.close(&path).unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_approved_write_replaces_only_the_version_the_caller_read() {
+    let (scratch, path) = home();
+    let root = scratch.path();
+    let disk = root.join("film.mov");
+    let supervisor = crate::WorkspaceSupervisor::new();
+    let actor = supervisor.open(&path, 1_100).unwrap().actor;
+    let films = [film(0), film(1)];
+    pull(&actor, &films[..1], false).await;
+    write_page(&actor, root, "write").await.unwrap();
+    pull(&actor, &films, false).await;
+    let approve = |sha256: String| {
+        actor.materialize_approved_heads(
+            "ws".into(),
+            root.into(),
+            std::collections::HashMap::from([("film.mov".into(), Preimage::Present(sha256))]),
+            Arc::new(()),
+            4_000,
+        )
+    };
+    assert!(approve(hex_sha256(b"something else")).await.is_err());
+    assert!(std::fs::read(&disk).unwrap() == films[0]);
+    approve(hex_sha256(&films[0])).await.unwrap();
+    assert!(std::fs::read(&disk).unwrap() == films[1]);
+    supervisor.close(&path).unwrap();
+}

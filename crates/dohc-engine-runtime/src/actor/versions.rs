@@ -5,8 +5,8 @@ use super::materialization::{
     end_superseded_writes, replay_pending_materializations, rollback_job_matches_active,
 };
 use super::switch_files::{
-    SkippedFile, VersionSwitch, finish_active_version_on_store, is_secret_switch_job,
-    switch_blocks, target_kind, unwritten_files,
+    SkippedFile, SwitchBlock, VersionSwitch, finish_active_version_on_store, is_secret_switch_job,
+    switch_blocks, target_kind, unwritten_files, waiting_write_blocks,
 };
 use crate::error::RuntimeError;
 use crate::search::{read_engine_search_policy, resolve_effective_policy};
@@ -739,7 +739,13 @@ fn run_relay_batch(
     )?;
     let failed_jobs = replay.failed + selected.len().saturating_sub(replay.selected_seen);
     if failed_jobs > 0 {
-        return Err(RuntimeError::ActiveVersionMaterializationIncomplete { failed_jobs });
+        let mut blocked = waiting_write_blocks(store, workspace_id, root_dir, &replay.failed_jobs)?;
+        blocked.retain(|file| file.block != SwitchBlock::Unwritten);
+        if blocked.is_empty() {
+            return Err(RuntimeError::ActiveVersionMaterializationIncomplete { failed_jobs });
+        }
+        blocked.sort_by(|a, b| a.path.cmp(&b.path));
+        return Err(RuntimeError::PageFilesBlocked(blocked));
     }
     Ok(())
 }
@@ -990,6 +996,30 @@ fn probe_target(
 ) -> ProjectionTargetState {
     probe.map_or(ProjectionTargetState::UntrackedContent, |probe| {
         probe.probe(path, kind)
+    })
+}
+
+/// What a pull's page finds at `path`, where it writes or deletes a file that
+/// is not protected. Content past the capture cap may be the only copy of a
+/// file nobody added, so the page replaces it only when the store has it.
+fn probe_page_target(
+    store: &EngineStore,
+    probe: Option<&ProjectionProbe>,
+    path: &str,
+) -> Result<ProjectionTargetState, RuntimeError> {
+    let state = probe_target(probe, path, ProjectionTargetKind::Plaintext);
+    if state != ProjectionTargetState::UntrackedContent {
+        return Ok(state);
+    }
+    let kind = store.read_with(super::history_operations::compared_file_kind)?;
+    if kind != ProjectionTargetKind::LargeFile {
+        return Ok(state);
+    }
+    Ok(match probe_target(probe, path, kind) {
+        ProjectionTargetState::Binary { sha256 } if store.holds_whole_content(&sha256, true)? => {
+            ProjectionTargetState::Binary { sha256 }
+        }
+        _ => state,
     })
 }
 
@@ -1746,7 +1776,7 @@ impl ActorHandle {
         .await
     }
 
-    /// Bring each text file to its head in the active version, but only
+    /// Bring each text or large file to its head in the active version, but only
     /// where the disk still holds the state the caller approved: absent, or
     /// the digest it read. A file already at its head stays; any other change
     /// since, or a head that is gone, refuses. The caller admitted each path,
@@ -1765,13 +1795,16 @@ impl ActorHandle {
                 .version_id;
             let changes = approved
                 .keys()
-                .map(|path| dohc_engine_sync::MomentMaterializationChange {
-                    version_id: active.clone(),
-                    path: path.clone(),
-                    operation: "write",
-                    content_kind: "text",
+                .map(|path| {
+                    let large = head_in_parts(store, &workspace_id, &active, path)?.is_some();
+                    Ok(dohc_engine_sync::MomentMaterializationChange {
+                        version_id: active.clone(),
+                        path: path.clone(),
+                        operation: "write",
+                        content_kind: if large { "binary" } else { "text" },
+                    })
                 })
-                .collect();
+                .collect::<Result<_, RuntimeError>>()?;
             materialize_page_on_store(
                 store,
                 &workspace_id,
@@ -1857,7 +1890,7 @@ const PAGE_DISK_READERS: usize = 8;
 /// Each of `paths` that the disk stores a file at, with the hash of its bytes.
 /// See [`dohc_engine_files::folder_names::stored_at`]. A look is a few opens
 /// and a read, so a large page looks on several threads.
-fn heads_on_disk<'a>(
+pub(super) fn heads_on_disk<'a>(
     root_dir: &std::path::Path,
     paths: &[&'a String],
 ) -> Vec<(&'a String, String)> {
@@ -2098,16 +2131,10 @@ fn materialize_page_on_store(
         let held = holds.get(&change.path);
         let state = if held.is_some() {
             ProjectionTargetState::UntrackedContent
+        } else if secret {
+            probe_target(probe.as_ref(), &change.path, ProjectionTargetKind::Secret)
         } else {
-            probe_target(
-                probe.as_ref(),
-                &change.path,
-                if secret {
-                    ProjectionTargetKind::Secret
-                } else {
-                    ProjectionTargetKind::Plaintext
-                },
-            )
+            probe_page_target(store, probe.as_ref(), &change.path)?
         };
         let state = match state {
             ProjectionTargetState::UntrackedContent
@@ -2195,16 +2222,10 @@ fn materialize_page_on_store(
                     // The file reads as the owner's kind reads it.
                     let owner_state = if secret == (change.content_kind == "secret") {
                         state.clone()
+                    } else if secret {
+                        probe_target(probe.as_ref(), &change.path, ProjectionTargetKind::Secret)
                     } else {
-                        probe_target(
-                            probe.as_ref(),
-                            &change.path,
-                            if secret {
-                                ProjectionTargetKind::Secret
-                            } else {
-                                ProjectionTargetKind::Plaintext
-                            },
-                        )
+                        probe_page_target(store, probe.as_ref(), &change.path)?
                     };
                     if owner_head.current(&owner_state, secret) {
                         if !stored_spelling_differs(root_dir, &owner.path) {
@@ -2509,13 +2530,46 @@ fn relay_head(
                 file_sha,
             ))
         }
-        "binary" => VersionedTextStore::new(store)
-            .read_binary(workspace_id, active, path)?
-            .map(|head| RelayHead::new(head.sha256.clone(), head.sha256)),
+        // The write reads content in parts once, and checks it then.
+        "binary" => match head_in_parts(store, workspace_id, active, path)? {
+            Some(sha) => Some(RelayHead::new(sha.clone(), sha)),
+            None => VersionedTextStore::new(store)
+                .read_binary(workspace_id, active, path)?
+                .map(|head| RelayHead::new(head.sha256.clone(), head.sha256)),
+        },
         "text" => relay_text_head_sha(store, workspace_id, active, path)?
             .map(|sha| RelayHead::new(sha.clone(), sha)),
         _ => return Err(invalid_relay_kind()),
     })
+}
+
+/// The digest of the head at `path`, if its content is stored in parts.
+fn head_in_parts(
+    store: &EngineStore,
+    workspace_id: &str,
+    version_id: &str,
+    path: &str,
+) -> Result<Option<String>, RuntimeError> {
+    Ok(store.read_with(|conn| {
+        let sha: Option<String> = conn
+            .prepare_cached(
+                "SELECT s.binary_sha256 FROM path_aliases a JOIN snapshots s \
+                 ON s.workspace_id = a.workspace_id AND s.version_id = a.version_id \
+                 AND s.object_id = a.object_id \
+                 WHERE a.workspace_id = ?1 AND a.version_id = ?2 AND a.path = ?3",
+            )
+            .and_then(|mut query| {
+                query
+                    .query_row(params![workspace_id, version_id, path], |row| row.get(0))
+                    .optional()
+            })
+            .map_err(StorageError::corrupt_public)?
+            .flatten();
+        match sha {
+            Some(sha) if dohc_engine_storage::is_stored_in_parts(conn, &sha)? => Ok(Some(sha)),
+            _ => Ok::<_, StorageError>(None),
+        }
+    })?)
 }
 
 /// Whether [`relay_head`] finds a head at `change`'s path in `active`, read

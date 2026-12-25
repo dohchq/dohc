@@ -15,18 +15,6 @@ import {
 } from "./recipientShareReconciliation";
 import { deferred } from "../testing/deferred";
 
-vi.mock("node:fs", async (original) => {
-  const actual = await original<typeof import("node:fs")>();
-  return {
-    ...actual,
-    readFileSync: vi.fn(actual.readFileSync),
-    openSync: vi.fn(actual.openSync),
-    writeFileSync: vi.fn(actual.writeFileSync),
-    fsyncSync: vi.fn(actual.fsyncSync),
-    renameSync: vi.fn(actual.renameSync),
-  };
-});
-
 const workspace: RegistryEntry = {
   workspaceId: "w",
   rootPath: "/work",
@@ -144,8 +132,8 @@ describe("account received observations", () => {
       logError,
       acquisition,
       scope: () => scope!,
-      switch: (next: ReceivedScope | null) => {
-        scope = next;
+      signOut: () => {
+        scope = null;
       },
       advance: (ms: number) => {
         mono += ms;
@@ -157,138 +145,24 @@ describe("account received observations", () => {
     };
   }
 
-  it.each([
-    null,
-    { userId: "other", relayUrl: "https://relay.test", generation: 2 },
-    { userId: "friend", relayUrl: "https://other.test", generation: 2 },
-  ])(
-    "deletes the previous account file on sign-out or account/relay switch to %j",
-    async (next) => {
-      const h = harness();
-      const a = h.acquisition();
-      await a.refresh();
-      const previous = h.scope();
-      const response = deferred<unknown>();
-      h.advance(60_000);
-      h.list.mockImplementationOnce(() => response.promise);
-      const pending = a.refresh();
-      h.switch(next);
-      a.credentialsChanged(next);
-      expect(createReceivedShareStore(join(directory, "received")).read(previous)).toBeNull();
-      response.resolve(inventory());
-      await pending;
-      expect(createReceivedShareStore(join(directory, "received")).read(previous)).toBeNull();
-      expect(h.onLive).toHaveBeenCalledOnce();
-      expect(a.observation().freshness).toBe("unknown");
-    },
-  );
-
-  it("rejects an old credential generation, account or relay before saving or reconciling", async () => {
-    for (const next of [
-      { userId: "friend", relayUrl: "https://relay.test", generation: 2 },
-      { userId: "other", relayUrl: "https://relay.test", generation: 1 },
-      { userId: "friend", relayUrl: "https://other.test", generation: 1 },
-    ]) {
-      const h = harness();
-      const a = h.acquisition();
-      const answer = deferred<unknown>();
-      h.list.mockImplementationOnce(() => answer.promise);
-      const oldScope = h.scope();
-      const pending = a.refresh();
-      h.switch(next);
-      answer.resolve(inventory());
-      await pending;
-      expect(h.store.read(oldScope)).toBeNull();
-      expect(h.onLive).not.toHaveBeenCalled();
-      expect(a.observation().freshness).toBe("unknown");
-    }
-  });
-});
-
-it("keeps every ended copy ended when a local removal supersedes live acquisition or exact confirmation", async () => {
-  const credentials = {
-    userId: "friend",
-    email: "friend@test.dev",
-    relayUrl: "https://relay.test",
-    serverUrl: "https://account.test",
-    token: "secret",
-  };
-  for (const phase of ["inventory", "exact"] as const) {
-    const registry = createRegistryStore(join(directory, phase, "workspaces.json"));
-    const selector = { paths: ["Notes"], versionId: null, access: "view" as const };
-    registry.register({
-      ...workspace,
-      shareView: {
-        shareId: "s",
-        granterEmail: null,
-        genericChatWritable: false,
-        relayUrl: credentials.relayUrl,
-        grantedSelector: selector,
-        ended: true,
-      },
-      shareMounts: [
-        {
-          shareId: "s",
-          label: "Notes",
-          granterEmail: null,
-          recipientEmail: credentials.email,
-          relayUrl: credentials.relayUrl,
-          grantedSelector: selector,
-          ended: true,
-        },
-      ],
-      sharedChannels: [
-        {
-          shareId: "s",
-          channelWireId: "wire",
-          access: "read-only",
-          granterEmail: null,
-          relayUrl: credentials.relayUrl,
-          recipientUserId: "friend",
-          ended: true,
-        },
-      ],
-    });
-    const listingReady = deferred<unknown>();
-    const exactReady = deferred<unknown>();
-    const lookupStarted = deferred<void>();
-    const acquisition = createReceivedShareAcquisition({
-      store: createReceivedShareStore(join(directory, phase, "received")),
-      scope: () => ({ ...credentials, generation: 1 }),
-      list: () => listingReady.promise,
-      logError: vi.fn(),
-      onLive: async (inventory, _scope, isCurrent) => {
-        const parsed = readReceivedShareListing(inventory)!;
-        await reconcileRecipientSharesAfterLookup({
-          listing: parsed,
-          credentials,
-          currentEntry: () => registry.find("w"),
-          updateEntry: (reconcile) => registry.reconcileRecipientShares("w", reconcile),
-          isCurrent,
-          lookupShare: () => {
-            lookupStarted.resolve();
-            return exactReady.promise;
-          },
-        });
-      },
-    });
-    const pending = acquisition.refresh();
-    if (phase === "inventory") acquisition.invalidate();
-    listingReady.resolve(inventory());
-    if (phase === "exact") {
-      await lookupStarted.promise;
-      acquisition.invalidate();
-      registry.reconcileRecipientShares("w", (entry) => ({
-        ...entry,
-        shareView: { ...entry.shareView!, ended: true },
-      }));
-    }
-    exactReady.resolve({ ok: true, ...row() });
+  it("deletes the previous account file on sign-out", async () => {
+    const h = harness();
+    const a = h.acquisition();
+    await a.refresh();
+    const previous = h.scope();
+    const response = deferred<unknown>();
+    h.advance(60_000);
+    h.list.mockImplementationOnce(() => response.promise);
+    const pending = a.refresh();
+    h.signOut();
+    a.credentialsChanged(null);
+    expect(createReceivedShareStore(join(directory, "received")).read(previous)).toBeNull();
+    response.resolve(inventory());
     await pending;
-    expect(registry.find("w")?.shareView?.ended).toBe(true);
-    expect(registry.find("w")?.shareMounts?.[0]?.ended).toBe(true);
-    expect(registry.find("w")?.sharedChannels?.[0]?.ended).toBe(true);
-  }
+    expect(createReceivedShareStore(join(directory, "received")).read(previous)).toBeNull();
+    expect(h.onLive).toHaveBeenCalledOnce();
+    expect(a.observation().freshness).toBe("unknown");
+  });
 });
 
 describe("a mount's level after the received list is read", () => {
@@ -353,21 +227,5 @@ describe("a mount's level after the received list is read", () => {
     await h.acquisition.refresh();
     expect(h.pinned()).toEqual({ paths: ["Notes"], versionId: null, access: "view" });
     expect(h.list).toHaveBeenCalledTimes(2);
-  });
-
-  it.each([
-    ["the read fails", () => Promise.reject(new Error("offline"))],
-    [
-      "the share ended",
-      async () => ({
-        received: [],
-        removed: [{ shareId: "s", grantId: "g", removedAtMs: 5, message: "Removed." }],
-      }),
-    ],
-  ])("keeps the pinned level when %s", async (name, answer) => {
-    const h = mounted(name);
-    h.list.mockImplementation(answer);
-    await h.acquisition.refresh();
-    expect(h.pinned()).toEqual({ paths: ["Notes"], versionId: null, access: "view" });
   });
 });

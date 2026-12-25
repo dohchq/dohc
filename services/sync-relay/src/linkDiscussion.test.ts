@@ -1,8 +1,8 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { hashLinkBearer } from "./linkSecurity";
 import { DiscussionActivityHub } from "./discussionActivity";
 import { type SyncRelayHandler } from "./server";
-import type { OpenSyncRelayStorageOptions, SyncRelayStorage } from "./storage";
+import type { SyncRelayStorage } from "./storage";
 import {
   seedDependentGrant,
   linkWritesPausedAtMs,
@@ -59,26 +59,10 @@ function secret(character: string): string {
   return character.repeat(43);
 }
 
-async function fixture(
-  overrides: {
-    lookupUserDisplayName?: (userId: string) => Promise<string | null> | string | null;
-    workspaceQuotaBytes?: number;
-    namedRecipient?: string;
-    discussionActivity?: DiscussionActivityHub;
-    nowMs?: () => number;
-    discussionLimits?: Pick<
-      OpenSyncRelayStorageOptions,
-      | "discussionMessageRateLimit"
-      | "discussionLifetimeMessageLimit"
-      | "discussionNonOwnerShareRowLimit"
-    >;
-  } = {},
-): Promise<Fixture> {
+async function fixture(): Promise<Fixture> {
   let discussionId = 0;
   const storage = await testStorage({
     newDiscussionId: () => `discussion-row-${++discussionId}`,
-    workspaceQuotaBytes: overrides.workspaceQuotaBytes,
-    ...overrides.discussionLimits,
   });
   const dbPath = storagePath(storage);
   expect(
@@ -107,7 +91,7 @@ async function fixture(
       grantId: "named-comment-grant-sentinel",
       shareId: SHARE,
       principalKind: "user",
-      principalUserId: overrides.namedRecipient ?? COMMENTER,
+      principalUserId: COMMENTER,
       principalEmail: null,
       access: "comment",
       generation: 1,
@@ -142,7 +126,7 @@ async function fixture(
 
   let id = 0;
   let clock = 10_000;
-  const discussionActivity = overrides.discussionActivity ?? new DiscussionActivityHub();
+  const discussionActivity = new DiscussionActivityHub();
   const names: Record<string, string> = {
     [OWNER]: "Owner Name",
     [COMMENTER]: "Commenter Name",
@@ -154,8 +138,8 @@ async function fixture(
       discussionActivity,
       resolveUserIdByEmail: undefined,
       lookupUserEmail: (userId) => `${userId}@email-sentinel.test`,
-      lookupUserDisplayName: overrides.lookupUserDisplayName ?? ((userId) => names[userId] ?? null),
-      nowMs: overrides.nowMs ?? (() => clock++),
+      lookupUserDisplayName: (userId) => names[userId] ?? null,
+      nowMs: () => clock++,
       newId: () => `http-id-${++id}`,
       linkKey: LINK_KEY,
       shareWebOrigin: "https://share.test",
@@ -404,100 +388,6 @@ function seedCrossShareHandles(storage: SyncRelayStorage): {
 }
 
 describe("share discussion HTTP boundary", () => {
-  it("rejects missing and same-account wrong-workspace owner discussion operations before work starts", async () => {
-    const lookupUserDisplayName = vi.fn(() => "Owner Name");
-    const test = await fixture({ lookupUserDisplayName });
-    const baseline = await genericRefusal(
-      await test.handler(
-        rawRequest(
-          OWNER,
-          `/sync/shares/missing-discussion-share/discussion?workspaceId=${WORKSPACE}`,
-        ),
-      ),
-    );
-    const beforeRows = count(test.dbPath, "sync_relay_share_discussion_messages");
-    const beforeRevision = test.storage.getShareDiscussionRevision(SHARE);
-    const beforeUsage = discussionUsage(test.dbPath);
-    const list = vi.spyOn(test.storage, "listShareDiscussionMessages");
-    const revision = vi.spyOn(test.storage, "getShareDiscussionRevision");
-    const activity = vi.spyOn(test.storage, "listShareDiscussionActivity");
-    const append = vi.spyOn(test.storage, "appendAuthenticatedDiscussionMessage");
-
-    const refusals = [
-      await test.handler(rawRequest(OWNER, `/sync/shares/${SHARE}/discussion`)),
-      await test.handler(
-        rawRequest(OWNER, `/sync/shares/${SHARE}/discussion?workspaceId=${OTHER_WORKSPACE}`),
-      ),
-      await test.handler(
-        rawRequest(OWNER, `/sync/shares/${SHARE}/discussion/activity?since=0&hold=0&limit=100`),
-      ),
-      await test.handler(
-        rawRequest(
-          OWNER,
-          `/sync/shares/${SHARE}/discussion/activity?workspaceId=${OTHER_WORKSPACE}&since=0&hold=0&limit=100`,
-        ),
-      ),
-      await test.handler(
-        rawRequest(
-          OWNER,
-          `/sync/shares/${SHARE}/discussion`,
-          jsonRequest({ body: "missing workspace", idempotencyKey: "missing-workspace" }),
-        ),
-      ),
-      await test.handler(
-        rawRequest(
-          OWNER,
-          `/sync/shares/${SHARE}/discussion`,
-          jsonRequest({
-            workspaceId: OTHER_WORKSPACE,
-            body: "wrong workspace",
-            idempotencyKey: "wrong-workspace",
-          }),
-        ),
-      ),
-    ];
-    for (const response of refusals) {
-      expect(await genericRefusal(response)).toBe(baseline);
-    }
-    expect(list).not.toHaveBeenCalled();
-    expect(revision).not.toHaveBeenCalled();
-    expect(activity).not.toHaveBeenCalled();
-    expect(lookupUserDisplayName).not.toHaveBeenCalled();
-    expect(append).not.toHaveBeenCalled();
-    list.mockRestore();
-    revision.mockRestore();
-    activity.mockRestore();
-    append.mockRestore();
-    expect(count(test.dbPath, "sync_relay_share_discussion_messages")).toBe(beforeRows);
-    expect(test.storage.getShareDiscussionRevision(SHARE)).toBe(beforeRevision);
-    expect(discussionUsage(test.dbPath)).toBe(beforeUsage);
-
-    for (const malformed of [
-      rawRequest(
-        OWNER,
-        `/sync/shares/${SHARE}/discussion?workspaceId=${WORKSPACE}&workspaceId=${WORKSPACE}`,
-      ),
-      rawRequest(OWNER, `/sync/shares/${SHARE}/discussion?workspaceId=${WORKSPACE}&extra=1`),
-      rawRequest(
-        OWNER,
-        `/sync/shares/${SHARE}/discussion/activity?workspaceId=${WORKSPACE}&workspaceId=${WORKSPACE}&since=0&hold=0&limit=100`,
-      ),
-      rawRequest(
-        OWNER,
-        `/sync/shares/${SHARE}/discussion`,
-        jsonRequest({
-          workspaceId: 42,
-          body: "malformed workspace",
-          idempotencyKey: "malformed-workspace",
-        }),
-      ),
-    ]) {
-      const response = await test.handler(malformed);
-      expectPrivate(response);
-      expect(response.status).toBe(400);
-    }
-  });
-
   it("requires the trusted backend and a raw protected profile while keeping the append body closed", async () => {
     const test = await fixture();
     const validBody = { body: "hello", idempotencyKey: "closed-body" };

@@ -93,6 +93,7 @@ const LISTING_VIEW_IDS: ReadonlySet<string> = new Set([
   "collections",
   "documentCollections",
   "widgetNames",
+  "widgetsSeen2",
 ]);
 
 /** One view's row as this run last committed it, for trimming its scope without reading the scope's rows. */

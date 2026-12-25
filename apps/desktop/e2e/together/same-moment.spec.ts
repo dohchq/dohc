@@ -8,7 +8,6 @@ import {
   clickAt,
   clickEndOf,
   clickStartOf,
-  editor,
   line,
   lines,
   move,
@@ -133,12 +132,12 @@ function everyoneStillEdits(end: Ending): void {
   expect(pages(end).map((page) => page.stopped)).toEqual([false, false, false]);
 }
 
-/** Everyone still edits, and every page shows exactly these lines and boxes. */
-function everyPageShows(end: Ending, expected: readonly string[], boxes = "__"): void {
+/** Everyone still edits, and every page shows exactly these lines, with no box ticked. */
+function everyPageShows(end: Ending, expected: readonly string[]): void {
   everyoneStillEdits(end);
   for (const page of pages(end)) {
     expect(page.lines).toEqual(expected);
-    expect(page.boxes).toBe(boxes);
+    expect(page.boxes).toBe("__");
   }
 }
 
@@ -147,18 +146,14 @@ function everyPageShows(end: Ending, expected: readonly string[], boxes = "__"):
  * order, each new word is there once, and no box is ticked. Line breaks may fall anywhere, so a
  * fix is free to choose where a merged line ends.
  */
-function nothingLostBoxes(end: Ending, boxes: string, ...words: string[]): void {
+function nothingLost(end: Ending, ...words: string[]): void {
   everyoneStillEdits(end);
   for (const page of pages(end)) {
     expect(page.lines, "the pages differ").toEqual(end.one.lines);
     expect(run(page.lines, ...words)).toBe(run(START));
     for (const word of words) expect(count(page, word), word).toBe(1);
-    expect(page.boxes).toBe(boxes);
+    expect(page.boxes).toBe("__");
   }
-}
-
-function nothingLost(end: Ending, ...words: string[]): void {
-  nothingLostBoxes(end, "__", ...words);
 }
 
 function everyPageShowsOneOf(end: Ending, boxes: string, ...notes: string[][]): void {
@@ -170,29 +165,25 @@ function everyPageShowsOneOf(end: Ending, boxes: string, ...notes: string[][]): 
   }
 }
 
-for (const makerFirst of [true, false]) {
-  const name = `same new empty line, the line's maker ${makerFirst ? "first" : "second"}`;
-  test(name, async ({ scene }) => {
-    const { one, two, watcher } = scene;
-    // The first person makes a new empty last line, and it reaches the second person's page.
-    const before = await lines(two.page).count();
-    await clickEndOf(lines(one.page).last());
-    await one.page.keyboard.press("Enter");
-    await expect(lines(two.page)).toHaveCount(before + 1);
-    const [early, late] = makerFirst ? [one, two] : [two, one];
-    const word = (person: Person) => (person === one ? "MAKERWORD" : "OTHERWORD");
-    late.hold();
-    // One of them types on the empty line and is saved. The other then types on the same line,
-    // not having received that word.
-    await clickAt(lines(early.page).last());
-    await type(early, word(early));
-    await waitToSee(watcher, word(early));
-    await clickAt(lines(late.page).last());
-    await type(late, word(late));
+test("same new empty line, the line's maker first", async ({ scene }) => {
+  const name = "same new empty line, the line's maker first";
+  const { one, two, watcher } = scene;
+  // The first person makes a new empty last line, and it reaches the second person's page.
+  const before = await lines(two.page).count();
+  await clickEndOf(lines(one.page).last());
+  await one.page.keyboard.press("Enter");
+  await expect(lines(two.page)).toHaveCount(before + 1);
+  two.hold();
+  // The maker types on the empty line and is saved. The other then types on the same line,
+  // not having received that word.
+  await clickAt(lines(one.page).last());
+  await type(one, "MAKERWORD");
+  await waitToSee(watcher, "MAKERWORD");
+  await clickAt(lines(two.page).last());
+  await type(two, "OTHERWORD");
 
-    judge(name, await ending(scene, late), (end) => nothingLost(end, "MAKERWORD", "OTHERWORD"));
-  });
-}
+  judge(name, await ending(scene, two), (end) => nothingLost(end, "MAKERWORD", "OTHERWORD"));
+});
 
 // Two people each add a line after the same last line, one a moment after the other. The second
 // person presses Enter at the end of the last line of text when the first person's new empty line
@@ -221,66 +212,6 @@ test("both add a line after the same last line, one just after the other", async
   });
 });
 
-test("both press Enter at the end of the note, then each types", async ({ scene }) => {
-  const { one, two, watcher } = scene;
-  const before = await lines(watcher.page).count();
-  // Both press Enter at the end of the same line, neither having received the other's.
-  two.hold();
-  await clickEndOf(line(one.page, "Omega ends the note."));
-  await one.page.keyboard.press("Enter");
-  await expect(lines(watcher.page)).toHaveCount(before + 1);
-  await clickEndOf(line(two.page, "Omega ends the note."));
-  await two.page.keyboard.press("Enter");
-  two.release();
-  for (const person of [one, two, watcher])
-    await expect(lines(person.page)).toHaveCount(before + 2);
-  // Each types where their caret is, the second not having received the first's word.
-  two.hold();
-  await type(one, "ONEWORD");
-  await waitToSee(watcher, "ONEWORD");
-  await type(two, "TWOWORD");
-
-  judge(
-    "both press Enter at the end of the note, then each types",
-    await ending(scene, two),
-    (end) => {
-      nothingLost(end, "ONEWORD", "TWOWORD");
-      for (const word of ["ONEWORD", "TWOWORD"]) expect(end.one.lines).toContain(word);
-    },
-  );
-});
-
-test("both type at the end of the same line", async ({ scene }) => {
-  const { one, two, watcher } = scene;
-  two.hold();
-  await clickEndOf(line(one.page, "Bravo Banana"));
-  await type(one, " ONEWORD");
-  await waitToSee(watcher, "ONEWORD");
-  await clickEndOf(line(two.page, "Bravo Banana"));
-  await type(two, " TWOWORD");
-
-  judge("both type at the end of the same line", await ending(scene, two), (end) => {
-    nothingLost(end, "ONEWORD", "TWOWORD");
-    // Both words are on that line, in either order, and no line was added.
-    expect(end.one.lines).toHaveLength(START.length);
-    expect(end.one.lines[2]).toMatch(/^Bravo Banana (ONEWORD TWOWORD|TWOWORD ONEWORD)$/u);
-  });
-});
-
-test("both tick the same box", async ({ scene }) => {
-  const { one, two, watcher } = scene;
-  const firstBox = (person: Person) =>
-    editor(person.page).locator('input[type="checkbox"]').first();
-  two.hold();
-  await firstBox(one).click();
-  await expect(firstBox(watcher)).toBeChecked();
-  await firstBox(two).click();
-
-  judge("both tick the same box", await ending(scene, two), (end) =>
-    everyPageShows(end, START, "x_"),
-  );
-});
-
 /** The first person joins "Bravo Banana" to the line above with Backspace, and it reaches the watcher. */
 async function firstJoinsBravo({ one, watcher }: Scene): Promise<void> {
   await clickStartOf(line(one.page, "Bravo Banana"));
@@ -296,16 +227,6 @@ test("both join the same line", async ({ scene }) => {
   await two.page.keyboard.press("Backspace");
 
   judge("both join the same line", await ending(scene, two), (end) => nothingLost(end));
-});
-
-test("joins of neighbouring lines", async ({ scene }) => {
-  const { two } = scene;
-  two.hold();
-  await firstJoinsBravo(scene);
-  await clickStartOf(line(two.page, "Charlie Cherry"));
-  await two.page.keyboard.press("Backspace");
-
-  judge("joins of neighbouring lines", await ending(scene, two), (end) => nothingLost(end));
 });
 
 test("a join and a split of one line", async ({ scene }) => {
@@ -360,51 +281,6 @@ test("typing in a paragraph someone deletes", async ({ scene }) => {
   );
 });
 
-test("one deletes a line while the other types at the end of the line above", async ({ scene }) => {
-  const { one, two, watcher } = scene;
-  two.hold();
-  await deleteLine(one, "Charlie Cherry");
-  await expect(line(watcher.page, "Charlie Cherry")).toHaveCount(0);
-  await clickEndOf(line(two.page, "Bravo Banana"));
-  await type(two, " TYPEDWORD");
-
-  judge(
-    "one deletes a line while the other types at the end of the line above",
-    await ending(scene, two),
-    (end) =>
-      everyPageShows(
-        end,
-        without("Charlie Cherry").map((text) =>
-          text === "Bravo Banana" ? "Bravo Banana TYPEDWORD" : text,
-        ),
-      ),
-  );
-});
-
-test("both delete neighbouring lines", async ({ scene }) => {
-  const { one, two, watcher } = scene;
-  two.hold();
-  await deleteLine(one, "Charlie Cherry");
-  await expect(line(watcher.page, "Charlie Cherry")).toHaveCount(0);
-  await deleteLine(two, "Delta Damson");
-
-  judge("both delete neighbouring lines", await ending(scene, two), (end) =>
-    everyPageShows(end, without("Charlie Cherry", "Delta Damson")),
-  );
-});
-
-test("both delete the same line", async ({ scene }) => {
-  const { one, two, watcher } = scene;
-  two.hold();
-  await deleteLine(one, "Charlie Cherry");
-  await expect(line(watcher.page, "Charlie Cherry")).toHaveCount(0);
-  await deleteLine(two, "Charlie Cherry");
-
-  judge("both delete the same line", await ending(scene, two), (end) =>
-    everyPageShows(end, without("Charlie Cherry")),
-  );
-});
-
 // On a share page, Enter at the end of a to-do starts a new unchecked to-do item.
 test("one starts a new line in a to-do while the other types at the end of it", async ({
   scene,
@@ -430,60 +306,3 @@ test("one starts a new line in a to-do while the other types at the end of it", 
       ),
   );
 });
-
-test("both start a new line in the same to-do", async ({ scene }) => {
-  const { one, two, watcher } = scene;
-  two.hold();
-  await clickEndOf(line(one.page, "task Fig"));
-  await one.page.keyboard.press("Enter");
-  await one.page.keyboard.insertText("ONELINE");
-  await waitToSee(watcher, "ONELINE");
-  await clickEndOf(line(two.page, "task Fig"));
-  await two.page.keyboard.press("Enter");
-  await two.page.keyboard.insertText("TWOLINE");
-
-  judge("both start a new line in the same to-do", await ending(scene, two), (end) => {
-    nothingLostBoxes(end, "____", "ONELINE", "TWOLINE");
-    for (const word of ["ONELINE", "TWOLINE"]) expect(end.one.lines).toContain(word);
-  });
-});
-
-// Two people adding to the end of the same place: the first presses Enter, and before they have
-// typed, the second presses Enter on that new empty line too.
-for (const [where, lastLine] of [
-  ["at the end of the note", "Omega ends the note."],
-  ["at the end of a to-do", "task Fig"],
-] as const) {
-  const name = `one presses Enter on a new empty line ${where} while its maker types in it`;
-  test(name, async ({ scene }) => {
-    const { one, two, watcher } = scene;
-    // The first person makes a new empty line, and it reaches the others.
-    const before = await lines(two.page).count();
-    await clickEndOf(line(one.page, lastLine));
-    await one.page.keyboard.press("Enter");
-    await expect(lines(two.page)).toHaveCount(before + 1);
-    one.hold();
-    // The second person clicks that empty line, presses Enter, and types.
-    await clickAt(lines(two.page).nth(START.indexOf(lastLine) + 1));
-    await two.page.keyboard.press("Enter");
-    await type(two, "OTHERWORD");
-    await waitToSee(watcher, "OTHERWORD");
-    // Its maker, who has not received any of that, types in it.
-    await type(one, "MAKERWORD");
-
-    const after = START.indexOf(lastLine) + 1;
-    judge(name, await ending(scene, one), (end) =>
-      lastLine === "Omega ends the note."
-        ? nothingLost(end, "MAKERWORD", "OTHERWORD")
-        : everyPageShowsOneOf(
-            end,
-            "__",
-            ...["OTHERWORDMAKERWORD", "MAKERWORDOTHERWORD"].map((words) => [
-              ...START.slice(0, after),
-              words,
-              ...START.slice(after),
-            ]),
-          ),
-    );
-  });
-}

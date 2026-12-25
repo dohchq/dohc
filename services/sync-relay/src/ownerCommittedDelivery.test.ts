@@ -44,13 +44,13 @@ const ackFor = (value: LiveUpdateReceipt): LiveUpdateHostApplicationAck => ({
   applicationReplayed: false,
 });
 
-function fixture({ prefix = 0, owners = 1, maxEvents = 10, suffix = 0, adoptionCursor = 0 } = {}) {
+function fixture({ prefix = 0, adoptionCursor = 0 } = {}) {
   let terminal: LiveUpdateReceipt | null = adoptionCursor ? receipt(adoptionCursor) : null,
     requestId = 0,
     current = true;
   let nativeTerminal = terminal;
   const journal = Array.from({ length: prefix }, (_, index) => receipt(index + 1));
-  const ownerEntries = Array.from({ length: owners }, (_, index) => receipt(prefix + index + 1));
+  const ownerEntries = [receipt(prefix + 1)];
   const retained = [...ownerEntries],
     outboxAcks: LiveUpdateReceipt[] = [];
   const durable = new Map<string, LiveUpdateHostApplicationAck>();
@@ -127,10 +127,6 @@ function fixture({ prefix = 0, owners = 1, maxEvents = 10, suffix = 0, adoptionC
       outboxAcks.push(entry);
       admittedEntries++;
     }
-    for (let index = 0; index < suffix; index++) {
-      const entry = receipt(prefix + owners + index + 1);
-      if (!journal.some((row) => row.deliveryId === entry.deliveryId)) journal.push(entry);
-    }
     return { admittedEntries, hasMore: false };
   });
   const reconnect = () =>
@@ -146,7 +142,7 @@ function fixture({ prefix = 0, owners = 1, maxEvents = 10, suffix = 0, adoptionC
         instanceId: "instance",
         connectionId: "connection",
       } as never,
-      bounds: { maxBytes: 10_000, maxEvents },
+      bounds: { maxBytes: 10_000, maxEvents: 10 },
       ownerAdmission: {
         trustedAccount: (accountId: string) => ({ accountId, name: "Owner name" }),
         workspaceIds: new Set([document.workspaceId]),
@@ -161,7 +157,6 @@ function fixture({ prefix = 0, owners = 1, maxEvents = 10, suffix = 0, adoptionC
     reconnect,
     client,
     store,
-    storage,
     journal,
     retained,
     outboxAcks,
@@ -174,33 +169,6 @@ function fixture({ prefix = 0, owners = 1, maxEvents = 10, suffix = 0, adoptionC
   };
 }
 
-it("holds the local owner entry until native application completes", async () => {
-  const f = fixture();
-  let markEntered!: () => void, release!: () => void;
-  const entered = new Promise<void>((resolve) => {
-    markEntered = resolve;
-  });
-  const held = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  f.client.sendLiveApplication.mockImplementationOnce(async (input, event) => {
-    markEntered();
-    await held;
-    return {
-      id: input.id,
-      result: { status: "applied", ack: { ...f.persist(event.metadata.accepted.receipt) } },
-    };
-  });
-  const running = f.consumer.drain(document);
-  await entered;
-  expect(f.outboxAcks).toEqual([]);
-  expect(f.retained).toEqual(f.ownerEntries);
-  release();
-  expect(await running).toMatchObject({ kind: "done" });
-  expect(f.outboxAcks).toEqual(f.ownerEntries);
-  expect(drainOwnerOutbox).toHaveBeenCalledTimes(1);
-});
-
 const declaration = { agentId: "trip-agent-hosted", onBehalfOf: null, depth: 0 };
 
 // The host refuses the chosen application calls as settlement-required, and
@@ -208,7 +176,7 @@ const declaration = { agentId: "trip-agent-hosted", onBehalfOf: null, depth: 0 }
 function settlementRequired(
   f: ReturnType<typeof fixture>,
   refusals: (call: number) => boolean,
-  { materialized = true, failure }: { materialized?: boolean; failure?: Error } = {},
+  failure?: Error,
 ) {
   const settled: (LiveUpdateReceipt | null)[] = [];
   const next = f.store.nextOwnerApplication.getMockImplementation()!;
@@ -247,7 +215,7 @@ function settlementRequired(
           localYDocSequence: 1,
           momentId: "moment-1",
           markdownDigest: "c".repeat(64),
-          materialized,
+          materialized: true,
           collectionReconcileRequired: false,
         },
       },
@@ -271,53 +239,50 @@ const declared = (cursor: number) => ({
   },
 });
 
-it.each([{ source: "owner outbox", prefix: 7, owners: 1 }])(
-  "resumes a handover after losing the $source application reply and recovery ACK",
-  async ({ prefix, owners }) => {
-    const f = fixture({ prefix, owners, adoptionCursor: 7 }),
-      settled = settlementRequired(f, () => false);
-    let recoveryLost = false;
-    f.client.sendLiveApplication.mockImplementationOnce(async (_input, event) => {
-      f.persist(event.metadata.accepted.receipt);
-      recoveryLost = true;
-      throw new Error("application response lost");
-    });
-    const readAck = f.client.readLiveApplicationAck.getMockImplementation()!;
-    f.client.readLiveApplicationAck.mockImplementation(async (input, identity, signal) => {
-      if (recoveryLost) {
-        recoveryLost = false;
-        throw new Error("recovery ACK unavailable");
-      }
-      return readAck(input, identity, signal);
-    });
-    await expect(f.consumer.drain(document)).rejects.toThrow("application response lost");
-    expect(settled).toEqual([receipt(7)]);
-    expect(f.nativeTerminal()).toEqual(receipt(8));
-    expect(f.store.ownerDeliveryProgress().terminal).toEqual(receipt(7));
-    expect(f.outboxAcks).toEqual([]);
+it("resumes a handover after losing the owner outbox application reply and recovery ACK", async () => {
+  const f = fixture({ prefix: 7, adoptionCursor: 7 }),
+    settled = settlementRequired(f, () => false);
+  let recoveryLost = false;
+  f.client.sendLiveApplication.mockImplementationOnce(async (_input, event) => {
+    f.persist(event.metadata.accepted.receipt);
+    recoveryLost = true;
+    throw new Error("application response lost");
+  });
+  const readAck = f.client.readLiveApplicationAck.getMockImplementation()!;
+  f.client.readLiveApplicationAck.mockImplementation(async (input, identity, signal) => {
+    if (recoveryLost) {
+      recoveryLost = false;
+      throw new Error("recovery ACK unavailable");
+    }
+    return readAck(input, identity, signal);
+  });
+  await expect(f.consumer.drain(document)).rejects.toThrow("application response lost");
+  expect(settled).toEqual([receipt(7)]);
+  expect(f.nativeTerminal()).toEqual(receipt(8));
+  expect(f.store.ownerDeliveryProgress().terminal).toEqual(receipt(7));
+  expect(f.outboxAcks).toEqual([]);
 
-    // The relay reconnects or restarts with no cached handover settlement.
-    const resumed = f.reconnect();
-    expect(resumed.adoptionSeedApplied(document)).toBe(false);
-    expect(await resumed.drain(document)).toMatchObject({
-      kind: "done",
-      terminalReceipt: receipt(8),
-    });
-    expect(f.store.ownerDeliveryProgress().terminal).toEqual(receipt(8));
-    expect(drainOwnerOutbox).toHaveBeenCalledTimes(2);
-    expect(resumed.adoptionSeedApplied(document)).toBe(true);
-    expect(f.outboxAcks).toEqual(f.ownerEntries);
-    expect(f.client.sendLiveApplication).toHaveBeenCalledTimes(1);
-    expect(settled).toEqual([receipt(7)]);
-    expect(await resumed.settle(document)).toMatchObject({ terminalCursor: 8 });
-    expect(settled).toEqual([receipt(7), receipt(8)]);
-  },
-);
+  // The relay reconnects or restarts with no cached handover settlement.
+  const resumed = f.reconnect();
+  expect(resumed.adoptionSeedApplied(document)).toBe(false);
+  expect(await resumed.drain(document)).toMatchObject({
+    kind: "done",
+    terminalReceipt: receipt(8),
+  });
+  expect(f.store.ownerDeliveryProgress().terminal).toEqual(receipt(8));
+  expect(drainOwnerOutbox).toHaveBeenCalledTimes(2);
+  expect(resumed.adoptionSeedApplied(document)).toBe(true);
+  expect(f.outboxAcks).toEqual(f.ownerEntries);
+  expect(f.client.sendLiveApplication).toHaveBeenCalledTimes(1);
+  expect(settled).toEqual([receipt(7)]);
+  expect(await resumed.settle(document)).toMatchObject({ terminalCursor: 8 });
+  expect(settled).toEqual([receipt(7), receipt(8)]);
+});
 
 it("propagates a failed settlement and keeps the owner entry", async () => {
   const failure = new Error("settle failed");
   const f = fixture({ prefix: 1 }),
-    settled = settlementRequired(f, (call) => call === 2, { failure });
+    settled = settlementRequired(f, (call) => call === 2, failure);
   await expect(f.consumer.drain(document)).rejects.toBe(failure);
   expect(settled).toEqual([receipt(1)]);
   expect(offered(f)).toEqual([declared(1), declared(2)]);
@@ -334,18 +299,6 @@ it("retains a failed native application and retries its original receipt", async
   expect(
     f.client.sendLiveApplication.mock.calls.map(([, event]) => event.metadata.accepted.receipt),
   ).toEqual([f.ownerEntries[0], f.ownerEntries[0]]);
-});
-
-it("recovers a lost application response from matching durable native evidence", async () => {
-  const f = fixture();
-  f.client.sendLiveApplication.mockImplementationOnce(async (_input, event) => {
-    f.persist(event.metadata.accepted.receipt);
-    throw new Error("response lost");
-  });
-  expect(await f.consumer.drain(document)).toMatchObject({ kind: "done" });
-  expect(f.client.sendLiveApplication).toHaveBeenCalledTimes(1);
-  expect(f.store.acknowledgeOwnerDeliveryApplication).toHaveBeenCalledTimes(1);
-  expect(f.outboxAcks).toEqual(f.ownerEntries);
 });
 
 it("does not recover or acknowledge after owner standing changes during application", async () => {

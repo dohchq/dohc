@@ -1099,7 +1099,7 @@ function allowedKeys(method: string): readonly string[] {
     case CHATS_METHOD.dispatchListFailedRunRecoveries:
       return ["threadId", "pageLimit", "cursor"];
     case CHATS_METHOD.agentReadMarkThreadRead:
-      return ["reader", "threadId", "upTo", "expectedRevision"];
+      return ["reader", "threadId", "upTo", "lastArrivedMessageId", "expectedRevision"];
     case CHATS_METHOD.followsSet:
       return ["ownerUserId", "replicationOwnerUserId", "targetKind", "targetId", "state", "nowMs"];
     case CHATS_METHOD.followsList:

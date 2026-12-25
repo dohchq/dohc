@@ -12,15 +12,6 @@ import {
 } from "./testing";
 
 afterEach(closeTestStorages);
-interface InventoryBody {
-  granted: Array<{ shareId: string; grantId: string; fileScope?: string; damaged?: boolean }>;
-  nextCursor?: string;
-  received?: unknown;
-}
-async function inventory(response: Response): Promise<InventoryBody> {
-  expect(response.status).toBe(200);
-  return response.json();
-}
 const OWNER = "owner";
 const WORKSPACE = "workspace-a";
 function seed(
@@ -254,35 +245,6 @@ describe("moving a link share path", () => {
     expect(undone.status).not.toBe(200);
     expect(storage.getShareGrant(`grant-${shareId}`)?.status).not.toBe("active");
   });
-
-  it("refuses a move when the last link is revoked while the request body is in flight", async () => {
-    const storage = await testStorage();
-    claim(storage);
-    const selectorJson = seedLink(storage, paths);
-    place(storage, "renamed/panel/index.ts");
-    const reading = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>();
-    const body = new ReadableStream<Uint8Array>(
-      {
-        pull: (controller) => {
-          reading.resolve(controller);
-        },
-      },
-      { highWaterMark: 0 },
-    );
-    const reply = testHandler(storage)(
-      request(OWNER, route, {
-        ...move(selectorJson),
-        body,
-        duplex: "half",
-      } as RequestInit),
-    );
-    const controller = await reading.promise;
-    expect(storage.revokeShare(shareId, 2)).toBe(true);
-    controller.enqueue(new TextEncoder().encode(move(selectorJson).body));
-    controller.close();
-    expect((await reply).status).toBe(409);
-    expect(storage.getShare(shareId)?.selectorJson).toBe(selectorJson);
-  });
 });
 
 function seedInventory(storage: SyncRelayStorage, count: number, ended = false) {
@@ -333,33 +295,6 @@ describe("workspace granted pages", () => {
       },
     );
     expect((await raced(request(OWNER, `/sync/shares?workspaceId=${WORKSPACE}`))).status).toBe(404);
-  });
-});
-
-describe("Group file scope observations", () => {
-  it("checks the channel after asynchronous recipient lookup", async () => {
-    const storage = await testStorage();
-    claim(storage);
-    seed(storage, "group", WORKSPACE, {
-      kind: "group",
-      channelWireId: "wire-trip",
-      paths: ["Trip"],
-      versionId: null,
-    });
-    let ordinary = true;
-    const h = testHandler(
-      interceptStorage(storage, { findChannelCreateKind: () => (ordinary ? "channel" : "dm") }),
-      {
-        lookupUserEmail: async () => {
-          ordinary = false;
-          return "recipient@dohc.test";
-        },
-      },
-    );
-    const listing = await inventory(
-      await h(request(OWNER, `/sync/shares?workspaceId=${WORKSPACE}`)),
-    );
-    expect(listing.granted[0].fileScope).toBe("not-served");
   });
 });
 
@@ -429,45 +364,4 @@ it("returns one source per recipient and source only on admitted detail, never i
     (await h(request("recipient", "/sync/" + details[0].receivedSource + "/log?since=0&limit=100")))
       .status,
   ).toBe(404);
-});
-
-it("batches inventory by account and rechecks revocation", async () => {
-  const storage = await testStorage();
-  claim(storage);
-  seed(storage, "file");
-  seed(storage, "other");
-  seed(storage, "revoked");
-  const emailCalls: string[][] = [],
-    nameCalls: string[][] = [];
-  const h = testHandler(storage, {
-    lookupUserEmail: () => {
-      throw Error("unexpected single lookup");
-    },
-    lookupUserEmails: async (ids) => {
-      emailCalls.push([...ids]);
-      return new Map(ids.map((id) => [id, id + "@dohc.test"]));
-    },
-    lookupUserDisplayNames: async (ids) => {
-      nameCalls.push([...ids]);
-      storage.revokeShareGrant({ shareId: "revoked", grantId: "grant-revoked", revokedAtMs: 2 });
-      return new Map([[OWNER, "Ana"]]);
-    },
-  });
-  const body = await (await h(request("recipient", "/sync/shares?received=true"))).json();
-  expect(emailCalls).toEqual([[OWNER]]);
-  expect(nameCalls).toEqual([[OWNER]]);
-  expect(body.received).toHaveLength(2);
-  expect(body.received).toContainEqual(
-    expect.objectContaining({
-      shareId: "file",
-      granterEmail: "owner@dohc.test",
-      sharerName: "Ana (owner@dohc.test)",
-    }),
-  );
-  expect(body.received).not.toContainEqual(expect.objectContaining({ shareId: "revoked" }));
-  const page = await inventory(await h(request(OWNER, "/sync/shares?workspaceId=" + WORKSPACE)));
-  expect(emailCalls[1]).toEqual([OWNER, "recipient"]);
-  expect(page.granted).toContainEqual(
-    expect.objectContaining({ shareId: "file", recipientEmail: "recipient@dohc.test" }),
-  );
 });

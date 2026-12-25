@@ -35,7 +35,7 @@ pub mod supervisor;
 
 pub use actor::{
     ActiveVersionSwitch, ActorHandle, AutomationClaimListener, BinaryWriteExecutionResult,
-    BlockedFile, CAPTURE_NEW_FILE_LIVE, CaptureBatchReads, CheckpointCycle,
+    BlockedFile, CAPTURE_NEW_FILE_LIVE, CaptureBatchReads, CaptureReader, CheckpointCycle,
     CollectionReconciliation, HistoryPageRead, LeftHolding, LifecycleState,
     MAX_CAPTURE_INGEST_BATCH_BYTES, MAX_CAPTURE_INGEST_BATCH_OPS, MergeExecutionResult,
     PathClearSince, PostCommitMaterializeOutcome, REBUILD_JOB_PREFIX, RebuildCarried, RebuildHead,
@@ -44,7 +44,7 @@ pub use actor::{
     ShareViewIdentityRecord, SharingDeclined, SwitchBlock, TextWriteExecutionResult, UnwrittenFile,
     VersionSwitch, WorkspaceActor, WorkspaceRootGuard, WriteConditions, YdocAppend,
     YdocCloseMaterialization, YdocCloseSessionOutcome, YdocOpenProbe, YdocOpenState,
-    YdocSettleOutcome, YdocSettlement, YdocWriteState,
+    YdocSettleOutcome, YdocSettlement, YdocWriteState, pending_reader_preparation,
 };
 #[cfg(unix)]
 pub use actor::{

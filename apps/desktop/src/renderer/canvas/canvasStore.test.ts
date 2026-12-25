@@ -6,6 +6,7 @@ import type { ChatChannelRecord } from "../../ipc/bridgeContract";
 import {
   createCanvas,
   mergeLayout,
+  LayoutVersionChanged,
   listHistoryCards,
   OccupiedFolder,
   loadHome,
@@ -82,6 +83,9 @@ const desk = vi.hoisted(() => {
     },
     async listChatChannels() {
       return { channels };
+    },
+    async listWorkspaceVersions() {
+      return { versions: [{ id: "main", name: "Main" }], activeVersionId: "main" };
     },
     async describeWorkReferences(_input: unknown) {
       return { links: [] };
@@ -329,6 +333,24 @@ it("keeps the cached source for a failed reference beside a missing and a valid 
   }
 });
 
+it("names the version an app comes from only when it is not Main", async () => {
+  const reference = "v".repeat(43);
+  const spy = vi.spyOn(desk, "describeWorkReferences");
+  const app = { kind: "app", path: "garden" };
+  try {
+    for (const [versionId, source] of [
+      ["main", app],
+      ["draft", { ...app, versionId: "draft" }],
+    ] as const) {
+      const link = { reference, kind: "app", label: "garden", versionId };
+      spy.mockResolvedValue({ links: [{ ...link, open: { to: "app", path: "garden" } }] } as never);
+      expect((await resolveCards(home, [reference])).get(reference)).toEqual(source);
+    }
+  } finally {
+    spy.mockRestore();
+  }
+});
+
 it("reads canvases while the file walk runs and reports a marker without a Room as unavailable", async () => {
   const roomed = await createCanvas(home, newCanvas("Shop"));
   const lone = newCanvas("No room");
@@ -456,4 +478,69 @@ it("offers each current table once and hides stale, protected, deleted, mounted 
   expect(
     listHistoryCards(current, lookup, { status: "degraded", rules: [] }, files, deleted, offers),
   ).toEqual([]);
+});
+
+// A new home opens while the engine still imports its files, and the engine refuses most reads until
+// that ends. Before adding a request here, check that the engine answers it then: see
+// `fresh_import_opens_early_fences_partial_reads_and_preserves_foreign_heads` in its capture tests.
+it("opens a home with only what the engine answers during its first import", async () => {
+  await createCanvas(home, newCanvas("Shop"));
+  const asked = new Set<string>();
+  const spies = Object.entries(desk).flatMap(([name, value]) =>
+    typeof value === "function"
+      ? [
+          vi.spyOn(desk, name as "openWorkspace").mockImplementation((...args) => {
+            asked.add(name);
+            return Reflect.apply(value, desk, args);
+          }),
+        ]
+      : [],
+  );
+  try {
+    await loadHome(home);
+  } finally {
+    for (const spy of spies) spy.mockRestore();
+  }
+  expect([...asked].sort()).toEqual([
+    "listChatChannels",
+    "listWorkspaceFiles",
+    "listWorkspaceVersions",
+    "openWorkspace",
+    "readWorkspaceText",
+  ]);
+});
+
+it("opens the home with the version it read, taken before the canvases, and saves only into that one", async () => {
+  const made = await createCanvas(home, newCanvas("Shop"));
+  let active = "draft";
+  const versions = vi.spyOn(desk, "listWorkspaceVersions").mockImplementation(async () => {
+    const now = active;
+    // The version changes while the rest of the home loads.
+    active = "main";
+    return { versions: [{ id: "draft", name: "Cheaper trip" }], activeVersionId: now };
+  });
+  const channels = vi.spyOn(desk, "listChatChannels").mockImplementation(async () => {
+    expect(active).toBe("main");
+    return { channels: desk.channels };
+  });
+  expect((await loadHome(home)).version).toEqual({ id: "draft", name: "Cheaper trip" });
+  versions.mockRestore();
+  channels.mockRestore();
+  const write = vi
+    .spyOn(desk, "writeWorkspaceText")
+    .mockResolvedValue({ status: "version-changed" } as never);
+  await expect(
+    saveChanges(home, made, { ...made.layout, title: "Late" }, "draft"),
+  ).rejects.toBeInstanceOf(LayoutVersionChanged);
+  expect(write).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ expectedVersionId: "draft" }),
+  );
+  write.mockClear();
+  await expect(createCanvas(home, newCanvas("Started late"), "draft")).rejects.toBeInstanceOf(
+    LayoutVersionChanged,
+  );
+  expect(write).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ expectedVersionId: "draft" }),
+  );
+  write.mockRestore();
 });

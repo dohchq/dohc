@@ -18,6 +18,7 @@ import {
 } from "@dohc/workspace-core";
 import {
   SharedFileReadOnlyError,
+  SharedFileArrivingError,
   ShareUnavailableError,
   type PullShareViewResult,
   type ShareViewRefusal,
@@ -29,7 +30,7 @@ import {
   sharedCollectionOf,
   visibleSharePath,
 } from "@dohc/security-contract/share-selector";
-import type { WorkspacePathListing } from "../ipc/bridgeContract";
+import type { WorkspaceFileEntry, WorkspacePathListing } from "../ipc/bridgeContract";
 import {
   assertActiveWorkspaceOperationLease,
   mediaTypeForExtension,
@@ -39,12 +40,7 @@ import {
   WORKSPACE_ASSET_MAX_BYTES,
   workspaceTextReadResultFromBytes,
 } from "./workspaceAssets";
-import {
-  extractListedFileIcon,
-  listedIconMaxBytes,
-  type ImportCopyOutcome,
-  type WorkspaceFileListingEntry,
-} from "./workspaceFiles";
+import type { ImportCopyOutcome } from "./workspaceFiles";
 import {
   createShareViewLifecycle,
   readSharedViewProjectionDebt,
@@ -216,6 +212,8 @@ export type ShareViewReconcileOutcome =
   | {
       kind: "refresh";
       outcome: StandaloneShareViewRefreshOutcome | RefreshSharedViewOutcome;
+      // Nobody who may read the share is signed in, so its server was not asked.
+      notAsked?: true;
     };
 
 export interface ShareViewFiles {
@@ -254,12 +252,8 @@ export interface ShareViewFiles {
   list(
     target: ShareViewFilesTarget,
     options?: {
-      includeContentIdentity?: boolean;
       under?: string;
       projectedOnly?: boolean;
-      // False for a caller that wants paths alone: no file is read for its
-      // icon, and no entry carries one. The same files are listed either way.
-      includeIcons?: boolean;
     },
   ): Promise<WorkspacePathListing>;
   projectionStatus(target: ShareViewFilesTarget): Promise<ShareViewProjectionStatus>;
@@ -350,7 +344,6 @@ export interface ShareViewFilesDependencies {
 }
 
 export class ShareViewFilesState {
-  readonly iconCache = new Map<string, { stamp: string; icon: string | undefined }>();
   // Each share's holds from its last refresh, repair or settle, so its status
   // can say why a recorded collision waits.
   readonly heldPaths = new Map<string, HeldSharePath[]>();
@@ -396,9 +389,6 @@ export class SetAsideRefreshError extends Error {
 }
 
 const STATUS_PATH_LIMIT = 20;
-const ICON_SOURCE_MAX_BYTES = 64 * 1024;
-const ICON_READ_CONCURRENCY = 8;
-const ICON_CACHE_LIMIT = 4_000;
 
 function samePath(left: string, right: string): boolean {
   return resolve(left) === resolve(right);
@@ -738,19 +728,6 @@ export function createShareViewFiles(dependencies: ShareViewFilesDependencies): 
   const heldPathsFor = (target: ResolvedShareViewFilesTarget) =>
     (dependencies.stateFor?.(target) ?? fallbackState).heldPaths;
 
-  function rememberIcon(
-    iconCache: ShareViewFilesState["iconCache"],
-    key: string,
-    value: { stamp: string; icon: string | undefined },
-  ): void {
-    iconCache.delete(key);
-    iconCache.set(key, value);
-    if (iconCache.size > ICON_CACHE_LIMIT) {
-      const oldest = iconCache.keys().next().value;
-      if (oldest !== undefined) iconCache.delete(oldest);
-    }
-  }
-
   async function withCurrentTarget<T>(
     requested: ShareViewFilesTarget,
     run: (target: ResolvedShareViewFilesTarget) => Promise<T>,
@@ -1055,11 +1032,13 @@ export function createShareViewFiles(dependencies: ShareViewFilesDependencies): 
 
     try {
       let outcome: StandaloneShareViewRefreshOutcome | RefreshSharedViewOutcome;
+      let notAsked = false;
       if (target.ended) {
         outcome = localOutcome("ended");
       } else {
         const relay = await dependencies.resolveRelay(target);
         if (relay === null) {
+          notAsked = true;
           outcome = localOutcome(localChanges > 0 ? "updated" : "unchanged");
         } else {
           const pull: Parameters<
@@ -1110,7 +1089,7 @@ export function createShareViewFiles(dependencies: ShareViewFilesDependencies): 
         await dependencies.markEnded(target);
         await dependencies.retireTarget(target);
       }
-      return { kind: "refresh", outcome };
+      return { kind: "refresh", outcome, ...(notAsked ? { notAsked } : {}) };
     } catch (error) {
       // The capture set the record aside, so a refresh that then fails
       // says so too.
@@ -1285,10 +1264,25 @@ export function createShareViewFiles(dependencies: ShareViewFilesDependencies): 
             }
             assertSameTarget(prepared, registered);
             assertActiveTarget(registered);
-            const reconciled = await reconcileWithOwner(lease, registered, "refresh", owner);
+            let waited: SharedFileArrivingError | undefined;
+            const refresh = async (): Promise<ShareViewReconcileOutcome> => {
+              for (;;) {
+                try {
+                  return await reconcileWithOwner(lease, registered, "refresh", owner);
+                } catch (error) {
+                  const failure = error instanceof SetAsideRefreshError ? error.failure : error;
+                  // A share is added with every file it has.
+                  if (!(failure instanceof SharedFileArrivingError)) throw error;
+                  waited = failure;
+                }
+              }
+            };
+            const reconciled = await refresh();
             if (reconciled.kind !== "refresh" || "ok" in reconciled.outcome) {
               throw new Error("Share mount refresh returned an invalid result.");
             }
+            // The person signed out, and the file never came.
+            if (waited && reconciled.notAsked) throw waited;
             if (reconciled.outcome.status === "ended") {
               throw new ShareUnavailableError();
             }
@@ -1417,7 +1411,7 @@ export function createShareViewFiles(dependencies: ShareViewFilesDependencies): 
       return withCurrentTarget(requested, (target) =>
         withStore(target, async (store) => {
           const main = await store.ensureMainVersion({ workspaceId: target.storeWorkspaceId });
-          const files: WorkspaceFileListingEntry[] = [];
+          const files: WorkspaceFileEntry[] = [];
           const resolved = await resolveEngineFileTargets(
             store,
             target.storeWorkspaceId,
@@ -1441,7 +1435,6 @@ export function createShareViewFiles(dependencies: ShareViewFilesDependencies): 
 
     async list(requested, options) {
       return withCurrentTarget(requested, async (target) => {
-        const iconCache = dependencies.stateFor?.(target).iconCache ?? fallbackState.iconCache;
         return withStore(target, async (store) => {
           const main = await store.ensureMainVersion({
             workspaceId: target.storeWorkspaceId,
@@ -1463,65 +1456,10 @@ export function createShareViewFiles(dependencies: ShareViewFilesDependencies): 
               !debt?.collisionPaths.has(path) &&
               !debt?.pendingPaths.has(path),
           );
-          const includeIcons = options?.includeIcons !== false;
-          const iconSources = visible.filter((entry) => {
-            if (!includeIcons || entry.contentKind !== "text") return false;
-            const maxBytes = listedIconMaxBytes(entry.path, ICON_SOURCE_MAX_BYTES);
-            return maxBytes !== null && (entry.byteLength ?? Number.POSITIVE_INFINITY) <= maxBytes;
-          });
-          const uncached = iconSources.filter((entry) => {
-            const key = `${target.storeWorkspaceId}\0${entry.path}`;
-            const stamp = entry.sha256 ?? entry.latestMomentId;
-            return iconCache.get(key)?.stamp !== stamp;
-          });
-          let nextIcon = 0;
-          await Promise.all(
-            Array.from(
-              {
-                length: Math.min(ICON_READ_CONCURRENCY, uncached.length),
-              },
-              async () => {
-                for (;;) {
-                  const entry = uncached[nextIcon++];
-                  if (!entry) return;
-                  const key = `${target.storeWorkspaceId}\0${entry.path}`;
-                  const stamp = entry.sha256 ?? entry.latestMomentId;
-                  let icon: string | undefined;
-                  try {
-                    const snapshot = await store.readTextFile({
-                      workspaceId: target.storeWorkspaceId,
-                      versionId: main.id,
-                      path: entry.path,
-                    });
-                    if (snapshot && snapshot.contentKind !== "binary") {
-                      icon = extractListedFileIcon(entry.path, snapshot.text);
-                    }
-                  } catch {
-                    // Listing stays available if one optional icon cannot be read.
-                  }
-                  rememberIcon(iconCache, key, { stamp, icon });
-                }
-              },
-            ),
-          );
-          const files: WorkspaceFileListingEntry[] = [];
-          for (const entry of visible) {
-            const file: WorkspaceFileListingEntry = {
-              path: entry.path,
-              kind: classifyPath(entry.path).kind,
-            };
-            if (options?.includeContentIdentity === true) {
-              file.contentIdentity = [entry.objectId, entry.sha256, entry.latestMomentId].join(":");
-            }
-            if (includeIcons && listedIconMaxBytes(entry.path, ICON_SOURCE_MAX_BYTES) !== null) {
-              const cached = iconCache.get(`${target.storeWorkspaceId}\0${entry.path}`);
-              const stamp = entry.sha256 ?? entry.latestMomentId;
-              if (cached?.stamp === stamp && cached.icon) {
-                file.icon = cached.icon;
-              }
-            }
-            files.push(file);
-          }
+          const files: WorkspaceFileEntry[] = visible.map(({ path }) => ({
+            path,
+            kind: classifyPath(path).kind,
+          }));
           files.sort((left, right) => left.path.localeCompare(right.path));
           return { files, folders: foldersFor(files.map((file) => file.path)) };
         });

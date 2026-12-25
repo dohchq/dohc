@@ -15,6 +15,7 @@ import {
 } from "@dohc/workspace-contracts/typed-number";
 import type { CollectionQueryExecutor } from "../store";
 import type { CarriedSelection } from "../useAcknowledgedSelection";
+import { refuse } from "../motion";
 import { noteTick, useTickLanding } from "../useTickLanding";
 import { RelationPicker } from "../relation/RelationPicker";
 import { groupedNumber, OptionPill, optionColor, PersonChip, shortDate } from "../values";
@@ -244,8 +245,10 @@ function CellInput({
       return close(move);
     }
     const value = parse(raw);
-    if (value === undefined)
+    if (value === undefined) {
+      refuse(input.current);
       return setRefused((typeof invalid === "function" ? invalid(raw) : invalid) ?? "");
+    }
     done.current = true;
     emit(value);
     close(move);
@@ -530,6 +533,12 @@ function Checkbox({
       ref={box}
       type="checkbox"
       disabled={onToggle === undefined}
+      onPointerDown={(event) => {
+        // The copy of a value that was not saved is not the value itself.
+        if (onToggle || event.button !== 0 || event.currentTarget.closest("[data-cell-unsaved]"))
+          return;
+        refuse(event.currentTarget);
+      }}
       onChange={() => {
         noteTick(box.current, !input.checked);
         onToggle?.(!input.checked);

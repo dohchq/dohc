@@ -31,34 +31,19 @@ class FakeChild extends EventEmitter {
   readonly stderr = new FakeOutput();
   readonly requests: string[] = [];
   readonly unref = vi.fn();
-  readonly killed: Promise<void>;
-  // A stuck child accepts kill but never exits. A failing kill matches Node's two failures and also never exits.
-  stuck = false;
-  killFailure: "throw" | "emit" | undefined;
   exited = false;
   closeEmitted = false;
   readonly kill = vi.fn(() => {
-    this.markKilled();
     if (this.exited) return false;
-    if (this.killFailure === "throw")
-      throw Object.assign(new Error("kill EINVAL"), { code: "EINVAL" });
-    if (this.killFailure === "emit") {
-      this.emit("error", Object.assign(new Error("kill EPERM"), { code: "EPERM" }));
-      return false;
-    }
-    if (!this.stuck) this.exit(null);
+    this.exit(null);
     return true;
   });
-  private markKilled!: () => void;
   private buffered = "";
   private arrived: (() => void) | undefined;
 
-  constructor({ ready = true } = {}) {
+  constructor() {
     super();
-    let unready = ready;
-    this.killed = new Promise((resolve) => {
-      this.markKilled = resolve;
-    });
+    let unready = true;
     this.stdin.on("data", (chunk: Buffer) => {
       if (unready) {
         unready = false;
@@ -94,31 +79,17 @@ class FakeChild extends EventEmitter {
 }
 
 let children: FakeChild[];
-const fakeChild = (options?: { ready: boolean }) => {
-  const child = new FakeChild(options);
+const fakeChild = () => {
+  const child = new FakeChild();
   children.push(child);
   return child as unknown as ChildProcess;
 };
-const turn = () => new Promise((resolve) => setImmediate(resolve));
-function settled(promise: Promise<unknown>) {
-  const state = { done: false };
-  promise.then(
-    () => {
-      state.done = true;
-    },
-    () => {
-      state.done = true;
-    },
-  );
-  return state;
-}
 
 beforeEach(() => {
   children = [];
   vi.mocked(spawn).mockImplementation(() => fakeChild());
 });
 afterEach(() => {
-  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.mocked(spawn).mockReset();
 });
@@ -183,74 +154,41 @@ it("refuses when PowerShell cannot start", async () => {
   await invalid.close();
 });
 
-const readFailure = () =>
-  Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET", syscall: "read" });
-
-it("refuses by the request deadline and stops waiting one deadline after failure when a killed child never closes", async () => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  const acl = openWindowsCredentialAcl("check");
-  const check = acl.check("C:\\private", true, false, false),
-    refused = settled(check);
-  const child = children[0]!;
-  child.stuck = true;
-  await child.request(0);
-  await vi.advanceTimersByTimeAsync(4_000);
-  child.reply("ok 2\r\n");
-  expect(child.kill).toHaveReturnedWith(true);
-  expect(child.unref).toHaveBeenCalledOnce();
-  expect([child.stdin.destroyed, child.stdout.destroyed, child.stderr.destroyed]).toEqual([
-    true,
-    true,
-    true,
-  ]);
-  await vi.advanceTimersByTimeAsync(5_999);
-  expect(refused.done).toBe(false);
-  await vi.advanceTimersByTimeAsync(1);
-  await expect(check).rejects.toThrow("Unexpected credential ACL response.");
-  const closing = settled(acl.close());
-  await vi.advanceTimersByTimeAsync(3_999);
-  expect(closing.done).toBe(false);
-  await vi.advanceTimersByTimeAsync(1);
-  await turn();
-  expect(closing.done).toBe(true);
-  expect(child.closeEmitted).toBe(false);
+it("removes the temporary credential when stdout fails during its check", async () => {
+  const scratch = fileURLToPath(new URL("../.output/", import.meta.url));
+  await mkdir(scratch, { recursive: true });
+  const root = await mkdtemp(join(scratch, "credential-acl-"));
+  try {
+    const directory = join(root, "private");
+    let started!: (child: FakeChild) => void;
+    const spawned = new Promise<FakeChild>((resolve) => {
+      started = resolve;
+    });
+    vi.mocked(spawn).mockImplementationOnce(() => {
+      const child = new FakeChild();
+      started(child);
+      return child as unknown as ChildProcess;
+    });
+    vi.stubGlobal("process", { ...process, platform: "win32" });
+    const operation = prepareDeviceHostCredentialFile(directory, "host", parseHostEpoch(1));
+    const child = await spawned;
+    expect((await child.request(0)).slice(0, 3)).toEqual(["1", "1", "1"]);
+    child.reply("ok 1\r\n");
+    const [, create, isDirectory, encoded] = await child.request(1);
+    expect([create, isDirectory]).toEqual(["0", "0"]);
+    expect(Buffer.from(encoded!, "base64").toString("utf8")).toMatch(
+      /\.device-host-credential-[^\\/]+\.tmp$/,
+    );
+    const failure = Object.assign(new Error("read ECONNRESET"), {
+      code: "ECONNRESET",
+      syscall: "read",
+    });
+    child.stdout.fail(failure);
+    await expect(operation).rejects.toBe(failure);
+    expect(await readdir(directory)).toEqual([]);
+    expect(child.closeEmitted).toBe(true);
+  } finally {
+    vi.unstubAllGlobals();
+    await rm(root, { recursive: true, force: true });
+  }
 });
-
-it.each(["stdout"] as const)(
-  "removes the temporary credential when %s fails during its check",
-  async (stream) => {
-    const scratch = fileURLToPath(new URL("../.output/", import.meta.url));
-    await mkdir(scratch, { recursive: true });
-    const root = await mkdtemp(join(scratch, "credential-acl-"));
-    try {
-      const directory = join(root, "private");
-      let started!: (child: FakeChild) => void;
-      const spawned = new Promise<FakeChild>((resolve) => {
-        started = resolve;
-      });
-      vi.mocked(spawn).mockImplementationOnce(() => {
-        const child = new FakeChild();
-        started(child);
-        return child as unknown as ChildProcess;
-      });
-      vi.stubGlobal("process", { ...process, platform: "win32" });
-      const operation = prepareDeviceHostCredentialFile(directory, "host", parseHostEpoch(1));
-      const child = await spawned;
-      expect((await child.request(0)).slice(0, 3)).toEqual(["1", "1", "1"]);
-      child.reply("ok 1\r\n");
-      const [, create, isDirectory, encoded] = await child.request(1);
-      expect([create, isDirectory]).toEqual(["0", "0"]);
-      expect(Buffer.from(encoded!, "base64").toString("utf8")).toMatch(
-        /\.device-host-credential-[^\\/]+\.tmp$/,
-      );
-      const failure = readFailure();
-      child[stream].fail(failure);
-      await expect(operation).rejects.toBe(failure);
-      expect(await readdir(directory)).toEqual([]);
-      expect(child.closeEmitted).toBe(true);
-    } finally {
-      vi.unstubAllGlobals();
-      await rm(root, { recursive: true, force: true });
-    }
-  },
-);

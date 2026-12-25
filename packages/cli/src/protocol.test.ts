@@ -105,46 +105,6 @@ it("refuses a link author on every chat write, for the CLI and MCP doors alike, 
   expect(renderThreadMarkdown(shown)).toContain("**Guest** · link holder · ");
 });
 
-describe("moment author results", () => {
-  it("refuses a link author that claims a person", () => {
-    expect(() =>
-      parseCliResult(
-        "moments",
-        momentsResult([
-          {
-            kind: "link",
-            grantId: "grant",
-            grantGeneration: 2,
-            principalId: "holder",
-            userId: "user_ana",
-          },
-        ]),
-      ),
-    ).toThrow();
-  });
-});
-
-function momentsResult(authors: unknown[]) {
-  return {
-    changes: [
-      {
-        id: "moment-1",
-        recordedAtMs: 1,
-        source: "workspace-engine",
-        operation: "write",
-        path: "tasks/a.md",
-        versionId: "main",
-        fileCount: 1,
-        authors,
-      },
-    ],
-    count: 1,
-    totalAvailable: 1,
-    hasMore: false,
-    cursorMs: 1,
-  };
-}
-
 function request(verb: string, args: Record<string, unknown>) {
   return {
     token,

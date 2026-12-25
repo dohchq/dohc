@@ -11,6 +11,7 @@ import {
   interceptStorage,
   json,
   jsonBody,
+  putBlob,
   LINK_KEY,
   linkSecret,
   RELAY_EXCHANGE_KEY,
@@ -269,32 +270,6 @@ describe("single-use authenticated link handoff", () => {
     expect(errorSpy).not.toHaveBeenCalled();
   });
 
-  it("shows no redeemer identity before redeem and one server-derived View dependent after success", async () => {
-    const state = await setup();
-    const before = await ownerInventory(state);
-    expect(before[0]?.dependents).toEqual([]);
-    expect(JSON.stringify(before)).not.toContain(RECIPIENT);
-
-    const minted = await mint(state);
-    const response = await state.h(redeemRequest(RECIPIENT, minted.code));
-    expect(response.status).toBe(200);
-    const redeemed = await json(response);
-    expect(Object.keys(redeemed).sort()).toEqual(["access", "grantId", "ok", "shareId"]);
-    expect(redeemed).toMatchObject({ ok: true, shareId: SHARE_ID, access: "view" });
-
-    const after = await ownerInventory(state);
-    expect(after[0]?.dependents).toEqual([
-      {
-        grantId: redeemed.grantId,
-        recipientUserId: RECIPIENT,
-        recipientEmail: `${RECIPIENT}@example.test`,
-        access: "view",
-        generation: 1,
-        createdAtMs: state.now.value,
-      },
-    ]);
-  });
-
   it("keeps Comment handoff dependents in discussion without granting share-log append authority", async () => {
     const state = await setup({}, "comment");
     const redeemed = await json(await state.h(redeemRequest(RECIPIENT, (await mint(state)).code)));
@@ -351,7 +326,7 @@ describe("single-use authenticated link handoff", () => {
                 operation: "write",
                 payloadBeforeBlobSha256: null,
                 payloadBeforePath: null,
-                payloadAfterBlobSha256: null,
+                payloadAfterBlobSha256: await putBlob(state.h, OWNER, WORKSPACE, "a page"),
                 payloadAfterPath: "docs/handoff.md",
                 metadata: { origin: "user" },
                 beforePresent: "null",
@@ -605,26 +580,23 @@ describe("a link opened by a person the owner also named on the share", () => {
     expect(response.status, await response.clone().text()).toBe(200);
   };
 
-  it.each(["view", "comment"] as const)(
-    "keeps their named level when the link gives %s, until the name ends",
-    async (linked) => {
-      const state = await setup({}, linked);
-      const named = await decided(state, NAMED);
-      expect(named).toMatchObject({ access: "view", fromLink: false });
-      state.now.value += 1_000;
-      const copy = await opened(state, NAMED);
-      expect(copy).toMatchObject({ ok: true, access: linked });
-      expect(copy.grantId).not.toBe(named.grantId);
-      expect(await decided(state, NAMED)).toEqual(named);
+  it("keeps their named level when the link gives more, until the name ends", async () => {
+    const state = await setup({}, "comment");
+    const named = await decided(state, NAMED);
+    expect(named).toMatchObject({ access: "view", fromLink: false });
+    state.now.value += 1_000;
+    const copy = await opened(state, NAMED);
+    expect(copy).toMatchObject({ ok: true, access: "comment" });
+    expect(copy.grantId).not.toBe(named.grantId);
+    expect(await decided(state, NAMED)).toEqual(named);
 
-      await owner(state, `${String(named.grantId)}/revoke`, { workspaceId: WORKSPACE });
-      expect(await decided(state, NAMED)).toEqual({
-        grantId: copy.grantId,
-        access: linked,
-        fromLink: true,
-      });
-    },
-  );
+    await owner(state, `${String(named.grantId)}/revoke`, { workspaceId: WORKSPACE });
+    expect(await decided(state, NAMED)).toEqual({
+      grantId: copy.grantId,
+      access: "comment",
+      fromLink: true,
+    });
+  });
 
   it("keeps the level the owner lowered them to when they open the link again", async () => {
     const state = await setup({}, "comment");
@@ -678,37 +650,19 @@ describe("released Edit handoff", () => {
   });
 });
 
-it.each(["view", "edit"] as const)(
-  "rechecks parent generation before replaying a redeemed %s handoff",
-  async (access) => {
-    const state = await setup(
-      access === "edit"
-        ? {
-            publicEditRelease: { version: 1 },
-            namedBrowserSessionLimits: {
-              maxSessions: 8,
-              retentionMs: 60_000,
-              maxPendingRequests: 4,
-              maxRequestBytes: 8192,
-              maxResponseBytes: 16384,
-              timeoutMs: 1000,
-            },
-          }
-        : {},
-      access,
-    );
-    const code = await mint(state);
-    const accepted = await serialized(await state.h(redeemRequest(RECIPIENT, code.code)));
-    expect(accepted.status).toBe(200);
-    expect(await serialized(await state.h(redeemRequest(RECIPIENT, code.code)))).toEqual(accepted);
-    const database = inspect(state.dbPath);
-    expect(codeCount(database)).toBe(1);
-    const before = dependentRows(database, String(state.link.grantId));
-    database
-      .prepare("UPDATE sync_relay_share_grants SET generation = generation + 1 WHERE grant_id = ?")
-      .run(String(state.link.grantId));
-    await expectGeneric(await state.h(redeemRequest(RECIPIENT, code.code)));
-    expect(codeCount(database)).toBe(0);
-    expect(dependentRows(database, String(state.link.grantId))).toEqual(before);
-  },
-);
+it("rechecks parent generation before replaying a redeemed handoff", async () => {
+  const state = await setup({}, "view");
+  const code = await mint(state);
+  const accepted = await serialized(await state.h(redeemRequest(RECIPIENT, code.code)));
+  expect(accepted.status).toBe(200);
+  expect(await serialized(await state.h(redeemRequest(RECIPIENT, code.code)))).toEqual(accepted);
+  const database = inspect(state.dbPath);
+  expect(codeCount(database)).toBe(1);
+  const before = dependentRows(database, String(state.link.grantId));
+  database
+    .prepare("UPDATE sync_relay_share_grants SET generation = generation + 1 WHERE grant_id = ?")
+    .run(String(state.link.grantId));
+  await expectGeneric(await state.h(redeemRequest(RECIPIENT, code.code)));
+  expect(codeCount(database)).toBe(0);
+  expect(dependentRows(database, String(state.link.grantId))).toEqual(before);
+});

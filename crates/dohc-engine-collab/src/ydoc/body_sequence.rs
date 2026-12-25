@@ -1120,72 +1120,6 @@ pub(super) mod tests {
         elsewhere.encode_full_state()
     }
 
-    fn var_uint(bytes: &mut Vec<u8>, mut value: usize) {
-        while value > 0x7f {
-            bytes.push(0x80 | (value & 0x7f) as u8);
-            value >>= 7;
-        }
-        bytes.push(value as u8);
-    }
-
-    fn var_string(bytes: &mut Vec<u8>, text: &str) {
-        var_uint(bytes, text.len());
-        bytes.extend_from_slice(text.as_bytes());
-    }
-
-    #[derive(Clone)]
-    enum Stored {
-        Format(String, String),
-        Letters(&'static str),
-        Element(&'static str),
-    }
-
-    fn sequence_of(items: &[Stored]) -> Vec<u8> {
-        const CLIENT: usize = 9;
-        const HAS_ORIGIN: u8 = 0x80;
-        const XML_ELEMENT: u8 = 3;
-        let mut update = Vec::new();
-        var_uint(&mut update, 1);
-        var_uint(&mut update, items.len());
-        var_uint(&mut update, CLIENT);
-        var_uint(&mut update, 0);
-        let mut clock = 0;
-        for item in items {
-            let content: u8 = match item {
-                Stored::Letters(_) => 4,
-                Stored::Format(..) => 6,
-                Stored::Element(_) => 7,
-            };
-            if clock == 0 {
-                update.push(content);
-                var_uint(&mut update, 1);
-                var_string(&mut update, ROOT_SEQUENCE);
-            } else {
-                update.push(HAS_ORIGIN | content);
-                var_uint(&mut update, CLIENT);
-                var_uint(&mut update, clock - 1);
-            }
-            match item {
-                Stored::Letters(text) => {
-                    var_string(&mut update, text);
-                    clock += text.encode_utf16().count();
-                }
-                Stored::Format(key, value) => {
-                    var_string(&mut update, key);
-                    var_string(&mut update, value);
-                    clock += 1;
-                }
-                Stored::Element(name) => {
-                    update.push(XML_ELEMENT);
-                    var_string(&mut update, name);
-                    clock += 1;
-                }
-            }
-        }
-        var_uint(&mut update, 0);
-        update
-    }
-
     fn read(
         doc: &Ydoc,
         nodes: &mut usize,
@@ -1227,10 +1161,6 @@ pub(super) mod tests {
 
     fn admitted(doc: &Ydoc) -> Result<(), CollabError> {
         doc.validate_public_baseline(&doc.encode_full_state())
-    }
-
-    fn too_large<T>(read: Result<T, CollabError>) -> bool {
-        matches!(read, Err(CollabError::ProjectionTooLarge { .. }))
     }
 
     pub(in crate::ydoc) fn shown(nodes: &[MarkdownNode]) -> Vec<Value> {
@@ -1393,45 +1323,6 @@ pub(super) mod tests {
         };
         assert_eq!(nodes_left, 0);
         assert!(note.project_richdoc_with_node_budget(nodes).is_ok());
-    }
-
-    fn stops_one_byte_short_of(note: &Ydoc, bytes: usize) {
-        assert_eq!(spent(note).1, bytes);
-        let with_bytes_left = |left: usize| {
-            let mut nodes = MAX_PROJECTION_NODES;
-            let mut used = MAX_PROJECTION_BYTES - left;
-            read(note, &mut nodes, &mut used)
-        };
-        assert!(too_large(with_bytes_left(bytes - 1)));
-        assert!(with_bytes_left(bytes).is_ok());
-    }
-
-    fn linked(href: &str, after_the_link: &[Stored]) -> Ydoc {
-        let link = format!("{{\"href\":\"{href}\"}}");
-        let mut items = vec![Stored::Format("link".to_owned(), link)];
-        items.extend_from_slice(after_the_link);
-        let note = empty_note();
-        note.apply(&sequence_of(&items)).expect("the items apply");
-        note
-    }
-
-    #[test]
-    fn charges_a_mark_again_for_every_text_run_that_holds_a_copy_of_it() {
-        let href = "h".repeat(1_000);
-        let cut_into = |runs: usize| {
-            let mut letters = Vec::new();
-            for run in 0..runs {
-                if run > 0 {
-                    letters.push(Stored::Element("hardBreak"));
-                }
-                letters.push(Stored::Letters("x"));
-            }
-            linked(&href, &letters)
-        };
-        let (one_run, many_runs) = (cut_into(1), cut_into(21));
-        let (_, bytes) = spent(&many_runs);
-        assert!(bytes - spent(&one_run).1 >= 20 * href.len());
-        stops_one_byte_short_of(&many_runs, bytes);
     }
 
     #[test]

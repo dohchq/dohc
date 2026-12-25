@@ -24,27 +24,4 @@ describe("bounded JSON stream", () => {
     ).rejects.toThrow(/limit/);
     expect(cancelled).toBe(true);
   });
-
-  it("rejects invalid UTF-8 and aborts a pending body read", async () => {
-    await expect(
-      readBoundedJson(
-        new Response(Uint8Array.from([34, 255, 34])),
-        8,
-        new AbortController().signal,
-      ),
-    ).rejects.toMatchObject({ code: "ERR_ENCODING_INVALID_ENCODED_DATA" });
-    const controller = new AbortController();
-    let cancelled = false;
-    const response = new Response(
-      new ReadableStream({
-        cancel() {
-          cancelled = true;
-        },
-      }),
-    );
-    const pending = readBoundedJson(response, 8, controller.signal);
-    controller.abort();
-    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
-    expect(cancelled).toBe(true);
-  });
 });

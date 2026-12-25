@@ -28,17 +28,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function open(
-  mode: "local" | "collaboration",
-  markdown: string,
-  ref = createRef<MarkdownEditorHandle>(),
-) {
-  let ydoc: Y.Doc | undefined;
-  if (mode === "collaboration") {
-    ydoc = new Y.Doc();
-    declareBodySequence(ydoc);
-    Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(markdownToYDoc(markdown)));
-  }
+async function open(markdown: string, ref = createRef<MarkdownEditorHandle>()) {
+  const ydoc = new Y.Doc();
+  declareBodySequence(ydoc);
+  Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(markdownToYDoc(markdown)));
   render(
     createElement(MarkdownEditor, {
       ref,
@@ -47,7 +40,7 @@ async function open(
       workspaceId: "workspace-1",
       path: "notes/punctuation.md",
       knownFiles: [],
-      collab: ydoc ? { ydoc, status: "connected", peerCount: 0, synced: true } : undefined,
+      collab: { ydoc, status: "connected", peerCount: 0, synced: true },
     }),
   );
   const { editor } = (await screen.findByTestId("markdown-editor")) as TiptapEditorHTMLElement;
@@ -64,10 +57,10 @@ const literal = (editor: Editor) => {
   return marked.join("");
 };
 
-describe.each(["local", "collaboration"] as const)("punctuation typed in a %s note", (mode) => {
+describe("punctuation typed in a note", () => {
   it("takes punctuation typed before it loaded as text, and says it took it", async () => {
     const handle = createRef<MarkdownEditorHandle>();
-    const { editor, ydoc } = await open(mode, "Pack\n", handle);
+    const { editor, ydoc } = await open("Pack\n", handle);
     let taken: boolean | undefined;
     act(() => {
       taken = handle.current!.insertTypedText("Say *so* C:\\Users", 8, "end");
@@ -76,6 +69,6 @@ describe.each(["local", "collaboration"] as const)("punctuation typed in a %s no
     expect(literal(editor)).toBe("**\\");
     const markdown = "Pack\n\nSay &#42;so&#42; C:\\Users\n";
     expect(`${serializeRichdocBody(editor.getJSON())}\n`).toBe(markdown);
-    if (ydoc) expect(yDocToMarkdown(ydoc)).toBe(markdown);
+    expect(yDocToMarkdown(ydoc)).toBe(markdown);
   });
 });

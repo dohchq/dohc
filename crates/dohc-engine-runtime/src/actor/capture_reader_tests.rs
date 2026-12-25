@@ -533,6 +533,85 @@ async fn outside_reader_fold_native_admissions_match_the_editor_tree() {
     );
 }
 
+#[test]
+fn a_capture_pass_keeps_one_reader_that_sees_later_writes() {
+    let (scratch, store, _) = fixture(false);
+    let db = store.database_path().to_owned();
+    drop(store);
+    let supervisor = crate::WorkspaceSupervisor::new();
+    let actor = supervisor.open(&db, 3).unwrap().actor;
+    let leases = LeaseRegistry::new();
+    let mut pass = CaptureReader::default();
+    let mut saved = input("Saved outside");
+    saved.claim_foreign_head = true;
+    std::fs::write(scratch.path().join("note.md"), &saved.text).unwrap();
+    let edits = std::slice::from_ref(&saved);
+    assert_eq!(prepare_native(&actor, edits, &leases, &mut pass).len(), 1);
+
+    let path = actor.database_path().to_owned();
+    let opens = crate::actor::held_reader_tests::hooks;
+    opens()
+        .lock()
+        .unwrap()
+        .insert(path.clone(), Box::new(|_| {}));
+    actor
+        .capture_ingest_with_search_policy_blocking(
+            &saved,
+            scratch.path().to_owned(),
+            Arc::new(crate::search::read_engine_search_policy(scratch.path())),
+            leases.clone(),
+            Arc::new(NoFaults),
+            Arc::new(()),
+            &mut pass,
+        )
+        .unwrap();
+    assert!(
+        prepare_native(&actor, edits, &leases, &mut pass).is_empty(),
+        "the reader missed a write made after it opened"
+    );
+    assert!(
+        opens().lock().unwrap().remove(&path).is_some(),
+        "the pass opened a second reader"
+    );
+    assert!(pass.0.is_some(), "the kept reader failed a read");
+    let blocked: i64 = actor
+        .run_blocking(|store, _| {
+            store.read_with(|conn| {
+                conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
+                    .map_err(|error| StorageError::corrupt_public(error).into())
+            })
+        })
+        .unwrap();
+    assert_eq!(blocked, 0, "the kept reader held a checkpoint back");
+    supervisor.close(&db).unwrap();
+}
+
+#[test]
+fn a_failed_read_costs_a_capture_pass_only_that_note() {
+    let (_scratch, store, _) = fixture(false);
+    let db = store.database_path().to_owned();
+    drop(store);
+    let supervisor = crate::WorkspaceSupervisor::new();
+    let actor = supervisor.open(&db, 3).unwrap().actor;
+    // A temporary table without the real one's columns fails this reader's reads.
+    crate::actor::held_reader_tests::hooks()
+        .lock()
+        .unwrap()
+        .insert(
+            actor.database_path().to_owned(),
+            Box::new(|store| {
+                store
+                    .read_with(|conn| conn.execute_batch("CREATE TEMP TABLE snapshots(broken)"))
+                    .unwrap();
+            }),
+        );
+    let leases = LeaseRegistry::new();
+    let mut pass = CaptureReader::default();
+    let edits = [input("Saved outside"), input("Saved again")];
+    assert_eq!(prepare_native(&actor, &edits, &leases, &mut pass).len(), 1);
+    supervisor.close(&db).unwrap();
+}
+
 fn round1_batch(
     actor: ActorHandle,
     root: PathBuf,

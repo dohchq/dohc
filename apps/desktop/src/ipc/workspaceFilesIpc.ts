@@ -3,10 +3,12 @@ import { CHANNELS } from "./channels";
 import { peekVersionMismatchError } from "./errorWords";
 import { ListWorkspaceHeadingsPayload, ListWorkspaceHeadingsResult } from "./bridgeContract";
 import { extractWorkspaceHeadings, workspaceHeadingRecords } from "../workspaces/workspaceHeadings";
+import { createFileTokens } from "../workspaces/fileTokens";
 import { documentPreviews } from "../workspaces/documentPreviews";
 import { canvasSizeSkip, staysHere } from "../workspaces/largeFiles";
 import { basename, isAbsolute } from "node:path";
 import { validateUserReadPath } from "@dohc/workspace-core";
+import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
 import { prepareVisibilityPolicy } from "@dohc/security-contract/visibility-policy";
 import { classifyEngineFilePathForRead } from "@dohc/security-contract/engine-path-floor";
 import type { OperationHandlers } from "./operationTable";
@@ -58,6 +60,24 @@ type FileDialogOptions = {
   defaultPath?: string;
   filters?: { name: string; extensions: string[] }[];
 };
+
+/**
+ * Runs `work` with the open version, and refuses its result when the version changed meanwhile,
+ * also when it changed back.
+ * A read takes its file's turn, and whoever holds that may be waiting for the version lock, so
+ * the lock is held only to ask which version is open.
+ */
+export async function atOneVersion<T>(
+  openVersion: () => Promise<{ versionId: string | null; changes?: number }>,
+  work: (activeVersionId: string | null) => Promise<T>,
+): Promise<T> {
+  const before = await openVersion();
+  const result = await work(before.versionId);
+  const after = await openVersion();
+  if (after.versionId !== before.versionId || after.changes !== before.changes)
+    throw peekVersionMismatchError();
+  return result;
+}
 
 export function createWorkspaceFilesIpc<
   Sender,
@@ -112,6 +132,7 @@ export function createWorkspaceFilesIpc<
   ensureOwnedProjectionCurrent(workspace: Workspace, path: string): Promise<void>;
   renderHtmlToPdf(html: string): Promise<Uint8Array>;
   notifyRenderer(input: { workspaceId: string }): void;
+  /** Runs a read with the open version, and refuses when that changes meanwhile (`atOneVersion`). */
   withVersionLock?: <Result>(
     workspace: Workspace,
     work: (activeVersionId: string | null) => Promise<Result>,
@@ -154,6 +175,7 @@ export function createWorkspaceFilesIpc<
     importAsPerson = (_workspace, copy) => copy(),
   } = dependencies;
   const previews = documentPreviews<Sender>();
+  const fileTokens = createFileTokens();
   // Native dialogs cannot be driven by Playwright, so every dialog-backed IPC
   // gets one seam of the same shape: a DOHC_TEST_* env var holding a JSON array
   // of absolute paths, honored only in an unpackaged test build. Shared so the
@@ -604,6 +626,17 @@ export function createWorkspaceFilesIpc<
         );
       }
       return ReadWorkspaceTextResult.parse(await read());
+    },
+
+    fileTokens: async (input, { operation }) => {
+      const { workspace } = operation;
+      const shared = (path: string) =>
+        shareViewIsPresent(workspace.shareView) || isSharedWithMePath(path)
+          ? dependencies.readOwnedWorkspaceAssetFor(workspace, path).then(({ bytes }) => bytes)
+          : null;
+      const tokens = await fileTokens(workspace.rootPath, input.paths, shared);
+      operation.assertCurrent();
+      return { tokens };
     },
 
     readDocumentPreview: (input, { event, operation }) =>

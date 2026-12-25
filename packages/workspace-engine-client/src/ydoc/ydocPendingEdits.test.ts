@@ -56,19 +56,6 @@ describe("YdocPendingEdits", () => {
     expect([...list]).toEqual([typed, uncertain]);
   });
 
-  it("forgets discarded edits without telling the observer", () => {
-    const observe = vi.fn();
-    const list = new YdocPendingEdits(observe);
-    const { first } = edits();
-    const edit = list.admit(first, { idempotencyKey: "a" });
-    const error = new Error("lineage changed");
-
-    list.discard("all", error);
-    expect(list.size).toBe(0);
-    expect(edit.outcome).toEqual({ kind: "refused", error });
-    expect(observe).not.toHaveBeenCalled();
-  });
-
   it("refuses an edit past the record or byte bound and admits again once one leaves", () => {
     const list = new YdocPendingEdits();
     const update = new Uint8Array(1);

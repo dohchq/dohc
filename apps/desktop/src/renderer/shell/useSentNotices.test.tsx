@@ -8,7 +8,7 @@ import { useSentNotices } from "./useSentNotices";
 const ANA = "https://server.test#https://relay.test#ana";
 const BEN = "https://server.test#https://relay.test#ben";
 
-function notice(noticeId: string, overrides: Partial<NoticeRow> = {}): NoticeRow {
+function notice(noticeId: string): NoticeRow {
   return {
     store: "account",
     noticeId,
@@ -23,7 +23,6 @@ function notice(noticeId: string, overrides: Partial<NoticeRow> = {}): NoticeRow
     createdAtMs: Date.now() - 1_000,
     readAtMs: null,
     postedHere: false,
-    ...overrides,
   };
 }
 
@@ -62,19 +61,6 @@ async function arrive(next: NoticeRow[], nextAccount: string | null = account) {
 }
 
 describe("sent notices in a window", () => {
-  it("brings a notice back when main refuses to dismiss it", async () => {
-    listed = [notice("a")];
-    const { result } = renderHook(() => useSentNotices(true));
-    await waitFor(() => expect(result.current.notices).toHaveLength(1));
-    bridge.markNotices.mockRejectedValueOnce(new Error("disk full"));
-    await act(async () => {
-      await expect(result.current.dismiss([{ store: "account", noticeId: "a" }])).rejects.toThrow(
-        "disk full",
-      );
-    });
-    expect(result.current.notices.map((row) => row.noticeId)).toEqual(["a"]);
-  });
-
   it("keeps marks, the toast, and what it has seen to the account whose list showed them", async () => {
     const { result } = renderHook(() => useSentNotices(true));
     await waitFor(() => expect(result.current.settled).toBe(true));

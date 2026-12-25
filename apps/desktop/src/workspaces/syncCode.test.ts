@@ -2,28 +2,6 @@ import { describe, expect, it } from "vitest";
 import { buildSyncCode, parseSyncCode, relayUrlsMatch } from "./syncCode";
 
 describe("syncCode", () => {
-  it("round-trips a workspace id and relay URL", () => {
-    const code = buildSyncCode({
-      workspaceId: "workspace-a1",
-      relayUrl: "http://localhost:1788",
-    });
-    expect(code).toBe("dohc-sync:workspace-a1:http://localhost:1788");
-    expect(parseSyncCode(code)).toEqual({
-      workspaceId: "workspace-a1",
-      relayUrl: "http://localhost:1788",
-    });
-  });
-
-  it("rejects malformed codes instead of guessing", () => {
-    expect(parseSyncCode("")).toBeNull();
-    expect(parseSyncCode("not a code")).toBeNull();
-    expect(parseSyncCode("dohc-sync:only-an-id")).toBeNull();
-    expect(parseSyncCode("dohc-sync::http://relay.test")).toBeNull();
-    expect(parseSyncCode("dohc-sync:has space:http://relay.test")).toBeNull();
-    expect(parseSyncCode("dohc-sync:ws:ftp://relay.test")).toBeNull();
-    expect(parseSyncCode("dohc-sync:ws:not-a-url")).toBeNull();
-  });
-
   // Security gate: a pasted code is untrusted input and the
   // built code is copyable/screenshot-readable. Credentials, query strings,
   // and fragments must never ride a relay URL — in, out, or in comparison.

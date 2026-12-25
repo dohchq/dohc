@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ChatMessageRecord, SharedRoom } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
+import { refuse } from "../reducedMotion";
 import { RetryRow, SecondaryButton } from "../ui/controls";
 import type { ComposerPollDraft } from "../workbench/chatPoll";
 import { ChatLane } from "../workbench/ChatLane";
@@ -18,6 +19,21 @@ const REFUSED = "Not sent. The server didn't accept it.";
 const NO_CANDIDATES: never[] = [];
 const scopeOf = (viewWorkspaceId: string, room: SharedRoom) =>
   "dohc:shared-room:" + JSON.stringify([room.recipientUserId, viewWorkspaceId, room.roomShareId]);
+// Shakes this person's post when it turns out it could not be sent. One already so as it is shown stays still.
+function Delivery(props: { state: ChatMessageRecord["delivery"]; children: ReactNode }) {
+  const at = useRef<HTMLDivElement>(null);
+  const refused = props.state === "refused" || props.state === "withheld";
+  const before = useRef(refused);
+  useEffect(() => {
+    if (refused && !before.current) refuse(at.current?.closest("[data-message-id]"));
+    before.current = refused;
+  }, [refused]);
+  return (
+    <div ref={at} hidden={!props.children}>
+      {props.children}
+    </div>
+  );
+}
 const line = (testId: string, words: string) => (
   <p className="mt-1 text-[12px] text-muted" data-testid={testId}>
     {words}
@@ -64,6 +80,7 @@ export function SharedRoomPanel(props: {
   useEffect(() => void readAgain.current?.(), [room]);
   const scope = scopeOf(viewWorkspaceId, room);
   const draft = useSharedRoomDraft(viewWorkspaceId, room);
+  const answers = useMemo(() => roomDraft(scope + ":answers", keepQuiet), [scope]);
   const [poll, setPoll] = useState<ComposerPollDraft | null>(null);
   const replyDraft = useRoomReplyDraft(scope, keepQuiet);
   const [sending, setSending] = useState(false);
@@ -88,7 +105,7 @@ export function SharedRoomPanel(props: {
     }
   }, [onError, session, viewWorkspaceId]);
   const writable = room.access === "read-write";
-  const delivery = useCallback(
+  const deliveryLine = useCallback(
     (message: ChatMessageRecord) =>
       message.delivery === "unanswered" && writable ? (
         // The relay may hold it, so it's never called not sent. Try again
@@ -124,6 +141,15 @@ export function SharedRoomPanel(props: {
         line("shared-room-post-refused", REFUSED)
       ) : null,
     [sendAgain, sending, writable],
+  );
+  const delivery = useCallback(
+    (message: ChatMessageRecord) =>
+      message.authorUserId === room.recipientUserId ? (
+        <Delivery state={message.delivery}>{deliveryLine(message)}</Delivery>
+      ) : (
+        deliveryLine(message)
+      ),
+    [deliveryLine, room.recipientUserId],
   );
   const panel = useRef<HTMLDivElement>(null);
   const reveal = useCallback(() => panel.current?.scrollIntoView({ block: "nearest" }), []);
@@ -166,7 +192,12 @@ export function SharedRoomPanel(props: {
         channel={channel.value}
         revision={0}
         mentionCandidates={NO_CANDIDATES}
-        draft={{ text: draft ?? IDLE, poll, onPollChange: setPoll }}
+        draft={{
+          text: draft ?? IDLE,
+          answers,
+          poll,
+          onPollChange: setPoll,
+        }}
         {...(draft ? {} : { readOnly: unchecked ?? READ_ONLY })}
         messageFooter={delivery}
         onAskAgent={askAgent}

@@ -389,6 +389,17 @@ export const views = {
     affectedBy: () => false,
   } satisfies View<WidgetNames>,
 
+  /**
+   * The latest change this person has seen on each placed file, by its opaque reference. Losing it only starts the
+   * comparison again. The canvas saves it. The first ones could name a save the file never took, so these start afresh.
+   */
+  widgetsSeen: {
+    id: "widgetsSeen2",
+    codec: z.record(z.string(), z.string()),
+    read: () => Promise.reject(new ServerError("cancelled")),
+    affectedBy: () => false,
+  } satisfies View<Readonly<Record<string, string>>>,
+
   /** A chat's stream: a change to one of its threads, or to a thread the store can't place in a chat yet. */
   stream(groupId: string): View<GroupStream | MissingChat> {
     return {
@@ -607,6 +618,7 @@ export function viewOf(id: string): View<unknown> | null {
   if (id === views.collections.id) return views.collections;
   if (id === views.documentCollections.id) return views.documentCollections;
   if (id === views.widgetNames.id) return views.widgetNames;
+  if (id === views.widgetsSeen.id) return views.widgetsSeen;
   const [kind, ...rest] = id.split(":");
   const key = rest.join(":");
   if (key === "") return null;
@@ -1147,9 +1159,9 @@ export interface WorkspaceData {
   subscribeFeed(listener: () => void): () => void;
   /**
    * Tells the listener what each feed answer says changed, once the store has applied it, for a screen whose reads are
-   * not a view. Null when the server can't say, and every open view reads again.
+   * not a view, and the cursor it brings the feed to. Null when the server can't say, and every open view reads again.
    */
-  subscribeChanges(listener: (changed: FeedChanges | null) => void): () => void;
+  subscribeChanges(listener: (changed: FeedChanges | null, cursor: string) => void): () => void;
   /** Starts the feed again at once, with its backoff from the start. */
   retryFeed(): void;
   /** Reads again each open view whose read failed, and starts the feed again if it is failing. */
@@ -1172,7 +1184,12 @@ export interface WorkspaceData {
    * the thread's unread count gone at once, once per mark. Once the server takes the mark, a chats read corrects it;
    * that read's answer or failure ends it. A failed mark shows the count again.
    */
-  markRead(threadId: string, messageId: string, clears: boolean): Promise<void>;
+  markRead(
+    threadId: string,
+    messageId: string,
+    clears: boolean,
+    shown?: readonly string[],
+  ): Promise<void>;
 }
 
 export const FEED_RETRY_MS = 1000;
@@ -1243,7 +1260,7 @@ export function createWorkspaceData(options: {
     requestGenerations(view.mustConfirm ? everything.signal : undefined);
   let stopped = false;
   let running = false;
-  const changeListeners = new Set<(changed: FeedChanges | null) => void>();
+  const changeListeners = new Set<(changed: FeedChanges | null, cursor: string) => void>();
   let feed: AbortController | null = null;
   // Where the feed reads from next: the persisted watermark (when valid) or the oldest cursor among what the store shows.
   let cursor: string | null = null;
@@ -1566,9 +1583,11 @@ export function createWorkspaceData(options: {
   }
 
   const live = () => !stopped && signIn.isCurrent();
-  // The message each thread's mark is on its way at, and the one the server last took, each with whether it cleared.
-  const sending = new Map<string, { messageId: string; cleared: boolean }>();
-  const marked = new Map<string, { messageId: string; cleared: boolean }>();
+  // The message each thread's mark is on its way at, and the one the server last took, each with the messages shown up
+  // to it and whether it cleared.
+  type SentMark = { messageId: string; shown: Set<string>; cleared: boolean };
+  const sending = new Map<string, SentMark>();
+  const marked = new Map<string, SentMark>();
   const isGone = (error: unknown) => error instanceof ServerError && error.problem === "not-found";
   let hasGone = false;
 
@@ -2045,7 +2064,8 @@ export function createWorkspaceData(options: {
       apply(answer);
       if (!answer.replace && cursor !== null && cursor !== prevCursor)
         cache.setWatermark?.(scope, cursor);
-      for (const listener of changeListeners) listener(answer.replace ? null : answer.changed);
+      for (const listener of changeListeners)
+        listener(answer.replace ? null : answer.changed, answer.cursor);
       if (recovered) options.onMessages?.([]);
     }
   }
@@ -2358,10 +2378,10 @@ export function createWorkspaceData(options: {
       stopFeed();
       everything.abort();
     },
-    markRead(threadId, messageId, clears) {
+    markRead(threadId, messageId, clears, shown = []) {
       if (!live()) return Promise.resolve();
       const known = [marked.get(threadId), sending.get(threadId)].find(
-        (mark) => mark?.messageId === messageId,
+        (mark) => mark?.messageId === messageId && shown.every((id) => mark.shown.has(id)),
       );
       if (known) {
         if (clears && !known.cleared) {
@@ -2371,7 +2391,7 @@ export function createWorkspaceData(options: {
         }
         return Promise.resolve();
       }
-      const own = { messageId, cleared: clears };
+      const own = { messageId, shown: new Set(shown), cleared: clears };
       sending.set(threadId, own);
       if (clears) clear(threadId, messageId);
       return markThreadRead(signIn.client, workspaceId, threadId, messageId, everything.signal)

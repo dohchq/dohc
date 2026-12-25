@@ -942,6 +942,18 @@ export function withOrderedWorkspaceTargetPathInLease<T>(
   );
 }
 
+/** Writes text to a file whose turn the caller holds. Taking the turn again would wait for itself. */
+export async function writeWorkspaceTextInTurn(
+  resolvedTarget: string,
+  text: string,
+  expectedContentHash: string,
+): Promise<WorkspaceTextWriteResult> {
+  if (Buffer.byteLength(text, "utf8") > MAX_TEXT_BYTES) {
+    throw new Error(`Text exceeds the ${MAX_TEXT_BYTES}-byte editor limit`);
+  }
+  return atomicTextWriter(resolvedTarget, text, expectedContentHash);
+}
+
 export function withSharedWorkspaceOperation<T>(
   rootPath: string,
   operation: () => Promise<T>,

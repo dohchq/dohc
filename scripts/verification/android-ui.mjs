@@ -1,7 +1,7 @@
 // The Android sample check: installs the sample app, opens the canvas and focused screens through dohc:// links in light,
 // then dark, and fails when the app dies, logs a crash or a JavaScript error, or a screen never shows its label.
 // It checks system Back from a canvas page and Jump to latest in the chat, saves a capture from the app icon's
-// shortcut, and taps a wikilink in a page. When a page's
+// shortcut and a link another app shares, and taps a wikilink in a page. When a page's
 // words never show, it records whether they show later and what the page's web view holds (see recordPage).
 // Usage, from the repository root, with one emulator on adb: node scripts/verification/android-ui.mjs <apk> <out dir>
 import { execFileSync } from "node:child_process";
@@ -14,6 +14,7 @@ const screens = [
   ["canvas", "dohc:///", 'content-desc="Room"'],
   ["chats", "dohc:///chats", 'content-desc="planning, unread, 2 new"'],
   ["notices", "dohc:///notices", 'content-desc="Mark all read"'],
+  ["needs-you", "dohc:///needs-you", 'text="All clear"'],
   ["page", "dohc:///page?path=trip%2Fpacking-list.md", packingItem],
   ["chat", "dohc:///chat/g-planning?name=planning", 'text="#planning"'],
   ["settings", "dohc:///settings", 'text="Settings"'],
@@ -21,7 +22,21 @@ const screens = [
   ["capture", null, 'content-desc="Note"'],
 ];
 
-const adb = (...args) => execFileSync("adb", args, { encoding: "utf8", maxBuffer: 64 << 20 });
+// adb can lose the emulator for a moment, as while it sends a long log. It then refuses a command without running it, so
+// that one is safe to run again once the emulator is back.
+const runAdb = (args, options) => {
+  const run = () => execFileSync("adb", args, { maxBuffer: 64 << 20, ...options });
+  try {
+    return run();
+  } catch (error) {
+    if (!String(error?.stderr).includes("adb: device offline")) throw error;
+    console.log(`  the emulator went offline before adb ${args[0]}; waiting for it`);
+    execFileSync("adb", ["wait-for-device"], { timeout: 60_000 });
+    return run();
+  }
+};
+const adb = (...args) => runAdb(args, { encoding: "utf8" });
+const screenshot = () => runAdb(["exec-out", "screencap", "-p"]);
 const shell = (command) => adb("shell", command);
 const alive = () => shell(`pidof ${app} || true`).trim() !== "";
 // The first line of what went wrong, preferring adb's own words over Node's "Command failed".
@@ -413,10 +428,7 @@ async function recordPage(tag) {
   writeFileSync(`${out}/${tag}-watch.txt`, `${lines.join("\n")}\n`);
   console.log(`  ${tag}-watch.txt:${lines.map((line) => `\n    ${line}`).join("")}`);
   try {
-    writeFileSync(
-      `${out}/${tag}-last.png`,
-      execFileSync("adb", ["exec-out", "screencap", "-p"], { maxBuffer: 64 << 20 }),
-    );
+    writeFileSync(`${out}/${tag}-last.png`, screenshot());
   } catch {
     // The record above is what matters.
   }
@@ -561,10 +573,7 @@ for (const mode of ["light", "dark"]) {
     // What the check last read, to see why a label it waited for was missing.
     if (missing && lastScreen) writeFileSync(`${out}/${name}-${mode}-ui.xml`, lastScreen);
     const shot = (suffix = "") =>
-      writeFileSync(
-        `${out}/${name}${suffix}-${mode}.png`,
-        execFileSync("adb", ["exec-out", "screencap", "-p"], { maxBuffer: 64 << 20 }),
-      );
+      writeFileSync(`${out}/${name}${suffix}-${mode}.png`, screenshot());
     shot();
     const back = name === "canvas" && !missing ? await backToCanvas(mode).catch(String) : "";
     const jumped =
@@ -610,11 +619,7 @@ async function wikilink() {
   // nodes that hold it hold the link's too: the smallest is the link's.
   const link =
     /(?:text|content-desc)="[^"]*The packing list[^"]*"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/gu;
-  const shot = (name) =>
-    writeFileSync(
-      `${out}/${name}.png`,
-      execFileSync("adb", ["exec-out", "screencap", "-p"], { maxBuffer: 64 << 20 }),
-    );
+  const shot = (name) => writeFileSync(`${out}/${name}.png`, screenshot());
   const missing = await waitFor(link);
   shot("wikilink");
   const ui = screenNow();
@@ -637,7 +642,23 @@ async function wikilink() {
   shot("wikilink-back");
   return back && `after Back from the packing list, ${back}`;
 }
+// A link another app shares opens in a capture of its own, from a cold launch, and Add saves it.
+async function shareLink() {
+  shell(`am force-stop ${app}`);
+  shell(
+    "am start -W -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT 'https://example.com/stall-map'" +
+      ` -n ${app}/app.dohc.captureshortcut.ShareTextActivity > /dev/null`,
+  );
+  const shown = await waitFor("example.com/stall-map");
+  writeFileSync(`${out}/shared.png`, screenshot());
+  if (shown) return shown;
+  tap('text="Add"');
+  return (await waitFor("Saved to Incoming", 10_000)) || waitGone(noteField);
+}
 shell("cmd uimode night no");
+const shared = await shareLink().catch((error) => String(error));
+console.log(`${shared ? "FAIL" : "PASS"} shared${shared ? `\n  ${shared}` : ""}`);
+if (shared) failed += 1;
 const linked = await wikilink().catch((error) => String(error));
 console.log(`${linked ? "FAIL" : "PASS"} wikilink${linked ? `\n  ${linked}` : ""}`);
 if (linked) failed += 1;
@@ -658,7 +679,7 @@ writeFileSync(`${out}/logcat.txt`, log);
 shell("rm -f /data/local/tmp/webview-command-line");
 if (failed || late.length) {
   console.error(
-    `${failed} of ${screens.length * 2 + 1} checks failed${late.length ? ", and the app logged an error after the last" : ""}.`,
+    `${failed} of ${screens.length * 2 + 2} checks failed${late.length ? ", and the app logged an error after the last" : ""}.`,
   );
   process.exit(1);
 }

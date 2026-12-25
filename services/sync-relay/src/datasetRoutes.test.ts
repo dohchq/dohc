@@ -44,7 +44,10 @@ import { serveFetchHandler } from "@dohc/service-http";
 import { guardRelayResponses } from "./relayResponseStanding";
 import { hasRelayWriteObservers } from "./relayWriteChanges";
 import { readPublicationFeed, readPublicationFeedFile } from "./storage/publicationFeed";
-import { APP_BACKEND_PROFILE_HEADER } from "@dohc/security-contract/app-backend";
+import {
+  APP_BACKEND_PROFILE_HEADER,
+  APP_OPERATION_HEADER,
+} from "@dohc/security-contract/app-backend";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -517,7 +520,7 @@ it("runs a shared app's outside calls on the server with the secret its owner ap
   // Only the desktop app shares it, and sharing names a secret the server must hold.
   expect(await (await share()).json()).toMatchObject({
     error:
-      "This app calls outside services with a workspace secret. Share it in the dohc window: open the app and choose Share.",
+      "This app calls outside services with a workspace secret. Publish it in the dohc window: open the app’s widget menu and choose Publish app.",
   });
   clientKind = "desktop";
   expect(await (await share()).json()).toMatchObject({ error: /Add secret POSTHOG_KEY/ });
@@ -568,7 +571,7 @@ it("runs a shared app's outside calls on the server with the secret its owner ap
   clientKind = "browser";
   expect(await (await lifecycle("reactivate", 2)).json()).toMatchObject({
     error:
-      "This app calls outside services with a workspace secret. Share it in the dohc window: open the app and choose Share.",
+      "This app calls outside services with a workspace secret. Publish it in the dohc window: open the app’s widget menu and choose Publish app.",
   });
   clientKind = "desktop";
   expect((await lifecycle("reactivate", 2)).status).toBe(200);
@@ -648,7 +651,7 @@ it("runs the outside calls of an app approved on the owner's computer, for the o
   };
   expect(await (await f.http("w/local-apps", { localApp: candidate })).json()).toMatchObject({
     error:
-      "This app calls outside services with a workspace secret. Approve it in the dohc window: open the app and choose Review.",
+      "This app calls outside services with a workspace secret. Approve it in the dohc window: open the app and choose App access.",
   });
   clientKind = "desktop";
   const approved = await f.http("w/local-apps", { localApp: candidate });
@@ -709,6 +712,8 @@ it("runs an app on the owner's computer as that app, within its approval, for th
   expect(registered.status).toBe(200);
   expect(await registered.json()).toEqual({ publicationId: appId, authorityRevision: 1 });
   expect(await (await call("submit")).json()).toMatchObject({ result: { accepted: true } });
+  // The server says a read is one even when the app didn't.
+  expect((await call("read")).headers.get(APP_OPERATION_HEADER)).toBe("read");
   // The owner's computer names the agent driving it; a published app can't.
   const byAgent = (path: string) =>
     f.http(path, {
@@ -892,6 +897,8 @@ it("creates and manages one dataset through authenticated routes and the public 
   expect((await f.http(`${f.path}/binding`, { publicationId, enabled: true })).status).toBe(200);
   const first = await f.http(publicPath, body, f.publicHeaders);
   expect(first.status).toBe(200);
+  // From the approved operation, so the app's widget knows this change was its own.
+  expect(first.headers.get(APP_OPERATION_HEADER)).toBe("write");
   expect(await first.json()).toMatchObject({ result: { accepted: true }, revision: 1 });
   expect(await (await f.http(publicPath, body, f.publicHeaders)).json()).toMatchObject({
     replayed: true,

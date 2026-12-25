@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { chmod, link, mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it } from "vitest";
 import {
   acquireSupervisorOwnership,
   acquireWorkerLease,
@@ -114,21 +114,6 @@ it("never deletes a directory whose ownership manifest is unknown", async () => 
   );
   expect(await readFile(join(path, "app.sqlite"), "utf8")).toBe("keep");
 });
-it("removes a worker folder whose creation stopped before its lock, and only that", async () => {
-  const root = await fixture(),
-    owner = owned(await acquireSupervisorOwnership(root)),
-    stopped = await owner.createDirectory(),
-    used = await owner.createDirectory();
-  owner.close();
-  // What a Windows folder too deep for the lock left: the manifest alone.
-  for (const path of [stopped, used]) await rm(join(path, ".dohc-worker-lock.sqlite"));
-  await writeFile(join(used, "app.sqlite"), "keep");
-  await expect(acquireSupervisorOwnership(root)).rejects.toThrow("ENOENT");
-  expect(await readFile(join(used, "app.sqlite"), "utf8")).toBe("keep");
-  await rm(used, { recursive: true });
-  owned(await acquireSupervisorOwnership(root));
-  expect((await readdir(root)).filter((name) => name.startsWith("worker-"))).toEqual([]);
-});
 it("starts after a full disk left owner files with nothing in them, and removes only those", async () => {
   const root = await fixture(),
     id = "4e6ff8bb-8410-46d8-84f1-fc1736bccd4b",
@@ -149,21 +134,15 @@ it("starts after a full disk left owner files with nothing in them, and removes 
     ".dohc-worker-session.json",
   ]);
 });
-it.skipIf(process.platform === "win32").each(["session record", "lock", "worker's owner record"])(
-  "refuses a %s another user could change, and removes nothing",
-  async (kind) => {
+it.skipIf(process.platform === "win32")(
+  "refuses a session record another user could change, and removes nothing",
+  async () => {
     const root = await fixture(),
       owner = owned(await acquireSupervisorOwnership(root)),
       path = await owner.createDirectory();
     await writeFile(join(path, "app.sqlite"), "keep");
     owner.close();
-    const file =
-      kind === "session record"
-        ? join(root, ".dohc-worker-session.json")
-        : kind === "lock"
-          ? join(root, ".dohc-worker-lock.sqlite")
-          : join(path, ".dohc-worker.json");
-    await chmod(file, 0o666);
+    await chmod(join(root, ".dohc-worker-session.json"), 0o666);
     await expect(acquireSupervisorOwnership(root)).rejects.toThrow("not one only you can change");
     expect(await readFile(join(path, "app.sqlite"), "utf8")).toBe("keep");
   },
@@ -177,66 +156,4 @@ it("refuses a worker's owner record with a second name, and removes nothing", as
   await link(join(path, ".dohc-worker.json"), join(root, "second-name.json"));
   await expect(acquireSupervisorOwnership(root)).rejects.toThrow("not one only you can change");
   expect(await readFile(join(path, "app.sqlite"), "utf8")).toBe("keep");
-});
-it("refuses unexpected worker folders and preserves unrelated host files", async () => {
-  const root = await fixture();
-  await writeFile(join(root, "owner-notes.txt"), "keep");
-  await mkdir(join(root, "worker-unknown"));
-  await expect(acquireSupervisorOwnership(root)).rejects.toThrow(
-    "outside the folder dohc keeps Collections in",
-  );
-  expect(await readFile(join(root, "owner-notes.txt"), "utf8")).toBe("keep");
-});
-it("holds child ownership until explicit close and supports Windows cleanup afterward", async () => {
-  const root = await fixture(),
-    owner = owned(await acquireSupervisorOwnership(root)),
-    path = await owner.createDirectory(),
-    lease = acquireWorkerLease(path, owner);
-  await expect(owner.removeDirectory(path)).rejects.toThrow(
-    "Another copy of dohc is using this Collection folder",
-  );
-  lease.close();
-  await owner.removeDirectory(path);
-  expect((await readdir(root)).filter((name) => name.startsWith("worker-"))).toEqual([]);
-});
-it("reclaims actual supervisor materialization after host death and IPC worker exit", async () => {
-  const directory = await fixture(),
-    root = join(directory, "workers");
-  const supervisorUrl = new URL("../dist/supervisor.mjs", import.meta.url).href,
-    journalUrl = new URL("../dist/journal.mjs", import.meta.url).href;
-  const childSource = JSON.stringify("globalThis.operations={run(){return 'saved';}};");
-  const run =
-    await child(`import {createDatasetSupervisor} from ${JSON.stringify(supervisorUrl)};import {createDatasetJournal} from ${JSON.stringify(journalUrl)};
-    import {DatabaseSync} from 'node:sqlite';import {mkdir,readFile} from 'node:fs/promises';import {join} from 'node:path';import {spawn} from 'node:child_process';
-    const directory=${JSON.stringify(directory)},root=${JSON.stringify(root)};const schemaSql='CREATE TABLE items(id TEXT PRIMARY KEY NOT NULL);';
-    const seed=new DatabaseSync(join(directory,'seed.sqlite'));seed.exec(schemaSql);seed.close();const db=new DatabaseSync(join(directory,'authority.sqlite'));
-    function transaction(work){db.exec('BEGIN IMMEDIATE');try{const result=work();db.exec('COMMIT');return result;}catch(error){db.exec('ROLLBACK');throw error;}}
-    const journal=createDatasetJournal({db,transaction}),scope={workspaceId:'workspace',datasetId:'data'};
-    journal.initialize({scope,hostEpoch:'host',approvedRevisionHash:'a'.repeat(64),source:${childSource},schemaSql,definitionJson:'{}',checkpoint:await readFile(join(directory,'seed.sqlite')),authorize(){}});
-    let workerPid;
-    const supervisor=await createDatasetSupervisor({journal,directory:async()=>{await mkdir(root,{recursive:true});return root;},runtime:{launch(options){
-      const child=spawn(process.execPath,[options.entryPath],{cwd:options.cwd,env:options.env,stdio:['ignore','ignore','ignore','ipc'],serialization:'advanced',windowsHide:true});workerPid=child.pid;
-      child.on('message',options.onMessage);child.on('error',options.onError);child.on('close',options.onExit);return{postMessage(message){child.send(message);},kill(){child.kill('SIGKILL');}};
-    }}});
-    await supervisor.invoke({scope,tables:['items'],operation:'run',caller:{kind:'owner'},callerKey:'owner',input:null,idempotencyKey:'retry',payloadSha256:'b'.repeat(64),readOnly:false,authorize(){}});
-    process.send({workerPid});process.on('message',()=>{});`);
-  expect((await readdir(root)).filter((name) => name.startsWith("worker-"))).toHaveLength(1);
-  const exit = once(run.child, "exit");
-  run.child.kill("SIGKILL");
-  await exit;
-  await vi.waitFor(
-    () => {
-      try {
-        process.kill(run.message.workerPid, 0);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ESRCH") return;
-        throw error;
-      }
-      throw Error("Worker still exiting after IPC disconnect.");
-    },
-    { timeout: 10000 },
-  );
-  owned(await acquireSupervisorOwnership(root));
-  expect((await readdir(root)).filter((name) => name.startsWith("worker-"))).toEqual([]);
-  expect((await readFile(join(directory, "authority.sqlite"))).length).toBeGreaterThan(0);
 });

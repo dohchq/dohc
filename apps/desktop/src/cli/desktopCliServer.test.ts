@@ -27,7 +27,7 @@ import {
 import { historyPageFields } from "../testing/historyPageFixture";
 import { parseCliResult, type CliFileWrite } from "@dohc/cli/protocol";
 import { createTestScratch } from "../workspaces/testTemp";
-import { lstat, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { directDocumentProjection } from "../workspaces/documentProjection";
@@ -76,13 +76,13 @@ type Capture = NonNullable<ReturnType<Dependencies["activity"]["engineCaptureFor
     WorkspaceEngineCapture,
     | "planUndoAgentRun"
     | "undoAgentRun"
-    | "createVersion"
     | "switchVersion"
     | "finishVersionSwitch"
     | "mergeVersionIntoMain"
     | "updateVersionFromMain"
     | "setVersionArchived"
     | "resolveConflict"
+    | "writeApprovedFiles"
   >;
 
 // A share view of some files, at View.
@@ -154,19 +154,6 @@ function fixture(
       conflicts: [],
       nextAfterConflictId: null,
     })),
-    createVersion: vi.fn<Capture["createVersion"]>(async (name) => ({
-      versions: [
-        {
-          id: "created",
-          workspaceId: "workspace",
-          kind: "named",
-          name,
-          createdAtMs: 1,
-          forkPoint: { versionId: "main" },
-        },
-      ],
-      activeVersionId: "created",
-    })),
     switchVersion: vi.fn<Capture["switchVersion"]>(async (versionId) => ({
       activeVersionId: versionId,
       changedFileCount: 2,
@@ -187,6 +174,7 @@ function fixture(
       skippedProtectedPaths: [".env"],
     })),
     setVersionArchived: vi.fn<Capture["setVersionArchived"]>(async () => undefined),
+    writeApprovedFiles: vi.fn<Capture["writeApprovedFiles"]>(async () => ({})),
     resolveConflict: vi.fn<Capture["resolveConflict"]>(),
     // Writes the file as the capture chain does, refusing one that exists.
     writeAuthoredFile: vi.fn<Capture["writeAuthoredFile"]>(
@@ -1706,6 +1694,53 @@ it("runs workspace search for CLI and MCP in the original workspace and refuses 
   expect(searchRead).not.toHaveBeenCalled();
 });
 
+it("gives an agent a conflict's review id and both names of its file", async () => {
+  const f = fixture(await createTestScratch("dohc-cli-conflict-names-"));
+  await f.create().startDesktopCliServer();
+  const conflict = { id: "c1", path: "left.md", sourceVersionId: "main", targetVersionId: "main" };
+  const side = (path: string) => ({ path, exists: true, contentKind: "text", text: path });
+  f.capture.listOpenConflictsPage.mockResolvedValueOnce({
+    conflicts: [
+      {
+        ...conflict,
+        base: side("order.md"),
+        current: side("left.md"),
+        incoming: side("right.md"),
+        metadata: { origin: "sync" },
+        review: { id: "r1" },
+      },
+    ],
+    nextAfterConflictId: null,
+  } as never);
+  const token = "a".repeat(64);
+  const request = async (sent: CliRequestWithoutToken) => {
+    const line = JSON.stringify({ ...sent, token });
+    const response = cliTransportResponseSchema.parse(
+      JSON.parse(await handleCliRequestLine(line, token, f.options())),
+    );
+    if (!response.ok) throw new Error(response.error);
+    return response.result;
+  };
+  const cwd = f.workspace.rootPath;
+  const argv = ["version", "conflicts", "--json"];
+  const { stdout } = await executeCli({ argv, cwd, env: {}, request });
+  expect(JSON.parse(stdout).conflicts).toEqual([
+    {
+      conflictId: "c1",
+      path: "left.md",
+      incomingPath: "right.md",
+      sourceVersionId: "main",
+      targetVersionId: "main",
+      origin: "sync",
+      contentKind: "text",
+      currentText: "left.md",
+      incomingText: "right.md",
+      baseText: "order.md",
+      review: { id: "r1" },
+    },
+  ]);
+});
+
 it("tells the CLI and an agent which file stopped a version change", async () => {
   const f = fixture(await createTestScratch("dohc-cli-version-files-"));
   await f.create().startDesktopCliServer();
@@ -1732,6 +1767,7 @@ it("tells the CLI and an agent which file stopped a version change", async () =>
     kind: id === "main" ? ("main" as const) : ("named" as const),
     name,
     createdAtMs: 1,
+    ...(id === "main" ? {} : { forkPoint: { versionId: "main" } }),
   });
   const versions = [version("main", "Main"), version("draft", "Draft")];
   f.capture.listVersions.mockImplementation(async () => ({
@@ -1750,29 +1786,73 @@ it("tells the CLI and an agent which file stopped a version change", async () =>
     files: [{ reason: "old-text", count: 1, files }],
   });
 
+  // A page whose file was gone does not stop the change, and the answer names it.
+  f.capture.switchVersion.mockResolvedValueOnce({
+    activeVersionId: "main",
+    changedFileCount: 1,
+    keptPages: ["trip/plan.md"],
+  });
+  expect(await agentSwitch("Main")).toEqual({
+    ok: true,
+    version: { id: "main", name: "Main" },
+    changedFileCount: 1,
+    keptPages: ["trip/plan.md"],
+  });
+
   f.capture.switchVersion.mockRejectedValue(open);
-  const refused = versionFilesWords(open.outcome, "switch", "Main", "Draft");
+  const refused = versionFilesWords(open.outcome, "Main", "Draft");
   expect(refused).toContain(path);
   expect(await agentSwitch("Main")).toEqual({ ok: false, reason: refused });
   const printed = await cli("switch", "Main");
   expect(printed.exitCode).not.toBe(0);
   expect(printed.stdout + printed.stderr).toContain(refused);
 
+  // A change that kept a page's edits and then stopped still says where they are.
+  const keptPages = ["trip/plan.md"];
+  const line =
+    " “trip/plan.md” has edits that weren't saved to it. They are kept in Notices in dohc.";
+  f.capture.switchVersion.mockRejectedValue(Object.assign(open, { keptPages }));
+  expect(await agentSwitch("Main")).toEqual({ ok: false, reason: refused + line });
+  expect((await cli("switch", "Main")).stderr).toContain(line);
+  f.capture.switchVersion.mockRejectedValue(Object.assign(new Error("It broke."), { keptPages }));
+  expect(await agentSwitch("Main")).toEqual({ ok: false, reason: `It broke.${line}` });
+  delete (open as { keptPages?: string[] }).keptPages;
+
+  // Neither does it matter that the conflicts can't be shown afterwards.
+  const conflict = { id: "c1", path: "a.md", contentKind: "text" };
+  const side = { ...conflict, text: "x" };
+  f.capture.listOpenConflictsPage.mockResolvedValue({
+    conflicts: [{ ...conflict, base: side, current: side, incoming: side, metadata: {} }],
+    nextAfterConflictId: null,
+  } as never);
+  const breakRules = async () => {
+    await mkdir(join(cwd, ".dohc"), { recursive: true });
+    await writeFile(join(cwd, ".dohc", "files.toml"), "[[");
+    return { keptPages };
+  };
+  f.capture.mergeVersionIntoMain.mockImplementation(breakRules as never);
+  const merged = await cli("merge", "Draft");
+  expect(merged.stderr).toContain("The merge ran, and its conflicts are hidden");
+  expect(merged.stderr).toContain(line);
+  await rm(join(cwd, ".dohc", "files.toml"));
+  f.capture.resolveConflict.mockImplementation(breakRules as never);
+  const resolved = await cli("resolve", "c1", "--keep", "current");
+  expect(resolved.stderr).toContain("Conflicts are hidden");
+  expect(resolved.stderr).toContain(line);
+  await rm(join(cwd, ".dohc", "files.toml"));
+  f.capture.resolveConflict.mockImplementation((async () => {
+    f.capture.listOpenConflictsPage.mockRejectedValueOnce(new Error("The list broke."));
+    return { keptPages };
+  }) as never);
+  expect((await cli("resolve", "c1", "--keep", "current")).stderr).toContain(
+    `The list broke.${line}`,
+  );
+
   // The active version is asked for too: its last switch may owe files.
   f.capture.finishVersionSwitch.mockRejectedValue(left);
   expect(await agentSwitch("Draft")).toEqual({
     ok: false,
-    reason: versionFilesWords(left.outcome, "switch", "Draft", null),
+    reason: versionFilesWords(left.outcome, "Draft", null),
   });
   expect(f.capture.finishVersionSwitch).toHaveBeenLastCalledWith("draft");
-
-  f.capture.createVersion.mockRejectedValue(open);
-  const create = async () => JSON.parse((await cli("create", "Ideas", "--json")).stdout).reason;
-  const notCreated = versionFilesWords(open.outcome, "create", "Ideas", "Draft");
-  expect(await create()).toBe(notCreated);
-  // An open note can stop it before the engine finds the name taken.
-  versions.push(version("ideas", "Ideas"));
-  expect(await create()).toBe(notCreated);
-  open.versionMade = true;
-  expect(await create()).toBe(versionFilesWords(open.outcome, "created", "Ideas", "Draft"));
 });

@@ -1,4 +1,8 @@
-import type { PhoneChatWake, PhoneMentionCandidate } from "@dohc/workspace-contracts/chat-wakes";
+import type {
+  PhoneAgentRun,
+  PhoneChatWake,
+  PhoneMentionCandidate,
+} from "@dohc/workspace-contracts/chat-wakes";
 import { INBOX_COLLECTION_PATH } from "@dohc/workspace-contracts/inbox";
 import { phoneWire } from "@dohc/workspace-contracts/phone-reads";
 import {
@@ -584,10 +588,15 @@ export function createSampleWorkspace(demo: string | null): WorkspaceData & { op
         for (const notify of listeners) notify();
         return { ok: true, ...saved };
       }
-      if (name === "captureInboxItem") {
+      if (name === "captureInboxItem" || name === "captureInboxPhoto") {
         const id = String(args.requestId);
         const path = `${INBOX_COLLECTION_PATH}/${id}.md`;
-        const markdown = [args.title && `# ${args.title}`, args.url, args.body]
+        const markdown = [
+          args.title && `# ${args.title}`,
+          args.url,
+          args.body,
+          args.photo && "Photo",
+        ]
           .filter(Boolean)
           .join("\n\n");
         reads.set(views.page(path).id, { kind: "page", markdown, objectId: id });
@@ -621,7 +630,10 @@ export function createSampleWorkspace(demo: string | null): WorkspaceData & { op
     retry: nothing,
     refresh: () => Promise.resolve(),
     invalidate: nothing,
-    save: nothing,
+    save(view, value) {
+      reads.set(view.id, value);
+      states.delete(view.id);
+    },
     feed: () => FEED,
     subscribeFeed: () => nothing,
     subscribeChanges: () => nothing,
@@ -765,6 +777,18 @@ const mentions: readonly PhoneMentionCandidate[] = ["Nova", "Scout", "Atlas", "E
 /** How long the sample's Try again takes to answer, so its busy pill shows. */
 const SAMPLE_RETRY_MS = 1200;
 const NO_RETRIES: ReadonlyMap<string, WakeRetry> = new Map();
+const NO_RUNS: readonly PhoneAgentRun[] = [];
+/** Design review only: `-dohcDemo agents-live` has Nova working in the first canvas's Room. */
+const liveRuns: readonly PhoneAgentRun[] = [
+  {
+    runId: "run-sample",
+    threadId: "trip-plans",
+    messageId: "trip-list",
+    agentId: "nova",
+    agentName: "Nova",
+    leaseMs: 30_000,
+  },
+];
 
 /**
  * The sample's wakes, in memory: only #planning's stream has any, in `talk-wakes`. Try again asks as a server
@@ -834,6 +858,9 @@ export function createSampleWakes(demo: string | null): ChatWakes {
     });
   return {
     want: () => nothing,
+    wantRuns: () => nothing,
+    runs: () => (demo === "agents-live" ? liveRuns : NO_RUNS),
+    recheckRuns: () => undefined,
     view: (_workspaceId, target) => (isPlanning(target) ? planning : other),
     version: () => version,
     subscribe(listener) {

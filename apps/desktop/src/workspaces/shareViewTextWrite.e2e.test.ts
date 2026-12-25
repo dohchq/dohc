@@ -270,40 +270,6 @@ function replicationLogRows(rootPath: string): number {
 
 describe("share-view text writes through the real store", () => {
   it.skipIf(engine.missing)(
-    "makes an edit recipient's save a proposable moment, not just a file",
-    async () => {
-      const view = await harness("dohc-share-edit-write-", "edit");
-      const path = "docs/note.md";
-      const seeded = await seedSharedFile(view, path, "granter\n");
-      const journalBefore = replicationLogRows(view.rootPath);
-
-      const result = await applyShareViewTextWrite({
-        workspaceId: view.workspaceId,
-        rootPath: view.rootPath,
-        relativePath: path,
-        text: "recipient\n",
-        expectedContentHash: seeded.contentHash,
-        shareViewStore: () => view.store,
-      });
-
-      expect(result.status).toBe("written");
-      const moments = await momentIdsFor(view, path);
-      expect(
-        moments.filter((id) => id !== seeded.momentId),
-        "a save that only writes the file leaves the granter's replayed moment alone in the store",
-      ).toHaveLength(1);
-      expect(
-        replicationLogRows(view.rootPath),
-        "a moment nothing journaled is a change the submit lane cannot see",
-      ).toBeGreaterThan(journalBefore);
-      await expect(readFile(join(view.rootPath, "docs", "note.md"), "utf8")).resolves.toBe(
-        "recipient\n",
-      );
-    },
-    60_000,
-  );
-
-  it.skipIf(engine.missing)(
     "repairs a save interrupted after the store write instead of capturing stale disk bytes",
     async () => {
       const view = await harness("dohc-share-interrupted-write-", "edit");
@@ -352,6 +318,41 @@ describe("share-view text writes through the real store", () => {
           path,
         }),
       ).resolves.toMatchObject({ text: "recipient\n" });
+    },
+    60_000,
+  );
+
+  // The engine refuses most calls on a received share, so this one asks it.
+  it.skipIf(engine.missing)(
+    "writes what a stopped pull applied, once the engine has synced it",
+    async () => {
+      const view = await harness("dohc-share-stopped-pull-", "edit");
+      const path = "docs/note.md";
+      const seeded = await seedSharedFile(view, path, "granter\n");
+      const records = join(view.rootPath, ".dohc", "local", "share-refresh");
+      await mkdir(records, { recursive: true });
+      const marker = join(records, "pull-in-flight.marker");
+      await writeFile(marker, JSON.stringify({ projected: { [path]: seeded.contentHash } }));
+      const main = await view.store.ensureMainVersion({ workspaceId: view.workspaceId });
+      await view.store.writeTextFile({
+        workspaceId: view.workspaceId,
+        versionId: main.id,
+        path,
+        text: "granter again\n",
+        metadata: { origin: "sync" },
+      });
+      const moments = await momentIdsFor(view, path);
+
+      await expect(
+        settleShareViewThroughOwner({
+          rootPath: view.rootPath,
+          workspaceId: view.workspaceId,
+          shareViewStore: () => view.store,
+        }),
+      ).resolves.toMatchObject({ capturedPaths: 0, repairedPaths: 1 });
+      await expect(readFile(join(view.rootPath, path), "utf8")).resolves.toBe("granter again\n");
+      await expect(readFile(marker)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(await momentIdsFor(view, path)).toEqual(moments);
     },
     60_000,
   );

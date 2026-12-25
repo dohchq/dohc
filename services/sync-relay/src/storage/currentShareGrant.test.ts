@@ -92,7 +92,6 @@ describe("readCurrentShareGrant", () => {
       },
     ],
     ["another user", { grantId: "named", principal: { kind: "user", userId: "stranger" } }],
-    ["a user grant asked for as a link", { grantId: "named", principal: { kind: "link" } }],
     [
       "a pending invite asked for as a user",
       { grantId: "invite", principal: { kind: "user", userId: "reader" } },

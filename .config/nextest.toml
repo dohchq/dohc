@@ -33,11 +33,6 @@ slow-timeout = { period = "60s", terminate-after = 6 }
 # in result.json, and it is a defect to fix. A test that fails twice fails.
 retries = 1
 
-# Keep the latency fixture isolated from other tests in this runner.
-[[profile.default.overrides]]
-filter = 'test(many_members_bound_store_work_and_ydoc_wait)'
-threads-required = "num-test-threads"
-
 # Run the WAL-pressure held-proof test alone: it grows the WAL past the write limit, and other tests slow the checkpoints it waits for (#2960).
 [[profile.default.overrides]]
 filter = 'binary_id(=dohc-engine-runtime::integration) & test(=owner_publication::held_proof::a_proof_gives_way_when_the_wal_presses_and_writes_keep_succeeding)'

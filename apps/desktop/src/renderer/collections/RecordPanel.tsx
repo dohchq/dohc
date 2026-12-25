@@ -7,6 +7,7 @@ import {
   type RefObject,
 } from "react";
 import { ArrowLeft, ChevronDown, ChevronsRight, ChevronUp, Maximize2, Plus } from "lucide-react";
+import { refuseClick } from "../reducedMotion";
 import { GhostButton, IconButton, SecondaryButton } from "../ui/controls";
 import { isComposingKey } from "../ui/keys";
 import { Menu, type MenuItem } from "../ui/Menu";
@@ -63,8 +64,11 @@ export interface RecordPanelProps {
   /**
    * Saves a new name, by a cell's rules: Enter or a press away saves, and
    * Escape cancels. The host decides what a save does, as for a cell.
+   * `seen` is `nameSeen` as it was when the input opened.
    */
-  onNameChange?: (name: string) => void;
+  onNameChange?: (name: string, seen: unknown) => void;
+  /** The stored value the person last saw as the name, for the host alone. */
+  nameSeen?: unknown;
   /** The name field's own name, which the open input takes. */
   nameLabel?: string;
   /**
@@ -80,7 +84,7 @@ export interface RecordPanelProps {
    * A press elsewhere, as on Close or on another record, leaves the input
    * first, which saves the name.
    */
-  onNameAbandoned?: (text: string) => void;
+  onNameAbandoned?: (text: string, seen: unknown) => void;
   nameNote?: ReactNode;
   /** Returns to the prior record after following a relation chip. */
   onBack?: () => void;
@@ -127,10 +131,13 @@ function PanelName(
     | "onNameChange"
     | "nameLabel"
     | "onNameAbandoned"
+    | "nameSeen"
     | "startRenaming"
   >,
 ) {
   const { canRename = false, onNameChange } = props;
+  // A new record's heading is no name to change.
+  const named = props.canRename !== undefined;
   const name = props.nameText ?? props.name;
   const [editing, setEditing] = useState(() => props.startRenaming === true && canRename);
   const input = useRef<HTMLInputElement>(null);
@@ -138,6 +145,8 @@ function PanelName(
   // Enter closes the input, which can blur it. One edit saves once.
   const done = useRef(false);
   const typed = useRef(false);
+  // As the input opened on it, whatever a read brought since.
+  const seen = useRef(props.nameSeen);
   const abandoned = useRef(props.onNameAbandoned);
   abandoned.current = props.onNameAbandoned;
   // Focus goes back to the name once the input is gone, unless the person has moved on.
@@ -153,7 +162,7 @@ function PanelName(
     // The input is off the page with text in it only when the panel, or the name's field, went first.
     return () => {
       if (node && !node.isConnected && typed.current && !done.current)
-        abandoned.current?.(node.value);
+        abandoned.current?.(node.value, seen.current);
     };
   }, [editing]);
   const close = (focused: boolean) => {
@@ -164,19 +173,28 @@ function PanelName(
   // The right to rename ended under an open input. The host gets what was typed, and nothing saves it.
   useLayoutEffect(() => {
     if (!editing || canRename) return;
-    if (input.current && typed.current && !done.current) abandoned.current?.(input.current.value);
+    if (input.current && typed.current && !done.current) {
+      abandoned.current?.(input.current.value, seen.current);
+    }
     close(false);
   }, [editing, canRename]);
   // The record's title, not a panel title, so the type scale's panel title recipe does not apply: 20px, to stand out from the Collection's name above it.
   const heading = "m-0 min-w-0 text-xl font-semibold leading-tight tracking-tight text-ink";
   const shown = name.trim() === "" ? <span className="text-subtle">Untitled</span> : name;
   if (!editing && !canRename)
-    return <h2 className={`${heading} whitespace-pre-wrap break-words`}>{shown}</h2>;
+    return (
+      <h2
+        className={`${heading} whitespace-pre-wrap break-words`}
+        onClick={named ? refuseClick : undefined}
+      >
+        {shown}
+      </h2>
+    );
   const save = (value: string, focused: boolean) => {
     if (done.current) return;
     close(focused);
     // Untouched, the input still holds the name it opened on, so a name read since stays.
-    if (typed.current && value !== name) onNameChange?.(value);
+    if (typed.current && value !== name) onNameChange?.(value, seen.current);
   };
   return (
     <h2 className={heading}>
@@ -216,6 +234,7 @@ function PanelName(
           onClick={() => {
             done.current = false;
             typed.current = false;
+            seen.current = props.nameSeen;
             setEditing(true);
           }}
           className="-mx-1 block w-[calc(100%+0.5rem)] cursor-text whitespace-pre-wrap break-words rounded border border-transparent px-1 text-left transition-colors duration-75 hover:bg-hover"
@@ -410,6 +429,7 @@ export function RecordPanel(props: RecordPanelProps) {
                 onNameChange={props.onNameChange}
                 nameLabel={props.nameLabel}
                 onNameAbandoned={props.onNameAbandoned}
+                nameSeen={props.nameSeen}
                 startRenaming={props.startRenaming}
               />
               {props.nameNote}

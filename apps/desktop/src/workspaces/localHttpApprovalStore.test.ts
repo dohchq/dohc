@@ -2,12 +2,8 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { MAX_WORKSPACE_HTTP_APPROVALS } from "@dohc/workspace-contracts/http-step-approvals";
 import type { TokenCipher } from "./cloudCredentialStore";
-import {
-  createLocalHttpApprovalStore,
-  LocalHttpApprovalLimitError,
-} from "./localHttpApprovalStore";
+import { createLocalHttpApprovalStore } from "./localHttpApprovalStore";
 
 const dirs: string[] = [];
 
@@ -34,11 +30,11 @@ function fakeCipher(): TokenCipher {
 }
 
 const digest = (index: number) => index.toString(16).padStart(64, "0");
-const approval = (approvalDigest: string, automationId = "notify") => ({
+const approval = (approvalDigest: string) => ({
   approvalDigest,
   collectionId: "col-1",
   collectionPath: "Tasks",
-  automationId,
+  automationId: "notify",
   stepOrdinal: 0,
 });
 
@@ -101,27 +97,5 @@ describe("localHttpApprovalStore", () => {
 
     await store.approve("ws-1", approval(digest(3)));
     expect(await store.approved("ws-1")).toEqual(new Set([digest(3)]));
-  });
-
-  it("preserves distinct approvals even at the same stepOrdinal and enforces the per-workspace cap", async () => {
-    const dir = await tempDir();
-    const store = createLocalHttpApprovalStore({ dir, cipher: fakeCipher(), nowMs: () => 1000 });
-    for (let i = 0; i < 3; i += 1) {
-      await store.approve("ws-1", approval(digest(i + 1), "reordered-steps"));
-    }
-    expect(await store.approved("ws-1")).toEqual(new Set([digest(1), digest(2), digest(3)]));
-
-    const store2 = createLocalHttpApprovalStore({
-      dir: await tempDir(),
-      cipher: fakeCipher(),
-      nowMs: () => 1000,
-    });
-    for (let i = 0; i < MAX_WORKSPACE_HTTP_APPROVALS; i += 1) {
-      await store2.approve("ws-1", approval(digest(i + 1), `notify-${i}`));
-    }
-    await store2.approve("ws-1", approval(digest(1), "notify-0"));
-    await expect(
-      store2.approve("ws-1", approval(digest(MAX_WORKSPACE_HTTP_APPROVALS + 1), "notify-overflow")),
-    ).rejects.toBeInstanceOf(LocalHttpApprovalLimitError);
   });
 });

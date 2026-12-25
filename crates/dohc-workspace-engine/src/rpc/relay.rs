@@ -949,6 +949,8 @@ fn relay_outcome_json(outcome: RelayOperationOutcome) -> Result<Value, WireError
         // hosted commit, each fit to its budget.
         RelayOperationOutcome::HostedPass { .. }
         | RelayOperationOutcome::PullFetched(_)
+        | RelayOperationOutcome::FilesArriving
+        | RelayOperationOutcome::FileSending
         | RelayOperationOutcome::PullRetry
         | RelayOperationOutcome::HostedCursorCommitted { .. } => {
             return Err(WireError::new(
@@ -1353,6 +1355,9 @@ impl EngineService {
         let mut outcome = self
             .relay_execute(ctx, &open, configuration, push()?, "sync.push")
             .await?;
+        if matches!(outcome, RelayOperationOutcome::FileSending) {
+            return Ok(json!({ "fileSending": true }));
+        }
         // A push can be what makes enrollment ready. The sweep inside it left
         // each open document to its session. Claim those now, then request a
         // fresh push budget for the newly queued bytes.
@@ -1503,11 +1508,17 @@ impl EngineService {
                     "sync.fetchPull",
                 )
                 .await?;
-            let RelayOperationOutcome::PullFetched(page) = outcome else {
-                return Err(WireError::new(
-                    ErrorCode::Internal,
-                    "unexpected pull fetch outcome",
-                ));
+            let page = match outcome {
+                RelayOperationOutcome::PullFetched(page) => page,
+                RelayOperationOutcome::FilesArriving => {
+                    return Ok(json!({ "filesArriving": true }));
+                }
+                _ => {
+                    return Err(WireError::new(
+                        ErrorCode::Internal,
+                        "unexpected pull fetch outcome",
+                    ));
+                }
             };
             fetched_page = Some(Arc::clone(&page));
             if !Arc::ptr_eq(&self.open(handle.as_ref())?, &open) {
@@ -1522,18 +1533,19 @@ impl EngineService {
             Ok(json!({ "pageToken": token }))
         }
         .await;
-        if answer.is_err() {
-            if let Some(page) = fetched_page {
+        if let Some(page) = fetched_page {
+            if answer.is_err() {
                 self.abandon_fetched_pull(&open, &page).await?;
-            } else if matches!(
-                open.actor
-                    .ordinary_pull_unfinished(open.workspace_id.clone())
-                    .await,
-                Ok(false)
-            ) {
-                self.collections_changed(&RequestContext::unbounded(), &open)
-                    .await;
             }
+        } else if matches!(
+            open.actor
+                .ordinary_pull_unfinished(open.workspace_id.clone())
+                .await,
+            Ok(false)
+        ) {
+            // The fetch ended without a page, and may have held an update back.
+            self.collections_changed(&RequestContext::unbounded(), &open)
+                .await;
         }
         answer
     }
@@ -2618,6 +2630,9 @@ impl EngineService {
                 "share.view.pull",
             )
             .await?;
+        if matches!(outcome, RelayOperationOutcome::FilesArriving) {
+            return Ok(json!({ "filesArriving": true }));
+        }
         // The relay now selects other items for this member, or moved one
         // across the edge of their reach after the copy's first page. The copy
         // may hold History the relay withholds, so it closes before this

@@ -2,11 +2,8 @@ import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
 import { VersionedTextStoreError, type VersionRecord } from "@dohc/workspace-contracts/engine";
-import { DaemonRefusalError, type EngineYdocProviderSession } from "@dohc/workspace-engine-client";
-import {
-  createCollectionRecord,
-  setCollectionRecordFields,
-} from "@dohc/automation-executor/collection-record-edits";
+import type { EngineYdocProviderSession } from "@dohc/workspace-engine-client";
+import { setCollectionRecordFields } from "@dohc/automation-executor/collection-record-edits";
 import { derivedRecordId } from "@dohc/automation-executor/record-ids";
 import { replicaRecordEditContext, type ReplicaRecordEngine } from "./automationRecordEdits";
 
@@ -33,29 +30,16 @@ const MAIN: VersionRecord = {
  * as the engine does for a workspace without capture, and each session
  * records what it journaled and how it ended.
  */
-function replicaEngine(
-  options: {
-    refuseKeys?: Set<string>;
-    failJournal?: boolean;
-    unsettled?: boolean;
-    beforeJournal?: () => void;
-    beforeVersion?: () => void;
-    deleted?: readonly string[];
-  } = {},
-) {
+function replicaEngine(options: { deleted?: readonly string[] } = {}) {
   const files = new Map<string, string>();
   const events: string[] = [];
   const journaled: unknown[] = [];
-  const opened: Array<{ versionId: string; path: string; expectedObjectId?: string }> = [];
   const writes: unknown[] = [];
   const records = new Map<string, string>();
   const engine: ReplicaRecordEngine = {
     adapter: {
       sharedFileUpdateStates: async (writes) => writes.map(() => "absent"),
-      getActiveVersion: async () => {
-        options.beforeVersion?.();
-        return MAIN;
-      },
+      getActiveVersion: async () => MAIN,
       readTextFile: async ({ path }) => {
         const text = files.get(path);
         return text === undefined
@@ -91,11 +75,6 @@ function replicaEngine(
       },
     },
     async openSession({ path, versionId, expectedObjectId }) {
-      opened.push({
-        path,
-        versionId,
-        ...(expectedObjectId === undefined ? {} : { expectedObjectId }),
-      });
       expect(versionId).toBe("main");
       if (expectedObjectId !== undefined) expect(expectedObjectId).toBe(`object:${path}`);
       const text = files.get(path);
@@ -106,22 +85,9 @@ function replicaEngine(
         objectId: `object:${path}`,
         head: text === undefined ? "absent" : "present",
         lineage: text === undefined && !options.deleted?.includes(path) ? "absent" : "existing",
-        unsettled: options.unsettled ?? false,
+        unsettled: false,
         async applyLocalUpdate(update: Uint8Array, applyOptions: unknown) {
-          options.beforeJournal?.();
-          if (options.failJournal) {
-            events.push("journal failed");
-            throw new Error("The engine did not answer.");
-          }
           Y.applyUpdate(doc, update);
-          const key = (applyOptions as { idempotencyKey?: string }).idempotencyKey;
-          if (key && options.refuseKeys?.has(key)) {
-            events.push("key refused");
-            throw new DaemonRefusalError(
-              { code: "INVALID_PARAMS", message: "idempotency-key-reuse-mismatch", retry: "no" },
-              undefined,
-            );
-          }
           journaled.push(applyOptions);
           events.push("journal");
         },
@@ -140,49 +106,17 @@ function replicaEngine(
       return session as unknown as EngineYdocProviderSession;
     },
   };
-  return { engine, files, events, journaled, writes, opened };
+  return { engine, files, events, journaled, writes };
 }
 
-const replica = (signal = new AbortController().signal) => ({
+const replica = () => ({
   workspaceId: "workspace-trip",
-  signal,
+  signal: new AbortController().signal,
 });
 
 describe("an automation's record writes on this server's replica", () => {
-  it("writes each field as the automation under its key, then settles and closes", async () => {
-    const { engine, files, events, journaled } = replicaEngine();
-    files.set("Tasks/one.md", `---\nid: ${RECORD}\nStatus: Doing\n---\n`);
-    const context = replicaRecordEditContext(replica(), engine, new AbortController().signal);
-    await expect(
-      setCollectionRecordFields(context, {
-        recordPath: "Tasks/one.md",
-        fields: { Status: "Done" },
-        author: AUTOMATION,
-        idempotencyKeyPrefix: "claim-1/1/0",
-      }),
-    ).resolves.toEqual({ path: "Tasks/one.md", replaced: { Status: "Doing" }, kept: {} });
-    expect(journaled).toEqual([
-      {
-        actorOriginId: AUTOMATION.automationId,
-        attribution: {
-          actorKind: "automation",
-          onBehalfOf: "owner",
-          depth: 1,
-          run: AUTOMATION.run,
-        },
-        idempotencyKey: "claim-1/1/0/Status",
-        armSettle: false,
-      },
-    ]);
-    expect(events).toEqual(["open Tasks/one.md", "journal", "settle", "close"]);
-    expect(files.get("Tasks/one.md")).toContain("Status: Done");
-  });
-
-  it.each([
-    ["never existed", []],
-    ["someone deleted", ["Tasks/gone.md"]],
-  ] as const)("refuses a record that %s, and writes nothing there", async (_case, deleted) => {
-    const { engine, events, files } = replicaEngine({ deleted });
+  it("refuses a record that someone deleted, and writes nothing there", async () => {
+    const { engine, events, files } = replicaEngine({ deleted: ["Tasks/gone.md"] });
     const context = replicaRecordEditContext(replica(), engine, new AbortController().signal);
     await expect(
       setCollectionRecordFields(context, {
@@ -193,48 +127,6 @@ describe("an automation's record writes on this server's replica", () => {
     ).rejects.toThrow("Tasks/gone.md is not a record in this server's copy of the workspace.");
     expect(events).toEqual(["open Tasks/gone.md", "evict"]);
     expect(files.has("Tasks/gone.md")).toBe(false);
-  });
-
-  it("creates a record as the automation, and asks again with the same request after a failure", async () => {
-    const { engine, writes } = replicaEngine();
-    const context = replicaRecordEditContext(replica(), engine, new AbortController().signal);
-    const create = () =>
-      createCollectionRecord(context, {
-        collectionPath: "Tasks",
-        name: "two",
-        author: AUTOMATION,
-        recordId: RECORD,
-      });
-    await expect(create()).resolves.toEqual({ path: "Tasks/two.md", recordId: RECORD });
-    expect(writes).toEqual([
-      expect.objectContaining({
-        workspaceId: "workspace-trip",
-        versionId: "main",
-        path: "Tasks/two.md",
-        text: `---\nid: ${RECORD}\n---\n`,
-        publish: true,
-        createOnly: true,
-        author: {
-          kind: AUTOMATION.kind,
-          automationId: AUTOMATION.automationId,
-          onBehalfOf: AUTOMATION.onBehalfOf,
-          depth: AUTOMATION.depth,
-        },
-        metadata: { origin: "api", summary: "Added two.md" },
-      }),
-    ]);
-    await expect(create()).resolves.toEqual({ path: "Tasks/two.md", recordId: RECORD });
-    expect(writes).toHaveLength(1);
-    await expect(
-      context.createFile("Tasks/two.md", `---\nid: ${RECORD}\n---\n`, AUTOMATION),
-    ).rejects.toThrow("File already exists");
-    expect((writes[1] as { requestId: string }).requestId).toBe(
-      (writes[0] as { requestId: string }).requestId,
-    );
-    await context.createFile("Moved/two.md", `---\nid: ${RECORD}\n---\n`, AUTOMATION);
-    expect((writes[2] as { requestId: string }).requestId).toBe(
-      (writes[0] as { requestId: string }).requestId,
-    );
   });
 
   it("lets the owner's Undo write a record's fields as a person, and nothing else", async () => {

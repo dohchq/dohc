@@ -1,5 +1,6 @@
 import { appWords } from "@dohc/interface-words/apps";
 import { collectionWords } from "@dohc/interface-words/collections";
+import { confirmWords } from "@dohc/interface-words/confirmations";
 import { documentWords } from "@dohc/interface-words/documents";
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import * as Crypto from "expo-crypto";
@@ -15,6 +16,7 @@ import {
   Plus,
   Search,
   Table2,
+  Trash2,
 } from "../icons";
 import {
   memo,
@@ -45,16 +47,17 @@ import { kindIcon } from "../KindGlyph";
 import type { AppsState } from "../apps/appStore";
 import { useCanvasSession } from "../canvas/CanvasSession";
 import { canvasNames } from "../canvas/connected/model";
+import type { KeptChange } from "../collections/keptChanges";
 import { NewDocumentCollectionSheet } from "../collections/DocumentCollectionScreens";
 import { SectionHeader } from "../chats/SectionHeader";
 import { useWorkspaces } from "../chats/Workspaces";
 import { choose } from "../confirm";
 import { appState } from "../apps/reviewControls";
 import { useOpenApp } from "../apps/useOpenApp";
-import { defaultInboxCaptureTitle, INBOX_COLLECTION_PATH } from "@dohc/workspace-contracts/inbox";
+import { INBOX_COLLECTION_PATH } from "@dohc/workspace-contracts/inbox";
 import { OfflineBand } from "../notices/OfflineBand";
 import { shownProblem } from "../server/client";
-import type { QueuedCapture } from "../server/captureQueue";
+import { captureTitle, type QueuedCapture } from "../server/captureQueue";
 import { canWriteFiles, isLifecycleManagedPath } from "../server/fileWrites";
 import { appName, type PhoneApp } from "../server/phoneApps";
 import { createSketch } from "../server/phoneSketches";
@@ -81,6 +84,7 @@ import {
   NO_HOME_ITEMS,
   revealedPages,
   unsentOnly,
+  withUnsent,
   type HomeItem,
   type HomeRow,
   type HomeSection,
@@ -92,6 +96,8 @@ import { SpringPressable } from "../SpringPressable";
 
 const NO_APPS: AppsState = { apps: null, unsent: [], problem: null, failures: 0, serverReads: 0 };
 const nothing = () => () => undefined;
+const NO_CHANGES: readonly KeptChange[] = [];
+const noChanges = () => NO_CHANGES;
 
 // All work in a signed-in build, in the desktop Home's order: the open workspace's apps, one row per root folder
 // (homeModel.ts); then its pages, in the folders that hold them, then its sketches, its transactional Collections, and
@@ -117,7 +123,7 @@ export function ServerHome() {
     ]).then(() => setPulling((shown) => (shown === instance ? null : shown)));
   }, [data, apps]);
   const canEditFiles = canWriteFiles(data, current);
-  const lifecycle = useFileLifecycle(current?.name ?? "");
+  const lifecycle = useFileLifecycle(current);
   const [creatingCollection, setCreatingCollection] = useState(false);
   const [capturing, setCapturing] = useState<boolean | QueuedCapture>(false);
   // Upload file sends from above the screens, so its send and Try again outlive leaving All work (UploadProvider.tsx).
@@ -127,7 +133,8 @@ export function ServerHome() {
   const [canCreateSketch, setCanCreateSketch] = useState(false);
   useEffect(() => {
     setCreatingCollection(false);
-    setCapturing(false);
+    // A new capture has its own home, so only a draft of the last workspace goes with it.
+    setCapturing((shown) => shown === true);
   }, [data?.workspaceId, data?.instance]);
   // A workspace switch closes the sheet, so the page is made in the workspace that opened it.
   const openCreate = () =>
@@ -210,6 +217,7 @@ export function ServerHome() {
           workspaceId={current.id}
           workspace={current.name}
           canEditFiles={canEditFiles}
+          listsDeleted={canEditFiles && current.deletedFilesAvailable === true}
           deletingPath={lifecycle.deletingPath}
           openActions={lifecycle.openActions}
           onEditCapture={setCapturing}
@@ -231,22 +239,22 @@ export function ServerHome() {
         </ScrollView>
       )}
       {lifecycle.sheet}
+      {canEditFiles || capturing === true ? (
+        <QuickCaptureSheet
+          open={capturing !== false}
+          draft={typeof capturing === "object" ? capturing : null}
+          onClose={() => setCapturing(false)}
+        />
+      ) : null}
       {canEditFiles ? (
-        <>
-          <QuickCaptureSheet
-            open={capturing !== false}
-            draft={typeof capturing === "object" ? capturing : null}
-            onClose={() => setCapturing(false)}
-          />
-          <NewDocumentCollectionSheet
-            open={creatingCollection}
-            onClose={() => setCreatingCollection(false)}
-            onCreated={(folder) => {
-              setCreatingCollection(false);
-              if (data) router.push(fileRoute("document-collection", data.workspaceId, folder));
-            }}
-          />
-        </>
+        <NewDocumentCollectionSheet
+          open={creatingCollection}
+          onClose={() => setCreatingCollection(false)}
+          onCreated={(folder) => {
+            setCreatingCollection(false);
+            if (data) router.push(fileRoute("document-collection", data.workspaceId, folder));
+          }}
+        />
       ) : null}
     </>
   );
@@ -275,6 +283,7 @@ function Files({
   workspaceId,
   workspace,
   canEditFiles,
+  listsDeleted,
   deletingPath,
   openActions,
   onEditCapture,
@@ -285,6 +294,8 @@ function Files({
   workspaceId: string;
   workspace: string;
   canEditFiles: boolean;
+  /** Whether the server lists deleted pages, which the row under the files opens. */
+  listsDeleted: boolean;
   deletingPath: string | null;
   openActions: ReturnType<typeof useFileLifecycle>["openActions"];
   onEditCapture: (item: QueuedCapture) => void;
@@ -329,14 +340,13 @@ function Files({
       ),
     [captureState.items, signIn.origin, signIn.userId, workspaceId],
   );
-  const pendingCaptures = useMemo(
-    () => workspaceCaptures.filter((i) => i.stage === "queued" || i.stage === "sending"),
-    [workspaceCaptures],
-  );
-  const refusedCaptures = useMemo(
-    () => workspaceCaptures.filter((i) => i.stage === "refused" || i.stage === "withheld"),
-    [workspaceCaptures],
-  );
+  // A photo this home's server can't take could wait for good, so it has a row with Discard.
+  const takesPhotos = captureState.photoHomes.has(workspaceId);
+  const [pendingCaptures, refusedCaptures] = useMemo(() => {
+    const goes = (item: QueuedCapture) =>
+      item.stage === "sending" || (item.stage === "queued" && (!item.photo || takesPhotos));
+    return [workspaceCaptures.filter(goes), workspaceCaptures.filter((item) => !goes(item))];
+  }, [workspaceCaptures, takesPhotos]);
   const { state: docCollectionsState, retry: retryDocCollections } = useView(
     views.documentCollections,
   );
@@ -505,7 +515,14 @@ function Files({
 
   const filesFailed = state.problem !== null && state.problem !== covered;
   const appsFailedShown = appsState.problem !== null && appsState.problem !== covered;
-  const collectionsList = collectionsState.value ?? NO_LIST;
+  const unsentChanges = useSyncExternalStore(
+    collections?.subscribe ?? nothing,
+    collections?.unsent ?? noChanges,
+  );
+  const collectionsList = useMemo(
+    () => withUnsent(collectionsState.value ?? NO_LIST, unsentChanges),
+    [collectionsState.value, unsentChanges],
+  );
   const documentCollections = docCollectionsState.value ?? NO_LIST;
   // Each row keeps its object while it reads the same, so the list draws only the rows that changed.
   const keptItems = useRef(NO_HOME_ITEMS);
@@ -593,13 +610,24 @@ function Files({
             <View
               style={[styles.captureRow, { backgroundColor: theme.panel, borderColor: theme.line }]}
             >
-              <Text style={[styles.captureText, { color: theme.danger }]} numberOfLines={2}>
-                {workspaceWords.captureFailed(defaultInboxCaptureTitle(capture))}{" "}
-                {capture.stage === "withheld"
-                  ? workspaceWords.captureCouldntKeep
-                  : (capture.reason ?? "")}
+              <Text
+                style={[
+                  styles.captureText,
+                  { color: capture.stage === "queued" ? theme.muted : theme.danger },
+                ]}
+                numberOfLines={capture.stage === "queued" ? 2 : 6}
+              >
+                {capture.stage === "queued"
+                  ? workspaceWords.capturePhotoWaitingFor(captureTitle(capture))
+                  : capture.stage === "withheld" && capture.reason
+                    ? // Its discard failed, which says nothing of whether it was sent.
+                      `${captureTitle(capture)}: ${capture.reason}`
+                    : `${workspaceWords.captureFailed(captureTitle(capture))} ${
+                        capture.reason ??
+                        (capture.stage === "withheld" ? workspaceWords.captureCouldntKeep : "")
+                      }`}
               </Text>
-              {canEditFiles ? (
+              {canEditFiles && capture.stage !== "queued" ? (
                 <SpringPressable
                   onPress={() => onEditCapture(capture)}
                   android_ripple={ripple(theme, true)}
@@ -612,7 +640,9 @@ function Files({
                 </SpringPressable>
               ) : null}
               <SpringPressable
-                onPress={() => void captureQueue.discard(capture.requestId)}
+                onPress={() =>
+                  void captureQueue.discard(capture.requestId).catch(() => haptics.refused())
+                }
                 android_ripple={ripple(theme, true)}
                 style={({ pressed }) => [styles.discardBtn, pressOpacity(pressed)]}
                 accessibilityRole="button"
@@ -775,12 +805,33 @@ function Files({
       style={{ backgroundColor: theme.bg }}
       {...(refresh ?? {})}
       ListHeaderComponent={HOME_HEADER}
+      ListFooterComponent={listsDeleted ? DELETED_FOOTER : undefined}
       renderItem={renderItem}
     />
   );
 }
 
 const NO_LIST: readonly never[] = [];
+
+function DeletedFilesRow() {
+  const theme = useTheme();
+  const router = useRouter();
+  return (
+    <RowPressable
+      onPress={() => router.push("/deleted-files")}
+      android_ripple={ripple(theme)}
+      style={({ pressed }) => [styles.row, styles.app, styles.deleted, pressFill(theme, pressed)]}
+      accessibilityRole="button"
+    >
+      <Trash2 size={18} color={theme.muted} strokeWidth={1.9} />
+      <Text style={[styles.name, styles.rowMain, { color: theme.ink }]} numberOfLines={1}>
+        {confirmWords.recentlyDeleted}
+      </Text>
+      <ChevronRight size={16} color={theme.subtle} strokeWidth={2} />
+    </RowPressable>
+  );
+}
+const DELETED_FOOTER = <DeletedFilesRow />;
 
 /**
  * An app, which opens once approved, with its review on a button of its own and its newer version's review on Update,
@@ -984,6 +1035,7 @@ const Row = memo(function Row({
 });
 
 const styles = StyleSheet.create({
+  deleted: { marginTop: 16 },
   content: { flexGrow: 1 },
   headerRight: { flexDirection: "row", alignItems: "center" },
   rowWrap: { flexDirection: "row", alignItems: "center", paddingRight: 4 },

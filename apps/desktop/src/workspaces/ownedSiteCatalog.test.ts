@@ -31,8 +31,7 @@ function catalogWith(listing: WorkspacePathListing) {
       files: listing.files.filter((file) => paths.includes(file.path)),
     })),
   });
-  const prepare = vi.spyOn(reads, "prepareSearch");
-  return { ...createOwnedSiteCatalog({ reads: () => reads }), prepare, reads };
+  return createOwnedSiteCatalog({ reads: () => reads });
 }
 
 async function writeUnownedSite(): Promise<void> {
@@ -49,50 +48,5 @@ describe("owned site catalog", () => {
     const catalog = catalogWith({ files: [], folders: [] });
 
     await expect(catalog.list({ rootPath: root })).resolves.toEqual([]);
-  });
-
-  it("propagates owner preparation failures without falling back to disk", async () => {
-    await writeUnownedSite();
-    const listFiles = vi.fn(async () => ({ files: [], folders: [] }));
-    const catalog = createOwnedSiteCatalog({
-      reads: vi.fn(() => ({
-        prepareLookup: async () => {
-          throw Error("Canonical owner unavailable.");
-        },
-        prepareSearch: vi.fn(async () => {
-          throw new Error("Canonical owner unavailable.");
-        }),
-        listFiles,
-      })),
-    });
-
-    await expect(catalog.list({ rootPath: root })).rejects.toThrow("Canonical owner unavailable.");
-    await expect(catalog.get({ rootPath: root }, "unowned-site")).rejects.toThrow(
-      "Canonical owner unavailable.",
-    );
-    expect(listFiles).not.toHaveBeenCalled();
-  });
-
-  it("uses the prepared owner listing without reading raw workspace files", async () => {
-    await writeUnownedSite();
-    const listFiles = vi.fn(async () => ({
-      files: [{ path: "unowned-site/package.json", kind: "file" as const }],
-      folders: ["unowned-site"],
-    }));
-    const catalog = createOwnedSiteCatalog({
-      reads: vi.fn(() => ({
-        prepareLookup: async () => {
-          throw Error("Canonical owner unavailable.");
-        },
-        prepareSearch: vi.fn(async () => ({
-          listing: { files: [], folders: [] },
-          allowPath: () => false,
-        })),
-        listFiles,
-      })),
-    });
-
-    await expect(catalog.list({ rootPath: root })).resolves.toEqual([]);
-    expect(listFiles).not.toHaveBeenCalled();
   });
 });

@@ -97,6 +97,30 @@ it("does not start a watched window for work already covered by an ordinary pass
   await f.sync.stop();
 });
 
+it("keeps pushing a watched edit while its file is on its way", async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  await f.sync.start();
+  await vi.advanceTimersByTimeAsync(0);
+  f.answer(true);
+  await vi.advanceTimersByTimeAsync(0);
+  f.push.mockClear();
+  const sending: PushWorkspaceToRelayResult = {
+    pushed: 0,
+    hasMore: true,
+    originsPushed: [],
+    sharingDeclined: [],
+    ownerAdmissionPending: [],
+    fileSending: true,
+  };
+  f.push.mockResolvedValueOnce(sending).mockResolvedValueOnce(sending);
+  f.edit();
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(f.push).toHaveBeenCalledTimes(3);
+  expect(f.sync.snapshot()).toMatchObject({ pendingChangeCount: 0, syncFailure: null });
+  await f.sync.stop();
+});
+
 it("counts a watched edit as not sent when the server refuses it at a limit", async () => {
   vi.useFakeTimers();
   const f = fixture();
@@ -168,9 +192,11 @@ it("expires the watch on a held-read failure and detaches on expired sign-in", a
   f.answer(true);
   await vi.advanceTimersByTimeAsync(0);
   expect(f.listeners.size).toBe(1);
+  expect(f.sync.snapshot().anotherListens).toBe(true);
   f.fail(new Error("capacity"));
   await vi.advanceTimersByTimeAsync(0);
   expect(f.listeners.size).toBe(0);
+  expect(f.sync.snapshot()).not.toHaveProperty("anotherListens");
   await vi.advanceTimersByTimeAsync(5000);
   f.answer(true);
   await vi.advanceTimersByTimeAsync(0);

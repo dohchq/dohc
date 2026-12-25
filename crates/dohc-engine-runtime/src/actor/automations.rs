@@ -170,11 +170,7 @@ impl ActorHandle {
                 })
                 .collect();
             if checked.iter().any(Result::is_ok) {
-                dohc_engine_domain::make_automation_writes_durable(
-                    store,
-                    &workspace_id,
-                    faults.as_ref(),
-                )?;
+                dohc_engine_domain::make_writes_durable(store, &workspace_id, faults.as_ref())?;
             }
             Ok(checked)
         })

@@ -2,11 +2,17 @@ import { revisionKey, type ElementSnapshot } from "@dohc/excalidraw-scene";
 
 // What a sketch's canvas holds that its server copy doesn't. The web page (sketch/canvas.tsx) and the screen share it.
 
-/** A sketch's unsaved changes, and the server revision each element was changed from: null for one drawn here. */
+/**
+ * A sketch's unsaved changes, and the server revision each element was changed from: null for one drawn here, and
+ * `SAVED_UNHEARD` once the server has had that one.
+ */
 export interface SketchDraft {
   readonly elements: readonly ElementSnapshot[];
   readonly base: Readonly<Record<string, string | null>>;
 }
+
+/** The server had an element drawn here, though no answer to a Save said so. If it's gone later, someone deleted it. */
+const SAVED_UNHEARD = "";
 
 export function snapshot(elements: readonly ElementSnapshot[]) {
   const base = new Map<string, string>();
@@ -35,7 +41,8 @@ export function collectDelta(
   return changed;
 }
 
-const serverKey = (e: ElementSnapshot) => JSON.stringify([e.id, e.version, e.versionNonce]);
+/** An element's revision. */
+export const serverKey = (e: ElementSnapshot) => JSON.stringify([e.id, e.version, e.versionNonce]);
 
 /**
  * Each element's revision as the server sent it. Excalidraw's restore can raise a version to repair an element's order,
@@ -51,20 +58,28 @@ export function draftOf(
   kept: SketchDraft | null,
 ): SketchDraft {
   const base: Record<string, string | null> = {};
-  for (const { id } of elements)
-    base[id] = kept?.base[id] === undefined ? (server.get(id) ?? null) : kept.base[id];
+  for (const { id } of elements) {
+    const from = kept?.base[id];
+    if (from === undefined) base[id] = server.get(id) ?? null;
+    else base[id] = from === null && server.has(id) ? SAVED_UNHEARD : from;
+  }
   return { elements, base };
 }
 
 /**
- * How many of the draft's elements someone else changed or deleted since the draft changed them. One the server already
- * holds as the draft has it was saved, though this phone never heard so.
+ * The draft's elements that someone else changed or deleted since the draft changed them: each as the server's revision
+ * of it, or its ID once deleted. One the server already holds as the draft has it was saved, though this phone never
+ * heard so.
  */
-export const changedElsewhere = (draft: SketchDraft, server: ReadonlyMap<string, string>): number =>
-  draft.elements.filter((e) => {
+export const changedElsewhere = (
+  draft: SketchDraft,
+  server: ReadonlyMap<string, string>,
+): string[] =>
+  draft.elements.flatMap((e) => {
     const now = server.get(e.id) ?? null;
-    return now !== (draft.base[e.id] ?? null) && now !== (e.isDeleted ? null : serverKey(e));
-  }).length;
+    const same = now === (draft.base[e.id] ?? null) || now === (e.isDeleted ? null : serverKey(e));
+    return same ? [] : [now ?? e.id];
+  });
 
 /**
  * The server's elements with the draft's in their place, in Excalidraw's own order: out of order, it would raise the

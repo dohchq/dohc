@@ -185,7 +185,7 @@ test("@canvas-cutover-shares an owner's agent shares a canvas, changes its level
     await sheet.getByTestId("agent-runs-with-mcp").click();
     await sheet.getByTestId("agent-add-name").fill("Terminal");
     await sheet.getByTestId("agent-add-next").click();
-    // The config shows what was copied; settings.spec checks the clipboard.
+    // The config shows what was copied.
     const shown = sheet.getByTestId("mcp-config");
     const copied = await holdSystemClipboard(test.info(), async (remainingMs) => {
       await sheet.getByTestId("agent-add-config-copy").click({ timeout: remainingMs() });

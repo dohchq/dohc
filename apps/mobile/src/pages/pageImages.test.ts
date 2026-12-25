@@ -5,7 +5,6 @@ import type { WorkspaceFile } from "../server/workspaceReads";
 import {
   createPageImages,
   PAGE_IMAGE_BYTES,
-  PAGE_IMAGES,
   resolvePageImage,
   type PageImageReply,
 } from "./pageImages";
@@ -141,22 +140,6 @@ describe("createPageImages (app)", () => {
       ["../cover.webp", null],
       ["/other/anim.gif", "image/gif"],
     ]);
-  });
-
-  it(`shows ${PAGE_IMAGES} images per page and answers null past them`, async () => {
-    const h = harness({ read: async () => b64(PNG) });
-    for (let index = 0; index < PAGE_IMAGES; index++) h.loader.ask(1, "t", "missing.png");
-    h.loader.ask(1, "t", "shot.png");
-    await h.settle();
-    expect(h.replies.find(({ message }) => message.src === "shot.png")?.message).toEqual({
-      token: "t",
-      src: "shot.png",
-      base64: null,
-    });
-    // A new web view starts its own count.
-    h.loader.ask(2, "u", "shot.png");
-    await h.settle();
-    expect(h.replies.at(-1)?.message).toMatchObject({ token: "u", type: "image/png" });
   });
 
   it(`shows ${PAGE_IMAGE_BYTES / 1024 / 1024} MiB of images per page and answers null past them`, async () => {

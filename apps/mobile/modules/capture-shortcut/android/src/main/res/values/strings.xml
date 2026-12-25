@@ -1,0 +1,5 @@
+<resources>
+  <string name="shared_text_too_long">This is %1$d KiB. dohc can take up to %2$d KiB of shared text.</string>
+  <string name="shared_text_full">%1$d shares are already waiting in dohc, the most it keeps. Add or discard one, then share this again.</string>
+  <string name="shared_text_none">dohc can take shared text and links, and found none here.</string>
+</resources>

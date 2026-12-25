@@ -58,14 +58,22 @@ const Refusal = mutableStruct({
 // Method projections strip extra native fields. Push has null cursor fields;
 // pull must carry the engine-issued token before either consumer applies it.
 const OrdinarySyncResultSchemas = {
-  "sync.push": mutableStruct({
-    status: Schema.Literal("complete"),
-    pushed: Count,
-    hasMore: Schema.Boolean,
-    ownerAdmissionPending: Schema.mutable(Schema.Array(OwnerAdmissionPending)),
-    sharingDeclined: Schema.mutable(Schema.Array(SharingDeclined)),
-  }),
-  "sync.fetchPull": mutableStruct({ pageToken: Text }),
+  "sync.push": Schema.Union([
+    /** One file is still on its way, and nothing could go before it. The next push goes on. */
+    mutableStruct({ fileSending: Schema.Literal(true) }),
+    mutableStruct({
+      status: Schema.Literal("complete"),
+      pushed: Count,
+      hasMore: Schema.Boolean,
+      ownerAdmissionPending: Schema.mutable(Schema.Array(OwnerAdmissionPending)),
+      sharingDeclined: Schema.mutable(Schema.Array(SharingDeclined)),
+    }),
+  ]),
+  "sync.fetchPull": Schema.Union([
+    /** Large files are still arriving. Nothing can apply yet, and the next fetch goes on. */
+    mutableStruct({ filesArriving: Schema.Literal(true) }),
+    mutableStruct({ pageToken: Text }),
+  ]),
   "sync.applyPull": Schema.Union([
     mutableStruct({ status: Schema.Literal("retry") }),
     mutableStruct({

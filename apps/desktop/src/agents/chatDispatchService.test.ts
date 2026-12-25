@@ -45,6 +45,8 @@ import { createRegistryStore } from "../workspaces/registryStore";
 import { createShareRosters } from "../automations/shareRoster";
 import type { RosterAnswer } from "@dohc/automation-executor/roster-listing";
 import { createCanvasBuildCheck } from "../workspaces/room";
+import { newCanvas } from "@dohc/workspace-contracts/canvas";
+import { isNoticeLine } from "@dohc/workspace-contracts/relay";
 import {
   APP_QUIT_EXIT_CODE,
   CHAT_DISPATCH_BUDGET_MAX,
@@ -147,9 +149,12 @@ interface FixtureOptions {
   // Each post of a run notice takes the next error, if any, and fails.
   noticeFailures?: Error[];
   syncPaused?: boolean;
+  reportRunFails?: boolean;
   // Each record of an owed notice takes the next error, if any, and fails.
   owedAddFailures?: Error[];
 }
+
+type ReportedRun = Parameters<NonNullable<ChatDispatchServiceOptions["reportRun"]>>[0];
 
 interface Fixture {
   root: string;
@@ -168,9 +173,12 @@ interface Fixture {
   killCalls: Array<{ pid: number; signal: NodeJS.Signals }>;
   postedWorkspaces: string[];
   runUpdatedWorkspaces: string[];
+  runEnds: { id: string; threadId: string; finished: boolean; endedAtMs: number }[];
   syncRequests: string[];
   syncWorkspaces: ChatDispatchWorkspace[];
   presence: ChatDispatchPresenceInput[];
+  runReports: ReportedRun[];
+  cancelledReports: string[];
   attributions: Array<{
     workspaceId: string;
     run: { agentId: string; agentRunId: string; depth: number } | null;
@@ -512,9 +520,12 @@ async function createFixture(options: FixtureOptions = {}): Promise<Fixture> {
   const { spawnRunner, spawnCalls, killCalls, killProcessGroup } = fakeRunner();
   const postedWorkspaces: string[] = [];
   const runUpdatedWorkspaces: string[] = [];
+  const runEnds: Fixture["runEnds"] = [];
   const syncRequests: string[] = [];
   const syncWorkspaces: ChatDispatchWorkspace[] = [];
   const presence: ChatDispatchPresenceInput[] = [];
+  const runReports: ReportedRun[] = [];
+  const cancelledReports: string[] = [];
   const attributions: Fixture["attributions"] = [];
   const errors: unknown[] = [];
   const dispatchNotices: Fixture["dispatchNotices"] = [];
@@ -608,12 +619,18 @@ async function createFixture(options: FixtureOptions = {}): Promise<Fixture> {
       : {}),
     onMessagePosted: (dispatchWorkspace) => postedWorkspaces.push(dispatchWorkspace.workspaceId),
     onRunUpdated: (dispatchWorkspace) => runUpdatedWorkspaces.push(dispatchWorkspace.workspaceId),
+    onRunEnded: (_workspace, run) => runEnds.push(run),
     setRunAttribution: async (dispatchWorkspace, run) => {
       attributions.push({ workspaceId: dispatchWorkspace.workspaceId, run });
       await options.setRunAttribution?.(dispatchWorkspace.workspaceId, run);
     },
     publishPresence: async (input) => {
       presence.push(input);
+    },
+    reportRun: (run) => {
+      runReports.push(run);
+      if (options.reportRunFails) throw new Error("no report");
+      return () => cancelledReports.push(run.runId);
     },
     ...(options.hasPendingRunMessageLink
       ? {
@@ -685,9 +702,12 @@ async function createFixture(options: FixtureOptions = {}): Promise<Fixture> {
     killCalls,
     postedWorkspaces,
     runUpdatedWorkspaces,
+    runEnds,
     syncRequests,
     syncWorkspaces,
     presence,
+    runReports,
+    cancelledReports,
     attributions,
     errors,
     dispatchNotices,
@@ -961,6 +981,9 @@ describe("chatDispatchService", () => {
       failureHandled: false,
     });
     expect(fixture.runUpdatedWorkspaces).toContain(WORKSPACE_ID);
+    expect(fixture.runEnds).toMatchObject([
+      { id: firstClaim.run.runId, threadId: first.threadId, finished: true },
+    ]);
     const firstMessages = await fixture.chat.listMessages({
       workspaceId: WORKSPACE_ID,
       threadId: first.threadId,
@@ -1977,6 +2000,11 @@ describe("chatDispatchService", () => {
       }),
     );
     expect(fixture.spawnCalls).toEqual([]);
+    await vi.waitFor(() =>
+      expect(fixture.notices.map((notice) => notice.runResult)).toEqual([
+        { outcome: "not-started", askedBy: "automation" },
+      ]),
+    );
   });
 
   it("keeps an exited live claim recoverable until daemon completion is durable", async () => {
@@ -2415,6 +2443,128 @@ describe("chatDispatchService", () => {
     });
   });
 
+  describe("where a notice says a group's run was", () => {
+    const canvasId = "1d6ff71d-d0a0-4c2e-8f7e-0123456789ab";
+    const folderPath = `canvas-${canvasId}`;
+    const roomName = `Canvas ${canvasId.slice(0, 12)}`;
+
+    async function groupThread(fixture: Fixture, group: { name: string; folderPath?: string }) {
+      const channel = await fixture.chat.createChannel({
+        workspaceId: WORKSPACE_ID,
+        kind: "channel",
+        type: "chat",
+        ...group,
+      });
+      const { thread } = await fixture.chat.startChannelThread({
+        authorActorKey: null,
+        workspaceId: WORKSPACE_ID,
+        channelId: channel.id,
+        lane: "chat",
+        author: { kind: "human", displayName: "Sam" },
+        authorUserId: "user_local",
+        wakeAgentIds: ["default"],
+        body: "@Nova Count the boxes",
+      });
+      const roomId = await fixture.chat.getChannelWireId({
+        workspaceId: WORKSPACE_ID,
+        channelId: channel.id,
+      });
+      return { threadId: thread.id, roomId };
+    }
+
+    async function writeCanvas(fixture: Fixture, title: string, roomId: string | null) {
+      await mkdir(join(fixture.root, folderPath), { recursive: true });
+      await writeFile(
+        join(fixture.root, folderPath, "canvas.dohc.json"),
+        JSON.stringify({ ...newCanvas("Canvas", canvasId), title, roomId }),
+      );
+    }
+
+    // Nova replies, then fails, then the thread pauses.
+    async function noticesFor(fixture: Fixture, threadId: string) {
+      const wake = (origin?: "app") =>
+        fixture.chat.sendMessage({
+          authorActorKey: null,
+          workspaceId: WORKSPACE_ID,
+          threadId,
+          author: { kind: "human", displayName: "Sam" },
+          authorUserId: "user_local",
+          wakeAgentIds: ["default"],
+          ...(origin ? { origin } : {}),
+          body: "@Nova Again",
+        });
+      const end = async (exitCode: number) => {
+        fixture.spawnCalls.at(-1)!.process.emitExit(exitCode);
+        await vi.waitFor(() => expect(fixture.service.hasLiveRun(WORKSPACE_ID)).toBe(false));
+      };
+      await activate(fixture);
+      const { run } = (await fixture.dispatch.openRuns(WORKSPACE_ID))[0]!;
+      await linkAgentReply(fixture, threadId, run.runId);
+      await end(0);
+      await wake();
+      await fixture.service.scanWorkspace(WORKSPACE_ID);
+      await end(1);
+      for (let count = 2; count < CHAT_DISPATCH_BUDGET_MAX; count += 1) {
+        const { id } = await wake();
+        await fixture.dispatch.recordTrigger({
+          workspaceId: WORKSPACE_ID,
+          triggerMessageId: id,
+          threadId,
+          agentId: "default",
+        });
+        const claim = await fixture.dispatch.claimNextPending(WORKSPACE_ID, {
+          agentId: "default",
+          command: "seed-runner",
+        });
+        await fixture.dispatch.completeRun({ runId: claim!.run.runId, exitCode: 0 });
+      }
+      await wake("app");
+      await fixture.service.scanWorkspace(WORKSPACE_ID);
+      for (const { title } of fixture.notices) expect(isNoticeLine(title, 120)).toBe(true);
+      return [
+        ...fixture.notices.map(({ title }) => title),
+        ...fixture.dispatchNotices.map(({ notice }) => notice.message),
+      ];
+    }
+    const said = (place: string) => [
+      `Nova replied in ${place}`,
+      `Nova did not reply in ${place}`,
+      `Agents ran 10 times in 10 minutes in ${place}. Choose Resume there to continue.`,
+    ];
+
+    it("names a Room's canvas as its tab does", async () => {
+      const fixture = await createFixture();
+      const { threadId, roomId } = await groupThread(fixture, { name: roomName, folderPath });
+      // A pasted title can hold a control character, which a notice refuses.
+      await writeCanvas(fixture, "Shop\u0002Stock\u007f", roomId);
+      expect(await noticesFor(fixture, threadId)).toEqual(said('"Shop Stock"'));
+    });
+
+    // A copied workspace can end a Room's name with the whole id.
+    it.each([roomName, `Canvas ${canvasId}`])(
+      "leaves the canvas's id out of %s when its title can't be read",
+      async (name) => {
+        const fixture = await createFixture();
+        const { threadId } = await groupThread(fixture, { name, folderPath });
+        expect(await noticesFor(fixture, threadId)).toEqual(said("#Canvas"));
+      },
+    );
+
+    it("keeps a group's own name, also beside a canvas it isn't the Room of", async () => {
+      const chat = await createFixture();
+      const { threadId } = await groupThread(chat, {
+        name: "Canvas 2",
+        folderPath: "canvas-2",
+      });
+      expect(await noticesFor(chat, threadId)).toEqual(said("#Canvas 2"));
+
+      const beside = await createFixture();
+      const group = await groupThread(beside, { name: "Suppliers", folderPath });
+      await writeCanvas(beside, "Stock", "another-room");
+      expect(await noticesFor(beside, group.threadId)).toEqual(said("#Suppliers"));
+    });
+  });
+
   it("mutation proof: retains a finalized run until attribution teardown succeeds", async () => {
     let clearAttempts = 0;
     const teardownError = new Error("capture author clear failed");
@@ -2472,6 +2622,198 @@ describe("chatDispatchService", () => {
       { interval: 0 },
     );
     expect(fixture.spawnCalls).toHaveLength(1);
+  });
+
+  it("reports a run on each heartbeat until it ends, and says how it ended and who asked", async () => {
+    const fixture = await createFixture();
+    const asked = await createAgentThread(fixture, {
+      body: "Plan the trip.",
+      authorUserId: "user_local",
+    });
+    vi.useFakeTimers();
+    await activate(fixture);
+    const { run } = (await fixture.dispatch.openRuns(WORKSPACE_ID))[0]!;
+    const report = {
+      workspaceId: WORKSPACE_ID,
+      agentId: "default",
+      runId: run.runId,
+      threadId: asked.threadId,
+      messageId: asked.messageId,
+      startedAtMs: run.startedAtMs,
+    };
+    expect(fixture.runReports).toEqual([report]);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(fixture.runReports).toEqual([report, report, report]);
+
+    // Its process outlives the stop, and heartbeats go on until it exits.
+    await fixture.service.stopAgentRun(WORKSPACE_ID, run.runId);
+    const beats = fixture.presence.length;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(fixture.presence.length).toBeGreaterThan(beats);
+    expect(fixture.runReports).toHaveLength(3);
+    expect(fixture.notices.map((notice) => notice.runResult)).toEqual([
+      { outcome: "stopped", askedBy: "owner" },
+    ]);
+    // The report still on its way was called off at the stop, before its end was saved.
+    expect(fixture.cancelledReports).toEqual([run.runId]);
+  });
+
+  it("calls off a run's report as it exits, and keeps its notice owed until its reply can be read", async () => {
+    const fixture = await createFixture();
+    const asked = await createAgentThread(fixture, {
+      body: "Plan the trip.",
+      authorUserId: "user_local",
+    });
+    await activate(fixture);
+    const { run } = (await fixture.dispatch.openRuns(WORKSPACE_ID))[0]!;
+    const reply = await linkAgentReply(fixture, asked.threadId, run.runId);
+    vi.useFakeTimers();
+    fixture.rejectCompleteRuns!([new EngineClientError("transport-error", "not saved yet")]);
+    const finished = vi.fn();
+    fixture.serviceOptions.onRunFinished = finished;
+    const read = vi.spyOn(fixture.chat, "getMessage").mockImplementationOnce(async () => {
+      expect(finished, "told before the reply is read").toHaveBeenCalledTimes(1);
+      throw new Error("not read yet");
+    });
+    fixture.spawnCalls[0]!.process.emitExit(0);
+    await vi.waitFor(() => expect(fixture.cancelledReports).toEqual([run.runId]), { interval: 0 });
+    expect(fixture.notices).toEqual([]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.waitFor(() => expect(fixture.notices).toHaveLength(1), { interval: 0 });
+    expect(read).toHaveBeenCalled();
+    expect(fixture.notices[0]).toMatchObject({
+      target: { message: reply },
+      runResult: { outcome: "finished", askedBy: "owner" },
+    });
+    await vi.waitFor(async () => expect(await owedRuns(fixture)).toEqual([]), { interval: 0 });
+    await expect(read.mock.results[0]!.value).rejects.toThrow("not read yet");
+    expect(finished).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops reporting a run as its process exits, while its end waits behind other work", async () => {
+    const fixture = await createFixture();
+    await createAgentThread(fixture, { body: "Plan the trip.", authorUserId: "user_local" });
+    // Before the run starts, so its heartbeat runs on this clock.
+    vi.useFakeTimers();
+    await activate(fixture);
+    let release!: () => void;
+    const write = fixture.service.betweenScans(
+      WORKSPACE_ID,
+      () => new Promise<void>((resolve) => (release = resolve)),
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(10_000);
+      const beats = fixture.presence.length;
+      const reports = fixture.runReports.length;
+      expect(reports).toBe(2);
+      fixture.spawnCalls[0]!.process.emitExit(0);
+      expect(fixture.cancelledReports).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(fixture.presence.length, "the heartbeat itself goes on").toBe(beats + 3);
+      expect(fixture.runReports).toHaveLength(reports);
+      expect(fixture.notices).toEqual([]);
+    } finally {
+      release();
+      await write;
+    }
+    await vi.waitFor(() => expect(fixture.notices).toHaveLength(1), { interval: 0 });
+  });
+
+  it("says a run finished only for a reply in the thread it was asked in", async () => {
+    // Reporting that fails never holds a run back.
+    const fixture = await createFixture({ reportRunFails: true });
+    const outcomeOf = async (repliesIn: "its thread" | "another" | "both" | "none") => {
+      const asked = await createAgentThread(fixture, {
+        body: `Plan the trip, reply in ${repliesIn}.`,
+        authorUserId: "user_local",
+      });
+      await fixture.service.scanWorkspace(WORKSPACE_ID);
+      await vi.waitFor(async () =>
+        expect((await fixture.dispatch.openRuns(WORKSPACE_ID))[0]?.run.threadId).toBe(
+          asked.threadId,
+        ),
+      );
+      const { run } = (await fixture.dispatch.openRuns(WORKSPACE_ID))[0]!;
+      let here: string | undefined;
+      if (repliesIn === "its thread" || repliesIn === "both")
+        here = await linkAgentReply(fixture, asked.threadId, run.runId);
+      if (repliesIn === "another" || repliesIn === "both")
+        await linkAgentReply(fixture, elsewhere.threadId, run.runId, "Commented elsewhere.");
+      const before = fixture.notices.length;
+      fixture.spawnCalls.at(-1)!.process.emitExit(0);
+      await vi.waitFor(() => expect(fixture.notices).toHaveLength(before + 1));
+      const { runResult, target } = fixture.notices.at(-1)!;
+      return { runResult, ownReply: here !== undefined && target?.message === here };
+    };
+    await activate(fixture);
+    const elsewhere = await createAgentThread(fixture, {
+      body: "Another conversation.",
+      actor: "agent",
+    });
+    const finished = { outcome: "finished", askedBy: "owner" };
+    expect(await outcomeOf("its thread")).toEqual({ runResult: finished, ownReply: true });
+    expect(await outcomeOf("both")).toEqual({ runResult: finished, ownReply: true });
+    expect(await outcomeOf("another")).toEqual({ runResult: undefined, ownReply: false });
+    expect(await outcomeOf("none")).toEqual({
+      runResult: { outcome: "no-reply", askedBy: "owner" },
+      ownReply: false,
+    });
+  });
+
+  it.each([
+    ["replies and exits cleanly", { reply: true, exit: 0 }, 1],
+    ["replies and then fails", { reply: true, exit: 1 }, 0],
+    ["replies and is then stopped", { reply: true, exit: null }, 0],
+    ["exits without a reply", { reply: false, exit: 0 }, 0],
+  ])("tells of a finished run %s: %o", async (_name, { reply, exit }, times) => {
+    const fixture = await createFixture({ noticeFailures: [new Error("notice store busy")] });
+    const finished = vi.fn();
+    fixture.serviceOptions.onRunFinished = (workspace, channelId) =>
+      finished(workspace.workspaceId, channelId);
+    const { threadId } = await createAgentThread(fixture, {
+      body: "Plan the fair.",
+      authorUserId: "user_local",
+    });
+    await activate(fixture);
+    const { runId } = (await fixture.dispatch.openRuns(WORKSPACE_ID))[0]!.run;
+    if (reply) await linkAgentReply(fixture, threadId, runId);
+    expect(finished).not.toHaveBeenCalled();
+    if (exit === null) await fixture.service.stopAgentRun(WORKSPACE_ID, runId);
+    fixture.spawnCalls[0]!.process.emitExit(exit ?? 143);
+    // Its notice failed once, so the run's end is judged a second time.
+    await vi.waitFor(async () => {
+      await fixture.service.scanWorkspace(WORKSPACE_ID);
+      expect(fixture.notices).toHaveLength(1);
+    });
+    const channel = await fixture.chat.ensureGeneralChannel({ workspaceId: WORKSPACE_ID });
+    expect(finished.mock.calls).toEqual(times ? [[WORKSPACE_ID, channel.id]] : []);
+  });
+
+  it("does not tell of a run that finished before this start", async () => {
+    // Its notice stays owed until dohc starts again.
+    const noticeFailures = Array.from({ length: 20 }, () => new Error("notice store busy"));
+    const fixture = await createFixture({ noticeFailures });
+    const { threadId } = await createAgentThread(fixture, {
+      body: "Plan the fair.",
+      authorUserId: "user_local",
+    });
+    await activate(fixture);
+    const { runId } = (await fixture.dispatch.openRuns(WORKSPACE_ID))[0]!.run;
+    await linkAgentReply(fixture, threadId, runId);
+    fixture.spawnCalls[0]!.process.emitExit(0);
+    await vi.waitFor(() => expect(fixture.errors).not.toEqual([]));
+    await fixture.service.stop();
+    expect(await owedRuns(fixture)).toEqual([runId]);
+
+    noticeFailures.length = 0;
+    fixture.now.value += 1;
+    const finished = vi.fn();
+    const next = createChatDispatchService({ ...fixture.serviceOptions, onRunFinished: finished });
+    next.start();
+    await next.scanWorkspace(WORKSPACE_ID);
+    expect(fixture.notices).toHaveLength(1);
+    expect(finished).not.toHaveBeenCalled();
+    await next.stop();
   });
 
   it("fails an interrupted startup run without running its request again", async () => {
@@ -2834,6 +3176,23 @@ describe("chatDispatchService", () => {
     await fixture.service.scanWorkspace(WORKSPACE_ID);
     expect(fixture.service.endRunQuietly(WORKSPACE_ID, runId, threadId)).toBe("not-running");
     expect(await fixture.dispatch.getRunRecord(runId)).toMatchObject({ failureHandled: true });
+    expect(fixture.runEnds).toMatchObject([{ id: runId, threadId, finished: false }]);
+  });
+
+  it.each([
+    ["with nothing to report", 0, true, true],
+    ["with an error", 1, false, false],
+  ])("reports how a run ended %s", async (_name, exitCode, quiet, finished) => {
+    const fixture = await createFixture({ runner: { command: "", profile: quietProfile } });
+    const { threadId, runId, process } = await startAutomationRun(fixture);
+    if (quiet) expect(fixture.service.endRunQuietly(WORKSPACE_ID, runId, threadId)).toBeNull();
+    expect(fixture.runEnds).toEqual([]);
+    process.emitExit(exitCode);
+    await vi.waitFor(() =>
+      expect(fixture.runEnds).toEqual([
+        { id: runId, threadId, finished, endedAtMs: expect.any(Number) },
+      ]),
+    );
   });
 
   it("reports a self-test as busy, not failed, while another check holds the workspace", async () => {

@@ -60,11 +60,11 @@ const carried = (value: unknown) => value === true || (Array.isArray(value) && v
 
 function reason(rule: AppGrantRefusal["rule"], door: AppGrantDoor, grant: AppGrant): string {
   const app = `This app ${APP_GRANTS[grant].does}`;
-  const review = "Approve it in the dohc window: open the app and choose Review.";
+  const review = "Approve it in the dohc window: open the app and choose App access.";
   switch (rule) {
     case "window":
       return door === "share"
-        ? `${app}. Share it in the dohc window: open the app and choose Share.`
+        ? `${app}. Publish it in the dohc window: open the app’s widget menu and choose Publish app.`
         : `${app}. ${review}`;
     case "strip":
       return `${app}, so it runs only on its owner's computer.`;

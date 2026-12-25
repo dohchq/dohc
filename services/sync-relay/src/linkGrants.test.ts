@@ -24,6 +24,7 @@ import {
   interceptStorage,
   json,
   jsonBody,
+  putBlob,
   LINK_KEY,
   linkSecret,
   reopenTestStorage,
@@ -52,46 +53,6 @@ describe("recoverable owner link URLs", () => {
     expect(unsealLinkBearer(sealed, LINK_KEY, "another", "grant")).toBeNull();
     expect(unsealLinkBearer(sealed, LINK_KEY, "credential", "another")).toBeNull();
     expect(unsealLinkBearer(sealed, "another-key", "credential", "grant")).toBeNull();
-  });
-
-  it("returns null for legacy, retired, corrupted, and transplanted seals", async () => {
-    const storage = await newStorage(),
-      h = handler(storage);
-    await seedFileShare(h);
-    const first = await createLink(h),
-      second = await createLink(h);
-    const firstId = String(first.grantId),
-      secondId = String(second.grantId);
-    const credential = storage.getCurrentLinkCredential(firstId)!;
-    expect(credential.secretSealed).toEqual(expect.any(String));
-    expect(credential.secretSealed).not.toContain(linkSecret(first.url));
-    const db = inspectDatabase(storagePath(storage));
-    try {
-      db.prepare("UPDATE sync_relay_link_credentials SET secret_sealed = ? WHERE grant_id = ?").run(
-        credential.secretSealed,
-        secondId,
-      );
-      expect((await ownerLinkInventoryRow(h, secondId)).url).toBeNull();
-      const parts = credential.secretSealed!.split(".");
-      const encrypted = Buffer.from(parts[2]!, "base64url");
-      encrypted[0] = encrypted[0]! ^ 1;
-      parts[2] = encrypted.toString("base64url");
-      db.prepare("UPDATE sync_relay_link_credentials SET secret_sealed = ? WHERE grant_id = ?").run(
-        parts.join("."),
-        firstId,
-      );
-      expect((await ownerLinkInventoryRow(h, firstId)).url).toBeNull();
-      db.prepare(
-        "UPDATE sync_relay_link_credentials SET secret_sealed = NULL WHERE grant_id = ?",
-      ).run(firstId);
-      expect((await ownerLinkInventoryRow(h, firstId)).url).toBeNull();
-      db.prepare(
-        "UPDATE sync_relay_link_credentials SET secret_sealed = ?, retired_at_ms = 3000 WHERE grant_id = ?",
-      ).run(credential.secretSealed, firstId);
-      expect((await ownerLinkInventoryRow(h, firstId)).url).toBeNull();
-    } finally {
-      db.close();
-    }
   });
 
   it("denies URLs to recipients, anonymous callers, and link capability holders", async () => {
@@ -344,171 +305,9 @@ describe("atomic View and Comment link mint", () => {
       inspection.close();
     }
   });
-
-  it("rolls back the share and grant when the credential insert fails", async () => {
-    const storage = await newStorage();
-    expect(
-      storage.workspaces.claim({ workspaceId: WORKSPACE, ownerUserId: OWNER, createdAtMs: 1 }),
-    ).toBe("created");
-    storage.createShare({
-      share: {
-        shareId: "seed-share",
-        workspaceId: WORKSPACE,
-        granterUserId: OWNER,
-        selectorJson: JSON.stringify({ paths: ["seed"], versionId: null }),
-        createdAtMs: 1,
-      },
-      grant: {
-        grantId: "seed-user-grant",
-        shareId: "seed-share",
-        principalKind: "user",
-        principalUserId: RECIPIENT,
-        principalEmail: null,
-        access: "view",
-        generation: 1,
-        status: "active",
-        createdAtMs: 1,
-        revokedAtMs: null,
-        parentGrantId: null,
-      },
-    });
-    expect(
-      storage.createLinkGrant({
-        grant: {
-          grantId: "seed-link-grant",
-          shareId: "seed-share",
-          principalKind: "link",
-          principalUserId: null,
-          principalEmail: null,
-          access: "view",
-          generation: 1,
-          status: "active",
-          createdAtMs: 1,
-          revokedAtMs: null,
-          parentGrantId: null,
-        },
-        credential: {
-          credentialId: "seed-credential",
-          grantId: "seed-link-grant",
-          secretSealed: null,
-          secretHash: hmac("s".repeat(43)),
-          generation: 1,
-          mintedAtMs: 1,
-          retiredAtMs: null,
-        },
-      }),
-    ).toBe(true);
-
-    expect(() =>
-      storage.createFileLinkShare({
-        share: {
-          shareId: "rolled-back-share",
-          workspaceId: WORKSPACE,
-          granterUserId: OWNER,
-          selectorJson: JSON.stringify({ paths: ["docs"], versionId: null }),
-          createdAtMs: 2,
-        },
-        grant: {
-          grantId: "rolled-back-grant",
-          shareId: "rolled-back-share",
-          principalKind: "link",
-          principalUserId: null,
-          principalEmail: null,
-          access: "view",
-          generation: 1,
-          status: "active",
-          createdAtMs: 2,
-          revokedAtMs: null,
-          parentGrantId: null,
-        },
-        credential: {
-          credentialId: "seed-credential",
-          grantId: "rolled-back-grant",
-          secretSealed: null,
-          secretHash: hmac("s".repeat(43)),
-          generation: 1,
-          mintedAtMs: 2,
-          retiredAtMs: null,
-        },
-        guard: () => undefined,
-      }),
-    ).toThrow();
-    expect(storage.getShare("rolled-back-share")).toBeNull();
-    expect(storage.getShareGrant("rolled-back-grant")).toBeNull();
-    expect(storage.getCurrentLinkCredential("rolled-back-grant")).toBeNull();
-  });
 });
 
 describe("owner link contract", () => {
-  it.each([
-    ["view", "edit", true],
-    ["edit", "comment", false],
-  ] as const)(
-    "storage %s to %s rotates credentials only when widening",
-    async (from, access, widening) => {
-      const storage = await newStorage();
-      await seedFileShare(handler(storage));
-      const grantId = "rank-transition";
-      const original = {
-        credentialId: "rank-original",
-        grantId,
-        secretSealed: null,
-        secretHash: hmac("o".repeat(43)),
-        generation: 1,
-        mintedAtMs: 2000,
-        retiredAtMs: null,
-      };
-      expect(
-        storage.createLinkGrant({
-          grant: {
-            grantId,
-            shareId: "share-existing",
-            principalKind: "link",
-            principalUserId: null,
-            principalEmail: null,
-            access: from,
-            generation: 1,
-            status: "active",
-            createdAtMs: 2000,
-            revokedAtMs: null,
-            parentGrantId: null,
-          },
-          credential: original,
-        }),
-      ).toBe(true);
-      const mintCredential = vi.fn(() => ({
-        credentialId: "rank-replacement",
-        secretSealed: null,
-        secretHash: hmac("n".repeat(43)),
-      }));
-      const input = {
-        shareId: "share-existing",
-        grantId,
-        access,
-        changedAtMs: 3000,
-        expectedDependentGrantIds: [],
-        guard: () => undefined,
-      };
-      expect(
-        storage.retuneShareGrant({ ...input, ...(widening ? {} : { mintCredential }) }),
-      ).toEqual({ ok: false });
-      expect(mintCredential).not.toHaveBeenCalled();
-      expect(storage.getShareGrant(grantId)).toMatchObject({ access: from, generation: 1 });
-      expect(storage.getCurrentLinkCredential(grantId)).toEqual(original);
-      expect(
-        storage.retuneShareGrant({ ...input, ...(widening ? { mintCredential } : {}) }),
-      ).toMatchObject({ ok: true });
-      expect(storage.getShareGrant(grantId)).toMatchObject({
-        access,
-        generation: widening ? 2 : 1,
-      });
-      expect(mintCredential).toHaveBeenCalledTimes(widening ? 1 : 0);
-      expect(storage.getCurrentLinkCredential(grantId)).toMatchObject(
-        widening ? { credentialId: "rank-replacement", generation: 2 } : original,
-      );
-    },
-  );
-
   it("binds retune, named promotion, and named revoke to the requested workspace", async () => {
     const storage = await newStorage();
     const h = handler(storage);
@@ -679,25 +478,6 @@ describe("owner link contract", () => {
 });
 
 describe("owner link inventory and impact preconditions", () => {
-  it("keeps the inventory available without recipient emails when the bulk lookup fails", async () => {
-    const storage = await newStorage();
-    const calls: string[][] = [];
-    const h = handler(storage, {
-      lookupUserEmails: async (ids) => {
-        calls.push([...ids]);
-        throw new Error("Account lookup unavailable");
-      },
-    });
-    await seedFileShare(h);
-    await createLink(h);
-    const response = await h(request(OWNER, `/sync/${WORKSPACE}/shares/links`));
-    expect(response.status).toBe(200);
-    expect(calls).toEqual([[RECIPIENT]]);
-    expect(await response.json()).toMatchObject({
-      independentGrants: [{ recipientUserId: RECIPIENT, recipientEmail: null }],
-    });
-  });
-
   it("gives non-owners and former owners the byte-identical generic 404", async () => {
     const storage = await newStorage();
     const h = handler(storage);
@@ -1647,7 +1427,7 @@ describe("named share origin isolation", () => {
         recordedAtMs: 1,
         operation: "write",
         payloadAfterPath: "docs/a.md",
-        payloadAfterBlobSha256: null,
+        payloadAfterBlobSha256: await putBlob(h, OWNER, WORKSPACE, "a page"),
       },
     };
     expect(

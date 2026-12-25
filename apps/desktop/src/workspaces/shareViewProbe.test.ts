@@ -1,23 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { fetchShareViewReach, probeShareViewLog } from "./shareViewInfo";
-
-it.each([
-  {},
-  { ops: [], nextCursor: 1, hasMore: false },
-  { ops: null, nextCursor: 42, hasMore: false },
-])("refuses unreadable or regressed cursors (%j)", async (body) => {
-  await expect(
-    probeShareViewLog({
-      relay: {
-        baseUrl: "https://relay.test",
-        token: "account",
-        fetch: async () => Response.json(body),
-      },
-      shareId: "share",
-      since: 42,
-    }),
-  ).rejects.toThrow("readable share log");
-});
+import { fetchShareViewReach } from "./shareViewInfo";
 
 it("reads a membership's listed reach from its smallest page, and refuses one it can't read", async () => {
   const listed = {

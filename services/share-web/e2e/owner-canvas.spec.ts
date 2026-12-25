@@ -9,8 +9,8 @@ import {
 import { AMOUNT, DATASET, ITEM, openTripBudget, TABLE } from "./tripBudget";
 import { openWorkspaceFixture } from "./workspaceFixture";
 
-// Ana opens their home in a browser with no dohc app: the canvas, its page, its list and its Room, at laptop and
-// phone widths, while their desktop writes to the same workspace. Real viewer, share-web, relay and list host.
+// Ana opens their home in a browser with no dohc app: the canvas, its page, its list and its Room, at laptop
+// width, while their desktop writes to the same workspace. Real viewer, share-web, relay and list host.
 const workspaceId = "home-ana",
   TRIP = "11111111-1111-4111-8111-111111111111",
   WORK = "22222222-2222-4222-8222-222222222222",
@@ -256,64 +256,6 @@ test("an owner opens their canvas in a browser and works on it at laptop width",
     await expect(page.getByLabel("Email", { exact: true })).toBeVisible();
     await expect(page.getByText("Land at 11:15")).toHaveCount(0);
     expect(await page.evaluate(() => localStorage.length)).toBe(0);
-    expect(failures).toEqual([]);
-  } finally {
-    await home.close();
-  }
-});
-
-test("an owner opens their canvas in a browser and works on it at phone width", async ({
-  browser,
-}, testInfo) => {
-  const home = await openHome(browser, testInfo);
-  const { viewer, failures, append, message, newPage, signIn, shoot } = home;
-  // Enough to scroll, so the newest has to be brought into view.
-  await append([
-    ...Array.from({ length: 12 }, (_, index) =>
-      message(ROOM, `more-${index}`, `Idea ${index + 1}`),
-    ),
-    message(ROOM, "tickets", "I'll buy the train tickets."),
-  ]);
-  try {
-    const page = await newPage({
-      viewport: { width: 390, height: 844 },
-      hasTouch: true,
-      isMobile: true,
-      deviceScaleFactor: 2,
-    });
-    await page.goto(`${viewer}/s/workspace/owner/${workspaceId}?canvas=`);
-    await signIn(page, "ana@example.test");
-    const room = page.locator('section.cv-card[aria-label="Room"]'),
-      plan = page.locator('section.cv-card[aria-label="Lisbon plan"]');
-    await expect(page.getByRole("combobox", { name: "Canvas" })).toHaveValue(TRIP);
-    await expect(room.getByText("I'll buy the train tickets.")).toBeVisible();
-    await expect(plan.getByText("Land at 10:40")).toBeAttached();
-    expect(
-      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
-    ).toBe(true);
-    await shoot(page, "canvas-phone");
-
-    await plan.scrollIntoViewIfNeeded();
-    const scrolled = await page.locator(".cv-stage").evaluate((node) => node.scrollTop);
-    await plan.tap();
-    await expect
-      .poll(async () => (await plan.locator(".cv-frame").boundingBox())!.height)
-      .toBeGreaterThan(700);
-    await shoot(page, "canvas-phone-page");
-    await page.goBack();
-    await expect(room).toBeVisible();
-    expect(await page.locator(".cv-stage").evaluate((node) => node.scrollTop)).toBe(scrolled);
-
-    await room.tap();
-    const latest = room.getByText("I'll buy the train tickets.");
-    await expect(latest).toBeInViewport();
-    await room.getByRole("textbox", { name: "Message" }).fill("Seats 14 and 15.");
-    await room.getByRole("button", { name: "Send", exact: true }).tap();
-    await expect(room.getByText("Seats 14 and 15.")).toBeInViewport();
-    await shoot(page, "canvas-phone-room");
-    await page.getByRole("button", { name: "Close Room" }).tap();
-    await page.getByRole("combobox", { name: "Canvas" }).selectOption({ label: "Work" });
-    await expect(page.getByText("This canvas has no widgets yet.")).toBeVisible();
     expect(failures).toEqual([]);
   } finally {
     await home.close();

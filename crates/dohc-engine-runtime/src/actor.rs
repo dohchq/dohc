@@ -24,6 +24,7 @@
 mod automations;
 mod capture;
 mod capture_move;
+pub use capture_move::{RespelledFolders, RespelledFoldersOutcome};
 mod recovery_import;
 mod store_root;
 mod switch_files;
@@ -72,8 +73,8 @@ mod ydoc;
 pub use capture::{
     CAPTURE_NEW_FILE_LIVE, CAPTURE_RETIRE_WAITS_FOR_SESSION, CAPTURE_WAITS_FOR_SWITCH,
     CAPTURE_WRITE_WAITS_FOR_SESSION, CaptureBatchReads, CapturePassSettlement,
-    CapturePlacementPath, MAX_CAPTURE_INGEST_BATCH_BYTES, MAX_CAPTURE_INGEST_BATCH_OPS,
-    WorkspaceRootGuard,
+    CapturePlacementPath, CaptureReader, MAX_CAPTURE_INGEST_BATCH_BYTES,
+    MAX_CAPTURE_INGEST_BATCH_OPS, WorkspaceRootGuard,
 };
 pub use collections::{CollectionCommitListener, CollectionReconciliation};
 pub use dohc_engine_sync::SharingDeclined;
@@ -650,6 +651,7 @@ impl WorkspaceActor {
         // before the store's files can be replaced. A request waiting on it
         // fails as unavailable.
         self.released_tails.close();
+        self.pulls.close();
         // So do held proofs, and no reader starts opening once this begins.
         // One left running past the bound closes its reader at its next
         // check; the writer still closes, and close then fails.
@@ -737,7 +739,8 @@ impl Drop for LinkDrainHold {
     }
 }
 
-fn pending_reader_preparation<R>(
+/// The Markdown reader's answer `result` waits for, if it waits for one.
+pub fn pending_reader_preparation<R>(
     result: &Result<R, RuntimeError>,
 ) -> Option<dohc_engine_collab::markdown_write_safety::PendingPreparation> {
     match result {
@@ -1779,7 +1782,7 @@ mod held_reader_tests {
 
     type Hook = Box<dyn FnOnce(&EngineStore) + Send>;
 
-    fn hooks() -> &'static std::sync::Mutex<std::collections::HashMap<PathBuf, Hook>> {
+    pub(super) fn hooks() -> &'static std::sync::Mutex<std::collections::HashMap<PathBuf, Hook>> {
         static HOOKS: std::sync::OnceLock<
             std::sync::Mutex<std::collections::HashMap<PathBuf, Hook>>,
         > = std::sync::OnceLock::new();

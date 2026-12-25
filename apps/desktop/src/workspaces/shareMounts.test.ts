@@ -1,7 +1,6 @@
-import { assertMountableSelector } from "./shareMounts";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { readFile, rm, symlink, writeFile, mkdir } from "node:fs/promises";
+import { readdir, readFile, rm, symlink, writeFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -9,6 +8,8 @@ import {
   type ShareViewDaemonHarness,
 } from "../testing/shareViewLoopbackTransport";
 import {
+  assertMountableSelector,
+  classifyShareMountRefreshError,
   mountRootFor,
   mountStoreWorkspaceIdFor,
   refuseMoveAcrossShareMount,
@@ -20,6 +21,8 @@ import {
   removeShareMountFolderThroughOwnerForTest,
 } from "../testing/shareViewFilesMountHarness";
 import type { CaptureVersionedTextStore } from "./workspaceEngineCaptureLiveStore";
+import { SharedFileArrivingError } from "@dohc/workspace-contracts/relay";
+import { shareRefreshSummary } from "../renderer/shell/shareProjection";
 
 // These tests drive the pull with the selector a mount record pins. No paths
 // selects the whole tracked workspace only with a version — no paths and no
@@ -242,82 +245,6 @@ describe("mount labels", () => {
 });
 
 describe("refreshShareMount", () => {
-  it("materializes shared files under shared-with-me/<label>/ and reports statuses", async () => {
-    const host = await tempHostRoot();
-    const relay = new FakeShareRelay();
-    const harness = daemonHarness(relay);
-    relay.addWrite("docs/brief.md", "the brief");
-    relay.addWrite("docs/deep/notes.md", "deep notes");
-
-    const first = await refreshShareMount(harness, {
-      hostRoot: host,
-      mount: { shareId: SHARE_ID, label: "alex" },
-    });
-    expect(first.status).toBe("updated");
-    expect(first.changedPaths).toBe(2);
-    const mountRoot = join(host, SHARED_WITH_ME_FOLDER, "alex");
-    expect(await readFile(join(mountRoot, "docs/brief.md"), "utf8")).toBe("the brief");
-    expect(await readFile(join(mountRoot, "docs/deep/notes.md"), "utf8")).toBe("deep notes");
-    expect(harness.transport.requests).toContainEqual(
-      expect.objectContaining({
-        method: "workspace.open",
-        params: expect.objectContaining({
-          workspaceId: mountStoreWorkspaceIdFor(HOST_WORKSPACE, SHARE_ID),
-          rootDir: mountRoot,
-        }),
-      }),
-    );
-
-    const second = await refreshShareMount(harness, {
-      hostRoot: host,
-      mount: { shareId: SHARE_ID, label: "alex" },
-    });
-    expect(second).toEqual({
-      status: "unchanged",
-      changedPaths: 0,
-      excludedPaths: [],
-      unjournalablePaths: [],
-      refusedOps: 0,
-      refusedDetail: null,
-    });
-
-    relay.addWrite("docs/brief.md", "the brief v2");
-    const third = await refreshShareMount(harness, {
-      hostRoot: host,
-      mount: { shareId: SHARE_ID, label: "alex" },
-    });
-    expect(third.status).toBe("updated");
-    expect(await readFile(join(mountRoot, "docs/brief.md"), "utf8")).toBe("the brief v2");
-  });
-
-  it("reports ended on revocation and leaves the files untouched", async () => {
-    const host = await tempHostRoot();
-    const relay = new FakeShareRelay();
-    const harness = daemonHarness(relay);
-    relay.addWrite("plan.md", "keep me");
-    await refreshShareMount(harness, {
-      hostRoot: host,
-      mount: { shareId: SHARE_ID, label: "alex" },
-    });
-
-    relay.ended = true;
-    const outcome = await refreshShareMount(harness, {
-      hostRoot: host,
-      mount: { shareId: SHARE_ID, label: "alex" },
-    });
-    expect(outcome).toEqual({
-      status: "ended",
-      changedPaths: 0,
-      excludedPaths: [],
-      unjournalablePaths: [],
-      refusedOps: 0,
-      refusedDetail: null,
-    });
-    expect(await readFile(join(host, SHARED_WITH_ME_FOLDER, "alex", "plan.md"), "utf8")).toBe(
-      "keep me",
-    );
-  });
-
   it("refuses a symlinked shared-with-me or label directory (real-path guard)", async () => {
     const elsewhere = await tempHostRoot();
     const relay = new FakeShareRelay();
@@ -383,6 +310,7 @@ describe("refreshShareMount", () => {
     expect(existsSync(join(elsewhere, "brief.md"))).toBe(false);
     expect(await readFile(join(elsewhere, "victim.md"), "utf8")).toBe("untouched");
   });
+
   it("refuses to mount a membership", () => {
     expect(() =>
       assertMountableSelector({
@@ -392,6 +320,49 @@ describe("refreshShareMount", () => {
         wholeWorkspace: true,
       }),
     ).toThrow("Open it as its own workspace");
+  });
+});
+
+describe("adding a share with a large file", () => {
+  it("waits for the file, and says it is arriving when a later refresh ends first", async () => {
+    const host = await tempHostRoot();
+    let pulls = 0;
+    await createShareMountDirectoryThroughOwnerForTest(host, "alex", async () => {
+      if (++pulls < 4) throw new SharedFileArrivingError();
+      return {
+        fetched: 0,
+        applied: 0,
+        skipped: 0,
+        refusals: [],
+        refusalCount: 0,
+        changedPaths: [],
+        nextCursor: 1,
+        commitCursor: async () => undefined,
+      };
+    });
+    expect(pulls).toBe(4);
+    const verdict = classifyShareMountRefreshError(new SharedFileArrivingError());
+    expect(verdict).toEqual({ kind: "row", status: "arriving" });
+    const row = { label: "alex", status: "arriving" as const, changedPaths: 0 };
+    expect(shareRefreshSummary([row])).toBe(
+      "Shares refreshed. 0 files updated. A large file is still downloading in alex.",
+    );
+  });
+
+  it("is not added without its files once the person signs out", async () => {
+    const host = await tempHostRoot();
+    let signedIn = true;
+    const added = createShareMountDirectoryThroughOwnerForTest(
+      host,
+      "alex",
+      async () => {
+        signedIn = false;
+        throw new SharedFileArrivingError();
+      },
+      () => signedIn,
+    );
+    await expect(added).rejects.toBeInstanceOf(SharedFileArrivingError);
+    await expect(readdir(join(host, SHARED_WITH_ME_FOLDER))).resolves.toEqual([]);
   });
 });
 

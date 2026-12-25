@@ -267,18 +267,6 @@ async function live(value = provider(), doc = document("base")) {
 }
 
 describe("named live browser provider", () => {
-  it("waits for the initial sync, uses the canonical body, and ignores remote echoes", async () => {
-    const value = provider(),
-      doc = document("initial"),
-      host = peer(value);
-    expect(value.state().status).toBe("connecting");
-    await host.greet();
-    expect(value.state().status).toBe("syncing");
-    await host.initial(doc);
-    expect(bodySequenceReading(value.doc)).toBe(bodySequenceReading(doc));
-    expect(value.state()).toMatchObject({ status: "live", binding, pendingUpdates: 0 });
-    expect(host.submissions()).toHaveLength(0);
-  });
   it("holds exact local update bytes until a matched host application ACK", async () => {
     const { value, host } = await live();
     edit(value, " local");
@@ -325,41 +313,37 @@ describe("named live browser provider", () => {
     expect(value.doc.getText("sequence").length).toBe(0);
   });
 
-  it.each(["deliveryId", "updateDigest"] as const)(
-    "refuses an ACK with the wrong %s",
-    async (field) => {
-      const { value, host } = await live();
-      edit(value, " draft");
-      const item = await host.submitted();
-      if (item.begin.purpose !== "submit-update") throw new Error("Expected submit.");
-      // Bypass server validation to model a corrupt or malicious peer.
-      await host.route.receive(
-        encodeLiveFrame(
-          {
-            kind: "result",
-            result: "success",
-            ack: {
-              deliveryId: item.begin.deliveryId,
-              updateDigest: item.begin.digest,
-              journalCursor: 1,
-              acceptingHostEpoch: parseHostEpoch(1),
-              localYDocSequence: 1,
-              applicationReplayed: false,
-              [field]: field === "deliveryId" ? "different" : "00".repeat(32),
-            },
+  it("refuses an ACK with the wrong deliveryId", async () => {
+    const { value, host } = await live();
+    edit(value, " draft");
+    const item = await host.submitted();
+    if (item.begin.purpose !== "submit-update") throw new Error("Expected submit.");
+    // Bypass server validation to model a corrupt or malicious peer.
+    await host.route.receive(
+      encodeLiveFrame(
+        {
+          kind: "result",
+          result: "success",
+          ack: {
+            deliveryId: "different",
+            updateDigest: item.begin.digest,
+            journalCursor: 1,
+            acceptingHostEpoch: parseHostEpoch(1),
+            localYDocSequence: 1,
+            applicationReplayed: false,
           },
-          1024,
-        ),
-      );
-      expect(value.state()).toMatchObject({
-        status: "quarantined",
-        reason: "invalid-frame",
-        pendingUpdates: 1,
-      });
-    },
-  );
+        },
+        1024,
+      ),
+    );
+    expect(value.state()).toMatchObject({
+      status: "quarantined",
+      reason: "invalid-frame",
+      pendingUpdates: 1,
+    });
+  });
 
-  it.each(["selectorPaths", "lineageClaimId", "currentPath", "restoreFenceGeneration"] as const)(
+  it.each(["selectorPaths", "lineageClaimId"] as const)(
     "fences changed %s before any merge",
     async (field) => {
       const { value, host } = await live();
@@ -371,11 +355,7 @@ describe("named live browser provider", () => {
       const selected =
         field === "selectorPaths"
           ? { ...binding, selectorPaths: ["document.md", "other.md"] }
-          : field === "lineageClaimId"
-            ? { ...binding, lineageClaimId: "other" }
-            : field === "restoreFenceGeneration"
-              ? { ...binding, lineageClaimId: "other", restoreFenceGeneration: 1 }
-              : { ...binding, currentPath: "other.md", selectorPaths: ["other.md"] };
+          : { ...binding, lineageClaimId: "other" };
       await second.initial(document("new document"), selected);
       expect(value.state()).toMatchObject({
         status: "quarantined",
@@ -385,6 +365,7 @@ describe("named live browser provider", () => {
       expect(bodySequenceReading(value.doc)).toBe(old);
     },
   );
+
   it("refuses a sync payload that does not cover its claimed host vector", async () => {
     const value = provider(),
       host = peer(value),

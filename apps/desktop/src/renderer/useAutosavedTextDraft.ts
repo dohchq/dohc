@@ -9,9 +9,11 @@ import {
 import { notifyPendingEditorDraftSettled, registerPendingEditorDraft } from "./pendingEditorDrafts";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { bridge } from "./bridge";
+import { useSeenWidget } from "./canvas/seen";
 import { captureOrphanedDraft, useOrphanedDrafts } from "./orphanedDrafts";
 import { reportTextSave } from "./shell/useDocumentSaveNotices";
-import type { SharedLocalDocument } from "./sharedLocalDocument";
+import { openVersionOf } from "./documentVersionKey";
+import { VERSION_CHANGED, type SharedLocalDocument } from "./sharedLocalDocument";
 
 export const AUTOSAVE_DEBOUNCE_MS = 800;
 
@@ -63,6 +65,8 @@ export function useAutosavedTextDraft(props: {
   // and every version switch resyncs it, not only one with a pending draft.
   // While `live`, a live document owns the text, and a switch leaves it alone.
   holdReads?: { editing: boolean; live: boolean };
+  // A live document owns the text and reports its own edits.
+  live?: boolean;
   // The text shown was replaced: a read was accepted or the surface resynced
   // ("read"), another pane's draft was adopted ("peer"), or this pane's draft
   // reached disk ("written").
@@ -74,6 +78,12 @@ export function useAutosavedTextDraft(props: {
     setSaveStateValue((current) => (saveStateEqual(current, state) ? current : state));
   };
   const [writerSettledEpoch, setWriterSettledEpoch] = useState(0);
+  // The version whose text this surface shows. It moves only once the reread
+  // after a version change lands, so text typed before that keeps its own.
+  const madeIn = useRef(openVersionOf(props.workspaceId));
+  madeIn.current ??= openVersionOf(props.workspaceId);
+  const setTextAside = (text: string) =>
+    captureOrphanedDraft(props.workspaceId, props.path, text, undefined, madeIn.current);
   const localSource = useRef<object>({});
   const activeLocalBuffer = useRef(props.localBuffer);
   activeLocalBuffer.current = props.localBuffer;
@@ -87,6 +97,16 @@ export function useAutosavedTextDraft(props: {
     props.localBuffer.getPendingDraftSource,
     props.localBuffer.getPendingDraftSource,
   );
+  const seen = useSeenWidget();
+  const live = props.live ?? props.holdReads?.live ?? false;
+  useEffect(() => (live ? undefined : seen?.editing()), [seen, live]);
+  // `text`: what an edit made elsewhere left here.
+  const edited = useRef((_here: boolean, _text?: string) => {});
+  edited.current = (here, text) => {
+    if (live) return;
+    const file = [props, ...(sharedSnapshot.dirty ? [] : [sharedSnapshot])];
+    seen?.edited(here, file.find((each) => each.body === text)?.contentHash);
+  };
   const onReplaced = useRef(props.onReplaced);
   onReplaced.current = props.onReplaced;
   const sharedRevision = useRef<{
@@ -208,6 +228,7 @@ export function useAutosavedTextDraft(props: {
       return;
     }
     valueRevision.current += 1;
+    edited.current(false, sharedSnapshot.body);
     setDraft(sharedSnapshot.body);
     onReplaced.current?.(sharedSnapshot.body, "peer");
   }, [sharedSnapshot]);
@@ -226,7 +247,7 @@ export function useAutosavedTextDraft(props: {
 
   function captureLatestConflictDraft(captured = latestConflictDraft()) {
     if (capturedConflictDraft.current === captured) return;
-    conflictDraftId.current = captureOrphanedDraft(props.workspaceId, props.path, captured);
+    conflictDraftId.current = setTextAside(captured);
     capturedConflictDraft.current = captured;
   }
 
@@ -301,7 +322,10 @@ export function useAutosavedTextDraft(props: {
       verifyAfterRequestId.current = null;
     }
     acceptedRequestFloor.current = Math.max(acceptedRequestFloor.current, snapshot.requestId);
-    if (latestDraft.current !== snapshot.body) valueRevision.current += 1;
+    if (latestDraft.current !== snapshot.body) {
+      valueRevision.current += 1;
+      edited.current(false, snapshot.body);
+    }
     setDraft(snapshot.body);
     latestDraft.current = snapshot.body;
     setSaveState(state);
@@ -421,12 +445,13 @@ export function useAutosavedTextDraft(props: {
     unsavedDraft.current = false;
     const text =
       lazyDraftBuffer.current.takePendingDraft(localSource.current) ?? latestDraft.current;
-    captureOrphanedDraft(props.workspaceId, props.path, text);
+    setTextAside(text);
   }
 
   function showResynced(body: string) {
     valueRevision.current += 1;
     setDraft(body);
+    if (latestDraft.current !== body) edited.current(false, body);
     latestDraft.current = body;
     baseContentRequestId.current = props.contentRequestId;
     acceptedRequestFloor.current = Math.max(acceptedRequestFloor.current, props.contentRequestId);
@@ -475,6 +500,8 @@ export function useAutosavedTextDraft(props: {
       showResynced(resyncBody);
     }
   }
+  if (!props.holdReads && !props.switchReadPending)
+    madeIn.current = openVersionOf(props.workspaceId);
 
   // A held surface resyncs when the switch reread lands, in an effect: the
   // reset notifies every pane that shares the document.
@@ -483,7 +510,10 @@ export function useAutosavedTextDraft(props: {
   useEffect(() => {
     if (!props.holdReads || props.switchReadPending || !liftArmed.current) return;
     liftArmed.current = false;
-    if (props.holdReads.live) return;
+    if (props.holdReads.live) {
+      madeIn.current = openVersionOf(props.workspaceId);
+      return;
+    }
     if (saveTimer.current) {
       clearTimeout(saveTimer.current);
       saveTimer.current = null;
@@ -492,6 +522,7 @@ export function useAutosavedTextDraft(props: {
       setAsideDraft();
       setSaveState(SAVED_HERE);
     }
+    madeIn.current = openVersionOf(props.workspaceId);
     // A pane whose read landed first may already have published an edit on
     // this version. That draft owns the document.
     const shared = props.localBuffer.getSnapshot();
@@ -565,6 +596,7 @@ export function useAutosavedTextDraft(props: {
               relativePath: props.path,
               text,
               expectedContentHash,
+              ...(madeIn.current !== undefined ? { expectedVersionId: madeIn.current } : {}),
             });
           },
         );
@@ -576,8 +608,8 @@ export function useAutosavedTextDraft(props: {
           result.status === "written" ? result.body : undefined,
         );
         if (activeLocalBuffer.current !== props.localBuffer) {
-          if (result.status === "conflict" || result.status === "no-baseline") {
-            captureOrphanedDraft(props.workspaceId, props.path, result.body);
+          if (result.status !== "written" && result.status !== "skipped") {
+            setTextAside(result.body);
           }
           return;
         }
@@ -597,6 +629,22 @@ export function useAutosavedTextDraft(props: {
           if (options.rejectOnError) {
             throw new Error("dohc cannot save this draft without the current file version.");
           }
+          return;
+        }
+        if (result.status === "version-changed") {
+          // The text belongs to the version it was made in, which offers it when it opens again.
+          if (saveTimer.current) {
+            clearTimeout(saveTimer.current);
+            saveTimer.current = null;
+          }
+          unsavedDraft.current = false;
+          blockedEditGeneration.current = Math.max(
+            blockedEditGeneration.current,
+            editGeneration.current,
+          );
+          captureLatestConflictDraft();
+          if (!unmounted.current) setSaveState(saveProblem("error", VERSION_CHANGED));
+          if (options.rejectOnError) throw new Error(VERSION_CHANGED);
           return;
         }
         if (result.status === "conflict") {
@@ -659,7 +707,7 @@ export function useAutosavedTextDraft(props: {
         if (!answered) reportSave({ cause: error });
         if (activeLocalBuffer.current !== props.localBuffer) {
           if (issuedText !== null) {
-            captureOrphanedDraft(props.workspaceId, props.path, issuedText);
+            setTextAside(issuedText);
           }
           if (options.rejectOnError) throw error;
           return;
@@ -730,7 +778,8 @@ export function useAutosavedTextDraft(props: {
       // is set aside and the surface shows the document as it now stands.
       const shared = props.localBuffer.getSnapshot();
       if (shared.initialized && shared.body !== latestDraft.current) {
-        captureOrphanedDraft(props.workspaceId, props.path, next);
+        setTextAside(next);
+        edited.current(false);
         valueRevision.current += 1;
         setDraft(shared.body);
         latestDraft.current = shared.body;
@@ -747,6 +796,7 @@ export function useAutosavedTextDraft(props: {
   }
 
   function armSave() {
+    edited.current(true);
     // Deliberately not gated on writesBlocked(): swallowing the keystroke here
     // would lose it silently when the reread lands and the sync effect
     // repaints. It arms as normal, the write seams refuse it, and the capture
@@ -784,7 +834,7 @@ export function useAutosavedTextDraft(props: {
             }
             if (unsavedDraft.current) {
               unsavedDraft.current = false;
-              captureOrphanedDraft(workspaceId, path, latestDraft.current);
+              setTextAside(latestDraft.current);
             }
             retireAfterSettlement();
           });
@@ -815,7 +865,7 @@ export function useAutosavedTextDraft(props: {
       const text = localBuffer.materializePendingDraft() ?? latestDraft.current;
       if (writesBlocked()) {
         unsavedDraft.current = false;
-        captureOrphanedDraft(workspaceId, path, text);
+        setTextAside(text);
         retireAfterSettlement();
         return;
       }
@@ -940,6 +990,7 @@ export function useAutosavedTextDraft(props: {
       }
       latestDraft.current = shared.body;
       valueRevision.current += 1;
+      edited.current(false);
       setDraft(shared.body);
       onReplaced.current?.(shared.body, "peer");
     },

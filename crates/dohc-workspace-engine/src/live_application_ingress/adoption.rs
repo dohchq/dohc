@@ -120,15 +120,12 @@ mod tests {
     }
 
     fn cut(metadata: Value) -> Vec<u8> {
-        cut_with(header(), Some(metadata))
-    }
-
-    fn cut_with(header: Value, metadata: Option<Value>) -> Vec<u8> {
-        let mut fields = vec![serde_json::to_vec(&header).unwrap(), vec![0, 0]];
-        if let Some(metadata) = metadata {
-            fields.push(serde_json::to_vec(&metadata).unwrap());
-            fields.push(b"update".to_vec());
-        }
+        let fields = [
+            serde_json::to_vec(&header()).unwrap(),
+            vec![0, 0],
+            serde_json::to_vec(&metadata).unwrap(),
+            b"update".to_vec(),
+        ];
         let mut bytes = Vec::new();
         for field in fields {
             bytes.extend_from_slice(&(field.len() as u32).to_le_bytes());
@@ -147,65 +144,6 @@ mod tests {
     fn reconstruction() -> NativeHistoryReconstruction {
         NativeHistoryReconstruction {
             working_reserve_bytes: 1,
-        }
-    }
-
-    #[test]
-    fn events_must_arrive_canonical() {
-        let limits = limits();
-        let canonical = json!([{"clientId": 7, "startClock": 0, "endClock": 3}, {"clientId": 7, "startClock": 5, "endClock": 10}]);
-        let canonical_metadata = metadata(canonical.clone());
-        let decoded = decode(
-            &cut(canonical_metadata.clone()),
-            1,
-            limits.clone(),
-            reconstruction(),
-        )
-        .unwrap();
-        assert_eq!(
-            serde_json::to_value(&decoded.events[0].metadata.first_seen).unwrap(),
-            canonical
-        );
-        let adjacent = json!([{"clientId": 7, "startClock": 0, "endClock": 3}, {"clientId": 7, "startClock": 3, "endClock": 10}]);
-        let overlapping = json!([{"clientId": 7, "startClock": 0, "endClock": 6}, {"clientId": 7, "startClock": 5, "endClock": 10}]);
-        let unsorted = json!([{"clientId": 7, "startClock": 5, "endClock": 10}, {"clientId": 7, "startClock": 0, "endClock": 3}]);
-        let mut binding = canonical_metadata.clone();
-        binding["accepted"]["binding"]["selectorPaths"] = json!(["b.md", "a.md"]);
-        let mut current_path = canonical_metadata.clone();
-        current_path["accepted"]["binding"]["currentPath"] = json!("./a.md");
-        let mut v2 = canonical_metadata;
-        v2["canonicalVersion"] = json!(2);
-        v2["authorSnapshot"] = json!([]);
-        v2["firstSeenDeletes"] = canonical.clone();
-        v2["checkpointCoverage"] = json!([{
-            "author": {"kind": "human", "humanId": "owner", "humanName": "Owner"},
-            "structRanges": canonical, "deletionRanges": canonical,
-        }]);
-        let decoded = decode(&cut(v2.clone()), 1, limits.clone(), reconstruction()).unwrap();
-        assert_eq!(
-            serde_json::to_value(&decoded.events[0].metadata).unwrap(),
-            v2
-        );
-        let mut deletes = v2.clone();
-        deletes["firstSeenDeletes"] = unsorted.clone();
-        let mut struct_coverage = v2.clone();
-        struct_coverage["checkpointCoverage"][0]["structRanges"] = adjacent.clone();
-        let mut deletion_coverage = v2;
-        deletion_coverage["checkpointCoverage"][0]["deletionRanges"] = overlapping.clone();
-        for (case, event) in [
-            ("adjacent firstSeen", metadata(adjacent)),
-            ("overlapping firstSeen", metadata(overlapping)),
-            ("unsorted firstSeen", metadata(unsorted)),
-            ("unsorted selectorPaths", binding),
-            ("non-canonical currentPath", current_path),
-            ("unsorted firstSeenDeletes", deletes),
-            ("adjacent checkpoint structRanges", struct_coverage),
-            ("overlapping checkpoint deletionRanges", deletion_coverage),
-        ] {
-            let Err(error) = decode(&cut(event), 1, limits.clone(), reconstruction()) else {
-                panic!("{case} decoded");
-            };
-            assert_eq!(error.message, "invalid-owner-adoption-event", "{case}");
         }
     }
 

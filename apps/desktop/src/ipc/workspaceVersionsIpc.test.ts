@@ -12,7 +12,11 @@ type Operations = Awaited<ReturnType<Dependencies["requireEngineCapture"]>>["cap
 type ActionOperations = Operations &
   Pick<
     WorkspaceEngineCapture,
-    "finishVersionSwitch" | "mergeVersionIntoMain" | "updateVersionFromMain" | "setVersionArchived"
+    | "finishVersionSwitch"
+    | "mergeVersionIntoMain"
+    | "updateVersionFromMain"
+    | "setVersionArchived"
+    | "writeApprovedFiles"
   >;
 
 const workspaceId = "workspace";
@@ -52,6 +56,7 @@ const conflict: VersionedTextConflictRecord = {
   chosenFrom: "current",
   metadata: { origin: "sync" },
   waitingVersion: null,
+  review: null,
   base: { exists: false, path: "notes.md" },
   current: { exists: true, path: "notes.md", text: "current" },
   incoming: {
@@ -68,7 +73,6 @@ const keptCopy = { id: 7, path: "notes.md", keptAtMs: 5 };
 const requests = [
   [ops.heldNoteChange.channel, { workspaceId, path: "notes.md", action: "review" }],
   [ops.listWorkspaceVersions.channel, { workspaceId }],
-  [ops.createWorkspaceVersion.channel, { workspaceId, name: "Draft" }],
   [ops.switchWorkspaceVersion.channel, { workspaceId, versionId }],
   [ops.listWorkspaceVersionConflicts.channel, { workspaceId }],
   [
@@ -89,10 +93,6 @@ function harness(onRefusalsChanged?: Dependencies["onRefusalsChanged"]) {
   const operations = {
     heldNoteChange: vi.fn<Operations["heldNoteChange"]>(),
     listVersions: vi.fn<Operations["listVersions"]>().mockResolvedValue(snapshot),
-    createVersion: vi.fn<Operations["createVersion"]>(async () => {
-      steps.push("create");
-      return snapshot;
-    }),
     switchVersion: vi.fn<Operations["switchVersion"]>(async () => {
       steps.push("switch");
       return { activeVersionId: versionId, changedFileCount: 2 };
@@ -121,6 +121,7 @@ function harness(onRefusalsChanged?: Dependencies["onRefusalsChanged"]) {
     setVersionArchived: vi
       .fn<ActionOperations["setVersionArchived"]>()
       .mockResolvedValue(undefined),
+    writeApprovedFiles: vi.fn<ActionOperations["writeApprovedFiles"]>().mockResolvedValue({}),
     listOpenConflictsPage: vi.fn<Operations["listOpenConflictsPage"]>(async () => {
       steps.push("conflicts");
       return conflictPage;
@@ -169,7 +170,8 @@ function harness(onRefusalsChanged?: Dependencies["onRefusalsChanged"]) {
   });
   const versions = createWorkspaceVersionActions({
     requireEngineCapture,
-    versionRound: () => Promise.reject(new Error("A window's change runs no version round.")),
+    // The other windows, which these tests don't open, would save here.
+    versionRound: (_workspaceId, change) => change(),
     notifyRenderer,
     refreshPendingShare: () => {
       steps.push("refresh");
@@ -204,6 +206,7 @@ function harness(onRefusalsChanged?: Dependencies["onRefusalsChanged"]) {
       }),
       onRefusalsChanged,
       activity: { queueCloudSync },
+      windowOf: () => 1,
       versions,
     }),
   );

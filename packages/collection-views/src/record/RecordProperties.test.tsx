@@ -256,6 +256,7 @@ describe("a record's properties", () => {
       field: "title",
       text: "Half typed",
       value: "Half typed",
+      openedOn: expect.any(String),
     });
     expect(view.changes).toEqual([]);
   });

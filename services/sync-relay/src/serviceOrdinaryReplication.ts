@@ -187,10 +187,12 @@ export class ServiceOrdinaryReplication {
       const pages: ServiceOrdinaryPullPage[] = [];
       let previous: number | undefined;
       for (let index = 0; index < this.#config.maxPagesPerPull;) {
-        const { pageToken } = decodeOrdinarySyncResult(
+        const fetch = decodeOrdinarySyncResult(
           "sync.fetchPull",
           await this.#request("sync.fetchPull", {}, signal),
         );
+        if ("filesArriving" in fetch) continue;
+        const { pageToken } = fetch;
         const result = decodeOrdinarySyncResult(
           "sync.applyPull",
           await this.#request("sync.applyPull", { pageToken }, signal),
@@ -235,10 +237,10 @@ export class ServiceOrdinaryReplication {
     });
   }
   async #push(signal: AbortSignal) {
-    const result = decodeOrdinarySyncResult(
-      "sync.push",
-      await this.#request("sync.push", {}, signal),
-    );
+    let result;
+    do {
+      result = decodeOrdinarySyncResult("sync.push", await this.#request("sync.push", {}, signal));
+    } while ("fileSending" in result);
     return {
       pushed: result.pushed,
       hasMore: result.hasMore,

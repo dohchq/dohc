@@ -1,7 +1,7 @@
 import { actorHueSlot } from "@dohc/workspace-contracts/actor-presentation";
 import { createHmac, randomBytes } from "node:crypto";
 import { badRequest } from "./errors";
-import { accountDisplayName } from "./accountDisplayName";
+import { accountDisplayName, type LookupUserDisplayName } from "./accountDisplayName";
 import type { PresenceEntry, PresenceSnapshot } from "./presence";
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -155,6 +155,15 @@ export function presenceStateForAccess(value: unknown, canEdit: boolean): unknow
   return state;
 }
 
+/** The name presence shows for an account, or null when it has none or the name holds an email address. */
+export async function presenceName(
+  lookupName: LookupUserDisplayName | undefined,
+  userId: string,
+): Promise<string | null> {
+  const name = await accountDisplayName(lookupName, userId);
+  return name !== null && /[^\s@]+@[^\s@]+\.[^\s@]+/.test(name) ? null : name;
+}
+
 const ACCOUNT_LABEL_TTL_MS = 30_000;
 const MAX_ACCOUNT_LABELS = 4_096;
 
@@ -172,9 +181,7 @@ export function createPresenceProjection(
     if (cached && cached.expiresAtMs > now) return cached.value;
     labels.delete(userId);
     if (labels.size >= MAX_ACCOUNT_LABELS) labels.delete(labels.keys().next().value!);
-    const value = accountDisplayName(lookupLabel, userId).then((label) =>
-      label !== null && /[^\s@]+@[^\s@]+\.[^\s@]+/.test(label) ? null : label,
-    );
+    const value = presenceName(lookupLabel, userId);
     labels.set(userId, { expiresAtMs: now + ACCOUNT_LABEL_TTL_MS, value });
     return value;
   };

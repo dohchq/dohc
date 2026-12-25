@@ -14,6 +14,7 @@ mod collection_rules;
 mod conflict_apply;
 mod conflict_outbox;
 mod conflict_resolve_v1;
+mod conflict_review;
 mod cursor;
 mod deferred;
 mod drain_report;
@@ -32,6 +33,7 @@ mod model;
 mod moment_apply;
 mod outbound;
 mod owner_private;
+mod page_reads;
 pub use owner_private::replay_retained_owner_private;
 mod owner_publication;
 mod settlement_publication;
@@ -69,6 +71,7 @@ pub use conflict_resolve_v1::{
     FormatTwoConversion, PreparedLocalConflictResolveV1, commit_local_conflict_resolve_v1_in_tx,
     convert_note_to_format_two_in_tx, prepare_local_conflict_resolve_v1_in_tx,
 };
+pub use conflict_review::{answer_review_in_tx, review_conflict_in};
 pub use cursor::{
     CursorCommit, CursorKind, OrdinaryPullCompletion, RelayCursor, ShareCursor, SharedPeerPosition,
     abandon_ordinary_pull, commit_relay_cursor, commit_share_cursor, ordinary_pull_unfinished_in,
@@ -129,23 +132,23 @@ pub use relay::{
     BlobDownloadBatchRequest, BlobDownloadBatchResponse, BlobDownloadResponse, BlobDownloadSpec,
     BlobHaveRequest, BlobHaveResponse, BlobUploadRequest, ClaimRequest, ClaimResponse,
     DirectWritePushOutcome, DirectWriteReport, DirectWriteResult, DirectWriteState,
-    DirectWriteStatus, DirectWritesWaiting, EpochRequest, EpochResponse, HostedPassOutcome,
-    HostedPullRequest, HostedPullResponse, HostedPushRefusal, HostedScope, HostedScopeDocument,
-    KeyEnvelopeDownloadRequest, KeyEnvelopeDownloadResponse, KeyEnvelopeRequest,
-    KeyEnvelopeResponse, LogCoordinateRequest, LogCoordinateResponse, MAX_BASE_REPAIR_LOOKUPS,
-    MAX_BLOB_DOWNLOAD_BATCH, MAX_BLOB_UPLOAD_BATCH, MAX_SHARE_BLOB_BATCH, PreparedOrdinaryPull,
-    ProbeRequest, ProbeResponse, PullContinuation, PullRequest, PullResponse, PushRequest,
-    PushResponse, PushWorkspaceProgress, RecoverResponse, RelaySyncClient, RelayTransport,
-    RoomPushMode, SHARE_CHAT_REFUSED, SHARE_CHAT_WITHHELD, SHARE_COMMENT_LEVEL_LOWERED,
-    SMALL_BLOB_BYTES, SettlementPublicationRefusal, ShareBlobRequest, ShareBlobUploadRequest,
-    ShareCollectionWriteRequest, ShareCollectionWriteResponse, ShareLogPushRequest,
-    ShareProposalChange, ShareProposalSubmitOutcome, ShareProposalSubmitRequest,
-    ShareProposalSubmitResponse, ShareReachSignatures, ShareReplicationEnvelope,
-    ShareViewChangedPath, ShareViewPullOutcome, ShareViewRefusal, ShareViewRequest,
-    ShareViewResponse, SharedChannelPullOutcome, SharedChannelPush, SharedChannelPushOutcome,
-    SharedChannelRejection, SharedChannelRequest, SharedChannelResponse, SharedPost,
-    SharedPostState, SyncPassOutcome, WorkReferenceMapping, collision_key, hosted_feed_only,
-    no_hosted_feed, read_direct_write_status, read_direct_writes_waiting,
+    DirectWriteStatus, DirectWritesWaiting, EpochRequest, EpochResponse, FileParts,
+    HostedPassOutcome, HostedPullRequest, HostedPullResponse, HostedPushRefusal, HostedScope,
+    HostedScopeDocument, KeyEnvelopeDownloadRequest, KeyEnvelopeDownloadResponse,
+    KeyEnvelopeRequest, KeyEnvelopeResponse, LogCoordinateRequest, LogCoordinateResponse,
+    MAX_BASE_REPAIR_LOOKUPS, MAX_BLOB_DOWNLOAD_BATCH, MAX_BLOB_UPLOAD_BATCH, MAX_SHARE_BLOB_BATCH,
+    PreparedOrdinaryPull, ProbeRequest, ProbeResponse, PullContinuation, PullRequest, PullResponse,
+    PushRequest, PushResponse, PushWorkspaceProgress, RecoverResponse, RelaySyncClient,
+    RelayTransport, RoomPushMode, SHARE_CHAT_REFUSED, SHARE_CHAT_WITHHELD,
+    SHARE_COMMENT_LEVEL_LOWERED, SMALL_BLOB_BYTES, SettlementPublicationRefusal, ShareBlobRequest,
+    ShareBlobUploadRequest, ShareCollectionWriteRequest, ShareCollectionWriteResponse,
+    ShareLogPushRequest, ShareProposalChange, ShareProposalSubmitOutcome,
+    ShareProposalSubmitRequest, ShareProposalSubmitResponse, ShareReachSignatures, ShareRefusals,
+    ShareReplicationEnvelope, ShareViewChangedPath, ShareViewPullOutcome, ShareViewRefusal,
+    ShareViewRequest, ShareViewResponse, SharedChannelPullOutcome, SharedChannelPush,
+    SharedChannelPushOutcome, SharedChannelRejection, SharedChannelRequest, SharedChannelResponse,
+    SharedPost, SharedPostState, SyncPassOutcome, WholeFiles, WorkReferenceMapping, collision_key,
+    hosted_feed_only, no_hosted_feed, read_direct_write_status, read_direct_writes_waiting,
     read_record_creation_statuses,
 };
 pub use router::{RoutedApply, apply_replication_envelope};
@@ -158,10 +161,10 @@ pub use share_grant::GrantBinding;
 pub use version_apply::{apply_version_envelope, apply_workspace_envelope};
 pub use ydoc_apply::{
     AlwaysLive, CaptureLineage, LeaseProbe, LivePageUnderFolder, LocalHeadReconcile, NoLiveLeases,
-    PreparedLocalYdocLineage, PreparedNativeFold, ResultingHead, YdocApplyResult, YdocDrainCleanup,
-    YdocDrainResult, YdocLineageReplacement, admit_capture_in_tx, apply_ydoc_envelope,
-    complete_deferred_ydoc_drain_cleanup, current_ydoc_content_matches_in_tx,
-    deferred_ydoc_opened_conflict, drain_deferred_ydoc_for_key,
+    NoteCheck, PreparedLocalYdocLineage, PreparedNativeFold, READER_UNAVAILABLE, ResultingHead,
+    YdocApplyResult, YdocDrainCleanup, YdocDrainResult, YdocLineageReplacement,
+    admit_capture_in_tx, apply_ydoc_envelope, complete_deferred_ydoc_drain_cleanup,
+    current_ydoc_content_matches_in_tx, deferred_ydoc_opened_conflict, drain_deferred_ydoc_for_key,
     drain_deferred_ydoc_for_key_holding_cleanup, drain_deferred_ydoc_for_live_session,
     ensure_no_adopted_owner_under_path, fold_resolution_into_ydoc_in_tx, live_page_owned,
     live_page_under_folder, live_session_has_drainable_deferred_ydoc,

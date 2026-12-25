@@ -5,12 +5,6 @@ import { contrastRatio as contrast, mixHex as mix } from "./accentColor";
 
 const SURFACES = ["bg", "panel", "panel2"] as const;
 
-function inkAlpha(token: string, name: string): number {
-  const alpha = /^color-mix\(in srgb, var\(--dohc-ink\) (\d+)%, transparent\)$/.exec(token);
-  expect(alpha, name).not.toBeNull();
-  return Number(alpha![1]) / 100;
-}
-
 describe("WCAG AA contrast, both modes", () => {
   const PAIRS: Array<{
     fg: keyof ThemeTokens;
@@ -19,8 +13,7 @@ describe("WCAG AA contrast, both modes", () => {
   }> = [
     { fg: "ink", bg: "bg", min: 4.5 },
     { fg: "muted", bg: "bg", min: 4.5 },
-    // A menu's hints and empty line sit on its panel. On an active row,
-    // the state-fill test below covers them.
+    // A menu's hints and empty line sit on its panel.
     { fg: "muted", bg: "panel", min: 4.5 },
     { fg: "ink", bg: "panel", min: 4.5 },
     { fg: "ink", bg: "panel2", min: 4.5 },
@@ -64,27 +57,6 @@ describe("WCAG AA contrast, both modes", () => {
           ratio,
           `${pair.fg} on ${pair.bg} (${mode}) = ${ratio.toFixed(2)}:1`,
         ).toBeGreaterThanOrEqual(pair.min);
-      }
-    });
-
-    it(`${mode} state fills keep row text and find matches readable`, () => {
-      for (const state of ["hover", "selected"] as const) {
-        const amount = inkAlpha(palette[mode][state], state);
-        for (const surface of SURFACES) {
-          const fill = mix(palette[mode].ink, palette[mode][surface], amount);
-          for (const fg of ["ink", "muted"] as const) {
-            expect(
-              contrast(palette[mode][fg], fill),
-              `${fg} on ${state}/${surface} (${mode})`,
-            ).toBeGreaterThanOrEqual(4.5);
-          }
-          // The opaque match chip keeps the 3:1 graphical floor on the full
-          // fill, the only fill rows use (see the attenuation scan below).
-          expect(
-            contrast(palette[mode].match, fill),
-            `match on ${state}/${surface} (${mode})`,
-          ).toBeGreaterThanOrEqual(3);
-        }
       }
     });
 

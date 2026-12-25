@@ -2,24 +2,25 @@ import type {
   WorkspaceEngineCapture,
   WorkspaceVersionConflictResolution,
 } from "../workspaces/workspaceEngineCapture";
+import { MergeStoppedError, type ApprovedFiles } from "../workspaces/privateCopyFiles";
 import type { createVersionRounds, VersionChange } from "../versionRounds";
 import { VersionFilesError } from "@dohc/workspace-engine-client";
 
 type VersionCapture = Pick<
   WorkspaceEngineCapture,
-  | "createVersion"
   | "switchVersion"
   | "finishVersionSwitch"
   | "mergeVersionIntoMain"
   | "updateVersionFromMain"
   | "setVersionArchived"
   | "resolveConflict"
+  | "writeApprovedFiles"
 >;
 
 export type VersionOperation = { workspace: { workspaceId: string }; assertCurrent(): void };
 
-// Versions record no author and check no window, so a door is only its name.
-export type VersionDoor = "window" | "agent";
+// Versions record no author. A window that asks names itself, since it saved its own edits already.
+export type VersionDoor = { window: number } | "agent";
 
 type Announce<Result> = { done(result: Result): VersionChange; failed?: VersionChange };
 
@@ -28,7 +29,7 @@ export interface WorkspaceVersionActionDependencies {
     workspaceId: string,
     feature: "Versions",
   ): Promise<{ capture: VersionCapture }>;
-  /** Runs a change after the windows showing the workspace save their open edits (versionRounds.ts). */
+  /** Runs a change after the other windows showing the workspace save their open edits (versionRounds.ts). */
   versionRound: ReturnType<typeof createVersionRounds<unknown>>["run"];
   notifyRenderer(target: { workspaceId: string }): void;
   refreshPendingShare(workspaceId: string): void;
@@ -62,21 +63,26 @@ export function createWorkspaceVersionActions(deps: WorkspaceVersionActionDepend
         if (result !== null) deps.notifyRenderer({ workspaceId });
         return result;
       } catch (error) {
-        // Files can stop a change after it made or switched the version.
+        // Files can stop a change after it switched the version, and a private
+        // copy's merge after some of its files.
         if (
-          error instanceof VersionFilesError &&
-          (error.versionMade || error.outcome.kind === "unwritten")
+          (error instanceof VersionFilesError && error.outcome.kind === "unwritten") ||
+          (error instanceof MergeStoppedError && error.done.length > 0)
         )
           deps.notifyRenderer({ workspaceId });
         throw error;
       }
     };
     try {
-      // A window saved its own edits before it asked. An agent's change waits
-      // for the windows to save theirs, and a failed change still has them
-      // reopen on whichever version is active.
-      return door === "agent" && announce
-        ? await deps.versionRound(workspaceId, run, announce)
+      // The change waits for the windows to save their edits, and a failed
+      // change still has them reopen on whichever version is active.
+      return announce
+        ? await deps.versionRound(
+            workspaceId,
+            run,
+            announce,
+            door === "agent" ? undefined : door.window,
+          )
         : await run();
     } finally {
       // The active version decides which notes wait for the server.
@@ -85,11 +91,6 @@ export function createWorkspaceVersionActions(deps: WorkspaceVersionActionDepend
   }
 
   return {
-    create: (operation: VersionOperation, input: { name: string }, door: VersionDoor) =>
-      change(operation, door, (capture) => capture.createVersion(input.name), {
-        done: (snapshot) => ({ activeVersionId: snapshot.activeVersionId }),
-        failed: {},
-      }),
     async switch(operation: VersionOperation, input: { versionId: string }, door: VersionDoor) {
       // The active version can only have files left to write, so no window has
       // to save and reopen its editors.
@@ -119,6 +120,20 @@ export function createWorkspaceVersionActions(deps: WorkspaceVersionActionDepend
         (capture) => capture.updateVersionFromMain(input.versionId),
         UNCHANGED,
       ),
+    // Files a person approved from a private copy. It asks the windows to save
+    // first, as a merge does, whoever asked for it.
+    mergeCopy: async (operation: VersionOperation, approved: ApprovedFiles): Promise<void> => {
+      try {
+        await change(
+          operation,
+          "agent",
+          (capture) => capture.writeApprovedFiles(approved),
+          UNCHANGED,
+        );
+      } finally {
+        deps.queueCloudSync(operation.workspace.workspaceId);
+      }
+    },
     archive: (
       operation: VersionOperation,
       input: { versionId: string; archived: boolean },
@@ -136,6 +151,7 @@ export function createWorkspaceVersionActions(deps: WorkspaceVersionActionDepend
         conflictId: string;
         resolution: WorkspaceVersionConflictResolution;
         pair?: { sourceVersionId: string; targetVersionId: string } | undefined;
+        reviewId?: string | undefined;
       },
       door: VersionDoor,
     ) {
@@ -147,6 +163,7 @@ export function createWorkspaceVersionActions(deps: WorkspaceVersionActionDepend
             input.conflictId,
             input.resolution,
             input.pair,
+            input.reviewId,
           );
           // Push the resolution promptly: "keep mine" changes nothing on disk, so
           // without this nudge the other machine's mirrored conflict would stay

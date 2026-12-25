@@ -11,7 +11,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { HeaderButton as AndroidHeaderButton } from "../AndroidHeader";
 import { useAccountStores } from "../account/AccountProvider";
 import { useLatest } from "../useLatest";
-import { askDiscardEdits } from "../confirm";
+import { askDiscardEdits, confirm } from "../confirm";
 import type {
   CollectionField,
   RecordCursor,
@@ -29,8 +29,9 @@ import {
   type Draft,
   type EditorKind,
 } from "./collectionFields";
-import { recordKey, type WorkspaceCollections } from "./collectionStore";
+import { recordKey, type Taken, type WorkspaceCollections } from "./collectionStore";
 import { FieldInput, useAttachmentUpload } from "./FieldInput";
+import { keyOf } from "./KeptChangeLine";
 import { RelationPicker } from "./RelationPicker";
 import { SpringPressable } from "../SpringPressable";
 
@@ -82,7 +83,20 @@ export function FieldEditorScreen() {
       reread={reread}
       initialLabels={labels}
       initialFiles={fileNames}
-      onSave={(next, nextLabels, nextFiles) => store.change(edit, next, nextLabels, nextFiles)}
+      onSave={async (next, nextLabels, nextFiles) => {
+        const taken = await store.change(edit, next, nextLabels, nextFiles);
+        if (taken !== "restored" && taken !== "unchecked") return taken;
+        const replaces = keyOf(store, edit.id);
+        const agreed = await confirm({
+          title: collectionWords.saveRestoredTitle,
+          message:
+            taken === "restored"
+              ? collectionWords.saveRestoredBody
+              : collectionWords.saveUncheckedBody,
+          confirm: collectionWords.save,
+        });
+        return agreed ? store.change(edit, next, nextLabels, nextFiles, replaces) : taken;
+      }}
     />
   );
 }
@@ -116,7 +130,7 @@ function Editor(props: {
     value: RecordValue,
     relationLabels?: Readonly<Record<string, string>>,
     fileNames?: Readonly<Record<string, string>>,
-  ): boolean;
+  ): Promise<Taken>;
 }) {
   const { store, datasetId, tableId, recordId, revision, revisionSha256, field, kind } = props;
   const theme = useTheme();
@@ -132,6 +146,7 @@ function Editor(props: {
   const upload = useAttachmentUpload({ store, tableId, revision, revisionSha256, onUploaded });
   const [leaving, setLeaving] = useState<(() => void) | null>(null);
   const sent = useRef(false);
+  const [saving, setSaving] = useState(false);
   const [startDraft] = useState(() => JSON.stringify(draft));
   const typed = upload.uploadingField !== null || JSON.stringify(draft) !== startDraft;
   usePreventRemove(typed && !leaving, ({ repeat }) => {
@@ -140,24 +155,38 @@ function Editor(props: {
     });
   });
   useEffect(() => leaving?.(), [leaving]);
-  const save = (next: Draft = draft) => {
+  const save = async (next: Draft = draft) => {
     if (sent.current || leaving || upload.uploadingField !== null) return;
     const result = valueOf(field, next);
     if (!result) {
       haptics.refused();
       return;
     }
-    if (
-      (props.unsaved || JSON.stringify(result.value) !== JSON.stringify(props.current)) &&
-      !props.onSave(
+    if (props.unsaved || JSON.stringify(result.value) !== JSON.stringify(props.current)) {
+      const taken = props.onSave(
         result.value,
         kind === "relation" ? labels : undefined,
         kind === "attachment" ? files : undefined,
-      )
-    ) {
-      haptics.refused();
-      Alert.alert(collectionWords.recordMissing);
-      return;
+      );
+      sent.current = true;
+      setSaving(true);
+      const done = await taken.finally(() => setSaving(false));
+      if (done !== "taken") {
+        sent.current = false;
+        // The person was asked, and said no.
+        if (done === "restored" || done === "unchecked") return;
+        haptics.refused();
+        Alert.alert(
+          done === "gone"
+            ? collectionWords.recordMissing
+            : done === "earlier"
+              ? collectionWords.earlierChange
+              : done === "settled"
+                ? collectionWords.changeSettled
+                : collectionWords.correctionNotKept,
+        );
+        return;
+      }
     }
     sent.current = true;
     setLeaving(() => () => router.back());
@@ -169,6 +198,7 @@ function Editor(props: {
   );
   const uploading = upload.uploadingField !== null;
   // Save reads the latest render's draft, so the header is sent again only when what it shows changes.
+  // It stays as it is while saving: `save` ignores a second press, and the screen closes the moment that ends.
   const headerActions = useLatest({ save });
   const options = useMemo(
     () => ({
@@ -176,6 +206,8 @@ function Editor(props: {
       headerTransparent: false,
       headerStyle: { backgroundColor: theme.bg },
       headerShadowVisible: false,
+      // Left alone, it turns back on as a saved editor closes, and that late header update crashes Android.
+      headerBackButtonMenuEnabled: false,
       headerLeft: () =>
         Platform.OS === "android" ? (
           <AndroidHeaderButton icon={X} label={confirmWords.cancel} onPress={() => router.back()} />
@@ -185,7 +217,7 @@ function Editor(props: {
       headerRight: () => (
         <HeaderButton
           label={collectionWords.save}
-          onPress={() => headerActions.current.save()}
+          onPress={() => void headerActions.current.save()}
           disabled={uploading}
           strong
         />
@@ -220,6 +252,7 @@ function Editor(props: {
           labels={labels}
           load={loadRelations}
           onChange={(next, nextLabels) => {
+            if (sent.current) return;
             setDraft(next);
             setLabels(nextLabels);
           }}
@@ -244,11 +277,12 @@ function Editor(props: {
           field={field}
           draft={draft}
           onChange={setDraft}
-          onSubmit={() => save()}
+          disabled={saving}
+          onSubmit={() => void save()}
           inlineDate
           autoFocus
           error={upload.errors[field.fieldId] ?? null}
-          onClearDate={props.current === null || props.current === "" ? null : () => save("")}
+          onClearDate={props.current === null || props.current === "" ? null : () => void save("")}
           attachmentName={typeof draft === "string" && draft ? (files[draft] ?? null) : null}
           uploadingAttachment={upload.uploadingField === field.fieldId}
           onPickAttachment={

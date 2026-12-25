@@ -37,11 +37,7 @@ an element beside the text. The engine's own writer and import insert strings
 admits only letters and formatting under a mark name in a text. So for that
 format the patch changes only how the engine tidies around an item no honest
 note holds, toward what Yjs does.
-Tests: `crates/yrs-interop/tests/body_sequence.rs` for the patch,
-`packages/ydoc-projection/src/paragraphTextHoldsOnlyLetters.test.ts` for
-y-prosemirror and the per-edit check, and
-`the_engines_own_writer_embeds_nothing_in_a_paragraphs_text` in
-`crates/dohc-engine-collab/src/ydoc/body_sequence.rs` for the engine's writer.
+Test: `crates/yrs-interop/tests/body_sequence.rs`.
 
 `remove`, in the same file, now leaves its position with the formatting that
 stands before it. Upstream passes the position's own attributes to

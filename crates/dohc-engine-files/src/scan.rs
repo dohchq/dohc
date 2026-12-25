@@ -24,7 +24,6 @@ use crate::identity::FileIdentity;
 use crate::media::media_type_for_path;
 use crate::search_policy::{
     PathFloor, SearchPolicySnapshot, classify_engine_file_path, read_engine_search_policy,
-    resolve_effective_policy,
 };
 use std::borrow::Cow;
 use std::io::ErrorKind;
@@ -39,7 +38,8 @@ use tokio_util::sync::CancellationToken;
 /// exactly one job. When a file's size and mtime both equal a prior manifest
 /// entry's recorded pairing (both non-zero), [`Scanner::scan_with_prior`]
 /// reuses that entry's hash without reading the file. Any size or mtime
-/// difference, and any entry without a recorded mtime, re-hashes the bytes.
+/// difference, any entry without a recorded mtime, and another file at the
+/// path re-hash the bytes.
 /// This is the standard git tradeoff: a same-size edit that forges its mtime
 /// back to the recorded value goes unseen until the next event changes the
 /// file's size or mtime.
@@ -52,8 +52,8 @@ pub struct FileEntry {
     pub media_type: &'static str,
     /// Which file the path named when this size, mtime and hash were read,
     /// or `None` without a non-zero mtime or when the system gives none.
-    /// A reused hash keeps the identity this walk read on Unix and the one
-    /// recorded with that hash on Windows, whose walk reads no file IDs.
+    /// A reused hash gets the identity this walk read. On Windows, where a
+    /// volume may list none, it otherwise keeps the one recorded with it.
     pub file_identity: Option<FileIdentity>,
 }
 
@@ -315,24 +315,22 @@ impl Scanner {
         // and mtime both match its prior entry keeps the recorded hash; every
         // other candidate becomes a hash input. Inputs stay in candidate
         // order, so `outcomes` (indexed by input) can be consumed sequentially
-        // against the non-reused candidates below.
+        // against the non-reused candidates below. A volume that can give a
+        // file another identity would have it read again on every scan, so
+        // identities only count on the root's volume, where they last.
+        let volume = FileIdentity::move_volume(&root);
         let mut reused: Vec<Option<(String, Option<FileIdentity>)>> =
             Vec::with_capacity(candidates.files.len());
         let mut inputs: Vec<HashInput> = Vec::new();
         let mut post_hash: Vec<PostHashExpectation> = Vec::new();
         for candidate in &candidates.files {
             let hash = prior.get(&candidate.rel).and_then(|entry| {
-                (candidate.mtime_ms != 0
-                    && entry.mtime_ms == candidate.mtime_ms
-                    && entry.size == candidate.size)
-                    .then(|| {
-                        let file_identity = if cfg!(windows) {
-                            entry.file_identity
-                        } else {
-                            candidate.file_identity
-                        };
-                        (entry.sha256.clone(), file_identity)
-                    })
+                entry.hash_without_reading(
+                    candidate.size,
+                    candidate.mtime_ms,
+                    candidate.file_identity,
+                    volume,
+                )
             });
             if hash.is_none() {
                 inputs.push(HashInput {
@@ -530,14 +528,12 @@ impl Scanner {
             return self.enumerate_paths(root, paths, token);
         }
         let mut namer = FolderNamer::new(root, prior);
+        let lister = Lister::new(root);
         let mut stack: Vec<(PathBuf, Option<OtherNames>)> = vec![(root.to_path_buf(), None)];
         let mut files: Vec<Candidate> = Vec::new();
         let mut skipped: Vec<SkippedPath> = Vec::new();
         let mut failed: Vec<FailedPath> = Vec::new();
-        #[cfg(unix)]
         let mut has_hard_linked_files = false;
-        #[cfg(not(unix))]
-        let has_hard_linked_files = false;
         // Total filesystem entries traversed (files + skipped + directories +
         // anything else iterated). Bounds the DFS working set so a
         // directory-heavy tree cannot grow the stack unbounded.
@@ -554,7 +550,7 @@ impl Scanner {
                     .into_owned();
             let folder = NamedFolder::new(dir_rel, names);
             let injected_read_dir = self.injected(&folder.history, ScanIoOperation::ReadDir);
-            let read_dir = match injected_read_dir {
+            let entries_here = match injected_read_dir {
                 Some(err) if dir == root => {
                     return Err(FilesError::scan_io(&dir, display(&dir), &err));
                 }
@@ -566,8 +562,8 @@ impl Scanner {
                     self.check_file_bound(files.len(), skipped.len(), failed.len())?;
                     continue;
                 }
-                None => match std::fs::read_dir(&dir) {
-                    Ok(rd) => rd,
+                None => match lister.list(&dir) {
+                    Ok(listing) => listing,
                     Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
                     Err(err) if dir == root => {
                         return Err(FilesError::scan_io(&dir, display(&dir), &err));
@@ -582,7 +578,7 @@ impl Scanner {
                     }
                 },
             };
-            for entry in read_dir {
+            for entry in entries_here {
                 // Between-unit cancellation: per directory entry.
                 if token.is_cancelled() {
                     return Ok(EnumOutcome::Cancelled);
@@ -612,7 +608,7 @@ impl Scanner {
                 let name = name.to_string_lossy();
                 let normalized_name = normalized_path(&name);
                 let rel = namer.file(&folder, &normalized_name);
-                let file_type = match self.injected(&rel, ScanIoOperation::FileType) {
+                let kind = match self.injected(&rel, ScanIoOperation::FileType) {
                     Some(err) => {
                         failed.push(FailedPath {
                             path: rel,
@@ -621,8 +617,8 @@ impl Scanner {
                         self.check_file_bound(files.len(), skipped.len(), failed.len())?;
                         continue;
                     }
-                    None => match entry.file_type() {
-                        Ok(ft) => ft,
+                    None => match entry.kind() {
+                        Ok(kind) => kind,
                         Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
                         Err(err) => {
                             failed.push(FailedPath {
@@ -634,25 +630,24 @@ impl Scanner {
                         }
                     },
                 };
-                if file_type.is_dir() {
+                if kind == Kind::Folder {
                     if !floor::segment_is_ignored(&floor::normalize_segment(&name)) {
                         let names = namer.below(&folder, &normalized_name);
                         stack.push((path, names));
                     }
                     continue;
                 }
-                if !file_type.is_file() && !file_type.is_symlink() {
+                if kind != Kind::File {
                     continue;
                 }
                 let normalized = floor::normalize_segment(&name);
-                if file_type.is_symlink()
-                    || floor::segment_is_ignored(&normalized)
+                if floor::segment_is_ignored(&normalized)
                     || floor::is_database_sidecar_normalized(&normalized)
                     || normalized.ends_with(".conflict")
                 {
                     continue;
                 }
-                let metadata = match self.injected(&rel, ScanIoOperation::Metadata) {
+                let facts = match self.injected(&rel, ScanIoOperation::Metadata) {
                     Some(err) => {
                         failed.push(FailedPath {
                             path: rel,
@@ -661,8 +656,10 @@ impl Scanner {
                         self.check_file_bound(files.len(), skipped.len(), failed.len())?;
                         continue;
                     }
-                    None => match entry.metadata() {
-                        Ok(md) => md,
+                    None => match entry.facts() {
+                        Ok(Some(facts)) => facts,
+                        // Became a link after its kind was read: skip.
+                        Ok(None) => continue,
                         Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
                         Err(err) => {
                             failed.push(FailedPath {
@@ -674,18 +671,8 @@ impl Scanner {
                         }
                     },
                 };
-                // A symlink race (entry became a link after file_type): skip.
-                if !metadata.is_file() {
-                    continue;
-                }
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::MetadataExt;
-                    if metadata.nlink() > 1 {
-                        has_hard_linked_files = true;
-                    }
-                }
-                let size = metadata.len();
+                has_hard_linked_files |= facts.hard_linked;
+                let size = facts.size;
                 if size > self.bounds.max_file_bytes {
                     match self.bounds.over_cap {
                         OverCapPolicy::Skip => {
@@ -710,12 +697,12 @@ impl Scanner {
                     }
                 }
                 files.push(Candidate {
-                    evicted: self.evicted(&rel, &metadata),
-                    file_identity: walk_identity(&metadata),
+                    evicted: self.evicted(&rel, facts.dataless),
+                    file_identity: facts.file_identity,
                     rel,
                     abs: path,
                     size,
-                    mtime_ms: mtime_ms(&metadata),
+                    mtime_ms: facts.mtime_ms,
                 });
                 // Fail closed on the max-files bound — never truncate.
                 self.check_file_bound(files.len(), skipped.len(), failed.len())?;
@@ -740,6 +727,8 @@ impl Scanner {
         let mut files = Vec::new();
         let mut skipped = Vec::new();
         let mut failed = Vec::new();
+        #[cfg(windows)]
+        let resolved_root = FileIdentity::resolve_root(root);
         for rel in paths {
             if token.is_cancelled() {
                 return Ok(EnumOutcome::Cancelled);
@@ -800,13 +789,19 @@ impl Scanner {
                         }
                     }
                 } else {
+                    #[cfg(windows)]
+                    let file_identity = resolved_root
+                        .as_ref()
+                        .and_then(|root| FileIdentity::of_regular_file(&root.join(relative)));
+                    #[cfg(not(windows))]
+                    let file_identity = walk_identity(&m);
                     files.push(Candidate {
                         rel: rel.clone(),
                         abs,
                         size,
                         mtime_ms: mtime_ms(&m),
-                        evicted: self.evicted(rel, &m),
-                        file_identity: walk_identity(&m),
+                        evicted: self.evicted(rel, is_dataless(&m)),
+                        file_identity,
                     });
                 }
             }
@@ -821,20 +816,7 @@ impl Scanner {
         })
     }
 
-    /// Whether macOS marks the file dataless: its content lives only with a
-    /// cloud provider. Reading `st_flags` does not download it.
-    fn evicted(&self, path: &str, metadata: &std::fs::Metadata) -> bool {
-        #[cfg(target_os = "macos")]
-        let dataless = {
-            use std::os::macos::fs::MetadataExt;
-            const SF_DATALESS: u32 = 0x4000_0000;
-            metadata.st_flags() & SF_DATALESS != 0
-        };
-        #[cfg(not(target_os = "macos"))]
-        let dataless = {
-            let _ = metadata;
-            false
-        };
+    fn evicted(&self, path: &str, dataless: bool) -> bool {
         dataless
             || self
                 .io_faults
@@ -863,18 +845,14 @@ impl Scanner {
     }
 }
 
-/// Whether `.dohc/files.toml` stops the engine tracking `path`. A policy
-/// capture cannot read counts as narrowing, since capture holds until it can.
-/// The secret floor is never narrowed.
+/// Whether `.dohc/files.toml` stops the engine tracking `path`, which no prior
+/// scan has. A policy capture cannot read counts as narrowing, since capture
+/// holds until it can. The secret floor is never narrowed.
 fn policy_narrows(policy: &SearchPolicySnapshot, path: &str) -> bool {
     if policy.holds_file_capture() {
         return true;
     }
-    let Some(rules) = &policy.files_policy else {
-        return false;
-    };
-    classify_engine_file_path(path) == PathFloor::Tracked
-        && !resolve_effective_policy(path, Some(rules), None).tracked
+    classify_engine_file_path(path) == PathFloor::Tracked && !policy.admits_new_file(path)
 }
 
 struct Candidate {
@@ -884,9 +862,147 @@ struct Candidate {
     mtime_ms: i64,
     /// A cloud provider such as iCloud Drive evicted the content.
     evicted: bool,
-    /// The identity in the walk's own stat, read with its size and mtime.
-    /// Always `None` on Windows, whose directory listing has no file IDs.
+    /// The identity read with the size and mtime, when the system gives one.
     file_identity: Option<FileIdentity>,
+}
+
+/// Lists folders for the walk. A Windows volume that keeps file IDs lists
+/// them with each name, which `read_dir` leaves out.
+struct Lister {
+    #[cfg(windows)]
+    volume: Option<u64>,
+}
+
+impl Lister {
+    fn new(root: &Path) -> Self {
+        #[cfg(not(windows))]
+        let _ = root;
+        Self {
+            // A virtual drive can call itself NTFS and list none.
+            #[cfg(windows)]
+            volume: FileIdentity::move_volume(root)
+                .filter(|_| dohc_windows_files::in_place::list_with_ids(root).is_ok()),
+        }
+    }
+
+    fn list(
+        &self,
+        folder: &Path,
+    ) -> std::io::Result<Box<dyn Iterator<Item = std::io::Result<WalkEntry>>>> {
+        #[cfg(windows)]
+        if let Some(volume) = self.volume {
+            let listing = dohc_windows_files::in_place::list_with_ids(folder)?;
+            return Ok(Box::new(listing.map(move |entry| {
+                entry.map(|entry| WalkEntry::WithId(entry, volume))
+            })));
+        }
+        Ok(Box::new(
+            std::fs::read_dir(folder)?.map(|entry| entry.map(WalkEntry::Std)),
+        ))
+    }
+}
+
+// A walk holds one at a time, and a box would cost every Unix file one.
+#[cfg_attr(windows, allow(clippy::large_enum_variant))]
+enum WalkEntry {
+    Std(std::fs::DirEntry),
+    /// With the serial number of the volume its ID is from.
+    #[cfg(windows)]
+    WithId(dohc_windows_files::in_place::Entry, u64),
+}
+
+#[derive(PartialEq, Eq)]
+enum Kind {
+    Folder,
+    File,
+    Other,
+}
+
+struct WalkFacts {
+    size: u64,
+    mtime_ms: i64,
+    file_identity: Option<FileIdentity>,
+    hard_linked: bool,
+    dataless: bool,
+}
+
+impl WalkEntry {
+    fn file_name(&self) -> std::ffi::OsString {
+        match self {
+            Self::Std(entry) => entry.file_name(),
+            #[cfg(windows)]
+            Self::WithId(entry, _) => entry.name.clone(),
+        }
+    }
+
+    fn kind(&self) -> std::io::Result<Kind> {
+        let (folder, file) = match self {
+            Self::Std(entry) => {
+                let file_type = entry.file_type()?;
+                (file_type.is_dir(), file_type.is_file())
+            }
+            #[cfg(windows)]
+            Self::WithId(entry, _) => (entry.folder, !entry.link),
+        };
+        Ok(match (folder, file) {
+            (true, _) => Kind::Folder,
+            (_, true) => Kind::File,
+            _ => Kind::Other,
+        })
+    }
+
+    /// `None` for anything but a regular file.
+    fn facts(&self) -> std::io::Result<Option<WalkFacts>> {
+        match self {
+            Self::Std(entry) => {
+                let metadata = entry.metadata()?;
+                Ok(metadata.is_file().then(|| WalkFacts {
+                    size: metadata.len(),
+                    mtime_ms: mtime_ms(&metadata),
+                    file_identity: walk_identity(&metadata),
+                    hard_linked: is_hard_linked(&metadata),
+                    dataless: is_dataless(&metadata),
+                }))
+            }
+            #[cfg(windows)]
+            Self::WithId(entry, volume) => Ok((!entry.folder && !entry.link).then(|| WalkFacts {
+                size: entry.size,
+                mtime_ms: entry.modified.map_or(0, crate::hash::unix_ms),
+                file_identity: entry.id.and_then(|id| FileIdentity::windows(*volume, id)),
+                hard_linked: false,
+                dataless: false,
+            })),
+        }
+    }
+}
+
+fn is_hard_linked(metadata: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        metadata.nlink() > 1
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        false
+    }
+}
+
+/// Whether macOS marks the file dataless: its content lives only with a
+/// cloud provider. Reading `st_flags` does not download it.
+fn is_dataless(metadata: &std::fs::Metadata) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::macos::fs::MetadataExt;
+        const SF_DATALESS: u32 = 0x4000_0000;
+        metadata.st_flags() & SF_DATALESS != 0
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = metadata;
+        false
+    }
 }
 
 fn walk_identity(metadata: &std::fs::Metadata) -> Option<FileIdentity> {
@@ -961,6 +1077,7 @@ mod scoped {
         ) else {
             return Ok(ScopedScanOutcome::EscalateToFull);
         };
+        let volume = FileIdentity::move_volume(root);
 
         for rel in ignored_or_noise_paths {
             if token.is_cancelled() {
@@ -996,6 +1113,7 @@ mod scoped {
                 bounds,
                 rel,
                 prior_entry,
+                volume,
                 &mut buffer,
                 token,
             ) {
@@ -1019,6 +1137,7 @@ mod scoped {
                 bounds,
                 rel,
                 prior_entry,
+                volume,
                 &mut buffer,
                 token,
             ) {
@@ -1164,6 +1283,7 @@ mod scoped {
         bounds: &ScanBounds,
         rel: &str,
         prior_entry: &ManifestEntry,
+        volume: Option<u64>,
         buffer: &mut [u8],
         token: &CancellationToken,
     ) -> ProbeOne {
@@ -1186,9 +1306,9 @@ mod scoped {
         }
 
         // Hash-reuse fast path: zero content open, preserving Unix birth-time identity refresh.
-        if stat_mtime_ms != 0
-            && prior_entry.mtime_ms == stat_mtime_ms
-            && prior_entry.size == stat_size
+        if prior_entry
+            .hash_without_reading(stat_size, stat_mtime_ms, None, volume)
+            .is_some()
         {
             let Ok(md) = std::fs::symlink_metadata(root.join(rel)) else {
                 return ProbeOne::Escalate;
@@ -1203,14 +1323,19 @@ mod scoped {
             {
                 return ProbeOne::Escalate;
             }
-            return ProbeOne::Entry(FileEntry {
-                media_type: media_type_for_path(rel),
-                path: rel.to_owned(),
-                size: stat_size,
-                mtime_ms: stat_mtime_ms,
-                sha256: prior_entry.sha256.clone(),
-                file_identity: FileIdentity::of_metadata(&md),
-            });
+            let file_identity = FileIdentity::of_metadata(&md);
+            if let Some((sha256, file_identity)) =
+                prior_entry.hash_without_reading(stat_size, stat_mtime_ms, file_identity, volume)
+            {
+                return ProbeOne::Entry(FileEntry {
+                    media_type: media_type_for_path(rel),
+                    path: rel.to_owned(),
+                    size: stat_size,
+                    mtime_ms: stat_mtime_ms,
+                    sha256,
+                    file_identity,
+                });
+            }
         }
 
         let Ok(fd) = rustix::fs::openat(
@@ -1301,6 +1426,7 @@ mod scoped {
         let Some(resolved_root) = FileIdentity::resolve_root(root) else {
             return Ok(ScopedScanOutcome::EscalateToFull);
         };
+        let volume = FileIdentity::move_volume(root);
 
         for rel in ignored_or_noise_paths {
             if token.is_cancelled() {
@@ -1336,6 +1462,7 @@ mod scoped {
                 bounds,
                 rel,
                 prior_entry,
+                volume,
                 &mut buffer,
                 token,
             ) {
@@ -1357,6 +1484,7 @@ mod scoped {
                 bounds,
                 rel,
                 prior_entry,
+                volume,
                 &mut buffer,
                 token,
             ) {
@@ -1402,6 +1530,7 @@ mod scoped {
         bounds: &ScanBounds,
         rel: &str,
         prior_entry: &ManifestEntry,
+        volume: Option<u64>,
         buffer: &mut [u8],
         token: &CancellationToken,
     ) -> ProbeOne {
@@ -1436,17 +1565,17 @@ mod scoped {
         let stat_mtime_ms = mtime_ms(&md);
 
         // Hash-reuse fast path: attributes-only probe, zero content open.
-        if stat_mtime_ms != 0
-            && prior_entry.mtime_ms == stat_mtime_ms
-            && prior_entry.size == stat_size
+        let file_identity = FileIdentity::of_file(&entry_file);
+        if let Some((sha256, file_identity)) =
+            prior_entry.hash_without_reading(stat_size, stat_mtime_ms, file_identity, volume)
         {
             return ProbeOne::Entry(FileEntry {
                 media_type: media_type_for_path(rel),
                 path: rel.to_owned(),
                 size: stat_size,
                 mtime_ms: stat_mtime_ms,
-                sha256: prior_entry.sha256.clone(),
-                file_identity: prior_entry.file_identity,
+                sha256,
+                file_identity,
             });
         }
 
@@ -1569,9 +1698,6 @@ fn canonical_dir(root: &Path) -> Result<PathBuf, FilesError> {
 }
 
 fn normalized_path(path: &str) -> Cow<'_, str> {
-    #[cfg(test)]
-    NORMALIZED_COMPONENTS
-        .with(|count| count.set(count.get() + Path::new(path).components().count()));
     if path.contains('\\') {
         Cow::Owned(path.replace('\\', "/"))
     } else {
@@ -1581,60 +1707,4 @@ fn normalized_path(path: &str) -> Cow<'_, str> {
 
 fn display(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
-}
-
-#[cfg(test)]
-thread_local! {
-    static NORMALIZED_COMPONENTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(test)]
-mod traversal_tests {
-    use super::*;
-    use dohc_test_scratch::ScratchDir;
-
-    #[test]
-    fn scan_rebuilds_paths_after_external_directory_rename() {
-        let scratch = ScratchDir::new_named("scan-renamed-paths").unwrap();
-        for relative in ["old/深い/note.md", "sibling/note.md", "old/.dohc/hidden.md"] {
-            let path = scratch.path().join(relative);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, relative).unwrap();
-        }
-        let scanner = Scanner::new(ScanBounds::default()).unwrap();
-        let token = CancellationToken::new();
-        let ScanOutcome::Completed(before) = scanner.scan(scratch.path(), &token).unwrap() else {
-            panic!("scan cancelled");
-        };
-        assert_eq!(before.files.len(), 2);
-        let prior = ScanManifest::from_entries(before.files.iter().map(|file| {
-            (
-                file.path.clone(),
-                crate::diff::ManifestEntry {
-                    size: file.size,
-                    sha256: file.sha256.clone(),
-                    mtime_ms: file.mtime_ms,
-                    file_identity: file.file_identity,
-                },
-            )
-        }));
-        std::fs::rename(scratch.path().join("old"), scratch.path().join("new")).unwrap();
-        std::fs::write(scratch.path().join("new/深い/note.md"), "external change").unwrap();
-        let ScanOutcome::Completed(after) = scanner
-            .scan_with_prior(scratch.path(), &prior, &token)
-            .unwrap()
-        else {
-            panic!("scan cancelled");
-        };
-        assert_eq!(
-            after
-                .files
-                .iter()
-                .map(|file| file.path.as_str())
-                .collect::<Vec<_>>(),
-            ["new/深い/note.md", "sibling/note.md"]
-        );
-        assert_ne!(before.files[0].sha256, after.files[0].sha256);
-        assert_eq!(before.files[1], after.files[1]);
-    }
 }

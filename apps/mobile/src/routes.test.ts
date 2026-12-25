@@ -2,8 +2,8 @@ import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { describe, expect, it } from "vitest";
 
-// A link can open any route directly, so each route says which builds it serves (src/sampleOnly.tsx). The canvas, Chats, Notices, a chat, capture,
-// a page and an agent's card serve both builds: each shows sample data only in a sample build.
+// A link can open any route directly, so each route says which builds it serves (src/sampleOnly.tsx). The canvas, Chats, Notices, Needs you, a chat, capture,
+// a page, what changed in a file and an agent's card serve both builds: each shows sample data only in a sample build.
 const ROOT = join(__dirname, "..");
 const APP = join(ROOT, "app");
 /** The test that a production build folds to false, written out where a sample module is required (src/sampleBuild.ts). */
@@ -14,8 +14,10 @@ const BOTH_BUILDS: Readonly<Record<string, string>> = {
   "capture.tsx": "export default CaptureScreen;",
   "chats.tsx": "export default demo ? ChatsFromSample : ServerChats;",
   "notices.tsx": "export default ServerNotices;",
+  "needs-you.tsx": "export default NeedsYou;",
   "chat/[id].tsx": "export default ServerConversation;",
   "page.tsx": "export default ServerPage;",
+  "file-changes.tsx": "export default FileChangesScreen;",
   "agent-card.tsx": `export default ${SAMPLE_TEST} ?`,
 };
 
@@ -86,6 +88,7 @@ describe("routes opened from a link", () => {
       "search.tsx",
       "workspaces.tsx",
       "outbox.tsx",
+      "deleted-files.tsx",
       "app-review.tsx",
       "app-run.tsx",
       "document-collection.tsx",

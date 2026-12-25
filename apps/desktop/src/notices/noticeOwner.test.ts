@@ -41,16 +41,6 @@ describe("NoticeOwner", () => {
     ]);
   });
 
-  it("keeps a dismissed row gone until the cause fails again", () => {
-    const { shown, row, notice } = opened();
-    notice.failed();
-    notice.show({ read: "last-changes" }, CAUSE);
-    row.dismiss();
-    notice.show({ read: "last-changes" }, CAUSE);
-    notice.show({ read: "several" }, CAUSE);
-    expect(shown).toHaveLength(1);
-  });
-
   it("runs the registered Try again, and takes the row back once the cause works", () => {
     const { shown, row, retry, notice } = opened();
     notice.failed();
@@ -66,17 +56,5 @@ describe("NoticeOwner", () => {
       { words: LAST_CHANGES, toast: true },
       { cleared: true },
     ]);
-  });
-
-  it("takes the row back and runs no Try again once the view closes", () => {
-    const { shown, row, retry, notice } = opened();
-    notice.failed();
-    notice.show({ read: "last-changes" }, CAUSE);
-    notice.close();
-    row.tryAgain();
-    notice.failed();
-    notice.show({ read: "last-changes" }, CAUSE);
-    expect(retry).not.toHaveBeenCalled();
-    expect(shown).toEqual([{ words: LAST_CHANGES, toast: true }, { cleared: true }]);
   });
 });

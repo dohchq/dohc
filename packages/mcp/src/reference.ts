@@ -358,7 +358,6 @@ export const MCP_RETURNS: Record<string, { cli: CliSocketVerb } | string> = dist
     dohc_list_versions: { cli: "versionList" },
     dohc_compare_version: { cli: "versionCompare" },
     dohc_list_version_conflicts: { cli: "versionConflicts" },
-    dohc_create_version: { cli: "versionCreate" },
     dohc_switch_version: { cli: "versionSwitch" },
     dohc_merge_version: { cli: "versionMerge" },
     dohc_update_version: { cli: "versionUpdate" },
@@ -756,12 +755,11 @@ const HAND_TOOL_GROUPS = {
     ],
   },
   "versions-and-history": {
-    title: "Versions and History",
+    title: "Private copies and History",
     summary:
-      "Work in parallel workspace Versions, resolve merge conflicts, and inspect or undo History.",
+      "Try a change in a private copy, settle Versions made before copies replaced them, and inspect or undo History.",
     tools: [
       "dohc_list_versions",
-      "dohc_create_version",
       "dohc_switch_version",
       "dohc_compare_version",
       "dohc_merge_version",

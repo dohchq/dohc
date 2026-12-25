@@ -1,3 +1,4 @@
+import { EngineYDocSaveStateEvent } from "../ipc/bridgeContract";
 import { engineSaveState } from "./engineYDocSaveState";
 import { DaemonRefusalError, type ArtifactAssetDescriptor } from "@dohc/workspace-engine-client";
 import * as Y from "yjs";
@@ -181,8 +182,10 @@ function harness(session = providerSession(), options: TestHarnessOptions = {}) 
   };
   const onError = vi.fn();
   const onLiveEditsPaused = vi.fn();
+  const onAgentEditShown = vi.fn();
   const ipc = createEngineYDocSessionIpc({
     onLiveEditsPaused,
+    onAgentEditShown,
     localPersonId: () => person,
     sessionFor: () =>
       retired
@@ -216,6 +219,7 @@ function harness(session = providerSession(), options: TestHarnessOptions = {}) 
     capture,
     onError,
     onLiveEditsPaused,
+    onAgentEditShown,
     session,
     capturedOpen: () => capturedOpen,
     setGeneration: (next: number) => {
@@ -622,6 +626,40 @@ describe("engine Y.Doc IPC adapter", () => {
     expect(edit(2)).toEqual({ accepted: true });
   });
 
+  it("lets an agent edit a page a version change released after its tab failed to close", async () => {
+    const sender = new FakeSender(7);
+    const h = harness();
+    await h.ipc.open(sender, openPayload);
+    vi.mocked(h.session.close).mockRejectedValue(new Error("conflict-stale-target"));
+    await h.ipc.close(sender, { sessionId: openPayload.sessionId });
+    const edit = () =>
+      h.ipc.editLiveDocument({ ...DOCUMENT, kind: "richdoc" }, async () => "edited");
+    await expect(edit()).rejects.toThrow("opened in an editor");
+    h.capturedOpen()?.onReleased?.();
+    vi.mocked(h.session.close).mockResolvedValue(undefined);
+    await expect(edit()).resolves.toMatchObject({ result: "edited" });
+  });
+
+  it("does not count an edit the session refused as received", async () => {
+    const sender = new FakeSender(7);
+    const h = harness();
+    await h.ipc.open(sender, openPayload);
+    vi.mocked(h.session.applyLocalUpdate).mockImplementationOnce(() => {
+      throw new YDocSessionClosedError(openPayload.path);
+    });
+    const refused = h.ipc.applyUpdate(sender, {
+      sessionId: openPayload.sessionId,
+      update: new Uint8Array([1]),
+      lineageGeneration: 1,
+      requestId: "11111111-1111-4111-8111-111111111111",
+      seq: 1,
+    });
+    expect(refused).toEqual({ accepted: false, reason: "session-unavailable" });
+    // Nothing is unsaved here, so the page reads as deleted, not as a failed save.
+    h.ipc.noteDeletedOutside(AUTHORITY_ID, openPayload.path);
+    expect(sender.sent.at(-1)?.payload).toMatchObject(engineSaveState("deleted"));
+  });
+
   it("lets go of a page moved outside dohc only when nothing is unsaved", async () => {
     const edit = (h: ReturnType<typeof harness>, sender: FakeSender) =>
       h.ipc.applyUpdate(sender, {
@@ -1020,6 +1058,23 @@ describe("engine Y.Doc IPC adapter", () => {
       await h.ipc.shutdown();
     });
 
+    it("says an agent's edit reached an open editor, and not a person's or an unopened page's", async () => {
+      const h = harness(editableSession());
+      await h.ipc.editDocument(append);
+      expect(h.onAgentEditShown).not.toHaveBeenCalled();
+
+      await h.ipc.open(new FakeSender(7), openPayload);
+      await h.ipc.editDocument({
+        ...edit({ replacement: "Mine." }),
+        origin: { ...agentOrigin, attribution: { ...agentOrigin.attribution, actorKind: "human" } },
+      });
+      expect(h.onAgentEditShown).not.toHaveBeenCalled();
+
+      await h.ipc.editDocument(edit({ replacement: "Agent's." }));
+      expect(h.onAgentEditShown.mock.calls).toEqual([["workspace-1", "notes/a.md"]]);
+      await h.ipc.shutdown();
+    });
+
     it("applies nothing when the editor's session changes while the edit is computed", async () => {
       const session = editableSession();
       const h = harness(session);
@@ -1327,6 +1382,16 @@ describe("isCleanWindowSession", () => {
     // Save error marks session unclean.
     h.capturedOpen()?.onSaveState?.("error", 2, "outcome");
     expect(h.ipc.isCleanWindowSession(sender, AUTHORITY_ID, "notes/a.md")).toBe(false);
+
+    // The window hears whether the save was refused or got no answer.
+    const failed = (name: string, message: string) => {
+      const failure = Object.assign(new Error(message), { name });
+      const no = undefined;
+      h.capturedOpen()?.onSaveState?.("error", 2, "outcome", no, no, failure);
+      return EngineYDocSaveStateEvent.parse(sender.sent.at(-1)?.payload).saveFailure?.unanswered;
+    };
+    expect(failed("EngineRequestDeadlineError", "No answer in time.")).toBe(true);
+    expect(failed("Error", "no space left on device")).toBeUndefined();
 
     await h.ipc.shutdown();
   });

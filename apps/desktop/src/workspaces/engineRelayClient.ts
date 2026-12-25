@@ -11,6 +11,7 @@ import {
   RelayWorkspaceUnavailableError,
   RelayIdentityMissingError,
   RelayClaimRefusedError,
+  SharedFileArrivingError,
   ShareUnavailableError,
   SharedChannelReadOnlyError,
   SharedFileReadOnlyError,
@@ -489,6 +490,10 @@ const SETUP_METHODS: ReadonlySet<string> = new Set(["sync.claim", "keys.upload",
 
 const MAX_PULL_REFETCHES = 5;
 
+// The engine answers a share's page after 15 seconds while a large file is on
+// its way, so a refresh waits 30 for it.
+const MAX_SHARED_FILE_WAITS = 2;
+
 // The engine takes a fetched page before it applies it, and an issued cursor
 // before it saves it. When the session sends either request again, after a
 // busy store or a missed deadline, its token is gone. The next fetch starts
@@ -593,7 +598,11 @@ function translateRelayError(method: string, error: unknown): never {
 
 export interface EngineRelayWorkspaceClient {
   push(): Promise<PushWorkspaceToRelayResult>;
-  pull(runBatch: RunRelayPullBatch): Promise<PullWorkspaceFromRelayResult>;
+  /** `filesArriving` runs between the stages of a download too long for one request. */
+  pull(
+    runBatch: RunRelayPullBatch,
+    filesArriving?: () => Promise<void>,
+  ): Promise<PullWorkspaceFromRelayResult>;
   commitCursor(cursor: Record<string, JsonValue | undefined>): Promise<CommitRelayCursorResult>;
   // Collections updates wait for a pull that has not committed its last page.
   collectionsWaiting(): Promise<boolean>;
@@ -895,6 +904,15 @@ export class EngineRelayClient {
           "sync.push",
           await request("sync.push", { workspaceId: workspace.workspaceId }),
         );
+        if ("fileSending" in result)
+          return {
+            pushed: 0,
+            hasMore: true,
+            originsPushed: [],
+            ownerAdmissionPending: [],
+            sharingDeclined: [],
+            fileSending: true,
+          };
         return {
           pushed: result.pushed,
           hasMore: result.hasMore,
@@ -905,7 +923,7 @@ export class EngineRelayClient {
           sharingDeclined: result.sharingDeclined,
         };
       },
-      pull: async (runBatch) => {
+      pull: async (runBatch, filesArriving) => {
         let fetched = 0;
         let applied = 0;
         let skipped = 0;
@@ -932,10 +950,15 @@ export class EngineRelayClient {
           }
         >();
         for (;;) {
-          const { pageToken } = decodeOrdinarySyncResult(
+          const fetch = decodeOrdinarySyncResult(
             "sync.fetchPull",
             await request("sync.fetchPull", { workspaceId: workspace.workspaceId }),
           );
+          if ("filesArriving" in fetch) {
+            await filesArriving?.();
+            continue;
+          }
+          const { pageToken } = fetch;
           const result = await runBatch(async (materializePage) => {
             let answer: JsonValue;
             try {
@@ -1296,9 +1319,15 @@ export class EngineRelayClient {
             // leaves one the engine cannot read and refuses too.
             grantedSelector: engineGrantedSelector(grantedSelector, reach),
           });
+        let waits = 0;
         for (;;) {
           const page = await requestPage().catch(async (error: unknown) => {
-            if (!(error instanceof ShareUnavailableError) || !(await shareStands?.())) throw error;
+            if (!(error instanceof ShareUnavailableError)) throw error;
+            // The page may have applied changes before the relay refused it.
+            // No later page need report them, and an ended share's refresh
+            // clears its marker, so they are synced here.
+            await request("automations.makeDurable", {});
+            if (!(await shareStands?.())) throw error;
             return requestPage().catch((again: unknown) => {
               throw again instanceof ShareUnavailableError
                 ? new Error("A shared file changed while dohc was downloading it. Try again.")
@@ -1306,6 +1335,13 @@ export class EngineRelayClient {
             });
           });
           const result = resultRecord(page, "share.view.pull");
+          // A save waits for the refresh, so the refresh does not wait for the
+          // whole file.
+          if (result.filesArriving === true) {
+            if (++waits >= MAX_SHARED_FILE_WAITS) throw new SharedFileArrivingError();
+            continue;
+          }
+          waits = 0;
           // The engine closed the copy: the visibility changed, and the old
           // store answers only its rebuild now. Nothing applied and no cursor
           // commits.

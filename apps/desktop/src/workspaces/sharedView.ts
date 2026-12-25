@@ -22,6 +22,7 @@ import { existingAncestor } from "./workspaceFiles";
 import { absentAsNull, diskSpelling, lookAlikeSpelling } from "./diskSpelling";
 import { assertResolvedWorkspacePath } from "./workspaceRealPath";
 import {
+  SharedFileArrivingError,
   ShareUnavailableError,
   RelayUnauthorizedError,
   type PullShareViewResult,
@@ -107,7 +108,7 @@ export type StandaloneShareViewRefreshOutcome =
       ok: false;
       changedPaths: number;
       errorMessage: string;
-      errorKind?: "unauthorized" | "collision-record";
+      errorKind?: "unauthorized" | "collision-record" | "file-arriving";
       // For a collision-record refusal: what kept dohc from reading or
       // setting aside the record.
       errorCause?: string;
@@ -194,6 +195,7 @@ export function standaloneShareViewFailureOutcome(
     changedPaths,
     errorMessage: errorMessage(error),
     ...(error instanceof RelayUnauthorizedError ? { errorKind: "unauthorized" as const } : {}),
+    ...(error instanceof SharedFileArrivingError ? { errorKind: "file-arriving" as const } : {}),
   };
 }
 
@@ -897,11 +899,38 @@ export async function readPendingMaterializationPaths(rootDir: string): Promise<
   );
 }
 
+// Every path a pull changed, as the store holds it now: the ones its pages
+// reported, then any other whose head is not the one it had before the pull.
+async function changedSincePull(
+  store: CaptureVersionedTextStore,
+  workspaceId: string,
+  before: ReadonlyMap<string, string | null>,
+  reported: PullShareViewResult["changedPaths"],
+): Promise<PullShareViewResult["changedPaths"]> {
+  const main = await store.ensureMainVersion({ workspaceId });
+  const tracked = await store.listTextFileMetadata({ workspaceId, versionId: main.id });
+  const heads = new Map(tracked.map((entry) => [entry.path, entry]));
+  const moved = [...new Set([...before.keys(), ...heads.keys()])].filter(
+    (path) =>
+      classifyEngineFilePath(path).kind === "tracked" &&
+      (before.has(path) !== heads.has(path) || before.get(path) !== heads.get(path)?.sha256),
+  );
+  return [...new Set([...reported.map((change) => change.path), ...moved])].map((path) => {
+    const head = heads.get(path);
+    return {
+      path,
+      operation: head ? ("write" as const) : ("delete" as const),
+      contentKind: head?.contentKind === "binary" ? ("binary" as const) : ("text" as const),
+    };
+  });
+}
+
 // Turns what a stopped refresh left behind into debt for each path it may have
 // left stale, then ends the marker. It runs before anything else moves a head:
 // later, a head that differs from the marker could be the recipient's own save.
 async function settleStoppedPull(
   records: ShareViewRecords,
+  store: Pick<CaptureVersionedTextStore, "makeWritesDurable">,
   heads: ReadonlyMap<string, string | null>,
 ): Promise<{
   pending: PendingMaterializationRecord;
@@ -943,6 +972,10 @@ async function settleStoppedPull(
         for (const path of heads.keys()) owe(path, null);
       }
       if (marker.status !== "missing") {
+        // Files written from here on hold what the stopped pull applied. A
+        // power cut that undid the pull and kept them would make the owner's
+        // newer version look like the recipient's edit.
+        await store.makeWritesDurable();
         const projected = markerHashes(marker);
         for (const path of new Set([...heads.keys(), ...(projected?.keys() ?? [])])) {
           const hash = projected?.get(path) ?? null;
@@ -1937,6 +1970,7 @@ async function captureSharedViewLocalDivergence(
   }
   const pendingState = await settleStoppedPull(
     records,
+    store,
     new Map(everyTracked.map((entry) => [entry.path, entry.sha256])),
   );
   const { counts: pendingCounts, projected: projectedHashes } = pendingState.pending;
@@ -2648,6 +2682,22 @@ async function refreshSharedViewOnce(
       }
     : undefined;
   const preTrackedPaths = input.preTrackedPaths;
+  const recordCollisions =
+    preTrackedPaths === undefined
+      ? undefined
+      : async (paths: readonly string[]) => {
+          const newlyColliding: string[] = [];
+          for (const path of paths) {
+            if (preTrackedPaths.has(path)) continue;
+            const target = await resolvedShareViewTarget(input.rootDir, path);
+            if ((await inspectIncomingPullPath(target)) === "file") {
+              newlyColliding.push(path);
+            }
+          }
+          if (newlyColliding.length > 0) {
+            await recordCollisionPaths(records, input.shareId, newlyColliding);
+          }
+        };
   let pull;
   try {
     pull = await input.pull({
@@ -2658,22 +2708,7 @@ async function refreshSharedViewOnce(
       grantedSelector,
       recordRefusals: input.recordRefusals,
       recordChangedPaths,
-      recordCollisions:
-        preTrackedPaths === undefined
-          ? undefined
-          : async (paths: readonly string[]) => {
-              const newlyColliding: string[] = [];
-              for (const path of paths) {
-                if (preTrackedPaths.has(path)) continue;
-                const target = await resolvedShareViewTarget(input.rootDir, path);
-                if ((await inspectIncomingPullPath(target)) === "file") {
-                  newlyColliding.push(path);
-                }
-              }
-              if (newlyColliding.length > 0) {
-                await recordCollisionPaths(records, input.shareId, newlyColliding);
-              }
-            },
+      recordCollisions,
       shareStands: () => shareStillStands(input),
     });
   } catch (error) {
@@ -2712,6 +2747,22 @@ async function refreshSharedViewOnce(
       reachChanged: pull.reachChanged,
       rebuildId: pull.rebuildId,
     };
+  }
+  // The page that says the reach changed reports nothing else, so an earlier
+  // try at it may have applied changes no page reported or synced. The store
+  // says what changed instead, and each change is recorded as a page's is.
+  if (pull.reachChanged && input.projectedHashes) {
+    await input.store.makeWritesDurable();
+    const changedPaths = await changedSincePull(
+      input.store,
+      input.workspaceId,
+      input.projectedHashes,
+      pull.changedPaths,
+    );
+    pull = { ...pull, changedPaths };
+    const paths = changedPaths.map((change) => change.path);
+    await recordChangedPaths?.(paths);
+    await recordCollisions?.(paths);
   }
   const materializationExclusions = new Set(input.excludeFromMaterialization ?? []);
   if (recordChangedPaths) {
@@ -3043,6 +3094,7 @@ export function createShareViewLifecycle(owner: ShareViewFilesOwnerCapability) {
         const tracked = await store.listTextFileMetadata({ workspaceId, versionId: main.id });
         await settleStoppedPull(
           records,
+          store,
           new Map(tracked.map((entry) => [entry.path, entry.sha256])),
         );
       }),

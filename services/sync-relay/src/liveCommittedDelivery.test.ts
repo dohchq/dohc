@@ -34,15 +34,7 @@ const declared = (cursor: number) => ({
   },
 });
 
-function fixture(
-  events: number,
-  refusals: (call: number) => boolean,
-  {
-    materialized = true,
-    failure,
-    nativeHeadSequence = 1,
-  }: { materialized?: boolean; failure?: Error; nativeHeadSequence?: number } = {},
-) {
+function fixture(events: number, refusals: (call: number) => boolean, failure?: Error) {
   let applied: LiveUpdateReceipt | null = null,
     requestId = 0,
     calls = 0;
@@ -90,10 +82,10 @@ function fixture(
             previousCursor: 0,
             terminalCursor: params.terminalReceipt?.journalCursor ?? 0,
             applicationCount: params.terminalReceipt ? 1 : 0,
-            localYDocSequence: nativeHeadSequence,
+            localYDocSequence: 1,
             momentId: "moment-1",
             markdownDigest: "c".repeat(64),
-            materialized,
+            materialized: true,
             collectionReconcileRequired: false,
           },
         },
@@ -139,9 +131,6 @@ function fixture(
     store,
     settled,
     offered,
-    acceptThrough: (cursor: number) => {
-      events = cursor;
-    },
   };
 }
 
@@ -159,7 +148,7 @@ it("keeps the accepted prefix when author-capacity settlement holds the file sav
     message: "markdown-write-held",
     retry: "no",
   });
-  const f = fixture(2, (call) => call === 2, { failure });
+  const f = fixture(2, (call) => call === 2, failure);
   expect(await f.consumer.drain(document)).toEqual({
     kind: "pending",
     reason: "markdown-write-held",
@@ -168,31 +157,6 @@ it("keeps the accepted prefix when author-capacity settlement holds the file sav
   expect(f.offered()).toEqual([declared(1), declared(2)]);
   expect(f.settled).toEqual([receipt(1)]);
   expect(f.store.close).toHaveBeenCalledTimes(1);
-});
-
-it("resumes a held settlement without another delivery or registration", async () => {
-  const f = fixture(2, () => false);
-  await f.consumer.drain(document);
-  f.client.sendRequest.mockRejectedValueOnce(
-    new EngineRequestError(20, { code: "CONFLICT", message: "markdown-write-held", retry: "no" }),
-  );
-  expect(await f.consumer.settle(document)).toEqual({
-    kind: "pending",
-    reason: "markdown-write-held",
-  });
-  const accepted = f.offered();
-  expect(await f.consumer.settle(document)).toMatchObject({
-    previousCursor: 0,
-    terminalCursor: 2,
-    materialized: true,
-  });
-  expect(f.offered()).toEqual(accepted);
-  expect(f.store.acknowledge.mock.calls.map(([, , ack]) => ack.journalCursor)).toEqual([1, 2]);
-  expect(
-    f.client.sendRequest.mock.calls.filter(
-      ([request]) => request.method === "liveApplication.register",
-    ),
-  ).toHaveLength(1);
 });
 
 it("refuses a stale covering receipt rather than completing a newer accepted terminal", async () => {

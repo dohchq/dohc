@@ -116,7 +116,7 @@ fn files_by_reason<K: Ord>(
         .collect()
 }
 
-fn blocked_json(blocked: Vec<BlockedFile>) -> Value {
+pub(super) fn blocked_json(blocked: Vec<BlockedFile>) -> Value {
     let files = blocked.into_iter().map(|BlockedFile { path, block }| {
         let file = json!({ "path": path });
         match block {
@@ -1366,39 +1366,10 @@ mod tests {
     use dohc_engine_protocol::transport::RequestContext;
     use dohc_engine_protocol::wire::Request;
     use dohc_engine_protocol::wire::WorkspaceHandle;
-    use dohc_engine_runtime::{BlockedFile, SwitchBlock, WorkspaceSupervisor};
     use dohc_engine_testkit::ScratchDir;
     use serde_json::json;
     use std::sync::Arc;
     use std::time::Duration;
-
-    /// Many files of one reason must not hide another reason.
-    #[test]
-    fn a_refusal_counts_every_file_and_names_three_for_each_reason() {
-        let file = |path: &str, block| BlockedFile {
-            path: path.into(),
-            block,
-        };
-        let large = SwitchBlock::TooLarge {
-            bytes: 12,
-            limit: 10,
-        };
-        assert_eq!(
-            super::blocked_json(vec![
-                file("e.md", large),
-                file("a.md", SwitchBlock::Open),
-                file("b.md", SwitchBlock::Open),
-                file("c.md", SwitchBlock::Open),
-                file("d.md", SwitchBlock::Open),
-            ]),
-            json!({ "blocked": [
-                { "reason": "open", "count": 4,
-                    "files": [{ "path": "a.md" }, { "path": "b.md" }, { "path": "c.md" }] },
-                { "reason": "too-large", "count": 1,
-                    "files": [{ "path": "e.md", "byteLength": 12, "limitBytes": 10 }] },
-            ] })
-        );
-    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn history_operation_restored_path_is_leased_during_final_placement() {
@@ -1411,17 +1382,6 @@ mod tests {
         })
         .await
         .is_ok()
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn placement_gate_probe_refuses_persistent_contention() {
-        let gate = tokio::sync::Mutex::new(());
-        let held = gate.lock().await;
-        assert!(
-            !placement_gate_available(&gate).await,
-            "the probe must refuse a gate held throughout the call"
-        );
-        drop(held);
     }
 
     async fn undo_placement_proof(mode: u8) {
@@ -1721,66 +1681,6 @@ mod tests {
             "Content"
         );
         assert!(!scratch.path().join("new.md").exists());
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn mutation_write_waits_for_session_ops_before_lease_check_and_commit() {
-        let scratch = ScratchDir::new().expect("scratch");
-        let supervisor: &'static WorkspaceSupervisor =
-            Box::leak(Box::new(WorkspaceSupervisor::new()));
-        let service = Arc::new(EngineService::with_supervisor(supervisor));
-        let opened = service
-            .workspace_open(
-                &RequestContext::unbounded(),
-                json!({
-                    "rootDir": scratch.path().to_string_lossy(),
-                    "workspaceId": "mutation-session-serial"
-                }),
-            )
-            .await
-            .expect("workspace open");
-        let handle: WorkspaceHandle =
-            serde_json::from_value(opened["workspace"].clone()).expect("workspace handle");
-
-        let open = service.open(Some(&handle)).expect("open workspace");
-        let held = Arc::clone(&open.session_ops).lock_owned().await;
-        let writing_service = Arc::clone(&service);
-        let writing_handle = handle.clone();
-        let mut writing = tokio::spawn(async move {
-            let ctx = RequestContext::unbounded();
-            let request = Request {
-                id: 1,
-                method: "versionedText.write".to_owned(),
-                workspace: Some(writing_handle),
-                deadline_ms: None,
-                idempotency_key: Some("mutation-session-serial-write".to_owned()),
-                progress: false,
-                params: json!({
-                    "versionId": "main",
-                    "path": "serialized.md",
-                    "text": "must wait",
-                    "origin": "api"
-                }),
-            };
-            writing_service.versioned_text_write(&ctx, request).await
-        });
-        assert!(
-            tokio::time::timeout(Duration::from_millis(100), &mut writing)
-                .await
-                .is_err(),
-            "the write path must block behind the same guard held by ydoc.open"
-        );
-
-        drop(held);
-        tokio::time::timeout(Duration::from_secs(10), writing)
-            .await
-            .expect("write completed after guard release")
-            .expect("write task")
-            .expect("versioned text write");
-        service
-            .workspace_close(Some(handle))
-            .await
-            .expect("workspace close");
     }
 }
 

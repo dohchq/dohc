@@ -160,6 +160,13 @@ async function createRealHostHarness() {
               }
               return { status: "unknown" };
             },
+            resolveFiles: async ({ versionId, targets }) => ({
+              versionId: versionId!,
+              results: targets.map(() => ({ status: "absent" as const })),
+            }),
+            listMoments: async () => ({ moments: [], nextBeforeMomentOrder: null }) as never,
+            listVersions: async () => ({ moments: [], nextBeforeMomentOrder: null }) as never,
+            getMoment: async () => ({ moments: [], nextBeforeMomentOrder: null }) as never,
             captureSourceMetadata: async () => ({ sources: [] }) as never,
             hydrateCapturedSources: async () => ({ sources: [] }) as never,
             listTextFileMetadata: async () => ({ files: [], nextAfterPath: null }) as never,
@@ -253,6 +260,7 @@ async function createRealHostHarness() {
         presentations: () => [],
       }),
       activity: { queueCloudSync: () => undefined },
+      windowOf: ({ sender }) => sender.id,
       versions: createWorkspaceVersionActions({
         requireEngineCapture: requireVersionCapture,
         versionRound: (_workspaceId, change) => change(),

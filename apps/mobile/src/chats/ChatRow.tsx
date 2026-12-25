@@ -4,6 +4,8 @@ import { CircleAlert } from "../icons";
 import { memo } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { AgentMark } from "../AgentMark";
+import { AgentStateLabel } from "../agents/AgentStateLabel";
+import { spokenState } from "../agents/agentState";
 import { markColor, useTheme, type Theme } from "../theme";
 import { chatWords, countText } from "./chatLabels";
 import type { ChatRowData } from "./types";
@@ -37,7 +39,7 @@ export const ChatRow = memo(function ChatRow({
       android_ripple={ripple(theme)}
       style={[styles.row, press.pressed && { backgroundColor: theme.panel2 }]}
       accessibilityRole="button"
-      accessibilityLabel={`${name}${row.kind === "agent" ? (row.connected ? ", connected agent" : ", agent") : ""}${row.unread ? ", unread" : ""}${row.count ? `, ${row.count} new` : ""}${row.muted ? ", muted" : ""}${row.unsent ? `, ${messageWords.unsentInChat}` : ""}`}
+      accessibilityLabel={`${name}${row.kind === "agent" ? (row.connected ? ", connected agent" : ", agent") : ""}${row.unread ? ", unread" : ""}${row.count ? `, ${row.count} new` : ""}${row.agentKind && row.agentText ? `, ${spokenState({ kind: row.agentKind, name: row.agentName, text: row.agentText })}` : ""}${row.muted ? ", muted" : ""}${row.unsent ? `, ${messageWords.unsentInChat}` : ""}`}
     >
       <Leading row={row} theme={theme} pressed={press.pressed} />
       <Text
@@ -46,6 +48,16 @@ export const ChatRow = memo(function ChatRow({
       >
         {name}
       </Text>
+      {row.agentKind && row.agentText ? (
+        <View style={styles.agent}>
+          <AgentStateLabel
+            kind={row.agentKind}
+            name={row.agentName}
+            text={row.agentText}
+            finish={row.agentFinish}
+          />
+        </View>
+      ) : null}
       {row.unsent ? (
         <View style={styles.trailing}>
           <CircleAlert size={17} color={theme.danger} strokeWidth={2} />
@@ -167,6 +179,8 @@ const styles = StyleSheet.create({
     borderWidth: 2,
   },
   name: { flex: 1, fontSize: 17 },
+  // The name keeps at least half the row, whatever an agent is called.
+  agent: { maxWidth: "50%", flexShrink: 1 },
   // Trailing marks (count, bell, section chevron) share one centre line.
   trailing: { width: 20, alignItems: "center" },
   dot: { width: 8, height: 8, borderRadius: 4 },

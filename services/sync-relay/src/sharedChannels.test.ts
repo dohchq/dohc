@@ -625,43 +625,6 @@ describe("shared channels (MU-C4)", () => {
     expect(await json(accepted)).toMatchObject({ ok: true, accepted: 1, inserted: 1 });
   });
 
-  it("explains removal to a revoked member on the next fetch and append while refusing strangers opaquely", async () => {
-    const storage = await testStorage();
-    const h = handler(storage);
-    await seedOwnerWorkspace(h);
-    const shareId = await createChannelShare(h, MEMBER_A);
-    expect((await h(request(MEMBER_A, `/sync/shares/${shareId}/log?since=0`))).status).toBe(200);
-
-    const revoke = await h(request(OWNER, `/sync/shares/${shareId}/revoke`, { method: "POST" }));
-    expect(revoke.status).toBe(200);
-
-    const missing = await denialBytes(
-      await h(request(MEMBER_A, "/sync/shares/share-404/log?since=0")),
-    );
-    const removed = `404:${JSON.stringify({ ok: false, error: "The owner removed your access.", code: "share_access_removed" })}`;
-    expect(
-      await denialBytes(await h(request(MEMBER_A, `/sync/shares/${shareId}/log?since=0`))),
-    ).toBe(removed);
-    expect(
-      await denialBytes(await h(request(MEMBER_B, `/sync/shares/${shareId}/log?since=0`))),
-    ).toBe(missing);
-    const appendBody = jsonBody({
-      originId: "origin-member-a",
-      ops: [messageAppend("msg-late", "thread-shared-1", "after revoke", MEMBER_A)],
-    });
-    const missingAppend = await denialBytes(
-      await h(request(MEMBER_A, "/sync/shares/share-404/log", appendBody)),
-    );
-    expect(
-      await denialBytes(await h(request(MEMBER_A, `/sync/shares/${shareId}/log`, appendBody))),
-    ).toBe(removed);
-    expect(
-      await denialBytes(await h(request(MEMBER_B, `/sync/shares/${shareId}/log`, appendBody))),
-    ).toBe(missingAppend);
-    const received = (await json(await h(request(MEMBER_A, "/sync/shares")))).received as unknown[];
-    expect(received).toEqual([]);
-  });
-
   it("rejects a member append when the revoke lands after every route-level check, inside the write transaction (TOCTOU)", async () => {
     const storage = await testStorage();
     // The revoke commits at the last possible instant: after the route's

@@ -21,10 +21,14 @@ import {
 import { bridge } from "../bridge";
 import { ipcErrorMessage } from "../ipcError";
 import { openLinkExternally } from "../linkActivation";
+import { refuse, refuseWidget } from "../reducedMotion";
+import { textHash } from "../textHash";
 import type { MenuItem } from "../ui/Menu";
 import { cleanStartPageUrl, normalizeBrowserUrl, safeBrowserTitle } from "./browserUrl";
+import { usePageLight } from "./AgentLight";
 import { clipBrowserToNote } from "./CanvasFooter";
 import { appendRoomDraft } from "./CanvasRoom";
+import { useSeenWidget } from "./seen";
 import { WidgetActions } from "./WidgetSettings";
 import type { CanvasContext, Placement, Source } from "./types";
 
@@ -40,7 +44,8 @@ type Props = {
   running: boolean;
   onOpen: () => void;
   onPause: () => void;
-  onSaveStart: (url: string, title: string) => void;
+  /** Says whether the layout took it. */
+  onSaveStart: (url: string, title: string) => boolean;
   onTitle?: (title: string) => void;
   // The full address this page first opens, which its card saves without sign-in details. Read once.
   takeLaunch?: () => string | undefined;
@@ -55,7 +60,10 @@ const blank = (url: string | undefined) => !url || url === "about:blank";
 function handoff(props: Props, kind: "clip-to-note" | "add-to-room-draft", page: Page) {
   const { ctx, placement } = props;
   const url = cleanStartPageUrl(page.url);
-  if (!url) return ctx.report("dohc can’t hand on this address. It keeps up to 2048 characters.");
+  if (!url) {
+    refuseWidget(document.querySelector(`[data-cv-id="${CSS.escape(placement.id)}"]`));
+    return ctx.report("dohc can’t hand on this address. It keeps up to 2048 characters.");
+  }
   const { x, y, width } = placement.bounds;
   const title = safeBrowserTitle(page.title, page.url);
   const excerpt = { url, title, selectionText: page.selection };
@@ -143,10 +151,39 @@ function SignIn(props: { auth: NonNullable<NavState["auth"]>; answer(login: Logi
   );
 }
 
+const startOf = (url: string, profile: string) =>
+  textHash(JSON.stringify([url, profile])).toString(36);
+
+/** Compares a web page's saved address, for a card that shows nothing else of the page. */
+export function useSeenStart(source: { url: string; profile: string }): void {
+  const widget = useSeenWidget();
+  const start = startOf(source.url, source.profile);
+  useEffect(() => widget?.show("start", start), [widget, start]);
+}
+
 /** A web page on the canvas. A saved one waits behind its address until someone opens it. */
 export function CanvasBrowser(props: Props) {
-  const { source } = props;
-  if (props.running) return <LiveBrowser {...props} />;
+  const { source, running } = props;
+  const widget = useSeenWidget();
+  // An open page does not move to a start page saved elsewhere, which shows the next time.
+  const start = startOf(source.url, source.profile);
+  const [shown, setShown] = useState(start);
+  if (!running && shown !== start) setShown(start);
+  useEffect(() => widget?.show("start", shown), [widget, shown]);
+  if (running)
+    return (
+      <LiveBrowser
+        {...props}
+        onSaveStart={(url, title) => {
+          const saved = cleanStartPageUrl(url);
+          if (!props.onSaveStart(url, title) || !saved) return false;
+          const next = startOf(saved, source.profile);
+          setShown(next);
+          widget?.show("start", next, true);
+          return true;
+        }}
+      />
+    );
   return (
     <div className="cv-empty cv-browser-cover">
       <WidgetActions items={menu(props, { url: source.url, title: source.title })} />
@@ -176,6 +213,15 @@ function LiveBrowser(props: Props) {
   latest.current = props;
   const url = blank(nav?.url) ? launch.url : nav!.url;
   const ready = !!opened && "partition" in opened;
+  const control = nav?.crashed ? "none" : nav?.control;
+  usePageLight(placement.id, control === "agent");
+  // An agent takes control only to act on the page, and nothing else says that the page changed.
+  const widget = useSeenWidget();
+  const before = useRef(control);
+  useEffect(() => {
+    if (before.current === "agent" && control === "none") widget?.markUnseen();
+    before.current = control;
+  }, [widget, control]);
   const here = useRef({ url, title: nav?.title, launch: launch.url, dead: true });
   here.current = { url, title: nav?.title, launch: launch.url, dead: !ready || !!nav?.crashed };
   useEffect(() => {
@@ -237,6 +283,7 @@ function LiveBrowser(props: Props) {
           onTitle?.(safeBrowserTitle(event.title, at) || hostOf(at));
         } else if (event.kind === "download-blocked") {
           const page = here.current.url;
+          if (event.asked) refuseWidget(address.current);
           ctx.report(
             `dohc did not download ${event.filename}. Download it from your own browser.`,
             undefined,
@@ -248,7 +295,10 @@ function LiveBrowser(props: Props) {
         } else if (event.kind === "external-link") void openLinkExternally(event.url);
         else if (event.kind === "open-link-beside") {
           const next = normalizeBrowserUrl(event.url);
-          if (!next.ok) return ctx.report(next.error);
+          if (!next.ok) {
+            refuseWidget(address.current);
+            return ctx.report(next.error);
+          }
           const { x, y, width } = latest.current.placement.bounds;
           const at = { x: x + width + 20, y };
           const beside = { kind: "browser", url: next.url, profile: initial.profile } as const;
@@ -300,7 +350,10 @@ function LiveBrowser(props: Props) {
         onSubmit={(event) => {
           event.preventDefault();
           const next = normalizeBrowserUrl(draft ?? url);
-          if (!next.ok) return setError(next.error);
+          if (!next.ok) {
+            refuse(address.current);
+            return setError(next.error);
+          }
           setDraft(null);
           address.current?.blur();
           if (here.current.dead) relaunch(next.url);

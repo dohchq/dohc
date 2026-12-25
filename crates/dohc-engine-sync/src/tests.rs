@@ -2,15 +2,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use dohc_engine_domain::chats::CHAT_THREAD_HEADER_MESSAGE_ID;
 use dohc_engine_domain::{
-    AGENT_CHANNEL_NAME, AGENT_CHANNEL_WIRE_ID, ChatActorKind, ChatChannelKind, ChatReactionState,
-    ChatThreadLane, DeleteTextFile, GENERAL_CHANNEL_WIRE_ID, LinkedChatStore,
-    MAX_SECRET_FILE_BYTES, ResolveDecision, SECRET_IV_BYTES, SECRET_TAG_BYTES, SendMessage,
-    SetReaction, StartChannelThread, VersionedTextStore, channel_slug_for_name,
+    AGENT_CHANNEL_NAME, AGENT_CHANNEL_WIRE_ID, ChatActorKind, ChatChannelKind, ChatThreadLane,
+    DeleteTextFile, GENERAL_CHANNEL_WIRE_ID, LinkedChatStore, MAX_SECRET_FILE_BYTES,
+    SECRET_IV_BYTES, SECRET_TAG_BYTES, SendMessage, StartChannelThread, VersionedTextStore,
+    channel_slug_for_name,
 };
 use dohc_engine_storage::{EngineStore, FaultPoint, NoFaults, TxnOutcome};
-use dohc_engine_testkit::{ScratchDir, ScriptedFaults, engine_db_path, flip_byte, open_store};
+use dohc_engine_testkit::{ScratchDir, ScriptedFaults, engine_db_path, open_store};
 use rusqlite::{OptionalExtension, params};
 use serde_json::json;
 
@@ -197,12 +196,26 @@ fn decision_payload(state: &str, at_ms: i64, resolver: Option<&str>) -> serde_js
     payload
 }
 
+fn refuse_larger_push<'a>(
+    largest: &Option<(usize, RelayError)>,
+    payloads: impl Iterator<Item = &'a serde_json::Value>,
+) -> Result<(), RelayError> {
+    let sent: usize = payloads.map(|payload| payload.to_string().len()).sum();
+    match largest {
+        Some((bytes, error)) if sent > *bytes => Err(error.clone()),
+        _ => Ok(()),
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct FakeRelay {
     refuse_oversized_proofs: bool,
     unprovable_dataset: Option<String>,
     reference_bindings: Mutex<BTreeMap<String, WorkReferenceMapping>>,
     push_budget_limit: Option<usize>,
+    /// The largest request the way to the relay carries, and what a larger
+    /// one ends with: no answer in time on a slow link, or a refusal.
+    pub(crate) largest_push: Option<(usize, RelayError)>,
     pushes: Mutex<Vec<PushRequest>>,
     seed_claims: Mutex<Vec<SeedClaimRequest>>,
     pub(crate) pull: Mutex<Option<PullResponse>>,
@@ -236,6 +249,7 @@ impl RelayTransport for FakeRelay {
         Ok(results)
     }
     fn push(&self, req: PushRequest) -> Result<PushResponse, RelayError> {
+        refuse_larger_push(&self.largest_push, req.ops.iter().map(|op| &op.payload))?;
         self.pushes.lock().expect("push lock").push(req.clone());
         let mut settlement_refusals = Vec::new();
         if self.refuse_oversized_proofs
@@ -398,6 +412,11 @@ pub(super) struct PagedRelay {
     origin_max_probe_elapsed: Mutex<Vec<std::time::Duration>>,
     pub(super) pages: BTreeMap<i64, PullResponse>,
     blobs: BTreeMap<String, Vec<u8>>,
+    /// Served in parts, and what each part's download answers instead, once.
+    large_files: BTreeMap<String, Vec<u8>>,
+    part_faults: Mutex<BTreeMap<usize, Result<Vec<u8>, RelayError>>>,
+    /// What another process does to a store while a part downloads, once.
+    outside: Mutex<Option<(usize, std::path::PathBuf, String)>>,
     coordinates: Mutex<BTreeMap<(String, i64), LogCoordinateResponse>>,
     pulls: Mutex<Vec<(i64, usize)>>,
     reference_pulls: Mutex<Vec<(Option<String>, bool)>>,
@@ -421,6 +440,9 @@ impl PagedRelay {
             relay_seq_offset: 100,
             origin_max_probe_elapsed: Mutex::new(Vec::new()),
             blobs: BTreeMap::new(),
+            large_files: BTreeMap::new(),
+            part_faults: Mutex::new(BTreeMap::new()),
+            outside: Mutex::default(),
             coordinates: Mutex::new(BTreeMap::new()),
             pulls: Mutex::new(Vec::new()),
             reference_pulls: Mutex::new(Vec::new()),
@@ -442,6 +464,37 @@ impl PagedRelay {
             .expect("coordinate responses")
             .insert((origin_id.to_owned(), origin_seq), response);
         self
+    }
+}
+
+impl PagedRelay {
+    fn large_file(
+        &self,
+        file: &[u8],
+        part: Option<usize>,
+    ) -> Result<BlobDownloadResponse, RelayError> {
+        let mut parts = file.chunks(dohc_engine_storage::FILE_PART_BYTES);
+        let Some(part) = part else {
+            return Ok(BlobDownloadResponse {
+                bytes: Vec::new(),
+                parts: Some(FileParts {
+                    byte_length: file.len() as u64,
+                    part_sha256s: parts.map(dohc_engine_storage::hex_sha256).collect(),
+                }),
+            });
+        };
+        let outside = self
+            .outside
+            .lock()
+            .unwrap()
+            .take_if(|(at, _, _)| *at == part);
+        if let Some((_, path, sql)) = outside {
+            let store = rusqlite::Connection::open(path).unwrap();
+            store.execute_batch(&sql).unwrap();
+        }
+        let fault = self.part_faults.lock().unwrap().remove(&part);
+        let bytes = fault.unwrap_or_else(|| Ok(parts.nth(part).unwrap().to_vec()))?;
+        Ok(BlobDownloadResponse { bytes, parts: None })
     }
 }
 
@@ -597,10 +650,13 @@ impl RelayTransport for PagedRelay {
                 .blobs
                 .into_iter()
                 .map(|blob| {
+                    if let Some(file) = self.large_files.get(&blob.sha256) {
+                        return self.large_file(file, blob.part);
+                    }
                     self.blobs
                         .get(&blob.sha256)
                         .cloned()
-                        .map(|bytes| BlobDownloadResponse { bytes })
+                        .map(|bytes| BlobDownloadResponse { bytes, parts: None })
                         .ok_or(RelayError::BlobMissing)
                 })
                 .collect(),
@@ -707,6 +763,8 @@ struct PagedShareRelay {
     lose_next_answer: std::sync::atomic::AtomicBool,
     /// The next push fails with this before the relay stores anything.
     fail_next_push: Mutex<Option<RelayError>>,
+    /// As in [`FakeRelay`].
+    largest_push: Option<(usize, RelayError)>,
 }
 
 impl PagedShareRelay {
@@ -739,6 +797,7 @@ impl PagedShareRelay {
             share_logs: Mutex::new(BTreeMap::new()),
             lose_next_answer: std::sync::atomic::AtomicBool::new(false),
             fail_next_push: Mutex::new(None),
+            largest_push: None,
         }
     }
 
@@ -842,6 +901,7 @@ impl RelayTransport for PagedShareRelay {
     }
 
     fn share_log_push(&self, req: ShareLogPushRequest) -> Result<PushResponse, RelayError> {
+        refuse_larger_push(&self.largest_push, req.ops.iter().map(|op| &op.payload))?;
         if let Some(error) = self.fail_next_push.lock().expect("next push").take() {
             return Err(error);
         }
@@ -938,7 +998,7 @@ impl RelayTransport for PagedShareRelay {
         self.view_blobs
             .get(&req.sha256)
             .cloned()
-            .map(|bytes| BlobDownloadResponse { bytes })
+            .map(|bytes| BlobDownloadResponse { bytes, parts: None })
             .ok_or(RelayError::InvalidResponse)
     }
 
@@ -1225,12 +1285,16 @@ mod chat;
 mod enrolment_seed;
 mod file_export_lane;
 mod hosted_replica;
+mod late_messages;
 mod markdown_write_hold;
+mod moved_question;
 mod note_format_two;
 mod ordinary_pull_progress;
 mod outbound_authors;
 pub(crate) mod owner_publication;
+mod power_cut;
 mod queued_updates;
+mod received_large_files;
 mod record_file_edit;
 mod recover;
 mod recovery_converges;
@@ -1248,7 +1312,6 @@ mod version;
 mod ydoc_base;
 mod ydoc_cache;
 mod ydoc_drain;
-mod ydoc_live_echo;
 mod ydoc_projection_authors;
 mod ydoc_restore;
 

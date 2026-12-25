@@ -11,6 +11,7 @@ import { rowToLogRow } from "./rows";
 import { outsideCanvasListFoldersSql } from "./canvasListFolders";
 import { classifyEngineFilePath } from "@dohc/security-contract/engine-path-floor";
 import type { StorageContext } from "./context";
+import type { LargeFileChange, LargeFiles } from "./largeFiles";
 import { pathCollisionKey } from "../pathCollisionKey";
 import { parseCollectionRecordIdentity } from "@dohc/workspace-contracts/collection-values";
 
@@ -233,6 +234,9 @@ interface CurrentFileStatements {
   put: ReturnType<SqliteDb["prepare"]>;
   key: ReturnType<SqliteDb["prepare"]>;
   remove: ReturnType<SqliteDb["prepare"]>;
+  ofObject: ReturnType<SqliteDb["prepare"]>;
+  begunWith: ReturnType<SqliteDb["prepare"]>;
+  follows: ReturnType<SqliteDb["prepare"]>;
 }
 
 // A current file and its collision key. Removing the file removes the key.
@@ -329,6 +333,35 @@ export function currentFileStatements(db: SqliteDb): CurrentFileStatements {
       `DELETE FROM sync_relay_current_files
        WHERE workspace_id = ? AND version_id = ? AND path = ?`,
     ),
+    // Newest first, so a file that is here is found at once.
+    ofObject: db.prepare(
+      `SELECT f.path, f.blob_sha256, m.moment_id, m.relay_seq
+       FROM sync_relay_object_moments m
+       JOIN sync_relay_current_files f INDEXED BY idx_sync_relay_current_files_path
+         ON f.workspace_id = m.workspace_id AND f.version_id = m.version_id
+        AND f.path = m.path AND f.state_relay_seq = m.relay_seq
+       WHERE m.workspace_id = ? AND m.object_id = ? AND m.version_id = ?
+       ORDER BY m.relay_seq DESC LIMIT 1`,
+    ),
+    // What is where the version began with this file, and what put it there. The
+    // file can come after changes to it, and every change follows it.
+    begunWith: db.prepare(
+      `SELECT f.path, f.blob_sha256, 0 AS relay_seq, l.relay_seq AS begun_seq, l.payload_json
+       FROM sync_relay_work_reference_snapshot_objects s
+       JOIN sync_relay_current_files f INDEXED BY idx_sync_relay_current_files_path
+         ON f.workspace_id = s.workspace_id AND f.version_id = s.version_id AND f.path = s.path
+       JOIN sync_relay_log l
+         ON l.relay_seq = f.state_relay_seq AND l.op_kind = 'version.create'
+       WHERE s.workspace_id = ? AND s.object_id = ? AND s.version_id = ?`,
+    ),
+    follows: db.prepare(
+      `SELECT json_extract(l.payload_json, '$.beforeLatestMomentId') AS before,
+              json_extract(l.payload_json, '$.answersMomentId') AS answers
+       FROM sync_relay_object_moments m INDEXED BY idx_sync_relay_object_moments_identity
+       JOIN sync_relay_log l ON l.relay_seq = m.relay_seq
+       WHERE m.workspace_id = ? AND m.object_id = ? AND m.moment_id = ? AND m.version_id = ?
+         AND m.relay_seq > ?`,
+    ),
   };
 }
 
@@ -351,14 +384,90 @@ function digest(value: unknown): string | null {
   return typeof value === "string" && /^[a-f0-9]{64}$/u.test(value) ? value : null;
 }
 
+/** The file `objectId` as it is in a version now. */
+function currentFileOf(
+  statements: CurrentFileStatements,
+  workspaceId: string,
+  objectId: string,
+  versionId: string,
+  largeFiles: Pick<LargeFiles, "takenSnapshots">,
+): Record<string, unknown> | undefined {
+  const changed = statements.ofObject.get(workspaceId, objectId, versionId);
+  if (changed) return changed;
+  const row = statements.begunWith.get(workspaceId, objectId, versionId);
+  if (!row) return undefined;
+  const payload = asRecord(JSON.parse(String(row.payload_json)));
+  const files = Array.isArray(payload?.forkSnapshots) ? payload.forkSnapshots : [];
+  // The first file at a name is the one that is there.
+  const begunWith = largeFiles
+    .takenSnapshots(Number(row.begun_seq), files)
+    .map(asRecord)
+    .find((file) => file !== null && file.path === row.path && file.blobSha256 === row.blob_sha256);
+  return begunWith?.objectId === objectId
+    ? { ...row, moment_id: begunWith.latestMomentId }
+    : undefined;
+}
+
+/** How far back a change to a large file may start from the file that is here. */
+const MAX_CHANGES_BEHIND = 64;
+
+/**
+ * Whether a change to a large file comes after the one that made the file what
+ * it is here. It can follow changes that were outdated here, and the answer to
+ * a question follows both files that it is about.
+ */
+function comesAfter(
+  statements: CurrentFileStatements,
+  change: {
+    workspaceId: string;
+    objectId: string;
+    versionId: string;
+    payload: Record<string, unknown>;
+    here: Record<string, unknown>;
+  },
+): boolean {
+  const { workspaceId, objectId, versionId, payload, here } = change;
+  const next = [payload.beforeLatestMomentId, payload.answersMomentId];
+  const seen = new Set<string>();
+  while (next.length > 0 && seen.size < MAX_CHANGES_BEHIND) {
+    const momentId = readableString(next.shift());
+    if (!momentId || seen.has(momentId)) continue;
+    if (momentId === here.moment_id) return true;
+    seen.add(momentId);
+    const row = statements.follows.get(
+      workspaceId,
+      objectId,
+      momentId,
+      versionId,
+      Number(here.relay_seq),
+    );
+    if (row) next.push(row.before, row.answers);
+  }
+  return false;
+}
+
+/** What main took from a moment: the path a file left, and the one the moment's file is at now. */
+export type TakenOnMain = { left?: string; at?: string; objectId: string | null };
+
+/** What main took, and for large files what differs from what the change says. */
+export type AppliedChange = { taken?: TakenOnMain; large?: LargeFileChange };
+
+/**
+ * Folds one op into the current files.
+ *
+ * For a file that was ever large, a change takes effect only when it follows
+ * the one that is current here, so the file never has two names. A version takes
+ * such a file it began with once.
+ */
 export function applyCurrentFileOp(
   statements: CurrentFileStatements,
   workspaceId: string,
   opKind: string,
   payloadJson: string,
   relaySeq: number,
+  largeFiles: Pick<LargeFiles, "wasLarge" | "beginsWith" | "holdsAny" | "takenSnapshots">,
   replacesStoredFile: () => boolean = () => false,
-): void {
+): AppliedChange | undefined {
   let parsed: unknown;
   try {
     parsed = JSON.parse(payloadJson);
@@ -370,14 +479,32 @@ export function applyCurrentFileOp(
 
   if (opKind === "version.create") {
     const versionId = readableString(payload.versionId);
-    if (!versionId || !Array.isArray(payload.forkSnapshots)) return;
-    for (const rawSnapshot of payload.forkSnapshots) {
+    if (!versionId) return;
+    const forkSnapshots = Array.isArray(payload.forkSnapshots) ? payload.forkSnapshots : [];
+    const leftOut: number[] = [];
+    for (const [ordinal, rawSnapshot] of forkSnapshots.entries()) {
       const snapshot = asRecord(rawSnapshot);
-      if (!snapshot) continue;
+      if (!snapshot || snapshot.forkBaseOnly === true) continue;
       const path = trackedPath(snapshot.path);
       const blobSha256 = digest(snapshot.blobSha256);
-      if (!path || !blobSha256) continue;
-      if (statements.get.get(workspaceId, versionId, path) !== undefined) continue;
+      const held = path === null ? undefined : statements.get.get(workspaceId, versionId, path);
+      const isFree = path !== null && blobSha256 !== null && held === undefined;
+      const objectId = readableString(snapshot.objectId);
+      if (objectId !== null && largeFiles.wasLarge(workspaceId, objectId)) {
+        if (
+          !isFree ||
+          !largeFiles.beginsWith({ workspaceId, versionId, objectId, path, relaySeq })
+        ) {
+          leftOut.push(ordinal);
+          continue;
+        }
+      }
+      if (!isFree) {
+        // The version keeps the file that has the name, so shares must not show this
+        // one there. Homes without large files keep what they had.
+        if (held && largeFiles.holdsAny(workspaceId)) leftOut.push(ordinal);
+        continue;
+      }
       putCurrentFile(statements, {
         workspaceId,
         versionId,
@@ -387,14 +514,19 @@ export function applyCurrentFileOp(
         relaySeq,
       });
     }
-    return;
+    return leftOut.length > 0 ? { large: { leftOut } } : undefined;
   }
 
   if (opKind !== "moment.append") return;
   const versionId = readableString(payload.versionId);
   if (!versionId) return;
+  const objectId = readableString(payload.objectId);
+  const taken = (change: { left?: string; at?: string }): AppliedChange | undefined =>
+    versionId === "main" ? { taken: { ...change, objectId } } : undefined;
+  const isTracked = objectId !== null && largeFiles.wasLarge(workspaceId, objectId);
+  const noEffect: AppliedChange | undefined = isTracked ? { large: "outdated" } : undefined;
   const operation = payload.operation;
-  if (operation !== "write" && operation !== "rename" && operation !== "delete") return;
+  if (operation !== "write" && operation !== "rename" && operation !== "delete") return noEffect;
   const hasNoBefore =
     (payload.payloadBeforePath === null || payload.payloadBeforePath === undefined) &&
     (payload.payloadBeforeBlobSha256 === null || payload.payloadBeforeBlobSha256 === undefined);
@@ -402,32 +534,73 @@ export function applyCurrentFileOp(
   const beforeBlobSha256 = digest(payload.payloadBeforeBlobSha256);
   const before =
     beforePath && beforeBlobSha256 ? { path: beforePath, blobSha256: beforeBlobSha256 } : null;
-  if (!hasNoBefore && !before) return;
-  if (!optionalPathAliasMatches(payload.beforePath, before?.path ?? null)) return;
+  if (!hasNoBefore && !before) return noEffect;
+  if (!optionalPathAliasMatches(payload.beforePath, before?.path ?? null)) return noEffect;
+
+  // A file moved to a path the relay doesn't track, such as .env, is gone from where it was.
+  if (
+    operation === "rename" &&
+    before &&
+    typeof payload.payloadAfterPath === "string" &&
+    classifyEngineFilePath(payload.payloadAfterPath).kind !== "tracked" &&
+    statements.get.get(workspaceId, versionId, before.path)?.blob_sha256 === before.blobSha256
+  )
+    return { ...noEffect, ...taken({ left: before.path }) };
+
+  if (isTracked) {
+    // No computer can take a change without these, and none could be found again.
+    if (!objectMomentFromMomentValue(payload)) return noEffect;
+    const here = currentFileOf(statements, workspaceId, objectId, versionId, largeFiles);
+    // Another file at the name it starts from is not the file it is about.
+    if (!here && before && statements.get.get(workspaceId, versionId, before.path)) return noEffect;
+    if (here && (before?.path !== here.path || before?.blobSha256 !== here.blob_sha256)) {
+      if (!comesAfter(statements, { workspaceId, objectId, versionId, payload, here }))
+        return noEffect;
+      const replaced = { path: String(here.path), sha256: String(here.blob_sha256) };
+      const to = operation === "delete" ? null : trackedPath(payload.payloadAfterPath);
+      const blobSha256 = digest(payload.payloadAfterBlobSha256);
+      if (operation !== "delete") {
+        if (!to || !blobSha256 || !optionalPathAliasMatches(payload.path, to)) return noEffect;
+        if (to !== replaced.path && statements.get.get(workspaceId, versionId, to)) return noEffect;
+      }
+      removeCurrentFile(statements, workspaceId, versionId, replaced.path);
+      if (to && blobSha256)
+        putCurrentFile(statements, {
+          workspaceId,
+          versionId,
+          path: to,
+          blobSha256,
+          contentKind: payload.payloadAfterContentKind === "binary" ? "binary" : "text",
+          relaySeq,
+        });
+      return { ...taken({ left: replaced.path, at: to ?? undefined }), large: replaced };
+    }
+  }
 
   if (operation === "delete") {
-    if (!before) return;
+    if (!before) return noEffect;
     if (
       !optionalPathAliasMatches(payload.path, before.path) ||
       !optionalPathAliasMatches(payload.payloadAfterPath, before.path)
     ) {
-      return;
+      return noEffect;
     }
     const current = statements.get.get(workspaceId, versionId, before.path);
-    if (current?.blob_sha256 !== before.blobSha256) return;
+    if (current?.blob_sha256 !== before.blobSha256) return noEffect;
     removeCurrentFile(statements, workspaceId, versionId, before.path);
-    return;
+    return taken({ left: before.path });
   }
 
   const afterPath = trackedPath(payload.payloadAfterPath);
   const afterBlobSha256 = digest(payload.payloadAfterBlobSha256);
-  if (!afterPath || !afterBlobSha256) return;
-  if (!optionalPathAliasMatches(payload.path, afterPath)) return;
-  if (before && before.path !== afterPath && operation !== "rename") return;
+  if (!afterPath || !afterBlobSha256) return noEffect;
+  if (!optionalPathAliasMatches(payload.path, afterPath)) return noEffect;
+  if (before && before.path !== afterPath && operation !== "rename") return noEffect;
+  let left: string | undefined;
   if (hasNoBefore) {
-    if (statements.get.get(workspaceId, versionId, afterPath) !== undefined) return;
+    if (statements.get.get(workspaceId, versionId, afterPath) !== undefined) return noEffect;
   } else {
-    if (!before) return;
+    if (!before) return noEffect;
     const current = statements.get.get(workspaceId, versionId, before.path);
     if (current !== undefined) {
       if (
@@ -440,17 +613,19 @@ export function applyCurrentFileOp(
           replacesStoredFile()
         )
       )
-        return;
+        return noEffect;
       if (
         before.path !== afterPath &&
         statements.get.get(workspaceId, versionId, afterPath) !== undefined
       ) {
-        return;
+        return noEffect;
       }
-      if (before.path !== afterPath)
+      if (before.path !== afterPath) {
         removeCurrentFile(statements, workspaceId, versionId, before.path);
+        left = before.path;
+      }
     } else if (statements.get.get(workspaceId, versionId, afterPath) !== undefined) {
-      return;
+      return noEffect;
     }
   }
   putCurrentFile(statements, {
@@ -461,6 +636,7 @@ export function applyCurrentFileOp(
     contentKind: payload.payloadAfterContentKind === "binary" ? "binary" : "text",
     relaySeq,
   });
+  return taken({ left, at: afterPath });
 }
 
 function currentFileSelectorClause(
@@ -699,23 +875,47 @@ export function laterObjectMomentPaths(
     .map((row) => (typeof row.path === "string" ? row.path : null));
 }
 
-// Latest-wins: a rename is a later fact about the same object, and the share
-// must follow the file rather than its history.
-//
-// The relay_seq guard is defence in depth, and today it is unreachable: both
-// writers walk the log in relay order (appendLogBatch inserts under the write
-// lock and reads back the row it just took; the seed scans ORDER BY
-// relay_seq), so no upsert here can arrive out of order. currentFiles.test.ts
-// runs the SQL directly with out-of-order and repeated coordinates. The guard
-// stays because this table decides which chat a share serves, and a path moved
-// backwards by a future out-of-order writer would serve a file's discussion at
-// a path the relay can no longer prove.
+// Where main has each object: written only when the relay's files take a change to it. The guard
+// keeps an out-of-order writer from moving a file back to a place it left.
 export const OBJECT_PATH_UPSERT_SQL = `
   INSERT INTO sync_relay_object_paths (workspace_id, object_id, path, relay_seq)
   VALUES (?, ?, ?, ?)
   ON CONFLICT(workspace_id, object_id) DO UPDATE
     SET path = excluded.path, relay_seq = excluded.relay_seq
     WHERE excluded.relay_seq > sync_relay_object_paths.relay_seq`;
+// A file main has seen, for the lists of a home's files. It has no place until main takes a change.
+export const OBJECT_SEEN_SQL = `
+  INSERT INTO sync_relay_object_paths (workspace_id, object_id, path, relay_seq)
+  VALUES (?, ?, NULL, 0) ON CONFLICT DO NOTHING`;
+// Main holds one file at a path, or none, so whatever had its place there gives it up.
+export const OBJECT_PATH_LEFT_SQL =
+  "UPDATE sync_relay_object_paths SET path = NULL WHERE workspace_id = ? AND path = ?";
+
+const OBJECT_PLACES_MIGRATION_ID = "object-places-from-main-v1";
+/**
+ * Once: earlier servers also wrote other versions' paths and changes main didn't take. A file whose newest
+ * change on main isn't a current file may have left, so it has no place until main takes its next one.
+ */
+export function rebuildObjectPlaces(db: SqliteDb): void {
+  const done = db.prepare("SELECT 1 FROM sync_relay_migrations WHERE migration_id = ?");
+  if (done.get(OBJECT_PLACES_MIGRATION_ID)) return;
+  db.exec(`UPDATE sync_relay_object_paths SET path = NULL;
+    INSERT INTO sync_relay_object_paths (workspace_id, object_id, path, relay_seq)
+      SELECT f.workspace_id, m.object_id, f.path, f.state_relay_seq
+      FROM sync_relay_current_files f CROSS JOIN sync_relay_object_moments m
+        INDEXED BY idx_sync_relay_object_moments_path ON m.workspace_id = f.workspace_id
+          AND m.version_id = f.version_id AND m.path = f.path AND m.relay_seq = f.state_relay_seq
+      WHERE f.version_id = 'main' AND NOT EXISTS (
+        SELECT 1 FROM sync_relay_object_moments newer INDEXED BY idx_sync_relay_object_moments_latest
+        WHERE newer.workspace_id = m.workspace_id AND newer.version_id = 'main'
+          AND newer.object_id = m.object_id AND newer.relay_seq > m.relay_seq)
+      ON CONFLICT(workspace_id, object_id) DO UPDATE
+        SET path = excluded.path, relay_seq = excluded.relay_seq;`);
+  db.prepare("INSERT INTO sync_relay_migrations (migration_id, completed_at_ms) VALUES (?, ?)").run(
+    OBJECT_PLACES_MIGRATION_ID,
+    Date.now(),
+  );
+}
 
 export function readCurrentFileState(
   storage: StorageContext,

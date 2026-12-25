@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createECDH } from "node:crypto";
 import fs, { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,8 +14,6 @@ import {
 } from "../tools/self-host/bootstrap.mjs";
 import {
   deploymentChecks,
-  gatewayConfigFiles,
-  gatewayConfigHash,
   validateSettings,
   composeArgs,
   composeConfig,
@@ -23,6 +22,7 @@ import {
   relayDeploymentCheck,
   relayDeploymentError,
 } from "../tools/self-host/config.mjs";
+import { parseRecoveryArguments, recoveryComposeArgs } from "./self-host/recovery.mjs";
 import {
   pairedRelayMatches,
   postgresUrl,
@@ -172,8 +172,6 @@ test("hourly snapshots read the relay read-only, never mount continuity, and sta
     "up",
   ]);
 });
-
-// Compose interpolates every service, including those whose profile is off, so a required value here would stop every deployment.
 
 test("existing volumes stored anywhere but the configured disk folder are refused without changing them", () => {
   const device = "/mnt/disk/dohc/continuity",
@@ -362,8 +360,6 @@ const overlaySchema = YAML11_SCHEMA.withTags(
     },
   }),
 );
-
-// Each service's dependencies after Compose merges the files: a later file adds to them, and !reset removes them or the service.
 
 const externalOverlay = () =>
   load(readFileSync("tools/self-host/compose.external-postgres.yml", "utf8"), {
@@ -595,101 +591,6 @@ test("every gateway refuses internal paths before proxy handles", () => {
   );
 });
 
-test("operator routes and Compose file are opt-in, validated, mounted read-only and restart the gateway when they change", (t) => {
-  const root = mkdtempSync(join(tmpdir(), "dohc-operator-hooks-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const routes = join(root, "routes"),
-    extra = join(root, "billing.yml");
-  mkdirSync(routes);
-  writeFileSync(extra, "services: {}\n");
-  const baseline = settings();
-  assert.equal(baseline.DOHC_CADDY_ROUTES_DIR, "");
-  assert.equal(baseline.DOHC_EXTRA_COMPOSE_FILE, "");
-  assert.deepEqual(validateSettings(baseline), []);
-  const unset = composeArgs(".env.self-host", baseline, "up");
-  assert.ok(!unset.some((arg) => /caddy-routes|billing/.test(arg)));
-  const bundled = gatewayConfigFiles(baseline, "/release");
-  assert.equal(bundled.length, 1);
-  assert.match(bundled[0], /Caddyfile$/);
-
-  const hooked = {
-    ...baseline,
-    DOHC_BEHIND_CLOUDFLARE: "1",
-    DOHC_CADDY_ROUTES_DIR: routes,
-    DOHC_EXTRA_COMPOSE_FILE: extra,
-  };
-  // Windows test paths are not POSIX server paths, so only the shape check below runs there.
-  if (process.platform !== "win32") assert.deepEqual(validateSettings(hooked), []);
-  const args = composeArgs(".env.self-host", hooked, "up");
-  // Cloudflare's overlay replaces the gateway's volumes, so the routes mount must come after it.
-  const files = args.flatMap((arg, index) => (args[index - 1] === "-f" ? [arg] : []));
-  assert.deepEqual(files.slice(-3), [
-    "tools/self-host/compose.cloudflare.yml",
-    "tools/self-host/compose.caddy-routes.yml",
-    extra,
-  ]);
-
-  // An empty folder adds no file. Each .caddy file joins the gateway's configuration, in name order.
-  const empty = gatewayConfigFiles(hooked, "/release");
-  assert.deepEqual(empty, gatewayConfigFiles({ ...hooked, DOHC_CADDY_ROUTES_DIR: "" }, "/release"));
-  const before = gatewayConfigHash(hooked, "/release");
-  writeFileSync(
-    join(routes, "b-billing.caddy"),
-    "handle /billing/* {\n  reverse_proxy billing:8080\n}\n",
-  );
-  writeFileSync(join(routes, "a-status.caddy"), "handle /status {\n  respond 200\n}\n");
-  writeFileSync(join(routes, "notes.txt"), "not a route");
-  assert.deepEqual(
-    gatewayConfigFiles(hooked, "/release")
-      .slice(empty.length)
-      .map((file) => file.slice(routes.length + 1)),
-    ["a-status.caddy", "b-billing.caddy"],
-  );
-  const added = gatewayConfigHash(hooked, "/release");
-  assert.notEqual(added, before);
-  writeFileSync(
-    join(routes, "b-billing.caddy"),
-    "handle /billing/* {\n  reverse_proxy billing:9090\n}\n",
-  );
-  assert.notEqual(gatewayConfigHash(hooked, "/release"), added);
-
-  const overlay = load(readFileSync("tools/self-host/compose.caddy-routes.yml", "utf8"), {
-    schema: YAML11_SCHEMA,
-  });
-  assert.deepEqual(overlay.services.gateway.volumes, [
-    {
-      type: "bind",
-      source: "${DOHC_CADDY_ROUTES_DIR:?Set DOHC_CADDY_ROUTES_DIR}",
-      target: "/etc/caddy/routes.d",
-      read_only: true,
-      bind: { create_host_path: false },
-    },
-  ]);
-  for (const [name, value] of [
-    ["DOHC_CADDY_ROUTES_DIR", "relative/routes"],
-    ["DOHC_CADDY_ROUTES_DIR", "/missing/dohc-routes"],
-    ["DOHC_CADDY_ROUTES_DIR", "/etc/../routes"],
-    ["DOHC_EXTRA_COMPOSE_FILE", "billing.yml"],
-    ["DOHC_EXTRA_COMPOSE_FILE", "/missing/billing.yml"],
-  ])
-    assert.ok(
-      validateSettings({ ...baseline, [name]: value }).some((error) => error.includes(name)),
-      `${name}=${value}`,
-    );
-  if (process.platform !== "win32") {
-    assert.ok(
-      validateSettings({ ...baseline, DOHC_CADDY_ROUTES_DIR: extra }).some((error) =>
-        error.includes("DOHC_CADDY_ROUTES_DIR"),
-      ),
-    );
-    assert.ok(
-      validateSettings({ ...baseline, DOHC_EXTRA_COMPOSE_FILE: routes }).some((error) =>
-        error.includes("DOHC_EXTRA_COMPOSE_FILE"),
-      ),
-    );
-  }
-});
-
 test("every gateway bounds relay bodies at the relay's largest JSON cap, except streamed Collection bodies", () => {
   for (const file of ["Caddyfile", "Caddyfile.private", "Caddyfile.cloudflare"]) {
     const config = readFileSync(`tools/self-host/${file}`, "utf8");
@@ -745,6 +646,73 @@ test("automatic initialization cannot overwrite orphaned data or continuity", ()
     );
     writeFileSync(config, "{}");
     assert.equal(relayInitializationRequired(config, data, continuity), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Android alerts need one key pair and a contact, and a recovery drill sends none", () => {
+  const pair = () => {
+    const key = createECDH("prime256v1");
+    key.generateKeys();
+    return {
+      DOHC_RELAY_PUSH_VAPID_PUBLIC_KEY: key.getPublicKey("base64url"),
+      DOHC_RELAY_PUSH_VAPID_PRIVATE_KEY: Buffer.concat([Buffer.alloc(32), key.getPrivateKey()])
+        .subarray(-32)
+        .toString("base64url"),
+    };
+  };
+  const on = {
+    ...settings(),
+    ...pair(),
+    DOHC_RELAY_PUSH_VAPID_SUBJECT: "mailto:admin@team.invalid",
+  };
+  const problems = (value) =>
+    validateSettings(value).filter((error) => error.includes("DOHC_RELAY_PUSH_"));
+  const overlay = "tools/self-host/compose.android-alerts.yml";
+  assert.deepEqual(problems(settings()), []);
+  assert.deepEqual(problems(on), []);
+  assert.ok(!composeArgs(".env.self-host", settings()).includes(overlay));
+  assert.ok(composeArgs(".env.self-host", on).includes(overlay));
+  assert.equal(problems({ ...on, DOHC_RELAY_PUSH_VAPID_SUBJECT: "" }).length, 1);
+  for (const subject of ["admin", "https://alerts.example:bad", "https://a:b@team.invalid"])
+    assert.equal(problems({ ...on, DOHC_RELAY_PUSH_VAPID_SUBJECT: subject }).length, 1, subject);
+  assert.equal(problems({ ...on, DOHC_RELAY_PUSH_VAPID_PRIVATE_KEY: "" }).length, 1);
+  assert.equal(
+    problems({
+      ...on,
+      DOHC_RELAY_PUSH_VAPID_PRIVATE_KEY: pair().DOHC_RELAY_PUSH_VAPID_PRIVATE_KEY,
+    }).length,
+    1,
+  );
+  for (const hosts of ["fcm.googleapis.com,", "https://fcm.googleapis.com", "10.0.0.4", "a b.com"])
+    assert.equal(problems({ ...on, DOHC_RELAY_PUSH_HOSTS: hosts }).length, 1, hosts);
+  for (const hosts of ["", "fcm.googleapis.com", "FCM.googleapis.com, .notify.windows.com"])
+    assert.deepEqual(problems({ ...on, DOHC_RELAY_PUSH_HOSTS: hosts }), []);
+  // The overlay passes every value the relay reads, so its own check never sees half of them.
+  const { environment } = load(readFileSync(overlay, "utf8")).services["sync-relay"];
+  assert.deepEqual(Object.keys(environment), [
+    "DOHC_RELAY_PUSH_VAPID_PUBLIC_KEY",
+    "DOHC_RELAY_PUSH_VAPID_PRIVATE_KEY",
+    "DOHC_RELAY_PUSH_VAPID_SUBJECT",
+    "DOHC_RELAY_PUSH_HOSTS",
+  ]);
+
+  const root = mkdtempSync(join(tmpdir(), "dohc-android-alerts-"));
+  try {
+    const envFile = join(root, "env");
+    writeFileSync(
+      envFile,
+      Object.entries(on)
+        .map(([name, value]) => `${name}=${value}\n`)
+        .join(""),
+    );
+    const args = (action, ...rest) =>
+      recoveryComposeArgs(parseRecoveryArguments([action, ...rest, "--env-path", envFile]));
+    assert.ok(args("backup", join(root, "snapshot")).includes(overlay));
+    assert.ok(
+      !args("verify", join(root, "drill"), "--snapshot", join(root, "snapshot")).includes(overlay),
+    );
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

@@ -1,6 +1,10 @@
 import { isTypingSessionUnresolved } from "./outageTypingRecovery";
 import { SharedDocumentWaitingError } from "../ipc/sharedDocumentOpenState";
-import { DOCUMENT_TOO_DENSE_WORDS, isCaptureFileHeldRefusal } from "../ipc/errorWords";
+import {
+  DOCUMENT_TOO_DENSE_WORDS,
+  isCaptureFileHeldRefusal,
+  isUnanswered,
+} from "../ipc/errorWords";
 import { engineSaveState } from "./engineYDocSaveState";
 import { createHash, randomUUID } from "node:crypto";
 import { accessSync, constants as fsConstants } from "node:fs";
@@ -191,6 +195,8 @@ interface EngineYDocSessionIpcOptions {
   onError: (message: string, error?: unknown) => void;
   /** dohc refused an edit to `path` because its queue for the server takes no more. */
   onLiveEditsPaused?: (workspaceId: string, path: string) => void;
+  /** An agent's edit reached an open editor. History has it only once the page settles. */
+  onAgentEditShown?: (workspaceId: string, path: string) => void;
   /** The server has paused live editing of this note until its owner resumes it. */
   livePaused?: (
     workspaceId: string,
@@ -232,7 +238,7 @@ function saveFailureReason(
 interface SessionEvent {
   readOnlyCause?: ReadOnlyTransitionCause;
   authorCapacity?: boolean;
-  saveFailure?: { reason: SaveFailureReason };
+  saveFailure?: import("../ipc/bridgeContract").EngineYDocSaveStateEvent["saveFailure"];
   editRefusal?: import("../ipc/bridgeContract").EngineYDocSaveStateEvent["editRefusal"];
   changedOutside?: import("../ipc/bridgeContract").EngineYDocSaveStateEvent["changedOutside"];
   textRemoved?: import("../ipc/bridgeContract").EngineYDocSaveStateEvent["textRemoved"];
@@ -424,6 +430,7 @@ export interface LiveSessionEditTarget {
   workspaceId: string;
   path: string;
   kind: LiveDocumentKind;
+  origin?: LiveDocumentEditOrigin;
   allowLossySourceSha256?: string;
   assertEditable?(path: string): Promise<void>;
 }
@@ -584,6 +591,7 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
   readonly #resolveDocumentPath: EngineYDocSessionIpcOptions["resolveDocumentPath"];
   readonly #onError: EngineYDocSessionIpcOptions["onError"];
   readonly #onLiveEditsPaused: EngineYDocSessionIpcOptions["onLiveEditsPaused"];
+  readonly #onAgentEditShown: EngineYDocSessionIpcOptions["onAgentEditShown"];
   readonly #livePaused: EngineYDocSessionIpcOptions["livePaused"];
   readonly #onOwnerOpened: EngineYDocSessionIpcOptions["onOwnerOpened"];
   readonly #onOwnerEdit: EngineYDocSessionIpcOptions["onOwnerEdit"];
@@ -613,6 +621,7 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
     this.#resolveDocumentPath = options.resolveDocumentPath;
     this.#onError = options.onError;
     this.#onLiveEditsPaused = options.onLiveEditsPaused;
+    this.#onAgentEditShown = options.onAgentEditShown;
     this.#livePaused = options.livePaused;
     this.#onOwnerOpened = options.onOwnerOpened;
     this.#onOwnerEdit = options.onOwnerEdit;
@@ -823,6 +832,7 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
             lastEvent?.state === event.state &&
             (event.state === "settling" || lastEvent.seq === event.seq) &&
             lastEvent.saveFailure?.reason === event.saveFailure?.reason &&
+            lastEvent.saveFailure?.unanswered === event.saveFailure?.unanswered &&
             lastEvent.authorCapacity === event.authorCapacity &&
             lastEvent.readOnlyCause === event.readOnlyCause &&
             lastEvent.changedOutside?.unsaved === event.changedOutside?.unsaved &&
@@ -904,6 +914,7 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
                         failure,
                         shared,
                       ),
+                      ...(isUnanswered(failure) ? { unanswered: true as const } : {}),
                     }
                   : undefined;
               publish(() =>
@@ -935,6 +946,7 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
             onObjectChanged: () => {
               publish(() => markObjectChanged());
             },
+            onReleased: () => signals.released(),
             // Each removal is its own notice, so it skips the repeat check
             // and leaves the last state as it was.
             onTextRemoved: (text) => {
@@ -1333,7 +1345,6 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
           lineageClaimId != null &&
           this.#livePaused?.(owned.workspace.workspaceId, { objectId, lineageClaimId }) === true;
         try {
-          owned.noteEditReceived(input.seq);
           owned.provider.applyLocalUpdate(
             input.update,
             () => noteLocalEdit(owned.saveSeq, input.seq),
@@ -1349,6 +1360,7 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
                   ...(paused ? { settleDelayMs: PAUSED_SAVE_DELAY_MS } : {}),
                 },
           );
+          owned.noteEditReceived(input.seq);
         } catch (error) {
           if (error instanceof YDocSessionClosedError) {
             return { accepted: false, reason: "session-unavailable" };
@@ -1546,7 +1558,13 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
     await input.assertEditable?.(path);
     const attachment = workspace.attachmentId;
     const held = this.#owner.documentSession(attachment, path);
-    if (held) return await this.#editHeld(held, path, apply);
+    if (held) {
+      const byAgent =
+        input.origin?.attribution.actorKind === "agent" && !this.#isSharedView(workspace);
+      return await this.#editHeld(held, path, apply, () => {
+        if (byAgent) this.#onAgentEditShown?.(workspace.workspaceId, path);
+      });
+    }
     try {
       return await this.#documentReservations.runMutation(
         attachment,
@@ -1582,6 +1600,7 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
     held: NonNullable<ReturnType<EngineYDocIpcSessionOwner["documentSession"]>>,
     path: string,
     apply: LiveSessionEdit<T>,
+    shown: () => void,
   ): Promise<T> {
     const owned = held.session;
     // Checked again once the edit is computed: an update computed against one
@@ -1605,7 +1624,10 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
       held: true,
       shared: false,
       assertSame,
-      show: owned.show,
+      show: (update) => {
+        owned.show(update);
+        shown();
+      },
     });
   }
 

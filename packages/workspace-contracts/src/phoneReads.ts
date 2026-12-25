@@ -133,15 +133,71 @@ const ChatMessage = z
 export const PHONE_WORK_REFERENCE_BATCH = 64;
 
 /**
+ * Who made a file's latest change, as the server recorded it. `yours` is an agent working for the reader. An agent or
+ * automation whose name wasn't recorded has none.
+ */
+const FileChangeBy = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("you") }),
+  z.object({ kind: z.literal("person"), name: text(1024) }),
+  z.object({
+    kind: z.literal("agent"),
+    name: text(1024).optional(),
+    yours: z.literal(true).optional(),
+  }),
+  z.object({ kind: z.literal("automation"), name: text(1024).optional() }),
+  z.object({ kind: z.literal("link") }),
+]);
+/**
+ * A placed file's latest change. `id` is only for telling whether it is the one seen before. `by` is absent when the
+ * author wasn't recorded, or was several, and reads as absent when a newer server names a kind this phone doesn't know.
+ */
+const FileChange = z.object({ id, by: z.optional(FileChangeBy).catch(undefined) });
+export type FileChange = z.output<typeof FileChange>;
+
+/** The most changes one `fileChanges` read lists. */
+export const PHONE_FILE_CHANGES_MAX = 50;
+/** The most text it sends for each of the two versions it compares, in bytes. */
+export const PHONE_FILE_CHANGES_TEXT_MAX_BYTES = 512 * 1024;
+/**
+ * One saved change to a file. `by` lists everyone it names, with null for each one that wasn't recorded, or that a newer
+ * server names in a way this phone doesn't know. `atMs` is the clock of the computer that saved it: display only.
+ */
+const RecordedChange = z.object({
+  id,
+  atMs: count,
+  by: z.array(z.nullable(FileChangeBy).catch(null)),
+});
+/**
+ * The file's text then and now, or why it can't be compared: dohc draws no comparison for its kind, one of the two is
+ * too large, isn't text, or wasn't kept.
+ */
+const FileComparison = z
+  .discriminatedUnion("kind", [
+    z.object({ kind: z.literal("text"), before: z.string(), after: z.string() }),
+    z.object({ kind: z.literal("unsupported") }),
+    z.object({ kind: z.literal("too-large"), limitBytes: count, actualBytes: count }),
+    z.object({ kind: z.literal("binary") }),
+    z.object({ kind: z.literal("not-kept") }),
+  ])
+  .catch({ kind: "unsupported" });
+export type FileComparison = z.output<typeof FileComparison>;
+
+/**
  * Where a work reference, `@[work:REF]`, opens on the phone: a file by its path, a document Collection by its folder,
  * a transactional Collection's table, a thread at a message, or a chat it names but the phone can't open by reference.
- * Canvas reads can also return a runnable owner app and include file identity or the table name.
+ * Canvas reads can also return a runnable owner app and include file identity and latest change, or the table name.
  * A malformed one reads as one the reader can't reach.
  */
 const WorkDestination = z
   .nullable(
     z.discriminatedUnion("kind", [
-      z.object({ kind: z.literal("file"), path: text(), objectId: id.optional() }),
+      z.object({
+        kind: z.literal("file"),
+        path: text(),
+        objectId: id.optional(),
+        /** The save the file holds now. An older server sends `change` instead, which could name one it never took. */
+        currentChange: z.optional(FileChange).catch(undefined),
+      }),
       AppVersion.extend({
         kind: z.literal("app"),
         approved: z.literal(true),
@@ -185,6 +241,9 @@ export const OpenQuestions = z.object({
   truncated: z.boolean(),
 });
 export type OpenQuestions = z.output<typeof OpenQuestions>;
+
+/** How many people a page people read names, few enough to show whole on a small screen in large text. */
+export const PHONE_PAGE_PEOPLE_MAX = 5;
 
 export const PHONE_READS = {
   listFiles: z.discriminatedUnion("ok", [
@@ -288,6 +347,32 @@ export const PHONE_READS = {
   workReferences: z.object({
     ok: z.literal(true),
     references: z.record(z.string().regex(/^[A-Za-z0-9_-]{43}$/), WorkDestination),
+  }),
+  /**
+   * Every save of one file, at `path` now, since the change the phone last showed, newest first. `more` says the list
+   * leaves some out, and `clashed` that the file may not have taken every one of them. `since` is when the version it
+   * had then was saved, or null when the server can't tell which that was, and then only the latest change is listed.
+   */
+  fileChanges: z.discriminatedUnion("ok", [
+    z.object({
+      ok: z.literal(true),
+      path: text(),
+      since: z.nullable(z.object({ atMs: count })),
+      changes: z.array(RecordedChange).max(PHONE_FILE_CHANGES_MAX),
+      more: z.boolean(),
+      clashed: z.boolean(),
+      /** The file's path then, when it was another one. */
+      renamedFrom: z.optional(text()),
+      comparison: FileComparison,
+    }),
+    refused("missing"),
+  ]),
+  /** The people who have a page open to edit, less the owner. A null name has none to show. */
+  pagePeople: z.object({
+    ok: z.literal(true),
+    people: z.array(z.object({ name: z.nullable(text(256)) })).max(PHONE_PAGE_PEOPLE_MAX),
+    /** How many more have it open than are named. */
+    more: count,
   }),
   documentRead: z.discriminatedUnion("ok", [
     z.object({ ok: z.literal(true), markdown: z.string(), objectId: z.optional(id) }),

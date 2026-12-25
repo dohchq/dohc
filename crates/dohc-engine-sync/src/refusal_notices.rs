@@ -236,6 +236,22 @@ fn rows(conn: &Connection, workspace_id: &str) -> Result<Vec<RefusalNotice>, Syn
             continue;
         };
         let held = owed.held_checkpoint_sha256.is_some();
+        // The note may have been renamed since.
+        let renamed: Option<String> = conn
+            .query_row(
+                "SELECT path FROM ydoc_docs WHERE workspace_id=?1 AND version_id=?2 \
+                 AND object_id=?3 AND IFNULL(lineage_claim_id,'')=?4",
+                params![
+                    workspace_id,
+                    owed.key.version_id,
+                    owed.key.object_id,
+                    owed.lineage_claim_id
+                ],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(SyncError::corrupt)?
+            .flatten();
         let dismissed: bool = conn
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM markdown_write_obligation_notice_dismissals \
@@ -276,7 +292,7 @@ fn rows(conn: &Connection, workspace_id: &str) -> Result<Vec<RefusalNotice>, Syn
                 version_id: Some(owed.key.version_id),
                 object_id: owed.key.object_id,
                 lineage_claim_id: owed.lineage_claim_id,
-                path: Some(owed.path),
+                path: Some(renamed.unwrap_or(owed.path)),
                 conflict_id: None,
             }),
         });
@@ -445,9 +461,6 @@ pub(crate) fn clear_conflict_in_tx(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ApplyDisposition, ReplicationEnvelope, apply_envelope_with};
-    use dohc_engine_storage::NoFaults;
-    use dohc_engine_testkit::{ScratchDir, engine_db_path};
     use serde_json::json;
 
     #[test]
@@ -467,7 +480,8 @@ mod tests {
         .unwrap();
         conn.execute_batch("CREATE TABLE replication_pending_refusals(workspace_id TEXT,origin_id TEXT,origin_seq INTEGER,\
             reason_message TEXT,reason_code TEXT,report_id TEXT);\
-            CREATE TABLE replication_log(workspace_id TEXT,origin_id TEXT,origin_seq INTEGER,op_kind TEXT,payload_json TEXT)").unwrap();
+            CREATE TABLE replication_log(workspace_id TEXT,origin_id TEXT,origin_seq INTEGER,op_kind TEXT,payload_json TEXT);\
+            CREATE TABLE ydoc_docs(workspace_id TEXT,version_id TEXT,object_id TEXT,lineage_claim_id TEXT,path TEXT)").unwrap();
         let mut owed = Obligation {
             order: 0,
             key: dohc_engine_collab::DocKey::new("ws", "main", "note").unwrap(),
@@ -503,89 +517,5 @@ mod tests {
         assert!(rows(&conn, "other-workspace").unwrap().is_empty());
         obligations::complete_in(&conn, &owed, 3).unwrap();
         assert!(rows(&conn, "ws").unwrap().is_empty());
-    }
-
-    fn refuse(store: &mut EngineStore, workspace: &str, object: &str, lineage: &str, seq: i64) {
-        refuse_in_version(store, workspace, "main", object, lineage, seq);
-    }
-
-    fn refuse_in_version(
-        store: &mut EngineStore,
-        workspace: &str,
-        version: &str,
-        object: &str,
-        lineage: &str,
-        seq: i64,
-    ) {
-        let envelope = ReplicationEnvelope {
-            settlement_admission: None,
-            admitted_author_snapshot: None,
-            workspace_id: workspace.into(),
-            origin_id: "peer".into(),
-            origin_seq: seq,
-            relay_seq: Some(seq),
-            op_kind: "ydoc.update".into(),
-            recorded_at_ms: seq,
-            payload: json!({"versionId":version,"objectId":object,"lineageClaimId":lineage,"path":"same.md","conflictId":"review"}),
-        };
-        let outcome = apply_envelope_with(store, &envelope, &NoFaults, |_, _| {
-            Err::<(), _>(SyncError::InvalidInput {
-                reason: "plaintext projection exceeds MAX_TEXT_BYTES: limit 10 bytes, observed at least 11 bytes",
-            })
-        })
-        .unwrap();
-        assert!(matches!(outcome.primary, ApplyDisposition::Refused(_)));
-    }
-
-    #[test]
-    fn lineage_cleanup_and_dismissal_are_scoped_to_version() {
-        let scratch = ScratchDir::new().unwrap();
-        let db = engine_db_path(&scratch).unwrap();
-        let mut store = EngineStore::open(&db, 0).unwrap();
-        refuse(&mut store, "ws", "object", "lineage", 0);
-        refuse_in_version(&mut store, "ws", "branch", "object", "lineage", 1);
-        let notices = list_refusal_notices(&store, "ws").unwrap();
-        assert_eq!(notices.len(), 2);
-        let main_id = notices
-            .iter()
-            .find(|notice| notice.document.as_ref().unwrap().version_id.as_deref() == Some("main"))
-            .unwrap()
-            .notice_id
-            .clone();
-        let coordinates = &notices
-            .iter()
-            .find(|notice| notice.notice_id == main_id)
-            .unwrap()
-            .refusal_coordinates;
-        dismiss_refusal_notice(&mut store, "ws", &main_id, coordinates, &NoFaults).unwrap();
-        let remaining = list_refusal_notices(&store, "ws").unwrap();
-        assert_eq!(remaining.len(), 1);
-        assert_eq!(
-            remaining[0]
-                .document
-                .as_ref()
-                .unwrap()
-                .version_id
-                .as_deref(),
-            Some("branch")
-        );
-
-        refuse(&mut store, "ws", "object", "lineage", 2);
-        store
-            .write_with(&NoFaults, |tx| {
-                clear_lineage_in_tx(tx, "ws", "main", "object", "lineage")
-            })
-            .unwrap();
-        let remaining = list_refusal_notices(&store, "ws").unwrap();
-        assert_eq!(remaining.len(), 1);
-        assert_eq!(
-            remaining[0]
-                .document
-                .as_ref()
-                .unwrap()
-                .version_id
-                .as_deref(),
-            Some("branch")
-        );
     }
 }

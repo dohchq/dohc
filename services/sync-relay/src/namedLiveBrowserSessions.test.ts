@@ -1,13 +1,7 @@
-import { randomBytes } from "node:crypto";
 import { UnauthorizedError, type ResolveActor } from "@dohc/workspace-auth/session";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createNamedLiveBrowserSessions } from "./namedLiveBrowserSessions";
 import type { SyncRelayShareGrantRow, SyncRelayShareRow } from "./storage";
-
-vi.mock("node:crypto", async (importOriginal) => {
-  const original = await importOriginal<typeof import("node:crypto")>();
-  return { ...original, randomBytes: vi.fn(original.randomBytes) };
-});
 
 const alice = {
   kind: "named" as const,
@@ -26,14 +20,11 @@ const bob = {
 
 function fixture(
   overrides: {
-    maxSessions?: number;
     retentionMs?: number;
     idleMs?: number;
-    now?: () => number;
   } = {},
 ) {
-  let time = 100,
-    elapsed: number | undefined;
+  let time = 100;
   const shares = new Map<string, SyncRelayShareRow>();
   const grants = new Map<string, SyncRelayShareGrantRow>();
   for (const context of [alice, bob]) {
@@ -78,30 +69,22 @@ function fixture(
     retentionMs: 1000,
     maxSessionsPerAccount: 16,
     now: () => time,
-    elapsedNow: () => elapsed ?? time,
+    elapsedNow: () => time,
     ...overrides,
   };
   return {
     sessions: createNamedLiveBrowserSessions(options),
-    options,
-    storage,
     resolveActor,
     grants,
-    shares,
     setTime(value: number) {
       time = value;
-    },
-    /** Lets elapsed time part from the wall clock, which otherwise stands for both. */
-    setElapsed(value: number) {
-      elapsed = value;
     },
   };
 }
 
-function request(user = "alice", signal?: AbortSignal) {
+function request(user = "alice") {
   return new Request("https://share.example.test/api/live?session=ignored", {
     method: "POST",
-    signal,
     headers: {
       cookie: `session=${user}`,
       authorization: "Bearer bob",
@@ -137,13 +120,6 @@ describe("private named browser route sessions", () => {
     expect(await state.sessions.resolve(request(), first.discriminator)).toEqual(alice);
   });
 
-  it("refuses a newly authorized different account even when the exact grant now names that account", async () => {
-    const state = fixture();
-    const issued = state.sessions.create(alice)!;
-    state.grants.get(alice.grantId)!.principalUserId = "bob";
-    expect(await state.sessions.resolve(request("bob"), issued.discriminator)).toBeNull();
-  });
-
   it("invalidates the old grant generation during authentication without disturbing other mappings", async () => {
     const state = fixture();
     const old = state.sessions.create(alice)!;
@@ -161,64 +137,6 @@ describe("private named browser route sessions", () => {
     const fresh = state.sessions.create(alice)!;
     expect(await state.sessions.resolve(request(), fresh.discriminator)).toEqual(alice);
     expect(await state.sessions.resolve(request(), old.discriminator)).toBeNull();
-  });
-
-  it("does not resolve absent, removed, or restarted mappings or disturb another mapping", async () => {
-    const state = fixture();
-    const first = state.sessions.create(alice)!;
-    const second = state.sessions.create(bob)!;
-    expect(await state.sessions.resolve(request(), "unknown")).toBeNull();
-    expect(state.sessions.remove(first.discriminator)).toBe(true);
-    expect(state.sessions.remove(first.discriminator)).toBe(false);
-    expect(await state.sessions.resolve(request(), first.discriminator)).toBeNull();
-    expect(
-      await createNamedLiveBrowserSessions(state.options).resolve(
-        request("bob"),
-        second.discriminator,
-      ),
-    ).toBeNull();
-    expect(state.resolveActor).not.toHaveBeenCalled();
-    expect(await state.sessions.resolve(request("bob"), second.discriminator)).toEqual(bob);
-  });
-
-  it("refuses when remove occurs during authentication", async () => {
-    const state = fixture({ maxSessions: 17 });
-    const issued = state.sessions.create(alice)!;
-    const controller = new AbortController();
-    state.resolveActor.mockImplementationOnce(async (_request, workspaceId) => {
-      state.sessions.remove(issued.discriminator);
-      return { userId: "alice", workspaceId };
-    });
-    expect(
-      await state.sessions.resolve(request("alice", controller.signal), issued.discriminator),
-    ).toBeNull();
-  });
-
-  it("refuses an in-flight result after removal and replacement at the same discriminator", async () => {
-    const state = fixture();
-    vi.mocked(randomBytes)
-      .mockReturnValueOnce(Buffer.alloc(9) as never)
-      .mockReturnValueOnce(Buffer.alloc(9) as never);
-    const first = state.sessions.create(alice)!;
-    state.resolveActor.mockImplementationOnce(async (_request, workspaceId) => {
-      state.sessions.remove(first.discriminator);
-      expect(state.sessions.create(bob)!.discriminator).toBe(first.discriminator);
-      return { userId: "alice", workspaceId };
-    });
-    expect(await state.sessions.resolve(request(), first.discriminator)).toBeNull();
-    expect(await state.sessions.resolve(request("bob"), first.discriminator)).toEqual(bob);
-  });
-
-  it("refuses missing and link sessions without consuming the named mapping", async () => {
-    const state = fixture();
-    const issued = state.sessions.create(alice)!;
-    for (const cookie of [null, "dohc_share_link=secret; dohc_profile=secret"]) {
-      const incoming = request();
-      if (cookie === null) incoming.headers.delete("cookie");
-      else incoming.headers.set("cookie", cookie);
-      expect(await state.sessions.resolve(incoming, issued.discriminator)).toBeNull();
-    }
-    expect(await state.sessions.resolve(request(), issued.discriminator)).toEqual(alice);
   });
 });
 

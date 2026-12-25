@@ -48,14 +48,14 @@ describe("app grant placement", () => {
     const reason = (door: AppGrantDoor, app: object, fromWindow = false) =>
       appGrantRefusal(door, app, fromWindow)?.reason;
     expect(reason("approve", one.workSummary)).toBe(
-      "This app reads the daily work summary. Approve it in the dohc window: open the app and choose Review.",
+      "This app reads the daily work summary. Approve it in the dohc window: open the app and choose App access.",
     );
     expect(reason("share", one.external)).toBe(
-      "This app calls outside services with a workspace secret. Share it in the dohc window: open the app and choose Share.",
+      "This app calls outside services with a workspace secret. Publish it in the dohc window: open the app’s widget menu and choose Publish app.",
     );
     expect(appGrantRefusal("stage", one.external, false)).toBeNull();
     expect(reason("approve", one.external)).toBe(
-      "This app calls outside services with a workspace secret. Approve it in the dohc window: open the app and choose Review.",
+      "This app calls outside services with a workspace secret. Approve it in the dohc window: open the app and choose App access.",
     );
     expect(reason("share", one.agent)).toBe(
       'This app sends messages to an agent, so it runs only on its owner\'s computer. Share a version without "agent" in its app.publish.json.',

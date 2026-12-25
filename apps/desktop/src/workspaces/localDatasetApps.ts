@@ -30,7 +30,7 @@ import { DatasetChangedError } from "@dohc/app-backend-runtime/dataset-error";
 import { LocalStateUnavailableError } from "./workspaceLocalState";
 import { APP_PUBLICATION_LIMITS } from "./ownerAppPublication";
 import { hasGeneratedDatasetSources } from "./datasetFieldMigration";
-import type { ApprovalAgent } from "@dohc/security-contract/approval-provenance";
+import type { AppApprover } from "./appApproval";
 import type {
   LocalAppStore,
   LocalAppRow,
@@ -87,6 +87,21 @@ export function selectDatasetCapability(
   const matched = capabilities.find((capability) => capability.alias === dataset);
   if (!matched) throw new Error("This Collection is not approved for the app.");
   return matched;
+}
+
+/** The Collection a named operation reaches, and whether it only reads, from the app's approval. */
+export function approvedOperation(
+  candidate: AppPublicationCandidate,
+  name: string,
+  dataset: string | undefined,
+): { dataset: string; readOnly: boolean } | null {
+  try {
+    const capability = selectDatasetCapability(datasetCapabilitiesOf(candidate), dataset);
+    const found = capability.operations.find((operation) => operation.name === name);
+    return found ? { dataset: capability.datasetId, readOnly: found.readOnly } : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Uses the dataset authority database. No app gets the owner data API or source artifacts. */
@@ -309,7 +324,7 @@ export function createLocalDatasetApps(options: {
     async activate(
       prepared: LocalAppPrepared,
       signal: AbortSignal,
-      agent?: ApprovalAgent | null,
+      by: AppApprover,
       expectedAuthorityRevision?: number,
     ) {
       options.assertCurrent();
@@ -354,7 +369,7 @@ export function createLocalDatasetApps(options: {
           resourceId,
           publicationId,
           prepared,
-          agent,
+          by,
           ...(expectedAuthorityRevision === undefined ? {} : { expectedAuthorityRevision }),
         },
         signal,

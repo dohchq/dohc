@@ -8,7 +8,7 @@ Place `app.publish.json` inside the app folder. Modern manifests omit `inputs`, 
 
 ```json
 {
-  "version": 5,
+  "version": 6,
   "entryPath": "src/App.tsx",
   "dataset": {
     "kind": "dataset",
@@ -20,7 +20,7 @@ Place `app.publish.json` inside the app folder. Modern manifests omit `inputs`, 
 
 Rules:
 
-- Always include `"version": 5` and `"entryPath"` (relative to the app folder, no leading `/`). `version` is the app level: the oldest dohc the app runs on. 5 is the current level. When you write or change an app's code, set `version` to 5 if it is lower, because the code may use what older levels lack. Never lower it. When dohc says an app "needs a newer version of dohc", check with `dohc_check_for_update` (`dohc update check`). If an update is available, start it with `dohc_download_update` (`dohc update download`), then check again until `status` is `"ready"` before telling the person **Restart to update** is ready; if the check or download fails, is refused, or no update is available yet, report the reason or ask the person to update dohc. Do not edit the app.
+- Always include `"version": 6` and `"entryPath"` (relative to the app folder, no leading `/`). `version` is the app level: the oldest dohc the app runs on. 6 is the current level. When you write or change an app's code, set `version` to 6 if it is lower, because the code may use what older levels lack. Never lower it. When dohc says an app "needs a newer version of dohc", check with `dohc_check_for_update` (`dohc update check`). If an update is available, start it with `dohc_download_update` (`dohc update download`), then check again until `status` is `"ready"` before telling the person **Restart to update** is ready; if the check or download fails, is refused, or no update is available yet, report the reason or ask the person to update dohc. Do not edit the app.
 - `inputs` is optional. When omitted, dohc discovers the app folder's source files automatically. When provided, every path is relative to the app folder and must include `entryPath`.
 - `packageMap` is optional and defaults to `{}`.
 - `dataset.datasetPath` is relative to the workspace root and ends in `dataset.json`.
@@ -51,6 +51,16 @@ New apps from `dohc_create_app` start with plain React and `src/styles.css`, wit
 - **Mix selectively when useful.** You can import individual controls such as `Modal` or `DateField` from `dohc/ui` without using `AppShell`. The kit places all its rules in `@layer dohc-kit`, so unlayered rules in your CSS and Tailwind utilities override them regardless of import order. Put element resets such as `button { font: inherit; color: inherit; }` in `@layer base` so they stay under kit controls. Override `--kit-*` tokens and `color-scheme` in `:root`, adding `@media (prefers-color-scheme: dark)` when your app supports both themes.
 
 - **Tailwind CSS is built in.** Start a stylesheet with `@import "tailwindcss";` to use Tailwind 4 utilities. Write class names whole (`bg-red-500`, not `` `bg-${color}-500` ``). Customize with `@theme`, `@utility`, and `@custom-variant`; `@plugin`, `@config`, and `@source` are refused. `dark:` follows `prefers-color-scheme`. Utilities restyle `dohc/ui` controls through `className`.
+
+### Showing changes, results, and refusals
+
+`dohc/ui` has the three short effects dohc uses itself, with reduced motion handled. Use them instead of designing your own motion:
+
+- Someone else changed the data: `<DataTable rows={query.data ?? []} outsideChanges={query.outsideChanges}>`, or call `playEffect(element, "changed")` on the value that differs when `query.outsideChanges.count` goes up. Send writes with `useDatasetMutation` and reads with a query hook or `client.read`, so the app's own changes stay unmarked.
+- The person's action finished: `playEffect(element, "done")`.
+- The person's action was refused: raise `<Field refusal={count}>`, or call `playEffect(element, "refused")`. Keep the error text.
+
+**One rule:** only for something that really happened, on the thing it happened to. Never on load, on a timer, or to draw attention. When time alone makes something true, such as an item turning overdue while the page is open, call `playEffect(element, "changed")` yourself.
 
 ## Calling Collection operations (`dohc-app-channel`)
 
@@ -162,21 +172,32 @@ Every app runs in a sandboxed `srcdoc` iframe with an opaque origin (`window.ori
 
 ## Local approval, staging, and launch (`dohc_publish_app`)
 
+A person approves what an app reaches. From MCP or the CLI you can approve an app that stays within its active approval, and open a new app that uses no data. `approve` and `approveStaged` refuse these and change nothing:
+
+- a new app that uses data
+- an app that asks for another list, another action, more fields, or sign-in
+- an app whose approval was removed
+- an app that calls outside services, reads the work summary, or messages an agent
+
+Run `verifyFrontend`, tell the person what the app asks for and that it waits in dohc under **App access**, then stop. Don't retry, and don't look for another way to open it. `checkLocal` later shows whether they approved it. A private Room can still open its own new app over lists its run created.
+
+A list's changed rules don't need the person when the app's actions gained no field. An app on the owner's phone gets updates within the approval by itself, and waits with the rest otherwise.
+
 Pass `{ request: { action, ... } }` to `dohc_publish_app`:
 
 - **App-only local approval**:
-  1. `{ action: "prepareLocal", workspaceId, appRoot }` -> returns `approvalId`, `candidateDigest`. On Main, an app whose bound Collection is not set up yet answers `{ kind: "staged", stage }` instead: it saved a staged review, which `approveStaged` approves as below.
+  1. `{ action: "prepareLocal", workspaceId, appRoot }` -> returns `approvalId`, `candidateDigest`, and, for an app already approved, `change`: what the build adds to its access and drops from it. You can approve it when `change.adds` is empty. On Main, an app whose bound Collection is not set up yet answers `{ kind: "staged", stage }` instead: it saved a staged review. It creates the Collection, so it waits for the person.
   2. `{ action: "approve", workspaceId, approvalId, candidateDigest }` -> returns `publicationId`.
   3. `{ action: "launchLocal", workspaceId, publicationId }` -> returns a local `url` while dohc is open.
 - **Combined app + Collection staging** (creates or migrates bound Collections and approves the local app in one review):
   1. `{ action: "stage", workspaceId, appRoot, migrations?: { "<datasetPath>": "<migration.sql>" } }` -> returns `stage.stageId` and `stage.reviewDigest`. Omit a Collection's entry from `migrations` (or omit `migrations`) for operations-only updates without schema SQL changes.
-  2. `{ action: "approveStaged", workspaceId, stageId, reviewDigest }` -> applies Collection changes and activates the local app.
+  2. `{ action: "approveStaged", workspaceId, stageId, reviewDigest }` -> applies Collection changes and activates the local app. It works from here only when the app stays within its approval, no Collection is created, and none changes what the app reaches; otherwise the person approves the staged review in dohc.
 - **Rolling back a local approval**:
   1. `{ action: "listLocal", workspaceId, appRoot }` -> returns `publications` (active approval) and up to 3 earlier approved versions in `history` (newest first).
   2. `{ action: "reviewReactivation", workspaceId, publicationId }` -> prepares the stored earlier bundle for review (re-binding Collection operations if the Collection changed without removing or changing those operations) and returns `approvalId`, `candidateDigest`. Restoring changes only the approved bundle, not the source files on disk.
-  3. `{ action: "approve", workspaceId, approvalId, candidateDigest }` -> switches this device back to the restored version.
+  3. `{ action: "approve", workspaceId, approvalId, candidateDigest }` -> switches this device back to the restored version. A version that reaches more than the active approval is restored by the person: in dohc, they open the app, choose **App access**, then **Review** beside that version under **Earlier versions**.
 - **Iterating safely on a live app**:
-  - Do not use a workspace Version to iterate on an app; non-Main versions run read-only previews and refuse Collection schema or rule changes.
+  - To try a larger change away from the live app, work in a private copy (`dohc_create_private_copy`) and run the app there with `dohc-dev`. A merge a person approves brings the files back. Then prepare and approve the app here as usual.
   - For incremental edits, edit the app in place and rely on earlier versions in `listLocal` `history` to roll back if needed.
   - For a side-by-side rewrite over the same Collection (for example `Money v3/` beside `Money/`), create a sibling app folder with its own `app.publish.json` pointing at the same `datasetPath`. When the new app needs different backend logic, add new Collection operations (for example `catalogGetV3`) rather than mutating operations the existing app depends on. Adding an operation changes the Collection's `operationsSha256`, so existing sibling apps still require re-approval (`dataset permissions` `boundApps` shows `needs-refresh`), but they remain re-approvable without changing their source code.
 
@@ -185,7 +206,7 @@ Pass `{ request: { action, ... } }` to `dohc_publish_app`:
 An owner can share a reviewed Main build with one person already invited to a canvas. Place the app on the canvas and include any lists this person needs. Placing the app alone grants nothing.
 
 1. Use `{ action: "list", workspaceId, canvasGrantId: grantId }` for the person's current grant. Keep the returned `generation` and the publication ID for the app widget's `reference`, if present.
-2. Use `{ action: "prepare", workspaceId, appRoot, shareId, grantId, canvas: { reference, generation, expectedCurrentPublicationId } }`. Pass `null` for the first inclusion. Review the recipient and requested operations in `canvasPrepared`. The app has no internet access. Keep source files outside the shared folder if they should stay private.
+2. Use `{ action: "prepare", workspaceId, appRoot, shareId, grantId, canvas: { reference, generation, expectedCurrentPublicationId } }`. Pass `null` for the first inclusion; a person includes an app that uses lists the first time, in the canvas's **Share** window. Review the recipient and requested operations in `canvasPrepared`. The app has no internet access. Keep source files outside the shared folder if they should stay private.
 3. To publish that build, use `{ action: "approve", workspaceId, approvalId, candidateDigest }`. It returns `published` without a link. Saved edits do not change the published app. Repeat these steps to update it with the same or fewer actions on the same list revisions.
 4. To stop sharing the build, use `{ action: "withdraw", workspaceId, publicationId, expectedAuthorityRevision }` with the ID and authority revision from a fresh list. To restore it or change the permissions, include it again.
 
@@ -202,9 +223,11 @@ A share link URL is a bearer credential at its stated access level: anyone holdi
 
 ### One-step deploy and rollback (`dohc_publish_app` `deploy`, `rollback`)
 
+A person shares an app that uses data for the first time, and any version that asks for more than the live one: in dohc, open the app’s widget menu and choose **Publish app**. `deploy`, `rollback` and `approve` refuse it and say what it asks for. Tell the owner, then stop. The live version keeps running.
+
 For an update whose access is unchanged, `deploy` does verify + prepare + approve in one call. A first `deploy` also creates the link once the owner confirms the review; it returns the bearer `appUrl` only on that first publish. Later updates and `rollback` never return the bearer URL.
 
-1. **Deploy an update**: `{ action: "deploy", workspaceId, appRoot, operationId: "<fresh UUID>" }`. Returns `deployed` with `appQuery` when access is unchanged and the app has no likely secrets; returns `deployed` with `unchanged: true` when the candidate matches the live bundle; returns `deployReview` with its `reason` (`firstPublish`, `capabilitiesChanged`, `likelySecrets`, `collectionAuthorityChanged`) otherwise. Show the review to the owner; on their yes, call `deploy` again with the same `operationId`, the returned `approvalId`, and the returned `candidateDigest`. Reuse `operationId` on retry so the same link is reused on a first publish.
+1. **Deploy an update**: `{ action: "deploy", workspaceId, appRoot, operationId: "<fresh UUID>" }`. Returns `deployed` with `appQuery` when access is unchanged and the app has no likely secrets; returns `deployed` with `unchanged: true` when the candidate matches the live bundle; returns `deployReview` with its `reason` (`firstPublish`, `capabilitiesChanged`, `likelySecrets`) otherwise. Show the review to the owner; on their yes, call `deploy` again with the same `operationId`, the returned `approvalId`, and the returned `candidateDigest`. Reuse `operationId` on retry so the same link is reused on a first publish.
 2. **Roll back**: `{ action: "rollback", workspaceId, appRoot }` restores the newest earlier version the server operator did not disable. Pass `publicationId` from `list` to choose another. Always returns `deployReview` for `rollback` so the owner confirms before the stored bundle goes live again; confirm the same way with `approvalId` and `candidateDigest`.
 3. Pass `expectedCurrentPublicationId` from `list` to refuse the call if another device or agent changed the live version first. `linkReads` defaults to the live version's.
 
@@ -214,7 +237,7 @@ A Room agent can only `deploy` what the owner already shares with unchanged acce
 
 "Personal app" means a private local app on work someone else owns: a canvas someone shared with you by name. A named share qualifies until it ends. Copies opened from a share link don't build Personal apps, and neither do shares of a saved version. It does not apply to a workspace you own (`role: "owner"`), even if that workspace is named "Personal".
 
-You can build private Personal apps on this computer. `personalFolder` returns your Personal app folder on this computer. `prepareLocal`, `listLocal`, and `checkLocal` take one of its subfolders as `appRoot`, `verifyFrontend` takes it with `personal: true`, and `approve`, `cancel`, `launchLocal`, and `withdraw` work as they do in a workspace you own. A Personal app stays on this computer, never syncs, and runs only the Collection actions your own access allows.
+You can build private Personal apps on this computer. `personalFolder` returns your Personal app folder on this computer. `prepareLocal`, `listLocal`, and `checkLocal` take one of its subfolders as `appRoot`, `verifyFrontend` takes it with `personal: true`, and `approve`, `cancel`, `launchLocal`, and `withdraw` work as they do in a workspace you own, except that you can still approve what a Personal app asks for. A Personal app stays on this computer, never syncs, and runs only the Collection actions your own access allows.
 
 On a canvas shared with you, name a list the share includes by its `datasetId`, from `dohc_links_work` and the `dohc_collection_access` `describe`, which also lists the actions you can use:
 
@@ -241,7 +264,7 @@ When the person wants the canvas's owner to have the app, send it with `{ action
 Apps reach other devices in three distinct ways:
 
 - **Owner's other desktop**: syncs the workspace's files and approves the app locally (`boundApps` `scope: "local"`).
-- **Owner's phone**: dohc Desktop auto-publishes an `audience: "owner"` version to the server when the workspace is caught up. If someone else can edit the app, or could, it goes to the phone only after the owner approves that exact source on their computer. `app list` only lists `link` publications. For apps bound to a Collection, check `dataset permissions` `boundApps` for `scope: "owner"` and `status: "compatible"` (apps without Collection bindings have no `boundApps` entry, and phone launch checks approval separately). The owner gets every bound operation (`owner`, `helper`, and `link`).
+- **Owner's phone**: dohc Desktop auto-publishes an `audience: "owner"` version to the server when the workspace is caught up. The app must be approved on that computer, and reaches the phone only within that approval. If someone else can edit the app, or could, only the exact approved source goes. `app list` only lists `link` publications. For apps bound to a Collection, check `dataset permissions` `boundApps` for `scope: "owner"` and `status: "compatible"` (apps without Collection bindings have no `boundApps` entry, and phone launch checks approval separately). The owner gets every bound operation (`owner`, `helper`, and `link`).
 - **People you share it with**: publish it on a share link (above), or include it in a canvas you share with someone.
 
 ## Re-approving apps after a standalone Collection migration
@@ -251,4 +274,4 @@ Apps reach other devices in three distinct ways:
    A `"form"` entry is a form published from a List kept on this computer. It follows the List's changes by itself, so there is nothing to re-approve, and it has no `authorityRevision`. An `"incompatible"` form means the change would stop it and is refused when applied: keep what the form uses, or end its link in Settings → Published apps first.
 3. For `"incompatible"` apps, update the app's source or `app.publish.json` to match the changed actions or fields first.
 4. For older apps whose `app.publish.json` still pins `revision` and `revisionSha256`, remove those two fields once.
-5. Re-approve each affected local app with `prepareLocal` + `approve` (or `stage` + `approveStaged`), and each affected share-link app with `prepare` + `approve` using its `shareId` and `grantId`. Re-publishing a share-link app returns a new `appQuery` (`?app=<newPublicationId>`); withdraw the previous `publicationId` explicitly when ready.
+5. Re-approve each affected local app with `prepareLocal` + `approve`. When one of its actions gained a field, the person approves it instead, in dohc under App access. Re-approve each affected share-link app with `prepare` + `approve` using its `shareId` and `grantId`. Re-publishing a share-link app returns a new `appQuery` (`?app=<newPublicationId>`); withdraw the previous `publicationId` explicitly when ready.

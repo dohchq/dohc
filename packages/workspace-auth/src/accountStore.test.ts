@@ -136,7 +136,7 @@ describe("a commit Postgres stopped replicating", () => {
   it("never reads as a success, in one statement or a transaction", async () => {
     let cancelled = true;
     const pool = await postgres((sql) =>
-      cancelled && /^(delete|commit)/i.test(sql) ? CANCELLED_WAIT : null,
+      cancelled && /^(with|delete|commit)/i.test(sql) ? CANCELLED_WAIT : null,
     );
     await expect(
       createPostgresAccountSessions(pool).revoke({

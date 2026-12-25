@@ -11,6 +11,7 @@ import { ImageView } from "../ImageView";
 import { basenameOf } from "../path";
 import { NO_REFRESH_CAUSES, type RefreshCauses } from "../refreshCauses";
 import { useRequestSequence } from "../useRequestSequence";
+import { useSeenFile } from "./seenFile";
 import { chatFileLook } from "../workbench/chatFileLook";
 import type { PathAllows } from "../shell/pathAllows";
 import { canvasPages } from "./canvasPages";
@@ -62,8 +63,7 @@ function sameMarkdownFiles(a: readonly WorkspaceFileEntry[], b: readonly Workspa
     while (i < a.length && fileKindForPath(a[i]!.path).displayKind !== "markdown") i += 1;
     while (j < b.length && fileKindForPath(b[j]!.path).displayKind !== "markdown") j += 1;
     if (i === a.length || j === b.length) return i === a.length && j === b.length;
-    if (a[i]!.path !== b[j]!.path || a[i]!.kind !== b[j]!.kind || a[i]!.icon !== b[j]!.icon)
-      return false;
+    if (a[i]!.path !== b[j]!.path || a[i]!.kind !== b[j]!.kind) return false;
     i += 1;
     j += 1;
   }
@@ -122,6 +122,7 @@ export const CanvasFile = memo(function CanvasFile({
     [version, revision, mount],
   );
   const causes = refreshCauses ?? own;
+  useSeenFile(workspaceId, path, causes);
   const onOpenToEdit = useMemo(() => openToEditFor?.(path), [openToEditFor, path]);
   const onOpenPath = useCallback(
     (next: string, heading?: HeadingTarget) =>

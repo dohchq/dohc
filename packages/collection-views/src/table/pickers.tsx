@@ -14,6 +14,7 @@ import { startOfMonth } from "date-fns/startOfMonth";
 import { startOfWeek } from "date-fns/startOfWeek";
 import type { CollectionValue, FieldDefinition, OptionColor } from "@dohc/workspace-contracts";
 import { OptionColorPicker } from "../colorPicker";
+import { refuse } from "../motion";
 import { DATE_VALUE_FORMAT, formatDatePreview, parseDateInput } from "../calendar/dates";
 import {
   sameSelection,
@@ -752,7 +753,10 @@ export function DatePicker({
             const trimmed = draft.trim();
             if (trimmed === "") return pick(null);
             const valid = parseDateInput(trimmed, today);
-            if (!valid) return setInvalid(true);
+            if (!valid) {
+              refuse(event.currentTarget);
+              return setInvalid(true);
+            }
             pick(format(valid, DATE_VALUE_FORMAT));
           }}
         />

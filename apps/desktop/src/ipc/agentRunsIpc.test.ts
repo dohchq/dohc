@@ -307,33 +307,14 @@ describe("agent run IPC registrations", () => {
     expect(h.requireWorkspace).not.toHaveBeenCalled();
   });
 
-  it.each(["default", "gone"])(
-    "refuses a run for %s, which names no agent you run, before recording one",
-    async (agentId) => {
-      const h = await harness();
-      await expect(
-        h.invoke(CHANNELS.startAgentRun, { workspaceId: "workspace-a", agentId }),
-      ).rejects.toThrow("this agent isn't one you run");
-      expect(h.start).not.toHaveBeenCalled();
-      expect(h.setAgentRun).not.toHaveBeenCalled();
-      expect((await h.integration.getAgentRunStatus("workspace-a")).activeRun).toBeNull();
-    },
-  );
-
-  it("tells the window where a damaged run history went", async () => {
+  it("refuses a run for an agent you don't run, before recording one", async () => {
     const h = await harness();
-    const record = {
-      id: "run-1",
-      startedAt: 10,
-      agentId: "terminal",
-      onBehalfOf: "person-local",
-      status: "running" as const,
-      incarnation: "app",
-    };
-    h.start.mockResolvedValueOnce({ ...record, damagedHistory: ".dohc/agent-runs/a.json.damaged" });
     await expect(
-      h.invoke(CHANNELS.startAgentRun, { workspaceId: "workspace-a", agentId: "terminal" }),
-    ).resolves.toMatchObject({ damagedHistory: ".dohc/agent-runs/a.json.damaged" });
+      h.invoke(CHANNELS.startAgentRun, { workspaceId: "workspace-a", agentId: "gone" }),
+    ).rejects.toThrow("this agent isn't one you run");
+    expect(h.start).not.toHaveBeenCalled();
+    expect(h.setAgentRun).not.toHaveBeenCalled();
+    expect((await h.integration.getAgentRunStatus("workspace-a")).activeRun).toBeNull();
   });
 
   it("rejects a stop from another renderer before dispatch", async () => {

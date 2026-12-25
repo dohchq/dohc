@@ -2,6 +2,7 @@ import { levelAtPath } from "@dohc/security-contract/listed-reach";
 import { shareSenderLabel } from "@dohc/security-contract/share-labels";
 import {
   SHARED_COLLECTION_DEFINITION,
+  shareAccessRank,
   sharedCollectionLevel,
 } from "@dohc/security-contract/share-selector";
 import { RefreshCw } from "lucide-react";
@@ -28,6 +29,7 @@ import type { NoticeTarget } from "../notices/noticeTarget";
 import { matchesShortcut } from "../shortcuts/shortcutRegistry";
 import { bridge } from "./bridge";
 import { marker, markerId } from "./canvas/canvasStore";
+import { listGrant } from "./canvas/listGrant";
 import { SharedCanvas } from "./canvas/SharedCanvas";
 import { CollectionFieldMarksProvider } from "./collections/collectionFieldMarks";
 import {
@@ -57,11 +59,13 @@ import { NO_REFRESH_CAUSES, type RefreshCauses } from "./refreshCauses";
 import { hasUnacknowledgedShareSkips, shareSkipNoticeLines } from "./shareSkipNotice";
 import { shareUnjournalableNotice } from "./shareUnjournalableNotice";
 import { useAccessSavedNotice } from "./shell/accessSavedNotice";
+import { ShareEditStands } from "./shell/shareAccessCheck";
 import { collectionFile } from "./shell/findNoticeAutomation";
 import { noticeRows } from "./shell/noticeRows";
 import { LazyCollectionPage, LazyTransactionalCollection } from "./shell/lazyViews";
 import { useDocumentSaveNotices } from "./shell/useDocumentSaveNotices";
 import { type ShareViewRefresh, useShareDirectWrites } from "./shell/useShareDirectWrites";
+import { usePaced } from "./shell/usePaced";
 import { useSharedViewAccess } from "./shell/useSharedViewAccess";
 import { ShellErrorReporter, ShellNoticeClear, useShellError } from "./shell/useShellError";
 import { useWorkLinkOpener } from "./shell/useWorkLinkOpener";
@@ -97,6 +101,10 @@ const LEVEL_WORDS: Record<Access, string> = { view: "View", comment: "Comment", 
 const COLLISION_ROW = "share-collision-record";
 const NOT_READY_ROW = "share-editing-not-ready";
 const SEND_ROW = "share-send-result";
+const NO_LISTS: Extract<
+  Awaited<ReturnType<ReturnType<typeof bridge>["dataset"]>>,
+  { kind: "list" }
+>["datasets"] = [];
 const DELIVERY = "Pages and lists send automatically. Send all pending files for review.";
 function proposalOutcome({ state, accepted, files }: MyShareChangeRow) {
   const outcome = state === "open" ? "waiting for review" : state;
@@ -119,6 +127,9 @@ const REOPEN =
 const NOOP = () => undefined;
 const OPENS_HERE: ReadonlySet<NoticeTarget["to"]> = new Set(["file", "collection", "folder"]);
 const NO_FOLDERS: string[] = [];
+// How often files that change can make the window ask the owner's server again about the canvas's
+// lists, apps and Room. That server gives this person and their agent one small budget for each list.
+const LOOK_AGAIN_MS = 30_000;
 
 // A saved version carries none of its files' comments, so its file shows alone.
 function FileWithCommentsUnlessSaved(
@@ -141,7 +152,9 @@ function View(props: SharedWorkspaceViewProps) {
   const workspaceId = workspace.workspaceId;
   const view = workspace.shareView ?? DAMAGED;
   const session = useWorkspaceSession();
-  const refreshRef = useRef<(trigger?: Trigger) => Promise<ShareViewRefresh>>(async () => "stale");
+  const refreshRef = useRef<(trigger?: Trigger | "stated-level") => Promise<ShareViewRefresh>>(
+    async () => "stale",
+  );
   const retrySharedView = useCallback(() => void refreshRef.current(), []);
   const pullQuietly = useCallback(() => refreshRef.current("background"), []);
   const notices = useShellError(workspaceId, retrySharedView);
@@ -190,6 +203,7 @@ function View(props: SharedWorkspaceViewProps) {
     load: () => bridge().cloudStatus({ workspaceId }),
   });
   const reloadCloud = cloud.retry;
+  const [changing, setChanging] = useState(false);
   useEffect(() => {
     if (ready) void reloadCloud();
   }, [ready, reloadCloud]);
@@ -206,6 +220,8 @@ function View(props: SharedWorkspaceViewProps) {
   const accountAnswered = useRef(false);
   if (cloud.value !== undefined || cloud.error !== null) accountAnswered.current = true;
   const accountUnverified = live && !accountAnswered.current;
+  // What a person has seen is only theirs, so that waits for a certain answer about who is here.
+  const accountKnown = !cloud.pending && !cloud.error && cloud.value?.settled === true && !changing;
   const otherAccount =
     live && cloud.value?.connected === true && cloud.value.joinedBySignedInAccount === false;
   const levelWritable = live && access === "edit";
@@ -336,23 +352,44 @@ function View(props: SharedWorkspaceViewProps) {
 
   const [epoch, setEpoch] = useState(0);
   const [editVerified, setEditVerified] = useState(0);
-  // Each manual Refresh, changed or not: a canvas's lists read their grants again.
+  // Each manual Refresh, changed or not: a canvas's lists read their grants again. So does a changed level.
   const [refreshed, setRefreshed] = useState(0);
+  // Rises when the canvas's Room can't be followed, and when it can again: the canvas asks about it.
+  const [roomChecks, setRoomChecks] = useState(0);
   // Lists open only for the account the share came to, so every settled sign-in
   // reads them again. Main has no sign-in to read them with before "ready".
   const [signIns, setSignIns] = useState(0);
   useEffect(
     () =>
       bridge().onCloudSessionChanged(({ phase }) => {
+        setChanging(phase === "changing");
         if (!ready || phase !== "ready") return;
         void reloadCloud();
         if (damaged) return;
         void reloadDatasets();
+        listSince.current = Date.now();
         setSignIns((n) => n + 1);
       }),
     [ready, damaged, reloadCloud, reloadDatasets],
   );
+  // Rises after changed files made the window list its Collections again: what a canvas couldn't show
+  // is tried again.
+  const [looked, setLooked] = useState(0);
+  const lookAgain = usePaced(async () => {
+    await reloadDatasets();
+    if (!admission.superseded) setLooked((n) => n + 1);
+  }, LOOK_AGAIN_MS);
+  // An answer from the server came under another grant or other rules, for whichever list.
+  useEffect(
+    () =>
+      bridge().onCollectionCopyChanged((event) => {
+        if (event.workspaceId === workspaceId) void lookAgain();
+      }),
+    [workspaceId, lookAgain],
+  );
   const [refreshing, setRefreshing] = useState(false);
+  const pressedRefresh = useRef(0);
+  const listSince = useRef(0);
   const [excluded, setExcluded] = useState<Parameters<typeof shareUnjournalableNotice>[0]>([]);
   const [skipped, setSkipped] = useState(
     hasUnacknowledgedShareSkips(view.skippedOps) ? view.skippedOps : null,
@@ -390,20 +427,26 @@ function View(props: SharedWorkspaceViewProps) {
     [reportShellFailure],
   );
   const refreshShareView = useCallback(
-    async (trigger: Trigger = "manual"): Promise<ShareViewRefresh> => {
+    async (trigger: Trigger | "stated-level" = "manual"): Promise<ShareViewRefresh> => {
       if (!ready || admission.superseded || damaged) return "stale";
       if (ended) return "ended";
-      const background = trigger !== "manual";
+      const background = trigger !== "manual" && trigger !== "stated-level";
       const retry = () => void refreshRef.current();
+      const pressed = trigger === "manual";
       // A pull can bring a new Collection, which opens from the list of Collections.
-      const reload = () => Promise.all([reloadFiles(), reloadDatasets()]);
+      const reload = () => Promise.all([reloadFiles(), lookAgain(!background)]);
       const repaint = async () => {
         await reload();
         if (!admission.superseded) setEpoch((n) => n + 1);
       };
       if (!background) setRefreshing(true);
+      const pressedAt = Date.now();
+      if (pressed) pressedRefresh.current += 1;
       try {
-        const outcome = await bridge().refreshSharedView({ workspaceId, trigger });
+        const outcome = await bridge().refreshSharedView({
+          workspaceId,
+          trigger: background ? trigger : "manual",
+        });
         if (admission.superseded) return "stale";
         // First, because a refresh that failed can still have replaced a file.
         if (outcome.keptEdits) reportKeptEdits(outcome.keptEdits);
@@ -432,9 +475,12 @@ function View(props: SharedWorkspaceViewProps) {
             errorKind: outcome.errorKind,
           });
           if (background) throw error;
-          reportShellError("dohc could not refresh the shared view.", error, retry);
+          if (outcome.errorKind === "file-arriving")
+            reportShellFailure({ tone: "warning", message: outcome.errorMessage });
+          else reportShellError("dohc could not refresh the shared view.", error, retry);
           return "stale";
         }
+        if (outcome.askRoom) setRoomChecks((n) => n + 1);
         if (outcome.probed)
           return outcome.levelChanged ? "level-changed" : outcome.held ? "held" : "current";
         clearIdentity(COLLISION_ROW);
@@ -455,11 +501,13 @@ function View(props: SharedWorkspaceViewProps) {
         reportShellError("dohc could not refresh the shared view.", error, retry);
         return "stale";
       } finally {
+        if (pressed) pressedRefresh.current -= 1;
         // A failed Refresh asks again too, so nothing shown outlasts a check it failed.
-        if (!background && !admission.superseded) {
+        if (pressed && !admission.superseded) {
+          listSince.current = Math.max(listSince.current, pressedAt);
           setRefreshed((n) => n + 1);
-          setRefreshing(false);
         }
+        if (!background && !admission.superseded) setRefreshing(false);
       }
     },
     [
@@ -471,19 +519,20 @@ function View(props: SharedWorkspaceViewProps) {
       view,
       endedRefusal,
       reloadFiles,
-      reloadDatasets,
+      lookAgain,
       reloadSkipped,
       reportKeptEdits,
     ],
   );
   refreshRef.current = refreshShareView;
 
+  const keepsFolderEditAt = (level: Access | undefined) =>
+    membership && view.canSendChanges === true && level === view.access;
+  const stillEdits = ({ status, access: level }: CheckSharedViewAccessResult) =>
+    status === "current" && (level === "edit" || keepsFolderEditAt(level));
   const onVerified = (result: CheckSharedViewAccessResult) => {
-    const keepsFolderEdit =
-      membership && view.canSendChanges === true && result.access === view.access;
-    if (result.status === "current" && (result.access === "edit" || keepsFolderEdit)) {
-      setEditVerified((n) => n + 1);
-    }
+    const keepsFolderEdit = keepsFolderEditAt(result.access);
+    if (stillEdits(result)) setEditVerified((n) => n + 1);
     const lost =
       result.status === "ended" ||
       result.status === "needs-reopen" ||
@@ -516,13 +565,14 @@ function View(props: SharedWorkspaceViewProps) {
     workspaceId,
     enabled: ready && !damaged && !ended,
     admission,
-    pull: async (pressBurst) => {
+    pull: async (pressBurst, hold) => {
       const pulled = await refreshRef.current(
-        pressBurst ? "press-burst" : membership ? "held" : "background",
+        pressBurst ? "press-burst" : hold ? "held" : "background",
       );
       return pulled === "held" || pulled === "level-changed" ? pulled : "other";
     },
-    followStatedLevel: () => refreshRef.current("manual"),
+    endWait: () => void bridge().endSharedViewWait({ workspaceId }).catch(NOOP),
+    followStatedLevel: () => refreshRef.current("stated-level"),
     onPersistentFailure: (error) =>
       reportShellError(
         "dohc could not refresh the shared view.",
@@ -532,7 +582,45 @@ function View(props: SharedWorkspaceViewProps) {
     onVerified,
   });
 
+  const latestAccessCheck = useRef(checkShareAccess);
+  latestAccessCheck.current = checkShareAccess;
+  const latestStillEdits = useRef(stillEdits);
+  latestStillEdits.current = stillEdits;
+  const editStands = useCallback(async () => {
+    const result = await latestAccessCheck.current();
+    return result.status === "unverified" || latestStillEdits.current(result);
+  }, []);
+
   const granter = shareSenderLabel(view.sharerName, view.granterEmail);
+  // The level this person last saw. Its Room and lists read their grants again under a new one.
+  const seenAccess = useRef(access);
+  useEffect(() => {
+    const before = seenAccess.current;
+    if (!access || access === before || membership || ended || damaged || editingNotReady) return;
+    seenAccess.current = access;
+    if (!before) return;
+    listSince.current = Date.now();
+    // A Refresh the person pressed reads them when it ends.
+    if (pressedRefresh.current === 0) setRefreshed((n) => n + 1);
+    const words = `${view.sharerName || granter} changed your access to ${LEVEL_WORDS[access]}.`;
+    if (shareAccessRank(access) < shareAccessRank(before))
+      showWarningNotice(words, { change: true, identity: "share-level-lowered" });
+    else {
+      clearIdentity("share-level-lowered");
+      showSuccessNotice(words);
+    }
+  }, [
+    access,
+    membership,
+    ended,
+    damaged,
+    editingNotReady,
+    view.sharerName,
+    granter,
+    showWarningNotice,
+    showSuccessNotice,
+    clearIdentity,
+  ]);
   const canReadSent =
     ready && !ended && !membership && !damaged && !otherAccount && !accountUnverified;
   const [sentRevision, setSentRevision] = useState(0);
@@ -943,7 +1031,12 @@ function View(props: SharedWorkspaceViewProps) {
   const allows = selected ? allowsFor(selected) : null;
   const collectionFolder = selected ? documentCollectionFolder(selected) : null;
   const collectionLineage = useCollectionWriteLineage(workspaceId);
-  const listed = datasets.value?.kind === "list" ? datasets.value.datasets : [];
+  const listed = datasets.value?.kind === "list" ? datasets.value.datasets : NO_LISTS;
+  // What the server last said each list gives this person, to tell when that changes.
+  const listGrants = useMemo(
+    () => new Map(listed.map((list) => [list.datasetId, listGrant(list)])),
+    [listed],
+  );
   const dataset =
     selected && isDatasetDescriptor(selected)
       ? listed.find((entry) => entry.datasetPath === selected)
@@ -1029,7 +1122,7 @@ function View(props: SharedWorkspaceViewProps) {
                 : `Shared view from ${granter}, read-only. Ask ${view.granterEmail ?? "the owner"} for changes.`;
   const skipLines = skipped ? shareSkipNoticeLines(skipped, view.granterEmail) : [];
 
-  return (
+  const shownView = (
     <ShellErrorReporter.Provider value={reportShellFailure}>
       <ShellNoticeClear.Provider value={clearIdentity}>
         <CollectionFieldMarksProvider workspaceId={workspaceId}>
@@ -1224,10 +1317,17 @@ function View(props: SharedWorkspaceViewProps) {
                 key={canvasId}
                 workspaceId={workspaceId}
                 canvasId={canvasId}
+                viewer={savedVersion || otherAccount || !accountKnown ? null : view.recipientUserId}
                 files={allFiles}
                 folders={files.value?.folders ?? NO_FOLDERS}
                 revision={reopenKey + epoch}
-                listRevision={reopenKey + epoch + refreshed + signIns}
+                checks={reopenKey + refreshed + signIns + looked}
+                listRevision={refreshed + signIns}
+                listSince={listSince.current}
+                looked={looked}
+                signedIn={cloud.value?.connected !== false && !otherAccount}
+                listGrants={listGrants}
+                roomChecks={roomChecks}
                 refreshCauses={causes}
                 accessEnded={ended}
                 allowsFor={allowsFor}
@@ -1426,4 +1526,5 @@ function View(props: SharedWorkspaceViewProps) {
       </ShellNoticeClear.Provider>
     </ShellErrorReporter.Provider>
   );
+  return <ShareEditStands.Provider value={editStands}>{shownView}</ShareEditStands.Provider>;
 }

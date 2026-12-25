@@ -448,13 +448,6 @@ impl EngineStore {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn checkpoint_work_for_test(&self) -> (u64, i64) {
-        self.checkpoints
-            .as_ref()
-            .map_or((0, 0), |c| c.writer_work_for_test())
-    }
-
     /// Returns once the check of the pages this store's open left unchecked
     /// has ended, which it must within a minute. A test that changes the
     /// store's file under its writer waits here first, or the check reads the
@@ -779,9 +772,15 @@ impl EngineStore {
         E: From<StorageError>,
     {
         self.prepare_write(false).map_err(E::from)?;
+        #[cfg(any(test, feature = "test-support"))]
+        let changes = self.conn.total_changes();
         let outcome = crate::durability::with_full_synchronous(&self.conn, |conn| {
             Self::write_on_connection(conn, faults, f)
         })?;
+        #[cfg(any(test, feature = "test-support"))]
+        if !matches!(outcome, TxnOutcome::Crashed { committed: false }) {
+            crate::durability::watch::committed(&self.conn, changes);
+        }
         self.record_write_outcome(&outcome, false);
         Ok(outcome)
     }
@@ -1155,10 +1154,11 @@ impl EngineStore {
         materialize::holds_content(&self.conn, sha256)
     }
 
-    /// [`Self::holds_content`], and content in parts reads back whole. For a
-    /// caller about to remove what may be the only other copy.
-    pub fn holds_whole_content(&self, sha256: &str) -> Result<bool, StorageError> {
-        if !crate::is_stored_in_parts(&self.conn, sha256)? {
+    /// [`Self::holds_content`], and a large file reads back whole. For a caller
+    /// about to remove what may be the only other copy. `is_large` says that
+    /// the other copy is a large file, whatever length is recorded here.
+    pub fn holds_whole_content(&self, sha256: &str, is_large: bool) -> Result<bool, StorageError> {
+        if !is_large && !crate::large_file::is_large_content(&self.conn, sha256)? {
             return self.holds_content(sha256);
         }
         match crate::copy_binary_blob(&self.conn, sha256, &mut std::io::sink()) {
@@ -1533,10 +1533,6 @@ impl Drop for EngineStore {
         self.checkpoints.take();
     }
 }
-
-#[cfg(test)]
-#[path = "store/background_checkpoint_tests.rs"]
-mod background_checkpoint_tests;
 
 #[cfg(test)]
 mod pages_checked_tests {

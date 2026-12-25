@@ -3,6 +3,7 @@ import { handleForName, normalizeHandle } from "@dohc/workspace-contracts/chat-m
 import {
   PHONE_CONTEXT_MESSAGES_MAX,
   PHONE_MENTION_CANDIDATES_MAX,
+  type PhoneAgentRuns,
   type PhoneChatContext,
   type PhoneMentionCandidate,
   type PhoneWakeChanges,
@@ -17,6 +18,7 @@ import {
   serverChats,
   type MissingResult,
 } from "./accountOperations";
+import type { ActiveRuns } from "./activeRuns";
 import type { ChatWakeWaits } from "./chatWakeRoutes";
 import { badRequest, RelayError } from "./errors";
 import type { CopyVisitor, ServerCopies } from "./serverCopies";
@@ -34,6 +36,7 @@ import type { SyncRelayStorage } from "./storage";
 /** The people one context names at most, newest in the conversation first. */
 const PEOPLE_MAX = 100;
 const SEQUENCE = /^(?:0|[1-9]\d{0,15})$/u;
+const RUNS_DIGEST = /^(?:[0-9a-f]{32})?$/u;
 
 export type ChatContextTarget = ReturnType<(typeof phoneChatContextArgsSchema)["parse"]>;
 
@@ -373,36 +376,57 @@ function threadStanding(
  * after that last check, with nothing awaited before the answer. The phone
  * reads the context of a thread named here again, which checks everything
  * afresh.
+ *
+ * A read that names `runs`, its last digest or empty, also gets the agents
+ * running in threads that show, judged with the threads after the last check,
+ * and stops waiting once they differ from that digest. A run in a hidden
+ * thread, or one the log can't place, is left out and moves no digest.
  */
 export async function readWakeChanges(
   storage: WakeChangesStorage,
   waits: Pick<ChatWakeWaits, "wait">,
+  activeRuns: Pick<ActiveRuns, "read">,
   input: {
     workspaceId: string;
     accountId: string;
     sessionId: string;
     since: string | null;
+    /** Null leaves running agents out. */
+    runs: string | null;
     holdMs: number;
     signal: AbortSignal;
     authorize(): Promise<void>;
   },
 ): Promise<WakeChangesAnswer> {
   const { workspaceId, accountId } = input;
-  let since = parseSince(input.since);
+  const known = input.runs;
+  if (known !== null && !RUNS_DIGEST.test(known))
+    throw badRequest("runs must be empty or a digest this server answered");
+  let since =
+    input.since === null && known !== null
+      ? storage.chatWakeHead(accountId)
+      : parseSince(input.since);
   const deadlineAtMs = Date.now() + input.holdMs;
   const standing = (threadId: string) => threadStanding(storage, workspaceId, threadId);
+  const running = () =>
+    activeRuns.read(accountId, workspaceId, (threadId) => standing(threadId) === "shown");
+  const withRuns = (): { runs?: PhoneAgentRuns } => (known === null ? {} : { runs: running() });
   const answered = async (threadIds: readonly string[]): Promise<WakeChangesAnswer> => {
     const cursor = String(since);
     await input.authorize();
     const standings = threadIds.map(standing);
-    if (standings.includes("unknown")) return { cursor, replace: true };
-    return { cursor, threads: threadIds.filter((_, index) => standings[index] === "shown") };
+    if (standings.includes("unknown")) return { cursor, replace: true, ...withRuns() };
+    return {
+      cursor,
+      threads: threadIds.filter((_, index) => standings[index] === "shown"),
+      ...withRuns(),
+    };
   };
   for (;;) {
     const head = storage.chatWakeHead(accountId);
     if (since > head) {
       await input.authorize();
-      return { cursor: String(head), replace: true };
+      return { cursor: String(head), replace: true, ...withRuns() };
     }
     if (since < head) {
       const page = storage.chatWakeChanges({ accountId, workspaceId, since, through: head });
@@ -411,15 +435,17 @@ export async function readWakeChanges(
         return await answered(page.threadIds);
     }
     const holdMs = deadlineAtMs - Date.now();
-    if (holdMs <= 0 || input.signal.aborted) return await answered([]);
+    const sameRuns = () => known === null || running().digest === known;
+    if (holdMs <= 0 || input.signal.aborted || !sameRuns()) return await answered([]);
     const caughtUp = since;
     await waits.wait({
       accountId,
       holder: { sessionId: input.sessionId },
       caller: input.sessionId,
+      runs: known !== null,
       holdMs,
       signal: input.signal,
-      shouldPark: () => storage.chatWakeHead(accountId) === caughtUp,
+      shouldPark: () => storage.chatWakeHead(accountId) === caughtUp && sameRuns(),
     });
     await input.authorize();
   }

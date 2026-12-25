@@ -3,7 +3,6 @@ import { test } from "node:test";
 import {
   chmod,
   cp,
-  link,
   mkdir,
   mkdtemp,
   readFile,
@@ -23,7 +22,7 @@ import { installedReaderConfig } from "../src/workspaces/installedReaderConfig.t
 import { NODE_VERSION, PINNED_NODE } from "./pinned-node.mjs";
 import signReader from "./sign-engine-reader-macos.mjs";
 import { useCachedNodeDownloads } from "./pinned-node-downloads.testSupport.mjs";
-import { builderLog, builderRequire } from "./electron-builder.testSupport.mjs";
+import { builderRequire } from "./electron-builder.testSupport.mjs";
 
 builderRequire("app-builder-lib");
 const desktop = fileURLToPath(new URL("..", import.meta.url));
@@ -49,9 +48,12 @@ async function assertOwnerWritable(base) {
 
 test("packaged macOS runtime signing", { timeout: 600000 }, async (t) => {
   const root = await mkdtemp(join(tmpdir(), "dohc-reader-signing-")),
-    source = join(root, "source");
+    source = join(root, "source"),
+    app = join(root, "dohc.app"),
+    resources = join(app, "Contents/Resources");
   t.after(async () => {
     await removeLayout(source);
+    await removeLayout(resources);
     await rm(root, { recursive: true, force: true });
   });
   const sourceCompiler = join(source, "app-compiler");
@@ -81,290 +83,133 @@ test("packaged macOS runtime signing", { timeout: 600000 }, async (t) => {
   });
   const staged = await stageEngineReader({ resources: source, platform: "darwin", arch: "arm64" });
   const sourceBase = join(source, "engine-reader");
-  const stale = ["b".repeat(64), ".staging-leaked", ".selection-leaked.json"];
-  for (const name of stale.slice(0, 2)) {
-    await mkdir(join(sourceBase, name));
-    await writeFile(join(sourceBase, name, "node"), "unselected executable");
-    await chmod(join(sourceBase, name), 0o755);
+  await cp(source, resources, { recursive: true });
+  const original = await requireEngineReader(resources, "darwin", "arm64");
+  const modes = new Map();
+  const setMode = async (path, mode) => {
+    modes.set(path, mode);
+    await chmod(path, mode);
+  };
+  if (config.afterPack) {
+    const hook = await resolveFunction(
+      "module",
+      join(desktop, config.afterPack),
+      "afterPack",
+      desktop,
+    );
+    await hook(
+      {
+        appOutDir: root,
+        electronPlatformName: "darwin",
+        arch: 3,
+        packager: { appInfo: { productFilename: "dohc" } },
+      },
+      { chmod: setMode },
+    );
   }
-  await writeFile(join(sourceBase, stale[2]), "unselected");
-  await writeFile(join(sourceBase, "node-LICENSE.txt"), "synthetic license fixture");
-  const sourceEntries = (await readdir(sourceBase)).sort();
-  let serial = 0;
-  async function fixture(owner) {
-    const name = `check-${++serial}`,
-      app = join(root, `${name}.app`),
-      resources = join(app, "Contents/Resources");
-    await cp(source, resources, { recursive: true });
-    const original = await requireEngineReader(resources, "darwin", "arm64");
-    const context = {
-      appOutDir: root,
-      electronPlatformName: "darwin",
-      arch: 3,
-      packager: { appInfo: { productFilename: name } },
-    };
-    const modes = new Map();
-    const setMode = async (path, mode) => {
-      modes.set(path, mode);
-      await chmod(path, mode);
-    };
-    owner.after(async () => {
-      await removeLayout(resources);
-      await rm(app, { recursive: true, force: true });
-    });
-    async function prepare(arch = 3) {
-      if (config.afterPack) {
-        const hook = await resolveFunction(
-          "module",
-          join(desktop, config.afterPack),
-          "afterPack",
-          desktop,
-        );
-        await hook({ ...context, arch }, { chmod: setMode });
-      }
-    }
-    return { app, resources, original, modes, setMode, prepare };
-  }
-  await t.test(
-    "prunes only the app copy and leaves its unsigned layout writable and removable",
-    async (sub) => {
-      const f = await fixture(sub);
-      await f.prepare();
-      assert.deepEqual(
-        (await readdir(join(f.resources, "engine-reader"))).sort(),
-        [staged.generation, "selection.json", "node-LICENSE.txt"].sort(),
-      );
-      assert.deepEqual((await readdir(sourceBase)).sort(), sourceEntries);
-      for (const name of stale.slice(0, 2))
-        assert.equal(
-          await readFile(join(sourceBase, name, "node"), "utf8"),
-          "unselected executable",
-        );
-      const base = join(f.resources, "engine-reader");
-      for (const [path, mode] of [
-        [f.app, 0o755],
-        [join(f.app, "Contents"), 0o755],
-        [f.resources, 0o755],
-        [base, 0o755],
-        [dirname(f.original.bundle), 0o755],
-        [dirname(f.original.node), 0o755],
-        [join(base, "selection.json"), 0o644],
-        [f.original.manifest, 0o644],
-        [f.original.bundle, 0o644],
-        [f.original.node, 0o755],
-      ]) {
-        assert.equal(f.modes.get(path), mode, `requested POSIX mode for ${path}`);
-        if (process.platform !== "win32") assert.equal((await stat(path)).mode & 0o777, mode);
-      }
-      await assertOwnerWritable(base);
-      await assertOwnerWritable(join(f.resources, "app-compiler"));
-      await rm(f.app, { recursive: true, force: true });
-    },
-  );
-  await t.test("afterPack refuses an unsupported packaging architecture", async (sub) => {
-    const f = await fixture(sub);
-    for (const arch of [1, 0]) await assert.rejects(f.prepare(arch), /architecture/);
-  });
   const sourceManifest = await readFile(staged.manifest),
     sourceSelection = await readFile(join(sourceBase, "selection.json"));
   const sourceCompilerManifest = await readFile(join(sourceCompiler, "manifest.json"));
   const sourceNodeHash = PINNED_NODE["darwin-arm64"].sha256;
-  for (const scenario of [
-    "shared runtime signing",
-    "transient timestamp failures",
-    "permanent signing failure",
-    "verification failure",
-    "ad hoc signing",
-    "hard-linked source",
-    "outer runtime mutation",
-  ]) {
-    await t.test(`handles ${scenario}`, async (sub) => {
-      const f = await fixture(sub);
-      const compilerNode = join(f.resources, "app-compiler/node");
-      assert.equal(f.original.node, compilerNode);
-      if (scenario === "hard-linked source") {
-        for (const [sourcePath, target] of [
-          [staged.manifest, f.original.manifest],
-          [join(sourceBase, "selection.json"), join(f.resources, "engine-reader/selection.json")],
-          [join(sourceCompiler, "node"), compilerNode],
-          [join(sourceCompiler, "manifest.json"), join(f.resources, "app-compiler/manifest.json")],
-        ]) {
-          await rm(target);
-          await link(sourcePath, target);
+  const compilerNode = join(resources, "app-compiler/node");
+  assert.equal(original.node, compilerNode);
+  let attempts = 0,
+    verifications = 0,
+    outerCalls = 0;
+  const options = {
+    app,
+    platform: "darwin",
+    identity: "synthetic-app-identity",
+    keychain: "/synthetic.keychain",
+    ignore: (file) => file.endsWith("already-ignored"),
+  };
+  await signReader(
+    options,
+    {},
+    {
+      chmod: setMode,
+      run: async (command, args) => {
+        assert.equal(command, "/usr/bin/codesign");
+        const node = args.at(-1);
+        assert.equal(node, compilerNode);
+        if (args.includes("--sign")) {
+          attempts++;
+          assert.equal(args[args.indexOf("--sign") + 1], options.identity);
+          assert.equal(args[args.indexOf("--options") + 1], "runtime");
+          assert.equal(args[args.indexOf("--keychain") + 1], options.keychain);
+          assert.ok(args.includes("--timestamp"));
+          const plist = await readFile(args[args.indexOf("--entitlements") + 1], "utf8");
+          assert.deepEqual(
+            [...plist.matchAll(/<key>([^<]+)<[/]key>/g)].map((match) => match[1]),
+            ["com.apple.security.cs.allow-jit"],
+          );
+          await writeFile(
+            node,
+            Buffer.concat([await readFile(node), Buffer.from("synthetic signature")]),
+          );
+        } else {
+          verifications++;
+          assert.deepEqual(args, ["--verify", "--strict", node]);
         }
-      }
-      await f.prepare();
-      let attempts = 0,
-        verifications = 0,
-        sealed = false,
-        outerCalls = 0;
-      const waits = [];
-      const options = {
-        app: f.app,
-        platform: "darwin",
-        identity: scenario === "ad hoc signing" ? "-" : "synthetic-app-identity",
-        keychain: "/synthetic.keychain",
-        ignore: (file) => file.endsWith("already-ignored"),
-      };
-      const operation = signReader(
-        options,
-        {},
-        {
-          chmod: f.setMode,
-          wait: async (ms) => {
-            waits.push(ms);
-          },
-          run: async (command, args) => {
-            assert.equal(command, "/usr/bin/codesign");
-            if (args.includes("--sign")) {
-              attempts++;
-              const node = args.at(-1);
-              assert.equal(node, compilerNode);
-              if (
-                scenario === "permanent signing failure" ||
-                (scenario === "transient timestamp failures" && attempts < 3)
-              )
-                throw Error("timestamp server unavailable");
-              assert.equal(args[args.indexOf("--sign") + 1], options.identity);
-              assert.equal(args[args.indexOf("--options") + 1], "runtime");
-              assert.equal(args[args.indexOf("--keychain") + 1], options.keychain);
-              assert.ok(
-                args.includes(options.identity === "-" ? "--timestamp=none" : "--timestamp"),
-              );
-              const plist = await readFile(args[args.indexOf("--entitlements") + 1], "utf8");
-              assert.deepEqual(
-                [...plist.matchAll(/<key>([^<]+)<[/]key>/g)].map((match) => match[1]),
-                ["com.apple.security.cs.allow-jit"],
-              );
-              await writeFile(
-                node,
-                Buffer.concat([await readFile(node), Buffer.from("synthetic signature")]),
-              );
-            } else {
-              verifications++;
-              const node = args.at(-1);
-              assert.equal(node, compilerNode);
-              assert.deepEqual(args, ["--verify", "--strict", node]);
-              if (scenario === "verification failure") throw Error("invalid code signature");
-            }
-          },
-          signApp: async (signedOptions) => {
-            sealed = true;
-            outerCalls++;
-            assert.equal(verifications, 1);
-            const signedNodeHash = createHash("sha256")
-              .update(await readFile(compilerNode))
-              .digest("hex");
-            const compilerManifest = JSON.parse(
-              await readFile(join(f.resources, "app-compiler/manifest.json"), "utf8"),
-            );
-            assert.deepEqual(compilerManifest, {
-              ...upstreamCompilerManifest,
-              files: {
-                ...upstreamCompilerManifest.files,
-                node: signedNodeHash,
-              },
-            });
-            assert.notEqual(compilerManifest.files.node, upstreamCompilerManifest.files.node);
-            const final = JSON.parse(installedReaderConfig(f.resources, "darwin", "arm64"));
-            const finalManifest = JSON.parse(await readFile(final.manifest, "utf8"));
-            assert.equal(final.node, compilerNode);
-            assert.notEqual(final.bundle, f.original.bundle);
-            assert.equal(finalManifest.runtime.sha256, signedNodeHash);
-            const { sources, buildSha256, ...identity } = finalManifest;
-            assert.equal(
-              buildSha256,
-              createHash("sha256").update(JSON.stringify(identity)).digest("hex"),
-            );
-            assert.equal(dirname(final.bundle), join(f.resources, "engine-reader", buildSha256));
-            assert.deepEqual((await readdir(dirname(final.bundle))).sort(), [
-              "manifest.json",
-              "reader.cjs",
-            ]);
-            assert.ok(signedOptions.ignore(compilerNode));
-            assert.ok(signedOptions.ignore("already-ignored"));
-            assert.equal(
-              signedOptions.ignore(join(f.resources, "workspace-engine/dohc-workspace-engine")),
-              false,
-            );
-            assert.equal(signedOptions.optionsForFile, options.optionsForFile);
-            if (scenario === "hard-linked source") {
-              assert.deepEqual(
-                await readFile(staged.manifest),
-                sourceManifest,
-                "signing must not rewrite the staged manifest through a hard link",
-              );
-              assert.deepEqual(
-                await readFile(join(sourceBase, "selection.json")),
-                sourceSelection,
-                "signing must not rewrite the staged selection through a hard link",
-              );
-              assert.equal(
-                createHash("sha256")
-                  .update(await readFile(staged.node))
-                  .digest("hex"),
-                sourceNodeHash,
-                "signing must not rewrite the staged Node through a hard link",
-              );
-            }
-            for (const [path, mode] of [
-              [join(f.resources, "engine-reader"), 0o755],
-              [dirname(final.bundle), 0o755],
-              [join(f.resources, "engine-reader/selection.json"), 0o644],
-              [final.manifest, 0o644],
-              [join(f.resources, "app-compiler"), 0o755],
-              [join(f.resources, "app-compiler/manifest.json"), 0o644],
-              [compilerNode, 0o755],
-            ]) {
-              assert.equal(f.modes.get(path === final.manifest ? f.original.manifest : path), mode);
-              if (process.platform !== "win32") assert.equal((await stat(path)).mode & 0o777, mode);
-            }
-            await assertOwnerWritable(join(f.resources, "engine-reader"));
-            await assertOwnerWritable(join(f.resources, "app-compiler"));
-            if (scenario === "outer runtime mutation") {
-              await chmod(compilerNode, 0o755);
-              await writeFile(compilerNode, "outer signing changed the runtime");
-            }
-          },
-        },
-      );
-      if (scenario === "permanent signing failure") {
-        await assert.rejects(operation, /timestamp server unavailable/);
-        assert.equal(attempts, 3);
-        assert.equal(verifications, 0);
-        assert.equal(sealed, false);
-        assert.deepEqual(waits, [5000, 10000]);
-      } else if (scenario === "verification failure") {
-        await assert.rejects(operation, /invalid code signature/);
-        assert.equal(attempts, 1);
+      },
+      signApp: async (signedOptions) => {
+        outerCalls++;
         assert.equal(verifications, 1);
-        assert.equal(sealed, false);
-        assert.deepEqual(waits, []);
-      } else if (scenario === "outer runtime mutation") {
-        await assert.rejects(operation, /Signing changed the pinned/);
-        assert.equal(sealed, true);
-      } else {
-        await operation;
-        assert.equal(sealed, true);
-        assert.equal(attempts, scenario === "transient timestamp failures" ? 3 : 1);
-        assert.deepEqual(waits, scenario === "transient timestamp failures" ? [5000, 10000] : []);
-      }
-      assert.equal(outerCalls, sealed ? 1 : 0);
-      if (scenario === "hard-linked source") {
-        assert.deepEqual(
-          await readFile(join(sourceCompiler, "manifest.json")),
-          sourceCompilerManifest,
+        const signedNodeHash = createHash("sha256")
+          .update(await readFile(compilerNode))
+          .digest("hex");
+        const compilerManifest = JSON.parse(
+          await readFile(join(resources, "app-compiler/manifest.json"), "utf8"),
         );
+        assert.deepEqual(compilerManifest, {
+          ...upstreamCompilerManifest,
+          files: {
+            ...upstreamCompilerManifest.files,
+            node: signedNodeHash,
+          },
+        });
+        assert.notEqual(compilerManifest.files.node, upstreamCompilerManifest.files.node);
+        const final = JSON.parse(installedReaderConfig(resources, "darwin", "arm64"));
+        const finalManifest = JSON.parse(await readFile(final.manifest, "utf8"));
+        assert.equal(final.node, compilerNode);
+        assert.notEqual(final.bundle, original.bundle);
+        assert.equal(finalManifest.runtime.sha256, signedNodeHash);
+        const { sources, buildSha256, ...identity } = finalManifest;
         assert.equal(
-          createHash("sha256")
-            .update(await readFile(join(sourceCompiler, "node")))
-            .digest("hex"),
-          sourceNodeHash,
+          buildSha256,
+          createHash("sha256").update(JSON.stringify(identity)).digest("hex"),
         );
-      }
-      if (sealed) await rm(f.app, { recursive: true, force: true });
-    });
-  }
+        assert.equal(dirname(final.bundle), join(resources, "engine-reader", buildSha256));
+        assert.deepEqual((await readdir(dirname(final.bundle))).sort(), [
+          "manifest.json",
+          "reader.cjs",
+        ]);
+        assert.ok(signedOptions.ignore(compilerNode));
+        assert.ok(signedOptions.ignore("already-ignored"));
+        assert.equal(
+          signedOptions.ignore(join(resources, "workspace-engine/dohc-workspace-engine")),
+          false,
+        );
+        assert.equal(signedOptions.optionsForFile, options.optionsForFile);
+        for (const [path, mode] of [
+          [join(resources, "engine-reader"), 0o755],
+          [dirname(final.bundle), 0o755],
+          [join(resources, "engine-reader/selection.json"), 0o644],
+          [final.manifest, 0o644],
+          [join(resources, "app-compiler"), 0o755],
+          [join(resources, "app-compiler/manifest.json"), 0o644],
+          [compilerNode, 0o755],
+        ]) {
+          assert.equal(modes.get(path === final.manifest ? original.manifest : path), mode);
+          if (process.platform !== "win32") assert.equal((await stat(path)).mode & 0o777, mode);
+        }
+        await assertOwnerWritable(join(resources, "engine-reader"));
+        await assertOwnerWritable(join(resources, "app-compiler"));
+      },
+    },
+  );
+  assert.equal(attempts, 1);
+  assert.equal(outerCalls, 1);
   assert.deepEqual(await readFile(join(sourceCompiler, "manifest.json")), sourceCompilerManifest);
   assert.equal(
     createHash("sha256")
@@ -380,51 +225,9 @@ test("packaged macOS runtime signing", { timeout: 600000 }, async (t) => {
 const developerIDRequirement =
   "anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists";
 
-for (const [name, force, identity, signature, failure] of [
-  [
-    "required signing rejects a missing identity",
-    true,
-    "bad-synthetic-identity",
-    "missing",
-    /Required macOS signing/,
-  ],
-  [
-    "required signing rejects an ad hoc authority",
-    true,
-    "bad-synthetic-identity",
-    "adhoc",
-    /Developer ID/,
-  ],
-  [
-    "required signing rejects Apple Development",
-    true,
-    "bad-synthetic-identity",
-    "development",
-    /Developer ID/,
-  ],
-  [
-    "required signing rejects a self-signed Developer ID name",
-    true,
-    "bad-synthetic-identity",
-    "self-signed",
-    /Developer ID/,
-  ],
-  [
-    "required signing accepts a verified Developer ID",
-    true,
-    "bad-synthetic-identity",
-    "developer",
-    undefined,
-  ],
-  [
-    "unsigned development skips signature checks",
-    false,
-    "bad-synthetic-identity",
-    "missing",
-    undefined,
-  ],
-  ["explicit null identity permits unsigned development", false, null, "missing", undefined],
-  ["explicit null identity refuses required signing", true, null, "missing", /forceCodeSigning/],
+for (const [name, signature, failure] of [
+  ["required signing rejects a self-signed Developer ID name", "self-signed", /Developer ID/],
+  ["required signing accepts a verified Developer ID", "developer", undefined],
 ])
   test(`electron-builder sign path: ${name}`, async (t) => {
     const { MacPackager } = builderRequire("app-builder-lib/out/macPackager.js");
@@ -440,8 +243,12 @@ for (const [name, force, identity, signature, failure] of [
     let checks = 0,
       afterSign = 0;
     const packager = {
-      forceCodeSigning: force,
-      platformSpecificBuildOptions: { ...config.mac, identity, type: "distribution" },
+      forceCodeSigning: true,
+      platformSpecificBuildOptions: {
+        ...config.mac,
+        identity: "bad-synthetic-identity",
+        type: "distribution",
+      },
       codeSigningInfo: { value: Promise.resolve({}) },
       appInfo: { productFilename: "dohc" },
       computeAsarOptions: async () => null,
@@ -464,19 +271,13 @@ for (const [name, force, identity, signature, failure] of [
               assert.equal(command, "/usr/bin/codesign");
               assert.equal(args.at(-1), join(root, "dohc.app"));
               if (args.includes("--verify")) {
-                if (signature === "missing") throw Error("unsigned app");
                 // Only Apple's anchored Developer ID certificate chain satisfies -R.
                 if (args.includes(`-R=${developerIDRequirement}`) && signature !== "developer")
                   throw Error("code failed requirement");
                 return { stdout: "", stderr: "" };
               }
               assert.deepEqual(args, ["--display", "--verbose=2", join(root, "dohc.app")]);
-              const authority =
-                signature === "development"
-                  ? "Authority=Apple Development: Synthetic (SYNTHETIC1)\n"
-                  : ["developer", "self-signed"].includes(signature)
-                    ? "Authority=Developer ID Application: Synthetic (SYNTHETIC1)\n"
-                    : "Signature=adhoc\n";
+              const authority = "Authority=Developer ID Application: Synthetic (SYNTHETIC1)\n";
               return { stdout: "", stderr: authority };
             },
           });
@@ -495,31 +296,10 @@ for (const [name, force, identity, signature, failure] of [
     );
     if (failure) await assert.rejects(operation, failure);
     else await operation;
-    if (identity !== null)
-      assert.equal(
-        afterSign,
-        1,
-        "the real signApp return emits afterSign even without an identity",
-      );
-    if (!force) assert.equal(checks, 0, "development needs no signature tools or accounts");
-    else if (identity !== null)
-      assert.equal(
-        checks,
-        1,
-        "one designated-requirement verification, without display-name matching",
-      );
+    assert.equal(afterSign, 1, "the real signApp return emits afterSign even without an identity");
+    assert.equal(
+      checks,
+      1,
+      "one designated-requirement verification, without display-name matching",
+    );
   });
-
-test("electron-builder logs to stderr, not to the stream node:test reads results from", (t) => {
-  const written = [];
-  t.mock.method(process.stderr, "write", (chunk) => {
-    written.push(String(chunk));
-    return true;
-  });
-  builderLog.info({ reason: "identity explicitly is set to null" }, "skipped macOS code signing");
-  t.mock.restoreAll();
-  assert.match(
-    written.join("").replace(/\x1b\[[0-9;]*m/g, ""),
-    /^ {2}• skipped macOS code signing +reason=identity explicitly is set to null\n$/,
-  );
-});

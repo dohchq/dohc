@@ -6,6 +6,7 @@ import {
   useContext,
   useEffect,
   useEffectEvent,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -18,6 +19,7 @@ import {
 import { flushSync } from "react-dom";
 import {
   Archive,
+  ArchiveRestore,
   ArrowUpRight,
   Check,
   ChevronDown,
@@ -30,6 +32,7 @@ import {
   FolderOpen,
   Globe,
   History,
+  Layers,
   KeyRound,
   LockKeyhole,
   Link2,
@@ -76,10 +79,19 @@ import { z } from "zod";
 import { canvasNumberKey } from "../../shortcuts/canvasNumberKey";
 import { bridge } from "../bridge";
 import { activityAffectsFiles } from "../../ipc/bridgeConstants";
-import { isWorkFileRefused, readError } from "../../ipc/errorWords";
+import { isUnanswered, isWorkFileRefused, readError } from "../../ipc/errorWords";
 import { createActivityCoalescer } from "../workspaceActivityCoalescer";
 import { deferCalendarDate } from "../collections/calendarDateChoice";
 import { useFieldRemovalBlocker } from "../fieldRemoval";
+import {
+  keepSeenCanvases,
+  seenAs,
+  seenHome,
+  seenOrStandIn,
+  useSeenCanvas,
+  useStandIns,
+} from "./seen";
+import { SeenGone } from "./seenFile";
 import { readLocal, recoveryLayout, useCanvasLayouts } from "./useCanvasLayouts";
 import { Menu, type MenuEntry } from "../ui/Menu";
 import { closeTopMenu, useDismiss } from "../ui/useDismiss";
@@ -90,6 +102,8 @@ import { hasBlockingModal, NOT_COLOR_ROW } from "../modalFocus";
 import { openExistingFolder } from "../NewWorkspaceCard";
 import { type HeadingTarget, type PageEditor, type ScrollTarget } from "../MarkdownView";
 import { basenameOf, isDatasetDescriptor, isHtmlPath } from "../path";
+import { refuse } from "../reducedMotion";
+import { playSound, setSoundOn, soundOn } from "../sound";
 import { isWorkspaceVisibilityPolicyPath } from "../../ipc/bridgeContract";
 import { foldCase } from "../workbench/quick-open-rank";
 import type { AccountDeletion } from "../shell/useAccountDeletion";
@@ -104,6 +118,7 @@ import {
   widgetHeading,
 } from "./canvasReport";
 import { type ChatThreadReads, useChatThreadReads } from "../workbench/chatThreadView";
+import { agentAsksInRoom } from "./roomQuestion";
 import { PendingSendNotices } from "../workbench/pendingSends";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession, WorkspaceSessionProvider } from "../workspace/workspaceSession";
@@ -116,6 +131,10 @@ import {
   type QuickSection,
   palette,
 } from "./CanvasFooter";
+import { AgentLightsContext } from "./AgentLight";
+import { useSparks } from "./widgetSpark";
+import type { AgentLights } from "./agentLights";
+import { createAgentWatch } from "./agentWatch";
 import { CanvasFileIcon } from "./CanvasArtwork";
 import { CanvasThread, CanvasThreadPicker, type ThreadDrafts } from "./CanvasThreads";
 import { CollectionFieldMarksProvider } from "../collections/collectionFieldMarks";
@@ -137,6 +156,8 @@ import {
 import { workspaceName } from "../Titlebar";
 import { useWindowFullScreen } from "../windowFullScreen";
 import { inkPath } from "../../canvasFolder";
+import { backgroundPictureUrl, CanvasBackground } from "./CanvasBackground";
+import { copyCanvasBackground } from "./copyCanvasBackground";
 import {
   canvasHears,
   CanvasStage,
@@ -173,14 +194,15 @@ import {
   threadsOn,
   activityMovesSources,
   listHistoryCards,
+  resolveCards,
   resolveCardsReporting,
   OccupiedFolder,
   Layout,
   workReferences,
   type CanvasRecord,
 } from "./canvasStore";
-import { starterTitle } from "@dohc/workspace-contracts/canvas";
-import { browserCardSource, type Card } from "../../canvasLayout";
+import { canvasBackground, starterTitle } from "@dohc/workspace-contracts/canvas";
+import { browserCardSource, isMain, type Card } from "../../canvasLayout";
 import type {
   Bounds,
   CanvasContext,
@@ -214,13 +236,14 @@ import {
   restoreCard,
   sameBounds,
   startView,
+  appVersion,
 } from "./canvasPlacement";
 import { beside, freeSpace, tidyCards, tidySome, viewport, world } from "./stageGeometry";
 import { endTypeAhead, isTypingAhead, takeTypeAhead, type TypeAheadHold } from "./typeAhead";
 import "./shell.css";
 
 type CanvasActions = Required<
-  Pick<CanvasContext, "open" | "openSettings" | "openChat" | "changeView">
+  Pick<CanvasContext, "open" | "openSettings" | "openChat" | "changeView" | "refuseAdd">
 >;
 
 type Props = {
@@ -255,6 +278,8 @@ const Preferences = z.object({
   current: z.uuid().optional(),
   wheelZoom: z.boolean().optional(),
   styles: z.record(z.uuid(), z.enum(palette)).optional(),
+  // Canvases showing their style here instead of their own background.
+  plain: z.array(z.uuid()).optional(),
   order: z.array(z.uuid()).optional(),
   pinned: z.array(z.uuid()),
   settled: z.array(z.uuid()),
@@ -268,6 +293,15 @@ const widgetCount = ({ cards }: Layout) =>
   cards.length === 1 ? "1 widget" : cards.length + " widgets";
 const toggle = (ids: string[], id: string) =>
   ids.includes(id) ? ids.filter((i) => i !== id) : [id, ...ids];
+// Settling stops no agent, so it says what goes on out of sight. One agent can
+// work and wait at once, so nothing here counts them.
+function settledWords({ working, waiting }: { working: boolean; waiting: boolean }) {
+  if (working && waiting)
+    return "Canvas settled. Work is still going on there, and an agent is waiting for you.";
+  if (working) return "Canvas settled. An agent is still working there.";
+  if (waiting) return "Canvas settled. An agent there is waiting for you.";
+  return "Canvas settled.";
+}
 const blankCamera = { x: 0, y: 0, zoom: 1 };
 function starterLayout(records: CanvasRecord[], source?: Layout): Layout {
   const title = starterTitle(
@@ -450,6 +484,7 @@ function Home(props: Props) {
       statusReady={!blocked && (Boolean(opened) || Boolean(home.error))}
       onEngineStoreRebuilt={reloadHome}
       onWorkspaceStateChanged={reloadHome}
+      home={opened?.version ?? null}
       initialFiles={opened?.files.files}
       initialFolders={opened?.files.folders}
     >
@@ -491,6 +526,7 @@ const HomeContent = memo(function HomeContent(
           undefined,
           options?.identity,
           options?.onDismiss,
+          options?.quiet,
         );
     },
     [notices.showWarning, notices.showSuccess],
@@ -510,6 +546,8 @@ const HomeContent = memo(function HomeContent(
   }));
   const session = useWorkspaceSession();
   const [undo] = useState(() => createCanvasUndo(session));
+  const versionId = opened?.version.id;
+  useLayoutEffect(() => () => undo.clear(), [undo, versionId]);
   const rebuildRefusal =
     runtime.syncStatus?.engineStoreRefused != null &&
     engineStoreRefusalRecovery(runtime.syncStatus.engineStoreRefused) === "rebuild"
@@ -616,8 +654,7 @@ function sameFileEntries(a: readonly WorkspaceFileEntry[], b: readonly Workspace
   if (a === b) return true;
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i += 1)
-    if (a[i]?.path !== b[i]?.path || a[i]?.kind !== b[i]?.kind || a[i]?.icon !== b[i]?.icon)
-      return false;
+    if (a[i]?.path !== b[i]?.path || a[i]?.kind !== b[i]?.kind) return false;
   return true;
 }
 
@@ -707,6 +744,23 @@ export function CanvasListFilter<T extends { title: string }>({
   );
 }
 
+function SoundChoice() {
+  const [on, setOn] = useState(soundOn);
+  return (
+    <label className="cv-choice">
+      <span>Sound</span>
+      <input
+        type="checkbox"
+        checked={on}
+        onChange={(event) => {
+          setSoundOn(event.currentTarget.checked);
+          setOn(soundOn());
+        }}
+      />
+    </label>
+  );
+}
+
 function Desk({
   workspace,
   settings,
@@ -756,6 +810,7 @@ function Desk({
     initial.unavailable,
     runningApps,
     clearReport,
+    initial.version.id,
   );
   const records = useMemo(() => allRecords.filter((r) => !r.layout.deleted), [allRecords]);
   const deleted = useMemo(() => allRecords.filter((r) => r.layout.deleted), [allRecords]);
@@ -765,10 +820,12 @@ function Desk({
   );
   const settledSet = new Set(prefs.settled);
   const pinnedSet = new Set(prefs.pinned);
+  // A settled canvas is shown only when something opens it.
   const current =
-    records.find((r) => r.layout.id === prefs.current && !settledSet.has(r.layout.id)) ??
+    records.find((r) => r.layout.id === prefs.current) ??
     records.find((r) => !settledSet.has(r.layout.id));
   const id = current?.layout.id;
+  const lookingAtSettled = !!id && settledSet.has(id);
   const t3 = useWorkspaceQuery(session, {
     key: "t3-code-available",
     load: () => bridge().readT3CodeConnection({}),
@@ -782,6 +839,40 @@ function Desk({
       setSheet((sheet) => (sheet === "new-thread" || sheet === "link-thread" ? null : sheet));
     });
   }, [workspace.sync]);
+  // A deleted canvas can come back, and one that can't be read now is still there.
+  useEffect(() => {
+    const ids = [...allRecords.map((r) => r.layout.id), ...unavailableIds];
+    if (ids.length && isMain(initial.version.id)) keepSeenCanvases(workspaceId, new Set(ids));
+  }, [workspaceId, allRecords, unavailableIds, initial.version.id]);
+  const signedIn = useWorkspaceQuery(session, {
+    key: `canvas-account:${workspace.sync}:${account.revision}`,
+    manual: !workspace.sync || account.changing,
+    load: async () => {
+      const { settled, sessionKey } = await bridge().cloudStatus({ workspaceId });
+      // Another account is on its way, and this is asked again once it is here.
+      return settled ? (sessionKey ?? null) : undefined;
+    },
+  });
+  const { value: viewer, error: accountError, retry: askAccount } = signedIn;
+  useEffect(() => {
+    if (!accountError) return;
+    const again = setTimeout(() => void askAccount(), 5_000);
+    return () => clearTimeout(again);
+  }, [accountError, askAccount]);
+  // Another version's work can arrive before this page is drawn again for it.
+  const versionMoves =
+    runtime.versionChanging ||
+    (isMain(initial.version.id) ? "main" : initial.version.id) !==
+      (runtime.openVersion?.id ?? "main");
+  // Null until it is known who looks at this connected home, and at which version.
+  const seenIn = useMemo(() => {
+    if (versionMoves) return null;
+    if (!workspace.sync) return workspaceId;
+    return viewer === undefined ? null : seenHome(workspaceId, viewer);
+  }, [versionMoves, workspace.sync, workspaceId, viewer]);
+  // This page's own, so nothing said on it is taken for what the next one shows.
+  const standIn = useId();
+  useStandIns(standIn, seenIn);
   const threadsRetired = !id || (!!workspace.sync && account.changing);
   const threads = useWorkspaceQuery(session, {
     key: `canvas-threads:${id}:${workspace.sync}:${account.revision}`,
@@ -862,6 +953,11 @@ function Desk({
               : "Could not move the thread.",
           cause,
         );
+      const refused = changes.flatMap(({ linkId }, i) => {
+        const save = saves[i]!;
+        return save.status === "rejected" && !isUnanswered(save.reason) ? ["thread:" + linkId] : [];
+      });
+      if (refused.length) refuseOn(canvasId, refused);
     }
     return {
       done: changes.filter((_, i) => {
@@ -871,6 +967,11 @@ function Desk({
       failed: changes.filter((_, i) => saves[i]!.status === "rejected"),
     };
   }
+  // Shakes what could not be changed on the canvas in front, or Add when none of it is in view.
+  function refuseOn(canvas: string, ids: readonly string[]) {
+    if (live.current && selected.current === canvas && !stage.current?.refuse(ids))
+      refuse(document.querySelector(".cv-add-button"));
+  }
   // Makes this person's change and keeps it for Undo. A change that came from elsewhere goes through `edit`.
   // Adding something that opens is not kept: Undo would close an app or web page in use without a word.
   function change(
@@ -879,9 +980,12 @@ function Desk({
     more: Partial<Omit<Step, "cards">> = {},
   ) {
     let cards: Step["cards"] = [];
+    let asked: string[] = [];
     const changed = edit(canvas, (layout) => {
       const next = update(layout);
-      cards = undo.changes(layout, next).filter(({ before, after }) => {
+      const all = undo.changes(layout, next);
+      asked = all.map(({ id }) => id);
+      cards = all.filter(({ before, after }) => {
         const card = after?.();
         if (!card || before?.().reference === card.reference || !isKnownCard(card)) return true;
         // A source placed just now is not resolved yet.
@@ -890,6 +994,7 @@ function Desk({
       });
       return next;
     });
+    if (!changed && asked.length) refuseOn(canvas, asked);
     const step: Step = { threads: [], ...more, cards: changed ? cards : [] };
     const saving = step.threads.length
       ? saveThreads(canvas, step.threads, "after", false)
@@ -962,16 +1067,34 @@ function Desk({
     });
   }
   undo.desk = {
-    edit: (canvas, change) => flushSync(() => edit(canvas, change)),
+    edit: (canvas, change) =>
+      flushSync(() =>
+        edit(canvas, (now) => {
+          const next = change(now);
+          const seen = seenOrStandIn(standIn, seenIn, canvas);
+          seen.repointed(now.cards, next.cards, ({ id, reference = "" }) =>
+            seenAs(id, sources.current.get(reference), initial.version.id),
+          );
+          return next;
+        }),
+      ),
     isOpen,
     saveThreads,
     show: showStep,
+    refuse: (canvas, step) =>
+      refuseOn(canvas, [
+        ...step.cards.map(({ id }) => id),
+        ...step.threads.map(({ linkId }) => "thread:" + linkId),
+      ]),
   };
   const [drawing, setDrawing] = useState<string>();
   const drawHere =
     workspace.mode === "local-first" && !workspace.shareView && !runtime.workspaceStopped;
   const canAskFor = (record: CanvasRecord | undefined) =>
     roomUse({ drawHere, sync: !!workspace.sync }, record?.channel).canAsk;
+  // Only Main's app opens without App access.
+  const opensDirectly = (record: CanvasRecord | undefined) =>
+    canAskFor(record) && !runtime.openVersion;
   useLayoutEffect(() => {
     setDrawing(undefined);
   }, [id]);
@@ -1001,7 +1124,7 @@ function Desk({
   const [deliveryProblem, setDeliveryProblem] = useState(false);
   const deliveryRetryRef = useRef<(() => Promise<void>) | null>(null);
   const [syncedPublishRoot, setSyncedPublishRoot] = useState<string | null>(null);
-  const [appAccessRoot, setAppAccessRoot] = useState<string | null>(null);
+  const [appAccess, setAppAccess] = useState<{ root: string; versionId?: string } | null>(null);
   const [file, setFile] = useState("");
   // The unavailable widget the Library is choosing a new source for.
   const [relink, setRelink] = useState<{ canvas: string; card: string } | null>(null);
@@ -1055,6 +1178,8 @@ function Desk({
   const focused = useCallback(() => setFocusRoom(undefined), []);
   const [revision, setRevision] = useState(0);
   const [changedFiles, setChangedFiles] = useState<Record<string, number>>({});
+  // Moves when any file may have changed, without saying which.
+  const [anyFile, setAnyFile] = useState(0);
   // The Library preview of a file also rereads once the file is gone.
   const [goneFiles, setGoneFiles] = useState<Record<string, number>>({});
   const recovery = recoveries.find((r) => r.draft.id === id);
@@ -1094,7 +1219,10 @@ function Desk({
     new Map<string, { latest: CanvasActions | null; stable: CanvasActions }>(),
   );
   const stage = useRef<CanvasStageHandle | null>(null);
-  const [pendingPlan, setPendingPlan] = useState(() => readLocal(localKey + ":pending", Layout));
+  // A canvas belongs to the version it was started in, so only that one resumes it.
+  const versionId = initial.version.id;
+  const pendingKey = localKey + ":pending" + (isMain(versionId) ? "" : ":" + versionId);
+  const [pendingPlan, setPendingPlan] = useState(() => readLocal(pendingKey, Layout));
   const creatingPlan = useRef<Layout | null>(pendingPlan ?? null);
   useFieldRemovalBlocker(() => !!creatingPlan.current || !!appEdits.pending.size);
   const selected = useRef(id);
@@ -1102,8 +1230,30 @@ function Desk({
   // Keep the last answer while chat activity rereads, so Running doesn't flicker away.
   const status = useWorkspaceQuery(session, {
     key: "runs",
-    load: () => bridge().listChatUnread({ workspaceId }),
+    load: async (signal) => {
+      try {
+        const answer = await bridge().listChatUnread({ workspaceId });
+        if (!signal.aborted) agentWatch.rooms(answer);
+        return answer;
+      } catch (error) {
+        if (!signal.aborted) agentWatch.roomsFailed();
+        throw error;
+      }
+    },
   });
+  const readRooms = useRef(status.retry);
+  readRooms.current = status.retry;
+  const agentWatch = useMemo(
+    () =>
+      createAgentWatch({
+        api: bridge(),
+        workspaceId,
+        sources: () => sources.current.values(),
+        readRooms: () => void readRooms.current(),
+      }),
+    [workspaceId],
+  );
+  useEffect(() => agentWatch.start(), [agentWatch]);
   const readRevision = useRef(revision);
   useEffect(() => {
     if (readRevision.current === revision) return;
@@ -1124,8 +1274,8 @@ function Desk({
     if (!saved) return;
     creatingPlan.current = null;
     setPendingPlan(undefined);
-    localStorage.removeItem(localKey + ":pending");
-  }, [localKey, pendingPlan]);
+    localStorage.removeItem(pendingKey);
+  }, [pendingKey, pendingPlan]);
   const existing = useWorkspaceQuery(session, {
     key: "files",
     manual: true,
@@ -1202,21 +1352,35 @@ function Desk({
     new Set(workReferences(visited.flatMap((r) => r.layout.cards))),
   ).sort();
   const sources = useRef(new Map<string, Source>());
+  const openId = runtime.openVersion?.id;
+  const openName = runtime.openVersion?.name;
+  const openVersion = useMemo(
+    () => (openId === undefined ? null : { id: openId, name: openName }),
+    [openId, openName],
+  );
+  // The same path can hold other work in another version, so nothing found in one shows in the next.
+  const sourcesIn = useRef(openId);
+  if (sourcesIn.current !== openId) {
+    sourcesIn.current = openId;
+    sources.current = new Map();
+  }
+  const lookupKey = [...(openId === undefined ? [] : [openId]), ...references].join(",");
   const statusChanged = useRef(false);
   const lookup = useWorkspaceQuery(session, {
-    key: references.join(","),
+    key: lookupKey,
     load: () => {
       statusChanged.current = false;
       return resolveCardsReporting(workspaceId, references, sources.current);
     },
   });
-  const opening = useSourcesOpening(references.join(","), lookup);
+  const opening = useSourcesOpening(lookupKey, lookup);
   const resolved = lookup.value?.sources;
   useLayoutEffect(() => {
     // Keep mounted guests across transient lookup failures. A successful
     // answer replaces the entire cache, including unavailable references.
     if (resolved) sources.current = new Map(resolved);
   }, [resolved]);
+  useEffect(() => agentWatch.placed(), [agentWatch, resolved, localThreads]);
   // A file becomes large when it is placed, so a new list of placed files asks again.
   const placedFiles = [...(resolved?.values() ?? [])]
     .flatMap((source) => (source?.kind === "file" ? [source.path] : []))
@@ -1315,11 +1479,13 @@ function Desk({
     setOpeningApp(undefined);
   }, []);
   useLayoutEffect(cancelAppOpen, [id, cancelAppOpen]);
-  function showAppAccess(root: string) {
+  function showAppAccess(root: string, versionId?: string) {
     cancelAppOpen();
     close();
-    setAppAccessRoot(root);
+    setAppAccess({ root, versionId });
   }
+  // A review belongs to the version it opened in.
+  useEffect(() => setAppAccess(null), [openId]);
   useLayoutEffect(() => {
     if (!openingApp) return;
     const card = current?.layout.cards.find(
@@ -1336,6 +1502,14 @@ function Desk({
       cancelAppOpen();
     }
   });
+  // Shows a widget placed just now before the next lookup answers. An app waits
+  // for its own lookup, which says which version's app it is.
+  async function keepSource(reference: string, source: Source) {
+    let here: Source | undefined = source;
+    if (source.kind === "app")
+      here = (await resolveCards(workspaceId, [reference]).catch(() => null))?.get(reference);
+    if (here && sourcesIn.current === openId) sources.current.set(reference, here);
+  }
   function openApp(canvas: string, card: string, root: string, direct: boolean) {
     if (!limit || selected.current !== canvas) return;
     const key = appKey(canvas, card);
@@ -1489,6 +1663,16 @@ function Desk({
       paths.filter((_, i) => !found[i]),
     );
   }, [present.value]);
+  const openRoom = useRef<string>(undefined);
+  openRoom.current = current?.channel.id;
+  // Heard here, as a Room behind an expanded widget isn't drawn.
+  useEffect(
+    () =>
+      bridge().onAgentRunFinished((e) => {
+        if (e.workspaceId === workspaceId && e.channelId === openRoom.current) playSound("done");
+      }),
+    [workspaceId],
+  );
   // A new set of widget references must not cancel a pending visibility check.
   const listing = useMemo(
     () =>
@@ -1521,6 +1705,7 @@ function Desk({
         else statusChanged.current = true;
       }
       if (!activityAffectsFiles(e)) return;
+      if (!e.paths) setAnyFile((n) => n + 1);
       refreshLayouts(e.paths);
       const paths = e.paths?.filter((p) => !markerId(p));
       const shown = new Set<string>();
@@ -1585,7 +1770,7 @@ function Desk({
     setQuick(undefined);
     setPublishRoot(undefined);
     setSyncedPublishRoot(null);
-    setAppAccessRoot(null);
+    setAppAccess(null);
     backToSettings();
     setRecordsFor(undefined);
     setSheet(null);
@@ -1763,16 +1948,23 @@ function Desk({
     if (roomReveal.canvas === id && card) stage.current?.reveal(card.bounds);
   }, [roomReveal, id, current]);
 
+  // Only `reopen` takes a canvas out of Settled. Looking at one, or editing it, leaves it there.
   function select(canvas: string) {
     if (!live.current) return;
     if (selected.current && selected.current !== canvas) previous.current = selected.current;
-    setPrefs((p) => ({ ...p, current: canvas, settled: p.settled.filter((i) => i !== canvas) }));
+    setPrefs((p) => ({ ...p, current: canvas }));
     setActive(null);
     setFocusFile(undefined);
     setLanding(null);
     setFocusRoom(undefined);
     setExpanded(null);
     close();
+  }
+  // The latest settle of each canvas whose Room hasn't said yet what waits in it.
+  const settling = useRef(new Map<string, symbol>());
+  function reopen(canvas: string) {
+    settling.current.delete(canvas);
+    setPrefs((p) => ({ ...p, settled: p.settled.filter((i) => i !== canvas) }));
   }
   async function create(source?: Layout) {
     if (inFlight.current || !live.current) return;
@@ -1781,21 +1973,26 @@ function Desk({
     navigateOnCreate.current = true;
     const plan = creatingPlan.current ?? starterLayout(allRecords, source);
     creatingPlan.current = plan;
-    const key = localKey + ":pending";
     try {
-      localStorage.setItem(key, JSON.stringify(plan));
-      const result = await createCanvas(workspaceId, plan);
+      localStorage.setItem(pendingKey, JSON.stringify(plan));
+      const result = await createCanvas(workspaceId, plan, versionId);
       if (!live.current) return;
       const room = result.layout.cards.find((card) => card.reference === "room");
-      localStorage.removeItem(key);
+      localStorage.removeItem(pendingKey);
       creatingPlan.current = null;
       setPendingPlan(undefined);
       insert(result);
       const style = source && prefs.styles?.[source.id];
+      const background = source && backgroundOf(source.id);
+      if (background)
+        void copyCanvasBackground(workspaceId, background, canvasFolder(plan.id)).catch((cause) => {
+          if (live.current) report("Couldn’t copy the background to " + plan.title + ".", cause);
+        });
       setPrefs((p) => ({
         ...p,
         order: [...(p.order ?? []), plan.id],
         styles: style ? { ...p.styles, [plan.id]: style } : p.styles,
+        plain: source && p.plain?.includes(source.id) ? [...p.plain, plan.id] : p.plain,
       }));
       if (navigateOnCreate.current) {
         select(plan.id);
@@ -1810,7 +2007,7 @@ function Desk({
       if (cause instanceof OccupiedFolder) {
         creatingPlan.current = null;
         setPendingPlan(undefined);
-        localStorage.removeItem(key);
+        localStorage.removeItem(pendingKey);
         report("Couldn’t use this folder. Try New canvas again.", cause);
       } else {
         setPendingPlan(plan);
@@ -1833,6 +2030,7 @@ function Desk({
   }
   function settle(record: CanvasRecord) {
     const canvas = record.layout.id;
+    const { working, waiting } = agentWatch.doing(canvas, record.channel.id);
     setRunning((all) => all.filter((v) => v.canvas !== canvas));
     const next = deskCallbackRef.current.replacementFor(canvas);
     setPrefs((p) => ({
@@ -1845,10 +2043,32 @@ function Desk({
       setExpanded(null);
     }
     close();
-    notice("Canvas settled.", () => {
-      if (id === canvas) select(canvas);
-      else setPrefs((p) => ({ ...p, settled: p.settled.filter((i) => i !== canvas) }));
-    });
+    const say = (waits: boolean, quiet = false) =>
+      notice(
+        settledWords({ working, waiting: waits }),
+        () => {
+          reopen(canvas);
+          if (id === canvas) select(canvas);
+        },
+        {
+          identity: "settled:" + canvas,
+          quiet,
+          onDismiss: () => void settling.current.delete(canvas),
+        },
+      );
+    say(waiting);
+    if (waiting) return;
+    // A shared Room can answer late, so Undo doesn't wait for it.
+    const settled = Symbol();
+    settling.current.set(canvas, settled);
+    const wanted = () => live.current && settling.current.get(canvas) === settled;
+    void agentAsksInRoom(workspaceId, record.channel.id, wanted).then(
+      (asks) => {
+        if (asks && wanted()) say(true, true);
+      },
+      // The settle still holds. Only what waits in the Room stays unsaid.
+      () => undefined,
+    );
   }
   async function changeDeletion(record: CanvasRecord, deleting: boolean) {
     const { id: canvas, title } = record.layout;
@@ -1856,12 +2076,12 @@ function Desk({
       const saved = await setDeleted(record, deleting);
       if (!saved || !live.current) return;
       if (deleting) {
+        settling.current.delete(canvas);
         const next = deskCallbackRef.current.replacementFor(canvas);
         setRunning((all) => all.filter((v) => v.canvas !== canvas));
         setPrefs((p) => ({
           ...p,
           current: p.current === canvas ? next : p.current,
-          settled: p.settled.filter((v) => v !== canvas),
         }));
         notice(`Moved “${title}” to Deleted.`, () =>
           deskCallbackRef.current.retryDeletion(canvas, false),
@@ -1953,6 +2173,7 @@ function Desk({
   function canvasActions(record: CanvasRecord): MenuEntry[] {
     const canvas = record.layout.id;
     const pinned = pinnedSet.has(canvas);
+    const settled = settledSet.has(canvas);
     return [
       {
         id: "pin",
@@ -2012,12 +2233,22 @@ function Desk({
         },
       },
       "separator",
-      {
-        id: "settle",
-        label: "Settle canvas",
-        icon: <Archive size={15} />,
-        onSelect: () => settle(record),
-      },
+      settled
+        ? {
+            id: "reopen",
+            label: "Reopen canvas",
+            icon: <ArchiveRestore size={15} />,
+            onSelect: () => {
+              close();
+              reopen(canvas);
+            },
+          }
+        : {
+            id: "settle",
+            label: "Settle canvas",
+            icon: <Archive size={15} />,
+            onSelect: () => settle(record),
+          },
       {
         id: "delete",
         label: "Delete canvas",
@@ -2031,6 +2262,24 @@ function Desk({
   const positions = new Map(prefs.order?.map((canvas, i) => [canvas, i]));
   // A tab's swatch, its paper and the style picker all read the same answer.
   const styleFor = (canvas: string) => prefs.styles?.[canvas] ?? "Paper";
+  const filePaths = useMemo(
+    () => new Set(files.flatMap((f) => (f.kind === "file" ? [f.path] : []))),
+    [files],
+  );
+  const backgroundOf = (canvas: string) => canvasBackground(canvasFolder(canvas), filePaths);
+  const fileRevision = (path: string) =>
+    [runtime.versionEpoch, anyFile, changedFiles[path] ?? 0].join(".");
+  const backgroundPicture = (canvas: string) => {
+    const picture = backgroundOf(canvas)?.picture;
+    return picture && backgroundPictureUrl(workspaceId, picture, fileRevision(picture));
+  };
+  // A canvas's own background, unless this person chose a style over it.
+  const shownBackground = (canvas: string) =>
+    prefs.plain?.includes(canvas) ? undefined : backgroundOf(canvas);
+  const backdropKind = (canvas: string) => {
+    const background = shownBackground(canvas);
+    return background && (background.page ? "live" : "still");
+  };
   const ordered = allRecords
     .map((record) => ({
       record,
@@ -2043,7 +2292,7 @@ function Desk({
           ? "Settled"
           : null,
       pinned: pinnedSet.has(record.layout.id),
-      style: styleFor(record.layout.id),
+      style: shownBackground(record.layout.id) ? ("Custom" as const) : styleFor(record.layout.id),
     }))
     .sort(
       (a, b) =>
@@ -2131,8 +2380,10 @@ function Desk({
       const pending = (Array.isArray(input) ? input : [input]).flatMap((source): Source[] => {
         if (source.kind !== "browser") return [source];
         const url = cleanStartPageUrl(source.url);
-        if (!url) report(`dohc can’t place this web address. ${LIMIT}`);
-        else fullUrls.push(source.url);
+        if (!url) {
+          refuseOn(canvas, []);
+          report(`dohc can’t place this web address. ${LIMIT}`);
+        } else fullUrls.push(source.url);
         return url ? [{ ...source, url }] : [];
       });
       const { center, size } = viewOf(canvas);
@@ -2141,7 +2392,11 @@ function Desk({
       for (let i = 0; i < pending.length; i += 16) {
         const batch = pending.slice(i, i + 16);
         const results = await Promise.allSettled(
-          batch.map((source) => referenceFor(workspaceId, source)),
+          batch.map(async (source) => {
+            const reference = await referenceFor(workspaceId, source);
+            await keepSource(reference, source);
+            return reference;
+          }),
         );
         if (!live.current || (visit !== undefined && visit !== openRequest.current)) return;
         for (const [j, result] of results.entries()) {
@@ -2150,6 +2405,7 @@ function Desk({
           if (result.status === "rejected") {
             // Trying again repeats the refusal, so there is no Try again.
             const refused = isWorkFileRefused(result.reason);
+            if (!isUnanswered(result.reason)) refuseOn(canvas, []);
             report(
               refused
                 ? (readError(result.reason).words ?? "")
@@ -2163,7 +2419,6 @@ function Desk({
             continue;
           }
           clearReport(identity);
-          sources.current.set(result.value, source);
           items.push({ source, reference: result.value });
         }
       }
@@ -2258,7 +2513,7 @@ function Desk({
         return placed.layout;
       });
       if (appCard && (placedAll || alreadyPlaced) && !Array.isArray(input) && input.kind === "app")
-        openApp(canvas, appCard, input.path, canAskFor(record));
+        openApp(canvas, appCard, input.path, opensDirectly(record));
       // A web page someone just placed opens right away.
       if (placedAll && limit > 0)
         pages.forEach((page, i) => {
@@ -2278,6 +2533,7 @@ function Desk({
         }
       },
       openChat: (target) => openChatTarget(target),
+      refuseAdd: () => refuseOn(canvas, []),
       changeView: (key, view, defer) => {
         if (defer) return deferCalendarDate(defer, layout, key, edit);
         edit(canvas, (v) => changeView(v, key, view));
@@ -2300,12 +2556,13 @@ function Desk({
       notice,
       refresh,
       appEdits,
-      directOpen: canAskFor(record),
+      directOpen: opensDirectly(record),
       sharePath: runtime.openSharePath,
       openToEditFor: runtime.openToEditFor,
       undoAgentRun: runtime.undoAgentRun,
       mountContentEpoch: runtime.mountContentEpoch,
       versionEpoch: runtime.versionEpoch,
+      openVersion,
     };
   }
   const canvasTitles = useMemo(
@@ -2314,10 +2571,6 @@ function Desk({
   );
   const ctx = current && context(current);
   const path = ctx && inkPath(ctx.folder);
-  const filePaths = useMemo(
-    () => new Set(files.flatMap((f) => (f.kind === "file" ? [f.path] : []))),
-    [files],
-  );
   const hasInk = !!path && filePaths.has(path);
   // Points an unavailable widget at the source chosen in its place, such as
   // a file renamed or moved outside dohc. The widget keeps its spot and view.
@@ -2326,13 +2579,14 @@ function Desk({
     try {
       reference = await referenceFor(workspaceId, chosen);
     } catch (cause) {
+      if (!isUnanswered(cause)) refuseOn(target.canvas, [target.card]);
       report("Couldn’t point the widget at " + sourceName(chosen) + ".", cause, () =>
         pointWidgetAt(target, chosen),
       );
       return;
     }
     if (!live.current) return;
-    sources.current.set(reference, chosen);
+    await keepSource(reference, chosen);
     // The widget shows another source and view. Its place and size stay as they are.
     let found = false;
     const { step } = change(target.canvas, (now) => ({
@@ -2345,7 +2599,11 @@ function Desk({
         return { ...rest, reference, ...(view ? { view } : {}) };
       }),
     }));
-    if (found) announce("Changed the widget to " + sourceName(chosen) + ".", target.canvas, step);
+    if (!found) return;
+    seenOrStandIn(standIn, seenIn, target.canvas).restart(
+      seenAs(target.card, chosen, initial.version.id),
+    );
+    announce("Changed the widget to " + sourceName(chosen) + ".", target.canvas, step);
   }
   const section = sheet === "settings" ? (runtime.syncSettings ? "sync" : settingsPage) : sheet;
   const showingAgents = section === "agents" || section === "add-agent";
@@ -2426,7 +2684,11 @@ function Desk({
                 <button
                   className="cv-row"
                   aria-label={`Restore ${layout.title}`}
-                  onClick={() => void changeDeletion(r, false)}
+                  onClick={() => {
+                    // Undo puts a deleted canvas back as it was. Restore asks for it back.
+                    reopen(layout.id);
+                    void changeDeletion(r, false);
+                  }}
                 >
                   <RotateCcw size={15} />
                   <span>{layout.title}</span>
@@ -2530,7 +2792,8 @@ function Desk({
       onSelect: () => show("settings"),
     },
   ];
-  if (current && !multiple)
+  // A settled canvas has no tab to hold its menu.
+  if (current && (!multiple || lookingAtSettled))
     workspaceActions.push(
       "separator",
       { section: current.layout.title },
@@ -2558,6 +2821,7 @@ function Desk({
       };
       const stable: CanvasActions = {
         open: (...args) => refreshLatest()?.open(...args) ?? Promise.resolve(),
+        refuseAdd: () => refreshLatest()?.refuseAdd(),
         openSettings: (action) => refreshLatest()?.openSettings(action),
         openChat: (target) => refreshLatest()?.openChat?.(target),
         changeView: (key, view, defer) => {
@@ -2641,6 +2905,7 @@ function Desk({
     viewOf,
     threadsToClear,
     change,
+    refuseOn,
     announce,
     removeWidgets,
     isOpen,
@@ -2766,6 +3031,7 @@ function Desk({
       }}
       data-cv-focus={id && focusMode ? "" : undefined}
       data-cv-paper={id && styleFor(id)}
+      data-cv-backdrop={id && backdropKind(id)}
     >
       <IntakeDeliveryMonitor
         workspace={workspace}
@@ -2780,14 +3046,22 @@ function Desk({
         const inkHere = visible ? hasInk : filePaths.has(inkPath(canvasFolder(canvas)));
         const openingAppHere =
           openingApp && openingApp.key.startsWith(canvas + "/") ? openingApp : undefined;
+        const background = shownBackground(canvas);
         return (
           <CanvasLayer
             key={canvas}
             record={record}
+            seenIn={seenIn}
+            standIn={standIn}
+            versionId={initial.version.id}
+            local={!workspace.sync}
             visible={visible}
             warmHere={warmHere}
             onUnsavedInk={onUnsavedInk}
             style={styleFor(canvas)}
+            backgroundPage={background?.page}
+            backgroundPageRevision={background?.page ? fileRevision(background.page) : ""}
+            backgroundPicture={background && backgroundPicture(canvas)}
             camera={cameraFor(canvas)}
             wheelZoom={prefs.wheelZoom}
             activeId={visible ? active : null}
@@ -2798,6 +3072,7 @@ function Desk({
             inkHere={inkHere}
             canAsk={canAskFor(record)}
             canExitFocus={visible && focusMode && !list && !menu}
+            agentLights={agentWatch.lights}
             localThreads={visible ? (localThreads ?? undefined) : undefined}
             loading={visible && localThreads === undefined && threads.error === null}
             threadsPending={visible ? threads.pending : false}
@@ -2835,6 +3110,7 @@ function Desk({
             undoAgentRun={runtime.undoAgentRun}
             mountContentEpoch={runtime.mountContentEpoch}
             versionEpoch={runtime.versionEpoch}
+            openVersion={openVersion}
             openingAppHere={openingAppHere}
             stageRef={visible ? stage : null}
             zoomLabel={visible ? zoomLabel : undefined}
@@ -2915,6 +3191,47 @@ function Desk({
           )}
         </div>
         {!current && canvasList}
+        {runtime.openVersion && (
+          <div
+            className="cv-version"
+            role="status"
+            aria-label="Open version"
+            title={runtime.openVersion.name}
+          >
+            <Layers size={15} aria-hidden />
+            <span>
+              {runtime.openVersion.name ? `Version: ${runtime.openVersion.name}` : "Not Main"}
+            </span>
+            <button
+              className="cv-btn"
+              disabled={runtime.openVersion.switching}
+              onClick={runtime.openVersion.backToMain}
+            >
+              Back to Main
+            </button>
+          </div>
+        )}
+        {lookingAtSettled && current && (
+          <div
+            className="cv-version"
+            role="status"
+            aria-label="Settled canvas"
+            title={current.layout.title}
+          >
+            <Archive size={15} aria-hidden />
+            <span>Settled: {current.layout.title}</span>
+            <button
+              className="cv-btn"
+              onClick={() => {
+                flushSync(() => reopen(current.layout.id));
+                // This button is gone, so focus goes to the tab that came back.
+                document.querySelector<HTMLElement>("[data-cv-tab][aria-current]")?.focus();
+              }}
+            >
+              Reopen
+            </button>
+          </div>
+        )}
         <span className="cv-saving" role="status">
           {creating ? "Creating…" : saving ? "Saving…" : ""}
           {recovery && later === review && (
@@ -3030,12 +3347,23 @@ function Desk({
           {targeted?.action === "style" && targetLayout && (
             <Panel title="Canvas style" close={close}>
               <CanvasStyle
-                current={styleFor(targetLayout.id)}
+                current={shownBackground(targetLayout.id) ? "Custom" : styleFor(targetLayout.id)}
+                custom={
+                  backgroundOf(targetLayout.id) && { picture: backgroundPicture(targetLayout.id) }
+                }
                 change={(style) => {
-                  setPrefs((before) => ({
-                    ...before,
-                    styles: { ...before.styles, [targetLayout.id]: style },
-                  }));
+                  const canvas = targetLayout.id;
+                  const custom = !!backgroundOf(canvas);
+                  setPrefs((before) => {
+                    const plain = before.plain?.filter((other) => other !== canvas);
+                    return style === "Custom"
+                      ? { ...before, plain }
+                      : {
+                          ...before,
+                          styles: { ...before.styles, [canvas]: style },
+                          plain: custom ? [...(plain ?? []), canvas] : plain,
+                        };
+                  });
                   close();
                 }}
               />
@@ -3086,6 +3414,7 @@ function Desk({
                   name="title"
                   autoFocus
                   required
+                  onInvalid={(e) => refuse(e.currentTarget)}
                   pattern=".*\S.*"
                   title="Enter a name."
                   maxLength={64}
@@ -3299,6 +3628,7 @@ function Desk({
                       }}
                     />
                   </label>
+                  <SoundChoice />
                   {ctx && (
                     <button className="cv-row" onClick={() => setSettingsPage("agents")}>
                       <Settings2 size={16} />
@@ -3532,16 +3862,17 @@ function Desk({
               </footer>
             </Panel>
           )}
-          {appAccessRoot && (
+          {appAccess && (
             <LazyOwnerAppReviewDialog
               workspaceId={workspaceId}
-              appRoot={appAccessRoot}
-              title={basenameOf(appAccessRoot)}
+              appRoot={appAccess.root}
+              version={appVersion(appAccess.versionId, openVersion)}
+              title={basenameOf(appAccess.root)}
               reportError={report}
               onCollectionsChange={refresh}
               visible
-              onClose={() => setAppAccessRoot(null)}
-              onReopen={() => showAppAccess(appAccessRoot)}
+              onClose={() => setAppAccess(null)}
+              onReopen={() => showAppAccess(appAccess.root, appAccess.versionId)}
             />
           )}
           {syncedPublishRoot && (
@@ -3595,12 +3926,13 @@ interface LayerDeskBridge {
     update: (layout: Layout) => Layout,
     more?: Partial<Omit<Step, "cards">>,
   ) => { changed: boolean; step: Step; saving: Promise<unknown> | undefined };
+  refuseOn: (canvas: string, ids: readonly string[]) => void;
   announce: (message: string, canvas: string, step: Step) => void;
   isOpen: (canvas: string, card: string) => boolean;
   removeWidgets: (canvas: string, cards: readonly Card[], threads: ThreadChange[]) => void;
   startRunning: (target: View) => void;
   openApp: (canvas: string, card: string, root: string, direct: boolean) => void;
-  showAppAccess: (root: string) => void;
+  showAppAccess: (root: string, versionId?: string) => void;
   showPublish: (path: string) => void;
   retryThreads: () => Promise<void>;
   retryLookup: () => Promise<void>;
@@ -3623,8 +3955,18 @@ type CanvasLayerProps = {
   record: CanvasRecord;
   visible: boolean;
   warmHere: boolean;
+  // What this person has seen here is kept under this. Null until it is known who they are.
+  seenIn: string | null;
+  standIn: string;
+  // The version this canvas was read in.
+  versionId: string;
+  // Its Collections are this computer's own.
+  local: boolean;
   onUnsavedInk: (canvas: string, unsaved: boolean) => void;
   style: string;
+  backgroundPage: string | undefined;
+  backgroundPageRevision: string;
+  backgroundPicture: string | undefined;
   camera: Camera;
   wheelZoom: boolean | undefined;
   activeId: string | null;
@@ -3635,6 +3977,7 @@ type CanvasLayerProps = {
   inkHere: boolean;
   canAsk: boolean;
   canExitFocus: boolean;
+  agentLights: AgentLights;
   localThreads: readonly CanvasThreadLink[] | undefined;
   loading: boolean;
   threadsPending: boolean;
@@ -3672,6 +4015,7 @@ type CanvasLayerProps = {
   undoAgentRun: CanvasContext["undoAgentRun"];
   mountContentEpoch: CanvasContext["mountContentEpoch"];
   versionEpoch: CanvasContext["versionEpoch"];
+  openVersion: CanvasContext["openVersion"];
   openingAppHere: OpenAppRequest | undefined;
   stageRef: RefObject<CanvasStageHandle | null> | null;
   zoomLabel: RefObject<HTMLButtonElement | null> | undefined;
@@ -3683,8 +4027,15 @@ const CanvasLayer = memo(function CanvasLayer({
   record,
   visible,
   warmHere,
+  seenIn,
+  standIn,
+  versionId,
+  local,
   onUnsavedInk,
   style,
+  backgroundPage,
+  backgroundPageRevision,
+  backgroundPicture,
   camera,
   wheelZoom,
   offerHistory,
@@ -3695,6 +4046,7 @@ const CanvasLayer = memo(function CanvasLayer({
   inkHere,
   canAsk,
   canExitFocus,
+  agentLights,
   localThreads,
   loading,
   threadsPending,
@@ -3732,6 +4084,7 @@ const CanvasLayer = memo(function CanvasLayer({
   undoAgentRun,
   mountContentEpoch,
   versionEpoch,
+  openVersion,
   openingAppHere,
   stageRef,
   zoomLabel,
@@ -3756,12 +4109,13 @@ const CanvasLayer = memo(function CanvasLayer({
       notice,
       refresh,
       appEdits,
-      directOpen: canAsk,
+      directOpen: canAsk && !openVersion,
       sharePath,
       openToEditFor,
       undoAgentRun,
       mountContentEpoch,
       versionEpoch,
+      openVersion,
     }),
     [
       actions,
@@ -3784,6 +4138,7 @@ const CanvasLayer = memo(function CanvasLayer({
       undoAgentRun,
       mountContentEpoch,
       versionEpoch,
+      openVersion,
     ],
   );
   const sourceFor = useCallback(
@@ -3796,11 +4151,24 @@ const CanvasLayer = memo(function CanvasLayer({
     [resolved, sourcesRef],
   );
   const cards = useMemo(() => record.layout.cards.filter(isKnownCard), [record.layout.cards]);
+  const seen = useSeenCanvas(standIn, seenIn, canvas, local);
+  useEffect(() => {
+    // Threads load on their own, and only for the canvas on screen.
+    if (visible && !loading && !threadsError)
+      seen.keep(
+        new Set([
+          ...record.layout.cards.map((card) => seenAs(card.id, undefined, versionId)),
+          ...(localThreads ?? []).map((link) => "thread:" + link.id),
+        ]),
+        versionId,
+      );
+  }, [seen, record.layout.cards, localThreads, visible, loading, threadsError, versionId]);
   const placements = useMemo<Placement[]>(() => {
     const front = nextZ(record.layout.cards);
     const next: Placement[] = cards.map((c) => ({
       ...placement(c, sourceFor(c)),
       z: visible && c.id === activeId ? front : c.z,
+      seenAs: seenAs(c.id, sourceFor(c), versionId),
     }));
     for (const link of localThreads ?? []) {
       const key = "thread:" + link.id;
@@ -3813,7 +4181,14 @@ const CanvasLayer = memo(function CanvasLayer({
       });
     }
     return next;
-  }, [record.layout.cards, cards, sourceFor, visible, activeId, localThreads]);
+  }, [record.layout.cards, cards, sourceFor, visible, activeId, localThreads, versionId]);
+  const root = useRef<HTMLDivElement>(null);
+  useSparks(root, seen, workspaceId, placements, visible);
+  const roomId = record.channel.id;
+  const lightsHere = useMemo(
+    () => ({ lights: agentLights, canvasId: canvas, roomId }),
+    [agentLights, canvas, roomId],
+  );
   const threadsByKey = useMemo(() => {
     if (!localThreads?.length) return null;
     const map = new Map<string, CanvasThreadLink>();
@@ -3904,11 +4279,15 @@ const CanvasLayer = memo(function CanvasLayer({
       const d = deskRef.current;
       const tab = d.tabs.find((t) => t.id === target);
       if (!visible || !tab || target === canvas) return;
+      const refused = (why?: string) => {
+        d.refuseOn(canvas, [key]);
+        if (why) d.notice(why);
+      };
       const card = cards.find((c) => c.id === key);
       const source = card && sourceFor(card);
       if (!card || !source)
-        return d.notice("Open this widget’s source before adding it to another canvas.");
-      if (source.kind === "room") return d.notice("Each canvas has its own Room.");
+        return refused("Open this widget’s source before adding it to another canvas.");
+      if (source.kind === "room") return refused("Each canvas has its own Room.");
       const copyId = crypto.randomUUID();
       const threads = await d.threadsToClear(target);
       const { center, size } = d.viewOf(target);
@@ -3924,9 +4303,10 @@ const CanvasLayer = memo(function CanvasLayer({
         present = next === layout;
         return next;
       });
-      if (present) return d.notice("This widget is already on " + tab.title + ".");
-      if (changed)
-        d.announce("Added to " + tab.title + ". The original stayed here.", target, step);
+      if (present) return refused("This widget is already on " + tab.title + ".");
+      if (!changed) return refused();
+      d.announce("Added to " + tab.title + ". The original stayed here.", target, step);
+      return true;
     },
     [canvas, visible, cards, sourceFor, deskRef],
   );
@@ -3939,6 +4319,8 @@ const CanvasLayer = memo(function CanvasLayer({
       const d = deskRef.current;
       // A key gives no warning, so an app or web page in use stays.
       const ids = input ? all.filter((id) => !d.isOpen(canvas, id)) : all;
+      const kept = all.filter((id) => !ids.includes(id));
+      if (kept.length) d.refuseOn(canvas, kept);
       if (!ids.length) return;
       d.removeWidgets(
         canvas,
@@ -3951,7 +4333,10 @@ const CanvasLayer = memo(function CanvasLayer({
     },
     [canvas, cards, threadsByKey, deskRef],
   );
-  const onAppAccess = useCallback((root: string) => deskRef.current.showAppAccess(root), [deskRef]);
+  const onAppAccess = useCallback(
+    (root: string, versionId?: string) => deskRef.current.showAppAccess(root, versionId),
+    [deskRef],
+  );
   const onPublish = useCallback((path: string) => deskRef.current.showPublish(path), [deskRef]);
   const onShowRecords = useCallback(
     (key: string) => {
@@ -4050,11 +4435,16 @@ const CanvasLayer = memo(function CanvasLayer({
               "Opening…"
             ) : (
               <>
+                {!unread && <SeenGone />}
                 <FileQuestion />
                 <p>
                   {unread
                     ? "Couldn’t check this widget’s source. Try again to reload it."
-                    : "This item is unavailable. A file over 10 MB stays on the computer that added it. If you moved or renamed this item, choose it again in the Library."}
+                    : openVersion
+                      ? openVersion.name
+                        ? `Not in the version “${openVersion.name}”.`
+                        : "Not in this version."
+                      : "This item is unavailable. A file over 10 MB stays on the computer that added it. If you moved or renamed this item, choose it again in the Library."}
                 </p>
                 <button className="cv-btn" onClick={() => void deskRef.current.retryLookup()}>
                   Try again
@@ -4077,6 +4467,7 @@ const CanvasLayer = memo(function CanvasLayer({
       if (source.kind === "app" && !runningKeys.has(key)) {
         const direct =
           canAsk &&
+          isMain(source.versionId) &&
           !filePaths.has(source.path + "/app.publish.json") &&
           filePaths.has(source.path + "/index.html");
         return (
@@ -4163,15 +4554,18 @@ const CanvasLayer = memo(function CanvasLayer({
                 url && c.id === p.id && isBrowserCard(c)
                   ? { ...c, browser: { ...c.browser, url, title: title || undefined } }
                   : c;
-              if (
-                !url ||
-                !deskRef.current.edit(canvas, (v) => ({ ...v, cards: v.cards.map(start) }))
-              )
+              const saved =
+                !!url &&
+                !!deskRef.current.edit(canvas, (v) => ({ ...v, cards: v.cards.map(start) }));
+              if (!saved) {
+                deskRef.current.refuseOn(canvas, [p.id]);
                 deskRef.current.report(
                   url
                     ? "Couldn’t update the start page."
                     : `dohc can’t save this start page. ${LIMIT}`,
                 );
+              }
+              return saved;
             }}
             onTitle={d.namesFor.current.get(key)}
             takeLaunch={() => {
@@ -4208,6 +4602,7 @@ const CanvasLayer = memo(function CanvasLayer({
       cards,
       lookupError,
       lookupUnread,
+      openVersion,
       opening,
       runningKeys,
       canAsk,
@@ -4230,44 +4625,73 @@ const CanvasLayer = memo(function CanvasLayer({
       deskRef,
     ],
   );
+  const background = useMemo(
+    () =>
+      backgroundPage || backgroundPicture ? (
+        <CanvasBackground
+          workspaceId={workspaceId}
+          picture={backgroundPicture}
+          page={backgroundPage}
+          pageRevision={backgroundPageRevision}
+          play
+          onScreen={visible && !expandedId}
+          report={report}
+        />
+      ) : undefined,
+    [
+      workspaceId,
+      backgroundPicture,
+      backgroundPage,
+      backgroundPageRevision,
+      visible,
+      expandedId,
+      report,
+    ],
+  );
   return (
     <div
+      ref={root}
       hidden={!visible}
       inert={!visible}
       data-paper={style}
+      data-cv-backdrop={background && (backgroundPage ? "live" : "still")}
       role="region"
       aria-label={record.layout.title}
       data-current-canvas={visible ? canvas : undefined}
     >
-      <CanvasStage
-        ref={stageRef}
-        visible={visible}
-        loading={loading}
-        placements={placements}
-        ink={ink}
-        camera={camera}
-        wheelZoom={wheelZoom}
-        activeId={activeId}
-        expandedId={expandedId}
-        onExitFocus={onExitFocus}
-        zoomLabel={zoomLabel}
-        onCamera={onCamera}
-        onFocus={onFocus}
-        onMove={onMove}
-        onReuse={onReuse}
-        onExpand={onExpand}
-        onRemove={onRemove}
-        onAppAccess={onAppAccess}
-        onPublish={onPublish}
-        onShowRecords={onShowRecords}
-        onRoomSettings={contextForCard.openSettings}
-        onDropFiles={onDropFiles}
-        onNewNote={onNewNote}
-        onPaste={onPaste}
-        dropLabel={"Copy to " + record.layout.title}
-        renderTitle={renderTitle}
-        renderBody={renderBody}
-      />
+      <AgentLightsContext value={lightsHere}>
+        <CanvasStage
+          ref={stageRef}
+          background={background}
+          visible={visible}
+          loading={loading}
+          seen={seen}
+          placements={placements}
+          ink={ink}
+          camera={camera}
+          wheelZoom={wheelZoom}
+          activeId={activeId}
+          expandedId={expandedId}
+          onExitFocus={onExitFocus}
+          zoomLabel={zoomLabel}
+          onCamera={onCamera}
+          onFocus={onFocus}
+          onMove={onMove}
+          onReuse={onReuse}
+          onExpand={onExpand}
+          onRemove={onRemove}
+          onAppAccess={onAppAccess}
+          onPublish={onPublish}
+          onShowRecords={onShowRecords}
+          onRoomSettings={contextForCard.openSettings}
+          onDropFiles={onDropFiles}
+          onNewNote={onNewNote}
+          onPaste={onPaste}
+          dropLabel={"Copy to " + record.layout.title}
+          renderTitle={renderTitle}
+          renderBody={renderBody}
+        />
+      </AgentLightsContext>
       {visible && threadsError && (
         <button
           className="cv-btn cv-thread-retry"

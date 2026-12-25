@@ -1,6 +1,7 @@
 import { calendarDate, setCalendarDate, finishDate, type DateChoice } from "./calendarDateChoice";
 import type { WorkspaceSession } from "../workspace/workspaceSession";
 import type { DatasetDescription } from "@dohc/security-contract/dataset";
+import type { DohcDesktopBridge } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
 import { tableRead } from "../transactionalCollectionModel";
 import { pendingCanvasSave } from "../fieldRemoval";
@@ -20,6 +21,8 @@ export function readableCalendarDate(dataset: DatasetDescription, choice: DateCh
 }
 
 export async function addCalendarDate(input: {
+  /** Where its changes go, when not straight to the bridge. */
+  api?: Pick<DohcDesktopBridge, "dataset">;
   session: WorkspaceSession;
   workspaceId: string;
   dataset: DatasetDescription;
@@ -40,7 +43,7 @@ export async function addCalendarDate(input: {
   const name = listDefaults.calendar.field;
   try {
     await pendingCanvasSave(session);
-    const api = bridge();
+    const api = input.api ?? bridge();
     if (!input.current()) return;
     if (!clean()) return input.openDialog();
     const prepared = await api.dataset({

@@ -1,14 +1,18 @@
 import { readBoundedJson } from "@dohc/service-http";
 import { UnauthorizedError, type ResolveAccountSession } from "@dohc/workspace-auth/session";
 import {
+  isAndroidPushEndpoint,
   isApnsDeviceToken,
   isApnsEnvironment,
+  isPushAuthSecret,
   isPushQuietHours,
+  PUSH_ANDROID_DEVICES_PATH,
   PUSH_DEVICE_PREFERENCES_PATH,
   PUSH_MAX_REQUEST_BYTES,
   PUSH_NOTIFICATION_CATEGORIES,
   PUSH_PAUSE_MAX_MS,
   PUSH_PAUSE_MIN_MS,
+  type AndroidPushDeviceStatus,
   type PushDevicePreferencesStatus,
   type PushDeviceStatus,
   type PushNotificationCategory,
@@ -16,7 +20,7 @@ import {
 } from "@dohc/workspace-contracts/push-subscriptions";
 import { bearerAccountSession } from "./accountWorkspaceRoutes";
 import { badRequest, notFound, relayError, RelayError } from "./errors";
-import type { ApnsConfig } from "./pushConfig";
+import { isP256PublicKey, type AndroidPushConfig, type ApnsConfig } from "./pushConfig";
 import { parseWorkspaceId } from "./requestInputs";
 import type { SyncRelayStorage } from "./storage";
 
@@ -26,6 +30,10 @@ const DEVICE_BODY_KEYS = new Map<string, string | null>([
   ["PUT", "environment,token"],
   ["DELETE", "generation"],
 ]);
+const ANDROID_BODY_KEYS = new Map(DEVICE_BODY_KEYS).set(
+  "PUT",
+  "auth,endpoint,p256dh,vapidPublicKey",
+);
 const PREFERENCES_PATCH_KEYS: ReadonlySet<string> = new Set([
   "categories",
   "showPreviews",
@@ -109,9 +117,11 @@ export function createPushDeviceRoutes(options: {
   storage: SyncRelayStorage;
   resolveAccountSession: ResolveAccountSession;
   apns: ApnsConfig | undefined;
+  android: AndroidPushConfig | undefined;
   nowMs: () => number;
 }) {
-  const { storage, apns } = options;
+  const { storage, apns, android } = options;
+  const sendsPhoneAlerts = Boolean(apns || android);
 
   const readJsonBody = async (request: Request): Promise<Record<string, unknown>> => {
     if (
@@ -140,8 +150,21 @@ export function createPushDeviceRoutes(options: {
       : { ok: true, available: true, enabled: false, generation: null };
   };
 
+  const androidStatusFor = (
+    userId: string,
+    sessionId: string,
+    nowMs: number,
+  ): AndroidPushDeviceStatus => {
+    if (!android) return { ok: true, available: false };
+    const { keyId, publicKey: vapidPublicKey } = android;
+    const row = storage.readAndroidPushDevice({ userId, sessionId, vapidKeyId: keyId, nowMs });
+    return row
+      ? { ok: true, available: true, enabled: true, generation: row.generation, vapidPublicKey }
+      : { ok: true, available: true, enabled: false, generation: null, vapidPublicKey };
+  };
+
   const preferencesFor = (userId: string, nowMs: number): PushDevicePreferencesStatus => {
-    if (!apns) return { ok: true, available: false };
+    if (!sendsPhoneAlerts) return { ok: true, available: false };
     return {
       ok: true,
       available: true,
@@ -160,7 +183,8 @@ export function createPushDeviceRoutes(options: {
     const nowMs = options.nowMs();
     if (session.expiresAtMs <= nowMs) throw new UnauthorizedError();
     if (patch !== null) {
-      if (!apns) throw new RelayError("conflict", "alerts are not set up on this server");
+      if (!sendsPhoneAlerts)
+        throw new RelayError("conflict", "alerts are not set up on this server");
       let validatedPatch = patch;
       if (patch.workspaceMute !== undefined) {
         let workspaceId: string;
@@ -198,7 +222,8 @@ export function createPushDeviceRoutes(options: {
     if (url.search) throw badRequest("invalid request");
     if (url.pathname === `/sync${PUSH_DEVICE_PREFERENCES_PATH}`)
       return await respondToPreferences(request);
-    const keys = DEVICE_BODY_KEYS.get(request.method);
+    const forAndroid = url.pathname === `/sync${PUSH_ANDROID_DEVICES_PATH}`;
+    const keys = (forAndroid ? ANDROID_BODY_KEYS : DEVICE_BODY_KEYS).get(request.method);
     if (keys === undefined) throw relayError("method_not_allowed");
     const input: Record<string, unknown> =
       keys === null
@@ -211,7 +236,28 @@ export function createPushDeviceRoutes(options: {
     if (session.clientKind !== "phone") throw notFound();
     const nowMs = options.nowMs();
     if (session.expiresAtMs <= nowMs) throw new UnauthorizedError();
-    if (request.method === "PUT") {
+    const { userId, sessionId } = session;
+    if (request.method === "PUT" && forAndroid) {
+      if (!android) throw new RelayError("conflict", "alerts are not set up on this server");
+      const { endpoint, p256dh, auth, vapidPublicKey } = input;
+      if (!isAndroidPushEndpoint(endpoint)) throw badRequest("endpoint is invalid");
+      if (!isP256PublicKey(p256dh)) throw badRequest("p256dh is invalid");
+      if (!isPushAuthSecret(auth)) throw badRequest("auth is invalid");
+      // The phone reads the key again and registers with the new one.
+      if (vapidPublicKey !== android.publicKey)
+        throw new RelayError("conflict", "this server's push key has changed");
+      storage.bindAndroidPushDevice({
+        userId,
+        sessionId,
+        sessionExpiresAtMs: session.expiresAtMs,
+        endpoint,
+        p256dh,
+        auth,
+        vapidKeyId: android.keyId,
+        ...(session.displayName === undefined ? {} : { accountName: session.displayName }),
+        nowMs,
+      });
+    } else if (request.method === "PUT") {
       if (!apns) throw new RelayError("conflict", "alerts are not set up on this server");
       const { token, environment } = input;
       if (!isApnsEnvironment(environment) || !apns.environments.has(environment))
@@ -231,13 +277,10 @@ export function createPushDeviceRoutes(options: {
       const { generation } = input;
       if (typeof generation !== "number" || !Number.isSafeInteger(generation) || generation < 1)
         throw badRequest("generation is invalid");
-      storage.removePushDevice({
-        userId: session.userId,
-        sessionId: session.sessionId,
-        generation,
-      });
+      if (forAndroid) storage.removeAndroidPushDevice({ userId, sessionId, generation });
+      else storage.removePushDevice({ userId, sessionId, generation });
     }
-    return Response.json(statusFor(session.userId, session.sessionId, nowMs), {
+    return Response.json((forAndroid ? androidStatusFor : statusFor)(userId, sessionId, nowMs), {
       headers: cacheHeaders,
     });
   };

@@ -92,6 +92,9 @@
     "packages/collection-views/src/colorPicker.tsx": {
       "raw-duration": 1
     },
+    "packages/collection-views/src/motion.ts": {
+      "raw-animate": 1
+    },
     "packages/collection-views/src/record/RecordProperties.tsx": {
       "raw-duration": 2
     },

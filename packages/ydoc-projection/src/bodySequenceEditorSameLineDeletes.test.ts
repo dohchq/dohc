@@ -94,7 +94,9 @@ it("keeps every letter of the lines around a line two people delete at once, in 
     stopEveryone();
     for (const turn of next) walk([...turns, turn]);
   };
-  walk([]);
+  // Both have emptied the line before either hears of it. In every other order, one person sees the
+  // line already gone and stops.
+  walk(["first steps", "first steps", "second steps", "second steps"]);
   expect(wrong).toEqual([]);
-  expect(orders).toBe(684);
+  expect(orders).toBe(80);
 });

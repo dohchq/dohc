@@ -11,6 +11,7 @@ import {
   type TransactionalDatasetDescription,
   type TransactionalInvoke,
 } from "./TransactionalCollectionPage";
+import { recordShakes } from "./shakes.testSupport";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const name = id(3),
@@ -334,13 +335,15 @@ describe("a Data Collection's table", () => {
     );
     const { onError } = setup({ invoke });
     await screen.findByText("Alice");
+    const shaken = recordShakes();
     type("Name", "Alicia");
     await waitFor(() => expect(mark("Name")).toBe("refused"));
+    expect(shaken).toEqual([cell("Name")]);
     expect(why("Name")).toBe(
       "The Collection refused this change. This record changed. Refresh the table.",
     );
-    expect(cell("Name").textContent).toContain("Alice");
-    expect(cell("Name").textContent).not.toContain("Alicia");
+    // The current value first, then what was typed, as not saved.
+    expect(cell("Name").textContent).toMatch(/^AliceNot saved: Alicia/);
     expect(onError).toHaveBeenCalledWith("The Collection refused this change.", refusal, null);
     // A refusal is an answer, so nothing offers to send it again.
     expect(within(cell("Name")).queryByRole("button", { name: "Try again" })).toBeNull();
@@ -357,6 +360,76 @@ describe("a Data Collection's table", () => {
     expect(cell("Name").textContent).toBe("Alice");
   });
 
+  it("keeps what was typed beside a value someone else saved first, and saves it over that value on Use mine", async () => {
+    let rows = page();
+    const stale = Object.assign(
+      new Error("This record changed. Refresh the table before editing it."),
+      {
+        code: "operation_refused",
+        refusal: { code: "stale_record", message: "This record changed." },
+      },
+    );
+    const invoke = vi.fn(
+      async (request: TransactionalInvoke): Promise<{ result: AppBackendJson }> => {
+        if (request.operationId === read) return { result: rows };
+        const { expectedVersion } = request.input as { expectedVersion: number };
+        if (expectedVersion !== 2) return { result: { id: 1, version: expectedVersion + 1 } };
+        rows = {
+          rows: [{ id: 1, version: 3, values: { [name]: "Ana", [amount]: 1, [status]: "New" } }],
+          nextCursor: null,
+        };
+        throw stale;
+      },
+    );
+    const { onError } = setup({ invoke });
+    await screen.findByText("Alice");
+    type("Name", "Alicia");
+    await waitFor(() => expect(cell("Name").textContent).toMatch(/^AnaNot saved: Alicia/));
+    const words = "This record changed first, so dohc did not save this value.";
+    expect(why("Name")).toBe(words);
+    expect(onError).toHaveBeenCalledExactlyOnceWith(
+      words,
+      expect.objectContaining({ message: words }),
+      null,
+      expect.any(String),
+    );
+    expect(screen.getByRole("note").textContent).toBe(`${words}Use mineDismiss`);
+    fireEvent.click(within(screen.getByRole("note")).getByRole("button", { name: "Use mine" }));
+    await waitFor(() => expect(sent(invoke, edit)).toHaveLength(2));
+    expect(sent(invoke, edit)[1]!.input).toEqual({
+      id: 1,
+      expectedVersion: 3,
+      values: { [name]: "Alicia" },
+    });
+    await waitFor(() => expect(mark("Name")).not.toBe("refused"));
+  });
+
+  it("does not save over a value that arrived behind the open editor until the person says so", async () => {
+    let rows = page();
+    const invoke = vi.fn(
+      async (request: TransactionalInvoke): Promise<{ result: AppBackendJson }> =>
+        request.operationId === read ? { result: rows } : { result: { id: 1, version: 4 } },
+    );
+    const view = setup({ invoke });
+    await screen.findByText("Alice");
+    fireEvent.click(cell("Name"));
+    press("F2");
+    fireEvent.change(editorInput(), { target: { value: "Alicia" } });
+    rows = { rows: [{ id: 1, version: 3, values: { [name]: "Ana" } }], nextCursor: null };
+    view.rerender(<TransactionalCollectionPage {...view.props} recordsChanged={1} />);
+    await waitFor(() => expect(cell("Name").textContent).toContain("Ana"));
+    fireEvent.keyDown(editorInput(), { key: "Enter" });
+    await waitFor(() => expect(cell("Name").textContent).toMatch(/^AnaNot saved: Alicia/));
+    expect(sent(invoke, edit)).toHaveLength(0);
+    fireEvent.click(within(cell("Name")).getByRole("button", { name: "Use mine" }));
+    await waitFor(() => expect(sent(invoke, edit)).toHaveLength(1));
+    expect(sent(invoke, edit)[0]!.input).toEqual({
+      id: 1,
+      expectedVersion: 3,
+      values: { [name]: "Alicia" },
+    });
+  });
+
   it("reverses the last edit from its receipt's prior values and version", async () => {
     const { invoke } = setup();
     await screen.findByText("Alice");
@@ -371,6 +444,270 @@ describe("a Data Collection's table", () => {
     await waitFor(() =>
       expect(screen.queryByRole("button", { name: "Undo last edit" })).toBeNull(),
     );
+  });
+});
+
+describe("a value that arrives behind an open editor", () => {
+  const ticket = id(7);
+  // Alice's record, then the same record after someone else changed it.
+  async function opened(overrides: Partial<Parameters<typeof setup>[0]> = {}) {
+    let rows: AppBackendJson = {
+      rows: [{ id: 1, version: 2, values: { [name]: "Alice", [amount]: 5, [ticket]: id(90) } }],
+      nextCursor: null,
+    };
+    const base = dataset();
+    const data = {
+      ...base,
+      tables: [
+        {
+          ...base.tables[0]!,
+          fields: [
+            ...base.tables[0]!.fields,
+            {
+              fieldId: ticket,
+              name: "Ticket",
+              type: "attachment" as const,
+              required: false,
+              unique: false,
+            },
+          ],
+        },
+      ],
+      operations: base.operations.map((operation) => ({
+        ...operation,
+        fieldIds: [...operation.fieldIds, ticket],
+      })),
+    };
+    const invoke = vi.fn(
+      async (request: TransactionalInvoke): Promise<{ result: AppBackendJson }> =>
+        request.operationId === read ? { result: rows } : { result: { id: 1, version: 4 } },
+    );
+    const onSettled = vi.fn();
+    const view = setup({ dataset: data, invoke, onSettled, ...overrides });
+    await screen.findByText("Alice");
+    let changes = 0;
+    const arrive = async (values: Record<string, AppBackendJson>, props = {}) => {
+      rows = {
+        rows: [
+          {
+            id: 1,
+            version: 3,
+            values: { [name]: "Alice", [amount]: 5, [ticket]: id(90), ...values },
+          },
+        ],
+        nextCursor: null,
+      };
+      const reads = sent(invoke, read).length;
+      view.rerender(
+        <TransactionalCollectionPage {...view.props} recordsChanged={++changes} {...props} />,
+      );
+      await waitFor(() => expect(sent(invoke, read).length).toBeGreaterThan(reads));
+      await act(async () => undefined);
+    };
+    const leave = async () => {
+      rows = { rows: [], nextCursor: null };
+      view.rerender(<TransactionalCollectionPage {...view.props} recordsChanged={++changes} />);
+      await waitFor(() => expect(grid().querySelector('[role="row"][data-index="0"]')).toBeNull());
+    };
+    return { invoke, view, arrive, leave, onSettled };
+  }
+
+  it("keeps a new name typed in the record's panel beside it, and sends nothing", async () => {
+    const { invoke, arrive } = await opened();
+    fireEvent.click(within(openPanel()).getByRole("button", { name: "Alice" }));
+    const input = within(panel()).getByRole("textbox", { name: "Name" });
+    fireEvent.change(input, { target: { value: "Alicia" } });
+    await arrive({ [name]: "Ana" });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(mark("Name")).toBe("refused"));
+    expect(sent(invoke, edit)).toHaveLength(0);
+    expect(cell("Name").textContent).toMatch(/^AnaNot saved: Alicia/);
+  });
+
+  it("keeps a file chosen in its cell beside it, and sends nothing", async () => {
+    const { invoke, arrive } = await opened({
+      uploadFile: async ({ file }) => ({
+        fileId: id(91),
+        name: file.name,
+        contentType: "text/plain",
+        byteLength: file.size,
+        sha256: "b".repeat(64),
+      }),
+    });
+    fireEvent.click(cell("Ticket"));
+    press("F2");
+    fireEvent.change(within(editor()!).getByLabelText("Ticket"), {
+      target: { files: [new File(["mine"], "mine.txt", { type: "text/plain" })] },
+    });
+    const save = within(editor()!).getByRole("button", { name: "Save" });
+    await waitFor(() => expect(save.hasAttribute("data-unsaved")).toBe(true));
+    await arrive({ [ticket]: id(92) });
+    fireEvent.click(save);
+    await waitFor(() => expect(mark("Ticket")).toBe("refused"));
+    expect(sent(invoke, edit)).toHaveLength(0);
+  });
+
+  it("says nothing is unsaved when the person typed the very value that arrived", async () => {
+    const { invoke, arrive } = await opened();
+    fireEvent.click(cell("Name"));
+    press("F2");
+    fireEvent.change(editorInput(), { target: { value: "Ana" } });
+    await arrive({ [name]: "Ana" });
+    fireEvent.keyDown(editorInput(), { key: "Enter" });
+    await act(async () => undefined);
+    expect(mark("Name")).toBeNull();
+    expect(sent(invoke, edit)).toHaveLength(0);
+  });
+
+  it("takes a refused change back once a read shows the very value it held", async () => {
+    const stale = Object.assign(new Error("This record changed."), {
+      code: "operation_refused",
+      refusal: { code: "stale_record", message: "This record changed." },
+    });
+    const { invoke, arrive, view, onSettled } = await opened();
+    invoke.mockImplementationOnce(async () => {
+      throw stale;
+    });
+    type("Name", "Ana");
+    await waitFor(() => expect(view.onError).toHaveBeenCalledOnce());
+    const identity = view.onError.mock.calls[0]![3];
+    expect(identity).toEqual(expect.any(String));
+    await arrive({ [name]: "Ana" });
+    await waitFor(() => expect(mark("Name")).toBeNull());
+    expect(cell("Name").textContent).toBe("Ana");
+    expect(onSettled).toHaveBeenCalledWith(identity);
+  });
+
+  const stale = () =>
+    Object.assign(new Error("This record changed."), {
+      code: "operation_refused",
+      refusal: { code: "stale_record", message: "This record changed." },
+    });
+  // The first edit stays in flight until the test answers it.
+  function holdFirstEdit(invoke: Awaited<ReturnType<typeof opened>>["invoke"]) {
+    const first = deferred<{ result: AppBackendJson }>();
+    const usual = invoke.getMockImplementation()!;
+    let edits = 0;
+    invoke.mockImplementation((request) =>
+      request.operationId === edit && ++edits === 1 ? first.promise : usual(request),
+    );
+    return first;
+  }
+
+  it("never saves over a value hidden by the person's own edit still on its way", async () => {
+    const { invoke, arrive } = await opened();
+    const first = holdFirstEdit(invoke);
+    type("Name", "Mine");
+    await arrive({ [name]: "Theirs" });
+    expect(cell("Name").textContent).toContain("Mine");
+    type("Name", "Mine again");
+    await act(async () => first.reject(stale()));
+    await waitFor(() => expect(cell("Name").textContent).toMatch(/^TheirsNot saved: Mine again/));
+    expect(sent(invoke, edit)).toHaveLength(1);
+    // Use mine then replaces the value it is shown beside.
+    fireEvent.click(within(cell("Name")).getByRole("button", { name: "Use mine" }));
+    await waitFor(() => expect(sent(invoke, edit)).toHaveLength(2));
+    expect(sent(invoke, edit)[1]!.input).toMatchObject({
+      expectedVersion: 3,
+      values: { [name]: "Mine again" },
+    });
+  });
+
+  it("still saves a second edit when only another field changed under the first", async () => {
+    const { invoke, arrive } = await opened();
+    const first = holdFirstEdit(invoke);
+    type("Name", "Mine");
+    await arrive({ [amount]: 9 });
+    type("Name", "Mine again");
+    await act(async () => first.reject(stale()));
+    await waitFor(() => expect(sent(invoke, edit)).toHaveLength(2));
+    expect(sent(invoke, edit)[1]!.input).toMatchObject({
+      expectedVersion: 3,
+      values: { [name]: "Mine again" },
+    });
+  });
+
+  it("says nothing changed first when a rule refused the edit under the open editor", async () => {
+    const { invoke } = await opened();
+    const first = holdFirstEdit(invoke);
+    type("Name", "Taken");
+    fireEvent.click(cell("Name"));
+    press("F2");
+    fireEvent.change(editorInput(), { target: { value: "Free" } });
+    await act(async () =>
+      first.reject(Object.assign(new Error("That name is taken."), { code: "operation_refused" })),
+    );
+    fireEvent.keyDown(editorInput(), { key: "Enter" });
+    await waitFor(() => expect(sent(invoke, edit)).toHaveLength(2));
+    expect(sent(invoke, edit)[1]!.input).toMatchObject({
+      expectedVersion: 2,
+      values: { [name]: "Free" },
+    });
+  });
+
+  it("never saves over a value hidden by one dohc did not send", async () => {
+    const { invoke, arrive } = await opened();
+    type("Name", "");
+    await waitFor(() => expect(why("Name")).toBe("Enter Name."));
+    await arrive({ [name]: "Theirs" });
+    type("Name", "Mine");
+    await waitFor(() => expect(cell("Name").textContent).toMatch(/^TheirsNot saved: Mine/));
+    expect(sent(invoke, edit)).toHaveLength(0);
+  });
+
+  it("saves over a value dohc did not send when only another field changed", async () => {
+    const { invoke, arrive } = await opened();
+    type("Name", "");
+    await waitFor(() => expect(why("Name")).toBe("Enter Name."));
+    await arrive({ [amount]: 9 });
+    type("Name", "Mine");
+    await waitFor(() => expect(sent(invoke, edit)).toHaveLength(1));
+    expect(sent(invoke, edit)[0]!.input).toMatchObject({ expectedVersion: 3 });
+  });
+
+  it("never saves a panel name over a value hidden by the person's own edit", async () => {
+    const { invoke, arrive } = await opened();
+    holdFirstEdit(invoke);
+    type("Name", "Mine");
+    fireEvent.click(screen.getByRole("button", { name: /^Open (Alice|Mine)$/ }));
+    fireEvent.click(within(panel()).getByRole("button", { name: "Mine" }));
+    await arrive({ [name]: "Theirs" });
+    const input = within(panel()).getByRole("textbox", { name: "Name" });
+    fireEvent.change(input, { target: { value: "Mine again" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(mark("Name")).toBe("refused"));
+    expect(cell("Name").textContent).toMatch(/^TheirsNot saved: Mine again/);
+    expect(sent(invoke, edit)).toHaveLength(1);
+  });
+
+  it("never saves over a value that came back behind text left in an open editor", async () => {
+    const { invoke, arrive, leave } = await opened();
+    fireEvent.click(cell("Name"));
+    press("F2");
+    fireEvent.change(editorInput(), { target: { value: "Half" } });
+    await leave();
+    await arrive({ [name]: "Theirs" });
+    expect(cell("Name").textContent).toContain("Half");
+    type("Name", "Mine");
+    await waitFor(() => expect(cell("Name").textContent).toMatch(/^TheirsNot saved: Mine/));
+    expect(sent(invoke, edit)).toHaveLength(0);
+  });
+
+  it("offers Use mine in the record's panel only while the Collection takes changes", async () => {
+    const { arrive } = await opened();
+    fireEvent.click(cell("Name"));
+    press("F2");
+    fireEvent.change(editorInput(), { target: { value: "Alicia" } });
+    await arrive({ [name]: "Ana" });
+    fireEvent.keyDown(editorInput(), { key: "Enter" });
+    await waitFor(() => expect(mark("Name")).toBe("refused"));
+    fireEvent.click(screen.getByRole("button", { name: "Open Ana" }));
+    expect(within(panel()).getByRole("button", { name: "Use mine" })).toBeTruthy();
+    await arrive(
+      { [name]: "Ana" },
+      { copy: { offline: true, savedAtMs: Date.now(), host: "relay" } },
+    );
+    expect(within(panel()).queryByRole("button", { name: "Use mine" })).toBeNull();
   });
 });
 
@@ -435,6 +772,24 @@ describe("a Data Collection's record panel and forms", () => {
 });
 
 describe("a Data Collection's reads", () => {
+  it("says why storage keeps the Collection closed, and reads again on Try again", async () => {
+    const words = "There isn't enough storage to open this Collection.";
+    let full = true;
+    setup({
+      invoke: async () => {
+        if (full)
+          throw new Error(
+            `Error invoking remote method 'desktop:dataset': DatasetStorageFullError [dataset_storage_full]: ${words}`,
+          );
+        return { result: page() };
+      },
+    });
+    await screen.findByText(words);
+    full = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await screen.findByText("Alice");
+  });
+
   it("reports malformed pages through Notices without rendering unapproved data", async () => {
     const { onError } = setup({
       invoke: async () => ({

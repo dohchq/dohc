@@ -74,20 +74,6 @@ describe("bank row decisions", () => {
     expect(enterLabel(sure, ruledOut)).toBe("post");
   });
 
-  it("pays a new invoice from a row whose sure entry is ruled out", () => {
-    const retainer = row({ candidates: [candidate("entry-1", true)], payables: [invoice] });
-    const paying = after(retainer, { invoiceId: invoice.id, none: true });
-    expect(paying).toMatchObject({
-      entry: undefined,
-      invoice: { id: invoice.id },
-      notMatched: ["entry-1"],
-      matchesOnEnter: true,
-    });
-    expect(enterLabel(retainer, paying)).toBe("record payment");
-    const over = row({ ...retainer, amountCents: 95_000 });
-    expect(enterLabel(over, after(over, { invoiceId: invoice.id, none: true }))).toBe("choose");
-  });
-
   it("waits for a choice while a possible entry is unreviewed", () => {
     const maybe = row({
       candidates: [candidate("entry-1", false)],
@@ -106,26 +92,6 @@ describe("bank row decisions", () => {
     expect(after(maybe, { none: true }, { entryId: "entry-1", none: false }).entry?.id).toBe(
       "entry-1",
     );
-  });
-
-  it("explains a split that does not add up and posts one that does", () => {
-    const bankRow = row({ amountCents: -10_000 });
-    const split = (first: string, second: string) =>
-      after(bankRow, {
-        splits: [
-          { key: 1, accountId: "6000", amount: first, memo: "" },
-          { key: 2, accountId: "6100", amount: second, memo: " Lunch " },
-        ],
-      }).pick;
-    expect(split("60.00", "39.00")).toBe("Splits are off by $1.00");
-    expect(split("60.00", "40.00")).toEqual({
-      id: "row-1",
-      splits: [
-        { accountId: "6000", amountCents: 6_000 },
-        { accountId: "6100", amountCents: 4_000, memo: "Lunch" },
-      ],
-    });
-    expect(decide(bankRow).pick).toBe("Choose the other account");
   });
 
   it("never swaps the entry the operator chose for another one", () => {

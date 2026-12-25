@@ -14,11 +14,13 @@ import {
 } from "../../ipc/bridgeContract";
 import { withErrorWords } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
+import { useSeenWidget } from "../canvas/seen";
 import { ipcErrorMessage } from "../ipcError";
+import { textHash } from "../textHash";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { keepChatView, type ChatViewCache } from "./chatViewCache";
-import { useReactions, type ReactionRead } from "./reactionStore";
+import { useReactions, type ReactionRead, type ReactionStore } from "./reactionStore";
 
 // What a thread view reads from main and asks it to do. The desktop bridge is
 // the adapter in the app; tests install chatThreadView.testHarness's
@@ -238,6 +240,26 @@ function withSaved(base: ChatThreadShown | null, saved: readonly Saved[]): ChatT
   };
 }
 
+// A fingerprint of each message with its question, and of each reaction under it. Whether a message
+// was delivered, and to whom, is not part of it.
+function itemsOf(shown: ChatThreadShown, reactions: ReactionStore): Record<string, string> {
+  const items: Record<string, string> = {};
+  const decided = new Map(shown.decisions.map((each) => [each.messageId, each]));
+  const print = (...parts: unknown[]) => textHash(JSON.stringify(parts)).toString(36);
+  for (const { id, body, deletedAtMs } of shown.messages) {
+    const decision = decided.get(id);
+    items[id] =
+      deletedAtMs === undefined ? print(body, decision?.state, decision?.chosenOption) : "deleted";
+  }
+  for (const threadId of [...shown.laneIds, ...shown.postThreadIds]) {
+    const view = reactions.view(threadId);
+    for (const { messageId, emoji, authorId } of view.reactions)
+      items[`${messageId}/${emoji}/${authorId === view.viewerAuthorId ? "me" : print(authorId)}`] =
+        "";
+  }
+  return items;
+}
+
 // One conversation's thread view: its reads, their order, the tab's kept view,
 // reactions, the agent's dispatch, read marks and run actions. Only the newest
 // read of the open conversation changes it, so a slow answer for a
@@ -281,7 +303,9 @@ export function useChatThreadView(input: {
   }`;
   const session = useWorkspaceSession();
   const reactions = useReactions();
+  const widget = useSeenWidget();
   const callbacks = {
+    widget,
     reactions,
     onError,
     onThreadRead: input.onThreadRead,
@@ -679,12 +703,19 @@ export function useChatThreadView(input: {
         now.current.session === from.session &&
         now.current.key === from.key;
       let result: SendChatMessageResult;
+      const sent = latest.current.widget;
+      const end = sent?.writing();
       try {
         result = await bridge().sendChatMessage({ workspaceId, ...send });
+        const open = new Set(result.resolveFailures?.map((each) => each.messageId));
+        const resolved = send.resolves?.map((each) => each.messageId) ?? [];
+        sent?.mine(result.message.id, ...resolved.filter((id) => !open.has(id)));
       } catch (error) {
         if (words.failed === undefined) throw error;
         if (here()) latest.current.onError(ipcErrorMessage(error, words.failed), error);
         return false;
+      } finally {
+        end?.([]);
       }
       if (!here()) return true;
       // Shows what saved, then tells the host each question it had shown open.
@@ -722,13 +753,18 @@ export function useChatThreadView(input: {
             const resolved: ChatDecisionRecord[] = [];
             const remaining: typeof stillOpen = [];
             let lastError: unknown;
-            for (const entry of pending)
+            for (const entry of pending) {
+              const end = sent?.writing();
               try {
                 resolved.push((await bridge().resolveChatDecision(entry)).resolved);
+                sent?.mine(entry.messageId);
               } catch (error) {
                 remaining.push(entry);
                 lastError = error;
+              } finally {
+                end?.([]);
               }
+            }
             if (!here()) return;
             settle({}, resolved);
             if (resolved.length > 0) void now.current.refresh();
@@ -1020,10 +1056,34 @@ export function useChatThreadView(input: {
     (input: { messageId: string; emoji: string; nextState: "added" | "removed" }) => {
       const target = messages?.find((message) => message.id === input.messageId)?.threadId;
       if (!viewerAuthorId || !target) return;
-      reactions.toggle({ ...input, threadId: target, viewerAuthorId, onError });
+      const reaction = `${input.messageId}/${input.emoji}/me`;
+      widget?.mine(reaction);
+      reactions.toggle({
+        ...input,
+        threadId: target,
+        viewerAuthorId,
+        onError: (...failure) => {
+          // It is about to be taken back.
+          widget?.mine(reaction);
+          onError(...failure);
+        },
+      });
     },
-    [messages, onError, reactions, viewerAuthorId],
+    [messages, onError, reactions, viewerAuthorId, widget],
   );
+
+  // What a canvas widget shows of the conversation, once a read has landed.
+  const reactionVersion = reactions.version();
+  useEffect(() => {
+    if (widget && value && shown)
+      widget.items(`chat:${postId ?? channelId}`, itemsOf(shown, reactions));
+  }, [widget, value, shown, reactions, reactionVersion, postId, channelId]);
+  // While the agent's state can't be read, nothing says whether a run failed.
+  const failedId = dispatch ? (failedRun?.runId ?? null) : undefined;
+  useEffect(() => {
+    if (widget && value && failedId !== undefined)
+      widget.failed(`chat:${postId ?? channelId}`, failedId);
+  }, [widget, value, failedId, postId, channelId]);
 
   return {
     shown,

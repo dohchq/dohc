@@ -18,11 +18,19 @@ export const READ_HOLD_MS = 5 * 60_000;
  * owner's or, on a phone, a Member's or an Admin's, and its credential, such
  * as a session ID, and ends its wait when that request goes. A phone's visit
  * reaches only the workspaces that show on that account's phone; an agent's
- * has its own scope.
+ * has its own scope. A `filled` visit waits for a copy the passes are still
+ * filling: a sync of its own would cancel a page whenever it gave up.
  */
 export type CopyVisitor =
   | { reason: "automation" }
-  | { reason: "account"; userId: string; caller: string; signal: AbortSignal; phone: boolean };
+  | {
+      reason: "account";
+      userId: string;
+      caller: string;
+      signal: AbortSignal;
+      phone: boolean;
+      filled?: boolean;
+    };
 
 /** What the automation server tells the copies, when this server runs automations. */
 export interface CopyAutomations {
@@ -62,7 +70,12 @@ export async function startServerCopies(options: ServerCopiesOptions) {
   const accountVisits = new Map<string, number>();
   const holds = new Map<
     string,
-    { workspaceId: string; userId: string; timer: ReturnType<typeof setTimeout> }
+    {
+      workspaceId: string;
+      userId: string;
+      opening: boolean;
+      timer: ReturnType<typeof setTimeout>;
+    }
   >();
   const holdKey = (workspaceId: string, userId: string) => JSON.stringify([workspaceId, userId]);
   const release = (key: string) => {
@@ -139,13 +152,15 @@ export async function startServerCopies(options: ServerCopiesOptions) {
       AUTOMATION_SERVER_MAX_WORKSPACES,
     );
     wantedBesidesHolds = new Set([...running, ...publishing]);
-    for (const [key, { workspaceId, userId }] of [...holds].reverse()) {
+    for (const [key, { workspaceId, userId, opening }] of [...holds].reverse()) {
       const listed = ids.includes(workspaceId);
       const copy = replicas.replica(workspaceId);
+      const shown = storage.phoneRole(userId, workspaceId) !== null;
+      if (copy === undefined && opening && shown) continue;
       if (
         copy === undefined ||
         storage.currentAutomationWorkspace(workspaceId)?.incarnation !== copy.incarnation ||
-        storage.phoneRole(userId, workspaceId) === null ||
+        !shown ||
         (!listed && ids.length >= AUTOMATION_SERVER_MAX_WORKSPACES)
       )
         release(key);
@@ -177,6 +192,7 @@ export async function startServerCopies(options: ServerCopiesOptions) {
       options.onChanged?.(workspaceId);
       recheck();
     },
+    onFilled: recheck,
   });
 
   const isOpen = (workspaceId: string) => replicas.replica(workspaceId) !== undefined;
@@ -242,7 +258,7 @@ export async function startServerCopies(options: ServerCopiesOptions) {
     const ready = () =>
       visitor.reason === "automation"
         ? (automations?.ready(workspaceId) ?? false)
-        : isOpen(workspaceId);
+        : isOpen(workspaceId) && !(visitor.filled && replicas.filling(workspaceId));
     const signal = visitor.reason === "account" ? visitor.signal : undefined;
     return new Promise((resolve, reject) => {
       const done = () => {
@@ -374,8 +390,11 @@ export async function startServerCopies(options: ServerCopiesOptions) {
     }
   }
 
-  /** Keeps the copy a while after a read, for the account that read it. Each account holds at most its visit limit. */
-  function hold(userId: string, workspaceId: string): void {
+  /**
+   * Keeps the copy a while after a read, for the account that read it. Each account holds at most its visit limit.
+   * With `opening`, a copy that is not open yet stays too if it opens meanwhile.
+   */
+  function hold(userId: string, workspaceId: string, opening = false): void {
     const key = holdKey(workspaceId, userId);
     release(key);
     const mine = [...holds].filter(([, entry]) => entry.userId === userId);
@@ -386,7 +405,7 @@ export async function startServerCopies(options: ServerCopiesOptions) {
       replicas.reconcile();
     }, READ_HOLD_MS);
     timer.unref?.();
-    holds.set(key, { workspaceId, userId, timer });
+    holds.set(key, { workspaceId, userId, opening, timer });
   }
 
   return {
@@ -394,6 +413,8 @@ export async function startServerCopies(options: ServerCopiesOptions) {
     hold,
     /** The open copy of this workspace, or undefined. */
     replica: (workspaceId: string) => replicas.replica(workspaceId),
+    /** Whether a copy a visit waits for is still being filled, so asking again will find it further along. */
+    filling: (workspaceId: string) => replicas.filling(workspaceId),
     /** Ask for a pass; a visit can retry its workspace immediately. */
     reconcile: (workspaceId?: string) => replicas.reconcile(workspaceId),
     /** Ends this account's hold on the copy. Another account's hold keeps it. */

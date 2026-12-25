@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ErrorBoundary, installGlobalErrorReporters } from "./ErrorBoundary";
+import { ErrorBoundary } from "./ErrorBoundary";
+import { resetGuardedExits } from "./RecoveryCloseGuard";
 
 function Bomb({ when = true }: { when?: boolean }) {
   if (when) throw new Error("kaboom in a view");
@@ -16,6 +17,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  resetGuardedExits();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -58,23 +60,5 @@ describe("ErrorBoundary (scoped)", () => {
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Reload dohc" }));
     expect(reloadRenderer).toHaveBeenCalledOnce();
-  });
-});
-
-describe("installGlobalErrorReporters", () => {
-  it("logs uncaught errors and unhandled rejections", () => {
-    // Not window: a listener there outlives the test, and vitest reports an
-    // uncaught error only while no other listener handles it.
-    const target = new EventTarget();
-    installGlobalErrorReporters(target as unknown as Window);
-    target.dispatchEvent(new ErrorEvent("error", { message: "loose error" }));
-    const rejection = new Event("unhandledrejection") as Event & {
-      reason?: unknown;
-    };
-    rejection.reason = new Error("loose rejection");
-    target.dispatchEvent(rejection);
-    const logged = vi.mocked(console.error).mock.calls.map((call) => String(call[0]));
-    expect(logged.some((entry) => entry.includes("uncaught renderer error"))).toBe(true);
-    expect(logged.some((entry) => entry.includes("unhandled promise rejection"))).toBe(true);
   });
 });

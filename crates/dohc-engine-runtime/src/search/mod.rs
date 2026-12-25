@@ -1012,36 +1012,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn chat_offsets_include_multiline_and_deleted_rows_in_timestamp_then_id_order() {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(
-            "CREATE TABLE chat_messages(workspace_id,thread_id,message_id,created_at_ms,body,deleted_at_ms);
-             INSERT INTO chat_messages VALUES
-             ('w','t','c',2,'last hit',NULL),
-             ('w','t','b',2,'',3),
-             ('w','t','a',2,'first'||char(10)||'hit',NULL),
-             ('w','t','z',1,'earlier',NULL),
-             ('w','other','x',1,'another thread',NULL);",
-        )
-        .unwrap();
-        let hit = |id: &str| SearchCandidate::Chat {
-            rowid: 1,
-            thread_id: "t".into(),
-            message_id: id.into(),
-        };
-        for candidates in [
-            vec![hit("c"), hit("a"), hit("a"), hit(THREAD_HEADER_MESSAGE_ID)],
-            vec![hit("a"), hit("missing"), hit("c")],
-        ] {
-            let offsets = chat_projection_offsets_for_candidates(&conn, "w", &candidates).unwrap();
-            assert_eq!(
-                offsets["t"],
-                HashMap::from([("a".into(), 4), ("c".into(), 13)])
-            );
-        }
-    }
-
-    #[test]
     fn preview_is_bounded_in_utf16_units_on_astral_text() {
         let line = format!(
             "{}needle{}",

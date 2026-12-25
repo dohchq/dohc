@@ -13,6 +13,8 @@ import {
   parseApprovalAgent,
   type ApprovalAgent,
 } from "@dohc/security-contract/approval-provenance";
+import type { AppAccessChange } from "@dohc/cli/app-publication";
+import type { AppApprover } from "./appApproval";
 import {
   isDatasetColumnField,
   parseDatasetDefinition,
@@ -56,6 +58,16 @@ type SourceAdapter = Pick<
   "captureSourceMetadata" | "hydrateCapturedSources" | "listTextFileMetadata" | "workspace"
 >;
 
+/** A Collection's schema.sql changed, and nothing says how its records move to the new tables. */
+export class DatasetSchemaChangedError extends Error {
+  constructor(
+    readonly collection: string,
+    readonly datasetPath: string,
+  ) {
+    super(`The schema for "${collection}" changed. Provide a migration file in migrations.`);
+  }
+}
+
 const MAX_STAGE_COUNT = 8;
 const MAX_COLLECTION_FILE_BYTES = 256 * 1024;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -92,6 +104,12 @@ export interface StagedDatasetApproved {
   active: boolean;
   checkpointSha256?: string;
 }
+
+/** The rules a staged review would apply, verified against its digest, by Collection. */
+export type StagedRules = ReadonlyMap<
+  string,
+  { revision: DatasetRevision; schemaSql: string; operationSource: string }
+>;
 
 export interface LocalStagedAppsDependencies {
   workspaceId: string;
@@ -136,10 +154,20 @@ export interface LocalStagedAppsDependencies {
     candidateId: string;
     signal?: AbortSignal;
   }): Promise<unknown>;
+  /**
+   * Who approves, or a refusal when they may not give the app what it asks for. It runs before any Collection
+   * changes, which the app's own check comes too late for.
+   */
+  admitApp(candidate: AppPublicationCandidate, staged: StagedRules): Promise<AppApprover>;
+  /** What the app adds to its approval's access and drops from it, when it has one, and which approval that is. */
+  compareApp?(
+    candidate: AppPublicationCandidate,
+    staged: StagedRules,
+  ): Promise<{ approvalRevision: number; change?: AppAccessChange }>;
   activateApp(
     prepared: LocalAppPrepared,
     signal: AbortSignal,
-    agent?: ApprovalAgent | null,
+    by: AppApprover,
   ): Promise<{ publicationId: string; authorityRevision: number }>;
   withExclusiveDatasets?<T>(
     datasetIds: readonly string[],
@@ -389,6 +417,14 @@ async function readProposalIn(
   }
 }
 
+const readStagedFile = async (path: string, message: string): Promise<Buffer> => {
+  try {
+    return await readFile(path);
+  } catch {
+    throw new Error(message);
+  }
+};
+
 async function readVerifiedStage(
   workspaceId: string,
   root: string,
@@ -402,15 +438,6 @@ async function readVerifiedStage(
 
   const dir = stageDirIn(root, stageId);
   const bundleDir = join(dir, "bundle");
-  const collectionsDir = join(dir, "collections");
-
-  const readStagedFile = async (path: string, message: string): Promise<Buffer> => {
-    try {
-      return await readFile(path);
-    } catch {
-      throw new Error(message);
-    }
-  };
 
   const verifiedBundleFiles: ClosedAppBuild["files"] = [];
   for (const fileMeta of proposal.app.candidate.files) {
@@ -424,7 +451,15 @@ async function readVerifiedStage(
       throw new Error("Staged app bundle failed integrity check. Stage the app again.");
     verifiedBundleFiles.push({ ...fileMeta, bytes: Uint8Array.from(bytes) });
   }
+  return {
+    proposal,
+    verifiedBundleFiles,
+    verifiedCollections: await readStagedRules(dir, proposal),
+  };
+}
 
+async function readStagedRules(dir: string, proposal: StoredStageProposal) {
+  const collectionsDir = join(dir, "collections");
   const verifiedCollections = new Map<
     string,
     {
@@ -499,7 +534,7 @@ async function readVerifiedStage(
     });
   }
 
-  return { proposal, verifiedBundleFiles, verifiedCollections };
+  return verifiedCollections;
 }
 
 /** What approve would apply, read without opening local state, for a Preview that runs it on
@@ -583,6 +618,21 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
     }
   };
 
+  // Files that fail their check compare as rules dohc couldn't read, and approving says what is wrong with them.
+  const withRules = async (root: string, proposal: StoredStageProposal) => ({
+    proposal,
+    staged: await readStagedRules(stageDirIn(root, proposal.stageId), proposal).catch(
+      (): StagedRules => new Map(),
+    ),
+  });
+  const summarize = async ({
+    proposal,
+    staged,
+  }: Awaited<ReturnType<typeof withRules>>): Promise<StagedAppSummary> => ({
+    ...summarizeStage(proposal),
+    ...(await deps.compareApp?.(proposal.app.candidate, staged)),
+  });
+
   async function listProposalsIn(root: string): Promise<StoredStageProposal[]> {
     deps.assertCurrent();
     let entries: string[];
@@ -604,16 +654,20 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
   return {
     async list(appRoot?: string): Promise<StagedAppSummary[]> {
       deps.assertCurrent();
-      const proposals = await readOwnedLocalStateFolder(
+      const found = await readOwnedLocalStateFolder(
         deps.workspaceRoot,
         "staged-apps",
-        async (dir) => (dir === null || dir === "unusable" ? [] : listProposalsIn(dir)),
+        async (dir) => {
+          if (dir === null || dir === "unusable") return [];
+          const proposals = await listProposalsIn(dir);
+          return Promise.all(
+            proposals
+              .filter((proposal) => appRoot === undefined || proposal.appRoot === appRoot)
+              .map((proposal) => withRules(dir, proposal)),
+          );
+        },
       );
-      const filtered =
-        appRoot === undefined
-          ? proposals
-          : proposals.filter((proposal) => proposal.appRoot === appRoot);
-      return filtered.map(summarizeStage);
+      return Promise.all(found.map(summarize));
     },
 
     async discard(rawStageId: string): Promise<void> {
@@ -857,9 +911,7 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
         let migrationSql: string;
         if (migrationPath === null) {
           if (targetRevision.schemaSha256 !== existing.revision.schemaSha256)
-            throw new Error(
-              `The schema for "${definition.name}" changed. Provide a migration file in migrations.`,
-            );
+            throw new DatasetSchemaChangedError(definition.name, descriptorPath);
           migrationSql = "SELECT 1;";
         } else {
           migrationSql = readCaptured(migrationPath);
@@ -1078,7 +1130,7 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
             continue;
           await removeStageDir(root, overflow.stageId, false);
         }
-        return summarizeStage(proposal);
+        return await summarize(await withRules(root, proposal));
       } finally {
         releasePublish();
         if (activeStagePublishes.get(publishKey) === publishTail)
@@ -1091,9 +1143,8 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
       reviewDigest: string;
       agent?: ApprovalAgent | null;
       signal: AbortSignal;
-      /** False for the CLI and MCP: only the window approves an app that reads the work summary. */
+      /** Set only for dohc's own window, the only place an approval may widen. */
       fromWindow?: boolean;
-      refuse?(proposal: StoredStageProposal): Promise<string | undefined>;
     }): Promise<{
       stageId: string;
       publicationId: string;
@@ -1135,8 +1186,9 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
           input.fromWindow === true,
         );
         if (refused) throw new Error(refused.reason);
-        const refusal = await input.refuse?.(proposal);
-        if (refusal !== undefined) throw new Error(refusal);
+        const by = await deps.admitApp(proposal.app.candidate, verifiedCollections);
+        deps.assertCurrent();
+        input.signal.throwIfAborted();
         activeStageApprovals.set(lockKey, { stageId, appRoot: proposal.appRoot });
         const dir = stageDirIn(root, stageId);
 
@@ -1466,7 +1518,7 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
               files: verifiedBundleFiles,
             },
             input.signal,
-            agent,
+            by,
           );
           deps.assertCurrent();
           return { activated, collectionsApplied };

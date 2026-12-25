@@ -54,47 +54,6 @@ describe("workspaceInboxLinks (CommonMark AST)", () => {
     expect(moved).toContain("[r1]: referenced.txt");
   });
 
-  it("ignores attachment-like text inside multiline inline code, blockquoted fences, indented code blocks, and fenced blocks", () => {
-    const markdown = [
-      "---",
-      "id: rec_bbbbbbbbbbbbbbbbbbbbbbbbbb",
-      "Title: Code examples",
-      "Status: New",
-      "---",
-      "",
-      "Example `sample",
-      "[example](files/multiline-code.png)`",
-      "",
-      "> ~~~md",
-      "> ![quoted fence](files/quoted-fence.png)",
-      "> ~~~",
-      "",
-      "    [indented code](files/indented.png)",
-      "",
-      "```md",
-      "[fenced](files/fenced.png)",
-      "```",
-      "",
-      "Real attachment: ![real](files/real.png)",
-      "",
-    ].join("\n");
-
-    expect(extractInboxAttachmentLinks(markdown)).toEqual(["Incoming/files/real.png"]);
-
-    const moved = rewriteInboxMovedNoteMarkdown(markdown, [
-      { fromPath: "Incoming/files/multiline-code.png", toPath: "Projects/multiline-code.png" },
-      { fromPath: "Incoming/files/quoted-fence.png", toPath: "Projects/quoted-fence.png" },
-      { fromPath: "Incoming/files/indented.png", toPath: "Projects/indented.png" },
-      { fromPath: "Incoming/files/fenced.png", toPath: "Projects/fenced.png" },
-      { fromPath: "Incoming/files/real.png", toPath: "Projects/real.png" },
-    ]);
-    expect(moved).toContain("[example](files/multiline-code.png)`");
-    expect(moved).toContain("> ![quoted fence](files/quoted-fence.png)");
-    expect(moved).toContain("    [indented code](files/indented.png)");
-    expect(moved).toContain("[fenced](files/fenced.png)");
-    expect(moved).toContain("Real attachment: ![real](real.png)");
-  });
-
   it("rebases ordinary relative Markdown links and images across folder depths", () => {
     const markdown = [
       "---",

@@ -4,14 +4,14 @@ import {
   type CollectionSchema,
 } from "@dohc/workspace-contracts/collection";
 import { parseCollectionSchema } from "@dohc/workspace-contracts/collection-values";
-import { readError } from "../../ipc/errorWords";
+import { isUnanswered, readError } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
 import { serializeCollectionSchema } from "./schemaAuthoring";
 
 type SchemaWriteResult =
   | { status: "written" }
   | { status: "conflict" }
-  | { status: "error"; detail: string | null };
+  | { status: "error"; detail: string | null; unanswered?: boolean };
 
 export async function rewriteCollectionSchema(options: {
   workspaceId: string;
@@ -53,6 +53,7 @@ export async function rewriteCollectionSchema(options: {
     return {
       status: "error",
       detail: readError(error).words,
+      unanswered: isUnanswered(error),
     };
   } finally {
     finishMutation?.();

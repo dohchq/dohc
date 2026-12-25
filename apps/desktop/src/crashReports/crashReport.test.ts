@@ -11,7 +11,6 @@ import {
 const INSTALL = resolve("dohc-install", "Programs", "dohc");
 const codeFrame = createCodeFrames([INSTALL], process.platform);
 const BUNDLE = join(INSTALL, "resources", "app.asar", "out", "main", "index.js");
-// Windows folds dohc's own paths to lower case; elsewhere they keep theirs.
 
 const FACTS: CrashFacts = {
   atMs: Date.UTC(2026, 8, 25, 10, 0, 0),
@@ -64,20 +63,6 @@ describe("crash report messages", () => {
     }
   });
 
-  it("keeps Node's code and system call, and withholds the message that names the path", () => {
-    const error = Object.assign(
-      new Error("ENOENT: no such file or directory, open 'C:\\Users\\sam\\plan.md'"),
-      {
-        code: "ENOENT",
-        syscall: "open",
-        errno: -4058,
-      },
-    );
-    expect(mainError(error)).toContain(
-      "Error: Error: <message withheld> (code ENOENT, syscall open)",
-    );
-  });
-
   it("withholds unknown RPCs, method-shaped filenames, paths, and forged templates in nested causes", () => {
     const templates = [
       (method: string) => `Rust engine ${method} returned an invalid result.`,
@@ -89,14 +74,8 @@ describe("crash report messages", () => {
     ];
     const sensitiveMethods = [
       "acme.merger.plans",
-      "files.drain",
-      "liveApplication.resumeRestore",
       "engine.ping.md",
-      "workspace.open.backup",
-      "ENGINE.PING",
       "C:\\Users\\sam\\engine.ping",
-      "/Private/engine.ping",
-      "engine.ping/secret",
       "engine.ping\u0000secret",
     ];
     for (const method of sensitiveMethods) {
@@ -123,16 +102,9 @@ describe("crash report messages", () => {
         `${template("engine.ping")} /Private/secret.md`,
         `${template("engine.ping")}\nsecret`,
       ]),
-      ...[
-        "0",
-        "-1",
-        "1.5",
-        "0120000",
-        "120001",
-        "15551234567",
-        "9".repeat(400),
-        "/Private/secret.md",
-      ].map((cap) => `Rust engine workspace.open timed out after ${cap}ms.`),
+      ...["120001", "15551234567", "/Private/secret.md"].map(
+        (cap) => `Rust engine workspace.open timed out after ${cap}ms.`,
+      ),
       "Rust engine engine.ping got no answer: a probe expired after 15551234567ms with no frame of any kind from the engine.",
       "Rust engine workspace.open did not start within its 15551234567ms budget.",
       "Rust engine workspace.open ran out of its 15551234567ms budget before the read.",

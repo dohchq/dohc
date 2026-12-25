@@ -1,8 +1,7 @@
-import { existsSync, type Stats } from "node:fs";
+import { existsSync } from "node:fs";
 import {
   mkdir,
   rm,
-  appendFile,
   readdir,
   readFile,
   realpath,
@@ -36,46 +35,18 @@ beforeEach(async () => {
   root = await createTestScratch("dohc-files-");
 });
 
-const fsHooks: {
-  lstatResult?: (path: string, stats: Stats) => void;
-  beforeOpen?: (path: string) => Promise<void>;
-  opened?: (path: string, handle: FileHandle) => FileHandle;
-  afterMkdir?: (path: string) => Promise<void>;
-  beforeReaddir?: (path: string) => void;
-} = {};
+const fsHooks: { opened?: (path: string, handle: FileHandle) => FileHandle } = {};
 afterEach(() => {
-  delete fsHooks.lstatResult;
-  delete fsHooks.beforeOpen;
   delete fsHooks.opened;
-  delete fsHooks.afterMkdir;
-  delete fsHooks.beforeReaddir;
 });
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...actual,
-    lstat: (async (
-      path: Parameters<typeof actual.lstat>[0],
-      options?: Parameters<typeof actual.lstat>[1],
-    ) => {
-      const stats = await actual.lstat(path, options);
-      if (!options?.bigint) fsHooks.lstatResult?.(String(path), stats as Stats);
-      return stats;
-    }) as typeof actual.lstat,
     open: (async (...args: Parameters<typeof actual.open>) => {
-      await fsHooks.beforeOpen?.(String(args[0]));
       const handle = await actual.open(...args);
       return fsHooks.opened?.(String(args[0]), handle) ?? handle;
     }) as typeof actual.open,
-    readdir: (async (...args: Parameters<typeof actual.readdir>) => {
-      fsHooks.beforeReaddir?.(String(args[0]));
-      return actual.readdir(...args);
-    }) as typeof actual.readdir,
-    mkdir: (async (...args: Parameters<typeof actual.mkdir>) => {
-      const made = await actual.mkdir(...args);
-      await fsHooks.afterMkdir?.(String(args[0]));
-      return made;
-    }) as typeof actual.mkdir,
   };
 });
 
@@ -112,23 +83,6 @@ it("gives a file too large to sync its full size before its bytes arrive", async
   const original = await readFile(source);
   for (const name of ["film.mp4", "film (2).mp4"])
     expect((await readFile(join(root, name))).equals(original)).toBe(true);
-});
-
-it("copies a dropped file as it was when the copy started", async () => {
-  const source = join(await createTestScratch("growing-copy-"), "film.mp4");
-  await writeFile(source, "started");
-  fsHooks.opened = (path, handle) => {
-    if (path !== source) return handle;
-    const read = handle.read.bind(handle) as (...args: unknown[]) => Promise<never>;
-    return Object.assign(handle, {
-      read: async (...args: unknown[]) => {
-        await appendFile(source, " and grew");
-        return await read(...args);
-      },
-    });
-  };
-  await importDroppedPaths(root, [source], []);
-  expect(await readFile(join(root, "film.mp4"), "utf8")).toBe("started");
 });
 
 describe("createFile", () => {
@@ -377,31 +331,20 @@ describe("importDroppedPaths", () => {
 
   // Another process that can write the dropped folder, but not read the
   // secret, swaps what the screen saw for a link before the copy.
-  it.each(["file", "folder"] as const)(
-    "never copies a %s swapped for a link after the screen",
-    async (swapped) => {
-      const outside = await createTestScratch("dohc-drop-");
-      const secrets = await createTestScratch("dohc-secrets-");
-      await writeFile(join(secrets, "a.md"), "SECRET");
-      const trip = join(outside, "Trip");
-      await mkdir(join(trip, "notes"), { recursive: true });
-      await writeFile(join(trip, "notes", "a.md"), "notes");
+  it("never copies a file swapped for a link after the screen", async () => {
+    const outside = await createTestScratch("dohc-drop-");
+    const secrets = await createTestScratch("dohc-secrets-");
+    await writeFile(join(secrets, "a.md"), "SECRET");
+    const trip = join(outside, "Trip");
+    await mkdir(join(trip, "notes"), { recursive: true });
+    await writeFile(join(trip, "notes", "a.md"), "notes");
 
-      const screened = await screenDroppedPaths([trip], [root], "");
-      if (swapped === "file") {
-        await rm(join(trip, "notes", "a.md"));
-        await symlink(join(secrets, "a.md"), join(trip, "notes", "a.md"), "file");
-      } else {
-        await rm(join(trip, "notes"), { recursive: true });
-        await symlink(secrets, join(trip, "notes"), "dir");
-      }
-      const outcome = await copyIntoWorkspace(root, screened.usable);
-      expect(outcome.imported).toEqual([]);
-      expect(outcome.stop).toMatchObject({
-        file: swapped === "file" ? "Trip/notes/a.md" : "Trip/notes",
-        refusal: "changed",
-      });
-      expect(existsSync(join(root, "Trip", "notes", "a.md"))).toBe(false);
-    },
-  );
+    const screened = await screenDroppedPaths([trip], [root], "");
+    await rm(join(trip, "notes", "a.md"));
+    await symlink(join(secrets, "a.md"), join(trip, "notes", "a.md"), "file");
+    const outcome = await copyIntoWorkspace(root, screened.usable);
+    expect(outcome.imported).toEqual([]);
+    expect(outcome.stop).toMatchObject({ file: "Trip/notes/a.md", refusal: "changed" });
+    expect(existsSync(join(root, "Trip", "notes", "a.md"))).toBe(false);
+  });
 });

@@ -58,10 +58,13 @@ export interface CanvasContext {
     match?: { path: string; line: number; nonce: number },
   ) => void;
   report: Report;
+  // Shakes Add for something that could not go on this canvas, while it is in front.
+  refuseAdd: () => void;
   notice: (
     message: string,
     undo?: () => void,
-    options?: { identity: string; warning?: true; onDismiss?(): void },
+    // `quiet` gives the notice of that identity new words where it stands.
+    options?: { identity: string; warning?: true; quiet?: boolean; onDismiss?(): void },
   ) => void;
   refresh: () => void;
   appEdits?: {
@@ -77,4 +80,6 @@ export interface CanvasContext {
   undoAgentRun?: (target: { agentRunId: string; agentName: string | null }) => void;
   mountContentEpoch?: number;
   versionEpoch?: number;
+  // The version open instead of Main. Its name can come later than its id.
+  openVersion?: { id: string; name?: string } | null;
 }

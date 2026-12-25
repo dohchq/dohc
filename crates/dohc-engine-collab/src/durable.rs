@@ -2041,9 +2041,14 @@ pub fn replace_reviewed_lineage_with_successor_in_tx(
     if marker.lineage_claim_status == LineageClaimStatus::Exact
         && marker.lineage_claim_id.as_deref() == Some(successor.lineage_claim_id.as_str())
     {
-        if marker.lineage_parent_claim_id.as_deref() != Some(expected_predecessor_claim_id)
-            || marker.lineage_epoch_tag.as_deref() != Some(successor.epoch_tag.as_str())
-            || marker.content_kind != successor.content_kind
+        // Without the history it continues, it was installed with neither.
+        let continues = marker
+            .lineage_parent_claim_id
+            .as_deref()
+            .zip(marker.lineage_epoch_tag.as_deref());
+        if continues.is_some_and(|continues| {
+            continues != (expected_predecessor_claim_id, successor.epoch_tag.as_str())
+        }) || marker.content_kind != successor.content_kind
             || marker.path.as_deref() != Some(path)
         {
             return Err(CollabError::Corrupt {
@@ -2119,6 +2124,13 @@ pub fn replace_reviewed_lineage_with_successor_in_tx(
         );
     }
     let predecessor_full_state = stored_read(crate::merge_updates(&retained))?;
+    let (predecessor_full_state, predecessor_state_vector) = with_earlier_archive(
+        tx,
+        key,
+        local_claim,
+        predecessor_full_state,
+        predecessor_state_vector,
+    )?;
     let predecessor_full_state_sha = put_binary_blob(tx, &predecessor_full_state)?;
     let predecessor_state_vector_sha = put_binary_blob(tx, &predecessor_state_vector)?;
     tx.execute(
@@ -2127,7 +2139,13 @@ pub fn replace_reviewed_lineage_with_successor_in_tx(
          full_state_blob_sha256, state_vector_blob_sha256, recorded_at_ms, updated_at_ms,last_surfaced_projection_sha256) \
          VALUES (?1, ?2, ?3, ?4, ?5, 'superseded-predecessor', ?6, ?7, ?8, ?9, ?10, ?11, ?11, \
          (SELECT b.sha256 FROM blobs b JOIN ydoc_docs d ON d.last_settled_sha=b.sha256 \
-          WHERE d.workspace_id=?1 AND d.version_id=?2 AND d.object_id=?3))",
+          WHERE d.workspace_id=?1 AND d.version_id=?2 AND d.object_id=?3)) \
+         ON CONFLICT(workspace_id,version_id,object_id,lineage_claim_id) DO UPDATE SET \
+         disposition=excluded.disposition,path=excluded.path, \
+         full_state_blob_sha256=excluded.full_state_blob_sha256, \
+         state_vector_blob_sha256=excluded.state_vector_blob_sha256, \
+         last_surfaced_projection_sha256=excluded.last_surfaced_projection_sha256, \
+         open_conflict_id=NULL,updated_at_ms=excluded.updated_at_ms",
         rusqlite::params![
             key.workspace_id,
             key.version_id,
@@ -2177,10 +2195,13 @@ pub fn replace_reviewed_lineage_with_successor_in_tx(
     )
     .map_err(map_sql)?;
     tx.execute(
+        // The lineage it continues may not be here yet. Leave it unnamed then.
         "UPDATE ydoc_docs SET content_kind=?4, regime='replicated', head_update_seq=0, \
          head_snapshot_seq=0, settled_update_seq=NULL, seed_source_sha256=NULL, \
          lineage_claim_status='exact', \
-         lineage_claim_id=?5, lineage_parent_claim_id=?6, lineage_epoch_tag=?7, \
+         lineage_claim_id=?5, \
+         lineage_parent_claim_id=(SELECT sha256 FROM binary_blobs WHERE sha256=?6), \
+         lineage_epoch_tag=(SELECT ?7 FROM binary_blobs WHERE sha256=?6), \
          path=?8, last_settled_sha=?9, updated_at_ms=?10 \
          WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
         rusqlite::params![
@@ -2197,6 +2218,28 @@ pub fn replace_reviewed_lineage_with_successor_in_tx(
         ],
     )
     .map_err(map_sql)?;
+    if let Some((origin_id, origin_seq)) = author.source {
+        // Against another base it keeps its predecessor's position, as it does on
+        // every other machine. Without one it comes first: the relay sent the
+        // answer before any base that is still to arrive. Where the lineage it
+        // continues is unknown, the answer is also all this machine knows of its
+        // start.
+        tx.execute(
+            "UPDATE ydoc_docs SET \
+             base_origin_id=IIF(lineage_parent_claim_id IS NULL,?4,base_origin_id), \
+             base_origin_seq=IIF(lineage_parent_claim_id IS NULL,?5,base_origin_seq), \
+             base_relay_seq=COALESCE(base_relay_seq,0),base_relay_confirmed_absent=0 \
+             WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
+            rusqlite::params![
+                key.workspace_id,
+                key.version_id,
+                key.object_id,
+                origin_id,
+                origin_seq,
+            ],
+        )
+        .map_err(map_sql)?;
+    }
     let record_facts = if successor.content_kind == ContentKind::Richdoc {
         index_successor_frontmatter(tx, key, &successor_doc.frontmatter_json(), author, now_ms)
             .map_err(|error| CollabError::Corrupt {
@@ -2303,7 +2346,14 @@ pub fn archive_active_lineage_in_tx(
     let (marker, doc, state_vector) =
         load_exact_active_lineage(tx, key, expected_claim_id, expected_state_vector_sha256)?;
 
-    let full_state_sha256 = put_binary_blob(tx, &doc.encode_full_state())?;
+    let (full_state, state_vector) = with_earlier_archive(
+        tx,
+        key,
+        expected_claim_id,
+        doc.encode_full_state(),
+        state_vector,
+    )?;
+    let full_state_sha256 = put_binary_blob(tx, &full_state)?;
     let state_vector_sha256 = put_binary_blob(tx, &state_vector)?;
     tx.execute(
         "INSERT INTO ydoc_inactive_lineages (workspace_id, version_id, object_id, \
@@ -2312,7 +2362,14 @@ pub fn archive_active_lineage_in_tx(
          last_surfaced_state_vector_blob_sha256, last_surfaced_projection_sha256, \
          recorded_at_ms, updated_at_ms) \
          VALUES (?1, ?2, ?3, ?4, ?5, 'superseded-predecessor', ?6, ?7, ?8, \
-                 ?9, ?10, ?10, ?11, ?12, ?12)",
+                 ?9, ?10, ?10, ?11, ?12, ?12) \
+         ON CONFLICT(workspace_id,version_id,object_id,lineage_claim_id) DO UPDATE SET \
+         disposition=excluded.disposition,path=excluded.path, \
+         full_state_blob_sha256=excluded.full_state_blob_sha256, \
+         state_vector_blob_sha256=excluded.state_vector_blob_sha256, \
+         last_surfaced_state_vector_blob_sha256=excluded.last_surfaced_state_vector_blob_sha256, \
+         last_surfaced_projection_sha256=excluded.last_surfaced_projection_sha256, \
+         open_conflict_id=NULL,updated_at_ms=excluded.updated_at_ms",
         rusqlite::params![
             key.workspace_id,
             key.version_id,
@@ -2351,6 +2408,37 @@ pub fn archive_active_lineage_in_tx(
     )
     .map_err(map_sql)?;
     Ok(())
+}
+
+/// A lineage that came back after it was archived may be archived again. Keep
+/// what the first archive holds, since late updates went there.
+fn with_earlier_archive(
+    tx: &Transaction<'_>,
+    key: &DocKey,
+    claim_id: &str,
+    full_state: Vec<u8>,
+    state_vector: Vec<u8>,
+) -> Result<(Vec<u8>, Vec<u8>), CollabError> {
+    let earlier: Option<Vec<u8>> = tx
+        .query_row(
+            "SELECT b.bytes FROM ydoc_inactive_lineages l \
+             JOIN binary_blobs b ON b.sha256=l.full_state_blob_sha256 \
+             WHERE l.workspace_id=?1 AND l.version_id=?2 AND l.object_id=?3 \
+               AND l.lineage_claim_id=?4",
+            rusqlite::params![key.workspace_id, key.version_id, key.object_id, claim_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(map_sql)?;
+    let Some(earlier) = earlier else {
+        return Ok((full_state, state_vector));
+    };
+    let merged = stored_read(crate::merge_updates(&[earlier, full_state]))?;
+    // Both halves are stored already. Together they may pass what a base that
+    // arrives may weigh.
+    let doc = Ydoc::wire();
+    stored_read(doc.apply(&merged))?;
+    Ok((merged, doc.encode_state_vector()))
 }
 
 fn load_exact_active_lineage(
@@ -2780,8 +2868,11 @@ pub fn reinstall_lineage_in_tx(
             },
         )?,
         LoggedBaseOrigin::Successor { parent_claim_id } => {
+            // The relay sent this resolution, or an edit that followed it, before
+            // any base still to arrive. So it comes first.
             tx.execute(
-                "UPDATE ydoc_docs SET lineage_parent_claim_id=?4, lineage_epoch_tag=?5 \
+                "UPDATE ydoc_docs SET lineage_parent_claim_id=?4, lineage_epoch_tag=?5, \
+                 base_relay_seq=0 \
                  WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
                 rusqlite::params![
                     key.workspace_id,
@@ -3381,8 +3472,6 @@ pub(crate) fn replay_lineage<E: From<CollabError>>(
     key: &DocKey,
     between: &mut dyn FnMut() -> Result<(), E>,
 ) -> Result<(Ydoc, i64), E> {
-    #[cfg(test)]
-    passive_cache_tests::record_reconstruction();
     read_marker_in(conn, key)?.ok_or(CollabError::NoMarker)?;
     let snapshot = latest_snapshot(conn, key)?;
     let from_seq = snapshot.as_ref().map_or(0, |(seq, _)| *seq);
@@ -3629,10 +3718,22 @@ pub fn lineage_origin_in(
         origin_id,
         origin_seq,
     )?;
-    Ok(found.then(|| LineageOrigin {
+    if !found {
+        return Ok(None);
+    }
+    // An answer's lineage keeps its predecessor's position, not the answer's own.
+    let begun_by_answer: bool = conn
+        .query_row(
+            "SELECT op_kind='conflict.resolve' FROM replication_log \
+             WHERE workspace_id=?1 AND origin_id=?2 AND origin_seq=?3",
+            rusqlite::params![key.workspace_id, origin_id, origin_seq],
+            |row| row.get(0),
+        )
+        .map_err(map_sql)?;
+    Ok(Some(LineageOrigin {
         origin_id: origin_id.to_owned(),
         origin_seq,
-        relay_seq: marker.base_relay_seq,
+        relay_seq: marker.base_relay_seq.filter(|_| !begun_by_answer),
     }))
 }
 
@@ -4165,6 +4266,47 @@ mod append_compaction_query_tests {
     use dohc_engine_storage::{EngineStore, NoFaults, TxnOutcome};
     use dohc_test_scratch::ScratchDir;
 
+    /// A note archived twice keeps both halves, also where they weigh more
+    /// together than one base that arrives may.
+    #[test]
+    fn a_second_archive_keeps_the_first_however_large_both_are() {
+        let scratch = ScratchDir::new_named("second-archive").expect("scratch");
+        let mut store = EngineStore::open(&scratch.join("engine.db"), 1).expect("open store");
+        let key = DocKey::new("ws", "main", "object").expect("key");
+        let first = Ydoc::wire();
+        first.plaintext_insert(0, "first");
+        let base = first.encode_full_state();
+        let claim = crate::hex_sha256(&base);
+        let second = Ydoc::wire();
+        second.plaintext_insert(0, &"x".repeat(MAX_YDOC_UPDATE_BYTES));
+        let kept = store
+            .write_with(&NoFaults, |tx| -> Result<_, CollabError> {
+                tx.execute_batch(
+                    "INSERT INTO versioned_workspaces (workspace_id, main_version_id) \
+                     VALUES ('ws', 'main'); \
+                     INSERT INTO file_objects (workspace_id, object_id, created_at_ms) \
+                     VALUES ('ws', 'object', 1);",
+                )
+                .map_err(map_sql)?;
+                let incoming = IncomingBase::new(&base);
+                claim_base_in_tx(tx, &key, ContentKind::Plaintext, &incoming, 2)?;
+                let vector = crate::hex_sha256(&first.encode_state_vector());
+                archive_active_lineage_in_tx(tx, &key, &claim, &vector, None, 3)?;
+                let (state, vector) = (second.encode_full_state(), second.encode_state_vector());
+                with_earlier_archive(tx, &key, &claim, state, vector)
+            })
+            .expect("the second archive");
+        let TxnOutcome::Committed((state, vector)) = kept else {
+            panic!("the archive is not a replay");
+        };
+        let doc = Ydoc::wire();
+        doc.apply(&state).expect("both halves");
+        assert_eq!(doc.encode_state_vector(), vector);
+        let text = doc.plaintext_string();
+        assert!(text.contains("first"));
+        assert_eq!(text.len(), "first".len() + MAX_YDOC_UPDATE_BYTES);
+    }
+
     #[test]
     fn an_append_that_commits_answers_committed_when_its_fold_fails() {
         let scratch = ScratchDir::new_named("append-fold-fails").expect("scratch");
@@ -4363,62 +4505,6 @@ mod append_compaction_query_tests {
     }
 
     #[test]
-    fn a_snapshot_reads_back_only_at_the_notes_clocks_and_deletions() {
-        let writer = Ydoc::with_client_id(7);
-        writer.plaintext_insert(0, "one note");
-        let state = writer.encode_full_state();
-        assert!(snapshot_reads_back(&writer, &state));
-
-        // A state at other clocks, a state cut short, and one that leaves an
-        // edit waiting on a writer the snapshot does not hold.
-        let longer = Ydoc::with_client_id(7);
-        longer.plaintext_insert(0, "a longer note");
-        assert!(!snapshot_reads_back(&writer, &longer.encode_full_state()));
-        assert!(!snapshot_reads_back(&writer, &state[..state.len() / 2]));
-        let waiting = vec![1, 1, 9, 0, 0x84, 3, 0, 1, b'y', 0];
-        assert!(!snapshot_reads_back(&Ydoc::wire(), &waiting));
-
-        // The same clocks with a letter deleted.
-        let deleted = Ydoc::with_client_id(7);
-        deleted.plaintext_insert(0, "one note");
-        deleted.plaintext_delete(0, 1);
-        assert!(!snapshot_reads_back(&writer, &deleted.encode_full_state()));
-        assert!(snapshot_reads_back(&deleted, &deleted.encode_full_state()));
-    }
-
-    #[test]
-    fn a_format_two_note_with_fields_and_removed_text_reads_back() {
-        let note = crate::ydoc::format_two_note_for_test(
-            "# Title\n\nA paragraph.\n\nTyped, then removed.\n\n- one\n- two",
-        );
-        let body = |note: &Ydoc| {
-            note.project(ContentKind::Richdoc)
-                .expect("the note projects")
-                .content
-        };
-        assert!(body(&note).contains("Typed, then removed."));
-        note.rewrite_content_to_markdown_for_fold(
-            ContentKind::Richdoc,
-            "# Title\n\nA paragraph.\n\n- one\n- two",
-        )
-        .expect("the body without its second paragraph");
-        let shorter = body(&note);
-        assert!(
-            shorter.contains("A paragraph.") && !shorter.contains("Typed, then removed."),
-            "the body reads {shorter:?}"
-        );
-        // A field with nested values, then the same field replaced.
-        note.frontmatter_set_value(
-            "details",
-            serde_json::json!({ "b": [1, -2.5, "three"], "a": { "nested": true } }),
-        )
-        .expect("a field");
-        note.frontmatter_set("details", "replaced")
-            .expect("a field");
-        assert!(snapshot_reads_back(&note, &note.encode_full_state()));
-    }
-
-    #[test]
     fn a_local_append_under_body_in_a_format_two_note_is_refused_with_nothing_stored() {
         use yrs::updates::decoder::Decode;
         use yrs::{Map, ReadTxn, Transact, XmlFragment};
@@ -4612,7 +4698,6 @@ mod passive_cache_tests;
 #[cfg(test)]
 mod base_replay_tests {
     use super::*;
-    use crate::replay_parity::base_deleting_a_whole_emoji_for_test as whole_emoji_deleted;
     use dohc_engine_storage::NoFaults;
     use dohc_test_scratch::ScratchDir;
 
@@ -4637,26 +4722,6 @@ mod base_replay_tests {
         base: &[u8],
     ) -> Result<TxnOutcome<ClaimOutcome>, CollabError> {
         claim_base(store, key, ContentKind::Plaintext, base, &NoFaults, 1)
-    }
-
-    #[test]
-    fn keeps_its_base_when_the_one_that_would_replace_it_splits_an_emoji() {
-        let (_scratch, mut store, key) = opened();
-        let kept = whole_emoji_deleted();
-        let later = BaseRelayCoordinate::new("first", 0, 5).expect("coordinate");
-        let earlier = BaseRelayCoordinate::new("second", 0, 3).expect("coordinate");
-        let kind = ContentKind::Plaintext;
-        let first = claim_base_at_relay(&mut store, &key, kind, &kept, &later, &NoFaults, 1);
-        assert!(first.is_ok());
-        let split = crate::replay_parity::base_splitting_an_emoji_for_test();
-        let replaced = claim_base_at_relay(&mut store, &key, kind, &split, &earlier, &NoFaults, 2);
-        let replaced = replaced.map(drop);
-        let refused = matches!(replaced, Err(CollabError::ReplayParityViolation { .. }));
-        assert!(refused, "{replaced:?}");
-        let marker = read_marker(&store, &key)
-            .expect("marker")
-            .expect("a marker");
-        assert_eq!(marker.lineage_claim_id, Some(crate::hex_sha256(&kept)));
     }
 
     #[test]

@@ -25,6 +25,8 @@ const METHODS: Readonly<Record<string, readonly string[]>> = {
   "/api/account/session": ["GET"],
   "/api/account/sign-in": ["POST"],
   "/api/account/sign-out": ["POST"],
+  "/api/account-devices": ["GET"],
+  "/api/account-devices/remove": ["POST"],
   "/api/live/link-document": ["POST"],
   "/api/live/link-document-state": ["POST"],
   "/api/live/link-ticket": ["POST"],

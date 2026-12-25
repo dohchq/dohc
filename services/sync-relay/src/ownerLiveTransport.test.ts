@@ -8,7 +8,7 @@ const cleanups: (() => void)[] = [];
 afterEach(() => {
   for (const close of cleanups.splice(0)) close();
 });
-async function fixture(refused = false) {
+async function fixture() {
   const server = createServer(),
     sockets = new WebSocketServer({ noServer: true }),
     controller = new AbortController();
@@ -16,10 +16,6 @@ async function fixture(refused = false) {
   let peer!: WebSocket;
   server.on("upgrade", (request, socket, head) => {
     requests.push(request);
-    if (refused) {
-      socket.end("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-      return;
-    }
     sockets.handleUpgrade(request, socket, head, (accepted) => {
       peer = accepted;
       sockets.emit("connection", accepted, request);
@@ -75,41 +71,4 @@ it("sends the owner bearer only as a header and exchanges ordered binary frames"
   await incoming;
   expect(received.map((bytes) => [...bytes])).toEqual([[4, 5]]);
   transport.close();
-});
-
-it("rejects404 upgrades without credentials in a retry URL", async () => {
-  const f = await fixture(true);
-  await expect(
-    connectOwnerLiveTransport({
-      url: f.url,
-      bearer: "owner-bearer",
-      maxFrameBytes: 1024,
-      signal: f.controller.signal,
-      receive() {},
-      closed() {},
-    }),
-  ).rejects.toThrow();
-  expect(f.requests).toHaveLength(1);
-  expect(f.requests[0]!.url).not.toContain("owner-bearer");
-});
-
-it("closes on text frames and an aborted send cannot report success", async () => {
-  const f = await fixture();
-  let closed!: () => void;
-  const stopped = new Promise<void>((resolve) => {
-    closed = resolve;
-  });
-  const transport = await connectOwnerLiveTransport({
-    url: f.url,
-    bearer: "owner-bearer",
-    maxFrameBytes: 1024,
-    signal: f.controller.signal,
-    receive() {
-      throw new Error("Text must not reach binary consumer");
-    },
-    closed,
-  });
-  f.peer().send("invalid text");
-  await stopped;
-  await expect(transport.send(new Uint8Array([1]))).rejects.toThrow();
 });

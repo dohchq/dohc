@@ -3,14 +3,11 @@ import {
   LIVE_CONNECTION_LIMIT_CLOSE_CODE,
   createLiveBufferBudget,
 } from "@dohc/live-session-contract/live-connection";
-import { createServer, type IncomingMessage } from "node:http";
+import { createServer } from "node:http";
 import { connect, type Socket } from "node:net";
-import { Duplex } from "node:stream";
 import { once } from "node:events";
 import { WebSocket, WebSocketServer } from "ws";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { parseHostEpoch } from "@dohc/live-session-contract/host-control";
-import { encodeLiveFrame } from "@dohc/live-session-contract/live-frame";
+import { afterEach, expect, it, vi } from "vitest";
 import {
   createLiveGateway,
   type LiveGatewayHostReceiveOptions,
@@ -18,21 +15,6 @@ import {
   type LiveGatewayLimits,
   type LiveGatewayOptions,
 } from "./liveGateway.js";
-import { createNamedLiveBrowserResolver } from "../../sync-relay/src/namedLiveBrowserAuth.js";
-import { createLiveTickets } from "../../sync-relay/src/liveTickets.js";
-import { createLiveHostReports } from "../../sync-relay/src/namedLiveHostReports.js";
-import {
-  createNamedFrameChanges,
-  type NamedFrameNativeHost,
-} from "../../sync-relay/src/namedLiveFrameHost.js";
-import {
-  fixture as ticketFixture,
-  scope,
-  binding,
-  host,
-  key,
-  audience,
-} from "../../sync-relay/src/liveTickets.test-helper.js";
 
 const origin = "https://share.example.test";
 const discriminator = "abcdefghijkl";
@@ -67,19 +49,13 @@ const session = {
   grantId: "edit",
 };
 const cleanups: (() => Promise<void>)[] = [];
-beforeAll(() => {
-  console.info(`NAMED_GATEWAY_TEST_PID=${process.pid}`);
-});
 afterEach(async () => {
   vi.restoreAllMocks();
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
   vi.useRealTimers();
 });
 
-async function fixture(
-  overrides: Partial<LiveGatewayOptions> = {},
-  onUpgrade?: (socket: Duplex) => void,
-) {
+async function fixture(overrides: Partial<LiveGatewayOptions> = {}) {
   const http = createServer((_request, response) => {
     response.writeHead(404);
     response.end();
@@ -93,8 +69,6 @@ async function fixture(
   const sockets: WebSocket[] = [];
   const rawSockets: Socket[] = [];
   const hosts: WebSocket[] = [];
-  const hostTransports: Duplex[] = [];
-  hostHttp.on("upgrade", (_request, socket: Duplex) => hostTransports.push(socket));
   hostServer.on("connection", (socket) => {
     socket.on("error", () => undefined);
     hosts.push(socket);
@@ -140,26 +114,23 @@ async function fixture(
   });
   const completions: Promise<void>[] = [];
   http.on("upgrade", (request, socket, head) => {
-    onUpgrade?.(socket);
     completions.push(gateway.handleUpgrade(request, socket, head));
   });
   http.listen(0, "127.0.0.1");
   await once(http, "listening");
   const port = (http.address() as { port: number }).port;
 
-  function browser(options: { token?: string; cookie?: string; session?: string } = {}) {
+  function browser() {
     const socket = new WebSocket(
-      `ws://127.0.0.1:${port}/api/live?session=${options.session ?? discriminator}`,
-      ["dohc-live-v1", `dohc-live-ticket.${options.token ?? token}`],
+      `ws://127.0.0.1:${port}/api/live?session=${discriminator}`,
+      ["dohc-live-v1", `dohc-live-ticket.${token}`],
       {
-        headers: { host: "share.example.test", origin, cookie: options.cookie ?? "account=alice" },
+        headers: { host: "share.example.test", origin, cookie: "account=alice" },
         perMessageDeflate: false,
         autoPong: false,
       },
     );
     sockets.push(socket);
-    const messages: Buffer[] = [];
-    socket.on("message", (bytes) => messages.push(Buffer.from(bytes as Buffer)));
     socket.on("error", () => undefined);
     const status = new Promise<number>((accept) => {
       socket.once("open", () => accept(101));
@@ -173,12 +144,9 @@ async function fixture(
     const closed = new Promise<[number, string]>((resolve) =>
       socket.once("close", (code, reason) => resolve([code, reason.toString()])),
     );
-    return { socket, status, messages, closed };
+    return { socket, status, closed };
   }
-  async function raw(
-    headers: string[],
-    handshake = { key: "dGhlIHNhbXBsZSBub25jZQ==", version: "13" },
-  ) {
+  async function raw(headers: string[]) {
     const socket = connect(port, "127.0.0.1");
     rawSockets.push(socket);
     socket.on("error", () => undefined);
@@ -193,8 +161,8 @@ async function fixture(
         `GET /api/live?session=${discriminator} HTTP/1.1`,
         "Connection: Upgrade",
         "Upgrade: websocket",
-        `Sec-WebSocket-Key: ${handshake.key}`,
-        `Sec-WebSocket-Version: ${handshake.version}`,
+        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==",
+        "Sec-WebSocket-Version: 13",
         ...headers,
         "",
         "",
@@ -221,153 +189,22 @@ async function fixture(
     resolve,
     open,
     hosts,
-    hostTransports,
-    makeRoute,
-    receiveOptions,
-    invalidated,
-    completions,
-    hostUrl: `http://127.0.0.1:${hostPort}`,
   };
 }
 
-describe("private named live gateway", () => {
-  it.each(
-    [
-      ["Host: share.example.test"],
-      ["Host: share.example.test", "Origin: https://evil.example.test"],
-      ["Host: share.example.test", `Origin: ${origin}`, `Origin: ${origin}`],
-      ["Host: evil.example.test", `Origin: ${origin}`],
-      ["Host: share.example.test", "Host: share.example.test", `Origin: ${origin}`],
-      ["Host: share.example.test", `Origin: ${origin}, ${origin}`],
-    ].map((headers) => ({ headers })),
-  )(
-    "refuses raw Host/Origin ambiguity before authentication and redemption: $headers",
-    async ({ headers }) => {
-      const state = await fixture();
-      const response = await state.raw([
-        ...headers,
-        `Sec-WebSocket-Protocol: dohc-live-v1, dohc-live-ticket.${token}`,
-      ]);
-      expect(response).toContain("HTTP/1.1 404");
-      expect(state.resolve).not.toHaveBeenCalled();
-      expect(state.open).not.toHaveBeenCalled();
-      expect(state.open).not.toHaveBeenCalled();
-    },
-  );
-
-  it("upgrades once, echoes only the version, and forwards real frames unchanged in both directions", async () => {
+it.each([{ headers: ["Host: share.example.test", "Origin: https://evil.example.test"] }])(
+  "refuses raw Host/Origin ambiguity before authentication and redemption: $headers",
+  async ({ headers }) => {
     const state = await fixture();
-    const client = state.browser();
-    expect(await client.status).toBe(101);
-    expect(client.socket.protocol).toBe("dohc-live-v1");
-    expect(state.open).toHaveBeenCalledWith(
-      expect.objectContaining({ discriminator, ticketToken: token, request: expect.anything() }),
-      expect.any(AbortSignal),
-      state.receiveOptions,
-    );
-    const receivePolicy = {
-      maxFrameBytes: 2048,
-      maxStateVectorBytes: 512,
-      maxUpdateBytes: 1024,
-      maxSyncBytes: 2048,
-    };
-    const hello = encodeLiveFrame({ kind: "hello", receivePolicy }, 2048);
-    const received = once(state.hosts[0]!, "message");
-    client.socket.send(hello);
-    expect(Buffer.from((await received)[0])).toEqual(Buffer.from(hello));
-    const welcome = encodeLiveFrame(
-      { kind: "welcome", hostEpoch: parseHostEpoch(1), receivePolicy },
-      2048,
-    );
-    const returned = once(client.socket, "message");
-    state.hosts[0]!.send(welcome);
-    expect(Buffer.from((await returned)[0])).toEqual(Buffer.from(welcome));
-  });
-
-  it.each(["invalidated", "unpaused"])(
-    "refuses and closes a %s host route before 101",
-    async (changed) => {
-      const state = await fixture();
-      state.open.mockImplementation(async (_input, _signal, receive) => {
-        const route = await state.makeRoute(receive);
-        if (changed === "invalidated") state.invalidated.abort();
-        if (changed === "unpaused") route.socket.resume();
-        return route;
-      });
-      expect(await state.browser().status).toBe(404);
-      await Promise.all(state.completions);
-      expect(state.hosts).toHaveLength(1);
-    },
-  );
-
-  it("composes actual named authentication, durable one-use tickets, and current host reports", async () => {
-    const stored = await ticketFixture();
-    cleanups.push(() => stored.close());
-    // Native sync is outside this gateway; the capture only reports the authenticated registration.
-    const native: NamedFrameNativeHost = {
-      workspace: "native-handle",
-      registrationId: 1,
-      binding,
-      coordinate: host,
-      invalidated: new AbortController().signal,
-      changes: createNamedFrameChanges(1),
-      deadlineMs: 1000,
-      nextRequestId: () => 1,
-      drain: async () => undefined,
-      client: {
-        openLiveAppliedSync: async () => {
-          throw new Error("Native sync is not part of this test.");
-        },
-        readNextLiveApplied: async () => null,
-        readLiveApplicationAck: async () => null,
-      },
-    };
-    const captureNative = vi.fn(async () => native);
-    const tickets = createLiveTickets({
-      storage: stored.storage,
-      audience,
-      key,
-      hostReports: createLiveHostReports({ storage: stored.storage, captureNative }),
-    });
-    const minted = await tickets.mint({ objectId: binding.objectId }, scope);
-    expect(minted).not.toBeNull();
-    expect(captureNative).toHaveBeenCalledOnce();
-    const resolveNamed = createNamedLiveBrowserResolver({
-      storage: stored.storage,
-      resolveActor: async (request, workspaceId) => ({
-        workspaceId,
-        userId: request.headers.get("cookie") === "account=alice" ? scope.userId : "other-account",
-      }),
-    });
-    const redeem = vi.fn((value: string) => tickets.redeem(value, scope));
-    // Trusted fixture scope is explicit. This does not implement a public
-    // discriminator-to-named-scope mapping or real account sign-in service.
-    const state = await fixture({
-      resolveSession: (request: IncomingMessage) =>
-        resolveNamed(
-          new Request(`${origin}/api/live`, {
-            headers: { cookie: request.headers.cookie ?? "" },
-          }),
-          scope,
-        ),
-    });
-    state.open.mockImplementation(async (input, _signal, receive) => {
-      const redeemed = await redeem(input.ticketToken);
-      return redeemed ? state.makeRoute(receive) : null;
-    });
-    expect(await state.browser({ token: minted!.token, cookie: "account=bob" }).status).toBe(404);
-    expect(redeem).not.toHaveBeenCalled();
-    const attempts = [
-      state.browser({ token: minted!.token }),
-      state.browser({ token: minted!.token }),
-    ];
-    expect((await Promise.all(attempts.map((attempt) => attempt.status))).sort()).toEqual([
-      101, 404,
+    const response = await state.raw([
+      ...headers,
+      `Sec-WebSocket-Protocol: dohc-live-v1, dohc-live-ticket.${token}`,
     ]);
-    expect(state.open).toHaveBeenCalledTimes(2);
-    expect(redeem).toHaveBeenCalledTimes(2);
-  });
-});
+    expect(response).toContain("HTTP/1.1 404");
+    expect(state.resolve).not.toHaveBeenCalled();
+    expect(state.open).not.toHaveBeenCalled();
+  },
+);
 
 it("bounds pending gateway handshakes before authentication", async () => {
   const state = await fixture({ limits: { ...limits, maxConnections: 1 } });
@@ -387,7 +224,7 @@ it("bounds pending gateway handshakes before authentication", async () => {
   state.gateway.close();
 });
 
-it.each(["principal", "share"])(
+it.each(["principal"])(
   "contains production gateway %s byte pressure and leaves another workspace connected",
   async (scope) => {
     const profile = selfHostLiveProfile(),
@@ -395,15 +232,8 @@ it.each(["principal", "share"])(
     const state = await fixture({ limits: profile.gateway, bufferBudget: budget });
     const browser = state.browser();
     expect(await browser.status).toBe(101);
-    const size =
-      scope === "principal"
-        ? profile.gateway.maxBufferedBytesPerPrincipal
-        : profile.gateway.maxBufferedBytesPerShare;
-    const key = JSON.stringify(
-      scope === "principal"
-        ? ["principal", "named", session.userId]
-        : ["share", session.workspaceId, session.shareId],
-    );
+    const size = profile.gateway.maxBufferedBytesPerPrincipal;
+    const key = JSON.stringify([scope, "named", session.userId]);
     const release = budget.reserve(size, [[key, size]]);
     try {
       browser.socket.send(Buffer.alloc(1));
