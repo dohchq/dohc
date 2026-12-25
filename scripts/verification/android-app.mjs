@@ -229,6 +229,8 @@ function bundle(out) {
 }
 
 function reuse(saved, apk) {
+  // The check takes any APK found here for the reused app.
+  rmSync(apk, { force: true });
   const work = mkdtempSync(join(tmpdir(), "dohc-android-app-"));
   const { file, resources, assets } = bundle(work);
   const plan = planSwap(JSON.parse(readFileSync(join(saved, "app.json"), "utf8")), assets);

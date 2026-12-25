@@ -461,6 +461,11 @@ test("gate selection follows workflow inputs, including shared and gate implemen
     js: true,
   });
   assert.deepEqual(localGates([".config/nextest.toml"], workflow), { rust: true, js: false });
+  // A test compares its paths with the script's list.
+  assert.deepEqual(localGates([".github/workflows/warm-android-app.yml"], workflow), {
+    rust: false,
+    js: true,
+  });
   assert.deepEqual(
     localGates(["packages/excalidraw-scene/fixtures/canonical-json.json"], workflow),
     { rust: true, js: true },
@@ -507,7 +512,7 @@ test("gate selection follows workflow inputs, including shared and gate implemen
 
 test("verification scripts select the Rust gate unless no Rust job reads them, and never the Android job", () => {
   const workflow = readFileSync(join(repoRoot, ".github/workflows/pr-checks.yml"), "utf8");
-  const unread = ["shard-times.json", "ios-ui.mjs", "android-ui.mjs"].map(
+  const unread = ["shard-times.json", "ios-ui.mjs", "android-ui.mjs", "android-app.mjs"].map(
     (name) => `scripts/verification/${name}`,
   );
   const scripts = execFileSync("git", ["ls-files", "-z", "--", "scripts/verification"], {
