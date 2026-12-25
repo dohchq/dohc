@@ -131,7 +131,7 @@ describe("listing from the relay", () => {
     ).toEqual(["g-link"]);
   });
 
-  it("reads every granted page before links and encodes workspace and cursor", async () => {
+  it("asks for the first pages together, then each later page, and encodes workspace and cursor", async () => {
     const get = relay({
       "/sync/shares?workspaceId=ws%20trip": {
         status: 200,
@@ -149,10 +149,10 @@ describe("listing from the relay", () => {
     ).toEqual(["g-1", "g-2"]);
     expect(get.mock.calls.map(([path]) => path)).toEqual([
       "/sync/shares?workspaceId=ws%20trip",
-      "/sync/shares?workspaceId=ws%20trip&cursor=c%201",
       "/sync/ws%20trip/shares/links",
-      // Then the canvas list folders, which this server doesn't list.
+      // The canvas list folders, which this server doesn't list.
       "/sync/ws%20trip/webhooks",
+      "/sync/shares?workspaceId=ws%20trip&cursor=c%201",
     ]);
   });
 
@@ -202,10 +202,108 @@ describe("listing from the relay", () => {
       body: { granterUserId, granterEmail, granted: [], nextCursor: `c-${++page}` },
     }));
     expect(await listRosterGrants(WORKSPACE, get)).toEqual(unusable);
-    expect(get).toHaveBeenCalledTimes(50);
+    // 50 pages of shares, and the links and folders asked for with the first.
+    expect(get).toHaveBeenCalledTimes(52);
   });
 
-  it("decides on damage or a refusal as soon as it arrives, whatever the later requests do", async () => {
+  it("cannot use looping or over-long link pages", async () => {
+    const pages = (next: (page: number) => string) => {
+      let page = 0;
+      return vi.fn(async (path: string) => ({
+        status: 200,
+        body: path.startsWith("/sync/shares?")
+          ? { granterUserId, granterEmail, granted: [] }
+          : { links: [], nextCursor: next(++page) },
+      }));
+    };
+    const looping = pages(() => "c-1");
+    expect(await listRosterGrants(WORKSPACE, looping)).toEqual(unusable);
+    expect(looping).toHaveBeenCalledTimes(4);
+    const long = pages((page) => `c-${page}`);
+    expect(await listRosterGrants(WORKSPACE, long)).toEqual(unusable);
+    expect(long).toHaveBeenCalledTimes(52);
+  });
+
+  it("decides on refused or damaged shares while the links and folders hang, and drops their late failures", async () => {
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      for (const [shares, problem] of [
+        [{ status: 403, body: null }, "unusable-listing"],
+        [{ status: 200, body: { granted: [row({ selector: null })] } }, "damaged-share"],
+      ] satisfies [Page, string][]) {
+        const first = relay({ "/sync/shares?workspaceId=ws-trip": shares });
+        const late = Promise.withResolvers<never>();
+        const answer = await listRosterGrants(WORKSPACE, (path) =>
+          path.startsWith("/sync/shares?") ? first(path) : late.promise,
+        );
+        expect(answer).toMatchObject({ kind: "answered", listing: { problem: { kind: problem } } });
+        late.reject(new Error("offline"));
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off("unhandledRejection", unhandled);
+    }
+  });
+
+  it("gives the first failure in reading order, and is partial only once an earlier answer was read", async () => {
+    // The links and folders arrive before the shares fail.
+    const shares = Promise.withResolvers<{ status: number; body: unknown }>();
+    const early = relay({
+      "/sync/ws-trip/shares/links": { status: 200, body: { links: [] } },
+      "/sync/ws-trip/webhooks": { status: 401, body: null },
+    });
+    const listing = listRosterGrants(WORKSPACE, (path) =>
+      path.startsWith("/sync/shares?") ? shares.promise : early(path),
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+    shares.resolve(serverDown);
+    expect(await listing).toEqual({
+      kind: "unanswered",
+      next: "Your server is not answering. Try again later.",
+      partial: false,
+    });
+    expect(
+      await listRosterGrants(
+        WORKSPACE,
+        relay({
+          "/sync/shares?workspaceId=ws-trip": { status: 200, body: { granted: [] } },
+          "/sync/ws-trip/shares/links": new Error("offline"),
+          "/sync/ws-trip/webhooks": { status: 401, body: null },
+        }),
+      ),
+    ).toEqual({
+      kind: "unanswered",
+      next: "Check your connection, then try again.",
+      partial: true,
+    });
+  });
+
+  it("lists a person once when they move from a link to a named share between the two answers", async () => {
+    const grantIds = async (shares: Record<string, unknown>) => {
+      const answer = await listRosterGrants(
+        WORKSPACE,
+        relay({
+          "/sync/shares?workspaceId=ws-trip": {
+            status: 200,
+            body: { granted: [row({ grantId: "g-dep", generation: 2, ...shares })] },
+          },
+          // From before the move, so it still gives g-dep under the link.
+          "/sync/ws-trip/shares/links": { status: 200, body: { links: [link()] } },
+        }),
+      );
+      if (answer.kind !== "answered" || answer.listing.grants === null) throw new Error("answered");
+      expect(answer.listing.links.map((own) => own.grant.grantId)).toEqual(["g-link"]);
+      return answer.listing.grants.map((grant) => [grant.grantId, grant.generation]);
+    };
+    expect(await grantIds({})).toEqual([["g-dep", 2]]);
+    // Named, then ended: the older link answer doesn't bring them back.
+    expect(await grantIds({ revokedAtMs: 5 })).toEqual([]);
+    expect(await grantIds({ revokedAtMs: 5, automationsGeneration: 1 })).toEqual([]);
+  });
+
+  it("decides on damage or a refusal as soon as it is read, whatever the later requests do", async () => {
     const damagedShare = relay({
       "/sync/shares?workspaceId=ws-trip": {
         status: 200,
@@ -220,7 +318,7 @@ describe("listing from the relay", () => {
         problem: { kind: "damaged-share", recipientEmail: "ana@dohc.test" },
       },
     });
-    expect(damagedShare).toHaveBeenCalledTimes(1);
+    expect(damagedShare).toHaveBeenCalledTimes(3);
 
     const damagedLink = relay({
       "/sync/shares?workspaceId=ws-trip": { status: 200, body: { granted: [] } },
@@ -234,7 +332,7 @@ describe("listing from the relay", () => {
       kind: "answered",
       listing: { grants: null, problem: { kind: "damaged-link" } },
     });
-    expect(damagedLink).toHaveBeenCalledTimes(2);
+    expect(damagedLink).toHaveBeenCalledTimes(3);
 
     expect(
       await listRosterGrants(

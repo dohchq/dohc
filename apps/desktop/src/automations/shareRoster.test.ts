@@ -336,6 +336,37 @@ describe("keeping the roster current", () => {
     expect(await closing).toMatchObject({ kind: "unknown" });
   });
 
+  it("saves nothing when the home closes, or its owner or the account changes, while a listing's requests are out", async () => {
+    let account = 1;
+    const changes = {
+      closed: (r: ReturnType<typeof rosters>["rosters"]) => r.close(WORKSPACE),
+      owner: () => store.setRemote(WORKSPACE, { ...remote, ownerUserId: "u-other" }),
+      account: () => (account += 1),
+    };
+    for (const [name, change] of Object.entries(changes)) {
+      store.setRemote(WORKSPACE, remote);
+      const go = deferred();
+      const answers = relay({
+        "/sync/shares?workspaceId=ws-trip": { status: 200, body: { granted: [row()] } },
+        "/sync/ws-trip/shares/links": { status: 200, body: { links: [] } },
+        "/sync/ws-trip/webhooks": { status: 404, body: {} },
+      });
+      const { rosters: r, saveRoster } = rosters(
+        () => listRosterGrants(WORKSPACE, (path) => go.promise.then(() => answers(path))),
+        undefined,
+        undefined,
+        () => account,
+      );
+      const listing = r.relist(WORKSPACE);
+      await vi.advanceTimersByTimeAsync(1);
+      change(r);
+      go.resolve();
+      expect(await listing, name).toBe("unavailable");
+      expect(answers, name).toHaveBeenCalledTimes(3);
+      expect(saveRoster, name).not.toHaveBeenCalled();
+    }
+  });
+
   // A listing whose canvas list folders couldn't be read knows none, even
   // when the saved roster named some: a folder the server records later,
   // such as the canvas folder itself, can give back what the old ones left out.

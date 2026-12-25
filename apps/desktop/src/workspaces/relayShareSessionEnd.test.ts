@@ -1,5 +1,6 @@
 import { createServer, type Server } from "node:http";
 import type { AutomationHttpWebhookExecutor } from "@dohc/automation-executor/collection-automation-run";
+import { listRosterGrants, rosterResponse } from "@dohc/automation-executor/roster-listing";
 import { afterEach, describe, expect, it } from "vitest";
 import { handleRelayUnauthorized } from "../mainChatIpcHandlers";
 import { CredentialSessionCache } from "./credentialSessionCache";
@@ -82,6 +83,29 @@ const webhookStep = {
 } as unknown as Parameters<AutomationHttpWebhookExecutor["execute"]>[0];
 
 describe("a relay that ended the session", () => {
+  it("ends the session once when all three requests of a share listing get a 401", async () => {
+    const relay = await relayAnswering401();
+    const session = signedIn(relay.origin);
+    const sent: Promise<unknown>[] = [];
+    const answer = await listRosterGrants("w", (path) => {
+      const response = session.relay
+        .response(session.credentials, path, { method: "GET" })
+        .then(rosterResponse);
+      sent.push(response);
+      return response;
+    });
+    expect(answer).toEqual({
+      kind: "unanswered",
+      next: "Sign in again, then try again.",
+      partial: false,
+    });
+    await Promise.all(sent);
+    expect(relay.asked).toHaveLength(3);
+    expect(session.cache.snapshot().credentials).toBeNull();
+    // The generation moves on each time the session is cleared.
+    expect(session.currentGeneration()).toBe(session.generation + 1);
+  });
+
   it("has a webhook step say to sign in, refused before it was sent", async () => {
     const relay = await relayAnswering401();
     const session = signedIn(relay.origin);

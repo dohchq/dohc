@@ -516,8 +516,9 @@ const byGrantId = (left: { grantId: string }, right: { grantId: string }) =>
  * The relay lets a dependent with Edit send change proposals, so the roster
  * lists dependents like named grants, apart from their link.
  *
- * Each answer is read as it arrives. Damage or a refusal decides the listing
- * at once, whatever happens to the requests after it.
+ * The first pages of the shares and links and the canvas list folders are
+ * asked for together, then read in that order. Damage or a refusal decides
+ * the listing once read, whatever happens to the requests after it.
  */
 /**
  * A relay response for `listRosterGrants`. A body cut off after the headers
@@ -538,20 +539,32 @@ export async function listRosterGrants(
   workspaceId: string,
   get: (path: string) => Promise<{ status: number; body: unknown }>,
 ): Promise<RosterAnswer> {
+  const send = (path: string) => {
+    const sent = get(path);
+    // An answer decided before this one is read leaves its failure unread.
+    sent.catch(() => undefined);
+    return sent;
+  };
+  const sharesPath = `/sync/shares?workspaceId=${encodeURIComponent(workspaceId)}`;
+  const linksPath = `/sync/${encodeURIComponent(workspaceId)}/shares/links`;
+  const firstShares = send(sharesPath);
+  const firstLinks = send(linksPath);
+  const sentFolders = send(`/sync/${encodeURIComponent(workspaceId)}/webhooks`);
+  // True once an answer is read, not when it arrives.
   let partial = false;
   const noAnswer = (next: string) =>
     ({ ok: false, answer: { kind: "unanswered", next, partial } }) as const;
   // The relay's response, or no answer. With `refusals`, the relay's own 503
   // is a response.
   async function ask(
-    path: string,
+    sent: ReturnType<typeof get>,
     refusals = false,
   ): Promise<
     { ok: true; response: { status: number; body: unknown } } | { ok: false; answer: RosterAnswer }
   > {
     let response: { status: number; body: unknown };
     try {
-      response = await get(path);
+      response = await sent;
     } catch {
       return noAnswer("Check your connection, then try again.");
     }
@@ -563,9 +576,9 @@ export async function listRosterGrants(
     return { ok: true, response };
   }
   async function read(
-    path: string,
+    sent: ReturnType<typeof get>,
   ): Promise<{ ok: true; body: unknown } | { ok: false; answer: RosterAnswer }> {
-    const asked = await ask(path);
+    const asked = await ask(sent);
     if (!asked.ok) return asked;
     const { status, body } = asked.response;
     if (status < 200 || status >= 300) return { ok: false, answer: UNUSABLE_ROSTER };
@@ -581,8 +594,11 @@ export async function listRosterGrants(
   let grantedCursor: string | undefined;
   for (let page = 0; ; page += 1) {
     if (page === MAX_INVENTORY_PAGES) return UNUSABLE_ROSTER;
-    const query = `?workspaceId=${encodeURIComponent(workspaceId)}${grantedCursor === undefined ? "" : `&cursor=${encodeURIComponent(grantedCursor)}`}`;
-    const shares = await read(`/sync/shares${query}`);
+    const shares = await read(
+      grantedCursor === undefined
+        ? firstShares
+        : send(`${sharesPath}&cursor=${encodeURIComponent(grantedCursor)}`),
+    );
     if (!shares.ok) return shares.answer;
     const body = GrantedPage.safeParse(shares.body);
     if (!body.success) return UNUSABLE_ROSTER;
@@ -598,20 +614,28 @@ export async function listRosterGrants(
     grantedCursors.add(grantedCursor);
   }
   if (!granter) return UNUSABLE_ROSTER;
+  // The links can answer from before a person moved from a link to a named
+  // share that the shares already give. Nobody moves back.
+  const named = new Set(
+    [...grants, ...endedGrants, ...formerGrants.map(({ grant }) => grant)].map(
+      ({ grantId }) => grantId,
+    ),
+  );
   const links: ListedLink[] = [];
   const endedLinks: EndedLink[] = [];
   const cursors = new Set<string>();
   let cursor: string | undefined;
   for (let page = 0; ; page += 1) {
     if (page === MAX_INVENTORY_PAGES) return UNUSABLE_ROSTER;
-    const query = cursor === undefined ? "" : `?cursor=${encodeURIComponent(cursor)}`;
-    const answer = await read(`/sync/${encodeURIComponent(workspaceId)}/shares/links${query}`);
+    const answer = await read(
+      cursor === undefined ? firstLinks : send(`${linksPath}?cursor=${encodeURIComponent(cursor)}`),
+    );
     if (!answer.ok) return answer.answer;
     const body = LinkPage.safeParse(answer.body);
     if (!body.success) return UNUSABLE_ROSTER;
     const linked = linkListing(body.data.links, granter);
     if (linked.grants === null) return answered(linked);
-    grants.push(...linked.grants);
+    grants.push(...linked.grants.filter(({ grantId }) => !named.has(grantId)));
     links.push(...linked.links);
     endedLinks.push(...(linked.endedLinks ?? []));
     cursor = body.data.nextCursor;
@@ -623,7 +647,7 @@ export async function listRosterGrants(
   // answered, so one that gets no answer makes the roster unknown until a
   // listing answers. It counts against the owner's webhook-management rate
   // limit, so a 429 is no answer.
-  const folders = await ask(`/sync/${encodeURIComponent(workspaceId)}/webhooks`, true);
+  const folders = await ask(sentFolders, true);
   if (!folders.ok) return folders.answer;
   const canvasListFolders = canvasListFoldersIn(folders.response);
   return answered({
