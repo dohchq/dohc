@@ -53,7 +53,7 @@ export function openSecondCopyBucket(
     query: Record<string, string>,
     body: Buffer,
     signal: AbortSignal,
-    onSize: (bytes: number) => void,
+    onReceived: (bytes: number) => void,
   ) => {
     const headers: Record<string, string> = {
       host: bucket.endpoint.host,
@@ -78,9 +78,12 @@ export function openSecondCopyBucket(
           headers: { ...headers, authorization, "content-length": String(body.length) },
         },
         (response) => {
-          onSize(Number(response.headers["content-length"] ?? 0));
           const chunks: Buffer[] = [];
-          response.on("data", (chunk: Buffer) => chunks.push(chunk));
+          let received = 0;
+          response.on("data", (chunk: Buffer) => {
+            chunks.push(chunk);
+            onReceived((received += chunk.length));
+          });
           response.on("error", reject);
           response.on("end", () =>
             resolve({ status: response.statusCode ?? 0, body: Buffer.concat(chunks) }),
@@ -106,7 +109,8 @@ export function openSecondCopyBucket(
       started = performance.now();
     let until = 0,
       timer: NodeJS.Timeout | undefined;
-    // A large object may take a second longer for each MiB, or a slow connection could never finish it.
+    // Each MiB of a large object allows a second more, or a slow connection could never finish it. What is read counts
+    // as it arrives, because an answer doesn't have to say how large it is.
     const allowFor = (bytes: number) => {
       const end = started + tryForMs + Math.ceil(bytes / 1024);
       if (end <= until) return;

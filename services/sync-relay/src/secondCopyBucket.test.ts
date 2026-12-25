@@ -21,7 +21,7 @@ async function fakeS3(
     pageSize?: number;
     /** Looks whether a name is free, then stores a little later, as storage without a real condition would. */
     lateStoreMs?: number;
-    /** Waits this long in the middle of an object that is read. */
+    /** Waits this long in the middle of an object that is read, whose size it doesn't tell. */
     slowReadMs?: number;
     ignoresCondition?: boolean;
     /** Answers "taken" but replaces the object anyway. */
@@ -105,7 +105,7 @@ async function fakeS3(
         if (!there) return fail(404, "NoSuchKey");
         const stored = objects.get(name)!;
         if (!behavior.slowReadMs) return answer(200, stored);
-        response.writeHead(200, { "content-length": stored.length });
+        response.writeHead(200);
         response.write(stored.subarray(0, stored.length / 2));
         await pause(behavior.slowReadMs);
         return void response.end(stored.subarray(stored.length / 2));

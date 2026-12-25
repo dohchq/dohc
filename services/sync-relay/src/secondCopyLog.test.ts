@@ -245,8 +245,9 @@ describe("sending the log", () => {
     const log = openLog(memory, {
       fullCopy: async () => {
         if (copies++ === 0) return fullCopy(state(5));
-        // The relay goes on. This copy already holds commit 8, and commit 9 comes after it.
-        for (const stamp of [8, 9]) log.add([commit(stamp)], state(stamp));
+        // The relay goes on. This copy already holds commit 8, though it's too large too. Commit 9 comes after it.
+        log.add([commit(8, 3)], state(8));
+        log.add([commit(9)], state(9));
         return fullCopy(state(8));
       },
       limits: { batchBytes: 1_024, commitsBytes: 1_024 },
@@ -266,6 +267,21 @@ describe("sending the log", () => {
       ["full", 8],
       [[9], 9],
     ]);
+  });
+
+  it("makes another full copy when it is asked for one while it makes one", async () => {
+    const memory = memoryBucket();
+    let copies = 0;
+    const log = openLog(memory, {
+      fullCopy: async () => {
+        if (copies++ === 0) log.addFullCopy(state(5));
+        return fullCopy(state(5));
+      },
+    });
+    log.addFullCopy(state(5));
+    await log.saved();
+    expect(copies).toBe(2);
+    expect((await readLog(memory)).objects.length).toBe(2);
   });
 
   it("stops when a full copy holds a state that was never added", async () => {
@@ -305,6 +321,8 @@ describe("sending the log", () => {
     expect(() => log.add([], state(6))).toThrow("needs a full copy");
     expect(() => log.add([], state(5, "other"))).toThrow("needs a full copy");
     log.add([commit(6)], state(6));
+    for (const other of [state(5), state(6, "other")])
+      expect(() => log.addFullCopy(other)).toThrow("doesn't hold what was already added");
     await log.saved();
   });
 

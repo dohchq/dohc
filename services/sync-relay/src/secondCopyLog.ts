@@ -29,9 +29,11 @@ export interface LogEnd {
   place: LogPlace;
   hash: string;
 }
-type Waiting = RelayState & { sinceMs: number } &
-  // Only commits that wait keep their pages in memory.
-  ({ kind: "commits"; commits: RelayCommit[]; bytes: number } | { kind: "full" });
+/** Only commits that wait keep their pages in memory. */
+type WaitingCommits = { kind: "commits"; commits: RelayCommit[]; bytes: number };
+/** Asked for, or in place of commits that were too large. A copy that is being made can already hold those. */
+type WaitingFullCopy = { kind: "full"; asked: boolean };
+type Waiting = RelayState & { sinceMs: number } & (WaitingCommits | WaitingFullCopy);
 
 const MiB = 1024 * 1024;
 export const LOG_LIMITS = {
@@ -118,18 +120,23 @@ export class SecondCopyLog {
       throw new Error("The second copy needs a full copy before these commits.");
     let bytes = 0;
     for (const { pages } of commits) for (const page of pages.values()) bytes += page.length;
-    if (bytes > this.#limits.commitsBytes) return this.addFullCopy({ stamp, nonce });
-    this.#push({ kind: "commits", commits, bytes, stamp, nonce, sinceMs: performance.now() });
+    const added = { stamp, nonce, sinceMs: performance.now() };
+    if (bytes > this.#limits.commitsBytes) this.#push({ kind: "full", asked: false, ...added });
+    else this.#push({ kind: "commits", commits, bytes, ...added });
   }
 
   /** Puts a copy of the whole database next in the log, which brings the second copy to at least this state. */
   addFullCopy({ stamp, nonce }: RelayState): void {
-    this.#push({ kind: "full", stamp, nonce, sinceMs: performance.now() });
+    this.stopped.throwIfAborted();
+    const before = this.#added;
+    if (before && (stamp < before.stamp || (stamp === before.stamp && nonce !== before.nonce)))
+      throw new Error("The relay doesn't hold what was already added to its second copy.");
+    this.#push({ kind: "full", asked: true, stamp, nonce, sinceMs: performance.now() });
   }
 
   /**
    * Resolves once everything added so far is stored. Rejects when that can no longer happen. Commit numbers can't tell:
-   * a restored database has the number it had before.
+   * a full copy can be asked for without a new commit.
    */
   saved(): Promise<void> {
     if (this.stopped.aborted) return Promise.reject(this.stopped.reason);
@@ -149,7 +156,6 @@ export class SecondCopyLog {
   }
 
   #push(waiting: Waiting): void {
-    this.stopped.throwIfAborted();
     this.#waiting.push(waiting);
     this.#added = { stamp: waiting.stamp, nonce: waiting.nonce };
     this.#addedCount += 1;
@@ -175,17 +181,19 @@ export class SecondCopyLog {
 
   async #sendNext(first: Waiting): Promise<void> {
     if (first.kind === "full") {
-      const asked = this.#waiting.length;
+      const before = this.#waiting.length;
       const { parts, ...state } = await this.#keepTrying(() => this.#sendParts());
       // The relay goes on while it is copied, so the copy can already hold commits that were added since.
       if (!this.#waiting.some((one) => one.stamp === state.stamp && one.nonce === state.nonce))
         throw new Error("The full copy doesn't match any state that was added.");
       let covered = 0;
-      for (const { kind, stamp } of this.#waiting) {
-        if (stamp > state.stamp || (covered >= asked && kind === "full")) break;
+      for (const one of this.#waiting) {
+        // A full copy that was asked for meanwhile has to be made after that.
+        const later = covered >= before && one.kind === "full" && one.asked;
+        if (later || one.stamp > state.stamp) break;
         covered += 1;
       }
-      if (covered < asked) throw new Error("The full copy is older than the relay.");
+      if (covered < before) throw new Error("The full copy is older than the relay.");
       return this.#sendObject({ kind: "full", parts }, state, covered);
     }
     const commits: RelayCommit[] = [];
