@@ -8,7 +8,7 @@ import type { SignIn } from "../server/account";
 import { keptDisk } from "../server/testKeptDisk";
 import { editorPool } from "./editorPool";
 import type { FromPage, LiveFacts } from "./liveBridge";
-import { facts, liveServer, OPEN, pageSide, ready } from "./liveFixtures";
+import { answer, facts, liveServer, OPEN, pageSide, ready } from "./liveFixtures";
 import { createPageDrafts } from "./pageDrafts";
 import { createScopedEnds } from "./pageLive";
 import { ServerPage } from "./ServerPage";
@@ -51,14 +51,25 @@ const world = vi.hoisted(() => ({
   reach: "answering",
   /** What the strip under the header offers. */
   tryAgain: undefined as (() => void) | undefined,
+  /** Closes the last question without a button. */
+  dismiss: undefined as (() => void) | undefined,
+  /** Someone leaves while the screen holds unsent edits. */
+  leave: undefined as ((leaving: { repeat: () => void }) => void) | undefined,
   /** The page's menu, by icon. */
   menu: {} as Record<string, () => void>,
 }));
 
 vi.mock("react-native", () => ({
   Alert: {
-    alert: (_title: string, _body: string, buttons: (typeof world.alerts)[number]) =>
-      world.alerts.push(buttons),
+    alert: (
+      _title: string,
+      _body: string,
+      buttons: (typeof world.alerts)[number],
+      options?: { onDismiss?: () => void },
+    ) => {
+      world.alerts.push(buttons);
+      world.dismiss = options?.onDismiss;
+    },
   },
   PixelRatio: { getFontScale: () => 1 },
   Platform: { OS: "ios" },
@@ -96,7 +107,9 @@ vi.mock("expo-router", () => {
     Stack: { Screen: Nothing, Toolbar },
     useIsFocused: () => true,
     useLocalSearchParams: () => ({ path: "Notes/Plan.md", workspace: "ws-1" }),
-    usePreventRemove: () => {},
+    usePreventRemove: (_holds: boolean, asked: (leaving: { repeat: () => void }) => void) => {
+      world.leave = asked;
+    },
     useRouter: () => ({}),
   };
 });
@@ -160,7 +173,7 @@ vi.mock("./pagePeople", () => ({
 }));
 vi.mock("./FileCommentsSheet", () => ({ FileCommentsSheet: () => null }));
 vi.mock("./pageParts", () => ({
-  explanationOf: () => "",
+  explanationOf: (key: string) => key,
   labelOf: () => "",
   Mark: () => null,
   PageLoading: () => null,
@@ -450,5 +463,77 @@ describe("reconnecting by itself", () => {
     await act(async () => world.menu[icon]!());
     await wait(60_000);
     expect(asks()).toBe(1);
+  });
+
+  /** A page whose drop left an edit unsent, and someone leaving it. */
+  async function leaving(repeat = () => {}) {
+    const page = await steady();
+    await act(async () => page.report(facts("live", 1)));
+    await drop();
+    await act(async () => world.leave!({ repeat }));
+    return page;
+  }
+  it.each([
+    ["Cancel", () => world.alerts.at(-1)![0]!.onPress!()],
+    ["closing it", () => world.dismiss!()],
+  ])(
+    "asks nothing while the discard question is open, and goes on after %s",
+    async (_way, close) => {
+      await leaving();
+      await wait(10 * 60_000);
+      expect(asks()).toBe(1);
+      await act(async () => close());
+      await wait(1_000);
+      expect(asks()).toBe(2);
+    },
+  );
+
+  it("gives up a try on its way when the discard question opens, and sends nothing after Discard", async () => {
+    server.server.on("POST", "/sync/ws-1/ops/openPage", answer({ status: "preparing" }));
+    const page = await steady();
+    await act(async () => page.report(facts("live", 1)));
+    await drop();
+    await wait(1_000);
+    const asked = asks();
+    expect(asked).toBeGreaterThan(1);
+    let left = false;
+    await act(async () => world.leave!({ repeat: () => void (left = true) }));
+    await wait(10 * 60_000);
+    expect(asks()).toBe(asked);
+    await act(async () => world.alerts.at(-1)!.at(-1)!.onPress!());
+    expect(left).toBe(true);
+    expect(server.sockets).toHaveLength(1);
+  });
+
+  it("keeps the strip and the mark through its own tries, until the page is live again", async () => {
+    const page = await steady();
+    const texts = new Set<string | null>();
+    const watched = new MutationObserver(() => void texts.add(screen.textContent));
+    server.server.on("POST", "/sync/ws-1/ops/openPage", answer({ status: "preparing" }), ready());
+    await drop();
+    const lost = screen.textContent;
+    expect(lost).toBe("readOnlyOffline");
+    watched.observe(screen, { childList: true, subtree: true, characterData: true });
+    await wait(1_000);
+    expect(asks()).toBe(2);
+    expect(screen.textContent).toBe(lost);
+    await wait(500);
+    expect(server.sockets).toHaveLength(2);
+    await act(async () => server.latest().open());
+    expect(screen.textContent).toBe(lost);
+    expect(texts.size).toBe(0);
+    await act(async () => page.report(facts("live"), 2));
+    expect(screen.textContent).toBe("");
+    watched.disconnect();
+  });
+
+  it("takes the strip away on a tap, also one during its own try", async () => {
+    server.server.on("POST", "/sync/ws-1/ops/openPage", answer({ status: "preparing" }));
+    await steady();
+    await drop();
+    await wait(1_000);
+    expect(screen.textContent).not.toBe("");
+    await act(async () => world.tryAgain!());
+    expect(screen.textContent).toBe("");
   });
 });

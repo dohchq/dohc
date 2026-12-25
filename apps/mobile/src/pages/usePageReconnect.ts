@@ -1,24 +1,30 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import type { FeedState } from "../server/workspaceData";
-import type { PageLive } from "./pageLive";
+import type { PageLive, PageLiveState } from "./pageLive";
 
-// A page in front reconnects by itself after its live connection drops. It stops after a few short connections in a
-// row: each may send an unsent edit again, and the provider refuses the page for good after too many sends. A server
-// that closes a connection over its limit also reads as a drop here.
+// A page in front reconnects by itself after its live connection drops. It stops after a few connections in a row that
+// were short or left an edit unconfirmed: each may send that edit again, and the provider refuses the page for good
+// after too many sends. A server that closes a connection over its limit also reads as a drop here.
 
 const FIRST_WAIT_MS = 1_000;
 const LONGEST_WAIT_MS = 30_000;
-/** A connection this long worked: the next drop starts over. */
+/** A page live this long, with every edit confirmed, worked: the next drop starts over. */
 export const STEADY_MS = 10_000;
-/** This many shorter ones in a row leave the page to Try again. */
-export const SHORT_CONNECTIONS = 4;
+/** This many other connections in a row leave the page to Try again. */
+export const SHORT_CONNECTIONS = 3;
 const DROPS: ReadonlySet<string | null> = new Set(["connection", "offline", "server-busy"]);
 
-export function createPageReconnect(live: Pick<PageLive, "state" | "subscribe" | "retry">) {
+export function createPageReconnect(
+  live: Pick<PageLive, "state" | "subscribe" | "retry" | "giveUp">,
+) {
+  const listeners = new Set<() => void>();
   let inFront = false;
   let tries = 0;
   let short = 0;
-  let openedAt: number | null = null;
+  let opened = false;
+  let liveAt: number | null = null;
+  /** What the page had lost when it last asked by itself, until that try goes live or ends. */
+  let trying: PageLiveState | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   const cancel = () => {
@@ -32,6 +38,7 @@ export function createPageReconnect(live: Pick<PageLive, "state" | "subscribe" |
   const ask = () => {
     cancel();
     tries += 1;
+    trying = live.state();
     live.retry();
   };
   const plan = () => {
@@ -42,23 +49,36 @@ export function createPageReconnect(live: Pick<PageLive, "state" | "subscribe" |
       Math.min(LONGEST_WAIT_MS, FIRST_WAIT_MS * 2 ** tries) * (0.75 + Math.random() / 2),
     );
   };
-  // Someone is here again. A page that short connections stopped gets one more, so the sends left last as long as they can.
+  // Someone is here again. A page that stopped asking gets one more connection, so the sends left last as long as they can.
   const again = () => {
     cancel();
     tries = 0;
     short = Math.min(short, SHORT_CONNECTIONS - 1);
   };
+  const notify = () => listeners.forEach((listener) => listener());
   const changed = () => {
-    if (live.state().phase === "open") openedAt ??= Date.now();
-    else if (openedAt !== null) {
-      if (Date.now() - openedAt >= STEADY_MS) tries = short = 0;
+    const { phase, facts, unsent } = live.state();
+    const isLive = phase === "open" && facts?.status === "live";
+    if (isLive) liveAt ??= Date.now();
+    if (phase === "open") opened = true;
+    else if (opened) {
+      if (liveAt !== null && Date.now() - liveAt >= STEADY_MS && !unsent) tries = short = 0;
       else short += 1;
-      openedAt = null;
+      opened = false;
+      liveAt = null;
     }
+    if (isLive || (phase !== "opening" && phase !== "open")) trying = null;
     plan();
+    notify();
   };
 
   return {
+    /** The page's state to show: its own tries look like the loss they follow, so nothing flickers. */
+    state: () => trying ?? live.state(),
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
     /** Follows the page until the returned end. */
     start() {
       const unsubscribe = live.subscribe(changed);
@@ -72,26 +92,32 @@ export function createPageReconnect(live: Pick<PageLive, "state" | "subscribe" |
     front(next: boolean) {
       inFront = next;
       if (next) again();
+      else if (trying) live.giveUp(trying.reason ?? "connection");
       plan();
     },
-    /** The server answers again: asks at once, unless short connections already stopped it. */
+    /** The server answers again: asks at once, unless the page already stopped asking. */
     answering() {
       tries = 0;
       if (mayAsk()) ask();
     },
     tryAgain() {
       again();
+      // A try already on its way becomes the person's.
+      trying = null;
       live.retry();
+      notify();
     },
   };
 }
 
-/** Reconnects a page that lost its connection while `visible`. Returns Try again. */
+const noSession = () => () => undefined;
+
+/** Reconnects a page that lost its connection while `visible`. Returns the state to show, and Try again. */
 export function usePageReconnect(
   live: PageLive | null,
   visible: boolean,
   reach: FeedState["reach"],
-): () => void {
+): { readonly state: PageLiveState | null; tryAgain(): void } {
   const reconnect = useMemo(() => live && createPageReconnect(live), [live]);
   useEffect(() => reconnect?.start(), [reconnect]);
   useEffect(() => reconnect?.front(visible), [reconnect, visible]);
@@ -101,5 +127,9 @@ export function usePageReconnect(
     lastReach.current = reach;
     if (last !== "answering" && reach === "answering") reconnect?.answering();
   }, [reconnect, reach]);
-  return useCallback(() => reconnect?.tryAgain(), [reconnect]);
+  const state = useSyncExternalStore(
+    reconnect?.subscribe ?? noSession,
+    reconnect?.state ?? (() => null),
+  );
+  return { state, tryAgain: useCallback(() => reconnect?.tryAgain(), [reconnect]) };
 }

@@ -418,6 +418,11 @@ function PageScreen(props: {
     if (liveNow) return data?.holdLive(view);
   }, [liveNow, data, view]);
   const visible = useVisible();
+  // While someone decides whether to discard unsent edits, no reconnect may send them.
+  const [deciding, setDeciding] = useState(false);
+  const { state: feedState } = useFeed();
+  const reconnect = usePageReconnect(live, visible && !deciding, feedState.reach);
+  const shownLive = reconnect.state ?? liveState;
   const others = usePagePeople(
     signIn,
     data,
@@ -623,7 +628,7 @@ function PageScreen(props: {
   const markKey: MarkKey = deleted
     ? "deleted"
     : live
-      ? liveMark(liveState)
+      ? liveMark(shownLive)
       : editsLive
         ? "opening"
         : "readOnlyPhone";
@@ -880,22 +885,31 @@ function PageScreen(props: {
   const [leaving, setLeaving] = useState<(() => void) | null>(null);
   usePreventRemove(holdsUnsent(liveState) && !leaving, ({ repeat }) => {
     const leave = () => setLeaving(() => repeat);
+    const decided = () => setDeciding(false);
+    setDeciding(true);
     Alert.alert(
       documentWords.unsentTitle,
       documentWords.unsentBody,
       [
-        { text: confirmWords.cancel, style: "cancel" },
-        { text: documentWords.copyAsMarkdown, onPress: () => copyMarkdown(leave) },
+        { text: confirmWords.cancel, style: "cancel", onPress: decided },
+        {
+          text: documentWords.copyAsMarkdown,
+          onPress() {
+            decided();
+            copyMarkdown(leave);
+          },
+        },
         {
           text: documentWords.discardEdits,
           style: "destructive",
           onPress() {
+            decided();
             keptEdits.current?.discard();
             leave();
           },
         },
       ],
-      { cancelable: true },
+      { cancelable: true, onDismiss: decided },
     );
   });
   useEffect(() => leaving?.(), [leaving]);
@@ -1103,10 +1117,6 @@ function PageScreen(props: {
     );
   }, [editsLive, webShown, live, data, signIn, path, expectedObjectId]);
 
-  // What stopped editing, under the header, with Try again when another open may work.
-  const { state: feedState } = useFeed();
-  const tryAgain = usePageReconnect(live, visible, feedState.reach);
-
   const canShareLink = data !== null && !deleted;
   const shareLink = () => {
     if (!data || !canShareLink) return;
@@ -1122,15 +1132,16 @@ function PageScreen(props: {
     });
   };
 
-  const lostReason = liveState.phase === "lost" ? liveState.reason : null;
+  // What stopped editing, under the header, with Try again when another open may work.
+  const lostReason = shownLive.phase === "lost" ? shownLive.reason : null;
   const liveStrip =
-    liveState.phase === "refused" ? (
+    shownLive.phase === "refused" ? (
       <Strip
         theme={theme}
         icon="lock"
         text={explanationOf(markKey)}
-        {...(liveState.reason === "live_host_full"
-          ? { action: documentWords.tryAgain, onAction: tryAgain }
+        {...(shownLive.reason === "live_host_full"
+          ? { action: documentWords.tryAgain, onAction: reconnect.tryAgain }
           : {})}
       />
     ) : lostReason !== null ? (
@@ -1141,7 +1152,7 @@ function PageScreen(props: {
           openProblem(lostReason),
         )}
         action={documentWords.tryAgain}
-        onAction={tryAgain}
+        onAction={reconnect.tryAgain}
       />
     ) : null;
 

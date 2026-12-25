@@ -45,6 +45,8 @@ export interface PageLive {
   start(): void;
   /** Opens the page again after a lost connection. */
   retry(): void;
+  /** Gives up an open that hasn't connected yet, as lost for `reason`. */
+  giveUp(reason: string): void;
   /** A message the web view posted. */
   receive(message: unknown): void;
   /** Closes the socket, stops the page's editing, and ignores every later message. */
@@ -338,6 +340,9 @@ export function createPageLive(options: {
         (state.phase === "refused" && state.reason === "live_host_full")
       )
         void begin();
+    },
+    giveUp(reason) {
+      if (state.phase === "opening") lose(reason);
     },
     receive,
     end() {

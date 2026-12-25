@@ -109,6 +109,17 @@ function relaySide(
         send({ kind: "chunk", transferId, offset, bytes: bytes.subarray(offset, offset + 900) });
       await vi.waitFor(() => expect(["live", "quarantined"]).toContain(provider().state().status));
     },
+    /** The relay can't say yet whether the edit is applied, so the page sends it again. */
+    pending(item: { begin: LiveFrameBegin }) {
+      if (item.begin.purpose !== "submit-update") throw new Error("Expected a submitted update.");
+      send({
+        kind: "result",
+        result: "retry",
+        deliveryId: item.begin.deliveryId,
+        updateDigest: item.begin.digest,
+        reason: "application-pending",
+      });
+    },
     ack(item: { begin: LiveFrameBegin }) {
       if (item.begin.purpose !== "submit-update") throw new Error("Expected a submitted update.");
       send({
@@ -349,7 +360,11 @@ describe("the page's live connection", () => {
     expect(body.toString()).toContain("start + more");
   });
 
-  it("sends an unsent edit again with its ID when it reconnects by itself, and stops with sends to spare", async () => {
+  it.each([
+    ["drops at once", 0, 1],
+    ["drops after a while", 12_000, 1],
+    ["asks for the edit again, then drops", 12_000, 2],
+  ])("stops with sends to spare for Try again when the relay %s", async (_what, after, each) => {
     // As many sends as a server allows one edit (selfHostLiveProfile.ts).
     const limits = liveLimits();
     const allowed = { ...limits, provider: { ...limits.provider, maxDeliveryAttempts: 8 } };
@@ -393,21 +408,26 @@ describe("the page's live connection", () => {
       const sends: unknown[] = [];
       while (true) {
         await vi.waitFor(() => expect(on.relay.submissions).toHaveLength(1));
-        const { begin } = on.relay.submissions[0]!;
-        sends.push(begin.purpose === "submit-update" && begin.deliveryId);
+        if (each === 2) {
+          on.relay.pending(on.relay.submissions[0]!);
+          await vi.waitFor(() => expect(on.relay.submissions).toHaveLength(2));
+        }
+        for (const { begin } of on.relay.submissions)
+          sends.push(begin.purpose === "submit-update" && begin.deliveryId);
         // It drops before the relay confirms the edit.
+        await vi.advanceTimersByTimeAsync(after);
         on.socket.close();
         for (let s = 0; s < 60 && server.sockets.length === connections; s++)
           await vi.advanceTimersByTimeAsync(1_000);
         if (server.sockets.length === connections) break;
         on = await accept();
       }
-      expect(sends).toEqual(Array(5).fill(sends[0]));
+      expect(sends).toEqual(Array(3 * each).fill(sends[0]));
       expect(live.state()).toMatchObject({ phase: "lost", reason: "connection", unsent: true });
       expect(provider().state()).toMatchObject({ status: "disconnected", pendingUpdates: 1 });
 
       reconnect.tryAgain();
-      await vi.waitFor(() => expect(server.sockets).toHaveLength(6));
+      await vi.waitFor(() => expect(server.sockets).toHaveLength(4));
       on = await accept();
       await vi.waitFor(() => expect(on.relay.submissions).toHaveLength(1));
       expect(on.relay.submissions[0]!.begin).toMatchObject({ deliveryId: sends[0] });
