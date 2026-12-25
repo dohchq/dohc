@@ -717,6 +717,169 @@ fn a_save_keeps_what_a_peer_types_in_the_empty_line_below_the_last() {
     assert_eq!(merged(&ours, &theirs), [whole, whole]);
 }
 
+/// What two saves of one note merge into, in either order, or where they differ.
+fn both_saves(base: &str, mine: &str, other: &str) -> String {
+    let live = seeded(2, base);
+    add_empty_line(&live);
+    let merged = [[1, 2], [2, 1]].map(|order| {
+        let [ours, theirs] = order.map(|client| copy(&live, CLIENTS[client]));
+        fold(&ours, mine);
+        fold(&theirs, other);
+        let [here, there] = merged(&ours, &theirs);
+        assert_eq!(here, there);
+        here
+    });
+    match merged[0] == merged[1] {
+        true => merged[0].clone(),
+        false => format!("{merged:?}"),
+    }
+}
+
+/// A line that says the same in another kind of block is that line, also beside
+/// lines that begin and end alike.
+#[test]
+fn headings_that_all_change_their_level_keep_a_peers_words() {
+    let phases = |mark: &str, first: usize, four: &str| {
+        let name = |n: usize| {
+            if n == 4 {
+                four.to_owned()
+            } else {
+                n.to_string()
+            }
+        };
+        let line = |n: usize| format!("{mark} Phase {}.\n", name(n));
+        (first..=5).map(line).collect::<Vec<_>>().join("\n")
+    };
+    assert_eq!(
+        both_saves(
+            &phases("#", 1, "4"),
+            &phases("##", 0, "4"),
+            &phases("#", 1, "9")
+        ),
+        phases("##", 0, "9")
+    );
+    assert_eq!(
+        both_saves(
+            "Intro\nkeep this line\n\ndeleted line\n",
+            "Intro\n\n# keep this line\n",
+            "Intro\nkeep this fine line\n\ndeleted line\n",
+        ),
+        "Intro\n\n# keep this fine line\n"
+    );
+}
+
+/// However many lines pair with others that begin or end alike, that never
+/// outweighs one line more that changes.
+#[test]
+fn many_ties_never_outweigh_a_line_that_stays() {
+    // Each line begins and ends like the one five lines further on in the save.
+    let line = |n: usize, word: &str| {
+        let end = char::from(b'a' + (n % 10) as u8);
+        format!("{end}{word}{n}{end}")
+    };
+    let file = |from: usize, count: usize, word: &str, kept: &str| {
+        let mut lines: Vec<String> = (from..from + count).map(|n| line(n, word)).collect();
+        lines[560] = kept.to_owned();
+        lines.join("\n\n") + "\n"
+    };
+    let base = |kept: &str| file(5, 600, "x", kept);
+    let saved = |kept: &str| file(0, 605, "y", kept);
+    let merged = both_saves(&base("KEEP ME"), &saved("KEEP ME"), &base("KEEP THIS ME"));
+    assert!(merged == saved("KEEP THIS ME"), "{merged}");
+}
+
+/// A whole save weighs a bounded number of pairs of lines, however many groups
+/// its lines fall into, and none where one side has no lines.
+#[test]
+fn a_save_weighs_a_bounded_number_of_lines() {
+    let weighed = std::cell::Cell::new(0_u64);
+    let pairs = |had: &[usize], given: &[usize]| {
+        weighed.set(0);
+        let pairs = body_sequence_fold::paired(had, given, |at, to| {
+            weighed.set(weighed.get() + 1);
+            u64::from(had[at] != given[to]) << 40
+        });
+        (pairs, weighed.get())
+    };
+    let groups = |own: usize| -> Vec<usize> {
+        let group = |n: usize| [vec![10 + n, own], vec![1; 498], vec![own + 1]].concat();
+        (0..100).flat_map(group).collect()
+    };
+    let (found, count) = pairs(&groups(2), &groups(4));
+    assert!(count < 1_100_000, "{count} pairs");
+    assert_eq!(found.len(), 50_101);
+    let empty_lines = [vec![2], vec![1; 4_200_000], vec![3]].concat();
+    let (found, count) = pairs(&[2, 3], &empty_lines);
+    assert_eq!(found, [(0, 0), (1, 4_200_001), (2, 4_200_002)]);
+    assert!(count < 10, "{count} pairs");
+}
+
+/// Images whose settings read alike one after the other are not the same.
+#[test]
+fn images_that_run_together_alike_keep_their_own_captions() {
+    let images = [
+        "![red](1234.png)",
+        "![red1](234.png)",
+        "![red12](34.png)",
+        "![red123](4.png)",
+    ];
+    let file = |first: &str, images: &[&str], last: &str| {
+        format!("{first}\n\n{}\n\n{last}\n", images.join("\n\n"))
+    };
+    let mut seen = images;
+    seen[2] = "![red12](34.png) seen";
+    assert_eq!(
+        both_saves(
+            &file("P", &images, "Q"),
+            &file("New", &images[1..], "End"),
+            &file("P", &seen, "Q"),
+        ),
+        file("New", &seen[1..], "End")
+    );
+}
+
+/// Items, callouts, lists and cells that say the same differ by their settings.
+#[test]
+fn a_containers_settings_tell_equal_lines_apart() {
+    for (base, mine, other, whole) in [
+        (
+            "- [ ] xx\n- [ ] xx\n- [x] xx\n- [ ] yy\n",
+            "- [ ] xx\n- [x] xx\n- [ ] yy\n",
+            "- [ ] xx\n- [ ] xx\n- [x] zz\n- [ ] yy\n",
+            "- [ ] xx\n- [x] zz\n- [ ] yy\n",
+        ),
+        (
+            "> [!note] A\n> xx\n\n> [!note] B\n> xx\n\n> [!tip] C\n> xx\n\nEnd\n",
+            "> [!note] B\n> xx\n\n> [!tip] C\n> xx\n\nEnd\n",
+            "> [!note] A\n> xx\n\n> [!note] B\n> xx\n\n> [!tip] C\n> zz\n\nEnd\n",
+            "> [!note] B\n> xx\n\n> [!tip] C\n> zz\n\nEnd\n",
+        ),
+        (
+            "1. xx\n\nP\n\n5. xx\n\nP\n\n9. xx\n\nEnd\n",
+            "5. xx\n\nP\n\n9. xx\n\nEnd\n",
+            "1. xx\n\nP\n\n5. xx\n\nP\n\n9. zz\n\nEnd\n",
+            "5. xx\n\nP\n\n9. zz\n\nEnd\n",
+        ),
+    ] {
+        assert_eq!(both_saves(base, mine, other), whole);
+    }
+}
+
+/// An embed no reader shows at the start of a note doesn't shift which block
+/// each line is in.
+#[test]
+fn an_unread_embed_at_the_start_leaves_each_line_in_its_block() {
+    let live = seeded(2, "A\n\n# xx\n\nxx\n\n## xx\n\nZ\n");
+    edited(&live, |txn, sequence, _| {
+        sequence.insert_embed(txn, 0, Any::from("unread"));
+    });
+    let (ours, theirs) = peers(&live);
+    fold(&ours, "B\n\nxx\n\n## xx\n\nY\n");
+    fold(&theirs, "A\n\n# xx\n\nxx\n\n## zz\n\nZ\n");
+    let whole = "B\n\nxx\n\n## zz\n\nY\n";
+    assert_eq!(merged(&ours, &theirs), [whole, whole]);
+}
+
 /// A note's own last block can be empty too. The empty line below it is not it.
 #[test]
 fn words_typed_below_an_empty_last_block_stay_below_it() {
@@ -1243,7 +1406,19 @@ struct LineEdit {
     below: Vec<Said>,
 }
 
-const ALONE: [&str; 7] = ["", "# ", "## ", "### ", "- ", "> ", "$"];
+const ALONE: [&str; 11] = [
+    "",
+    "# ",
+    "## ",
+    "### ",
+    "- ",
+    "> ",
+    "- [ ] ",
+    "- [x] ",
+    "> [!note] t\n> ",
+    "> [!tip] t\n> ",
+    "$",
+];
 const TOGETHER: [&str; 4] = ["```", "\n", "  \n", "|"];
 const EMPTY_ENDS: [&str; 8] = [
     "- a\n- ",
@@ -1356,6 +1531,9 @@ fn random_mixed_saves(seed: u64, rounds: usize) -> Tally {
         let mut names = 0;
         let mut fresh = |random: &mut dyn FnMut(usize) -> usize, kind: &str| {
             names += 1;
+            if kind.starts_with('#') {
+                return format!("Phase {names}.");
+            }
             let word = match kind {
                 "$" | "```" => "ab",
                 _ => marked[random(marked.len())],
@@ -1366,7 +1544,7 @@ fn random_mixed_saves(seed: u64, rounds: usize) -> Tally {
         for _ in 0..3 + random(5) {
             let (kind, count) = match random(3) {
                 0 => (TOGETHER[random(4)], 1 + random(5)),
-                _ => (ALONE[random(7)], 1),
+                _ => (ALONE[random(11)], 1),
             };
             let mut say = || match random(3) < round % 3 {
                 true => ["xx", "yy"][random(2)].to_owned(),
@@ -1382,6 +1560,18 @@ fn random_mixed_saves(seed: u64, rounds: usize) -> Tally {
         let mut edits: [Vec<Option<LineEdit>>; 2] =
             [vec![None; flat.len()], vec![None; flat.len()]];
         for who in [1, 0] {
+            // Sometimes every heading gets another level.
+            let level = (random(6) == 0).then(|| ALONE[1 + random(3)]);
+            for (at, (kind, said)) in flat.iter().enumerate() {
+                let near = at.saturating_sub(1)..(at + 2).min(flat.len());
+                let free = edits[1 - who][near].iter().all(Option::is_none);
+                if let Some(level) = level.filter(|_| free && kind.starts_with('#')) {
+                    edits[who][at] = Some(LineEdit {
+                        lines: vec![(level, said.clone())],
+                        ..LineEdit::default()
+                    });
+                }
+            }
             for _ in 0..1 + random([6, 2][who]) {
                 let (at, to) = (random(flat.len()), random(flat.len()));
                 let taken = |at: usize| {
@@ -1411,16 +1601,16 @@ fn random_mixed_saves(seed: u64, rounds: usize) -> Tally {
                     1 if first => edit.lines = vec![(*kind, fresh(&mut random, kind))],
                     2 if first => edit.lines = vec![(*kind, format!("{said}!"))],
                     3 if alone || (at == start && random(2) == 0) => {
-                        let kind = ALONE[random(7)];
+                        let kind = ALONE[random(11)];
                         edit.above.push((kind, fresh(&mut random, kind)));
                     }
                     3 => edit.lines.insert(0, (*kind, fresh(&mut random, kind))),
                     4 if alone || (at == last && random(2) == 0) => {
-                        let kind = ALONE[random(7)];
+                        let kind = ALONE[random(11)];
                         edit.below.push((kind, fresh(&mut random, kind)));
                     }
                     4 => edit.lines.push((*kind, fresh(&mut random, kind))),
-                    5 if first && alone => edit.lines = vec![(ALONE[random(6)], said.clone())],
+                    5 if first && alone => edit.lines = vec![(ALONE[random(10)], said.clone())],
                     6 if first && at.abs_diff(to) > 1 && !taken(to) && edits[who][to].is_none() => {
                         let place = flat[to].0;
                         let mut there = LineEdit::default();

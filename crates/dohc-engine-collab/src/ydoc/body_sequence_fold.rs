@@ -21,7 +21,7 @@ const MOST_CHANGES: usize = 1_000;
 /// follows. A block with more changes times letters is written as one range.
 const MOST_BLOCK_WORK: usize = 100_000_000;
 
-/// The most pairs of lines a fold weighs at once.
+/// The most pairs of lines a fold weighs.
 const MOST_PAIRS: usize = 1_000_000;
 
 enum Wanted {
@@ -134,35 +134,95 @@ fn same(before: &Trace, target: &Target, at: usize, wanted: usize) -> bool {
     }
 }
 
-/// How far the kinds of two blocks, with their settings and containers, are
-/// apart: one container for another of its family, such as a header cell for a
-/// cell, is near.
-fn kinds_apart(before: &Trace, target: &Target, had: usize, given: usize) -> u32 {
-    let (had, given) = (&before.lines[had], &target.lines[given]);
-    let had_in = had.frames.iter().map(|frame| before.frames[*frame].kind);
-    let given_in = given.frames.iter().map(|frame| target.frames[*frame].kind);
-    let alike = had.tag == given.tag
-        && had.frames.len() == given.frames.len()
-        && (had_in.clone().zip(given_in.clone()))
-            .all(|(had, given)| body_sequence_writer::same_family(had, given))
-        && given.attributes.iter().all(|(name, value)| {
-            matches!(*name, "type" | "path") || had.attributes.get(name) == Some(value)
-        });
-    match alike {
-        true => u32::from(!had_in.eq(given_in)),
-        false => CHANGED,
+fn mixed(hash: u64, next: u64) -> u64 {
+    (hash.rotate_left(5) ^ next).wrapping_mul(0x517c_c1b7_2722_0a95)
+}
+
+fn text_in(hash: u64, text: &str) -> u64 {
+    let hash = mixed(hash, text.len() as u64);
+    text.bytes().map(u64::from).fold(hash, mixed)
+}
+
+fn value_in(hash: u64, value: &Any) -> u64 {
+    match value {
+        Any::String(text) => text_in(mixed(hash, 1), text),
+        Any::Number(number) => mixed(mixed(hash, 2), number.to_bits()),
+        Any::BigInt(number) => mixed(mixed(hash, 3), *number as u64),
+        Any::Bool(value) => mixed(mixed(hash, 4), u64::from(*value)),
+        Any::Array(values) => values.iter().fold(mixed(hash, 5), value_in),
+        _ => mixed(hash, 6),
     }
 }
 
-/// `same`, and for a boundary also of one kind.
-fn alike(before: &Trace, target: &Target, at: usize, wanted: usize) -> bool {
-    match (&before.slots[at], &target.slots[wanted]) {
-        (Slot::Line(had), Wanted::Line(given)) => kinds_apart(before, target, *had, *given) == 0,
-        _ => same(before, target, at, wanted),
+/// `hash` with the settings of a block, an item or a container in it.
+fn settings_in<'a>(hash: u64, settings: impl Iterator<Item = (&'a str, &'a Any)>) -> u64 {
+    settings.fold(hash, |hash, (name, value)| {
+        value_in(text_in(hash, name), value)
+    })
+}
+
+/// A block's own settings.
+fn settings_of(attributes: &Stored) -> impl Iterator<Item = (&str, &Any)> {
+    let settings = attributes.iter().map(|(name, value)| (*name, value));
+    settings.filter(|(name, _)| !matches!(*name, "type" | "path"))
+}
+
+/// Two hashes for each block. The first is of its kind, its settings and the
+/// families of the containers it is in. The second is of those containers' own
+/// kinds and settings, such as a to-do's check mark or a callout's title.
+struct Kinds {
+    had: Vec<[u64; 2]>,
+    given: Vec<[u64; 2]>,
+}
+
+impl Kinds {
+    fn of(before: &Trace, target: &Target) -> Kinds {
+        let had_in: Vec<[u64; 2]> = before
+            .frames
+            .iter()
+            .map(|frame| {
+                let settings = frame.attributes.iter().map(|(name, value)| (*name, value));
+                container_kind(frame.kind, settings)
+            })
+            .collect();
+        let given_in: Vec<[u64; 2]> = target
+            .frames
+            .iter()
+            .map(|frame| {
+                // A new container is given what its whole family can hold.
+                let shown = body_sequence_writer::stored(frame.kind, |_| None);
+                let settings = frame.records.iter();
+                let settings = settings.map(|(name, value)| (name.as_str(), value));
+                container_kind(
+                    frame.kind,
+                    settings.filter(|(name, _)| shown.contains_key(name)),
+                )
+            })
+            .collect();
+        let block = |tag: &str, attributes: &Stored, frames: &[usize], all: &[[u64; 2]]| {
+            let own = settings_in(text_in(0, tag), settings_of(attributes));
+            frames.iter().fold([own, 0], |[near, exact], frame| {
+                let [family, kind] = all[*frame];
+                [mixed(near, family), mixed(exact, kind)]
+            })
+        };
+        let had = before.lines.iter();
+        let given = target.lines.iter();
+        Kinds {
+            had: had
+                .map(|line| block(line.tag, &line.attributes, &line.frames, &had_in))
+                .collect(),
+            given: given
+                .map(|line| block(line.tag, &line.attributes, &line.frames, &given_in))
+                .collect(),
+        }
     }
 }
 
-type Same = fn(&Trace, &Target, usize, usize) -> bool;
+fn container_kind<'a>(kind: &str, settings: impl Iterator<Item = (&'a str, &'a Any)>) -> [u64; 2] {
+    let family = text_in(0, body_sequence_writer::family(kind));
+    [family, settings_in(text_in(0, kind), settings)]
+}
 
 /// Where the note's slots end for a fold: before the empty line a live editor
 /// keeps below the last one, which no file shows.
@@ -212,17 +272,22 @@ struct Change {
 }
 
 /// `change` without what both of its sides start and end with.
-fn trimmed(before: &Trace, target: &Target, change: Change, same: Same) -> Change {
+fn trimmed(
+    before: &Trace,
+    target: &Target,
+    change: Change,
+    same: impl Fn(usize, usize) -> bool,
+) -> Change {
     let Change { had, given } = change;
     let shorter = had.len().min(given.len());
     let mut start = 0;
-    while start < shorter && same(before, target, had.start + start, given.start + start) {
+    while start < shorter && same(had.start + start, given.start + start) {
         start += 1;
     }
     start -=
         usize::from(start > 0 && unit_in(&before.slots[had.start + start - 1], 0xD800..0xDC00));
     let mut end = 0;
-    while end < shorter - start && same(before, target, had.end - 1 - end, given.end - 1 - end) {
+    while end < shorter - start && same(had.end - 1 - end, given.end - 1 - end) {
         end += 1;
     }
     end -= usize::from(end > 0 && unit_in(&before.slots[had.end - end], 0xDC00..0xE000));
@@ -241,7 +306,7 @@ fn trimmed(before: &Trace, target: &Target, change: Change, same: Same) -> Chang
             true => (change.had.end - 1, change.given.start),
             false => (change.had.start, change.given.end - 1),
         };
-        same(before, target, at, wanted)
+        same(at, wanted)
     } {
         slid += 1;
     }
@@ -282,19 +347,23 @@ impl Part<'_> {
 
     /// `hash` with this slot in it. Lines with one hash are still compared.
     fn hashed(&self, hash: u64) -> u64 {
-        let mix =
-            |hash: u64, next: u64| (hash.rotate_left(5) ^ next).wrapping_mul(0x517c_c1b7_2722_0a95);
-        let text = |hash, text: &str| text.bytes().map(u64::from).fold(hash, mix);
         match self {
             Part::Boundary(tag, attributes) | Part::Item(tag, attributes) => {
-                let settings = attributes.iter().filter_map(|(name, value)| match value {
-                    Any::String(value) if !matches!(*name, "type" | "path") => Some(value),
-                    _ => None,
-                });
-                settings.fold(text(hash, tag), |hash, value| text(hash, value))
+                settings_in(text_in(hash, tag), settings_of(attributes))
             }
-            Part::Unit(unit) => mix(hash, u64::from(*unit)),
+            Part::Unit(unit) => mixed(hash, u64::from(*unit)),
             Part::Skipped => hash,
+        }
+    }
+
+    fn holds_what(&self, other: &Part) -> bool {
+        match (self, other) {
+            (Part::Unit(unit), Part::Unit(other)) => unit == other,
+            (Part::Boundary(tag, had), Part::Boundary(other, given))
+            | (Part::Item(tag, had), Part::Item(other, given)) => {
+                tag == other && settings_of(had).eq(settings_of(given))
+            }
+            _ => false,
         }
     }
 }
@@ -319,15 +388,16 @@ fn given_part(target: &Target, at: usize) -> Part<'_> {
 /// A line, as lines are weighed against each other.
 struct Weighed {
     at: usize,
-    /// The block it is in.
+    /// How many boundaries stand before its end.
     block: usize,
-    /// A hash of what it holds, or of a block's own settings where it holds
-    /// nothing.
-    holds: u64,
+    /// What it holds, or the boundary itself of a block that holds no letters.
+    holds: Range<usize>,
+    hash: u64,
+    /// Its first and last letter or item.
     ends: [u64; 2],
 }
 
-/// Each line in `range`, whose first slot starts a line in block `block`.
+/// Each line in `range`, which starts one after `block` boundaries.
 fn lines_in<'a>(
     range: Range<usize>,
     mut block: usize,
@@ -338,88 +408,125 @@ fn lines_in<'a>(
     starts.push(range.end);
     let weighed = |line: &[usize]| {
         let (at, first) = (line[0], part(line[0]));
-        block += usize::from(at > range.start && matches!(first, Part::Boundary(..)));
-        let lettered = matches!(
-            first,
-            Part::Boundary(PARAGRAPH | "heading" | "codeBlock", _)
-        );
-        let inner = matches!(first, Part::Boundary(..)) && !lettered;
-        let from = at + usize::from(first.starts_a_line() && !inner);
+        block += usize::from(matches!(first, Part::Boundary(..)));
+        let own = matches!(first, Part::Boundary(tag, _)
+            if !matches!(tag, PARAGRAPH | "heading" | "codeBlock"));
+        let holds = at + usize::from(first.starts_a_line() && !own)..line[1];
         let slot = |at: usize| part(at).hashed(0);
         Weighed {
             at,
             block,
-            holds: (from..line[1]).fold(0, |hash, at| part(at).hashed(hash)),
-            ends: match from < line[1] {
-                true => [slot(from), slot(line[1] - 1)],
-                false => [0; 2],
+            hash: holds.clone().fold(0, |hash, at| part(at).hashed(hash)),
+            ends: match holds.is_empty() {
+                true => [0; 2],
+                false => [slot(holds.start), slot(holds.end - 1)],
             },
+            holds,
         }
     };
     starts.windows(2).map(weighed).collect()
 }
 
-/// The lines of `had` and `given` that stand for each other when as few lines
-/// as can be are added, taken away or changed. Of two ways that change as many,
-/// the one that pairs lines more alike.
-fn paired(
-    had: &[Weighed],
-    given: &[Weighed],
-    cost: impl Fn(&Weighed, &Weighed) -> u32,
+/// One number for all lines on both sides that hold the same.
+fn numbered<'a>(
+    sides: [&[Weighed]; 2],
+    part: impl Fn(usize, usize) -> Part<'a>,
+) -> [Vec<usize>; 2] {
+    let mut known: HashMap<u64, Vec<(usize, Range<usize>, usize)>> = HashMap::new();
+    let mut count = 0;
+    [0, 1].map(|side| {
+        let number = |line: &Weighed| {
+            let alike = known.entry(line.hash).or_default();
+            let found = alike.iter().find(|(other, holds, _)| {
+                let mut slots = holds.clone().zip(line.holds.clone());
+                holds.len() == line.holds.len()
+                    && slots.all(|(at, to)| part(*other, at).holds_what(&part(side, to)))
+            });
+            if let Some((.., number)) = found {
+                return *number;
+            }
+            count += 1;
+            alike.push((side, line.holds.clone(), count));
+            count
+        };
+        sides[side].iter().map(number).collect()
+    })
+}
+
+/// What a line that is added, taken away or changed costs. No number of ties
+/// adds up to one, nor all lines of a save past the type.
+const CHANGED: u64 = 1 << 40;
+/// What a pair of lines that hold something else costs on top.
+const UNLIKE: u64 = 1 << 20;
+
+/// The lines of `had` and `given`, by what they hold, that stand for each other
+/// when as few lines as can be are added, taken away or changed. Of two ways
+/// that change as many, the one that costs less.
+pub(super) fn paired(
+    had: &[usize],
+    given: &[usize],
+    cost: impl Fn(usize, usize) -> u64,
 ) -> Vec<(usize, usize)> {
     let (mut line, mut wanted) = (0, 0);
     let mut pairs = Vec::new();
     // Past the most pairs, lines that stand once on each side split the rest.
     let mut splits = Vec::new();
-    if had.len() * given.len() > MOST_PAIRS {
-        let mut places: HashMap<u64, [Vec<usize>; 2]> = HashMap::new();
+    if had.len().saturating_mul(given.len()) > MOST_PAIRS {
+        let mut places: HashMap<usize, [Vec<usize>; 2]> = HashMap::new();
         for (side, lines) in [(0, had), (1, given)] {
-            for (at, line) in lines.iter().enumerate() {
-                places.entry(line.holds).or_default()[side].push(at);
+            for (at, holds) in lines.iter().enumerate() {
+                places.entry(*holds).or_default()[side].push(at);
             }
         }
         let once = places.into_values().filter_map(|[line, wanted]| {
             let (&[line], &[wanted]) = (&line[..], &wanted[..]) else {
                 return None;
             };
-            (cost(&had[line], &given[wanted]) == 0).then_some((line, wanted))
+            (cost(line, wanted) < CHANGED).then_some((line, wanted))
         });
         splits.extend(once);
         splits.sort_unstable();
         splits = in_order(&splits);
     }
     splits.push((had.len(), given.len()));
+    let mut left = MOST_PAIRS;
     for (to, wanted_to) in splits {
-        let equal = |&(at, wanted): &(usize, usize)| cost(&had[at], &given[wanted]) == 0;
+        let equal = |&(at, wanted): &(usize, usize)| cost(at, wanted) == 0;
         let start = (line..to).zip(wanted..wanted_to).take_while(equal).count();
         pairs.extend((line..line + start).zip(wanted..));
         (line, wanted) = (line + start, wanted + start);
         let end = (line..to).rev().zip((wanted..wanted_to).rev());
         let end = end.take_while(equal).count();
-        let (rows, columns) = (to - end - line + 1, wanted_to - end - wanted + 1);
-        if (rows - 1) * (columns - 1) <= MOST_PAIRS {
-            let mut costs = vec![0_u32; rows * columns];
-            let step = |at: usize, to: usize| cost(&had[line + at], &given[wanted + to]);
-            for at in 0..rows {
-                for to in 0..columns {
-                    costs[at * columns + to] = match (at, to) {
-                        (0, _) | (_, 0) => (at + to) as u32 * CHANGED,
+        let (rows, columns) = (to - end - line, wanted_to - end - wanted);
+        let weighed = rows.saturating_mul(columns);
+        if weighed > left {
+            if rows == columns {
+                pairs.extend((line..to - end).zip(wanted..));
+            }
+        } else if weighed > 0 {
+            left -= weighed;
+            let row = columns + 1;
+            let mut costs = vec![0_u64; (rows + 1) * row];
+            let step = |at: usize, to: usize| cost(line + at, wanted + to);
+            for at in 0..=rows {
+                for to in 0..=columns {
+                    costs[at * row + to] = match (at, to) {
+                        (0, _) | (_, 0) => (at + to) as u64 * CHANGED,
                         _ => {
-                            let above = (at - 1) * columns + to;
-                            let one = costs[above].min(costs[at * columns + to - 1]) + CHANGED;
+                            let above = (at - 1) * row + to;
+                            let one = costs[above].min(costs[at * row + to - 1]) + CHANGED;
                             one.min(costs[above - 1] + step(at - 1, to - 1))
                         }
                     };
                 }
             }
-            let (mut at, mut to) = (rows - 1, columns - 1);
+            let (mut at, mut to) = (rows, columns);
             let first = pairs.len();
             while at > 0 && to > 0 {
-                let here = costs[at * columns + to];
-                let above = (at - 1) * columns + to;
-                if here == costs[at * columns + to - 1] + CHANGED {
+                let here = costs[at * row + to];
+                if here == costs[at * row + to - 1] + CHANGED {
                     to -= 1;
-                } else if here == costs[above] + CHANGED {
+                } else if here == costs[(at - 1) * row + to] + CHANGED {
                     at -= 1;
                 } else {
                     (at, to) = (at - 1, to - 1);
@@ -427,8 +534,6 @@ fn paired(
                 }
             }
             pairs[first..].reverse();
-        } else if rows == columns {
-            pairs.extend((line..to - end).zip(wanted..));
         }
         pairs.extend((to - end..=to).zip(wanted_to - end..));
         (line, wanted) = (to + 1, wanted_to + 1);
@@ -436,12 +541,16 @@ fn paired(
     pairs
 }
 
-/// What a line that is added, taken away or changed costs.
-const CHANGED: u32 = 1 << 10;
-
 /// Every range the fold replaces, in order: each line that is added, taken away
 /// or changed, by the reading of the save that has the fewest of those.
 fn changed(before: &Trace, target: &Target, have: usize) -> Vec<Change> {
+    let kinds = Kinds::of(before, target);
+    let same = |at: usize, wanted: usize| same(before, target, at, wanted);
+    // Also of one kind, in containers alike.
+    let alike = |at: usize, wanted: usize| match (&before.slots[at], &target.slots[wanted]) {
+        (Slot::Line(had), Wanted::Line(given)) => kinds.had[*had] == kinds.given[*given],
+        _ => same(at, wanted),
+    };
     let whole = Change {
         had: 0..have,
         given: 0..target.slots.len(),
@@ -459,23 +568,36 @@ fn changed(before: &Trace, target: &Target, have: usize) -> Vec<Change> {
     let end = (whole.had.end..have).find(starts).unwrap_or(have);
     let given_end = whole.given.end + end - whole.had.end;
     // What stands before `start` is alike on both sides, block for block.
-    let blocks = before.lines.partition_point(|line| line.slot <= start);
+    let blocks = before.lines.partition_point(|line| line.slot < start);
     let had = lines_in(start..end, blocks, had);
     let given = lines_in(start..given_end, blocks, given);
-    let cost = |line: &Weighed, wanted: &Weighed| {
-        let near = |end: usize| u32::from(line.ends[end] != wanted.ends[end]);
-        if line.holds != wanted.holds {
-            return CHANGED + near(0) + near(1);
+    let [had_holds, given_holds] = numbered([&had, &given], |side, at| match side {
+        0 => had_part(before, at),
+        _ => given_part(target, at),
+    });
+    let cost = |line: usize, wanted: usize| {
+        let (line, wanted, equal) = (
+            &had[line],
+            &given[wanted],
+            had_holds[line] == given_holds[wanted],
+        );
+        if !equal {
+            let apart = |end: usize| u64::from(line.ends[end] != wanted.ends[end]);
+            return CHANGED + UNLIKE + apart(0) + apart(1);
         }
-        let kind = (line.block.checked_sub(1), wanted.block.checked_sub(1));
-        let kind = match kind {
-            (Some(line), Some(wanted)) => kinds_apart(before, target, line, wanted),
+        let kind = |kinds: &[[u64; 2]], block: usize| block.checked_sub(1).map(|at| kinds[at]);
+        let kinds = (
+            kind(&kinds.had, line.block),
+            kind(&kinds.given, wanted.block),
+        );
+        match kinds {
+            (Some([had, _]), Some([given, _])) if had != given => CHANGED,
+            _ if !same(line.at, wanted.at) => CHANGED,
+            (Some([_, had]), Some([_, given])) => u64::from(had != given),
             _ => 0,
-        };
-        let starts_alike = same(before, target, line.at, wanted.at);
-        kind + u32::from(!starts_alike) * (CHANGED - 1)
+        }
     };
-    let pairs = paired(&had, &given, cost);
+    let pairs = paired(&had_holds, &given_holds, cost);
     let had_at = |line: usize| had.get(line).map_or(end, |line| line.at);
     let given_at = |line: usize| given.get(line).map_or(given_end, |line| line.at);
     let mut changes: Vec<Change> = Vec::new();
