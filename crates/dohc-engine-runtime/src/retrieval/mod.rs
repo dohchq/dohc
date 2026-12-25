@@ -1567,6 +1567,12 @@ fn collect_file_and_record_candidates(
     pool: &mut CandidatePool,
     token: &CancellationToken,
 ) -> Result<(), RuntimeError> {
+    // Without pages, every query below keeps only file records. A home with
+    // none would walk every text match and every path just to drop them all.
+    if !mask.page && !has_file_records(conn, workspace_id, version_id, collection_filter)? {
+        return Ok(());
+    }
+
     let mut candidate_objects: Vec<(String, bool)> = Vec::new();
     let mut seen_objects: HashSet<String> = HashSet::new();
 
@@ -1865,6 +1871,30 @@ fn collect_file_and_record_candidates(
         });
     }
     Ok(())
+}
+
+/// Whether this version has a file record, in `collection_filter` when given.
+fn has_file_records(
+    conn: &Connection,
+    workspace_id: &str,
+    version_id: &str,
+    collection_filter: Option<&str>,
+) -> Result<bool, SearchError> {
+    let sql = match collection_filter {
+        Some(_) => {
+            "SELECT EXISTS(SELECT 1 FROM collection_records \
+                           WHERE workspace_id = ?1 AND version_id = ?2 \
+                             AND record_id IS NOT NULL AND collection_path = ?3)"
+        }
+        None => {
+            "SELECT EXISTS(SELECT 1 FROM collection_records \
+                           WHERE workspace_id = ?1 AND version_id = ?2 \
+                             AND record_id IS NOT NULL)"
+        }
+    };
+    let mut bindings = vec![workspace_id, version_id];
+    bindings.extend(collection_filter);
+    Ok(conn.query_row(sql, rusqlite::params_from_iter(bindings), |row| row.get(0))?)
 }
 
 fn append_file_scope_sql(
