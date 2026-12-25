@@ -438,7 +438,7 @@ export function createShareReadQueries(
               selector,
               chat: chatResolver,
               opKind: row.opKind,
-              original,
+              original: decision.ofAnother ? {} : original,
               served: payload as Record<string, unknown>,
               ...(accountlessProjection ? { projectPath: accountlessProjection.projectPath } : {}),
             });

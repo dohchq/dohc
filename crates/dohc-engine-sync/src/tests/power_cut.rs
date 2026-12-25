@@ -88,6 +88,7 @@ fn moment(seq: i64, path: &str, text: Option<&str>) -> ShareReplicationEnvelope 
         });
     }
     ShareReplicationEnvelope {
+        relay_seq: None,
         origin_id: "owner".to_owned(),
         origin_seq: seq,
         op_kind: "moment.append".to_owned(),

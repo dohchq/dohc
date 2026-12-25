@@ -118,6 +118,7 @@ impl SlowLink {
                 op.payload["payloadAfterContentKind"] = "text".into();
             }
             dohc_engine_sync::ShareReplicationEnvelope {
+                relay_seq: None,
                 origin_id: op.origin_id,
                 origin_seq: op.origin_seq,
                 op_kind: op.op_kind,

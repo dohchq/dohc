@@ -413,7 +413,8 @@ describe("a Document Collection in a canvas share", () => {
   });
 
   it("takes the definition back from a copy once another file replaces it", async () => {
-    const { h } = await setup();
+    // Each copy knows files by names of its own.
+    const { h } = await setup(undefined, { linkKey: "k".repeat(32) });
     const ids = await shared(h, "edit");
     const { cursor } = await log(h, ids);
     const other: File = [DEFINITION[0], DEFINITION[1], "other-definition"];
@@ -425,7 +426,10 @@ describe("a Document Collection in a canvas share", () => {
     expect(next.moments.map(({ payload }) => [payload.operation, payload.path])).toEqual([
       ["delete", DEFINITION[0]],
     ]);
-    const { text } = await log(h, ids);
+    // It leaves by its path alone, as the row's own file is another one.
+    expect(next.moments[0]!.payload).not.toHaveProperty("objectId");
+    const { text, moments } = await log(h, ids);
+    expect(moments[0]!.payload.objectId).toMatch(/^share-object:v1:/);
     for (const hidden of ["other-definition", sha256("name: Salaries\n"), sha256("name: Pay\n")])
       expect(text).not.toContain(hidden);
   });
