@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createAccount, type Account, type AccountState } from "./account";
 import { CAPTURE_MAX_BODY_BYTES, capturePayloadBytes, createCaptureQueue } from "./captureQueue";
 import { StoreError } from "./keptStore";
@@ -906,6 +906,39 @@ describe("a capture's photo", () => {
     expect(sent()).toBe(1);
     queue.workspaces(["ws-1", "ws-2"], ["ws-1", "ws-2"]);
     await waitFor(() => sent() === 2);
+  });
+
+  it("waits 150 s for the server's answer, then goes again under the same request id", async () => {
+    const disk = keptDisk();
+    const server = testServer();
+    server.on(
+      "POST",
+      PHOTO_PATH,
+      () => new Promise<never>(() => undefined),
+      () => okCapture(),
+    );
+    const queue = await phone(disk, server);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => void vi.useRealTimers());
+    const sent = () => server.calls.filter((call) => call.path === PHOTO_PATH);
+    // The kept photo is read off the fake clock.
+    const until = async (check: () => boolean) => {
+      while (!check()) await new Promise<void>((resolve) => setImmediate(resolve));
+    };
+    queue.workspaces(["ws-1"], ["ws-1"]);
+    await queue.enqueue({ workspaceId: "ws-1", kind: "note", photo: jpeg("s"), requestId: "r-1" });
+    await until(() => sent().length === 1);
+    await vi.advanceTimersByTimeAsync(149_000);
+    expect(sent().map((call) => call.signal.aborted)).toEqual([false]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(sent()[0]!.signal.aborted).toBe(true);
+    await until(() => queue.state().items[0]?.stage === "queued");
+    await vi.advanceTimersByTimeAsync(60_000);
+    await until(() => captures(disk).length === 0);
+    expect(sent().map((call) => call.body)).toEqual([
+      expect.objectContaining({ requestId: "r-1" }),
+      expect.objectContaining({ requestId: "r-1" }),
+    ]);
   });
 
   it("is still read after a replacement that never landed, and only by its own account", async () => {
