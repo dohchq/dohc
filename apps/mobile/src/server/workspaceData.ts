@@ -1156,7 +1156,7 @@ export interface WorkspaceData {
   /**
    * Until the returned release, the page's text also arrives over its live connection, so changes that only wrote
    * content read it at most every LIVE_READ_MS. Any other change, and every other call, still reads at once. The release
-   * reads it once if it is behind, whether or not a screen still shows it.
+   * reads it once if it is behind, whether or not a screen still shows it, and `pause` does too.
    */
   holdLive(view: View<PageRead>): () => void;
   /** Marks a view stale (or drops it) and reads it again if a screen is subscribed. */
@@ -1687,9 +1687,9 @@ export function createWorkspaceData(options: {
     const prevByPath = previous ? filesByPathOf(previous) : null;
     const nextByPath = filesByPathOf(next);
     for (const [id, target] of entries) {
-      // A stale view already reads again, but a live page's next read may be waiting its turn.
-      const waits = target.liveWait || (target.feedAgain && target.feedAgainPaced);
-      if ((target.stale && !waits) || (target.state.value === null && !target.onDisk)) continue;
+      // A stale view already reads again, but a live page's next read can wait its turn.
+      if ((target.stale && !target.liveHolds) || (target.state.value === null && !target.onDisk))
+        continue;
       let path: string | null = null;
       let loadedObjectId: string | null | undefined;
       if (id.startsWith("page:")) {
@@ -1816,6 +1816,8 @@ export function createWorkspaceData(options: {
           (unseen || shownAs(value) !== shownAs(previous));
         const saved = { view: target.view, value, cursor: answer.cursor, stale };
         cache.set(scope, { ...saved, prefetched: target.prefetched || undefined });
+        // The app saved what it had as it went to the background, before this answer.
+        if (!running && target.liveHolds) cache.flush();
         if (target.view.id === views.files.id) {
           reconcileFiles(
             previous as readonly WorkspaceFile[] | null,
@@ -2434,6 +2436,11 @@ export function createWorkspaceData(options: {
       running = false;
       setFeed({ ...feedState, drops: feedState.drops + 1 });
       stopFeed();
+      // The app may not come back, so a live page's next read doesn't wait its turn.
+      for (const target of entries.values()) {
+        target.feedAgainPaced = false;
+        if (target.liveWait && live()) void read(target, "feed");
+      }
     },
     stop() {
       stopped = true;

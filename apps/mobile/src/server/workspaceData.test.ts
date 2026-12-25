@@ -1,7 +1,9 @@
 import { marker, newCanvas, print } from "@dohc/workspace-contracts/canvas";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAccount, type StoredSignIn } from "./account";
+import { createCacheRows } from "./cacheRows";
 import { createServerClient } from "./client";
+import { keptDisk } from "./testKeptDisk";
 import { deferred, memoryStore, serveSessionEnd, testServer, type Answer } from "./testServer";
 import {
   cacheScope,
@@ -926,9 +928,8 @@ describe("a page that is live", () => {
   const typed = { pages: ["object-a"] };
 
   /** An open page whose text names the edit the server is at. `say` adds one and answers the feed with it. */
-  async function livePage() {
+  async function livePage(cache: ReadCache = createReadCache()) {
     const server = testServer();
-    const cache = createReadCache();
     const waits: { ms: number; done: () => void }[] = [];
     let at = 10;
     let objectId = "object-a";
@@ -1064,18 +1065,70 @@ describe("a page that is live", () => {
   });
 
   it("is read right after a slow read that a move or another file's list overtook", async () => {
-    for (const replaced of [false, true]) {
+    const moved = { files: ["object-a"] };
+    const replaced = { files: ["object-b"] };
+    for (const changes of [
+      [typed, moved],
+      [typed, replaced],
+      [replaced, { pages: ["object-b"] }],
+    ]) {
       const page = await livePage();
       now += LIVE_READ_MS;
       const answer = page.hold();
       await page.say(typed);
-      await page.say(typed);
-      if (replaced) page.replaceFile();
-      await page.say({ files: [replaced ? "object-b" : "object-a"] });
+      for (const change of changes) {
+        if (change === replaced) page.replaceFile();
+        await page.say(change);
+      }
       expect(page.reads()).toBe(2);
       await answer();
       expect([page.reads(), page.text()]).toEqual([3, "edit 13"]);
       page.data.stop();
+    }
+  });
+
+  it("doesn't keep reading a page whose reads fail while the list names another file", async () => {
+    const page = await livePage();
+    page.server.on("POST", "/sync/ws-a/ops/documentRead", { status: 400, body: { ok: false } });
+    page.replaceFile();
+    let reads = page.reads();
+    for (let change = 0; change < 3; change += 1) {
+      await page.say({ files: ["object-b"] });
+      for (let turn = 0; turn < 10; turn += 1) await settled();
+      // At most one for the change and one for the list's answer.
+      expect(page.reads() - reads).toBeGreaterThanOrEqual(1);
+      expect(page.reads() - reads).toBeLessThanOrEqual(2);
+      reads = page.reads();
+    }
+    for (let turn = 0; turn < 20; turn += 1) await settled();
+    expect(page.reads()).toBe(reads);
+    expect(page.data.state(PAGE)).toMatchObject({ loading: false, value: { markdown: "edit 10" } });
+    page.data.stop();
+  });
+
+  it("saves its latest text as the app goes to the background, for an offline launch", async () => {
+    for (const overtaken of [false, true]) {
+      const disk = keptDisk();
+      const files = createCacheRows(disk.cache.launch());
+      const page = await livePage(createReadCache(files));
+      if (overtaken) now += LIVE_READ_MS;
+      const answer = page.hold();
+      await page.say(typed);
+      await page.say(typed);
+      expect(page.reads()).toBe(overtaken ? 2 : 1);
+      // As the app does in the background, before any read can answer.
+      page.data.pause();
+      page.cache.flush();
+      await answer();
+      await vi.waitFor(() => expect(page.text()).toBe("edit 12"));
+      expect(page.reads()).toBe(overtaken ? 3 : 2);
+      await vi.waitFor(() =>
+        expect(
+          disk.cache.sql("SELECT value FROM view_rows WHERE view_id = ?", PAGE.id)[0]?.value,
+        ).toContain("edit 12"),
+      );
+      page.data.stop();
+      await files.flush();
     }
   });
 
