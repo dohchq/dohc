@@ -21,8 +21,9 @@ import {
 import type { SqliteDb } from "./storage/types";
 
 const KEY = randomBytes(32);
+const NAMESPACE = "a-relay-namespace";
 const place = (over: Partial<LogPlace> = {}): LogPlace => ({
-  namespace: "a-relay-namespace",
+  namespace: NAMESPACE,
   generation: 1,
   index: 1,
   writer: "a-writer",
@@ -98,18 +99,29 @@ describe("log objects", () => {
       for (let next = reader.next(); next; next = reader.next()) commits.push(next);
       expect(commits.length).toBe(5);
 
-      const file = openSync(copyPath, "r+");
       // Several commits in one object, one in the next, and one object that only keeps the place.
       const batches = [commits.slice(0, 4), commits.slice(4), []];
-      for (const [n, batch] of batches.entries()) {
-        const object: LogObject = {
-          ...place({ index: n + 2 }),
+      const file = openSync(copyPath, "r+");
+      let object: LogObject = { ...place(), ...FULL };
+      let sealed = await sealLogObject(KEY, object);
+      assertFollows(NAMESPACE, null, await openLogObject(KEY, 1, 1, sealed));
+      for (const batch of batches) {
+        const previous: { place: LogObject; hash: string } = {
+          place: object,
+          hash: objectHash(sealed),
+        };
+        const stamp: number = object.stamp + batch.length;
+        object = {
+          ...place({ index: object.index + 1, previous: previous.hash, stamp }),
+          nonce: `nonce-${stamp}`,
           kind: "commits",
-          from: 0,
+          from: object.stamp,
           commits: batch,
         };
-        const opened = await openLogObject(KEY, 1, n + 2, await sealLogObject(KEY, object));
+        sealed = await sealLogObject(KEY, object);
+        const opened = await openLogObject(KEY, 1, object.index, sealed);
         expect(opened).toEqual(object);
+        assertFollows(NAMESPACE, previous, opened);
         if (opened.kind === "commits")
           for (const each of opened.commits) applyRelayCommit(file, each);
       }
@@ -134,14 +146,48 @@ describe("log objects", () => {
       await sealLogObject(KEY, { ...place(), ...FULL }),
     );
     // Only someone with the key could do this.
-    const moved = await sealObject(KEY, logName(1, 2), content);
-    await expect(openLogObject(KEY, 1, 2, moved)).rejects.toThrow("another place");
+    for (const [generation, index] of [
+      [1, 2],
+      [2, 1],
+    ] as const) {
+      const moved = await sealObject(KEY, logName(generation, index), content);
+      await expect(openLogObject(KEY, generation, index, moved)).rejects.toThrow("another place");
+    }
+  });
+
+  it("refuses a kind it doesn't know, and content that ends early", async () => {
+    const claim = { ...place(), kind: "claim" } as unknown as LogObject;
+    const header = Buffer.from(JSON.stringify(claim));
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(header.length);
+    const sealed = await sealObject(KEY, logName(1, 1), Buffer.concat([length, header]));
+    await expect(openLogObject(KEY, 1, 1, sealed)).rejects.toThrow("Update dohc");
+
+    const commits: LogObject = { ...place(), kind: "commits", from: 9, commits: [commit(1, 7)] };
+    const content = await openObject(KEY, logName(1, 1), await sealLogObject(KEY, commits));
+    const cut = await sealObject(KEY, logName(1, 1), content.subarray(0, -1));
+    await expect(openLogObject(KEY, 1, 1, cut)).rejects.toThrow("middle of a commit");
+  });
+
+  it("refuses pages of different sizes and a key that isn't 32 bytes", async () => {
+    const small: RelayCommit = { pages: new Map([[2, Buffer.alloc(512)]]), databasePages: 9 };
+    const mixed: LogObject = {
+      ...place(),
+      kind: "commits",
+      from: 8,
+      commits: [commit(1, 7), small],
+    };
+    await expect(sealLogObject(KEY, mixed)).rejects.toThrow("one page size");
+    for (const length of [0, 1, 31, 33])
+      await expect(sealObject(Buffer.alloc(length), "log/a", Buffer.alloc(1))).rejects.toThrow(
+        "32 bytes",
+      );
   });
 });
 
 describe("the order of the log", () => {
   const start: LogObject = { ...place(), ...FULL };
-  const previous = { object: start, hash: objectHash(Buffer.from("the first object")) };
+  const previous = { place: start, hash: objectHash(Buffer.from("the first object")) };
   const next = (over: Partial<LogPlace> = {}, from = 10, count = 2): LogObject => ({
     ...place({ index: 2, previous: previous.hash, stamp: 12, nonce: "nonce-12", ...over }),
     kind: "commits",
@@ -154,21 +200,22 @@ describe("the order of the log", () => {
   });
 
   it("accepts commits, a full copy after missed commits, and an object without changes", () => {
-    assertFollows(null, start);
-    assertFollows(previous, next());
-    assertFollows(previous, next({ writer: "a later start" }));
-    assertFollows(previous, next({ stamp: 10, nonce: "nonce-10" }, 10, 0));
-    assertFollows(previous, full({ stamp: 40, nonce: "nonce-40" }));
+    assertFollows(NAMESPACE, null, start);
+    assertFollows(NAMESPACE, previous, next());
+    assertFollows(NAMESPACE, previous, next({ writer: "a later start" }));
+    assertFollows(NAMESPACE, previous, next({ stamp: 10, nonce: "nonce-10" }, 10, 0));
+    assertFollows(NAMESPACE, previous, full({ stamp: 40, nonce: "nonce-40" }));
     // A restored database has the same commit number as before.
-    assertFollows(previous, full({}));
+    assertFollows(NAMESPACE, previous, full({}));
   });
 
   it.each<[string, LogObject | null, LogObject]>([
-    ["the start is missing", null, next()],
+    ["the start is missing", null, { ...start, index: 2 }],
     ["the start is missing", null, { ...start, previous: "ab" }],
     ["starts with a full copy", null, { ...next({ index: 1, previous: "" }) }],
     ["another relay", start, next({ namespace: "other" })],
-    ["another relay or generation", start, next({ generation: 2 })],
+    ["another relay", null, { ...start, namespace: "other" }],
+    ["another generation", start, next({ generation: 2 })],
     ["doesn't follow", start, next({ index: 3 })],
     ["doesn't follow", start, next({ previous: "ab" })],
     ["commits are missing", start, next({ stamp: 13 }, 11)],
@@ -179,6 +226,6 @@ describe("the order of the log", () => {
     ["different commit", start, full({ nonce: "other" })],
     ["different commit", start, next({ stamp: 10, nonce: "other" }, 10, 0)],
   ])("refuses a log where %s", (problem, before, object) => {
-    expect(() => assertFollows(before && previous, object)).toThrow(problem);
+    expect(() => assertFollows(NAMESPACE, before && previous, object)).toThrow(problem);
   });
 });

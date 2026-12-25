@@ -28,7 +28,7 @@ export interface LogPlace {
 export type LogContent =
   /** The commits after number `from`, in order. There are none in an object that only keeps the server's place. */
   | { kind: "commits"; from: number; commits: RelayCommit[] }
-  /** A copy of the whole database file, stored as parts before this object. */
+  /** A copy of the whole database file, stored as parts before this object. The hashes are of their sealed bytes. */
   | { kind: "full"; parts: { name: string; sha256: string }[] };
 export type LogObject = LogPlace & LogContent;
 
@@ -50,8 +50,11 @@ const BODY_AT = MAGIC.length + KEY_ID_BYTES + IV_BYTES + TAG_BYTES;
 const compress = promisify(zstdCompress);
 const decompress = promisify(zstdDecompress);
 
-const derive = (key: Buffer, use: string, length: number) =>
-  Buffer.from(hkdfSync("sha256", key, "", `dohc second copy v1 ${use}`, length));
+function derive(key: Buffer, use: string, length: number): Buffer {
+  // A blank or cut-off setting would otherwise seal objects that anyone can open.
+  if (key.length !== 32) throw new Error("The second copy key must be 32 bytes.");
+  return Buffer.from(hkdfSync("sha256", key, "", `dohc second copy v1 ${use}`, length));
+}
 const authenticated = (name: string, keyId: Buffer) =>
   Buffer.concat([MAGIC, keyId, Buffer.from(name)]);
 
@@ -61,8 +64,9 @@ export async function sealObject(key: Buffer, name: string, content: Buffer): Pr
   const iv = randomBytes(IV_BYTES);
   const cipher = createCipheriv("aes-256-gcm", derive(key, "objects", 32), iv);
   cipher.setAAD(authenticated(name, keyId));
-  const body = [cipher.update(await compress(content)), cipher.final()];
-  return Buffer.concat([MAGIC, keyId, iv, cipher.getAuthTag(), ...body]);
+  const body = cipher.update(await compress(content));
+  cipher.final();
+  return Buffer.concat([MAGIC, keyId, iv, cipher.getAuthTag(), body]);
 }
 
 /** Decrypts an object, and refuses one that was changed or stored under another name. */
@@ -84,7 +88,9 @@ export async function openObject(key: Buffer, name: string, sealed: Buffer): Pro
   decipher.setAuthTag(sealed.subarray(tagAt, BODY_AT));
   let compressed: Buffer;
   try {
-    compressed = Buffer.concat([decipher.update(sealed.subarray(BODY_AT)), decipher.final()]);
+    compressed = decipher.update(sealed.subarray(BODY_AT));
+    // Checks the tag. In this mode it never holds back any bytes.
+    decipher.final();
   } catch {
     throw new Error(`${name} could not be decrypted. It is damaged, changed or misplaced.`);
   }
@@ -134,8 +140,12 @@ export async function openLogObject(
   if (header.generation !== generation || header.index !== index)
     throw new Error(`${name} says it belongs in another place.`);
   if (header.kind === "full") return header;
+  // A later release may add kinds, such as a recovery's claim. Never take one for an object without changes.
+  if (header.kind !== "commits")
+    throw new Error(`${name} is of a kind that this release doesn't know. Update dohc.`);
   const commits: RelayCommit[] = [];
-  for (let at = start; at < content.length;) {
+  let at = start;
+  while (at < content.length) {
     const commit: RelayCommit = { databasePages: content.readUInt32BE(at), pages: new Map() };
     const count = content.readUInt32BE(at + 4);
     at += 8;
@@ -146,21 +156,25 @@ export async function openLogObject(
     }
     commits.push(commit);
   }
+  if (at !== content.length) throw new Error(`${name} ends in the middle of a commit.`);
   return { ...header, commits };
 }
 
 /**
- * Checks that `next` continues the log straight after `previous`, whose sealed bytes hash to `previousHash`.
- * Without a previous object it must be the start of a log.
+ * Checks that `next` belongs to this relay and continues the log straight after `previous`, whose sealed bytes have
+ * that hash. Without a previous object it must be the start of a log. A log that was cut off at its end passes, so
+ * the caller must know where the log should end.
  */
 export function assertFollows(
-  previous: { object: LogObject; hash: string } | null,
+  namespace: string,
+  previous: { place: LogPlace; hash: string } | null,
   next: LogObject,
 ): void {
   const broken = (problem: string) =>
     new Error(
       `The second copy's log is broken at ${logName(next.generation, next.index)}: ${problem}.`,
     );
+  if (next.namespace !== namespace) throw broken("it belongs to another relay");
   // Every commit raises the relay's commit number by one, so counting finds a missing one.
   if (next.kind === "commits" && next.stamp !== next.from + next.commits.length)
     throw broken("its commits don't add up to its commit number");
@@ -169,9 +183,8 @@ export function assertFollows(
     if (next.kind !== "full") throw broken("a log starts with a full copy");
     return;
   }
-  const before = previous.object;
-  if (next.namespace !== before.namespace || next.generation !== before.generation)
-    throw broken("it belongs to another relay or generation");
+  const before = previous.place;
+  if (next.generation !== before.generation) throw broken("it belongs to another generation");
   if (next.index !== before.index + 1 || next.previous !== previous.hash)
     throw broken("it doesn't follow the object before it");
   if (next.kind === "commits" && next.from !== before.stamp) throw broken("commits are missing");
