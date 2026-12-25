@@ -46,7 +46,7 @@ fn write(
                 now_ms,
             },
             SecretDiskIntent::Materialize {
-                check: &|_, _, _, _| Ok(Preimage::Absent),
+                check: &|_, _, _, _| Ok(Some(Preimage::Absent)),
             },
             &NO_FAULTS,
         )
@@ -76,7 +76,7 @@ fn secret_write_and_delete_refuse_non_secret_paths() {
                 now_ms: 10,
             },
             SecretDiskIntent::Materialize {
-                check: &|_, _, _, _| Ok(Preimage::Absent),
+                check: &|_, _, _, _| Ok(Some(Preimage::Absent)),
             },
             &NO_FAULTS,
         )
@@ -95,7 +95,7 @@ fn secret_write_and_delete_refuse_non_secret_paths() {
                 metadata_correlation_id: None,
                 now_ms: 11,
             },
-            &|_, _, _, _| Ok(Preimage::Absent),
+            &|_, _, _, _| Ok(Some(Preimage::Absent)),
             &NO_FAULTS,
         )
         .expect_err("ordinary path delete must fail at the store door");
@@ -412,6 +412,58 @@ fn capture_secret_ownership_is_enforced_in_both_directions() {
     assert!(retired.is_some(), "capture retires the tip it owns");
 }
 
+/// The folder has the file once its own text is found there, whoever wrote it.
+#[test]
+fn finding_a_protected_file_that_was_set_aside_ends_that_with_the_capture() {
+    use dohc_engine_domain::{CaptureSecret, is_set_aside_in, set_aside_in_tx};
+
+    let scratch = ScratchDir::new().expect("scratch");
+    let db = engine_db_path(&scratch).expect("db");
+    seed_version(&db, WS);
+    let mut store = EngineStore::open(&db, 1).expect("open");
+    let key = key();
+    write(&mut store, &key, ".env", "TOKEN=synced", "sm-synced", 10);
+    store
+        .write_with(&NO_FAULTS, |tx| {
+            tx.execute("UPDATE secret_moments SET metadata_origin = 'sync'", [])
+                .expect("mark the tip foreign");
+            set_aside_in_tx(tx, WS, "main", ".env", "name")
+        })
+        .expect("set aside");
+    let mut find = |text: &str| {
+        let found = SecretFileStore::new(&mut store, &key).capture_secret(
+            &CaptureSecret {
+                workspace_id: WS.to_owned(),
+                version_id: "main".to_owned(),
+                path: ".env".to_owned(),
+                text: text.to_owned(),
+                metadata_origin: "local-file".to_owned(),
+                metadata_summary: None,
+                metadata_correlation_id: None,
+                now_ms: 20,
+                claim_foreign_head: false,
+            },
+            &NO_FAULTS,
+        );
+        let aside = store
+            .read_with(|conn| is_set_aside_in(conn, WS, "main", ".env"))
+            .expect("read");
+        (found, aside)
+    };
+
+    let (found, aside) = find("TOKEN=mine");
+    assert_eq!(
+        found.expect_err("the person's own").code(),
+        "capture-not-owned"
+    );
+    assert!(aside);
+    let (found, aside) = find("TOKEN=synced");
+    assert!(!found.expect("the file's own text").changed);
+    assert!(!aside);
+    let (found, _) = find("TOKEN=edited");
+    assert!(found.expect("a file like any other").changed);
+}
+
 /// `secret_moments` is keyed by `(workspace_id, moment_id)`, so a same-named
 /// moment can exist in another workspace — replication inserts secret moments
 /// with ids chosen elsewhere and enqueues no materialization job, so nothing
@@ -446,7 +498,7 @@ fn capture_ownership_never_crosses_a_workspace_boundary() {
                 now_ms: 10,
             },
             SecretDiskIntent::Materialize {
-                check: &|_, _, _, _| Ok(Preimage::Absent),
+                check: &|_, _, _, _| Ok(Some(Preimage::Absent)),
             },
             &NO_FAULTS,
         )

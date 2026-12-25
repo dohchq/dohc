@@ -453,17 +453,24 @@ fn relay_cursor_json(cursor: &RelayCursor) -> Value {
 }
 
 fn changed_paths_json(changes: &[dohc_engine_sync::MomentMaterializationChange]) -> Vec<Value> {
-    changes
-        .iter()
-        .map(|change| {
-            json!({
-                "versionId": change.version_id,
-                "path": change.path,
-                "operation": change.operation,
-                "contentKind": change.content_kind,
-            })
-        })
-        .collect()
+    changes.iter().map(changed_path_json).collect()
+}
+
+fn changed_path_json(change: &dohc_engine_sync::MomentMaterializationChange) -> Value {
+    json!({
+        "versionId": change.version_id,
+        "path": change.path,
+        "operation": change.operation,
+        "contentKind": change.content_kind,
+    })
+}
+
+fn placed_change_json(placed: &dohc_engine_runtime::PlacedChange) -> Value {
+    let mut change = changed_path_json(&placed.change);
+    if let Some(placement) = placed.placement {
+        change["placement"] = json!(placement.as_str());
+    }
+    change
 }
 
 fn refusals_json(refusals: Vec<dohc_engine_sync::ReplicationRefusal>) -> Vec<Value> {
@@ -1663,6 +1670,25 @@ impl EngineService {
         let outcome = self
             .relay_execute(ctx, open, configuration, operation, "sync.applyPull")
             .await;
+        // Capture stays out until the page's files that this folder can't hold
+        // are set aside, or it could read one's absence as a deletion.
+        let placed = match &outcome {
+            Ok(RelayOperationOutcome::Sync(
+                SyncPassOutcome::Complete { changed_paths, .. }
+                | SyncPassOutcome::CrashedAfterApply { changed_paths, .. },
+            )) => Some(
+                open.actor
+                    .place_pulled_page(
+                        open.workspace_id.clone(),
+                        open.root.clone(),
+                        changed_paths.clone(),
+                        now_ms()?,
+                    )
+                    .await
+                    .map_err(map_runtime)?,
+            ),
+            _ => None,
+        };
         drop(capture);
         let outcome = outcome?;
         if matches!(&outcome, RelayOperationOutcome::PullRetry) {
@@ -1712,14 +1738,12 @@ impl EngineService {
             }) => Some(IssuedCursor::Relay(cursor.clone())),
             _ => None,
         };
-        let materialization_paths = match &outcome {
-            RelayOperationOutcome::Sync(
-                SyncPassOutcome::Complete { changed_paths, .. }
-                | SyncPassOutcome::CrashedAfterApply { changed_paths, .. },
-            ) => changed_paths.clone(),
-            _ => Vec::new(),
-        };
         let mut result = relay_outcome_json(outcome)?;
+        let mut materialization_paths = Vec::new();
+        if let Some(placed) = placed {
+            result["changedPaths"] = placed.iter().map(placed_change_json).collect();
+            materialization_paths = placed.into_iter().map(|placed| placed.change).collect();
+        }
         if let Some(cursor) = pending {
             let issued = self.issue_pending_cursor(&handle, open, cursor)?;
             let token = issued["token"]

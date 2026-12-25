@@ -24,6 +24,25 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+/// The text at the protected `path`, when History holds it, so that replacing
+/// it loses nothing.
+pub(super) fn recorded_secret_on_disk(
+    store: &mut EngineStore,
+    workspace_id: &str,
+    root_dir: &Path,
+    path: &str,
+) -> Result<Option<Preimage>, RuntimeError> {
+    let Ok(probe) = ProjectionProbe::new(root_dir) else {
+        return Ok(None);
+    };
+    let ProjectionTargetState::Text { sha256 } = probe.probe(path, ProjectionTargetKind::Secret)
+    else {
+        return Ok(None);
+    };
+    let held = FileHistory::default().holds(store, workspace_id, &probe, path, true, &sha256)?;
+    Ok(held.then_some(Preimage::Present(sha256)))
+}
+
 /// Why a file stops a version change. Nothing has changed when one does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SwitchBlock {

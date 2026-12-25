@@ -1776,6 +1776,7 @@ mod tests {
             "secrets.write",
             "secrets.materialize",
             "secrets.recorded",
+            "secrets.setAside",
             "secrets.list",
             "secrets.moments.get",
             "automations.subscribe",

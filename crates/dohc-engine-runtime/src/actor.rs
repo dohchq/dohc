@@ -65,6 +65,7 @@ pub use retained::{
 };
 mod search;
 mod secrets;
+mod set_aside;
 mod versioned;
 mod versions;
 mod work_references;
@@ -88,6 +89,7 @@ pub use relay::{
     RelayConfiguration, RelayOperation, RelayOperationOutcome, ShareViewIdentityRecord,
 };
 pub use secrets::SecretWriteDisk;
+pub use set_aside::{PlacedChange, Placement, SetAsideGroup};
 pub use switch_files::{BlockedFile, LeftHolding, SwitchBlock, UnwrittenFile, VersionSwitch};
 pub use versioned::{
     BinaryWriteExecutionResult, MergeExecutionResult, PathClearSince, RollbackExecutionResult,

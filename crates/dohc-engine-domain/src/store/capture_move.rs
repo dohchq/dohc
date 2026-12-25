@@ -3,8 +3,9 @@
 use super::capture_write::{capture_producer_id, refused_recovery_occupies};
 use super::{
     CAPTURE_ORIGIN, alias_object_id, derive_capture_moment_id, get_snapshot_meta, hash_fields,
-    hash_optional_text_fields, head_on_disk_at, next_moment_order, tracked_file_takes_text_name,
-    validate_addressable_plaintext_path, validate_plaintext_storable_path, version_is_active,
+    hash_optional_text_fields, head_on_disk_at, is_set_aside_in, next_moment_order,
+    tracked_file_takes_text_name, validate_addressable_plaintext_path,
+    validate_plaintext_storable_path, version_is_active,
 };
 use crate::error::DomainError;
 use crate::records::{CaptureMove, CaptureMoveKind, CaptureMoveRefusal, RenameTextFile};
@@ -33,7 +34,8 @@ const CLAIMED_SQL: &str = "SELECT \
 /// either path: no pending write, capture hold, open conflict or file at the
 /// new path. A new spelling of the same name needs no such count, because the
 /// file is still there and capture saw it hold the head's bytes, unless the
-/// head never reached the disk (see [`refused_recovery_occupies`]). A folder's
+/// head never reached the disk (see [`refused_recovery_occupies`]) or is set
+/// aside. A folder's
 /// new spelling takes along every file in it, edited or not. The rename counts
 /// each as on disk, so one that is not counted yet, such as a pulled change on
 /// its way there, must be there by its bytes. The caller checks the disk and
@@ -75,7 +77,9 @@ pub fn capture_move_admit_in_tx(
             content_kind
         }
         CaptureMoveKind::Respelled | CaptureMoveKind::WithFolder => {
-            if refused_recovery_occupies(tx, ws, ver, Some(&object_id), from)? {
+            if is_set_aside_in(tx, ws, ver, from)?
+                || refused_recovery_occupies(tx, ws, ver, Some(&object_id), from)?
+            {
                 return Ok(Err(Refusal::NotOnDisk));
             }
             &head.content_kind
