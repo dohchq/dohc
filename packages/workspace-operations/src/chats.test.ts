@@ -97,6 +97,8 @@ it("says which chats on a shared file only the owner reads, in the list and in t
   ] as const) {
     const read = await readChat(host, { threadId });
     expect(read.ok && "thread" in read && read.thread.ownerOnly, threadId).toBe(ownerOnly);
+    const shown = await showChat(host, { target: threadId, peek: true });
+    expect("thread" in shown && shown.thread.thread.ownerOnly, threadId).toBe(ownerOnly);
   }
 });
 

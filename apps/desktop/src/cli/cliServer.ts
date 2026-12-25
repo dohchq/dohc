@@ -871,7 +871,7 @@ export interface CliServerOptions {
   ): Promise<CliResultByVerb["workspaceStatus"]>;
   // The signed-in person's Notices rows that open in this workspace.
   notices?(workspaceId: string): Promise<AgentNotice[]>;
-  ownerOnlyThreads?(workspaceId: string, objectId: string): Promise<ReadonlySet<string>>;
+  ownerOnlyThreads?(workspaceId: string, objectId: string): Promise<ReadonlySet<string> | null>;
   // Tells the person their agent commented on a file or replied in a comment.
   agentCommented?(comment: {
     workspaceId: string;

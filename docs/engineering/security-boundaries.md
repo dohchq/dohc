@@ -1543,7 +1543,7 @@ Sharing a file, folder, canvas or list with someone by name shares the comments 
 - A link carries no comments, and neither does the copy someone opened from one. Once the owner names that person, the copy reads the threads that start from then on. Replies on an older thread stay out of it too. To give them the earlier threads, the owner removes them and invites them by name.
 - A list in a canvas share counts until it ends. Sharing its folder again then brings the comments there.
 - A person can't reply to a thread they can't read, and gets no alert or work link for it.
-- The server tells the owner's app, phone and agents which threads on a shared file nobody else reads, by asking the filter that serves each share. dohc marks them "Only you", and marks none while the server can't say. Nobody else can ask, and what a recipient gets doesn't mention these threads.
+- The server tells the owner's app, phone and agents which threads on a shared file nobody else reads, by asking the filter that serves each share. dohc marks them "Only you", and marks none while the server can't say, a change here is still to be sent, or something changed since its last answer. Nobody else can ask, and what a recipient gets doesn't mention these threads.
 
 The app sends its recorded changes before it shares files or names a link's person, and waits at most 10 seconds. If they arrive later, a file moved in just before counts as moved into a shared place.
 

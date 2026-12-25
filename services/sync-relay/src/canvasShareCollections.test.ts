@@ -675,7 +675,7 @@ describe("comments on a shared list's records", () => {
     ).status;
 
   it("brings a record's comments, and never the definition's, an outside file's or a bare path's", async () => {
-    const { h } = await setup();
+    const { h, storage } = await setup();
     await appendLog(h, OWNER, WS, [
       thread("on-a", { linkedObjectId: "a" }),
       message("on-a"),
@@ -691,6 +691,9 @@ describe("comments on a shared list's records", () => {
     expect(text).toContain("body of on-a");
     for (const hidden of ["on-definition", "on-private", "on-path"])
       expect(text, hidden).not.toContain(hidden);
+    // The owner hears the same of a list, whose folder isn't among the canvas share's paths.
+    const only = (objectId: string) => storage.ownerOnlyThreads(WS, objectId);
+    expect(["a", "b", "private"].map(only)).toEqual([[], ["on-path"], []]);
   });
 
   it("stops with the record that leaves, though another version still holds it in the list", async () => {

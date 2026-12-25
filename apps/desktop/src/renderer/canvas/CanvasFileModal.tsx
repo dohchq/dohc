@@ -261,6 +261,7 @@ export function CanvasFileModal(props: {
                 path={path}
                 threads={threads}
                 panel={comments}
+                own
                 report={props.report}
                 onOpenPath={props.onOpenPath}
               />

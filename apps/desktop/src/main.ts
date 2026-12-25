@@ -2805,7 +2805,11 @@ const shareRosters = createShareRosters({
 
 const ownerOnlyThreads = ownerOnlyThreadsReader(async (workspaceId, path) => {
   const workspace = findWorkspace(workspaceId);
-  if (!workspace?.remote || workspace.shareView) return null;
+  // The server can't tell what a change still to send, such as a move, will show.
+  const sync = withWorkspaceActivityState(workspaceId, ({ state }) =>
+    state.activity.entry?.engine?.snapshot(),
+  );
+  if (!workspace?.remote || workspace.shareView || sync?.pendingChangeCount !== 0) return null;
   const { credentials } = await remoteForWorkspace(workspace);
   return relayShareJsonWithCredentials(credentials, path, { signal: AbortSignal.timeout(3_000) });
 });
@@ -5159,7 +5163,8 @@ async function syncWorkspaceForDispatch(
             ) {
               throw new Error("This workspace was closed. Open it again.");
             }
-            activity.queueCloudSync(workspaceId);
+            ownerLive.retryOwnerDelivery(workspaceId);
+            activity.queueCloudPull(workspaceId);
             return activity.engineCaptureFor(workspaceId, workspace.rootPath) !== null;
           }
           const { capture } = captureForWorkspace(

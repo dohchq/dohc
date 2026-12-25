@@ -528,7 +528,7 @@ const mutations = [
   },
 ] as const;
 
-it("reads once which comments on a file only the owner reads, and none for a file without an id", async () => {
+it("reads once which comments on a file only the owner reads, and doesn't know for a file without an id", async () => {
   const h = fixture();
   const ask = () =>
     h.invoke(chatOperations.listOwnerOnlyComments.channel, {
@@ -538,7 +538,7 @@ it("reads once which comments on a file only the owner reads, and none for a fil
   expect(await ask()).toEqual({ threadIds: ["thread"] });
   expect(h.ownerOnlyThreads.mock.calls).toEqual([["workspace", "object"]]);
   h.captureMethods.fileObjectIdForPath.mockResolvedValue(null);
-  expect(await ask()).toEqual({ threadIds: [] });
+  expect(await ask()).toEqual({ threadIds: null });
   expect(h.ownerOnlyThreads).toHaveBeenCalledOnce();
 });
 

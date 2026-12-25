@@ -304,6 +304,26 @@ describe("the change feed", () => {
     );
   });
 
+  it("takes who reads a comment from each read of its thread, though its messages stay the same", async () => {
+    const server = testServer();
+    const says = (ownerOnly?: true) => {
+      const answer = thread("thread-1", "hello");
+      return ops(
+        { ...answer, thread: { ...answer.thread, ...(ownerOnly && { ownerOnly }) } },
+        "0.5.2",
+      );
+    };
+    server.on("POST", "/sync/ws-a/ops/chat", says(true), says());
+    server.on("GET", feedPath("ws-a", "0.5.2"), held);
+    const { data } = open(server, "ws-a", createReadCache());
+    const view = views.thread("thread-1");
+    data.subscribe(view, () => {});
+    await vi.waitFor(() => expect(data.state(view).value).toMatchObject({ ownerOnly: true }));
+    data.retry(view);
+    await vi.waitFor(() => expect(count(server, "/sync/ws-a/ops/chat")).toBe(2));
+    await vi.waitFor(() => expect(data.state(view).value).not.toHaveProperty("ownerOnly"));
+  });
+
   it("reads every open view again on replace, and drops the rest", async () => {
     const server = testServer();
     const cache = createReadCache();

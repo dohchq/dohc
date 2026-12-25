@@ -1383,6 +1383,7 @@ const cliShowThreadSchema = z
     group: cliGroupSchema,
     commentCount: z.number().int().nonnegative(),
     openDecisionCount: z.number().int().nonnegative(),
+    ownerOnly: z.literal(true).optional(),
   })
   .strict();
 

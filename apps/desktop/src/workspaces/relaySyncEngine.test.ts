@@ -240,6 +240,28 @@ describe("relaySyncEngine", () => {
     sync.stop();
   });
 
+  // "Only you" on a comment asks the server only once nothing waits to be sent.
+  it("counts a local change until the server has it, and reports that it does", async () => {
+    const reports: number[] = [];
+    const sync = engine({
+      capture: capture(),
+      onChange: () => reports.push(sync.snapshot().pendingChangeCount),
+    });
+    await sync.start();
+    const pushes = pushMock.mock.calls.length;
+    reports.length = 0;
+    sync.queueSync();
+    expect(reports).toEqual([1]);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(pushMock.mock.calls.length).toBeGreaterThan(pushes);
+    expect(reports.at(-1)).toBe(0);
+    pushMock.mockRejectedValueOnce(new RelayUnreachableError("offline"));
+    sync.queueSync();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(reports.at(-1)).toBeGreaterThan(0);
+    await sync.stop();
+  });
+
   it("opens documents and writes while a push waits on the relay, and pulls between drain passes", async () => {
     const events: string[] = [];
     const fake = serialCaptureFake();

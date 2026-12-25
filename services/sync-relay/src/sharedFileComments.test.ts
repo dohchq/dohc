@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { pushMessageAccess, readPushMessage } from "./chatMessageInterest";
 import type { SyncRelayHandler } from "./server";
 import type { SyncRelayStorage } from "./storage";
@@ -628,6 +628,23 @@ const threads = async (r: Relay, as: string, shareId: string) =>
     .sort();
 const thread = (id: string) => [start(id), say(`${id}-1`, id)];
 
+let links = 0;
+const open = ({ storage }: Relay, shareId: string, access: "comment" | "edit", as = BEN) => {
+  const [link, grantId] = [`link-${links}`, `from-link-${links++}`];
+  seedLinkGrant(storage, { grantId: link, shareId, secretHash: `hash-${link}`, access });
+  const copy = { shareId, grantId, principalUserId: as, parentGrantId: link, createdAtMs: 3_000 };
+  expect(seedDependentGrant(storage, copy).ok).toBe(true);
+  const parent = { expectedParentGrantId: link, expectedParentGeneration: 1 };
+  return {
+    name: () =>
+      expect(storage.promoteShareGrant({ shareId, grantId, ...parent, guard: () => {} }).ok).toBe(
+        true,
+      ),
+    end: () =>
+      expect(storage.revokeShareGrant({ shareId, grantId, revokedAtMs: 4_000 }).ok).toBe(true),
+  };
+};
+
 describe("sharing something shares its comments", () => {
   it("brings comments from before the share, wherever the file was then", async () => {
     const r = await relay();
@@ -673,23 +690,7 @@ describe("sharing something shares its comments", () => {
 
 // Someone who opened a link in dohc holds a copy of the link's share, which reads no comments.
 describe("a link's copy", () => {
-  let links = 0;
   /** Ben opens a new link to the share. */
-  const open = ({ storage }: Relay, shareId: string, access: "comment" | "edit", as = BEN) => {
-    const [link, grantId] = [`link-${links}`, `from-link-${links++}`];
-    seedLinkGrant(storage, { grantId: link, shareId, secretHash: `hash-${link}`, access });
-    const copy = { shareId, grantId, principalUserId: as, parentGrantId: link, createdAtMs: 3_000 };
-    expect(seedDependentGrant(storage, copy).ok).toBe(true);
-    const parent = { expectedParentGrantId: link, expectedParentGeneration: 1 };
-    return {
-      name: () =>
-        expect(storage.promoteShareGrant({ shareId, grantId, ...parent, guard: () => {} }).ok).toBe(
-          true,
-        ),
-      end: () =>
-        expect(storage.revokeShareGrant({ shareId, grantId, revokedAtMs: 4_000 }).ok).toBe(true),
-    };
-  };
 
   for (const access of ["comment", "edit"] as const)
     for (const limit of [500, 1])
@@ -1356,6 +1357,62 @@ describe("which threads nobody but the owner reads", () => {
     const cara = r.storage.listActiveShareGrantsForRecipient(shareId, CARA)[0]!;
     r.storage.revokeShareGrant({ shareId, grantId: cara.grantId, revokedAtMs: 4_000 });
     expect(await only(r)).toEqual(["before"]);
+    // Dan is named at the same place, on a share of his own beside the link's.
+    await share(r, DAN, ["docs"]);
+    expect(await only(r)).toEqual([]);
+  });
+
+  it("asks shares that give the same once, and none of another place", async () => {
+    const { r } = await inShare("docs");
+    for (const as of [CARA, DAN]) await share(r, as, ["docs"], as === DAN ? "view" : "edit");
+    await share(r, DAN, ["elsewhere"]);
+    // Another path beside the one that holds the file changes nothing about it.
+    await share(r, DAN, ["docs", "elsewhere"]);
+    const shown = vi.spyOn(r.storage, "threadShown");
+    expect(await only(r)).toEqual(["before"]);
+    expect(shown).toHaveBeenCalledOnce();
+  });
+
+  it("asks each named link copy by when it was named", async () => {
+    // The one who reads "between" was named first, and opened the link first or second.
+    for (const [first, second] of [
+      [BEN, DAN],
+      [DAN, BEN],
+    ] as const) {
+      const r = await relay();
+      await owner(r, put("docs/page.md"), ...thread("before"));
+      const shareId = await share(r, CARA, ["docs"]);
+      const copies = {
+        [first]: open(r, shareId, "comment", first),
+        [second]: open(r, shareId, "comment", second),
+      };
+      const cara = r.storage.listActiveShareGrantsForRecipient(shareId, CARA)[0]!;
+      r.storage.revokeShareGrant({ shareId, grantId: cara.grantId, revokedAtMs: 4_000 });
+      copies[BEN]!.name();
+      await owner(r, ...thread("between"));
+      copies[DAN]!.name();
+      expect(await threads(r, BEN, shareId)).toEqual(["between"]);
+      expect(await threads(r, DAN, shareId)).toEqual([]);
+      expect(await only(r)).toEqual(["before"]);
+    }
+  });
+
+  it("marks an old thread that names its file by path", async () => {
+    const r = await relay();
+    const old = logOp("chat.thread.create", {
+      threadId: "old",
+      title: "",
+      createdAtMs: 1,
+      linkedAtMs: 1,
+      linkedPath: "docs/page.md",
+    });
+    await owner(r, put("docs/page.md"), old, say("m-old", "old"));
+    const shareId = await share(r, CARA, ["docs"]);
+    expect(await only(r)).toEqual([]);
+    seedLinkGrant(r.storage, { grantId: "link", shareId, secretHash: "hash" });
+    const cara = r.storage.listActiveShareGrantsForRecipient(shareId, CARA)[0]!;
+    r.storage.revokeShareGrant({ shareId, grantId: cara.grantId, revokedAtMs: 4_000 });
+    expect(await only(r)).toEqual(["old"]);
   });
 
   it("marks every thread on a file others have by a link alone, as a link carries none", async () => {

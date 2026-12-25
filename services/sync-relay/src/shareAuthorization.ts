@@ -97,8 +97,7 @@ type ShareGrantAuthorizationInput = {
     Partial<Pick<SyncRelayStorage, "listActiveShareGrantsForRecipient">>;
   grantId: string;
   action: ShareAction;
-  /** Who must hold it. The owner asking what a share gives names nobody. */
-  principal?: CurrentShareGrantPrincipal;
+  principal: CurrentShareGrantPrincipal;
   generation?: number;
 };
 
@@ -263,7 +262,7 @@ function validateShareGrant(input: ShareGrantAuthorizationInput): ShareAuthoriza
     : { ok: false, reason: "gauntlet" };
 }
 
-function validateCurrentShareGrant(
+export function validateCurrentShareGrant(
   storage: ShareGrantAuthorizationInput["storage"],
   current: SyncRelayShareWithGrantRow,
   use: "received" | "stream" = "stream",

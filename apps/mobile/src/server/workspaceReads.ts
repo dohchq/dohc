@@ -460,6 +460,7 @@ const ChatThread = z.object({
   kind: z.literal("thread"),
   id: z.string(),
   title: z.string(),
+  ownerOnly: z.optional(z.boolean()),
   /** Oldest first. */
   messages: z.array(ChatMessage),
 });
@@ -480,11 +481,9 @@ export function readThread(
     (result) => {
       const answer = parse(PHONE_READS.chatThread, result);
       if (!answer?.ok) return answer?.refusal === "missing" ? { kind: "missing" } : null;
-      const { id, title } = answer.thread;
       return {
         kind: "thread",
-        id,
-        title,
+        ...answer.thread,
         messages: answer.messages.map(chatMessage),
       };
     },

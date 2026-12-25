@@ -26,7 +26,7 @@ import { views } from "../server/workspaceData";
 import { useTheme, workspaceMarkFills } from "../theme";
 import { pressFill, ripple, TOUCH } from "../touch";
 import { EmptyLine, HoldRow } from "../workspace/ListStates";
-import { useView } from "../workspace/useView";
+import { useConfirmed, useView } from "../workspace/useView";
 
 const COMMENT_LANES: Lanes = { post: false, send: true };
 
@@ -95,16 +95,9 @@ export function FileCommentsSheet(props: {
     prevSaved.current = savedKey;
   }, [open, savedKey, data, path]);
 
-  // A share made elsewhere changes no file or chat here, so who reads the comments is asked again.
-  useEffect(() => {
-    if (!open || !data) return;
-    const again = () => data.invalidate(views.fileChats(path));
-    again();
-    const timer = setInterval(again, 30_000);
-    return () => clearInterval(timer);
-  }, [open, data, path]);
-  const current = state.value !== null && !state.fromCache && !state.problem;
-
+  const sure = useConfirmed(view, state, open);
+  const mark = (thread: { ownerOnly?: boolean }) =>
+    sure && thread.ownerOnly ? ` · ${documentWords.commentOwnerOnly}` : "";
   const sendState = fileCommentSendState({
     enabled: data !== null,
     objectId,
@@ -169,7 +162,7 @@ export function FileCommentsSheet(props: {
                   android_ripple={ripple(theme)}
                   style={({ pressed }) => [styles.row, pressFill(theme, pressed)]}
                   accessibilityRole="button"
-                  accessibilityLabel={thread.title || documentWords.commentThread}
+                  accessibilityLabel={(thread.title || documentWords.commentThread) + mark(thread)}
                 >
                   <MessageSquare size={18} color={theme.ink} strokeWidth={1.9} />
                   <View style={styles.rowText}>
@@ -178,7 +171,7 @@ export function FileCommentsSheet(props: {
                     </Text>
                     <Text style={[styles.meta, { color: theme.subtle }]}>
                       {relativeTime(thread.updatedAtMs)}
-                      {current && thread.ownerOnly ? ` · ${documentWords.commentOwnerOnly}` : ""}
+                      {mark(thread)}
                     </Text>
                   </View>
                   <ChevronRight size={16} color={theme.subtle} strokeWidth={2} />

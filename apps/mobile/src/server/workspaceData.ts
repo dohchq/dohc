@@ -471,7 +471,8 @@ export const views = {
         const messages = keep(previous.messages, next.messages, (each) => each.id, sameMessage);
         return messages === previous.messages &&
           previous.id === next.id &&
-          previous.title === next.title
+          previous.title === next.title &&
+          previous.ownerOnly === next.ownerOnly
           ? previous
           : { ...next, messages };
       },

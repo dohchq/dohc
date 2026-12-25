@@ -1,4 +1,5 @@
 import { useWatchAgents } from "../agents/useAgentStates";
+import { documentWords } from "@dohc/interface-words/documents";
 import { chatWords } from "@dohc/interface-words/notices";
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import type { PhoneChatWake, PhoneMentionCandidate } from "@dohc/workspace-contracts/chat-wakes";
@@ -52,7 +53,7 @@ import {
   ScreenFailure,
   useWorkspaceGap,
 } from "../workspace/ListStates";
-import { useKeptContentProblem, useProblemText, useView } from "../workspace/useView";
+import { useConfirmed, useKeptContentProblem, useProblemText, useView } from "../workspace/useView";
 import { Composer, ComposerProblem, dockOffset, outboxProblem } from "./Composer";
 import { answerPlace } from "@dohc/workspace-contracts/conversation";
 import {
@@ -1316,6 +1317,7 @@ function Thread({
   const view = useMemo(() => views.thread(threadId), [threadId]);
   const { state, retry } = useView(view);
   const thread = state.value?.kind === "thread" ? state.value : null;
+  const only = useConfirmed(view, state, !!thread?.ownerOnly) && documentWords.commentOwnerOnly;
   const { data } = useAccountStores();
   const visible = useVisible();
   const loaded = thread !== null;
@@ -1427,7 +1429,7 @@ function Thread({
   const wakes = useChatWakes(wakeTarget, wakeThreads, visible, thread, writes?.writable ?? null);
   return (
     <Conversation
-      title={thread?.title || workspaceWords.thread}
+      title={(only ? `${only} · ` : "") + (thread?.title || workspaceWords.thread)}
       state={state}
       messages={messages}
       retry={retry}

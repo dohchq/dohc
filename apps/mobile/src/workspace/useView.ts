@@ -4,6 +4,7 @@ import { workspaceWords } from "@dohc/interface-words/workspace";
 import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import { useAccountStores, useSignIn } from "../account/AccountProvider";
 import { useShownWorkspaces } from "../chats/Workspaces";
+import { useVisible } from "../conversation/useVisible";
 import { useNoticesActions } from "../notices/NoticesState";
 import { useHideToast, useShowToast } from "../notices/Toast";
 import { serverName } from "../server/origin";
@@ -31,6 +32,20 @@ export function useView<T>(view: View<T> | null): { readonly state: ViewState<T>
     if (view) data?.retry(view);
   }, [data, view]);
   return { state, retry };
+}
+
+// Whether the server gave `state` and nothing changed since, for what a share made elsewhere can change. No feed reports
+// that, so it reads the view again when `shown` or back in front, and every 30 seconds.
+export function useConfirmed<T>(view: View<T> | null, state: ViewState<T>, shown: boolean) {
+  const { data } = useAccountStores();
+  const asks = useVisible() && shown;
+  useEffect(() => {
+    if (!asks || !data || !view) return;
+    data.invalidate(view);
+    const timer = setInterval(() => data.retry(view), 30_000);
+    return () => clearInterval(timer);
+  }, [asks, data, view]);
+  return asks && state.value !== null && !state.fromCache && !state.stale && !state.problem;
 }
 
 /** Whether the open workspace's change feed is failing, and Try again for it, which starts it again at once. */
