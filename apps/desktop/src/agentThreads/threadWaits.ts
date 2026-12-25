@@ -118,8 +118,8 @@ export function createThreadWaits(deps: {
   let unseen: ReadonlySet<string> = new Set();
   // The links whose home and canvas are the person's own and still here.
   let links: Link[] = [];
-  // The links in a home whose owner dohc can't tell now.
-  let unknown: ReadonlySet<string> = new Set();
+  // The links in a home whose owner dohc can't tell now, with the thread of each.
+  let unknown: ReadonlyMap<string, string> = new Map();
   // The links the last look heard about. None when T3 Code left something out.
   let heard: ReadonlySet<string> = new Set();
   // How often the links or dohc's access changed. A look that began before a change tells nothing.
@@ -152,12 +152,12 @@ export function createThreadWaits(deps: {
     const own = new Map<string, boolean | null>();
     const titles = new Map<string, string | null>();
     const here: Link[] = [];
-    const unsure = new Set<string>();
+    const unsure = new Map<string, string>();
     for (const row of await deps.links()) {
       if (workspaceId !== undefined && row.workspaceId !== workspaceId) continue;
       if (!own.has(row.workspaceId)) own.set(row.workspaceId, await deps.owns(row.workspaceId));
       const mine = own.get(row.workspaceId);
-      if (mine === null) unsure.add(row.id);
+      if (mine === null) unsure.set(row.id, row.threadId);
       if (!mine) continue;
       const at = `${row.workspaceId}\n${row.canvasId}`;
       // A canvas dohc can't read now is still there, and the desk says so itself.
@@ -418,13 +418,16 @@ export function createThreadWaits(deps: {
     const same = (one: string, other: string) =>
       partsOf(one).slice(1).join() === partsOf(other).slice(1).join();
     // A home whose owner dohc can't tell now keeps its Notices, unless a link here tells of the thread too.
+    // T3 Code no longer lists a settled child, so a link here to its parent stands for it too.
     const here = unknown.size ? linkedHashes() : null;
     for (const [id, was] of posted) {
       if (over()) return;
       const [linkId, thread] = partsOf(id);
-      const kept = unknown.has(linkId);
+      const from = unknown.get(linkId);
+      const kept = from !== undefined;
       const mayWait =
-        links.some((link) => link.id === linkId) || (kept && here?.has(thread))
+        links.some((link) => link.id === linkId) ||
+        (kept && (here?.has(thread) || here?.has(hash(from))))
           ? !maybe || maybe.has(thread)
           : kept;
       if (waits.has(id) || (kept && [...waits.keys()].some((wait) => same(wait, id))))
@@ -603,7 +606,10 @@ export function createThreadWaits(deps: {
     changes += 1;
     // What T3 Code is still asked for the links as they were tells nothing now.
     reading.abort();
-    return run();
+    const looking = run();
+    // Something may be missing until T3 Code answers, which can take long.
+    publishAll().catch((error: unknown) => deps.onError?.(error));
+    return looking;
   }
   /** Looks if other links count now, as when a home opens or a canvas comes back. Costs T3 Code nothing otherwise. */
   async function resume(): Promise<void> {

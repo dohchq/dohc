@@ -76,10 +76,24 @@ function setup(over: Partial<ThreadStatesDependencies> = {}, start: ForwardRow[]
   const askedRuns: Array<[string, string]> = [];
   const changes: string[] = [];
   const errors: unknown[] = [];
+  // What the tool's list of the threads at work says of each. It leaves out the others.
+  const atWork = new Map<string, boolean | null>();
+  const activity = vi.fn(async ({ cursor = 0 }: { cursor?: number }) => ({
+    threads: [...atWork].slice(cursor, cursor + 1).map(([threadId, waiting]) => ({
+      threadId,
+      waiting,
+      subagentOf: null,
+      status: "running",
+      runId: null,
+      updatedAtMs: 0,
+    })),
+    nextCursor: cursor + 1 < atWork.size ? cursor + 1 : null,
+  }));
   const states = createThreadStates({
     ledger: store.ledger,
     tool: {
       thread: read,
+      activity,
       forward,
       run: async (threadId, runId) => {
         askedRuns.push([threadId, runId]);
@@ -119,6 +133,8 @@ function setup(over: Partial<ThreadStatesDependencies> = {}, start: ForwardRow[]
     at: (ms: number) => {
       now = ms;
     },
+    atWork,
+    activity,
     askedRuns,
     runState: (next: T3CodeRun["state"], runId = "any") => {
       ofRun.set(runId, next);
@@ -206,6 +222,84 @@ describe("what an agent thread is doing with a forwarded message", () => {
     tool(thread([run("run-1", "working")]));
     await states.check();
     expect((await states.followed())?.[0]?.asks).toBeUndefined();
+    states.stop();
+  });
+
+  it("keeps a private box that the thread's newest activity no longer shows, until T3 Code says it is over", async () => {
+    const { states, tool, at, atWork, activity } = setup();
+    states.forwarded(forwarded());
+    const going = [run("run-1", "working")];
+    at(7_000);
+    tool(thread(going, { waitingOnPerson: true, waitingItemId: "box", privateBox: "box" }));
+    await states.check();
+    expect(activity).not.toHaveBeenCalled();
+
+    at(9_000);
+    tool(thread(going, { mayHideBox: true }));
+    atWork.set("other", false).set("t3-1", true);
+    const box = { asks: { what: "box", questionId: null, sinceMs: 7_000 } };
+    for (let look = 0; look < 2; look++) {
+      await states.check();
+      expect(await states.followed()).toMatchObject([{ ...box, heard: true }]);
+      expect(line(states)).toMatchObject({ state: "waiting-in-tool" });
+    }
+
+    // An approval beside it is answered, and the box still waits.
+    tool(thread(going, { waitingOnPerson: true, waitingItemId: "approval", mayHideBox: true }));
+    await states.check();
+    expect(await states.followed()).toMatchObject([{ asks: { what: "approval" } }]);
+    tool(thread(going, { mayHideBox: true }));
+    await states.check();
+    expect(await states.followed()).toMatchObject([{ asks: { what: "box" }, heard: true }]);
+
+    // T3 Code doesn't say, or can't be asked. The line goes on either way.
+    atWork.delete("t3-1");
+    await states.check();
+    expect(await states.followed()).toMatchObject([{ asks: { what: "box" }, heard: false }]);
+    activity.mockRejectedValueOnce(new Error("T3 Code is not answering."));
+    await states.check();
+    expect(await states.followed()).toMatchObject([{ asks: { what: "box" }, heard: false }]);
+    expect(line(states)?.uncheckedSinceMs).toBeUndefined();
+
+    atWork.set("t3-1", false);
+    await states.check();
+    const [over] = (await states.followed())!;
+    expect(over).toMatchObject({ heard: true });
+    expect(over!.asks).toBeUndefined();
+    expect(line(states)).toMatchObject({ state: "working" });
+    const asked = activity.mock.calls.length;
+    await states.check();
+    expect(activity.mock.calls.length).toBe(asked);
+    states.stop();
+  });
+
+  it("hasn't heard about a thread that may hide a private box, such as after a restart, until T3 Code's list tells", async () => {
+    const row: ForwardRow = { ...forwarded(), reminder: { state: "none" } };
+    const { states, tool, atWork, activity } = setup({}, [row]);
+    const going = [run("run-1", "working")];
+    // A question shows, and the box behind it doesn't.
+    tool(thread(going, { waitingOnPerson: true, questionId: "q-1", mayHideBox: true }));
+    await states.check();
+    expect(await states.followed()).toMatchObject([{ asks: { questionId: "q-1" }, heard: true }]);
+    tool(thread(going, { mayHideBox: true }));
+    for (const said of [true, null]) {
+      atWork.set("t3-1", said);
+      await states.check();
+      expect(await states.followed()).toMatchObject([{ heard: false }]);
+    }
+    atWork.set("t3-1", false);
+    await states.check();
+    expect(await states.followed()).toMatchObject([{ heard: true }]);
+    const asked = activity.mock.calls.length;
+    await states.check();
+    expect(activity.mock.calls.length).toBe(asked);
+
+    // Work that ended takes its box along, so there is nothing to ask.
+    states.forwarded(forwarded({ messageId: "message-2", runId: "run-2" }));
+    tool(thread([run("run-2", "in-line")]));
+    await states.check();
+    expect(await states.followed()).toMatchObject([{ messageId: "message-2", heard: true }]);
+    expect(activity.mock.calls.length).toBe(asked);
     states.stop();
   });
 

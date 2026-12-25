@@ -857,6 +857,10 @@ export interface T3CodeThreadState {
   questionId: string | null;
   /** T3 Code's id for the oldest approval, private box or question that waits, where its newest activity names one. */
   waitingItemId?: string;
+  /** T3 Code's id for the private box that waits in the run going now, where the newest activity shows one. */
+  privateBox?: string;
+  /** A private box may wait in the run going now behind the newest activity, which shows none. */
+  mayHideBox?: boolean;
   /** The thread was archived or settled, so it takes no more work. */
   closed: boolean;
   /** The thread's newest runs, newest first, as many as T3 Code gives at once. */
@@ -906,10 +910,13 @@ const ThreadRead = z.object({
       runId: z.string().nullable(),
     }),
   ),
+  // Given only when the thread has older activity than this.
+  earlierPosition: z.number().nullish(),
 });
 
 // How much of a thread's newest activity dohc reads for a private box. The
-// agent's run waits on the box, so little comes after it.
+// agent's run waits on the box, so little comes after it, unless the run does
+// other work beside it.
 const ACTIVITY_READ = 20;
 
 // What waits on the person among a thread's activity.
@@ -1098,7 +1105,7 @@ export async function readT3CodeThread(
   threadId: string,
   signal?: AbortSignal,
 ): Promise<T3CodeThreadState> {
-  const { thread, recentRuns, items } = shaped(
+  const { thread, recentRuns, items, earlierPosition } = shaped(
     ThreadRead,
     await session.call(
       "t3_thread_read",
@@ -1117,14 +1124,16 @@ export async function readT3CodeThread(
     ),
   );
   // Only the person can fill the box, and only in T3 Code.
-  const privateBoxWaits =
-    thread.activeRunId !== null &&
-    items.some(
-      (item) =>
-        item.type === "secret_request" &&
-        item.status === "waiting" &&
-        item.runId === thread.activeRunId,
-    );
+  const privateBox =
+    thread.activeRunId === null
+      ? undefined
+      : items.find(
+          (item) =>
+            item.type === "secret_request" &&
+            item.status === "waiting" &&
+            item.runId === thread.activeRunId,
+        );
+  const privateBoxWaits = privateBox !== undefined;
   // T3 Code counts every request that waits on the person together. Only its
   // list of questions tells a question from an approval. A question is given
   // only when every request that waits is one: beside an approval or a
@@ -1159,6 +1168,8 @@ export async function readT3CodeThread(
     waitingOnPerson: thread.pendingRequestCount > 0 || privateBoxWaits,
     questionId,
     ...(waitingItemId ? { waitingItemId } : {}),
+    ...(privateBox && { privateBox: privateBox.itemId ?? "" }),
+    mayHideBox: thread.activeRunId !== null && !privateBox && earlierPosition != null,
     closed: thread.archived || thread.settled,
     runs: recentRuns.map((run) => ({
       id: run.runId,
@@ -1319,13 +1330,14 @@ export interface T3CodeThreadActivity {
 const AT_WORK_OR_WAITING = ["preparing", "starting", "running", "waiting"];
 /**
  * One page of what threads are doing, newest activity first: a project's, or
- * with a null project every thread that isn't settled. No titles leave this call.
+ * with a null project every thread that isn't settled. `open` gives only those
+ * at work. No titles leave this call.
  */
 export async function listT3CodeThreadActivity(
   session: T3CodeSession,
   input: { cursor?: number } & (
     | { projectId: string; open: boolean }
-    | { projectId: null; open?: undefined }
+    | { projectId: null; open?: boolean }
   ),
   signal?: AbortSignal,
 ): Promise<{ threads: T3CodeThreadActivity[]; nextCursor: number | null }> {

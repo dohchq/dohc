@@ -1252,6 +1252,69 @@ it("keeps the Notices of a home it can't tell the owner of yet after a restart",
   expect(app.post).not.toHaveBeenCalled();
 });
 
+it("takes back the Notice of a settled child that such a home keeps, once the same parent's link here was asked", async () => {
+  const { t3, put, ask, canvas, own, start, state } = await setup();
+  own.add("synced");
+  put("parent");
+  put("child", { parent: "parent" });
+  put("alone");
+  ask("child", "q1");
+  ask("alone", "q2");
+  const before = start();
+  const synced = { ...canvas("Plans"), workspaceId: "synced" };
+  await before.link(synced, "parent");
+  await before.link(synced, "alone");
+  await before.link(canvas("Launch"), "parent");
+  await before.waits.look();
+  expect(await before.listed()).toHaveLength(2);
+  before.waits.stop();
+
+  put("child", { settled: true });
+  own.delete("synced");
+  state.signedOut = true;
+  const app = start();
+  // Nothing goes while T3 Code hasn't told of every thread.
+  const list = t3.tools.t3_thread_list!;
+  t3.tools.t3_thread_list = () => {
+    throw new Error("busy");
+  };
+  await app.waits.look().catch(() => {});
+  expect(await app.listed()).toHaveLength(2);
+  app.errors.length = 0;
+  t3.tools.t3_thread_list = list;
+  await app.waits.look();
+  // No link here stands for the other thread, so its Notice stays.
+  expect(await app.listed()).toHaveLength(1);
+});
+
+it("says at once that something may be missing after an answer or a new link, though T3 Code is stalled", async () => {
+  const { t3, put, canvas, start } = await setup();
+  put("a");
+  put("b");
+  const app = start();
+  await app.link(canvas("Launch"), "a");
+  await app.waits.look();
+  expect(app.events.at(-1)).toMatchObject({ waiting: [], complete: true });
+  const list = t3.tools.t3_thread_list!;
+  for (const change of [
+    // Only the widget saw this question, and no look did.
+    async () => app.waits.answered("q1"),
+    async () => void (await app.link(canvas("Plans"), "b")),
+  ]) {
+    let go = () => {};
+    const held = new Promise<void>((resolve) => (go = resolve));
+    t3.tools.t3_thread_list = async (args) => {
+      await held;
+      return list(args);
+    };
+    await change();
+    await vi.waitFor(() => expect(app.events.at(-1)).toMatchObject({ complete: false }));
+    go();
+    t3.tools.t3_thread_list = list;
+    await vi.waitFor(() => expect(app.events.at(-1)).toMatchObject({ complete: true }));
+  }
+});
+
 it("looks by itself, less often after a failure, and gives up on a T3 Code that never answers", async () => {
   vi.useFakeTimers();
   cleanups.push(() => void vi.useRealTimers());
