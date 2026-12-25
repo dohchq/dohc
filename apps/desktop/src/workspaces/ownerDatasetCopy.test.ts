@@ -105,11 +105,21 @@ it("persists real owner reads across restart, catches up, refuses offline writes
         readOnly: true,
         fieldIds: [id(4)],
       },
+      {
+        operationId: id(8),
+        name: "count",
+        label: "Count",
+        kind: "action",
+        tableId: id(2),
+        access: "owner",
+        readOnly: true,
+        fieldIds: [],
+      },
     ],
   };
   const schemaSql = "CREATE TABLE entries(id INTEGER PRIMARY KEY,name TEXT NOT NULL);",
     operationSource =
-      "globalThis.operations={add(ctx,input){ctx.db.execute('INSERT INTO entries(name) VALUES(?)',[input.name]);return null;},read(ctx){return ctx.db.query('SELECT * FROM entries ORDER BY id');}};";
+      "globalThis.operations={add(ctx,input){ctx.db.execute('INSERT INTO entries(name) VALUES(?)',[input.name]);return null;},read(ctx){return ctx.db.query('SELECT * FROM entries ORDER BY id');},count(ctx){return ctx.db.query('SELECT count(*) AS entries FROM entries')[0];}};";
   const revision = describeDatasetRevision({ definition, revision: 1, schemaSql, operationSource });
   const heardChanges: Array<{ revision?: number }> = [];
   const options = {
@@ -245,6 +255,20 @@ it("persists real owner reads across restart, catches up, refuses offline writes
     expect(inspect.dataset).toEqual(authorityDescription);
     expect(inspect.dataset.tables[0]!.fields[0]).not.toHaveProperty("sqlColumn");
     // The operations as a person approved them follow the records.
+    await expect.poll(() => readdir(options.directory)).toContain("operations.source");
+    // An older dohc's copy lacks them. dohc writes no action, so one still runs by name offline.
+    await copy.close();
+    await rm(join(options.directory, "operations.source"));
+    copy = await createOwnerDatasetCopy(options);
+    offline = true;
+    const rulesFor = (operation: string) =>
+      copy.data(remote, source, signal).approvedRules(id(1), { operation });
+    expect((await rulesFor("count")).revision).toEqual(revision);
+    await expect(rulesFor("read")).rejects.toThrow("could not reach relay");
+    offline = false;
+    found = changed();
+    await copy.data(remote, source, signal).inspect!(id(1));
+    await found;
     await expect.poll(() => readdir(options.directory)).toContain("operations.source");
     await copy.close();
     copy = await createOwnerDatasetCopy(options);

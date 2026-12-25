@@ -115,7 +115,7 @@ export function authoredOperations(
   // Where the object read last ends.
   let end = 0;
   code.forEach((token, at) => {
-    if (text(token) === "operations") exact = false;
+    if (text(token) === "operations" || reachesUnseen(code, at)) exact = false;
     // `declare global { var operations: … }` only names its type.
     if (token !== "operations" || code.slice(at - 3, at).join(" ") === "global { var") return;
     // Nor does `globalThis as unknown as { operations: … }`.
@@ -150,6 +150,24 @@ export function authoredOperations(
     empty: !code.length,
     mentions: (name) => lost || mentioned.has(name),
   };
+}
+
+/**
+ * Whether the code at `at` can define an operation its text doesn't show: code in a string, or the global object
+ * used other than as `globalThis.name` or `(globalThis as …).name`. At the top of a source, `this` is that object.
+ */
+function reachesUnseen(code: string[], at: number): boolean {
+  if (/^(?:eval|Function)$/.test(code[at]!)) return code[at + 1] === "(";
+  if (!/^(?:globalThis|this)$/.test(code[at]!)) return false;
+  let next = at + 1;
+  if (code[next] === "as") {
+    for (let depth = 0; next < at + 64 && (depth > 0 || code[next] !== ")"); next += 1) {
+      if (/^[{([]$/.test(code[next] ?? "")) depth += 1;
+      if (/^[})\]]$/.test(code[next] ?? "")) depth -= 1;
+    }
+    next += 1;
+  }
+  return code[next] !== ".";
 }
 
 /** Where `globalThis.operations` or `(globalThis as …).operations` starts, for the `operations` at `at`. */

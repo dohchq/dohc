@@ -239,5 +239,20 @@ it("knows which approved operations run dohc's code", () => {
   // The text doesn't show every operation these define, so any may be the author's.
   const hidden = `{ finish() {}, ["re" + "ad"]() {} }`;
   expect(byDohc(complete(`globalThis.operations = ${hidden};`))).toEqual([]);
-  expect(byDohc(`${generated}\nObject.assign(globalThis.operations, ${hidden});`)).toEqual([]);
+  for (const more of [
+    `Object.assign(globalThis.operations, ${hidden});`,
+    "globalThis[`operations`].read = () => {};",
+    `(globalThis as any)["oper" + "ations"].read = () => {};`,
+    `const all = globalThis; all["oper" + "ations"].read = () => {};`,
+    "this[`operations`].read = () => {};",
+    `eval("globalThis." + "operations.read = () => {}");`,
+  ])
+    expect(byDohc(`${generated}\n${more}`)).toEqual([]);
+  // Other uses of the global object, and `this` in a class, hide nothing.
+  expect(
+    byDohc(
+      `${generated}\nclass Rules { get id() { return this.key; } }
+(globalThis as unknown as { operations: Rules }).operations.edit = () => globalThis.crypto.randomUUID();`,
+    ),
+  ).toEqual(["read"]);
 });

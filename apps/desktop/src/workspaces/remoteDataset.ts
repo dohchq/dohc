@@ -163,9 +163,13 @@ export interface OwnerDatasetData {
   }>;
   /**
    * The approved rules and the source they run. A synced Collection's copy answers with the ones it
-   * has, also offline. With `current`, its server does.
+   * has, also offline. With `current`, its server does. A copy that lacks the source's text still answers
+   * when `operation` is an action, with the compiled source it runs.
    */
-  approvedRules(datasetId: string, options?: { current?: boolean }): Promise<DatasetRules>;
+  approvedRules(
+    datasetId: string,
+    options?: { current?: boolean; operation?: string },
+  ): Promise<DatasetRules>;
   /**
    * With `after`, the owner's server returns the journal from there, when it fits.
    */

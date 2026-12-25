@@ -442,6 +442,15 @@ export async function createOwnerDatasetCopy(
     const rules = { revision, schemaSql, operationSource };
     return (approved = { sha256, rules, named: dohcDatasetOperations({ definition, ...rules }) });
   };
+  // dohc writes no action, so a call to one needs only the compiled code this copy runs.
+  const actionRules = ({ definitionJson, schemaSql, source }: Checkpoint, operation?: string) => {
+    const revision = parseDatasetRevision(JSON.parse(definitionJson));
+    return revision.definition.operations.some(
+      ({ name, kind }) => name === operation && kind === "action",
+    )
+      ? { revision, schemaSql, operationSource: source }
+      : null;
+  };
   let fetchingOperations = false;
   // Asks the server once for the text of a person's own operations. Until it is here, the server answers in the
   // copy's place what needs it, and the next update asks again.
@@ -1153,9 +1162,12 @@ export async function createOwnerDatasetCopy(
               "This Collection is archived. Reconnect and restore it before using its records.",
             );
           const saved = replica.state();
-          const known = saved && approvedHere(saved.checkpoint);
+          const known =
+            saved &&
+            (approvedHere(saved.checkpoint)?.rules ??
+              actionRules(saved.checkpoint, options?.operation));
           // Signed out, a change is refused before it goes anywhere, so the copy's rules do.
-          if (known && (!options?.current || signedOut)) return known.rules;
+          if (known && (!options?.current || signedOut)) return known;
           if (signedOut) throw signInFirst();
           const approved = await remote.approvedRules(datasetId).catch((error: unknown) => {
             authorize(signal);

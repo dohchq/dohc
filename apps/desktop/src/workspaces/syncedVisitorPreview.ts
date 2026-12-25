@@ -57,7 +57,7 @@ const MAX_PREVIEW_FILES_PER_DATASET = APP_BACKEND_OPERATION_FILES;
 const MAX_PREVIEW_FILE_BYTES_PER_DATASET = 16 * 1024 * 1024;
 const PREVIEW_FILE_ID = /^prev_[A-Za-z0-9_-]{16,128}$/;
 export const PREVIEW_UNAVAILABLE =
-  "This preview needs this Collection's local copy to finish syncing. Try again in a moment.";
+  "This preview needs this Collection's local copy to finish syncing. Try again in a moment. If the Collection's rules changed, prepare the app again.";
 
 type PreviewStoredFile = {
   file: AppBackendFile;

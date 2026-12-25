@@ -1932,6 +1932,7 @@ export function createDatasetHandler<
             const byName = async (fromServer: boolean) => {
               const { revision, ...files } = await data.approvedRules(input.datasetId, {
                 current: fromServer,
+                operation: input.operation,
               });
               current();
               const { definition } = revision;
