@@ -6,7 +6,9 @@ use dohc_engine_files::{
     ScanIoOperation, ScanListing, ScanManifest, ScanOutcome, Scanner, SkipReason,
 };
 use dohc_engine_storage::hex_sha256;
-use std::sync::Arc;
+use std::num::NonZeroUsize;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 fn scan(scanner: &Scanner, root: &std::path::Path) -> ScanListing {
     match scanner
@@ -201,4 +203,72 @@ fn mid_scan_write_voids_the_mtime_pairing_and_the_next_scan_rehashes() {
         hashed_before + 1,
         "a voided pairing must force the re-hash"
     );
+}
+
+/// Holds each file being hashed until `wanted` are at once, or `limit` passes.
+struct HashedAtOnce {
+    state: Mutex<AtOnce>,
+    arrived: Condvar,
+}
+
+struct AtOnce {
+    wanted: usize,
+    limit: Duration,
+    now: usize,
+    most: usize,
+}
+
+impl ScanIoFaultInjector for HashedAtOnce {
+    fn error(&self, _path: &str, operation: ScanIoOperation) -> Option<std::io::Error> {
+        if operation == ScanIoOperation::Hash {
+            let mut state = self.state.lock().expect("state");
+            state.now += 1;
+            state.most = state.most.max(state.now);
+            self.arrived.notify_all();
+            let limit = state.limit;
+            let (mut state, _) = self
+                .arrived
+                .wait_timeout_while(state, limit, |state| state.most < state.wanted)
+                .expect("state");
+            state.now -= 1;
+        }
+        None
+    }
+}
+
+#[test]
+fn only_the_first_scan_uses_the_first_scan_workers() {
+    let ws = Scratch::new();
+    for name in ["a.md", "b.md", "c.md"] {
+        ws.write(name, b"note\n");
+    }
+    let at_once = Arc::new(HashedAtOnce {
+        state: Mutex::new(AtOnce {
+            wanted: 3,
+            limit: Duration::from_secs(30),
+            now: 0,
+            most: 0,
+        }),
+        arrived: Condvar::new(),
+    });
+    let bounds = ScanBounds {
+        hash_workers: NonZeroUsize::MIN,
+        first_scan_hash_workers: NonZeroUsize::new(3).expect("workers"),
+        ..ScanBounds::default()
+    };
+    let scanner = Scanner::new_with_io_faults(bounds, at_once.clone()).expect("scanner");
+
+    assert_eq!(scan(&scanner, ws.path()).files.len(), 3);
+    assert_eq!(at_once.state.lock().expect("state").most, 3);
+
+    // No earlier listing is passed, so every file is hashed again.
+    *at_once.state.lock().expect("state") = AtOnce {
+        wanted: 2,
+        limit: Duration::from_millis(100),
+        now: 0,
+        most: 0,
+    };
+    assert_eq!(scan(&scanner, ws.path()).files.len(), 3);
+    assert_eq!(at_once.state.lock().expect("state").most, 1);
+    assert_eq!(scanner.pool().gauge().hashed(), 6);
 }

@@ -1601,9 +1601,12 @@ impl FilesLayer {
         observation: &Arc<crate::file_observation::FileObservation>,
     ) -> Result<(FilesLayer, RootBoundRun), FilesError> {
         let captured_root = bind_capture_root(root)?;
-        let files =
-            FilesActor::spawn_async_with_manifest(root.to_path_buf(), ScanBounds::default(), seed)
-                .await?;
+        let files = FilesActor::spawn_async_with_manifest(
+            root.to_path_buf(),
+            ScanBounds::for_opening_look(),
+            seed,
+        )
+        .await?;
         // Before the watcher's initial scan, so the scan's count is readable.
         scan.set(files.gauge());
         let handle = files.handle();

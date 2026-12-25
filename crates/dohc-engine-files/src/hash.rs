@@ -167,6 +167,16 @@ impl HashPool {
         read_buffer_bytes: usize,
         max_file_bytes: u64,
     ) -> Result<Self, FilesError> {
+        Self::with_gauge(workers, read_buffer_bytes, max_file_bytes, Arc::default())
+    }
+
+    /// Like [`HashPool::new`], counting into another pool's gauge.
+    pub(crate) fn with_gauge(
+        workers: usize,
+        read_buffer_bytes: usize,
+        max_file_bytes: u64,
+        gauge: Arc<PoolGauge>,
+    ) -> Result<Self, FilesError> {
         if workers == 0 || read_buffer_bytes == 0 {
             return Err(FilesError::PoolUnavailable {
                 reason: "hash pool needs a non-zero worker count and buffer size",
@@ -182,7 +192,6 @@ impl HashPool {
         let (job_tx, job_rx) = sync_channel::<Job>(workers);
         let (result_tx, result_rx) = sync_channel::<Indexed>(workers);
         let job_rx = Arc::new(std::sync::Mutex::new(job_rx));
-        let gauge = Arc::new(PoolGauge::default());
 
         let mut handles = Vec::with_capacity(workers);
         for n in 0..workers {
