@@ -427,6 +427,62 @@ describe("a Document Collection in a canvas share", () => {
       expect(text).not.toContain(hidden);
   });
 
+  it.each<[string, (h: SyncRelayHandler) => Promise<void>]>([
+    ["move of the list", (h) => move(h, DEFINITION, "Private/collection.yaml")],
+    ["delete of the list", (h) => remove(h, DEFINITION)],
+  ])(
+    "keeps the list when the server refused a %s, and ends it when one is taken",
+    async (_, op) => {
+      const { h } = await setup();
+      const ids = await shared(h, "edit");
+      const { cursor } = await log(h, ids);
+      const next: File = [DEFINITION[0], "name: To do\n", DEFINITION[2]];
+      await edit(h, DEFINITION, next[1]);
+      // Made from the list as it was before that save.
+      await op(h);
+      await edit(h, RECORDS[0]!, "record a, second");
+      const kept = files(PLAN, next, ["Tasks/a.md", "record a, second", "a"], RECORDS[1]!);
+      const copy = apply(new Map(), (await log(h, ids, 0)).moments);
+      expect(Object.fromEntries(copy)).toEqual(kept);
+      expect((await log(h, ids, cursor)).moments.map((op) => op.payload.operation)).toEqual([
+        "write",
+        "write",
+      ]);
+      // Also once a later save hides which change was refused.
+      await edit(h, next, "name: Done\n");
+      expect(await blob(h, ids, "record a, second")).toBe(200);
+
+      await move(h, [next[0], "name: Done\n", next[2]], "Private/collection.yaml");
+      await edit(h, ["Tasks/a.md", "record a, second", "a"], "after it ended");
+      for (const content of ["record a, second", "after it ended", "name: Done\n"])
+        expect(await blob(h, ids, content), content).toBe(404);
+      // Neither a refused return nor a real one brings the list back.
+      await move(h, ["Private/collection.yaml", "name: Tasks\n", next[2]], next[0]);
+      await move(h, ["Private/collection.yaml", "name: Done\n", next[2]], next[0]);
+      expect(await blob(h, ids, "after it ended")).toBe(404);
+    },
+  );
+
+  it("keeps a record whose move out the server refused, before the share or after", async () => {
+    const { h } = await setup();
+    const saved: File = ["Tasks/a.md", "saved meanwhile", "a"];
+    await edit(h, RECORDS[0]!, saved[1]);
+    await move(h, RECORDS[0]!, "Private/a.md");
+    const ids = await shared(h, "view");
+    const held = async () => Object.fromEntries(apply(new Map(), (await log(h, ids)).moments));
+    expect(await held()).toEqual(files(DEFINITION, PLAN, saved, RECORDS[1]!));
+    await remove(h, RECORDS[0]!);
+    // Nor does a refused move bring a private file in.
+    await putBlob(h, OWNER, WS, "outdated");
+    await move(h, ["Private/p.md", "outdated", "private"], "Tasks/p.md");
+    await remove(h, ["Tasks/p.md", "outdated", "private"]);
+    expect(await held()).toEqual(files(DEFINITION, PLAN, saved, RECORDS[1]!));
+    expect((await log(h, ids)).text).not.toContain("Tasks/p.md");
+    expect(await blob(h, ids, "private page")).toBe(404);
+    await move(h, saved, "Private/a.md");
+    expect(await held()).toEqual(files(DEFINITION, PLAN, RECORDS[1]!));
+  });
+
   it("lists the canvas's own files alone on the invitation page", async () => {
     const { storage, h } = await setup();
     const { grantId } = await shared(h, "edit");

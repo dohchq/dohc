@@ -93,6 +93,7 @@ export function createShareReadQueries(
     | "listLinkRevisionLogRows"
     | "currentObjectFile"
     | "currentFileRelaySeq"
+    | "refusedChange"
     | "isCurrentFileState"
     | "listCurrentFileLogRowsByBlob"
     | "indexReceivedWorkTargets"
@@ -213,7 +214,8 @@ export function createShareReadQueries(
   };
 
   // What a share's reader gets of a log row. The log and the blob door both ask
-  // this, so a reader is never told of a file they can't download.
+  // this, so a reader is never told of a file they can't download, and a change
+  // the server refused changes nothing for them.
   const readDecision = (
     selector: AnyShareSelector,
     row: Pick<SyncRelayLogRow, "workspaceId" | "relaySeq" | "opKind" | "payloadJson">,
@@ -222,9 +224,10 @@ export function createShareReadQueries(
     half?: "chat" | "files",
   ): ShareOpDecision => {
     const decision = filterOpForShare(selector, row.opKind, row.payloadJson, chatResolver, half);
-    return decision.allowed
+    const seen = decision.allowed
       ? decision
       : (visibleHalfOfMove(selector, row, chatResolver, audience, half) ?? decision);
+    return seen.allowed && storage.refusedChange(row) ? { allowed: false } : seen;
   };
 
   // Below Edit a recipient reads current files only. A moment or fork
@@ -308,7 +311,6 @@ export function createShareReadQueries(
   // A share carries no file kept in parts. An op that leaves one becomes a delete
   // of the path it started from, so a recipient never keeps an outdated copy there.
   // One that starts from such a file becomes a new file, for they had none there.
-  // An outdated op that the relay only logged changes nothing for them.
   const withoutLargeFiles = (
     workspaceId: string,
     row: Pick<SyncRelayLogRow, "relaySeq" | "opKind">,
@@ -325,7 +327,6 @@ export function createShareReadQueries(
       return served;
     }
     if (row.opKind !== "moment.append") return served;
-    if (storage.largeFiles.outdated(row.relaySeq)) return null;
     const { payloadBeforeBlobSha256: before, payloadBeforePath: _, ...created } = served;
     const fromLarge = isLarge(before);
     // The engine records the deleted content as a delete's after-hash.

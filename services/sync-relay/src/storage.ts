@@ -2677,6 +2677,10 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     return currentFilesStorage.currentFileRelaySeq(this, input);
   }
 
+  refusedChange(row: Parameters<SyncRelayStorage["refusedChange"]>[0]): boolean {
+    return currentFilesStorage.refusedChange(this, row);
+  }
+
   isCurrentFileState(input: {
     workspaceId: string;
     versionId: string;

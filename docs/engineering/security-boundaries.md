@@ -1497,7 +1497,7 @@ A canvas share can include lists whose records are Markdown files. Their folders
 - Only `.md` files directly in the folder take the share's level. `collection.yaml` is read-only at every level. The relay refuses every other file in or beside the folder.
 - A record counts by where its object is now. Once it leaves the folder or is deleted, its content, earlier versions, comments and live edits are refused, including by a content hash the person saved. The log then holds a delete with no content for the name they knew. It never gives the new name, and never names a record that left before the share. A record that left and came back before the share is known only from its return, except that all its comments [come with the share](#sharing-a-place-shares-its-comments).
 - The relay acts on a move once the owner's computer sends it. dohc refuses to move a record while someone has it open for live editing. If another app moves that file, dohc asks the owner what to do, and the record stays shared until they answer.
-- The list ends for good once the pinned object leaves `collection.yaml` or another file replaces it there. Either way, the log then holds a delete with no content for `collection.yaml`. A conflicting file from another computer that doesn't replace it ends nothing. A different list at the same path isn't shared.
+- The list ends for good once the pinned object leaves `collection.yaml` or another file replaces it there. Either way, the log then holds a delete with no content for `collection.yaml`. A conflicting file from another computer that doesn't replace it ends nothing, and neither does a move or delete the relay refused. A different list at the same path isn't shared.
 - Only named grants without a parent link grant reach a list. Link visitors, and people who signed in through a link, are refused. To give them the list, share the canvas with them by name.
 - Records a person changes at Edit can run the list's automations, which act as the owner. The person can't change what those automations do. If one runs code kept in a record, that person counts as its editor, and dohc stops the steps they couldn't take themselves.
 - The browser page an invitation opens at Edit lists the canvas's own files, not a list's records.
@@ -1552,6 +1552,10 @@ A file moved into the share arrives as a new file, and one moved out is removed,
 at every level. Neither names the path outside the share. A person
 shared with by name gets an arrived version only while it is the current file,
 even at Edit.
+The log keeps a change the relay refused because the file had changed or its new
+name was in use. It changes nothing for a recipient, as it changes nothing on
+Main. Once a later change takes the same path, the relay can't tell whether it
+refused a save there, so an Edit recipient may then read that save as history.
 The relay reads the level from the current grant on every request, so a
 narrowed grant loses history on its next read. Bytes a device already holds stay there.
 

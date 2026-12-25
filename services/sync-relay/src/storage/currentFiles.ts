@@ -1119,6 +1119,47 @@ export function currentFileRelaySeq(
   return row === undefined ? null : Number(row.state_relay_seq);
 }
 
+/**
+ * Whether the current files refused the `moment.append` at `relaySeq`: the log keeps one that starts
+ * from something else than the file held, or that finds its new name in use. Whoever reads this home's
+ * files through a share must not be told of it.
+ *
+ * True only when that is certain, so false also means the relay can't tell any more. That is so for a
+ * save, or for a move or delete from before the relay kept places, once a later change took its path.
+ */
+export function refusedChange(
+  storage: StorageContext,
+  logged: Pick<SyncRelayLogRow, "workspaceId" | "relaySeq" | "opKind" | "payloadJson">,
+): boolean {
+  const { workspaceId, relaySeq } = logged;
+  if (logged.opKind !== "moment.append") return false;
+  if (storage.largeFiles.outdated(relaySeq)) return true;
+  const change = asRecord(JSON.parse(storage.largeFiles.asApplied(logged).payloadJson));
+  const versionId = readableString(change?.versionId);
+  if (!change || !versionId) return false;
+  const from = readableString(change.payloadBeforePath);
+  const to = change.operation === "delete" ? null : readableString(change.payloadAfterPath);
+  if (versionId === "main" && typeof change.objectId === "string") {
+    const place = storage.db
+      .prepare(
+        `SELECT path, relay_seq FROM sync_relay_object_places
+         WHERE workspace_id = ? AND object_id = ? AND relay_seq <= ? ORDER BY relay_seq DESC LIMIT 1`,
+      )
+      .get(workspaceId, change.objectId, relaySeq);
+    if (place?.relay_seq === relaySeq) return false;
+    // Main had the file where this starts from, and has it there still.
+    if (from !== null && place?.path === from && to !== from && change.operation !== "write")
+      return true;
+  }
+  if (change.operation === "rename" && !trackedPath(to)) return false;
+  // One that took effect left nothing older where it deleted, moved from or wrote.
+  const olderAt = (path: string | null) => {
+    const at = path && currentFileRelaySeq(storage, { workspaceId, versionId, path });
+    return typeof at === "number" && at < relaySeq;
+  };
+  return olderAt(from) || (to !== from && olderAt(to));
+}
+
 /** Whether the log row at `relaySeq` produced the current file at `path`. */
 export function isCurrentFileState(
   storage: StorageContext,

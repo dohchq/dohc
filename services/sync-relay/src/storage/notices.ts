@@ -54,6 +54,7 @@ import { accountName } from "./accountNames";
 import { recordNoticePushDeliveries } from "./pushDeliveries";
 import type { StorageContext } from "./context";
 import { currentShareGrantSql, readCurrentShareGrant } from "./currentShareGrant";
+import { rowToLogRow } from "./rows";
 import type { SyncRelayShareRow } from "./types";
 import {
   NOTICE_REMOVED_RETENTION_MS,
@@ -1009,26 +1010,28 @@ function phoneNotices(
     }
     return known;
   };
-  // The object the main version last placed at a path, even one it has since moved away.
-  const lastAtPath = storage.db.prepare(
-    `SELECT object_id FROM sync_relay_object_moments
-     WHERE workspace_id = ? AND version_id = 'main' AND path = ? ORDER BY relay_seq DESC LIMIT 1`,
+  // The object main last placed at a path, even one it has since moved away.
+  const namedAtPath = storage.db.prepare(
+    `SELECT l.*, m.object_id FROM sync_relay_object_moments m JOIN sync_relay_log l ON l.relay_seq = m.relay_seq
+     WHERE m.workspace_id = ? AND m.version_id = 'main' AND m.path = ? ORDER BY m.relay_seq DESC`,
   );
-  // Where the main version has the object now; null once main deleted it. A share admits main only, so
-  // no other version may decide what a share's Notice shows.
-  const mainPathOf = storage.db.prepare(
-    `SELECT path FROM sync_relay_object_moments
-     WHERE workspace_id = ? AND object_id = ? AND version_id = 'main' ORDER BY relay_seq DESC LIMIT 1`,
-  );
+  const lastAtPath = (workspaceId: string, path: string) => {
+    for (const row of namedAtPath.iterate(workspaceId, path))
+      if (!storage.refusedChange(rowToLogRow(row))) return row.object_id;
+    return undefined;
+  };
   // Through a share, `admitted` keeps a file's later place private: one that has left the share reads the
   // same whether it moved to a secret path, moved elsewhere, or was deleted.
   const safePath = (workspaceId: string, path: string, admitted?: (path: string) => boolean) => {
     const validated = validateUserWritePath(path);
     if (!validated.ok || hiddenFile(path) || hiddenFile(validated.normalized)) return false;
-    const objectId = lastAtPath.get(workspaceId, validated.normalized)?.object_id;
+    const objectId =
+      storage.objectIdAtPath(workspaceId, validated.normalized) ??
+      lastAtPath(workspaceId, validated.normalized);
     if (typeof objectId !== "string") return true;
     if (admitted !== undefined) {
-      const now = mainPathOf.get(workspaceId, objectId)?.path;
+      // A share admits main only, so no other version, nor a change main refused, may decide this.
+      const now = storage.objectCurrentPath(workspaceId, objectId);
       return typeof now === "string" && admitted(now) && !hiddenFile(now);
     }
     return !hiddenFile(storage.objectLastKnownPath(workspaceId, objectId));

@@ -452,6 +452,12 @@ describe("recipient canvas layouts", () => {
         beforePath: moved,
         beforeContent: between.raw,
       }),
+      moment(moved, edited.raw, {
+        operation: "delete",
+        objectId: "object-layout",
+        beforePath: moved,
+        beforeContent: edited.raw,
+      }),
       // Another file takes its place, and says what it replaced.
       moment(moved, note, {
         objectId: "object-note",
@@ -462,7 +468,8 @@ describe("recipient canvas layouts", () => {
     ]);
     const check = async (handler: SyncRelayHandler) => {
       const { ops, text } = await readLog(handler, id);
-      expect.soft(ops.slice(-2).map((op) => op.payload)).toMatchObject([
+      const saves = ops.map((op) => op.payload).filter((op) => op.operation !== "delete");
+      expect.soft(saves.slice(-2)).toMatchObject([
         {
           payloadBeforeBlobSha256: sha256(between.clean),
           payloadAfterBlobSha256: sha256(edited.clean),

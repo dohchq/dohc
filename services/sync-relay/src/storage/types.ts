@@ -1875,6 +1875,10 @@ export interface SyncRelayStorage {
     versionId: string;
     path: string;
   }): number | null;
+  /** Whether main, or the version it names, surely refused this logged change to a file. */
+  refusedChange(
+    row: Pick<SyncRelayLogRow, "workspaceId" | "relaySeq" | "opKind" | "payloadJson">,
+  ): boolean;
   isCurrentFileState(input: {
     workspaceId: string;
     versionId: string;
