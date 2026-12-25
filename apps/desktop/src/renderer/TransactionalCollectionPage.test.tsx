@@ -581,6 +581,36 @@ describe("Undo pressed while an edit still saves", () => {
     expect(rows[0]!.values[name]).toBe("Alicia");
   });
 
+  it.each([
+    ["a date typed again in its picker", due, "2026-12-25", null],
+    ["a name typed again in the record's heading", name, "Alicia", "Alice"],
+  ])("keeps %s after the press", async (_what, field, value, before) => {
+    const { rows, saved, asked } = slow();
+    await screen.findByText("Alice");
+    if (field === name) openPanel();
+    const typeIn = () => {
+      let input: HTMLElement;
+      if (field === name) {
+        fireEvent.click(within(within(panel()).getByRole("heading")).getByRole("button"));
+        input = within(panel()).getByRole("textbox", { name: "Name" });
+      } else {
+        const date = () => screen.queryByRole("textbox", { name: "Date" });
+        fireEvent.click(cell("Due"));
+        // A second click on the cell opens it.
+        if (!date()) press("Enter");
+        input = date()!;
+      }
+      for (const text of ["", value]) fireEvent.change(input, { target: { value: text } });
+      fireEvent.keyDown(input, { key: "Enter" });
+    };
+    typeIn();
+    expect(undoKey()).toBe(true);
+    typeIn();
+    for (const next of [0, 1, 2]) await saved(next);
+    expect(asked()).toEqual([{ [field]: value }, { [field]: before }, { [field]: value }]);
+    expect(rows[0]!.values[field]).toBe(value);
+  });
+
   it("undoes no older edit once a newer value could not be saved", async () => {
     const { saves, saved } = slow();
     await screen.findByText("Alice");
@@ -767,6 +797,25 @@ describe("Undo pressed while an edit still saves", () => {
     if (again) expect(undoKey()).toBe(true);
     await saved(0);
     expect(asked().slice(1)).toEqual(again ? [{ [name]: "Alice" }] : []);
+  });
+
+  it("saves nothing for the same value typed again once the list that took the press closed", async () => {
+    const { saved, asked, unmount, props } = slow();
+    await screen.findByText("Alice");
+    type("Name", "Alicia");
+    expect(undoKey()).toBe(true);
+    unmount();
+    render(<TransactionalCollectionPage {...props} />);
+    await screen.findByText("Alicia");
+    fireEvent.click(cell("Name"));
+    press("F2");
+    for (const value of ["", "Alicia"]) fireEvent.change(editorInput(), { target: { value } });
+    fireEvent.keyDown(editorInput(), { key: "Enter" });
+    await saved(0);
+    expect(asked()).toEqual([{ [name]: "Alicia" }]);
+    // Undo still has the name from before.
+    expect(undoKey()).toBe(true);
+    expect(asked().slice(1)).toEqual([{ [name]: "Alice" }]);
   });
 });
 

@@ -653,6 +653,9 @@ export class WriteQueue {
         this.rulesChanged();
         return () => {
           this.pages.delete(page);
+          // An Undo pressed here goes with the page that would run it.
+          for (const write of this.writes)
+            if (write.undoNext?.from === page.view) write.undoNext = undefined;
           page.settled.clear();
           page.steps.clear();
           page.unread = null;
@@ -816,7 +819,7 @@ export class WriteQueue {
   /**
    * An Undo pressed while the newest change still saves. `from` reverses that change once it is confirmed, and no
    * other. False when it is no edit that can be reversed, a value dohc did not save is newer, or anything here waits
-   * for more than its answer. Pressed again, the last press counts, since the page of an earlier one may have closed.
+   * for more than its answer. Pressed again, the last press counts.
    */
   undoOnceSaved(from: WriteQueuePage): boolean {
     const last = this.writes.at(-1);

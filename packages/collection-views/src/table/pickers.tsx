@@ -758,7 +758,8 @@ export function DatePicker({
     close,
   );
   const pick = (next: string | null) => {
-    if (refused || next !== current) emit(next);
+    // A date typed out is saved as a cell's text is, even the same one. The host skips one that changes nothing.
+    if (refused || edited || next !== current) emit(next);
     end();
   };
   // The week starts where the calendar view's does.
