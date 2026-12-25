@@ -1,6 +1,6 @@
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
-import { defineConfig, externalizeDepsPlugin } from "electron-vite";
+import { defineConfig, externalizeDepsPlugin, type UserConfig } from "electron-vite";
 import { readdir, readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join, relative, sep } from "node:path";
@@ -217,7 +217,7 @@ export default defineConfig(({ mode }) => {
   // nothing reads them, and writing them slows the build.
   const sourcemap =
     mode === "production" && reportingBuild().posthogKey ? ("hidden" as const) : false;
-  return {
+  const targets: UserConfig = {
     main: {
       define: { __DOHC_REPORTING__: JSON.stringify(reportingBuild()) },
       // Workspace packages, Effect, and build-time tools live in devDependencies
@@ -280,4 +280,9 @@ export default defineConfig(({ mode }) => {
       },
     },
   };
+  // scripts/build-desktop.mjs names the targets when it builds the renderer beside the others.
+  const bundles = process.env.DOHC_DESKTOP_BUNDLES?.split(",");
+  for (const name of ["main", "preload", "renderer"] as const)
+    if (bundles && !bundles.includes(name)) delete targets[name];
+  return targets;
 });
