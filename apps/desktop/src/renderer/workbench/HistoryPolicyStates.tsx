@@ -41,13 +41,14 @@ export function restoreRulesUnreadableWords(unreadable: readonly WorkspacePolicy
 // The first step on each panel: the rules file to fix, named on its button.
 function OpenRulesFile(props: {
   file: WorkspacePolicyFile;
-  onOpenFile: (file: WorkspacePolicyFile) => void;
+  onOpenFile?: ((file: WorkspacePolicyFile) => void) | undefined;
 }) {
-  return (
-    <SecondaryButton onClick={() => props.onOpenFile(props.file)}>
+  const open = props.onOpenFile;
+  return open ? (
+    <SecondaryButton onClick={() => open(props.file)}>
       {`Open ${props.file.slice(".dohc/".length)}`}
     </SecondaryButton>
-  );
+  ) : null;
 }
 
 // A side panel or a whole tab; EmptyState keeps the words a readable width.
@@ -71,7 +72,7 @@ function PolicyState(props: {
 // own words go into Copy details only, beside Try again as on the toast.
 export function HistoryHiddenState(props: {
   result: HistoryPolicyUnreadableResult;
-  onOpenFile: (file: WorkspacePolicyFile) => void;
+  onOpenFile?: ((file: WorkspacePolicyFile) => void) | undefined;
   onRetry: () => void;
   testId: string;
 }) {
@@ -98,7 +99,7 @@ export function HistoryHiddenState(props: {
 
 // The change is in History, but the rules no longer track a file it touched.
 export function HistoryUntrackedState(props: {
-  onOpenFile: (file: WorkspacePolicyFile) => void;
+  onOpenFile?: ((file: WorkspacePolicyFile) => void) | undefined;
   onRetry: () => void;
   testId: string;
 }) {

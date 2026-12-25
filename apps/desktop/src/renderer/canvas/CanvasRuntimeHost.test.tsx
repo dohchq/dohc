@@ -1736,7 +1736,7 @@ describe("CanvasRuntimeHost", () => {
     expect(setChatReaction).not.toHaveBeenCalled();
   });
 
-  it("shows conflicts in place of a file window, and History above them", async () => {
+  it("shows conflicts above every open window, and above them the History they open", async () => {
     const listHistory = vi.fn(async () => ({ status: "updating" }));
     setupBridge({
       listHistory,
@@ -1763,14 +1763,16 @@ describe("CanvasRuntimeHost", () => {
     let runtime: CanvasRuntimeHandle | null = null;
     renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
     await screen.findByTestId("canvas-body");
+    const windows = () => document.querySelectorAll("[data-dohc-modal]").length;
     act(() => runtime!.openHomeFile("Notes/plan.md"));
-    await waitFor(() => expect(document.querySelectorAll("[data-dohc-modal]")).toHaveLength(1));
+    await waitFor(() => expect(windows()).toBe(1));
+    act(() => runtime!.openNoticeTarget({ to: "sync-settings" }));
+    await waitFor(() => expect(windows()).toBe(2));
     act(() => runtime!.openConflicts());
-    const question = (await screen.findByTestId("conflict-review-dialog")).closest(
-      "[data-dohc-modal]",
-    )!;
-    expect(document.querySelectorAll("[data-dohc-modal]")).toHaveLength(1);
-    expect(question.classList).toContain("bg-scrim");
+    const question = await screen.findByTestId("conflict-review-dialog");
+    // The windows below stay open, with what they hold.
+    expect(windows()).toBe(3);
+    expect(topModalPanel()!.contains(question)).toBe(true);
 
     fireEvent.click(await screen.findByTestId("version-conflict-open-history"));
     const history = await screen.findByTestId("canvas-home-history-modal");
@@ -1778,10 +1780,12 @@ describe("CanvasRuntimeHost", () => {
     expect(listHistory).toHaveBeenCalledWith(
       expect.objectContaining({ pathPrefix: "Notes/plan.md" }),
     );
-    expect(question.classList).not.toContain("bg-scrim");
-    act(() => runtime!.openConflicts());
+    // One of the two dims the window.
+    const dims = () => question.closest("[data-dohc-modal]")!.classList.contains("bg-scrim");
+    expect(dims()).toBe(false);
+    fireEvent.click(within(history).getByLabelText("Close"));
     expect(screen.queryByTestId("canvas-home-history-modal")).toBeNull();
-    expect(question.classList).toContain("bg-scrim");
+    expect(dims()).toBe(true);
   });
 
   it("opens a section a comment links to at that section", async () => {

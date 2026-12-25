@@ -1968,13 +1968,13 @@ pub(crate) fn combine<'text>(
             lines.extend_from_slice(&base[at..end]);
             lines
         };
+        output.extend_from_slice(&base[cursor..start]);
         let local_changed = group.iter().any(|(side, _)| !side);
         let remote_changed = group.iter().any(|(side, _)| *side);
         let mut lines = version(!local_changed);
         if local_changed && remote_changed && lines != version(true) {
-            lines = clash([&base[..start], &base[start..end], &lines, &version(true)])?;
+            lines = clash([&output, &base[start..end], &lines, &version(true)])?;
         }
-        output.extend_from_slice(&base[cursor..start]);
         output.extend(lines);
         cursor = end;
     }

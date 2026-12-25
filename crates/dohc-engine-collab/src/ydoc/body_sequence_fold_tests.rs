@@ -1877,7 +1877,7 @@ fn a_random_join_that_asks_nobody_holds_both_changes_to_the_space() {
         let mut fresh = |random: &mut dyn FnMut(usize) -> usize| {
             words += 1;
             match random(4) {
-                0 => format!(" `c{words}  d`"),
+                0 => format!(" `c{words}  d{words}`"),
                 _ => format!(" w{words}"),
             }
         };
@@ -1891,15 +1891,26 @@ fn a_random_join_that_asks_nobody_holds_both_changes_to_the_space() {
             })
             .collect();
         let mut sides = [base.clone(), base.clone()];
+        let mut moves = false;
         for side in &mut sides {
             for _ in 0..1 + random(2) {
                 let line = random(base.len());
                 let at = random(base[line].len());
+                let to = random(base[line].len()) | 1;
                 let near = at.saturating_sub(1)..(at + 2).min(base[line].len());
                 if side[line][near.clone()] != base[line][near] {
                     continue;
                 }
                 let was = &base[line][at];
+                // Sometimes a word moves within its line, or the line within
+                // the note.
+                if random(6) == 0 && at % 2 == 0 && at > 0 && to < base[line].len() {
+                    if side[line][to].is_empty() && !(at..at + 2).contains(&(to + 1)) {
+                        side[line][to] = std::mem::take(&mut side[line][at]);
+                        moves = true;
+                    }
+                    continue;
+                }
                 side[line][at] = match (at, random(3)) {
                     (0, by) => "  ".repeat(by.min(line).min(deepest)),
                     _ if was.contains('`') => was.replace("  d", " d"),
@@ -1919,6 +1930,16 @@ fn a_random_join_that_asks_nobody_holds_both_changes_to_the_space() {
                 *part = if one == *part { two } else { one };
             }
         }
+        // A line one side moves is one the other side may delete.
+        if random(8) == 0 && base.len() == 3 && !clash {
+            moves = true;
+            sides[0].rotate_left(1);
+            both = sides[1].clone();
+            match random(2) {
+                0 => drop(sides[1].remove(0)),
+                _ => sides[1][2] = vec![String::new(), fresh(&mut random)],
+            }
+        }
         let live = seeded(2, &written(code, &base));
         let (ours, theirs) = peers(&live);
         fold(&ours, &written(code, &sides[0]));
@@ -1933,7 +1954,15 @@ fn a_random_join_that_asks_nobody_holds_both_changes_to_the_space() {
         if dohc_engine_domain::holds_both_changes(&had, &one, &two, &joined) {
             quiet += 1;
             let told = format!("{round}: {had:?}\n  {one:?}\n  {two:?}\n  gave {joined:?}");
-            assert!(!clash && joined == both, "{told}\n  want {both:?}");
+            assert!(moves || !clash && joined == both, "{told}\n  want {both:?}");
+            let has = |text: &str, word| text.split_whitespace().any(|other| other == word);
+            for word in had
+                .split_whitespace()
+                .filter(|word| word.starts_with(['w', '`']))
+            {
+                let gone = !has(&one, word) || !has(&two, word);
+                assert!(!gone || !has(&joined, word), "{told}\n  brings back {word}");
+            }
         } else {
             asked += usize::from(!clash && joined == both);
         }

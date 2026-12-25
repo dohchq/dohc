@@ -1,5 +1,7 @@
 //! Whether text dohc joined from two sides holds both changes whole.
 
+use std::collections::HashMap;
+
 use crate::collections::is_frontmatter_delimiter;
 use crate::merge::{Hunk, MAX_MERGE_LINES, align, combine, hunks, touches};
 
@@ -10,7 +12,8 @@ use crate::merge::{Hunk, MAX_MERGE_LINES, align, combine, hunks, touches};
 /// changes that touch count too. A table row and an indented line count whole,
 /// and so does every line of a note with code or front matter. Both sides
 /// making the same change agree, so there is nothing to ask. Texts that take
-/// too much work to compare don't pass.
+/// too much work to compare don't pass, and neither does a join that brings
+/// back a word one side removed.
 pub fn holds_both_changes(base: &str, own: &str, other: &str, joined: &str) -> bool {
     let whole_lines = [base, own, other].iter().any(|text| {
         let first = text.split_inclusive('\n').next();
@@ -23,21 +26,33 @@ pub fn holds_both_changes(base: &str, own: &str, other: &str, joined: &str) -> b
     let [base, own, other] =
         [base, own, other].map(|text| text.split_inclusive('\n').collect::<Vec<_>>());
     let mut work = 2 * MAX_MERGE_LINES * MAX_MERGE_LINES;
-    let both = |one: &[_], two: &[_]| match joined.contains(&[one, two].concat().concat()) {
-        true => [one, two].concat(),
-        false => [two, one].concat(),
+    // Which side's text comes first where both add is up to the join.
+    let both = |before: &[&[&str]], one: &[_], two: &[_]| {
+        let at = before
+            .iter()
+            .copied()
+            .flatten()
+            .map(|word| word.len())
+            .sum::<usize>();
+        let one_first = [one, two].concat();
+        let rest = joined.get(at..).unwrap_or_default();
+        match rest.starts_with(&one_first.concat()) {
+            true => one_first,
+            false => [two, one].concat(),
+        }
     };
     let [Some(ours), Some(theirs)] = [&own, &other].map(|side| changes(&base, side, &mut work))
     else {
         return false;
     };
-    let written = combine(&base, ours, theirs, &touches, &mut |[_, had, one, two]| {
+    let written = combine(&base, ours, theirs, &touches, &mut |sides| {
+        let [above, had, one, two] = sides;
         let whole = |line: &&str| line.starts_with(['|', '\t']) || line.starts_with("    ");
         if whole_lines || [had, one, two].concat().iter().any(whole) {
             return None;
         }
         if had.is_empty() {
-            return Some(both(one, two));
+            return Some(both(&[above], one, two));
         }
         let [had, one, two] = [had, one, two].map(words);
         let ours = changes(&had, &one, &mut work)?;
@@ -58,10 +73,29 @@ pub fn holds_both_changes(base: &str, own: &str, other: &str, joined: &str) -> b
             two,
         ]| {
             let ends = |text: &&[&str]| text.concat().ends_with(['.', '!', '?']);
-            (had.is_empty() && [before, one, two].iter().all(ends)).then(|| both(one, two))
+            (had.is_empty() && [before, one, two].iter().all(ends))
+                .then(|| both(&[above, before], one, two))
         })
     });
     written.is_some_and(|written| written.concat() == *joined)
+        && nothing_comes_back([&base, &own, &other, &[joined]])
+}
+
+/// Whether the last text has each word as often as both changes to the first
+/// one say. One side can move a word that the other removes, and then the join
+/// has it again.
+fn nothing_comes_back(texts: [&[&str]; 4]) -> bool {
+    let mut counts = HashMap::<&str, [isize; 4]>::new();
+    for (text, lines) in texts.into_iter().enumerate() {
+        for word in words(lines) {
+            let word = word.trim_matches(|letter: char| !letter.is_alphanumeric());
+            counts.entry(word).or_default()[text] += 1;
+        }
+    }
+    counts.remove("");
+    counts.into_values().all(|[base, own, other, joined]| {
+        joined == own + other - base || joined == own && own == other
+    })
 }
 
 /// What `side` changes in `base`, if there is enough `work` left to find out.
@@ -347,6 +381,46 @@ mod tests {
             // Other lines of it are apart.
             let other = base.replace("z: 1", "z: 2");
             assert!(quiet(&base, &own, &other, &own.replace("z: 1", "z: 2")));
+        }
+    }
+
+    /// One side moved what the other removed, so the join brings it back.
+    #[test]
+    fn a_join_that_brings_back_removed_words_asks() {
+        for (base, own, other, joined) in [
+            (
+                "Pay Alice and Bob today.\n\nMay.",
+                "Pay Bob and Alice today.\n\nMay.",
+                "Pay Bob today.\n\nJune.",
+                "Pay Bob and Alice today.\n\nJune.",
+            ),
+            (
+                "- Milk\n- Rice\n- Eggs\n",
+                "- Rice\n- Eggs\n- Milk\n",
+                "- Rice\n- Eggs, six\n",
+                "- Rice\n- Eggs, six\n- Milk\n",
+            ),
+            // To another line, and with a change.
+            (
+                "One. Call Ana.\n\nTwo.\n",
+                "One.\n\nTwo. Call Ana today.\n",
+                "One.\n\nTwo.\n\nThree.\n",
+                "One.\n\nTwo. Call Ana today.\n\nThree.\n",
+            ),
+        ] {
+            assert!(!quiet(base, own, other, joined), "{joined}");
+        }
+    }
+
+    /// Text both add at one place can stand elsewhere too.
+    #[test]
+    fn where_both_add_is_what_counts() {
+        let base = "- a\n- b\n\nEnd.\n\n- a\n- b\n- y\n- x\n";
+        let [own, other] =
+            ["- x\n", "- y\n"].map(|line| base.replacen("- b\n", &format!("- b\n{line}"), 1));
+        for both in ["- x\n- y\n", "- y\n- x\n"] {
+            let joined = base.replacen("- b\n", &format!("- b\n{both}"), 1);
+            assert!(quiet(base, &own, &other, &joined), "{joined}");
         }
     }
 
