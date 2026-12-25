@@ -2427,6 +2427,7 @@ fn seed_scene_from_artifact_on_store(
         },
     )?;
     let seed_update = dohc_engine_collab::merge_updates(&[imported.initial_update, asset_update])?;
+    let artifact_sha256 = hex_sha256(artifact.as_bytes());
     // Groups the asset moments in history. Not an idempotency key: archive
     // deletes the lineage, but a request ledger row would outlive it.
     let correlation_id = format!(
@@ -2438,7 +2439,7 @@ fn seed_scene_from_artifact_on_store(
                 key.version_id,
                 key.object_id,
                 artifact_moment_id,
-                hex_sha256(artifact.as_bytes())
+                artifact_sha256
             )
             .as_bytes()
         )
@@ -2464,6 +2465,7 @@ fn seed_scene_from_artifact_on_store(
             ensure_parent_row: true,
             require_empty_lineage: true,
             is_seed: true,
+            seed_source_sha256: Some(&artifact_sha256),
             ..Default::default()
         },
         faults,

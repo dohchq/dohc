@@ -1348,6 +1348,41 @@ describe("a window left from before Forget", () => {
   });
 });
 
+it("saves a sketch in this home later than a note, and keeps a paused note's delay", async () => {
+  const binding = { objectId: "object-1", lineageClaimId: "claim-1" };
+  const timing = async (
+    contentKind: "scene" | "richdoc",
+    { paused = false, shared = false }: { paused?: boolean; shared?: boolean } = {},
+  ) => {
+    const path = contentKind === "scene" ? "notes/a.excalidraw" : "notes/a.md";
+    const session = Object.assign(providerSession({ contentKind, path, ...binding }), {
+      liveWritable: () => true,
+    });
+    const h = harness(session, {
+      livePaused: () => paused,
+      sharedCaptureFor: async () => ({ openYDocSession: async () => session }),
+    });
+    h.setReadOnly(shared);
+    const sender = new FakeSender(7);
+    expect((await h.ipc.open(sender, { ...openPayload, path })).available).toBe(true);
+    h.ipc.applyUpdate(sender, {
+      sessionId: openPayload.sessionId,
+      update: new Uint8Array([0, 0]),
+      seq: 1,
+      lineageGeneration: 1,
+      requestId: "11111111-1111-4111-8111-111111111111",
+    });
+    const timing = vi.mocked(session.applyLocalUpdate).mock.calls[0]![2]!.settleTiming;
+    await h.ipc.shutdown();
+    return [timing?.delayMs, timing?.retryFloorMs];
+  };
+  expect(await timing("scene")).toEqual([10_000, undefined]);
+  expect(await timing("scene", { paused: true })).toEqual([10_000, 2_000]);
+  expect(await timing("richdoc")).toEqual([undefined, undefined]);
+  expect(await timing("richdoc", { paused: true })).toEqual([2_000, 2_000]);
+  expect(await timing("richdoc", { shared: true })).toEqual([undefined, undefined]);
+});
+
 describe("isCleanWindowSession", () => {
   it("returns true only for a clean unshared session owned by the asking window, and false while unsaved edits or errors exist", async () => {
     const h = harness();

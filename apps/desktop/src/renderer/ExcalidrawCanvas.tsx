@@ -53,8 +53,8 @@ const CANVAS_UI = { disabled: { minimap: true } };
 // Excalidraw otherwise starts a small canvas on the lasso.
 const SELECTION_TOOL = { type: "selection", initialized: true } as const;
 
-// Each write of a stroke in progress holds every point so far. The engine saves the whole file 800 ms after the last update
-// (DEFAULT_SETTLE_DEBOUNCE_MS), so this and the 32 ms batch (SCENE_UPDATE_FLUSH_DELAY_MS) must stay well under that.
+// Each write of a stroke in progress holds every point so far. The engine saves the whole file SKETCH_SAVE_DELAY_MS (10 s)
+// after the last update, so this and the 32 ms batch (SCENE_UPDATE_FLUSH_DELAY_MS) must stay well under that.
 const HELD_WRITE_MS = 500;
 
 type LocalElementRevision = {

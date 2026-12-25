@@ -9,7 +9,7 @@ import {
 } from "@dohc/workspace-contracts/agent-run-undo";
 import { isCanvasLayoutPath } from "../../canvasFolder";
 import { bridge } from "../bridge";
-import { withClosedCleanEngineDocSessions } from "../collab/engineDocLease";
+import { saveWaitingEngineDocs, withClosedCleanEngineDocSessions } from "../collab/engineDocLease";
 import { Overlay } from "../Overlay";
 import { basenameOf, dirnameOf } from "../path";
 import {
@@ -125,12 +125,14 @@ export function AgentRunUndoDialog(props: AgentRunUndoDialogProps) {
   const session = useWorkspaceSession();
   const planQuery = useWorkspaceQuery(session, {
     key: `agent-run-undo-plan:${workspaceId}:${kind}:${agentRunId}`,
-    load: () =>
-      bridge().planUndoAgentRun({
+    load: async () => {
+      await saveWaitingEngineDocs(workspaceId);
+      return bridge().planUndoAgentRun({
         workspaceId,
         agentRunId,
         ...(isRestoreBatch ? { kind } : {}),
-      }),
+      });
+    },
   });
 
   const [running, setRunning] = useState(false);

@@ -18,6 +18,7 @@ import {
   liveDocumentKindForPath,
   type LiveDocumentKind,
 } from "@dohc/workspace-contracts/live-documents";
+import { SKETCH_SAVE_DELAY_MS } from "@dohc/workspace-contracts/save-state";
 import {
   isNoteFormatOneLiveRefusal,
   isNoteFormatOneWaitingRefusal,
@@ -1344,6 +1345,8 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
           objectId !== undefined &&
           lineageClaimId != null &&
           this.#livePaused?.(owned.workspace.workspaceId, { objectId, lineageClaimId }) === true;
+        const pausedDelayMs = paused ? PAUSED_SAVE_DELAY_MS : undefined;
+        const sketch = owned.provider.contentKind === "scene";
         try {
           owned.provider.applyLocalUpdate(
             input.update,
@@ -1357,7 +1360,10 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
                   idempotencyKey: input.requestId,
                   actorOriginId: person,
                   attribution: { actorKind: "human", onBehalfOf: person, depth: 0 },
-                  ...(paused ? { settleDelayMs: PAUSED_SAVE_DELAY_MS } : {}),
+                  settleTiming: {
+                    delayMs: sketch ? SKETCH_SAVE_DELAY_MS : pausedDelayMs,
+                    retryFloorMs: pausedDelayMs,
+                  },
                 },
           );
           owned.noteEditReceived(input.seq);

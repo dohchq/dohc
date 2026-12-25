@@ -358,7 +358,7 @@ it("writes a stroke at once, then twice a second, and in full when it ends", asy
   draw(301, "up");
   expect(drawn()).toBe(301);
   expect(writes.length).toBeLessThanOrEqual(12);
-  // The engine saves the whole file 800 ms after the last update it gets.
+  // Longer gaps would let the engine save the whole file while the stroke is still going.
   const gaps = writes.slice(1).map((at, index) => at - writes[index]!);
   expect(Math.max(...gaps)).toBeLessThan(600);
 });

@@ -1728,6 +1728,71 @@ describe("YdocLiveAdapter", () => {
     await provider.close({ settle: false });
   });
 
+  it("waits the delay an edit names, and settles within a minute of nonstop edits", async () => {
+    vi.useFakeTimers({ toFake: ["performance"] });
+    try {
+      const { provider, blocked, settled, delays, scheduler } =
+        await openAgainstABlockedSettle("a");
+      blocked.held = false;
+      const edit = (delayMs?: number) =>
+        provider.applyLocalUpdate(
+          plaintextUpdate(provider.initialUpdate, (body) => {
+            body.insert(0, "b");
+          }),
+          { settleTiming: { delayMs } },
+        );
+      await edit(10_000);
+      expect(delays).toEqual([800, 10_000]);
+      for (let second = 0; second < 57; second += 3) {
+        vi.advanceTimersByTime(3_000);
+        await edit(10_000);
+      }
+      expect(delays.at(-1)).toBe(3_000);
+      expect(scheduler.armed).toHaveLength(1);
+      scheduler.fire();
+      await drain();
+      expect(settled).toHaveLength(1);
+
+      await edit(10_000);
+      expect(delays.at(-1)).toBe(10_000);
+      await edit();
+      expect(delays.at(-1)).toBe(800);
+      await provider.settleNow();
+      expect(scheduler.armed).toHaveLength(0);
+      await provider.close({ settle: false });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("retries a failed settle soon, whatever delay the edits name", async () => {
+    const { provider, blocked, delays, scheduler } = await openAgainstABlockedSettle("a", {
+      settleDebounceMs: 100,
+    });
+    const edit = (settleTiming: { delayMs: number; retryFloorMs?: number }) =>
+      provider.applyLocalUpdate(
+        plaintextUpdate(provider.initialUpdate, (body) => {
+          body.insert(0, "b");
+        }),
+        { settleTiming },
+      );
+    await edit({ delayMs: 10_000 });
+    scheduler.fire();
+    await drain();
+    await edit({ delayMs: 10_000 });
+    scheduler.fire();
+    await drain();
+    expect(delays).toEqual([100, 10_000, 100, 100, 200]);
+
+    // A paused note's gathered typing holds its retries back.
+    await edit({ delayMs: 2_000, retryFloorMs: 2_000 });
+    scheduler.fire();
+    await drain();
+    expect(delays.slice(5)).toEqual([2_000, 2_000]);
+    blocked.held = false;
+    await provider.close({ settle: false });
+  });
+
   // Native owner delivery holds the live settlement capacity while it reads or
   // applies a frame, and an owner draft's resync needs the same capacity. The
   // engine refuses the resync at once, and the slot frees without any action.
