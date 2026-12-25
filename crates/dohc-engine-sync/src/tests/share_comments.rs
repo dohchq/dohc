@@ -270,9 +270,10 @@ impl OwnerLog {
 type Comment = (String, String, Option<String>, [String; 4]);
 
 struct Copy {
-    _scratch: ScratchDir,
     database: std::path::PathBuf,
     engine: EngineStore,
+    // Fields drop in declaration order. Windows needs SQLite closed before cleanup.
+    _scratch: ScratchDir,
     client: RelaySyncClient<PagedShareRelay>,
     faults: Arc<CrashAt>,
     log: Arc<Mutex<OwnerLog>>,
@@ -1099,7 +1100,7 @@ fn a_stop_at_any_point_ends_with_what_a_new_copy_has() {
             held.write(mix.row(&mut roll));
         }
         let expected = held.fresh().comments();
-        held.engine = open_store().2;
+        drop(held.engine);
         for point in 1.. {
             let scratch = ScratchDir::new().expect("scratch");
             let database = engine_db_path(&scratch).expect("path");
