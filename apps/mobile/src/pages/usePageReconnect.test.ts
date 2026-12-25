@@ -99,7 +99,7 @@ describe("a page that lost its connection", () => {
   it.each([
     ["at once", 0],
     ["just short of steady", STEADY_MS - 1],
-  ])("stops when each connection closes %s, and Try again starts over", async (_when, after) => {
+  ])("stops when each connection closes %s, and then connects once for each tap or return", async (_when, after) => {
     const t = await steady(ready());
     t.drop();
     await closing(t, after);
@@ -114,13 +114,12 @@ describe("a page that lost its connection", () => {
     t.reconnect.tryAgain();
     expect(t.asks()).toBe(2 + SHORT_CONNECTIONS);
     await closing(t, after);
-    expect(t.asks()).toBe(1 + 2 * SHORT_CONNECTIONS);
+    expect(t.asks()).toBe(2 + SHORT_CONNECTIONS);
 
-    // So does a return to the front.
     t.reconnect.front(false);
     t.reconnect.front(true);
-    await wait(1_000);
-    expect(t.asks()).toBe(2 + 2 * SHORT_CONNECTIONS);
+    await closing(t, after);
+    expect(t.asks()).toBe(3 + SHORT_CONNECTIONS);
   });
 
   it("starts over after a steady connection", async () => {

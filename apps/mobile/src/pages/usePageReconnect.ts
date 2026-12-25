@@ -42,14 +42,16 @@ export function createPageReconnect(live: Pick<PageLive, "state" | "subscribe" |
       Math.min(LONGEST_WAIT_MS, FIRST_WAIT_MS * 2 ** tries) * (0.75 + Math.random() / 2),
     );
   };
-  const startOver = () => {
+  // Someone is here again. A page that short connections stopped gets one more, so the sends left last as long as they can.
+  const again = () => {
     cancel();
-    tries = short = 0;
+    tries = 0;
+    short = Math.min(short, SHORT_CONNECTIONS - 1);
   };
   const changed = () => {
     if (live.state().phase === "open") openedAt ??= Date.now();
     else if (openedAt !== null) {
-      if (Date.now() - openedAt >= STEADY_MS) startOver();
+      if (Date.now() - openedAt >= STEADY_MS) tries = short = 0;
       else short += 1;
       openedAt = null;
     }
@@ -69,7 +71,7 @@ export function createPageReconnect(live: Pick<PageLive, "state" | "subscribe" |
     /** The page came to the front, or left it. */
     front(next: boolean) {
       inFront = next;
-      if (next) startOver();
+      if (next) again();
       plan();
     },
     /** The server answers again: asks at once, unless short connections already stopped it. */
@@ -78,7 +80,7 @@ export function createPageReconnect(live: Pick<PageLive, "state" | "subscribe" |
       if (mayAsk()) ask();
     },
     tryAgain() {
-      startOver();
+      again();
       live.retry();
     },
   };
