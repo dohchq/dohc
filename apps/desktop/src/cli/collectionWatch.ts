@@ -11,9 +11,9 @@ import { CliCommandError } from "./socketAdmission";
 
 // The revisions one answer covers. The next request gets the rest at once.
 const BATCH = 50;
-// A wait ends well within the 90 s the CLI gives a request, also when each read of a server's History
-// takes its longest, 15 s. The next request looks at once, so it has more time to answer.
-const LAST_LOOK_MS = 30_000;
+// A read of a server's History takes up to 15 s. A wait still ends within the 90 s the CLI gives a
+// request, and a look that starts at once has time for all four of its reads.
+const LAST_LOOK_MS = 40_000;
 
 /**
  * Wait until a Collection has changes after `afterRevision`, or after now. Each look reads History

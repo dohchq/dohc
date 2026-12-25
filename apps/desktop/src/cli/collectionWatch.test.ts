@@ -13,7 +13,7 @@ function collection(
   room = 100,
   size: (revision: number) => number = () => 1,
 ) {
-  const state = { revisions, headRevision, datasetId: "stock", looks: 0 };
+  const state = { revisions, headRevision, datasetId: "stock", looks: 0, readMs: 0 };
   const watch = (args: { afterRevision?: number; timeoutMs?: number }) =>
     watchCollection(
       { action: "watch", workspaceId: "ws", datasetPath: "stock/dataset.json", ...args },
@@ -22,6 +22,7 @@ function collection(
         if (request.expectedDatasetId && request.expectedDatasetId !== state.datasetId)
           throw new Error("Another Collection is there.");
         state.looks += 1;
+        if (state.readMs) await new Promise((resolve) => setTimeout(resolve, state.readMs));
         const { beforeRevision = Infinity, limit = 50 } = request;
         const older = state.revisions.filter((revision) => revision < beforeRevision).toReversed();
         let used = 0;
@@ -106,6 +107,17 @@ it("answers fewer changes when they are large, so one look stays short", async (
   const first = await mixed.watch({ afterRevision: 0, timeoutMs: 0 });
   expect(revisionsOf(first)).toEqual([1]);
   expect(mixed.state.looks).toBe(5);
+
+  // A server may take almost 15 s for each read, and the CLI waits 90 s in all.
+  vi.useFakeTimers();
+  try {
+    mixed.state.readMs = 14_900;
+    const slow = mixed.watch({ afterRevision: 0 });
+    await vi.advanceTimersByTimeAsync(80_000);
+    expect(revisionsOf(await slow)).toEqual([1]);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("refuses to wait for a revision the Collection has not reached", async () => {
