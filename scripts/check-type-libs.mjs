@@ -119,8 +119,9 @@ function check(output) {
 
 const queue = programs();
 const failures = [];
+// Two at once peak near 1.8 GB where four took up to 2.4 GB, and finish in about the same time.
 await Promise.all(
-  Array.from({ length: Math.min(4, availableParallelism()) }, async () => {
+  Array.from({ length: Math.min(2, availableParallelism()) }, async () => {
     for (let program; (program = queue.shift());) {
       const name = relative(root, join(program.dir, program.config)).replaceAll("\\", "/");
       try {
