@@ -33,6 +33,7 @@ export interface SupervisorOwnership extends WorkerOwnership {
 const SESSION = ".dohc-worker-session.json",
   MANIFEST = ".dohc-worker.json",
   LOCK = ".dohc-worker-lock.sqlite";
+const PENDING = /^\.dohc-worker\.json\.[a-f0-9-]{36}\.tmp$/;
 const format = "dohc-dataset-worker-v1";
 // A record or lock decides which process owns a folder, so it counts only if
 // this user owns it, no other user can write it, and it has one name: the
@@ -131,6 +132,19 @@ async function saveNew(path: string, text: string): Promise<void> {
     await file.close();
   }
 }
+/** Saves a folder's list of names to the disk. As in SQLite, some mounts refuse it and Windows is left out. */
+async function saveNames(path: string): Promise<void> {
+  if (process.platform === "win32") return;
+  const folder = await open(path, "r");
+  try {
+    await folder.sync();
+  } catch (error) {
+    if (!["EISDIR", "EINVAL", "ENOTSUP"].includes((error as NodeJS.ErrnoException).code ?? ""))
+      throw error;
+  } finally {
+    await folder.close();
+  }
+}
 /** Whether this is the unfinished record a full disk or a stopped process left: it names no owner and holds nothing. */
 function emptyPending(path: string, record: string): boolean {
   if (!basename(path).startsWith(`${record}.`) || !path.endsWith(".tmp")) return false;
@@ -140,14 +154,15 @@ function emptyPending(path: string, record: string): boolean {
 }
 /**
  * Whether a creation that stopped before its record was named left this in a worker's folder: the
- * empty lock, or the record's pending file. No worker opens a folder without a record.
+ * empty lock, or the record's pending file. No worker opens a folder without a record. On a Mac's
+ * FAT disk SQLite writes one byte to an empty file it opens, and still counts it as empty.
  */
 function unfinished(path: string): boolean {
   const name = basename(path);
-  if (name !== LOCK && !(name.startsWith(`${MANIFEST}.`) && name.endsWith(".tmp"))) return false;
+  if (name !== LOCK && !PENDING.test(name)) return false;
   const info = lstatSync(path);
   owned(info, path);
-  return info.size <= (name === LOCK ? 0 : 4096);
+  return info.size <= (name === LOCK ? 1 : 4096);
 }
 function lock(path: string, create: boolean): WorkerLease {
   for (const candidate of [path, `${path}-journal`, `${path}-wal`, `${path}-shm`])
@@ -266,7 +281,11 @@ export async function acquireSupervisorOwnership(directory: string): Promise<Sup
       }
     }
     // Only old-session children can race startup cleanup; their session check now fails.
-    await rm(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 25 });
+    const options = { recursive: true, force: true, maxRetries: 8, retryDelay: 25 };
+    // The lock and record go last, so the next start can finish a removal that stopped part-way.
+    const data = names.filter((name) => name !== LOCK && name !== MANIFEST);
+    for (const name of [...data, LOCK, MANIFEST]) await rm(join(dir, name), options);
+    await rm(dir, options);
   }
   try {
     regular(join(root, SESSION), true);
@@ -301,12 +320,16 @@ export async function acquireSupervisorOwnership(directory: string): Promise<Sup
         await mkdir(path);
         standing();
         // Both are on the disk before the record gets its name, so a folder with a record has its lock.
-        await Promise.all([
+        const saves = await Promise.allSettled([
           saveNew(join(path, LOCK), ""),
           saveNew(pending, JSON.stringify({ format, root, session, directory: basename(path) })),
         ]);
+        const failed = saves.find((save) => save.status === "rejected");
+        if (failed) throw failed.reason;
         standing();
         await rename(pending, record);
+        // Data comes next. Without this, a power cut could keep the data and lose the record's name.
+        await saveNames(path);
         standing();
         return path;
       },
