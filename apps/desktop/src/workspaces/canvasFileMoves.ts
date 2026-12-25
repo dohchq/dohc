@@ -154,7 +154,7 @@ function serverSays(
     const people = new Map<string, CanvasPerson>();
     for (const { recipientUserId: account, recipientEmail: email } of inside) {
       const id = account === null ? `invited:${email}` : `account:${account}`;
-      people.set(id, { id, name: email ?? account ?? "Unnamed person" });
+      people.set(id, { id, name: email ?? account! });
     }
     return { why: null, people: [...people.values()].sort((a, b) => (a.name < b.name ? -1 : 1)) };
   };

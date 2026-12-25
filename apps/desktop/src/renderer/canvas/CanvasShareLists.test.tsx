@@ -593,7 +593,7 @@ describe("What this invitation includes", () => {
       await button("Move Lisbon plan here");
       expect((await section()).textContent).toContain("They won’t see Lisbon plan.");
       // An invitation shares the comments that are there.
-      expect((await section()).textContent).not.toContain("Comments");
+      expect((await section()).textContent).not.toContain("comments");
       await u.type(screen.getByTestId("share-email"), "ben@dohc.test{Enter}");
       await waitFor(() => expect(bridgeMock.createRelayShare).toHaveBeenCalledOnce());
       expect(bridgeMock.moveCanvasFile).not.toHaveBeenCalled();
@@ -617,7 +617,9 @@ describe("What this invitation includes", () => {
       expect(await row("Budget")).toMatch(/Ana and Ben will see it\.$/);
       const intro = (await section()).textContent;
       expect(intro).toContain("They don’t see Budget or Lisbon plan.");
-      expect(intro).toContain("Comments started outside this canvas stay with you.");
+      expect(intro).toContain(
+        "Earlier comments stay with you, except threads already shared on this canvas.",
+      );
 
       // Cara got the canvas since.
       bridgeMock.moveCanvasFile.mockResolvedValueOnce({ stays: "people-changed" });

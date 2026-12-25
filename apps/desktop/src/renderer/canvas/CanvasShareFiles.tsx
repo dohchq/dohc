@@ -212,7 +212,7 @@ export function CanvasShareFiles(props: {
               : null}
             {/* Inviting someone shares the comments that are there, so this is about a move only. */}
             {had && answers.includes(null)
-              ? " Comments started outside this canvas stay with you."
+              ? " Earlier comments stay with you, except threads already shared on this canvas."
               : null}
           </p>
         ) : null}
