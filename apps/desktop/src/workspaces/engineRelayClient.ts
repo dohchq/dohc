@@ -1366,8 +1366,11 @@ export class EngineRelayClient {
           const cursor = pendingCursor(result.pendingCursor, "share.view.pull");
           const pageCursor = numberField(result, "nextCursor", "share.view.pull");
           const hasMore = booleanField(result, "hasMore", "share.view.pull");
-          assertRelayPullProgress("share.view.pull", previousCursor, pageCursor, hasMore);
-          previousCursor = pageCursor;
+          // The end of the log can send the copy back for comments of files that came since.
+          const goesBack = result.goesBack === true;
+          if (!goesBack)
+            assertRelayPullProgress("share.view.pull", previousCursor, pageCursor, hasMore);
+          previousCursor = goesBack ? null : pageCursor;
           nextCursor = pageCursor;
           // A page the relay selected under another reach applied nothing, and
           // its cursor is where the last page left it.

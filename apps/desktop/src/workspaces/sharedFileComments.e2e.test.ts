@@ -5,6 +5,7 @@ import { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 import type { ShareAccess } from "@dohc/security-contract/share-selector";
 import { openLiveDaemonWorkspace } from "../../e2e/helpers/daemonSeed";
 import { spawnSyncRelay } from "../../e2e/helpers/syncRelay";
+import { probeShareViewLog } from "./shareViewInfo";
 import { createTestScratch } from "./testTemp";
 import {
   compiledRelayMain,
@@ -121,26 +122,43 @@ it.skipIf(engine.missing)(
       };
       const as = (user: string) => ({ authorization: `Bearer test:${user}` });
       const byOwner = as(workspaceId);
-      const copyOf = async (person: string, shareId: string, access: ShareAccess) => {
+      interface Copy {
+        shareId: string;
+        another(): Promise<Copy>;
+        /** One refresh. `meanwhile` runs once a page has brought files. */
+        pull(meanwhile?: () => Promise<unknown>): ReturnType<typeof commentsOf>;
+      }
+      const copyOf = async (
+        person: string,
+        shareId: string,
+        access: ShareAccess,
+      ): Promise<Copy> => {
         const copy = await openLiveDaemonWorkspace({
           workspaceId: `copy-${person}`,
           rootPath: await createTestScratch(`dohc-shared-comments-${person}-`),
         });
         close.push(() => copy.close());
-        const view = copy.relay.bind({
-          ...copy.workspace,
-          relay: { baseUrl: server.baseUrl, token: `test:${person}` },
-        });
+        const relay = { baseUrl: server.baseUrl, token: `test:${person}` };
+        const view = copy.relay.bind({ ...copy.workspace, relay });
         return {
           shareId,
-          async pull() {
+          another: () => copyOf(person, shareId, access),
+          async pull(meanwhile) {
             await pushUntilDrained(owner.relay);
-            const { refusals, commitCursor } = await view.pullShareView({
+            const { refusals, commitCursor, nextCursor } = await view.pullShareView({
               shareId,
               grantedSelector: { paths: ["Team"], versionId: null, access },
+              async recordChangedPaths() {
+                const now = meanwhile;
+                meanwhile = undefined;
+                await now?.();
+              },
             });
             expect(refusals).toEqual([]);
             await commitCursor();
+            // The desktop has no reason to refresh again.
+            const probe = await probeShareViewLog({ relay, shareId, since: nextCursor });
+            expect(probe.unchanged).toBe(true);
             return commentsOf(copy);
           },
         };
@@ -206,13 +224,57 @@ it.skipIf(engine.missing)(
       for (const person of people)
         expect(await person.pull()).toEqual({ "Team/budget.md": ["for the team", "meanwhile"] });
       await move("Private/plan.md", "Team/plan.md");
-      for (const person of people) await person.pull();
-      await say(plan, "back again");
+      const back = ["from the draft", "in the folder", "while it was away"];
       for (const person of people)
         expect(await person.pull()).toEqual({
           "Team/budget.md": ["for the team", "meanwhile"],
-          "Team/plan.md": ["back again", "from the draft", "in the folder"],
+          "Team/plan.md": back,
         });
+
+      // Renamed, answered and saved before anyone pulls. Then a reply that nobody pulled before the
+      // file left. Each copy ends with what a new one reads.
+      await move("Team/plan.md", "Team/renamed.md");
+      await say(plan, "after the rename");
+      await comment("Team/renamed.md", "on the new name");
+      await save("Team/renamed.md", "The plan, saved under its new name.\n");
+      for (const person of people)
+        expect(await person.pull()).toEqual({
+          "Team/budget.md": ["for the team", "meanwhile"],
+          "Team/renamed.md": ["after the rename", ...back, "on the new name"].sort(),
+        });
+      await say(plan, "back again");
+      await move("Team/renamed.md", "Private/plan.md");
+      for (const person of people)
+        expect(await person.pull()).toEqual({ "Team/budget.md": ["for the team", "meanwhile"] });
+      await move("Private/plan.md", "Team/plan.md");
+      for (const person of people) {
+        const comments = await person.pull();
+        expect(comments).toEqual({
+          "Team/budget.md": ["for the team", "meanwhile"],
+          "Team/plan.md": ["after the rename", "back again", ...back, "on the new name"].sort(),
+        });
+        expect(comments).toEqual(await (await person.another()).pull());
+      }
+
+      // It leaves again while its comments are read, and one more reply follows.
+      for (const person of people) {
+        await move("Team/plan.md", "Private/plan.md");
+        await say(plan, "away twice");
+        await person.pull();
+        await move("Private/plan.md", "Team/plan.md");
+        const left = await person.pull(async () => {
+          await move("Team/plan.md", "Private/plan.md");
+          await say(plan, "away a third time");
+          await pushUntilDrained(owner.relay);
+        });
+        expect(left).toEqual({ "Team/budget.md": ["for the team", "meanwhile"] });
+        await move("Private/plan.md", "Team/plan.md");
+        const comments = await person.pull();
+        expect(comments["Team/plan.md"]).toEqual(
+          expect.arrayContaining(["away twice", "away a third time"]),
+        );
+        expect(comments).toEqual(await (await person.another()).pull());
+      }
 
       // A link brings files alone. Once the owner names its person, the same copy gets the threads
       // that start from then on.
@@ -236,6 +298,7 @@ it.skipIf(engine.missing)(
           "Team/budget.md": [],
           "Team/plan.md": [`bye ${person}`, `hello ${person}`],
         });
+        expect(await (await copy.another()).pull()).toEqual(await copy.pull());
       }
     } finally {
       for (const each of close.reverse()) await each();

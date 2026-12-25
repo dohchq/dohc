@@ -1006,6 +1006,7 @@ fn relay_outcome_json(outcome: RelayOperationOutcome) -> Result<Value, WireError
                 "detail": refusal.detail,
             })).collect::<Vec<_>>(),
             "nextCursor": outcome.pending_cursor.cursor,
+            "goesBack": outcome.goes_back,
             "changedPaths": outcome.changed_paths.into_iter().map(|change| json!({
                 "path": change.path,
                 "operation": change.operation,

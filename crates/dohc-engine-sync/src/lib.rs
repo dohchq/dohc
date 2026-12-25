@@ -53,6 +53,7 @@ pub use refusal_notices::{
 mod router;
 mod secret_apply;
 mod share;
+mod share_comments;
 mod share_grant;
 mod version_apply;
 mod ydoc_apply;
