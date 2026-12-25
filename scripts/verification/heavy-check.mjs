@@ -17,11 +17,12 @@
 //
 // CI and computers without the verification queue have no limit.
 
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { constants as osConstants } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import {
   acquireSlot,
   buildQueueStatus,
@@ -38,6 +39,8 @@ const maxLimit = 8;
 const waitMs = 60 * 60_000;
 const focusedFiles = 5;
 const focusedWorkers = 2;
+// Longer than the 10 seconds process.mjs may take to stop its own commands.
+const stopGraceMs = 15_000;
 /** The exit code for "no slot came free, so nothing ran": EX_TEMPFAIL. */
 const notRun = 75;
 
@@ -159,6 +162,61 @@ export async function checkWorkers(workers, { env = process.env, argv = process.
   return workers;
 }
 
+/** Whether this process is in its terminal's foreground group, which gets the terminal's Ctrl+C as a whole. */
+function inForeground() {
+  const ids = execFileSync("ps", ["-o", "pgid=,tpgid=", "-p", String(process.pid)], {
+    encoding: "utf8",
+    timeout: 10_000,
+  });
+  const [group, foreground] = ids.trim().split(/\s+/u);
+  return group === foreground;
+}
+
+/**
+ * On macOS and Linux, stop `child` and every process below it, and resolve once none runs. The signal goes to the
+ * child, which may stop its own processes, and then to each process whose parent stopped without it. What still
+ * runs after `graceMs` gets SIGKILL. With `delivered`, a terminal already sent the signal to all of them, so it is
+ * sent again only to what still runs after a first `graceMs`.
+ */
+export async function stopTree(child, signal, { graceMs = stopGraceMs, delivered = false } = {}) {
+  const { members, processTable, stopProcesses } = await import("./queue-supervisor.mjs");
+  const known = new Map();
+  // Linux works out a start time from the boot time, which moves when the clock is adjusted.
+  const table = () =>
+    processTable().map((row) => {
+      const start = known.get(row.pid);
+      const same = start && Math.abs(Date.parse(row.start) - Date.parse(start)) <= 2000;
+      return same ? { ...row, start } : row;
+    });
+  const signalled = new Set();
+  let deadline = Date.now() + graceMs;
+  while (true) {
+    const running = child.exitCode === null && child.signalCode === null;
+    const rows = table();
+    for (const [pid, start] of members(rows, new Set(running ? [child.pid] : []), known))
+      known.set(pid, start);
+    const left = rows.filter((row) => !row.zombie && known.get(row.pid) === row.start);
+    if (!left.length) return;
+    if (Date.now() >= deadline) {
+      if (!delivered) break;
+      delivered = false;
+      deadline = Date.now() + graceMs;
+    }
+    const pids = new Set(left.map((row) => row.pid));
+    for (const { pid, ppid } of delivered ? [] : left) {
+      if (pids.has(ppid) || signalled.has(pid)) continue;
+      signalled.add(pid);
+      try {
+        process.kill(pid, signal);
+      } catch (error) {
+        if (error.code !== "ESRCH") throw error;
+      }
+    }
+    await sleep(100);
+  }
+  await stopProcesses({ known, table });
+}
+
 async function runHeld([command, ...args]) {
   if (!["node", "pnpm"].includes(command))
     throw new Error("Usage: heavy-check.mjs <node|pnpm> <args>, or --status.");
@@ -174,14 +232,27 @@ async function runHeld([command, ...args]) {
       stdio: "inherit",
       env: slot ? { ...process.env, ...admittedEnvironment(slot.dir) } : process.env,
     });
-    // Keep the slot until the command has stopped. A Windows console sends Ctrl+C to the command itself, and
-    // kill() there would end it before its own cleanup.
-    const forward = (signal) => {
-      if (process.platform !== "win32") child.kill(signal);
+    // Keep the slot until everything the command started has stopped. A Windows console sends Ctrl+C to the
+    // command itself, and kill() there would end it before its own cleanup, so there this only waits for it.
+    const stops = [];
+    const stop = (signal) => {
+      if (process.platform === "win32" || stops.length) return;
+      const stopped = async () => {
+        try {
+          await stopTree(child, signal, { delivered: signal === "SIGINT" && inForeground() });
+        } catch (error) {
+          console.error(
+            `Could not confirm that every process of ${purpose} stopped: ${error.message}`,
+          );
+          child.kill(signal);
+        }
+      };
+      stops.push(stopped());
     };
-    process.on("SIGINT", forward);
-    process.on("SIGTERM", forward);
+    process.on("SIGINT", stop);
+    process.on("SIGTERM", stop);
     const [code, signal] = await once(child, "exit");
+    await Promise.all(stops);
     return code ?? 128 + (osConstants.signals[signal] ?? 0);
   } finally {
     slot?.release();

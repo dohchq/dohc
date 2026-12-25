@@ -15,7 +15,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { checkLimit, checkRoot, focusedRun } from "./heavy-check.mjs";
+import { checkLimit, checkRoot, focusedRun, stopTree } from "./heavy-check.mjs";
+import { processTable } from "./queue-supervisor.mjs";
 
 const repoRoot = resolve(import.meta.dirname, "../..");
 const wrapper = join(import.meta.dirname, "heavy-check.mjs");
@@ -27,6 +28,37 @@ const holdCommand = `
   writeFileSync(name + ".started", String(process.pid));
   setInterval(() => existsSync(name + ".release") && process.exit(Number(code ?? 0)), 20);
 `;
+
+// Counts the signals it gets, and takes a moment to clean up after the first.
+const workerCommand = `
+  const { writeFileSync } = require("node:fs");
+  const [name, code] = process.argv.slice(1);
+  const signals = [];
+  for (const signal of ["SIGINT", "SIGTERM"])
+    process.on(signal, () => {
+      signals.push(signal);
+      writeFileSync(name + ".signals", "");
+      if (signals.length === 1)
+        setTimeout(() => {
+          writeFileSync(name + ".cleaned", signals.length + " " + signals.join(" "));
+          process.exit(Number(code ?? 0));
+        }, 700);
+    });
+  writeFileSync(name + ".started", String(process.pid));
+  setInterval(() => {}, 1000);
+`;
+// Starts a worker and stops at a signal without passing it on.
+const parentCommand = `
+  const [name, worker] = process.argv.slice(1);
+  require("node:child_process").spawn(process.execPath, ["-e", worker, name], { stdio: "ignore" });
+  setInterval(() => {}, 1000);
+`;
+const posix = {
+  skip: process.platform === "win32" && "Windows cannot send a signal to one process",
+};
+
+// A stopped process stays in the table as a zombie until its new parent collects it.
+const alive = (pid) => processTable().some((row) => row.pid === pid && !row.zombie);
 
 async function until(condition, what) {
   const deadline = Date.now() + 30_000;
@@ -50,8 +82,8 @@ function fixture(t, limit = 1) {
     DOHC_CHECK_SLOT: "",
     npm_lifecycle_event: "fixture-check",
   };
-  const start = (args, extra = {}) => {
-    const child = spawn(process.execPath, args, { cwd: root, env: { ...env, ...extra } });
+  const start = (args, extra = {}, program = process.execPath) => {
+    const child = spawn(program, args, { cwd: root, env: { ...env, ...extra } });
     const run = { child, stdout: "", stderr: "", closed: once(child, "close") };
     child.stdout.on("data", (chunk) => (run.stdout += chunk));
     child.stderr.on("data", (chunk) => (run.stderr += chunk));
@@ -69,6 +101,7 @@ function fixture(t, limit = 1) {
     root,
     slots,
     start,
+    terminal: (command) => start(["-qec", command, "/dev/null"], {}, "script"),
     check: (args, extra) => start([wrapper, "node", ...args], extra),
     hold: (name, code = 0) =>
       start([wrapper, "node", "-e", holdCommand, join(root, name), String(code)]),
@@ -160,15 +193,78 @@ describe("heavy check slots", { concurrency: 4 }, () => {
     assert.equal(next.stdout.trim(), "next");
   });
 
+  for (const [signal, code] of [
+    ["SIGTERM", 143],
+    ["SIGINT", 130],
+  ])
+    test(
+      `${signal} to the wrapper alone stops every process its command started before the slot is freed`,
+      posix,
+      async (t) => {
+        const host = fixture(t);
+        const run = host.check(["-e", parentCommand, join(host.root, "worker"), workerCommand]);
+        await until(() => host.started("worker"), "the worker");
+        const worker = Number(readFileSync(join(host.root, "worker.started"), "utf8"));
+        t.after(() => alive(worker) && process.kill(worker, "SIGKILL"));
+        run.child.kill(signal);
+        await until(() => existsSync(join(host.root, "worker.signals")), "the worker's signal");
+        assert.equal(host.held().length, 1, "the slot is held while the worker cleans up");
+        assert.deepEqual(await run.closed, [code, null]);
+        assert.equal(readFileSync(join(host.root, "worker.cleaned"), "utf8"), `1 ${signal}`);
+        assert.equal(alive(worker), false);
+        assert.deepEqual(host.held(), []);
+      },
+    );
+
+  test("a nested check's command gets a signal once", posix, async (t) => {
+    const host = fixture(t);
+    const run = host.check([wrapper, "node", "-e", workerCommand, join(host.root, "worker"), "7"]);
+    await until(() => host.started("worker"), "the worker");
+    run.child.kill("SIGTERM");
+    assert.deepEqual(await run.closed, [7, null]);
+    assert.equal(readFileSync(join(host.root, "worker.cleaned"), "utf8"), "1 SIGTERM");
+    assert.deepEqual(host.held(), []);
+  });
+
+  test("a process that ignores the signal is killed after the grace", posix, async (t) => {
+    const host = fixture(t);
+    const ignores = `process.on("SIGTERM", () => {}); ${holdCommand}`;
+    const child = spawn(process.execPath, [
+      "-e",
+      parentCommand,
+      join(host.root, "worker"),
+      ignores,
+    ]);
+    await until(() => host.started("worker"), "the worker");
+    const worker = Number(readFileSync(join(host.root, "worker.started"), "utf8"));
+    t.after(() => alive(worker) && process.kill(worker, "SIGKILL"));
+    const began = Date.now();
+    await stopTree(child, "SIGTERM", { graceMs: 1000 });
+    assert.ok(Date.now() - began >= 1000);
+    assert.equal(child.signalCode, "SIGTERM");
+    assert.equal(alive(worker), false);
+  });
+
   test(
-    "an interrupted check frees its slot after its command stops",
-    { skip: process.platform === "win32" && "Windows cannot send a signal to one process" },
+    "Ctrl+C in a terminal reaches the command once, and its cleanup and exit code stand",
+    { skip: process.platform !== "linux" && "uses the Linux script command for a terminal" },
     async (t) => {
       const host = fixture(t);
-      const run = host.hold("interrupted");
-      await until(() => host.started("interrupted"), "the check");
-      run.child.kill("SIGINT");
-      assert.deepEqual(await run.closed, [130, null]);
+      const command = [
+        process.execPath,
+        wrapper,
+        "node",
+        "-e",
+        workerCommand,
+        join(host.root, "worker"),
+        "7",
+      ];
+      const quoted = command.map((arg) => `'${arg.replaceAll("'", "'\\''")}'`).join(" ");
+      const terminal = host.terminal(quoted);
+      await until(() => host.started("worker"), "the command");
+      terminal.child.stdin.write("\x03");
+      assert.deepEqual(await terminal.closed, [7, null]);
+      assert.equal(readFileSync(join(host.root, "worker.cleaned"), "utf8"), "1 SIGINT");
       assert.deepEqual(host.held(), []);
     },
   );

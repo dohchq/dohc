@@ -74,7 +74,7 @@ A vitest run in those packages that names up to five files takes no slot and sta
 
 - **Waiting:** the check says who holds the slots. After an hour it stops with exit code 75. It ran nothing, so it has no result. It doesn't go ahead without a slot, because every waiter would then start at once on a full host.
 - **Nested checks** share the slot of the check that started them. The queue's lanes take no check slots, because the lane count already limits them.
-- **Release:** a slot is freed when its check passes, fails, or is interrupted. After a crash, the next waiter frees it within a few minutes.
+- **Release:** a slot is freed when its check passes, fails, or is interrupted. On macOS and Linux, an interrupted command and everything it started get at least 15 seconds to stop. What still runs is killed, and then the slot is freed. On Windows, the wrapper waits only for the command itself. Ending the wrapper there also ends the command, but a process started through a shell can keep running. The next waiter then frees the slot within a few minutes, as after a crash.
 - **Lock order:** check slot, then build slot. `qa:e2e` can wait for a build slot while it holds a check slot. Never start a check from code that holds a build slot, or the two can deadlock.
 
 To change the limit, write a number from 1 to 8 to `heavy-checks` in the build slot root. `0` turns the limit off:
