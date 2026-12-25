@@ -1315,7 +1315,7 @@ export function createWorkspaceData(options: {
     [...entries.values()].filter(
       (t) => t.listeners.size > 0 && t.state.problem && !t.state.loading,
     );
-  const clearing = new Map<string, { messageId: string; taken: boolean; early: boolean }>();
+  const clearing = new Map<string, { messageId: string; taken: boolean }>();
   let chatsRead: readonly ChatGroup[] | null = null;
   const withCleared = (groups: readonly ChatGroup[] | null) =>
     clearing.size === 0
@@ -1338,11 +1338,10 @@ export function createWorkspaceData(options: {
     const target = entries.get(views.chats.id);
     if (target && chatsRead) set(target, { ...target.state, value: withCleared(chatsRead) });
   }
-  /** Shows the thread's count gone, if the chats show one or a read under way can, and says whether it did. */
+  /** Shows the thread's count gone, if the chats showed one, and says whether it did. */
   function clear(threadId: string, messageId: string) {
-    const early = !chatsRead?.some((group) => (group.unreadByThread[threadId] ?? 0) > 0);
-    if (early && !entries.get(views.chats.id)?.inFlight) return false;
-    clearing.set(threadId, { messageId, taken: false, early });
+    if (!chatsRead?.some((group) => (group.unreadByThread[threadId] ?? 0) > 0)) return false;
+    clearing.set(threadId, { messageId, taken: false });
     showChats();
     return true;
   }
@@ -1350,8 +1349,6 @@ export function createWorkspaceData(options: {
     const found = clearing.get(threadId);
     if (found?.messageId !== messageId) return;
     found.taken = true;
-    // The feed brings this mark back within seconds, and the chats read then end the clearing.
-    if (found.early) return;
     const stillUnreadNow =
       chatsRead?.some((group) => (group.unreadByThread[threadId] ?? 0) > 0) ?? true;
     if (!stillUnreadNow) {

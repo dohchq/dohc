@@ -682,43 +682,6 @@ describe("a workspace's read marks", () => {
     expect(count(server, path)).toBe(2);
     data.stop();
   });
-
-  it("shows no unread count of the chat on screen from a chat list read before the mark, and shows the next one", async () => {
-    const server = testServer();
-    const unread = (n: number, cursor: string) => {
-      const list = groups(["group-1", ["thread-1"]]);
-      list.groups[0]!.threads[0]!.unreadCount = n;
-      return ops(list, cursor);
-    };
-    const late = deferred<Answer>();
-    const lists = [unread(0, "0.1.0"), late.promise, unread(0, "0.3.0"), unread(1, "0.4.0")];
-    server.on("POST", "/sync/ws-a/ops/groupsFull", async () => lists.shift()!);
-    server.on("POST", "/sync/ws-a/ops/markRead", ops({ ok: true }, "0.3.0"));
-    const answers = [1, 2, 3].map(() => deferred<Answer>());
-    answers.forEach((answer, i) =>
-      server.on("GET", feedPath("ws-a", `0.${i + 1}.0`), () => answer.promise),
-    );
-    server.on("GET", feedPath("ws-a", "0.4.0"), held);
-    const changed = (cursor: string) => feed({ cursor, changed: { chats: ["thread-1"] } });
-    const { data } = open(server);
-    const counts = new Set<number | undefined>();
-    data.subscribe(views.chats, () => counts.add(data.state(views.chats).value?.[0]?.unreadCount));
-    await vi.waitFor(() => expect(counts).toContain(0));
-    counts.clear();
-    answers[0]!.resolve(changed("0.2.0"));
-    await vi.waitFor(() => expect(lists).toHaveLength(2));
-    await data.markRead("thread-1", "message-1", true, ["message-1"]);
-    late.resolve(unread(1, "0.2.0"));
-    await vi.waitFor(() => expect(data.state(views.chats).loading).toBe(false));
-    answers[1]!.resolve(changed("0.3.0"));
-    await vi.waitFor(() => expect(lists).toHaveLength(1));
-    await settled();
-    expect(counts).toEqual(new Set([0]));
-    answers[2]!.resolve(changed("0.4.0"));
-    await vi.waitFor(() => expect(counts).toContain(1));
-    expect(count(server, "/sync/ws-a/ops/groupsFull")).toBe(4);
-    data.stop();
-  });
 });
 
 describe("narrow file invalidation", () => {
