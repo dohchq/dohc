@@ -1018,7 +1018,9 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       : null;
   // Rows from while it was the owner's own here go once it is not, with those a read under way still finds.
   useEffect(() => {
-    if (!ownHere) lastRows?.forget(dataset.datasetId);
+    if (ownHere) return;
+    lastRows?.forget(dataset.datasetId);
+    setLastPage(null);
   }, [ownHere, lastRows, dataset.datasetId]);
   const drawn = page ?? (keptRows ? lastPage : null);
   const rowsKey = (next: Query) =>

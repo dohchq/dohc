@@ -536,7 +536,12 @@ describe("what a list may not show when it comes back", () => {
     ["an offline copy", { copy: { offline: true, savedAtMs: 1, host: "relay" } }],
   ])("the rows from before it was %s for a while", async (_, change) => {
     const at = await left();
+    at.comeBack();
+    expect(cell("Alice")).toBeTruthy();
+    // It is the owner's own here again before the read ends, and again on a later visit.
     at.comeBack(change);
+    at.comeBack();
+    nothingHeld();
     at.leave();
     at.comeBack();
     nothingHeld();
