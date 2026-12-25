@@ -161,6 +161,7 @@ import { createLinkChatRoutes } from "./linkChatRoutes";
 import { createLinkReadRoutes } from "./linkReadRoutes";
 import {
   createLinkAuthorityResolver,
+  reserveLinkEgress,
   type LinkAuthority,
   type LinkAuthorityResolver,
   type LinkJsonResponse,
@@ -1463,8 +1464,9 @@ export function createSyncRelayHandler({
 
   const linkJsonResponse: LinkJsonResponse = (authority, body, signal) => {
     const bytes = new TextEncoder().encode(JSON.stringify(body));
-    const settleEgress = linkGrantEgressRateLimiter.reserve(
-      authority.grantId,
+    const settleEgress = reserveLinkEgress(
+      linkGrantEgressRateLimiter,
+      authority,
       bytes.byteLength,
       nowMs(),
     );

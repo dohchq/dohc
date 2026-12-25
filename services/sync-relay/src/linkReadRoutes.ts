@@ -13,6 +13,7 @@ import type { createLinkResponseStreams } from "./linkResponseStreams";
 import {
   isAccountRequest,
   readsAsAccount,
+  reserveLinkEgress,
   type LinkAuthority,
   type LinkAuthorityResolver,
   type LinkJsonResponse,
@@ -115,8 +116,9 @@ export function createLinkReadRoutes(
     const etag = `"${createHash("sha256").update(bytes).digest("hex")}"`;
     if (matchesIfNoneMatch(request.headers.get("if-none-match"), etag))
       return notModified(etag, "Accept-Encoding");
-    const settleEgress = linkGrantEgressRateLimiter.reserve(
-      fresh.grantId,
+    const settleEgress = reserveLinkEgress(
+      linkGrantEgressRateLimiter,
+      fresh,
       bytes.byteLength,
       nowMs(),
     );
@@ -516,8 +518,9 @@ export function createLinkReadRoutes(
 
     const releaseBytes = admitLinkBlobBytes(capability.grantId, byteLength);
     if (!releaseBytes) throw relayError("link_read_rate_limited");
-    const settleEgress = linkGrantEgressRateLimiter.reserve(
-      capability.grantId,
+    const settleEgress = reserveLinkEgress(
+      linkGrantEgressRateLimiter,
+      capability,
       byteLength,
       nowMs(),
     );
