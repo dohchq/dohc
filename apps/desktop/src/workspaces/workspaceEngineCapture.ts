@@ -7362,7 +7362,13 @@ export function createWorkspaceEngineCapture(
         }
         const engine = await beforeSend(engineStore);
         const versionId = await beforeSend(async () => {
-          await engine.flushCapture?.({ signal: admittedCaptureWaitAbort.signal });
+          try {
+            await engine.flushCapture?.({ signal: admittedCaptureWaitAbort.signal });
+          } catch (error) {
+            // A new file needn't wait for the first recording: the engine makes it
+            // only where neither History nor the disk has a file.
+            if (!writeOptions.createOnly || !isWorkspaceUpdatingRefusal(error)) throw error;
+          }
           const versionId = writeOptions.versionId ?? (await activeVersionIdOf(engine));
           // A version switch ahead of this write can leave the content hash unchanged.
           if (

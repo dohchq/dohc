@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { VERSIONED_METHOD } from "@dohc/workspace-engine-client";
+import { DaemonRefusalError, VERSIONED_METHOD } from "@dohc/workspace-engine-client";
 import { EngineDaemonUnavailableError } from "@dohc/workspace-engine-client/daemon";
 import { VersionedLoopbackEngine } from "@dohc/workspace-engine-client/testing";
 import { mockDaemonSessions, mockLiveSessions } from "../testing/liveEngineSessions";
@@ -91,6 +92,60 @@ describe("writeAuthoredFile while capture is still taking in files", () => {
       await expect(typed()).rejects.toBeInstanceOf(CaptureNotReadyError);
       expect(await readFile(plan, "utf8")).toBe("first\n");
     } finally {
+      await capture.stop();
+    }
+  });
+
+  it("makes a new file while the first recording runs, and lets other writes wait", async () => {
+    const root = await createTestScratch("dohc-authored-write-recording-");
+    const workspaceId = "authored-write-recording";
+    const requests: { method: string; params?: unknown }[] = [];
+    let flush: Error | null = null;
+    const capture = createWorkspaceEngineCapture({
+      workspaceId,
+      rootPath: root,
+      attachmentId: Symbol(workspaceId),
+      rustEngineSessions: mockDaemonSessions({
+        rootPath: root,
+        workspaceId,
+        loopback: new VersionedLoopbackEngine(),
+        beforeRequest: (request) => {
+          if (flush && request.method === "capture.flush") throw flush;
+          requests.push(request);
+        },
+      }),
+    });
+    const write = (name: string, createOnly: boolean) =>
+      capture.writeAuthoredFile(join(root, name), "typed\n", PERSON, {
+        typedNotReady: true,
+        createOnly,
+      });
+    try {
+      await capture.flush();
+      flush = new DaemonRefusalError(
+        {
+          code: "OVERLOADED",
+          message: "Workspace is still updating. Try again.",
+          retry: "afterBackoff",
+        },
+        null,
+      );
+      requests.length = 0;
+      await write("Untitled.md", true);
+      expect(await readFile(join(root, "Untitled.md"), "utf8")).toBe("typed\n");
+      const sent = requests.filter(({ method }) => method === VERSIONED_METHOD.textWrite);
+      expect(sent).toMatchObject([{ params: { path: "Untitled.md", createOnly: true } }]);
+      // The engine still decides whether the name is free.
+      await expect(write("Untitled.md", true)).rejects.toMatchObject({
+        code: "target-path-exists",
+      });
+      await expect(write("Plan.md", false)).rejects.toBeInstanceOf(CaptureNotReadyError);
+
+      flush = new EngineDaemonUnavailableError("The engine stopped.");
+      await expect(write("Other.md", true)).rejects.toBeInstanceOf(CaptureNotReadyError);
+      expect(existsSync(join(root, "Plan.md")) || existsSync(join(root, "Other.md"))).toBe(false);
+    } finally {
+      flush = null;
       await capture.stop();
     }
   });

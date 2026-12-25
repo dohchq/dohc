@@ -972,6 +972,67 @@ async fn a_file_named_by_its_path_gets_a_reference_while_the_import_runs() {
 
 const STAT_HINTS: &str = ".dohc/engine/capture-stat-hints";
 
+/// A new file is made at once while the first import runs, and the import
+/// leaves it alone. A name with a file on disk is taken, recorded or not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_file_made_while_the_import_runs_never_replaces_one_on_disk() {
+    let scratch = ScratchDir::new().expect("scratch");
+    let probe = CaptureApplyProbe::default();
+    let (transport, handle, mut events) = open_paused_import(&scratch, &probe).await;
+    let on_disk = |path: &str| std::fs::read_to_string(scratch.path().join(path));
+    let create = async |id: u64, path: &str, text: &str| {
+        let made = json!({
+            "versionId": "main", "objectId": format!("object-{id}"), "path": path,
+            "text": text, "momentId": format!("moment-{id}"), "origin": "api",
+            "publish": true, "createOnly": true,
+        });
+        transport
+            .call(
+                RequestContext::unbounded(),
+                request(id, "versionedText.write", Some(handle.clone()), made),
+            )
+            .await
+    };
+
+    // One waits for its record. The other came after the import's walk.
+    let waiting = format!("bulk/seed-{:04}.md", EARLY_IMPORT_MIN_ADDED_FILES - 1);
+    write_file(scratch.path(), "Late.md", b"made outside dohc");
+    create(10, "Untitled.md", "typed")
+        .await
+        .expect("a new file");
+    let mut taken = vec![waiting.as_str(), "Late.md", "Untitled.md"];
+    if scratch.path().join("LATE.md").exists() {
+        taken.extend(["LATE.md", "UNTITLED.md", "Bulk/Seed-0999.md"]);
+    }
+    for (id, path) in (20..).zip(&taken) {
+        let refused = create(id, path, "new").await.expect_err(path);
+        assert_eq!(refused.message, "target-path-exists", "{path}");
+    }
+    assert_eq!(on_disk(&waiting).expect("waiting"), "seed");
+    assert_eq!(on_disk("Late.md").expect("late"), "made outside dohc");
+
+    let edit = json!({
+        "versionId": "main", "path": "Untitled.md", "text": "typed more",
+        "momentId": "edit", "origin": "api", "publish": true,
+    });
+    call(&transport, &handle, 40, "versionedText.write", edit).await;
+    assert_no_initial_settled_event(&mut events);
+    probe.release_import_commit();
+    wait_for_initial_settled_event(&mut events).await;
+    wait_for_text(&transport, &handle, "Late.md", Some("made outside dohc")).await;
+    for (id, path, text) in [(50, "Untitled.md", "typed more"), (51, &waiting, "seed")] {
+        let recorded = read_text(&transport, &handle, id, path).await;
+        assert_eq!(recorded.as_deref(), Some(text), "{path}");
+        assert_eq!(on_disk(path).expect(path), text, "{path}");
+    }
+    assert_eq!(
+        history_of(&transport, &handle, 52, "object-10").await.len(),
+        2,
+        "the import adds nothing to a file dohc made"
+    );
+    close_workspace(&transport, handle, 60).await;
+}
+
 /// Write `bytes` at `path` with an mtime well past the scanner's 2s racy-write
 /// fence, so the scan that hashes it may pair the two.
 fn write_settled_file(root: &Path, path: &str, bytes: &[u8]) {
