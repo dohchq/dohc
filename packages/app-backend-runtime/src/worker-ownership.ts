@@ -12,7 +12,7 @@ import {
   type Stats,
   writeFileSync,
 } from "node:fs";
-import { mkdir, readdir, rm } from "node:fs/promises";
+import { mkdir, open, readdir, rename, rm } from "node:fs/promises";
 import { basename, isAbsolute, join, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 // Tests load this file directly in Node, which needs the .ts name.
@@ -121,12 +121,33 @@ function durableJson(path: string, value: unknown): void {
   }
   renameSync(temporary, path);
 }
+/** Saves a new file to the disk. The app keeps running while the disk works. */
+async function saveNew(path: string, text: string): Promise<void> {
+  const file = await open(path, "wx", 0o600);
+  try {
+    await file.writeFile(text, "utf8");
+    await file.sync();
+  } finally {
+    await file.close();
+  }
+}
 /** Whether this is the unfinished record a full disk or a stopped process left: it names no owner and holds nothing. */
 function emptyPending(path: string, record: string): boolean {
   if (!basename(path).startsWith(`${record}.`) || !path.endsWith(".tmp")) return false;
   const info = lstatSync(path);
   owned(info, path);
   return info.size === 0;
+}
+/**
+ * Whether a creation that stopped before its record was named left this in a worker's folder: the
+ * empty lock, or the record's pending file. No worker opens a folder without a record.
+ */
+function unfinished(path: string): boolean {
+  const name = basename(path);
+  if (name !== LOCK && !(name.startsWith(`${MANIFEST}.`) && name.endsWith(".tmp"))) return false;
+  const info = lstatSync(path);
+  owned(info, path);
+  return info.size <= (name === LOCK ? 0 : 4096);
 }
 function lock(path: string, create: boolean): WorkerLease {
   for (const candidate of [path, `${path}-journal`, `${path}-wal`, `${path}-shm`])
@@ -139,6 +160,8 @@ function lock(path: string, create: boolean): WorkerLease {
       db.exec(
         "CREATE TABLE IF NOT EXISTS ownership(singleton INTEGER PRIMARY KEY CHECK(singleton=1));",
       );
+    // A worker's lock is an empty file. Locking one would write a journal, which a full disk refuses.
+    else db.exec("PRAGMA journal_mode=MEMORY;");
     db.exec("BEGIN EXCLUSIVE");
     let closed = false;
     return {
@@ -225,14 +248,16 @@ export async function acquireSupervisorOwnership(directory: string): Promise<Sup
   async function removeDirectory(path: string): Promise<void> {
     standing();
     const dir = child(root, path);
+    const names = await readdir(dir);
     // A creation that stopped before its manifest leaves a folder nothing has used.
-    if (!(await readdir(dir)).every((name) => emptyPending(join(dir, name), MANIFEST))) {
-      manifest(root, dir);
+    const unused = names.every((name) => unfinished(join(dir, name)));
+    if (!unused) manifest(root, dir);
+    if (!unused || names.includes(LOCK)) {
       try {
         lock(join(dir, LOCK), false).close();
       } catch (error) {
-        // A creation that stopped before the lock leaves only the manifest. No
-        // child can lease a folder without its lock, so nothing uses this one.
+        // An older dohc made the lock last, so a creation that stopped there leaves only the
+        // manifest. No child can lease a folder without its lock, so nothing uses this one.
         if (
           (error as NodeJS.ErrnoException).code !== "ENOENT" ||
           (await readdir(dir)).some((name) => name !== MANIFEST)
@@ -270,12 +295,19 @@ export async function acquireSupervisorOwnership(directory: string): Promise<Sup
       ...ownership,
       async createDirectory() {
         standing();
-        const path = join(root, `worker-${randomUUID()}`);
+        const path = join(root, `worker-${randomUUID()}`),
+          record = join(path, MANIFEST),
+          pending = `${record}.${randomUUID()}.tmp`;
         await mkdir(path);
         standing();
-        durableJson(join(path, MANIFEST), { format, root, session, directory: basename(path) });
-        const worker = lock(join(path, LOCK), true);
-        worker.close();
+        // Both are on the disk before the record gets its name, so a folder with a record has its lock.
+        await Promise.all([
+          saveNew(join(path, LOCK), ""),
+          saveNew(pending, JSON.stringify({ format, root, session, directory: basename(path) })),
+        ]);
+        standing();
+        await rename(pending, record);
+        standing();
         return path;
       },
       removeDirectory,

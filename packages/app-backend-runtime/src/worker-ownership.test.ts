@@ -1,6 +1,17 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { chmod, link, mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  link,
+  mkdtemp,
+  mkdir,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
@@ -10,6 +21,8 @@ import {
   type SupervisorOwnership,
 } from "./worker-ownership.ts";
 
+const LOCK = ".dohc-worker-lock.sqlite",
+  RECORD = ".dohc-worker.json";
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
@@ -77,6 +90,9 @@ it("refuses startup while an orphan worker still owns its local lock", async () 
   const run = await child(
     `import {acquireWorkerLease} from ${JSON.stringify(moduleUrl)};const lease=acquireWorkerLease(${JSON.stringify(path)},${JSON.stringify({ root: owner.root, session: owner.session })});process.send('locked');process.on('message',()=>lease.close());`,
   );
+  // Holding the lock writes nothing, so it works on a full disk.
+  expect((await readdir(path)).sort()).toEqual([LOCK, RECORD, "app.sqlite"]);
+  expect((await stat(join(path, LOCK))).size).toBe(0);
   owner.close();
   await expect(acquireSupervisorOwnership(root).then(owned)).rejects.toThrow(
     "Another copy of dohc is using this Collection folder",
@@ -147,13 +163,71 @@ it.skipIf(process.platform === "win32")(
     expect(await readFile(join(path, "app.sqlite"), "utf8")).toBe("keep");
   },
 );
-it("refuses a worker's owner record with a second name, and removes nothing", async () => {
+it.each([RECORD, LOCK])(
+  "refuses a worker's %s with a second name, and removes nothing",
+  async (name) => {
+    const root = await fixture(),
+      owner = owned(await acquireSupervisorOwnership(root)),
+      path = await owner.createDirectory();
+    await writeFile(join(path, "app.sqlite"), "keep");
+    owner.close();
+    await link(join(path, name), join(root, "second-name"));
+    await expect(acquireSupervisorOwnership(root)).rejects.toThrow("not one only you can change");
+    expect(await readFile(join(path, "app.sqlite"), "utf8")).toBe("keep");
+  },
+);
+it.skipIf(process.platform === "win32")(
+  "makes a worker's lock and record files only this user can open",
+  async () => {
+    const owner = owned(await acquireSupervisorOwnership(await fixture())),
+      path = await owner.createDirectory();
+    for (const name of [LOCK, RECORD])
+      expect((await stat(join(path, name))).mode & 0o777).toBe(0o600);
+  },
+);
+// What a stopped process or a power cut can leave, and what it cannot. dohc removes a folder only
+// when its record and lock show nobody uses it, or when it never got a record or any data.
+it.each([
+  { record: true, lock: "empty", data: true, removed: true },
+  { record: true, lock: "empty", data: false, removed: true },
+  { record: true, lock: "journal", data: true, removed: true },
+  { record: true, lock: "journal", data: false, removed: true },
+  { record: true, lock: "none", data: true, removed: false },
+  { record: true, lock: "none", data: false, removed: true },
+  { record: false, lock: "empty", data: true, removed: false },
+  { record: false, lock: "empty", data: false, removed: true },
+  { record: false, lock: "journal", data: true, removed: false },
+  { record: false, lock: "journal", data: false, removed: false },
+  { record: false, lock: "none", data: true, removed: false },
+  { record: false, lock: "none", data: false, removed: true },
+])(
+  "starts over a leftover folder with record $record, lock $lock and data $data: removed $removed",
+  async ({ record, lock, data, removed }) => {
+    const root = await fixture(),
+      owner = owned(await acquireSupervisorOwnership(root)),
+      path = await owner.createDirectory();
+    owner.close();
+    if (!record) await rm(join(path, RECORD));
+    if (lock === "none") await rm(join(path, LOCK));
+    if (lock === "journal") await writeFile(join(path, `${LOCK}-journal`), Buffer.alloc(512));
+    if (data) await writeFile(join(path, "app.sqlite"), "keep");
+    const next = acquireSupervisorOwnership(root).then(owned);
+    if (removed) await next;
+    else await expect(next).rejects.toThrow();
+    const left = (await readdir(root)).filter((name) => name.startsWith("worker-"));
+    expect(left).toHaveLength(removed ? 0 : 1);
+    if (data && !removed) expect(await readFile(join(path, "app.sqlite"), "utf8")).toBe("keep");
+  },
+);
+it("starts after a creation stopped before its record was named", async () => {
   const root = await fixture(),
     owner = owned(await acquireSupervisorOwnership(root)),
     path = await owner.createDirectory();
-  await writeFile(join(path, "app.sqlite"), "keep");
   owner.close();
-  await link(join(path, ".dohc-worker.json"), join(root, "second-name.json"));
-  await expect(acquireSupervisorOwnership(root)).rejects.toThrow("not one only you can change");
-  expect(await readFile(join(path, "app.sqlite"), "utf8")).toBe("keep");
+  await rename(
+    join(path, RECORD),
+    join(path, `${RECORD}.4e6ff8bb-8410-46d8-84f1-fc1736bccd4b.tmp`),
+  );
+  owned(await acquireSupervisorOwnership(root));
+  expect((await readdir(root)).filter((name) => name.startsWith("worker-"))).toEqual([]);
 });
