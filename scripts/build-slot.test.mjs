@@ -59,17 +59,26 @@ function host(t, { freeGb = 32, stepMs = 0, slots = 4 } = {}) {
     const at = new Date(Date.now() - 60 * minute);
     utimesSync(join(dir, "owner.json"), at, at);
   };
-  /** Runs `act` each time a caller is about to take slot `i`, after every check it makes before that. */
-  state.beforeClaim = (i, act) => {
-    const make = fs.mkdirSync;
-    t.mock.method(fs, "mkdirSync", (path, ...rest) => {
+  const beforeSlotCall = (method, i, act) => {
+    const call = fs[method];
+    t.mock.method(fs, method, (path, ...rest) => {
       if (path === join(root, `build-slot-${i}`)) act();
-      return make(path, ...rest);
+      return call(path, ...rest);
     });
     syncBuiltinESMExports();
     t.after(() => {
-      fs.mkdirSync.mock.restore();
+      fs[method].mock.restore();
       syncBuiltinESMExports();
+    });
+  };
+  /** Runs `act` each time a caller is about to take slot `i`, after every check it makes before that. */
+  state.beforeClaim = (i, act) => beforeSlotCall("mkdirSync", i, act);
+  /** Fails the first `times` removals of slot `i`, as a virus scanner with the folder open does. */
+  state.busy = (i, times) => {
+    state.removals = 0;
+    beforeSlotCall("rmdirSync", i, () => {
+      if (++state.removals <= times)
+        throw Object.assign(new Error("EBUSY: resource busy or locked"), { code: "EBUSY" });
     });
   };
   state.until = async (condition) => {
@@ -218,6 +227,41 @@ test("a build that lost its slot while suspended leaves the new holder's alone",
   assert.deepEqual(readdirSync(slot), ["owner.json"]);
   h.freeGb = 32;
   assert.equal((await waiting).name, "build-slot-3");
+});
+
+for (const [times, when] of [
+  [1, "at once"],
+  [6, "on a later pass"],
+])
+  test(`a build removes a busy slot folder ${when}, so it never waits for its own`, async (t) => {
+    const h = host(t, { freeGb: 1 });
+    const other = join(h.root, "build-slot-2");
+    let claims = 0;
+    h.beforeClaim(1, () => {
+      claims += 1;
+      if (claims === 1) mkdirSync(other);
+    });
+    h.busy(1, times);
+    let slot;
+    const waiting = h.acquire().then((taken) => (slot = taken));
+    await h.until(() => h.removals > times);
+    assert.equal(existsSync(join(h.root, "build-slot-1")), false);
+    assert.equal(slot, undefined);
+    // Memory stays low, so it starts only if no folder of its own counts as another build.
+    rmSync(other, { recursive: true });
+    await waiting;
+    assert.equal(slot.name, "build-slot-1");
+  });
+
+test("a hold's own error is kept when the slot folder is busy", async (t) => {
+  const h = host(t);
+  h.busy(1, 1);
+  const hold = ({ claimed } = {}) => {
+    if (claimed) throw new Error("The hold ended the wait.");
+    return null;
+  };
+  await assert.rejects(h.acquire({ hold }), /^Error: The hold ended the wait\.$/u);
+  assert.equal(existsSync(join(h.root, "build-slot-1")), false);
 });
 
 test("time held for memory does not use up the wait for a slot", async (t) => {

@@ -1305,6 +1305,23 @@ async function acquireSlot({
   let lastSweepAt = -Infinity;
   let ticket;
   const removeTicket = () => ticket?.remove();
+  // Slot folders this caller gave back but could not remove yet. Each would count as another build.
+  const leftovers = new Set();
+  const giveBack = (dir) => {
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      if (attempt) Atomics.wait(releaseWait, 0, 0, 50 * attempt);
+      try {
+        // Only an empty folder goes: if this process was suspended, the slot may be a new holder's by now.
+        rmdirSync(dir);
+      } catch (error) {
+        // Windows refuses for a moment while a virus scanner has the folder open.
+        if (!["ENOENT", "ENOTEMPTY", "EEXIST"].includes(error.code)) continue;
+      }
+      leftovers.delete(dir);
+      return;
+    }
+    leftovers.add(dir);
+  };
   const cancellation = new AbortController();
   const cancel = (signal, code) => {
     process.exitCode = code;
@@ -1343,6 +1360,7 @@ async function acquireSlot({
   try {
     for (;;) {
       cancellation.signal.throwIfAborted();
+      for (const dir of leftovers) giveBack(dir);
       let held = keepsPlace ? null : hold?.();
       const say = () => {
         if (held && !holding) console.log(`  ${held}`);
@@ -1422,18 +1440,10 @@ async function acquireSlot({
           }
           if (created) {
             // A hold that began during this pass gets the slot back before anything runs in it, and so does a hold that throws.
-            const giveBack = () => {
-              try {
-                // Only an empty folder goes: if this process was suspended, the slot may be a new holder's by now.
-                rmdirSync(dir);
-              } catch (error) {
-                if (!["ENOENT", "ENOTEMPTY", "EEXIST"].includes(error.code)) throw error;
-              }
-            };
             try {
               held = hold?.({ claimed: i });
             } catch (error) {
-              giveBack();
+              giveBack(dir);
               throw error;
             }
             if (!held)
@@ -1448,7 +1458,7 @@ async function acquireSlot({
                 metadata,
                 identityDelayMs,
               );
-            giveBack();
+            giveBack(dir);
             // The hold at the top of the loop drops the ticket and waits.
             if (!keepsPlace) continue;
           }
