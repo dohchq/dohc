@@ -98,6 +98,10 @@ describe("EmailShareForm", () => {
       access: "view",
       paths: ["docs/plan.md"],
     });
+    // The check sends what sync recorded, so the server knows where the shared files are.
+    expect(bridgeMock.automationShareImpact.mock.invocationCallOrder[0]!).toBeLessThan(
+      bridgeMock.createRelayShare.mock.invocationCallOrder[0]!,
+    );
     const status = await screen.findByText(/^Invited/);
     expect(status.getAttribute("role")).toBe("status");
     expect(status.textContent).toBe(

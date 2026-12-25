@@ -312,6 +312,32 @@ describe("registered relay share handlers", () => {
   });
 });
 
+// Naming the person shares the files' comments, by where the server has each file.
+it("sends what sync recorded before it names a link's person, and names them after 10 seconds anyway", async () => {
+  const h = harness();
+  const named = { grantId: "grant-1", access: "view", generation: 2, status: "active" };
+  h.request.mockResolvedValue({ ok: true, ...named, revokedAtMs: null, parentGrantId: null });
+  h.pushRecorded.mockImplementation(() => new Promise<void>(() => {}));
+  vi.useFakeTimers();
+  try {
+    const promoted = h.invoke(relayShareOperations.promoteRelayShareGrant.channel, {
+      workspaceId,
+      shareId: "share-1",
+      grantId: "grant-1",
+      expectedParentGrantId: "link-1",
+      expectedParentGeneration: 1,
+    });
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(h.pushRecorded).toHaveBeenCalledExactlyOnceWith(workspaceId);
+    expect(h.request).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(promoted).resolves.toMatchObject(named);
+    expect(h.request).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 describe("sharing a canvas", () => {
   const canvas = {
     channelWireId: "room-wire",

@@ -51,7 +51,7 @@ export type ShareAction =
   | "list-own-proposals"
   | "withdraw-proposal";
 
-// A storage without `sharedCollections` reaches no list a canvas share includes.
+// A storage without these reaches no list a canvas share includes, and no comment on a file.
 type ShareAuthorizationStorage = Pick<
   SyncRelayStorage,
   | "canvasListFolders"
@@ -61,7 +61,7 @@ type ShareAuthorizationStorage = Pick<
   | "listActiveShareGrantsForRecipient"
 > &
   WorkspaceOwnerCheck &
-  Partial<Pick<SyncRelayStorage, "sharedCollections">>;
+  Partial<Pick<SyncRelayStorage, "sharedCollections" | "threadShown">>;
 
 export interface AuthorizedShareAction<Selector extends AnyShareSelector = AnyShareSelector> {
   ok: true;
@@ -289,6 +289,7 @@ function validateCurrentShareGrant(
   ) {
     return { ok: false, reason: "gauntlet" };
   }
+  const named = grant.principalKind !== "link" && grant.parentGrantId === null;
   const effectiveSelector = effectiveShareSelector(
     // Read at most once, when this selector first judges a path in a canvas.
     () => storage.canvasListFolders(share.workspaceId),
@@ -296,11 +297,12 @@ function validateCurrentShareGrant(
     grant.access,
     // The lists come with the canvas for the person the owner named, never for
     // a link or a copy someone opened from one.
-    grant.principalKind !== "link" && grant.parentGrantId === null
-      ? storage.sharedCollections?.(share.shareId)
-      : null,
+    named ? storage.sharedCollections?.(share.shareId) : null,
   );
   if (!effectiveSelector) return { ok: false, reason: "gauntlet" };
+  // So do the comments on the files.
+  if (named && "access" in effectiveSelector && !("kind" in effectiveSelector))
+    effectiveSelector.threadShown = storage.threadShown?.(share.shareId, grant.grantId);
 
   return { ok: true, share, grant, effectiveSelector };
 }
