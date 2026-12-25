@@ -1177,7 +1177,7 @@ function Desk({
     const hold = focusHold.current;
     const typing = isTypingAhead();
     const taken = takeTypeAhead(hold, (typed) => {
-      // Try again opens what is at the path now, which can be another note.
+      // Try again opens the note at the path now, which can be another one.
       if (!page || (hold?.again && page.editor.getMarkdown().trim())) return false;
       return page.editor.insertTypedText(typed, typed.length, "end");
     });
@@ -2452,7 +2452,7 @@ function Desk({
                       source,
                       at,
                       intent === "openApp" ? undefined : intent,
-                      hold && live.current ? holdTypeAhead(hold.note, hold) : undefined,
+                      hold && live.current ? holdTypeAhead(hold.note, true) : undefined,
                     ),
               identity,
             );

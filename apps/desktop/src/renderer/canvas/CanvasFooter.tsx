@@ -25,7 +25,7 @@ import { Menu, type MenuEntry } from "../ui/Menu";
 import { registerMenuCloser } from "../ui/useDismiss";
 import { importCanvasFiles } from "./canvasImport";
 import { useTabDrag } from "./tabDrag";
-import { holdTypeAhead, refuseTypeAhead, renameTypeAhead, type TypeAheadHold } from "./typeAhead";
+import { holdTypeAhead, refuseTypeAhead, renameTypeAhead } from "./typeAhead";
 import { pageTitle, quoteExcerpt } from "./browserUrl";
 import type { CanvasContext, Point } from "./types";
 import { CanvasPicture } from "./CanvasBackground";
@@ -103,7 +103,6 @@ function scrollTabsWithWheel(nav: HTMLElement | null) {
 export async function createMarkdown(
   ctx: CanvasContext,
   options: { title?: string; initialText?: string; at?: Point } = {},
-  earlier?: TypeAheadHold,
 ) {
   const used = new Set(
     [...ctx.files.map((f) => f.path), ...ctx.folders].map((path) => path.toLowerCase()),
@@ -111,12 +110,8 @@ export async function createMarkdown(
   const nextPath = () =>
     nextPagePath(ctx.folder, options.title ?? "Untitled", used, bridge().platform);
   let path = nextPath();
-  const versionId = openVersionOf(ctx.workspaceId);
-  const hold = holdTypeAhead(
-    { workspaceId: ctx.workspaceId, versionId, path },
-    // What was typed in another version stays in Recovery.
-    earlier?.note.versionId === versionId ? earlier : undefined,
-  );
+  const { workspaceId } = ctx;
+  const hold = holdTypeAhead({ workspaceId, versionId: openVersionOf(workspaceId), path });
   for (;;) {
     try {
       const file = await bridge().createWorkspaceFile({
@@ -138,7 +133,7 @@ export async function createMarkdown(
       refuseTypeAhead(hold);
       ctx.refresh();
       if (!isUnanswered(cause)) ctx.refuseAdd();
-      ctx.report("Couldn’t create a note.", cause, () => void createMarkdown(ctx, options, hold));
+      ctx.report("Couldn’t create a note.", cause, () => void createMarkdown(ctx, options));
       return;
     }
   }

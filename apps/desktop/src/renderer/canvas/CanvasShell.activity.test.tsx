@@ -124,6 +124,7 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error, versionNam
   let round: ((message: VersionRoundMessage) => void) | undefined;
   const held: {
     lookup?: Promise<void>;
+    place?: Promise<void>;
     activeRun?: boolean;
     lastRun?: object;
     // By Room, what an agent's own thread does with a message forwarded from it.
@@ -237,6 +238,7 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error, versionNam
       return { path: file.relativePath };
     },
     makeWorkReference: async ({ target }: { target: { kind: string; path: string } }) => {
+      await held.place;
       if (!open.places) throw new Error("Workspace is still updating. Try again.");
       (target.kind === "file" ? known : apps).set(reference, target.path);
       return reference;
@@ -1053,39 +1055,44 @@ const page = (text: string) => ({
   },
 });
 
-it("keeps what is typed for a note the canvas refuses until Try again puts it there, and makes no other note", async () => {
+it("sets aside what is typed for a note the canvas refuses, and makes no other note", async () => {
   const { home, user, notes, aside, tryAgain } = await refusedNote();
   // Space presses a button that has focus.
   await user.keyboard("Pick up milk");
   const made = [[expect.stringMatching(/\/Untitled\.md$/), ""]];
   expect(notes()).toEqual(made);
-  const note = notes()[0]![0];
+  const kept = [notes()[0]![0], "Pick up milk", "main"];
   await tryAgain();
   await screen.findByText(/^Couldn’t add Untitled\.md to /);
-  await user.keyboard(" and eggs");
-  await home.settle();
-  await home.settle();
-  expect(aside()).toEqual([[note, "Pick up milk and eggs", "main"]]);
+  expect(aside()).toEqual([kept]);
 
+  // The file at the path may not be the one it was typed for by now.
   home.open.places = true;
+  let ready!: () => void;
+  home.held.place = new Promise((resolve) => (ready = resolve));
   const { editor } = (opened.page = page(""));
   await tryAgain();
+  await user.keyboard("Eggs");
+  ready();
   await home.settle();
-  expect(editor.insertTypedText.mock.calls).toEqual([["Pick up milk and eggs", 21, "end"]]);
+  expect(editor.insertTypedText.mock.calls).toEqual([["Eggs", 4, "end"]]);
   expect(editor.focus).toHaveBeenCalled();
-  expect(aside()).toEqual([]);
+  expect(aside()).toEqual([kept]);
   expect(notes()).toEqual(made);
 });
 
 it.each([
   ["opens without an editor", null],
   ["has another note at its path", page("Someone else’s")],
-])("sets aside what was typed for a refused note that %s", async (_, ready) => {
+])("sets aside what is typed after Try again for a note that %s", async (_, ready) => {
   const { home, user, notes, aside, tryAgain } = await refusedNote();
-  await user.keyboard("Milk");
   home.open.places = true;
+  let placed!: () => void;
+  home.held.place = new Promise((resolve) => (placed = resolve));
   opened.page = ready;
   await tryAgain();
+  await user.keyboard("Milk");
+  placed();
   await home.settle();
   expect(ready?.editor.insertTypedText.mock.calls ?? []).toEqual([]);
   expect(aside()).toEqual([[notes()[0]![0], "Milk", "main"]]);

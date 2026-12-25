@@ -3,10 +3,25 @@ import { cleanup, fireEvent, render, renderHook, screen } from "@testing-library
 import { parseRichdocMarkdown } from "@dohc/ydoc-projection";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { noteOpenVersion } from "../documentVersionKey";
-import { dismissOrphanedDraft, useAllOrphanedDrafts } from "../orphanedDrafts";
-import { hasPendingEditorDrafts, saveDraftsBeforeVersionChange } from "../pendingEditorDrafts";
+import { draftFilesForTests } from "../orphanedDraftFiles.testHarness";
+import {
+  atRiskOrphanedDraftIds,
+  dismissOrphanedDraft,
+  useAllOrphanedDrafts,
+} from "../orphanedDrafts";
+import {
+  hasPendingEditorDrafts,
+  saveDraftsBeforeVersionChange,
+  settlePendingEditorDrafts,
+} from "../pendingEditorDrafts";
 import { CanvasFooter, clipBrowserToNote, createMarkdown, pasteOnCanvas } from "./CanvasFooter";
-import { holdTypeAhead, refuseTypeAhead, takeTypeAhead, type TypeAheadHold } from "./typeAhead";
+import {
+  holdTypeAhead,
+  isTypingAhead,
+  refuseTypeAhead,
+  takeTypeAhead,
+  type TypeAheadHold,
+} from "./typeAhead";
 import type { CanvasContext } from "./types";
 import type { MenuEntry } from "../ui/Menu";
 
@@ -28,11 +43,8 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const DESKTOP = {
-  platform: "darwin",
-  writeSetAsideDraft: async () => true,
-  removeSetAsideDraft: async () => true,
-};
+const drafts = draftFilesForTests();
+const DESKTOP = { platform: "darwin", ...drafts.calls };
 beforeEach(() => vi.stubGlobal("dohcDesktop", DESKTOP));
 
 function context(
@@ -226,7 +238,7 @@ it("clips a page's words as plain text under a name that fits on disk", async ()
   expect((await clip("😀".repeat(100))).relativePath).toBe(`canvas-1/${"😀".repeat(45)}.md`);
 });
 
-it("keeps what is typed for a note that can't be created, and Try again puts it in the note", async () => {
+it("sets aside what is typed for a note that can't be created, and Try again starts afresh", async () => {
   noteOpenVersion("ws", "v1");
   let fail!: (error: Error) => void;
   const create = vi.fn(
@@ -235,46 +247,27 @@ it("keeps what is typed for a note that can't be created, and Try again puts it 
   const ctx = context(create);
   const button = document.body.appendChild(document.createElement("button"));
   button.focus();
-  const failing = async () => {
-    fail(new Error("disk full"));
-    await vi.waitFor(() => expect(create.mock.results.length).toBe(ctx.report.mock.calls.length));
-    return ctx.report.mock.lastCall![2] as () => void;
-  };
   void createMarkdown(ctx);
   // Space would press the button that asked for the note.
   expect(document.activeElement).toBe(document.body);
   type("Pick");
   // The Library gives focus back to the button that opened it.
   button.focus();
-  let tryAgain = await failing();
+  fail(new Error("disk full"));
+  await vi.waitFor(() => expect(ctx.report).toHaveBeenCalledOnce());
   expect(document.activeElement).toBe(document.body);
   expect(ctx.refuseAdd).toHaveBeenCalledOnce();
-  type(" up ");
+  type(" up milk");
   fireEvent.pointerDown(document.body);
-  expect(setAside()).toMatchObject([{ path: NOTE.path, versionId: "v1", text: "Pick up " }]);
+  const kept = { path: NOTE.path, versionId: "v1", text: "Pick up milk" };
+  expect(setAside()).toMatchObject([kept]);
 
-  tryAgain();
-  type("milk");
-  tryAgain = await failing();
-  fireEvent.pointerDown(document.body);
-  expect(setAside()).toMatchObject([{ path: NOTE.path, versionId: "v1", text: "Pick up milk" }]);
-
-  // It is never for a note in another version.
-  noteOpenVersion("ws", "main");
-  tryAgain();
-  type("Eggs");
-  await failing();
-  fireEvent.pointerDown(document.body);
-  expect(setAside()).toMatchObject([
-    { text: "Pick up milk", versionId: "v1" },
-    { text: "Eggs", versionId: "main" },
-  ]);
-  noteOpenVersion("ws", "v1");
   create.mockImplementation(async ({ relativePath }) => ({ path: relativePath }));
-  tryAgain();
+  (ctx.report.mock.lastCall![2] as () => void)();
+  type("Eggs");
   await vi.waitFor(() => expect(ctx.open).toHaveBeenCalledOnce());
-  expect(take(ctx.open.mock.lastCall![3])).toBe("Pick up milk");
-  expect(setAside()).toMatchObject([{ text: "Eggs" }]);
+  expect(take(ctx.open.mock.lastCall![3])).toBe("Eggs");
+  expect(setAside()).toMatchObject([kept]);
   button.remove();
 });
 
@@ -294,12 +287,34 @@ it("sets aside what no editor took, and an editor that opens later takes it", ()
   expect(take(hold)).toBe("");
 });
 
-it("sets aside what is typed before a version change or an exit", async () => {
+it("never brings back words dismissed in Recovery", () => {
+  const hold = holdTypeAhead(NOTE);
+  type("Milk");
+  hold.end();
+  void setAside()[0]!.dismiss();
+  expect(take(hold)).toBe("");
+  expect(setAside()).toEqual([]);
+});
+
+it("sets aside what is typed before a version change", async () => {
   holdTypeAhead(NOTE);
   type("Milk");
   expect(await saveDraftsBeforeVersionChange("ws")).toBeNull();
   expect(setAside()).toMatchObject([{ path: NOTE.path, versionId: "v1", text: "Milk" }]);
   expect(fireEvent.keyDown(document.body, { key: "a" })).toBe(true);
+});
+
+it("sets aside what is typed before an exit, which waits until storage has it", async () => {
+  holdTypeAhead(NOTE);
+  type("Milk");
+  const store = drafts.hold();
+  const settled = settlePendingEditorDrafts();
+  expect(setAside()).toMatchObject([{ text: "Milk" }]);
+  // The close warning lists text storage doesn't have.
+  expect(atRiskOrphanedDraftIds()).toHaveLength(1);
+  setTimeout(store);
+  await settled;
+  expect(atRiskOrphanedDraftIds()).toEqual([]);
 });
 
 it("sets typing aside under the name the note got", async () => {
@@ -317,12 +332,14 @@ it("sets typing aside under the name the note got", async () => {
   expect(setAside()).toMatchObject([{ path: "canvas-1/Untitled 2.md", text: "Milk" }]);
 });
 
-it.each(["Tab", "F6"])("gives a control reached with %s its own keys", (key) => {
+it.each(["Tab", "F6"])("gives a control reached with %s its own keys, and focus", (key) => {
   const button = document.body.appendChild(document.createElement("button"));
   const hold = holdTypeAhead(NOTE);
   type("Pick");
   fireEvent.keyDown(document.body, { key });
   button.focus();
+  // The note's editor takes focus only from someone still typing.
+  expect(isTypingAhead()).toBe(false);
   refuseTypeAhead(hold);
   expect(document.activeElement).toBe(button);
   expect(fireEvent.keyDown(button, { key: "Enter" })).toBe(true);
