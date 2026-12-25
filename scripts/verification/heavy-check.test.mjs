@@ -29,12 +29,14 @@ const holdCommand = `
   setInterval(() => existsSync(name + ".release") && process.exit(Number(code ?? 0)), 20);
 `;
 
-// Counts the signals it gets, and takes a moment to clean up after the first.
+// Counts the signals it gets, and takes a moment to clean up after the first. Both commands below also stop once
+// their test's folder is gone, so a failed test leaves nothing running.
 const workerCommand = `
-  const { writeFileSync } = require("node:fs");
+  const { existsSync, writeFileSync } = require("node:fs");
+  const { dirname } = require("node:path");
   const [name, code] = process.argv.slice(1);
   const signals = [];
-  for (const signal of ["SIGINT", "SIGTERM"])
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"])
     process.on(signal, () => {
       signals.push(signal);
       writeFileSync(name + ".signals", "");
@@ -45,16 +47,22 @@ const workerCommand = `
         }, 700);
     });
   writeFileSync(name + ".started", String(process.pid));
-  setInterval(() => {}, 1000);
+  setInterval(() => existsSync(dirname(name)) || process.exit(), 1000);
 `;
 // Starts a worker and stops at a signal without passing it on.
 const parentCommand = `
+  const { existsSync } = require("node:fs");
+  const { dirname } = require("node:path");
   const [name, worker] = process.argv.slice(1);
   require("node:child_process").spawn(process.execPath, ["-e", worker, name], { stdio: "ignore" });
-  setInterval(() => {}, 1000);
+  setInterval(() => existsSync(dirname(name)) || process.exit(), 1000);
 `;
 const posix = {
   skip: process.platform === "win32" && "Windows cannot send a signal to one process",
+};
+
+const linuxTerminal = {
+  skip: process.platform !== "linux" && "uses the Linux script command for a terminal",
 };
 
 // A stopped process stays in the table as a zombie until its new parent collects it.
@@ -83,7 +91,12 @@ function fixture(t, limit = 1) {
     npm_lifecycle_event: "fixture-check",
   };
   const start = (args, extra = {}, program = process.execPath) => {
-    const child = spawn(program, args, { cwd: root, env: { ...env, ...extra } });
+    const child = spawn(program, args, {
+      cwd: root,
+      env: { ...env, ...extra },
+      // A process group of its own, so an interrupted check does not wait for another test's processes.
+      detached: process.platform !== "win32",
+    });
     const run = { child, stdout: "", stderr: "", closed: once(child, "close") };
     child.stdout.on("data", (chunk) => (run.stdout += chunk));
     child.stderr.on("data", (chunk) => (run.stderr += chunk));
@@ -93,6 +106,8 @@ function fixture(t, limit = 1) {
   t.after(async () => {
     for (const { child, closed } of children) {
       if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      child.stdout.destroy();
+      child.stderr.destroy();
       await closed;
     }
     rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
@@ -101,7 +116,10 @@ function fixture(t, limit = 1) {
     root,
     slots,
     start,
-    terminal: (command) => start(["-qec", command, "/dev/null"], {}, "script"),
+    terminal: (args) => {
+      const quoted = [process.execPath, ...args].map((arg) => `'${arg.replaceAll("'", "'\\''")}'`);
+      return start(["-qec", quoted.join(" "), "/dev/null"], {}, "script");
+    },
     check: (args, extra) => start([wrapper, "node", ...args], extra),
     hold: (name, code = 0) =>
       start([wrapper, "node", "-e", holdCommand, join(root, name), String(code)]),
@@ -196,6 +214,7 @@ describe("heavy check slots", { concurrency: 4 }, () => {
   for (const [signal, code] of [
     ["SIGTERM", 143],
     ["SIGINT", 130],
+    ["SIGHUP", 129],
   ])
     test(
       `${signal} to the wrapper alone stops every process its command started before the slot is freed`,
@@ -228,6 +247,7 @@ describe("heavy check slots", { concurrency: 4 }, () => {
 
   test("a process that ignores the signal is killed after the grace", posix, async (t) => {
     const host = fixture(t);
+    const before = new Set(processTable().map((row) => row.pid));
     const ignores = `process.on("SIGTERM", () => {}); ${holdCommand}`;
     const child = spawn(process.execPath, [
       "-e",
@@ -239,7 +259,7 @@ describe("heavy check slots", { concurrency: 4 }, () => {
     const worker = Number(readFileSync(join(host.root, "worker.started"), "utf8"));
     t.after(() => alive(worker) && process.kill(worker, "SIGKILL"));
     const began = Date.now();
-    await stopTree(child, "SIGTERM", { graceMs: 1000 });
+    await stopTree(child, "SIGTERM", { graceMs: 1000, before });
     assert.ok(Date.now() - began >= 1000);
     assert.equal(child.signalCode, "SIGTERM");
     assert.equal(alive(worker), false);
@@ -247,25 +267,62 @@ describe("heavy check slots", { concurrency: 4 }, () => {
 
   test(
     "Ctrl+C in a terminal reaches the command once, and its cleanup and exit code stand",
-    { skip: process.platform !== "linux" && "uses the Linux script command for a terminal" },
+    linuxTerminal,
     async (t) => {
       const host = fixture(t);
-      const command = [
-        process.execPath,
+      const terminal = host.terminal([
         wrapper,
         "node",
         "-e",
         workerCommand,
         join(host.root, "worker"),
         "7",
-      ];
-      const quoted = command.map((arg) => `'${arg.replaceAll("'", "'\\''")}'`).join(" ");
-      const terminal = host.terminal(quoted);
+      ]);
       await until(() => host.started("worker"), "the command");
       terminal.child.stdin.write("\x03");
       assert.deepEqual(await terminal.closed, [7, null]);
       assert.equal(readFileSync(join(host.root, "worker.cleaned"), "utf8"), "1 SIGINT");
       assert.deepEqual(host.held(), []);
+    },
+  );
+
+  test(
+    "Ctrl+C keeps the slot for a process whose parent stopped at once",
+    linuxTerminal,
+    async (t) => {
+      const host = fixture(t);
+      const terminal = host.terminal([
+        wrapper,
+        "node",
+        "-e",
+        parentCommand,
+        join(host.root, "worker"),
+        workerCommand,
+      ]);
+      await until(() => host.started("worker"), "the worker");
+      terminal.child.stdin.write("\x03");
+      await until(() => existsSync(join(host.root, "worker.signals")), "the worker's signal");
+      assert.deepEqual(await terminal.closed, [130, null]);
+      assert.equal(readFileSync(join(host.root, "worker.cleaned"), "utf8"), "1 SIGINT");
+      assert.deepEqual(host.held(), []);
+    },
+  );
+
+  test(
+    "a check that cannot confirm its command stopped leaves its slot to the stale sweep",
+    posix,
+    async (t) => {
+      const host = fixture(t);
+      mkdirSync(join(host.root, "bin"));
+      writeFileSync(join(host.root, "bin/ps"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+      const run = host.check(["-e", holdCommand, join(host.root, "held")], {
+        PATH: `${join(host.root, "bin")}:${process.env.PATH}`,
+      });
+      await until(() => host.started("held"), "the command");
+      run.child.kill("SIGTERM");
+      assert.deepEqual(await run.closed, [143, null]);
+      assert.match(run.stderr, /Could not confirm/u);
+      assert.deepEqual(host.held(), ["check-slot-1"]);
     },
   );
 
@@ -311,7 +368,6 @@ describe("heavy check slots", { concurrency: 4 }, () => {
       `const { takeCheckSlot } = await import(${JSON.stringify(new URL("./heavy-check.mjs", import.meta.url).href)});
      await takeCheckSlot("late check", { wait: 200 }).catch((error) => {
        console.error(error.message);
-       process.exitCode = error.exitCode;
      });`,
     ]);
     assert.deepEqual(await late.closed, [75, null]);
@@ -357,57 +413,111 @@ describe("heavy check slots", { concurrency: 4 }, () => {
     }
   });
 
-  test("a run of a few named files is focused; a folder, a name pattern, or no name is a suite", () => {
-    const desktop = join(repoRoot, "apps/desktop");
-    for (const args of [
-      ["src/a.test.ts"],
-      ["FileInspector", "--retry=0"],
-      ["-t", "saves a note", "src/a.test.ts"],
-      ["--no-file-parallelism", "src/a.test.ts"],
+  test("a run is focused when its names match at most five test files", (t) => {
+    const root = mkdtempSync(join(tmpdir(), "dohc-heavy-focus-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    for (const folder of ["src/few", "src/many", "node_modules/few"])
+      mkdirSync(join(root, folder), { recursive: true });
+    for (let index = 0; index < 6; index += 1)
+      writeFileSync(join(root, `src/many/${index}.test.ts`), "");
+    for (const file of ["src/few/Note.test.tsx", "node_modules/few/x.test.ts", "src/few/Note.tsx"])
+      writeFileSync(join(root, file), "");
+    for (const names of [
+      ["src/few/Note.test.tsx"],
+      ["src/few/Note.test.tsx:12"],
+      ["./src/few/Note.test.tsx"],
+      [join(root, "src/few/Note.test.tsx")],
+      ["note", "src/many/0.test.ts"],
+      ["src/few"],
     ])
-      assert.equal(focusedRun(args, desktop), true, args.join(" "));
-    for (const args of [
-      [],
-      ["src"],
-      ["-t", "saves a note"],
-      ["--reporter", "json"],
-      Array.from({ length: 6 }, (_, index) => `src/${index}.test.ts`),
-    ])
-      assert.equal(focusedRun(args, desktop), false, args.join(" "));
+      assert.equal(focusedRun(names, root), true, names.join(" "));
+    for (const names of [[], ["."], ["src"], ["src/many/"], [".test.ts"], ["note", "many"]])
+      assert.equal(focusedRun(names, root), false, names.join(" "));
   });
 
-  test("a vitest suite holds a slot until vitest exits; a focused run takes none and gets two workers", async (t) => {
+  /** Stands in for vitest's own entry, which loads a config in the process that runs the suite. */
+  const suiteFixture = (t) => {
     const host = fixture(t);
-    // Stands in for vitest's own entry, which loads a config in the process that runs the suite.
     mkdirSync(join(host.root, "cli"));
+    mkdirSync(join(host.root, "src"));
+    for (let index = 0; index < 6; index += 1)
+      writeFileSync(join(host.root, `src/${index}.test.ts`), "");
     const cli = join(host.root, "cli/vitest.mjs");
     writeFileSync(
       cli,
       `import { existsSync, writeFileSync } from "node:fs";
      import { checkWorkers } from ${JSON.stringify(new URL("./heavy-check.mjs", import.meta.url).href)};
      console.log("workers", await checkWorkers(8));
-     if (process.argv.includes("--hold")) {
+     if (existsSync("hold")) {
        writeFileSync("suite.started", "");
        const timer = setInterval(() => existsSync("suite.release") && clearInterval(timer), 20);
      }`,
     );
-    const suite = host.start([cli, "run", "--hold"]);
+    return { ...host, vitest: (args, extra) => host.start([cli, ...args], extra) };
+  };
+
+  test("a vitest suite holds a slot until vitest exits; a focused run takes none and gets two workers", async (t) => {
+    const host = suiteFixture(t);
+    writeFileSync(join(host.root, "hold"), "");
+    const suite = host.vitest(["run"]);
     await until(() => host.started("suite"), "the suite");
-    await until(() => /workers 8/u.test(suite.stdout), "the suite's worker count");
-    const focused = host.start([cli, "run", "src/a.test.ts"]);
-    assert.deepEqual(await focused.closed, [0, null]);
-    assert.match(focused.stdout, /workers 2/u);
-    const second = host.start([cli, "run"]);
-    await until(() => /waiting for a check slot/u.test(second.stderr), "the second suite to wait");
+    rmSync(join(host.root, "hold"));
+    assert.match(suite.stdout, /workers 8/u);
+    const quick = [
+      ["run", "src/1.test.ts"],
+      ["--run", "1.test"],
+      ["run", "-t", "a name", "src/1.test.ts"],
+      ["watch"],
+    ];
+    const suites = [
+      ["run"],
+      ["--run"],
+      ["--retry", "0", "run"],
+      [],
+      ["run", ".test.ts"],
+      ["run", "-t", "a name"],
+    ];
+    const small = quick.map((args) => host.vitest(args));
+    for (const [index, run] of small.entries()) {
+      assert.deepEqual(await run.closed, [0, null]);
+      assert.match(run.stdout, /workers 2/u, quick[index].join(" "));
+    }
+    const large = suites.map((args) => host.vitest(args));
+    for (const [index, run] of large.entries())
+      await until(
+        () => /waiting for a check slot/u.test(run.stderr),
+        `"${suites[index].join(" ")}" to wait`,
+      );
     host.release("suite");
     assert.deepEqual(await suite.closed, [0, null]);
-    assert.deepEqual(await second.closed, [0, null]);
-    assert.match(second.stdout, /workers 8/u);
+    for (const run of large) {
+      assert.deepEqual(await run.closed, [0, null]);
+      assert.match(run.stdout, /workers 8/u);
+    }
     assert.deepEqual(host.held(), []);
-    const ci = host.start([cli, "run", "src/a.test.ts"], { CI: "true" });
+    const ci = host.vitest(["run", "src/1.test.ts"], { CI: "true" });
     await ci.closed;
     assert.match(ci.stdout, /workers 8/u);
   });
+
+  test(
+    "an interrupted vitest suite stops at once and leaves its slot to the stale sweep",
+    posix,
+    async (t) => {
+      for (const [signal, code] of [
+        ["SIGINT", 130],
+        ["SIGTERM", 143],
+      ]) {
+        const host = suiteFixture(t);
+        writeFileSync(join(host.root, "hold"), "");
+        const suite = host.vitest(["run"]);
+        await until(() => host.started("suite"), "the suite");
+        suite.child.kill(signal);
+        assert.deepEqual(await suite.closed, [code, null]);
+        assert.deepEqual(host.held(), ["check-slot-1"]);
+      }
+    },
+  );
 
   test("the commands agents run take a slot, and the verifier's lane is exempt", () => {
     const { scripts } = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8"));

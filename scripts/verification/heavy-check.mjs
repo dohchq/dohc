@@ -5,8 +5,8 @@
 // same slot code that limits Cargo builds (build-slot.mjs).
 //
 // - `node scripts/verification/heavy-check.mjs <node|pnpm> <args>` holds a slot while a command runs.
-// - `checkWorkers()` in a vitest config takes one for a whole suite. A run of a few named files takes none and
-//   gets fewer workers, so it never waits behind a suite.
+// - `checkWorkers()` in a vitest config takes one for a whole suite. A run that matches only a few test files takes
+//   none and gets fewer workers, so it never waits behind a suite.
 //
 // A check that starts another check shares its slot: DOHC_CHECK_SLOT names the process that was admitted, and
 // counts only while that process lives and still owns the slot. The PR verifier sets it once it has a lane,
@@ -19,9 +19,9 @@
 
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, globSync, readFileSync } from "node:fs";
 import { constants as osConstants } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
   acquireSlot,
@@ -123,11 +123,11 @@ export async function takeCheckSlot(
     });
   } catch (error) {
     if (process.exitCode) throw error; // Interrupted while waiting.
-    if (error.message.startsWith("no check slot freed"))
-      throw Object.assign(
-        new Error(`${purpose} did not run, so it has no result. ${error.message}`),
-        { exitCode: notRun },
-      );
+    if (error.message.startsWith("no check slot freed")) {
+      // Set here, because vitest exits with 1 for a config that throws unless a code is already set.
+      process.exitCode = notRun;
+      throw new Error(`${purpose} did not run, so it has no result. ${error.message}`);
+    }
     console.error(`Running ${purpose} without a check slot: ${error.message}`);
     return null;
   } finally {
@@ -135,16 +135,21 @@ export async function takeCheckSlot(
   }
 }
 
-/** Whether vitest's arguments name a few files, not a folder or the whole suite. */
-export function focusedRun(args, cwd = process.cwd()) {
-  const names = args.filter(
-    (arg, index) =>
-      !arg.startsWith("-") &&
-      // The value of `-t name` or `--reporter json`, unless it is clearly a test file.
-      (!/^--?[^=]+$/u.test(args[index - 1] ?? "") || /\.test\.[cm]?[jt]sx?(?::\d+)?$/u.test(arg)),
+/** Whether vitest's file filters match only a few test files, by vitest's own rule: part of the path, in any case. */
+export function focusedRun(filters, root = process.cwd()) {
+  if (!filters.length) return false;
+  const plain = (path) => path.replaceAll("\\", "/").toLowerCase();
+  const names = filters.flatMap((filter) => {
+    const name = filter.replace(/:\d+$/u, "");
+    return [plain(name), plain(relative(root, resolve(root, name)))];
+  });
+  const files = globSync("**/*.{test,spec}.*", {
+    cwd: root,
+    exclude: (path) => basename(path) === "node_modules",
+  });
+  return (
+    files.filter((file) => names.some((name) => plain(file).includes(name))).length <= focusedFiles
   );
-  const folder = (name) => statSync(resolve(cwd, name), { throwIfNoEntry: false })?.isDirectory();
-  return names.length > 0 && names.length <= focusedFiles && !names.some(folder);
 }
 
 /**
@@ -155,31 +160,51 @@ export async function checkWorkers(workers, { env = process.env, argv = process.
   // Other tools load the config too, such as the cloud's shard planner.
   if (basename(argv[1] ?? "") !== "vitest.mjs" || !checkRoot(env) || admitted(env)) return workers;
   const args = argv.slice(2);
-  if (args[0] !== "run" || focusedRun(args.slice(1)))
+  const { parseCLI } = await import("vitest/node");
+  const { configDefaults } = await import("vitest/config");
+  const { filter, options } = parseCLI(["vitest", ...args]);
+  // Without `run` or `--watch`, vitest watches only in a person's terminal. parseCLI sees `run` only in first place.
+  const once = options.run || args.includes("run") || !configDefaults.watch;
+  if (options.watch ?? !once) return Math.min(workers ?? focusedWorkers, focusedWorkers);
+  if (focusedRun(filter, resolve(options.root ?? ".")))
     return Math.min(workers ?? focusedWorkers, focusedWorkers);
   const slot = await takeCheckSlot(`vitest in ${basename(process.cwd())}`, { env });
-  if (slot) Object.assign(env, admittedEnvironment(slot.dir));
+  if (slot) {
+    Object.assign(env, admittedEnvironment(slot.dir));
+    // An interrupted vitest exits before its workers have stopped. The slot then waits for the stale sweep.
+    for (const signal of ["SIGINT", "SIGTERM"]) process.prependOnceListener(signal, slot.abandon);
+  }
   return workers;
 }
 
-/** Whether this process is in its terminal's foreground group, which gets the terminal's Ctrl+C as a whole. */
-function inForeground() {
-  const ids = execFileSync("ps", ["-o", "pgid=,tpgid=", "-p", String(process.pid)], {
+/** The processes in this process's group, and whether the group is its terminal's foreground, which Ctrl+C reaches. */
+function ownGroup() {
+  const rows = execFileSync("ps", ["-A", "-o", "pid=,pgid=,tpgid="], {
     encoding: "utf8",
+    maxBuffer: 32 * 1024 * 1024,
     timeout: 10_000,
-  });
-  const [group, foreground] = ids.trim().split(/\s+/u);
-  return group === foreground;
+  })
+    .trim()
+    .split("\n")
+    .map((line) => line.trim().split(/\s+/u).map(Number));
+  const [, group, foreground] = rows.find(([pid]) => pid === process.pid);
+  const pids = new Set(rows.filter(([, pgid]) => pgid === group).map(([pid]) => pid));
+  return { pids, foreground: group === foreground };
 }
 
 /**
  * On macOS and Linux, stop `child` and every process below it, and resolve once none runs. The signal goes to the
  * child, which may stop its own processes, and then to each process whose parent stopped without it. What still
- * runs after `graceMs` gets SIGKILL. With `delivered`, a terminal already sent the signal to all of them, so it is
- * sent again only to what still runs after a first `graceMs`.
+ * runs after `graceMs` gets SIGKILL. When a terminal's Ctrl+C already reached all of them, the signal is sent again
+ * only to what still runs after a first `graceMs`.
+ *
+ * A signal to the whole group can stop a parent before this first looks, so its children are no longer known to be
+ * the command's. This waits for any process that joined the group after `before` and lost its parent, but never
+ * signals it, since it may belong to something else. It throws if one still runs at the end.
  */
-export async function stopTree(child, signal, { graceMs = stopGraceMs, delivered = false } = {}) {
+export async function stopTree(child, signal, { graceMs = stopGraceMs, before = new Set() } = {}) {
   const { members, processTable, stopProcesses } = await import("./queue-supervisor.mjs");
+  let delivered = signal === "SIGINT" && ownGroup().foreground;
   const known = new Map();
   // Linux works out a start time from the boot time, which moves when the clock is adjusted.
   const table = () =>
@@ -192,13 +217,21 @@ export async function stopTree(child, signal, { graceMs = stopGraceMs, delivered
   let deadline = Date.now() + graceMs;
   while (true) {
     const running = child.exitCode === null && child.signalCode === null;
-    const rows = table();
+    const group = ownGroup().pids;
+    const rows = table().filter((row) => !row.zombie);
     for (const [pid, start] of members(rows, new Set(running ? [child.pid] : []), known))
       known.set(pid, start);
-    const left = rows.filter((row) => !row.zombie && known.get(row.pid) === row.start);
-    if (!left.length) return;
+    const left = rows.filter((row) => known.get(row.pid) === row.start);
+    const strays = rows.filter(
+      ({ pid, ppid }) => group.has(pid) && !before.has(pid) && !group.has(ppid) && !known.has(pid),
+    );
+    if (!left.length && !strays.length) return;
     if (Date.now() >= deadline) {
-      if (!delivered) break;
+      if (!delivered) {
+        await stopProcesses({ known, table });
+        if (!strays.length) return;
+        throw new Error(`processes ${strays.map((row) => row.pid).join(", ")} still run`);
+      }
       delivered = false;
       deadline = Date.now() + graceMs;
     }
@@ -214,7 +247,6 @@ export async function stopTree(child, signal, { graceMs = stopGraceMs, delivered
     }
     await sleep(100);
   }
-  await stopProcesses({ known, table });
 }
 
 async function runHeld([command, ...args]) {
@@ -222,11 +254,18 @@ async function runHeld([command, ...args]) {
     throw new Error("Usage: heavy-check.mjs <node|pnpm> <args>, or --status.");
   const purpose = process.env.npm_lifecycle_event ?? [command, ...args].join(" ");
   const slot = await takeCheckSlot(purpose, { cooperativeCancellation: true });
+  const windows = process.platform === "win32";
   try {
     let launch = args;
     if (command === "pnpm") {
       const { pnpm } = await import("./process.mjs");
       launch = pnpm(args)[1];
+    }
+    let before;
+    try {
+      if (!windows) before = ownGroup().pids;
+    } catch {
+      // The command runs without ps. Only an interruption needs it, and says so.
     }
     const child = spawn(process.execPath, launch, {
       stdio: "inherit",
@@ -236,21 +275,22 @@ async function runHeld([command, ...args]) {
     // command itself, and kill() there would end it before its own cleanup, so there this only waits for it.
     const stops = [];
     const stop = (signal) => {
-      if (process.platform === "win32" || stops.length) return;
+      if (windows || stops.length) return;
       const stopped = async () => {
         try {
-          await stopTree(child, signal, { delivered: signal === "SIGINT" && inForeground() });
+          await stopTree(child, signal, { before });
         } catch (error) {
           console.error(
             `Could not confirm that every process of ${purpose} stopped: ${error.message}`,
           );
+          // The stale sweep frees the slot some minutes after this process exits.
+          slot?.abandon();
           child.kill(signal);
         }
       };
       stops.push(stopped());
     };
-    process.on("SIGINT", stop);
-    process.on("SIGTERM", stop);
+    for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, stop);
     const [code, signal] = await once(child, "exit");
     await Promise.all(stops);
     return code ?? 128 + (osConstants.signals[signal] ?? 0);
@@ -275,6 +315,6 @@ if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
       process.exitCode = await runHeld(args);
     } catch (error) {
       console.error(error.cause?.message ?? error.message);
-      process.exitCode ||= error.exitCode ?? 1;
+      process.exitCode ||= 1;
     }
 }
