@@ -1073,6 +1073,27 @@ describe("App", () => {
       expect(container.textContent).toContain("Fly on Saturday.");
     });
 
+    it("gets through more changes than one catch-up reads", async () => {
+      const link = timedLink();
+      await renderApp();
+      show("hidden");
+      await pass(HOLD_MS);
+      link.file = edited;
+      link.cursor = 7 + 201 * 500;
+      link.sent.length = 0;
+      link.instead = (path) => {
+        const next = Number(/log\?since=(\d+)/u.exec(path)?.[1] ?? link.cursor) + 500;
+        if (next > link.cursor) return undefined;
+        const payload = { objectId: edited.objectId, file: edited };
+        const last = { relaySeq: next, opKind: "file.current" as const, payload };
+        return next === link.cursor ? logOpsPage([last], next) : logOpsPage([], next, true);
+      };
+      show("visible");
+      await settle(() => container.textContent.includes("Fly on Saturday."));
+      const reads = link.sent.flatMap((path) => /log\?since=(\d+)/u.exec(path)?.[1] ?? []);
+      expect(new Set(reads).size).toBe(reads.length);
+    });
+
     it("sends no more waiting reads after the server was busy", async () => {
       const link = timedLink();
       await renderApp();

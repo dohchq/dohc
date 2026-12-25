@@ -339,7 +339,7 @@ export async function loadLog(
   let cursor = initialCursor;
   let pageNumber = 0;
   let foldEpochLogFloor: number | undefined;
-  while (maxPages === undefined || pageNumber < maxPages) {
+  while (true) {
     pageNumber += 1;
     const response = await (pageNumber === 1 ? firstRead : apiWithThrottleRetry)(
       session,
@@ -392,7 +392,8 @@ export async function loadLog(
     if ((page.ops as RelayOp[]).some((op) => op.opKind === "files.reset"))
       throw new EpochFloorChangedError();
     foldLogOps(fileAccumulator, page.ops as RelayOp[]);
-    if (page.hasMore !== true) {
+    // Stopping at the page limit keeps what was read, so the next call goes on from there.
+    if (page.hasMore !== true || pageNumber === maxPages) {
       return {
         fileAccumulator,
         nextCursor: page.nextCursor,
@@ -401,7 +402,6 @@ export async function loadLog(
     }
     cursor = page.nextCursor;
   }
-  throw new Error("refused");
 }
 
 export function relayOp(value: unknown, currentOnly = false): value is RelayOp {
