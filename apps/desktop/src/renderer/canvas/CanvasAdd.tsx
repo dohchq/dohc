@@ -56,6 +56,7 @@ import { createMarkdown } from "./CanvasFooter";
 import { normalizeBrowserUrl } from "./browserUrl";
 import { useWorkspaceQuery, type WorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { calendarDate } from "../collections/calendarDateChoice";
+import { isComposingKey } from "../ui/keys";
 import { useWorkspaceSession, type WorkspaceSession } from "../workspace/workspaceSession";
 import { importCanvasFiles } from "./canvasImport";
 import {
@@ -960,48 +961,41 @@ export function CanvasAdd({
 
   // A row the keys had reached may go, and they go on from the box.
   const inResults = useRef(false);
+  // The arrow keys were pressed for a row they can't be on yet, so Enter may not mean the top one.
+  const movedOn = useRef(false);
   useLayoutEffect(() => {
     if (!inResults.current || document.activeElement !== document.body) return;
     inResults.current = false;
+    movedOn.current = true;
     search.current?.focus();
   }, [list]);
 
   // Enter can come before a row knows which widget it opens. The row that was on top then opens
   // once it does, unless the person does something else first.
-  const [entered, setEntered] = useState<{
-    session: WorkspaceSession;
-    version?: string;
-    filter: string;
-    row: string;
-  }>();
+  const entered = useRef<{ session: WorkspaceSession; version?: string; row: string }>(undefined);
   const version = ctx.openVersion?.id;
-  if (
-    entered &&
-    (entered.session !== session || entered.version !== version || entered.filter !== filter)
-  )
-    setEntered(undefined);
   useEffect(() => {
-    if (!entered) return;
     const forget = (event: Event) => {
-      if (!(event instanceof KeyboardEvent && event.key === "Enter" && event.repeat))
-        setEntered(undefined);
+      if (event instanceof KeyboardEvent && event.key === "Enter" && event.repeat) return;
+      entered.current = undefined;
     };
-    window.addEventListener("keydown", forget, true);
-    window.addEventListener("pointerdown", forget, true);
+    const acts = ["keydown", "pointerdown", "click", "wheel", "blur"];
+    for (const act of acts) window.addEventListener(act, forget, true);
     return () => {
-      window.removeEventListener("keydown", forget, true);
-      window.removeEventListener("pointerdown", forget, true);
+      for (const act of acts) window.removeEventListener(act, forget, true);
     };
-  }, [entered]);
+  }, []);
   useEffect(() => {
-    if (!entered || locating) return;
-    setEntered(undefined);
+    if (locating) return;
     // Opening a widget draws its canvas at once, which React allows only after this effect.
     queueMicrotask(() => {
+      const held = entered.current;
+      entered.current = undefined;
+      if (!spotlight || held?.session !== session || held.version !== version) return;
       const rows = results.current?.querySelectorAll<HTMLButtonElement>(".cv-add-entry") ?? [];
-      [...rows].find((row) => row.dataset.row === entered.row)?.click();
+      [...rows].find((row) => row.dataset.row === held.row)?.click();
     });
-  }, [entered, locating]);
+  }, [locating]);
 
   // Names that need a second line to tell their entries apart.
   const repeated = useMemo(() => {
@@ -1294,19 +1288,22 @@ export function CanvasAdd({
                 value={filter}
                 onFocus={() => (inResults.current = false)}
                 onChange={(event) => {
+                  entered.current = undefined;
+                  movedOn.current = false;
                   expandSources(false);
                   setFilter(event.target.value);
                   setLimit(60);
                 }}
                 onKeyDown={(event) => {
-                  if (event.nativeEvent.isComposing) return;
+                  if (isComposingKey(event)) return;
                   // A record or conversation may still come first, so Enter skips kept text matches.
                   const first = results.current?.querySelector<HTMLButtonElement>(
                     event.key === "Enter" ? ".cv-add-entry:not([data-kept])" : ".cv-add-entry",
                   );
                   if (event.key === "ArrowDown") {
                     event.preventDefault();
-                    first?.focus();
+                    if (first?.disabled) movedOn.current = true;
+                    else first?.focus();
                   }
                   // Until a first read finishes, an empty result must not create something new.
                   if (
@@ -1318,7 +1315,8 @@ export function CanvasAdd({
                     event.preventDefault();
                     if (event.repeat) return;
                     if (!first.disabled) first.click();
-                    else setEntered({ session, version, filter, row: first.dataset.row! });
+                    else if (!movedOn.current)
+                      entered.current = { session, version, row: first.dataset.row! };
                   }
                 }}
               />

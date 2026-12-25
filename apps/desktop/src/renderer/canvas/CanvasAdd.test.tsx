@@ -2452,9 +2452,10 @@ function slowPlaces() {
     found: (path = "plans/garden.md") =>
       act(async () => read.resolve({ links: [{ reference, open: { to: "file", path } }] })),
     failed: () => act(async () => read.reject(new Error("The engine stopped."))),
-    // Neither a widget nor a file has opened.
+    // No widget or file has opened, and nothing was added.
     nothingOpened: () => {
       expect(jump).not.toHaveBeenCalled();
+      expect(ctx.open).not.toHaveBeenCalled();
       expect(screen.queryByText(/^Viewing/)).toBeNull();
     },
   };
@@ -2524,6 +2525,10 @@ it.each<[string, (on: SlowPlaces) => void]>([
   ],
   ["an arrow is pressed", ({ input }) => fireEvent.keyDown(input(), { key: "ArrowDown" })],
   ["something is pressed", () => fireEvent.pointerDown(document.body)],
+  ["a screen reader clicks something", () => fireEvent.click(document.body)],
+  ["the list is scrolled", ({ input }) => fireEvent.wheel(input())],
+  ["the box loses the focus", ({ input }) => fireEvent.blur(input())],
+  ["Add to canvas opens instead", ({ show }) => show({ search: false, findCanvases: undefined })],
   ["Ctrl+K closes", ({ unmount }) => unmount()],
   ["the home changes", ({ show }) => show({}, "other")],
   ["the version changes", ({ ctx, show }) => show({ ctx: { ...ctx, openVersion: { id: "v2" } } })],
@@ -2537,10 +2542,65 @@ it.each<[string, (on: SlowPlaces) => void]>([
   on.nothingOpened();
 });
 
-it("doesn't take the Enter that ends text composition", async () => {
-  const { type, enter, found, nothingOpened } = slowPlaces();
+it("drops an Enter whose row had gone, even when the row comes back", async () => {
+  const { ctx, canvas, type, enter, show, nextRead, found, nothingOpened } = slowPlaces();
   type("garden");
-  enter({ isComposing: true });
+  enter();
+  show({ ctx: { ...ctx, files: ctx.files.slice(1) } });
   await found();
   nothingOpened();
+  nextRead();
+  const added = { ...canvas.cards[0]!, id: crypto.randomUUID(), reference: "h".repeat(43) };
+  show({ findCanvases: [{ ...canvas, cards: [...canvas.cards, added] }] });
+  await found();
+  nothingOpened();
+});
+
+it.each([{ isComposing: true }, { keyCode: 229 }])(
+  "doesn't take the Enter that ends text composition, as %j",
+  async (mark) => {
+    const { type, enter, found, nothingOpened } = slowPlaces();
+    type("garden");
+    enter(mark);
+    await found();
+    nothingOpened();
+  },
+);
+
+it("takes no Enter for the top row once the arrows were pressed for another", async () => {
+  const { type, enter, input, found, jump, nothingOpened } = slowPlaces();
+  type("garden");
+  fireEvent.keyDown(input(), { key: "ArrowDown" });
+  fireEvent.keyDown(input(), { key: "ArrowDown" });
+  enter();
+  await found();
+  nothingOpened();
+  type("garden.");
+  enter();
+  expect(jump).toHaveBeenCalledOnce();
+});
+
+it("takes no Enter for the top row when the row the arrows had reached goes", async () => {
+  const { canvas, type, enter, input, show, nextRead, found, nothingOpened } = slowPlaces();
+  type("garden");
+  await found();
+  fireEvent.keyDown(input(), { key: "ArrowDown" });
+  expect(document.activeElement).not.toBe(input());
+  nextRead();
+  const added = { ...canvas.cards[0]!, id: crypto.randomUUID(), reference: "h".repeat(43) };
+  show({ findCanvases: [{ ...canvas, cards: [...canvas.cards, added] }] });
+  expect(document.activeElement).toBe(input());
+  enter();
+  await found();
+  nothingOpened();
+});
+
+it("takes an Enter again once new words follow the arrows", async () => {
+  const { type, enter, input, found, jump } = slowPlaces();
+  type("garde");
+  fireEvent.keyDown(input(), { key: "ArrowDown" });
+  type("garden");
+  enter();
+  await found();
+  expect(jump).toHaveBeenCalledOnce();
 });
