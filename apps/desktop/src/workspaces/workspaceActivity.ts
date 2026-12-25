@@ -75,6 +75,7 @@ interface WatchedWorkspace {
   retainedCopies: NonNullable<SyncStatusResult["retainedCopies"]> | null;
   heldFiles: NonNullable<SyncStatusResult["heldFiles"]>;
   outsideChanges: NonNullable<SyncStatusResult["outsideChanges"]>;
+  outgrownFiles: NonNullable<SyncStatusResult["outgrownFiles"]>;
   // The engine's latest answer: Collection updates wait for an unfinished
   // pull. Asked at open and after sync passes, and kept as sync engines
   // attach and detach. Reads are numbered so an older answer that resolves
@@ -192,6 +193,7 @@ export interface WorkspaceCaptureHooks {
   onRetainedCopies: (summary: NonNullable<SyncStatusResult["retainedCopies"]>) => void;
   onHeldFiles: (files: NonNullable<SyncStatusResult["heldFiles"]>) => void;
   onOutsideChanges?: (changes: NonNullable<SyncStatusResult["outsideChanges"]>) => void;
+  onOutgrownFiles?: (paths: NonNullable<SyncStatusResult["outgrownFiles"]>) => void;
 }
 
 export async function closeWorkspaceActivityAndRelay(options: {
@@ -354,6 +356,7 @@ export function createWorkspaceActivity(
       ...(w?.retainedCopies ? { retainedCopies: { ...w.retainedCopies } } : {}),
       heldFiles: w?.heldFiles ?? [],
       outsideChanges: w?.outsideChanges ?? [],
+      outgrownFiles: w?.outgrownFiles ?? [],
       sharingDeclined: snap?.sharingDeclined ?? [],
       ownerAdmissionPending: snap?.ownerAdmissionPending ?? [],
       ...(collectionsWaitingForSync ? { collectionsWaitingForSync } : {}),
@@ -479,6 +482,7 @@ export function createWorkspaceActivity(
         retainedCopies: null,
         heldFiles: [],
         outsideChanges: [],
+        outgrownFiles: [],
         collectionsWaiting: false,
         collectionsWaitingAsked: 0,
         collectionsWaitingAnswered: 0,
@@ -578,6 +582,15 @@ export function createWorkspaceActivity(
               )
                 return;
               entry.outsideChanges = changes;
+              notify({ workspaceId: workspace.workspaceId });
+            },
+            onOutgrownFiles: (paths) => {
+              if (
+                state.entry !== entry ||
+                JSON.stringify(paths) === JSON.stringify(entry.outgrownFiles)
+              )
+                return;
+              entry.outgrownFiles = paths;
               notify({ workspaceId: workspace.workspaceId });
             },
           });

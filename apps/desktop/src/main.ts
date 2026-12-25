@@ -11819,7 +11819,6 @@ function registerIpcHandlers(): AgentDoors {
         signal?.throwIfAborted();
         return await adapter.trackLargeFile(input);
       }),
-    capture: captureNow,
     ask: async (sender) => {
       const { response } = await showMessageBox(
         {

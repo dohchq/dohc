@@ -186,6 +186,8 @@ enum Command {
 pub struct StatHintSnapshot {
     pub revision: u64,
     pub entries: Vec<StatHintEntry>,
+    /// Files no scan read or matched, for the identity alone.
+    pub unread: Vec<StatHintEntry>,
 }
 
 /// Owns the worker thread and the command sender. Dropping it joins the worker.
@@ -667,6 +669,7 @@ fn worker_main(
                 let snapshot = (unless_revision != Some(revision)).then(|| StatHintSnapshot {
                     revision,
                     entries: controller.stat_hints(),
+                    unread: controller.unread_file_ids(),
                 });
                 let _ = reply.send(snapshot);
             }

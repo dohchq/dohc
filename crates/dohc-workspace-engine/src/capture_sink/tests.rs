@@ -46,7 +46,14 @@ fn ingest_as(
     path: &str,
     media_type: &str,
 ) -> Result<IngestOutcome, CaptureError> {
-    sink.ingest(path, 0, "advisory-sha", media_type, IngestReason::Changed)
+    let size = std::fs::metadata(sink.shadow_root.join(path)).map_or(0, |file| file.len());
+    sink.ingest(
+        path,
+        size,
+        "advisory-sha",
+        media_type,
+        IngestReason::Changed,
+    )
 }
 
 fn seed_captured_richdoc_lineage(sink: &StoreCaptureSink, path: &str) {

@@ -1044,8 +1044,14 @@ async fn a_name_that_only_changed_case_does_not_refuse_a_switch() {
     .expect("switch to main");
     assert_eq!(home.head(&draft, "Two.md"), captured(b"Draft text\n"));
     for path in inherited {
-        assert_eq!(home.head(&draft, path), saved(b"Main text\n", "api"));
         assert_eq!(home.head("main", path), saved(b"Main text\n", "api"));
+    }
+    // Too large to save, so History keeps the text under the new name, or under
+    // the old one while nothing tells that the unread file is the same.
+    assert_eq!(home.head(&draft, "Big.md"), captured(b"Main text\n"));
+    assert_eq!(home.head(&draft, "big.md"), None);
+    for path in ["huge.md", "two.md"] {
+        assert_eq!(home.head(&draft, path), saved(b"Main text\n", "api"));
     }
     assert_eq!(home.head(&draft, "docs/a.md"), None);
     assert_eq!(home.head(&draft, "Docs/a.md"), captured(b"Main text\n"));

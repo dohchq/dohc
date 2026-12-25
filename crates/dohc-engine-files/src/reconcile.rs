@@ -112,6 +112,9 @@ pub struct Respelling {
     /// none, or when several old spellings now reach this one file, so none of
     /// them alone is the file.
     pub seen_sha256: Option<String>,
+    /// Whether those bytes were past the size History keeps, so it holds an
+    /// older version instead.
+    pub seen_outgrown: bool,
 }
 
 /// A reconcile plan: the ordered capture ops plus the generation transition.
@@ -136,6 +139,9 @@ pub struct ReconcilePlan {
     pub respelled_retires: BTreeMap<String, Respelling>,
     /// What each retired path held when capture last saw its file.
     pub removed_sha256: BTreeMap<String, String>,
+    /// What each changed file now past the size History keeps held when
+    /// capture last saw it.
+    pub outgrown_from: BTreeMap<String, String>,
     /// The files the scan found moved, as new path to old path. Each new
     /// path's ingest is followed at once by its old path's retire, and the
     /// two apply as one move.
@@ -262,6 +268,7 @@ impl ReconcilePlan {
                             path: stored,
                             sha256,
                             seen_sha256: None,
+                            seen_outgrown: false,
                         },
                     );
                 }
@@ -311,6 +318,7 @@ impl ReconcilePlan {
             unconfirmed_removed: diff.unconfirmed_removed,
             respelled_retires,
             removed_sha256: BTreeMap::new(),
+            outgrown_from: BTreeMap::new(),
             moves,
             file_identities,
             degraded,
@@ -748,6 +756,9 @@ pub struct ReconcileController {
     /// Acknowledged non-owned paths still too large for either capture format.
     /// Never persisted or used as a source of content or stat hints.
     oversized: BTreeSet<String>,
+    /// Manifest paths last seen holding a file past the size History keeps,
+    /// where the entry has the smaller one capture recorded. Never persisted.
+    grown: BTreeSet<String>,
     /// Folded collision keys across `manifest`, `retire_candidates`, and
     /// `oversized`, refcounted so scoped checks catch case/NFC variants in O(1).
     collision_counts: BTreeMap<String, usize>,
@@ -799,6 +810,7 @@ impl ReconcileController {
         ReconcileController {
             manifest: ScanManifest::empty(),
             oversized: BTreeSet::new(),
+            grown: BTreeSet::new(),
             generation: ScanGeneration::default(),
             dirty: true,
             dirty_epoch: 1,
@@ -854,6 +866,7 @@ impl ReconcileController {
             manifest,
             generation,
             oversized: BTreeSet::new(),
+            grown: BTreeSet::new(),
             dirty: true,
             dirty_epoch: 1,
             full_dirty: true,
@@ -941,6 +954,33 @@ impl ReconcileController {
                 size: entry.size,
                 mtime_ms: entry.mtime_ms,
                 sha256: entry.sha256.clone(),
+                file_identity: entry.file_identity,
+            })
+            .collect()
+    }
+
+    /// Each tracked file [`Self::stat_hints`] leaves out whose identity is
+    /// known, such as one past the size a scan reads. Nothing is said about
+    /// its bytes, so it has no hash. A small file written moments ago waits
+    /// until it settles. One past the size History keeps does not, because its
+    /// identity alone tells where it goes.
+    pub fn unread_file_ids(&self) -> Vec<StatHintEntry> {
+        self.manifest
+            .iter()
+            .filter(|(path, entry)| {
+                entry.mtime_ms == 0
+                    && entry.file_identity.is_some()
+                    && (crate::bounds::outgrows_history(path, entry.size)
+                        || self
+                            .unpaired_paths
+                            .get(*path)
+                            .is_none_or(|settle_at| *settle_at == 0))
+            })
+            .map(|(path, entry)| StatHintEntry {
+                path: path.clone(),
+                size: entry.size,
+                mtime_ms: 0,
+                sha256: String::new(),
                 file_identity: entry.file_identity,
             })
             .collect()
@@ -1051,6 +1091,7 @@ impl ReconcileController {
         entry: ManifestEntry,
         unpaired_deadline: Option<i64>,
     ) {
+        self.grown.remove(&path);
         let was_present = self.manifest.get(&path).is_some();
         let unpaired = entry.mtime_ms == 0 && !is_access_marker(&path);
         self.manifest.insert(path.clone(), entry);
@@ -1067,6 +1108,7 @@ impl ReconcileController {
     fn remove_manifest(&mut self, path: &str) {
         if self.manifest.get(path).is_some() {
             self.manifest.remove(path);
+            self.grown.remove(path);
             self.untrack_collision_path(path);
             self.unpaired_paths.remove(path);
         }
@@ -1174,6 +1216,29 @@ impl ReconcileController {
         if self.outstanding {
             return Err(FilesError::StaleReconcilePlan);
         }
+        // Its older version would be deleted everywhere, so a file too large
+        // for History counts as deleted only once two looks miss it.
+        let mut missed = BTreeSet::new();
+        if let Some(run) = self.look(scanner, root, token, absence_probe, &mut missed, false)? {
+            return Ok(run);
+        }
+        let run = self.look(scanner, root, token, absence_probe, &mut missed, true)?;
+        Ok(run.unwrap_or(ReconcileRun::Cancelled))
+    }
+
+    /// One scan and its plan. When files too large for History are gone and
+    /// the scan didn't see where to, the first look notes them in `missed` and
+    /// plans nothing. The `last` one plans the deletion of those, and leaves
+    /// others for the next reconcile.
+    fn look(
+        &mut self,
+        scanner: &Scanner,
+        root: &Path,
+        token: &CancellationToken,
+        absence_probe: &dyn AbsenceProbe,
+        missed: &mut BTreeSet<String>,
+        last: bool,
+    ) -> Result<Option<ReconcileRun>, FilesError> {
         let scan_started_ms = now_ms();
         let (outcome, has_hard_linked_files) = scanner.scan_for_capture_with_link_flag(
             root,
@@ -1184,7 +1249,7 @@ impl ReconcileController {
         let mut listing = match outcome {
             // Cancelled mid-scan: commit nothing. Dirty and generation stay put
             // — the state is consistent and the work is resumable.
-            ScanOutcome::Cancelled => return Ok(ReconcileRun::Cancelled),
+            ScanOutcome::Cancelled => return Ok(Some(ReconcileRun::Cancelled)),
             ScanOutcome::Completed(listing) => listing,
         };
         self.has_hard_linked_files = has_hard_linked_files;
@@ -1200,8 +1265,11 @@ impl ReconcileController {
         self.replace_oversized(next_oversized);
 
         let pending_unpaired_deadlines = clamp_mtimes(&mut listing.files, scan_started_ms);
+        crate::moves::identify_outgrown(root, &self.manifest, &mut listing.files);
         for file in &listing.files {
-            self.refresh_unchanged(file, &pending_unpaired_deadlines);
+            if !self.refresh_unchanged(file, &pending_unpaired_deadlines) {
+                self.note_grown(file);
+            }
         }
         // Skipped files (evicted, over-cap, unowned) are never in `listing.files`
         // and cannot be refreshed by scoped scans; drop them plus any matured
@@ -1210,6 +1278,7 @@ impl ReconcileController {
         for skipped in &listing.skipped {
             self.unpaired_paths.remove(&skipped.path);
         }
+        self.refresh_unread_identities(root, &listing);
         self.unpaired_paths
             .retain(|_, settle_at| *settle_at > scan_started_ms);
 
@@ -1250,12 +1319,30 @@ impl ReconcileController {
         degraded_paths.extend(diff.unconfirmed_removed.iter().cloned());
         degraded_paths.sort();
         degraded_paths.dedup();
-        let degraded = scan_degraded || !diff.unconfirmed_removed.is_empty();
+        let mut degraded = scan_degraded || !diff.unconfirmed_removed.is_empty();
 
         if !include_disk_markers(root, &listing, &mut diff, scanner.bounds(), token)? {
-            return Ok(ReconcileRun::Cancelled);
+            return Ok(Some(ReconcileRun::Cancelled));
         }
+        crate::moves::find_outgrown(root, &self.manifest, &listing, &mut diff);
         let moves = crate::moves::pair_moves(root, &self.manifest, &listing, &diff);
+        // Until a scan has read everything, any file may have grown unseen.
+        let grown = self.has_completed_full_baseline.then_some(&self.grown);
+        let mut lost = crate::moves::lost_outgrown(&self.manifest, grown, &diff, &moves);
+        if !last && !lost.is_empty() {
+            *missed = lost;
+            return Ok(None);
+        }
+        lost.retain(|path| !missed.contains(path));
+        if !lost.is_empty() {
+            diff.removed.retain(|path| !lost.contains(path));
+            removed_sha256.retain(|path, _| !lost.contains(path));
+            degraded_paths.extend(lost.iter().cloned());
+            degraded_paths.sort();
+            diff.unconfirmed_removed.extend(lost);
+            diff.unconfirmed_removed.sort();
+            degraded = true;
+        }
         let from = self.generation;
         let to = from.next();
         let prepared_from_dirty = self.dirty;
@@ -1278,15 +1365,20 @@ impl ReconcileController {
         for (from, to) in &mut plan.respelled_retires {
             if spellings.get(&to.path) == Some(&1) {
                 to.seen_sha256 = removed_sha256.get(from).cloned();
+                to.seen_outgrown = self
+                    .manifest
+                    .get(from)
+                    .is_some_and(|entry| crate::bounds::outgrows_history(from, entry.size));
             }
         }
         plan.removed_sha256 = removed_sha256;
+        plan.outgrown_from = self.outgrown_from(&plan.ops);
         plan.respelled_folders = listing.respelled_folders;
         self.outstanding = true;
         self.outstanding_scoped = false;
         self.pending_unpaired_deadlines = pending_unpaired_deadlines;
         self.full_scans = self.full_scans.saturating_add(1);
-        Ok(ReconcileRun::Completed(Box::new(plan)))
+        Ok(Some(ReconcileRun::Completed(Box::new(plan))))
     }
 
     /// Look again at files whose own fence has passed, so their time and
@@ -1395,6 +1487,67 @@ impl ReconcileController {
         true
     }
 
+    /// Note which file a tracked path names now that is past the size History
+    /// keeps. Whatever becomes of this scan, it may be the last to see the file
+    /// here, and the next one finds it under another name only by this.
+    fn note_grown(&mut self, file: &FileEntry) {
+        if !crate::bounds::outgrows_history(&file.path, file.size) {
+            return;
+        }
+        let Some(entry) = self.manifest.entry_mut(&file.path) else {
+            return;
+        };
+        self.grown.insert(file.path.clone());
+        if file.file_identity.is_some() && entry.file_identity != file.file_identity {
+            entry.mtime_ms = 0;
+            entry.file_identity = file.file_identity;
+            self.manifest_revision = self.manifest_revision.wrapping_add(1);
+        }
+    }
+
+    /// Note which file each tracked path past the scan's size limit names now.
+    /// A save that replaced the file gave it a new identity, and a rename that
+    /// follows is found only by that.
+    fn refresh_unread_identities(&mut self, root: &Path, listing: &ScanListing) {
+        let identity = FileIdentity::below(root);
+        for skipped in &listing.skipped {
+            if skipped.reason != crate::SkipReason::OverCap
+                || !crate::bounds::outgrows_history(&skipped.path, skipped.size)
+            {
+                continue;
+            }
+            if self.manifest.get(&skipped.path).is_some() {
+                self.grown.insert(skipped.path.clone());
+            }
+            if let Some(entry) = self.manifest.entry_mut(&skipped.path)
+                && let Some(now) = identity(&skipped.path)
+                && entry.file_identity != Some(now)
+            {
+                // The time belongs to the file that was replaced. Beside the
+                // new one it could pass a later file off as read.
+                entry.mtime_ms = 0;
+                entry.file_identity = Some(now);
+                self.manifest_revision = self.manifest_revision.wrapping_add(1);
+            }
+        }
+    }
+
+    fn outgrown_from(&self, ops: &[CaptureOp]) -> BTreeMap<String, String> {
+        ops.iter()
+            .filter_map(|op| match op {
+                CaptureOp::Ingest {
+                    path,
+                    size,
+                    reason: IngestReason::Changed,
+                    ..
+                } if crate::bounds::outgrows_history(path, *size) => {
+                    Some((path.clone(), self.manifest.get(path)?.sha256.clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     fn try_reconcile_scoped(
         &mut self,
         scanner: &Scanner,
@@ -1460,9 +1613,11 @@ impl ReconcileController {
         };
 
         let pending_unpaired_deadlines = clamp_mtimes(&mut listing.files, scan_started_ms);
+        crate::moves::identify_outgrown(root, &self.manifest, &mut listing.files);
         let mut changed = Vec::new();
         for file in listing.files {
             if !self.refresh_unchanged(&file, &pending_unpaired_deadlines) {
+                self.note_grown(&file);
                 changed.push(file);
             }
         }
@@ -1484,7 +1639,7 @@ impl ReconcileController {
         let to = from.next();
         let prepared_from_dirty = self.dirty;
         let dirty_epoch = self.dirty_epoch;
-        let plan = ReconcilePlan::from_diff(
+        let mut plan = ReconcilePlan::from_diff(
             diff,
             |_| None,
             BTreeMap::new(),
@@ -1495,6 +1650,7 @@ impl ReconcileController {
             false,
             Vec::new(),
         );
+        plan.outgrown_from = self.outgrown_from(&plan.ops);
         self.outstanding = true;
         self.outstanding_scoped = true;
         self.pending_unpaired_deadlines = pending_unpaired_deadlines;
@@ -1574,6 +1730,15 @@ impl ReconcileController {
                 });
             }
         }
+        // Other bytes than the scan read could be another file's. One past the
+        // size History keeps is only followed by its identity, and the next
+        // scan corrects that, so a file still being written keeps it.
+        let still_growing = |path: &str, size: u64| {
+            plan.file_identities
+                .get(path)
+                .copied()
+                .filter(|_| crate::bounds::outgrows_history(path, size))
+        };
         for op in &plan.ops {
             if let Some(held) = held.get(op.path()) {
                 let CaptureOp::Ingest {
@@ -1590,7 +1755,7 @@ impl ReconcileController {
                 let (mtime_ms, file_identity) = if matched_scan {
                     (*mtime_ms, plan.file_identities.get(op.path()).copied())
                 } else {
-                    (0, None)
+                    (0, still_growing(op.path(), held.size))
                 };
                 let deadline = if mtime_ms > 0 {
                     None
@@ -1652,6 +1817,11 @@ impl ReconcileController {
                     mtime_ms: op_mtime_ms,
                     ..
                 } => {
+                    // A file left out as too large is followed again once a
+                    // move takes History's older version there.
+                    if self.oversized.remove(path) {
+                        self.untrack_collision_path(path);
+                    }
                     // A re-reading sink can persist newer bytes than the scan
                     // hashed; record what was actually captured so a later
                     // revert to the scan-time bytes still diffs as a change.
@@ -1668,7 +1838,7 @@ impl ReconcileController {
                     let (mtime_ms, file_identity) = if matched_scan {
                         (*op_mtime_ms, plan.file_identities.get(path).copied())
                     } else {
-                        (0, None)
+                        (0, still_growing(path, *size))
                     };
                     let deadline = if mtime_ms > 0 {
                         None
@@ -1819,7 +1989,8 @@ const MTIME_GRANULARITY_MARGIN_MS: i64 = 2000;
 /// hashes ([`recordable_mtime_ms`], the racy-write fence). Everything
 /// downstream — the refresh and the plan's ops — carries the clamped value,
 /// never the raw observation. A file identity is recorded only beside a
-/// non-zero mtime. Returns when each clamped file settles, or `None` for an
+/// non-zero mtime, or for a file past the size History keeps, which may be
+/// renamed before it settles. Returns when each clamped file settles, or `None` for an
 /// unstable read: waiting will not pair it. Access markers are left out, so
 /// nothing waits for them.
 fn clamp_mtimes(files: &mut [FileEntry], scan_started_ms: i64) -> BTreeMap<String, Option<i64>> {
@@ -1836,7 +2007,9 @@ fn clamp_mtimes(files: &mut [FileEntry], scan_started_ms: i64) -> BTreeMap<Strin
                 let deadline = (raw > 0).then(|| raw.saturating_add(MTIME_GRANULARITY_MARGIN_MS));
                 pending_unpaired_deadlines.insert(file.path.clone(), deadline);
             }
-            file.file_identity = None;
+            if !crate::bounds::outgrows_history(&file.path, file.size) {
+                file.file_identity = None;
+            }
         }
     }
     pending_unpaired_deadlines
@@ -2050,6 +2223,7 @@ mod ack_receipt_tests {
             unconfirmed_removed: Vec::new(),
             respelled_retires: BTreeMap::new(),
             removed_sha256: Default::default(),
+            outgrown_from: Default::default(),
             moves: Default::default(),
             file_identities: Default::default(),
             degraded: false,

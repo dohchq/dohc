@@ -3,6 +3,7 @@
 //! a first-class, explicit value — never a `num_cpus` guess in library code
 //! (pools sized by config, not the machine).
 
+use crate::policy::{PathClassification, classify_engine_file_path};
 use std::num::NonZeroUsize;
 
 /// Maximum UTF-8 text payload owned by workspace capture. The engine-domain
@@ -15,8 +16,23 @@ pub const MAX_CAPTURE_TEXT_BYTES: u64 = 10 * 1024 * 1024;
 /// this cap is not engine-ownable in any representation.
 pub const MAX_CAPTURE_BINARY_BYTES: u64 = 10 * 1024 * 1024;
 
-pub(crate) fn exceeds_capture_caps(size: u64) -> bool {
+/// Whether capture never keeps a file of `size` bytes, whatever it holds.
+pub fn exceeds_capture_caps(size: u64) -> bool {
     size > MAX_CAPTURE_TEXT_BYTES.max(MAX_CAPTURE_BINARY_BYTES)
+}
+
+/// Maximum text of a protected file. The engine checks that this equals the
+/// encrypted store's own limit.
+pub const MAX_CAPTURE_SECRET_BYTES: u64 = 1024 * 1024;
+
+/// Whether a file of `size` bytes at `path` is past the size History keeps.
+/// A person can still have dohc keep one that is not text.
+pub fn outgrows_history(path: &str, size: u64) -> bool {
+    if classify_engine_file_path(path) == PathClassification::Secret {
+        size > MAX_CAPTURE_SECRET_BYTES
+    } else {
+        exceeds_capture_caps(size)
+    }
 }
 
 /// What to do when a file exceeds [`ScanBounds::max_file_bytes`]. The TS capture

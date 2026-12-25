@@ -29,7 +29,8 @@ pub struct ManifestEntry {
     /// [`crate::scan::FileEntry`]); `0` always re-hashes.
     pub mtime_ms: i64,
     /// Which file the path named when that scan read it, recorded only
-    /// beside a non-zero `mtime_ms`. A hint, never part of the diff.
+    /// beside a non-zero `mtime_ms`, except for a file past the size History
+    /// keeps. A hint, never part of the diff.
     pub file_identity: Option<FileIdentity>,
 }
 

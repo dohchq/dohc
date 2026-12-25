@@ -13,8 +13,9 @@
 //!   root, and the whole file is ignored, so the next scan reads every file
 //!   again. When the root's identity cannot be read, the file is written with
 //!   no root and no entries.
-//! * It keeps the entries the stat hints keep that have an identity: settled,
-//!   ordinary content, never a secret or narrowed path. Reads and writes are
+//! * It keeps the entries the stat hints keep that have an identity, and files
+//!   no scan read, with no mtime and a zero hash: ordinary content, never a
+//!   secret or narrowed path. Reads and writes are
 //!   best effort under a size bound, a link is refused, and a write
 //!   goes to a pending file renamed into place.
 //! * The stat hints keep their format, and an older engine ignores this file.
@@ -37,11 +38,13 @@
 
 use crate::capture_stat_hints::{
     DIGEST_BYTES, MAX_STAT_HINTS_FILE_BYTES, Reader, decode_sha256_hex, digest_of, is_persistable,
-    is_tracked, read_sidecar, write_sidecar,
+    is_tracked, may_persist, read_sidecar, write_sidecar,
 };
-use dohc_engine_files::{FileIdentity, StatHintEntry};
+use dohc_engine_files::{
+    CaptureOp, FileIdentity, IngestReason, ReconcilePlan, StatHintEntry, StatHintSnapshot,
+};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 /// The cache's name in the store's folder.
@@ -80,6 +83,44 @@ pub(crate) struct FileIds {
     entries: BTreeMap<String, RememberedFile>,
 }
 
+/// What a scan saw of the paths capture tracks that its manifest doesn't say.
+#[derive(Default)]
+pub(crate) struct Observed {
+    /// The file each changed path names now.
+    found: BTreeMap<String, FileIdentity>,
+    /// Paths that are gone or were not seen, or changed to a file it couldn't
+    /// tell.
+    unknown: HashSet<String>,
+}
+
+impl Observed {
+    pub(crate) fn by(plan: &ReconcilePlan) -> Self {
+        let mut observed = Self {
+            found: BTreeMap::new(),
+            unknown: plan.unconfirmed_removed.iter().cloned().collect(),
+        };
+        for op in &plan.ops {
+            let path = op.path();
+            match (op, plan.file_identities.get(path)) {
+                (
+                    CaptureOp::Ingest {
+                        reason: IngestReason::Added,
+                        ..
+                    },
+                    _,
+                ) => {}
+                (CaptureOp::Ingest { .. }, Some(identity)) => {
+                    observed.found.insert(path.to_owned(), *identity);
+                }
+                _ => {
+                    observed.unknown.insert(path.to_owned());
+                }
+            }
+        }
+        observed
+    }
+}
+
 impl FileIds {
     /// The identity a seed may record for `path`, whose seeded entry is
     /// `(size, mtime_ms, sha256_hex)`. Only an entry for that exact settled
@@ -99,14 +140,85 @@ impl FileIds {
             && decode_sha256_hex(sha256_hex) == Some(remembered.sha256))
         .then_some(remembered.identity)
     }
+
+    /// Which file `path` named at capture's last look, whatever that file held.
+    /// It can tell where a file past the size History keeps went while dohc
+    /// was closed, and nothing about its bytes.
+    pub(crate) fn last_identity(&self, path: &str) -> Option<FileIdentity> {
+        self.entries.get(path).map(|remembered| remembered.identity)
+    }
+
+    /// The identities in a look that stays in memory, protected files' too,
+    /// for [`Self::last_identity`] only.
+    pub(crate) fn in_memory(look: &StatHintSnapshot) -> Self {
+        let entries = look.entries.iter().chain(&look.unread);
+        let entries = entries.filter_map(|entry| {
+            let remembered = RememberedFile {
+                size: entry.size,
+                mtime_ms: 0,
+                sha256: [0; 32],
+                identity: entry.file_identity?,
+            };
+            Some((entry.path.clone(), remembered))
+        });
+        Self {
+            entries: entries.collect(),
+        }
+    }
+
+    /// Add which file a scan observed at each path whose change isn't recorded.
+    /// With some `recorded`, that is each path these still list: a recorded one
+    /// has the same file here, or isn't listed once its bytes changed.
+    pub(crate) fn add_observed(&mut self, observed: &Observed, recorded: bool) {
+        if recorded {
+            for (path, identity) in &observed.found {
+                if let Some(entry) = self.entries.get_mut(path) {
+                    entry.identity = *identity;
+                }
+            }
+            return;
+        }
+        for (path, identity) in &observed.found {
+            let remembered = RememberedFile {
+                size: 0,
+                mtime_ms: 0,
+                sha256: [0; 32],
+                identity: *identity,
+            };
+            self.entries.insert(path.clone(), remembered);
+        }
+        // A file that took another's path is that path's from now on, as when
+        // this is recorded. Any other stays with the path it had, so that
+        // one's history follows it.
+        let known = |path: &String| !observed.unknown.contains(path);
+        let seen = self.entries.iter().filter(|(path, _)| known(path));
+        let seen: HashSet<_> = seen.map(|(_, entry)| entry.identity).collect();
+        self.entries
+            .retain(|path, entry| known(path) || !seen.contains(&entry.identity));
+    }
 }
 
 /// The identities worth persisting: each entry the stat hints keep that
-/// has an identity.
+/// has an identity, and each `unread` file, for [`FileIds::last_identity`].
 pub(crate) fn persistable_file_ids(
     entries: &[StatHintEntry],
+    unread: &[StatHintEntry],
     narrowed: impl Fn(&str) -> bool,
 ) -> FileIds {
+    let unread = unread
+        .iter()
+        .filter(|entry| may_persist(&entry.path, &narrowed))
+        .filter_map(|entry| {
+            Some((
+                entry.path.clone(),
+                RememberedFile {
+                    size: entry.size,
+                    mtime_ms: 0,
+                    sha256: [0; 32],
+                    identity: entry.file_identity?,
+                },
+            ))
+        });
     let entries = entries
         .iter()
         .filter(|entry| is_persistable(entry, &narrowed))
@@ -121,6 +233,7 @@ pub(crate) fn persistable_file_ids(
                 },
             ))
         })
+        .chain(unread)
         .collect();
     FileIds { entries }
 }

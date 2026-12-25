@@ -37,6 +37,7 @@ async function fixture(trackedPaths = ["folder/tracked.txt"]) {
       work({
         policy: await readWorkspaceEnginePolicy(rootPath),
         recordDisk: async () => trackedPaths,
+        hasPath: async () => false,
         delete: vi.fn(async () => "delete-moment"),
       } as never),
   };

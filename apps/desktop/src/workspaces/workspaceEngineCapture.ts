@@ -465,8 +465,8 @@ export interface AuthoredPathChanges {
   // file is written and one gone from disk is deleted. A file capture had not
   // seen yet lands as its own row. Answers the files History holds afterward,
   // with their bytes: a regular file over the size History keeps is left out,
-  // and any head History had for it is deleted. Refuses a file that is not a
-  // regular file.
+  // though History still has any older version of it. Refuses a file that is
+  // not a regular file.
   recordDisk(path: string, files: readonly string[]): Promise<string[]>;
   // Whether History holds exactly `bytes` as the protected file at `path`,
   // so Restore could bring them back. Never throws.
@@ -1040,6 +1040,8 @@ export interface WorkspaceEngineCaptureOptions extends RestartSafeYDocSessionHoo
   onRetainedCopies?: (summary: RetainedCopiesSummary) => void;
   onHeldFiles?: (files: CaptureFileHold[]) => void;
   onOutsideChanges?: (changes: OutsideChange[]) => void;
+  // Files too large to sync, whose older version History still has.
+  onOutgrownFiles?: (paths: string[]) => void;
   onOutsideChangeTaken?: () => void;
   // Injectable disk mutation seam so tests can exercise mid-switch failures
   // without real fs faults. Defaults to careful direct fs writes with
@@ -4002,6 +4004,7 @@ export function createWorkspaceEngineCapture(
             options.onSecretKeyUnavailable?.(status.secretKeyUnavailable ?? null);
           options.onHeldFiles?.(status.heldFiles);
           options.onOutsideChanges?.(await outsideChangesKept(engine, status));
+          options.onOutgrownFiles?.(status.outgrownFiles);
           for (const path of status.deferredWrites) liveYDocSessions.get(path)?.takeOutsideWrite();
         }
         const healthy = captureWorks(status);
@@ -7588,12 +7591,16 @@ export function createWorkspaceEngineCapture(
                   const single = files.length === 1 ? await readable(files[0]!) : undefined;
                   if (!single) for (const file of files) await readable(file);
                   const held: string[] = [];
+                  const outgrown: string[] = [];
                   for (const file of await orderFileSteps(
                     engine,
                     files.map((path) => ({ path, delete: false })),
                   )) {
                     const disk = single ?? (await readable(file));
-                    if (disk.kind === "untracked-content") continue;
+                    if (disk.kind === "untracked-content") {
+                      if (disk.reason.startsWith("oversized")) outgrown.push(file);
+                      continue;
+                    }
                     if (!(await historyTakes(engine, versionId, policy, file))) continue;
                     if (
                       disk.kind === "binary" &&
@@ -7621,10 +7628,10 @@ export function createWorkspaceEngineCapture(
                     });
                     held.push(file);
                   }
-                  // A head for a file gone from disk, or for one now over the
-                  // size History keeps or no longer UTF-8, is deleted as capture would delete it.
+                  // A head for a file gone from disk, or for one no longer
+                  // UTF-8, is deleted as capture would delete it.
                   const onDisk = new Set(files);
-                  const kept = new Set(held);
+                  const kept = new Set([...held, ...outgrown]);
                   const heads = await engine.listTextFileMetadata({
                     workspaceId,
                     versionId,

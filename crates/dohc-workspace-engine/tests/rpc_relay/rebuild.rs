@@ -657,11 +657,11 @@ async fn a_left_out_file_stays_in_place(workspace_id: &str, folder: &'static str
 /// A file no other program can read until this drops: on Windows a handle
 /// open on it that shares nothing, elsewhere a file with no permissions.
 #[cfg(windows)]
-struct Unreadable {
+pub(crate) struct Unreadable {
     _held: std::fs::File,
 }
 #[cfg(unix)]
-struct Unreadable {
+pub(crate) struct Unreadable {
     path: std::path::PathBuf,
 }
 #[cfg(unix)]
@@ -673,7 +673,7 @@ impl Drop for Unreadable {
 }
 
 /// None when this process can read the file anyway (root on Unix).
-fn hold_unreadable(path: &std::path::Path) -> Option<Unreadable> {
+pub(crate) fn hold_unreadable(path: &std::path::Path) -> Option<Unreadable> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
