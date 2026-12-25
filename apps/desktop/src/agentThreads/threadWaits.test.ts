@@ -224,8 +224,10 @@ async function setup() {
       // Each look here is asked for.
       pollMs: 3_600_000,
     });
-    cleanups.push(() => {
+    cleanups.push(async () => {
       waits.stop();
+      // After a stop this only waits for the look under way, which may still save a notice.
+      await waits.look();
       expect(errors).toEqual([]);
     });
     return {
