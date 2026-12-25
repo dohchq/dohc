@@ -163,11 +163,12 @@ it.skipIf(engine.missing)(
       });
       expect(given.status).toBe(200);
       const [people] = (await check()).people;
-      expect(people).toEqual(["ana@dohc.test"]);
+      expect(people!.map(({ name }) => name)).toEqual(["ana@dohc.test"]);
+      const ids = people!.map(({ id }) => id);
       expect(await move(file)).toEqual({ stays: "people-changed" });
-      expect(await move(file, people)).toEqual({ path: landing });
+      expect(await move(file, ids)).toEqual({ path: landing });
       const back = { reference, path: landing, backTo: "Trips/Menu.md" };
-      expect(await move(back, people)).toEqual({ path: "Trips/Menu.md" });
+      expect(await move(back, ids)).toEqual({ path: "Trips/Menu.md" });
       const { shareId: canvasShare, grantId: canvasGrant } = given.body as typeof shared.body & {
         shareId: string;
         grantId: string;

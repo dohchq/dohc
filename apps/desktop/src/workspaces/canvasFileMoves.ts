@@ -22,7 +22,7 @@ import {
   type WorkspaceSiteSource,
 } from "@dohc/workspace-core/sites";
 import { grantedIndex } from "../access/accessQuery";
-import type { CanvasFile, CanvasFileStay } from "../ipc/canvasFileMoveOperations";
+import type { CanvasFile, CanvasFileStay, CanvasPerson } from "../ipc/canvasFileMoveOperations";
 import { absentAsNull } from "./diskSpelling";
 import { moveAccessWarning } from "./moveAccessWarning";
 import { appIsBuiltFrom } from "./ownerAppPublication";
@@ -112,7 +112,7 @@ async function placeStays(
 }
 
 /** Why a file stays, or null, and the people who can open it in the canvas's folder. */
-type Said = { why: CanvasFileStay | null; people: string[] };
+type Said = { why: CanvasFileStay | null; people: CanvasPerson[] };
 const staysFor = (why: CanvasFileStay): Said => ({ why, people: [] });
 
 /** What one listing says about moving a file. */
@@ -133,10 +133,14 @@ function serverSays(
   const sharesOf = (path: string) => index.forPath({ versionId: null, path });
   const ofCanvas = sharesOf(marker(canvasId));
   const canvasGrants = new Set(ofCanvas.map((share) => share.grantId));
-  // A link opens the canvas for people nobody can name.
-  const unnamed = ofCanvas.some((share) => share.via !== "named" || share.selector?.kind);
+  // A link or a Group opens the canvas for people the dialog can't name.
+  const unnamed = ofCanvas.some((share) => share.via === "link")
+    ? "canvas-linked"
+    : ofCanvas.some((share) => share.selector?.kind)
+      ? "canvas-group"
+      : null;
   return ({ backTo }, { from, to }) => {
-    if (unnamed) return staysFor("canvas-shared");
+    if (unnamed) return staysFor(unnamed);
     // Outside the canvas nobody may open the file, and in it only those who have the canvas.
     const back = backTo !== undefined;
     const inside = sharesOf(back ? from : to);
@@ -147,10 +151,12 @@ function serverSays(
     // The server leaves a folder that ever held a list out of a canvas share, files and all.
     if (!back && !folders) return staysFor("unchecked");
     if (!back && folders!.some((folder) => within(to, folder))) return staysFor("was-list");
-    const names = inside.map(
-      (share) => share.recipientEmail ?? share.recipientUserId ?? "Unnamed person",
-    );
-    return { why: null, people: [...new Set(names)].sort() };
+    const people = new Map<string, CanvasPerson>();
+    for (const { recipientUserId: account, recipientEmail: email } of inside) {
+      const id = account === null ? `invited:${email}` : `account:${account}`;
+      people.set(id, { id, name: email ?? account ?? "Unnamed person" });
+    }
+    return { why: null, people: [...people.values()].sort((a, b) => (a.name < b.name ? -1 : 1)) };
   };
 }
 
@@ -268,7 +274,7 @@ export function createCanvasFileMoves<Event, W extends Workspace>(dependencies: 
     async check(
       workspace: W,
       { canvasId, files }: { canvasId: string; files: readonly CanvasFile[] },
-    ): Promise<{ stays: (CanvasFileStay | null)[]; people: string[][] }> {
+    ): Promise<{ stays: (CanvasFileStay | null)[]; people: CanvasPerson[][] }> {
       const found = await places(workspace, canvasId, files);
       const asks = found.some((place) => typeof place !== "string");
       const server = asks ? await askServer(workspace.workspaceId, canvasId) : null;
@@ -321,8 +327,10 @@ export function createCanvasFileMoves<Event, W extends Workspace>(dependencies: 
                 await saved(true);
                 const { says, fresh } = await askServer(workspaceId, canvasId);
                 const { why: stays, people } = says(file, now);
-                const named = JSON.stringify(people) === JSON.stringify([...input.people].sort());
-                refuse(stays ?? (named ? null : "people-changed"));
+                const named = new Set(input.people);
+                const same =
+                  people.length === named.size && people.every(({ id }) => named.has(id));
+                refuse(stays ?? (same ? null : "people-changed"));
                 cleared = { ...now, fresh };
               },
               admit: async (workspace) => {

@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type MouseEvent } 
 import { sharedCollectionOf } from "@dohc/security-contract/share-selector";
 import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
 import { canvasFolder } from "../../canvasLayout";
-import type { CanvasFile, CanvasFileStay } from "../../ipc/canvasFileMoveOperations";
+import type { CanvasFile, CanvasFileStay, CanvasPerson } from "../../ipc/canvasFileMoveOperations";
 import { bridge } from "../bridge";
 import { ipcErrorMessage } from "../ipcError";
 import { basenameOf, dirnameOf } from "../path";
@@ -32,7 +32,8 @@ const STAYS: Record<CanvasFileStay, string> = {
   "not-main": "Open Main to move it",
   changed: "Changed since you opened this",
   unsaved: "Has edits that aren’t saved yet",
-  "canvas-shared": "This canvas is shared by a link",
+  "canvas-linked": "This canvas is shared by a link",
+  "canvas-group": "A whole Group or workspace has this canvas",
   "people-changed": "Other people have this canvas now",
   shared: "Shared where it is",
   "shared-there": "An older share would show it",
@@ -41,7 +42,7 @@ const STAYS: Record<CanvasFileStay, string> = {
 };
 
 export type PlacedFile = Pick<CanvasFile, "reference" | "path">;
-type Answer = { stays: CanvasFileStay | null; people: string[]; comments: boolean };
+type Answer = { stays: CanvasFileStay | null; people: CanvasPerson[] };
 
 const AND = new Intl.ListFormat("en", { type: "conjunction" });
 
@@ -94,21 +95,12 @@ export function CanvasShareFiles(props: {
         canvasId,
         files,
       });
-      const answers = files.map(async ({ reference, path, backTo }, n) => {
-        // What was said before a file comes to people stays with the owner.
-        const arrives = stays[n] === null && people[n]!.length > 0 && backTo === undefined;
-        const listed = arrives
-          ? await bridge()
-              .listFileComments({ workspaceId, path })
-              .catch(() => null)
-          : null;
-        const comments =
-          !!listed &&
-          "comments" in listed &&
-          listed.comments.some(({ messages }) => messages.length > 0);
-        return [reference, { stays: stays[n]!, people: people[n]!, comments }] as const;
-      });
-      return new Map<string, Answer>(await Promise.all(answers));
+      return new Map(
+        files.map(({ reference }, n): [string, Answer] => [
+          reference,
+          { stays: stays[n]!, people: people[n]! },
+        ]),
+      );
     },
   });
   const { retry } = checked;
@@ -142,7 +134,7 @@ export function CanvasShareFiles(props: {
   async function move(file: CanvasFile) {
     if (moving !== null || settling) return;
     const { reference, path, backTo } = file;
-    const people = answered?.get(reference)?.people ?? [];
+    const people = (answered?.get(reference)?.people ?? []).map(({ id }) => id);
     const id = crypto.randomUUID();
     moveId.current = id;
     setMoving(reference);
@@ -189,7 +181,10 @@ export function CanvasShareFiles(props: {
   const left = rows.filter(({ file }) => file.backTo === undefined);
   const answers = left.map(({ file }) => stays(file));
   // Someone has the canvas already, so this isn't only about whom the owner invites next.
-  const had = [...(answered?.values() ?? [])].some(({ people }) => people.length > 0);
+  const had = [...(answered?.values() ?? [])].some(
+    ({ stays: why, people }) =>
+      people.length > 0 || why === "canvas-linked" || why === "canvas-group",
+  );
   return (
     <section
       ref={section}
@@ -215,6 +210,10 @@ export function CanvasShareFiles(props: {
             {answers.includes(null)
               ? "Move a file here to include it. Images and files it links to stay behind."
               : null}
+            {/* Inviting someone shares the comments that are there, so this is about a move only. */}
+            {had && answers.includes(null)
+              ? " Comments started outside this canvas stay with you."
+              : null}
           </p>
         ) : null}
       </div>
@@ -228,7 +227,7 @@ export function CanvasShareFiles(props: {
           const { reference, path, backTo } = file;
           const back = backTo !== undefined;
           const why = stays(file);
-          const { people = [], comments } = answered?.get(reference) ?? {};
+          const { people = [] } = answered?.get(reference) ?? {};
           return (
             <li key={reference} className="flex flex-col gap-1" onClickCapture={onlyFirstClick}>
               <div className="flex items-center gap-2 text-[13px]">
@@ -236,10 +235,10 @@ export function CanvasShareFiles(props: {
                   {name}
                 </span>
                 <span className="text-[12px] text-muted">
-                  {back
-                    ? "In this canvas now"
-                    : why && why !== "unchecked"
-                      ? STAYS[why]
+                  {why && why !== "unchecked"
+                    ? STAYS[why]
+                    : back
+                      ? "In this canvas now"
                       : from && `In ${basenameOf(from)}`}
                 </span>
                 {shown(file) ? (
@@ -256,10 +255,9 @@ export function CanvasShareFiles(props: {
                 ) : null}
               </div>
               {people.length ? (
-                <p className="m-0 text-[12px] leading-4 text-muted">
-                  {AND.format(people)}{" "}
+                <p className="m-0 break-words text-[12px] leading-4 text-muted">
+                  {AND.format(people.map(({ name }) => name))}{" "}
                   {!back ? "will see it." : people.length === 1 ? "sees it." : "see it."}
-                  {comments ? " Its earlier comments stay with you." : null}
                 </p>
               ) : null}
               {failed?.reference === reference ? (

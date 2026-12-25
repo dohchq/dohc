@@ -206,7 +206,7 @@ describe("a file the owner moves into a canvas before sharing it", () => {
     it("stays when a workspace member or a link holder can open it, or a list there is shared", async () => {
       const h = await home();
       h.world.listing = shares({ kind: "workspace", role: "member" });
-      await h.stays("canvas-shared");
+      await h.stays("canvas-group");
       const link = on(`${folder}/Menu.md`) as Extract<RosterListing, { links: unknown[] }>;
       h.world.listing = {
         ...shares(),
@@ -232,22 +232,27 @@ describe("a file the owner moves into a canvas before sharing it", () => {
         const grants = listing.grants!.map((grant, n) => (n === 0 ? { ...grant, ...ana } : grant));
         return { ...listing, grants } as RosterListing;
       }
-      const both = ["ana@dohc.test", "ben@dohc.test"];
+      const both = ["account:ana", "account:ben"];
+      const named = [
+        { id: "account:ana", name: "ana@dohc.test" },
+        { id: "account:ben", name: "ben@dohc.test" },
+      ];
 
       it("names them, moves the file once the click names them too, and takes it back", async () => {
         const h = await home();
         h.world.listing = given();
-        expect(await h.checked()).toEqual({ stays: null, people: both });
+        expect(await h.checked()).toEqual({ stays: null, people: named });
         expect(await h.move(menu, "m1", both.toReversed())).toEqual({ path: `${folder}/Menu.md` });
         h.names.set(MENU, `${folder}/Menu.md`);
-        expect(await h.checked(menuBack)).toEqual({ stays: null, people: both });
+        expect(await h.checked(menuBack)).toEqual({ stays: null, people: named });
         expect(await h.move(menuBack, "m2", both)).toEqual({ path: "Trips/Menu.md" });
       });
 
       it.each([
         ["nobody", []],
-        ["one of them", ["ben@dohc.test"]],
-        ["someone who left", [...both, "cara@dohc.test"]],
+        ["one of them", ["account:ben"]],
+        ["someone who left", [...both, "account:cara"]],
+        ["another account with an address that is there", ["account:ana-2", "account:ben"]],
       ])("stays when the dialog named %s", async (_what, people) => {
         const h = await home();
         h.world.listing = given();
@@ -262,18 +267,39 @@ describe("a file the owner moves into a canvas before sharing it", () => {
         expect(await h.move()).toEqual({ stays: "people-changed" });
       });
 
-      it("stays when the canvas has a link, or a person came by one", async () => {
+      it("names two people who show one address, each as their own", async () => {
+        const h = await home();
+        const listing = given();
+        const [first, ...rest] = listing.grants!;
+        const invited = { ...first!, grantId: "g9", recipientUserId: null };
+        h.world.listing = { ...listing, grants: [first, invited, ...rest] } as never;
+        const { people } = await h.checked();
+        expect(people!.map(({ name }) => name)).toEqual([
+          "ana@dohc.test",
+          "ana@dohc.test",
+          "ben@dohc.test",
+        ]);
+        expect(await h.move(menu, "m1", both)).toEqual({ stays: "people-changed" });
+        const ids = people!.map(({ id }) => id);
+        expect(await h.move(menu, "m2", ids)).toEqual({ path: `${folder}/Menu.md` });
+      });
+
+      it("stays while a link or a Group has the canvas, and names who came by a link that ended", async () => {
         const h = await home();
         const listing = given() as Extract<RosterListing, { links: unknown[] }>;
         const [first, ...rest] = listing.grants!;
         const link = { ...first!, grantId: "link", recipientUserId: null, recipientEmail: null };
         const links = [{ grant: link, ended: false, automationsGeneration: null }];
         h.world.listing = { ...listing, links } as unknown as RosterListing;
-        await h.stays("canvas-shared");
+        await h.stays("canvas-linked");
+        const group = { kind: "group", channelWireId: "room", paths: [folder], versionId: null };
+        const served = { ...first!, grantId: "g8", selector: group, fileScope: "served" };
+        h.world.listing = { ...listing, grants: [served, ...rest] } as never;
+        await h.stays("canvas-group");
         // The link ended, and what it opened did not.
         const ended = [{ ...links[0], ended: true }];
         h.world.listing = { ...listing, grants: [first, ...rest], links: ended } as never;
-        await h.stays("canvas-shared");
+        expect(await h.checked()).toEqual({ stays: null, people: named });
       });
 
       it("stays when someone without the canvas could open the path it lands on", async () => {

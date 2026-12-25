@@ -19,7 +19,8 @@ export const CanvasFileStay = z.enum([
   "not-main",
   "changed",
   "unsaved",
-  "canvas-shared",
+  "canvas-linked",
+  "canvas-group",
   "people-changed",
   "shared",
   "shared-there",
@@ -27,6 +28,10 @@ export const CanvasFileStay = z.enum([
   "stopped",
 ]);
 export type CanvasFileStay = z.infer<typeof CanvasFileStay>;
+
+// Two accounts can show one address, so `id` tells people apart.
+const CanvasPerson = z.object({ id: z.string(), name: z.string() });
+export type CanvasPerson = z.infer<typeof CanvasPerson>;
 
 /**
  * One file as the Share dialog showed it: its widget's reference, which names the file itself, and
@@ -57,10 +62,10 @@ export const canvasFileMoveOperations = {
     guard: "active-workspace",
     inactiveMessage,
     payload: z.object({ workspaceId, canvasId: z.uuid(), files: z.array(CanvasFile) }),
-    // `people`: who can open each file in the canvas's folder, by name, when it can move.
+    // `people`: who can open each file in the canvas's folder, when it can move.
     result: z.object({
       stays: z.array(CanvasFileStay.nullable()),
-      people: z.array(z.array(z.string())),
+      people: z.array(z.array(CanvasPerson)),
     }),
   },
   moveCanvasFile: {
@@ -74,7 +79,7 @@ export const canvasFileMoveOperations = {
       reason:
         "The mutation owner retains renderer admission, writable/share checks, and its mutation lease.",
     },
-    // `people`: whom the dialog named for this file. Anyone else, and it stays.
+    // `people`: the `id` of each person the dialog named for this file. Anyone else, and it stays.
     payload: z.object({
       workspaceId,
       canvasId: z.uuid(),
