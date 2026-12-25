@@ -138,6 +138,16 @@ impl Devices {
             (i64::try_from(from).expect("a short log"), page)
         });
         let mut relay = PagedRelay::new(pages);
+        let journaled = store
+            .read_with(|conn| {
+                conn.prepare("SELECT origin_id,origin_seq FROM replication_log")?
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect::<Result<Vec<(String, i64)>, _>>()
+            })
+            .expect("journal");
+        for (origin, seq) in journaled {
+            relay = relay.with_coordinate(&origin, seq, LogCoordinateResponse::Absent);
+        }
         for (relay_seq, op) in (1..).zip(&self.relay) {
             let mut op = op.clone();
             op.relay_seq = Some(relay_seq);

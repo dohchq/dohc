@@ -698,6 +698,23 @@ fn apply_deferred_base(
         if already_preserved {
             return Ok(None);
         }
+        if active_lineage_is_ordered_by_in_tx(tx, &key, &payload.lineage_claim_id)? {
+            resume_relay_base_in_tx(
+                tx,
+                &key,
+                &payload.content_kind,
+                incoming_base,
+                &dohc_engine_collab::BaseRelayCoordinate::new(
+                    origin_id.clone(),
+                    origin_seq,
+                    relay_seq,
+                )
+                .map_err(map_collab_hard_error)?,
+                recorded_at_ms,
+                "parked Y.Doc base could not be claimed",
+            )?;
+            return Ok(None);
+        }
         if let Some(unadmitted) =
             queued_base_order_in_tx(tx, &key.workspace_id, &origin_id, origin_seq)?
         {
@@ -762,12 +779,10 @@ fn apply_deferred_base(
                     recovered_paths: vec![recorded.path],
                 }))
             }
-            // The lineage already holds this base, so its state and projection
-            // are unchanged; the claim only recorded the base's relay position.
-            RelayBaseClaim::Resumed => {
-                clear_base_relay_candidates_in_tx(tx, &key)?;
-                Ok(None)
-            }
+            // A base the lineage already holds resumed above, in this transaction.
+            RelayBaseClaim::Resumed => Err(local_corruption(
+                "a parked Y.Doc base its lineage holds was not resumed first",
+            )),
             // A conflict reports the winner even when the base replaced no
             // local history, unlike arrival.
             RelayBaseClaim::Installed {
@@ -826,6 +841,49 @@ fn park_lineage_replacement(
                 .map_err(|_| local_corruption("a parked lineage replacement is malformed"))
         })
         .transpose()
+}
+
+/// Whether the base `claim` orders `key`'s active lineage.
+fn active_lineage_is_ordered_by_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    key: &DocKey,
+    claim: &str,
+) -> Result<bool, SyncError> {
+    let Some(marker) =
+        dohc_engine_collab::read_marker_in(tx, key).map_err(map_collab_hard_error)?
+    else {
+        return Ok(false);
+    };
+    dohc_engine_collab::is_ordered_by_base_in(tx, key, &marker, claim)
+        .map_err(map_collab_hard_error)
+}
+
+/// Record the relay position of a base the active lineage already holds. Its
+/// state and projection are unchanged.
+fn resume_relay_base_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    key: &DocKey,
+    content_kind: &str,
+    incoming: &dohc_engine_collab::IncomingBase<'_>,
+    coordinate: &dohc_engine_collab::BaseRelayCoordinate,
+    now_ms: i64,
+    claim_failed: &'static str,
+) -> Result<(), SyncError> {
+    let resumed = dohc_engine_collab::claim_base_at_relay_in_tx(
+        tx,
+        key,
+        dohc_engine_collab::ContentKind::parse(content_kind).map_err(map_collab_hard_error)?,
+        incoming,
+        coordinate,
+        now_ms,
+    )
+    .map_err(|error| map_collab_payload_error(error, claim_failed))?;
+    if !matches!(resumed, dohc_engine_collab::ClaimOutcome::Resumed) {
+        return Err(local_corruption(
+            "a Y.Doc base its lineage already holds did not resume",
+        ));
+    }
+    clear_base_relay_candidates_in_tx(tx, key)
 }
 
 /// A relay base on its way into its lineage, as both the arrival of an op and
@@ -6754,12 +6812,33 @@ fn apply_archived_rows_in_tx(
         return Ok(Vec::new());
     };
     let mut updates = Vec::with_capacity(rows.len());
-    for (.., payload, _) in rows {
+    for (origin_id, origin_seq, relay_seq, recorded_at_ms, _, payload, _) in rows {
         let bytes = get_binary_blob(tx, &payload.update_blob_sha256)
             .map_err(SyncError::Storage)?
             .ok_or(SyncError::BlobInvalid)?;
         if hex_sha256(&bytes) != payload.update_blob_sha256 {
             return Err(SyncError::BlobInvalid);
+        }
+        // An answer replaced this base, and still takes its place in the
+        // relay's order.
+        if let Some(relay_seq) = relay_seq
+            && payload.is_base_state
+            && active_lineage_is_ordered_by_in_tx(tx, key, &payload.lineage_claim_id)?
+        {
+            resume_relay_base_in_tx(
+                tx,
+                key,
+                &payload.content_kind,
+                &dohc_engine_collab::IncomingBase::new(&bytes),
+                &dohc_engine_collab::BaseRelayCoordinate::new(
+                    origin_id.clone(),
+                    *origin_seq,
+                    *relay_seq,
+                )
+                .map_err(map_collab_hard_error)?,
+                *recorded_at_ms,
+                "archived Y.Doc base could not be claimed",
+            )?;
         }
         updates.push(bytes);
     }
@@ -8909,35 +8988,20 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
             )
             .map_err(map_collab_hard_error)?;
             // Another device seeded the same head, or the relay redelivered
-            // this base. The lineage already holds it, so the base adds only
+            // this base. The lineage holds it or answered over it, so it adds only
             // its relay position, and the file keeps every edit made since.
             // This runs before the path check: the object may have moved
             // since the other device sent the base.
-            if dohc_engine_collab::read_marker_in(tx, &claim_key)
-                .map_err(map_collab_hard_error)?
-                .is_some_and(|marker| {
-                    marker.lineage_claim_status == dohc_engine_collab::LineageClaimStatus::Exact
-                        && marker.lineage_claim_id.as_deref()
-                            == Some(base_payload.lineage_claim_id.as_str())
-                })
-            {
-                let resumed = dohc_engine_collab::claim_base_at_relay_in_tx(
+            if active_lineage_is_ordered_by_in_tx(tx, &claim_key, &base_payload.lineage_claim_id)? {
+                resume_relay_base_in_tx(
                     tx,
                     &claim_key,
-                    kind,
+                    &base_payload.content_kind,
                     &incoming_base,
                     &coordinate,
                     op.recorded_at_ms,
-                )
-                .map_err(|error| {
-                    map_collab_payload_error(error, "ydoc.update base could not be claimed")
-                })?;
-                if !matches!(resumed, dohc_engine_collab::ClaimOutcome::Resumed) {
-                    return Err(local_corruption(
-                        "a Y.Doc base matching the active claim did not resume",
-                    ));
-                }
-                clear_base_relay_candidates_in_tx(tx, &claim_key)?;
+                    "ydoc.update base could not be claimed",
+                )?;
                 return Ok(YdocApplyResult {
                     deferred: false,
                     reason: Some("ydoc-base-resumed"),

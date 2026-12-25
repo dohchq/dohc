@@ -858,6 +858,239 @@ fn a_history_that_arrives_after_a_deleted_note_is_back() {
     }
 }
 
+/// `who` opens the note, which begins its first history there.
+fn opens(d: &mut Devices, who: usize) {
+    let key = dohc_engine_collab::DocKey::new("ws", "main", FILE).expect("the note");
+    let store = &mut d.stores[who];
+    let (path, sha, held) = store
+        .read_with(|conn| {
+            conn.query_row(
+                "SELECT s.path,s.blob_sha256,b.text FROM snapshots s \
+                 JOIN blobs b ON b.sha256=s.blob_sha256 WHERE s.object_id=?1",
+                [FILE],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                },
+            )
+        })
+        .expect("the file");
+    let seed = dohc_engine_collab::Ydoc::wire().plaintext_insert(0, &held);
+    dohc_engine_collab::record_local_update(
+        store,
+        &mut WriterDocCache::new(),
+        &key,
+        &seed,
+        dohc_engine_collab::LocalAppend {
+            marker: Some(dohc_engine_collab::MarkerCreation {
+                path: Some(&path),
+                content_kind: dohc_engine_collab::ContentKind::Plaintext,
+                regime: dohc_engine_collab::Regime::LocalOnly,
+            }),
+            is_seed: true,
+            seed_source_sha256: Some(&sha),
+            require_empty_lineage: true,
+            ..Default::default()
+        },
+        &NoFaults,
+        2_200,
+        |_, _, _| Ok(()),
+    )
+    .expect("open the note");
+    let began = store
+        .write_with(&NoFaults, |tx| {
+            crate::originate_live_ydoc_base_in_tx(tx, &key, 2_200)
+        })
+        .expect("its first history");
+    assert!(
+        matches!(
+            began,
+            dohc_engine_storage::TxnOutcome::Committed(BaseOrigination::Originated { .. })
+        ),
+        "{began:?}"
+    );
+}
+
+/// The place in the relay's order of the history `who` has.
+fn place_of(d: &Devices, who: usize) -> Option<i64> {
+    d.stores[who]
+        .read_with(|conn| {
+            conn.query_row(
+                "SELECT base_relay_seq FROM ydoc_docs WHERE object_id=?1",
+                [FILE],
+                |row| row.get(0),
+            )
+        })
+        .expect("the note")
+}
+
+/// A answers about a note whose first history it has not sent yet. Another
+/// history of the note then reaches the relay after A's. Nobody waits for it.
+#[test]
+fn a_history_that_arrives_after_an_answer_given_before_sending() {
+    let mut d = before_history(Kind::Note);
+    d.edits(A, "order", "Print 30.", "a-edit", 100);
+    d.edits(B, "order", "Print 36.", "b-edit", 100);
+    sync(&mut d);
+    opens(&mut d, A);
+    let [ask] = shown(&mut d, A).try_into().ok().expect("one question");
+    answers(&mut d, A, &ask, KeepCurrent, "answer").expect("A's answer");
+    assert_eq!(place_of(&d, A), None);
+    d.sends(A);
+    let had = history_of(&d, A);
+    another_history(&mut d);
+    sync(&mut d);
+    assert_eq!([A, B].map(|who| history_of(&d, who)), [had.clone(), had]);
+    assert_eq!(place_of(&d, A), place_of(&d, B));
+    d.edits(B, "order", "Print 50.", "next", 3_000);
+    sync(&mut d);
+    assert_eq!(file(&d, A), file(&d, B));
+}
+
+/// Another computer opened the same version as `who`, so it sends the same
+/// first history.
+fn same_first_history(d: &mut Devices, who: usize) {
+    let (payload, sha): (String, String) = d.stores[who]
+        .read_with(|conn| {
+            conn.query_row(
+                "SELECT payload_json,json_extract(payload_json,'$.updateBlobSha256') \
+                 FROM replication_log WHERE op_kind='ydoc.update' AND origin_id=?1 \
+                   AND json_extract(payload_json,'$.isBaseState')=1",
+                [ORIGINS[who]],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+        })
+        .expect("the first history");
+    let bytes = d.stores[who]
+        .get_binary_blob(&sha)
+        .expect("its bytes")
+        .expect("its bytes");
+    d.stores[A].put_binary_blob(&bytes).expect("its bytes");
+    let payload = serde_json::from_str(&payload).expect("its payload");
+    d.relay
+        .push(envelope("device-e", 0, "ydoc.update", payload));
+}
+
+/// A answers over a first history that another computer also sent. It adds only
+/// its place in the relay's order. It never takes the answer's place, also when
+/// it arrived while the note was open.
+#[test]
+fn the_same_first_history_from_another_computer_after_an_answer() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Heard {
+        Closed,
+        OpenAfterTheAnswer,
+    }
+    for sent_first in [false, true] {
+        for heard in [Heard::Closed, Heard::OpenAfterTheAnswer] {
+            let case = format!("the answer is sent first: {sent_first}, {heard:?}");
+            let mut d = before_history(Kind::Note);
+            d.edits(A, "order", "Print 30.", "a-edit", 100);
+            d.edits(B, "order", "Print 36.", "b-edit", 100);
+            sync(&mut d);
+            opens(&mut d, A);
+            same_first_history(&mut d, A);
+            let first = i64::try_from(d.relay.len()).ok();
+            let [ask] = shown(&mut d, A).try_into().ok().expect("one question");
+            answers(&mut d, A, &ask, KeepCurrent, "answer").expect("A's answer");
+            let had = history_of(&d, A);
+            if sent_first {
+                d.sends(A);
+            }
+            if heard == Heard::OpenAfterTheAnswer {
+                d.pulls(A, &crate::AlwaysLive);
+            }
+            d.pulls(A, &NoLiveLeases);
+            assert_eq!(history_of(&d, A), had, "{case}");
+            sync(&mut d);
+            assert_eq!(
+                [A, B].map(|who| history_of(&d, who)),
+                [had.clone(), had],
+                "{case}"
+            );
+            assert_eq!(
+                [A, B].map(|who| place_of(&d, who)),
+                [first, first],
+                "{case}"
+            );
+            d.edits(B, "order", "Print 50.", "next", 3_000);
+            sync(&mut d);
+            assert_eq!(file(&d, A), file(&d, B), "{case}");
+            assert_eq!(d.open(), [0; 3], "{case}");
+        }
+    }
+}
+
+/// The relay does not have the first history A answered over. As for any note it
+/// does not have, the history it does have wins. A is asked about its answer,
+/// and nothing in its home waits.
+#[test]
+fn an_answer_over_a_history_the_relay_does_not_have() {
+    let mut d = before_history(Kind::Note);
+    d.edits(A, "order", "Print 30.", "a-edit", 100);
+    d.edits(B, "order", "Print 36.", "b-edit", 100);
+    sync(&mut d);
+    opens(&mut d, A);
+    d.sends(A);
+    d.relay.retain(|op| op.op_kind != "ydoc.update");
+    let [ask] = shown(&mut d, A).try_into().ok().expect("one question");
+    answers(&mut d, A, &ask, KeepCurrent, "answer").expect("A's answer");
+    let had = file(&d, A).expect("A's file");
+    another_history(&mut d);
+    let theirs = d.relay.last().expect("the other history").payload["lineageClaimId"].clone();
+    d.other_file(B, "list", "Milk.", 2_500);
+    d.sends(B);
+    d.pulls(A, &NoLiveLeases);
+    assert_eq!(history_of(&d, A).as_deref(), theirs.as_str());
+    let [ask] = shown(&mut d, A).try_into().ok().expect("one question");
+    assert!(ask.sides.contains(&Some(had)), "{:?}", ask.sides);
+    let arrived = files(&d.stores[A])
+        .into_iter()
+        .any(|(_, _, content, ..)| content == hex_sha256(b"Milk."));
+    assert!(arrived, "another file waits for the note");
+}
+
+/// An earlier version of dohc brought a deleted note back without its place in
+/// the relay's order. Another history of the note then arrives.
+#[test]
+fn a_history_that_arrives_after_an_earlier_version_brought_a_note_back() {
+    for who in [A, B] {
+        let case = format!("{} answers", ORIGINS[who]);
+        let (mut d, ..) = asked_apart(Kind::Note, false);
+        let [ask] = shown(&mut d, A).try_into().ok().expect("one question");
+        answers(&mut d, A, &ask, KeepCurrent, "earlier").expect("the earlier answer");
+        sync(&mut d);
+        d.edits(A, "order", "Print 42.", "edit", 2_000);
+        d.deletes(B, "order", "gone", 2_000);
+        sync(&mut d);
+        let [ask] = shown(&mut d, who).try_into().ok().expect("one question");
+        let answer = if who == A { KeepCurrent } else { ApplyIncoming };
+        answers(&mut d, who, &ask, answer, "back").expect(&case);
+        sync(&mut d);
+        d.stores[B]
+            .write_with(&NoFaults, |tx| {
+                tx.execute(
+                    "UPDATE ydoc_docs SET base_origin_id=NULL,base_origin_seq=NULL, \
+                     base_relay_seq=NULL WHERE lineage_parent_claim_id IS NOT NULL",
+                    [],
+                )
+                .map_err(SyncError::persist)
+            })
+            .expect("what the earlier version stored");
+        assert_eq!(place_of(&d, B), None, "{case}");
+        let had = [A, B].map(|who| history_of(&d, who));
+        another_history(&mut d);
+        sync(&mut d);
+        assert_eq!([A, B].map(|who| history_of(&d, who)), had, "{case}");
+        d.edits(A, "order", "Print 50.", "next", 3_000);
+        sync(&mut d);
+        assert_eq!(file(&d, B), file(&d, A), "{case}");
+    }
+}
+
 macro_rules! for_each_kind {
     ($($text:ident, $note:ident, $pdf:ident => |$kind:ident| $case:expr;)*) => {$(
         #[test]

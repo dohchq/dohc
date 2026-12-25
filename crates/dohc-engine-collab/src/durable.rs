@@ -1702,6 +1702,20 @@ fn claim_base_with_coordinate_in_tx(
                         let Some(coordinate) = coordinate else {
                             return Err(CollabError::BaseStateDiverged);
                         };
+                        if is_ordered_by_base_in(tx, key, &marker, &incoming_claim_id)? {
+                            record_base_coordinate_in_tx(
+                                tx,
+                                BaseCoordinateRecord {
+                                    key,
+                                    lineage_claim_id: &stored,
+                                    origin_id: &coordinate.origin_id,
+                                    origin_seq: coordinate.origin_seq,
+                                    relay_seq: Some(coordinate.relay_seq),
+                                    now_ms,
+                                },
+                            )?;
+                            return Ok(ClaimOutcome::Resumed);
+                        }
                         let local_relay_seq = match marker.base_relay_seq {
                             Some(relay_seq) => relay_seq,
                             None if marker.base_relay_confirmed_absent => {
@@ -1722,6 +1736,14 @@ fn claim_base_with_coordinate_in_tx(
                                     losing_lineage_claim_id: stored,
                                     winner,
                                 });
+                            }
+                            // An earlier version brought this answer back without
+                            // saying where it began. It comes first, as
+                            // `reinstall_lineage_in_tx` now records.
+                            None if marker.lineage_parent_claim_id.is_some()
+                                && marker.base_origin_id.is_none() =>
+                            {
+                                0
                             }
                             None => return Err(CollabError::BaseRelaySequencePending),
                         };
@@ -1799,6 +1821,48 @@ fn claim_base_with_coordinate_in_tx(
             base_snapshot_sha: base_sha,
         })
     })()
+}
+
+/// Whether the base `claim_id` orders `marker`'s exact lineage: its own base,
+/// or the base its answer was given over, whose coordinate the answer kept.
+/// Every device that opens the same file writes that same base.
+pub fn is_ordered_by_base_in(
+    conn: &Connection,
+    key: &DocKey,
+    marker: &Marker,
+    claim_id: &str,
+) -> Result<bool, CollabError> {
+    if marker.lineage_claim_status != LineageClaimStatus::Exact {
+        return Ok(false);
+    }
+    if marker.lineage_claim_id.as_deref() == Some(claim_id) {
+        return Ok(true);
+    }
+    let (Some(_), Some(origin_id), Some(origin_seq)) = (
+        &marker.lineage_parent_claim_id,
+        &marker.base_origin_id,
+        marker.base_origin_seq,
+    ) else {
+        return Ok(false);
+    };
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM replication_log \
+         WHERE workspace_id=?1 AND origin_id=?4 AND origin_seq=?5 AND op_kind='ydoc.update' \
+           AND json_extract(payload_json,'$.versionId')=?2 \
+           AND json_extract(payload_json,'$.objectId')=?3 \
+           AND json_extract(payload_json,'$.isBaseState')=1 \
+           AND json_extract(payload_json,'$.lineageClaimId')=?6)",
+        rusqlite::params![
+            key.workspace_id,
+            key.version_id,
+            key.object_id,
+            origin_id,
+            origin_seq,
+            claim_id
+        ],
+        |row| row.get(0),
+    )
+    .map_err(map_sql)
 }
 
 /// Persist an exact base origin and, when supplied, its authenticated relay
