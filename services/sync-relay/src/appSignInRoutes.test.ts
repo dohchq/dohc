@@ -105,7 +105,7 @@ describe("appSignInRoutes account step", () => {
     });
 
     const call = async (
-      step: "account" | "code" | "verify",
+      step: "account" | "code" | "verify" | "session",
       body: unknown,
       headers: Record<string, string | null> = {},
     ) => {
@@ -181,6 +181,20 @@ describe("appSignInRoutes account step", () => {
     // Transient backend/DB error rethrows (not falsely mapped to 409 sign-out).
     const dbDown = await call("account", { expectedUserId: "ana" }, { cookie: "session=db-down" });
     expect(dbDown.status).toBe(500);
+
+    // A visitor's sign-in that can't be read -> 503, so nobody is signed out.
+    vi.mocked(f.appAuth.resolveSession).mockRejectedValue(new Error("Query read timeout"));
+    const signedIn = { "x-dohc-app-user-session": "S".repeat(43) };
+    expect(await call("session", {}, signedIn)).toMatchObject({
+      status: 503,
+      body: { code: "server_busy" },
+    });
+    await expect(
+      route.appUserOf(
+        new Request("http://relay.test/", { headers: { origin: ORIGIN, ...signedIn } }),
+        { shareId: "share-1" } as never,
+      ),
+    ).rejects.toMatchObject({ code: "server_busy" });
 
     // Fenced account -> 404.
     fenceAccount(storage, "k".repeat(32), "ana", "ana@dohc.test");

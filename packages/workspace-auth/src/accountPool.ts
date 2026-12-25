@@ -1,15 +1,15 @@
 import type { Pool, PoolClient, PoolConfig } from "pg";
 
-/** How workspace-api keeps its connections to the account database. */
+/** How workspace-api and the sync relay keep their connections to the account database. */
 export const ACCOUNT_POOL = {
-  connectionTimeoutMillis: 3000,
-  // Longer than the 30 s health check interval in docker-compose.self-host.yml. Otherwise an idle server
-  // closes its connection between checks, and every check opens and verifies a new one.
+  // A new connection costs a handshake, a sign-in and the account store checks before its first query. People often
+  // pause longer than pg's default of 10 seconds, and docker-compose.self-host.yml checks health every 30 seconds.
   idleTimeoutMillis: 60_000,
-  // An idle connection that the network dropped leaves the pool after about 11 s: 1 s, then ten probes 1 s apart.
-  // After a drop, each request may wait 5 s for one of them, so the sooner they go, the fewer requests wait.
+  // The network can drop a connection without telling either end. The system probes one after each quiet second, and
+  // closes it once ten probes in a row, a second apart, go unanswered. So an unused one leaves after about 11 seconds.
   keepAlive: true,
   keepAliveInitialDelayMillis: 1_000,
+  // Linux sends no probes on a connection whose statement is unanswered, so these limits end that wait.
   query_timeout: 5000,
   statement_timeout: 5000,
 } satisfies PoolConfig;

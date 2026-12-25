@@ -32,6 +32,7 @@ import {
   sweepAppSignIns,
 } from "@dohc/workspace-auth/appAuth";
 import { DEV_POSTGRES_URL } from "@dohc/workspace-auth/devPostgres";
+import { ACCOUNT_POOL, closeTimedOutConnections } from "@dohc/workspace-auth/accountPool";
 import { accountStoreGuard } from "@dohc/workspace-auth/accountStore";
 import { createSignInTurns } from "@dohc/workspace-auth/signInTurns";
 import { createSmtpSender, smtpSettingsFromEnv } from "@dohc/workspace-auth/smtp";
@@ -103,7 +104,6 @@ import { sweepInBatches } from "./chatWakes";
 import { startServerCopies, type ServerCopies } from "./serverCopies";
 import { untilRelayAnswers } from "./relayAnswers";
 import { readAccountLimitConfig } from "./accountLimitConfig";
-import { ACCOUNT_POOL } from "./accountPoolConfig";
 import {
   startRelay,
   type AccountLookups,
@@ -504,6 +504,7 @@ const accountResolvers: {
         connectionTimeoutMillis: 5_000,
         ...ACCOUNT_POOL,
       });
+      closeTimedOutConnections(pool);
       pool.on("error", () => undefined);
       if (expectedNamespace !== undefined || process.env.DOHC_POSTGRES_HOST)
         (await pool.connect()).release();

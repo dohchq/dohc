@@ -8,7 +8,7 @@ import {
   timingSafeEqual,
 } from "node:crypto";
 import { canonicalIpAddress, senderAddressKey } from "@dohc/service-http";
-import type { Pool, PoolClient } from "pg";
+import type { Pool, PoolClient, QueryConfig } from "pg";
 import { appSignInCodeEmail } from "./email";
 import { normalizeEmail } from "./signUp";
 import type { SendEmail } from "./smtp";
@@ -321,6 +321,10 @@ export function createAppAuth(options: {
 
 export type AppAuth = ReturnType<typeof createAppAuth>;
 
+// Deleting 300,000 app users took 8 seconds, longer than the pool lets a statement run, and trying again would take
+// as long. Without its own limit, an account whose apps have that many could never be deleted.
+const PURGE_TIMEOUT_MS = 60_000;
+
 /** Deletes every app user, session, and code of these workspaces. */
 export async function purgeAppSignInWorkspaces(
   pool: Pool,
@@ -329,11 +333,16 @@ export async function purgeAppSignInWorkspaces(
   const ids = [...new Set(workspaceIds)];
   if (ids.length === 0) return;
   await ignoringMissingTables(() =>
-    pool.query(
-      `with users as (delete from app_auth_users where workspace_id = any($1::text[]))
-       delete from app_auth_codes where workspace_id = any($1::text[])`,
-      [ids],
-    ),
+    inTransaction(pool, async (client) => {
+      await client.query(`set local statement_timeout = ${PURGE_TIMEOUT_MS}`);
+      const purge: QueryConfig & { query_timeout: number } = {
+        text: `with users as (delete from app_auth_users where workspace_id = any($1::text[]))
+          delete from app_auth_codes where workspace_id = any($1::text[])`,
+        values: [ids],
+        query_timeout: PURGE_TIMEOUT_MS,
+      };
+      return { keep: true, result: await client.query(purge) };
+    }),
   );
 }
 
