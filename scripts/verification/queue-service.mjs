@@ -18,7 +18,7 @@ import {
 } from "node:fs";
 import { chmod, lstat, readdir, rm } from "node:fs/promises";
 import { createServer } from "node:net";
-import { cpus, freemem, totalmem, uptime } from "node:os";
+import { cpus, totalmem, uptime } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -34,6 +34,7 @@ import {
 import {
   acquireVerificationSlot,
   freeDiskGb,
+  freeMemoryGb,
   maxVerificationLanes,
   resolveBuildBudget,
   verificationLanes,
@@ -298,13 +299,6 @@ function holdInstance(root) {
     });
   });
 }
-
-/**
- * Free memory in GB. On a Mac, os.freemem() counts only pages that were never used, often under 1 GB on an idle
- * host, so the inactive pages it can reclaim at once count too, as Windows counts its standby memory.
- */
-export const freeMemoryGb = (platform = process.platform) =>
-  (platform === "darwin" ? process.availableMemory() : freemem()) / 1024 ** 3;
 
 export const defaultMemoryFailGb = (bytes = totalmem()) => Math.min(3, bytes / 1024 ** 3 / 10);
 

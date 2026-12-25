@@ -17,4 +17,4 @@ description: Run dohc Rust checks, verify a Rust PR locally, or budget a long Ca
 
 ## Cargo outside the gate
 
-Shared hosts enforce disk floor, build slots, and parallelism caps via [build-slot.mjs](../../../tools/rust-engine-program/build-slot.mjs). For long Cargo builds outside the gate, set `CARGO_BUILD_JOBS` to `floor(cores / 4)` (minimum 1).
+Shared hosts enforce disk floor, build slots, and parallelism caps via [build-slot.mjs](../../../tools/rust-engine-program/build-slot.mjs). While another build runs and under 6 GB of memory is free (a fifth of the memory on a machine under 30 GiB), a build waits up to 10 minutes, then starts anyway. For long Cargo builds outside the gate, set `CARGO_BUILD_JOBS` to `floor(cores / 4)` (minimum 1).

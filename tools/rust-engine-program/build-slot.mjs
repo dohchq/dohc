@@ -39,7 +39,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { availableParallelism, homedir, platform } from "node:os";
+import { availableParallelism, freemem, homedir, platform, totalmem } from "node:os";
 import { randomBytes } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -102,6 +102,16 @@ export function freeDiskGb(path) {
     return null;
   }
 }
+
+/**
+ * Free memory in GB. On a Mac, os.freemem() counts only pages that were never used, often under 1 GB on an idle
+ * host, so the inactive pages it can reclaim at once count too, as Windows counts its standby memory.
+ */
+export const freeMemoryGb = (os = platform()) =>
+  (os === "darwin" ? process.availableMemory() : freemem()) / 1024 ** 3;
+
+/** The free memory a Cargo build waits for beside another one: 6 GB, or a fifth of a machine under 30 GiB. */
+export const cargoMemoryFloorGb = (bytes = totalmem()) => Math.min(6, bytes / 1024 ** 3 / 5);
 
 function pidAlive(pid) {
   try {
@@ -1005,11 +1015,60 @@ function claimSlot(
 }
 
 /**
- * Take one of the host's four cargo lanes for a build or test run.
+ * A `hold` for one caller: wait while another build runs and free memory is under `floorGb`, for at most
+ * `limitMs` in all, then go ahead. A lone build never waits. With every slot held the caller is waiting in
+ * line anyway, so it keeps its ticket there.
  */
-export function acquireBuildSlot(options) {
-  // A dead holder's compilers can outlive it, so a cargo lane keeps the long grace.
-  return acquireSlot({ goneMs: 30 * 60_000, ...options, kind: "build-slot", lanes: "cargo lanes" });
+function memoryHold({ root, slots, freeMemory, floorGb, now, limitMs = 10 * 60_000 }) {
+  let heldMs = 0;
+  let heldAt = null;
+  let said = false;
+  return ({ claimed } = {}) => {
+    // The slot was just checked, and now counts as held by this caller itself.
+    if (claimed) return null;
+    const at = now();
+    if (heldAt !== null) heldMs += Math.max(0, at - heldAt);
+    heldAt = null;
+    const free = freeMemory();
+    let held = 0;
+    for (let i = 1; i <= slots; i += 1) if (existsSync(slotDir(root, i, "build-slot"))) held += 1;
+    if (heldMs < limitMs && free < floorGb && held > 0 && held < slots) {
+      heldAt = at;
+      said = true;
+      return `Cargo waits for memory beside another build: ${free.toFixed(1)} GB free, ${floorGb.toFixed(1)} GB needed. It starts anyway after ${Math.round(limitMs / 60_000)} minutes of waiting.`;
+    }
+    if (said && held < slots) {
+      said = false;
+      const line = `Cargo continues after ${Math.round(heldMs / 1000)}s of waiting for memory: ${free.toFixed(1)} GB free.`;
+      console.log(`  ${line}`);
+      logEvent(root, `pid ${process.pid}: ${line}`);
+    }
+    return null;
+  };
+}
+
+/**
+ * Take one of the host's four cargo lanes for a build or test run. Without its own `hold`, a caller waits up to
+ * ten minutes for memory while another build runs, and keeps its place in line and its remaining wait. An older
+ * waiter has waited through every spell of low memory a newer one has, so it never holds the newer one back longer.
+ */
+export function acquireBuildSlot({
+  hold,
+  freeMemory = freeMemoryGb,
+  memoryFloorGb = cargoMemoryFloorGb(),
+  now = Date.now,
+  ...options
+}) {
+  const { root, slots } = options;
+  return acquireSlot({
+    // A dead holder's compilers can outlive it, so a cargo lane keeps the long grace.
+    goneMs: 30 * 60_000,
+    ...options,
+    hold: hold ?? memoryHold({ root, slots, freeMemory, floorGb: memoryFloorGb, now }),
+    keepsPlace: !hold,
+    kind: "build-slot",
+    lanes: "cargo lanes",
+  });
 }
 
 /**
@@ -1205,6 +1264,8 @@ export class TicketEvidenceError extends Error {}
  * acquisition with TicketEvidenceError.
  * While `hold()` returns a reason, the waiter says it once and waits without a
  * ticket, so it reserves no slot. Its wait limit starts again when the hold ends.
+ * With `keepsPlace`, it instead keeps its ticket and the wait it had left.
+ * `hold({ claimed: true })` is a last check once a slot is taken and before anything runs in it.
  */
 async function acquireSlot({
   root,
@@ -1225,6 +1286,7 @@ async function acquireSlot({
   goneMs,
   signal,
   hold,
+  keepsPlace = false,
 }) {
   mkdirSync(root, { recursive: true });
   const label = kind.replace("-", " ");
@@ -1274,16 +1336,15 @@ async function acquireSlot({
     for (;;) {
       cancellation.signal.throwIfAborted();
       const held = hold?.();
-      if (held) {
+      if (held && !holding) console.log(`  ${held}`);
+      holding = Boolean(held);
+      if (held && !keepsPlace) {
         removeTicket();
         ticket = undefined;
-        if (!holding) console.log(`  ${held}`);
-        holding = true;
         deadline = Date.now() + waitMs;
         await sleep(Math.min(pollMs, 1000), undefined, { signal: cancellation.signal });
         continue;
       }
-      holding = false;
       let ahead = -1;
       let free = [];
       let slot;
@@ -1335,7 +1396,7 @@ async function acquireSlot({
           ticket.remove();
           ticket = undefined;
         }
-        if (slot !== undefined) {
+        if (slot !== undefined && !held) {
           // Tickets ahead keep the free slots they can claim. Atomic mkdir arbitrates
           // changing snapshots and old-code holders without blocking on a sweep.
           const i = slot;
@@ -1351,7 +1412,7 @@ async function acquireSlot({
             // A hold that began during this pass gets the slot back before anything runs in it, and so does a hold that throws.
             let held;
             try {
-              held = hold?.();
+              held = hold?.({ claimed: true });
             } catch (error) {
               rmSync(dir, { recursive: true, force: true });
               throw error;
@@ -1378,6 +1439,12 @@ async function acquireSlot({
           throw error;
         ahead = -1; // This snapshot cannot grant admission; retry after the sleep.
         slot = undefined;
+      }
+      if (held) {
+        const heldAt = Date.now();
+        await sleep(Math.min(pollMs, 1000), undefined, { signal: cancellation.signal });
+        deadline += Date.now() - heldAt;
+        continue;
       }
       if (!denied) {
         // A waiter has time to learn its identity before it claims.
