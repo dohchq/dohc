@@ -794,9 +794,10 @@ jobs:
         working-directory: apps/mobile/android
         run: ./gradlew compileDebugSources --no-daemon --console=plain --stacktrace
 
-  # Headless browsers against a dohc server of its own on the runner. People edit one shared note
-  # together, then the share page's end-to-end tests run, whether or not the first suite passed.
-  # Neither is part of a gate's time: the job has its own filter and its own limit.
+  # Headless browsers against a dohc server of its own on the runner. The share page's end-to-end
+  # tests run while shared preparation builds the engine, then people edit one shared note together,
+  # whether or not the first suite passed. Neither is part of a gate's time: the job has its own
+  # filter and its own limit.
   together:
     name: editing together and share page
     needs: [changes]
@@ -827,14 +828,23 @@ jobs:
           restore-keys: node-cache-${{ runner.os }}-x64-pnpm-
       - name: Install dependencies
         run: pnpm install --frozen-lockfile && pnpm --filter @dohc/app-backend-runtime build
-      - name: Install the browser
+      - id: install-browser
+        name: Install the browser
         run: pnpm --filter @dohc/desktop exec playwright install chromium
+      # These tests start no engine and build the viewer themselves in seconds, so they use the time
+      # this job would spend waiting. A hung suite ends here, so people still edit together below.
+      - name: Open and use share links
+        timeout-minutes: 10
+        run: pnpm --filter @dohc/share-web test:e2e
+      # From here on, each step runs when the step it needs passed, also after the share page's tests failed.
       - id: wait-prepared
         name: Wait for shared preparation
+        if: ${{ !cancelled() && steps.install-browser.outcome == 'success' }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/verification/wait-preparation.mjs js
       - id: prepared-download
+        if: ${{ !cancelled() && steps.wait-prepared.outcome == 'success' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         timeout-minutes: 2
         continue-on-error: true
@@ -843,8 +853,9 @@ jobs:
           path: ${{ runner.temp }}
           run-id: ${{ github.run_id }}
           github-token: ${{ github.token }}
-      - name: Download the prepared engine and share page again
-        if: steps.prepared-download.outcome == 'failure'
+      - id: prepared-download-again
+        name: Download the prepared engine and share page again
+        if: ${{ !cancelled() && steps.prepared-download.outcome == 'failure' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         timeout-minutes: 3
         with:
@@ -854,23 +865,17 @@ jobs:
           github-token: ${{ github.token }}
       - id: unpack-prepared
         name: Unpack the prepared engine and share page
+        if: ${{ !cancelled() && (steps.prepared-download.outcome == 'success' || steps.prepared-download-again.outcome == 'success') }}
         run: |
           tar -I zstd -xf "$RUNNER_TEMP/javascript-prepared.tar.zst"
           mkdir -p apps/desktop/target/debug
           cp target/debug/dohc-workspace-engine apps/desktop/target/debug/dohc-workspace-engine
-      # A hung suite ends here, so the share page's tests still have time to run.
       - name: Edit together
+        if: ${{ !cancelled() && steps.unpack-prepared.outcome == 'success' }}
         timeout-minutes: 10
         env:
           DOHC_REQUIRE_ENGINE_E2E: '1'
         run: pnpm test:together
-      # The viewer is already built, so this starts Playwright without the package's build step.
-      - name: Open and use share links
-        if: ${{ !cancelled() && steps.unpack-prepared.outcome == 'success' }}
-        working-directory: services/share-web
-        env:
-          DOHC_SHARE_WEB_PREBUILT_VIEWER: '1'
-        run: node ../../apps/desktop/scripts/run-playwright.mjs --config playwright.config.ts
       # Words and service output only: traces and screenshots stay on the runner.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
