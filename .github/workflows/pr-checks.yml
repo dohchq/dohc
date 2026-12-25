@@ -434,8 +434,9 @@ jobs:
           shared-key: js-daemon
           save-if: false
       - name: Build the native engine and desktop once
+        # A rebuilt engine takes longer than the whole desktop build, and a second bundler slows it.
         env:
-          DOHC_DESKTOP_PARALLEL_BUILD: '1'
+          DOHC_DESKTOP_PARALLEL_BUILD: ${{ steps.linux-engine-bin.outputs.cache-hit == 'true' && '1' || '0' }}
         run: node scripts/verification/cloud.mjs prepare
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
