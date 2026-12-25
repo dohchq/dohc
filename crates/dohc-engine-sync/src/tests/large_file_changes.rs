@@ -375,6 +375,54 @@ fn an_answer_to_a_question_elsewhere_leaves_one_question_here() {
     }
 }
 
+/// Someone deleted the film and someone else changed it, and both were asked. A
+/// third computer has its own version.
+#[test]
+fn an_answer_about_a_deletion_elsewhere_leaves_one_question_here() {
+    let start = file("start", "film.mov", 0);
+    let mine = file("mine", "film.mov", 1);
+    let first = file("first", "film.mov", 2);
+    let chosen = file("answer", "film.mov", 2);
+    let deleted = change("film", "deleted", Some(&start), None);
+    let deleted_too = change("film", "deleted-too", Some(&start), None);
+    let edit = film_change(Some(&start), &first);
+    let answers = [
+        (answer(film_change(Some(&first), &chosen), "deleted"), true),
+        (answer(film_change(None, &chosen), "first"), true),
+        (
+            answer(change("film", "answer", Some(&first), None), "deleted"),
+            false,
+        ),
+    ];
+    for sides in [
+        vec![&deleted, &edit],
+        vec![&edit, &deleted],
+        vec![&deleted, &edit, &deleted_too],
+    ] {
+        for (answered, kept) in &answers {
+            let (_scratch, _path, mut engine) = home();
+            receive(&mut engine, &film_change(None, &start));
+            receive(&mut engine, &film_change(Some(&start), &mine));
+            for side in &sides {
+                receive(&mut engine, side);
+            }
+            assert!(questions(&engine) >= 2);
+            receive(&mut engine, answered);
+            assert_eq!(questions(&engine), 1);
+            let there = "SELECT CAST(incoming_exists AS TEXT) FROM conflicts WHERE status='open'";
+            assert_eq!(text(&engine, there), if *kept { "1" } else { "0" });
+            assert_eq!(main_files(&engine), "film.mov 1 mine");
+            // Then the person at another computer keeps theirs over this one.
+            let last = file("last", "film.mov", 2);
+            let theirs = kept.then_some(&chosen);
+            let op = answer(film_change(theirs, &last), "mine");
+            receive(&mut engine, &op);
+            assert_eq!(questions(&engine), 0);
+            assert_eq!(main_files(&engine), "film.mov 2 last");
+        }
+    }
+}
+
 #[test]
 fn an_answer_about_a_deleted_film_settles_it_everywhere() {
     let start = file("start", "film.mov", 0);

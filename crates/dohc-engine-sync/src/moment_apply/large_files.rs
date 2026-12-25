@@ -640,37 +640,17 @@ pub(crate) fn bring_a_large_file(
     Ok(false)
 }
 
-/// The incoming side of an open question that `payload` goes on from or
-/// answers. The question then shows `payload` instead of a second one opening.
-pub(super) fn incoming_side_it_follows(
+/// Whether the change `moment_id` deleted its file.
+pub(super) fn is_a_deletion(
     tx: &Transaction<'_>,
     workspace_id: &str,
-    payload: &MomentAppendPayload,
-) -> Result<Option<String>, SyncError> {
-    if payload.answers_moment_id.is_none() {
-        return Ok(payload.before_latest_moment_id.clone());
-    }
+    moment_id: &str,
+) -> Result<bool, SyncError> {
     tx.prepare_cached(
-        "SELECT incoming_latest_moment_id FROM conflicts WHERE workspace_id=?1 \
-           AND target_version_id=?2 AND status='open' AND metadata_origin='sync' \
-           AND incoming_object_id IS ?3 AND incoming_latest_moment_id IN (?4,?5) \
-         ORDER BY incoming_latest_moment_id=?4 DESC LIMIT 1",
+        "SELECT EXISTS(SELECT 1 FROM moments \
+           WHERE workspace_id=?1 AND moment_id=?2 AND operation='delete')",
     )
-    .and_then(|mut select| {
-        select
-            .query_row(
-                params![
-                    workspace_id,
-                    payload.version_id,
-                    payload.object_id,
-                    payload.before_latest_moment_id,
-                    payload.answers_moment_id
-                ],
-                |row| row.get(0),
-            )
-            .optional()
-    })
-    .map(|found| found.or_else(|| payload.before_latest_moment_id.clone()))
+    .and_then(|mut select| select.query_row([workspace_id, moment_id], |row| row.get(0)))
     .map_err(SyncError::corrupt)
 }
 

@@ -529,11 +529,6 @@ pub(crate) fn apply_moment_envelope_in_batch(
                 .as_deref(),
             relay_namespace,
         )?;
-        if payload.answers_moment_id.is_some() {
-            // However the answer was applied, another question can still offer
-            // one of the two versions that it is about.
-            close_questions_about_an_earlier_save(tx, envelope, &payload)?;
-        }
         if let Some(before) = &withheld {
             crate::hosted::record_withheld_before_in_tx(
                 tx,
@@ -815,6 +810,12 @@ fn apply_moment_append(
     };
     let answers_question = conflicting_occupant.is_none()
         && large_files::take_answer_in_tx(tx, &envelope.workspace_id, payload, local.as_ref())?;
+    if payload.answers_moment_id.is_some() {
+        // Each question about one of the two versions that someone chose
+        // between is out of date. If the file here is a third version, the
+        // change opens one question about what was chosen.
+        close_questions_about_an_earlier_save(tx, envelope, payload)?;
+    }
     let equivalent_preimage = !origin_saw_absent
         && local.as_ref().is_some_and(|snapshot| {
             Some(snapshot.latest_moment_id.as_str()) != payload.before_latest_moment_id.as_deref()
@@ -1692,7 +1693,6 @@ fn apply_moment_append(
         Some((local_root.as_deref(), Some(payload.moment_id.as_str()))),
     );
     let base = before_conflict_side(payload);
-    let followed = large_files::incoming_side_it_follows(tx, &envelope.workspace_id, payload)?;
     let mut opened = open_or_coalesce(
         tx,
         &envelope.workspace_id,
@@ -1700,7 +1700,7 @@ fn apply_moment_append(
             version_id: &payload.version_id,
             anchor: CoalesceAnchor::SameObject {
                 diverging_object_id: &payload.object_id,
-                incoming_branch_base: followed.as_deref(),
+                incoming_branch_base: base_moment_id,
                 saved_by: Some((&envelope.origin_id, envelope.origin_seq)),
             },
             conflict_id: &conflict_id,
@@ -3840,6 +3840,9 @@ pub(crate) const SHOWS_AN_EARLIER_SAVE: &str = "EXISTS(SELECT 1 FROM replication
 /// The save that arrives leaves the other machine's file as this machine has
 /// it. A question that offers that machine's earlier version has nothing left to
 /// ask. Edits to a note merge, so its question asks about more than one save.
+/// An answer leaves nothing to ask about both versions that it names. Neither
+/// side of a deletion says which one it was, and one is like another: whoever
+/// deleted the file has this change to choose about too.
 fn close_questions_about_an_earlier_save(
     tx: &Transaction<'_>,
     envelope: &ReplicationEnvelope,
@@ -3857,6 +3860,13 @@ fn close_questions_about_an_earlier_save(
     {
         return Ok(());
     }
+    let about_a_deletion = match payload.answers_moment_id.as_deref() {
+        Some(other) => {
+            payload.before_present != "present"
+                || large_files::is_a_deletion(tx, &envelope.workspace_id, other)?
+        }
+        None => false,
+    };
     crate::conflict_review::close_settled_questions_in_tx(
         tx,
         &envelope.workspace_id,
@@ -3864,6 +3874,9 @@ fn close_questions_about_an_earlier_save(
         &payload.object_id,
         envelope.recorded_at_ms,
         &|question| {
+            if !question.incoming.is_present() {
+                return Ok(about_a_deletion);
+            }
             let [_, object, offered, _] = crate::conflict_review::version_of(&question.incoming);
             let Some(offered) = offered.filter(|_| object == Some(&payload.object_id)) else {
                 return Ok(false);
