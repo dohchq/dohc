@@ -699,8 +699,8 @@ export class WriteQueue {
         return { values, version: after(steps, shown) };
       },
       readShown: (token, rows) => {
-        // Asked again at once, a copy that answered a page still online would give the same records.
-        if (token >= 0 || page.host?.offline) page.readAsked = false;
+        // Asked again at once, an offline copy would give the same records. The page reads again once it is online.
+        if (token >= 0) page.readAsked = false;
         page.seen = Math.max(page.seen, token);
         for (const [recordKey, fields] of page.settled) {
           for (const [fieldId, settled] of fields) if (settled.seq <= token) fields.delete(fieldId);
