@@ -99,6 +99,8 @@ export type AccountFeedAnswer =
 const ROWS_PER_READ = 1_000;
 /** How old a live edit gets before the feed answers it, so steady typing answers about once a second, not at each edit. */
 const GATHER_MS = 1_000;
+/** The longest an answer that holds only read marks waits for something else to join it. */
+const READ_MARKS_MS = 5_000;
 /** The feed requests one account may hold waiting at once, across its sign-ins. */
 export const ACCOUNT_FEED_WAITS_PER_ACCOUNT = 16;
 
@@ -112,11 +114,14 @@ function readChanges(
   changed: AccountFeedChanges | null;
   /** When the oldest live edit was accepted, if live edits are all that changed and this part read them all. */
   editsSinceMs: number | null;
+  /** Whether read marks are all that changed and this part read everything. */
+  onlyReadMarks: boolean;
 } {
   const files = new Set<string>(),
     pages = new Set<string>(),
     chats = new Set<string>();
   let chatsChanged = false,
+    chatsOnlyRead = true,
     fileListUnchanged = true;
   const rows = storage.accountFeedLogRows({
     workspaceId,
@@ -148,6 +153,7 @@ function readChanges(
     } else if (row.chat) {
       if (row.threadId !== null && !shown(row.threadId)) continue;
       chatsChanged = true;
+      if (row.opKind !== "chat.thread.read.set") chatsOnlyRead = false;
       if (row.threadId !== null) chats.add(row.threadId);
     }
   }
@@ -171,15 +177,18 @@ function readChanges(
     ...(pages.size > 0 ? { pages: [...pages] } : {}),
     ...(chatsChanged ? { chats: [...chats] } : {}),
   };
-  const gathers =
-    changed.files === undefined &&
-    changed.chats === undefined &&
-    log === standing.log &&
-    journal === standing.journal;
+  const readAll = log === standing.log && journal === standing.journal;
+  const gathers = changed.files === undefined && changed.chats === undefined && readAll;
   return {
     next: { floor: standing.floor, log, journal, reach: since.reach },
     changed: Object.keys(changed).length > 0 ? changed : null,
     editsSinceMs: gathers ? oldestEditAtMs : null,
+    onlyReadMarks:
+      chatsChanged &&
+      chatsOnlyRead &&
+      changed.files === undefined &&
+      changed.pages === undefined &&
+      readAll,
   };
 }
 
@@ -260,7 +269,11 @@ export type AccountFeedWaits = ReturnType<typeof createAccountFeedWaits>;
  * answers each part, changed or not, so one request reads at most one part.
  * When only live edits changed and one part holds them, it waits once more,
  * until the oldest is a second old, and answers them with any that joined
- * them. Any other change ends that wait.
+ * them. Any other change ends that wait. When only read marks changed while
+ * it waited, it waits up to 5 s more for the next log row or live edit, so a
+ * phone that marks each message read isn't sent back to read the chat again
+ * between messages. Read marks already here when the request came answer at
+ * once, so a phone that asks again and again never waits longer for one.
  * `authorize` checks the caller again after every wait; the caller checks it
  * once more before it answers.
  */
@@ -280,6 +293,9 @@ export async function readAccountFeed(
   let since = parseCursor(input.since);
   const deadlineAtMs = Date.now() + input.holdMs;
   let gathered = false;
+  let waited = false;
+  // Where the workspace stood when read marks alone began to wait, and when that wait ends.
+  let marks: { at: string; untilMs: number } | null = null;
   for (;;) {
     const standing = storage.accountFeedStanding(input.workspaceId);
     if (standing === null) throw notFound();
@@ -297,33 +313,45 @@ export async function readAccountFeed(
     const read = readChanges(storage, input.workspaceId, since, standing);
     if (read.changed) {
       const now = Date.now();
+      const at = format(read.next);
+      if (read.onlyReadMarks && waited)
+        marks ??= { at, untilMs: Math.min(now + READ_MARKS_MS, deadlineAtMs) };
+      // A wake that moved nothing leaves the marks waiting.
+      const marksMs = read.onlyReadMarks && marks?.at === at ? marks.untilMs - now : 0;
       // GATHER_MS bounds the wait if the clock moved back since the edit.
       const gatherMs =
         gathered || read.editsSinceMs === null
           ? 0
           : Math.min(GATHER_MS, read.editsSinceMs + GATHER_MS - now, deadlineAtMs - now);
-      if (gatherMs <= 0 || input.signal.aborted)
+      const waitMs = Math.max(gatherMs, marksMs);
+      if (waitMs <= 0 || input.signal.aborted)
         return { cursor: format(read.next), changed: read.changed };
-      gathered = true;
+      const gather = gatherMs > 0;
+      if (gather) gathered = true;
       try {
         await waits.wait({
           workspaceId: input.workspaceId,
           userId: input.userId,
           caller: input.caller,
-          holdMs: gatherMs,
+          holdMs: waitMs,
           signal: input.signal,
-          gather: true,
+          gather,
           shouldPark: () => {
             const current = storage.accountFeedStanding(input.workspaceId);
-            return current?.floor === standing.floor && current.log === standing.log;
+            return (
+              current?.floor === standing.floor &&
+              current.log === standing.log &&
+              (gather || current.journal === standing.journal)
+            );
           },
         });
       } catch (error) {
-        // With no room to wait, the edits already here still answer.
+        // With no room to wait, what is already here still answers.
         if (!isServerBusy(error)) throw error;
+        if (marks) marks.untilMs = 0;
       }
       await input.authorize();
-      // `since` hasn't moved, so the next read answers these edits again, with what the wait added.
+      // `since` hasn't moved, so the next read answers these changes again, with what the wait added.
       continue;
     }
     since = read.next;
@@ -342,6 +370,7 @@ export async function readAccountFeed(
         return now !== null && format({ ...now, reach: since.reach }) === format(since);
       },
     });
+    waited = true;
     await input.authorize();
   }
 }
