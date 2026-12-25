@@ -92,6 +92,7 @@ import { usePagePeople } from "./pagePeople";
 import { resolvePageLink } from "./pageLinks";
 import { pageTimings, timingOwner } from "./pageTimings";
 import { propertySave } from "./propertySave";
+import { usePageReconnect } from "./usePageReconnect";
 import {
   explanationOf,
   labelOf,
@@ -417,6 +418,19 @@ function PageScreen(props: {
     if (liveNow) return data?.holdLive(view);
   }, [liveNow, data, view]);
   const visible = useVisible();
+  // From the question about unsent edits until the page closes or the person stays, no reconnect may send them. Another
+  // page can still stop the way out: then coming back here ends it. After Discard only Try again does.
+  const [deciding, setDeciding] = useState<"asked" | "discarded" | null>(null);
+  useEffect(() => {
+    if (focused) setDeciding((now) => (now === "discarded" ? now : null));
+  }, [focused]);
+  const { state: feedState } = useFeed();
+  const reconnect = usePageReconnect(live, visible && deciding === null, feedState.reach);
+  const shownLive = reconnect.state ?? liveState;
+  const tryAgain = () => {
+    setDeciding(null);
+    reconnect.tryAgain();
+  };
   const others = usePagePeople(
     signIn,
     data,
@@ -622,7 +636,7 @@ function PageScreen(props: {
   const markKey: MarkKey = deleted
     ? "deleted"
     : live
-      ? liveMark(liveState)
+      ? liveMark(shownLive)
       : editsLive
         ? "opening"
         : "readOnlyPhone";
@@ -804,11 +818,12 @@ function PageScreen(props: {
       images.current?.ask(from, data.token, data.src);
     // The answer to the one Copy or Export waiting for it; the page can't send its Markdown unasked.
     if (data.kind === "markdown" || data.kind === "markdownUnavailable") {
-      const done = wantsMarkdown.current;
+      const wants = wantsMarkdown.current;
       wantsMarkdown.current = null;
       const text =
         "markdown" in data && typeof data.markdown === "string" ? data.markdown : markdown;
-      if (text !== null) done?.(text);
+      if (text !== null) wants?.run(text);
+      else wants?.failed?.();
     }
   };
   useEffect(() => {
@@ -836,22 +851,32 @@ function PageScreen(props: {
   }, [started, mount, markdown, painted, live, path, host]);
 
   // Copy and Export take the live document once the page shows it, edits included; otherwise the text as it was read.
-  const wantsMarkdown = useRef<((text: string) => void) | null>(null);
-  const withMarkdown = (run: (text: string) => void) => {
+  // `failed` runs when no text will come: another copy or export took its place, or the web view is gone.
+  const wantsMarkdown = useRef<{ run(text: string): void; failed?(): void } | null>(null);
+  const withMarkdown = (run: (text: string) => void, failed?: () => void) => {
     if (web.current && live && liveState.phase !== "ended" && liveState.shown) {
-      wantsMarkdown.current = run;
+      wantsMarkdown.current?.failed?.();
+      wantsMarkdown.current = { run, failed };
       web.current.injectJavaScript(
         `(window.__dohcCopyMarkdown ?? (() => window.ReactNativeWebView?.postMessage('{"kind":"markdownUnavailable"}')))(); true;`,
       );
     } else if (markdown !== null) run(markdown);
+    else failed?.();
   };
+  useEffect(
+    () => () => {
+      wantsMarkdown.current?.failed?.();
+      wantsMarkdown.current = null;
+    },
+    [mount],
+  );
   const [copied, markCopied] = useCopiedMark();
-  const copyMarkdown = (then?: () => void) =>
+  const copyMarkdown = (then?: () => void, failed?: () => void) =>
     withMarkdown((text) => {
       copyText(text);
       markCopied();
       then?.();
-    });
+    }, failed);
   const exportCleanup = useRef<(() => void) | null>(null);
   useEffect(
     () => () => {
@@ -877,24 +902,33 @@ function PageScreen(props: {
     });
   // Leaving with edits the server hasn't applied asks first. The way out runs once the next render has let the page go.
   const [leaving, setLeaving] = useState<(() => void) | null>(null);
+  const question = useRef(0);
   usePreventRemove(holdsUnsent(liveState) && !leaving, ({ repeat }) => {
     const leave = () => setLeaving(() => repeat);
+    // This question replaces an earlier one: that one's answer no longer counts, nor does a copy of it that never came.
+    const mine = ++question.current;
+    const stay = () => {
+      if (question.current === mine) setDeciding(null);
+    };
+    if (wantsMarkdown.current?.failed) wantsMarkdown.current = null;
+    setDeciding("asked");
     Alert.alert(
       documentWords.unsentTitle,
       documentWords.unsentBody,
       [
-        { text: confirmWords.cancel, style: "cancel" },
-        { text: documentWords.copyAsMarkdown, onPress: () => copyMarkdown(leave) },
+        { text: confirmWords.cancel, style: "cancel", onPress: stay },
+        { text: documentWords.copyAsMarkdown, onPress: () => copyMarkdown(leave, stay) },
         {
           text: documentWords.discardEdits,
           style: "destructive",
           onPress() {
+            setDeciding("discarded");
             keptEdits.current?.discard();
             leave();
           },
         },
       ],
-      { cancelable: true },
+      { cancelable: true, onDismiss: stay },
     );
   });
   useEffect(() => leaving?.(), [leaving]);
@@ -1102,22 +1136,6 @@ function PageScreen(props: {
     );
   }, [editsLive, webShown, live, data, signIn, path, expectedObjectId]);
 
-  // What stopped editing, under the header, with Try again when another open may work.
-  const { state: feedState } = useFeed();
-  const prevReach = useRef(feedState.reach);
-  useEffect(() => {
-    const prior = prevReach.current;
-    prevReach.current = feedState.reach;
-    if (
-      prior !== "answering" &&
-      feedState.reach === "answering" &&
-      liveState.phase === "lost" &&
-      (liveState.reason === "offline" || liveState.reason === "connection")
-    ) {
-      live?.retry();
-    }
-  }, [feedState.reach, liveState.phase, liveState.reason, live]);
-
   const canShareLink = data !== null && !deleted;
   const shareLink = () => {
     if (!data || !canShareLink) return;
@@ -1133,15 +1151,16 @@ function PageScreen(props: {
     });
   };
 
-  const lostReason = liveState.phase === "lost" ? liveState.reason : null;
+  // What stopped editing, under the header, with Try again when another open may work.
+  const lostReason = shownLive.phase === "lost" ? shownLive.reason : null;
   const liveStrip =
-    liveState.phase === "refused" ? (
+    shownLive.phase === "refused" ? (
       <Strip
         theme={theme}
         icon="lock"
         text={explanationOf(markKey)}
-        {...(liveState.reason === "live_host_full"
-          ? { action: documentWords.tryAgain, onAction: () => live?.retry() }
+        {...(shownLive.reason === "live_host_full"
+          ? { action: documentWords.tryAgain, onAction: tryAgain }
           : {})}
       />
     ) : lostReason !== null ? (
@@ -1152,7 +1171,7 @@ function PageScreen(props: {
           openProblem(lostReason),
         )}
         action={documentWords.tryAgain}
-        onAction={() => live?.retry()}
+        onAction={tryAgain}
       />
     ) : null;
 
