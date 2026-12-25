@@ -1,3 +1,4 @@
+import { TokenBucketLimiter } from "@dohc/service-http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DiscussionActivityHub } from "./discussionActivity";
 import { authorizeLinkChatAction, authorizeLinkShareAction } from "./shareAuthorization";
@@ -219,6 +220,23 @@ describe("link chat on a Group share", () => {
     await read(gone.signal).catch(() => undefined);
     expect(windows).toHaveBeenCalledTimes(1);
   });
+
+  it.each(["linkLogReadRateLimiter", "linkGrantLogReadRateLimiter"] as const)(
+    "counts each window a page reads against %s",
+    async (limiter) => {
+      const f = await fixture({ ...released, [limiter]: new TokenBucketLimiter(3, 1e-6, 16) });
+      const { exchanged } = await groupLink(f);
+      const read = () => readChat(f, String(exchanged.capabilityToken), history);
+      seedLog(f.storage, workspaceId, "files", fileChanges(10_000));
+      const head = f.storage.shareLogHead(workspaceId);
+      const windows = watchWindows(f.storage);
+      const page = await read();
+      expect(page.status).toBe(200);
+      expect(await json(page)).toMatchObject({ messages: [], olderCursor: head - 6_000 + 1 });
+      expect(windows).toHaveBeenCalledTimes(3);
+      expect((await read()).status).toBe(429);
+    },
+  );
 
   it("shows a link nothing of where other chats have messages", async () => {
     const f = await fixture();

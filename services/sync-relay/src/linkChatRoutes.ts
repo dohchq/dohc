@@ -324,6 +324,14 @@ export function createLinkChatRoutes(options: {
             if (fresh.channelWireId !== channelWireId) throw notFound();
             return fresh;
           },
+          // Each window costs what the visitor's own request for it would.
+          admitWindow: () => {
+            const now = options.nowMs();
+            return (
+              limiters.capability.allow(capability.callerKey, now) &&
+              limiters.grant.allow(capability.grantId, now)
+            );
+          },
           activity: options.activity,
           waiter: `link:${capability.callerKey}`,
           signal: request.signal,

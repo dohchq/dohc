@@ -73,7 +73,7 @@ const MAX_THREAD_TITLE_UNITS = 200;
 export const MAX_BROWSER_CHAT_FOLLOWS_PER_WORKSPACE = 512;
 /**
  * The scan windows one request for older messages reads before it answers with
- * none: at most 16,000 rows, about 40 ms. A rate limit counts the request once.
+ * none: at most 16,000 rows, about 40 ms.
  */
 export const CHAT_HISTORY_WINDOWS = 8;
 const cacheHeaders = { "cache-control": "private, no-store" };
@@ -1238,6 +1238,8 @@ export async function readSharedChannelPage<Message extends { relaySeq: number }
   comments?: FileComments | null;
   query: URLSearchParams;
   authorize(): AnyShareSelector;
+  /** Counts one more window against the reader's request limit. False ends the page there. */
+  admitWindow?(): boolean;
   activity: Pick<DiscussionActivityHub, "wait">;
   waiter: string;
   signal: AbortSignal;
@@ -1378,7 +1380,7 @@ export async function readSharedChannelPage<Message extends { relaySeq: number }
     windows += 1
   ) {
     await new Promise<void>((resolve) => setImmediate(resolve));
-    if (input.signal.aborted) break;
+    if (input.signal.aborted || input.admitWindow?.() === false) break;
     page = readPage();
   }
   const caughtUp = () =>
