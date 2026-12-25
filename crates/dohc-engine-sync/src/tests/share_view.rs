@@ -251,6 +251,7 @@ fn share_view_secondary_path_out_of_boundary_is_rejected() {
 
 fn share_view_write_op(seq: i64, path: &str, sha256: &str) -> ShareReplicationEnvelope {
     ShareReplicationEnvelope {
+        relay_seq: None,
         origin_id: "peer".to_owned(),
         origin_seq: seq,
         op_kind: "moment.append".to_owned(),
@@ -468,6 +469,7 @@ fn version_grant<'a>(paths: impl IntoIterator<Item = &'a str>, version_id: &str)
 
 fn share_view_binary_write_op(seq: i64, path: &str, sha256: &str) -> ShareReplicationEnvelope {
     ShareReplicationEnvelope {
+        relay_seq: None,
         origin_id: "peer".to_owned(),
         origin_seq: seq,
         op_kind: "moment.append".to_owned(),
@@ -711,6 +713,7 @@ fn served(
     payload: serde_json::Value,
 ) -> ShareReplicationEnvelope {
     ShareReplicationEnvelope {
+        relay_seq: None,
         origin_id: origin.to_owned(),
         origin_seq: seq,
         op_kind: kind.to_owned(),

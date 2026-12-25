@@ -8,12 +8,14 @@ use dohc_engine_storage::{FaultAction, FaultInjector};
 use super::*;
 
 /// The owner's log: a file's new path, or `None` when it is deleted. Only
-/// paths in `docs/` are shared. Each row saves the file with its own text.
+/// paths in `docs/` are shared. Each row saves the file with its own text. A
+/// file from [`RECORD`] on is a list's record, which leaves by its path alone.
 type Log = Vec<(usize, Option<&'static str>)>;
 /// Each path, the file there, and the row that last saved it.
 type Files = BTreeMap<String, (String, String)>;
 
 const PAGE: usize = 12;
+const RECORD: usize = 100;
 
 fn token(file: usize) -> String {
     format!("share-object:v1:{file:064x}")
@@ -32,15 +34,18 @@ fn path_before(log: &Log, file: usize, end: usize) -> Option<&'static str> {
     row.1.filter(|path| path.starts_with("docs/"))
 }
 
-/// A row as the relay serves it: Edit reads history, and a View reader only a
-/// file's current version and the names it left.
+/// A row as the relay serves it: Edit reads history from where the share has
+/// the file, and a View reader only its current version and the names it left.
 fn serve(log: &Log, at: usize, access: ShareAccess) -> Option<ShareReplicationEnvelope> {
     let (file, _) = log[at];
     let (before, after) = (path_before(log, file, at), path_before(log, file, at + 1));
     let current = !log[at + 1..].iter().any(|(of, _)| *of == file);
+    let last = log[..at].iter().rev().find(|(of, _)| *of == file);
+    let created = last.is_none_or(|(_, path)| path.is_none());
+    let history = access == ShareAccess::Edit;
     let (operation, path) = match (before, after) {
-        (None, Some(path)) if current => ("write", path),
-        (Some(from), Some(path)) if current || access == ShareAccess::Edit => {
+        (None, Some(path)) if current || (created && history) => ("write", path),
+        (Some(from), Some(path)) if current || history => {
             (if from == path { "write" } else { "rename" }, path)
         }
         (Some(from), after) if after != Some(from) => ("delete", from),
@@ -55,8 +60,12 @@ fn serve(log: &Log, at: usize, access: ShareAccess) -> Option<ShareReplicationEn
         payload["payloadBeforePath"] = json!(before);
         payload["payloadBeforeBlobSha256"] = json!(sha(at));
     }
+    if operation == "delete" && file >= RECORD {
+        payload.as_object_mut().unwrap().remove("objectId");
+    }
     let seq = i64::try_from(at).unwrap();
     Some(ShareReplicationEnvelope {
+        relay_seq: Some(seq + 1),
         origin_id: "owner".to_owned(),
         origin_seq: seq,
         op_kind: "moment.append".to_owned(),
@@ -191,9 +200,10 @@ fn reopened(base: &Path) -> (ScratchDir, EngineStore) {
     (scratch, engine)
 }
 
-/// Brings a copy to `log`, stopping its first page once, with `later` rows
-/// written meanwhile.
-fn pull(base: &Path, log: &Log, access: ShareAccess, stop: Stop, later: &Log) {
+/// Brings a copy to `log`, stopping its first page once at the first `levels`,
+/// with `later` rows written meanwhile. It goes on at the second.
+fn pull(base: &Path, log: &Log, levels: [ShareAccess; 2], stop: Stop, later: &Log) -> EngineStore {
+    let [access, next] = levels;
     let (scratch, mut engine) = reopened(base);
     let before = files(&engine);
     let mut reported = Reported::new();
@@ -219,11 +229,11 @@ fn pull(base: &Path, log: &Log, access: ShareAccess, stop: Stop, later: &Log) {
     let mut engine = EngineStore::open(&database, 1).expect("restart");
     let log: Log = log.iter().chain(later).copied().collect();
     while {
-        let relay = relay(&log, access, &[]);
-        page(&mut engine, relay, access, true, &NoFaults, &mut reported).expect("pull")
+        let relay = relay(&log, next, &[]);
+        page(&mut engine, relay, next, true, &NoFaults, &mut reported).expect("pull")
     } {}
     let after = files(&engine);
-    assert_eq!(after, owned(&log), "{stop:?} at {access:?} of {log:?}");
+    assert_eq!(after, owned(&log), "{stop:?} at {levels:?} of {log:?}");
     let operation = |path| {
         if after.contains_key(path) {
             "write"
@@ -244,9 +254,10 @@ fn pull(base: &Path, log: &Log, access: ShareAccess, stop: Stop, later: &Log) {
         assert_eq!(
             *said,
             operation(path),
-            "{path}, {stop:?} at {access:?} of {log:?}"
+            "{path}, {stop:?} at {levels:?} of {log:?}"
         );
     }
+    engine
 }
 
 /// A copy that has read `held`, closed.
@@ -269,6 +280,22 @@ fn copy_of(held: &Log, access: ShareAccess) -> (ScratchDir, PathBuf) {
     (scratch, database)
 }
 
+/// The levels of the first try and of the next, as the owner can change them.
+const LEVELS: [[ShareAccess; 2]; 4] = [
+    [ShareAccess::View, ShareAccess::View],
+    [ShareAccess::Edit, ShareAccess::Edit],
+    [ShareAccess::View, ShareAccess::Edit],
+    [ShareAccess::Edit, ShareAccess::View],
+];
+
+/// The second file takes the first one's name, and the first moves on later.
+const ON_THE_WAY: [(usize, Option<&str>); 4] = [
+    (1, Some("docs/b.md")),
+    (2, Some("docs/a.md")),
+    (3, Some("docs/c.md")),
+    (1, Some("docs/d.md")),
+];
+
 const DOCS: [&str; 3] = ["docs/a.md", "docs/b.md", "docs/c.md"];
 
 /// Every place a pull can stop, for logs whose files leave, return, and take
@@ -277,7 +304,8 @@ const DOCS: [&str; 3] = ["docs/a.md", "docs/b.md", "docs/c.md"];
 fn a_pull_that_stops_anywhere_applies_nothing_twice() {
     let [a, b, c] = DOCS.map(Some);
     let away = Some("private/x.md");
-    let logs: [(&str, Log, Log, Log); 6] = [
+    let record = RECORD;
+    let logs: [(&str, Log, Log, Log); 14] = [
         (
             "leaves and returns",
             vec![],
@@ -309,6 +337,49 @@ fn a_pull_that_stops_anywhere_applies_nothing_twice() {
             vec![(1, away)],
         ),
         (
+            "saved and deleted",
+            vec![(1, a)],
+            vec![(1, a), (1, None), (2, b), (3, c)],
+            vec![],
+        ),
+        (
+            "the same for a new file",
+            vec![],
+            [&[(1, a)], &ON_THE_WAY[..]].concat(),
+            vec![],
+        ),
+        (
+            "a name taken over on the way",
+            vec![(1, a)],
+            ON_THE_WAY.to_vec(),
+            vec![],
+        ),
+        ("renamed", vec![], vec![(1, a), (1, b), (3, c)], vec![]),
+        (
+            "renamed and deleted",
+            vec![(1, a)],
+            vec![(1, b), (1, None), (2, a), (3, c)],
+            vec![],
+        ),
+        (
+            "made and deleted",
+            vec![],
+            vec![(1, a), (1, None), (3, c)],
+            vec![],
+        ),
+        (
+            "a record comes back meanwhile",
+            vec![(record, a)],
+            vec![(record, b), (record, None), (2, b), (3, c)],
+            vec![(record, a)],
+        ),
+        (
+            "a record leaves meanwhile",
+            vec![],
+            vec![(record, a), (record, b), (2, a), (3, c)],
+            vec![(record, away), (2, b)],
+        ),
+        (
             "saved again meanwhile",
             vec![(1, a), (2, b)],
             vec![(1, away), (2, None), (1, a), (2, b), (2, c)],
@@ -317,21 +388,35 @@ fn a_pull_that_stops_anywhere_applies_nothing_twice() {
     ];
     let mut wrong = Vec::new();
     for (name, held, news, later) in logs {
-        for access in [ShareAccess::View, ShareAccess::Edit] {
+        for levels in LEVELS {
+            let access = levels[0];
             let (_scratch, base) = copy_of(&held, access);
             let log: Log = held.iter().chain(&news).copied().collect();
             let mut stops = vec![Stop::No, Stop::EachFile, Stop::Page];
             stops.extend((held.len()..log.len()).map(Stop::File));
             stops.extend((1..=write_points(&base, &log, access)).map(Stop::Crash));
             for stop in stops {
-                let run = std::panic::AssertUnwindSafe(|| pull(&base, &log, access, stop, &later));
+                let run =
+                    std::panic::AssertUnwindSafe(|| drop(pull(&base, &log, levels, stop, &later)));
                 if std::panic::catch_unwind(run).is_err() {
-                    wrong.push(format!("{name} at {access:?}: {stop:?}"));
+                    wrong.push(format!("{name} at {levels:?}: {stop:?}"));
                 }
             }
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The first try, at View, saw only that the file left its old name.
+#[test]
+fn a_rename_that_was_a_delete_before_reaches_history() {
+    let held = vec![(1, Some("docs/a.md"))];
+    let log: Log = held.iter().chain(&ON_THE_WAY).copied().collect();
+    let (_scratch, base) = copy_of(&held, ShareAccess::View);
+    let engine = pull(&base, &log, LEVELS[2], Stop::File(3), &vec![]);
+    let named = "SELECT count(*) FROM moments WHERE path='docs/b.md'";
+    let count = engine.read_with(|conn| conn.query_row(named, [], |row| row.get::<_, i64>(0)));
+    assert_eq!(count.expect("history"), 1);
 }
 
 #[test]
@@ -344,14 +429,15 @@ fn a_random_log_survives_a_stop_anywhere() {
             state ^= state << 17;
             usize::try_from(state % sides as u64).unwrap()
         };
-        let access = [ShareAccess::View, ShareAccess::Comment, ShareAccess::Edit][roll(3)];
+        let mut level = || [ShareAccess::View, ShareAccess::Comment, ShareAccess::Edit][roll(3)];
+        let levels = [level(), level()];
         let mut log = Log::new();
         // No two files share a name at one time, as on the owner's disk.
         let rows = |count: usize, log: &mut Log, roll: &mut dyn FnMut(usize) -> usize| {
             for _ in 0..count {
-                let file = roll(4);
+                let file = [0, 1, RECORD, RECORD + 1][roll(4)];
                 let path = [Some(DOCS[0]), Some(DOCS[1]), Some(DOCS[2]), None][roll(4)];
-                let taken = (0..4).any(|other| {
+                let taken = [0, 1, RECORD, RECORD + 1].into_iter().any(|other| {
                     other != file && path.is_some() && path_before(log, other, log.len()) == path
                 });
                 log.push((file, path.filter(|_| !taken).or(Some("private/x.md"))));
@@ -363,7 +449,7 @@ fn a_random_log_survives_a_stop_anywhere() {
         let news = log.clone();
         rows(roll(4), &mut log, &mut roll);
         let later = log.split_off(news.len());
-        let (_scratch, base) = copy_of(&held, access);
+        let (_scratch, base) = copy_of(&held, levels[0]);
         for _ in 0..12 {
             let stop = match roll(6) {
                 0 => Stop::EachFile,
@@ -371,7 +457,7 @@ fn a_random_log_survives_a_stop_anywhere() {
                 2 => Stop::File(held.len() + roll(news.len() - held.len())),
                 _ => Stop::Crash(1 + roll(40)),
             };
-            pull(&base, &news, access, stop, &later);
+            pull(&base, &news, levels, stop, &later);
         }
     }
 }
