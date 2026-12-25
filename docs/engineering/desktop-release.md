@@ -56,6 +56,8 @@ Dispatches can start on other refs, but the preflight guard permits release jobs
 Pull requests never run this workflow.
 The package and publish jobs both use the restricted environment.
 Only Windows signing and packaging steps receive the Windows signing secrets.
+The package jobs run beside the desktop tests, so Windows can sign an installer in a run whose tests then fail.
+That installer never publishes. It stays with the run's files for 7 days, where anyone signed in to GitHub can download it.
 Linux receives no signing secrets.
 Both package targets receive `POSTHOG_CLI_API_KEY` only in the source map upload step.
 Dry runs receive no release secrets.
@@ -114,7 +116,7 @@ When the workflow refuses a nightly, its error names the time the next nightly c
 If the release owner asks for a second nightly in the same nightly day, dispatch with `extra_nightly=true`.
 That input skips only the day rule. The platform rule still applies, and the scheduled job never sets it.
 A dry run skips both rules, so a dry run can test one platform at any time.
-If any package fails, the publish job does not run.
+If any other job fails, is cancelled, or is skipped, the publish job does not run.
 
 To publish, dispatch `Desktop Release` from `main` with `channel=nightly`, `platforms=windows-linux`, and `dry_run=false`.
 Then [add the macOS files](#add-the-macos-files) the same day.
@@ -705,8 +707,10 @@ The check passes when the confirmations in steps 4, 5, and 6 all hold.
 
 Every workflow job runs on a fresh GitHub-hosted runner with a pinned image: `windows-2025`, `ubuntu-24.04`, or `macos-15`.
 Windows and Linux packages build in parallel on separate machines.
-The workflow runs the release helper tests and the desktop release smoke.
-Each package job then checks its files and its packaged app before it uploads them.
+Each package job checks its files and its packaged app before it uploads them.
+The `Desktop tests` job runs beside them. It runs the release helper tests, the desktop release smoke, the desktop typecheck, and the desktop package's tests.
+`Publish` needs every other job to pass. [`gate.test.mjs`](../../tools/release-sync/gate.test.mjs) checks that for each job.
+If only the tests failed, **Re-run failed jobs** runs them again and keeps the version and the packages that passed.
 The steps are in [`.github/workflows/desktop-release.yml`](../../.github/workflows/desktop-release.yml).
 
 - Both jobs check the update manifest and the installer files with [`scripts/verify-desktop-release-artifacts.mjs`](../../scripts/verify-desktop-release-artifacts.mjs).
