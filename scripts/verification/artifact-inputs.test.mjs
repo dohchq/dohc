@@ -1,8 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import {
+  buildWorkspaceEngine,
+  parseBuildArguments,
+} from "../../apps/desktop/scripts/build-workspace-engine.mjs";
 
 function stripCfgTestItems(text) {
   let out = "";
@@ -84,4 +89,65 @@ test("production Rust sources stay inside crates and vendor with no build script
     [],
     "Production include_str!/include_bytes! outside crates/ or vendor/ must be registered in artifactSourceFingerprint('engine').",
   );
+});
+
+test("the engine build is optimized unless asked, and then only this repository's crates are not", async (t) => {
+  const target = "x86_64-pc-windows-msvc";
+  assert.deepEqual(parseBuildArguments([]), { target: undefined, unoptimized: false });
+  assert.deepEqual(parseBuildArguments(["--target", target]), { target, unoptimized: false });
+  assert.deepEqual(parseBuildArguments(["--target", target, "--unoptimized"]), {
+    target,
+    unoptimized: true,
+  });
+  assert.throws(() => parseBuildArguments(["--target", "--unoptimized"]), /Usage/u);
+  assert.throws(() => parseBuildArguments(["--optimized"]), /Usage/u);
+
+  const root = mkdtempSync(join(tmpdir(), "dohc-engine-build-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, "Cargo.toml"), readFileSync("Cargo.toml"));
+  const summary = join(root, "summary.md");
+  const build = async (options) => {
+    const calls = [];
+    await buildWorkspaceEngine({
+      repoRoot: root,
+      desktopDir: join(root, "desktop"),
+      target,
+      env: { GITHUB_STEP_SUMMARY: summary },
+      runCargo: async (_command, args) => {
+        calls.push(args);
+        if (args[0] === "metadata")
+          return {
+            stdout: JSON.stringify({ packages: [{ name: "member-a" }, { name: "member-b" }] }),
+          };
+        const directory = join(root, "target", target, "release");
+        mkdirSync(directory, { recursive: true });
+        writeFileSync(join(directory, "dohc-workspace-engine.exe"), "engine");
+        return { stdout: "" };
+      },
+      ...options,
+    });
+    return calls;
+  };
+  const shipped = ["build", "--release", "--bin", "dohc-workspace-engine", "--target", target];
+  assert.deepEqual(await build(), [shipped]);
+  assert.match(readFileSync(summary, "utf8"), /built here, optimized\.\n$/u);
+
+  // Every vendored crate has a patch entry, so none silently stays optimized.
+  const vendored = readdirSync("vendor").map(
+    (folder) =>
+      readFileSync(join("vendor", folder, "Cargo.toml"), "utf8").match(/^name = "(.+)"/mu)[1],
+  );
+  const [metadata, unoptimized] = await build({ unoptimized: true });
+  assert.deepEqual(metadata, ["metadata", "--no-deps", "--format-version", "1"]);
+  assert.deepEqual(unoptimized.slice(0, shipped.length), shipped);
+  assert.deepEqual(
+    unoptimized
+      .slice(shipped.length)
+      .filter((arg) => arg !== "--config")
+      .sort(),
+    ["member-a", "member-b", ...vendored]
+      .map((name) => `profile.release.package.${name}.opt-level=0`)
+      .sort(),
+  );
+  assert.match(readFileSync(summary, "utf8"), /NOT optimized, for a pull request check only\.\n$/u);
 });
