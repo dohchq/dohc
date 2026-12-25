@@ -15,7 +15,7 @@ import type {
   ExcalidrawImperativeAPI,
   ExcalidrawInitialDataState,
 } from "@excalidraw/excalidraw/types";
-import { EXCALIDRAW_EXPORTABLE_APP_STATE } from "@dohc/excalidraw-scene";
+import { EXCALIDRAW_EXPORTABLE_APP_STATE, revisionDominates } from "@dohc/excalidraw-scene";
 import { openElements, restoreUpdate } from "@dohc/excalidraw-scene/opening";
 import type * as Y from "yjs";
 import type { ExcalidrawDocument } from "./excalidrawDocument";
@@ -28,7 +28,7 @@ import {
   type ExcalidrawPresenceBinding,
   type ExcalidrawPresenceCollaboration,
 } from "./collab/excalidrawPresence";
-import { registerYDocDelivery } from "./pendingYDocDeliveries";
+import { registerYDocDelivery, type EditedFile } from "./pendingYDocDeliveries";
 import { useColorScheme } from "./useColorScheme";
 
 export type ExcalidrawCanvasProps = {
@@ -39,6 +39,8 @@ export type ExcalidrawCanvasProps = {
   onChange?: (serialized: string) => void;
   onLazyChange?: (serialize: () => string) => void;
   sceneDoc?: Y.Doc;
+  /** The file `sceneDoc` belongs to, so a move of it saves the stroke being drawn. */
+  file?: EditedFile;
   images?: SketchImageStore;
   // How many images did not load. A higher `imageLoadAttempt` tries them again.
   onImageLoadFailures?: (count: number) => void;
@@ -288,7 +290,8 @@ export default function ExcalidrawCanvas(props: ExcalidrawCanvasProps) {
   const writePendingScene = useCallback(() => {
     const pending = pendingSceneChange.current;
     pendingSceneChange.current = null;
-    if (pending && !readOnlyRef.current) pending.images.apply(pending);
+    // If editing has just stopped, this was drawn before. The document sends nothing more, but the copy set aside gets it.
+    if (pending) pending.images.apply(pending);
   }, []);
   const holdWrites = useCallback(() => {
     heldWriteTimer.current = setTimeout(() => {
@@ -321,6 +324,7 @@ export default function ExcalidrawCanvas(props: ExcalidrawCanvasProps) {
 
   useLayoutEffect(() => {
     const unregister = registerYDocDelivery({
+      ...(props.file && { target: props.file }),
       pending: () => pendingSceneChange.current !== null,
       flush: async () => writePendingScene(),
     });
@@ -332,7 +336,7 @@ export default function ExcalidrawCanvas(props: ExcalidrawCanvasProps) {
       heldWriteTimer.current = undefined;
       writePendingScene();
     };
-  }, [props.readOnly, sceneBinding, writePendingScene]);
+  }, [props.file, props.readOnly, sceneBinding, writePendingScene]);
 
   const renderSceneDoc = useCallback(
     (transaction?: Y.Transaction) => {
@@ -351,7 +355,9 @@ export default function ExcalidrawCanvas(props: ExcalidrawCanvasProps) {
       }).map((element) => {
         const edit = edited.get(element.id);
         edited.delete(element.id);
-        return edit && edit.version > element.version ? edit : element;
+        return edit && !revisionDominates(element, edit.version, edit.versionNonce)
+          ? edit
+          : element;
       });
       // What the document lacks now and lacked before is still to be written. The rest, someone else deleted.
       for (const edit of edited.values()) if (!known.has(edit.id)) elements.push(edit);

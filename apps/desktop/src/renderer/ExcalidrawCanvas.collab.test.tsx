@@ -277,7 +277,6 @@ it("blocks a stale canvas callback as soon as the scene becomes read-only", asyn
     appState: Record<string, unknown>,
     files: Record<string, unknown>,
   ) => void;
-  const before = Y.encodeStateVector(doc);
   act(() => staleOnChange([rectangle(1, 10, 20)], {}, {}));
   expect(animationFrames.size).toBe(1);
 
@@ -288,7 +287,10 @@ it("blocks a stale canvas callback as soon as the scene becomes read-only", asyn
   expect(excalidraw.props?.viewModeEnabled).toBe(true);
   expect(excalidraw.props?.onChange).toBeUndefined();
   expect(animationFrames.size).toBe(0);
-  act(() => staleOnChange([rectangle(1, 10, 20)], {}, {}));
+  // What was drawn while it could be edited is in the document, for the copy set aside. Nothing later is.
+  expect(foldScene(doc).elements).toEqual([rectangle(1, 10, 20)]);
+  const before = Y.encodeStateVector(doc);
+  act(() => staleOnChange([rectangle(2, 11, 30)], {}, {}));
   flushAnimationFrame();
   expect(Y.encodeStateAsUpdate(doc, before)).toHaveLength(2);
   await waitFor(() => {
@@ -305,12 +307,15 @@ type Change = (
 ) => void;
 
 const SKETCH = parseExcalidrawDocument(EMPTY_EXCALIDRAW_DOCUMENT);
+const FILE = { workspaceId: "ws", path: "sketch.excalidraw" };
 
 /** A canvas on its own document, with the clock and every write to the document in hand. */
 async function drawingCanvas() {
   const doc = new Y.Doc();
   declareSceneRoots(doc);
-  const view = render(<ExcalidrawCanvas document={SKETCH} readOnly={false} sceneDoc={doc} />);
+  const view = render(
+    <ExcalidrawCanvas document={SKETCH} readOnly={false} sceneDoc={doc} file={FILE} />,
+  );
   await waitFor(() => expect(excalidraw.updateScene).toHaveBeenCalled());
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   const writes: number[] = [];
@@ -404,14 +409,39 @@ it("writes the rest of a stroke to its own sketch when another replaces it", asy
   expect(foldScene(other).elements).toEqual([]);
 });
 
-it("drops the rest of a stroke when editing stops", async () => {
+it("leaves the rest of a stroke in the document when editing stops, for the copy set aside", async () => {
   const { doc, draw, drawn, view } = await drawingCanvas();
   draw(1);
   draw(2);
-  view.rerender(<ExcalidrawCanvas document={SKETCH} readOnly sceneDoc={doc} />);
+  const change = excalidraw.props?.onChange as Change;
+  view.rerender(<ExcalidrawCanvas document={SKETCH} readOnly sceneDoc={doc} file={FILE} />);
+  expect(drawn()).toBe(2);
+  act(() => change([rectangle(3, 3, 3)], {}, {}));
   act(() => vi.advanceTimersByTime(1000));
   view.unmount();
+  expect(foldScene(doc).elements.map(({ id }) => id)).toEqual(["stroke"]);
+});
+
+it("keeps the drawn edit when someone else's has the same version and loses the tie", async () => {
+  const { doc, draw, stroke } = await drawingCanvas();
+  draw(1);
+  draw(2);
+  act(() => insertElementRevision(doc, { ...stroke(2), versionNonce: 90, x: 90 }));
+  const shown = () =>
+    (excalidraw.updateScene.mock.lastCall as unknown as [{ elements: unknown[] }])[0].elements;
+  expect(shown()).toEqual([stroke(2)]);
+  act(() => insertElementRevision(doc, { ...stroke(2), versionNonce: 1, x: 10 }));
+  expect(shown()).toEqual([expect.objectContaining({ versionNonce: 1, x: 10 })]);
+});
+
+it("writes the rest of a stroke before its file moves, and not before another does", async () => {
+  const { draw, drawn } = await drawingCanvas();
+  draw(1);
+  draw(2);
+  await settleYDocDeliveries({ ...FILE, path: "other.excalidraw" });
   expect(drawn()).toBe(1);
+  expect(await settleYDocDeliveries(FILE)).toBe(true);
+  expect(drawn()).toBe(2);
 });
 
 it("writes the rest of a stroke before dohc quits", async () => {
