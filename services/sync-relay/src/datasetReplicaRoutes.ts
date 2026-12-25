@@ -1,5 +1,9 @@
 import { readBoundedJson } from "@dohc/service-http";
 import { DatasetHostError } from "@dohc/app-backend-runtime/dataset-host";
+import {
+  APP_BACKEND_CATCH_UP_BYTES,
+  DATASET_COPY_CHANGES_HEADER,
+} from "@dohc/security-contract/app-backend";
 import { JOURNAL_RECORD_BYTES, JournalError } from "@dohc/app-backend-runtime/journal";
 import type { DatasetCursor, JournalExportRecord } from "@dohc/app-backend-runtime/journal";
 import type { RelayDatasetHost } from "./datasetHost";
@@ -23,6 +27,30 @@ const headers = {
   "cross-origin-resource-policy": "same-origin",
   "x-content-type-options": "nosniff",
 };
+
+/**
+ * The page with each change's bytes beside its record, up to APP_BACKEND_CATCH_UP_BYTES for the whole answer.
+ * A checkpoint, or a change that doesn't fit, is null, and the copy fetches it on its own.
+ */
+function withChanges(
+  host: RelayDatasetHost,
+  auth: Extract<AppBackendAuth, { kind: "named" }>,
+  scope: { workspaceId: string; datasetId: string },
+  page: ReturnType<RelayDatasetHost["replicaPage"]>,
+) {
+  const changes = page.records.map((): string | null => null);
+  let bytes = Buffer.byteLength(JSON.stringify({ ...page, changes }));
+  for (const [index, record] of page.records.entries()) {
+    const encoded = 4 * Math.ceil(record.byteLength / 3) + 2;
+    if (record.kind !== "event" || bytes + encoded > APP_BACKEND_CATCH_UP_BYTES) continue;
+    changes[index] = Buffer.from(host.replicaBlob(auth, { ...scope, record, offset: 0 })).toString(
+      "base64",
+    );
+    bytes += encoded;
+  }
+  return changes.some((change) => change !== null) ? { ...page, changes } : page;
+}
+
 export function createDatasetReplicaRoutes(
   host: RelayDatasetHost,
   storage: SyncRelayStorage,
@@ -89,16 +117,21 @@ export function createDatasetReplicaRoutes(
       )
         throw badRequest("Invalid Collection copy request.");
       signal.throwIfAborted();
-      if (route.action === "page")
+      if (route.action === "page") {
+        const page = host.replicaPage(auth, {
+          ...scope,
+          through: row.through as DatasetCursor,
+          after: row.after as DatasetCursor,
+          limit: row.limit as number,
+        });
+        // Nothing here waits, so one page is built at a time and overlapping pages are not refused.
         return Response.json(
-          host.replicaPage(auth, {
-            ...scope,
-            through: row.through as DatasetCursor,
-            after: row.after as DatasetCursor,
-            limit: row.limit as number,
-          }),
+          request.headers.get(DATASET_COPY_CHANGES_HEADER) === "1"
+            ? withChanges(host, auth, scope, page)
+            : page,
           { headers },
         );
+      }
       const bytes = host.replicaBlob(auth, {
         ...scope,
         record: row.record as JournalExportRecord,

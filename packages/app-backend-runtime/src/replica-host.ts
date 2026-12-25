@@ -19,6 +19,8 @@ export interface DatasetReplicaPage {
   through: DatasetCursor;
   after: DatasetCursor;
   records: JournalExportRecord[];
+  /** Each record's change, or null for one to fetch on its own. Absent when the source sent none. */
+  changes?: Array<Uint8Array | null>;
 }
 
 /** These unfiltered committed bytes are available only to the workspace owner. */
