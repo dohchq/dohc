@@ -25,7 +25,9 @@ const NEVER_RUN = /^ ?(`{3,}|~{3,})(?:text|ignore|json|sh|sql|toml)\s*$/u;
 // Code that starts right after a quote or list marker, and any tab before the
 // text, whose width depends on where it stands.
 const CONTAINED_CODE = /^[\s>*+\-\d.)]*(?:[>*+\-.)]\s{5,}\S|\t)/u;
-// After an HTML tag, what looks like a fence or a paragraph may be neither.
+// After an HTML tag, what looks like a fence or a paragraph may be neither. That
+// holds for the rest of the file, because a comment left open goes on through
+// attributes and blank lines to the item's next doc comment.
 const HTML = /^[\s>*+\-\d.)]*<(?:[!?/]|[a-z][a-z\d-]*(?:[\s/>]|$))/iu;
 // A line that can only be text, perhaps the first of a list item. An indented
 // line that follows such lines continues their paragraph.
@@ -34,11 +36,9 @@ const TEXT = /^\s*(?:(?:[-*+]|\d+[.)]) {1,4})?(?!\d+[.)](?:\s|$))[\p{L}\p{N}`"'(
 // such as "docs/**" follows a word, a quote or a placeholder instead.
 const OTHER_DOC =
   /(?<![:/])\/\/(?:\/(?!\/)|!)|(?<![\w"])(?!(?<=[}*])\/\*\*["\\])\/\*(?:\*(?![*/])|!)/u;
+// The value of a `doc` attribute, or a comment that may stand before its `=`.
 const DOC_VALUE =
-  /#!?\[[^\]]*\bdoc(?:\s|\/\*.*?\*\/)*=|\bdoc\s*=\s*(?:r?#*"|[\w:]+!|\$)|\bdoc(?:test|_comment)!/gu;
-// Rustdoc joins an item's doc comments across blank lines and attributes, so an
-// HTML comment can go on after them. Only code that ends here ends the item.
-const CODE_END = /^(?!\s*\/\/).*[{};]\s*$/u;
+  /#!?\[[^\]]*\bdoc\s*=|\bdoc\s*(?:\/\*|=\s*(?:r?#*"|[\w:]+!|\$))|[([,]\s*doc\s*\/\/|\bdoc(?:test|_comment)!/gu;
 const OTHER_SOURCE = /(?:\binclude!\s*[({[]|#!?\[[^\]]*\bpath\s*=)\s*(?:"([^"]*)"\s*[)}\],])?/gu;
 
 const lineAt = (source, index) => source.slice(0, index).split("\n").length;
@@ -61,7 +61,6 @@ export function possibleDoctests(source) {
     }
     const mayRun = () => found.add(index + 1);
     if (kind === undefined) {
-      if (CODE_END.test(line)) html = false;
       if (!/^\s*\/\//u.test(line) && OTHER_DOC.test(line)) mayRun();
     } else if (fence) {
       if (doc.trim() === fence && /^ ?\S/u.test(doc)) fence = null;

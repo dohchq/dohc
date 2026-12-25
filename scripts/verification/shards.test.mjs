@@ -260,7 +260,13 @@ test("the doctest step finds every form of doctest that rustdoc runs", () => {
       "/// <!--\n#[inline]\n/// ```text\n/// -->\n///\n///     a();",
     "a block after an HTML comment that goes on past a blank line":
       "/// <!--\n\n// {}\n/// ```text\n/// -->\n///\n///     a();",
+    "a block after an HTML comment that goes on past an ordinary comment":
+      "/// <!--\n/*\nlet a = 1;\n*/\n/// ~~~text\n/// -->\n///\n///     a();",
+    "a block after an HTML comment that goes on past an attribute's text":
+      '/// <!--\n#[deprecated(note = "a;\nb")]\n/// ```text\n/// -->\n///\n///     a();',
     "an attribute with a comment in it": '#[doc /* a */ = "```\na();\n```"]',
+    "an attribute with a long comment in it": '#[doc /* a\n  b */ = "```\na();\n```"]',
+    "an attribute with a line comment in it": '#[doc // a\n  = "```\na();\n```"]',
   };
   for (const [name, source] of Object.entries(runs))
     assert.notDeepEqual(possibleDoctests(source), [], name);
@@ -274,7 +280,7 @@ test("the doctest step finds every form of doctest that rustdoc runs", () => {
     "a variable named doc": "let doc = open();",
     "a hidden item": "#[doc(hidden)]\npub fn a() {}",
     "an ordinary comment": "// ```\n// a();\n// ```\n//// ```",
-    "a text block after an item with HTML": "/// <b>a</b>\nfn a() {}\n/// ```text\n/// a\n/// ```",
+    "a comment about a doc": "// This reads the doc\n// again.",
   };
   for (const [name, source] of Object.entries(never))
     assert.deepEqual(possibleDoctests(source), [], name);
