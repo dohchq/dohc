@@ -269,9 +269,11 @@ export type AccountFeedWaits = ReturnType<typeof createAccountFeedWaits>;
  * answers each part, changed or not, so one request reads at most one part.
  * When only live edits changed and one part holds them, it waits once more,
  * until the oldest is a second old, and answers them with any that joined
- * them. Any other change ends that wait. When only read marks changed, it
- * waits up to 5 s for the next log row or live edit, so a phone that marks
- * each message read isn't sent back to read the chat again between messages.
+ * them. Any other change ends that wait. When only read marks changed while
+ * it waited, it waits up to 5 s more for the next log row or live edit, so a
+ * phone that marks each message read isn't sent back to read the chat again
+ * between messages. Read marks already here when the request came answer at
+ * once, so a phone that asks again and again never waits longer for one.
  * `authorize` checks the caller again after every wait; the caller checks it
  * once more before it answers.
  */
@@ -291,6 +293,7 @@ export async function readAccountFeed(
   let since = parseCursor(input.since);
   const deadlineAtMs = Date.now() + input.holdMs;
   let gathered = false;
+  let waited = false;
   // Where the workspace stood when read marks alone began to wait, and when that wait ends.
   let marks: { at: string; untilMs: number } | null = null;
   for (;;) {
@@ -311,7 +314,7 @@ export async function readAccountFeed(
     if (read.changed) {
       const now = Date.now();
       const at = format(read.next);
-      if (read.onlyReadMarks)
+      if (read.onlyReadMarks && waited)
         marks ??= { at, untilMs: Math.min(now + READ_MARKS_MS, deadlineAtMs) };
       // A wake that moved nothing leaves the marks waiting.
       const marksMs = read.onlyReadMarks && marks?.at === at ? marks.untilMs - now : 0;
@@ -367,6 +370,7 @@ export async function readAccountFeed(
         return now !== null && format({ ...now, reach: since.reach }) === format(since);
       },
     });
+    waited = true;
     await input.authorize();
   }
 }

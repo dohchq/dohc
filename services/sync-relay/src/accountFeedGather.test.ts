@@ -12,7 +12,7 @@ import {
   readAccountFeed,
   type AccountFeedChanges,
 } from "./accountFeed";
-import { DiscussionActivityHub } from "./discussionActivity";
+import { DiscussionActivityCapacityError, DiscussionActivityHub } from "./discussionActivity";
 import { notifyAcceptedLiveUpdate } from "./relayWriteChanges";
 import type { StorageContext } from "./storage/context";
 import {
@@ -367,10 +367,11 @@ it("answers a read mark, as from another device, 5 seconds after it arrives", as
 
 it("answers a message that arrives with a read mark at once", async () => {
   const f = await relay();
-  const since = f.cursor();
+  const answer = f.ask(f.cursor());
+  await pass(500);
   await f.log(readMark(), message());
-  expect(await read(f.ask(since))).toMatchObject({ changed: { chats: ["chat-1"] } });
-  expect(Date.now()).toBe(START);
+  expect(await read(answer)).toMatchObject({ changed: { chats: ["chat-1"] } });
+  expect(Date.now()).toBe(START + 500);
 });
 
 it.each([
@@ -390,22 +391,32 @@ it.each([
   expect(Date.now()).toBe(START + 1_500);
 });
 
-it("answers a message at once while as many read marks as one part holds wait", async () => {
-  const f = await relay();
-  const since = f.cursor();
-  for (let part = 0; part < 4; part += 1)
-    await f.log(...Array.from({ length: 250 }, () => readMark()));
-  const answer = f.ask(since);
+it("answers a message at once behind as many read marks as one part holds", async () => {
+  const activity = new DiscussionActivityHub();
+  const f = await relay({ activity });
+  let answered = false;
+  const answer = f.ask(f.cursor()).finally(() => {
+    answered = true;
+  });
   await pass(500);
+  // Only the last of them wakes the feed, so it reads and holds all 1,000 at once.
+  const wakes = vi.spyOn(activity, "wakeLog").mockImplementation(() => {});
+  for (let batch = 0; batch < 4; batch += 1) {
+    if (batch === 3) wakes.mockRestore();
+    await f.log(...Array.from({ length: 250 }, () => readMark()));
+  }
+  await pass(1_000);
+  expect(answered).toBe(false);
   await f.log(message());
   const first = await read(answer);
   expect(first).toMatchObject({ changed: { chats: ["chat-1"] } });
+  expect(first.cursor).not.toBe(f.cursor());
   expect(await read(f.ask(first.cursor))).toEqual({
     ok: true,
     cursor: f.cursor(),
     changed: { chats: ["chat-1"] },
   });
-  expect(Date.now()).toBe(START + 500);
+  expect(Date.now()).toBe(START + 1_500);
 });
 
 it("answers a live edit at once while a read mark waits", async () => {
@@ -458,48 +469,42 @@ it("answers replace, not the read mark, after a restore while it waits", async (
   expect(await read(f.answer)).toEqual({ ok: true, cursor: f.cursor(), replace: true });
 });
 
-it("answers a read mark again when the request that waited with it was dropped", async () => {
+it("answers a read mark at once when the request that waited with it was dropped", async () => {
   const f = await relay();
   const since = f.cursor();
-  await f.log(readMark());
   const dropped = new AbortController();
   const first = f.ask(since, 25_000, dropped.signal);
-  await pass(1_000);
+  await pass(500);
+  await f.log(readMark());
+  await pass(4_000);
   dropped.abort();
   await Promise.allSettled([first]);
-  const again = f.ask(since);
-  await pass(5_000);
-  expect(await read(again)).toEqual({
+  expect(await read(f.ask(since))).toEqual({
     ok: true,
     cursor: f.cursor(),
     changed: { chats: ["chat-1"] },
   });
+  expect(Date.now()).toBe(START + 4_500);
 });
 
-it.each([
-  ["a request that doesn't wait", 0],
-  ["a request with 300 ms left", 300],
-])("answers a read mark by the request's deadline: %s", async (_name, hold) => {
-  const f = await relay();
-  const since = f.cursor();
-  await f.log(readMark());
-  let answered = false;
-  const answer = f.ask(since, hold).finally(() => {
-    answered = true;
+it("answers a read mark by the request's deadline", async () => {
+  const f = await marked({}, 2_000);
+  await pass(499);
+  expect(f.answered()).toBe(false);
+  await pass(1);
+  expect(await read(f.answer)).toMatchObject({ changed: { chats: ["chat-1"] } });
+  expect(Date.now()).toBe(START + 2_000);
+});
+
+it("answers a read mark at once when the server has no room left to hold the request", async () => {
+  const activity = new DiscussionActivityHub();
+  const f = await relay({ activity });
+  const answer = f.ask(f.cursor());
+  await pass(500);
+  vi.spyOn(activity, "wait").mockImplementation(() => {
+    throw new DiscussionActivityCapacityError();
   });
-  if (hold > 0) {
-    await pass(hold - 1);
-    expect(answered).toBe(false);
-    await pass(1);
-  }
-  expect(await read(answer)).toMatchObject({ changed: { chats: ["chat-1"] } });
-  expect(Date.now()).toBe(START + hold);
-});
-
-it("answers a read mark at once when the server has no room to hold the request", async () => {
-  const f = await relay({ activity: new DiscussionActivityHub({ maxTotalWaiters: 0 }) });
-  const since = f.cursor();
   await f.log(readMark());
-  expect(await read(f.ask(since))).toMatchObject({ changed: { chats: ["chat-1"] } });
-  expect(Date.now()).toBe(START);
+  expect(await read(answer)).toMatchObject({ changed: { chats: ["chat-1"] } });
+  expect(Date.now()).toBe(START + 500);
 });
