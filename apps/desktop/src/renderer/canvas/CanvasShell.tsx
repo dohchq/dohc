@@ -1481,7 +1481,9 @@ function Desk({
     for (const key of launches.current.keys()) if (!browsers.has(key)) launches.current.delete(key);
     setRunning((before) => {
       const keep = before.filter((v) =>
-        v.kind === "browser" ? browsers.has(v.key) : apps.some((a) => a.key === v.key),
+        v.kind === "browser"
+          ? browsers.has(v.key)
+          : apps.some((a) => a.key === v.key) || (opening && v.key === openingApp?.key),
       );
       // Keep running apps in recency order (LRU first, active canvas last) without evicting on switch.
       const background = keep.filter((v) => v.canvas !== id);
@@ -2430,17 +2432,17 @@ function Desk({
         return url ? [{ ...source, url }] : [];
       });
       const { center, size } = viewOf(canvas);
-      const threads = await threadsToClear(canvas);
-      const items: { source: Source; reference: string }[] = [];
       // A new home records its files first, which can hold an item back.
       const waiting = "canvas-adding:" + crypto.randomUUID();
       let slow = false;
       const timer = setTimeout(() => {
-        if (!live.current) return;
+        if (!live.current || !pending.length) return;
         slow = true;
         const what = pending.length === 1 ? sourceName(pending[0]!) : pending.length + " items";
         notice(`Adding ${what} to ${layout.title}…`, undefined, { identity: waiting });
       }, SLOW_PLACE_MS);
+      const threads = await threadsToClear(canvas);
+      const items: { source: Source; reference: string }[] = [];
       for (let i = 0; i < pending.length; i += 16) {
         const batch = pending.slice(i, i + 16);
         const results = await Promise.allSettled(
@@ -2450,7 +2452,7 @@ function Desk({
             return reference;
           }),
         );
-        if (!live.current) return;
+        if (!live.current) break;
         for (const [j, result] of results.entries()) {
           const source = batch[j]!;
           const identity = addNoticeIdentity(canvas, source);
@@ -2483,6 +2485,7 @@ function Desk({
       }
       clearTimeout(timer);
       clearReport(waiting);
+      if (!live.current) return;
       const pages: View[] = [];
       let appCard: string | undefined;
       let alreadyPlaced = false;

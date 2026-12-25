@@ -140,6 +140,8 @@ async function openHome(
     place?: Promise<void>;
     // What the next item placed is given.
     reference?: string;
+    // Refused with its batch once more, as recording ends between two batches.
+    late?: string | undefined;
     activeRun?: boolean;
     lastRun?: object;
     // By Room, what an agent's own thread does with a message forwarded from it.
@@ -207,7 +209,9 @@ async function openHome(
       if (firstLookupError && known.size === 0) throw firstLookupError;
       await held.lookup;
       if (!open.lookups) throw new Error("The workspace engine is not running.");
-      if (!open.recorded)
+      const late = held.late !== undefined && references.includes(held.late);
+      if (late && open.recorded) held.late = undefined;
+      if (!open.recorded || late)
         throw new Error("DaemonRefusalError [OVERLOADED]: Workspace is still updating. Try again.");
       if (references.length === 1 && failing.has(references[0]!)) throw new Error("restarting");
       return {
@@ -1205,6 +1209,20 @@ it.each([
   expect(setAside()).toHaveLength(movesOn ? 1 : 0);
 });
 
+it("stops saying a slow item is on its way when the canvases are read again first", async () => {
+  const home = await openHome();
+  let ready!: () => void;
+  home.held.place = new Promise((resolve) => (ready = resolve));
+  fireEvent.click(screen.getByRole("button", { name: "Note" }));
+  await home.settle();
+  await screen.findByText("Adding Untitled.md to Notes…");
+  await home.changeVersion("v1");
+  ready();
+  await home.settle();
+  expect(cardsOf(home)).toEqual([]);
+  expect(screen.queryByText(/^Adding /)).toBeNull();
+});
+
 it("keeps both of two slow notes when the later one is ready first", async () => {
   const home = await openHome();
   const ready: (() => void)[] = [];
@@ -1241,29 +1259,52 @@ it("says an app placed while a new home is recorded is opening, then shows it by
   expect(screen.queryByText("Unavailable")).toBeNull();
 });
 
-it("opens an app opened while a new home is recorded once it can be looked up", async () => {
-  const home = await openHome([], undefined, undefined, LOCAL);
-  // Nobody has allowed this app, and it asks for nothing.
-  const access = vi.fn(async ({ action }: { action: string; opening?: unknown }) =>
-    action === "checkLocal"
-      ? { kind: "localChecked", ended: [] }
-      : { kind: "openingAccess", capabilities: [], candidateDigest: "source" },
-  );
-  Object.assign(window.dohcDesktop!, { publishOwnerApp: access });
-  const started = () =>
-    access.mock.calls
-      .filter(([{ opening }]) => typeof opening === "object")
-      .map(([input]) => input);
-  home.open.recorded = false;
-  fireEvent.click(screen.getByRole("button", { name: "Add" }));
-  fireEvent.click(await screen.findByRole("button", { name: /^Open Garden, app/ }));
-  await home.settle();
-  expect(cardsOf(home)).toMatchObject([{ reference }]);
-  expect(started()).toEqual([]);
-  home.open.recorded = true;
-  await home.after(() => home.notifyRenderer());
-  expect(started()).toMatchObject([{ appRoot: "garden", opening: { direct: "source" } }]);
-});
+it.each([
+  ["", 0],
+  [", though the first lookup to answer leaves it out", 64],
+])(
+  "opens an app opened while a new home is recorded once it can be looked up%s",
+  async (_, before) => {
+    const others = Array.from({ length: before }, (_, index) => ({
+      id: `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
+      reference: String(index).padStart(43, "0"),
+      z: index,
+      bounds: { x: index * 500, y: 0, width: 400, height: 300 },
+    }));
+    const home = await openHome(others, undefined, undefined, LOCAL);
+    if (before) home.held.late = reference;
+    // Nobody has allowed this app, and it asks for nothing.
+    const access = vi.fn(async ({ action, opening }: { action: string; opening?: unknown }) =>
+      action === "checkLocal"
+        ? { kind: "localChecked", ended: [] }
+        : action === "approve"
+          ? { kind: "published", local: true }
+          : typeof opening === "object"
+            ? { kind: "prepared", local: true, approvalId: "asked" }
+            : { kind: "openingAccess", capabilities: [], candidateDigest: "source" },
+    );
+    Object.assign(window.dohcDesktop!, { publishOwnerApp: access });
+    const started = () =>
+      access.mock.calls
+        .filter(([{ action, opening }]) => action === "approve" || typeof opening === "object")
+        .map(([input]) => input);
+    home.open.recorded = false;
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Open Garden, app/ }));
+    await home.settle();
+    expect(cardsOf(home).at(-1)).toMatchObject({ reference });
+    expect(started()).toEqual([]);
+    home.open.recorded = true;
+    await home.after(() => home.notifyRenderer());
+    expect(home.held.late).toBeUndefined();
+    // The canvas asks once more by itself.
+    await home.settle();
+    expect(started()).toMatchObject([
+      { appRoot: "garden", opening: { direct: "source" } },
+      { action: "approve", approvalId: "asked" },
+    ]);
+  },
+);
 
 it.each(["opens another app", "goes to another canvas"])(
   "still places an app opened from the Library when the person %s first",
@@ -1288,10 +1329,18 @@ it.each(["opens another app", "goes to another canvas"])(
       );
       await home.settle();
     }
-    for (const place of ready) place();
-    await home.settle();
-    expect(cardsOf(home).map((card) => card.reference)).toEqual(
-      then === "opens another app" ? [reference, other] : [reference],
+    // The later one is ready first.
+    for (const place of ready.reverse()) {
+      place();
+      await home.settle();
+    }
+    const placed = cardsOf(home);
+    expect(placed.map((card) => card.reference)).toEqual(
+      then === "opens another app" ? [other, reference] : [reference],
+    );
+    const active = [...document.querySelectorAll<HTMLElement>("[data-cv-active]")];
+    expect(active.map((card) => card.dataset.cvId)).toEqual(
+      then === "opens another app" ? [placed[0]!.id] : [],
     );
   },
 );
