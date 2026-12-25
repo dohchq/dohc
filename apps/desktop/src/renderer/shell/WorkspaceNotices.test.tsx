@@ -1,5 +1,14 @@
 // @vitest-environment jsdom
-import { act, cleanup, configure, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  configure,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -69,6 +78,7 @@ const draftRecord = (path: string, text: string): LiveDraftRecoveryRecord => ({
 // The bridge as main answers this owner. A read the test names answers from
 // `answers`; every other read stays pending, and every subscription is a no-op.
 type Answers = {
+  listNotices: () => Promise<{ account: string | null; notices: unknown[] }>;
   listLiveDraftRecovery: (input: { workspaceId: string }) => Promise<LiveDraftRecoveryRecord[]>;
   readCrashReport: () => Promise<ReadCrashReportResult>;
   listKeptTyping: () => Promise<KeptTyping[]>;
@@ -134,6 +144,7 @@ function stubBridge(): void {
   bridgeSpies = { retryFileObservation, cloudStopSync };
   const named: Record<string, unknown> = {
     platform: "win32",
+    listNotices: vi.fn(() => answers.listNotices()),
     listLiveDraftRecovery: vi.fn((input: { workspaceId: string }) =>
       answers.listLiveDraftRecovery(input),
     ),
@@ -201,6 +212,7 @@ beforeEach(() => {
   signInNotEnded = null;
   chatDispatchListener = null;
   answers = {
+    listNotices: async () => ({ account: null, notices: [] }),
     listLiveDraftRecovery: async () => [],
     readCrashReport: async () => ({ report: null, sendTo: null }),
     listKeptTyping: async () => [],
@@ -279,6 +291,7 @@ function Canvas({ onHandle, ...rest }: OwnerProps & { workspace: WorkspaceSummar
     statusReads: STATUS_READS,
     refreshWorkspaceRegistry: async () => [],
     onOpenTarget: async () => null,
+    onOpenAppAccess: () => {},
     ...rest,
   });
   onHandle?.(notices.handle);
@@ -291,6 +304,34 @@ async function openNotices(user: ReturnType<typeof userEvent.setup>): Promise<HT
 }
 
 describe("WorkspaceNotices", () => {
+  it("shows an app that waits only in its own home, across a switch", async () => {
+    answers.listNotices = async () => ({
+      account: null,
+      notices: [
+        {
+          store: "local",
+          noticeId: "app-waits:1",
+          kind: "app-waits",
+          workspaceId: HOME_A.workspaceId,
+          title: "board waits for you",
+          body: "It asks to use Stock.",
+          target: { path: "board" },
+          readAtMs: null,
+        },
+      ],
+    });
+    const onOpenAppAccess = vi.fn();
+    const view = render(<Owner onOpenAppAccess={onOpenAppAccess} />);
+    const toast = await screen.findByTestId("workspace-shell-notice");
+    expect(toast.textContent).toContain("board waits for you");
+    fireEvent.click(within(toast).getByRole("button", { name: "App access" }));
+    expect(onOpenAppAccess).toHaveBeenCalledExactlyOnceWith("board");
+    view.rerender(<Owner workspace={HOME_B} />);
+    await waitFor(() => expect(screen.queryByText(/It asks to use Stock/)).toBeNull());
+    // Home B has nothing to say, so it shows no Notices at all.
+    expect(screen.queryByTestId("notice-center-toggle")).toBeNull();
+  });
+
   it("shows the home's set-aside edits in Notices with nothing else to report", async () => {
     const user = userEvent.setup();
     answers.listLiveDraftRecovery = async ({ workspaceId }) =>

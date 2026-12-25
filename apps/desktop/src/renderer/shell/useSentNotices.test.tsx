@@ -61,6 +61,14 @@ async function arrive(next: NoticeRow[], nextAccount: string | null = account) {
 }
 
 describe("sent notices in a window", () => {
+  it("leaves an app that waits for a person to its own workspace's notices", async () => {
+    const { result } = renderHook(() => useSentNotices(true));
+    await waitFor(() => expect(result.current.settled).toBe(true));
+    await arrive([{ ...notice("w"), store: "local", kind: "app-waits" }, notice("a")]);
+    expect(result.current.notices.map(({ noticeId }) => noticeId)).toEqual(["a"]);
+    expect(result.current.toast?.noticeId).toBe("a");
+  });
+
   it("keeps marks, the toast, and what it has seen to the account whose list showed them", async () => {
     const { result } = renderHook(() => useSentNotices(true));
     await waitFor(() => expect(result.current.settled).toBe(true));

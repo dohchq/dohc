@@ -1219,8 +1219,6 @@ it("takes an offer only from a person the canvas is shared with by name at Edit"
 
 it("says when a Personal app waits, until the person allows it, its source asks for less or its folder goes", async () => {
   const m = await tripApp();
-  const recheck = () =>
-    m.invoke({ action: "prepareLocal", appRoot: "trip", waiting: true }, "window");
   await m.save(["read"]);
   await expect(m.approve("trip", "agent")).rejects.toThrow(APP_ACCESS);
   expect([...m.waiting]).toEqual([["trip", "It asks to use Trips."]]);
@@ -1231,13 +1229,13 @@ it("says when a Personal app waits, until the person allows it, its source asks 
   await expect(m.approve("trip", "agent")).rejects.toThrow(APP_ACCESS);
   expect(m.waiting.get("trip")).toBe('It asks to run "edit" in Trips.');
   await m.save(["read"]);
-  await recheck();
+  await m.invoke({ action: "prepareLocal", appRoot: "trip" }, "window");
   expect(m.waiting.size).toBe(0);
 
   await m.save(["read", "edit"]);
   await expect(m.approve("trip", "agent")).rejects.toThrow(APP_ACCESS);
   await rm(join(m.directory, "personal-apps", "local", "trip"), { recursive: true });
-  await recheck();
+  await m.check();
   expect(m.waiting.size).toBe(0);
 
   await m.save(["read", "edit"]);
@@ -1251,5 +1249,14 @@ it("says when a Personal app waits, until the person allows it, its source asks 
     },
     "window",
   );
+  expect(m.waiting.size).toBe(0);
+}, 60_000);
+
+it("ends the wait of a Personal app never approved, once its folder is gone", async () => {
+  const m = await tripApp();
+  await m.save(["read"]);
+  await expect(m.approve("trip", "agent")).rejects.toThrow(APP_ACCESS);
+  await rm(join(m.directory, "personal-apps", "local", "trip"), { recursive: true });
+  await expect(m.check()).rejects.toThrow("exactly as personalFolder lists it");
   expect(m.waiting.size).toBe(0);
 }, 60_000);

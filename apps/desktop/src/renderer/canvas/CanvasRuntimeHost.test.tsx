@@ -181,6 +181,7 @@ function TestDesk(props: {
   runtime: CanvasRuntimeHandle;
   openCanvasSettings: () => void;
   openAgentSettings?: (agentId?: string) => void;
+  showAppAccess?: (appRoot: string, versionId?: string) => void;
   closeSheets?: () => void;
   openChat?: (target: { channelId?: string | null; threadId?: string; messageId?: string }) => void;
   openSearch?: () => void;
@@ -199,6 +200,7 @@ function TestDesk(props: {
       refreshFiles: vi.fn(),
       openCanvasSettings,
       openAgentSettings: (agentId) => desk.current.openAgentSettings?.(agentId),
+      showAppAccess: (...app) => desk.current.showAppAccess?.(...app),
       openCanvasHistory: vi.fn(),
       placeFileOnCanvas: vi.fn(),
       importFiles: vi.fn(),
@@ -264,6 +266,7 @@ function renderHost(
     onSwitchWorkspace?: (workspace: WorkspaceSummary, target?: unknown) => void;
     closeSheets?: () => void;
     openAgentSettings?: (agentId?: string) => void;
+    showAppAccess?: (appRoot: string, versionId?: string) => void;
     openChat?: (target: {
       channelId?: string | null;
       threadId?: string;
@@ -310,6 +313,7 @@ function renderHost(
               openCanvasSettings={openCanvasSettings}
               closeSheets={options?.closeSheets}
               openAgentSettings={options?.openAgentSettings}
+              showAppAccess={options?.showAppAccess}
               openChat={options?.openChat}
               openSearch={options?.openSearch}
               closeTop={options?.closeTop}
@@ -1247,6 +1251,31 @@ describe("CanvasRuntimeHost", () => {
       else expect(screen.queryByText(/dohc cannot open/)).toBeNull();
     },
   );
+
+  it("opens Main's App access for an app that waits", async () => {
+    setupBridge({
+      listNotices: vi.fn(async () => ({
+        account: null,
+        notices: [
+          {
+            store: "local",
+            noticeId: "app-waits:1",
+            kind: "app-waits",
+            workspaceId: WORKSPACE.workspaceId,
+            title: "board waits for you",
+            body: "It asks to use Stock.",
+            target: { path: "apps/board" },
+            readAtMs: null,
+          },
+        ],
+      })),
+    });
+    const showAppAccess = vi.fn();
+    renderHost(vi.fn(), { showAppAccess });
+    const toast = await screen.findByTestId("workspace-shell-notice");
+    fireEvent.click(within(toast).getByRole("button", { name: "App access" }));
+    expect(showAppAccess).toHaveBeenCalledExactlyOnceWith("apps/board", "main");
+  });
 
   // A Notice from another workspace, such as a mention, names the message but
   // not its Room; a work link to a file's conversation names no Room either.

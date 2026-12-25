@@ -239,7 +239,6 @@ export function createLocalApps({
     /** Throws when `by` may not give the app what it asks for. */
     checkApproval: store.checkApproval,
     has: (publicationId: string) => store.has(publicationId),
-    /** What an approved app holds, by its approval. */
     heldApp: (publicationId: string) => store.heldRow(publicationId)?.candidate,
     history: (appRoot: string, versionId: string) =>
       versionId === "main" ? store.history(appRoot) : [],

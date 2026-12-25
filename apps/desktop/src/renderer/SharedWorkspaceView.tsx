@@ -1246,6 +1246,8 @@ function View(props: SharedWorkspaceViewProps) {
                   onChanged={() => setSentRevision((value) => value + 1)}
                   showSuccess={showSuccessNotice}
                   reportError={reportShellError}
+                  report={reportShellFailure}
+                  clear={clearIdentity}
                 />
               ) : null}
               {!ended && !damaged ? (

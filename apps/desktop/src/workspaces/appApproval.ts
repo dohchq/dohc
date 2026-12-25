@@ -4,7 +4,7 @@ import {
   hasGeneratedDatasetSources,
 } from "@dohc/app-backend-runtime/dataset-host";
 import { addedAppAccess } from "@dohc/security-contract/app-access";
-import { appGrantRefusal, carriesAppGrant } from "@dohc/security-contract/app-grants";
+import { carriesAppGrant, type AppGrantRefusal } from "@dohc/security-contract/app-grants";
 import type { AppPublicationCandidate } from "@dohc/security-contract/app-publication";
 import type { ApprovalAgent } from "@dohc/security-contract/approval-provenance";
 import type { AppDatasetCapability, DatasetRevision } from "@dohc/security-contract/dataset";
@@ -53,24 +53,13 @@ export class AppWaitsError extends Error {
   }
 }
 
-/** Refuses a grant this caller may not give. One only the window gives waits for a person, as what it adds to `held`. */
-export function assertMayGrant(
-  door: "approve" | "member",
-  candidate: AppPublicationCandidate,
-  fromWindow: boolean,
-  held: AppPublicationCandidate | null,
-): void {
-  const refused = appGrantRefusal(door, candidate, fromWindow);
-  if (!refused) return;
-  if (refused.rule !== "window" || candidate.versionId !== "main") throw new Error(refused.reason);
-  const { capabilities } = candidate;
-  const added = addedAppAccess(held ?? { capabilities: [] }, candidate);
-  throw new AppWaitsError(
-    refused.reason,
-    candidate.appRoot,
-    added.length ? added : addedAppAccess({ capabilities }, candidate),
-  );
-}
+/** The refusal of a grant. One only dohc's window gives waits for a person too. */
+export const grantRefusal = (refused: AppGrantRefusal, candidate: AppPublicationCandidate) => {
+  const { capabilities, appRoot } = candidate;
+  return refused.rule === "window" && candidate.versionId === "main"
+    ? new AppWaitsError(refused.reason, appRoot, addedAppAccess({ capabilities }, candidate))
+    : new Error(refused.reason);
+};
 
 /**
  * Refuses an approval that would give an app more than Main's active approval does, unless a person gave it in

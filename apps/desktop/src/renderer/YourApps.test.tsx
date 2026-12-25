@@ -128,8 +128,15 @@ const api = {
     return () => listeners.delete(listener);
   }),
   onWorkspaceActivity: vi.fn(() => () => {}),
+  listNotices: vi.fn(async (): Promise<{ account: null; notices: unknown[] }> => ({
+    account: null,
+    notices: [],
+  })),
+  markNotices: vi.fn(async () => undefined),
+  onNoticesChanged: vi.fn(() => () => {}),
 };
 const reportError = vi.fn();
+const report = vi.fn();
 const actions = (action: string) =>
   api.publishOwnerApp.mock.calls.filter(([request]) => request.action === action);
 
@@ -142,6 +149,8 @@ function Shown({ owner }: { owner: string | null }) {
       onChanged={() => {}}
       showSuccess={() => () => {}}
       reportError={reportError}
+      report={report}
+      clear={vi.fn()}
     />
   );
 }
@@ -404,6 +413,30 @@ it("approves an app in a folder named as the built-in island, and asks no server
   await waitFor(() => expect((approve as HTMLButtonElement).disabled).toBe(false));
   expect(actions("stage")).toEqual([]);
   expect(api.cloudStatus).not.toHaveBeenCalled();
+});
+
+it("returns focus to Your apps when a notice that is gone by then opened the list", async () => {
+  const wait = {
+    noticeId: "app-waits:1",
+    kind: "app-waits",
+    workspaceId: "ws",
+    title: "board waits for you",
+    body: "It asks to use Stock.",
+    target: { path: "board" },
+    readAtMs: null,
+  };
+  apps = { board: "new" };
+  api.listNotices.mockResolvedValueOnce({ account: null, notices: [wait] });
+  show();
+  const toast = document.body.appendChild(document.createElement("button"));
+  toast.focus();
+  await waitFor(() => expect(report).toHaveBeenCalledOnce());
+  act(() => report.mock.lastCall![0].action.run());
+  await screen.findByRole("dialog", { name: "Your apps" });
+  toast.remove();
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Your apps" }));
 });
 
 it("drops an answer that comes after the workspace closed", async () => {

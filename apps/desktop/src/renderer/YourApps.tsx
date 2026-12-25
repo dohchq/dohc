@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { bridge } from "./bridge";
 import { LazyOwnerAppReviewDialog } from "./canvas/lazyModals";
 import { dialogPanel, Overlay, PortalOverlays } from "./Overlay";
+import { useAppWaitNotices } from "./shell/useAppWaitNotices";
 import type { useShellError } from "./shell/useShellError";
 import { GhostButton, IconButton, RetryRow, SecondaryButton } from "./ui/controls";
 import { useFocusSurface } from "./ui/focusReturn";
@@ -24,6 +25,8 @@ export function YourApps(props: {
   onChanged: () => void;
   showSuccess: Shell["showSuccessNotice"];
   reportError: Shell["reportShellError"];
+  report: Shell["reportShellFailure"];
+  clear: Shell["clearIdentity"];
 }) {
   const { workspaceId, owner, onChanged, showSuccess, reportError } = props;
   const [open, setOpen] = useState(false);
@@ -33,6 +36,21 @@ export function YourApps(props: {
     setOpen(true);
     setReads((count) => count + 1);
   }, []);
+  const button = useRef<HTMLButtonElement>(null);
+  useAppWaitNotices({
+    workspaceId,
+    place: "Your apps",
+    open: (appRoot) => {
+      button.current?.focus();
+      show();
+      // An app whose folder is gone isn't listed. Main then ends its wait.
+      void bridge()
+        .publishOwnerApp({ action: "checkLocal", workspaceId, appRoot })
+        .catch(() => undefined);
+    },
+    report: props.report,
+    clear: props.clear,
+  });
   const [access, setAccess] = useState<{ appRoot: string; missing?: true | undefined } | null>(
     null,
   );
@@ -131,6 +149,7 @@ export function YourApps(props: {
   return (
     <>
       <SecondaryButton
+        ref={button}
         data-testid="shared-view-your-apps"
         aria-haspopup="dialog"
         aria-busy={offering}

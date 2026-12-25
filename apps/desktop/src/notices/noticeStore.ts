@@ -116,9 +116,8 @@ export interface NoticeStore {
   // Throws when the notice breaks the relay's rules, before keeping it.
   postNotice(input: PostNoticeInput): Promise<void>;
   setShareMoveFailure(workspaceId: string, failed: boolean): Promise<void>;
-  // Says in one row that an app waits for a person, or takes the row away.
-  // The same words again change nothing, also once dismissed. Answers whether
-  // anything changed.
+  // One row for each app that waits. The same words again change nothing, also
+  // once dismissed. Answers whether anything changed.
   setAppWaits(workspaceId: string, appRoot: string, words: string | null): Promise<boolean>;
   // The rows and the key of the signed-in account they belong to, read
   // from one session.

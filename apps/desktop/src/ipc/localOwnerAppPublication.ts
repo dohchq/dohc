@@ -22,7 +22,7 @@ import {
   resolveAppDatasetCapability,
 } from "@dohc/security-contract/dataset-authorization";
 import { parseAppPublicationCandidate } from "@dohc/security-contract/app-publication";
-import { carriesAppGrant } from "@dohc/security-contract/app-grants";
+import { appGrantRefusal, carriesAppGrant } from "@dohc/security-contract/app-grants";
 import {
   APP_PUBLICATION_LIMITS,
   prepareLocalAppPublication,
@@ -37,7 +37,7 @@ import {
   readGrantedLists,
   APPROVED_LISTS_WAIT_MS,
   AppWaitsError,
-  assertMayGrant,
+  grantRefusal,
   unreadRules,
   type AppApprover,
   type ListRules,
@@ -318,8 +318,7 @@ export function createLocalOwnerAppPublicationHandler<
     const appSource = (adapter: VersionedLiveAdapter): SourceAdapter =>
       deps.appSource?.(operation.workspace, adapter) ?? adapter;
     const workspaceId = operation.workspace.workspaceId;
-    const waiting = input.action === "prepareLocal" && "waiting" in input;
-    const settled = (candidate: Candidate) =>
+    const settled = (candidate: Pick<Candidate, "appRoot" | "versionId">) =>
       candidate.versionId === "main"
         ? deps.waits?.(workspaceId, candidate.appRoot, null)
         : undefined;
@@ -861,6 +860,19 @@ export function createLocalOwnerAppPublicationHandler<
         collectionsChanged = lists.changed || (await usesOtherLists(held, datasets));
         current();
       }
+      // Nothing waits once the source and its lists are as approved, or the app is gone. A widget's check can't tell.
+      if (!input.sourceIfApproved) {
+        const files = source
+          ? null
+          : await deps
+              .withAdapter(operation.workspace, async (adapter) =>
+                appSource(adapter).listTextFileMetadata({ workspaceId, versionId, under: appRoot }),
+              )
+              .catch(() => null);
+        const unlike = collectionsChanged || collectionsUnchecked || staged;
+        if (files?.length === 0 || (localReview(approval, source) === "approved" && !unlike))
+          await settled({ appRoot, versionId });
+      }
       return OwnerAppPublicationResult.parse({
         kind: "localChecked",
         appRoot,
@@ -879,16 +891,10 @@ export function createLocalOwnerAppPublicationHandler<
     if (opening && (!fromWindow || versionId !== "main" || deps.appSource))
       throw new Error("Open this app on Main in the owning home.");
     // A widget may still be inspecting the same page when the person clicks Open.
-    const preparingKey =
-      opening === "inspect"
-        ? Symbol()
-        : waiting
-          ? JSON.stringify([workspaceId, appRoot])
-          : callerKey;
+    const preparingKey = opening === "inspect" ? Symbol() : callerKey;
     if (preparing.has(preparingKey))
       throw new Error("This caller is already preparing an app. Wait for it to finish.");
-    if (opening !== "inspect" && !waiting)
-      pruneCallerPending(callerKey, workspaceId, appRoot, versionId);
+    if (opening !== "inspect") pruneCallerPending(callerKey, workspaceId, appRoot, versionId);
     if (pending.size + preparing.size >= 8)
       throw new Error("Too many apps await approval. Cancel another preparation and try again.");
     preparing.add(preparingKey);
@@ -984,7 +990,6 @@ export function createLocalOwnerAppPublicationHandler<
       // live on Main under the workspace's root, and never for Personal apps.
       const stageable =
         !opening &&
-        !waiting &&
         !room &&
         !storedHistory &&
         versionId === "main" &&
@@ -1056,22 +1061,8 @@ export function createLocalOwnerAppPublicationHandler<
       if (!prepared)
         throw new Error("dohc could not capture this app. Restart dohc and try again.");
       const candidate = prepared.candidate;
-      const apps = async () =>
-        (await deps.datasetForWorkspace(operation.workspace, operation.signal)).apps;
-      const held = carriesAppGrant(candidate)
-        ? await apps().then(
-            (found) => found.approval(candidate.appRoot).active,
-            () => null,
-          )
-        : null;
-      if (!waiting || held?.sourceRevision !== candidate.sourceRevision)
-        assertMayGrant(deps.appSource ? "member" : "approve", candidate, fromWindow, held);
-      if (waiting) {
-        const found = await apps();
-        found.checkApproval(candidate, await approver(found, candidate));
-        await settled(candidate);
-        return { kind: "cancelled" };
-      }
+      const refused = appGrantRefusal(deps.appSource ? "member" : "approve", candidate, fromWindow);
+      if (refused) throw grantRefusal(refused, candidate);
       if (
         room &&
         (candidate.versionId !== "main" ||
@@ -1131,6 +1122,12 @@ export function createLocalOwnerAppPublicationHandler<
         approved &&
         (await compareApp(approved.apps, candidate, boundedListRules(openRules, operation.signal)));
       current();
+      const asksNothing = compared?.change
+        ? !compared.change.adds.length
+        : compared?.approvalRevision === 0 &&
+          !candidate.capabilities.length &&
+          !carriesAppGrant(candidate);
+      if (asksNothing && !storedHistory) await settled(candidate);
       const clear = () => {
         pending.delete(approvalId);
         operation.signal.removeEventListener("abort", clear);
@@ -1174,32 +1171,12 @@ export function createLocalOwnerAppPublicationHandler<
       preparing.delete(preparingKey);
     }
   };
-  /** Every refusal that waits for a person leaves its notice here. A look at a waiting app is never the window's. */
-  const answer: typeof handle = async (input, callerKey, operation, by, fromWindow, ...rest) => {
-    const { workspaceId } = operation.workspace;
-    const waiting = input.action === "prepareLocal" && "waiting" in input;
-    try {
-      if (waiting) {
-        const files = await deps.withAdapter(operation.workspace, (adapter) =>
-          (deps.appSource?.(operation.workspace, adapter) ?? adapter).listTextFileMetadata({
-            workspaceId,
-            versionId: "main",
-            under: input.appRoot,
-          }),
-        );
-        if (files?.length === 0) {
-          await deps.waits?.(workspaceId, input.appRoot, null);
-          return { kind: "cancelled" };
-        }
-      }
-      return await handle(input, callerKey, operation, by, fromWindow && !waiting, ...rest);
-    } catch (error) {
-      if (!(error instanceof AppWaitsError)) throw error;
-      await deps.waits?.(workspaceId, error.appRoot, error.waits);
-      if (waiting) return { kind: "cancelled" };
+  const answer: typeof handle = (input, callerKey, operation, ...rest) =>
+    handle(input, callerKey, operation, ...rest).catch(async (error: unknown) => {
+      if (error instanceof AppWaitsError)
+        await deps.waits?.(operation.workspace.workspaceId, error.appRoot, error.waits);
       throw error;
-    }
-  };
+    });
   return Object.assign(answer, {
     hasReview(workspaceId: string) {
       return preparing.size > 0 || [...pending.values()].some((p) => p.workspaceId === workspaceId);

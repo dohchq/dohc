@@ -753,8 +753,9 @@ export function createPersonalAppPublication<
     if (reviewing && (await deps.hostFor(workspace, signal)).apps.approval(appRoot).revision)
       return;
     const { apps } = await openPersonalAppFolder(folderOf(workspace), []);
-    if (!apps.some((app) => app.appRoot === appRoot))
-      throw new Error("Set appRoot to the app's folder name, exactly as personalFolder lists it.");
+    if (apps.some((app) => app.appRoot === appRoot)) return;
+    await deps.waits?.(workspace.workspaceId, appRoot, null);
+    throw new Error("Set appRoot to the app's folder name, exactly as personalFolder lists it.");
   };
   // Every refusal comes before anything leaves this computer.
   const offer = async (
@@ -844,8 +845,7 @@ export function createPersonalAppPublication<
       if (input.open) await deps.openFolder(folder.path);
       return folder;
     }
-    // A waiting app's folder may be gone, which ends the wait.
-    if ("appRoot" in input && input.appRoot !== undefined && !("waiting" in input))
+    if ("appRoot" in input && input.appRoot !== undefined)
       await assertAppRoot(operation, input.appRoot, /^(?:list|check)Local$/.test(input.action));
     const result = await handler(input, callerKey, operation, agent, fromWindow);
     // An offer may ask for it: the owner can publish the app on a link.

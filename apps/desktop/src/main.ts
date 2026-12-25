@@ -13094,15 +13094,12 @@ function registerIpcHandlers(): AgentDoors {
       },
     };
   };
-  const waits = async (workspaceId: string, appRoot: string, words: string | null) => {
-    try {
+  const waits = (workspaceId: string, appRoot: string, words: string | null) =>
+    noticeStore()
+      .setAppWaits(workspaceId, appRoot, words)
       // An open access card shows what the app asks for now.
-      if ((await noticeStore().setAppWaits(workspaceId, appRoot, words)) && words)
-        windowEmit.localAppsChanged({ workspaceId });
-    } catch (error) {
-      console.warn("[desktop] app waits notice:", error);
-    }
-  };
+      .then((asks) => void (asks && words && windowEmit.localAppsChanged({ workspaceId })))
+      .catch((error) => console.warn("[desktop] app waits notice:", error));
   const localPublication = createLocalOwnerAppPublicationHandler<
     DesktopRendererWorkspaceOperation["workspace"],
     {

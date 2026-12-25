@@ -1988,6 +1988,40 @@ it("offers an app the person built to the canvas's owner, and takes it back", as
   expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
 });
 
+it("says that a person's own app waits, and opens Your apps, only while they have it", async () => {
+  const wait = {
+    store: "local",
+    noticeId: "app-waits:1",
+    kind: "app-waits",
+    workspaceId: ID,
+    title: "trip waits for you",
+    body: "It asks to use Stock.",
+    target: { path: "trip" },
+    readAtMs: null,
+  };
+  fake("listNotices").mockResolvedValue({ account: null, notices: [wait] });
+  fake("publishOwnerApp").mockImplementation(async (request: { action: string }) =>
+    request.action === "personalFolder"
+      ? { kind: "personalFolder", path: "C:/apps", apps: [] }
+      : { kind: "localChecked", review: "unapproved", approval: null, ended: [] },
+  );
+  const own = withShare({ access: "view", personalApps: true });
+  const view = render(show(own));
+  await waitFor(() =>
+    expect(screen.getByTestId("notices").textContent).toContain("It asks to use Stock."),
+  );
+  fireEvent.click(within(screen.getByTestId("notices")).getByRole("button", { name: "Your apps" }));
+  await screen.findByRole("dialog", { name: "Your apps" });
+  // The app isn't listed, as when its folder is gone. Main looks, and ends the wait.
+  expect(called("publishOwnerApp")).toContainEqual([
+    { action: "checkLocal", workspaceId: ID, appRoot: "trip" },
+  ]);
+  view.rerender(show(withShare({ access: "view", personalApps: true, ended: true })));
+  await waitFor(() =>
+    expect(screen.queryByTestId("notices")?.textContent ?? "").not.toContain("Stock"),
+  );
+});
+
 describe("moving widgets on a received canvas", () => {
   // The window's session ends when it closes or opens another workspace.
   let sessionEnded = false;

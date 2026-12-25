@@ -129,8 +129,6 @@ async function home() {
   };
   /** What each app waits for, as its notice says it. */
   const waiting = new Map<string, string>();
-  const builds: string[] = [];
-  const building = { wait: undefined as Promise<void> | undefined };
   const rules = { hang: false, saved: "reads" as "reads" | "hangs" | "fails" };
   const handler = createLocalOwnerAppPublicationHandler({
     datasetForWorkspace: async () => host,
@@ -147,11 +145,7 @@ async function home() {
     }),
     flushCapture: async () => ({ deferredWrites: [] }),
     withAdapter: async (_workspace, work) => work(adapter()),
-    compile: async (build) => {
-      builds.push(build.entryPath);
-      await building.wait;
-      return compileClosedApp(build);
-    },
+    compile: compileClosedApp,
     waits: async (_workspaceId, appRoot, words) => {
       if (words === null) waiting.delete(appRoot);
       else waiting.set(appRoot, words);
@@ -271,11 +265,6 @@ async function home() {
     host,
     rules,
     waiting,
-    builds,
-    building,
-    /** The window asks whether a waiting app still asks for more, as after its source changed. */
-    recheck: () =>
-      person.call({ action: "prepareLocal", workspaceId: "w", appRoot: "app", waiting: true }),
     handler,
     operation,
     files,
@@ -1105,9 +1094,6 @@ describe("an app that waits for a person", () => {
       "This app reads the daily work summary. Approve it in the dohc window: open the app and choose App access.",
     );
     expect(h.waiting.get("app")).toBe("It asks to read the daily work summary.");
-    // It stays while the source asks for it, and an update to an app that has it names it again.
-    await h.recheck();
-    expect(h.waiting.size).toBe(1);
     await h.open(h.person);
     expect(h.waiting.size).toBe(0);
     h.save([LIST], { workSummary: true });
@@ -1125,44 +1111,66 @@ describe("an app that waits for a person", () => {
     expect(h.waiting.size).toBe(0);
   });
 
-  it("follows the source: another request replaces it, one that asks for nothing more or a removed app ends it", async () => {
+  it("ends once its access card finds that nothing waits, or that the app is gone", async () => {
     const h = await home();
     h.save([LIST]);
     await h.open(h.person);
     const { publicationId } = (await h.active())!;
-    h.save([LIST, LIST_ALL]);
-    await expect(h.open(h.scout)).rejects.toThrow();
-    h.save([LIST, ADD]);
-    await h.recheck();
-    expect(h.waiting.get("app")).toBe('It asks to run "addCost" in Trip costs.');
-    h.files.set("app/index.js", "const broken = ;");
-    await expect(h.recheck()).rejects.toThrow();
-    expect(h.waiting.size).toBe(1);
+    const approved = new Map(h.files);
+    const wider = async () => {
+      h.save([LIST, LIST_ALL]);
+      await expect(h.open(h.scout)).rejects.toThrow();
+      await h.check();
+      expect(h.waiting.size).toBe(1);
+    };
+    // The source is as the person approved it again.
+    await wider();
+    for (const [path, text] of approved) h.files.set(path, text);
+    await h.check();
+    expect(h.waiting.size).toBe(0);
+    // It changed, and asks for nothing more. The card compares that as it prepares the change.
+    await wider();
     h.save([LIST]);
-    await h.recheck();
+    await h.check();
+    expect(h.waiting.size).toBe(1);
+    await h.person.prepare();
     expect(h.waiting.size).toBe(0);
     // Looking approves nothing.
     expect((await h.active())!.publicationId).toBe(publicationId);
 
-    h.save([LIST, LIST_ALL]);
-    await expect(h.open(h.scout)).rejects.toThrow();
+    await wider();
     for (const path of [...h.files.keys()]) if (path.startsWith("app/")) h.files.delete(path);
-    await h.recheck();
+    await h.check();
     expect(h.waiting.size).toBe(0);
   });
 
-  it("looks once at a time, and leaves the person's open review alone", async () => {
+  it("stays while the card can't tell, and for a list whose rules changed under the same source", async () => {
     const h = await home();
     h.save([LIST]);
-    const review = await h.person.prepare();
-    const gate = Promise.withResolvers<void>();
-    h.building.wait = gate.promise;
-    h.builds.length = 0;
-    const first = h.recheck();
-    await expect(h.recheck()).rejects.toThrow("already preparing");
-    gate.resolve();
-    await first;
-    expect(h.builds).toHaveLength(1);
-    expect(await h.person.approve(review)).toMatchObject({ kind: "published" });
+    await h.open(h.person);
+    await h.changeCode();
+    await expect(h.open(h.scout)).rejects.toThrow("use the changed rules of Trip costs");
+    await h.check();
+    h.rules.saved = "fails";
+    await h.check();
+    // A widget's own check reads no list, so it can't tell either.
+    await h.person.call({
+      action: "checkLocal",
+      workspaceId: "w",
+      appRoot: "app",
+      sourceIfApproved: true,
+    });
+    h.files.set("app/index.js", "const broken = ;");
+    await expect(h.person.prepare()).rejects.toThrow();
+    expect(h.waiting.get("app")).toBe("It asks to use the changed rules of Trip costs.");
+  });
+
+  it("ends for an app never approved once it asks for nothing", async () => {
+    const h = await home();
+    h.save([LIST]);
+    await expect(h.open(h.scout)).rejects.toThrow();
+    h.save(null);
+    await h.person.prepare();
+    expect(h.waiting.size).toBe(0);
   });
 });

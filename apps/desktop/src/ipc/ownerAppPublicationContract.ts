@@ -14,8 +14,6 @@ export {
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 export const OwnerAppPublicationRequest = z.union([
   AppRequest,
-  // Looks again at an app that waits for a person, after its source changed. It prepares nothing to approve.
-  PrepareLocalAppRequest.extend({ waiting: z.literal(true) }),
   PrepareLocalAppRequest.extend({
     opening: z.union([z.literal("inspect"), digest, z.strictObject({ direct: digest })]),
   }),

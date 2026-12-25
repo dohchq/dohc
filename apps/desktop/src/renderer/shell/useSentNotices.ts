@@ -5,6 +5,7 @@ import {
   type NoticeRef,
   type NoticeRow,
 } from "../../ipc/bridgeContract";
+import { APP_WAITS_KIND } from "../../ipc/bridgeConstants";
 import { bridge } from "../bridge";
 import { useRequestSequence } from "../useRequestSequence";
 
@@ -97,7 +98,9 @@ export function useSentNotices(enabled: boolean): SentNotices {
     const request = requests.next();
     let list: Listed;
     try {
-      list = await bridge().listNotices({});
+      const { account, notices } = await bridge().listNotices({});
+      // useAppWaitNotices shows these, in their own workspace.
+      list = { account, notices: notices.filter(({ kind }) => kind !== APP_WAITS_KIND) };
     } catch (error) {
       if (!requests.isCurrent(request)) return;
       setSettled(true);
