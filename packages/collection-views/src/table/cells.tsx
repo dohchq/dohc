@@ -321,8 +321,8 @@ export interface CellEditorProps {
    */
   typed?: string;
   /**
-   * The edit starts from the record's saved value, with nothing kept on the cell. Closed with its text untouched, it
-   * saves nothing, so a newer value read while it was open stays.
+   * The edit starts from the record's value, saved or on its way. Closed with its text untouched, it saves nothing, so
+   * a newer value read while it was open stays.
    */
   fromRecord?: boolean;
   /** The edit starts from a value the host did not save, so a picker saves it again unchanged. */

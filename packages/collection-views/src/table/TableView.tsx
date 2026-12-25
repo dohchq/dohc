@@ -823,6 +823,9 @@ export function StatusMark({
   );
 }
 
+/** Whether a cell shows its record's value, saved or on its way, and so an edit closed untouched changes nothing. */
+export const showsRecordValue = (status: TableCellStatus | undefined) =>
+  status === undefined || status.state === "pending";
 /** Whether a cell shows its stored value with what the person gave beside it, as not saved. */
 export const showsUnsaved = (status: TableCellStatus | undefined) =>
   status?.state === "refused" && status.stored !== undefined;
@@ -2981,7 +2984,9 @@ export function TableView({
                               ? carriedSelection(editing)
                               : undefined
                           }
-                          fromRecord={!statuses.get(editing.recordId, editing.field)}
+                          fromRecord={showsRecordValue(
+                            statuses.get(editing.recordId, editing.field),
+                          )}
                           refused={
                             statuses.get(editing.recordId, editing.field)?.state === "refused"
                           }

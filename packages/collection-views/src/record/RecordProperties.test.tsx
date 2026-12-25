@@ -137,6 +137,16 @@ describe("a record's properties", () => {
     expect(screen.getByRole<HTMLInputElement>("checkbox").disabled).toBe(true);
   });
 
+  it("saves nothing from a value still being saved, closed untouched after that value was undone", () => {
+    const { store, set } = statusStore({ "rec-a:title": { state: "pending", value: "Sending" } });
+    const { changes } = renderProperties({ cellStatuses: store });
+    const input = openEditor("title").querySelector("input")!;
+    expect(input.value).toBe("Sending");
+    set({ "rec-a:title": { state: "pending", value: "Task a" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(changes).toEqual([]);
+  });
+
   it("shows a change the host has not confirmed in each state, with its actions", () => {
     const retry = vi.fn(),
       discard = vi.fn(),

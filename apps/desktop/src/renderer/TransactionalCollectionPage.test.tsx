@@ -2,9 +2,10 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppBackendJson } from "@dohc/security-contract/app-backend";
-import { deferred } from "../testing/deferred";
+import { deferred, type Deferred } from "../testing/deferred";
 import { admitCollectionChanges, openCollectionChangeShell } from "./collectionChangeShells";
 import { resetCollectionFieldWritesForTests } from "./collections/recordFieldWrites";
+import { EDIT_HISTORY_EVENTS } from "../ipc/channels";
 import type { OfflineCollectionWritesRead } from "../ipc/offlineCollectionWritesContract";
 import {
   resetKeptCollectionEditsForTests,
@@ -445,6 +446,327 @@ describe("a Data Collection's table", () => {
     await waitFor(() =>
       expect(screen.queryByRole("button", { name: "Undo last edit" })).toBeNull(),
     );
+  });
+});
+
+describe("Undo pressed while an edit still saves", () => {
+  const tags = id(7),
+    due = id(8);
+  type Row = { id: number; version: number; values: Record<string, AppBackendJson> };
+  /** A Collection that takes each change only when the test says so, and reads back what it took. */
+  function slow(overrides: Parameters<typeof setup>[0] = {}) {
+    const given = dataset(),
+      [people] = given.tables;
+    people!.fields.push(
+      {
+        fieldId: tags,
+        name: "Tags",
+        type: "multi-select",
+        options: ["Red", "Blue"],
+        required: false,
+        unique: false,
+      },
+      { fieldId: due, name: "Due", type: "date", required: false, unique: false },
+    );
+    for (const operation of given.operations)
+      if (operation.operationId === read || operation.operationId === edit)
+        operation.fieldIds.push(tags, due);
+    const rows = (twoRecords() as unknown as { rows: Row[] }).rows;
+    const saves: { request: TransactionalInvoke; answer: Deferred<{ result: AppBackendJson }> }[] =
+      [];
+    const reads = { fail: false };
+    const invoke = vi.fn((request: TransactionalInvoke): Promise<{ result: AppBackendJson }> => {
+      if (request.operationId === read)
+        return reads.fail
+          ? Promise.reject(new Error("No records."))
+          : Promise.resolve({ result: structuredClone({ rows, nextCursor: null }) });
+      const answer = deferred<{ result: AppBackendJson }>();
+      saves.push({ request, answer });
+      return answer.promise;
+    });
+    const saved = (index: number) => {
+      const { request, answer } = saves[index]!,
+        input = request.input as Omit<Row, "version"> & { expectedVersion: number },
+        row = rows.find((each) => each.id === input.id)!;
+      expect(input.expectedVersion).toBe(row.version);
+      const priorValues = Object.fromEntries(
+        Object.keys(input.values).map((field) => [field, row.values[field] ?? null]),
+      );
+      row.version += 1;
+      Object.assign(row.values, input.values);
+      return act(async () =>
+        answer.resolve({ result: { id: row.id, version: row.version, priorValues } }),
+      );
+    };
+    /** What each change asked for, in the order they were sent. */
+    const asked = () =>
+      saves.map(({ request }) => (request.input as { values?: Row["values"] }).values);
+    return { ...setup({ invoke, dataset: given, ...overrides }), reads, rows, saves, saved, asked };
+  }
+  /** Whether the list took the press. */
+  const undoKey = (target: Element = grid()) =>
+    !fireEvent.keyDown(target, { key: "z", ctrlKey: true });
+  const undoMenu = () => {
+    const event = new Event(EDIT_HISTORY_EVENTS.undo, { bubbles: true, cancelable: true });
+    act(() => void grid().dispatchEvent(event));
+    return event.defaultPrevented;
+  };
+
+  it.each([
+    ["Ctrl+Z", undoKey],
+    ["Edit > Undo", undoMenu],
+  ] as const)("reverses that edit once it has saved, with %s", async (_how, undo) => {
+    const { saves, saved, asked } = slow();
+    await screen.findByText("Alice");
+    type("Name", "Alicia");
+    expect(saves).toHaveLength(1);
+    // A key held down presses again, and asks for nothing more.
+    expect([undo(), undo()]).toEqual([true, true]);
+    expect(saves).toHaveLength(1);
+    await saved(0);
+    expect(asked()).toEqual([{ [name]: "Alicia" }, { [name]: "Alice" }]);
+    expect(mark("Name")).toBe("pending");
+    expect(cell("Name").textContent).toBe("AliceSaving");
+    // An Undo that is itself saving has no Undo.
+    expect(undo()).toBe(false);
+    await saved(1);
+    expect(cell("Name").textContent).toBe("Alice");
+    expect(undo()).toBe(false);
+    expect(saves).toHaveLength(2);
+  });
+
+  it("keeps what the person did after the press, in the same cell too", async () => {
+    const { rows, saved, asked } = slow();
+    await screen.findByText("Alice");
+    type("Name", "Alicia");
+    undoKey();
+    type("Name", "Alma");
+    type("Amount", "9");
+    await saved(0);
+    expect(cell("Name").textContent).toBe("AlmaSaving");
+    for (const next of [1, 2, 3]) await saved(next);
+    expect(asked()).toEqual([
+      { [name]: "Alicia" },
+      { [name]: "Alice" },
+      { [name]: "Alma" },
+      { [amount]: 9 },
+    ]);
+    expect(rows[0]!.values).toMatchObject({ [name]: "Alma", [amount]: 9 });
+    expect(cell("Name").textContent).toBe("Alma");
+  });
+
+  it("keeps a value the cell could not take, typed after the press", async () => {
+    const { saved, asked } = slow();
+    await screen.findByText("Alice");
+    type("Name", "Alicia");
+    undoKey();
+    type("Name", "");
+    expect(mark("Name")).toBe("refused");
+    await saved(0);
+    expect(asked()).toEqual([{ [name]: "Alicia" }, { [name]: "Alice" }]);
+    expect(mark("Name")).toBe("refused");
+  });
+
+  it("keeps the same value typed again after the press", async () => {
+    const { rows, saved, asked } = slow();
+    await screen.findByText("Alice");
+    type("Name", "Alicia");
+    undoKey();
+    fireEvent.click(cell("Name"));
+    press("F2");
+    for (const value of ["", "Alicia"]) fireEvent.change(editorInput(), { target: { value } });
+    fireEvent.keyDown(editorInput(), { key: "Enter" });
+    for (const next of [0, 1, 2]) await saved(next);
+    expect(asked()).toEqual([{ [name]: "Alicia" }, { [name]: "Alice" }, { [name]: "Alicia" }]);
+    expect(rows[0]!.values[name]).toBe("Alicia");
+  });
+
+  it("undoes no older edit once a newer value could not be saved", async () => {
+    const { saves, saved } = slow();
+    await screen.findByText("Alice");
+    type("Name", "Alicia");
+    type("Name", "");
+    expect(mark("Name")).toBe("refused");
+    expect(undoKey()).toBe(false);
+    await saved(0);
+    expect(saves).toHaveLength(1);
+    expect(mark("Name")).toBe("refused");
+  });
+
+  it("stays undone when an editor opened on the cell after the press closes untouched", async () => {
+    const { saved, asked } = slow();
+    await screen.findByText("Alice");
+    type("Name", "Alicia");
+    undoKey();
+    fireEvent.click(cell("Name"));
+    press("F2");
+    await saved(0);
+    fireEvent.keyDown(editorInput(), { key: "Enter" });
+    await saved(1);
+    expect(asked()).toEqual([{ [name]: "Alicia" }, { [name]: "Alice" }]);
+    expect(cell("Name").textContent).toBe("Alice");
+  });
+
+  it("saves what is typed in an editor that was open as the edit was undone", async () => {
+    const { saved, asked } = slow();
+    await screen.findByText("Alice");
+    type("Name", "Alicia");
+    undoKey();
+    fireEvent.click(cell("Name"));
+    press("F2");
+    await saved(0);
+    await saved(1);
+    fireEvent.change(editorInput(), { target: { value: "Alma" } });
+    fireEvent.keyDown(editorInput(), { key: "Enter" });
+    expect(asked().slice(2)).toEqual([{ [name]: "Alma" }]);
+  });
+
+  it("opens the tags without the one it takes back", async () => {
+    const { saved, asked } = slow();
+    await screen.findByText("Alice");
+    const pick = (tag: string) => {
+      fireEvent.click(cell("Tags"));
+      press("Enter");
+      fireEvent.click(within(editor()!).getByRole("option", { name: tag }));
+      fireEvent.keyDown(editorInput(), { key: "Tab" });
+    };
+    pick("Red");
+    expect(undoKey()).toBe(true);
+    await saved(0);
+    expect(asked().slice(1)).toEqual([{ [tags]: null }]);
+    pick("Blue");
+    await saved(1);
+    expect(asked().slice(2)).toEqual([{ [tags]: ["Blue"] }]);
+  });
+
+  it.each([
+    ["refused", Object.assign(new Error("No."), { code: "operation_refused" })],
+    ["not confirmed", new Error("The connection closed.")],
+  ])("undoes nothing, and no older edit, when that edit is %s", async (how, failure) => {
+    const { saves, saved } = slow();
+    await screen.findByText("Alice");
+    type("Name", "Alicia");
+    await saved(0);
+    type("Name", "Beatrice", 1);
+    expect(undoKey()).toBe(true);
+    await act(async () => saves[1]!.answer.reject(failure));
+    expect(saves).toHaveLength(2);
+    if (how === "refused") return;
+    fireEvent.click(screen.getAllByRole("button", { name: "Try again" })[0]!);
+    await saved(2);
+    expect(saves).toHaveLength(3);
+  });
+
+  it("reverses a cleared cell, and an edit made in the record panel from inside it", async () => {
+    const { saved, asked } = slow();
+    await screen.findByText("Alice");
+    fireEvent.click(cell("Amount"));
+    press("Delete");
+    expect(undoKey()).toBe(true);
+    await saved(0);
+    await saved(1);
+    openPanel();
+    const value = () => within(panel()).getByRole("group", { name: "Amount" });
+    fireEvent.click(within(value()).getAllByRole("button")[0]!);
+    const input = within(value()).getByRole("textbox");
+    fireEvent.change(input, { target: { value: "8" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(undoKey(within(value()).getAllByRole("button")[0])).toBe(true);
+    await saved(2);
+    await saved(3);
+    expect(asked()).toEqual([
+      { [amount]: null },
+      { [amount]: 5 },
+      { [amount]: 8 },
+      { [amount]: 5 },
+    ]);
+  });
+
+  it("forgets the press when the connection drops before the edit is confirmed", async () => {
+    const { saves, saved, rerender, props } = slow();
+    await screen.findByText("Alice");
+    type("Name", "Alicia");
+    expect(undoKey()).toBe(true);
+    const offline = { offline: true, savedAtMs: 1_700_000_000_000, host: "relay.example" };
+    rerender(<TransactionalCollectionPage {...props} copy={offline} />);
+    expect(undoKey()).toBe(false);
+    rerender(<TransactionalCollectionPage {...props} />);
+    await saved(0);
+    expect(saves).toHaveLength(1);
+  });
+
+  it("leaves a new record alone, and the edit before it", async () => {
+    const { saves, saved } = slow();
+    await screen.findByText("Alice");
+    type("Name", "Beatrice", 1);
+    await saved(0);
+    fireEvent.click(screen.getAllByRole("button", { name: "New record" })[0]!);
+    fireEvent.change(editorInput(), { target: { value: "Cara" } });
+    fireEvent.keyDown(editorInput(), { key: "Enter" });
+    await waitFor(() => expect(saves).toHaveLength(2));
+    expect(undoKey()).toBe(false);
+    await act(async () => saves[1]!.answer.resolve({ result: { id: 3, version: 1 } }));
+    expect(undoKey()).toBe(false);
+    expect(saves).toHaveLength(2);
+  });
+
+  it("leaves a deletion alone, and the edit before it", async () => {
+    const { saves, saved } = slow({ confirmDelete: async () => true });
+    await screen.findByText("Alice");
+    type("Name", "Beatrice", 1);
+    await saved(0);
+    openPanel();
+    fireEvent.click(recordCommand("Delete record…"));
+    await waitFor(() => expect(saves).toHaveLength(2));
+    expect(undoKey()).toBe(false);
+    await act(async () => saves[1]!.answer.resolve({ result: { id: 1 } }));
+    expect(undoKey()).toBe(false);
+    expect(saves).toHaveLength(2);
+  });
+
+  it("leaves Ctrl+Z in an open editor to the editor", async () => {
+    const { saves, saved } = slow();
+    await screen.findByText("Alice");
+    type("Name", "Alicia");
+    fireEvent.click(cell("Amount"));
+    press("F2");
+    expect(undoKey(editorInput())).toBe(false);
+    fireEvent.keyDown(editorInput(), { key: "Escape" });
+    // The calendar has focus, and no text to undo.
+    fireEvent.click(cell("Due"));
+    press("Enter");
+    expect(document.activeElement!.closest("[data-cell-editor]")).not.toBeNull();
+    expect(undoKey(document.activeElement!)).toBe(false);
+    await saved(0);
+    expect(saves).toHaveLength(1);
+  });
+
+  it("forgets the press when the records can no longer load", async () => {
+    const { reads, saves, saved } = slow();
+    await screen.findByText("Alice");
+    type("Name", "Alicia");
+    expect(undoKey()).toBe(true);
+    reads.fail = true;
+    fireEvent.click(command("Refresh"));
+    await screen.findAllByText(/could not load/);
+    await saved(0);
+    expect(saves).toHaveLength(1);
+  });
+
+  it.each([
+    ["forgets the press when the list closes", false],
+    ["takes a new press once the list is open again", true],
+  ])("%s", async (_what, again) => {
+    const { saved, asked, unmount, props } = slow();
+    await screen.findByText("Alice");
+    type("Name", "Alicia");
+    expect(undoKey()).toBe(true);
+    unmount();
+    render(<TransactionalCollectionPage {...props} />);
+    await screen.findByText("Alicia");
+    if (again) expect(undoKey()).toBe(true);
+    await saved(0);
+    expect(asked().slice(1)).toEqual(again ? [{ [name]: "Alice" }] : []);
   });
 });
 
