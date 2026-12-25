@@ -110,7 +110,7 @@ function readChanges(
 ): {
   next: Cursor;
   changed: AccountFeedChanges | null;
-  /** When the oldest live edit was accepted, if live edits are all that changed. */
+  /** When the oldest live edit was accepted, if live edits are all that changed and this part read them all. */
   editsSinceMs: number | null;
 } {
   const files = new Set<string>(),
@@ -171,11 +171,15 @@ function readChanges(
     ...(pages.size > 0 ? { pages: [...pages] } : {}),
     ...(chatsChanged ? { chats: [...chats] } : {}),
   };
-  const editsOnly = changed.files === undefined && changed.chats === undefined;
+  const gathers =
+    changed.files === undefined &&
+    changed.chats === undefined &&
+    log === standing.log &&
+    journal === standing.journal;
   return {
     next: { floor: standing.floor, log, journal, reach: since.reach },
     changed: Object.keys(changed).length > 0 ? changed : null,
-    editsSinceMs: editsOnly ? oldestEditAtMs : null,
+    editsSinceMs: gathers ? oldestEditAtMs : null,
   };
 }
 
@@ -254,9 +258,9 @@ export type AccountFeedWaits = ReturnType<typeof createAccountFeedWaits>;
  * `holdMs` for a change when nothing has. A change on a hidden file never
  * answers, and neither does it end the wait. A gap longer than one part
  * answers each part, changed or not, so one request reads at most one part.
- * When only live edits changed, it waits once more, until the oldest is a
- * second old, and answers them with any that joined them. Any other change
- * ends that wait.
+ * When only live edits changed and one part holds them, it waits once more,
+ * until the oldest is a second old, and answers them with any that joined
+ * them. Any other change ends that wait.
  * `authorize` checks the caller again after every wait; the caller checks it
  * once more before it answers.
  */

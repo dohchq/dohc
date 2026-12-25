@@ -106,24 +106,25 @@ async function relay(options: { activity?: DiscussionActivityHub; checkMs?: numb
         ...(signal ? { signal } : {}),
       }),
     signOut: () => send("computer", "/sync/account/sessions/phone/revoke", { method: "POST" }),
-    /** The journal accepts one live edit to a.md, received `ageMs` ago. */
-    edit(ageMs = 0) {
-      context.tx(() =>
-        context.db
+    /** The journal accepts live edits to a.md, one unless `count` says more, received `ageMs` ago. */
+    edit(ageMs = 0, count = 1) {
+      context.tx(() => {
+        const insert = context.db
           .prepare(`INSERT INTO sync_relay_live_update_journal (delivery_id,update_digest,workspace_id,main_version_id,object_id,
             lineage_claim_id,current_path,selector_paths_json,restore_fence_generation,principal_kind,principal_id,
             accepting_host_epoch,received_at_ms,update_bytes,relay_database_namespace,accepted_event_count,
             accepted_evidence_digest,accepted_metadata_bytes)
-            VALUES (?,?,'trip','main','page-a',?,'a.md','["a.md"]',0,'owner','ana',1,?,?,'namespace',1,?,1)`)
-          .run(
+            VALUES (?,?,'trip','main','page-a',?,'a.md','["a.md"]',0,'owner','ana',1,?,?,'namespace',1,?,1)`);
+        for (let added = 0; added < count; added += 1)
+          insert.run(
             `delivery-${++deliveries}`,
             "a".repeat(64),
             "b".repeat(64),
             Date.now() - ageMs,
             new Uint8Array([1]),
             "c".repeat(64),
-          ),
-      );
+          );
+      });
       notifyAcceptedLiveUpdate(storage, "trip");
     },
   };
@@ -302,5 +303,15 @@ it("answers edits at once when the server has no room to hold the request", asyn
   const since = f.cursor();
   f.edit();
   expect(await read(f.ask(since))).toMatchObject({ changed: { pages: ["page-a"] } });
+  expect(Date.now()).toBe(START);
+});
+
+it("answers edits at once when one part can't hold them all", async () => {
+  const f = await relay();
+  const since = f.cursor();
+  f.edit(0, 1_001);
+  const part = await read(f.ask(since));
+  expect(part.changed).toEqual({ pages: ["page-a"] });
+  expect(part.cursor).not.toBe(f.cursor());
   expect(Date.now()).toBe(START);
 });
