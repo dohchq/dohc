@@ -440,6 +440,7 @@ describe("heavy check slots", { concurrency: 4 }, () => {
       ["-t run", true, false],
       ["src/run.test.ts", true, false],
       ["run", false],
+      ["list", false],
       ["--retry 0 run", false],
       ["--run --watch", false],
       ["watch --run", false],
@@ -453,6 +454,7 @@ describe("heavy check slots", { concurrency: 4 }, () => {
       assert.equal(vitestPlan(parseCLI, args, false).watching, otherwise, `"${line}" without one`);
     }
     const filters = (...args) => vitestPlan(parseCLI, args, false).filters;
+    assert.deepEqual(filters("list", "src/a.test.ts"), ["src/a.test.ts"]);
     assert.deepEqual(filters("--retry", "0", "run", "-t", "a name", "src/a.test.ts"), [
       "src/a.test.ts",
     ]);
@@ -495,6 +497,12 @@ describe("heavy check slots", { concurrency: 4 }, () => {
     const [parent, folder] = [dirname(root), basename(root)];
     assert.equal(focusedRun([`${folder}/src/many`], root, parent), false);
     assert.equal(focusedRun([`${folder}/src/few`], root, parent), true);
+    // A config can include test files from outside its root.
+    const outside = ["../../examples/a/a.test.mts", "../../examples/b/b.test.mts"];
+    for (const names of [[outside[0]], outside, ["examples/b/b.test.mts"]])
+      assert.equal(focusedRun(names, root, root, outside), true, names.join(" "));
+    for (const names of [[".test."], ["examples", "many"], ["typo"]])
+      assert.equal(focusedRun(names, root, root, outside), false, names.join(" "));
   });
 
   /** Stands in for vitest's own entry, which loads a config in the process that runs the suite. */
@@ -509,7 +517,7 @@ describe("heavy check slots", { concurrency: 4 }, () => {
       cli,
       `import { existsSync, writeFileSync } from "node:fs";
      import { checkWorkers } from ${JSON.stringify(new URL("./heavy-check.mjs", import.meta.url).href)};
-     console.log("workers", await checkWorkers(8));
+     console.log("workers", await checkWorkers(8, { outside: ["../../examples/a/a.test.mts"] }));
      if (existsSync("hold")) {
        writeFileSync("suite.started", "");
        const timer = setInterval(() => existsSync("suite.release") && clearInterval(timer), 20);
@@ -529,6 +537,7 @@ describe("heavy check slots", { concurrency: 4 }, () => {
       ["run", "src/1.test.ts"],
       ["--run", "1.test"],
       ["run", "-t", "a name", "src/1.test.ts"],
+      ["run", "../../examples/a/a.test.mts"],
       ["watch"],
       ["--retry", "0", "watch"],
     ];

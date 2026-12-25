@@ -142,7 +142,8 @@ export function vitestPlan(parseCLI, args, watchByDefault) {
   const { filter, options } = parseCLI(["vitest", "placeholder", ...args]);
   const [, command, ...rest] = filter;
   const root = resolve(options.root ?? ".");
-  if (command === "run") return { root, watching: Boolean(options.watch), filters: rest };
+  if (command === "run" || command === "list")
+    return { root, watching: Boolean(options.watch), filters: rest };
   // Everywhere else, --run wins over --watch.
   if (command === "watch" || command === "dev")
     return { root, watching: !options.run, filters: rest };
@@ -156,9 +157,10 @@ export function vitestPlan(parseCLI, args, watchByDefault) {
 
 /**
  * Whether vitest's file filters match only a few test files, by vitest's own rule: part of the path, in any case. No
- * match is not focused: a filter this reads wrongly then waits for a slot instead of passing the limit.
+ * match is not focused: a filter this reads wrongly then waits for a slot instead of passing the limit. `outside` are
+ * the test files the config includes from outside its root, relative to it.
  */
-export function focusedRun(filters, root = process.cwd(), cwd = process.cwd()) {
+export function focusedRun(filters, root = process.cwd(), cwd = process.cwd(), outside = []) {
   const plain = (path) => path.replaceAll("\\", "/").toLowerCase();
   const names = filters.flatMap((filter) => {
     const name = filter.replace(/:\d+$/u, "");
@@ -168,22 +170,30 @@ export function focusedRun(filters, root = process.cwd(), cwd = process.cwd()) {
     cwd: root,
     exclude: (path) => basename(path) === "node_modules",
   });
-  const matches = files.filter((file) => names.some((name) => plain(file).includes(name))).length;
+  const matches = [...files, ...outside].filter((file) =>
+    names.some((name) => plain(file).includes(name)),
+  ).length;
   return matches > 0 && matches <= focusedFiles;
 }
 
 /**
  * The worker limit for a vitest config: `workers` unless this is a shared host. There a whole suite waits for a
- * check slot, held until vitest exits, and a focused or watching run gets at most two workers.
+ * check slot, held until vitest exits, and a focused or watching run gets at most two workers. A config that includes
+ * test files from outside its root names them in `outside`.
+ * @param {number} [workers]
+ * @param {{ env?: NodeJS.ProcessEnv, argv?: string[], outside?: string[] }} [options]
  */
-export async function checkWorkers(workers, { env = process.env, argv = process.argv } = {}) {
+export async function checkWorkers(
+  workers,
+  { env = process.env, argv = process.argv, outside = [] } = {},
+) {
   // Other tools load the config too, such as the cloud's shard planner.
   if (basename(argv[1] ?? "") !== "vitest.mjs" || !checkRoot(env) || admitted(env)) return workers;
   const { parseCLI } = await import("vitest/node");
   const { configDefaults } = await import("vitest/config");
   // By default vitest watches only in a person's terminal.
   const { watching, filters, root } = vitestPlan(parseCLI, argv.slice(2), configDefaults.watch);
-  if (watching || focusedRun(filters, root))
+  if (watching || focusedRun(filters, root, process.cwd(), outside))
     return Math.min(workers ?? focusedWorkers, focusedWorkers);
   const slot = await takeCheckSlot(`vitest in ${basename(process.cwd())}`, { env });
   if (slot) {

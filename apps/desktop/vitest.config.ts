@@ -84,7 +84,7 @@ export default defineConfig({
   test: {
     ...common.test,
     // Keep the cap global so --maxWorkers also controls each inline project.
-    maxWorkers: await checkWorkers(WORKER_CAP),
+    maxWorkers: await checkWorkers(WORKER_CAP, { outside: EXAMPLE_TESTS }),
     projects: [
       {
         ...common,
