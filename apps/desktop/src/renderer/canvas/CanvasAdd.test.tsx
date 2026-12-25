@@ -11,6 +11,7 @@ import { newCanvas } from "./canvasStore";
 import { importCanvasFiles } from "./canvasImport";
 import { sourceName } from "./canvasReport";
 import type { CanvasContext, Point, Source } from "./types";
+import { recordShakes } from "../shakes.testSupport";
 
 const api = vi.hoisted(() => ({
   workspaceSearch: vi.fn(async () => ({ results: [] as unknown[], complete: true })),
@@ -146,6 +147,7 @@ function context() {
     revision: 1,
     open,
     report,
+    refuseAdd: vi.fn(),
     refresh: vi.fn(),
     notice: vi.fn(),
     openSettings: vi.fn(),
@@ -177,6 +179,7 @@ it("leaves out a pasted picture too large to sync, and says how to add it", asyn
   const image = new File([], "virtual", { type: "image/png" });
   Object.defineProperty(image, "size", { value: 10 * 1024 * 1024 + 1 });
   await importCanvasFiles(ctx, [image]);
+  expect(ctx.refuseAdd).toHaveBeenCalledOnce();
   expect(api.writeWorkspaceAsset).not.toHaveBeenCalled();
   expect(ctx.open).not.toHaveBeenCalled();
   expect(ctx.report).toHaveBeenCalledWith(
@@ -1330,6 +1333,26 @@ it("keeps successful copies and explains each failure in a mixed drop", async ()
   expect(ctx.refresh).toHaveBeenCalledOnce();
 });
 
+it("shakes for a file dohc left out, and not for a large one the person did", async () => {
+  const ctx = context();
+  const declined = { path: "a.mov", reason: "large-declined" } as const;
+  api.importWorkspaceFiles.mockResolvedValueOnce({
+    imported: [],
+    skipped: 1,
+    skippedSources: [declined],
+  });
+  await importCanvasFiles(ctx);
+  expect(ctx.report).toHaveBeenCalledOnce();
+  expect(ctx.refuseAdd).not.toHaveBeenCalled();
+  api.importWorkspaceFiles.mockResolvedValueOnce({
+    imported: [],
+    skipped: 2,
+    skippedSources: [declined, { path: "c", reason: "link" }],
+  });
+  await importCanvasFiles(ctx);
+  expect(ctx.refuseAdd).toHaveBeenCalledOnce();
+});
+
 it("does nothing when the native picker is cancelled", async () => {
   const ctx = context();
   api.importWorkspaceFiles.mockResolvedValueOnce({ imported: [], skipped: 0 });
@@ -1489,7 +1512,9 @@ it("opens a web page on this canvas from the Browser section, refusing what it c
   expect(address.getAttribute("placeholder")).toBe("example.com");
   expect(screen.getByRole("button", { name: "Open" })).toHaveProperty("disabled", true);
   fireEvent.change(address, { target: { value: "file:///C:/secret.txt" } });
+  const shaken = recordShakes();
   fireEvent.click(screen.getByRole("button", { name: "Open" }));
+  expect(shaken).toEqual([address]);
   expect(screen.getByRole("alert").textContent).toBe(
     "Use an address that starts with http:// or https://.",
   );

@@ -80,6 +80,7 @@ function setup(lists?: { id: string; name: string; open(): void }[]) {
       open,
       refresh: vi.fn(),
       report: vi.fn(),
+      refuseAdd: vi.fn(),
       notice: vi.fn(),
       openSettings: vi.fn(),
     };

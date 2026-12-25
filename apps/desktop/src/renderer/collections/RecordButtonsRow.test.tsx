@@ -27,6 +27,7 @@ import {
   resetAutomationButtonsForTests,
   useAutomationButtons,
 } from "./useAutomationButtons";
+import { recordShakes } from "../shakes.testSupport";
 
 const focus = vi.hoisted(() => ({ focused: false }));
 vi.mock("../windowFocus", async (importOriginal) => ({
@@ -193,6 +194,38 @@ const checkAgain = () =>
   screen.queryByRole("button", { name: "Check Mark paid for Invoice 12 again" });
 
 describe("RecordButtonsRow in an Edit share view", () => {
+  it.each<[string, AutomationButtonState, string | null, boolean]>([
+    ["cannot run", { kind: "disabled", reason: DENIED }, null, true],
+    ["could not be checked", { kind: "unchecked", reason: UNCHECKED }, null, false],
+    ["is refused", READY, "You cannot run this.", true],
+    ["finds no answer", READY, "DaemonRefusalError [WORKSPACE_UNAVAILABLE]: Not now.", false],
+  ])("shakes a button pressed when it %s", async (_, state, failure, shakes) => {
+    const bridge = stub({
+      record: invoice,
+      collectionPath: "Invoices",
+      buttons: [{ field: "Mark paid", state }],
+    });
+    if (failure) bridge.pressAutomationButton.mockRejectedValueOnce(new Error(failure));
+    const onError = vi.fn();
+    render(row(onError));
+    const button = await screen.findByRole("button", { name: "Mark paid for Invoice 12" });
+    await waitFor(() =>
+      failure
+        ? expect(button.getAttribute("aria-disabled")).toBeNull()
+        : expect(button.getAttribute("aria-describedby")).not.toBeNull(),
+    );
+    const shaken = recordShakes();
+    fireEvent.click(button);
+    if (failure) await waitFor(() => expect(onError).toHaveBeenCalled());
+    await act(async () => {});
+    expect(shaken).toEqual(shakes ? [button] : []);
+    if (!failure || shakes) return;
+    // Trying again gets a no.
+    bridge.pressAutomationButton.mockRejectedValueOnce(new Error("You cannot run this."));
+    await act(async () => onError.mock.calls[0]![2]());
+    expect(shaken).toEqual([button]);
+  });
+
   it("keeps the newest answer when an older read lands late, and reads nothing for a closed workspace", async () => {
     const bridge = stub({
       record: invoice,

@@ -5,19 +5,19 @@ import { join } from "node:path";
 import { launchDesktopApp } from "./helpers/desktopApp";
 import { runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
 import { DOCUMENT_END } from "./helpers/keys";
+import { reopenWithVersions } from "./helpers/versions";
 import {
   cleanupDesktopWorkspace,
   closeHomeFile,
   createTempWorkspace,
   openHomeFile,
   openWorkspaceFromFirstRun,
-  waitForWorkspaceFile,
   writeWorkspaceFiles,
   type TempWorkspace,
 } from "./helpers/workspace";
 
-// THE WEDGE DEMO AS A TEST. A person, through their agent, creates a named
-// version, edits in it, switches between versions (disk content swaps),
+// A workspace can have Versions from before private copies. A person, through
+// their agent, edits in one, switches between versions (disk content swaps),
 // compares, and merges back into Main. On the canvas desktop the agent does
 // this with `dohc version`, which the open app answers. Engine assertions read
 // the persisted engine.db directly (WAL mode makes a read-only cross-process
@@ -55,13 +55,6 @@ function withEngineDb<T>(
   } finally {
     db.close();
   }
-}
-
-function engineVersionIdByName(rootPath: string, name: string): string | null {
-  return withEngineDb(rootPath, (db) => {
-    const row = db.prepare("SELECT version_id FROM versions WHERE name = ?").get(name);
-    return row ? String(row.version_id) : null;
-  });
 }
 
 function engineSnapshotText(rootPath: string, versionId: string, path: string): string | null {
@@ -139,12 +132,6 @@ async function activeVersion(temp: TempWorkspace): Promise<string | undefined> {
   return listed.versions.find((entry) => entry.id === listed.activeVersionId)?.name;
 }
 
-async function createVersion(temp: TempWorkspace, name: string): Promise<string> {
-  const created = await version<{ version: Version }>(temp, "create", name);
-  expect(created.version.name).toBe(name);
-  return created.version.id;
-}
-
 async function switchVersion(temp: TempWorkspace, name: string): Promise<void> {
   const switched = await version<{ version: Version }>(temp, "switch", name);
   expect(switched.version.name).toBe(name);
@@ -152,6 +139,27 @@ async function switchVersion(temp: TempWorkspace, name: string): Promise<void> {
 
 async function merge(temp: TempWorkspace, name: string): Promise<Merged> {
   return version<Merged>(temp, "merge", name);
+}
+
+/** The app, open again on Main, with Versions made once Main has the file. */
+async function makeVersions(
+  desktop: Awaited<ReturnType<typeof launchDesktopApp>>,
+  temp: TempWorkspace,
+  path: string,
+  ...names: string[]
+) {
+  const captured = () =>
+    withEngineDb(temp.rootPath, (db) =>
+      Boolean(
+        db
+          .prepare(
+            "SELECT 1 FROM snapshots WHERE version_id = 'main' AND path = ? AND (blob_sha256 IS NOT NULL OR binary_sha256 IS NOT NULL)",
+          )
+          .get(path),
+      ),
+    );
+  await expect.poll(captured, { timeout: 30_000 }).toBe(true);
+  return reopenWithVersions(desktop, temp, ...names);
 }
 
 async function openDesktop(temp: TempWorkspace) {
@@ -167,18 +175,19 @@ async function openDesktop(temp: TempWorkspace) {
   return desktop;
 }
 
-test("the wedge: create a version, edit in it, switch, and merge back to Main", async () => {
+test("an agent edits in an older version, switches, and merges it back to Main", async () => {
   const temp = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
 
   try {
     await writeWorkspaceFiles(temp, [{ path: "plan.md", contents: "v1 text\n" }]);
     desktop = await openDesktop(temp);
+    const made = await makeVersions(desktop, temp, "plan.md", "Draft", "Agent draft");
+    desktop = made.desktop;
+    const draftId = made.ids[0]!;
     expect(await activeVersion(temp)).toBe("Main");
-
-    const draftId = await createVersion(temp, "Draft");
+    await switchVersion(temp, "Draft");
     expect(await activeVersion(temp)).toBe("Draft");
-    expect(engineVersionIdByName(temp.rootPath, "Draft")).toBe(draftId);
 
     await writeWorkspaceFiles(temp, [{ path: "plan.md", contents: "draft text\n" }]);
     await expect
@@ -219,8 +228,6 @@ test("the wedge: create a version, edit in it, switch, and merge back to Main", 
       .toBe("draft text\n");
 
     // An archived version leaves the list.
-    await createVersion(temp, "Agent draft");
-    await switchVersion(temp, "Main");
     expect(await version(temp, "archive", "Agent draft")).toMatchObject({ archived: true });
     const listed = await version<{ versions: Version[] }>(temp, "list");
     expect(listed.versions.map((entry) => entry.name)).not.toContain("Agent draft");
@@ -237,12 +244,12 @@ test("an agent's switch goes on over a page deleted with unsaved text, and says 
 
   try {
     await writeWorkspaceFiles(temp, [{ path, contents: "Main plan\n" }]);
-    desktop = await launchDesktopApp({ workspace: temp });
+    desktop = await openDesktop(temp);
+    const made = await makeVersions(desktop, temp, path, "Draft");
+    desktop = made.desktop;
+    const draftId = made.ids[0]!;
     const { page } = desktop;
-    const { workspaceId } = await openWorkspaceFromFirstRun(page, temp);
-    await waitForCliEndpoint(temp.homeDir);
-    await waitForWorkspaceFile(page, workspaceId, path);
-    const draftId = await createVersion(temp, "Draft");
+    await switchVersion(temp, "Draft");
     await openHomeFile(page, path);
     const editor = page.getByTestId("markdown-editor");
     await expect(editor).toContainText("Main plan");
@@ -287,15 +294,10 @@ test("conflicting edits surface a calm conflict and keep-this-side resolves it",
     await writeWorkspaceFiles(temp, [{ path: "notes.md", contents: "base line\n" }]);
     desktop = await openDesktop(temp);
 
-    // Make sure the base content is captured into Main before forking so the
-    // fork point (and later three-way merge base) is "base line".
-    await expect
-      .poll(() => engineSnapshotText(temp.rootPath, "main", "notes.md"), {
-        timeout: 30_000,
-      })
-      .toBe("base line\n");
-
-    const featureId = await createVersion(temp, "Feature");
+    const made = await makeVersions(desktop, temp, "notes.md", "Feature");
+    desktop = made.desktop;
+    const featureId = made.ids[0]!;
+    await switchVersion(temp, "Feature");
     await writeWorkspaceFiles(temp, [{ path: "notes.md", contents: "feature side\n" }]);
     await expect
       .poll(() => engineSnapshotText(temp.rootPath, featureId, "notes.md"), {
@@ -358,11 +360,10 @@ test("binary assets switch byte-exactly and binary conflicts resolve by side", a
     await writeWorkspaceFiles(temp, [{ path: "logo.png", contents: mainBytes }]);
 
     desktop = await openDesktop(temp);
-    await expect
-      .poll(() => engineSnapshotBytes(temp.rootPath, "main", "logo.png"), { timeout: 30_000 })
-      .toEqual(mainBytes);
-
-    const draftId = await createVersion(temp, "Binary Draft");
+    const made = await makeVersions(desktop, temp, "logo.png", "Binary Draft");
+    desktop = made.desktop;
+    const draftId = made.ids[0]!;
+    await switchVersion(temp, "Binary Draft");
     await writeWorkspaceFiles(temp, [{ path: "logo.png", contents: draftBytes }]);
     await expect
       .poll(() => engineSnapshotBytes(temp.rootPath, draftId, "logo.png"), { timeout: 30_000 })
@@ -458,10 +459,10 @@ test("a version merges cleanly a second time after it changes the same lines aga
   try {
     await writeWorkspaceFiles(temp, [{ path: "plan.md", contents: "first\n" }]);
     desktop = await openDesktop(temp);
-    await expect
-      .poll(() => engineSnapshotText(temp.rootPath, "main", "plan.md"), { timeout: 30_000 })
-      .toBe("first\n");
-    const draftId = await createVersion(temp, "Draft");
+    const made = await makeVersions(desktop, temp, "plan.md", "Draft");
+    desktop = made.desktop;
+    const draftId = made.ids[0]!;
+    await switchVersion(temp, "Draft");
 
     const editAndMerge = async (contents: string) => {
       await writeWorkspaceFiles(temp, [{ path: "plan.md", contents }]);

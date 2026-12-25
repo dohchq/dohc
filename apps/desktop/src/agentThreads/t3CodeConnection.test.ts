@@ -338,7 +338,10 @@ it("keeps canvas links local, rechecks membership and answers only the selected 
   expect(await start().hasLinks()).toBe(false);
   await expect(
     handlers.sendCanvasThread({ ...target, message: "hello", requestId: crypto.randomUUID() }, ctx),
-  ).rejects.toThrow("no longer linked");
+  ).rejects.toMatchObject({
+    code: "action-refused",
+    message: expect.stringContaining("no longer linked"),
+  });
   await handlers.linkCanvasThread(
     { ...scope, source: { kind: "undo", linkId: link.id }, bounds },
     ctx,

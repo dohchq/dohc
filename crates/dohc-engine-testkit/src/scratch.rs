@@ -18,6 +18,38 @@ pub fn engine_db_path(root: &Path) -> io::Result<PathBuf> {
     Ok(engine_dir.join("engine.db"))
 }
 
+/// Assert that no connection to the store at `db` is still open, and that its
+/// home at `root` can be moved, which Windows refuses while a file in it is open.
+pub fn assert_store_let_go(root: &Path, db: &Path) {
+    // SQLite takes a store out of WAL mode only for its last connection.
+    let mode = rusqlite::Connection::open(db).and_then(|conn| {
+        conn.query_row("PRAGMA journal_mode=DELETE", [], |row| {
+            row.get::<_, String>(0)
+        })
+    });
+    assert_eq!(
+        mode.as_deref(),
+        Ok("delete"),
+        "a connection to the store is still open"
+    );
+    let mut moved = root.as_os_str().to_owned();
+    moved.push("-moved");
+    let moved = PathBuf::from(moved);
+    rename_soon(root, &moved).expect("move the home");
+    rename_soon(&moved, root).expect("move the home back");
+}
+
+/// Windows can hold a just-closed file for a moment, and so can a virus scan.
+fn rename_soon(from: &Path, to: &Path) -> io::Result<()> {
+    for _ in 0..20 {
+        if std::fs::rename(from, to).is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    std::fs::rename(from, to)
+}
+
 /// Attempt to create a directory alias `link` pointing at `target`.
 ///
 /// Returns `Ok(true)` if the alias was created, `Ok(false)` if the platform

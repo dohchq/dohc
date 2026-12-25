@@ -9,7 +9,6 @@ const tools = [
   "dohc_list_versions",
   "dohc_compare_version",
   "dohc_list_version_conflicts",
-  "dohc_create_version",
   "dohc_switch_version",
   "dohc_merge_version",
   "dohc_update_version",
@@ -44,7 +43,6 @@ it("offers the version tools to the owner only and sends them as the agent", asy
       name: "dohc_list_version_conflicts",
       arguments: { afterConflictId: "c1" },
     });
-    await client.callTool({ name: "dohc_create_version", arguments: { name: "Ideas" } });
     await client.callTool({ name: "dohc_switch_version", arguments: { version: "Draft" } });
     await client.callTool({ name: "dohc_merge_version", arguments: { version: "Draft" } });
     await client.callTool({ name: "dohc_update_version", arguments: { version: "Draft" } });
@@ -55,7 +53,10 @@ it("offers the version tools to the owner only and sends them as the agent", asy
     });
     await client.callTool({
       name: "dohc_resolve_version_conflict",
-      arguments: { conflictId: "c1", resolution: { keep: "combined", text: "both" } },
+      arguments: {
+        conflictId: "c1",
+        resolution: { keep: "combined", text: "both", review: "r1" },
+      },
     });
   } finally {
     await client.close();
@@ -77,10 +78,6 @@ it("offers the version tools to the owner only and sends them as the agent", asy
     expect.objectContaining({
       verb: "versionConflicts",
       args: expect.objectContaining({ actor: "agent", afterConflictId: "c1" }),
-    }),
-    expect.objectContaining({
-      verb: "versionCreate",
-      args: expect.objectContaining({ actor: "agent", name: "Ideas" }),
     }),
     expect.objectContaining({
       verb: "versionSwitch",
@@ -107,7 +104,7 @@ it("offers the version tools to the owner only and sends them as the agent", asy
       args: expect.objectContaining({
         actor: "agent",
         conflictId: "c1",
-        resolution: { keep: "combined", text: "both" },
+        resolution: { keep: "combined", text: "both", review: "r1" },
       }),
     }),
   ]);
@@ -135,7 +132,10 @@ it("lists a newer version waiting behind a conflict, and refuses a malformed one
   };
   let answer: unknown = {
     ok: true,
-    conflicts: [{ ...listed, waiting }, listed],
+    conflicts: [
+      { ...listed, waiting, review: { id: "r1" } },
+      { ...listed, incomingPath: "old.md" },
+    ],
     nextAfterConflictId: null,
   };
   const request = vi.fn<NonNullable<ToolContext["request"]>>(async () => answer as never);

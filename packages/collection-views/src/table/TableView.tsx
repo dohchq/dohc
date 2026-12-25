@@ -61,6 +61,7 @@ import {
 } from "./cells";
 import { composing, pickerWidth, type CellMove, type TablePerson } from "./pickers";
 import { noteTick } from "../useTickLanding";
+import { refuse } from "../motion";
 
 /**
  * One inline edit, surfaced for the host to apply through its own write path
@@ -473,6 +474,13 @@ export const TYPED_INTO: ReadonlySet<FieldDefinition["type"]> = new Set([
   "select",
   "multi-select",
 ]);
+/** Whether a key pressed on a cell asks to change its value. */
+const asksToEdit = (key: string, field: FieldDefinition) =>
+  key === "F2" ||
+  key === "Enter" ||
+  key === "Delete" ||
+  key === "Backspace" ||
+  (key === " " ? field.type === "checkbox" : key.length === 1 && TYPED_INTO.has(field.type));
 /** The room a picker keeps between it and the table's right edge. */
 const PICKER_EDGE = 8;
 /** A host's editor holds a search or a file input, so it gets a popover's room. */
@@ -1104,6 +1112,7 @@ const TableRow = memo(function TableRow({
   return (
     <div
       role="row"
+      data-record-id={row.id}
       data-index={rowIndex}
       aria-rowindex={rowIndex + 2}
       data-highlighted={selectedColumn !== undefined || undefined}
@@ -1178,6 +1187,7 @@ const TableRow = memo(function TableRow({
             role="gridcell"
             id={isSelected ? selectedCellId : undefined}
             data-table-column={index}
+            data-field={field.name}
             data-active={isSelected || undefined}
             aria-selected={isSelected || inRange || undefined}
             data-edges={edges || undefined}
@@ -1632,6 +1642,15 @@ export function TableView({
     reveal.current = "panel";
   });
 
+  /** An editor holding a value it cannot save keeps its place and takes focus, so the value is not lost unseen. */
+  const heldEditor = () => {
+    const held = editorRef.current?.querySelector<HTMLElement>("[data-unsaved]");
+    if (!held) return false;
+    if (!held.matches(":focus")) refuse(held);
+    held.focus();
+    return true;
+  };
+
   const select = (row: number, column: number) => {
     const recordId = row === newRowIndex ? NEW_RECORD_ROW : rows[row]?.id;
     const field = fields[column];
@@ -1643,8 +1662,7 @@ export function TableView({
   };
 
   const extendTo = (origin: TableCell, { row, column }: { row: number; column: number }) => {
-    const held = editorRef.current?.querySelector<HTMLElement>("[data-unsaved]");
-    if (held) return held.focus();
+    if (heldEditor()) return;
     if (editorRef.current || pressHeld.current || newRow.row()) return;
     setInspectedChange(null);
     setPasteProblem(null);
@@ -1677,9 +1695,7 @@ export function TableView({
    */
   const startNewRow = () => {
     if (!contract.current || !newRecord || editingDisabled) return;
-    // An editor holding a value it cannot save keeps its place, as for a press on a cell.
-    const held = editorRef.current?.querySelector<HTMLElement>("[data-unsaved]");
-    if (held) return held.focus();
+    if (heldEditor()) return;
     const typable = fieldsNow.current.filter(typesNew);
     const field = typable[0];
     // A table with no field to type in has no row to offer, so the host makes the record as it is.
@@ -1709,7 +1725,10 @@ export function TableView({
    * the host's and the row is gone, and Enter starts the next row at once,
    * so the next key is typed in it.
    */
-  const commitNewRow = (enter: boolean): "none" | "removed" | "kept" | "sent" | "invalid" => {
+  const commitNewRow = (
+    enter: boolean,
+    escaped = false,
+  ): "none" | "removed" | "kept" | "sent" | "invalid" => {
     const host = contract.current;
     if (!newRow.row() || !newRecord || !host) return "none";
     if (editingDisabled) return "kept";
@@ -1718,6 +1737,9 @@ export function TableView({
     if (stopped) {
       newRow.stop(stopped);
       const field = fieldsNow.current.find((entry) => entry.name === stopped.field);
+      const row = newRowElement.current;
+      if (!escaped)
+        refuse(row?.querySelector(`[data-field="${CSS.escape(stopped.field)}"]`) ?? row);
       if (!field) return "invalid";
       setEditing(null);
       setSelected({ recordId: NEW_RECORD_ROW, field: field.name });
@@ -1730,7 +1752,7 @@ export function TableView({
     return typed ? "sent" : "removed";
   };
   /** The cursor leaves the new row. False when a value that stops the save keeps it there. */
-  const leaveNewRow = () => commitNewRow(false) !== "invalid";
+  const leaveNewRow = (escaped = false) => commitNewRow(false, escaped) !== "invalid";
 
   const discardNewRow = () => {
     if (!newRow.row()) return;
@@ -1894,17 +1916,18 @@ export function TableView({
       pressHeld.current = false;
       return;
     }
-    // An editor holding a value it cannot save keeps its place and takes
-    // focus, as a dialog's field does, so the value is not lost unseen.
-    const held = editorRef.current?.querySelector<HTMLElement>("[data-unsaved]");
-    if (held) return held.focus();
+    if (heldEditor()) return;
     if (row === newRowIndex) {
       const field = fields[column];
       if (!field) return;
       setSelected({ recordId: NEW_RECORD_ROW, field: field.name });
       if (draftOpen && typesNew(field) && field.type !== "checkbox")
         startEdit(NEW_RECORD_ROW, column);
-      else scrollRef.current?.focus({ preventScroll: true });
+      else {
+        if (at?.row === row && at.column === column && !typesNew(field))
+          refuse(selectedCellElement());
+        scrollRef.current?.focus({ preventScroll: true });
+      }
       return;
     }
     const record = rows[row];
@@ -1914,7 +1937,11 @@ export function TableView({
     const again = !range && at?.row === row && at.column === column;
     if ((edit || again) && editsAt(record, field) && hasEditor(field)) startEdit(record.id, column);
     // A host-drawn button keeps the focus its press took.
-    else if (field.type !== "button") scrollRef.current?.focus({ preventScroll: true });
+    else if (field.type !== "button") {
+      if ((edit || again) && !hostCells?.has(field.name) && !editsAt(record, field))
+        refuse(selectedCellElement());
+      scrollRef.current?.focus({ preventScroll: true });
+    }
   };
 
   // A click on an unchanged row still needs the current selection and editor.
@@ -1957,7 +1984,7 @@ export function TableView({
     if (key === "Escape") {
       // The row takes this Escape, so it is not the host's.
       event.stopPropagation();
-      if (leaveNewRow()) setSelected(null);
+      if (leaveNewRow(true)) setSelected(null);
       return;
     }
     const arrow = ARROWS[key];
@@ -1976,7 +2003,10 @@ export function TableView({
       event.preventDefault();
       return void commitNewRow(true);
     }
-    if (!draftOpen || !typesNew(field)) return;
+    if (!draftOpen || !typesNew(field)) {
+      if (asksToEdit(key, field) && !event.repeat) refuse(selectedCellElement());
+      return;
+    }
     if (field.type === "checkbox") {
       if (key === " ") newRow.set(field, newRow.value(field.name) !== true);
       return;
@@ -1997,6 +2027,11 @@ export function TableView({
 
   const selectedCellElement = () =>
     scrollRef.current?.querySelector<HTMLElement>('[role="gridcell"][data-active]') ?? null;
+
+  const refusePaste = (words: string) => {
+    setPasteProblem(words);
+    refuse(selectedCellElement() ?? scrollRef.current);
+  };
 
   const selectedCellLinks = (cell = selectedCellElement()) =>
     cell ? [...cell.querySelectorAll<HTMLElement>('[role="link"]')] : [];
@@ -2063,7 +2098,7 @@ export function TableView({
       event.stopPropagation();
       if (onCellChange && editsAt(record, field) && hasEditor(field)) {
         startEdit(record.id, at.column);
-      }
+      } else if (!event.repeat) refuse(cell);
       return;
     }
     if (key === "ArrowLeft" || key === "ArrowRight") {
@@ -2221,8 +2256,7 @@ export function TableView({
         (field.type === "checkbox" && (key === " " || key === "Enter")))
     ) {
       event.preventDefault();
-      setPasteProblem("Choose one cell to edit it.");
-      return;
+      return refusePaste("Choose one cell to edit it.");
     }
     // The context menu key, or Shift+F10, opens the record's menu under its selected cell.
     if (onRecordMenu && (key === "ContextMenu" || (key === "F10" && event.shiftKey))) {
@@ -2275,7 +2309,9 @@ export function TableView({
           event.preventDefault();
           focusCellLink(cell, links[0]!);
         }
+        if (links.length > 0) return;
       }
+      if (asksToEdit(key, field) && !event.repeat) refuse(selectedCellElement());
       return;
     }
     const cell = { recordId: record.id, recordPath: record.path, field: field.name };
@@ -2306,16 +2342,22 @@ export function TableView({
         const links = selectedCellLinks(selectedCell);
         if (links.length === 1) links[0]!.click();
         else if (selectedCell && links.length > 1) focusCellLink(selectedCell, links[0]!);
+        if (links.length > 0) return;
       }
+      if (!event.repeat) refuse(selectedCellElement());
       return;
     }
     if (key === "F2") {
       event.preventDefault();
       if (hasEditor(field)) startEdit(record.id, at.column);
+      else if (!event.repeat) refuse(selectedCellElement());
       return;
     }
     // A relation's records are removed in its picker, and a host's value in the host's editor.
-    if (!hasEditor(field) || field.type === "relation" || hostCells?.has(field.name)) return;
+    if (!hasEditor(field) || field.type === "relation" || hostCells?.has(field.name)) {
+      if (asksToEdit(key, field) && !event.repeat) refuse(selectedCellElement());
+      return;
+    }
     if (key === "Delete" || key === "Backspace") {
       event.preventDefault();
       if (field.type === "multi-select") {
@@ -2499,25 +2541,26 @@ export function TableView({
         );
       }}
       onPaste={(event) => {
-        if (event.target !== event.currentTarget || editing || hasDraft || editingDisabled) return;
+        if (event.target !== event.currentTarget || editing) return;
         const raw = event.clipboardData.getData("text/plain");
         if (!raw) return;
+        if (hasDraft || editingDisabled) return refuse(selectedCellElement() ?? scrollRef.current);
         event.preventDefault();
         const text = raw.replace(/(?:\r\n?|\n)$/u, "");
         if (/[\t\r\n]/.test(text) || (!records.length && onPasteRows)) {
-          if (actionsDisabled) return setPasteProblem("Finish the open change, then paste again.");
-          if (!onPasteRows) return setPasteProblem("Paste one cell at a time in this table.");
+          if (actionsDisabled) return refusePaste("Finish the open change, then paste again.");
+          if (!onPasteRows) return refusePaste("Paste one cell at a time in this table.");
           const labels = fields
             .slice(range ? fields.indexOf(range.fields[0]!) : (at?.column ?? 0))
             .map((field) => fieldLabel?.(field.name) ?? field.name);
-          setPasteProblem(onPasteRows(raw, labels) ?? null);
-          return;
+          const problem = onPasteRows(raw, labels);
+          return problem ? refusePaste(problem) : setPasteProblem(null);
         }
-        if (!at || range) return setPasteProblem("Choose one cell to paste into.");
+        if (!at || range) return refusePaste("Choose one cell to paste into.");
         const field = fields[at.column]!,
           record = rows[at.row]!;
         if (!editsAt(record, field) || !TYPED_INTO.has(field.type) || hostCells?.has(field.name))
-          return setPasteProblem("Choose a cell that accepts typing.");
+          return refusePaste("Choose a cell that accepts typing.");
         startEdit(record.id, at.column, text);
       }}
       style={range || pasteProblem ? { height: "calc(100% - 32px)" } : undefined}
@@ -2709,6 +2752,7 @@ export function TableView({
                       key={field.name}
                       role="gridcell"
                       id={isSelected ? selectedCellId : undefined}
+                      data-field={field.name}
                       data-active={isSelected || undefined}
                       aria-selected={isSelected || undefined}
                       aria-invalid={

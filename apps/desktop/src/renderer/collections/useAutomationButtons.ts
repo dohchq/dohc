@@ -2,7 +2,7 @@ import { useEffect, useRef, useSyncExternalStore } from "react";
 import type { AutomationButtonState } from "@dohc/automation-executor/automation-buttons";
 import { PRESS_WAITING } from "@dohc/automation-executor/press-waiting";
 import type { AutomationRunSettledEvent } from "../../ipc/bridgeContract";
-import { isWorkspaceUpdatingError } from "../../ipc/errorWords";
+import { isUnanswered, isWorkspaceUpdatingError } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
 import { holdAccountWork } from "../listAccount";
 
@@ -276,6 +276,7 @@ export function createAutomationButtons(scope: { workspaceId: string; of: Button
     /**
      * Presses a button on one record. The press id stays with this press, so
      * Try again after a lost answer sends the same press, not a second one.
+     * `refused` hears that the press was turned down, as a Try again of it may be.
      */
     async press(
       field: string,
@@ -283,6 +284,7 @@ export function createAutomationButtons(scope: { workspaceId: string; of: Button
       pressId: string = crypto.randomUUID(),
       confirmed: readonly string[] = [],
       landed?: () => boolean,
+      refused?: () => void,
     ): Promise<void> {
       const key = runKey(field, record.id);
       if (closed || runs.has(key)) return;
@@ -303,6 +305,7 @@ export function createAutomationButtons(scope: { workspaceId: string; of: Button
         if (result.busy) {
           notes.set(key, result.reason);
           finish(key);
+          refused?.();
           return;
         }
         if ("relayed" in result) {
@@ -326,8 +329,9 @@ export function createAutomationButtons(scope: { workspaceId: string; of: Button
         report().onError(
           `dohc could not start ${field}.`,
           error,
-          () => void live()?.press(field, record, pressId, confirmed, landed),
+          () => void live()?.press(field, record, pressId, confirmed, landed, refused),
         );
+        if (!isUnanswered(error)) refused?.();
       }
     },
 

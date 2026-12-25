@@ -138,6 +138,11 @@ export interface WriteQueueHost
    * `listed`: the queue lists it, so no form may take it.
    */
   dropped(write: QueuedWrite, reason: string, refused: boolean, listed: boolean): boolean;
+  /**
+   * The answer to a change this page made was no, for a reason of the change's own. Never for one
+   * that found no connection or may have saved. `fields` leaves out what the person has replaced since.
+   */
+  denied?(write: QueuedWrite, fields: readonly string[]): void;
   unconfirmed(write: QueuedWrite): void;
   /** An in-flight write moved into the offline queue after a never-sent refusal, so a waiting form can close. */
   queuedOffline?(write: QueuedWrite): void;
@@ -784,7 +789,7 @@ export class WriteQueue {
     const waiting = queuedOffline ? this.wanted().size : 0;
     if (waiting >= MAX_OFFLINE_WRITES_PER_TABLE) {
       const reason = `Offline queue limit exceeded: maximum ${MAX_OFFLINE_WRITES_PER_TABLE} queued changes per table (got ${waiting + 1}).`;
-      this.drop(write, reason, { refused: true });
+      this.drop(write, reason, { refused: true, denied: true });
       this.reports()?.onError(reason, new Error(reason), null);
       this.retain();
       this.changed();
@@ -2034,7 +2039,7 @@ export class WriteQueue {
       this.drop(
         write,
         cause instanceof Error && cause.message ? `${REFUSED} ${cause.message}` : REFUSED,
-        { refused: true },
+        { refused: true, denied: true },
       );
       reports?.onError(
         open
@@ -2048,7 +2053,11 @@ export class WriteQueue {
       // The host checks the rules before it looks for the request's receipt, so an earlier try with no answer may still have run.
       this.outcome();
       this.forget(write);
-      this.drop(write, RULES_CHANGED, { ranNothing: !write.doubted, keep: true });
+      this.drop(write, RULES_CHANGED, {
+        ranNothing: !write.doubted,
+        keep: true,
+        denied: !write.doubted,
+      });
       reports?.onError(
         open
           ? "The Collection's rules changed. Check the records before making another change."
@@ -2101,7 +2110,7 @@ export class WriteQueue {
   private conflicted(write: QueuedWrite, since: number): void {
     const deletes = write.kind === "delete",
       reason = deletes ? CHANGED_BEFORE_DELETE : RECORD_CHANGED;
-    this.drop(write, reason, { refused: true, conflict: since });
+    this.drop(write, reason, { refused: true, conflict: since, denied: true });
     // A later change of theirs took its place, so there is nothing of it to deal with.
     const kept = [...(this.held.get(write.record!.key)?.values() ?? [])].some(
       (held) => held.id === write.id,
@@ -2180,13 +2189,24 @@ export class WriteQueue {
 
   /** Drops a change that was never sent, and says so when no page is open to show why. */
   private dropUnsent(write: QueuedWrite, reason: string, rules: WriteQueueRules): void {
-    this.drop(write, reason, { ranNothing: !write.doubted, keep: true });
+    this.drop(write, reason, { ranNothing: !write.doubted, keep: true, denied: !write.doubted });
     if (this.pages.size === 0)
       this.reports()?.onError(
         `dohc did not save a change to ${rules.tableName}. Open it to check its records.`,
         new Error(reason),
         null,
       );
+  }
+
+  /** Whether a change to the cell made after `order`, sent or kept, took its place. */
+  private replaced(order: number, key: string, fieldId: string): boolean {
+    return (
+      (this.held.get(key)?.get(fieldId)?.order ?? 0) > order ||
+      this.writes.some(
+        (later) =>
+          later.order > order && later.record?.key === key && Object.hasOwn(later.values, fieldId),
+      )
+    );
   }
 
   /**
@@ -2196,6 +2216,7 @@ export class WriteQueue {
    * did not run the change. `keep`: neither the rules nor the person turned
    * it down, so this computer keeps it until the person lets go of it.
    * `conflict`: another change to the record came first.
+   * `denied`: see the host's own.
    */
   private drop(
     write: QueuedWrite,
@@ -2205,7 +2226,14 @@ export class WriteQueue {
       ranNothing = refused,
       keep = false,
       conflict,
-    }: { refused?: boolean; ranNothing?: boolean; keep?: boolean; conflict?: number } = {},
+      denied = false,
+    }: {
+      refused?: boolean;
+      ranNothing?: boolean;
+      keep?: boolean;
+      conflict?: number;
+      denied?: boolean;
+    } = {},
   ): void {
     // Kept, it never goes by itself again: the person was told that it did not save.
     const entry =
@@ -2221,6 +2249,11 @@ export class WriteQueue {
     // The page that made the change shows how it ended. Another page takes it, as by opening a new record's form again, only once that page has closed.
     const from = this.madeBy.get(write),
       maker = from && [...this.pages].find((page) => page.view === from);
+    const given = Object.keys(write.values);
+    const latest = given.filter(
+      (fieldId) => !write.record || !this.replaced(write.order, write.record.key, fieldId),
+    );
+    if (denied && (latest.length || !given.length)) maker?.host?.denied?.(write, latest);
     if (
       maker
         ? maker.host?.dropped(write, reason, refused, listed)
@@ -2257,16 +2290,7 @@ export class WriteQueue {
     const { key, id } = write.record;
     for (const [fieldId, typed] of fields) {
       // A later change to the cell, or a later value kept on it, replaced this one.
-      if (
-        (this.held.get(key)?.get(fieldId)?.order ?? 0) > write.order ||
-        this.writes.some(
-          (later) =>
-            later.order > write.order &&
-            later.record?.key === key &&
-            Object.hasOwn(later.values, fieldId),
-        )
-      )
-        continue;
+      if (this.replaced(write.order, key, fieldId)) continue;
       const fieldName =
         this.rules?.fields.find((field) => field.fieldId === fieldId)?.name ?? typed.under.name;
       const seen = write.seen?.[fieldId];

@@ -1,3 +1,4 @@
+import { EngineYDocSaveStateEvent } from "../ipc/bridgeContract";
 import { engineSaveState } from "./engineYDocSaveState";
 import { DaemonRefusalError, type ArtifactAssetDescriptor } from "@dohc/workspace-engine-client";
 import * as Y from "yjs";
@@ -1381,6 +1382,16 @@ describe("isCleanWindowSession", () => {
     // Save error marks session unclean.
     h.capturedOpen()?.onSaveState?.("error", 2, "outcome");
     expect(h.ipc.isCleanWindowSession(sender, AUTHORITY_ID, "notes/a.md")).toBe(false);
+
+    // The window hears whether the save was refused or got no answer.
+    const failed = (name: string, message: string) => {
+      const failure = Object.assign(new Error(message), { name });
+      const no = undefined;
+      h.capturedOpen()?.onSaveState?.("error", 2, "outcome", no, no, failure);
+      return EngineYDocSaveStateEvent.parse(sender.sent.at(-1)?.payload).saveFailure?.unanswered;
+    };
+    expect(failed("EngineRequestDeadlineError", "No answer in time.")).toBe(true);
+    expect(failed("Error", "no space left on device")).toBeUndefined();
 
     await h.ipc.shutdown();
   });

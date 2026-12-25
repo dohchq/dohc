@@ -53,7 +53,6 @@ import {
   cliWorkspaceIdSchema,
   APP_PUBLICATION_CAPABILITIES,
   APP_RESPONSE_CAPABILITIES,
-  MAX_VERSION_NAME_LENGTH,
   documentAgentNameSchema,
   documentEditTextSchema,
   requestIdSchema,
@@ -246,13 +245,13 @@ type CliCommandBody =
   | { verb: "versionList"; includeArchived?: boolean }
   | { verb: "versionCompare"; version: string; afterPath?: string }
   | { verb: "versionConflicts"; afterConflictId?: string }
-  | { verb: "versionCreate"; name: string }
   | { verb: "versionSwitch" | "versionMerge" | "versionUpdate"; version: string }
   | { verb: "versionArchive"; version: string; restore: boolean }
   | {
       verb: "versionResolve";
       conflictId: string;
       keep: "current" | "incoming" | "combined";
+      review?: string;
       text: string;
       stdin: boolean;
     }
@@ -3546,7 +3545,8 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
     verbs: HISTORY_VERBS,
   },
   version: {
-    summary: "Read and change the workspace's versions and their open conflicts.",
+    summary:
+      "Compare, merge and archive the workspace's older versions, and settle conflicts. For new work, use dohc copy.",
     notes: [
       "Versions belong to the owning workspace.",
       "A change first saves the edits open in dohc, or refuses when dohc can't.",
@@ -3600,25 +3600,11 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
             text: "Continue after this conflict ID from the previous page.",
           },
         ],
-        notes: ["With --json, print each conflict's sides."],
+        notes: ["With --json, print each conflict's sides, and the review id of a sync conflict."],
         parse: (input) => {
           noExtraArgs(input.operands, "version conflicts");
           const afterConflictId = lastValue(input, "--after");
           return { verb: "versionConflicts", ...(afterConflictId ? { afterConflictId } : {}) };
-        },
-      },
-      create: {
-        verb: "versionCreate",
-        capabilityId: "version.create",
-        summary: "Create a version from the active one and switch to it.",
-        operands: "<name>",
-        parse: (input) => {
-          const [name, ...extra] = input.operands;
-          if (!name?.trim()) fail("version create requires a name");
-          noExtraArgs(extra, "version create");
-          if (name.trim().length > MAX_VERSION_NAME_LENGTH)
-            fail(`a version name has at most ${MAX_VERSION_NAME_LENGTH} characters`);
-          return { verb: "versionCreate", name: name.trim() };
         },
       },
       switch: {
@@ -3696,6 +3682,11 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
             text: "Keep current or incoming, as version conflicts names the sides.",
           },
           { name: "--text", value: "text", text: "Replace both sides with this combined text." },
+          {
+            name: "--review",
+            value: "review",
+            text: "Answer the sides as version conflicts printed them with this review id. Needed when the file changed after a sync conflict opened. Refuses if it changed again since.",
+          },
         ],
         notes: [
           "Use - to read the combined text from stdin. Give exactly one of --keep, --text or -.",
@@ -3709,6 +3700,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
             fail("version resolve takes - to read combined text from stdin");
           const keep = lastValue(input, "--keep");
           const text = lastValue(input, "--text");
+          const review = lastValue(input, "--review");
           if ([keep, text, body].filter((value) => value !== undefined).length !== 1)
             fail("use exactly one of --keep <side>, --text <text> or -");
           if (keep !== undefined && keep !== "current" && keep !== "incoming")
@@ -3717,6 +3709,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
             verb: "versionResolve",
             conflictId,
             keep: keep ?? "combined",
+            ...(review === undefined ? {} : { review }),
             text: text ?? "",
             stdin: body === "-",
           };

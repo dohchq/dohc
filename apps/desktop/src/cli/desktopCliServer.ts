@@ -1238,7 +1238,13 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
                     conflict.incoming.path,
                   ].every((path) => admitted(path));
                 const forAgents = (conflict: (typeof page.conflicts)[number]) => {
-                  const { waitingVersion, ...listed } = versionConflictForIpc(conflict);
+                  const { waitingVersion, review, incomingPath, ...sides } =
+                    versionConflictForIpc(conflict);
+                  const listed = {
+                    ...sides,
+                    ...(incomingPath === null ? {} : { incomingPath }),
+                    ...(review === null ? {} : { review }),
+                  };
                   if (waitingVersion === null) return listed;
                   // The conflict's own path, which a waiting move does not change.
                   const message = `A newer version of ${conflict.path} from another computer is waiting. It comes in after this conflict is resolved.`;
@@ -1249,13 +1255,6 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
                   conflicts: page.conflicts.filter(shown).map(forAgents),
                   nextAfterConflictId: page.nextAfterConflictId,
                 };
-              },
-              create: async (name) => {
-                const snapshot = await asAgent(versions.create)({ name });
-                const created = snapshot.versions.find(
-                  (version) => version.id === snapshot.activeVersionId,
-                )!;
-                return { id: created.id, name: created.name };
               },
               switch: (versionId) => asAgent(versions.switch)({ versionId }),
               merge: async (versionId) => {
@@ -1282,6 +1281,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
               resolve: async (conflictId, resolution) => {
                 await asAgent(versions.resolve)({
                   conflictId,
+                  reviewId: resolution.review,
                   resolution:
                     resolution.keep === "combined"
                       ? { kind: "apply-merged", text: resolution.text }

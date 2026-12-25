@@ -660,11 +660,6 @@ const versionCompareArgsSchema = z
 const versionConflictsArgsSchema = z
   .object({ ...argsBase, afterConflictId: z.string().min(1).max(200).optional() })
   .strict();
-// The versions menu's name field takes at most 80 characters.
-export const MAX_VERSION_NAME_LENGTH = 80;
-const versionCreateArgsSchema = z
-  .object({ ...argsBase, name: z.string().min(1).max(MAX_VERSION_NAME_LENGTH) })
-  .strict();
 const versionSwitchArgsSchema = z
   .object({ ...argsBase, version: z.string().min(1).max(200) })
   .strict();
@@ -672,15 +667,19 @@ const versionMergeArgsSchema = versionSwitchArgsSchema;
 const versionUpdateArgsSchema = versionSwitchArgsSchema;
 const versionArchiveArgsSchema = versionSwitchArgsSchema.extend({ restore: z.boolean() }).strict();
 // Keep one side of a conflict, or replace both with combined text. Combined
-// text replaces the file, so it has the file write limit.
+// text replaces the file, so it has the file write limit. `review` is the id
+// of the review the answer was chosen from. The answer is refused if the file
+// changed since.
+const conflictReviewId = z.string().min(1).max(200);
 export const versionResolutionSchema = z.discriminatedUnion("keep", [
-  z.object({ keep: z.enum(["current", "incoming"]) }).strict(),
+  z.object({ keep: z.enum(["current", "incoming"]), review: conflictReviewId.optional() }).strict(),
   z
     .object({
       keep: z.literal("combined"),
       text: z.string().refine((value) => fitsUtf8Bytes(value, MAX_FILE_WRITE_BYTES), {
         message: "Combined text is at most 10 MiB as UTF-8.",
       }),
+      review: conflictReviewId.optional(),
     })
     .strict(),
 ]);
@@ -1092,7 +1091,6 @@ const writtenRequestArgs = {
   versionList: versionListArgsSchema,
   versionCompare: versionCompareArgsSchema,
   versionConflicts: versionConflictsArgsSchema,
-  versionCreate: versionCreateArgsSchema,
   versionSwitch: versionSwitchArgsSchema,
   versionMerge: versionMergeArgsSchema,
   versionUpdate: versionUpdateArgsSchema,
@@ -1252,7 +1250,6 @@ export const CLI_CAPABILITIES = distinct(
     versionList: ["version.list"],
     versionCompare: ["version.compare"],
     versionConflicts: ["version.conflicts.list"],
-    versionCreate: ["version.create"],
     versionSwitch: ["version.switch"],
     versionMerge: ["version.merge"],
     versionUpdate: ["version.update"],
@@ -2134,6 +2131,8 @@ const versionConflictsPage = {
       .object({
         conflictId: z.string().min(1),
         path: z.string().min(1),
+        // Where the incoming side has the file, when that is not at `path`.
+        incomingPath: z.string().min(1).optional(),
         sourceVersionId: z.string().min(1),
         targetVersionId: z.string().min(1),
         origin: z.enum(["merge", "sync"]),
@@ -2154,6 +2153,7 @@ const versionConflictsPage = {
           })
           .strict()
           .optional(),
+        review: z.object({ id: conflictReviewId }).optional(),
       })
       .strict(),
   ),
@@ -2175,11 +2175,6 @@ export const keptPageLines = (pages: readonly string[] = []): string[] =>
   );
 
 const versionNameSchema = z.object({ id: z.string().min(1), name: z.string().min(1) }).strict();
-// The new version, now the active one.
-const versionCreateResultSchema = z.discriminatedUnion("ok", [
-  z.object({ ok: z.literal(true), version: versionNameSchema, ...keptPages }).strict(),
-  rawFailureSchema,
-]);
 const versionSwitchResultSchema = z.discriminatedUnion("ok", [
   z
     .object({
@@ -2979,7 +2974,6 @@ const writtenResultSchemas = {
   versionList: versionListResultSchema,
   versionCompare: versionCompareResultSchema,
   versionConflicts: versionConflictsResultSchema,
-  versionCreate: versionCreateResultSchema,
   versionSwitch: versionSwitchResultSchema,
   versionMerge: versionMergeResultSchema,
   versionUpdate: versionUpdateResultSchema,

@@ -47,6 +47,7 @@ it("marks binary files and conflicts, and exits 1 with a refusal's reason", asyn
       {
         conflictId: "c1",
         path: "logo.png",
+        incomingPath: "brand/logo.png",
         sourceVersionId: "draft",
         targetVersionId: "main",
         origin: "sync",
@@ -58,7 +59,7 @@ it("marks binary files and conflicts, and exits 1 with a refusal's reason", asyn
     ],
   } as never);
   expect((await executeCli({ argv: ["version", "conflicts"], request })).stdout).toBe(
-    "c1 · sync · logo.png · binary\nMore conflicts; use --after c1\n",
+    "c1 · sync · logo.png · binary\n  The incoming side is at brand/logo.png\nMore conflicts; use --after c1\n",
   );
   request.mockResolvedValueOnce({
     ok: false,
@@ -124,6 +125,25 @@ it("updates a version from Main, and archives or restores one", async () => {
   expect(request).not.toHaveBeenCalled();
 });
 
+it("answers a sync conflict for the sides its review id names", async () => {
+  const request = vi.fn(async (_sent: unknown) => ({
+    ok: true,
+    conflicts: [],
+    nextAfterConflictId: null,
+  }));
+  for (const answer of [["--keep", "incoming"], ["--text", "both"], []])
+    await executeCli({
+      argv: ["version", "resolve", "c1", ...answer, "--review", "r1"],
+      request,
+    });
+  expect(
+    request.mock.calls.map(([sent]) => (sent as { args: { resolution: unknown } }).args.resolution),
+  ).toEqual([
+    { keep: "incoming", review: "r1" },
+    { keep: "combined", text: "both", review: "r1" },
+  ]);
+});
+
 it("names each page whose edits a version change kept in Notices", async () => {
   const kept = { ok: true, version: { id: "draft", name: "Draft" }, keptPages: ["trip/plan.md"] };
   const line =
@@ -134,7 +154,6 @@ it("names each page whose edits a version change kept in Notices", async () => {
   const print = async (argv: readonly string[], answer: object) =>
     await executeCli({ argv: ["version", ...argv], request: async () => answer });
   for (const [argv, answer, first] of [
-    [["create", "Draft"], kept, "Created and switched to Draft · draft\n"],
     [["switch", "Draft"], { ...kept, changedFileCount: 1 }, "Switched to Draft · 1 file changed\n"],
     [
       ["merge", "Draft"],

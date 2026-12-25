@@ -1147,32 +1147,37 @@ export function useShellError(workspaceId: string, retrySharedView?: () => void)
       target?: NoticeTarget,
       identity?: string,
       onDismiss?: () => void,
+      // New words for the row of this identity, where it stands.
+      quiet = false,
     ): (() => void) => {
       const timed = typeof undo === "object" ? undo : undefined;
       const runUndo = timed?.run ?? undo;
-      const id = push({
-        message,
-        retry: null,
-        tone: "success",
-        ...(kind ? { kind } : {}),
-        ...(identity ? { identity } : {}),
-        ...(target ? { target } : {}),
-        ...(onDismiss ? { onDismiss } : {}),
-        ...(action
-          ? { action }
-          : typeof runUndo === "function"
-            ? {
-                action: { label: "Undo", run: runUndo, ends: true },
-                read: true,
-                ...(timed
-                  ? {
-                      undoUntil: timed.until,
-                      lastLine: `You can undo this until ${formatClock(timed.until)}.`,
-                    }
-                  : {}),
-              }
-            : {}),
-      });
+      const id = push(
+        {
+          message,
+          retry: null,
+          tone: "success",
+          ...(kind ? { kind } : {}),
+          ...(identity ? { identity } : {}),
+          ...(target ? { target } : {}),
+          ...(onDismiss ? { onDismiss } : {}),
+          ...(action
+            ? { action }
+            : typeof runUndo === "function"
+              ? {
+                  action: { label: "Undo", run: runUndo, ends: true },
+                  read: true,
+                  ...(timed
+                    ? {
+                        undoUntil: timed.until,
+                        lastLine: `You can undo this until ${formatClock(timed.until)}.`,
+                      }
+                    : {}),
+                }
+              : {}),
+        },
+        quiet ? "quiet" : false,
+      );
       return () => {
         if (!id) return;
         setShellErrors((current) =>

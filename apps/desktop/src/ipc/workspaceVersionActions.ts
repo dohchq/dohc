@@ -8,7 +8,6 @@ import { VersionFilesError } from "@dohc/workspace-engine-client";
 
 type VersionCapture = Pick<
   WorkspaceEngineCapture,
-  | "createVersion"
   | "switchVersion"
   | "finishVersionSwitch"
   | "mergeVersionIntoMain"
@@ -64,11 +63,10 @@ export function createWorkspaceVersionActions(deps: WorkspaceVersionActionDepend
         if (result !== null) deps.notifyRenderer({ workspaceId });
         return result;
       } catch (error) {
-        // Files can stop a change after it made or switched the version, and a
-        // private copy's merge after some of its files.
+        // Files can stop a change after it switched the version, and a private
+        // copy's merge after some of its files.
         if (
-          (error instanceof VersionFilesError &&
-            (error.versionMade || error.outcome.kind === "unwritten")) ||
+          (error instanceof VersionFilesError && error.outcome.kind === "unwritten") ||
           (error instanceof MergeStoppedError && error.done.length > 0)
         )
           deps.notifyRenderer({ workspaceId });
@@ -93,11 +91,6 @@ export function createWorkspaceVersionActions(deps: WorkspaceVersionActionDepend
   }
 
   return {
-    create: (operation: VersionOperation, input: { name: string }, door: VersionDoor) =>
-      change(operation, door, (capture) => capture.createVersion(input.name), {
-        done: (snapshot) => ({ activeVersionId: snapshot.activeVersionId }),
-        failed: {},
-      }),
     async switch(operation: VersionOperation, input: { versionId: string }, door: VersionDoor) {
       // The active version can only have files left to write, so no window has
       // to save and reopen its editors.
@@ -158,6 +151,7 @@ export function createWorkspaceVersionActions(deps: WorkspaceVersionActionDepend
         conflictId: string;
         resolution: WorkspaceVersionConflictResolution;
         pair?: { sourceVersionId: string; targetVersionId: string } | undefined;
+        reviewId?: string | undefined;
       },
       door: VersionDoor,
     ) {
@@ -169,6 +163,7 @@ export function createWorkspaceVersionActions(deps: WorkspaceVersionActionDepend
             input.conflictId,
             input.resolution,
             input.pair,
+            input.reviewId,
           );
           // Push the resolution promptly: "keep mine" changes nothing on disk, so
           // without this nudge the other machine's mirrored conflict would stay

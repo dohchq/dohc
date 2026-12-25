@@ -38,6 +38,7 @@ use tokio_util::sync::CancellationToken;
 
 #[path = "capture_reader.rs"]
 mod reader;
+pub use reader::CaptureReader;
 
 #[cfg(test)]
 mod capture_file_hold_tests {
@@ -455,9 +456,18 @@ impl CaptureIndexing {
 /// The folds prepared for a capture batch, kept across busy retries of the
 /// same inputs. The write transaction rechecks each note's freshness, so a
 /// note that changed since its fold is read again rather than trusted.
-#[derive(Default)]
-pub struct CaptureBatchReads {
+pub struct CaptureBatchReads<'a> {
     folds: Option<Arc<reader::PreparedFolds>>,
+    reader: &'a mut CaptureReader,
+}
+
+impl<'a> CaptureBatchReads<'a> {
+    pub fn new(reader: &'a mut CaptureReader) -> Self {
+        CaptureBatchReads {
+            folds: None,
+            reader,
+        }
+    }
 }
 
 pub struct CapturePlacementPath {
@@ -764,6 +774,10 @@ impl ActorHandle {
     // --- Synchronous API (must be used outside a runtime) ---
 
     /// Capture and index text against one reconcile-owned policy snapshot.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one capture's arguments plus its pass's reader"
+    )]
     pub fn capture_ingest_with_search_policy_blocking(
         &self,
         input: &CaptureIngest,
@@ -772,6 +786,7 @@ impl ActorHandle {
         leases: LeaseRegistry,
         faults: Arc<dyn FaultInjector>,
         self_writes: Arc<dyn SelfWriteRecorder>,
+        reader: &mut CaptureReader,
     ) -> Result<WriteResult, RuntimeError> {
         let token: CancellationToken = CancellationToken::new();
         let mut reader_deadline = None;
@@ -783,6 +798,7 @@ impl ActorHandle {
                     &leases,
                     &root_dir,
                     &mut reader_deadline,
+                    reader,
                 )
             } else {
                 Arc::default()
@@ -852,7 +868,7 @@ impl ActorHandle {
             root_dir,
             root_guard,
             Arc::new(()),
-            &mut CaptureBatchReads::default(),
+            &mut CaptureBatchReads::new(&mut CaptureReader::default()),
         )
     }
 
@@ -871,7 +887,7 @@ impl ActorHandle {
         root_dir: PathBuf,
         root_guard: Arc<dyn WorkspaceRootGuard>,
         self_writes: Arc<dyn SelfWriteRecorder>,
-        reads: &mut CaptureBatchReads,
+        reads: &mut CaptureBatchReads<'_>,
     ) -> Result<Vec<Result<WriteResult, RuntimeError>>, RuntimeError> {
         let mut inputs = inputs.into();
         #[cfg(feature = "fault-injection")]
@@ -898,6 +914,7 @@ impl ActorHandle {
                         &leases,
                         &root_dir,
                         &mut reader_deadline,
+                        reads.reader,
                     );
                     if attempt == 0 {
                         reads.folds = Some(folds.clone());

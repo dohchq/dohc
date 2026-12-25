@@ -237,10 +237,10 @@ export class ServiceOrdinaryReplication {
     });
   }
   async #push(signal: AbortSignal) {
-    const result = decodeOrdinarySyncResult(
-      "sync.push",
-      await this.#request("sync.push", {}, signal),
-    );
+    let result;
+    do {
+      result = decodeOrdinarySyncResult("sync.push", await this.#request("sync.push", {}, signal));
+    } while ("fileSending" in result);
     return {
       pushed: result.pushed,
       hasMore: result.hasMore,

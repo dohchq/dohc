@@ -60,7 +60,7 @@ fn decision_lww_is_permutation_convergent_and_resolved_wins_ties() {
     assert_eq!(winners[0].2, "beta");
 }
 
-fn imported_chat_fixture(engine: &mut EngineStore, origin: &str) {
+pub(super) fn imported_chat_fixture(engine: &mut EngineStore, origin: &str) {
     let operations = [
         envelope(
             origin,
@@ -718,7 +718,7 @@ fn an_applied_group_message_claims_once_however_it_arrives() {
     );
 }
 
-fn account_thread_mark(engine: &EngineStore, thread_id: &str) -> Option<(i64, String)> {
+pub(super) fn account_thread_mark(engine: &EngineStore, thread_id: &str) -> Option<(i64, String)> {
     engine
         .read_with(|conn| {
             conn.query_row(
@@ -734,7 +734,7 @@ fn account_thread_mark(engine: &EngineStore, thread_id: &str) -> Option<(i64, St
         .expect("account thread mark")
 }
 
-fn thread_read_op(
+pub(super) fn thread_read_op(
     origin: &str,
     seq: i64,
     thread_id: &str,
@@ -1020,7 +1020,7 @@ fn imported_chat_names_drop_characters_that_hide_or_reorder_text() {
 /// thread read mark.
 const FUTURE_PRIVATE_KIND: &str = "chat.future.private.set";
 
-fn seed_owner_account(engine: &mut EngineStore, account: &str) {
+pub(super) fn seed_owner_account(engine: &mut EngineStore, account: &str) {
     engine
         .write_with(&NoFaults, |tx| {
             tx.execute(
@@ -1394,7 +1394,7 @@ fn the_owner_private_kinds_match_the_relay_registry() {
 }
 
 /// The relay's origin for a moderator's delete.
-const DELETE_ORIGIN: &str = "relay:message-delete:actor-1";
+pub(super) const DELETE_ORIGIN: &str = "relay:message-delete:actor-1";
 
 fn message_append(message_id: &str, thread_id: &str, body: &str) -> serde_json::Value {
     json!({
@@ -1419,7 +1419,7 @@ fn message_tombstone(message_id: &str, thread_id: &str) -> serde_json::Value {
     })
 }
 
-fn message_delete(message_id: &str, thread_id: &str) -> serde_json::Value {
+pub(super) fn message_delete(message_id: &str, thread_id: &str) -> serde_json::Value {
     json!({ "messageId": message_id, "threadId": thread_id, "deletedAtMs": 50 })
 }
 

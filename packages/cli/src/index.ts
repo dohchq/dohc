@@ -195,12 +195,6 @@ function buildCliRequest(
           ...(command.afterConflictId ? { afterConflictId: command.afterConflictId } : {}),
         },
       };
-    case "versionCreate":
-      return {
-        protocolVersion: common.protocolVersion,
-        verb: command.verb,
-        args: { cwd: common.cwd, actor: common.actor, name: command.name },
-      };
     case "versionSwitch":
     case "versionMerge":
     case "versionUpdate":
@@ -228,10 +222,12 @@ function buildCliRequest(
           cwd: common.cwd,
           actor: common.actor,
           conflictId: command.conflictId,
-          resolution:
-            command.keep === "combined"
-              ? { keep: "combined", text: stdinBody ?? command.text }
-              : { keep: command.keep },
+          resolution: {
+            ...(command.keep === "combined"
+              ? { keep: command.keep, text: stdinBody ?? command.text }
+              : { keep: command.keep }),
+            ...(command.review === undefined ? {} : { review: command.review }),
+          },
         },
       };
     case "fileDuplicate":

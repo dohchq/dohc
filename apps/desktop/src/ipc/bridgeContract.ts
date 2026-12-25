@@ -1849,6 +1849,7 @@ const SYNC_STATUS_BASE_FIELDS = {
         "limit-reached",
         "claim-refused",
         "workspace-unavailable",
+        "files-blocked",
         "unknown",
       ]),
       detail: z.string(),
@@ -3252,11 +3253,13 @@ export const ListChatUnreadResult = z.object({
       folderPath: PATH_STRING.optional(),
       activeRun: z.boolean().optional(),
       // What agents did in it in the last minute, and whether a thread the
-      // person linked is working on its message. Absent in a received share.
+      // person linked is working on its message or waits on them. Absent in a
+      // received share.
       agentWork: z
         .object({
           runId: z.string().min(1).optional(),
           forwarded: z.boolean(),
+          waiting: z.literal(true).optional(),
           lastRun: z
             .object({ id: z.string().min(1), finished: z.boolean(), endedAtMs: z.number() })
             .optional(),
@@ -3674,7 +3677,6 @@ export type PresenceResult = z.infer<typeof PresenceResult>;
 // a Version is a live parallel line of work; Main is the default one. All of
 // these handlers are gated in main on the workspace's engine capture being
 // attached.
-const WORKSPACE_VERSION_NAME_MAX = 80;
 // Conflict and compare sides are the hydrated stored bodies the timeline
 // carries, passed through verbatim, so the bound is the engine's storage
 // contract, not a transport ceiling. A side at that size does arrive:
@@ -3717,18 +3719,6 @@ export const ListWorkspaceVersionsResult = z.object({
   activeVersionId: OPAQUE_ID,
 });
 export type ListWorkspaceVersionsResult = z.infer<typeof ListWorkspaceVersionsResult>;
-
-export const CreateWorkspaceVersionPayload = z.object({
-  workspaceId: WORKSPACE_ID,
-  name: z
-    .string()
-    .min(1)
-    .max(WORKSPACE_VERSION_NAME_MAX)
-    .refine((value) => value.trim() === value && value.length > 0, {
-      message: "version name must not start or end with spaces",
-    }),
-});
-export type CreateWorkspaceVersionPayload = z.infer<typeof CreateWorkspaceVersionPayload>;
 
 export const SwitchWorkspaceVersionPayload = z.object({
   workspaceId: WORKSPACE_ID,
@@ -3782,6 +3772,11 @@ export const WorkspaceVersionConflict = z.object({
     .strict()
     .nullable()
     .default(null),
+  // Where the incoming side has the file, when that is not `path`. Null when
+  // either side has no file.
+  incomingPath: PATH_STRING.nullable().default(null),
+  // Names what a sync conflict shows, for the answer to it.
+  review: z.object({ id: OPAQUE_ID }).nullable().default(null),
 });
 export type WorkspaceVersionConflict = z.infer<typeof WorkspaceVersionConflict>;
 
@@ -3815,6 +3810,7 @@ export const ResolveWorkspaceVersionConflictPayload = z.object({
     z.object({ kind: z.literal("keep-incoming") }),
     z.object({ kind: z.literal("keep-combined"), text: VERSION_TEXT }),
   ]),
+  reviewId: OPAQUE_ID.optional(),
   pair: VersionConflictPair.optional(),
 });
 export type ResolveWorkspaceVersionConflictPayload = z.infer<
@@ -3956,13 +3952,6 @@ export const workspaceVersionOperations = {
     channel: "desktop:list-workspace-versions",
     reads: true,
     payload: WorkspaceIdPayload,
-    result: ListWorkspaceVersionsResult,
-    ...versionGuard,
-  },
-  createWorkspaceVersion: {
-    capabilityId: "version.create",
-    channel: "desktop:create-workspace-version",
-    payload: CreateWorkspaceVersionPayload,
     result: ListWorkspaceVersionsResult,
     ...versionGuard,
   },
@@ -4271,7 +4260,13 @@ const CanvasInputEvent = z.strictObject({
   delta: z.number(),
 });
 const DownloadBlockedEvent = z
-  .object({ viewId: AppViewId, kind: z.literal("download-blocked"), filename: z.string() })
+  .object({
+    viewId: AppViewId,
+    kind: z.literal("download-blocked"),
+    filename: z.string(),
+    // The person's own click began it, rather than the page.
+    asked: z.boolean().optional(),
+  })
   .strict();
 const ExternalLinkEvent = z
   .object({ viewId: AppViewId, kind: z.literal("external-link"), url: z.string() })
@@ -7284,7 +7279,9 @@ const RefreshSharedViewFailureResult = z.object({
   // have replaced some.
   keptEdits: KeptShareEdits.optional(),
   probed: z.literal(true).optional(),
-  errorKind: z.enum(["unauthorized", "transient", "collision-record"]).optional(),
+  // "file-arriving": a large file is still downloading, and the next refresh
+  // goes on with it.
+  errorKind: z.enum(["unauthorized", "transient", "collision-record", "file-arriving"]).optional(),
   // Capture runs before the pull. A failed pull can still leave repaired
   // projection files that the renderer must repaint.
   changedPaths: z.number().int().nonnegative(),
@@ -7464,7 +7461,8 @@ export const ShareMountStatusRow = z.object({
   // one damaged record cannot stop the other mounts refreshing — which it
   // could not do at all until this schema carried the word.
   // "failed": this refresh stopped for this mount. The next one tries again.
-  status: z.enum(["updated", "unchanged", "ended", "damaged", "failed"]),
+  // "arriving": a large file is still downloading, and the next one goes on.
+  status: z.enum(["updated", "unchanged", "ended", "damaged", "failed", "arriving"]),
   changedPaths: z.number().int().nonnegative(),
   // With "failed": dohc could not read this share's record of the person's
   // files with the same path as a shared file, so it changed nothing.
@@ -8885,7 +8883,10 @@ export type CanvasThreadView = z.infer<typeof CanvasThreadView>;
 // What agents do in a linked thread, and in the subagents under it.
 export const CanvasThreadWork = z.strictObject({
   linkId: z.uuid(),
+  canvasId: z.uuid(),
   working: z.boolean(),
+  // One of them waits on the person, for an answer or an approval.
+  waiting: z.literal(true).optional(),
   runIds: z.array(z.string()),
   // The newest run seen to end since dohc began to look.
   lastRun: z
@@ -9966,7 +9967,10 @@ export const EngineYDocSaveStateEvent = z.object({
   // A settle failed to write the file, and why when a check can tell. Absent
   // for an edit refusal, an author-capacity refusal, and an error no settle
   // reported.
-  saveFailure: z.object({ reason: SaveFailureReason }).optional(),
+  // `unanswered` when nothing refused it: the engine stopped or ran out of time.
+  saveFailure: z
+    .object({ reason: SaveFailureReason, unanswered: z.literal(true).optional() })
+    .optional(),
   // Sent while the session closes, after its editor has gone.
   closing: z.literal(true).optional(),
   seq: z.number().int().nonnegative(),

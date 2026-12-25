@@ -66,6 +66,7 @@ function SettingsScreen() {
     captureQueue,
     sketchDrafts,
     drafts,
+    tappedReplies,
     pageDrafts,
     unsentCaptures,
     workspaces,
@@ -108,12 +109,14 @@ function SettingsScreen() {
     });
   }, [account, signIn]);
   const signOut = useCallback(async () => {
+    // Asked again after, as one can reach its draft, or be tapped, while the drafts are counted.
+    const unplaced = tappedReplies.unplaced();
     const [sketches, unsent, pages] = await Promise.all([
       sketchDrafts.count(signIn).catch(() => null),
       drafts.count(signIn).catch(() => null),
       pageDrafts.count(signIn).catch(() => null),
     ]);
-    const counts = outbox.signOutCounts();
+    const counts = unplaced || tappedReplies.unplaced() ? null : outbox.signOutCounts();
     const captures = captureQueue.signOutCount();
     // A damaged file goes whole, with what every account left in it.
     const damaged = outbox.state().status === "damaged";
@@ -145,6 +148,7 @@ function SettingsScreen() {
     server,
     signIn,
     sketchDrafts,
+    tappedReplies,
     unsentCaptures,
   ]);
   // kept.db can be found damaged since the person agreed, and it goes whole, so they are told so first.

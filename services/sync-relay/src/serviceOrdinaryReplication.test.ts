@@ -175,6 +175,20 @@ it("fetches again while large files are arriving, without using up a page", asyn
   expect(f.methods().filter((method) => method === "sync.applyPull")).toHaveLength(1);
 });
 
+it("pushes again while a large file is on its way, without using up a page", async () => {
+  const f = fixture(),
+    original = f.sendRequest.getMockImplementation()!;
+  let stages = 0;
+  f.sendRequest.mockImplementation(async (request) =>
+    request.method === "sync.push" && ++stages % 6 !== 0
+      ? ({ result: { fileSending: true } } as never)
+      : original(request),
+  );
+  expect(await f.driver.push()).toMatchObject({ pushed: 1, hasMore: false });
+  expect(await f.driver.publish()).toEqual({ pushed: 1, hasMore: false });
+  expect(f.methods().filter((method) => method === "sync.push")).toHaveLength(12);
+});
+
 it("leaves failed native materialization uncommitted and retries the page", async () => {
   const f = fixture(),
     original = f.sendRequest.getMockImplementation()!;

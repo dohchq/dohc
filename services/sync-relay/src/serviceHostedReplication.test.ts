@@ -217,6 +217,16 @@ it("runs nothing after the relay reports a diverged origin", async () => {
   }
 });
 
+it("pushes again while a large file is on its way, without using up a page", async () => {
+  const f = fixture(),
+    complete = f.answers["sync.push"]!;
+  let stages = 0;
+  f.answers["sync.push"] = () => (++stages % 6 !== 0 ? { fileSending: true } : complete());
+  expect(await f.driver.push()).toMatchObject({ pushed: 1, hasMore: false });
+  expect(await f.driver.publish()).toEqual({ pushed: 1, hasMore: false });
+  expect(f.methods().filter((method) => method === "sync.push")).toHaveLength(12);
+});
+
 it("holds each note's History save on its own, keeps publishing the others, and remembers since when each is held", async () => {
   vi.useFakeTimers({ now: 1_000 });
   try {

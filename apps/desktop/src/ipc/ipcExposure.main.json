@@ -88,7 +88,6 @@
     "desktop:create-relay-share-link",
     "desktop:create-workspace-file",
     "desktop:create-workspace-folder",
-    "desktop:create-workspace-version",
     "desktop:dataset",
     "desktop:delete-relay-share-discussion-message",
     "desktop:delete-retained-copies",

@@ -29,6 +29,7 @@
 
 mod deleted;
 mod dispatch;
+mod late;
 mod pending_replay;
 mod reactions;
 mod receipts;
@@ -39,6 +40,10 @@ pub use deleted::{
     DeletedMessageLine, MESSAGE_DELETE_OP_KIND, MESSAGE_DELETE_ORIGIN_PREFIX,
     MESSAGE_TOMBSTONE_OP_KIND, deleted_message, erase_deleted_message, insert_deleted_message,
     record_message_delete,
+};
+pub use late::{
+    ArrivedMessage, LateMessageIds, PageMark, PageReads, PageRecord, apply_account_thread_read,
+    record_late_message,
 };
 pub use pending_replay::{
     replay_pending_chat_coordinates_for_change, replay_ready_pending_chat_coordinates,
@@ -64,6 +69,7 @@ use crate::store::hash_fields;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use dohc_engine_storage::{EngineStore, FaultInjector, StorageError, TxnOutcome, hex};
+use late::{FIRST_LATE_ORDER, LATE_UNREAD_COUNT, LEAVES_THIS_COPY, LateCover, late_for_agent};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -1399,12 +1405,17 @@ fn agent_requests_sql(reader: &AgentReader, detail: bool) -> String {
                      ON m.workspace_id = ?1 AND m.thread_id = p.thread_id \
                        AND m.message_order > p.first_order AND {seek_m} \
                    WHERE m.author_kind = 'human' AND {unread_m} \
+                   UNION \
+                   SELECT late.thread_id, late.message_id FROM {late} \
+                   WHERE {posted_before} \
                  )",
                 read_x = read_place_join("x.thread_id"),
-                unread_x = unread_after("x"),
+                unread_x = unread_or_late("x"),
                 read_p = read_place_join("p.thread_id"),
                 seek_m = seek_after("m"),
                 unread_m = unread_after("m"),
+                late = LATE_REQUESTS,
+                posted_before = POSTED_BEFORE_LATE,
             ),
             "FROM candidates candidate CROSS JOIN chat_messages m \
                ON m.workspace_id = ?1 AND m.message_id = candidate.message_id \
@@ -1442,13 +1453,22 @@ fn agent_requests_sql(reader: &AgentReader, detail: bool) -> String {
                      ON m.workspace_id = ?1 AND m.thread_id = p.thread_id \
                        AND m.message_order > p.first_order AND {seek_m} \
                    WHERE m.author_kind = 'human' AND {unread_m} \
+                   UNION \
+                   SELECT late.thread_id, late.message_id FROM {late} \
+                   WHERE {posted_before} OR EXISTS (SELECT 1 FROM chat_threads t \
+                       JOIN chat_channels c ON c.workspace_id = t.workspace_id \
+                         AND c.channel_id = t.channel_id \
+                       WHERE t.workspace_id = ?1 AND t.thread_id = late.thread_id \
+                         AND c.agent_id = ?2) \
                  )",
                 read_dm = read_place_join("chat_thread.thread_id"),
                 read_x = read_place_join("x.thread_id"),
                 read_p = read_place_join("p.thread_id"),
                 seek_m = seek_after("m"),
                 unread_m = unread_after("m"),
-                unread_x = unread_after("x"),
+                unread_x = unread_or_late("x"),
+                late = LATE_REQUESTS,
+                posted_before = POSTED_BEFORE_LATE,
             ),
             "FROM candidates candidate CROSS JOIN chat_messages m \
                ON m.workspace_id = ?1 AND m.message_id = candidate.message_id \
@@ -1472,12 +1492,14 @@ fn agent_requests_sql(reader: &AgentReader, detail: bool) -> String {
          WHERE {rule} \
            AND (ars.thread_id IS NULL OR m.created_at_ms > ars.last_read_created_at_ms \
              OR (m.created_at_ms = ars.last_read_created_at_ms \
-               AND m.message_id > ars.last_read_message_id)) \
+               AND m.message_id > ars.last_read_message_id) \
+             OR {late_m}) \
            AND (?3 = 0 OR m.created_at_ms > ?4 \
              OR (m.created_at_ms = ?4 AND m.message_id > ?5)) \
            AND (?7 IS NULL OR t.channel_id = ?7) \
            AND (?8 IS NULL OR m.thread_id = ?8) \
-         ORDER BY m.created_at_ms, m.message_id LIMIT ?6"
+         ORDER BY m.created_at_ms, m.message_id LIMIT ?6",
+        late_m = late_for_agent("m")
     )
 }
 
@@ -1488,6 +1510,18 @@ fn read_place_join(thread: &str) -> String {
            AND r.agent_id = ?2 AND r.thread_id = {thread}"
     )
 }
+
+/// The reader's late messages, which its read places hide from the thread's
+/// time index. They come from their own few rows, so read history stays
+/// skipped.
+const LATE_REQUESTS: &str = "chat_late_messages late \
+     CROSS JOIN chat_messages m ON m.workspace_id = late.workspace_id \
+       AND m.message_id = late.message_id \
+       AND late.workspace_id = ?1 AND late.reader_kind = 'agent' AND late.reader_id = ?2";
+
+/// The late message replies in a thread the reader posted in.
+const POSTED_BEFORE_LATE: &str = "EXISTS (SELECT 1 FROM posted p \
+     WHERE p.thread_id = late.thread_id AND m.message_order > p.first_order)";
 
 /// A lower bound on `alias.created_at_ms` from the read place `r` and the
 /// `after` coordinate, so the thread's time index can skip read history.
@@ -1507,6 +1541,16 @@ fn unread_after(alias: &str) -> String {
              AND {alias}.message_id > r.last_read_message_id)) \
          AND (?3 = 0 OR {alias}.created_at_ms > ?4 \
            OR ({alias}.created_at_ms = ?4 AND {alias}.message_id > ?5))"
+    )
+}
+
+/// [`unread_after`], or the row arrived behind the read place unseen. The
+/// query's own rule checks `after` again for both.
+fn unread_or_late(alias: &str) -> String {
+    format!(
+        "(({unread}) OR {late})",
+        unread = unread_after(alias),
+        late = late_for_agent(alias)
     )
 }
 
@@ -3053,7 +3097,8 @@ impl<'a> LinkedChatStore<'a> {
             let mut claims = Vec::new();
             let value = mutation(tx, &mut claims)?;
             claims.extend(
-                replay_ready_pending_chat_coordinates(tx, &workspace_id)?.automation_claims,
+                replay_ready_pending_chat_coordinates(tx, &workspace_id, &PageReads::default())?
+                    .automation_claims,
             );
             Ok::<_, DomainError>((value, claims))
         })?;
@@ -3356,7 +3401,7 @@ impl<'a> LinkedChatStore<'a> {
                                    AND (a.last_read_message_id IS NULL \
                                      OR (m.created_at_ms, m.message_id) \
                                         > (a.last_read_created_at_ms, a.last_read_message_id))) \
-                                - {deleted_by_mark} \
+                                - {deleted_by_mark} + {LATE_UNREAD_COUNT} \
                               END) AS unread_count \
                        FROM page selected CROSS JOIN chat_threads t \
                        LEFT JOIN chat_thread_read_state rs \
@@ -3820,6 +3865,19 @@ impl<'a> LinkedChatStore<'a> {
                 params![input.workspace_id, thread_id, now],
             ).map_err(DomainError::sql_persist)?;
             mark_live_bookmarks_pending(tx, &input.workspace_id, thread_id, now)?;
+            record_late_message(
+                tx,
+                &ArrivedMessage {
+                    workspace_id: &input.workspace_id,
+                    thread_id,
+                    message_id: &input.message_id,
+                    created_at_ms: now,
+                    author_kind: input.author_kind.as_str(),
+                    author_user_id: author_user_c.as_deref(),
+                    written_here: true,
+                },
+                &PageReads::default(),
+            )?;
             if input.author_kind == ChatActorKind::Human {
                 advance_read_cursor(tx, &input.workspace_id, thread_id, order.saturating_add(1), now, None)?;
             }
@@ -4200,6 +4258,19 @@ impl<'a> LinkedChatStore<'a> {
             // Any active live bookmark on this thread must reproject after a new
             // message (`markLiveBookmarksPending`), else the projection goes stale.
             mark_live_bookmarks_pending(tx, &input.workspace_id, &input.thread_id, now)?;
+            record_late_message(
+                tx,
+                &ArrivedMessage {
+                    workspace_id: &input.workspace_id,
+                    thread_id: &input.thread_id,
+                    message_id: &input.message_id,
+                    created_at_ms: now,
+                    author_kind: input.author_kind.as_str(),
+                    author_user_id: author_user_c.as_deref(),
+                    written_here: true,
+                },
+                &PageReads::default(),
+            )?;
             // Single-user read-state rule: your own human reply is never unread —
             // catch the cursor up to this message's sequence (`order + 1`). Agent
             // replies are exactly what unread exists to surface, so they do not.
@@ -4704,7 +4775,7 @@ impl<'a> LinkedChatStore<'a> {
                                 (SELECT COUNT(*) FROM chat_messages m \
                                  WHERE m.workspace_id = t.workspace_id \
                                    AND m.thread_id = t.thread_id \
-                                   AND m.message_order < COALESCE( \
+                                   AND m.message_order < COALESCE({FIRST_LATE_ORDER}, \
                                      (SELECT u.message_order FROM chat_messages u \
                                       WHERE u.workspace_id = t.workspace_id \
                                         AND u.thread_id = t.thread_id \
@@ -4721,7 +4792,7 @@ impl<'a> LinkedChatStore<'a> {
                                    AND (a.last_read_message_id IS NULL \
                                      OR (m.created_at_ms, m.message_id) \
                                         > (a.last_read_created_at_ms, a.last_read_message_id))) \
-                                - {deleted_by_mark} END, \
+                                - {deleted_by_mark} + {LATE_UNREAD_COUNT} END, \
                                 CASE WHEN ?8 IS NULL THEN {deleted_by_count} ELSE 0 END, \
                                 CASE WHEN ?8 IS NULL THEN \
                                 (SELECT u.message_order FROM chat_messages u \
@@ -4814,8 +4885,8 @@ impl<'a> LinkedChatStore<'a> {
                 // The place is the arrival position of the earliest unread
                 // message that isn't deleted, in the order the thread shows,
                 // so the New divider indexes that message. Unread is after
-                // the account's mark, or past the local read count. With none, the
-                // place is the count.
+                // the account's mark, late behind it, or past the local read
+                // count. With none, the place is the count.
                 let (last_read_sequence, unread_count) = match account_read {
                     Some((position, unread)) => (position.min(message_count), unread.min(message_count)),
                     None => {
@@ -5325,8 +5396,9 @@ impl<'a> LinkedChatStore<'a> {
     }
 
     /// Threads whose latest message is human-authored and beyond the reader's
-    /// place, newest coordinate first. An unnamed reader skips agent chats and
-    /// threads whose latest message is not its person's.
+    /// place, or that hold a late message the reader has not seen, newest
+    /// coordinate first. An unnamed reader skips agent chats and threads whose
+    /// latest, or late, message is not its person's.
     pub fn list_agent_unread_threads(
         &self,
         workspace_id: &str,
@@ -5369,20 +5441,29 @@ impl<'a> LinkedChatStore<'a> {
                      LEFT JOIN chat_agent_read_state ars \
                        ON ars.workspace_id = t.workspace_id \
                       AND ars.agent_id = ?6 AND ars.thread_id = t.thread_id \
-                     WHERE t.workspace_id = ?1 AND latest.author_kind = 'human' \
-                       AND (ars.thread_id IS NULL \
-                         OR latest.created_at_ms > ars.last_read_created_at_ms \
-                         OR (latest.created_at_ms = ars.last_read_created_at_ms \
-                           AND latest.message_id > ars.last_read_message_id)) \
+                     WHERE t.workspace_id = ?1 \
+                       AND ((latest.author_kind = 'human' \
+                         AND (ars.thread_id IS NULL \
+                           OR latest.created_at_ms > ars.last_read_created_at_ms \
+                           OR (latest.created_at_ms = ars.last_read_created_at_ms \
+                             AND latest.message_id > ars.last_read_message_id)) \
+                         AND (?7 = 0 OR ({own}))) \
+                       OR EXISTS (SELECT 1 FROM chat_late_messages late \
+                         JOIN chat_messages lm ON lm.workspace_id = late.workspace_id \
+                           AND lm.message_id = late.message_id \
+                         WHERE late.workspace_id = t.workspace_id \
+                           AND late.reader_kind = 'agent' AND late.reader_id = ?6 \
+                           AND late.thread_id = t.thread_id \
+                           AND (?7 = 0 OR ({own_late})))) \
                        AND (?2 = 0 OR latest.created_at_ms < ?3 \
                          OR (latest.created_at_ms = ?3 AND latest.message_id < ?4)) \
                        AND (?7 = 0 OR NOT EXISTS (SELECT 1 FROM chat_channels agent_chat \
                          WHERE agent_chat.workspace_id = t.workspace_id \
                            AND agent_chat.channel_id = t.channel_id \
                            AND agent_chat.kind = 'agent')) \
-                       AND (?7 = 0 OR ({own})) \
                      ORDER BY latest.created_at_ms DESC, latest.message_id DESC LIMIT ?5",
-                    own = by_requester("latest", "?8", "?9")
+                    own = by_requester("latest", "?8", "?9"),
+                    own_late = by_requester("lm", "?8", "?9")
                 ))
                 .map_err(DomainError::sql_corrupt)?;
             let rows = stmt
@@ -5494,8 +5575,8 @@ impl<'a> LinkedChatStore<'a> {
     /// a repair). Fails closed with `read-state-revision-mismatch` on a stale
     /// CAS. On a copy that shows an account's read places, the account mark
     /// also moves forward to the coordinate that keeps the first
-    /// `up_to_sequence` messages read, and the answer's `last_read_sequence`
-    /// is the account's place. It journals `chat.thread.read.set` only when
+    /// `up_to_sequence` messages read, late messages among them are read, and
+    /// the answer's `last_read_sequence` is the account's place. It journals `chat.thread.read.set` only when
     /// `replication_owner_user_id` names that account.
     pub fn mark_thread_read(
         &mut self,
@@ -5524,10 +5605,12 @@ impl<'a> LinkedChatStore<'a> {
             require_thread(tx, &ws, &tid)?;
             let mut state = advance_read_cursor(tx, &ws, &tid, up_to, now_ms, expected_revision)?;
             if let Some(account) = account_read_scope_for_thread(tx, &ws, &tid)? {
-                if let Some(target) = conservative_read_coordinate(tx, &ws, &tid, up_to)? {
-                    let journal = replication_owner_user_id.as_deref() == Some(account.as_str());
-                    advance_account_thread_read(tx, &ws, &account, &tid, target, now_ms, journal)?;
-                }
+                let target = conservative_read_coordinate(tx, &ws, &tid, up_to)?;
+                let journal = replication_owner_user_id.as_deref() == Some(account.as_str());
+                let cover = LateCover::Arrived(up_to);
+                advance_account_thread_read(
+                    tx, &ws, &account, &tid, target, cover, now_ms, journal,
+                )?;
                 state.last_read_sequence = account_thread_position(tx, &ws, &account, &tid)?.0;
             }
             Ok(state)
@@ -5537,7 +5620,8 @@ impl<'a> LinkedChatStore<'a> {
 
     /// Move the account's mark in one thread forward to a message in it, at
     /// the message's own coordinate, as a phone that showed that message asks
-    /// through a server copy. The local count stays. On a copy that shows no
+    /// through a server copy. Late messages at or before it are read. The
+    /// local count stays. On a copy that shows no
     /// account's read places, and for a joined Group's thread, nothing moves.
     /// It journals `chat.thread.read.set` only when
     /// `replication_owner_user_id` names that account. A message outside the
@@ -5581,7 +5665,8 @@ impl<'a> LinkedChatStore<'a> {
                     &ws,
                     &account,
                     &tid,
-                    (created_at_ms, mid.clone()),
+                    Some((created_at_ms, mid.clone())),
+                    LateCover::Through(created_at_ms, &mid),
                     now_ms,
                     journal,
                 )?;
@@ -5654,11 +5739,17 @@ impl<'a> LinkedChatStore<'a> {
                         .map_err(DomainError::sql_corrupt)?
                 };
                 for (thread_id, read_count) in read {
-                    if let Some(target) =
-                        conservative_read_coordinate(tx, &ws, &thread_id, read_count)?
-                    {
+                    let target = conservative_read_coordinate(tx, &ws, &thread_id, read_count)?;
+                    if target.is_some() {
                         advance_account_thread_read(
-                            tx, &ws, &account, &thread_id, target, now_ms, true,
+                            tx,
+                            &ws,
+                            &account,
+                            &thread_id,
+                            target,
+                            LateCover::Arrived(read_count),
+                            now_ms,
+                            true,
                         )?;
                     }
                 }
@@ -5689,7 +5780,8 @@ impl<'a> LinkedChatStore<'a> {
         self.store.read_with(|conn| {
             let account = account_read_scope(conn, workspace_id)?;
             // An account's place counts the messages before its earliest
-            // unread one, and its unread are the messages after its mark.
+            // unread one, and its unread are the messages after its mark and
+            // the late ones behind it.
             // Neither count of unread counts a deleted message.
             let sql = format!(
                     "WITH file_threads AS ( \
@@ -5703,7 +5795,7 @@ impl<'a> LinkedChatStore<'a> {
                             ELSE \
                               (SELECT COUNT(*) FROM chat_messages m \
                                WHERE m.workspace_id = t.workspace_id AND m.thread_id = t.thread_id \
-                                 AND m.message_order < COALESCE( \
+                                 AND m.message_order < COALESCE({FIRST_LATE_ORDER}, \
                                    (SELECT u.message_order FROM chat_messages u \
                                     WHERE u.workspace_id = t.workspace_id AND u.thread_id = t.thread_id \
                                       AND (a.last_read_message_id IS NULL \
@@ -5718,7 +5810,7 @@ impl<'a> LinkedChatStore<'a> {
                                  AND (a.last_read_message_id IS NULL \
                                    OR (m.created_at_ms, m.message_id) \
                                       > (a.last_read_created_at_ms, a.last_read_message_id))) \
-                              - {deleted_by_mark} \
+                              - {deleted_by_mark} + {LATE_UNREAD_COUNT} \
                             END AS account_unread, \
                             CASE WHEN ?5 IS NULL THEN {deleted_by_count} ELSE 0 END AS deleted_unread \
                         FROM chat_threads t \
@@ -5979,6 +6071,10 @@ impl<'a> LinkedChatStore<'a> {
     }
 
     /// Monotonic message-coordinate CAS for one reader's place in a thread.
+    /// A person's message the place passes without the reader having seen it
+    /// stays unread. `last_arrived_message_id` names the last message to
+    /// arrive among those the reader was shown, and everything up to it is
+    /// read; without it, only the named message is.
     #[allow(clippy::too_many_arguments)]
     pub fn mark_thread_read_by_agent(
         &mut self,
@@ -5987,6 +6083,7 @@ impl<'a> LinkedChatStore<'a> {
         thread_id: &str,
         up_to_created_at_ms: i64,
         up_to_message_id: &str,
+        last_arrived_message_id: Option<&str>,
         expected_revision: Option<i64>,
         now_ms: i64,
         faults: &dyn FaultInjector,
@@ -6007,8 +6104,23 @@ impl<'a> LinkedChatStore<'a> {
         let workspace_id = workspace_id.to_owned();
         let thread_id = thread_id.to_owned();
         let up_to_message_id = up_to_message_id.to_owned();
+        let run_id = match &reader {
+            AgentReader::Run { run_id } => Some(run_id.clone()),
+            AgentReader::Unnamed { .. } | AgentReader::Connected { .. } => None,
+        };
         let outcome = self.write_with_pending_chat_replay(&workspace_id, faults, |tx| {
             let reader = agent_reader(tx, &workspace_id, &reader)?;
+            let read_late = || {
+                late::read_late_messages_by_agent(
+                    tx,
+                    &workspace_id,
+                    &reader,
+                    &thread_id,
+                    &up_to_message_id,
+                    last_arrived_message_id,
+                    run_id.as_deref(),
+                )
+            };
             require_thread(tx, &workspace_id, &thread_id)?;
             let current = agent_read_state_for_thread(tx, &workspace_id, &reader, &thread_id)?;
             if expected_revision.is_some_and(|revision| revision != current.revision) {
@@ -6046,8 +6158,18 @@ impl<'a> LinkedChatStore<'a> {
             // thread unread-but-unmarkable exactly like the oracle (the daemon
             // does not advance onto a negative coordinate the oracle refuses).
             if target <= current_coordinate {
+                read_late()?;
                 return Ok(current);
             }
+            late::keep_passed_messages_for_agent(
+                tx,
+                &workspace_id,
+                &reader,
+                &thread_id,
+                (current_coordinate.0, &current_coordinate.1),
+                (target.0, &target.1),
+            )?;
+            read_late()?;
             let revision = current
                 .revision
                 .checked_add(1)
@@ -8346,7 +8468,8 @@ fn deleted_unread_by_mark() -> &'static str {
 
 /// An account's place in one thread as the human read projections show it:
 /// how many messages come before the earliest unread one in arrival order,
-/// and how many are unread. A message is unread when it sorts after the mark.
+/// and how many are unread. A message is unread when it sorts after the mark,
+/// or arrived behind it and has not been read since.
 fn account_thread_position(
     conn: &Connection,
     workspace_id: &str,
@@ -8355,10 +8478,11 @@ fn account_thread_position(
 ) -> Result<(i64, i64), DomainError> {
     let (before_first_unread, unread): (i64, i64) = conn
         .query_row(
-            "SELECT \
+            &format!(
+                "SELECT \
                (SELECT COUNT(*) FROM chat_messages m \
                 WHERE m.workspace_id = ?1 AND m.thread_id = ?3 \
-                  AND m.message_order < COALESCE( \
+                  AND m.message_order < COALESCE({FIRST_LATE_ORDER}, \
                     (SELECT u.message_order FROM chat_messages u \
                      WHERE u.workspace_id = ?1 AND u.thread_id = ?3 \
                        AND u.deleted_at_ms IS NULL \
@@ -8372,9 +8496,11 @@ fn account_thread_position(
                   AND (a.last_read_message_id IS NULL \
                     OR (m.created_at_ms, m.message_id) \
                        > (a.last_read_created_at_ms, a.last_read_message_id))) \
+               + {LATE_UNREAD_COUNT} \
              FROM (SELECT 1) one \
              LEFT JOIN chat_account_thread_read_state a \
-               ON a.workspace_id = ?1 AND a.account_user_id = ?2 AND a.thread_id = ?3",
+               ON a.workspace_id = ?1 AND a.account_user_id = ?2 AND a.thread_id = ?3"
+            ),
             params![workspace_id, account_user_id, thread_id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -8440,44 +8566,98 @@ pub struct AccountThreadReadCell<'a> {
 
 /// Merge an account's read mark in one thread. The later coordinate wins, and
 /// the update time and then the origin break a tie, so copies converge in
-/// any order. Answers whether the stored mark changed.
-pub fn merge_account_thread_read(
+/// any order. `keeps_late` says whether whoever set the mark names the late
+/// messages it reads; only behind such a mark does a late message stay
+/// unread. Of two marks at one coordinate, one that names them is enough.
+fn merge_account_thread_read(
     tx: &Transaction<'_>,
     cell: &AccountThreadReadCell<'_>,
-) -> Result<bool, DomainError> {
-    let changed = tx
-        .execute(
-            "INSERT INTO chat_account_thread_read_state \
-             (workspace_id, account_user_id, thread_id, last_read_created_at_ms, \
-              last_read_message_id, updated_at_ms, origin_id, origin_seq) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
-             ON CONFLICT(workspace_id, account_user_id, thread_id) DO UPDATE SET \
-               last_read_created_at_ms = excluded.last_read_created_at_ms, \
-               last_read_message_id = excluded.last_read_message_id, \
-               updated_at_ms = excluded.updated_at_ms, \
-               origin_id = excluded.origin_id, origin_seq = excluded.origin_seq \
-             WHERE (excluded.last_read_created_at_ms, excluded.last_read_message_id, \
-                    excluded.updated_at_ms, excluded.origin_id, excluded.origin_seq) > \
-                   (last_read_created_at_ms, last_read_message_id, updated_at_ms, \
-                    origin_id, origin_seq)",
+    keeps_late: bool,
+) -> Result<(), DomainError> {
+    let named_here: bool = tx
+        .query_row(
+            "SELECT keeps_late FROM chat_account_thread_read_state \
+             WHERE workspace_id = ?1 AND account_user_id = ?2 AND thread_id = ?3 \
+               AND last_read_created_at_ms = ?4 AND last_read_message_id = ?5",
             params![
                 cell.workspace_id,
                 cell.account_user_id,
                 cell.thread_id,
                 cell.created_at_ms,
-                cell.message_id,
-                cell.updated_at_ms,
-                cell.origin_id,
-                cell.origin_seq
+                cell.message_id
             ],
+            |row| row.get(0),
         )
-        .map_err(DomainError::sql_persist)?;
-    Ok(changed > 0)
+        .optional()
+        .map_err(DomainError::sql_corrupt)?
+        .unwrap_or(false);
+    let keeps_late = keeps_late || named_here;
+    tx.execute(
+        "INSERT INTO chat_account_thread_read_state \
+             (workspace_id, account_user_id, thread_id, last_read_created_at_ms, \
+              last_read_message_id, updated_at_ms, origin_id, origin_seq, keeps_late) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) \
+             ON CONFLICT(workspace_id, account_user_id, thread_id) DO UPDATE SET \
+               last_read_created_at_ms = excluded.last_read_created_at_ms, \
+               last_read_message_id = excluded.last_read_message_id, \
+               updated_at_ms = excluded.updated_at_ms, \
+               origin_id = excluded.origin_id, origin_seq = excluded.origin_seq, \
+               keeps_late = excluded.keeps_late \
+             WHERE (excluded.last_read_created_at_ms, excluded.last_read_message_id, \
+                    excluded.updated_at_ms, excluded.origin_id, excluded.origin_seq) > \
+                   (last_read_created_at_ms, last_read_message_id, updated_at_ms, \
+                    origin_id, origin_seq)",
+        params![
+            cell.workspace_id,
+            cell.account_user_id,
+            cell.thread_id,
+            cell.created_at_ms,
+            cell.message_id,
+            cell.updated_at_ms,
+            cell.origin_id,
+            cell.origin_seq,
+            keeps_late
+        ],
+    )
+    .map_err(DomainError::sql_persist)?;
+    // A mark that loses the tie still says its coordinate's late messages
+    // are named.
+    if keeps_late {
+        keep_late_messages_behind(
+            tx,
+            cell.workspace_id,
+            cell.account_user_id,
+            cell.thread_id,
+            (cell.created_at_ms, cell.message_id),
+        )?;
+    }
+    Ok(())
+}
+
+/// From now on a message that arrives behind the account's mark stays unread,
+/// if the mark is at `place`.
+fn keep_late_messages_behind(
+    tx: &Transaction<'_>,
+    workspace_id: &str,
+    account_user_id: &str,
+    thread_id: &str,
+    place: (i64, &str),
+) -> Result<(), DomainError> {
+    tx.execute(
+        "UPDATE chat_account_thread_read_state SET keeps_late = 1 \
+         WHERE workspace_id = ?1 AND account_user_id = ?2 AND thread_id = ?3 \
+           AND last_read_created_at_ms = ?4 AND last_read_message_id = ?5 \
+           AND keeps_late = 0",
+        params![workspace_id, account_user_id, thread_id, place.0, place.1],
+    )
+    .map_err(DomainError::sql_persist)?;
+    Ok(())
 }
 
 /// Whether the log already holds a read record for exactly this account,
-/// thread, and coordinate, from this copy or another. It reads the record's
-/// kind and payload, never an origin sequence.
+/// thread, and coordinate, from this copy or another, made by a dohc that
+/// names the late messages a read covers. A record this copy refused doesn't
+/// count. It reads the record's kind and payload, never an origin sequence.
 fn thread_read_journaled(
     tx: &Transaction<'_>,
     workspace_id: &str,
@@ -8486,74 +8666,121 @@ fn thread_read_journaled(
     created_at_ms: i64,
     message_id: &str,
 ) -> Result<bool, DomainError> {
-    tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM replication_log \
-         WHERE workspace_id = ?1 AND op_kind = 'chat.thread.read.set' \
-           AND json_extract(payload_json, '$.accountUserId') = ?2 \
-           AND json_extract(payload_json, '$.threadId') = ?3 \
-           AND json_extract(payload_json, '$.lastReadCreatedAtMs') = ?4 \
-           AND json_extract(payload_json, '$.lastReadMessageId') = ?5)",
-        params![
-            workspace_id,
-            account_user_id,
-            thread_id,
-            created_at_ms,
-            message_id
-        ],
-        |row| row.get(0),
-    )
-    .map_err(DomainError::sql_corrupt)
+    let named: Vec<String> = tx
+        .prepare_cached(
+            "SELECT json_extract(payload_json, '$.lateMessageIds') FROM replication_log \
+             WHERE workspace_id = ?1 AND op_kind = 'chat.thread.read.set' \
+               AND apply_disposition = 'applied' \
+               AND json_extract(payload_json, '$.accountUserId') = ?2 \
+               AND json_extract(payload_json, '$.threadId') = ?3 \
+               AND json_extract(payload_json, '$.lastReadCreatedAtMs') = ?4 \
+               AND json_extract(payload_json, '$.lastReadMessageId') = ?5 \
+               AND json_type(payload_json, '$.lateMessageIds') = 'array'",
+        )
+        .map_err(DomainError::sql_corrupt)?
+        .query_map(
+            params![
+                workspace_id,
+                account_user_id,
+                thread_id,
+                created_at_ms,
+                message_id
+            ],
+            |row| row.get(0),
+        )
+        .map_err(DomainError::sql_corrupt)?
+        .collect::<Result<_, _>>()
+        .map_err(DomainError::sql_corrupt)?;
+    // An older dohc took a record whatever this field held.
+    Ok(named
+        .iter()
+        .any(|ids| serde_json::from_str::<LateMessageIds>(ids).is_ok()))
 }
 
-/// Move an account's mark in one thread forward to `target` on this copy, and
-/// publish it when `journal` is set. Moving and publishing are separate: a
-/// mark stored without a record, for example while signed out, is published
-/// by the next authorized mark at the same coordinate. Once a record of the
-/// coordinate exists, a repeat writes nothing. A local-only message never
-/// names a mark in the account's log: when the target is one, the record
-/// names the newest message at or below it that replicates, and the mark
-/// here stays at the target. Answers whether anything was written.
+/// Move an account's mark in one thread forward to `target` on this copy, read
+/// the late messages `cover` names, and publish both when `journal` is set.
+/// Moving and publishing are separate: a mark stored without a record, for
+/// example while signed out, is published by the next authorized mark at the
+/// same coordinate. Once a record of the coordinate exists, a repeat writes
+/// nothing, unless it reads late messages or every such record came from a
+/// dohc that keeps none. A local-only message never names a mark in the account's
+/// log, and neither does a late message still unread here: the record names
+/// the newest other message at or below the place, and the mark here stays.
+/// Answers whether anything was published or the mark moved.
+#[allow(clippy::too_many_arguments)]
 fn advance_account_thread_read(
     tx: &Transaction<'_>,
     workspace_id: &str,
     account_user_id: &str,
     thread_id: &str,
-    target: (i64, String),
+    target: Option<(i64, String)>,
+    cover: LateCover<'_>,
     now_ms: i64,
     journal: bool,
 ) -> Result<bool, DomainError> {
-    let (created_at_ms, message_id) = target;
-    let current: Option<(i64, String, i64)> = tx
+    let current: Option<((i64, String), i64)> = tx
         .query_row(
             "SELECT last_read_created_at_ms, last_read_message_id, updated_at_ms \
              FROM chat_account_thread_read_state \
              WHERE workspace_id = ?1 AND account_user_id = ?2 AND thread_id = ?3",
             params![workspace_id, account_user_id, thread_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok(((row.get(0)?, row.get(1)?), row.get(2)?)),
         )
         .optional()
         .map_err(DomainError::sql_corrupt)?;
-    let moves = match &current {
-        None => true,
-        Some((current_created_at_ms, current_message_id, _)) => {
-            let stored = (*current_created_at_ms, current_message_id.as_str());
-            let wanted = (created_at_ms, message_id.as_str());
-            if stored > wanted {
-                return Ok(false);
-            }
-            stored < wanted
-        }
+    let late_message_ids = late::take_covered_late_messages(
+        tx,
+        workspace_id,
+        account_user_id,
+        thread_id,
+        cover,
+        journal,
+    )?;
+    let stored = current.as_ref().map(|(place, _)| place);
+    let moves = target
+        .as_ref()
+        .is_some_and(|wanted| stored.is_none_or(|place| place < wanted));
+    // Whether the target is the stored mark or past it.
+    let reaches = moves || (target.is_some() && target.as_ref() == stored);
+    let Some((created_at_ms, message_id)) = (if moves { target } else { stored.cloned() }) else {
+        return Ok(false);
     };
-    // The newest coordinate at or below the target that the account's other
+    if !reaches && late_message_ids.is_empty() {
+        return Ok(false);
+    }
+    if reaches && !moves {
+        // This copy keeps late messages from now on, even when it may not
+        // publish: an older dohc may have set the mark.
+        keep_late_messages_behind(
+            tx,
+            workspace_id,
+            account_user_id,
+            thread_id,
+            (created_at_ms, &message_id),
+        )?;
+    }
+    // The newest coordinate at or below the place that the account's other
     // copies can hold. A message written while signed out never leaves this
     // copy, so a mark naming it would never apply there.
     let replicable: Option<(i64, String)> = if journal {
         tx.query_row(
-            "SELECT created_at_ms, message_id FROM chat_messages \
-             WHERE workspace_id = ?1 AND thread_id = ?2 AND author_user_id IS NOT NULL \
-               AND (created_at_ms, message_id) <= (?3, ?4) \
-             ORDER BY created_at_ms DESC, message_id DESC LIMIT 1",
-            params![workspace_id, thread_id, created_at_ms, message_id],
+            &format!(
+                "SELECT m.created_at_ms, m.message_id FROM chat_messages m \
+                 WHERE m.workspace_id = ?1 AND m.thread_id = ?2 AND {LEAVES_THIS_COPY} \
+                   AND (m.created_at_ms, m.message_id) <= (?3, ?4) \
+                   AND NOT EXISTS (SELECT 1 FROM chat_late_messages l \
+                     WHERE l.workspace_id = m.workspace_id AND l.reader_kind = 'account' \
+                       AND l.reader_id = ?5 AND l.thread_id = m.thread_id \
+                       AND l.message_id = m.message_id) \
+                 ORDER BY m.created_at_ms DESC, m.message_id DESC LIMIT 1"
+            ),
+            params![
+                workspace_id,
+                thread_id,
+                created_at_ms,
+                message_id,
+                account_user_id
+            ],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()
@@ -8562,56 +8789,63 @@ fn advance_account_thread_read(
         None
     };
     // A new target needs no lookup; any other coordinate publishes once.
-    let mut publish: Option<(i64, String)> = None;
-    if let Some((published_at_ms, published_id)) = replicable {
-        let new_target = moves && published_at_ms == created_at_ms && published_id == message_id;
-        if new_target
-            || !thread_read_journaled(
-                tx,
-                workspace_id,
-                account_user_id,
-                thread_id,
-                published_at_ms,
-                &published_id,
-            )?
-        {
-            publish = Some((published_at_ms, published_id));
+    let publish = match replicable {
+        None => None,
+        Some(coordinate) => {
+            let at_place = coordinate.0 == created_at_ms && coordinate.1 == message_id;
+            (!late_message_ids.is_empty()
+                || (at_place && moves)
+                || !thread_read_journaled(
+                    tx,
+                    workspace_id,
+                    account_user_id,
+                    thread_id,
+                    coordinate.0,
+                    &coordinate.1,
+                )?)
+            .then_some((coordinate, at_place))
         }
-    }
+    };
     if !moves && publish.is_none() {
         return Ok(false);
     }
     // A later update time keeps the stored cell pointing at this write.
-    let at_ms = current.as_ref().map_or(now_ms, |(_, _, updated_at_ms)| {
+    let at_ms = current.as_ref().map_or(now_ms, |(_, updated_at_ms)| {
         now_ms.max(updated_at_ms.saturating_add(1))
     });
-    let (origin_id, origin_seq) = local_replication_coordinate(tx, workspace_id, at_ms)?;
-    // A record of an earlier coordinate leaves the stored mark as it was.
-    let publishes_target = publish
-        .as_ref()
-        .is_some_and(|(at, id)| *at == created_at_ms && *id == message_id);
-    if moves || publishes_target {
-        merge_account_thread_read(
-            tx,
-            &AccountThreadReadCell {
-                workspace_id,
-                account_user_id,
-                thread_id,
-                created_at_ms,
-                message_id: &message_id,
-                updated_at_ms: at_ms,
-                origin_id: &origin_id,
-                origin_seq,
-            },
-        )?;
-    }
-    if let Some((published_at_ms, published_id)) = publish {
+    // Each record names a bounded number of late messages, so a read of more
+    // writes several at the same coordinate.
+    let mut named = late_message_ids.chunks(late::MAX_LATE_MESSAGE_IDS);
+    let mut names: &[String] = named.next().unwrap_or_default();
+    loop {
+        let (origin_id, origin_seq) = local_replication_coordinate(tx, workspace_id, at_ms)?;
+        // A record of an earlier coordinate leaves the stored mark as it was.
+        if moves || publish.as_ref().is_some_and(|(_, at_place)| *at_place) {
+            merge_account_thread_read(
+                tx,
+                &AccountThreadReadCell {
+                    workspace_id,
+                    account_user_id,
+                    thread_id,
+                    created_at_ms,
+                    message_id: &message_id,
+                    updated_at_ms: at_ms,
+                    origin_id: &origin_id,
+                    origin_seq,
+                },
+                true,
+            )?;
+        }
+        let Some(((published_at_ms, published_id), _)) = &publish else {
+            break;
+        };
         let mut payload = serde_json::json!({
             "accountUserId": account_user_id,
             "threadId": thread_id,
             "lastReadCreatedAtMs": published_at_ms,
             "lastReadMessageId": published_id,
             "atMs": at_ms,
+            "lateMessageIds": names,
         });
         payload[OWNER_PRIVATE_MARKER] = serde_json::Value::from(account_user_id);
         insert_local_replication_op(
@@ -8623,14 +8857,18 @@ fn advance_account_thread_read(
             &payload,
             at_ms,
         )?;
+        match named.next() {
+            Some(next) => names = next,
+            None => break,
+        }
     }
     Ok(true)
 }
 
 /// A person's own message is read for them. On a copy that shows an account's
 /// read places, it moves that account's mark to the message, and journals it
-/// when the message's verified author is that account. Another account's
-/// message leaves the mark alone.
+/// when the message's verified author is that account. A late message still
+/// unread stays unread. Another account's message leaves the mark alone.
 fn advance_account_read_for_own_message(
     tx: &Transaction<'_>,
     workspace_id: &str,
@@ -8651,7 +8889,8 @@ fn advance_account_read_for_own_message(
         workspace_id,
         &account,
         thread_id,
-        (created_at_ms, message_id.to_owned()),
+        Some((created_at_ms, message_id.to_owned())),
+        LateCover::Nothing,
         now_ms,
         author_user_id == Some(account.as_str()),
     )?;

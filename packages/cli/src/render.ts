@@ -45,6 +45,9 @@ function conflictLines(
   return [
     ...page.conflicts.flatMap((conflict) => [
       `${conflict.conflictId} · ${conflict.origin} · ${lineSafe(conflict.path)}${conflict.contentKind === "binary" ? " · binary" : ""}`,
+      ...(conflict.incomingPath
+        ? [`  The incoming side is at ${lineSafe(conflict.incomingPath)}`]
+        : []),
       ...(conflict.waiting
         ? [
             "  A newer version from another computer is waiting. It comes in after you resolve this conflict.",
@@ -1044,15 +1047,6 @@ ${rotated.endpointUrl}`;
       const page = result as CliResultByVerb["versionResolve"];
       if (!page.ok) return page.reason;
       return [...conflictLines(page), ...keptPageLines(page.keptPages)].join("\n");
-    }
-    case "versionCreate": {
-      const created = result as CliResultByVerb["versionCreate"];
-      return created.ok
-        ? [
-            `Created and switched to ${lineSafe(created.version.name)} · ${created.version.id}`,
-            ...keptPageLines(created.keptPages),
-          ].join("\n")
-        : created.reason;
     }
     case "versionSwitch": {
       const switched = result as CliResultByVerb["versionSwitch"];

@@ -185,6 +185,7 @@ export class PhoneWriteEngine implements EngineTransport {
           lastReadCreatedAtMs: message.createdAtMs,
           lastReadMessageId: message.id,
           atMs: message.createdAtMs,
+          lateMessageIds: [],
           ownerPrivateAccountId: params.replicationOwnerUserId,
         },
       });
@@ -301,6 +302,7 @@ export class PhoneWriteEngine implements EngineTransport {
           lastReadCreatedAtMs: message.createdAtMs,
           lastReadMessageId: message.id,
           atMs: message.createdAtMs,
+          lateMessageIds: [],
           ownerPrivateAccountId: message.authorUserId,
         }),
       );

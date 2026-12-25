@@ -11,6 +11,7 @@ import { createPortal } from "react-dom";
 import { Check, LoaderCircle, RefreshCw } from "lucide-react";
 import { IconButton, PrimaryButton, SecondaryButton } from "../ui/controls";
 import { hasBlockingModal } from "../modalFocus";
+import { refuse } from "../reducedMotion";
 import { windowFocused } from "../windowFocus";
 import {
   BUTTON_CHECKING,
@@ -90,6 +91,9 @@ export function RecordButton(props: {
     return seen;
   };
   const key = JSON.stringify([props.field, props.recordId]);
+  // The panel can step to another record before a press is answered.
+  const now = useRef(key);
+  now.current = key;
   useEffect(() => {
     const mine = landers.get(props.buttons) ?? new Map<string, Set<{ current: () => boolean }>>();
     const shown = mine.get(key) ?? new Set();
@@ -111,6 +115,9 @@ export function RecordButton(props: {
         [...(landers.get(props.buttons)?.get(key) ?? [])]
           .map((each) => each.current())
           .includes(true),
+      () => {
+        if (now.current === key) refuse(button.current);
+      },
     );
   };
   useEffect(() => {
@@ -223,7 +230,12 @@ export function RecordButton(props: {
         aria-expanded={irreversible.length === 0 ? undefined : asking !== null}
         aria-controls={asking !== null ? confirmId : undefined}
         onClick={() => {
-          if (blocked) return;
+          if (blocked) {
+            // One that runs, or that dohc has no answer about, has not said no.
+            if (!running && (state?.kind === "disabled" || state?.kind === "no-automation"))
+              refuse(button.current);
+            return;
+          }
           if (irreversible.length === 0) press();
           else setAsking((current) => (current === null ? irreversible : null));
         }}

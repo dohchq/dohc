@@ -114,7 +114,7 @@ impl Fixture {
         }
     }
 
-    async fn close(self) {
+    async fn close(self) -> ScratchDir {
         if let Some(reader) = self.reader.lock().unwrap().take()
             && !reader.is_autocommit()
         {
@@ -124,6 +124,7 @@ impl Fixture {
         self.files.close().await;
         drop(self.actor);
         self.supervisor.close(&self.db).unwrap();
+        self.scratch
     }
 }
 
@@ -195,4 +196,33 @@ async fn watcher_dirty_during_batch_wait_survives_the_driver_acknowledgement() {
     assert!(!fixture.files.handle().stats().await.unwrap().dirty);
     drop(store);
     fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pass_cancelled_partway_closes_its_reader() {
+    let fixture = Fixture::new().await;
+    let run = fixture.run().await;
+    let cancel = CancellationToken::new();
+    let stop = cancel.clone();
+    let probe = CaptureApplyProbe {
+        // The pass has opened its reader by the time its first write waits.
+        capture_batch_wait: Some(Arc::new(move |_| stop.cancel())),
+        ..Default::default()
+    };
+    let outcome = apply_bound_run_with_handle(
+        fixture.context(
+            &LeaseRegistry::new(),
+            &Arc::new(DriverStatus::default()),
+            &SelfWriteSuppression::default(),
+            Some(probe),
+        ),
+        &fixture.files.handle(),
+        run,
+        &cancel,
+    )
+    .await;
+    assert!(cancel.is_cancelled() && !outcome.clean);
+    let db = fixture.db.clone();
+    let scratch = fixture.close().await;
+    dohc_engine_testkit::assert_store_let_go(scratch.path(), &db);
 }

@@ -79,6 +79,7 @@ impl Fixture {
                 LeaseRegistry::new(),
                 Arc::new(NoFaults),
                 Arc::new(()),
+                &mut dohc_engine_runtime::CaptureReader::default(),
             )
             .expect("capture")
             .deduped

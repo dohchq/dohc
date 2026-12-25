@@ -125,7 +125,7 @@ test("@canvas-cutover-home an agent's private copy merges once a person approves
     await expect(plan).toContainText("Train at nine");
 
     const declined = await inCopy("copy", "merge").catch((error: DohcCliFailure) => error);
-    expect(declined.stderr).toContain("The merge wasn't approved, so nothing changed.");
+    expect(declined.stderr).toContain("The merge wasn't approved, so nothing was merged.");
     const onDisk = (path: string) => readFile(join(temp.rootPath, path), "utf8");
     await expect.poll(() => onDisk("Plan.md")).toContain("Dinner at eight, picnic");
     expect(await onDisk("Plan.md")).toContain("Train at nine");
