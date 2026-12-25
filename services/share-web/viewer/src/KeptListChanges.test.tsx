@@ -777,6 +777,8 @@ describe("one record at a time", () => {
 });
 
 describe("the account", () => {
+  const locked = () => host.querySelector("[inert] .cv-root") !== null;
+
   async function kept(value = "1010") {
     await openTrip();
     fates = ["lost-request"];
@@ -916,29 +918,73 @@ describe("the account", () => {
     user = { id: "lee", name: "Lee" };
     heldPath = "/api/account/session";
     await focus();
+    expect(dialog()!.closest("[inert]")).toBeNull();
     await press("Discard", dialog()!);
+    expect(locked()).toBe(true);
     await act(async () => letGo!());
     await shows("This browser is now signed in as Lee.");
+    expect(host.querySelector("[inert]")).toBeNull();
     expect(user).toEqual({ id: "lee", name: "Lee" });
   });
 
-  it("asks again about a change sent after the person agreed to sign out", async () => {
+  it("takes no typing or changes from the yes to signing out until it's done", async () => {
     await kept();
     await press("Sign out");
     await asked();
+    expect(locked()).toBe(false);
     heldPath = "/api/account/session";
     await focus();
     await press("Sign out", dialog()!);
-    fates = ["lost-request"];
-    await edit("90", "Edit Amount: 80");
+    expect(locked()).toBe(true);
+    expect(button("Signing out…")).toBeDefined();
+    signOutFails = true;
     await act(async () => letGo!());
+    await shows("dohc could not sign you out.");
+    expect(locked()).toBe(false);
+    signOutFails = false;
+    heldPath = "/api/account/sign-out";
+    letGo = null;
+    await press("Sign out");
+    await asked();
+    await press("Sign out", dialog()!);
+    await settle(() => letGo !== null);
+    expect(locked()).toBe(true);
+    await act(async () => letGo!());
+    await settle(() => host.querySelector('input[type="password"]') !== null);
+    expect(host.querySelector("[inert]")).toBeNull();
+  });
+
+  it("can be used again when the check after the yes gets no answer", async () => {
+    await kept();
+    await press("Sign out");
+    await asked();
+    sessionFails = true;
+    heldPath = "/api/account/session";
+    await focus();
+    await press("Sign out", dialog()!);
+    expect(locked()).toBe(true);
+    await act(async () => letGo!());
+    await shows("dohc could not sign you out.");
+    expect(locked()).toBe(false);
+  });
+
+  it("asks again when an edit already on its way joins what the person agreed to lose", async () => {
+    await kept();
+    await press("Edit Amount: 80");
+    setControlValue(host.querySelector<HTMLInputElement>(".named-cell-editor input")!, "90");
+    await press("Sign out");
     await asked();
     expect(dialog()!.textContent).toContain("A list also has a change you haven't submitted.");
-    await press("Cancel", dialog()!);
+    heldPath = "/api/account/session";
+    await focus();
+    await press("Sign out", dialog()!);
+    // Saved in the same moment, before the page stopped taking any.
+    await act(async () =>
+      host.querySelector<HTMLFormElement>(".named-cell-editor")!.requestSubmit(),
+    );
+    await act(async () => letGo!());
+    await settle(() => dialog()?.textContent?.includes("2 list changes") === true);
     expect(user).toEqual({ id: "ana", name: "Ana" });
-    await settle(() => writes.length === 1);
-    expect(writes[0]).toMatchObject({ recordId: "train", value: 90 });
-    await settle(() => text().split(LOST).length === 3);
   });
 
   it("deletes a change the canvas's own read of the account ended, though the next one fails", async () => {

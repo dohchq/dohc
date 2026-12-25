@@ -374,6 +374,26 @@ test("a list change the server hasn't confirmed stays while the page is open, an
     await page.getByRole("button", { name: "Sign out" }).click();
     await expect(question).toContainText("Signing out deletes this tab's copy.");
     await shoot(page, "sign-out-question");
+    // From the yes until the server answers, the page takes no typing and no presses.
+    const session = "**/api/account/session";
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    await page.route(session, async (route) => {
+      await held;
+      await route.abort();
+    });
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await question.getByRole("button", { name: "Sign out" }).click();
+    await expect(page.getByText("Signing out…")).toBeVisible();
+    const cell = list.locator("button", { hasText: "80" }).first();
+    await cell.click({ force: true, timeout: 1_000 }).catch(() => {});
+    await expect(list.locator(".named-cell-editor")).toHaveCount(0);
+    answer();
+    await expect(page.getByText("dohc could not sign you out.")).toBeVisible();
+    await page.unroute(session);
+    await kept.getByRole("button", { name: "Try again" }).click();
+    await expect(list.getByText("1010")).toBeVisible();
+    await page.getByRole("button", { name: "Sign out" }).click();
     await question.getByRole("button", { name: "Cancel" }).click();
     const other = await page.context().newPage();
     await other.goto(`${viewer}/workspaces`);

@@ -368,6 +368,9 @@ export default function WorkspaceApp({ target }: { target: WorkspaceTarget | nul
     question?.answer(yes);
     setQuestion(null);
   };
+  // Set at once, not at the next render, so nothing is typed or sent in between.
+  const page = useRef<HTMLDivElement>(null);
+  const lock = useCallback((on: boolean) => page.current?.toggleAttribute("inert", on), []);
   const listChanges = useListChanges(lists)!.changes.length;
   const keptListChanges = useKeptSlot(keptLists, signedIn);
   const { hidden } = useListChanges(lists)!;
@@ -423,17 +426,20 @@ export default function WorkspaceApp({ target }: { target: WorkspaceTarget | nul
     ) : null;
   return (
     <KeptListsContext.Provider value={keptLists}>
-      <MemberEntry
-        target={target}
-        onUnsent={keep}
-        onCollectionDirty={updateCollectionDirty}
-        typing={collectionDirtyRef}
-        onAccount={setSignedIn}
-        toastSlot={toastSlot}
-        kept={kept}
-        holding={holding}
-        nameFor={(path) => shownPath(path, shown)}
-      />
+      <div className="workspace-page" ref={page}>
+        <MemberEntry
+          target={target}
+          onUnsent={keep}
+          onCollectionDirty={updateCollectionDirty}
+          typing={collectionDirtyRef}
+          lock={lock}
+          onAccount={setSignedIn}
+          toastSlot={toastSlot}
+          kept={kept}
+          holding={holding}
+          nameFor={(path) => shownPath(path, shown)}
+        />
+      </div>
       {/* Toasts land at the window's bottom right. */}
       <div className="workspace-corner">
         <div className="toast-slot" ref={setToastSlot} />
@@ -458,6 +464,7 @@ function MemberEntry({
   onUnsent,
   onCollectionDirty,
   typing,
+  lock,
   onAccount,
   toastSlot,
   kept,
@@ -469,6 +476,8 @@ function MemberEntry({
   onCollectionDirty(dirty: boolean): void;
   /** Whether a list has a change that wasn't submitted. */
   typing: { readonly current: boolean };
+  /** Stops the page from taking any typing or presses, or lets it again. */
+  lock(on: boolean): void;
   onAccount(id: string | null): void;
   toastSlot: HTMLElement | null;
   kept: ReactNode;
@@ -554,6 +563,7 @@ function MemberEntry({
    * hears whether that question already covered a list being edited. The changes go only once signing out worked.
    */
   const signingOut = useRef(0);
+  const [closing, setClosing] = useState(false);
   // One at a time, however often it's pressed while the account is checked.
   const alone = async (work: () => Promise<void>) => {
     signingOut.current += 1;
@@ -563,42 +573,41 @@ function MemberEntry({
     if (!signingOut.current) await alone(() => askSignOut(through));
   };
   const askSignOut = async (through: SignOutThrough = (leave) => leave()) => {
-    // What the person agreed to lose. The page can still be used while the account is checked.
-    const agreed = { asked: false, typing: false, requests: new Set<unknown>() };
-    const covered = () =>
-      lists.snapshot().changes.every((change) => agreed.requests.has(change.request)) &&
-      (!lists.count || agreed.typing || !agreed.asked || !typing.current);
-    const agree = async (): Promise<boolean> => {
+    // What the person agreed to lose. After their yes the page is locked, so nothing joins it unseen.
+    let agreed: ReadonlySet<unknown> | null = null;
+    /** `then` runs in the same step as the last look at what's kept. */
+    const agree = async (then: () => void): Promise<void> => {
+      if (agreed) close(true);
       // Another account may have signed in since, and a sign-out would be theirs.
-      if ((lists.count || agreed.asked) && !(await lists.ready())) {
+      const mine = !(lists.count || agreed) || (await lists.ready());
+      close(false);
+      if (!mine) {
         if (lists.unanswered) setError(SIGN_OUT_FAILED);
-        return false;
+        return;
       }
-      if (covered()) return true;
-      const requests = new Set<unknown>(lists.snapshot().changes.map((change) => change.request)),
-        typed = typing.current;
-      if (!(await ask(signOutWords(lists.count, typed)))) return false;
-      Object.assign(agreed, { asked: true, typing: typed, requests });
-      return agree();
+      const requests = lists.snapshot().changes.map((change) => change.request);
+      if (requests.every((request) => agreed?.has(request))) return then();
+      if (!(await ask(signOutWords(requests.length, typing.current)))) return;
+      agreed = new Set<unknown>(requests);
+      return agree(then);
     };
-    if (!(await agree())) return;
     // Leaving a page can ask a question of its own, and someone else may have signed in by its answer.
-    through(
-      () =>
-        void alone(async () => {
-          if (await agree()) leaveAccount();
-        }),
-      agreed.asked,
-    );
+    await agree(() => through(() => void alone(() => agree(leaveAccount)), agreed !== null));
+  };
+  const close = (on: boolean) => {
+    lock(on);
+    setClosing(on);
   };
   const leaveAccount = () => {
     const controller = start("sign-out");
     lists.pause(true);
+    lock(true);
     void namedRequest("/api/account/sign-out", controller.signal, {}).then(
       () => {
         lists.clear();
         lists.forgetDeleted();
         lists.pause(false);
+        lock(false);
         setOther(null);
         if (account) forgetCanvases(account.id);
         if (current(controller)) {
@@ -608,6 +617,7 @@ function MemberEntry({
       },
       () => {
         lists.pause(false);
+        lock(false);
         if (current(controller)) {
           setPending(null);
           setError(SIGN_OUT_FAILED);
@@ -713,7 +723,7 @@ function MemberEntry({
       <WorkspaceList
         account={account}
         landing={landing}
-        signingOut={pending === "sign-out"}
+        signingOut={closing || pending === "sign-out"}
         signOutError={error === SIGN_OUT_FAILED ? error : null}
         onSignOut={() => void signOut()}
         onSessionEnded={sessionEnded}
@@ -727,7 +737,7 @@ function MemberEntry({
           workspaceId={target.workspaceId}
           asked={target.canvas}
           account={account}
-          signingOut={pending === "sign-out"}
+          signingOut={closing || pending === "sign-out"}
           signOutError={error === SIGN_OUT_FAILED ? error : null}
           onSignOut={(through) => void signOut(through)}
           onSessionEnded={sessionEnded}
@@ -744,7 +754,7 @@ function MemberEntry({
       key={`${account.id}\n${targetKey}`}
       target={target}
       account={account}
-      signingOut={pending === "sign-out"}
+      signingOut={closing || pending === "sign-out"}
       signOutError={error === SIGN_OUT_FAILED ? error : null}
       onSignOut={(through) => void signOut(through)}
       onSessionEnded={sessionEnded}

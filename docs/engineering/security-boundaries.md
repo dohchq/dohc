@@ -843,6 +843,10 @@ view counts for nothing. An open question about the changes closes when they are
 hidden or the account changes. The server still decides what each request may do
 from its cookie.
 
+After the person agrees to sign out, the page takes no typing or presses until
+signing out finishes, fails or needs another question. A change they weren't
+told about makes it ask again.
+
 Two cases are decided and accepted:
 
 - Sign out counts only the changes its own tab holds, and says that other tabs
