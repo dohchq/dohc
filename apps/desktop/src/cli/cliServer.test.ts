@@ -3466,7 +3466,17 @@ describe("CLI socket server", () => {
   it("links a Group, thread, message, and path through the CLI and MCP, and refuses a read-only workspace", async () => {
     const made: unknown[] = [];
     context.makeWorkReference = async (target) => {
-      if (target.kind === "documentCollection") throw new Error("not a Collection");
+      if (target.kind === "documentCollection")
+        throw target.path === "Reading.collection"
+          ? new DaemonRefusalError(
+              {
+                code: "OVERLOADED",
+                message: "Workspace is still updating. Try again.",
+                retry: "afterBackoff",
+              },
+              null,
+            )
+          : new Error("not a Collection");
       const path =
         (target.kind === "file" || target.kind === "app") && "path" in target
           ? target.path
@@ -3475,7 +3485,9 @@ describe("CLI socket server", () => {
         throw new Error("work-target-not-found");
       if (
         target.kind === "file" &&
-        ["missing.md", "film.mp4", "Workouts", "Workout log", "Two"].includes(path!)
+        ["missing.md", "film.mp4", "Workouts", "Workout log", "Two", "Reading.collection"].includes(
+          path!,
+        )
       )
         throw new Error("work-target-not-found");
       if (path === "stopped.md") throw new Error("The workspace engine is not running.");
@@ -3544,6 +3556,10 @@ describe("CLI socket server", () => {
     );
     await expect(link({ kind: "path", path: "stopped.md" })).rejects.toThrow(
       "The workspace engine is not running.",
+    );
+    // A new home's Collections wait for its first recording, so nothing calls this one missing.
+    await expect(link({ kind: "path", path: "Reading.collection" })).rejects.toThrow(
+      "Workspace is still updating. Try again.",
     );
     await expect(link({ kind: "path", path: "../outside.md" })).rejects.toThrow(
       "path rejected (traversal)",
