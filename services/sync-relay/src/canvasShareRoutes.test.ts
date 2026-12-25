@@ -926,6 +926,22 @@ describe("sharing a canvas", () => {
     const fresh = await shared(h, {});
     expect((await h(request(BEN, app.replace(shareId, fresh.shareId)))).status).toBe(404);
   });
+  it("keeps an app on a shared canvas to an app's rate for the person invited to it", async () => {
+    const { h, open, app, publish, bundle } = await sharedApp();
+    expect((await publish()).status).toBe(200);
+    const { accessRevision } = await json(await open());
+    const statuses: number[] = [];
+    for (let i = 0; i < 31; i++) {
+      const file = await h(
+        request(BEN, `${app}/blobs/${bundle}?authorityRevision=1`, {
+          headers: { "x-dohc-canvas-revision": String(accessRevision) },
+        }),
+      );
+      await file.arrayBuffer();
+      statuses.push(file.status);
+    }
+    expect(statuses).toEqual([...Array<number>(30).fill(200), 429]);
+  });
   it("does not give a new object at the same path an existing approval", async () => {
     const { h, open, publish } = await sharedApp();
     expect((await publish()).status).toBe(200);

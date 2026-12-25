@@ -1310,6 +1310,49 @@ it("mediates named native file uploads and downloads through explicitly granted 
   expect((await f.http(`${namedPath}/file`, read, headers)).status).toBe(404);
 });
 
+it("lets someone invited by name ask more often than a visitor or an app, until they are removed", async () => {
+  const f = await attachmentsFixture();
+  await f.bind(true);
+  f.storage.tx(() =>
+    f.storage.db
+      .prepare(`INSERT INTO sync_relay_share_grants(grant_id,share_id,principal_kind,principal_user_id,principal_email,access,generation,status,created_at_ms,revoked_at_ms,parent_grant_id)
+    VALUES('invited','s','user','helper',NULL,'edit',1,'active',1,NULL,NULL)`)
+      .run(),
+  );
+  const pinned = { revision: 1, revisionSha256: revision.revisionSha256 };
+  await f.http(`${f.path}/grants`, {
+    grantId: "invited",
+    grant: { ...pinned, operationIds: [id(5), id(6), id(8)], discover: true },
+  });
+  const helper = { authorization: "Bearer helper" };
+  const save = { operation: "submit", input: { name: "Friend" }, idempotencyKey: "save" };
+  const app = { authorityRevision: 1, ...save };
+  const named = () => f.http(`shares/s/datasets/${id(1)}`, undefined, helper);
+  const answers = async (ask: () => Promise<Response>) => {
+    for (let count = 0; ; count++) {
+      const { status } = await ask();
+      if (status !== 200) return [count, status];
+    }
+  };
+  expect(await answers(named)).toEqual([60, 429]);
+  expect(
+    await answers(() =>
+      f.http(f.path, undefined, { ...helper, "x-dohc-dataset-grant": "invited" }),
+    ),
+  ).toEqual([30, 429]);
+  expect(await answers(() => f.app("invoke", app))).toEqual([30, 429]);
+  expect(await answers(() => f.named("invoke", app, helper))).toEqual([30, 429]);
+  // Removed, they are told nothing is there, not that they asked too often.
+  f.storage.tx(() =>
+    f.storage.db
+      .prepare(
+        "UPDATE sync_relay_share_grants SET status='revoked',revoked_at_ms=9 WHERE grant_id='invited'",
+      )
+      .run(),
+  );
+  expect((await named()).status).toBe(404);
+});
+
 it("streams the owner's Collection files both ways, refusing a body past its declared length and erroring a damaged file's stream", async () => {
   const f = await httpFixture();
   await f.activate();
