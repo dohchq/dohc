@@ -1298,6 +1298,9 @@ export function createChatWrites(dependencies: {
       input.writer,
       prepared.admission.linkedRoom !== null,
     );
+    // The window that sent the answer shows it. The others, and a list of open
+    // questions, hear of it here.
+    if (input.writer.via === "renderer") notifyRenderer(place.workspaceId);
     return answered;
   }
 

@@ -1397,6 +1397,7 @@ fn missed_edits_on_store(
             };
             SecretFileStore::new(store, key).secret_sha256_recorded(
                 workspace_id,
+                None,
                 &file.path,
                 usize::try_from(file.size).unwrap_or(usize::MAX),
                 &file.sha256,
@@ -1822,6 +1823,13 @@ fn capture_ingest_in_tx(
         ensure_no_pending_switch_placement(
             tx,
             &input.workspace_id,
+            &input.path,
+            input.text.as_bytes(),
+        )?;
+        ensure_no_pending_pulled_removal(
+            tx,
+            &input.workspace_id,
+            &input.version_id,
             &input.path,
             input.text.as_bytes(),
         )?;
@@ -2328,6 +2336,13 @@ fn capture_ingest_binary_on_store(
         let mut admitted = false;
         if hold.is_none() {
             ensure_no_pending_switch_placement(tx, &input.workspace_id, &input.path, &input.bytes)?;
+            ensure_no_pending_pulled_removal(
+                tx,
+                &input.workspace_id,
+                &input.version_id,
+                &input.path,
+                &input.bytes,
+            )?;
             ensure_no_pending_undo_placement(tx, &input.workspace_id, &input.path)?;
         }
         let mut result = capture_ingest_binary_with_admission_in_tx(
@@ -2531,6 +2546,11 @@ fn ensure_no_pending_head_placement(
 /// Replay lands the switch's write, and capture sees the path again then.
 pub const CAPTURE_WAITS_FOR_SWITCH: &str = "capture-waits-for-switch";
 
+/// The capture refusal while a pull took a file out of History and has yet to
+/// delete the copy on disk. A file that is still there once the pull is done
+/// is a new one.
+pub const CAPTURE_WAITS_FOR_PULL: &str = "capture-waits-for-pull";
+
 /// Whether `disk` is exactly what a pending write or delete of the active
 /// version's switch expects to replace at `path`. Capturing those bytes would
 /// record the previous version's file in the active one. Other bytes are an
@@ -2601,6 +2621,86 @@ fn ensure_no_pending_switch_placement(
                 reason: CAPTURE_WAITS_FOR_SWITCH,
             },
         ));
+    }
+    Ok(())
+}
+
+fn waits_for_pull() -> RuntimeError {
+    RuntimeError::Sync(dohc_engine_sync::SyncError::RetryableState {
+        reason: CAPTURE_WAITS_FOR_PULL,
+    })
+}
+
+/// Where History may hold the file capture found at `path`, as a version and a
+/// path, when it is a copy a pull has yet to delete. The disk can spell its
+/// folder otherwise than History did.
+fn pulled_removals_at(
+    conn: &Connection,
+    workspace: &str,
+    version: &str,
+    path: &str,
+) -> Result<Vec<(String, String)>, StorageError> {
+    use dohc_engine_storage::pulled_removals;
+    if !pulled_removals::any_in(conn, workspace)? {
+        return Ok(Vec::new());
+    }
+    pulled_removals::waiting_in(conn, workspace, version, path, &path_collision_key(path))
+}
+
+/// Refuse the file at `path` while it is the copy a pull has yet to delete:
+/// the pull took it out of History, and `disk` is content History has for it.
+/// Other bytes are an edit, and capture records them.
+fn ensure_no_pending_pulled_removal(
+    conn: &Connection,
+    workspace: &str,
+    version: &str,
+    path: &str,
+    disk: &[u8],
+) -> Result<(), RuntimeError> {
+    let removed = pulled_removals_at(conn, workspace, version, path)?;
+    if removed.is_empty() {
+        return Ok(());
+    }
+    let sha256 = dohc_engine_storage::hex_sha256(disk);
+    for (version, path) in removed {
+        if dohc_engine_storage::pulled_removals::history_holds_in(
+            conn, workspace, &version, &path, &sha256,
+        )? {
+            return Err(waits_for_pull());
+        }
+    }
+    Ok(())
+}
+
+/// [`ensure_no_pending_pulled_removal`] for a protected file, which only `key`
+/// can compare.
+fn ensure_no_pending_pulled_secret_removal(
+    store: &mut EngineStore,
+    key: &SecretDataKey,
+    input: &CaptureSecret,
+) -> Result<(), RuntimeError> {
+    let removed = store.read_with(|conn| {
+        pulled_removals_at(conn, &input.workspace_id, &input.version_id, &input.path)
+    })?;
+    if removed.is_empty() {
+        return Ok(());
+    }
+    let text = input.text.as_bytes();
+    let sha256 = dohc_engine_storage::hex_sha256(text);
+    let secrets = SecretFileStore::new(store, key);
+    for (version, path) in removed {
+        // A plain file's name can share its key with a protected one's.
+        if classify_engine_file_path(&path) == PathClassification::Secret
+            && secrets.secret_sha256_recorded(
+                &input.workspace_id,
+                Some(&version),
+                &path,
+                text.len(),
+                &sha256,
+            )?
+        {
+            return Err(waits_for_pull());
+        }
     }
     Ok(())
 }
@@ -2678,8 +2778,8 @@ fn capture_secret_on_store(
     if token.is_cancelled() {
         return Err(RuntimeError::Cancelled);
     }
-    // The actor's writer runs the switch too, so no switch job can appear
-    // between this read and the capture's write.
+    // The actor's writer runs the switch and the pull too, so neither can
+    // change the path between this read and the capture's write.
     store.read_with(|conn| {
         ensure_no_pending_switch_placement(
             conn,
@@ -2688,6 +2788,7 @@ fn capture_secret_on_store(
             input.text.as_bytes(),
         )
     })?;
+    ensure_no_pending_pulled_secret_removal(store, key, input)?;
     SecretFileStore::new(store, key)
         .capture_secret_with(input, faults, |tx, result| {
             journal_secret_put_outbound_in_tx(tx, result)

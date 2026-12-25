@@ -103,6 +103,7 @@ describe("main inventories", () => {
         "create-file-chat",
         "get-chat-thread-revision",
         "list-chat-thread-decisions",
+        "list-open-questions",
         "list-chat-thread-attachments",
         "list-chat-follows",
         "set-chat-follow",

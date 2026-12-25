@@ -8,6 +8,7 @@ import {
 import type { LinkedChatStore } from "@dohc/workspace-contracts/engine";
 import { noticeAgentName } from "../agents/chatDispatchService";
 import type { NoticeStore } from "../notices/noticeStore";
+import { AGENT_WAITING_NOTICE_PREFIX } from "../notices/noticeTarget";
 import { cliThreadId } from "@dohc/workspace-operations/chats";
 import { subscribeChatWrites } from "../workspaces/chatWriteSignals";
 import {
@@ -65,10 +66,9 @@ export interface AgentThreadsDependencies {
   notices: Pick<NoticeStore, "postNotice" | "withdraw" | "list">;
 }
 
-const WAITING = "agent-waiting:";
 // Names one thing that waits, without saying what. It is its Notice's id too.
 const waitId = (workspaceId: string, agentId: string, ...what: string[]) =>
-  `${WAITING}${agentId}:${createHash("sha256")
+  `${AGENT_WAITING_NOTICE_PREFIX}${agentId}:${createHash("sha256")
     .update(JSON.stringify([workspaceId, agentId, ...what]))
     .digest("hex")
     .slice(0, 40)}`;
@@ -185,13 +185,13 @@ export function createAgentThreads(dependencies: AgentThreadsDependencies) {
                 (row) =>
                   row.store === "local" &&
                   row.workspaceId === workspaceId &&
-                  row.noticeId.startsWith(WAITING),
+                  row.noticeId.startsWith(AGENT_WAITING_NOTICE_PREFIX),
               )
               .map((row) => [
                 row.noticeId,
                 row.target?.thread === undefined
                   ? undefined
-                  : `${row.noticeId.slice(WAITING.length).split(":")[0]}:${row.target.thread}`,
+                  : `${row.noticeId.slice(AGENT_WAITING_NOTICE_PREFIX.length).split(":")[0]}:${row.target.thread}`,
               ]),
           );
         posted.set(workspaceId, ids);

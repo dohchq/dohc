@@ -137,6 +137,21 @@ function fixture(
         options: ["Monday", "Tuesday"],
       },
     ]),
+    listOpenQuestions: vi.fn<DesktopLinkedChatStore["listOpenQuestions"]>(
+      async ({ workspaceId }) => ({
+        questions: [
+          {
+            workspaceId,
+            threadId: thread.id,
+            messageId: "question",
+            askedAtMs: 1,
+            channelId: null,
+            lane: "posts",
+          },
+        ],
+        truncated: false,
+      }),
+    ),
     listThreadAttachments: vi.fn<DesktopLinkedChatStore["listThreadAttachments"]>(async () => []),
     listFollows: vi.fn<DesktopLinkedChatStore["listFollows"]>(async () => []),
     listChannelThreads: vi.fn<DesktopLinkedChatStore["listChannelThreads"]>(async () => []),
@@ -621,6 +636,68 @@ describe("a file's comments in one read", () => {
       workspaceId: "workspace",
       objectId: "object",
     });
+  });
+});
+
+describe("a home's open questions", () => {
+  const list = (test: ReturnType<typeof fixture>, payload: object = {}) =>
+    test.invoke(chatOperations.listOpenQuestions.channel, { workspaceId: "workspace", ...payload });
+  const remote = { serverUrl: "https://cloud.test", ownerUserId: "owner" };
+
+  it.each([
+    ["never synced", {}, null],
+    ["syncs", { remote }, "owner"],
+    ["paused its sync", { pausedRemote: remote }, "owner"],
+  ])("reads a home that %s as the account it records", async (_name, entry, ownerUserId) => {
+    const test = fixture();
+    Object.assign(test.workspace, entry);
+    expect(await list(test, { ownerUserId: "forged" })).toEqual({
+      questions: [
+        {
+          workspaceId: "workspace",
+          threadId: "thread",
+          messageId: "question",
+          askedAtMs: 1,
+          channelId: null,
+          lane: "posts",
+        },
+      ],
+      truncated: false,
+    });
+    expect(test.storeMethods.listOpenQuestions).toHaveBeenCalledWith({
+      workspaceId: "workspace",
+      ownerUserId,
+    });
+  });
+
+  it("passes on that the list was cut short", async () => {
+    const test = fixture();
+    test.storeMethods.listOpenQuestions.mockResolvedValue({ questions: [], truncated: true });
+    expect(await list(test)).toEqual({ questions: [], truncated: true });
+  });
+
+  it.each(["view", "comment", "edit", "ended"] as const)(
+    "refuses a received share at %s access before reading it",
+    async (kind) => {
+      const test = fixture(kind);
+      await expect(list(test)).rejects.toThrow(
+        "Open questions are listed only in your own workspaces.",
+      );
+      expect(test.storeMethods.listOpenQuestions).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    [
+      "a joined workspace",
+      { shareId: "share", recipientUserId: "owner", grantedSelector: { wholeWorkspace: true } },
+    ],
+    ["a share whose record is damaged", null],
+  ])("refuses %s before reading it", async (_name, shareView) => {
+    const test = fixture();
+    Object.assign(test.workspace, { remote, shareView });
+    await expect(list(test)).rejects.toThrow();
+    expect(test.storeMethods.listOpenQuestions).not.toHaveBeenCalled();
   });
 });
 

@@ -26,6 +26,11 @@ export function announceOverlayOpen(): void {
   for (const listener of [...openListeners]) listener();
 }
 
+/** Tells listeners a dialog closed. One that called announceOverlayOpen calls it once it has left the page. */
+export function announceOverlayClose(): void {
+  for (const listener of [...closeListeners]) listener();
+}
+
 /** Calls `listener` each time an overlay opens, until the returned stop. */
 export function onOverlayOpen(listener: () => void): () => void {
   openListeners.add(listener);
@@ -43,7 +48,7 @@ export function removeOverlay(id: symbol): void {
   if (index !== -1) escapeStack.splice(index, 1);
   backdropPresses.delete(id);
   closers.delete(id);
-  for (const listener of [...closeListeners]) listener();
+  announceOverlayClose();
 }
 
 /** Answers a press on a backdrop for the overlay on top. */

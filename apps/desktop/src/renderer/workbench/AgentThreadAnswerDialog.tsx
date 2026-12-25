@@ -1,10 +1,11 @@
 import { ExternalLink, TriangleAlert } from "lucide-react";
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type {
   AgentThreadAnswers,
   AgentThreadQuestion,
   AgentThreadQuestionBox,
 } from "../../ipc/bridgeContract";
+import { noticesWords } from "@dohc/interface-words/notices";
 import { withErrorWords } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
 import { Overlay } from "../Overlay";
@@ -27,6 +28,9 @@ const OWN_ENTRY_MAX = 2_000;
 // marked too.
 type Draft = { picked: readonly number[]; own: boolean; text: string };
 const BLANK: Draft = { picked: [], own: false, text: "" };
+// By the question's place in its box. A tool may use a question's own words as
+// its id, and a host may save these drafts, which must never hold the question.
+export type ThreadAnswerDrafts = ReadonlyMap<number, Draft>;
 
 // The marked options and the person's own text are the answer. A question
 // with nothing marked has none.
@@ -44,109 +48,188 @@ function answerOf(question: AgentThreadQuestion, draft: Draft): string | string[
   return values.length > 0 ? values : undefined;
 }
 
+// The answer as the person reads it: each option by its label.
+function answerWords(question: AgentThreadQuestion, draft: Draft): string {
+  const answer = [answerOf(question, draft) ?? []].flat();
+  return answer
+    .map((each) => question.options.find(({ value }) => value === each)?.label ?? each)
+    .join(", ");
+}
+
 function missingWords(question: AgentThreadQuestion, draft: Draft): string {
   if (question.options.length === 0) return "Enter an answer.";
   if (!question.allowCustomAnswer) return "Choose an option.";
   return draft.own ? "Enter your own answer." : "Choose an option, or enter your own answer.";
 }
 
-type View = "loading" | "form" | "unread" | "already-answered" | "closed";
+export type ThreadAnswerView = "loading" | "form" | "unread" | "already-answered" | "closed";
 
 const ENDED: Record<"already-answered" | "closed", string> = {
   // dohc does not know who answered, so this names nobody.
   "already-answered": "This question was already answered.",
-  closed: "This question is no longer waiting for an answer.",
+  // An approval beside a question hides it for a while, and T3 Code says the same as when it is over.
+  closed: "This question isn’t taking an answer now.",
+};
+
+type AnswerProps = (
+  | { agentId: string; canvasTarget?: never }
+  | { agentId?: never; canvasTarget: { canvasId: string; linkId: string; childId?: string } }
+) & {
+  workspaceId: string;
+  agentName: string;
+  tool: string;
+  requestId: string;
+  // False once no line carries this question, as when someone answered it in the tool.
+  asked: boolean;
+  onOpenInTool: () => void;
+  // An answer is on its way, in the words the person sees. What this returns is told whether it was taken, or
+  // what went wrong when nobody can say.
+  onAnswering?: (words: string) => (answered: boolean, failure?: string) => void;
 };
 
 // Answers the question an agent's thread waits on, without leaving the chat.
 // The question and what the person types live in this dialog alone: its read
 // is its own, and closing it drops both.
-export function AgentThreadAnswerDialog(
-  props: (
-    | { agentId: string; canvasTarget?: never }
-    | { agentId?: never; canvasTarget: { canvasId: string; linkId: string; childId?: string } }
-  ) & {
-    workspaceId: string;
-    agentName: string;
-    tool: string;
-    requestId: string;
-    // False once no line carries this question, as when someone answered it in the tool.
-    asked: boolean;
-    onOpenInTool: () => void;
-    // An answer is on its way. What this returns is told whether it was taken.
-    onAnswering?: () => (answered: boolean) => void;
-    onClose: () => void;
+export function AgentThreadAnswerDialog(props: AnswerProps & { onClose: () => void }) {
+  const [drafts, setDrafts] = useState<ThreadAnswerDrafts>(new Map());
+  const panel = useRef<HTMLDivElement>(null);
+  const busy = useRef(false);
+  const id = useId();
+  return (
+    <Overlay
+      panelRef={panel}
+      onClose={() => {
+        if (!busy.current) props.onClose();
+      }}
+    >
+      <AgentThreadAnswerForm
+        {...props}
+        drafts={drafts}
+        onDraftsChange={setDrafts}
+        onAnswered={props.onClose}
+        onLeave={props.onClose}
+        dialog={{ panel, busy, titleId: `${id}-title` }}
+      />
+    </Overlay>
+  );
+}
+
+// The question's fields and what sends them. In a dialog it names itself and
+// takes focus. Elsewhere, such as a list of questions, its host does both, and
+// leaving it keeps the question for later.
+export function AgentThreadAnswerForm(
+  props: AnswerProps & {
+    drafts: ThreadAnswerDrafts;
+    onDraftsChange: (change: (current: ThreadAnswerDrafts) => ThreadAnswerDrafts) => void;
+    onAnswered?: () => void;
+    // Closes the dialog, or leaves a question that ended.
+    onLeave: () => void;
+    // Tells a host what shows, so it can place focus and offer to skip.
+    onView?: (view: ThreadAnswerView) => void;
+    // An answer sent before this form showed is still on its way.
+    sending?: boolean;
+    // What went wrong with one that ended before this form showed.
+    failure?: string | null;
+    // Whether focus is the form's to move. A dialog's always is.
+    holdsFocus?: () => boolean;
+    dialog?: {
+      panel: RefObject<HTMLDivElement | null>;
+      busy: RefObject<boolean>;
+      titleId: string;
+    };
   },
 ) {
-  const { workspaceId, agentId, requestId, asked } = props;
-  const read = useWorkspaceQuery<AgentThreadQuestionBox>(useWorkspaceSession(), {
+  const { workspaceId, agentId, requestId, asked, drafts, dialog } = props;
+  const read = useWorkspaceQuery<{ box: AgentThreadQuestionBox }>(useWorkspaceSession(), {
     key: JSON.stringify(["agent-thread-question", agentId, props.canvasTarget, requestId]),
-    load: () =>
-      props.canvasTarget
+    load: async () => ({
+      box: await (props.canvasTarget
         ? bridge().readCanvasThreadQuestion({ workspaceId, ...props.canvasTarget, requestId })
-        : bridge().readAgentThreadQuestion({ workspaceId, agentId: props.agentId, requestId }),
+        : bridge().readAgentThreadQuestion({ workspaceId, agentId: props.agentId, requestId })),
+    }),
   });
-  // By question id. A tool may give a question any id, such as "constructor", so this is a Map.
-  const [drafts, setDrafts] = useState<ReadonlyMap<string, Draft>>(new Map());
   // The required questions the last send found unanswered.
   const [missing, setMissing] = useState<ReadonlySet<string>>(new Set());
-  const [failure, setFailure] = useState<string | null>(null);
+  const [ownFailure, setFailure] = useState<string | null>(null);
+  const failure = ownFailure ?? props.failure ?? null;
   // What the send learned when the question took no answer.
   const [refused, setRefused] = useState<"already-answered" | "closed" | null>(null);
-  const [busy, setBusy] = useState(false);
-  const busyRef = useRef(false);
-  // An answer that comes after the dialog closed changes nothing.
+  const [ownSend, setBusy] = useState(false);
+  const busy = ownSend || props.sending === true;
+  const ownBusy = useRef(false);
+  const busyRef = dialog?.busy ?? ownBusy;
+  // An answer that comes after the form closed changes nothing.
   const sends = useRequestSequence();
   const id = useId();
-  const panel = useRef<HTMLDivElement>(null);
+  const form = useRef<HTMLFormElement>(null);
   const submit = useRef<HTMLButtonElement>(null);
 
-  const box = read.value;
+  // What was read before the question came back. It says nothing of how the question stands now.
+  const [stale, setStale] = useState<{ box: AgentThreadQuestionBox }>();
+  const box = read.value === stale ? undefined : read.value?.box;
   const ended = refused ?? (box && box.status !== "open" ? box.status : null);
-  const view: View =
+  const view: ThreadAnswerView =
     ended ?? (read.error !== null ? "unread" : box === undefined ? "loading" : "form");
+
+  // The person's own words, which nothing took.
+  const unsent = [...drafts.values()].map(({ text }) => text.trim()).filter(Boolean);
 
   // The line dropped the question: read once what became of it. A send that
   // is on its way says so itself.
   const reread = useRef(false);
-  const { retry } = read;
+  const wasAsked = useRef(asked);
+  const { retry, value: latest } = read;
   useEffect(() => {
+    const returned = asked && !wasAsked.current;
+    wasAsked.current = asked;
     if (asked) {
+      // Asked again, as when an approval that hid it is done: what ended it no longer holds, nor does a read
+      // that left before.
+      if (returned && (ended !== null || reread.current)) {
+        setRefused(null);
+        setStale(latest);
+        void retry();
+      }
       reread.current = false;
       return;
     }
     if (busy || ended !== null || reread.current) return;
     reread.current = true;
     void retry();
-  }, [asked, busy, ended, retry]);
+  }, [asked, busy, ended, latest, retry]);
 
   // Each view starts on its first control: the form's first field, or the one
   // button that acts. While the question loads, the dialog itself holds focus.
+  const panel = dialog?.panel;
   useLayoutEffect(() => {
+    if (!panel) return;
     const first = panel.current?.querySelector<HTMLElement>(
       view === "form" ? "input, textarea" : "[data-first-focus]",
     );
     (first ?? panel.current)?.focus();
-  }, [view]);
+  }, [panel, view]);
+  const { onView } = props;
+  useLayoutEffect(() => onView?.(view), [onView, view]);
   // A failed send leaves focus on the button that sends again.
+  const { holdsFocus } = props;
   useLayoutEffect(() => {
-    if (failure) submit.current?.focus();
-  }, [failure]);
+    if (ownFailure && holdsFocus?.() !== false) submit.current?.focus();
+  }, [ownFailure, holdsFocus]);
 
   async function send() {
     // A read that is out may find the question closed: nothing is sent until it is back.
-    if (busyRef.current || read.pending || box?.status !== "open") return;
+    if (busyRef.current || busy || read.pending || box?.status !== "open") return;
     const given: Array<[string, string | string[]]> = [];
     const unanswered: number[] = [];
     box.questions.forEach((question, index) => {
-      const answer = answerOf(question, drafts.get(question.id) ?? BLANK);
+      const answer = answerOf(question, drafts.get(index) ?? BLANK);
       if (answer !== undefined) given.push([question.id, answer]);
       else if (question.required) unanswered.push(index);
     });
     const answers: AgentThreadAnswers = Object.fromEntries(given);
     if (unanswered.length > 0) {
       setMissing(new Set(unanswered.map((index) => box.questions[index]!.id)));
-      panel.current
+      form.current
         ?.querySelector(`[data-question-index="${unanswered[0]}"]`)
         ?.querySelector<HTMLElement>("input, textarea")
         ?.focus();
@@ -156,8 +239,14 @@ export function AgentThreadAnswerDialog(
     busyRef.current = true;
     setBusy(true);
     setFailure(null);
-    const done = props.onAnswering?.();
+    const done = props.onAnswering?.(
+      box.questions
+        .map((question, index) => answerWords(question, drafts.get(index) ?? BLANK))
+        .filter(Boolean)
+        .join(", "),
+    );
     let answered = false;
+    let wrong: string | undefined;
     try {
       const { status } = props.canvasTarget
         ? await bridge().answerCanvasThreadQuestion({
@@ -173,170 +262,193 @@ export function AgentThreadAnswerDialog(
             answers,
           });
       answered = status === "answered";
+      // An earlier send that nobody could vouch for may be what answered it.
+      if (!answered) wrong = failure ?? undefined;
       if (!sends.isCurrent(token)) return;
       // The line changes when main next looks at the thread.
-      if (status === "answered") return props.onClose();
+      if (status === "answered") return props.onAnswered?.();
+      setFailure(wrong ?? null);
       setRefused(status);
     } catch (cause) {
+      wrong = withErrorWords("dohc could not send your answer.", cause);
       if (!sends.isCurrent(token)) return;
-      setFailure(withErrorWords("dohc could not send your answer.", cause));
+      setFailure(wrong);
     } finally {
-      done?.(answered);
+      done?.(answered, wrong);
     }
     busyRef.current = false;
     setBusy(false);
   }
 
   return (
-    <Overlay
-      panelRef={panel}
-      onClose={() => {
-        if (!busyRef.current) props.onClose();
+    <form
+      ref={form}
+      {...(dialog
+        ? { role: "dialog", "aria-modal": true, "aria-labelledby": dialog.titleId }
+        : { "aria-label": `Answer ${props.agentName}` })}
+      aria-describedby={ended ? `${id}-ended` : undefined}
+      data-testid="agent-thread-answer-dialog"
+      data-view={view}
+      // Escape belongs to the dialog, never to the chat behind it.
+      data-chat-escape-local="true"
+      noValidate
+      onSubmit={(event) => {
+        event.preventDefault();
+        void send();
       }}
+      // A held Enter may be the key that opened the dialog, repeating. It sends nothing.
+      onKeyDown={(event) => {
+        if (event.key === "Enter" && event.repeat) event.preventDefault();
+      }}
+      className={
+        dialog
+          ? "dohc-elevated flex w-[480px] max-w-[calc(100vw-2rem)] flex-col gap-6 rounded-xl border border-line bg-panel p-6"
+          : "flex flex-col gap-4"
+      }
     >
-      <form
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={`${id}-title`}
-        aria-describedby={ended ? `${id}-ended` : undefined}
-        data-testid="agent-thread-answer-dialog"
-        data-view={view}
-        // Escape belongs to the dialog, never to the chat behind it.
-        data-chat-escape-local="true"
-        noValidate
-        onSubmit={(event) => {
-          event.preventDefault();
-          void send();
-        }}
-        // A held Enter may be the key that opened the dialog, repeating. It sends nothing.
-        onKeyDown={(event) => {
-          if (event.key === "Enter" && event.repeat) event.preventDefault();
-        }}
-        className="dohc-elevated flex w-[480px] max-w-[calc(100vw-2rem)] flex-col gap-6 rounded-xl border border-line bg-panel p-6"
-      >
-        <h2 id={`${id}-title`} className="m-0 text-base font-semibold text-ink wrap-anywhere">
+      {dialog ? (
+        <h2 id={dialog.titleId} className="m-0 text-base font-semibold text-ink wrap-anywhere">
           Answer {props.agentName}
         </h2>
-        {ended ? (
-          <>
-            <p
-              id={`${id}-ended`}
-              role="status"
-              data-testid="agent-thread-answer-ended"
-              className="m-0 text-[13px] text-muted"
-            >
-              {ENDED[ended]}
-            </p>
-            <div className="flex justify-end">
-              <SecondaryButton
-                data-first-focus
-                data-testid="agent-thread-answer-close"
-                onClick={props.onClose}
-              >
-                Close
-              </SecondaryButton>
-            </div>
-          </>
-        ) : view === "unread" ? (
-          <>
-            <div className="flex flex-col items-start gap-3">
-              <p
-                role="alert"
-                data-testid="agent-thread-answer-unread"
-                className="m-0 flex items-start gap-2 text-[13px] text-ink"
-              >
-                <span aria-hidden className="flex h-lh shrink-0 items-center text-danger">
-                  <TriangleAlert size={14} />
-                </span>
-                {withErrorWords("dohc could not read the question.", read.error)}
+      ) : null}
+      {ended ? (
+        <>
+          <p
+            id={`${id}-ended`}
+            role="status"
+            data-testid="agent-thread-answer-ended"
+            className="m-0 text-[13px] text-muted"
+          >
+            {ENDED[ended]}
+          </p>
+          {unsent.length > 0 ? (
+            <div className="flex flex-col gap-2 text-[13px]">
+              <p className="m-0 text-muted">
+                {failure ? noticesWords.answerMaybeNotSent : noticesWords.answerNotSent}
               </p>
-              <SecondaryButton
-                size="row"
-                data-testid="agent-thread-answer-open"
-                onClick={props.onOpenInTool}
-              >
-                <ExternalLink size={12} aria-hidden />
-                {`Open in ${props.tool}`}
-              </SecondaryButton>
+              {unsent.map((text, index) => (
+                <blockquote
+                  key={index}
+                  className="m-0 whitespace-pre-wrap wrap-anywhere select-text"
+                >
+                  {text}
+                </blockquote>
+              ))}
             </div>
-            <div className="flex justify-end gap-2">
-              <SecondaryButton data-testid="agent-thread-answer-cancel" onClick={props.onClose}>
+          ) : null}
+          <div className="flex justify-end">
+            <SecondaryButton
+              data-first-focus
+              data-testid="agent-thread-answer-close"
+              onClick={props.onLeave}
+            >
+              {dialog ? "Close" : "Next"}
+            </SecondaryButton>
+          </div>
+        </>
+      ) : view === "unread" ? (
+        <>
+          <div className="flex flex-col items-start gap-3">
+            <p
+              role="alert"
+              data-testid="agent-thread-answer-unread"
+              className="m-0 flex items-start gap-2 text-[13px] text-ink"
+            >
+              <span aria-hidden className="flex h-lh shrink-0 items-center text-danger">
+                <TriangleAlert size={14} />
+              </span>
+              {withErrorWords("dohc could not read the question.", read.error)}
+            </p>
+            <SecondaryButton
+              size="row"
+              data-testid="agent-thread-answer-open"
+              onClick={props.onOpenInTool}
+            >
+              <ExternalLink size={12} aria-hidden />
+              {`Open in ${props.tool}`}
+            </SecondaryButton>
+          </div>
+          <div className="flex justify-end gap-2">
+            {dialog ? (
+              <SecondaryButton data-testid="agent-thread-answer-cancel" onClick={props.onLeave}>
                 Cancel
               </SecondaryButton>
-              <PrimaryButton
-                data-first-focus
-                data-testid="agent-thread-answer-retry"
-                onClick={() => void retry()}
-              >
-                Try again
-              </PrimaryButton>
+            ) : null}
+            <PrimaryButton
+              data-first-focus
+              data-testid="agent-thread-answer-retry"
+              onClick={() => void retry()}
+            >
+              Try again
+            </PrimaryButton>
+          </div>
+        </>
+      ) : (
+        <>
+          {box?.status === "open" ? (
+            <fieldset disabled={busy} className="m-0 flex min-w-0 flex-col gap-5 border-0 p-0">
+              {box.questions.map((question, index) => (
+                <Question
+                  key={question.id}
+                  id={`${id}-q${index}`}
+                  index={index}
+                  question={question}
+                  draft={drafts.get(index) ?? BLANK}
+                  missing={missing.has(question.id)}
+                  onChange={(draft) => {
+                    props.onDraftsChange((current) => new Map(current).set(index, draft));
+                    setMissing((current) => {
+                      if (!current.has(question.id)) return current;
+                      const left = new Set(current);
+                      left.delete(question.id);
+                      return left;
+                    });
+                  }}
+                />
+              ))}
+            </fieldset>
+          ) : (
+            // About the height of one question, so the dialog moves little when it comes.
+            <div className="min-h-32">
+              <PendingState testId="agent-thread-answer-loading" label="Loading the question…" />
             </div>
-          </>
-        ) : (
-          <>
-            {box?.status === "open" ? (
-              <fieldset disabled={busy} className="m-0 flex min-w-0 flex-col gap-5 border-0 p-0">
-                {box.questions.map((question, index) => (
-                  <Question
-                    key={question.id}
-                    id={`${id}-q${index}`}
-                    index={index}
-                    question={question}
-                    draft={drafts.get(question.id) ?? BLANK}
-                    missing={missing.has(question.id)}
-                    onChange={(draft) => {
-                      setDrafts((current) => new Map(current).set(question.id, draft));
-                      setMissing((current) => {
-                        if (!current.has(question.id)) return current;
-                        const left = new Set(current);
-                        left.delete(question.id);
-                        return left;
-                      });
-                    }}
-                  />
-                ))}
-              </fieldset>
-            ) : (
-              // About the height of one question, so the dialog moves little when it comes.
-              <div className="min-h-32">
-                <PendingState testId="agent-thread-answer-loading" label="Loading the question…" />
-              </div>
-            )}
-            <div className="flex flex-col gap-3">
-              {failure ? (
-                <p
-                  role="alert"
-                  data-testid="agent-thread-answer-failure"
-                  className="m-0 flex items-start gap-2 text-[12px] text-danger"
-                >
-                  <span aria-hidden className="flex h-lh shrink-0 items-center">
-                    <TriangleAlert size={14} />
-                  </span>
-                  {failure}
-                </p>
-              ) : null}
-              <div className="flex justify-end gap-2">
+          )}
+          <div className="flex flex-col gap-3">
+            {failure ? (
+              <p
+                role="alert"
+                data-testid="agent-thread-answer-failure"
+                className="m-0 flex items-start gap-2 text-[12px] text-danger"
+              >
+                <span aria-hidden className="flex h-lh shrink-0 items-center">
+                  <TriangleAlert size={14} />
+                </span>
+                {failure}
+              </p>
+            ) : null}
+            <div className="flex justify-end gap-2">
+              {dialog ? (
                 <SecondaryButton
                   data-testid="agent-thread-answer-cancel"
                   disabled={busy}
-                  onClick={props.onClose}
+                  onClick={props.onLeave}
                 >
                   Cancel
                 </SecondaryButton>
-                <PrimaryButton
-                  ref={submit}
-                  type="submit"
-                  data-testid="agent-thread-answer-submit"
-                  disabled={busy || read.pending}
-                >
-                  {busy ? "Answering…" : "Answer"}
-                </PrimaryButton>
-              </div>
+              ) : null}
+              <PrimaryButton
+                ref={submit}
+                type="submit"
+                data-testid="agent-thread-answer-submit"
+                disabled={busy || read.pending}
+              >
+                {busy ? "Answering…" : "Answer"}
+              </PrimaryButton>
             </div>
-          </>
-        )}
-      </form>
-    </Overlay>
+          </div>
+        </>
+      )}
+    </form>
   );
 }
 
