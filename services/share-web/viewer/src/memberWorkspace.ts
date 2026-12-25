@@ -189,8 +189,9 @@ type Waiter = {
  * One follow per tab for every Group. The open Group's view follows through
  * `client`, served from the same request; `onMessages` hears how many messages
  * from other people each Group received, so the page can count them.
- * The relay answers a follow as soon as the workspace's log moves, so `onMoved`
- * hears each page that moved it, with or without a message: a Group may have been added.
+ * The relay answers a follow at once for a message, a delete or a new Group, and holds it
+ * through file changes. `onMoved` hears each page that moved the follow, with or without a
+ * message: a Group may have been added.
  */
 export function createGroupFollow(options: {
   shareId: string;

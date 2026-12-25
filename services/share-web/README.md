@@ -356,7 +356,8 @@ Share-web forwards only recognized account cookies and its trusted relay exchang
   Messages appear in ascending relay sequence order. Save each returned cursor, including on empty pages.
   If `hasMore` is true, read the next page immediately.
   Hold defaults to zero and accepts integer milliseconds from zero through 30,000.
-  A caught-up read waits for workspace log activity or the timeout.
+  A caught-up read waits for a message, a delete or the timeout. One that follows every Group also ends for a new Group.
+  File changes don't end the wait. The answer's `nextCursor` is past them.
   Cancellation releases the parked waiter. The relay hub bounds waiter counts.
   Follow reads use a separate pool at both services, leaving other requests available.
   The relay caps follow requests per account at the configured `maxPendingRequests`.

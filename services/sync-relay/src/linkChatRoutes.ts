@@ -315,7 +315,7 @@ export function createLinkChatRoutes(options: {
       return respond(
         await readSharedChannelPage({
           storage,
-          resolver: options.reads.chatResolverFor(share.workspaceId),
+          resolver: () => options.reads.chatResolverFor(share.workspaceId),
           workspaceId: share.workspaceId,
           shareId: share.shareId,
           channelWireId,
