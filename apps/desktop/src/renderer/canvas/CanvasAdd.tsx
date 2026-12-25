@@ -45,6 +45,7 @@ export { KeepTablesHere, useKeepTablesHere };
 import { useRequestSequence } from "../useRequestSequence";
 import { boardGroup } from "../transactionalCollectionModel";
 import { ipcErrorMessage } from "../ipcError";
+import { watchRecords } from "../lastRows";
 import { refuse } from "../reducedMotion";
 import { dialogPanel, Overlay } from "../Overlay";
 import { basenameOf, dirnameOf } from "../path";
@@ -621,7 +622,7 @@ export function CanvasAdd({
     setSoFar(undefined);
   } else if (soFar && soFar.phrase !== phrase) {
     const before = soFar.asOf === asOf ? withNew(soFar.before, soFar.items) : [];
-    setSoFar({ session, phrase, asOf, items: [], before });
+    setSoFar(before.length ? { session, phrase, asOf, items: [], before } : undefined);
   }
   const foundRecords = useMemo(() => {
     if (!canFindRecords) return;
@@ -649,15 +650,19 @@ export function CanvasAdd({
     const timer = setTimeout(searchWork, 150);
     // A note can settle after the first search has already finished.
     const refresh = createActivityCoalescer(searchWork);
+    const changed = () => setAsOf((now) => ({ ...now }));
+    // Table records change without a word from the workspace.
+    const stopRecords = watchRecords(ctx.workspaceId, changed);
     const stop = bridge().onWorkspaceActivity((event) => {
       if (event.workspaceId && event.workspaceId !== ctx.workspaceId) return;
-      setAsOf((now) => ({ ...now }));
+      changed();
       if (activityAffectsFiles(event) || (canRecall && event.chatChanged)) refresh.schedule();
     });
     return () => {
       clearTimeout(timer);
       refresh.cancel();
       stop();
+      stopRecords();
     };
   }, [
     phrase,
@@ -1249,6 +1254,7 @@ export function CanvasAdd({
                 aria-label={placeholder}
                 placeholder={placeholder}
                 value={filter}
+                onFocus={() => (inResults.current = false)}
                 onChange={(event) => {
                   expandSources(false);
                   setFilter(event.target.value);

@@ -17,6 +17,9 @@ import { sourceName } from "./canvasReport";
 import type { CanvasContext, Point, Source } from "./types";
 import { recordShakes } from "../shakes.testSupport";
 
+type OnTables = (
+  listener: (event: { workspaceId: string; datasetId?: string }) => void,
+) => () => void;
 const api = vi.hoisted(() => ({
   workspaceSearch: vi.fn(async () => ({ results: [] as unknown[], complete: true })),
   onWorkspaceActivity: vi.fn<(listener: (event: WorkspaceActivityEvent) => void) => () => void>(
@@ -25,6 +28,10 @@ const api = vi.hoisted(() => ({
   onSearchResults: vi.fn<(listener: (batch: SearchResultsEvent) => void) => () => void>(() =>
     vi.fn(),
   ),
+  onCollectionRecordsChanged: vi.fn<OnTables>(() => vi.fn()),
+  onCollectionRulesChanged: vi.fn<OnTables>(() => vi.fn()),
+  onCollectionCopyChanged: vi.fn<OnTables>(() => vi.fn()),
+  onAutomationRunsChanged: vi.fn<OnTables>(() => vi.fn()),
   searchWorkspace:
     vi.fn<(input: { searchId: string; query: string }) => Promise<{ status: string }>>(),
   cancelWorkspaceSearch: vi.fn(async () => {}),
@@ -1868,6 +1875,10 @@ function slowMatches(placed: Record<string, string>[] = []) {
     asked: (times: number) => waitFor(() => expect(recalls).toHaveLength(times)),
     changed: (event: WorkspaceActivityEvent) =>
       act(() => api.onWorkspaceActivity.mock.calls.at(-1)![0](event)),
+    tablesChanged: (
+      on: Extract<keyof typeof api, `onCollection${string}` | "onAutomationRunsChanged">,
+      event: { workspaceId: string; datasetId?: string },
+    ) => act(() => api[on].mock.calls.at(-1)![0](event)),
     unlist: async (datasetId: string) => {
       unlisted = datasetId;
       ctx.revision += 1;
@@ -1982,11 +1993,18 @@ it("opens a kept record from a click", async () => {
   type("mar");
   await answer(1, marigolds);
   type("marig");
-  fireEvent.click(screen.getByText("White marigolds"));
+  const row = screen.getByText("White marigolds").closest("button")!;
+  row.focus();
+  fireEvent.click(row);
   expect(screen.getByText("Viewing orders/stall.md")).toBeTruthy();
   // Going back shows what the box still asks for.
   fireEvent.click(screen.getByLabelText("Back"));
   expect(screen.getByText("White marigolds")).toBeTruthy();
+  // An answer leaves the keys alone once the person has left the box.
+  screen.getByRole("textbox").focus();
+  screen.getByRole("textbox").blur();
+  await answer(2, [marigolds[0]]);
+  expect(document.activeElement).toBe(document.body);
 });
 
 it("opens kept records where they are placed, or adds them to this canvas", async () => {
@@ -2074,8 +2092,9 @@ it("lets kept conversations and records go for good with their home, access or s
 });
 
 it("opens nothing kept from before a message, record or access went", async () => {
-  const { type, asked, answer, answerTable, rows, press, changed, show, unlist, open, close, ctx } =
+  const { type, asked, answer, answerTable, rows, press, open, close, ctx, ...home } =
     slowMatches();
+  const { changed, tablesChanged, show, unlist } = home;
   const stock = "orders/dataset.json";
   await screen.findAllByText("Items");
   let times = 0;
@@ -2095,10 +2114,10 @@ it("opens nothing kept from before a message, record or access went", async () =
     expect(screen.queryByRole("button", { name: "Add to canvas" })).toBeNull();
     for (const opened of [open, close, vi.mocked(ctx.open)]) expect(opened).not.toHaveBeenCalled();
   };
-  // A deleted message, an edited table, and access, which names no home.
+  // A deleted message, an edited file, and access, which names no home.
   for (const gone of [
     { workspaceId: "home", chatChanged: true as const, paths: [] },
-    { workspaceId: "home", paths: [stock] },
+    { workspaceId: "home", paths: ["orders/stall.md"] },
     {},
   ]) {
     // After the letter, and before it.
@@ -2115,6 +2134,20 @@ it("opens nothing kept from before a message, record or access went", async () =
     await search();
     changed(gone);
     type("marig");
+    nothing();
+  }
+  // A table's records, which change without any of those.
+  for (const [on, gone] of [
+    ["onCollectionRecordsChanged", { datasetId: "stock" }],
+    ["onCollectionRulesChanged", { datasetId: "stock" }],
+    ["onCollectionCopyChanged", {}],
+    ["onAutomationRunsChanged", {}],
+  ] as const) {
+    await search();
+    type("marig");
+    tablesChanged(on, { ...gone, workspaceId: "other" });
+    expect(rows()).toHaveLength(3);
+    tablesChanged(on, { ...gone, workspaceId: "home" });
     nothing();
   }
   // While the box holds words that are not searched.
