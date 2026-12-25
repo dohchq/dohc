@@ -906,8 +906,10 @@ jobs:
         if: inputs.cache != 'cold'
         shell: bash
         run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+      - id: pnpm-cache
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         if: inputs.cache != 'cold'
+        background: true
         with:
           path: ${{ steps.pnpm-store.outputs.path }}
           key: node-cache-${{ runner.os }}-x64-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
@@ -934,20 +936,29 @@ jobs:
         run: |
           echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
           echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
       - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4
         if: inputs.cache != 'cold' && steps.windows-engine-bin.outputs.cache-hit != 'true'
         with:
           shared-key: windows-package
           save-if: false
+      # The engine build needs no installed package and no desktop output, so both
+      # builds share the runner. Each keeps its own log, and a failure here fails
+      # the job at "Wait for the engine".
+      - name: Build the engine
+        id: windows-engine-build
+        if: steps.windows-engine-bin.outputs.cache-hit != 'true'
+        background: true
+        run: node apps/desktop/scripts/build-workspace-engine.mjs --target x86_64-pc-windows-msvc
+      - name: Wait for the pnpm store
+        wait: pnpm-cache
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
       - name: Build the desktop
         env:
           DOHC_DESKTOP_DIST: win-x64
         run: pnpm build:desktop
-      - name: Build the engine
-        if: steps.windows-engine-bin.outputs.cache-hit != 'true'
-        run: pnpm --filter @dohc/desktop run build:engine --target x86_64-pc-windows-msvc
+      - name: Wait for the engine
+        wait: windows-engine-build
       - name: Verify cached engine binary
         if: steps.windows-engine-bin.outputs.cache-hit == 'true'
         shell: bash
