@@ -1154,7 +1154,7 @@ export function endIdleRetireHolds(storage: object): void {
 }
 const idleRetireHeld = (storage: object, workspaceId: string, objectId: string) =>
   idleRetireHolds.get(storage)?.has(mutationFenceKey(workspaceId, objectId)) === true;
-const CAPACITY_FULL = "Service host enrollment capacity is full.";
+export const CAPACITY_FULL = "Service host enrollment capacity is full.";
 const MOVED = "Service host enrollment document moved from its retained path.";
 const RETRY_MOVED =
   "Live editing is still finishing Stop for this document. Wait a moment, then try again.";

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import {
+  CAPACITY_FULL,
   HELD_CHANGED,
   LiveHostingRefusal,
   ServiceHostRetirementConflict,
@@ -175,18 +176,19 @@ export function serviceHostSharePaths(
         storage.largeFiles.wasLarge(input.workspaceId, objectId))
     );
   };
-  const paths = files.files
-    .filter(
-      (file) =>
-        file.contentKind === "text" &&
-        liveDocumentKindForPath(file.path) === "richdoc" &&
-        visibleSharePath(selector, file.path) === file.path &&
-        (!input.missingOnly ||
-          !storage.hasKeptServiceHostEnrollment(input.workspaceId, file.path)) &&
-        !neverLive(file.path),
+  const paths: string[] = [];
+  for (const file of files.files) {
+    if (
+      file.contentKind === "text" &&
+      liveDocumentKindForPath(file.path) === "richdoc" &&
+      visibleSharePath(selector, file.path) === file.path &&
+      (!input.missingOnly || !storage.hasKeptServiceHostEnrollment(input.workspaceId, file.path)) &&
+      !neverLive(file.path)
     )
-    .map((file) => file.path);
-  if (paths.length > 64) throw badRequest("This server supports up to 64 live documents.");
+      paths.push(file.path);
+    // Each page costs a few reads, so a large folder stops at the first one too many.
+    if (paths.length > 64) throw badRequest("This server supports up to 64 live documents.");
+  }
   return paths;
 }
 
@@ -198,8 +200,13 @@ export function discoverServiceHostDocuments(
   const existing = new Set(
     storage.listServiceHostEnrollments().map((row) => JSON.stringify([row.workspaceId, row.path])),
   );
+  // Homes the server had no room for in this search. The next search asks again.
+  const full = new Set<string>();
+  // One time for the whole search, so no page turns idle partway and its place goes to a later home.
+  const nowMs = Date.now();
   const page = storage.scanServiceHostCandidateShares(after);
   for (const share of page.shares) {
+    if (full.has(share.workspaceId)) continue;
     if (liveEditors(storage).isWorkspaceDraining(share.workspaceId)) continue;
     const ownerUserId = share.granterUserId;
     let paths: string[];
@@ -223,12 +230,17 @@ export function discoverServiceHostDocuments(
           ownerUserId,
           shareId: share.shareId,
           path,
-          nowMs: Date.now(),
+          nowMs,
           guard: storage.captureStanding(),
         });
       } catch (error) {
         if (error instanceof RelayError) {
           onRefused?.(error);
+          // A home over its storage quota has the same code, but a shorter path may still fit.
+          if (error.message === CAPACITY_FULL) {
+            full.add(share.workspaceId);
+            break;
+          }
           continue;
         }
         throw error;
