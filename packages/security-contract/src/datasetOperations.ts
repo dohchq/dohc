@@ -107,7 +107,7 @@ export function dohcDatasetOperations(files: DatasetFiles): ReadonlySet<string> 
   // Someone may have added code below what dohc generated.
   const added = generated ? own.slice(generateDatasetOperations(generated).length) : own;
   const authored = authoredOperations(added);
-  if (!authored.exact) return new Set();
+  if (!authored.exact || authored.unseen) return new Set();
   const { source, written } = complete(files);
   const names = new Set(source === operationSource ? written.map(({ name }) => name) : []);
   if (!generated) return names;

@@ -135,6 +135,7 @@ function read(ctx) {}
     `globalThis.operations = { read() {}, edit() {} };
 globalThis.operations = { finish() { return globalThis.operations.edit(); } };`,
     "const edit = 1, tag = () => edit; function read() {} globalThis.operations = { finish: tag`${edit, read()}` };",
+    `const use = ["read", "edit"]; globalThis.operations = { finish(ctx, at) { return this[use[at]](ctx); } };`,
   ])("does not take other text for an operation's code: %s", (source) => {
     expect(Object.keys(run(complete(source))).sort()).toEqual(["edit", "finish", "read"]);
   });
@@ -245,13 +246,15 @@ it("knows which approved operations run dohc's code", () => {
     `(globalThis as any)["oper" + "ations"].read = () => {};`,
     `const all = globalThis; all["oper" + "ations"].read = () => {};`,
     "this[`operations`].read = () => {};",
+    String.raw`globalThis.operations["\u0072ead"] = () => {};`,
+    String.raw`globalThis.\u006fperations.read = () => {};`,
     `eval("globalThis." + "operations.read = () => {}");`,
   ])
     expect(byDohc(`${generated}\n${more}`)).toEqual([]);
-  // Other uses of the global object, and `this` in a class, hide nothing.
+  // Other uses of the global object, and of `this`, hide nothing.
   expect(
     byDohc(
-      `${generated}\nclass Rules { get id() { return this.key; } }
+      `${generated}\nclass Rules { get id() { return this.key + this["name"]; } }
 (globalThis as unknown as { operations: Rules }).operations.edit = () => globalThis.crypto.randomUUID();`,
     ),
   ).toEqual(["read"]);
