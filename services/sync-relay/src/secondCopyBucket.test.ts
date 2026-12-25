@@ -302,12 +302,16 @@ describe("second copy storage calls", () => {
     expect(performance.now() - started).toBeLessThan(5_000);
   });
 
-  it("takes an answer that comes before the whole object was sent", async () => {
+  it.each([
+    [403, /answered HTTP 403/],
+    // A proxy might say yes before the storage has anything.
+    [200, /could not be reached in time/],
+  ])("never takes a %s before the whole object was sent for a yes", async (status, message) => {
     let closed = false;
     const early = createServer((request, response) => {
       request.on("error", () => {});
       request.socket.on("close", () => (closed = true));
-      response.writeHead(403).end("<Error><Code>AccessDenied</Code></Error>");
+      response.writeHead(status).end("<Error><Code>AccessDenied</Code></Error>");
     });
     await new Promise<void>((resolve) => early.listen(0, "127.0.0.1", resolve));
     cleanups.push(async () => {
@@ -316,7 +320,7 @@ describe("second copy storage calls", () => {
     });
     const line = new URL(`http://127.0.0.1:${(early.address() as AddressInfo).port}`),
       bucket = (await fakeS3()).open(patience, "copy", line);
-    await expect(bucket.put("log/1", randomBytes(16 * 1024 * 1024))).rejects.toThrow(/403/);
+    await expect(bucket.put("log/1", randomBytes(16 * 1024 * 1024))).rejects.toThrow(message);
     // The rest of the object is not sent.
     await vi.waitFor(() => expect(closed).toBe(true), 2_000);
   });
