@@ -11,6 +11,7 @@ import { requireCiPassVerdict } from "../tools/rust-engine-program/require-ci-pa
 import { JS_SHARDS } from "./verification/shards.mjs";
 import { CLOUD_JOB_GRAPH } from "./verification/cloud-aggregate.mjs";
 import { RUST_SHARDS } from "./verification/cloud-rust.mjs";
+import { ciEvidence } from "./verification/verify.mjs";
 
 // The checkout a verdict is being accepted for. The checker refuses to run
 // without one, so every call here supplies it.
@@ -358,6 +359,29 @@ test("the final CI check rejects failed, cancelled, missing, and unexpectedly sk
     run(missing("js", none), "merge_group").status,
     1,
     "merge_group rejects missing gate selection just like pull_request",
+  );
+});
+
+test("one job runs the share page's tests after editing together, even when that suite fails", () => {
+  const { together } = load(workflow).jobs;
+  assert.deepEqual(ciEvidence({ together: true }), [together.name]);
+  assert.equal(together.strategy, undefined);
+  // The job sets itself up while shared preparation builds, instead of starting after it.
+  assert.deepEqual(together.needs, ["changes"]);
+  const at = (match) => together.steps.findIndex(match);
+  const unpack = at((step) => step.id === "unpack-prepared");
+  const editing = at((step) => step.run === "pnpm test:together");
+  const sharing = at((step) =>
+    step.run?.includes("run-playwright.mjs --config playwright.config.ts"),
+  );
+  assert.ok(unpack >= 0 && unpack < editing && editing < sharing);
+  assert.equal(together.steps[editing].if, undefined);
+  for (const step of [together, ...together.steps.slice(unpack)])
+    assert.equal(step["continue-on-error"], undefined);
+  // Without a status function in its condition, the step would be skipped after a failure.
+  assert.equal(
+    together.steps[sharing].if,
+    "${{ !cancelled() && steps.unpack-prepared.outcome == 'success' }}",
   );
 });
 
