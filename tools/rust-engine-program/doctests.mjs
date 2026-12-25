@@ -7,8 +7,11 @@
 //
 // The reading errs towards running. It knows a few plain forms that rustdoc
 // never runs, and every other line that could hold code counts as a doctest. It
-// cannot see documentation that a macro from another package writes, or a block
-// doc comment with no space or bracket before it, as in `m!(x/** ... */)`.
+// does not parse Rust or Markdown, so it can miss code in a form that nobody
+// here writes: documentation that a macro from another package writes, a block
+// doc comment with no space or bracket before it, as in `m!(x/** ... */)`, or a
+// text block inside a link definition. On main, warm-ci-caches.yml runs every
+// doctest without this step whenever it refills the Rust policy cache.
 import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
