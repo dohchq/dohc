@@ -654,20 +654,19 @@ describe("reconnecting by itself", () => {
     expect(asks()).toBe(3);
   });
 
+  const comeBack = async () => {
+    world.focused = false;
+    await show(false);
+    world.focused = true;
+    await show(true);
+  };
+
   it.each([
-    ["Try again", () => act(async () => world.tryAgain!())],
-    [
-      "a return",
-      async () => {
-        world.focused = false;
-        await show(false);
-        world.focused = true;
-        await show(true);
-      },
-    ],
-  ])("reconnects by itself again after a stopped way out and %s", async (_what, back) => {
+    ["Discard and Try again", documentWords.discardEdits, () => act(async () => world.tryAgain!())],
+    ["a Copy that never answers and a return", documentWords.copyAsMarkdown, comeBack],
+  ])("reconnects by itself again after a stopped way out, with %s", async (_what, way, back) => {
     const page = await leaving();
-    await press(documentWords.discardEdits);
+    await press(way);
     await wait(30_000);
     expect(asks()).toBe(1);
     await back();
@@ -678,5 +677,27 @@ describe("reconnecting by itself", () => {
     await drop();
     await wait(1_000);
     expect(asks()).toBe(3);
+  });
+
+  it("sends no discarded edit by itself when the person comes back after a stopped way out", async () => {
+    await leaving();
+    await press(documentWords.discardEdits);
+    await comeBack();
+    await wait(10 * 60_000);
+    expect(asks()).toBe(1);
+    await act(async () => world.tryAgain!());
+    expect(asks()).toBe(2);
+  });
+
+  it("sends nothing while a second discard question is open and Android closes the first", async () => {
+    await leaving();
+    const closeFirst = world.dismiss!;
+    await act(async () => world.leave!({ repeat() {} }));
+    await act(async () => closeFirst());
+    await wait(30_000);
+    expect(asks()).toBe(1);
+    await act(async () => world.dismiss!());
+    await wait(1_000);
+    expect(asks()).toBe(2);
   });
 });

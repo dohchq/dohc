@@ -419,16 +419,16 @@ function PageScreen(props: {
   }, [liveNow, data, view]);
   const visible = useVisible();
   // From the question about unsent edits until the page closes or the person stays, no reconnect may send them. Another
-  // page can still stop the way out: then coming back here, or Try again, ends it.
-  const [deciding, setDeciding] = useState(false);
+  // page can still stop the way out: then coming back here ends it. After Discard only Try again does.
+  const [deciding, setDeciding] = useState<"asked" | "discarded" | null>(null);
   useEffect(() => {
-    if (focused) setDeciding(false);
+    if (focused) setDeciding((now) => (now === "discarded" ? now : null));
   }, [focused]);
   const { state: feedState } = useFeed();
-  const reconnect = usePageReconnect(live, visible && !deciding, feedState.reach);
+  const reconnect = usePageReconnect(live, visible && deciding === null, feedState.reach);
   const shownLive = reconnect.state ?? liveState;
   const tryAgain = () => {
-    setDeciding(false);
+    setDeciding(null);
     reconnect.tryAgain();
   };
   const others = usePagePeople(
@@ -902,12 +902,16 @@ function PageScreen(props: {
     });
   // Leaving with edits the server hasn't applied asks first. The way out runs once the next render has let the page go.
   const [leaving, setLeaving] = useState<(() => void) | null>(null);
+  const question = useRef(0);
   usePreventRemove(holdsUnsent(liveState) && !leaving, ({ repeat }) => {
     const leave = () => setLeaving(() => repeat);
-    const stay = () => setDeciding(false);
-    // This question replaces an earlier one whose copy never came.
+    // This question replaces an earlier one: that one's answer no longer counts, nor does a copy of it that never came.
+    const mine = ++question.current;
+    const stay = () => {
+      if (question.current === mine) setDeciding(null);
+    };
     if (wantsMarkdown.current?.failed) wantsMarkdown.current = null;
-    setDeciding(true);
+    setDeciding("asked");
     Alert.alert(
       documentWords.unsentTitle,
       documentWords.unsentBody,
@@ -918,6 +922,7 @@ function PageScreen(props: {
           text: documentWords.discardEdits,
           style: "destructive",
           onPress() {
+            setDeciding("discarded");
             keptEdits.current?.discard();
             leave();
           },
