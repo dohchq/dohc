@@ -82,6 +82,8 @@ describe("completeDatasetOperations", () => {
     `globalThis.operations = { finish() {}, ["re" + "ad"]: "own" };`,
     `globalThis.operations = Object.freeze(Object.fromEntries([["read", "own"]]));`,
     `globalThis.operations = {}; Object.defineProperty(globalThis.operations, "read", { value: "own" });`,
+    `const operations = (globalThis.operations = {}); operations.read = "own";`,
+    `const own = { read: "own" }; globalThis.operations = { ...own, finish() {} };`,
   ])("never replaces an operation of the source's own: %s", (source) => {
     const ran = run(complete(source));
     expect(ran.read).toBe("own");
@@ -91,18 +93,16 @@ describe("completeDatasetOperations", () => {
   it.each([
     `globalThis.operations = { finish() {}, async read(ctx) {}, "edit": () => {} };`,
     `function read() {} const edit = () => {}; globalThis.operations = { finish() {}, read, edit };`,
-    `globalThis.operations = {}; operations.read = () => {}; globalThis.operations["edit"] = () => {};`,
+    `globalThis.operations = {}; globalThis.operations.read = () => {}; globalThis.operations["edit"] = () => {};`,
     `(globalThis as any).operations = { async read<T>(ctx: Ctx, input: { id: string }): Record<string, T> {}, ["edit"]: edit } satisfies Rules;`,
-    `const own: Rules = { read() {}, edit }; globalThis.operations = { ...ownerOnly(own), finish() {} };`,
     'globalThis.operations = { link: () => "https://a.b", accept: "image/*", sql: `${id("}")} /*`, read() {}, /** Edits. */ edit() {} };',
     `const quote = (text) => text.replace(/* All. */ /["'{]/g, ""), half = 1 / 2; globalThis.operations = { read() {}, edit() {} };`,
-    `globalThis.operations = Object.fromEntries([{ name: "read" }, { name: "edit" }].map(({ name }) => [name, () => {}]));`,
   ])("leaves a source that defines them all alone: %s", (source) => {
     expect(complete(source)).toBe(source);
   });
 
   // Someone else may have written it, and the window reads it too.
-  it.each(["/a[", '\\"', "/*", "operations = {", "`${"])(
+  it.each(["/a[", '\\"', "/*", "globalThis.operations = {", "`${"])(
     "reads a long source quickly when it never closes what it opens: %s",
     (part) => {
       const source = part.repeat(200_000 / part.length);
@@ -110,8 +110,8 @@ describe("completeDatasetOperations", () => {
     },
   );
 
-  it("does not take a comment, a value, a call or a column for an operation's code", () => {
-    const source = `// { read() {}, edit() {} }
+  it.each([
+    `// { read() {}, edit() {} }
 globalThis.operations = {
   finish(ctx, { edit }) {
     log(ctx, read(ctx));
@@ -120,8 +120,19 @@ globalThis.operations = {
   },
 };
 function read(ctx) {}
-`;
+`,
+    `const labels = { read: "Read", edit: "Edit" }, operations = { read() {} };
+operations.edit = labels.edit;
+globalThis.operations = Object.freeze({ finish() { return [{ name: "read" }, labels]; } });`,
+    `globalThis.operations = { read() {}, edit() {} };
+globalThis.operations = { finish() { globalThis.operations.read = globalThis.operations.edit(); } };`,
+  ])("does not take other text for an operation's code: %s", (source) => {
     expect(Object.keys(run(complete(source))).sort()).toEqual(["edit", "finish", "read"]);
+  });
+
+  it("keeps a long source of someone's own when dohc's code doesn't fit beside it", () => {
+    const source = `globalThis.operations = { finish() {} }; // ${"é".repeat(130_000)}`;
+    expect(complete(source)).toBe(source);
   });
 
   it("replaces what it wrote before when the definition changes", () => {
@@ -157,10 +168,17 @@ function read(ctx) {}
     const source = "globalThis.operations = { finish() {} };";
     expect(complete(source, undefined, plain)).toBe(source);
     expect(unwritten(source)).toEqual(["read", "edit"]);
+    expect(unwritten(`declare global { var operations: Rules; }\n${source}`)).toHaveLength(2);
+    expect(unwritten(source, plain.replace("title", "source_record_version"))).toHaveLength(2);
     // The text may not show all a source defines.
-    const looped = `${source}\nfor (const name of names) globalThis.operations[name] = () => {};`;
-    expect(complete(looped, undefined, plain)).toBe(looped);
-    expect(unwritten(looped)).toEqual([]);
+    for (const more of [
+      "for (const name of names) globalThis.operations[name] = () => {};",
+      "globalThis.operations.read ??= () => {};",
+      "const rules = globalThis.operations; rules.read = () => {};",
+    ]) {
+      expect(complete(`${source}\n${more}`, undefined, plain)).toBe(`${source}\n${more}`);
+      expect(unwritten(`${source}\n${more}`)).toEqual([]);
+    }
     const noted = `CREATE TABLE tasks(id TEXT PRIMARY KEY, -- shown first; required
       title TEXT DEFAULT ';', "_record_version" INTEGER NOT NULL DEFAULT 1);`;
     expect(unwritten(source, noted)).toEqual([]);

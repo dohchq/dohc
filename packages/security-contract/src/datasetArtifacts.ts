@@ -8,6 +8,7 @@ import {
   type DatasetRevision,
 } from "./dataset";
 import {
+  DATASET_ARTIFACT_BYTES,
   completeDatasetOperations,
   generateDatasetOperations,
   hasGeneratedDatasetOperations,
@@ -15,13 +16,12 @@ import {
 } from "./datasetOperations";
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
-const ARTIFACT_BYTES = 256 * 1024;
 
 function source(value: unknown): string {
   if (
     typeof value !== "string" ||
     !value.length ||
-    Buffer.byteLength(value) > ARTIFACT_BYTES ||
+    Buffer.byteLength(value) > DATASET_ARTIFACT_BYTES ||
     value.includes("\0")
   ) {
     throw new Error("Invalid dataset source artifact.");
@@ -74,7 +74,7 @@ export function describeDatasetRevision(input: {
 
 /**
  * The operation source to ask approval for, given a Collection's files and the rules approved before.
- * Those stay as they are until the files change them, so an update to dohc or a new name changes none.
+ * A file that still holds those rules stays as it is, so an update to dohc or a new name changes none.
  */
 export function operationSourceToApprove(
   files: { definition: DatasetDefinition; schemaSql: string; operationSource: string },
@@ -114,20 +114,14 @@ export function describeDatasetFiles(
     revision: describeDatasetRevision({ ...files, operationSource }),
     operationSource,
   });
-  const completed = describe(completeDatasetOperations(files));
-  if (
-    revisionSha256 === undefined ||
-    completed.revision.revisionSha256 === revisionSha256 ||
-    completed.operationSource === files.operationSource
-  )
-    return completed;
-  try {
-    const asTheyAre = describe(files.operationSource);
-    if (asTheyAre.revision.revisionSha256 === revisionSha256) return asTheyAre;
-  } catch {
-    // Nobody could approve them as they are, such as an empty source.
-  }
-  return completed;
+  if (revisionSha256 !== undefined)
+    try {
+      const asTheyAre = describe(files.operationSource);
+      if (asTheyAre.revision.revisionSha256 === revisionSha256) return asTheyAre;
+    } catch {
+      // Nobody could approve them as they are, such as an empty source.
+    }
+  return describe(completeDatasetOperations(files));
 }
 
 /**

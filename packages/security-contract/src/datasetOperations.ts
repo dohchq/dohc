@@ -44,7 +44,7 @@ export function hasGeneratedDatasetOperations(
 }
 
 const COMPLETED_START =
-  "// dohc wrote this part: dataset.json declares these operations and the code above leaves them out.";
+  "// dohc wrote this part for operations that dataset.json declares. Code above it comes first.";
 const COMPLETED_END = "// End of the part dohc wrote.";
 const COMPLETED = new RegExp(`^${COMPLETED_START}\\r?\\n[^]*?^${COMPLETED_END}(?:\\r?\\n|$)`, "m");
 
@@ -54,13 +54,20 @@ interface DatasetFiles {
   operationSource: string;
 }
 
+/** The most bytes a schema or an operation source may hold. */
+export const DATASET_ARTIFACT_BYTES = 256 * 1024;
+
 /**
  * A Collection's own source with dohc's code added for each read, create, edit and delete it declares
- * and leaves out, so the rules a person approves hold all the code that runs. What dohc wrote before is
- * replaced, so it follows the definition.
+ * and doesn't show code for, so the rules a person approves hold all the code that runs. An operation of
+ * its own still runs first. What dohc wrote before is replaced, so it follows the definition.
  */
 export function completeDatasetOperations(files: DatasetFiles): string {
-  return complete(files).source;
+  const { source } = complete(files);
+  // A long source of someone's own keeps working when dohc's code no longer fits beside it.
+  return new TextEncoder().encode(source).length > DATASET_ARTIFACT_BYTES
+    ? files.operationSource
+    : source;
 }
 
 /** The operations a Collection declares that nobody wrote and dohc can't, for want of a version column. */
@@ -72,9 +79,15 @@ function complete({ definition, schemaSql, operationSource }: DatasetFiles): {
   source: string;
   unwritten: DatasetOperation[];
 } {
-  const generated = generatedDefinition(operationSource);
-  const own = generated ? "" : operationSource.replace(COMPLETED, "");
-  const authored = authoredOperations(own);
+  const own = operationSource.replace(COMPLETED, "");
+  const generated = generatedDefinition(own);
+  const added = generated ? own.slice(generateDatasetOperations(generated).length) : own;
+  // What dohc generated follows the definition until someone adds to it.
+  const kept = added && own;
+  const authored = authoredOperations(
+    added,
+    kept ? generated?.operations.map(({ name }) => name) : [],
+  );
   const unwritten: DatasetOperation[] = [];
   const missing = definition.operations.filter((operation) => {
     const { kind, name, tableId } = operation;
@@ -89,11 +102,11 @@ function complete({ definition, schemaSql, operationSource }: DatasetFiles): {
     if (authored.exact) unwritten.push(operation);
     return false;
   });
-  if (!missing.length) return { source: generated ? operationSource : own, unwritten };
+  if (!missing.length) return { source: own, unwritten };
   // With no code of its own, a Collection gets everything dohc does for its generated rules.
   if (missing.length === definition.operations.length && authored.empty)
     return { source: generateDatasetOperations(definition), unwritten };
-  const source = `${!own || own.endsWith("\n") ? own : `${own}\n`}${COMPLETED_START}
+  const source = `${!kept || kept.endsWith("\n") ? kept : `${kept}\n`}${COMPLETED_START}
 // To change one, write it above. dohc replaces this part.
 ;(() => {
 const authored = Object.getOwnPropertyDescriptors(globalThis.operations ?? {});
@@ -104,13 +117,13 @@ ${COMPLETED_END}
   return { source, unwritten };
 }
 
-/** The definition a source was generated for, or null for a source someone wrote or changed. */
+/** The definition dohc generated the start of a source for, or null for a source someone wrote or changed. */
 function generatedDefinition(source: string): DatasetDefinition | null {
   const json = /^const definition = (\{.*\});\n/.exec(source)?.[1];
   if (!json) return null;
   try {
     const definition = parseDatasetDefinition(JSON.parse(json));
-    return source === generateDatasetOperations(definition) ? definition : null;
+    return source.startsWith(generateDatasetOperations(definition)) ? definition : null;
   } catch {
     return null;
   }
@@ -125,7 +138,9 @@ function lacksRecordVersion(schemaSql: string, sqlName: string): boolean {
       const head = statement.split("(", 1)[0]!;
       return /\btable\b/i.test(head) && named.test(head);
     });
-  return statements.length > 0 && !statements.some((sql) => /_record_version/i.test(sql));
+  return (
+    statements.length > 0 && !statements.some((sql) => /(?<![\w$])_record_version\b/i.test(sql))
+  );
 }
 
 /**

@@ -9,7 +9,11 @@ import {
   type DatasetDefinition,
   type DatasetRevision,
 } from "@dohc/security-contract/dataset";
-import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
+import {
+  describeDatasetRevision,
+  operationSourceToApprove,
+} from "@dohc/security-contract/dataset-artifacts";
+import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import type { DatasetSchemaChange } from "@dohc/cli/dataset";
 import { generateDatasetSources } from "./datasetGenerator";
 import { generateDatasetHistoryRestore } from "./datasetHistoryRestore";
@@ -356,7 +360,9 @@ it("keeps current access when restoring older operation source and refuses struc
   };
   const result = generateDatasetHistoryRestore(current, saved, current);
   expect(result.definition.operations.at(-1)!.access).toBe("owner");
-  expect(result.operationSource).toBe(operationSource);
+  // dohc's own code follows today's definition, as preparing it again does.
+  expect(result.operationSource).toBe(generateDatasetOperations(result.definition));
+  expect(operationSourceToApprove(result, current.revision)).toBe(result.operationSource);
   const changed = structuredClone(nextDefinition);
   changed.tables[0]!.fields[1]!.type = "number";
   const incompatible = {

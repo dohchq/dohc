@@ -7,6 +7,7 @@ import {
   parseDatasetRevision,
   type DatasetRevision,
 } from "@dohc/security-contract/dataset";
+import { operationSourceToApprove } from "@dohc/security-contract/dataset-artifacts";
 import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
 
 /** Prepare a separate source revision. Only owner approval can activate the public read action. */
@@ -58,10 +59,14 @@ export function generateDatasetRelationChoices(input: {
     throw Error(
       "This Collection keeps each person's records separate, so its public label must be a required text or select field.",
     );
-  const operationSource = ruled
+  const authored = ruled
     ? generateDatasetOperations(parsed)
     : input.operationSource +
-      `\n;(() => {\nconst settings = ${JSON.stringify({ name, table: quote(target.sqlName), key: quote(key.sqlColumn), label: quote(label.sqlColumn), keyFieldId: key.fieldId, labelFieldId: label.fieldId, numeric: key.type === "number" })};\n${READ_SOURCE}\n})();\n`;
+      `\n;(() => {\nconst settings = ${JSON.stringify({ table: quote(target.sqlName), key: quote(key.sqlColumn), label: quote(label.sqlColumn), keyFieldId: key.fieldId, labelFieldId: label.fieldId, numeric: key.type === "number" })};\n${READ_SOURCE.replace("[settings.name]", `.${name}`)}\n})();\n`;
+  const operationSource = operationSourceToApprove(
+    { definition: parsed, schemaSql: input.schemaSql, operationSource: authored },
+    revision,
+  );
   const descriptorPath = posix.join(directory, "revision.json"),
     migrationPath = posix.join(directory, "migration.sql"),
     migrationSql = "SELECT 1;";

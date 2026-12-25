@@ -102,7 +102,7 @@ globalThis.operations = {
 };
 ```
 
-- dohc approves and runs your source with its code for left-out operations added at the end. An operation you write is always used instead of dohc's.
+- dohc approves and runs your source with its code for left-out operations added at the end. An operation you write always runs instead of dohc's. Name each one in the object you set `globalThis.operations` to: for one that comes from a spread or a loop, dohc adds unused code too.
 - When an action changes a row that a generated edit or delete can change too, add `_record_version = _record_version + 1` to its `UPDATE`, so an edit from an older read is refused as `stale_record`.
 - `ctx.db.query(sql, params)` returns rows; `ctx.db.execute(sql, params)` returns `{ changes }`. Parameters are strings, finite numbers, or `null`, up to 256 KiB as JSON per statement. Another type is refused as `invalid_input`.
 - Pass a list as JSON text and read it with `json_each(?)`. SQL the operation can't use is refused as `sql_not_allowed`, naming the table or function.

@@ -65,72 +65,88 @@ const text = (token: string | undefined) =>
   token !== undefined && /^["'][^]+["']$/.test(token) ? token.slice(1, -1) : undefined;
 
 /**
- * The names a source gives its operations, read from its text: the keys of the object it sets
- * `operations` to and each `operations.name = …`. `exact` is false when the source builds them in a way
- * the text does not show, so it may have more.
+ * The operations a source certainly defines, read from its text: the keys of the object it sets
+ * `globalThis.operations` to, each `globalThis.operations.name = …`, and `written`, which code before it
+ * defined. `exact` is false when it may define more, so leaving a name out is always safe.
  */
-export function authoredOperations(source: string): {
-  names: ReadonlySet<string>;
-  exact: boolean;
-  empty: boolean;
-} {
+export function authoredOperations(
+  source: string,
+  written: Iterable<string> = [],
+): { names: ReadonlySet<string>; exact: boolean; empty: boolean } {
   const code = tokens(source);
-  const names = new Set<string>();
+  const names = new Set(written);
   // An open string means this lost its place.
   let exact = !code.includes('"');
   /** Adds the keys of the object that opens at `open`, and gives where it ends. */
   const literal = (open: number): number => {
     let depth = 0;
+    // How many `<` are open. A comma in a type, such as `Record<string, number>`, starts no key.
+    let types = 0;
     for (let at = open; at < code.length; at += 1) {
       const token = code[at]!;
       if (/^[{([]$/.test(token)) depth += 1;
       if (/^[})\]]$/.test(token)) depth -= 1;
       if (depth === 0) return at;
-      if (depth !== 1 || (token !== "{" && token !== ",")) continue;
+      if (depth !== 1) continue;
+      if (token === "<") types += 1;
+      if (token === ">" && types > 0) types -= 1;
+      if (token !== "{" && token !== ",") continue;
       let key = at + 1;
       if (/^(?:async|get)$/.test(code[key]!) && /^[\w$"'[]/.test(code[key + 1]!)) key += 1;
       const computed = code[key] === "[" && code[key + 2] === "]";
       const name = computed ? text(code[key + 1]) : (word(code[key]) ?? text(code[key]));
       const after = code[key + (computed ? 3 : 1)] ?? "";
-      if (name !== undefined && /^[(:<,}]$/.test(after)) names.add(name);
-      // Other than a trailing comma or the end of a type, such as `Record<string, number>`.
+      if (types === 0 && name !== undefined && /^[(:<,}]$/.test(after)) names.add(name);
       else if (code[key] !== "}" && after !== ">") exact = false;
     }
     exact = false;
     return code.length;
   };
-  // What `operations` is made from, such as `handlers` in `operations = { ...handlers }`.
-  const parts = new Set<string>();
+  // Where the object read last ends.
   let end = 0;
   code.forEach((token, at) => {
     if (text(token) === "operations") exact = false;
-    if (token !== "operations") return;
+    // `declare global { var operations: … }` only names its type.
+    if (token !== "operations" || code.slice(at - 3, at).join(" ") === "global { var") return;
+    const start = globalStart(code, at);
     const [next, second, third, fourth] = code.slice(at + 1, at + 5);
     const property =
       next === "." ? word(second) : next === "[" && third === "]" ? text(second) : undefined;
-    if (property !== undefined) {
-      if ((next === "." ? third : fourth) === "=") names.add(property);
-    } else if (next === "=" && second === "{" && at >= end) {
-      const start = at + 2;
-      end = literal(start);
-      for (const part of code.slice(start, end)) if (word(part)) parts.add(part);
-    } else {
+    const after = property === undefined || next === "." ? third : fourth;
+    if (start === undefined || at < end) {
+      // A call from inside an operation defines nothing.
+      if (start === undefined || property === undefined || after !== "(") exact = false;
+    } else if (property !== undefined) {
+      if (after === "=") names.add(property);
+      else if (!/^[(.;]$/.test(after ?? "")) exact = false;
+    } else if (next !== "=") exact = false;
+    else {
+      names.clear();
+      const before = code[start - 1] ?? "";
+      // Another name for the object may add to it.
+      if (VALUE_NEXT.test(before) && !/^[{;]?$/.test(before)) exact = false;
+      if (second === "{") end = literal(at + 2);
+      const rest = code[end + 1] ?? ";";
+      if (second === "{" && (word(rest) || /^[;})]$/.test(rest))) return;
+      names.clear();
       exact = false;
-      if (next !== "=" || at < end) return;
-      for (end = at + 2; end < code.length && code[end] !== ";"; end += 1)
-        if (word(code[end])) parts.add(code[end]!);
     }
   });
-  end = 0;
-  if (!exact)
-    code.forEach((token, at) => {
-      // A definition the source goes through, as dohc's own does.
-      const name = code[at + 1] === ":" ? text(code[at + 2]) : undefined;
-      if (name !== undefined && (token === "name" || text(token) === "name")) names.add(name);
-      if (at < end || !/^(?:const|let|var)$/.test(token) || !parts.has(code[at + 1]!)) return;
-      // Past the name and a type, such as `Record<string, Operation>`.
-      const value = at + code.slice(at, at + 64).indexOf("=") + 1;
-      if (code[value] === "{") end = literal(value);
-    });
   return { names, exact, empty: !code.length };
+}
+
+/** Where `globalThis.operations` or `(globalThis as …).operations` starts, for the `operations` at `at`. */
+function globalStart(code: string[], at: number): number | undefined {
+  if (code[at - 1] !== ".") return undefined;
+  if (code[at - 2] === "globalThis") return at - 2;
+  let depth = 0;
+  for (let open = at - 2; open >= Math.max(0, at - 64); open -= 1) {
+    if (/^[})\]]$/.test(code[open]!)) depth += 1;
+    if (/^[{([]$/.test(code[open]!)) depth -= 1;
+    if (depth > 0) continue;
+    // After a value, the parenthesis calls it.
+    const called = /^[\w$"'`)\]\u0080-\uffff]/.test(code[open - 1] ?? "");
+    return !called && code[open + 1] === "globalThis" && code[open + 2] === "as" ? open : undefined;
+  }
+  return undefined;
 }
