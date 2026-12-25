@@ -16,6 +16,8 @@ import {
 } from "./testing";
 import { UnauthorizedError } from "@dohc/workspace-auth/session";
 import { inspectDatabase, storagePath } from "./testing";
+import { CHAT_HISTORY_WINDOWS } from "./namedRecipientChat";
+import { expectHiddenChatUnseen, fileChanges, seedLog, watchWindows } from "./testing/chatHistory";
 import type { SyncRelayStorage, SyncRelayShareGrantRow } from "./storage";
 
 const limits = {
@@ -196,6 +198,30 @@ describe("named browser chat authorization and replication", () => {
         payload: expect.objectContaining({ messageId: "owner-link", body }),
       }),
     );
+  });
+
+  it("shows a recipient nothing of where other chats have messages", async () => {
+    const f = await fixture();
+    await expectHiddenChatUnseen(f.storage, workspaceId, {
+      seen: (id) => chatMessageAppend(id, "thread-team", "hello", { authorUserId: "owner" }),
+      hidden: (id, pad) =>
+        chatMessageAppend(id, "thread-private", "SENTINEL", { authorUserId: "owner", pad }),
+      windows: CHAT_HISTORY_WINDOWS,
+      read: (_page, query) => f.call(`${history}&${query}`, "reader"),
+    });
+  });
+
+  it("refuses a page whose reader loses access between two windows", async () => {
+    const f = await fixture();
+    seedLog(f.storage, workspaceId, "files", fileChanges(2_500));
+    expect(await (await f.call(history, "reader")).text()).toContain("welcome");
+    const windows = watchWindows(f.storage, () =>
+      f.storage.revokeShareGrant({ shareId, grantId: "read", revokedAtMs: 5 }),
+    );
+    const refused = await f.call(history, "reader");
+    expect(refused.status).toBe(404);
+    expect(await refused.text()).not.toContain("welcome");
+    expect(windows).toHaveBeenCalledTimes(1);
   });
 
   it("lets read-only recipients read and refuses writes at both relay entry points", async () => {

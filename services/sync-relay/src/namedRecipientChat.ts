@@ -71,6 +71,11 @@ const MAX_MESSAGE_BODY_BYTES = 64 * 1024;
 const MAX_THREAD_TITLE_UNITS = 200;
 // About 100 people with two tabs each, and room to spare.
 export const MAX_BROWSER_CHAT_FOLLOWS_PER_WORKSPACE = 512;
+/**
+ * The scan windows one request for older messages reads before it answers with
+ * none: at most 16,000 rows, about 40 ms.
+ */
+export const CHAT_HISTORY_WINDOWS = 8;
 const cacheHeaders = { "cache-control": "private, no-store" };
 
 export interface NamedChatMessage {
@@ -1233,6 +1238,8 @@ export async function readSharedChannelPage<Message extends { relaySeq: number }
   comments?: FileComments | null;
   query: URLSearchParams;
   authorize(): AnyShareSelector;
+  /** Counts one more window against the reader's request limit. False ends the page there. */
+  admitWindow?(): boolean;
   activity: Pick<DiscussionActivityHub, "wait">;
   waiter: string;
   signal: AbortSignal;
@@ -1249,8 +1256,12 @@ export async function readSharedChannelPage<Message extends { relaySeq: number }
   if (following && query.has("before")) throw badRequest("invalid query");
   if (!following && query.has("hold")) throw badRequest("hold requires since");
   const hold = following ? parseLinkLogHold(query.get("hold")) : 0;
-  let position = following ? since : query.has("before") ? cursor(query.get("before")) : null;
+  const start = following ? since : query.has("before") ? cursor(query.get("before")) : null;
+  let position = start;
   let pageStart = position;
+  // An older page's `nextCursor` stays its first window's, however far back it
+  // reads, so a follow hears a message that lands between two windows.
+  let followFrom = 0;
   const readPage = () =>
     readAuthorized(input.storage, authorize, (selector) => {
       pageStart = position;
@@ -1267,6 +1278,7 @@ export async function readSharedChannelPage<Message extends { relaySeq: number }
           ? input.storage.fetchChannelMessages(page)
           : input.storage.fetchChatMessages({ ...page, channelWireId: input.channelWireId });
       position = result.nextCursor;
+      if (pageStart === start) followFrom = result.latestCursor;
       const messages: PagedChatMessage[] = [];
       // The deletes this page passes. An open follow is past each deleted
       // message's coordinate, so it learns of the delete from these.
@@ -1349,13 +1361,28 @@ export async function readSharedChannelPage<Message extends { relaySeq: number }
       return {
         messages,
         deleted,
-        nextCursor: following ? result.nextCursor : result.latestCursor,
+        nextCursor: following ? result.nextCursor : followFrom,
         ...(following
           ? { hasMore: result.hasMore }
           : { olderCursor: result.hasMore ? result.nextCursor : null }),
       };
     });
   let page = readPage();
+  // File changes and other chats can fill a window, so an older page reads on
+  // until one holds a message. Its cursors are those the reader would get by
+  // asking again. Other requests run between windows, and each is authorized.
+  for (
+    let windows = 1;
+    windows < CHAT_HISTORY_WINDOWS &&
+    page.messages.length === 0 &&
+    "olderCursor" in page &&
+    page.olderCursor !== null;
+    windows += 1
+  ) {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    if (input.signal.aborted || input.admitWindow?.() === false) break;
+    page = readPage();
+  }
   const caughtUp = () =>
     page.messages.length === 0 && page.nextCursor === since && "hasMore" in page && !page.hasMore;
   if (following && hold > 0 && caughtUp()) {
