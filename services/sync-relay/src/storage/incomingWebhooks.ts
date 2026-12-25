@@ -2153,13 +2153,14 @@ function replaceIncomingWebhookSigningSeal(
 ): boolean {
   const delta =
     Buffer.byteLength(signingJson, "utf8") - Buffer.byteLength(seal.signingJson, "utf8");
-  return (
-    storage.db
-      .prepare(
-        `UPDATE sync_relay_incoming_webhooks
+  return storage.quietTx(
+    () =>
+      storage.db
+        .prepare(
+          `UPDATE sync_relay_incoming_webhooks
             SET signing_json = ?, storage_bytes = storage_bytes + ?
           WHERE webhook_id = ? AND signing_json = ?`,
-      )
-      .run(signingJson, delta, seal.webhookId, seal.signingJson).changes === 1
+        )
+        .run(signingJson, delta, seal.webhookId, seal.signingJson).changes === 1,
   );
 }

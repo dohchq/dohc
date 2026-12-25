@@ -439,13 +439,14 @@ export function renewPhoneAppLaunch(
   storage: SyncRelayStorage,
   input: { launchHash: string; nowMs: number; expiresAtMs: number },
 ): boolean {
-  return (
-    db(storage)
-      .prepare(
-        `UPDATE ${PHONE_APP_LAUNCHES} SET expires_at_ms = max(expires_at_ms, ?)
+  return context(storage).quietTx(
+    () =>
+      db(storage)
+        .prepare(
+          `UPDATE ${PHONE_APP_LAUNCHES} SET expires_at_ms = max(expires_at_ms, ?)
          WHERE token_hash = ? AND launch_host IS NOT NULL AND expires_at_ms > ?`,
-      )
-      .run(input.expiresAtMs, input.launchHash, input.nowMs).changes === 1
+        )
+        .run(input.expiresAtMs, input.launchHash, input.nowMs).changes === 1,
   );
 }
 
