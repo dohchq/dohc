@@ -397,7 +397,7 @@ describe("a list that comes back to a canvas", () => {
     expect(within(grid()).queryByRole("button", { name: "Send it" })).toBeNull();
   });
 
-  it("draws a small text list as notes from what it last showed, with nothing to edit yet", async () => {
+  it("draws a small text list as notes from what it last showed, with nothing to edit or copy yet", async () => {
     const text: TransactionalDatasetDescription = {
       ...dataset,
       tables: [{ ...dataset.tables[0]!, fields: dataset.tables[0]!.fields.slice(1) }],
@@ -414,6 +414,8 @@ describe("a list that comes back to a canvas", () => {
     expect(screen.getByRole("article").textContent).toContain("Alice");
     const pencil = () => within(screen.getByRole("article")).getByRole<HTMLButtonElement>("button");
     expect(pencil().disabled).toBe(true);
+    const notes = () => screen.getByRole("article").parentElement!;
+    expect(notes().style.userSelect).toBe("none");
     // A side panel has no place beside the notes, so they give way to it.
     const automations = { open: true, count: 1, onToggle: vi.fn(), close: vi.fn() };
     const placementView = { value: view, compact: true, change: vi.fn() };
@@ -423,6 +425,7 @@ describe("a list that comes back to a canvas", () => {
     await at.answer(found("Alicia", 4));
     expect(screen.getByRole("article").textContent).toContain("Alicia");
     expect(pencil().disabled).toBe(false);
+    expect(notes().style.userSelect).toBe("");
   });
 });
 

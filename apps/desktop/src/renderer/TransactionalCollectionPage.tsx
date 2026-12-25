@@ -3838,7 +3838,13 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   );
   if (letters)
     return (
-      <section ref={setPageAnchor} className="canvas-letters" aria-label={table.name}>
+      <section
+        ref={setPageAnchor}
+        className="canvas-letters"
+        aria-label={table.name}
+        // Text it last showed can't be copied. Inline, because add.css lets notes be selected.
+        style={page ? undefined : { userSelect: "none" }}
+      >
         {widgetList}
         {drawn.rows.map((row) => {
           const name = recordName(row, fields);
