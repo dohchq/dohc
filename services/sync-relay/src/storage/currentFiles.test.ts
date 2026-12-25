@@ -8,6 +8,7 @@ import {
   initializeCurrentFileKeySchema,
   OBJECT_MOMENT_INSERT_SQL,
   objectMomentFromMomentPayload,
+  REFUSED_CHANGE_INSERT_SQL,
 } from "./currentFiles";
 import type { StorageContext } from "./context";
 import { createLargeFileTables } from "./fileLayouts";
@@ -213,6 +214,7 @@ function largeFileHome() {
       );
     const did = applyCurrentFileOp(statements, "ws", opKind, json, relaySeq, largeFiles);
     if (did?.large) recordLargeFileChangeInTransaction(storageDb, relaySeq, did.large);
+    if (did?.refused) db.prepare(REFUSED_CHANGE_INSERT_SQL).run(relaySeq);
   };
   type State = { id: string; path: string; sha: string } | null;
   const change = (

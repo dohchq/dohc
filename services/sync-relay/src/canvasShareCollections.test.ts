@@ -8,15 +8,18 @@ import {
   chatChannelCreate,
   claimWorkspace,
   createShare,
+  closeTestStorage,
   closeTestStorages,
   json,
   jsonBody,
   logOp,
   moment,
   putBlob,
+  reopenTestStorage,
   request,
   resetOpSeq,
   sha256,
+  storagePath,
   testHandler,
   testStorage,
 } from "./testing";
@@ -481,6 +484,79 @@ describe("a Document Collection in a canvas share", () => {
     expect(await blob(h, ids, "private page")).toBe(404);
     await move(h, saved, "Private/a.md");
     expect(await held()).toEqual(files(DEFINITION, PLAN, RECORDS[1]!));
+  });
+
+  it("keeps the list when what the server refused is followed by a delete where it would be", async () => {
+    const { h } = await setup();
+    const ids = await shared(h, "edit");
+    await edit(h, DEFINITION, "name: To do\n");
+    await move(h, DEFINITION, "Private/collection.yaml");
+    await remove(h, ["Private/collection.yaml", DEFINITION[1], DEFINITION[2]]);
+    await edit(h, RECORDS[0]!, "record a, second");
+    expect(await blob(h, ids, "record a, second")).toBe(200);
+    expect((await log(h, ids)).text).not.toContain('"delete"');
+  });
+
+  it("never names a path that a record had only in a move the server refused", async () => {
+    const { h } = await setup();
+    const [path, text, id] = RECORDS[0]!;
+    const ids = await shared(h, "edit");
+    await edit(h, RECORDS[0]!, "saved meanwhile");
+    await move(h, RECORDS[0]!, "Tasks/a2.md");
+    await move(h, DEFINITION, "Private/collection.yaml");
+    // That computer goes on from its own move, and another moves the file that is there.
+    await move(h, ["Tasks/a2.md", text, id], "Private/a2.md");
+    await move(h, [path, "saved meanwhile", id], "Private/a.md");
+    const seen = (await log(h, ids)).text;
+    expect(seen).toContain(path);
+    expect(seen).not.toContain("a2.md");
+  });
+
+  it("never names a record that left before the share, whatever was refused since", async () => {
+    const { h } = await setup();
+    const [path, text, id] = RECORDS[1]!;
+    await move(h, RECORDS[1]!, "Private/b.md");
+    const ids = await shared(h, "edit");
+    const later: File = [path, "another record", "later"];
+    await add(h, [later]);
+    // Another computer still has the first record here.
+    await move(h, RECORDS[1]!, "Tasks/b2.md");
+    await edit(h, later, "another record, second");
+    await move(h, ["Tasks/b2.md", text, id], "Private/b3.md");
+    const { moments, text: seen } = await log(h, ids);
+    for (const hidden of ["b2.md", "b3.md", sha256(text)]) expect(seen).not.toContain(hidden);
+    expect(Object.fromEntries(apply(new Map(), moments))).toEqual(
+      files(DEFINITION, PLAN, RECORDS[0]!, [path, "another record, second", "later"]),
+    );
+  });
+
+  it("keeps a canvas's page that a refused move would have put in a list", async () => {
+    const page: File = [`${CANVAS}/notes/page.md`, "a page", "page"];
+    const { h } = await setup([DEFINITION, page]);
+    const ids = await shared(h, "view", { collections: [] });
+    await edit(h, DEFINITION, "name: To do\n");
+    await move(h, DEFINITION, `${CANVAS}/notes/collection.yaml`);
+    expect(await blob(h, ids, "a page")).toBe(200);
+    await move(h, [DEFINITION[0], "name: To do\n", "tasks"], `${CANVAS}/notes/collection.yaml`);
+    expect(await blob(h, ids, "a page")).toBe(404);
+  });
+
+  it("starts with a home whose shared list ended before comments kept their place", async () => {
+    const { h, storage } = await setup();
+    const ids = await shared(h, "view");
+    await edit(h, DEFINITION, "name: To do\n");
+    await move(h, DEFINITION, "Private/collection.yaml");
+    await move(h, [DEFINITION[0], "name: To do\n", "tasks"], "Private/collection.yaml");
+    const path = storagePath(storage);
+    storage.db.exec(`DROP TRIGGER sync_relay_object_placed;
+      DROP TRIGGER sync_relay_object_moved;
+      DROP TABLE sync_relay_object_places;
+      DROP TABLE sync_relay_shared_places;
+      DELETE FROM sync_relay_migrations WHERE migration_id = 'shared-comments-v1'`);
+    closeTestStorage(storage);
+    const started = testHandler(reopenTestStorage(path));
+    expect(await blob(started, ids, "the plan")).toBe(200);
+    expect(await blob(started, ids, "record a")).toBe(404);
   });
 
   it("lists the canvas's own files alone on the invitation page", async () => {

@@ -1015,10 +1015,7 @@ describe("everyone who has a place", () => {
     const prepare = db.prepare.bind(db);
     let asked = 0;
     db.prepare = (sql) => {
-      if (
-        sql.includes("SELECT path, relay_seq FROM sync_relay_object_places WHERE workspace_id = ?1")
-      )
-        asked += 1;
+      if (sql.includes("FROM sync_relay_object_places")) asked += 1;
       return prepare(sql);
     };
     expect(await threads(r, BEN, last)).toEqual(["before"]);

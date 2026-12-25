@@ -1554,8 +1554,9 @@ shared with by name gets an arrived version only while it is the current file,
 even at Edit.
 The log keeps a change the relay refused because the file had changed or its new
 name was in use. It changes nothing for a recipient, as it changes nothing on
-Main. Once a later change takes the same path, the relay can't tell whether it
-refused a save there, so an Edit recipient may then read that save as history.
+Main or in the version it names. The relay records the refusal as it writes the
+change, and never works it out later. A change from before the relay kept this
+record has none, so recipients are still told of it.
 The relay reads the level from the current grant on every request, so a
 narrowed grant loses history on its next read. Bytes a device already holds stay there.
 

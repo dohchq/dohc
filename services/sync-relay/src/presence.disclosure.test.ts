@@ -156,6 +156,7 @@ async function moment(
   path: string,
   versionId = "main",
   objectId = "object",
+  from?: string,
 ) {
   const sha256 = createHash("sha256").update("").digest("hex");
   f.storage.putBlob({
@@ -169,8 +170,9 @@ async function moment(
     versionId,
     momentId: "m" + seq,
     recordedAtMs: seq + 1,
-    operation: "write",
+    operation: from ? "rename" : "write",
     path,
+    ...(from && { payloadBeforePath: from, payloadBeforeBlobSha256: sha256 }),
     payloadAfterPath: path,
     payloadAfterBlobSha256: sha256,
     payloadAfterContentKind: "text",
@@ -199,7 +201,7 @@ it("resolves object topics from the relay log and refuses unknown objects, wrong
       expect(r.status).toBe(404);
     }
   }
-  await moment(f, 1, "notes/.env");
+  await moment(f, 1, "notes/.env", "main", "object", "notes/a.md");
   expect(
     (
       await f.post(

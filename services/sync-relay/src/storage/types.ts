@@ -1870,15 +1870,8 @@ export interface SyncRelayStorage {
   }): Array<{ path: string; row: SyncRelayLogRow }>;
   /** Folders inside a canvas folder that hold or held a list on main. A canvas share leaves them out. */
   canvasListFolders(workspaceId: string): string[];
-  currentFileRelaySeq(input: {
-    workspaceId: string;
-    versionId: string;
-    path: string;
-  }): number | null;
-  /** Whether main, or the version it names, surely refused this logged change to a file. */
-  refusedChange(
-    row: Pick<SyncRelayLogRow, "workspaceId" | "relaySeq" | "opKind" | "payloadJson">,
-  ): boolean;
+  /** Whether the current files refused the change at this log position. */
+  refusedChange(relaySeq: number): boolean;
   isCurrentFileState(input: {
     workspaceId: string;
     versionId: string;

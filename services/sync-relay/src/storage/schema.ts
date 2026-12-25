@@ -50,7 +50,11 @@ import { initializeCanvasListFolderSchema } from "./canvasListFolders";
 import { initializeCanvasShareSchema } from "./canvasShares";
 import { initializeSharedCollectionSchema } from "./sharedCollections";
 import { initializeSharedComments } from "./sharedComments";
-import { initializeCurrentFileKeySchema, rebuildObjectPlaces } from "./currentFiles";
+import {
+  initializeCurrentFileKeySchema,
+  initializeRefusedChanges,
+  rebuildObjectPlaces,
+} from "./currentFiles";
 import {
   initializePushDeviceSchema,
   initializePushRevokedSessionSchema,
@@ -1744,6 +1748,7 @@ export function initializeSyncRelaySchema(db: SqliteDb): void {
   initializeAutomationServerScheduleSchema(db);
   initializeAutomationServerUnsentRunSchema(db);
   initializeCurrentFileKeySchema(db);
+  initializeRefusedChanges(db);
   initializeWorkReferenceSchema(db);
   initializeLayoutRevisions(db);
   initializeCollectionWriteSchema(db);

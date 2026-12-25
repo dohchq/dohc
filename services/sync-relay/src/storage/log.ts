@@ -31,13 +31,13 @@ import {
 import {
   recordLargeFileChangeInTransaction,
   recordNamedLargeFilesInTransaction,
-  recordOutdatedLargeFileOpInTransaction,
 } from "./largeFiles";
 import {
   OBJECT_PATH_LEFT_SQL,
   OBJECT_PATH_UPSERT_SQL,
   OBJECT_SEEN_SQL,
   OBJECT_MOMENT_INSERT_SQL,
+  REFUSED_CHANGE_INSERT_SQL,
   VERSION_SNAPSHOT_BLOB_INSERT_SQL,
   currentFileStatements,
   objectMomentFromMomentPayload,
@@ -497,6 +497,7 @@ export function appendLogBatchInTransaction(
   );
   const objectPathStmt = storage.db.prepare(OBJECT_PATH_UPSERT_SQL);
   const objectLeftStmt = storage.db.prepare(OBJECT_PATH_LEFT_SQL);
+  const refusedStmt = storage.db.prepare(REFUSED_CHANGE_INSERT_SQL);
   const objectSeenStmt = storage.db.prepare(OBJECT_SEEN_SQL);
   const objectMomentStmt = storage.db.prepare(OBJECT_MOMENT_INSERT_SQL);
   const canvasListFolderStmt = storage.db.prepare(CANVAS_LIST_FOLDER_INSERT_SQL);
@@ -523,12 +524,11 @@ export function appendLogBatchInTransaction(
     deletedCopies.get(op)?.(Number(result.lastInsertRowid));
     // A departed publication must move neither projection: either one
     // alone would bring the document back where it no longer is.
-    if (
-      op.settlementAdmission?.status === "refused" ||
-      op.relayAdmission !== undefined ||
-      duplicateRecovery(op)
-    )
+    if (op.settlementAdmission?.status === "refused" || op.relayAdmission !== undefined) continue;
+    if (duplicateRecovery(op)) {
+      refusedStmt.run(Number(result.lastInsertRowid));
       continue;
+    }
     if (op.opKind === "chat.message.append") chatMessages.push(Number(result.lastInsertRowid));
     if (op.opKind === "chat.decision.set") decisions.push(op.payloadJson);
     if (op.opKind === "ydoc.update" && owner !== undefined && op.admittedAuthorSnapshot)
@@ -599,11 +599,6 @@ export function appendLogBatchInTransaction(
           moment.recordedAtMs,
         );
         recordMomentLayouts(storage.db, input.workspaceId, moment, op.payloadJson);
-        const listFolder =
-          moment.versionId === "main" && moment.path !== null
-            ? canvasListFolderOf(moment.path)
-            : null;
-        if (listFolder) canvasListFolderStmt.run(input.workspaceId, listFolder);
       }
     }
     if (op.opKind === "version.create") {
@@ -642,15 +637,12 @@ export function appendLogBatchInTransaction(
     }
     if (did?.large)
       recordLargeFileChangeInTransaction(storage.db, Number(result.lastInsertRowid), did.large);
-    else if (op.opKind === "moment.append")
-      recordOutdatedLargeFileOpInTransaction(
-        storage,
-        input.workspaceId,
-        op.payloadJson,
-        Number(result.lastInsertRowid),
-      );
-    if (landed !== null)
+    if (did?.refused) refusedStmt.run(Number(result.lastInsertRowid));
+    else if (landed !== null) {
+      const listFolder = canvasListFolderOf(landed);
+      if (listFolder) canvasListFolderStmt.run(input.workspaceId, listFolder);
       endReplacedCollections(storage, input.workspaceId, landed, Number(result.lastInsertRowid));
+    }
   }
   // A batch that took the workspace over rolls back.
   if (newOps.length > 0 && !input.quotaExempt)

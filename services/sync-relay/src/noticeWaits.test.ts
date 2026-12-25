@@ -170,11 +170,6 @@ function logWriter(storage: SyncRelayStorage, workspaceId = "trip") {
             typeof payload.versionId === "string" ? payload.versionId : "main",
             payload.path ?? null,
           );
-        if ((payload.versionId ?? "main") === "main")
-          context.db
-            .prepare(`INSERT INTO sync_relay_object_paths (workspace_id, object_id, path, relay_seq)
-          VALUES (?, ?, ?, ?) ON CONFLICT DO UPDATE SET path = excluded.path, relay_seq = excluded.relay_seq`)
-            .run(workspaceId, String(payload.objectId), payload.path ?? null, relaySeq);
       }
       return relaySeq;
     });

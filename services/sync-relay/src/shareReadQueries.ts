@@ -92,7 +92,6 @@ export function createShareReadQueries(
     | "laterObjectMomentPaths"
     | "listLinkRevisionLogRows"
     | "currentObjectFile"
-    | "currentFileRelaySeq"
     | "refusedChange"
     | "isCurrentFileState"
     | "listCurrentFileLogRowsByBlob"
@@ -192,21 +191,12 @@ export function createShareReadQueries(
     );
     if (!moved?.decision.allowed) return null;
     if (audience === "accountless") return moved.decision;
-    // The log keeps a move the server refused because a file changed or was in
-    // the way. An arrival is served only while it is the current file, so a
-    // refused one never is. Whatever replaces it is served on its own.
-    const file = {
-      workspaceId: row.workspaceId,
-      versionId: targetVersionId(files),
-      path: String(moved.departs ? record.payloadBeforePath : record.payloadAfterPath),
-    };
+    // An arrival is served only while it is the current file. Whatever
+    // replaces it is served on its own.
     if (!moved.departs)
-      return storage.isCurrentFileState({ ...file, relaySeq: row.relaySeq })
+      return isCurrentState(row.workspaceId, files, row, record.payloadAfterPath)
         ? moved.decision
         : null;
-    // A departure that took effect left nothing older where it started.
-    const at = storage.currentFileRelaySeq(file);
-    if (at !== null && at < row.relaySeq) return null;
     // Only the name goes: the reader may never have been served what the file
     // held. A link's page needs that digest to take the file away.
     (moved.decision.payload as Record<string, unknown>).payloadBeforeBlobSha256 = null;
@@ -227,7 +217,7 @@ export function createShareReadQueries(
     const seen = decision.allowed
       ? decision
       : (visibleHalfOfMove(selector, row, chatResolver, audience, half) ?? decision);
-    return seen.allowed && storage.refusedChange(row) ? { allowed: false } : seen;
+    return seen.allowed && storage.refusedChange(row.relaySeq) ? { allowed: false } : seen;
   };
 
   // Below Edit a recipient reads current files only. A moment or fork

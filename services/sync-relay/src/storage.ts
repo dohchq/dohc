@@ -2669,16 +2669,8 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     return readCanvasListFolders(this.db, workspaceId);
   }
 
-  currentFileRelaySeq(input: {
-    workspaceId: string;
-    versionId: string;
-    path: string;
-  }): number | null {
-    return currentFilesStorage.currentFileRelaySeq(this, input);
-  }
-
-  refusedChange(row: Parameters<SyncRelayStorage["refusedChange"]>[0]): boolean {
-    return currentFilesStorage.refusedChange(this, row);
+  refusedChange(relaySeq: number): boolean {
+    return currentFilesStorage.refusedChange(this, relaySeq);
   }
 
   isCurrentFileState(input: {

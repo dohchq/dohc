@@ -8,7 +8,7 @@ import { CanvasFolder } from "@dohc/workspace-contracts/canvas";
 import { badRequest } from "../errors";
 import { pathCollisionKey } from "../pathCollisionKey";
 import type { StorageContext } from "./context";
-import { currentFileObjectId, refusedChange } from "./currentFiles";
+import { currentFileObjectId, notRefusedSql } from "./currentFiles";
 import type { SqliteDb } from "./types";
 
 // The Document Collections a canvas share includes (ADR 0023). Each row pins
@@ -160,44 +160,6 @@ function momentSeq(
   return row?.relay_seq == null ? null : Number(row.relay_seq);
 }
 
-// The oldest, or newest, of the object's moments from `after` to `upTo` that main took and `wanted` picks.
-// One main refused is only in the log, and says nothing of where the object was.
-function findTaken(
-  storage: StorageContext,
-  object: { workspaceId: string; objectId: string },
-  order: "oldest" | "newest",
-  span: { after?: number; upTo?: number; notAt?: string },
-  wanted: (path: string | null) => boolean = () => true,
-): { path: string | null; relaySeq: number } | undefined {
-  const { workspaceId, objectId } = object;
-  const rows = storage.db
-    .prepare(
-      `SELECT path, relay_seq FROM sync_relay_object_moments INDEXED BY idx_sync_relay_object_moments_latest
-        WHERE workspace_id = ? AND version_id = 'main' AND object_id = ? AND relay_seq > ? AND relay_seq <= ?
-          AND path IS NOT ? ORDER BY relay_seq ${order === "oldest" ? "ASC" : "DESC"}`,
-    )
-    .iterate(
-      workspaceId,
-      objectId,
-      span.after ?? 0,
-      span.upTo ?? Number.MAX_SAFE_INTEGER,
-      span.notAt ?? "",
-    );
-  const logged = storage.db.prepare("SELECT payload_json FROM sync_relay_log WHERE relay_seq = ?");
-  for (const row of rows) {
-    const path = typeof row.path === "string" ? row.path : null;
-    const relaySeq = Number(row.relay_seq);
-    if (!wanted(path)) continue;
-    const payloadJson = String(logged.get(relaySeq)?.payload_json ?? "null");
-    if (!refusedChange(storage, { workspaceId, relaySeq, opKind: "moment.append", payloadJson }))
-      return { path, relaySeq };
-  }
-  return undefined;
-}
-
-const inList = (list: Pick<Included, "path">, path: string | null) =>
-  path !== null && sharedCollectionOf([list.path], path) !== null;
-
 // The last log position before the share where the object was outside the list, or 0.
 function lastAway(
   storage: StorageContext,
@@ -205,9 +167,38 @@ function lastAway(
   objectId: string,
   list: Included,
 ): number {
-  const before = { upTo: list.since };
-  const outside = (path: string | null) => !inList(list, path);
-  return findTaken(storage, { workspaceId, objectId }, "newest", before, outside)?.relaySeq ?? 0;
+  return storage.db
+    .prepare(
+      `SELECT path, MAX(relay_seq) AS relay_seq
+         FROM sync_relay_object_moments AS m INDEXED BY idx_sync_relay_object_moments_latest
+        WHERE ${notRefusedSql("m")} AND workspace_id = ? AND version_id = 'main' AND object_id = ? AND relay_seq <= ?
+        GROUP BY path`,
+    )
+    .all(workspaceId, objectId, list.since)
+    .reduce(
+      (last, { path, relay_seq }) =>
+        typeof path === "string" && sharedCollectionOf([list.path], path) !== null
+          ? last
+          : Math.max(last, Number(relay_seq)),
+      0,
+    );
+}
+
+// The object's path at `relaySeq` on main: null when it was deleted or not there yet.
+function latestPath(
+  storage: StorageContext,
+  workspaceId: string,
+  objectId: string,
+  relaySeq: number,
+): string | null {
+  const row = storage.db
+    .prepare(
+      `SELECT path FROM sync_relay_object_moments AS m INDEXED BY idx_sync_relay_object_moments_latest
+        WHERE ${notRefusedSql("m")} AND workspace_id = ? AND version_id = 'main' AND object_id = ? AND relay_seq <= ?
+        ORDER BY relay_seq DESC LIMIT 1`,
+    )
+    .get(workspaceId, objectId, relaySeq);
+  return typeof row?.path === "string" ? row.path : null;
 }
 
 function endOf(
@@ -217,10 +208,15 @@ function endOf(
   replaced: number | null,
 ): number | null {
   const definition = `${list.path}/${SHARED_COLLECTION_DEFINITION}`;
-  const object = { workspaceId, objectId: list.objectId };
-  const elsewhere = { after: list.since, notAt: definition };
-  const left = findTaken(storage, object, "oldest", elsewhere);
-  const ends = [left?.relaySeq, replaced].filter((seq) => seq != null);
+  const left = storage.db
+    .prepare(
+      `SELECT MIN(relay_seq) AS relay_seq
+         FROM sync_relay_object_moments AS m INDEXED BY idx_sync_relay_object_moments_latest
+        WHERE ${notRefusedSql("m")} AND workspace_id = ? AND version_id = 'main' AND object_id = ? AND relay_seq > ?
+          AND path IS NOT ?`,
+    )
+    .get(workspaceId, list.objectId, list.since, definition);
+  const ends = [left?.relay_seq, replaced].flatMap((seq) => (seq == null ? [] : [Number(seq)]));
   if (ends.length) return Math.min(...ends);
   const current = currentFileObjectId(storage, {
     workspaceId,
@@ -263,11 +259,18 @@ function wasInList(
   objectId: string,
   list: Included,
 ): boolean {
-  const object = { workspaceId, objectId };
-  const shared = findTaken(storage, object, "newest", { upTo: list.since });
-  if (shared && inList(list, shared.path)) return true;
-  const later = { after: list.since, upTo: (list.ended ?? Number.MAX_SAFE_INTEGER) - 1 };
-  return findTaken(storage, object, "oldest", later, (path) => inList(list, path)) !== undefined;
+  const inList = (path: unknown) =>
+    typeof path === "string" && sharedCollectionOf([list.path], path) !== null;
+  if (inList(latestPath(storage, workspaceId, objectId, list.since))) return true;
+  return storage.db
+    .prepare(
+      `SELECT DISTINCT path
+         FROM sync_relay_object_moments AS m INDEXED BY idx_sync_relay_object_moments_latest
+        WHERE ${notRefusedSql("m")} AND workspace_id = ? AND version_id = 'main' AND object_id = ?
+          AND relay_seq > ? AND relay_seq < ?`,
+    )
+    .all(workspaceId, objectId, list.since, list.ended ?? Number.MAX_SAFE_INTEGER)
+    .some((row) => inList(row.path));
 }
 
 function namedBefore(
@@ -280,8 +283,8 @@ function namedBefore(
   return (
     storage.db
       .prepare(
-        `SELECT 1 FROM sync_relay_object_moments INDEXED BY idx_sync_relay_object_moments_path
-          WHERE workspace_id = ? AND version_id = 'main' AND path = ? AND relay_seq < ?
+        `SELECT 1 FROM sync_relay_object_moments AS m INDEXED BY idx_sync_relay_object_moments_path
+          WHERE ${notRefusedSql("m")} AND workspace_id = ? AND version_id = 'main' AND path = ? AND relay_seq < ?
             AND object_id = ? LIMIT 1`,
       )
       .get(workspaceId, path, relaySeq, objectId) !== undefined
