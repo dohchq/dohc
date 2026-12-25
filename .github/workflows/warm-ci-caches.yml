@@ -230,4 +230,10 @@ jobs:
       - name: Compile the app and its native modules
         if: steps.gradle-cache.outputs.cache-hit != 'true'
         working-directory: apps/mobile/android
-        run: ./gradlew compileDebugSources --no-daemon --console=plain --stacktrace
+        # The build cache keeps each module's compiled classes, so a pull request compiles only what it changed.
+        run: ./gradlew compileDebugSources --build-cache --no-daemon --console=plain --stacktrace
+      # Unpacked and instrumented copies of files that the cache also holds as downloaded. Gradle makes them again in
+      # about the time it takes to restore them, and they'd fill 0.6 GB of the repository's 10 GB of caches.
+      - name: Drop the largest copies before saving
+        if: steps.gradle-cache.outputs.cache-hit != 'true'
+        run: du -sm ~/.gradle/caches/*/transforms/* | awk '$1 > 5 { print $2 }' | xargs -r rm -rf
