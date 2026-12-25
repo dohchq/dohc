@@ -11,6 +11,7 @@ import { visibleSharePath } from "@dohc/security-contract/share-selector";
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
 import type { LiveNoteAction, LiveNoteRecord } from "@dohc/workspace-contracts/live-note";
 import type { SyncRelayStorage } from "./storage";
+import type { StorageContext } from "./storage/context";
 import type { LiveJournalHistoryAuthority } from "./storage/liveJournalHistory";
 import type {
   LiveNoteStartFailure,
@@ -25,6 +26,7 @@ import {
   parseStoredAnyShareSelectorJson,
 } from "./shareFilter";
 import { canonicalLiveSelector } from "./storage/liveDocumentAuthority";
+import { workspaceHasLivePause } from "./storage/liveRoomPauses";
 import { parseShareId, parseWorkspaceId } from "./requestInputs";
 import { badRequest, errorResponse, notFound, RelayError, relayError } from "./errors";
 import { conditionalJsonResponse } from "./conditionalJson";
@@ -861,7 +863,8 @@ export function createServiceHostEnrollmentRoutes(options: {
       // Whether the workspace's hosted replica diverged, even once its owner stopped every document.
       if (request.method === "GET") {
         const identity = storage.getWorkspaceIdentity(workspaceId),
-          kept = storage.listServiceKeptEdits(workspaceId);
+          kept = storage.listServiceKeptEdits(workspaceId),
+          candidates = storage.scanServiceHostCandidateShares(undefined, workspaceId);
         return conditional(request, {
           ok: true,
           diverged: !!identity && host.diverged({ workspaceId, ...identity }),
@@ -883,6 +886,10 @@ export function createServiceHostEnrollmentRoutes(options: {
             ? { keptEdits: kept.keptEdits.map((row) => keptView(row, identity)) }
             : {}),
           ...(kept.nextCursor === null ? {} : { keptEditsCursor: kept.nextCursor }),
+          // Always sent, so the owner's desktop asks for its pauses and refusals only when there
+          // can be some. `hasPauses` is read after the documents: a note that pauses in between counts.
+          hasPauses: workspaceHasLivePause(storage as StorageContext, workspaceId),
+          hasEditShares: candidates.shares.length > 0 || candidates.nextCursor !== null,
         });
       }
       if (

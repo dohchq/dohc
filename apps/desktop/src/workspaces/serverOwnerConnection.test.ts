@@ -215,3 +215,48 @@ it("rejects a late discovery response after disconnect or workspace rebinding", 
     await expect(read).rejects.toThrow();
   }
 });
+
+it("ends a told refusal when no share lets anyone edit, and still waits ten seconds to ask again", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    const f = fixture(),
+      signal = new AbortController().signal;
+    const session = (await f.connection.connect(f.workspace, signal))!;
+    const page = (paths: string[], nextCursor: string | null = null) =>
+      new Response(
+        JSON.stringify({
+          ok: true,
+          refusals: paths.length
+            ? [{ shareId: "share", paths, code: "bad_request", message: "Too many files." }]
+            : [],
+          nextCursor,
+        }),
+      );
+    // The first page of two refuses a share, so the next read would continue after it.
+    f.fetch.mockResolvedValueOnce(page(["notes"], "share"));
+    await session.refusals(signal);
+    expect(f.connection.hasRefusals("workspace")).toBe(true);
+    expect(f.changed).toHaveBeenCalledTimes(1);
+
+    session.noRefusals();
+    expect(f.connection.hasRefusals("workspace")).toBe(false);
+    expect(f.changed).toHaveBeenCalledTimes(2);
+    session.noRefusals();
+    expect(f.changed).toHaveBeenCalledTimes(2);
+
+    // Shared again at once: the last read was under ten seconds ago.
+    await session.refusals(signal);
+    expect(f.fetch).toHaveBeenCalledTimes(1);
+    vi.setSystemTime(Date.now() + 10_000);
+    f.fetch.mockResolvedValueOnce(page([]));
+    await session.refusals(signal);
+    expect(f.fetch).toHaveBeenLastCalledWith(
+      "https://relay.test/sync/workspace/live-host?refusals=1",
+      expect.anything(),
+    );
+    expect(f.connection.hasRefusals("workspace")).toBe(false);
+    expect(f.changed).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});

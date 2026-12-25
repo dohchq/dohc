@@ -211,6 +211,7 @@ export function fakeServerOwnerDelivery(session: Partial<Session> = {}) {
     signal: credentials.signal,
     assertCurrent() {},
     refusals: async () => {},
+    noRefusals() {},
     documents: async () => ({ ok: true, documents: [] }),
     retire: async () => 0,
     journal: async (binding, after) => {

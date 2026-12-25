@@ -225,6 +225,18 @@ export function liveRoomPauseCopy(
   return row ? new Uint8Array(row.copy_bytes as Uint8Array) : undefined;
 }
 
+/**
+ * Whether `liveRoomPauses` would list any note. A pause whose copy is written still counts: it
+ * holds its note until the owner resumes it.
+ */
+export function workspaceHasLivePause(storage: StorageContext, workspaceId: string): boolean {
+  return (
+    storage.db
+      .prepare(`SELECT 1 FROM ${LIVE_ROOM_PAUSES} WHERE workspace_id=? LIMIT 1`)
+      .get(workspaceId) !== undefined
+  );
+}
+
 export function workspaceHasUnwrittenLivePause(
   storage: StorageContext,
   workspaceId: string,
