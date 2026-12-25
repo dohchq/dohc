@@ -842,7 +842,9 @@ fn apply_moment_append(
                 || equivalent_preimage
                 || recorded_preimage
         }) && conflicting_occupant.is_none()
-            && !large_files::has_another_successor(tx, &envelope.workspace_id, payload)?
+            // An answer was checked against the file here as a whole.
+            && !(mode.ordinary()
+                && large_files::has_another_successor(tx, &envelope.workspace_id, payload)?)
     } || answers_question
         && (local.is_some() || payload.operation != "delete");
     let after_kind = ContentKind::from_wire(payload.payload_after_content_kind.as_deref());

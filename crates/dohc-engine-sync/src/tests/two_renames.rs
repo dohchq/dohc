@@ -1,7 +1,7 @@
 //! Devices rename one file apart. Whoever answers, one answer settles every
 //! device on the same file. Changes travel through one relay log.
 
-use super::record_file_edit::{a_changes, a_journals, device, resolve_named};
+use super::record_file_edit::{a_changes, a_journals, device, resolve_named, resolve_reviewed};
 use super::*;
 use dohc_engine_collab::{DocKey, Ydoc};
 use dohc_engine_domain::ResolveConflictKind::{ApplyIncoming, KeepCurrent};
@@ -140,6 +140,21 @@ impl Devices {
                     .expect("download");
             }
         }
+    }
+
+    /// The device's store gets the binary content `op` names from `elsewhere`.
+    fn downloads_from(&mut self, elsewhere: &Devices, who: usize, op: &ReplicationEnvelope) {
+        let sha = op.payload["payloadAfterBlobSha256"]
+            .as_str()
+            .expect("content");
+        let bytes = crate::relay::local_blob_bytes(
+            &elsewhere.stores[B],
+            sha,
+            crate::hydration::BlobKind::Binary,
+        )
+        .expect("content")
+        .expect("content somebody sent");
+        self.stores[who].put_binary_blob(&bytes).expect("download");
     }
 
     /// One pull pass on `who`, which retries what an earlier pass held.
@@ -919,6 +934,122 @@ fn an_answer_leaves_the_question_about_something_else() {
                 assert_eq!(shown, file, "{case}: it shows what the answer left");
             }
         }
+    }
+}
+
+/// The third device turned down a later name for A's file, because it has
+/// another file there. A's answer about B's change still reaches it.
+#[test]
+fn an_answer_after_a_later_name_was_turned_down() {
+    let kind = Kind::Pdf;
+    for once_large in [false, true] {
+        for deletes in [false, true] {
+            let case = format!("once large {once_large}, deletes {deletes}");
+            let mut d = devices(kind);
+            d.renames(A, "order", "left", 100);
+            d.sends(A);
+            let mut elsewhere = d.copy();
+            elsewhere.pulls(B, &NoLiveLeases);
+            elsewhere.renames(B, "left", "taken", 110);
+            elsewhere.sends(B);
+            let mut later = elsewhere.relay.pop().expect("the later name");
+            later.origin_id = "device-d".into();
+            later.origin_seq = 0;
+            if deletes {
+                d.deletes(B, "order", "gone", 100);
+            } else {
+                d.edits(B, "order", "Print 36.", "b-edit", 100);
+            }
+            d.sends(B);
+            d.pulls(A, &NoLiveLeases);
+            d.other_file(C, "taken", "Another file.", 105);
+            d.relay.push(later);
+            d.pulls(C, &NoLiveLeases);
+            let about_the_name: Vec<String> = d.stores[C]
+                .read_with(|conn| {
+                    conn.prepare(
+                        "SELECT conflict_id FROM conflicts \
+                           WHERE status='open' AND incoming_path=?1",
+                    )?
+                    .query_map([kind.path("taken")], |row| row.get(0))?
+                    .collect()
+                })
+                .expect("questions about the name");
+            assert!(!about_the_name.is_empty(), "{case}: C is asked about it");
+            for (nth, asked) in about_the_name.iter().enumerate() {
+                let answer = format!("c-answer-{nth}");
+                resolve_reviewed(&mut d.stores[C], asked, KeepCurrent, None, &answer, &answer)
+                    .expect("C keeps its files");
+            }
+            if once_large {
+                d.stores[C].enable_large_files(150).expect("large files");
+                d.stores[C]
+                    .write_with(&NoFaults, |tx| {
+                        dohc_engine_storage::track_large_file(tx, "ws", FILE)
+                    })
+                    .expect("a file that was large here");
+            }
+            assert_eq!(d.open()[C], 1, "{case}: C kept its files");
+            d.answers(A, ApplyIncoming, "answer");
+            d.sends(A);
+            d.pulls(C, &NoLiveLeases);
+            let there = files(&d.stores[A]);
+            let mut here = files(&d.stores[C]);
+            here.retain(|file| file.1 == FILE);
+            assert_eq!(here, there, "{case}");
+            assert_eq!(here.len(), usize::from(!deletes), "{case}");
+            assert_eq!(d.open()[C], 0, "{case}: A's answer settles it");
+        }
+    }
+}
+
+/// B and A edit the text while another device makes the file a PDF. The third
+/// device is asked about both, and takes the text that A answers with. Its other
+/// question then shows that text.
+#[test]
+fn an_answer_about_text_shows_in_a_question_about_a_large_file() {
+    for answer in [KeepCurrent, ApplyIncoming] {
+        let mut d = devices(Kind::Note);
+        let mut elsewhere = d.copy();
+        elsewhere.replaces(B, "order", PDF, "a-pdf", 100);
+        elsewhere.sends(B);
+        let mut pdf = elsewhere.relay.pop().expect("the PDF");
+        d.downloads_from(&elsewhere, C, &pdf);
+        pdf.origin_id = "device-d".into();
+        // The note's history came first.
+        pdf.origin_seq = 1;
+        d.edits(A, "order", "Print 30.", "a-edit", 100);
+        d.edits(B, "order", "Print 36.", "b-edit", 100);
+        d.sends(B);
+        d.pulls(C, &NoLiveLeases);
+        d.sends(A);
+        d.pulls(A, &NoLiveLeases);
+        d.relay.push(pdf);
+        d.pulls(C, &NoLiveLeases);
+        assert_eq!(d.open()[C], 2, "{answer:?}: C is asked about both");
+        d.stores[C].enable_large_files(150).expect("large files");
+        d.stores[C]
+            .write_with(&NoFaults, |tx| {
+                dohc_engine_storage::track_large_file(tx, "ws", FILE)
+            })
+            .expect("a file that was large here");
+        d.answers(A, answer.clone(), "answer");
+        d.sends(A);
+        d.pulls(C, &NoLiveLeases);
+        let [there, here] = [A, C].map(|who| files(&d.stores[who]));
+        assert_eq!(here, there, "{answer:?}");
+        assert_eq!(d.open()[C], 1, "{answer:?}: C is still asked the other");
+        let [shown, file] = [
+            "SELECT current_blob_sha256||' '||current_latest_moment_id FROM conflicts \
+               WHERE status='open'",
+            "SELECT blob_sha256||' '||latest_moment_id FROM snapshots",
+        ]
+        .map(|side| {
+            d.stores[C]
+                .read_with(|conn| conn.query_row(side, [], |row| row.get::<_, String>(0)))
+                .expect("the side here")
+        });
+        assert_eq!(shown, file, "{answer:?}: it shows what the answer left");
     }
 }
 
