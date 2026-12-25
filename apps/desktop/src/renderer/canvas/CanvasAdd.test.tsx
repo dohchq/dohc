@@ -125,6 +125,7 @@ api.searchWorkspace.mockImplementation(async ({ searchId }) => {
   api.onSearchResults.mock.calls.at(-1)![0]({ searchId, done: true, limitHit: false, entries: [] });
   return { status: "accepted" };
 });
+const findsNothing = api.searchWorkspace.getMockImplementation()!;
 
 const folder = "canvas-f0d85ec8-19ab-4aea-848a-e059e96b6a80";
 function context() {
@@ -198,6 +199,7 @@ function picker() {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  api.searchWorkspace.mockImplementation(findsNothing);
   api.dataset.mockImplementation(listed);
 });
 
@@ -1144,6 +1146,111 @@ it("uses only the current Find excerpt for a listed file outside deleted canvase
   fireEvent.keyDown(input, { key: "Enter" });
   expect(screen.getByText("Viewing Untitled.md")).toBeTruthy();
   expect(ctx.open).not.toHaveBeenCalled();
+});
+
+// Search over the given files, whose text search answers only when a test says so.
+function slowTextSearch(paths: string[]) {
+  api.searchWorkspace.mockResolvedValue({ status: "accepted" });
+  const files = paths.map((path) => ({ kind: "file" as const, path }));
+  const search = (workspaceId = "home") => (
+    <WorkspaceSessionProvider workspaceId={workspaceId}>
+      <CanvasAdd
+        ctx={{ ...context(), workspaceId, files }}
+        search
+        close={vi.fn()}
+        preview={(path, at) => <p>{`Viewing ${path} at ${at?.line}`}</p>}
+      />
+    </WorkspaceSessionProvider>
+  );
+  const shown = render(search());
+  const type = (value: string) =>
+    fireEvent.change(screen.getByRole("textbox"), { target: { value } });
+  const enter = () => fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+  const answer = async (times: number, lines: Record<string, [string, number]>) => {
+    await waitFor(() => expect(api.searchWorkspace).toHaveBeenCalledTimes(times));
+    const { searchId } = api.searchWorkspace.mock.calls.at(-1)![0];
+    const entries = Object.entries(lines).map(([path, [preview, line]]) => ({
+      path,
+      preview,
+      line,
+      column: 1,
+      matchStart: 0,
+      matchEnd: 1,
+    }));
+    await act(async () =>
+      api.onSearchResults.mock.calls.at(-1)![0]({
+        searchId,
+        done: true,
+        limitHit: false,
+        entries,
+      }),
+    );
+  };
+  return { search, shown, type, enter, answer };
+}
+
+it("keeps text matches that still hold the longer words, but not for Enter", async () => {
+  const { type, enter, answer, shown, search } = slowTextSearch(["intro.md", "a.md", "b.md"]);
+  type("int");
+  await answer(1, { "a.md": ["Paint the Intro sign", 3], "b.md": ["Print more labels", 1] });
+  expect(screen.getByText("Print more labels")).toBeTruthy();
+  // What the last search found answers for the longer word, below the names.
+  type("intro");
+  expect(screen.queryByText("Print more labels")).toBeNull();
+  expect(
+    [...document.querySelectorAll(".cv-add-entry")].map((row) => row.getAttribute("title")),
+  ).toEqual(["intro.md", "a.md"]);
+  // A record or conversation could still come first.
+  type("intro s");
+  enter();
+  expect(screen.queryByText(/^Viewing/)).toBeNull();
+  expect(screen.getByText("Paint the Intro sign")).toBeTruthy();
+  // Another home may hold a file at the same path.
+  shown.rerender(search("other"));
+  expect(screen.queryByText("Paint the Intro sign")).toBeNull();
+  shown.unmount();
+
+  // Emptying the box or a search that fails or finds nothing also ends them for good.
+  const last = slowTextSearch(["a.md"]);
+  const find = async (times: number) => {
+    last.type("intro");
+    await last.answer(times, { "a.md": ["Paint the Intro sign", 3] });
+    expect(screen.getByText("Paint the Intro sign")).toBeTruthy();
+  };
+  const gone = () => {
+    last.type("intro si");
+    expect(screen.queryByText("Paint the Intro sign")).toBeNull();
+  };
+  await find(2);
+  last.type("");
+  gone();
+  await find(3);
+  api.searchWorkspace.mockRejectedValueOnce(new Error("offline"));
+  last.type("intro s");
+  expect(screen.getByText("Paint the Intro sign")).toBeTruthy();
+  await screen.findByRole("button", { name: "Try again" });
+  gone();
+  await find(5);
+  last.type("intro s");
+  await last.answer(6, {});
+  gone();
+  // A click opens the one on screen, at its own line.
+  await find(7);
+  last.type("intro s");
+  fireEvent.click(screen.getByText("Paint the Intro sign"));
+  expect(screen.getByText("Viewing a.md at 3")).toBeTruthy();
+});
+
+it("opens a path match with Enter while a kept text match is above it", async () => {
+  const { type, enter, answer } = slowTextSearch(["a.md", "orders/app.publish.json"]);
+  await screen.findByText("Place order");
+  type("orders/app");
+  await answer(1, { "a.md": ["See orders/app.publish.json", 1] });
+  type("orders/app.p");
+  fireEvent.click(screen.getByRole("button", { name: /Show source files/ }));
+  expect(document.querySelector(".cv-add-entry")?.textContent).toContain("See orders/app");
+  enter();
+  expect(screen.getByText(/^Viewing orders\/app.publish.json/)).toBeTruthy();
 });
 
 it("searches across folders, previews files and jumps to a canvas from the same sheet", async () => {
