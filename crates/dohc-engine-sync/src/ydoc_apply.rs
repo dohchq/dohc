@@ -1059,6 +1059,58 @@ fn comes_before(base: &RelayBase<'_>, marker: &dohc_engine_collab::Marker) -> bo
             .map_or(base.unsent, |held| base.relay_seq < held)
 }
 
+/// A lineage another one replaced, with the text the note showed of it.
+struct ReplacedLineage<'a> {
+    claim: &'a str,
+    parent: Option<&'a str>,
+    content_kind: ContentKind,
+    path: Option<&'a str>,
+    epoch_tag: Option<&'a str>,
+    state: &'a [u8],
+    vector: &'a [u8],
+    text: &'a str,
+}
+
+/// Archive `lineage`, so that what another device still types on it is kept in a
+/// copy.
+fn archive_replaced_lineage_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    key: &DocKey,
+    lineage: &ReplacedLineage<'_>,
+    now_ms: i64,
+) -> Result<(), SyncError> {
+    let state =
+        dohc_engine_storage::put_binary_blob(tx, lineage.state).map_err(SyncError::Storage)?;
+    let vector =
+        dohc_engine_storage::put_binary_blob(tx, lineage.vector).map_err(SyncError::Storage)?;
+    let text = hex_sha256(lineage.text.as_bytes());
+    put_projection_text_blob(tx, lineage.text, &text)?;
+    tx.execute(
+        "INSERT OR IGNORE INTO ydoc_inactive_lineages (workspace_id,version_id,object_id, \
+         lineage_claim_id,parent_claim_id,disposition,content_kind,path,epoch_tag, \
+         full_state_blob_sha256,state_vector_blob_sha256, \
+         last_surfaced_state_vector_blob_sha256,last_surfaced_projection_sha256, \
+         recorded_at_ms,updated_at_ms) \
+         VALUES (?1,?2,?3,?4,?5,'superseded-predecessor',?6,?7,?8,?9,?10,?10,?11,?12,?12)",
+        params![
+            key.workspace_id,
+            key.version_id,
+            key.object_id,
+            lineage.claim,
+            lineage.parent,
+            lineage.content_kind.as_str(),
+            lineage.path,
+            lineage.epoch_tag,
+            state,
+            vector,
+            text,
+            now_ms,
+        ],
+    )
+    .map_err(SyncError::persist)?;
+    Ok(())
+}
+
 /// Keep `marker`'s lineage when it began with an answer that left the note as `base`
 /// has it. Other devices replace that base with the answer's lineage
 /// (`same_text_note`), so this one keeps it too, and archives the base as they
@@ -1091,29 +1143,21 @@ fn keep_answer_over_same_text_in_tx(
     if answered.content != incoming.content {
         return Ok(false);
     }
-    let state = dohc_engine_storage::put_binary_blob(tx, base.incoming.bytes())
-        .map_err(SyncError::Storage)?;
-    let vector = dohc_engine_storage::put_binary_blob(tx, &vector).map_err(SyncError::Storage)?;
-    tx.execute(
-        "INSERT OR IGNORE INTO ydoc_inactive_lineages (workspace_id,version_id,object_id, \
-         lineage_claim_id,disposition,content_kind,path,full_state_blob_sha256, \
-         state_vector_blob_sha256,last_surfaced_state_vector_blob_sha256, \
-         last_surfaced_projection_sha256,recorded_at_ms,updated_at_ms) \
-         VALUES (?1,?2,?3,?4,'superseded-predecessor',?5,?6,?7,?8,?8,?9,?10,?10)",
-        params![
-            key.workspace_id,
-            key.version_id,
-            key.object_id,
-            replaced,
-            base.payload.content_kind,
-            base.payload.path,
-            state,
-            vector,
-            hex_sha256(incoming.content.as_bytes()),
-            base.recorded_at_ms,
-        ],
-    )
-    .map_err(SyncError::persist)?;
+    archive_replaced_lineage_in_tx(
+        tx,
+        key,
+        &ReplacedLineage {
+            claim: replaced,
+            parent: None,
+            content_kind: marker.content_kind,
+            path: Some(&base.payload.path),
+            epoch_tag: None,
+            state: base.incoming.bytes(),
+            vector: &vector,
+            text: &incoming.content,
+        },
+        base.recorded_at_ms,
+    )?;
     place_active_lineage_in_tx(
         tx,
         key,
@@ -1276,7 +1320,32 @@ fn claim_relay_base_in_tx(
         dohc_engine_collab::ClaimOutcome::Replaced {
             losing_lineage_claim_id,
             winner,
-        } => (winner, Some(losing_lineage_claim_id)),
+        } => {
+            // Another device may have taken up the answer that began this
+            // lineage, and still type on it.
+            if let Some((doc, projection)) = &losing
+                && let Some(marker) = marker_before
+                    .as_ref()
+                    .filter(|marker| marker.lineage_parent_claim_id.is_some())
+            {
+                archive_replaced_lineage_in_tx(
+                    tx,
+                    key,
+                    &ReplacedLineage {
+                        claim: &losing_lineage_claim_id,
+                        parent: marker.lineage_parent_claim_id.as_deref(),
+                        content_kind: marker.content_kind,
+                        path: marker.path.as_deref(),
+                        epoch_tag: marker.lineage_epoch_tag.as_deref(),
+                        state: &doc.encode_full_state(),
+                        vector: &doc.encode_state_vector(),
+                        text: &projection.content,
+                    },
+                    recorded_at_ms,
+                )?;
+            }
+            (winner, Some(losing_lineage_claim_id))
+        }
         dohc_engine_collab::ClaimOutcome::Claimed { .. } => {
             let winner = dohc_engine_collab::read_marker_in(tx, key)
                 .map_err(map_collab_hard_error)?

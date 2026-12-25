@@ -1824,8 +1824,8 @@ fn claim_base_with_coordinate_in_tx(
 }
 
 /// Whether the base `claim_id` orders `marker`'s exact lineage: its own base,
-/// or the base its answer was given over, whose coordinate the answer kept.
-/// Every device that opens the same file writes that same base.
+/// one its answers were given over, or the one at the coordinate it holds. Every
+/// device that opens the same file writes that same base.
 pub fn is_ordered_by_base_in(
     conn: &Connection,
     key: &DocKey,
@@ -1838,11 +1838,32 @@ pub fn is_ordered_by_base_in(
     if marker.lineage_claim_id.as_deref() == Some(claim_id) {
         return Ok(true);
     }
-    let (Some(_), Some(origin_id), Some(origin_seq)) = (
-        &marker.lineage_parent_claim_id,
-        &marker.base_origin_id,
-        marker.base_origin_seq,
-    ) else {
+    let Some(parent) = &marker.lineage_parent_claim_id else {
+        return Ok(false);
+    };
+    let answered: bool = conn
+        .query_row(
+            "WITH RECURSIVE answered(claim) AS (SELECT ?4 UNION \
+               SELECT l.parent_claim_id FROM answered JOIN ydoc_inactive_lineages l \
+                 ON l.workspace_id=?1 AND l.version_id=?2 AND l.object_id=?3 \
+                AND l.lineage_claim_id=answered.claim \
+              WHERE l.parent_claim_id IS NOT NULL) \
+             SELECT EXISTS(SELECT 1 FROM answered WHERE claim=?5)",
+            rusqlite::params![
+                key.workspace_id,
+                key.version_id,
+                key.object_id,
+                parent,
+                claim_id
+            ],
+            |row| row.get(0),
+        )
+        .map_err(map_sql)?;
+    if answered {
+        return Ok(true);
+    }
+    let (Some(origin_id), Some(origin_seq)) = (&marker.base_origin_id, marker.base_origin_seq)
+    else {
         return Ok(false);
     };
     conn.query_row(
