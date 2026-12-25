@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { createServer } from "node:http";
+import { ClientRequest, createServer, OutgoingMessage, type RequestListener } from "node:http";
 import { connect, createServer as createLine, type AddressInfo, type Socket } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { signS3Request } from "./relaySnapshot";
@@ -302,27 +302,59 @@ describe("second copy storage calls", () => {
     expect(performance.now() - started).toBeLessThan(5_000);
   });
 
-  it.each([
-    [403, /answered HTTP 403/],
-    // A proxy might say yes before the storage has anything.
-    [200, /could not be reached in time/],
-  ])("never takes a %s before the whole object was sent for a yes", async (status, message) => {
+  /** A bucket behind a server that answers as `answer` says, whatever it has received. */
+  const early = async (answer: RequestListener) => {
+    const server = createServer(answer);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    cleanups.push(async () => {
+      server.close();
+      server.closeAllConnections();
+    });
+    const line = new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+    return (await fakeS3()).open(patience, "copy", line);
+  };
+  const tooEarly = { cause: new Error("The storage answered before it had the whole object.") };
+
+  it("sends no more of an object that was refused", async () => {
     let closed = false;
-    const early = createServer((request, response) => {
+    const bucket = await early((request, response) => {
       request.on("error", () => {});
       request.socket.on("close", () => (closed = true));
-      response.writeHead(status).end("<Error><Code>AccessDenied</Code></Error>");
+      response.writeHead(403).end("<Error><Code>AccessDenied</Code></Error>");
     });
-    await new Promise<void>((resolve) => early.listen(0, "127.0.0.1", resolve));
-    cleanups.push(async () => {
-      early.close();
-      early.closeAllConnections();
-    });
-    const line = new URL(`http://127.0.0.1:${(early.address() as AddressInfo).port}`),
-      bucket = (await fakeS3()).open(patience, "copy", line);
-    await expect(bucket.put("log/1", randomBytes(16 * 1024 * 1024))).rejects.toThrow(message);
-    // The rest of the object is not sent.
+    await expect(bucket.put("log/1", randomBytes(16 * 1024 * 1024))).rejects.toThrow(
+      /answered HTTP 403/,
+    );
     await vi.waitFor(() => expect(closed).toBe(true), 2_000);
+  });
+
+  // A proxy might say yes before the storage has anything.
+  it.each(["at once", "after it received the whole object"])(
+    "doesn't believe a yes that began before the whole object was sent and ended %s",
+    async (end) => {
+      const bucket = await early((request, response) => {
+        request.on("error", () => {});
+        response.writeHead(200).flushHeaders();
+        if (end === "at once") return void response.end();
+        request.on("end", () => response.end()).resume();
+      });
+      await expect(bucket.put("log/1", randomBytes(16 * 1024 * 1024))).rejects.toMatchObject(
+        tooEarly,
+      );
+    },
+  );
+
+  it("doesn't believe a yes while the last piece is still being written", async () => {
+    const write = vi.spyOn(ClientRequest.prototype, "write");
+    cleanups.push(async () => write.mockRestore());
+    // The piece leaves, but this system never says so.
+    write.mockImplementation(function (this: ClientRequest, piece: unknown) {
+      return OutgoingMessage.prototype.write.call(this, piece, "utf8");
+    });
+    const bucket = await early((request, response) => {
+      request.on("end", () => response.end()).resume();
+    });
+    await expect(bucket.put("log/1", Buffer.alloc(1))).rejects.toMatchObject(tooEarly);
   });
 
   it("stops at once when it is told to, during a request and between two", async () => {

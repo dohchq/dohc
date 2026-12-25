@@ -78,7 +78,7 @@ export function openSecondCopyBucket(
     const search = canonicalQuery(query);
     return new Promise<Answer>((resolve, reject) => {
       let silence: NodeJS.Timeout | undefined,
-        handedOver = 0;
+        sent = 0;
       const settle = (done: () => void) => {
         clearTimeout(silence);
         done();
@@ -94,20 +94,23 @@ export function openSecondCopyBucket(
         },
         (response) => {
           moved();
+          response.on("error", fail);
+          // A proxy can say yes before the storage has the whole object, and end its answer much later.
+          if (response.statusCode === 200 && sent < body.length) {
+            fail(new Error("The storage answered before it had the whole object."));
+            return void request.destroy();
+          }
           const chunks: Buffer[] = [];
           response.on("data", (chunk: Buffer) => {
             chunks.push(chunk);
             moved();
           });
-          response.on("error", fail);
           response.on("end", () => {
-            const status = response.statusCode ?? 0;
-            // An answer can come before the whole object was sent. The rest is of no use then, and the storage can't
-            // have stored it.
+            // The storage can refuse an object before all of it was sent. The rest is of no use then.
             if (!request.writableFinished) request.destroy();
-            if (status === 200 && handedOver < body.length)
-              return fail(new Error("The storage answered before it had the whole object."));
-            settle(() => resolve({ status, body: Buffer.concat(chunks) }));
+            settle(() =>
+              resolve({ status: response.statusCode ?? 0, body: Buffer.concat(chunks) }),
+            );
           });
         },
       );
@@ -124,9 +127,9 @@ export function openSecondCopyBucket(
       const sendFrom = (at: number) => {
         if (at >= body.length) return void request.end();
         const end = Math.min(at + SEND_BYTES, body.length);
-        handedOver = end;
         request.write(body.subarray(at, end), (error) => {
           if (error || request.destroyed) return;
+          sent = end;
           moved(end);
           sendFrom(end);
         });
