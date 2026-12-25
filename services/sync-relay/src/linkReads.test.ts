@@ -216,6 +216,27 @@ it("lets a link's page follow a file moved out of the share, and one moved in", 
     }),
   ]);
   expect(await follow()).toEqual(["docs/arrived.md", "docs/shared.md"]);
+  // The server refuses each: the first is outdated, and the others find their name in use.
+  await putBlob(h, "outdated");
+  const arrived = { objectId: "object-arriving", beforePath: "docs/arrived.md" };
+  await appendMoments(h, [
+    moment(7, "docs/arrived.md", "outdated", 1_700, {
+      ...arrived,
+      operation: "delete",
+      beforeContent: "outdated",
+    }),
+    moment(8, "docs/shared.md", "arriving", 1_800, {
+      ...arrived,
+      operation: "rename",
+      beforeContent: "arriving",
+    }),
+    moment(9, "private/left.md", "arriving", 1_900, {
+      ...arrived,
+      operation: "rename",
+      beforeContent: "arriving",
+    }),
+  ]);
+  expect(await follow()).toEqual(["docs/arrived.md", "docs/shared.md"]);
 });
 const LINK_REFUSAL_BODY = '{"ok":false,"error":"not found"}';
 

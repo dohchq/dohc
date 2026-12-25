@@ -1,4 +1,5 @@
 // Notes as people type them, seeded into a relay as it stores them, for tests of activation over long histories.
+import { seedCurrentFiles } from "./seedCurrentFiles";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -102,7 +103,8 @@ export async function typedRelayNote(
     updatedAtMs: 1,
     guard() {},
   });
-  const raw = new DatabaseSync(join(root, "relay", "relay.sqlite"));
+  const relayPath = join(root, "relay", "relay.sqlite");
+  const raw = new DatabaseSync(relayPath);
   cleanup(async () => {
     raw.close();
     deployment.storage.close();
@@ -200,6 +202,7 @@ export async function typedRelayNote(
           text.projectedMarkdownSha256,
           text.projectedMarkdownByteLength,
         );
+    if (objectMoment) seedCurrentFiles(relayPath);
     return at;
   };
   /** Appends a move of the note from `from` to `to` with its text unchanged, recorded as the object's moment at `to`, and returns its relay position. */
@@ -228,6 +231,7 @@ export async function typedRelayNote(
         text.projectedMarkdownSha256,
         text.projectedMarkdownByteLength,
       );
+    seedCurrentFiles(relayPath);
     return at;
   };
   const relaySeq = (seq: number) =>
@@ -275,6 +279,7 @@ export async function typedRelayNote(
         base.evidence.projectedMarkdownByteLength,
       );
     raw.exec("COMMIT");
+    seedCurrentFiles(relayPath);
   } catch (error) {
     raw.exec("ROLLBACK");
     throw error;

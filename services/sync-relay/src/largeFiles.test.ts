@@ -311,12 +311,16 @@ describe("receiving", () => {
     async (on) => {
       const { storage } = await synced();
       const { db } = storage as unknown as { db: SqliteDb };
-      db.exec("DROP TABLE sync_relay_large_file_outdated_ops");
+      db.exec("DROP TABLE sync_relay_refused_changes");
+      db.exec(`CREATE TABLE sync_relay_large_file_outdated_ops (relay_seq INTEGER PRIMARY KEY) STRICT;
+        INSERT INTO sync_relay_large_file_outdated_ops SELECT MAX(relay_seq) FROM sync_relay_log`);
       db.exec("DROP TABLE sync_relay_large_file_replacements");
       db.exec("DROP TABLE sync_relay_large_file_left_out_snapshots");
       const path = storagePath(storage);
       closeTestStorage(storage);
-      const again = engine(handler(reopenTestStorage(path, { largeFiles: on })));
+      const reopened = reopenTestStorage(path, { largeFiles: on });
+      expect(reopened.refusedChange(1)).toBe(true);
+      const again = engine(handler(reopened));
       expect((await again.append([{ ...names(file.sha256), originSeq: 1 }])).status).toBe(200);
     },
   );
@@ -440,7 +444,7 @@ describe("access", () => {
     const share = (access: string) =>
       createShare(f.h, OWNER, HOME, { recipientUserId: access, paths: ["docs"], access });
     const shares = { view: await share("view"), edit: await share("edit") };
-    const log = async (reader: "view" | "edit") => {
+    const log = async (reader: "view" | "edit", compared = true) => {
       const response = await f.h(request(reader, `/sync/shares/${shares[reader]}/log?since=0`));
       const text = await response.text();
       expect(response.status, text).toBe(200);
@@ -448,7 +452,7 @@ describe("access", () => {
       const { ops } = JSON.parse(text) as { ops: Parameters<typeof replayNamedShare>[1] };
       // Each reader makes of these exactly the small files that are there now.
       const shown = [...replayNamedShare(new Map(), ops)];
-      expect(shown.sort()).toEqual(smallFiles(f.storage));
+      if (compared) expect(shown.sort()).toEqual(smallFiles(f.storage));
       // Neither is told of a file and then refused it.
       for (const [path, sha256] of shown) {
         const blob = `/sync/shares/${shares[reader]}/blobs/${String(sha256)}`;
@@ -1009,13 +1013,28 @@ describe("access", () => {
     }
   });
 
-  it("records no outdated edit between small files, which shares show as before", async () => {
-    const { storage, write } = await shared();
+  it("records which edits the server refused, and never one it took", async () => {
+    const { storage, write, log } = await shared();
     const [first, last] = ["first", "last"].map(sha256Hex) as [string, string];
-    await write("docs/clip.mov", first, last);
-    await write("docs/clip.mov", first, sha256Hex("note"));
+    const clip = "docs/clip.mov";
     const { db } = storage as unknown as { db: SqliteDb };
-    expect(db.prepare("SELECT * FROM sync_relay_large_file_outdated_ops").all()).toEqual([]);
+    const refused = () =>
+      db
+        .prepare(
+          `SELECT l.origin_seq FROM sync_relay_refused_changes JOIN sync_relay_log l USING (relay_seq)`,
+        )
+        .all()
+        .map((row) => row.origin_seq);
+    await write(clip, first, last);
+    await write(clip, first, sha256Hex("note"));
+    expect(refused()).toEqual([2]);
+    // Once large, small again, and then moved to a path the server doesn't track.
+    await write(clip, last, file.sha256);
+    await write(clip, file.sha256, first);
+    await write(".env", first, first, "clip", clip);
+    expect(refused()).toEqual([2]);
+    for (const reader of ["view", "edit"] as const)
+      expect((await log(reader, false)).at(-1)?.slice(0, 2)).toEqual(["delete", clip]);
   });
 
   it("tells a phone to list the files again when a file starts or stops being large", async () => {

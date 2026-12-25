@@ -823,13 +823,16 @@ export function keyEnvelopeHistory(
 
 // A named recipient's file replay (`replay_share_view_op` in
 // crates/dohc-engine-sync/src/relay.rs): a write or rename places its after
-// content at its after path, a rename also removes its before path, and a
-// delete removes its path. Applied in order to a path→content-hash map.
+// content at its after path, a rename also removes its before path, a delete
+// removes its path, and a version places the files it begins with. Applied in order to a path→content-hash map.
 export function replayNamedShare(
   files: Map<string, string>,
   ops: readonly { opKind: string; payload: Record<string, unknown> }[],
 ): Map<string, string> {
   for (const { opKind, payload } of ops) {
+    if (opKind === "version.create")
+      for (const file of payload.forkSnapshots as { path: string; blobSha256: string }[])
+        files.set(file.path, file.blobSha256);
     if (opKind !== "moment.append") continue;
     const afterPath = (payload.payloadAfterPath ?? payload.path) as string;
     if (payload.operation === "delete") files.delete(payload.path as string);

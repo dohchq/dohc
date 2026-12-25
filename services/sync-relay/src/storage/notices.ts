@@ -53,6 +53,7 @@ import {
 import { accountName } from "./accountNames";
 import { recordNoticePushDeliveries } from "./pushDeliveries";
 import type { StorageContext } from "./context";
+import { notRefusedSql } from "./currentFiles";
 import { currentShareGrantSql, readCurrentShareGrant } from "./currentShareGrant";
 import type { SyncRelayShareRow } from "./types";
 import {
@@ -1011,14 +1012,16 @@ function phoneNotices(
   };
   // The object the main version last placed at a path, even one it has since moved away.
   const lastAtPath = storage.db.prepare(
-    `SELECT object_id FROM sync_relay_object_moments
-     WHERE workspace_id = ? AND version_id = 'main' AND path = ? ORDER BY relay_seq DESC LIMIT 1`,
+    `SELECT object_id FROM sync_relay_object_moments AS m
+     WHERE workspace_id = ? AND version_id = 'main' AND path = ? AND ${notRefusedSql("m")}
+     ORDER BY relay_seq DESC LIMIT 1`,
   );
   // Where the main version has the object now; null once main deleted it. A share admits main only, so
-  // no other version may decide what a share's Notice shows.
+  // no other version, nor a change main refused, may decide what a share's Notice shows.
   const mainPathOf = storage.db.prepare(
-    `SELECT path FROM sync_relay_object_moments
-     WHERE workspace_id = ? AND object_id = ? AND version_id = 'main' ORDER BY relay_seq DESC LIMIT 1`,
+    `SELECT path FROM sync_relay_object_moments AS m
+     WHERE workspace_id = ? AND object_id = ? AND version_id = 'main' AND ${notRefusedSql("m")}
+     ORDER BY relay_seq DESC LIMIT 1`,
   );
   // Through a share, `admitted` keeps a file's later place private: one that has left the share reads the
   // same whether it moved to a secret path, moved elsewhere, or was deleted.

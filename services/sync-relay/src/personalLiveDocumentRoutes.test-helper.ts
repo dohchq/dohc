@@ -109,7 +109,7 @@ export async function personalRouteFixture(
     )
     .run(scope.workspaceId);
   f.raw
-    .prepare("INSERT INTO sync_relay_current_files VALUES (?,'main',?,?,'text',1)")
+    .prepare("INSERT OR REPLACE INTO sync_relay_current_files VALUES (?,'main',?,?,'text',1)")
     .run(scope.workspaceId, binding.currentPath, "b".repeat(64));
   if (options.control !== "device") {
     const control = f.storage.getLiveHostControl()!;
@@ -296,7 +296,7 @@ export async function personalRouteFixture(
     /** Another current rich document in the workspace, with no live history. */
     seed(path: string, objectId: string) {
       f.raw
-        .prepare("INSERT INTO sync_relay_current_files VALUES (?,'main',?,?,'text',1)")
+        .prepare("INSERT OR REPLACE INTO sync_relay_current_files VALUES (?,'main',?,?,'text',1)")
         .run(scope.workspaceId, path, "b".repeat(64));
       f.raw
         .prepare(`INSERT INTO sync_relay_object_moments(workspace_id,object_id,relay_seq,moment_id,version_id,path,blob_sha256,content_kind,byte_length,recorded_at_ms)

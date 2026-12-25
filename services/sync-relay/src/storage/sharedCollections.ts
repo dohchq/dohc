@@ -8,7 +8,7 @@ import { CanvasFolder } from "@dohc/workspace-contracts/canvas";
 import { badRequest } from "../errors";
 import { pathCollisionKey } from "../pathCollisionKey";
 import type { StorageContext } from "./context";
-import { currentFileObjectId } from "./currentFiles";
+import { currentFileObjectId, notRefusedSql } from "./currentFiles";
 import type { SqliteDb } from "./types";
 
 // The Document Collections a canvas share includes (ADR 0023). Each row pins
@@ -153,8 +153,8 @@ function momentSeq(
   const row = storage.db
     .prepare(
       `SELECT MIN(relay_seq) AS relay_seq
-         FROM sync_relay_object_moments INDEXED BY idx_sync_relay_object_moments_identity
-        WHERE workspace_id = ? AND object_id = ? AND moment_id = ? AND version_id = 'main'`,
+         FROM sync_relay_object_moments AS m INDEXED BY idx_sync_relay_object_moments_identity
+        WHERE ${notRefusedSql("m")} AND workspace_id = ? AND object_id = ? AND moment_id = ? AND version_id = 'main'`,
     )
     .get(workspaceId, objectId, momentId);
   return row?.relay_seq == null ? null : Number(row.relay_seq);
@@ -170,8 +170,8 @@ function lastAway(
   return storage.db
     .prepare(
       `SELECT path, MAX(relay_seq) AS relay_seq
-         FROM sync_relay_object_moments INDEXED BY idx_sync_relay_object_moments_latest
-        WHERE workspace_id = ? AND version_id = 'main' AND object_id = ? AND relay_seq <= ?
+         FROM sync_relay_object_moments AS m INDEXED BY idx_sync_relay_object_moments_latest
+        WHERE ${notRefusedSql("m")} AND workspace_id = ? AND version_id = 'main' AND object_id = ? AND relay_seq <= ?
         GROUP BY path`,
     )
     .all(workspaceId, objectId, list.since)
@@ -193,8 +193,8 @@ function latestPath(
 ): string | null {
   const row = storage.db
     .prepare(
-      `SELECT path FROM sync_relay_object_moments INDEXED BY idx_sync_relay_object_moments_latest
-        WHERE workspace_id = ? AND version_id = 'main' AND object_id = ? AND relay_seq <= ?
+      `SELECT path FROM sync_relay_object_moments AS m INDEXED BY idx_sync_relay_object_moments_latest
+        WHERE ${notRefusedSql("m")} AND workspace_id = ? AND version_id = 'main' AND object_id = ? AND relay_seq <= ?
         ORDER BY relay_seq DESC LIMIT 1`,
     )
     .get(workspaceId, objectId, relaySeq);
@@ -211,8 +211,8 @@ function endOf(
   const left = storage.db
     .prepare(
       `SELECT MIN(relay_seq) AS relay_seq
-         FROM sync_relay_object_moments INDEXED BY idx_sync_relay_object_moments_latest
-        WHERE workspace_id = ? AND version_id = 'main' AND object_id = ? AND relay_seq > ?
+         FROM sync_relay_object_moments AS m INDEXED BY idx_sync_relay_object_moments_latest
+        WHERE ${notRefusedSql("m")} AND workspace_id = ? AND version_id = 'main' AND object_id = ? AND relay_seq > ?
           AND path IS NOT ?`,
     )
     .get(workspaceId, list.objectId, list.since, definition);
@@ -265,8 +265,8 @@ function wasInList(
   return storage.db
     .prepare(
       `SELECT DISTINCT path
-         FROM sync_relay_object_moments INDEXED BY idx_sync_relay_object_moments_latest
-        WHERE workspace_id = ? AND version_id = 'main' AND object_id = ?
+         FROM sync_relay_object_moments AS m INDEXED BY idx_sync_relay_object_moments_latest
+        WHERE ${notRefusedSql("m")} AND workspace_id = ? AND version_id = 'main' AND object_id = ?
           AND relay_seq > ? AND relay_seq < ?`,
     )
     .all(workspaceId, objectId, list.since, list.ended ?? Number.MAX_SAFE_INTEGER)
@@ -283,8 +283,8 @@ function namedBefore(
   return (
     storage.db
       .prepare(
-        `SELECT 1 FROM sync_relay_object_moments INDEXED BY idx_sync_relay_object_moments_path
-          WHERE workspace_id = ? AND version_id = 'main' AND path = ? AND relay_seq < ?
+        `SELECT 1 FROM sync_relay_object_moments AS m INDEXED BY idx_sync_relay_object_moments_path
+          WHERE ${notRefusedSql("m")} AND workspace_id = ? AND version_id = 'main' AND path = ? AND relay_seq < ?
             AND object_id = ? LIMIT 1`,
       )
       .get(workspaceId, path, relaySeq, objectId) !== undefined

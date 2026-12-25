@@ -1,3 +1,4 @@
+import { seedCurrentFiles } from "./testing/seedCurrentFiles";
 import { constants, type DatabaseSync } from "node:sqlite";
 import * as preparedStatements from "./storage/preparedStatements";
 import { afterEach, expect, it, vi } from "vitest";
@@ -57,7 +58,7 @@ async function community() {
   });
   const stop = observeRelayWrites(storage, () => {});
   closes.push(async () => stop());
-  return { storage };
+  return { storage, path: f.path };
 }
 
 const includeList = (storage: StorageContext) =>
@@ -114,6 +115,7 @@ it("lists every table the live checks read, and watches each for writes", async 
     UPDATE sync_relay_live_documents SET current_path = '${canvas}/a.md' WHERE object_id = '${binding.objectId}';
     UPDATE sync_relay_shares SET selector_json = '{"paths":["${canvas}"],"versionId":null}'
       WHERE share_id = '${scope.shareId}';`);
+  seedCurrentFiles(f.path);
   // One that includes a list also reads the list.
   includeList(f.storage);
   capture(f.storage, { kind: "named", userId: scope.userId, grantId: scope.grantId });

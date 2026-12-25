@@ -71,7 +71,7 @@ async function fixture() {
     )
     .run(scope.workspaceId);
   f.raw
-    .prepare("INSERT INTO sync_relay_current_files VALUES (?,'main',?,?,'text',1)")
+    .prepare("INSERT OR REPLACE INTO sync_relay_current_files VALUES (?,'main',?,?,'text',1)")
     .run(scope.workspaceId, binding.currentPath, "b".repeat(64));
   const history = createLiveJournalHistoryAuthority({ namespace, reconciled: true });
   const blocked = new Map<string, ServiceActivationBlock>(),
@@ -169,7 +169,7 @@ async function fixture() {
     });
   const seed = (path: string, objectId: string, contentKind = "text") => {
     f.raw
-      .prepare("INSERT INTO sync_relay_current_files VALUES (?,'main',?,?,?,1)")
+      .prepare("INSERT OR REPLACE INTO sync_relay_current_files VALUES (?,'main',?,?,?,1)")
       .run(scope.workspaceId, path, "b".repeat(64), contentKind);
     f.raw
       .prepare(`INSERT INTO sync_relay_object_moments(workspace_id,object_id,relay_seq,moment_id,version_id,path,blob_sha256,content_kind,byte_length,recorded_at_ms)

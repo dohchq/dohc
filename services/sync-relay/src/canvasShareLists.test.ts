@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { SyncRelayHandler } from "./server";
 import type { SyncRelayStorage } from "./storage";
 import type { StorageContext } from "./storage/context";
+import { recordMomentLayouts } from "./storage/layoutRevisions";
 import { enrolledPathCoverage } from "./storage/serviceHostEnrollment";
 import {
   discoverServiceHostDocuments,
@@ -452,6 +453,12 @@ describe("recipient canvas layouts", () => {
         beforePath: moved,
         beforeContent: between.raw,
       }),
+      moment(moved, edited.raw, {
+        operation: "delete",
+        objectId: "object-layout",
+        beforePath: moved,
+        beforeContent: edited.raw,
+      }),
       // Another file takes its place, and says what it replaced.
       moment(moved, note, {
         objectId: "object-note",
@@ -462,7 +469,8 @@ describe("recipient canvas layouts", () => {
     ]);
     const check = async (handler: SyncRelayHandler) => {
       const { ops, text } = await readLog(handler, id);
-      expect.soft(ops.slice(-2).map((op) => op.payload)).toMatchObject([
+      const saves = ops.map((op) => op.payload).filter((op) => op.operation !== "delete");
+      expect.soft(saves.slice(-2)).toMatchObject([
         {
           payloadBeforeBlobSha256: sha256(between.clean),
           payloadAfterBlobSha256: sha256(edited.clean),
@@ -483,6 +491,170 @@ describe("recipient canvas layouts", () => {
       DELETE FROM sync_relay_migrations WHERE migration_id='canvas-layout-revisions-v2'`);
     db.close();
     await check(testHandler(reopenTestStorage(path)));
+  });
+
+  it("keeps a page a page when the server refused to put it in the layout's place", async () => {
+    const { h } = await seedCanvas();
+    const recipient = { recipientUserId: RECIPIENT, paths: [CANVAS] };
+    const id = await createShare(h, OWNER, WORKSPACE, { ...recipient, access: "edit" });
+    const page = { objectId: "object-plan", beforeContent: "plan two" };
+    await putBlob(h, OWNER, WORKSPACE, "plan three");
+    await appendLog(h, OWNER, WORKSPACE, [
+      moment(LAYOUT, "plan two", { ...page, operation: "rename", beforePath: PAGE }),
+      // That computer goes on from its own move.
+      moment(LAYOUT, "plan three", { ...page, beforePath: LAYOUT }),
+    ]);
+    const { ops } = await readLog(h, id);
+    const saved = ops.filter(({ payload }) => payload.path === PAGE).at(-1)!;
+    expect(saved.payload.payloadAfterBlobSha256).toBe(sha256("plan two"));
+    for (const content of ["plan one", "plan two"])
+      expect(await blobStatus(h, id, content)).toBe(200);
+    expect(await blobStatus(h, id, original)).toBe(404);
+  });
+
+  it("keeps a page a page that only refused changes put in the layout's place", async () => {
+    const { h } = await seedCanvas();
+    const recipient = { recipientUserId: RECIPIENT, paths: [CANVAS] };
+    const id = await createShare(h, OWNER, WORKSPACE, { ...recipient, access: "edit" });
+    for (const text of ["a page", "a page, edited", "edited again"])
+      await putBlob(h, OWNER, WORKSPACE, text);
+    const page = { objectId: "object-new" };
+    const first = moment(PAGE, "a page", page);
+    const saved = (from: string, to: string) =>
+      moment(LAYOUT, to, { ...page, beforePath: LAYOUT, beforeContent: from });
+    await appendLog(h, OWNER, WORKSPACE, [
+      first,
+      moment(LAYOUT, "a page", {
+        ...page,
+        operation: "rename",
+        beforePath: PAGE,
+        beforeContent: "a page",
+      }),
+      saved("a page", "a page, edited"),
+      saved("a page, edited", "edited again"),
+      // The name is free now, and that computer sends its page again, as another one.
+      moment(PAGE, "plan two", {
+        objectId: "object-plan",
+        operation: "delete",
+        beforePath: PAGE,
+        beforeContent: "plan two",
+      }),
+    ]);
+    await appendLog(h, OWNER, WORKSPACE, [{ ...first, originSeq: 0 }], { originId: "origin-b" });
+    const { ops } = await readLog(h, id);
+    expect(ops.at(-1)!.payload.payloadAfterBlobSha256).toBe(sha256("a page"));
+    expect(await blobStatus(h, id, "a page")).toBe(200);
+  });
+
+  // Its owner made it a private canvas's layout while the server refused both moves.
+  it.each(["main", "draft"])(
+    "keeps a layout private that was an ordinary file in %s",
+    async (at) => {
+      const { h, storage } = await seedCanvas();
+      const recipient = { recipientUserId: RECIPIENT, paths: [CANVAS] };
+      const id = await createShare(h, OWNER, WORKSPACE, { ...recipient, access: "edit" });
+      const { raw, clean } = example("Private");
+      const taken = "canvas-22222222-2222-4333-8444-555555555555/canvas.dohc.json";
+      for (const text of ["a note", raw]) await putBlob(h, OWNER, WORKSPACE, text);
+      const file = { objectId: "object-x" };
+      const refusals = () =>
+        (storage as StorageContext).db.prepare("SELECT * FROM sync_relay_refused_changes").all()
+          .length;
+      await appendLog(h, OWNER, WORKSPACE, [
+        moment(taken, original, { objectId: "object-taken" }),
+        moment("notes/x.md", "a note", { ...file, versionId: at }),
+        moment(taken, raw, {
+          ...file,
+          operation: "rename",
+          beforePath: "notes/x.md",
+          beforeContent: "a note",
+        }),
+        moment("notes/taken.md", "a note", { objectId: "object-in-the-way" }),
+        moment("notes/taken.md", raw, {
+          ...file,
+          operation: "rename",
+          beforePath: taken,
+          beforeContent: raw,
+        }),
+      ]);
+      expect(refusals()).toBe(2);
+      await appendLog(h, OWNER, WORKSPACE, [moment(`${CANVAS}/other.md`, raw, file)]);
+      expect(refusals()).toBe(2);
+      const { ops, text } = await readLog(h, id);
+      expect(ops.at(-1)!.payload).toMatchObject({
+        path: `${CANVAS}/other.md`,
+        payloadAfterBlobSha256: sha256(clean),
+      });
+      expect(text).not.toContain(sha256(raw));
+      expect(await blobStatus(h, id, raw)).toBe(404);
+    },
+  );
+
+  it("takes a text it can't read in a layout's place for a layout, and a page's for a page", async () => {
+    const { h, storage } = await seedCanvas();
+    const { db } = storage as StorageContext;
+    await appendLog(h, OWNER, WORKSPACE, [moment(LAYOUT, "plan two", { objectId: "object-late" })]);
+    const relaySeq = storage.shareLogHead(WORKSPACE);
+    expect(storage.refusedChange(relaySeq)).toBe(true);
+    const marked = (blobSha256: string) => {
+      const after = { path: LAYOUT, blobSha256, objectId: "object-late" };
+      recordMomentLayouts(db, WORKSPACE, after, { payloadJson: "{}", relaySeq });
+      return db
+        .prepare("SELECT 1 FROM sync_relay_layout_revisions WHERE object_id = 'object-late'")
+        .all().length;
+    };
+    expect(marked(sha256("plan two"))).toBe(0);
+    expect(marked(sha256("not here yet"))).toBe(1);
+  });
+
+  it("keeps a layout private that a refused change moved on from where it was made", async () => {
+    const { h } = await seedCanvas();
+    const recipient = { recipientUserId: RECIPIENT, paths: [CANVAS] };
+    const id = await createShare(h, OWNER, WORKSPACE, { ...recipient, access: "edit" });
+    const [made, saved] = [example("Made"), example("Saved")];
+    for (const { raw } of [made, saved]) await putBlob(h, OWNER, WORKSPACE, raw);
+    const other = { objectId: "object-other" };
+    await appendLog(h, OWNER, WORKSPACE, [
+      moment(LAYOUT, made.raw, other),
+      moment(LAYOUT, saved.raw, { ...other, beforePath: LAYOUT, beforeContent: made.raw }),
+      moment(PAGE, saved.raw, {
+        ...other,
+        operation: "rename",
+        beforePath: LAYOUT,
+        beforeContent: saved.raw,
+      }),
+      moment(`${CANVAS}/free.md`, saved.raw, {
+        ...other,
+        operation: "rename",
+        beforePath: `${CANVAS}/gone.md`,
+        beforeContent: saved.raw,
+      }),
+    ]);
+    const { ops, text } = await readLog(h, id);
+    expect(ops.at(-1)!.payload.payloadAfterBlobSha256).toBe(sha256(saved.clean));
+    expect(text).not.toContain(sha256(saved.raw));
+    expect(await blobStatus(h, id, saved.raw)).toBe(404);
+  });
+
+  it("keeps a layout private that the server first heard of in a change it refused", async () => {
+    const { h } = await seedCanvas();
+    const id = await createShare(h, OWNER, WORKSPACE, {
+      recipientUserId: RECIPIENT,
+      paths: [CANVAS],
+      access: "edit",
+    });
+    const { raw, clean } = example("Elsewhere");
+    await putBlob(h, OWNER, WORKSPACE, raw);
+    const other = { objectId: "object-other", operation: "rename", beforeContent: raw } as const;
+    const layout = "canvas-22222222-2222-4333-8444-555555555555/canvas.dohc.json";
+    await appendLog(h, OWNER, WORKSPACE, [
+      moment(PAGE, raw, { ...other, beforePath: layout }),
+      moment(`${CANVAS}/other.md`, raw, { ...other, beforePath: PAGE.replace(".md", " 2.md") }),
+    ]);
+    const { ops, text } = await readLog(h, id);
+    expect(text).not.toContain(sha256(raw));
+    expect(ops.at(-1)!.payload.payloadAfterBlobSha256).toBe(sha256(clean));
+    expect(await blobStatus(h, id, raw)).toBe(404);
   });
 
   it("shares a copy of a layout and a file that only looks like one as they are", async () => {

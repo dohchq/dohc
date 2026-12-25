@@ -257,7 +257,7 @@ async function owner() {
     )
     .run(scope.workspaceId, JSON.stringify({ objectId: binding.objectId, versionId: "main" }));
   f.raw
-    .prepare("INSERT INTO sync_relay_current_files VALUES (?,'main',?,?,'text',1)")
+    .prepare("INSERT OR REPLACE INTO sync_relay_current_files VALUES (?,'main',?,?,'text',1)")
     .run(scope.workspaceId, binding.currentPath, "b".repeat(64));
   const control = f.storage.getLiveHostControl()!;
   vi.spyOn(f.storage, "getLiveHostControl").mockReturnValue({

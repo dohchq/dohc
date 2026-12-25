@@ -20,10 +20,7 @@ const ordinalBytes = 2 * 64 + 8;
 export function createLargeFileTables(db: SqliteDb): void {
   if (!db.isTransaction) throw new Error("Creating file layouts requires a transaction");
   if (!hasLargeFileTables(db)) createLayoutTables(db);
-  db.exec(`CREATE TABLE IF NOT EXISTS sync_relay_large_file_outdated_ops (
-      relay_seq INTEGER PRIMARY KEY REFERENCES sync_relay_log(relay_seq) ON DELETE CASCADE
-    ) STRICT;
-    CREATE TABLE IF NOT EXISTS sync_relay_large_file_replacements (
+  db.exec(`CREATE TABLE IF NOT EXISTS sync_relay_large_file_replacements (
       relay_seq INTEGER PRIMARY KEY REFERENCES sync_relay_log(relay_seq) ON DELETE CASCADE,
       replaced_path TEXT NOT NULL,
       replaced_sha256 TEXT NOT NULL

@@ -1,3 +1,4 @@
+import { seedCurrentFiles } from "./testing/seedCurrentFiles";
 import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -22,7 +23,13 @@ import {
   serviceHostDocumentEnabled,
 } from "./storage/serviceHostEnrollment";
 import type { StorageContext } from "./storage/context";
-import { claimWorkspace, closeTestStorages, testHandler, testStorage } from "./testing";
+import {
+  claimWorkspace,
+  closeTestStorages,
+  storagePath,
+  testHandler,
+  testStorage,
+} from "./testing";
 
 afterEach(closeTestStorages);
 
@@ -174,6 +181,7 @@ describe("idle service-host enrollment retirement, rebind, and delete cleanup", 
          VALUES ('trip','obj-1','notes/old.md','ana',NULL,'epoch','stream',1,1,1,1,1,64,1,'live',1,'server')`,
       )
       .run();
+    seedCurrentFiles(storagePath(storage));
     return storage;
   }
 
@@ -277,6 +285,7 @@ describe("idle service-host enrollment retirement, rebind, and delete cleanup", 
         `UPDATE sync_relay_object_moments SET path='notes/new.md' WHERE workspace_id='trip' AND object_id='obj-1'`,
       )
       .run();
+    seedCurrentFiles(storagePath(storage));
     const rebound = storage.rebindRetiredServiceHostEnrollment({
       workspaceId: "trip",
       objectId: "obj-1",
@@ -318,6 +327,7 @@ describe("idle service-host enrollment retirement, rebind, and delete cleanup", 
         `UPDATE sync_relay_object_moments SET path=NULL WHERE workspace_id='trip' AND object_id='obj-1'`,
       )
       .run();
+    seedCurrentFiles(storagePath(storage));
     expect(
       storage.clearDrainedDeletedServiceHostEnrollment({
         workspaceId: "trip",
@@ -368,6 +378,7 @@ describe("idle service-host enrollment retirement, rebind, and delete cleanup", 
         `UPDATE sync_relay_object_moments SET path='notes/new.md' WHERE workspace_id='trip' AND object_id='obj-1'`,
       )
       .run();
+    seedCurrentFiles(storagePath(storage));
     const rebound = storage.rebindRetiredServiceHostEnrollment({
       workspaceId: "trip",
       objectId: "obj-1",

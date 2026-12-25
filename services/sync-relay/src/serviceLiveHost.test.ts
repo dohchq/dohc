@@ -402,6 +402,11 @@ async function completedServiceOwner(options: { frameChanges?: boolean; adopted?
       .run(base.evidence.projectedMarkdownSha256, base.evidence.projectedMarkdownByteLength);
     raw
       .prepare(
+        "INSERT INTO sync_relay_current_files VALUES ('workspace','main','docs/a.md',?,'text',1)",
+      )
+      .run(base.evidence.projectedMarkdownSha256);
+    raw
+      .prepare(
         "INSERT INTO sync_relay_shares(share_id,workspace_id,granter_user_id,selector_json,created_at_ms) VALUES ('share','workspace','owner',?,0)",
       )
       .run(JSON.stringify({ paths: ["docs"], versionId: null }));
@@ -1963,7 +1968,7 @@ it("keeps accepted edits and queued edits when another device removes an enrolle
     createdAtMs: 40,
   });
   o.raw
-    .prepare(`INSERT INTO sync_relay_current_files(workspace_id,version_id,path,blob_sha256,content_kind,state_relay_seq)
+    .prepare(`INSERT OR REPLACE INTO sync_relay_current_files(workspace_id,version_id,path,blob_sha256,content_kind,state_relay_seq)
     SELECT workspace_id,version_id,path,blob_sha256,content_kind,relay_seq FROM sync_relay_object_moments
     WHERE workspace_id=? AND object_id=? AND version_id=? ORDER BY relay_seq DESC LIMIT 1`)
     .run("workspace", o.sibling.objectId, "main");

@@ -1,3 +1,4 @@
+import { seedCurrentFiles } from "../testing/seedCurrentFiles";
 import { LiveHostingRefusal } from "./serviceHostEnrollment";
 function refusal(run: () => unknown): string | undefined {
   try {
@@ -100,6 +101,7 @@ async function fixture() {
       )
       .run(shareId, workspaceId, JSON.stringify({ paths: ["docs"], versionId: null }));
     grant(`${shareId}-edit`, shareId);
+    if (!f.raw.isTransaction) seedCurrentFiles(f.path);
   }
   const grant = (grantId: string, shareId: string, access = "edit") =>
     f.raw
@@ -569,9 +571,7 @@ it("rebinds a stopped, drained, moved enrollment on Resume by new or old path wi
            VALUES (?,?,?,?,'main',?,?,'text',1,20)`,
         )
         .run(scope.workspaceId, first.objectId, seq, `moment-moved-${seq}`, path, "b".repeat(64));
-      f.raw
-        .prepare("UPDATE sync_relay_current_files SET path=? WHERE workspace_id=? AND path=?")
-        .run(path, scope.workspaceId, binding.currentPath);
+      seedCurrentFiles(f.path);
     };
     const ordinaryBasisCharge = (path: string) =>
       Buffer.byteLength(

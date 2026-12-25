@@ -690,8 +690,9 @@ export async function runAccountFileWrite(
   const signal = visitor.signal;
   const authorize = () => untilAborted(input.authorize(), signal);
   const author: WriteAuthor = { kind: "human", humanId: owner };
+  // Whether the server's own copy sent its change, also when Main then refused it.
   const objectAt = (path: string) =>
-    deps.storage.objectIdAtPathInVersion({ workspaceId, versionId: "main", path });
+    deps.storage.objectIdAtPathInVersion({ workspaceId, versionId: "main", path, orRefused: true });
   const unconfirmed = (what: string) =>
     new RelayError("server_busy", `Your server could not confirm ${what} yet. Try again.`, 503);
   const complete = async (answer: AccountFileWriteResult) => {
