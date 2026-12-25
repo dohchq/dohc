@@ -144,6 +144,7 @@ const REQUIRED_TABLES: &[&str] = &[
     "capture_file_holds",
     "held_outside_changes",
     "pulled_removals",
+    "set_aside_files",
     "capture_first_imports",
     "work_references",
     "work_reference_outbox",

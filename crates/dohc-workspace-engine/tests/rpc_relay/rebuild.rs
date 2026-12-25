@@ -1290,3 +1290,79 @@ async fn first_page_read_again(workspace_id: &str, restart: bool) {
 async fn a_first_page_read_again_after_a_restart_closes_the_copy_at_a_later_move() {
     first_page_read_again("rpc-relay-first-page-restart", true).await;
 }
+
+/// A comment stands in the log before its file. The rebuild reads on until the
+/// new copy has it, and what the member had read and marked in it comes along.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rebuild_keeps_comments_that_come_before_their_file() {
+    const E_BYTES: &[u8] = b"file with an early comment";
+    let object = format!("share-object:v1:{}", "e".repeat(64));
+    let chat = |seq: i64, kind: &str, payload: Value| {
+        (share_row(seq, "granter", seq, kind, payload), E_BYTES)
+    };
+    let more = [
+        chat(
+            5,
+            "chat.thread.create",
+            json!({ "threadId": "early", "title": "", "createdAtMs": 5, "linkedAtMs": 5,
+                "linkedObjectId": object, "linkedPathHint": "open/e.md" }),
+        ),
+        chat(
+            6,
+            "chat.message.append",
+            json!({ "messageId": "early-1", "threadId": "early", "authorKind": "human",
+                "authorDisplayName": "Granter", "authorUserId": "granter", "body": "early words",
+                "createdAtMs": 6 }),
+        ),
+        (
+            moment(7, "moment-e", &object, "open/e.md", E_BYTES),
+            E_BYTES,
+        ),
+    ];
+    let workspace_id = "rpc-relay-rebuild-early-comment";
+    let copy = closed_copy_serving(
+        workspace_id,
+        true,
+        false,
+        &more,
+        move |transport, handle, scratch| {
+            Box::pin(async move {
+                let pull = json!({ "workspaceId": workspace_id, "shareId": SHARE,
+                    "grantedSelector": grant("r1", "v1") });
+                let mut id = 40;
+                let pulled = call(transport, handle, &mut id, "share.view.pull", pull).await;
+                assert_eq!(pulled["goesBack"], json!(false), "{pulled}");
+                let cursor = json!({ "workspaceId": workspace_id,
+                    "pendingCursor": pulled["pendingCursor"] });
+                call(transport, handle, &mut id, "sync.commitCursor", cursor).await;
+                std::fs::write(scratch.path().join("open/e.md"), E_BYTES).expect("file");
+                let read = json!({ "threadId": "early", "upToSequence": 1, "nowMs": 9 });
+                call(
+                    transport,
+                    handle,
+                    &mut id,
+                    "chats.readState.markThreadRead",
+                    read,
+                )
+                .await;
+            })
+        },
+    )
+    .await;
+    let held = |table: &str| {
+        let db = Connection::open(engine_db_path(&copy.scratch).expect("db")).expect("open");
+        let sql = format!("SELECT count(*) FROM {table} WHERE thread_id='early'");
+        db.query_row(&sql, [], |row| row.get::<_, i64>(0))
+            .expect("count")
+    };
+    assert_eq!(
+        (held("chat_messages"), held("chat_thread_read_state")),
+        (1, 1)
+    );
+    assert_eq!(rebuild(&copy).await["state"], "rebuilt");
+    finish(&copy).await;
+    assert_eq!(
+        (held("chat_messages"), held("chat_thread_read_state")),
+        (1, 1)
+    );
+}

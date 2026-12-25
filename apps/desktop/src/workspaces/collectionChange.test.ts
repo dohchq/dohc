@@ -195,6 +195,30 @@ it("lists every part of the change and what it does to the existing records", ()
   expect(rows.map((row) => CollectionChangeRow.parse(row))).toEqual(rows);
 });
 
+it("warns when an action would stop asking a person first", () => {
+  const rules = (needsApproval?: true): DatasetDefinition => ({
+    ...volunteers,
+    operations: volunteers.operations.map((operation) =>
+      operation.name === "signUp"
+        ? { ...operation, kind: "action", access: "owner", ...(needsApproval && { needsApproval }) }
+        : operation,
+    ),
+  });
+  const rows = (from: DatasetDefinition, to: DatasetDefinition) =>
+    words(
+      collectionChangeRows({ ...change, previous: revision(from, 3, 1), next: revision(to, 4, 1) }),
+      "present",
+    );
+  const signUp = { icon: "code", text: "Changes the Sign up action" };
+  expect(rows(rules(), rules(true))).toContainEqual({
+    ...signUp,
+    effect: "Asks a person each time it runs",
+  });
+  expect(rows(rules(true), rules())).toContainEqual({
+    ...{ ...signUp, effect: "Stops asking a person first", danger: true },
+  });
+});
+
 it("offers Undo only for changes History can reverse", () => {
   const renamed = structuredClone(volunteers);
   renamed.name = "Helpers";

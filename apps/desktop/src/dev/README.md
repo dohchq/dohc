@@ -87,6 +87,7 @@ Keep the file. dohc needs it when you approve the change in your workspace.
 - Records are temporary. dohc-dev removes them when it stops, or on its next run if it was killed. A change to a Collection's tables starts them over, then runs each `--call` again.
 - dohc-dev only reads your files. It writes in your app's folder for `--new`, and `.dohc/types` when your `tsconfig.json` asks for it.
 - The page can't reach the internet unless you pass `--allow-network`. In a private copy with records, that also needs `--empty`. The same operations run as in dohc.
+- `--call` also runs an action with `needsApproval`, as if you had said yes in dohc. The page can't run it, as in dohc.
 - `--check` builds the app, loads its page and runs its operations. It does not run the page's own code.
 - An app that names its Collection's `revision` in `app.publish.json` is held to it. Remove `revision` and `revisionSha256` there to change the Collection's files.
 - Apps with Document Collections or calls to outside services need dohc, and dohc-dev refuses them. Sign-in, messages to your agent and the work summary are off.

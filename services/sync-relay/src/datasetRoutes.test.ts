@@ -432,6 +432,50 @@ it("takes the owner's agent on a change it makes, and refuses an agent for anyon
   ).toBe(404);
 });
 
+it("runs an action that needs a yes only when the owner's dohc sends one", async () => {
+  let clientKind: "desktop" | "browser" = "desktop";
+  const operations = definition.operations.map((operation) =>
+    operation.operationId === id(5)
+      ? {
+          ...operation,
+          kind: "action" as const,
+          access: "owner" as const,
+          needsApproval: true as const,
+        }
+      : operation,
+  );
+  const rules = { ...definition, operations };
+  const f = await httpFixture(undefined, false, limits, rules, {
+    resolveAccountSession: async () => ({
+      ...{ userId: "owner", sessionId: "session", expiresAtMs: Number.MAX_SAFE_INTEGER },
+      clientKind,
+    }),
+  });
+  await f.activate();
+  const { revisionSha256 } = describeDatasetRevision({
+    ...{ definition: rules, revision: 1, schemaSql, operationSource },
+  });
+  const send = async (more: object = {}, headers = {}) => {
+    const response = await f.http(
+      `${f.path}/invoke`,
+      {
+        ...{ revision: 1, revisionSha256, operationId: id(5), input: { name: "Ada" } },
+        ...{ idempotencyKey: "once", ...more },
+      },
+      headers,
+    );
+    return [response.status, JSON.stringify(await response.json())] as const;
+  };
+  expect((await send())[1]).toContain("needs_approval");
+  expect((await send({ approved: false }))[0]).toBe(400);
+  expect((await send({ approved: true }, { authorization: "Bearer helper" }))[0]).toBe(404);
+  clientKind = "browser";
+  expect((await send({ approved: true }))[1]).toContain("Approve this action in dohc.");
+  expect((await (await f.http(`${f.path}/history`)).json()).entries).toEqual([]);
+  clientKind = "desktop";
+  expect((await send({ approved: true }))[0]).toBe(200);
+});
+
 it("runs a shared app's outside calls on the server with the secret its owner approved", async () => {
   const sent: SafeOutboundRequest[] = [];
   let clientKind: "browser" | "desktop" = "browser";

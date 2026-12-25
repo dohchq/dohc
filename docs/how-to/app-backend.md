@@ -326,6 +326,27 @@ Returning `{ ok: false }` is an ordinary successful result and keeps preceding w
 Backend operations have no network, filesystem, process, arbitrary dependency, or secret-store access.
 They cannot send emails or payments. See [runtime limits and isolation](../../packages/app-backend-runtime/README.md).
 
+### Ask a person before an action runs
+
+Some actions should wait for you even when your own agent calls them, such as closing a month or clearing old orders.
+Add `"needsApproval": true` to the action in `dataset.json`:
+
+```json
+{ "name": "closeMonth", "table": "orders", "kind": "action", "access": "owner", "readOnly": false, "needsApproval": true }
+```
+
+It works on an action that changes records, has `"access": "owner"` and has no `profile`.
+
+When an agent or a command calls the action, dohc runs it without saving anything. A call that the action refuses ends there.
+For one that would save, dohc shows a notice in its window. Choose **Review** to see the input, then **Run** or **Don’t run**.
+The caller gets `refused` with the code `needs_approval`. It sends the same call again with the same `idempotencyKey` to hear the answer: the saved result, or the code `declined`.
+Calls wait until dohc quits or the Collection's rules change. Sent again after that, they ask again.
+
+Running the action yourself in dohc's window counts as your yes. An app, an automation, a phone or `invokeMany` can't run it.
+Only a person can change that Collection's rules or delete it, in dohc's window. An agent asks for a rules change with `askToApply`.
+
+This protects one action, not the records it changes. An agent can still change them through the Collection's other owner actions, so leave out the ones it shouldn't have.
+
 ## Connect a custom app
 
 Put `app.publish.json` in the app folder. Declare the frontend entry, source inputs, and a `dataset` binding.

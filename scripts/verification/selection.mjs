@@ -42,10 +42,9 @@ export function readWorkspacePackages(root) {
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
-/** The command a package script runs. A script that only holds a check slot (heavy-check.mjs) stands for the script it starts. */
+/** The command a package script runs. A script that wraps its commands, to hold a check slot (heavy-check.mjs) or run them side by side (source-checks.mjs), lists them in `<name>:run`. */
 export function scriptCommand(scripts, name) {
-  const held = /^node \S*heavy-check\.mjs pnpm (\S+)$/u.exec(scripts?.[name] ?? "")?.[1];
-  return scripts?.[held ?? name];
+  return scripts?.[`${name}:run`] ?? scripts?.[name];
 }
 
 /**

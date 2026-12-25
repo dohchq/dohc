@@ -63,7 +63,8 @@ export const CollectionChangeRow = z.discriminatedUnion("kind", [
   row({ kind: z.literal("records-deleted"), table: name, records: z.number().int().positive() }),
   row({ kind: z.literal("action-added"), action: name }),
   row({ kind: z.literal("action-removed"), action: name }),
-  row({ kind: z.literal("action-changed"), action: name }),
+  // `asks` is there when the change decides whether the action needs a person's yes each time.
+  row({ kind: z.literal("action-changed"), action: name, asks: z.boolean().optional() }),
   row({ kind: z.literal("code-changed") }),
   row({ kind: z.literal("schema-changed"), file: z.string().min(1).max(1024) }),
   row({ kind: z.literal("migration"), file: z.string().min(1).max(1024), records: count }),
@@ -261,7 +262,14 @@ export function collectionDefinitionRows(
       if (visible(operation))
         rows.push({ kind: "action-added", key: `${key}:added`, action: operation.label });
     } else if ((visible(old) || visible(operation)) && shape(old) !== shape(operation))
-      rows.push({ kind: "action-changed", key: `${key}:changed`, action: operation.label });
+      rows.push({
+        kind: "action-changed",
+        key: `${key}:changed`,
+        action: operation.label,
+        ...(old.needsApproval === operation.needsApproval
+          ? {}
+          : { asks: operation.needsApproval === true }),
+      });
   }
   for (const old of previous.operations)
     if (
@@ -559,7 +567,7 @@ export interface CollectionChangeWords {
   /** Muted, after the text, such as "(date)". */
   type?: string;
   effect?: string;
-  /** The effect deletes something. */
+  /** The effect deletes something, or lets an action run without a person. */
   danger?: boolean;
   /** The effect is a file name. */
   file?: boolean;
@@ -687,7 +695,18 @@ export function describeCollectionChangeRow(
     case "action-removed":
       return { icon: "code", text: `${verb("Removes", "Removed")} the ${row.action} action` };
     case "action-changed":
-      return { icon: "code", text: `${verb("Changes", "Changed")} the ${row.action} action` };
+      return {
+        icon: "code",
+        text: `${verb("Changes", "Changed")} the ${row.action} action`,
+        ...(row.asks === undefined
+          ? {}
+          : row.asks
+            ? { effect: verb("Asks a person each time it runs", "Asked a person each time it ran") }
+            : {
+                effect: verb("Stops asking a person first", "Stopped asking a person first"),
+                danger: true,
+              }),
+      };
     case "code-changed":
       return {
         icon: "code",

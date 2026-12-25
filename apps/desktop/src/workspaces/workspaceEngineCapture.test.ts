@@ -575,6 +575,49 @@ describe("workspaceEngineCapture relay sync materialization", () => {
     await engine.stop();
     expect(quiescentCommit).toHaveBeenCalledTimes(1);
   });
+
+  it("leaves out a file set aside, and finishes a page whose late file can't be written", async () => {
+    const root = await createTestScratch("dohc-engine-capture-");
+    const loopback = new VersionedLoopbackEngine();
+    const onError = vi.fn();
+    const engine = liveCapture(root, loopback, { onError });
+    const page: RelayMaterializedPath[] = [];
+    for (const [path, placement] of [
+      ["renders/a.md", "setAside"],
+      ["blocked.md", "arriving"],
+      ["late.md", "arriving"],
+      ["names~1.md", "stored"],
+      ["plan.md", undefined],
+    ] as const) {
+      loopback.seedTextFile({
+        workspace: WORKSPACE_ID,
+        versionId: "main",
+        path,
+        text: `${path}\n`,
+        origin: "sync",
+      });
+      page.push({
+        versionId: "main",
+        path,
+        operation: "write",
+        contentKind: "text",
+        ...(placement ? { placement } : {}),
+      });
+    }
+    await write(root, "blocked.md/keep.txt", "mine\n");
+    try {
+      await engine.runRelaySync((materializePage) => materializePage(page));
+    } finally {
+      await engine.stop();
+    }
+    expect((await readdir(root)).filter((name) => !name.startsWith(".")).toSorted()).toEqual([
+      "blocked.md",
+      "late.md",
+      "names~1.md",
+      "plan.md",
+    ]);
+    expect(onError).toHaveBeenCalledExactlyOnceWith("arrival of blocked.md", expect.anything());
+  });
 });
 
 describe("createDefaultDiskWriter symlink containment", () => {

@@ -289,11 +289,13 @@ export interface LocalDatasetInvocation {
    * agent and the claims it makes carry the run's chain on.
    */
   agent?: LocalDatasetAgent;
+  /** Set by main when a person said yes to this call in dohc's window. */
+  approved?: true;
 }
 /** The same operation on many records, each with its own retry key. */
 export interface LocalDatasetBatch extends Omit<
   LocalDatasetInvocation,
-  "input" | "idempotencyKey"
+  "input" | "idempotencyKey" | "approved"
 > {
   rows: Pick<LocalDatasetInvocation, "input" | "idempotencyKey">[];
 }
@@ -1412,6 +1414,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
             operationId: input.operationId,
             input: input.input,
             idempotencyKey: input.idempotencyKey,
+            ...(input.approved ? { approved: true as const } : {}),
             signal: signal(input.signal),
           });
           return { ...result, place: { kind: "here" as const } };

@@ -1731,6 +1731,8 @@ export function createCaptureLiveStores(
       runRawRead(async (adapter) => await adapter.materializeSecretFile(input)),
     secretTextRecorded: (input: Parameters<SecretFileStore["secretTextRecorded"]>[0]) =>
       runRawRead(async (adapter) => await adapter.secretTextRecorded(input)),
+    secretFileSetAside: (input: Parameters<SecretFileStore["secretFileSetAside"]>[0]) =>
+      runRawRead(async (adapter) => await adapter.secretFileSetAside(input)),
     close: async () => await sessions.closeWorkspace(workspace),
   } satisfies SecretFileStore;
 

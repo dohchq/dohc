@@ -398,6 +398,8 @@ export function assessAppDatasetDrift(
     const oldOp = pinnedOps.get(operationId);
     const next = targetOps.get(operationId);
     if (oldOp && next) for (const reason of contractChanges(oldOp, next)) push(reason);
+    if (oldOp && !oldOp.needsApproval && next?.needsApproval)
+      push(`Action "${next.label}" now needs a person's yes each time, so no app can run it.`);
     // Whose records an action reaches is access, whatever the app's scope.
     if (
       oldOp &&

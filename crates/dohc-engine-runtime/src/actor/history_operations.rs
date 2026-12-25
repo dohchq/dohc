@@ -15,8 +15,8 @@ use dohc_engine_domain::{
 };
 use dohc_engine_storage::text;
 use dohc_engine_storage::{
-    EngineStore, FaultInjector, JobStatus, MaterializationJobSpec, Preimage, StorageError,
-    TxnOutcome, enqueue_delete_job, enqueue_job,
+    EngineStore, FaultInjector, JobStatus, MaterializationJobSpec, MaterializationOperation,
+    Preimage, StorageError, TxnOutcome, enqueue_delete_job, enqueue_job,
 };
 use rusqlite::{OptionalExtension, params};
 use std::{
@@ -175,7 +175,8 @@ impl ActorHandle {
                 let completed: i64 = store.read_with(|conn| {
                     conn.query_row(
                         "SELECT COUNT(*) FROM materialization_jobs
-                     WHERE workspace_id=?1 AND status='complete'
+                     WHERE workspace_id=?1
+                         AND (status='complete' OR status='cancelled' AND operation='delete')
                          AND job_id IN (SELECT value FROM json_each(?2))",
                         params![ws, job_ids],
                         |r| r.get(0),
@@ -659,8 +660,13 @@ fn place_undo_members(
         return Err(StorageError::FileLocked.into());
     }
     for id in jobs {
-        if !matches!(store.load_materialization_job(&id)?, Some(job) if job.status == JobStatus::Complete)
-        {
+        let done = store.load_materialization_job(&id)?.is_some_and(|job| {
+            // A deletion of a file that is set aside ends as cancelled.
+            job.status == JobStatus::Complete
+                || job.status == JobStatus::Cancelled
+                    && job.operation == MaterializationOperation::Delete
+        });
+        if !done {
             return Ok(false);
         }
     }

@@ -642,6 +642,16 @@ impl EngineService {
             .await
             .unwrap_or_default()
         };
+        let set_aside: Vec<Value> = open
+            .actor
+            .set_aside_files(open.workspace_id.clone(), open.root.clone())
+            .await
+            .map_err(map_runtime)?
+            .into_iter()
+            .map(
+                |files| json!({"reason": files.reason, "count": files.count, "paths": files.paths}),
+            )
+            .collect();
         let guard = lock(&open.capture);
         Ok(match guard.as_ref() {
             Some(driver) => {
@@ -660,6 +670,7 @@ impl EngineService {
                     "heldFiles": held_files,
                     "outsideChanges": outside_changes,
                     "outgrownFiles": outgrown,
+                    "setAsideFiles": set_aside,
                     "deferredWrites": driver.status().deferred_writes(),
                     "recoveryUnavailable": recovery_unavailable,
                     "retainedCopies": retained_copies,
@@ -685,6 +696,7 @@ impl EngineService {
                 "heldFiles": held_files,
                 "outsideChanges": outside_changes,
                 "outgrownFiles": outgrown,
+                "setAsideFiles": set_aside,
                 "deferredWrites": [],
                 "recoveryUnavailable": recovery_unavailable,
                 "retainedCopies": retained_copies,

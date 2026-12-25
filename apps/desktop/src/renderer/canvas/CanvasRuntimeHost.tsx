@@ -79,7 +79,12 @@ import { useActiveVersion, useBackToMain, type ActiveVersion } from "../shell/us
 import { useVersionRounds } from "../shell/useVersionRounds";
 import { useWorkLinkOpener } from "../shell/useWorkLinkOpener";
 import { reportInstallationFailure } from "../shell/installationNotices";
-import { usePrivateCopyReviews } from "../shell/usePrivateCopyReviews";
+import {
+  useWaitingActions,
+  useWaitingMerges,
+  type WaitingAnswer,
+} from "../shell/useWaitingAnswers";
+import type { ActionRequest } from "../../ipc/actionRequestOperations";
 import { useWorkspaceNotices, type WorkspaceNoticesHandle } from "../shell/WorkspaceNotices";
 import { toggleTheme } from "../theme";
 import { PrimaryButton, SecondaryButton } from "../ui/controls";
@@ -108,6 +113,7 @@ import {
   LazyCloudLogin,
   LazyConflictReviewDialog,
   LazyOpenSharedView,
+  LazyActionRequestDialog,
   LazyPrivateCopyReviewDialog,
   LazyProposalReviewDialog,
   LazyRelayShareDialog,
@@ -816,16 +822,24 @@ export function CanvasRuntimeHost(props: {
     readCloudStatusAgainIfBusy,
   } = useCloudPresence(workspaceId, onCloudStatusUnavailable, ready);
 
-  const openPrivateCopyReview = useCallback(
-    (reviewId: string) => setDialog("privateCopyReview", reviewId),
+  const answersHere = { session, workspaceId, ready: ready && !workspaceStopped };
+  const openMerge = useCallback(
+    ({ id }: WaitingAnswer) => setDialog("privateCopyReview", id),
     [setDialog],
   );
-  const privateCopyReviews = usePrivateCopyReviews({
-    session,
-    workspaceId,
-    ready: ready && !workspaceStopped,
-    open: openPrivateCopyReview,
+  const waitingMerges = useWaitingMerges({ ...answersHere, open: openMerge });
+  const openActionRequest = useCallback(
+    ({ request }: { request: ActionRequest }) => setDialog("actionRequest", request),
+    [setDialog],
+  );
+  const waitingActions = useWaitingActions({
+    ...answersHere,
+    open: openActionRequest,
   });
+  const waitingNotices = useMemo(
+    () => [...waitingMerges.notices, ...waitingActions.notices],
+    [waitingMerges.notices, waitingActions.notices],
+  );
 
   const { handle: notices, render: renderNotices } = useWorkspaceNotices({
     workspace,
@@ -868,7 +882,7 @@ export function CanvasRuntimeHost(props: {
         canvas: { id: shared.canvas, appsFor: shared.grantId },
       });
     },
-    privateCopyNotices: privateCopyReviews.notices,
+    waitingNotices,
     bellContainer: workspaceStopped ? null : bellSlot,
   });
   noticesRef.current = notices;
@@ -1931,7 +1945,7 @@ export function CanvasRuntimeHost(props: {
           key={dialog.privateCopyReview}
           workspaceId={workspaceId}
           reviewId={dialog.privateCopyReview}
-          waiting={privateCopyReviews.isWaiting(dialog.privateCopyReview)}
+          waiting={waitingMerges.isWaiting(dialog.privateCopyReview)}
           onMerged={(message) =>
             notices.showSuccess(message, undefined, undefined, {
               label: "Open History",
@@ -1940,6 +1954,18 @@ export function CanvasRuntimeHost(props: {
           }
           onFailed={(message) => notices.reportFailure({ message })}
           onClose={() => closeDialog("privateCopyReview")}
+        />
+      ) : null}
+
+      {dialog.actionRequest ? (
+        <LazyActionRequestDialog
+          key={dialog.actionRequest.requestId}
+          workspaceId={workspaceId}
+          request={dialog.actionRequest}
+          waiting={waitingActions.isWaiting(dialog.actionRequest.requestId)}
+          onRan={(message) => notices.showSuccess(message)}
+          onFailed={(message) => notices.reportFailure({ message })}
+          onClose={() => closeDialog("actionRequest")}
         />
       ) : null}
 

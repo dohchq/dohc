@@ -48,6 +48,11 @@ export function accountFeedWaitGroup(workspaceId: string): string {
   return `account-feed:${workspaceId}`;
 }
 
+/** An account's change feed gathering live edits waits here, where the next edit doesn't wake it. */
+export function accountFeedGatherGroup(workspaceId: string): string {
+  return `account-feed-gather:${workspaceId}`;
+}
+
 // This hub is only a bounded wake signal. SQLite owns revisions and activity
 // data, so losing this object on restart cannot invalidate a saved watermark.
 export class DiscussionActivityHub {
@@ -104,6 +109,7 @@ export class DiscussionActivityHub {
     this.waiters.wake(ownerLogWaitGroup(workspaceId), undefined);
     this.personal.wake(ownerLogWaitGroup(workspaceId), undefined);
     this.waiters.wake(accountFeedWaitGroup(workspaceId), undefined);
+    this.waiters.wake(accountFeedGatherGroup(workspaceId), undefined);
   }
 
   stats(): { shares: number; waiters: number } {

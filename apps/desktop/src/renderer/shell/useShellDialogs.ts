@@ -1,4 +1,5 @@
 import { useCallback, useState } from "react";
+import type { ActionRequest } from "../../ipc/actionRequestOperations";
 import type { RelayShareTarget } from "../RelayShareDialog";
 import type { NoticeShare } from "./useSentNoticeProps";
 
@@ -9,6 +10,7 @@ export type ShellDialogPayloads = {
   conflictReview: true;
   proposalReview: string;
   privateCopyReview: string;
+  actionRequest: ActionRequest;
   share: RelayShareTarget;
   openShare: NoticeShare | "blank";
   settings: {
