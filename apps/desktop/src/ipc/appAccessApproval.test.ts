@@ -1270,4 +1270,55 @@ describe("an app that waits for a person", () => {
     await expect(h.scout.prepare()).rejects.toThrow("Approve it in the dohc window");
     expect(h.waiting.get("app")).toBe("It asks to message an agent.");
   });
+
+  /** An agent stages a wider app and a renamed list, is refused, and puts the files back. */
+  const stagedWider = async () => {
+    const h = await home();
+    h.save([LIST]);
+    await h.open(h.person);
+    const approved = new Map(h.files);
+    h.save([LIST, LIST_ALL]);
+    const stage = await stageRename(h);
+    await expect(approveStage(h.scout, stage)).rejects.toThrow("listAll");
+    for (const [path, text] of approved) h.files.set(path, text);
+    expect(h.waiting.size).toBe(1);
+    return { ...h, stage };
+  };
+
+  it("stays for a staged review that still asks for more, whatever the source asks for", async () => {
+    const h = await stagedWider();
+    h.save([LIST]);
+    await h.scout.prepare();
+    expect(h.waiting.size).toBe(1);
+    await h.open(h.scout);
+    expect(h.waiting.size).toBe(1);
+    expect((await h.check()).staged!.change!.adds).toEqual(['run "listAll" in All costs']);
+    expect(h.waiting.size).toBe(1);
+    // Taken back, nothing is left to allow.
+    await h.scout.call({ action: "discardStaged", workspaceId: "w", stageId: h.stage.stageId });
+    await h.check();
+    expect(h.waiting.size).toBe(0);
+  });
+
+  it.each([
+    ["as the person approved it", false],
+    ["changed within its access", true],
+  ])(
+    "ends once the staged review that replaces it only renames a list, with the app %s",
+    async (_app, edited) => {
+      const h = await stagedWider();
+      if (edited) h.save([LIST]);
+      await stageRename(h);
+      expect((await h.check()).staged!.change!.adds).toEqual([]);
+      expect(h.waiting.size).toBe(0);
+    },
+  );
+
+  it("stays when the source asks for more than the staged review beside it", async () => {
+    const h = await stagedWider();
+    await stageRename(h);
+    h.save([LIST, ADD]);
+    await h.check();
+    expect(h.waiting.size).toBe(1);
+  });
 });

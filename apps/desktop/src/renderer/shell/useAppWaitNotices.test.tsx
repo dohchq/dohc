@@ -157,3 +157,50 @@ it("dismisses the request in main, and shows it again if main couldn't", async (
   expect(rows).toEqual([]);
   expect(seen(view)).toEqual([]);
 });
+
+it("brings back no row whose dismissal fails after it was settled, replaced or left behind", async () => {
+  const late = async () => {
+    rows = [row("board", "It asks to use Stock.")];
+    const view = start();
+    await waitFor(() => expect(seen(view)).toHaveLength(1));
+    await settle();
+    const answer = Promise.withResolvers<void>();
+    api.markNotices.mockReturnValueOnce(answer.promise);
+    act(() => view.result.current.dismissShellError(view.result.current.shellErrors[0]!.id));
+    return { view, fail: () => act(async () => answer.reject(new Error("The disk is full."))) };
+  };
+  const settled = await late();
+  rows = [];
+  await changed();
+  await settled.fail();
+  expect(seen(settled.view)).toEqual([]);
+  settled.view.unmount();
+
+  const replaced = await late();
+  rows = [row("board", "It asks to use Prices.")];
+  await changed();
+  await replaced.fail();
+  expect(seen(replaced.view)).toEqual([["board waits for you", "It asks to use Prices.", true]]);
+});
+
+it("brings back no row in a view that is gone by the time its dismissal fails", async () => {
+  rows = [row("board", "It asks to use Stock.")];
+  const report = vi.fn();
+  const notices = rows;
+  const view = renderHook(() =>
+    useAppWaitNotices({
+      workspaceId: "w",
+      notices,
+      place: "Your apps",
+      open,
+      report,
+      clear: vi.fn(),
+    }),
+  );
+  await settle();
+  api.markNotices.mockRejectedValueOnce(new Error("The disk is full."));
+  report.mock.lastCall![0].onDismiss();
+  view.unmount();
+  await settle();
+  expect(report).toHaveBeenCalledOnce();
+});

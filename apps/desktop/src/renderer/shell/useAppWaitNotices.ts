@@ -43,7 +43,11 @@ export function useAppWaitNotices(input: {
           identity,
           quiet,
           action: { label: place, reads: true, run: () => open(target?.path ?? "") },
-          onDismiss: () => void mark("dismissed").catch(() => tell(true)),
+          // A later answer may be about a row that was settled, replaced or left behind.
+          onDismiss: () =>
+            void mark("dismissed").catch(() => {
+              if (shown.current.get(identity) === noticeId) tell(true);
+            }),
         });
       // Its toast shows once, also across a restart.
       tell(readAtMs !== null);

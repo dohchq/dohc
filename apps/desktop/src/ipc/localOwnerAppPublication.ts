@@ -393,6 +393,32 @@ export function createLocalOwnerAppPublicationHandler<
           );
       }
     };
+    // Staged reviews live under the workspace's root, on Main, and never for Personal apps.
+    const stagesOf = async (appRoot: string, rules: ListRules) => {
+      if (deps.appSource || !operation.workspace.rootPath) return [];
+      const list = { action: "listStaged", workspaceId, appRoot } as const;
+      const listed = await handle(list, callerKey, operation, null, false, undefined, rules);
+      return listed?.kind === "stagedListed" ? listed.stages : [];
+    };
+    const door = deps.appSource ? "member" : "approve";
+    // Whether an agent still can't approve what an app asks for, in its source or a staged review. One that couldn't
+    // be compared counts.
+    type Asked = Pick<Candidate, "external" | "workSummary" | "agent" | "signIn">;
+    const needsPerson = (
+      app: Asked & { capabilities: readonly unknown[] },
+      { change, approvalRevision }: Partial<StagedAppSummary>,
+    ) =>
+      !!appGrantRefusal(door, app, false) ||
+      (change
+        ? change.adds.length > 0
+        : approvalRevision !== 0 || app.capabilities.length > 0 || !!app.signIn);
+    // The source needs no one, so the notice goes unless a staged review does.
+    const settleSource = async (appRoot: string, found?: readonly StagedAppSummary[]) => {
+      const rules = boundedListRules(openRules, operation.signal);
+      const stages = found ?? (await stagesOf(appRoot, rules).catch(() => null));
+      if (stages?.every((stage) => !needsPerson(stage, stage)))
+        await settled({ appRoot, versionId: "main" });
+    };
     // Whether the app's paths lead to other lists than its approval names, as after one list replaced another.
     const usesOtherLists = async (held: Candidate, references: readonly AppDatasetReference[]) => {
       const approved = new Set(
@@ -745,7 +771,7 @@ export function createLocalOwnerAppPublicationHandler<
         pins.set(result.publicationId, result.authorityRevision);
         direct.set(operation.signal, pins);
       }
-      await settled(candidate);
+      if (candidate.versionId === "main") await settleSource(candidate.appRoot);
       current();
       return OwnerAppPublicationResult.parse({
         kind: "published",
@@ -799,20 +825,8 @@ export function createLocalOwnerAppPublicationHandler<
                 ),
               )
             : null;
-      // Staged reviews live under the workspace's root, on Main, and never for Personal apps.
-      const listed =
-        versionId === "main" && !deps.appSource && operation.workspace.rootPath
-          ? await handle(
-              { action: "listStaged", workspaceId, appRoot },
-              callerKey,
-              operation,
-              undefined,
-              false,
-              undefined,
-              shared,
-            )
-          : null;
-      const staged = listed?.kind === "stagedListed" ? listed.stages[0] : undefined;
+      const stages = versionId === "main" ? await stagesOf(appRoot, shared) : [];
+      const staged = stages[0];
       // A source that can't be read is part of the answer; an ended or stale operation still throws.
       let source: { sourceRevision: string; sourcePaths: string[] } | null = null;
       let sourceError: string | null = null;
@@ -870,9 +884,11 @@ export function createLocalOwnerAppPublicationHandler<
                 appSource(adapter).listTextFileMetadata({ workspaceId, versionId, under: appRoot }),
               )
               .catch(() => null);
-        const unlike = collectionsChanged || collectionsUnchecked || staged;
-        if (files?.length === 0 || (localReview(approval, source) === "approved" && !unlike))
-          await settled({ appRoot, versionId });
+        const unlike = collectionsChanged || collectionsUnchecked;
+        const asApproved = localReview(approval, source) === "approved" && !unlike;
+        // The staged review was made from this source, so its comparison answers for both.
+        const asStaged = !!source && staged?.sourceRevision === source.sourceRevision;
+        if (files?.length === 0 || asApproved || asStaged) await settleSource(appRoot, stages);
       }
       return OwnerAppPublicationResult.parse({
         kind: "localChecked",
@@ -1062,7 +1078,6 @@ export function createLocalOwnerAppPublicationHandler<
       if (!prepared)
         throw new Error("dohc could not capture this app. Restart dohc and try again.");
       const candidate = prepared.candidate;
-      const door = deps.appSource ? "member" : "approve";
       const refused = appGrantRefusal(door, candidate, fromWindow);
       // No one can allow an earlier version or a Room's run from the notice.
       if (refused)
@@ -1125,12 +1140,8 @@ export function createLocalOwnerAppPublicationHandler<
       const compared =
         approved &&
         (await compareApp(approved.apps, candidate, boundedListRules(openRules, operation.signal)));
-      const asksNothing = compared?.change
-        ? !compared.change.adds.length
-        : compared?.approvalRevision === 0 && !candidate.capabilities.length && !candidate.signIn;
-      // An agent can't renew a grant only the window gives, so that app still waits.
-      if (asksNothing && !storedHistory && !appGrantRefusal(door, candidate, false))
-        await settled(candidate);
+      if (!storedHistory && versionId === "main" && !needsPerson(candidate, compared ?? {}))
+        await settleSource(appRoot);
       current();
       const clear = () => {
         pending.delete(approvalId);
