@@ -24,7 +24,7 @@ import { readWorkspacePackages } from "./selection.mjs";
 import { desktopProofTags } from "./verify.mjs";
 import { aggregateJavascript, aggregateRust } from "./cloud-aggregate.mjs";
 import {
-  doctestArgs,
+  DOCTEST_ARGS,
   doctestPackages,
   possibleDoctests,
 } from "../../tools/rust-engine-program/doctests.mjs";
@@ -256,6 +256,11 @@ test("the doctest step finds every form of doctest that rustdoc runs", () => {
     "a block after an HTML comment that holds a fence":
       "/// <!--\n///\n/// ```text\n/// -->\n/// ```\n/// a();",
     "an indented block of the next item": "//! Text\n///     a();\n/// more",
+    "a block after an HTML comment that goes on past an attribute":
+      "/// <!--\n#[inline]\n/// ```text\n/// -->\n///\n///     a();",
+    "a block after an HTML comment that goes on past a blank line":
+      "/// <!--\n\n// {}\n/// ```text\n/// -->\n///\n///     a();",
+    "an attribute with a comment in it": '#[doc /* a */ = "```\na();\n```"]',
   };
   for (const [name, source] of Object.entries(runs))
     assert.notDeepEqual(possibleDoctests(source), [], name);
@@ -269,6 +274,7 @@ test("the doctest step finds every form of doctest that rustdoc runs", () => {
     "a variable named doc": "let doc = open();",
     "a hidden item": "#[doc(hidden)]\npub fn a() {}",
     "an ordinary comment": "// ```\n// a();\n// ```\n//// ```",
+    "a text block after an item with HTML": "/// <b>a</b>\nfn a() {}\n/// ```text\n/// a\n/// ```",
   };
   for (const [name, source] of Object.entries(never))
     assert.deepEqual(possibleDoctests(source), [], name);
@@ -323,7 +329,7 @@ test("the doctest step reads every workspace member, however the list is written
   assert.throws(() => doctestPackages(root), /cargo metadata failed/u);
 });
 
-test("the doctest step runs Cargo for exactly the libraries that may hold a doctest", (t) => {
+test("the doctest step names exactly the libraries that may hold a doctest", (t) => {
   const { root, write } = doctestWorkspace(t);
   write(
     "Cargo.toml",
@@ -342,15 +348,14 @@ test("the doctest step runs Cargo for exactly the libraries that may hold a doct
     { name: "package-two", places: ["crates/two/src/lib.rs:1", "crates/two/src/lib.rs:3"] },
   ]);
   write("crates/one/src/deep/mod.rs", doctest);
-  assert.deepEqual(doctestArgs(doctestPackages(root)), [
-    "test",
-    "--locked",
-    "--doc",
-    "--package",
-    "one",
-    "--package",
-    "package-two",
-  ]);
+  assert.deepEqual(
+    doctestPackages(root).map(({ name }) => name),
+    ["one", "package-two"],
+  );
+});
+
+test("the doctest step builds the whole workspace, so a doctest behind a feature that another package turns on runs", () => {
+  assert.deepEqual(DOCTEST_ARGS, ["test", "--locked", "--workspace", "--doc"]);
 });
 
 test("the doctest step counts a source that it does not read", (t) => {

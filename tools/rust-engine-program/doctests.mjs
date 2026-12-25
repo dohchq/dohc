@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 // The Rust gate's doctest step. `cargo test --doc` compiles the whole workspace
 // before it can report that no crate has a doctest, so this reads the sources
-// first and runs Cargo only for the packages that may hold one:
+// first and runs Cargo only when a library may hold one:
 //
 //   node tools/rust-engine-program/doctests.mjs
 //
 // The reading errs towards running. It knows a few plain forms that rustdoc
 // never runs, and every other line that could hold code counts as a doctest. It
-// cannot see documentation that a macro from another package writes.
+// cannot see documentation that a macro from another package writes, or a block
+// doc comment with no space or bracket before it, as in `m!(x/** ... */)`.
 import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -33,7 +34,11 @@ const TEXT = /^\s*(?:(?:[-*+]|\d+[.)]) {1,4})?(?!\d+[.)](?:\s|$))[\p{L}\p{N}`"'(
 // such as "docs/**" follows a word, a quote or a placeholder instead.
 const OTHER_DOC =
   /(?<![:/])\/\/(?:\/(?!\/)|!)|(?<![\w"])(?!(?<=[}*])\/\*\*["\\])\/\*(?:\*(?![*/])|!)/u;
-const DOC_VALUE = /#!?\[[^\]]*\bdoc\s*=|\bdoc\s*=\s*(?:r?#*"|[\w:]+!|\$)|\bdoc(?:test|_comment)!/gu;
+const DOC_VALUE =
+  /#!?\[[^\]]*\bdoc(?:\s|\/\*.*?\*\/)*=|\bdoc\s*=\s*(?:r?#*"|[\w:]+!|\$)|\bdoc(?:test|_comment)!/gu;
+// Rustdoc joins an item's doc comments across blank lines and attributes, so an
+// HTML comment can go on after them. Only code that ends here ends the item.
+const CODE_END = /^(?!\s*\/\/).*[{};]\s*$/u;
 const OTHER_SOURCE = /(?:\binclude!\s*[({[]|#!?\[[^\]]*\bpath\s*=)\s*(?:"([^"]*)"\s*[)}\],])?/gu;
 
 const lineAt = (source, index) => source.slice(0, index).split("\n").length;
@@ -52,11 +57,11 @@ export function possibleDoctests(source) {
     if (kind !== comment) {
       comment = kind;
       fence = null;
-      html = false;
       paragraph = null;
     }
     const mayRun = () => found.add(index + 1);
     if (kind === undefined) {
+      if (CODE_END.test(line)) html = false;
       if (!/^\s*\/\//u.test(line) && OTHER_DOC.test(line)) mayRun();
     } else if (fence) {
       if (doc.trim() === fence && /^ ?\S/u.test(doc)) fence = null;
@@ -114,20 +119,16 @@ export function doctestPackages(root = repoRoot) {
   });
 }
 
-/** The Cargo arguments that run the doctests of `packages`. */
-export const doctestArgs = (packages) => [
-  "test",
-  "--locked",
-  "--doc",
-  ...packages.flatMap(({ name }) => ["--package", name]),
-];
+// The whole workspace, because one package can turn on a feature of another. A
+// doctest behind such a feature is left out when its own package builds alone.
+export const DOCTEST_ARGS = ["test", "--locked", "--workspace", "--doc"];
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const packages = doctestPackages();
   if (!packages.length) console.log("No workspace library has a doctest to run.");
   else {
     for (const { name, places } of packages) console.log(`${name}: ${places.join(", ")}`);
-    const result = spawnSync("cargo", doctestArgs(packages), { cwd: repoRoot, stdio: "inherit" });
+    const result = spawnSync("cargo", DOCTEST_ARGS, { cwd: repoRoot, stdio: "inherit" });
     if (result.error) throw result.error;
     process.exitCode = result.status ?? 1;
   }
