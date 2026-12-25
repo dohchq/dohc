@@ -81,6 +81,33 @@ impl Home {
             .unwrap();
     }
 
+    /// Record a protected file whose name the folder can't hold.
+    async fn write_protected(&self, path: &str) {
+        let key = dohc_engine_crypto::create_key_file(&self.disk(".dohc/engine")).unwrap();
+        self.actor
+            .write_secret_file(
+                dohc_engine_domain::SecretWrite {
+                    workspace_id: WS.into(),
+                    version_id: "main".into(),
+                    path: path.into(),
+                    text: "KEY=one".into(),
+                    moment_id: "first".into(),
+                    metadata_origin: "api".into(),
+                    metadata_summary: None,
+                    metadata_correlation_id: None,
+                    now_ms: 40,
+                },
+                dohc_engine_runtime::SecretWriteDisk::Queue {
+                    root_dir: self.scratch.path().into(),
+                },
+                key,
+                Arc::new(NoFaults),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+    }
+
     /// Change the store as only another program could, with dohc closed.
     fn edit_store(&mut self, edit: impl FnOnce(&rusqlite::Transaction<'_>)) {
         self.supervisor.close(&self.db).unwrap();
@@ -785,6 +812,40 @@ async fn a_version_that_spells_it_otherwise_leaves_the_persons_own_file() {
     assert_eq!(home.on_disk("renders/a.md").as_deref(), Some("mine"));
 }
 
+/// The row of a file that is gone since must not claim the file that took its
+/// place under another spelling.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_version_change_replaces_one_that_came_under_another_spelling() {
+    let home = Home::new().await;
+    home.receive("main", "plan.md", "sync").await;
+    home.named_version("bare").await;
+    home.receive("main", "renders/a.md", "sync").await;
+    home.named_version("older").await;
+    home.page(&["plan.md", "renders/a.md"]).await;
+    home.receive_deletion("renders/a.md").await;
+    home.receive("main", "renders/A.md", "sync").await;
+    home.allow_everything();
+    home.page_of(&[("renders/a.md", "delete"), ("renders/A.md", "write")])
+        .await;
+
+    for (version, files) in [
+        ("main", vec!["A.md"]),
+        ("bare", vec![]),
+        ("main", vec!["A.md"]),
+        ("older", vec!["a.md"]),
+        ("main", vec!["A.md"]),
+    ] {
+        home.switch(version).await;
+        let names: Vec<String> = std::fs::read_dir(home.disk("renders"))
+            .into_iter()
+            .flatten()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(names, files, "{version}");
+        assert_eq!(home.set_aside().await, [], "{version}");
+    }
+}
+
 /// dohc can stop between the switch and the write that brings the file.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn one_that_a_later_start_brings_is_no_longer_set_aside() {
@@ -1174,60 +1235,59 @@ async fn setting_a_saved_page_aside_names_its_authors_once() {
 /// Deleted in a version the folder doesn't show, one waits until it does.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn deleting_a_protected_one_never_stops_the_queue() {
-    let mut home = Home::new().await;
-    let key =
-        dohc_engine_crypto::create_key_file(&home.scratch.path().join(".dohc/engine")).unwrap();
-    let path = format!("{}/.env", "p".repeat(300));
-    home.receive("main", "plan.md", "sync").await;
-    let write = dohc_engine_domain::SecretWrite {
-        workspace_id: WS.into(),
-        version_id: "main".into(),
-        path: path.clone(),
-        text: "KEY=one".into(),
-        moment_id: "first".into(),
-        metadata_origin: "api".into(),
-        metadata_summary: None,
-        metadata_correlation_id: None,
-        now_ms: 40,
-    };
-    let disk = dohc_engine_runtime::SecretWriteDisk::Queue {
-        root_dir: home.scratch.path().into(),
-    };
-    home.actor
-        .write_secret_file(
-            write,
-            disk,
-            key,
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap();
-    home.named_version("draft").await;
-    home.actor
-        .delete_secret_file(
-            home.scratch.path().into(),
-            dohc_engine_domain::SecretDelete {
-                workspace_id: WS.into(),
-                version_id: "draft".into(),
-                path: path.clone(),
-                moment_id: "gone".into(),
-                metadata_origin: "api".into(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                now_ms: 41,
-            },
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(home.queued(), [path]);
+    let mut paths = vec![format!("{}/.env", "p".repeat(300))];
+    // Only Windows keeps this name out, until the person makes it.
+    paths.extend(cfg!(windows).then(|| "names~1/.env".to_owned()));
+    for path in paths {
+        let mut home = Home::new().await;
+        home.receive("main", "plan.md", "sync").await;
+        home.write_protected(&path).await;
+        home.named_version("draft").await;
+        home.actor
+            .delete_secret_file(
+                home.scratch.path().into(),
+                dohc_engine_domain::SecretDelete {
+                    workspace_id: WS.into(),
+                    version_id: "draft".into(),
+                    path: path.clone(),
+                    moment_id: "gone".into(),
+                    metadata_origin: "api".into(),
+                    metadata_summary: None,
+                    metadata_correlation_id: None,
+                    now_ms: 41,
+                },
+                Arc::new(NoFaults),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(home.queued(), [path.clone()]);
+        // A folder of the person's own can't be read as a file.
+        if path == "names~1/.env" {
+            std::fs::create_dir_all(home.disk(&path)).unwrap();
+        }
 
-    home.switch("draft").await;
-    home.replay().await;
+        home.switch("draft").await;
+        home.replay().await;
 
-    assert_eq!(home.queued(), [""; 0]);
+        assert_eq!(home.queued(), [""; 0]);
+    }
+}
+
+/// Making the folder by its very name makes the pulled file fit.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_protected_one_that_fits_now_never_replaces_the_persons_own_file() {
+    let home = Home::new().await;
+    let path = "names~1/.env";
+    home.write_protected(path).await;
+    std::fs::create_dir(home.disk("names~1")).unwrap();
+    std::fs::write(home.disk(path), "KEY=mine").unwrap();
+
+    home.page(&[]).await;
+
+    assert_eq!(home.on_disk(path).as_deref(), Some("KEY=mine"));
+    assert_eq!(home.set_aside().await, [("waiting", vec![path.to_owned()])]);
 }
 
 /// A protected file whose name this disk can't hold is changed in History.

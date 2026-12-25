@@ -3684,6 +3684,12 @@ export function createWorkspaceEngineCapture(
         } while (secretAfterPath !== undefined);
       }
       for (const path of secretPaths) {
+        // Asked first, because a merged deletion takes the file from History.
+        const historyOnly = await secrets.secretFileSetAside({
+          workspaceId,
+          versionId: targetVersionId,
+          path,
+        });
         const applied = await secrets.applySecretFileFromVersion({
           workspaceId,
           targetVersionId,
@@ -3707,10 +3713,7 @@ export function createWorkspaceEngineCapture(
         }
         mergedFileCount += 1;
         replacedProtectedPaths.push(path);
-        if (
-          activeVersionId === targetVersionId &&
-          !(await secrets.secretFileSetAside({ workspaceId, versionId: targetVersionId, path }))
-        ) {
+        if (activeVersionId === targetVersionId && !historyOnly) {
           const materialized = await secrets.materializeSecretFile({
             workspaceId,
             versionId: targetVersionId,

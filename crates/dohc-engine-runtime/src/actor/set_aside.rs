@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use dohc_engine_collab::{DocKey, author_coverage};
 use dohc_engine_domain::{
-    DomainError, FileContentKind, SetAsideFile, VersionedTextStore, is_set_aside_in,
+    DomainError, FileContentKind, SetAsideFile, VersionedTextStore, held_paths_in, is_set_aside_in,
     set_aside_files_in, set_aside_in_tx, set_aside_paths_in, was_set_aside_in,
 };
 use dohc_engine_files::floor::path_collision_key;
@@ -399,10 +399,18 @@ pub(super) fn sets_aside_write(
     }
     let path = job.target_path.as_str();
     if job.operation == MaterializationOperation::Delete {
-        if name_fits(root_dir, path) {
+        // A switch planned its deletions with the rows in view.
+        let aside = !job.job_id.starts_with("version-switch-")
+            && match active_version(store, workspace_id)? {
+                Some(active) => {
+                    store.read_with(|conn| was_set_aside_in(conn, workspace_id, &active, path))?
+                }
+                None => false,
+            };
+        if !aside && name_fits(root_dir, path) {
             return Ok(QueuedWrite::Runs);
         }
-        // The folder has no file under this name, so none is left to delete.
+        // The folder never had the file. What is there is the person's own.
         store.mark_materialization_complete(&job.job_id, now_ms)?;
         return Ok(QueuedWrite::Cancelled);
     }
@@ -453,7 +461,7 @@ pub(super) fn sets_aside_write(
 }
 
 /// Paths, found under every spelling that reaches the same file.
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct Spellings(HashMap<String, Vec<String>>);
 
 impl Spellings {
@@ -479,45 +487,44 @@ impl Extend<String> for Spellings {
 
 /// What a version switch leaves alone.
 pub(super) struct SwitchLeaves {
-    /// Paths the folder doesn't have the previous version's file at.
-    unheld: Spellings,
     /// The target version's files that the folder still can't hold.
     still: HashMap<String, SetAsideReason>,
-    /// Paths where anything in the folder is the person's own.
-    own: Spellings,
+    /// Files the folder doesn't have, of the versions it may show.
+    missing: HashSet<String>,
+    /// Paths set aside once. A row can outlive its file, and another file can
+    /// have come under another spelling since.
+    rows: Spellings,
+    /// Files the folder does have.
+    held: Spellings,
 }
 
 impl SwitchLeaves {
-    /// `disk_version_id` is the version the folder shows, and `previous` the
-    /// paths of the previous version's files.
-    pub(super) fn load<'a>(
+    /// `disk_version_id` is the version the folder shows.
+    pub(super) fn load(
         store: &EngineStore,
         workspace_id: &str,
         target_version_id: &str,
         previous_version_id: &str,
         disk_version_id: &str,
         root_dir: &Path,
-        previous: impl IntoIterator<Item = &'a str>,
     ) -> Result<Self, RuntimeError> {
-        let unheld = store.read_with(|conn| {
-            let mut paths = Spellings::default();
-            for version_id in HashSet::from([previous_version_id, disk_version_id]) {
-                paths.extend(set_aside_paths_in(conn, workspace_id, version_id)?);
-            }
-            Ok::<_, DomainError>(paths)
-        })?;
         let SetAsideNow { still, fits } =
             set_aside_now(store, workspace_id, target_version_id, root_dir)?;
+        let mut rows = Spellings::default();
+        rows.extend(fits.into_iter().map(|file| file.path));
+        let mut missing = HashSet::new();
         let mut held = Spellings::default();
-        if !fits.is_empty() && target_version_id != disk_version_id {
-            held.extend(previous.into_iter().map(str::to_owned));
-        }
-        let mut own = unheld.clone();
-        own.extend(
-            fits.into_iter()
-                .map(|file| file.path)
-                .filter(|path| !held.reach(root_dir, path)),
-        );
+        store.read_with(|conn| {
+            for version_id in HashSet::from([previous_version_id, disk_version_id]) {
+                rows.extend(set_aside_paths_in(conn, workspace_id, version_id)?);
+                let files = set_aside_files_in(conn, workspace_id, version_id)?;
+                missing.extend(files.into_iter().map(|file| file.path));
+            }
+            if !rows.0.is_empty() {
+                held.extend(held_paths_in(conn, workspace_id, disk_version_id)?);
+            }
+            Ok::<_, DomainError>(())
+        })?;
         let still = still
             .into_iter()
             .map(|file| {
@@ -526,13 +533,18 @@ impl SwitchLeaves {
                 (file.path, reason)
             })
             .collect();
-        Ok(Self { unheld, still, own })
+        Ok(Self {
+            still,
+            missing,
+            rows,
+            held,
+        })
     }
 
-    /// Whether what the folder has at `path`, if anything, is not the previous
-    /// version's file.
-    pub(super) fn unheld(&self, root_dir: &Path, path: &str) -> bool {
-        self.unheld.reach(root_dir, path)
+    /// Whether what the folder has at `path`, if anything, is the person's own.
+    pub(super) fn own(&self, root_dir: &Path, path: &str) -> bool {
+        self.missing.contains(path)
+            || self.rows.reach(root_dir, path) && !self.held.reach(root_dir, path)
     }
 
     /// Why the target version's file at `path` stays out of the folder, if it
@@ -540,8 +552,7 @@ impl SwitchLeaves {
     /// at its path or in the way of its folder. The next pull brings that one.
     pub(super) fn keeps_out(&self, root_dir: &Path, path: &str) -> Option<SetAsideReason> {
         self.still.get(path).copied().or_else(|| {
-            (self.own.reach(root_dir, path) && !nothing_at(root_dir, path))
-                .then(|| reason_before(path))
+            (self.own(root_dir, path) && !nothing_at(root_dir, path)).then(|| reason_before(path))
         })
     }
 }

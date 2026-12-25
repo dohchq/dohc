@@ -113,6 +113,25 @@ pub fn set_aside_paths_in(
     .map_err(DomainError::sql_corrupt)
 }
 
+/// Every file of the version that isn't set aside, by path.
+pub fn held_paths_in(
+    conn: &Connection,
+    workspace_id: &str,
+    version_id: &str,
+) -> Result<Vec<String>, DomainError> {
+    conn.prepare_cached(&format!(
+        "SELECT a.path FROM (\
+           SELECT workspace_id, version_id, path FROM path_aliases \
+           UNION ALL SELECT workspace_id, version_id, path FROM secret_files) a \
+         WHERE a.workspace_id = ?1 AND a.version_id = ?2 AND NOT {SET_ASIDE_SQL}"
+    ))
+    .map_err(DomainError::sql_corrupt)?
+    .query_map(params![workspace_id, version_id], |row| row.get(0))
+    .map_err(DomainError::sql_corrupt)?
+    .collect::<Result<_, _>>()
+    .map_err(DomainError::sql_corrupt)
+}
+
 /// Whether the version has a file at `path` that is set aside.
 pub fn is_set_aside_in(
     conn: &Connection,

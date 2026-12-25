@@ -210,8 +210,8 @@ pub use store::{
     write_replicated_projected_text_in_tx, write_text_in_tx,
 };
 pub use store::{
-    FileContentKind, SetAsideFile, end_set_aside_in_tx, file_kind_in, is_set_aside_in,
-    set_aside_files_in, set_aside_in_tx, set_aside_paths_in, was_set_aside_in,
+    FileContentKind, SetAsideFile, end_set_aside_in_tx, file_kind_in, held_paths_in,
+    is_set_aside_in, set_aside_files_in, set_aside_in_tx, set_aside_paths_in, was_set_aside_in,
 };
 pub use store::{
     HistoryCursor, HistoryDayPage, HistoryMarkerPosition, HistoryMomentMetadata,

@@ -1203,7 +1203,6 @@ fn plan_plaintext_switch(
         previous_version_id,
         disk_version_id,
         root_dir,
-        previous_content.keys().map(String::as_str),
     )?;
     let mut previous_inner = PreviousPaths::new(workspace_id, previous_version_id);
     let mut projections = Vec::new();
@@ -1312,7 +1311,7 @@ fn plan_plaintext_switch(
             if token.is_cancelled() {
                 return Err(RuntimeError::Cancelled);
             }
-            if leaves.unheld(root_dir, &path)
+            if leaves.own(root_dir, &path)
                 || !name_fits(root_dir, &path)
                 || holds
                     .get(&path)
@@ -1452,7 +1451,6 @@ fn plan_secret_switch(
         previous_version_id,
         previous_version_id,
         root_dir,
-        previous.iter().map(|stat| stat.path.as_str()),
     )?;
     let mut previous_inner = PreviousPaths::new(workspace_id, previous_version_id);
     let mut projections = Vec::new();
@@ -1552,7 +1550,7 @@ fn plan_secret_switch(
         if token.is_cancelled() {
             return Err(RuntimeError::Cancelled);
         }
-        if leaves.unheld(root_dir, &stat.path)
+        if leaves.own(root_dir, &stat.path)
             || !name_fits(root_dir, &stat.path)
             || holds
                 .get(&stat.path)
@@ -2080,12 +2078,16 @@ pub(super) fn materialize_relay_page_on_store(
     )?;
     for change in arriving {
         let (version, path) = (change.version_id.clone(), change.path.clone());
+        // No copy is kept of a protected file that is replaced, so one arrives
+        // only where nothing stands.
+        let approved = (change.content_kind == "secret")
+            .then(|| HashMap::from([(path.clone(), Preimage::Absent)]));
         let arrived = materialize_page_on_store(
             store,
             workspace_id,
             root_dir,
             vec![change],
-            None,
+            approved.as_ref(),
             self_writes,
             now_ms,
             token,

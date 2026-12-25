@@ -150,6 +150,34 @@ describe.skipIf(engine.missing)("a file from another computer that this one can'
   }
 
   it.skipIf(process.platform !== "win32")(
+    "merges the deletion of a protected one past this computer's own file",
+    async () => {
+      await twoDevices({
+        passphrase: "set aside passphrase",
+        seed: (here) => write(here, "names~1/.env", "KEY=one\n"),
+        work: async (here) => {
+          readLocalStateFrom(here.daemon.sessions);
+          const { capture } = here.daemon;
+          const draft = (await capture.createVersion("Draft")).activeVersionId;
+          await rm(join(here.root, "names~1/.env"));
+          await here.daemon.reconcileCapture();
+          await capture.flush();
+          // Without a file there, Windows can't hold the name again.
+          await capture.switchVersion("main");
+          expect(has(here, "names~1/.env")).toBe(false);
+          await mkdir(join(here.root, "names~1"), { recursive: true });
+          await writeFile(join(here.root, "names~1/.env"), "KEY=mine\n");
+
+          const merged = await capture.mergeVersionIntoMain(draft);
+          expect(merged.replacedProtectedPaths).toEqual(["names~1/.env"]);
+          expect(await text(here, "names~1/.env")).toBe("KEY=mine\n");
+        },
+      });
+    },
+    120_000,
+  );
+
+  it.skipIf(process.platform !== "win32")(
     "restores a change a sync kept to a file whose own name looks like a short one",
     async () => {
       await twoDevices({
