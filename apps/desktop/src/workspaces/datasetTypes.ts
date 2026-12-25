@@ -36,6 +36,10 @@ export const text = (value: string) =>
 export const union = (values: readonly string[], empty: string) =>
   values.length ? values.map(text).join(" | ") : empty;
 
+/** A member that can be left out. Every object has a `toString`, so typing one as text would refuse those without it. */
+export const optionalMember = (key: string, type: string) =>
+  `${text(key)}?: ${key in Object.prototype ? "unknown" : type}`;
+
 /** The list type a caller can pass, `as const` or not, or the one it gets back and can change. */
 type List = "ReadonlyArray" | "Array";
 
@@ -48,11 +52,11 @@ export function contractText(type: DatasetContractType | undefined, list: List =
       .join(" | ");
   if ("array" in type) return `${list}<${contractText(type.array, list)}>`;
   if ("nullable" in type) return `${contractText(type.nullable, list)} | null`;
-  const members = Object.entries(type.object).map(
-    ([key, value]) =>
-      `${text(key)}${type.optional?.includes(key) ? "?" : ""}: ${contractText(value, list)};`,
-  );
-  return `{ ${members.join(" ")} }`;
+  const members = Object.entries(type.object).map(([key, value]) => {
+    const member = contractText(value, list);
+    return type.optional?.includes(key) ? optionalMember(key, member) : `${text(key)}: ${member}`;
+  });
+  return `{ ${members.map((member) => `${member};`).join(" ")} }`;
 }
 
 export type TypesDefinition = Pick<DatasetDefinition, "name" | "operations"> & {

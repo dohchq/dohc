@@ -52,6 +52,23 @@ const definition = parseDatasetDefinition(
       },
       { name: "remove", table: "entries", kind: "delete", fields: [] },
       { name: "close", table: "entries", kind: "action", readOnly: false },
+      { name: "keys", table: "entries", kind: "read", fields: [] },
+      { name: "stats", table: "entries", kind: "action", readOnly: true },
+      {
+        name: "total",
+        table: "entries",
+        kind: "action",
+        readOnly: true,
+        contract: {
+          input: {
+            nullable: {
+              object: { year: "number", toString: "string" },
+              optional: ["toString"],
+            },
+          },
+          output: { object: { cents: "number" } },
+        },
+      },
     ],
   },
   { descriptorPath: "books/dataset.json" },
@@ -62,7 +79,9 @@ const id = Object.fromEntries(
 const files = {
   definition,
   schemaSql: "",
-  operationSource: "globalThis.operations = { close: (ctx) => null, remove: (ctx) => null };",
+  operationSource: `globalThis.operations = {
+  close: (ctx) => null, remove: (ctx) => null, stats: (ctx) => null, total: (ctx) => ({ cents: 1 }),
+};`,
 };
 const books = (capability: Partial<AppCollection["capability"]>): AppCollection => ({
   capability: { operations: definition.operations, ...capability },
@@ -79,7 +98,7 @@ async function typeErrors(collections: readonly AppCollection[], app: string) {
     await writeFile(join(root, "operations.d.ts"), operationTypes(collections));
     await writeFile(
       join(root, "app.ts"),
-      `import { useDatasetMutation, useDatasetPages, useDatasetQuery, type DatasetOutput, type DatasetQueryOptions } from "dohc/app";
+      `import { useDatasetMutation, useDatasetPages, useDatasetQuery, type DatasetOutput, type DatasetQueryOptions, type DatasetQueryState } from "dohc/app";
 ${app}`,
     );
     await writeFile(
@@ -119,11 +138,15 @@ export const group: "memo" | "tags" | undefined = useDatasetQuery("list", taxed,
 useDatasetMutation("add", ids).mutate({ values: { "${id.id}": 1, "${id.cents}": 5 } });
 useDatasetMutation("add", names).mutate({ values: { id: 1, cents: 5 } }).then(({ result }) => result.id.toFixed());
 useDatasetMutation("change", names).mutate({ id: 1, expectedVersion: 1, values: { memo: "a" } }).then(({ result }) => result.priorValues.memo);
+export const changed: DatasetOutput<"change", "names"> = { id: 1, version: 2, priorValues: { memo: "a" } };
+export const cents: number | undefined = useDatasetQuery("total", { year: 2026 }, names).data?.cents;
+useDatasetPages("total", { year: 2026 }, names);
 
 // Someone's own operation takes and answers anything, and a call that names its types gets those.
 useDatasetMutation("close", ids).mutate("anything");
 useDatasetMutation("remove", names).mutate("anything");
 useDatasetQuery<string>("list", { groupBy: "memo" }, names).data?.length;
+export const useStats = (): DatasetQueryState<{ open: number }> => useDatasetQuery("stats", {}, names);
 // So does one whose operation or Collection is only known when the app runs.
 export const later = (name: string, options: DatasetQueryOptions) => [
   useDatasetQuery("list", { limit: 1 }, options).data,
@@ -149,6 +172,12 @@ useDatasetQuery("list", { filters: [{ field: "memo", value: 1 }] }, names);
 const byMemo = { groupBy: "memo", limit: 8 };
 // @ts-expect-error groups are no rows
 useDatasetQuery("list", byMemo, names);
+// @ts-expect-error this read answers no fields
+useDatasetQuery("keys", {}, names).data?.rows[0]?.values.memo;
+// @ts-expect-error pages need an object to add their cursor to
+useDatasetPages("total", null, names);
+// @ts-expect-error pages need an object to add their cursor to
+useDatasetPages("stats", "anything", names);
 // @ts-expect-error a number key is the caller's to give
 useDatasetMutation("add", ids).mutate({ values: { "${id.cents}": 5 } });
 // @ts-expect-error the form leaves this field out
@@ -169,13 +198,13 @@ useDatasetQuery("list", {}, { dataset: "books" }).data?.rows;
 useDatasetQuery("list", {}, { enabled: true, dataset: undefined });
 // @ts-expect-error no such operation
 useDatasetQuery("lists");
-export type { DatasetOutput, DatasetQueryOptions }; export { useDatasetMutation, useDatasetPages };
+export type { DatasetOutput, DatasetQueryOptions, DatasetQueryState }; export { useDatasetMutation, useDatasetPages };
 `,
     ),
     typeErrors(
       [],
       `export const useList = <Name extends string>(name: Name) => [useDatasetQuery(name), useDatasetPages(name), useDatasetMutation(name)];
-export type { DatasetOutput, DatasetQueryOptions };
+export type { DatasetOutput, DatasetQueryOptions, DatasetQueryState };
 `,
     ),
   ]);

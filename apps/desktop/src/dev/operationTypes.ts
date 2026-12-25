@@ -7,7 +7,7 @@ import {
 } from "@dohc/security-contract/dataset";
 import { datasetFieldKey } from "@dohc/security-contract/dataset-call";
 import { dohcDatasetOperations } from "@dohc/security-contract/dataset-operations";
-import { contractText, text, union, valueType } from "../workspaces/datasetTypes";
+import { contractText, optionalMember, text, union, valueType } from "../workspaces/datasetTypes";
 
 /** One of an app's Collections, with the rules it was approved with. */
 export interface AppCollection {
@@ -73,31 +73,28 @@ function dohcTypes(
     `${key}: ${union(from.map(name), "never")}`;
   const which = fieldNames ? "field" : "fieldId";
   const record = (members: string[]) =>
-    members.length
-      ? `{${members.map((member) => `\n          ${member};`).join("")}\n        }`
-      : "Record<string, never>";
-  const answered = (optional: "?" | "") =>
+    `{${members.map((member) => `\n          ${member};`).join("")}\n        }`;
+  const member = (key: string, type: string, optional: boolean) =>
+    optional ? optionalMember(key, type) : `${text(key)}: ${type}`;
+  const answered = (optional: boolean) =>
     record(
-      fields.map((field) => {
-        const key = fieldNames ? datasetFieldKey(field) : field.fieldId;
-        return `${text(key)}${optional}: ${valueType(definition, field)}`;
-      }),
+      fields.map((field) =>
+        member(
+          fieldNames ? datasetFieldKey(field) : field.fieldId,
+          valueType(definition, field),
+          optional,
+        ),
+      ),
     );
-  const given = (optional: (field: DatasetColumnField) => boolean) =>
-    record(
-      fields
-        // A call can't hold a name such as "constructor" as a key.
-        .filter((field) => !fieldNames || datasetFieldKey(field) === field.name)
-        .map((field) => {
-          const key = name(field);
-          if (!optional(field))
-            return `${text(key)}: ${valueType(definition, field, "ReadonlyArray")}`;
-          // Every object has a toString, so one typed as text here would refuse each call that leaves it out.
-          const type =
-            key in Object.prototype ? "unknown" : valueType(definition, field, "ReadonlyArray");
-          return `${text(key)}?: ${type}`;
-        }),
-    );
+  const given = (optional: (field: DatasetColumnField) => boolean) => {
+    const members = fields
+      // A call can't hold a name such as "constructor" as a key.
+      .filter((field) => !fieldNames || datasetFieldKey(field) === field.name)
+      .map((field) =>
+        member(name(field), valueType(definition, field, "ReadonlyArray"), optional(field)),
+      );
+    return members.length ? record(members) : "Record<string, never>";
+  };
 
   if (operation.kind === "read") {
     const cursor = `{ id: ${id}; value: unknown } | null`;
@@ -126,7 +123,7 @@ function dohcTypes(
           groupAfter?: never;
         }`,
       output: `{
-          rows: Array<{ id: ${id}; version: number; values: ${answered("")} }>;
+          rows: Array<{ id: ${id}; version: number; values: ${answered(false)} }>;
           nextCursor: ${cursor};
           range?: ${range};
           group?: ${equal};
@@ -145,6 +142,6 @@ function dohcTypes(
     return { input: `${one} }`, output: `{ id: ${id}; version: number; deleted: true }` };
   return {
     input: `${one}; values: ${given(() => true)} }`,
-    output: `{ id: ${id}; version: number; priorValues: ${answered("?")} }`,
+    output: `{ id: ${id}; version: number; priorValues: ${answered(true)} }`,
   };
 }

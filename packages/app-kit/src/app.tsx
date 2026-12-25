@@ -1113,7 +1113,11 @@ type Open<Name extends string, Alias extends string> = [keyof DatasetOperations]
 type Operation<Name extends string, Alias extends string, Names> =
   Open<Name, Alias> extends true ? string : Name extends Names ? Name : Names;
 type Known<Name extends string, Alias extends string, Key extends string, Own> =
-  Open<Name, Alias> extends true ? Own : Side<Name, Alias, Key>;
+  Open<Name, Alias> extends true
+    ? Own
+    : unknown extends Side<Name, Alias, Key>
+      ? Own
+      : Side<Name, Alias, Key>;
 type AliasOf<Name extends string, Alias extends string> =
   {} extends Record<Name, 1> ? string : Alias;
 
@@ -1268,7 +1272,7 @@ export function useDatasetPages<
   Alias extends string = "",
 >(
   operation: Operation<Name, Alias, ReadNames<Alias>>,
-  input?: Known<Name, Alias, "input", Readonly<Record<string, unknown>>>,
+  input?: Extract<Known<Name, Alias, "input", Readonly<Record<string, unknown>>>, object>,
   options?: DatasetQueryOptions<AliasOf<Name, Alias>>,
 ): DatasetQueryState<readonly Known<Name, Alias, "output", Page>[]> {
   return useDatasetRead(operation, input, options, readAllPages);
