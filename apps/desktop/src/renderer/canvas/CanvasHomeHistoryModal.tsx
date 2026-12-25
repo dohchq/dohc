@@ -1,3 +1,4 @@
+import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
 import { ArrowLeft, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { EDIT_HISTORY_EVENTS } from "../../ipc/channels";
@@ -258,7 +259,11 @@ export function CanvasHomeHistoryModal(props: {
         ) : history.page ? (
           <EngineHistoryView
             entries={history.page.entries}
-            scope={filePath === null ? null : { pathPrefix: filePath }}
+            scope={
+              filePath === null
+                ? null
+                : { pathPrefix: filePath, label: fileDisplayName(filePath), file: true }
+            }
             hasMore={history.page.nextCursor !== null}
             loadingMore={history.loadingMore}
             onLoadMore={() => {

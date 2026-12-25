@@ -7,6 +7,7 @@ import {
   Cloud,
   FileArchive,
   FilePen,
+  FileText,
   Folder,
   Info,
   Keyboard,
@@ -1627,16 +1628,19 @@ function HistorySourcesNotice(props: {
 export type HistoryScope = {
   pathPrefix: string;
   label?: string;
+  /** One file, not a folder. */
+  file?: boolean;
 };
 
 function HistoryScopeBar(props: { scope: HistoryScope; onClear?: () => void }) {
   const title = props.scope.label ?? props.scope.pathPrefix;
+  const Icon = props.scope.file ? FileText : Folder;
   return (
     <div
       data-testid="history-scope-bar"
       className="flex shrink-0 items-center gap-1.5 px-2 pb-1 text-[12px] text-muted"
     >
-      <Folder size={12} aria-hidden className="shrink-0 text-subtle" />
+      <Icon size={12} aria-hidden className="shrink-0 text-subtle" />
       <span
         data-testid="history-scope-label"
         title={props.scope.pathPrefix}
