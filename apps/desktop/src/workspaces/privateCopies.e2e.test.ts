@@ -75,6 +75,7 @@ async function open(files: Files, answer: Answer) {
     answer,
     write: (approved: ApprovedFiles): Promise<unknown> => real.capture.writeApprovedFiles(approved),
     closed: async (): Promise<void> => {},
+    made: async (): Promise<void> => {},
     show: async (): Promise<void> => {},
     name: "Shop" as string | null,
     rootPath: real.root,
@@ -122,15 +123,18 @@ async function open(files: Files, answer: Answer) {
       }),
       copiesHome: () => join(home, "copies"),
       stateDir: () => stateDir,
-      createFolder: (rootPath) =>
-        createWorkspaceFolder({
+      createFolder: async (rootPath) => {
+        const created = await createWorkspaceFolder({
           rootPath,
           homeDir: home,
           stateDir,
           computer: { id: "this-computer", name: "This computer" } as never,
           kind: "personal",
           newFolderOnly: true,
-        }),
+        });
+        await world.made();
+        return created;
+      },
       copyFolder: (copy) => movableWorkspaceFolder({ ...copy, homeDir: home, stateDir }),
       openFolder: async ({ workspaceId, rootPath }, work) => {
         const folder = { workspaceId, rootPath, attachmentId: Symbol(workspaceId) };
@@ -797,6 +801,40 @@ it.skipIf(engine.missing)("ends or refuses a copy it can't use, and never opens 
     expect(w.trash).toHaveLength(1);
     expect(await w.copies.list(w.inWorkspace)).toEqual({ ok: true, copies: [] });
     await w.copies.refuseOpening(`${copy.root} moved`);
+  } finally {
+    await w.real.stop();
+  }
+});
+
+it.skipIf(engine.missing)("makes a copy where no run can lead it elsewhere", async () => {
+  const w = await open({ "notes/a.md": "a\n", "plan.md": "plan\n" }, approve);
+  try {
+    const { root } = await w.create("first");
+    const elsewhere = join(w.home, "elsewhere");
+    await mkdir(elsewhere);
+    // A run can write in the folder its copies are in, so it can leave links there.
+    const inFolder = async (link: string) => {
+      const at = join(dirname(root), link);
+      if (existsSync(dirname(at))) await symlink(elsewhere, at, "junction");
+    };
+    w.world.made = () => inFolder("work/notes");
+    const copy = await w.create("work");
+    expect(await readdir(elsewhere)).toEqual([]);
+    expect(await onDisk(copy.root)).toEqual({ "notes/a.md": "a\n", "plan.md": "plan\n" });
+    expect(await copy.update()).toMatchObject({ ok: true, updated: 0 });
+
+    // Something takes its name while dohc fills it.
+    w.world.made = () => inFolder("late");
+    expect(await w.copies.create({ name: "late" }, w.inWorkspace)).toMatchObject({
+      code: "failed",
+      reason: expect.stringContaining("Something else took the place of"),
+    });
+    expect(await readdir(elsewhere)).toEqual([]);
+    expect(w.trash).toHaveLength(1);
+    expect((await readdir(join(w.home, "copies"))).length).toBe(1);
+    expect(await w.copies.list(w.inWorkspace)).toMatchObject({
+      copies: [{ name: "first" }, { name: "work", state: "ready" }],
+    });
   } finally {
     await w.real.stop();
   }

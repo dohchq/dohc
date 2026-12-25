@@ -192,8 +192,8 @@ start in.
 
 - Only the desktop window can answer a merge. A run hears that dohc asked and ends. A merge
   writes the files a person saw, checked by their hashes, so a file that changes later stops it.
-- dohc makes a copy only where nothing is yet, and checks that the folder it made is the one
-  it chose. A link a run leaves there leads nowhere.
+- dohc fills a new copy outside that folder, then moves it in whole, only where nothing is yet.
+  A link a run leaves in the folder can't lead dohc to write anywhere else.
 - Each program's own rules keep the run's edits in those folders. If the path has a character those
   rules could read as a pattern, the run starts without the copies.
 - Claude Code and OpenCode can't edit any copy's `.dohc` folder. Codex can't write in the

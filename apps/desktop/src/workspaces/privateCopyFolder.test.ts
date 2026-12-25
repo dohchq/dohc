@@ -1,7 +1,7 @@
-import { mkdir, rename, symlink } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { mkdir, symlink } from "node:fs/promises";
+import { basename, join } from "node:path";
 import { expect, it } from "vitest";
-import { copiesFolderOf, fitsToolRules, isAt, newCopyFolder } from "./privateCopyFolder";
+import { copiesFolderOf, fitsToolRules, newCopyFolder } from "./privateCopyFolder";
 import { createTestScratch } from "./testTemp";
 
 it("gives each workspace its own folder, by a name no agent tool reads as a pattern", async () => {
@@ -21,20 +21,10 @@ it("gives each workspace its own folder, by a name no agent tool reads as a patt
 it("makes a copy only where nothing is, not where a link leads", async () => {
   const home = await createTestScratch("dohc-copies-");
   const shop = await copiesFolderOf(home, { workspaceId: "one", name: "Shop" });
-  const elsewhere = join(home, "elsewhere");
   await mkdir(shop);
-  await mkdir(join(elsewhere, "work"), { recursive: true });
   // A run can write in this folder, so it can leave a link to a place it can't.
   await symlink(join(home, "gone"), join(shop, "work"), "junction");
-  const folder = (await newCopyFolder(shop, "work"))!;
-  expect(folder).toBe(join(shop, "work 2"));
-  await mkdir(folder);
-  expect(await isAt(folder, folder)).toBe(true);
-  // One it leaves after dohc chose a folder is found before anything is copied.
-  await rename(folder, join(home, "aside"));
-  await symlink(join(elsewhere, "work"), folder, "junction");
-  expect(await isAt(folder, folder)).toBe(false);
-  expect(dirname(folder)).toBe(shop);
+  expect(await newCopyFolder(shop, "work")).toBe(join(shop, "work 2"));
 });
 
 it("knows a folder every agent tool's rules read as it is", () => {

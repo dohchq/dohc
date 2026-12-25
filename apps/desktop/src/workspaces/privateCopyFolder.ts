@@ -1,6 +1,8 @@
-import { createHash } from "node:crypto";
-import { lstat, readdir, realpath } from "node:fs/promises";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
+import { lstat, mkdir, readdir, realpath } from "node:fs/promises";
+import { basename, dirname, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { renameWithRetry } from "../atomicReplaceFile";
 import { folderSegment } from "../ipc/workspaceRegistryIpc";
 
 // Where a workspace's private copies go: ~/dohc-copies/Shop-1a2b3c4d/<copy>.
@@ -44,20 +46,34 @@ export async function newCopyFolder(folder: string, name: string): Promise<strin
   if (segment === null) return null;
   for (let attempt = 1; attempt < 100; attempt += 1) {
     const path = join(folder, attempt === 1 ? segment : `${segment} ${attempt}`);
-    const there = await lstat(path).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT") return null;
-      throw error;
-    });
-    if (there === null) return path;
+    if (await nothingAt(path)) return path;
   }
   return null;
 }
 
-/** Whether the folder dohc made is the one it chose, not where a link led. */
-export async function isAt(made: string, chosen: string): Promise<boolean> {
-  const name = relative(await realPlace(dirname(chosen)), await realpath(made));
-  // Some disks spell an accent their own way.
-  return name.normalize("NFC") === basename(chosen);
+const nothingAt = (path: string): Promise<boolean> =>
+  lstat(path).then(
+    () => false,
+    (error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return true;
+      throw error;
+    },
+  );
+
+/**
+ * Where dohc fills a copy: on the same disk, but outside the folder a run may
+ * write in. There it could leave a link for dohc to write through.
+ */
+export const fillFolderFor = (chosen: string): string =>
+  join(dirname(dirname(chosen)), `Unfinished ${randomUUID().slice(0, 8)}`);
+
+/** Moves a whole copy to the folder dohc chose. False when something is there by now. */
+export async function moveIntoPlace(filled: string, chosen: string): Promise<boolean> {
+  if (!(await nothingAt(chosen))) return false;
+  await mkdir(dirname(chosen), { recursive: true });
+  // Windows waits for a virus scanner to finish with every new file: 5 seconds at most.
+  await renameWithRetry(filled, chosen, { wait: (ms) => delay(ms * 20) });
+  return true;
 }
 
 /** Whether every agent tool takes this folder's path in a rule, and reads it as it is, never as a pattern. */

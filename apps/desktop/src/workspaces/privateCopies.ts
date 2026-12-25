@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, realpath, stat } from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import {
   PRIVATE_COPY_LISTED_FILES,
   type PrivateCopyCreateInput,
@@ -33,7 +33,11 @@ import {
   WorkspaceCopyStoppedError,
   type CopySource,
 } from "./copyWorkspaceFiles";
-import { workspaceIdIn, type CreatedWorkspace } from "./createWorkspaceFolder";
+import {
+  canonicalWorkspaceRoot,
+  workspaceIdIn,
+  type CreatedWorkspace,
+} from "./createWorkspaceFolder";
 import {
   ApprovedFilesChangedError,
   catchUp,
@@ -60,7 +64,13 @@ import {
   type PrivateCopyReviews,
   type WaitingMerge,
 } from "./privateCopyReviews";
-import { copiesFolderOf, fitsToolRules, isAt, newCopyFolder } from "./privateCopyFolder";
+import {
+  copiesFolderOf,
+  fillFolderFor,
+  fitsToolRules,
+  moveIntoPlace,
+  newCopyFolder,
+} from "./privateCopyFolder";
 import type { LocalStateWorkspace } from "./workspaceLocalState";
 import { folderAround } from "./workspaceRootIdentity";
 
@@ -517,16 +527,14 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
     { name, empty }: PrivateCopyCreateInput,
   ): Promise<PrivateCopyCreateResult> {
     const source = await readCopySource(workspace.rootPath, { leave: new Set() });
-    const folder = await newCopyFolder(
+    const chosen = await newCopyFolder(
       await copiesFolderOf(dependencies.copiesHome(), workspace),
       name,
     );
-    if (folder === null)
+    if (chosen === null)
       throw refuse("failed", `dohc can't make a folder named ${name}. Choose another name.`);
-    await assertSeparateDestination(folder, dependencies.workspaceRoots());
-    const created = await dependencies.createFolder(folder);
-    if (!(await isAt(created.rootPath, folder)))
-      throw refuse("failed", `Something else took the place of ${folder}. Try again.`);
+    await assertSeparateDestination(chosen, dependencies.workspaceRoots());
+    const created = await dependencies.createFolder(fillFolderFor(chosen));
     const row: Row = {
       id: created.workspaceId,
       name,
@@ -538,16 +546,17 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
       ...(empty && { empty }),
     };
     // Until it's ready, finish waits for it.
-    return runInKeyedLane(lanes, row.id, () => fill(workspace, source, row));
+    return runInKeyedLane(lanes, row.id, () => fill(workspace, source, row, chosen));
   }
 
   async function fill(
     workspace: CopiedWorkspace,
     source: CopySource,
     row: Row,
+    chosen: string,
   ): Promise<PrivateCopyCreateResult> {
     await change((current) => [...current, row]);
-    const folder = { workspaceId: row.id, rootPath: row.rootPath };
+    let folder = { workspaceId: row.id, rootPath: row.rootPath };
     const identity = await copyFolder(folder);
     try {
       const skipped = await seedCopy(workspace.rootPath, row.rootPath, source);
@@ -562,17 +571,26 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
           return { baseVersionId, missing, taken: await records(row, workspace, opened) };
         },
       );
-      await patch(row.id, { baseVersionId });
+      const moved = await moveIntoPlace(row.rootPath, chosen);
+      if (moved) folder = { ...folder, rootPath: canonicalWorkspaceRoot(chosen) };
+      if (!moved || (await copyFolder(folder)) !== identity)
+        throw refuse("failed", `Something else took the place of ${chosen}. Try again.`);
+      const { rootPath } = folder;
+      await patch(row.id, { baseVersionId, rootPath });
       const leftOut = [...staysBehind(source), ...missing].sort();
       return {
         ok: true,
         name: row.name,
         workspace: workspace.name,
-        folder: row.rootPath,
+        folder: rootPath,
         files: source.files.length - missing.length,
         leftOut: listed(leftOut),
         leftOutTotal: leftOut.length,
-        ...taken,
+        records: taken.records.map((kept) => ({
+          ...kept,
+          file: join(rootPath, relative(row.rootPath, kept.file)),
+        })),
+        recordsLeftOut: taken.recordsLeftOut,
       };
     } catch (error) {
       // The folder holds only what dohc just copied.
