@@ -1899,6 +1899,7 @@ export function CollectionPage({
         onNameChange={
           nameField && record
             ? (value) => {
+                if (value === shownText) return;
                 enqueueCellChange({
                   recordId: record.id,
                   recordPath: record.path,

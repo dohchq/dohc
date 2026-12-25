@@ -321,6 +321,7 @@ type Editor = { operation: DatasetOperation; column?: string };
 const NEW_RECORD = "new-record";
 /** The last confirmed edit that can be reversed: its record at the version its receipt reported, and the values it replaced. */
 type Undo = {
+  writeId: number;
   operation: DatasetOperation;
   id: string | number;
   name?: string;
@@ -372,6 +373,7 @@ function undoFromReceipt(
     )
       return null;
     return {
+      writeId: write.id,
       operation,
       id: write.record.id,
       name: write.name,
@@ -1732,15 +1734,18 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     const current =
       write.request?.revision === dataset.revision &&
       write.request.revisionSha256 === dataset.revisionSha256;
-    setUndo(
-      current
-        ? undoFromReceipt(
-            write,
-            operations.find((operation) => operation.operationId === write.operationId),
-            receipt,
-          )
-        : null,
-    );
+    const reversal = current
+      ? undoFromReceipt(
+          write,
+          operations.find((operation) => operation.operationId === write.operationId),
+          receipt,
+        )
+      : null;
+    setUndo(reversal);
+    // An Undo pressed while this edit saved runs now, before anything the person did after the press. A list that
+    // lost its records or its connection since then takes no change, so it forgets the press.
+    if (reversal && write.undoNext?.from === view && !offline && failure === null)
+      reverse(reversal, write.undoNext.order);
     if (awaitingRef.current === write.id) closeEditor();
     // A new row made the record. The page reads its records next, and the table then says whether a row on screen shows it.
     const made = rowCreates.current.get(write.id);
@@ -1986,19 +1991,25 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     }
   }
   function undoLast(): void {
-    if (!undo || !table) return;
+    if (undo) reverse(undo);
+  }
+  /** `order`: the place of an Undo pressed while its edit saved. */
+  function reverse(last: Undo, order?: number): void {
+    if (!table) return;
     const values: Record<string, Typed> = {};
-    for (const [fieldId, value] of Object.entries(undo.values)) {
+    for (const [fieldId, value] of Object.entries(last.values)) {
       const field = table.fields.find((entry) => entry.fieldId === fieldId);
       if (field) values[fieldId] = { value, under: field };
     }
+    queue.retire(last.writeId);
     queue.enqueue(
       {
         kind: "edit",
         undo: true,
-        record: { id: undo.id, version: undo.version },
-        name: undo.name,
-        operationId: undo.operation.operationId,
+        order,
+        record: { id: last.id, version: last.version },
+        name: last.name,
+        operationId: last.operation.operationId,
         values,
         label: "Reversed the last edit",
       },
@@ -2036,9 +2047,13 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   const formDisabled = draftLocked || resourceBusy;
   // Records that could not load take no changes until a read shows them; Search and Refresh still read again.
   const writeDisabled = disabled || failure !== null;
-  // ⌘Z and Edit > Undo among the records run Undo last edit while it is offered.
+  // ⌘Z and Edit > Undo among the records run Undo last edit while it is offered. While the last edit still saves,
+  // they wait for it, unless they were pressed in an open editor.
   undoByKey.current = () => {
-    if (!undo || offline || writeDisabled || queue.size > 0) return false;
+    if (offline || writeDisabled) return false;
+    if (queue.size > 0)
+      return !document.activeElement?.closest("[data-cell-editor]") && queue.undoOnceSaved(view);
+    if (!undo) return false;
     undoLast();
     return true;
   };
@@ -2208,8 +2223,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       const current =
         (notSaved && !shown.stored ? row.values[fieldId] : cellValue(shown, row.values[fieldId])) ??
         null;
-      // The same value saves nothing, and takes back a value dohc did not save.
-      if (value !== undefined && sameValue(value, current)) {
+      // The same value saves nothing, and takes back a value dohc did not save. One typed again after an Undo stays.
+      if (value !== undefined && sameValue(value, current) && !queue.undoes(recordKey, fieldId)) {
         if (notSaved) queue.dismiss(recordKey, fieldId);
         return queue.skip();
       }

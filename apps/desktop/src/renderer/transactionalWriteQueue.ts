@@ -75,6 +75,8 @@ export interface QueuedWrite {
   /** What a notice says once the change saved with no page open. */
   readonly label: string;
   readonly undo: boolean;
+  /** An Undo pressed while this change saved: the page that runs it, and its place, after this change and before any made since. */
+  undoNext?: { readonly from: WriteQueuePage; readonly order: number };
   state: "queued" | "sending" | "unconfirmed";
   /** Made or held while its server was out of reach and never sent since, so it goes by itself once the server answers. */
   offlineQueued?: boolean;
@@ -526,7 +528,7 @@ export class WriteQueue {
   };
   /** Rises whenever anything the queue shows changes. */
   readonly version = (): number => this.changes;
-  /** Tells the table which changes will never save, so it forgets what it carried for them. */
+  /** Tells the table which changes will never save or are undone, so it forgets what it carried for them. */
   readonly subscribeToDiscarded = (listener: (id: number) => void): (() => void) => {
     this.retiredListeners.add(listener);
     return () => {
@@ -651,6 +653,9 @@ export class WriteQueue {
         this.rulesChanged();
         return () => {
           this.pages.delete(page);
+          // An Undo pressed here goes with the page that would run it.
+          for (const write of this.writes)
+            if (write.undoNext?.from === page.view) write.undoNext = undefined;
           page.settled.clear();
           page.steps.clear();
           page.unread = null;
@@ -748,7 +753,7 @@ export class WriteQueue {
     });
   }
 
-  /** Adds a change after every change made before it. `from`: the page that made it. */
+  /** Adds a change after every change made before it. `from`: the page that made it. `order`: the place an Undo pressed earlier kept. */
   enqueue(
     change: {
       kind: QueuedWrite["kind"];
@@ -758,6 +763,7 @@ export class WriteQueue {
       values?: Record<string, Typed>;
       label: string;
       undo?: boolean;
+      order?: number;
       seen?: Record<string, AppBackendJson>;
     },
     from?: WriteQueuePage,
@@ -768,7 +774,7 @@ export class WriteQueue {
     const queuedOffline = this.isHeldOffline();
     const write: QueuedWrite = {
       id: nextId++,
-      order: this.nextOrder(),
+      order: change.order ?? this.nextOrder(),
       kind: change.kind,
       record,
       name: change.name,
@@ -795,16 +801,59 @@ export class WriteQueue {
       this.changed();
       return write.id;
     }
-    // A new change to a cell replaces the value dohc did not save there.
-    if (record) for (const fieldId of Object.keys(write.values)) this.release(record.key, fieldId);
+    // A new change to a cell replaces the value dohc did not save there, unless that one was typed since.
+    if (record)
+      for (const fieldId of Object.keys(write.values))
+        if ((this.held.get(record.key)?.get(fieldId)?.order ?? 0) < write.order)
+          this.release(record.key, fieldId);
     // A new deletion of a record replaces the one that did not happen.
     if (record && write.kind === "delete")
       this.deletions = this.deletions.filter((kept) => kept.recordKey !== record.key);
-    this.writes.push(write);
+    const later = this.writes.findIndex((each) => each.order > write.order);
+    this.writes.splice(later < 0 ? this.writes.length : later, 0, write);
     this.retain();
     this.changed();
     this.pump();
     return write.id;
+  }
+  /**
+   * An Undo pressed while the newest change still saves. `from` reverses that change once it is confirmed, and no
+   * other. False when it is no edit that can be reversed, a value dohc did not save is newer, or anything here waits
+   * for more than its answer. Pressed again, the last press counts.
+   */
+  undoOnceSaved(from: WriteQueuePage): boolean {
+    const last = this.writes.at(-1);
+    if (
+      last?.kind !== "edit" ||
+      last.undo ||
+      !this.rules?.operations.some(
+        (operation) => operation.operationId === last.operationId && operation.reversible,
+      ) ||
+      this.stopped ||
+      this.waits.size > 0 ||
+      [...this.held.values()].some((cells) =>
+        [...cells.values()].some((held) => held.order > last.order),
+      ) ||
+      this.writes.some(
+        (write) =>
+          write.state === "unconfirmed" || write.offlineQueued || write.doubted || write.waited,
+      )
+    )
+      return false;
+    last.undoNext = { from, order: this.nextOrder() };
+    this.changed();
+    return true;
+  }
+  /** Whether an Undo pressed while a cell's newest change saves will take its value back. */
+  undoes(recordKey: string, fieldId: string): boolean {
+    const newest = this.writes.findLast(
+      (write) => write.record?.key === recordKey && Object.hasOwn(write.values, fieldId),
+    );
+    return newest?.undoNext !== undefined;
+  }
+  /** Nothing is sent now: the server is out of reach, or the account is away. */
+  private get stopped(): boolean {
+    return this.rules?.offline === true || this.offlineHeld || this.waitsForAccount;
   }
   /** A change that saves nothing, such as a value the cell already has. */
   skip(): number {
@@ -2316,7 +2365,7 @@ export class WriteQueue {
     }
   }
 
-  private retire(id: number): void {
+  retire(id: number): void {
     for (const listener of this.retiredListeners) listener(id);
   }
 
@@ -2382,6 +2431,8 @@ export class WriteQueue {
                     ? offlineReason
                     : undefined;
       if (typeof reason === "string") waits.set(write.id, reason);
+      // An Undo never waits for longer than the save it was pressed in.
+      if (reason !== undefined || this.stopped) write.undoNext = undefined;
       if (record === undefined) continue;
       for (const [field, typed] of Object.entries(write.values)) {
         // A value kept on the cell since shows over a change that was already on its way.
@@ -2390,11 +2441,18 @@ export class WriteQueue {
           value = {
             value: typed.value as CollectionValue,
             ...(seen === undefined ? {} : { seen: seen as CollectionValue }),
+            ...(write.undoNext ? { undone: true as const } : {}),
           };
         show(
           record,
           field,
-          [reason === null ? "unconfirmed" : (reason ?? "pending"), write.id, typed.value, seen],
+          [
+            reason === null ? "unconfirmed" : (reason ?? "pending"),
+            write.id,
+            typed.value,
+            seen,
+            write.undoNext !== undefined,
+          ],
           () =>
             reason === null
               ? {
