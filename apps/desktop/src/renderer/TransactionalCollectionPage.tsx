@@ -1009,14 +1009,17 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   // Only a list on a canvas keeps its rows, and only the owner's on this computer. A file or a relation takes a
   // read of its own to draw, so a list with one waits for its records.
   const lastRows = useContext(LastRowsContext);
+  const ownHere = props.owner && !props.onServer && !props.copy;
   const keptRows =
     placement &&
-    props.owner &&
-    !props.onServer &&
-    !props.copy &&
+    ownHere &&
     fields.every((field) => field.type !== "attachment" && field.type !== "relation")
       ? lastRows
       : null;
+  // Rows from while it was the owner's own here go once it is not, with those a read under way still finds.
+  useEffect(() => {
+    if (!ownHere) lastRows?.forget(dataset.datasetId);
+  }, [ownHere, lastRows, dataset.datasetId]);
   const drawn = page ?? (keptRows ? lastPage : null);
   const rowsKey = (next: Query) =>
     JSON.stringify([
@@ -1723,8 +1726,6 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   }
   /** The host confirmed a change. The table shows it once a read does. */
   function confirmed(write: QueuedWrite, receipt: AppBackendJson): void {
-    // Main says so a moment later, and another canvas with this Collection can open before it does.
-    lastRows?.forget(dataset.datasetId);
     // Undo holds only under the rules its edit ran under.
     const current =
       write.request?.revision === dataset.revision &&

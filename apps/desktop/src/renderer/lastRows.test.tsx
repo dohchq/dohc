@@ -132,10 +132,11 @@ type PageProps = ComponentProps<typeof TransactionalCollectionPage>;
 function home(first: Partial<PageProps> = {}) {
   const reads: Array<ReturnType<typeof deferred<Answer>>> = [];
   const writes: TransactionalInvoke[] = [];
+  const saving = { until: Promise.resolve() };
   const invoke = vi.fn((request: TransactionalInvoke): Promise<Answer> => {
     if (request.operationId !== "read") {
       writes.push(request);
-      return Promise.resolve({ result: { id: 1, version: 9 } });
+      return saving.until.then(() => ({ result: { id: 1, version: 9 } }));
     }
     const read = deferred<Answer>();
     reads.push(read);
@@ -169,6 +170,7 @@ function home(first: Partial<PageProps> = {}) {
     props,
     reads,
     writes,
+    saving,
     invoke,
     leave: () => rerender(show(null)),
     comeBack: (change: Partial<PageProps> = {}) => rerender(show(change)),
@@ -444,16 +446,32 @@ describe("what a list may not show when it comes back", () => {
     nothingHeld();
   });
 
-  it("a value this list just changed, before main says it did", async () => {
-    const at = home();
-    await at.answer(found("Alice"));
+  const rename = () => {
     fireEvent.click(cell("Alice"));
     fireEvent.keyDown(grid(), { key: "F2" });
     const input = editor()!.querySelector("input")!;
     fireEvent.change(input, { target: { value: "Ali" } });
     fireEvent.keyDown(input, { key: "Enter" });
+  };
+  it("a value this list just changed, before main says it did", async () => {
+    const at = home();
+    await at.answer(found("Alice"));
+    rename();
     await waitFor(() => expect(at.reads).toHaveLength(2));
     at.leave();
+    at.comeBack();
+    nothingHeld();
+  });
+
+  it("a value that saved after the list went, before main says it did", async () => {
+    const at = home();
+    await at.answer(found("Alice"));
+    const saved = deferred<void>();
+    at.saving.until = saved.promise;
+    rename();
+    await waitFor(() => expect(at.writes).toHaveLength(1));
+    at.leave();
+    await act(async () => saved.resolve());
     at.comeBack();
     nothingHeld();
   });
@@ -509,6 +527,18 @@ describe("what a list may not show when it comes back", () => {
   ])("the rows in %s", async (_, change) => {
     const at = await left();
     at.comeBack(change);
+    nothingHeld();
+  });
+
+  it.each<[string, Partial<PageProps>]>([
+    ["someone else's", { owner: false }],
+    ["on a server", { onServer: true }],
+    ["an offline copy", { copy: { offline: true, savedAtMs: 1, host: "relay" } }],
+  ])("the rows from before it was %s for a while", async (_, change) => {
+    const at = await left();
+    at.comeBack(change);
+    at.leave();
+    at.comeBack();
     nothingHeld();
   });
 
@@ -576,6 +606,14 @@ describe("the rows a home keeps", () => {
     expect(rows.find("list 0")).toEqual(page("again"));
     expect(rows.find("list 1")).toBeNull();
     expect(rows.find("list 8")).toEqual(page("8"));
+  });
+
+  it("takes no older read of a list that went to make room", () => {
+    const rows = new LastRows();
+    const older = rows.start();
+    for (let n = 0; n <= 8; n++) rows.keep(`list ${n}`, "work", page(`${n}`), rows.start());
+    rows.keep("list 0", "work", page("old"), older);
+    expect(rows.find("list 0")).toBeNull();
   });
 
   it("keeps no page of long text and no empty page, nor what the list showed before", () => {

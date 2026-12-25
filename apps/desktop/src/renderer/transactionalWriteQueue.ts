@@ -1914,6 +1914,7 @@ export class WriteQueue {
             { sent: write.sent, version, seq: this.seq, order: write.order },
           ]);
     }
+    for (const listener of saveListeners) listener(rules);
     // An open page shows its table's change. With none open, a notice in the workspace's open shell says the change saved, and in which Collection.
     if (this.pages.size === 0) this.shell()?.onNotice?.(`${write.label} in ${rules.tableName}`);
     else for (const page of this.pages) page.host?.confirmed(write, receipt);
@@ -2447,6 +2448,15 @@ export class WriteQueue {
   private retain(): void {
     queues.add(this);
   }
+}
+
+const saveListeners = new Set<(saved: { workspaceId: string; datasetId: string }) => void>();
+/** Hears of each change as its Collection confirms it, also once every page of the table has closed. */
+export function subscribeToSaves(
+  listener: (saved: { workspaceId: string; datasetId: string }) => void,
+): () => void {
+  saveListeners.add(listener);
+  return () => void saveListeners.delete(listener);
 }
 
 const openQueues = () => [...queues].filter((queue) => !queue.parked);

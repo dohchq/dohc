@@ -1,6 +1,7 @@
 import { createContext, useEffect, useState, type ReactNode } from "react";
 import { bridge } from "./bridge";
 import type { TransactionalPage } from "./transactionalCollectionModel";
+import { subscribeToSaves } from "./transactionalWriteQueue";
 
 // The first rows each list on a canvas last showed, so a list that comes back has them to draw while it
 // reads them again. They are only drawn: nothing edits one, and nothing takes one for a record it read.
@@ -19,6 +20,8 @@ export class LastRows {
   private count = 0;
   private readonly forgotten = new Map<string, number>();
   private allForgotten = 0;
+  /** The newest read whose list went to make room. An older read of that list can still end. */
+  private dropped = 0;
 
   /** A read starts. `keep` takes the number with what the read found. */
   start(): number {
@@ -33,6 +36,7 @@ export class LastRows {
   keep(key: string, datasetId: string, page: TransactionalPage, since: number): void {
     const overtaken = Math.max(
       this.allForgotten,
+      this.dropped,
       this.forgotten.get(datasetId) ?? 0,
       this.lists.get(key)?.since ?? 0,
     );
@@ -40,7 +44,10 @@ export class LastRows {
     const fits = page.rows.length > 0 && JSON.stringify(page).length <= MAX_PAGE_LENGTH;
     this.lists.delete(key);
     this.lists.set(key, { datasetId, page: fits ? page : null, since });
-    if (this.lists.size > MAX_LISTS) this.lists.delete(this.lists.keys().next().value!);
+    if (this.lists.size <= MAX_LISTS) return;
+    const [longestAgo, list] = this.lists.entries().next().value!;
+    this.dropped = Math.max(this.dropped, list.since);
+    this.lists.delete(longestAgo);
   }
 
   /** The rows of one Collection changed or could not be read, or those of any Collection when none is named. */
@@ -80,6 +87,8 @@ export function LastRowsProvider({
       bridge().onCollectionCopyChanged(changed),
       // A run or its Undo does not say which Collections it changed.
       bridge().onAutomationRunsChanged((event) => changed({ workspaceId: event.workspaceId })),
+      // The person's own change, before main says so.
+      subscribeToSaves(changed),
     ];
     return () => {
       for (const stop of stops) stop();
