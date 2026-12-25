@@ -177,6 +177,50 @@ async fn refuses_every_member_before_any_compensation() {
     );
     close(supervisor).await;
 }
+/// What the folder has there is the person's own copy, so it stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn moving_back_a_file_that_is_set_aside_is_done() {
+    let (root, supervisor, actor) = setup(1);
+    actor
+        .run(|store, _| {
+            store.read_with(|conn| {
+                conn.execute(
+                    "INSERT INTO set_aside_files (workspace_id, version_id, path, reason) \
+                     VALUES (?1, 'main', 'new.md', 'rules')",
+                    [WS],
+                )
+                .map_err(StorageError::persist_public)
+            })?;
+            Ok::<_, RuntimeError>(())
+        })
+        .await
+        .unwrap();
+
+    let undone = run(&actor, &root, "turn-set-aside", Arc::new(NoFaults))
+        .await
+        .unwrap();
+    let placed = actor
+        .history_undo_place(
+            WS.into(),
+            undone,
+            root.to_path_buf(),
+            Arc::new(()),
+            11,
+            |_| {},
+        )
+        .await;
+    assert!(placed.materialized);
+    let again = actor
+        .preflight_history_undo(WS.into(), OP.into(), "turn-set-aside".into(), None)
+        .await
+        .unwrap()
+        .expect("the undo is recorded");
+    assert!(again.materialized);
+
+    assert!(root.join("old.md").exists());
+    assert!(root.join("new.md").exists());
+    close(supervisor).await;
+}
 #[tokio::test(flavor = "multi_thread")]
 async fn crash_resumes_the_remaining_members_and_replay_writes_nothing() {
     let (root, supervisor, actor) = setup(6);

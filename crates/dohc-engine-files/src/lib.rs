@@ -42,6 +42,7 @@ pub mod reconcile;
 pub mod scan;
 pub mod search_policy;
 pub mod search_text;
+pub mod set_aside;
 mod switch_check;
 pub mod watch;
 
@@ -87,6 +88,9 @@ pub use reconcile::{is_access_marker, marker_step_order};
 pub use scan::{
     FailedPath, FileEntry, ScanIoFaultInjector, ScanIoOperation, ScanListing, ScanOutcome, Scanner,
     SkipReason, SkippedPath,
+};
+pub use set_aside::{
+    SetAsideReason, has_short_name, name_fits, name_is_impossible, set_aside_reason,
 };
 pub use switch_check::{ChangeBlock, PlannedChange, Unsaveable};
 pub use watch::{

@@ -4981,68 +4981,30 @@ fn other_leaf_spelling(target: &Path) -> Option<std::ffi::OsString> {
     None
 }
 
-/// The existing disk-placement segment rule, including tracked peer names.
+/// The existing disk-placement segment rule, including tracked peer names. A
+/// colon opens another stream of a file on Windows and is an ordinary letter
+/// elsewhere.
 fn materialize_segment_is_safe(segment: &str) -> bool {
     !segment.is_empty()
         && segment != "."
         && segment != ".."
         && !segment.contains('\\')
-        && !segment.contains(':')
+        && !(cfg!(windows) && segment.contains(':'))
 }
 
 /// Admission for a new document opened by a link click. Existing tracked
 /// files keep the disk writer's broader rule.
 pub fn creation_segment_is_safe(segment: &str) -> bool {
     if !materialize_segment_is_safe(segment)
-        || segment.contains('/')
+        || segment.contains(['/', ':'])
         || segment.chars().any(char::is_control)
     {
         return false;
     }
-    #[cfg(windows)]
+    if cfg!(windows)
+        && (crate::set_aside::is_device_name(segment) || crate::set_aside::is_short_name(segment))
     {
-        let name = segment.trim_end_matches(['.', ' ']);
-        let base = name
-            .split('.')
-            .next()
-            .unwrap_or(name)
-            .trim_end_matches(['.', ' ']);
-        let base = base.to_ascii_lowercase();
-        let named_device = matches!(
-            base.as_str(),
-            "con" | "prn" | "aux" | "nul" | "conin$" | "conout$" | "clock$"
-        );
-        let numbered_device = ["com", "lpt"].into_iter().any(|prefix| {
-            base.strip_prefix(prefix).is_some_and(|number| {
-                number.chars().count() == 1
-                    && number
-                        .chars()
-                        .any(|c| matches!(c, '1'..='9' | '¹' | '²' | '³'))
-            })
-        });
-        if named_device || numbered_device {
-            return false;
-        }
-        // Desktop: ^[^.\s]{1,8}~\d+(?:\.[^.\s]{1,3})?$
-        let (base, extension) = name
-            .split_once('.')
-            .map_or((name, None), |(b, e)| (b, Some(e)));
-        if let Some((stem, digits)) = base.rsplit_once('~') {
-            let plain = |text: &str| {
-                !text
-                    .chars()
-                    .any(|c| c == '.' || c.is_whitespace() || c == '\u{feff}')
-            };
-            if (1..=8).contains(&stem.encode_utf16().count())
-                && plain(stem)
-                && !digits.is_empty()
-                && digits.bytes().all(|byte| byte.is_ascii_digit())
-                && extension
-                    .is_none_or(|ext| (1..=3).contains(&ext.encode_utf16().count()) && plain(ext))
-            {
-                return false;
-            }
-        }
+        return false;
     }
     true
 }
@@ -6459,6 +6421,15 @@ fn replace_secret_with_bounded_retry(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_colon_is_an_ordinary_letter_off_windows() {
+        assert_eq!(
+            super::materialize_segment_is_safe("9:30.md"),
+            !cfg!(windows)
+        );
+        assert!(!super::creation_segment_is_safe("9:30.md"));
+    }
+
     /// A folder swapped for a link between the check and the deletion must
     /// not send the deletion through the link.
     #[cfg(target_vendor = "apple")]

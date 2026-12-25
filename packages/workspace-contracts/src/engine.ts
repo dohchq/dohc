@@ -1983,6 +1983,14 @@ export interface SecretFileStore {
     path: string;
     text: string;
   }): Promise<boolean>;
+  // Whether this computer's folder can't hold the version's protected file at
+  // the path, so History alone has it. What is there then is another file, so
+  // nothing may read or write it as this one.
+  secretFileSetAside(input: {
+    workspaceId: WorkspaceId;
+    versionId: VersionId;
+    path: string;
+  }): Promise<boolean>;
   // Releases the underlying database handle after in-flight writes drain.
   close(): Promise<void>;
 }

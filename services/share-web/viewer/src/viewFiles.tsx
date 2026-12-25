@@ -454,7 +454,7 @@ export function viewMeta(value: unknown): ViewMeta | null {
   };
 }
 
-export async function loadCurrentProjection(
+export async function loadCurrentState(
   session: string,
   signal?: AbortSignal,
 ): Promise<LoadedCurrentState> {
@@ -489,34 +489,6 @@ export async function loadCurrentProjection(
     nextCursor: body.nextCursor,
     epochLogFloor: body.epochLogFloor,
   };
-}
-
-export async function loadCurrentState(
-  session: string,
-  signal?: AbortSignal,
-): Promise<LoadedCurrentState> {
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    const projection = await loadCurrentProjection(session, signal);
-    if (projection.meta.access !== "edit") return projection;
-    try {
-      const caughtUp = await loadLog(
-        session,
-        projection.nextCursor,
-        projection.fileAccumulator,
-        MAX_LOG_PAGES,
-        signal,
-        projection.epochLogFloor,
-      );
-      return { ...caughtUp, meta: projection.meta, levels: projection.levels };
-    } catch (error: unknown) {
-      if (error instanceof ViewResponseError && error.status === 404) {
-        const meta = await loadMeta(session, signal);
-        if (meta.access !== "edit") continue;
-      }
-      if (!(error instanceof EpochFloorChangedError)) throw error;
-    }
-  }
-  throw new Error("refused");
 }
 
 export async function loadMeta(session: string, signal?: AbortSignal): Promise<ViewMeta> {

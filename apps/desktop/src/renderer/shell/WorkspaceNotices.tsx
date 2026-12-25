@@ -50,6 +50,7 @@ import { useKeptCopyNotices } from "./useKeptCopyNotices";
 import { useLiveEditingSteps, type StatusReads } from "./useLiveEditingSteps";
 import { useMergeRemovalNotices } from "./useMergeRemovalNotices";
 import { useOutgrownFileNotices } from "./useOutgrownFileNotices";
+import { useSetAsideFileNotices } from "./useSetAsideFileNotices";
 import { useOutsideChangeNotices } from "./useOutsideChangeNotices";
 import { usePhoneAppNotices } from "./usePhoneAppNotices";
 import { useProtectedCopyNotices } from "./useProtectedCopyNotices";
@@ -998,6 +999,12 @@ export function useWorkspaceNotices(props: WorkspaceNoticesProps): WorkspaceNoti
   useOutgrownFileNotices({
     workspaceId,
     paths: syncStatus?.outgrownFiles,
+    reportShellFailure,
+    clearIdentity,
+  });
+  useSetAsideFileNotices({
+    workspaceId,
+    files: syncStatus?.setAsideFiles,
     reportShellFailure,
     clearIdentity,
   });

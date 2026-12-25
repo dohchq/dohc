@@ -285,6 +285,9 @@ const VERSIONED_PARAM_SHAPES = {
   [VERSIONED_METHOD.secretsRecorded]: {
     requiredStrings: ["workspaceId", "path", "text"],
   },
+  [VERSIONED_METHOD.secretsSetAside]: {
+    requiredStrings: ["workspaceId", "versionId", "path"],
+  },
   [VERSIONED_METHOD.secretsDelete]: {
     requiredStrings: [...REQUIRED_SECRET_METADATA, "versionId", "path", "momentId"],
     optionalStrings: OPTIONAL_SECRET_METADATA,
@@ -635,6 +638,7 @@ function validatePreWorkspaceSemantics(method: string, params: JsonObject): void
       break;
     case VERSIONED_METHOD.secretsMaterialize:
     case VERSIONED_METHOD.secretsRecorded:
+    case VERSIONED_METHOD.secretsSetAside:
       if (!isSecretClassifiedPath(serdeRequiredParamString(params, "path"))) {
         throw new Error("not a secret path");
       }
@@ -1158,6 +1162,9 @@ export class VersionedLoopbackEngine implements EngineTransport {
           ),
         };
       }
+      case VERSIONED_METHOD.secretsSetAside:
+        // This engine has no folder, so it sets nothing aside.
+        return { setAside: false };
       case VERSIONED_METHOD.secretsDelete:
         return this.secretDelete(state, workspace, params, parsedSecretDelete!);
       case VERSIONED_METHOD.secretsFork:

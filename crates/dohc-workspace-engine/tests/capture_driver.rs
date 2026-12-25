@@ -285,7 +285,7 @@ async fn foreign_origin_secret_tip_is_never_claimed_or_retired_by_capture() {
                     now_ms: 5,
                 },
                 SecretDiskIntent::Materialize {
-                    check: &|_, _, _, _| Ok(dohc_engine_storage::Preimage::Absent),
+                    check: &|_, _, _, _| Ok(Some(dohc_engine_storage::Preimage::Absent)),
                 },
                 &NoFaults,
             )
