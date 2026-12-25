@@ -9,7 +9,7 @@ import {
   traceSuccess,
   type DatasetReplicaSource,
 } from "@dohc/app-backend-runtime/replica";
-import type { JsonValue } from "@dohc/app-backend-runtime";
+import { AppBackendRuntimeError, type JsonValue } from "@dohc/app-backend-runtime";
 import type { DatasetCursor, JournalExportRecord } from "@dohc/app-backend-runtime/journal";
 import {
   describeApprovedDataset,
@@ -17,6 +17,7 @@ import {
   parseDatasetDescription,
   type DatasetDescription,
 } from "@dohc/security-contract/dataset";
+import { contractRefusal } from "@dohc/security-contract/dataset-contract";
 import {
   DATASET_ARTIFACT_BYTES,
   dohcDatasetOperations,
@@ -717,23 +718,27 @@ export async function createOwnerDatasetCopy(
     throw failure;
   };
   const runRead = async (
-    operationName: string,
+    operation: DatasetDescription["operations"][number],
     input: Parameters<typeof replica.read>[0],
     signal: AbortSignal,
   ) => {
     const started = performance.now();
     let result: Awaited<ReturnType<typeof replica.read>>;
     try {
+      const refusedInput = contractRefusal(operation, "input", input.input, "owner");
+      if (refusedInput) throw new AppBackendRuntimeError(refusedInput);
       result = await replica.read(input);
+      const refusal = contractRefusal(operation, "output", result.result, "owner");
+      if (refusal) throw new AppBackendRuntimeError(refusal);
     } catch (error) {
       if (!denied)
-        reads.record(options.scope, traceFailure(operationName, "owner", started, error));
+        reads.record(options.scope, traceFailure(operation.name, "owner", started, error));
       throw error;
     }
     authorize(signal);
     reads.record(
       options.scope,
-      traceSuccess(operationName, "owner", started, result.revision, result.metrics),
+      traceSuccess(operation.name, "owner", started, result.revision, result.metrics),
     );
     return {
       ...(result.profile === "bulk" ? { profile: result.profile } : {}),
@@ -804,8 +809,7 @@ export async function createOwnerDatasetCopy(
         if (dataset) void update();
         return null;
       }
-      const read = (json: JsonValue) =>
-        runRead(operation.name, { ...input, input: json }, input.signal);
+      const read = (json: JsonValue) => runRead(operation, { ...input, input: json }, input.signal);
       if (!input.fieldNames) return read(input.input);
       const here = approvedHere(replica.state()!.checkpoint);
       if (!here) return null;
@@ -1184,7 +1188,7 @@ export async function createOwnerDatasetCopy(
           const admitted = await admit(input);
           if (admitted.read)
             return {
-              ...(await runRead(admitted.read.name, input, signal)),
+              ...(await runRead(admitted.read, input, signal)),
               copy: admitted.copy,
               place,
             };

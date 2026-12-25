@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import type { AppBackendJson } from "./appBackend";
 import {
   datasetDefinitionDigestContent,
   datasetRevisionDigestContent,
@@ -11,6 +12,7 @@ import {
   type DatasetRevision,
 } from "./dataset";
 import { assessAppDatasetDrift, resolveAppDatasetCapability } from "./datasetAuthorization";
+import { contractRefusal } from "./datasetContract";
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 const datasetId = "11111111-1111-4111-8111-111111111101";
@@ -89,8 +91,77 @@ describe("action contracts", () => {
       { input: objectOf(64, { array: "string" }), output: objectOf(64, { array: "string" }) },
       "has 258 types, over the 256-type limit",
     ],
+    [{ input: "string", checked: false }, "contract.checked must be true, or left out"],
   ])("refuses %j", (contract, message) => {
     expect(() => parse(contract)).toThrow(message);
+  });
+});
+
+describe("checked contracts", () => {
+  const contract = {
+    input: {
+      object: {
+        id: "string",
+        status: { enum: ["open", "done", 3] },
+        note: { nullable: "string" },
+        lines: { array: { object: { count: "number" } } },
+        extra: "unknown",
+      },
+      optional: ["note", "lines", "extra"],
+    },
+    output: { object: { id: "string" } },
+    checked: true,
+  };
+  const action = parse(contract).operations[1]!;
+  const good = { id: "a", status: "done", note: null, lines: [{ count: 1 }], extra: [{}] };
+  const takes = `setStatus takes { "extra"?: unknown; "id": string; "lines"?: Array<{ "count": number; }>; "note"?: string | null; "status": "done" | "open" | 3; }.`;
+
+  it("names the first thing in an action's input that does not fit, and what the action takes", () => {
+    const refused = (input: AppBackendJson) => contractRefusal(action, "input", input, "owner");
+    expect(refused(good)).toBeNull();
+    for (const [input, problem] of [
+      [{ ...good, id: 1 }, '"id" must be string. '],
+      [{ ...good, id: null }, '"id" must be string. '],
+      [{ ...good, status: "3" }, '"status" must be "done" | "open" | 3. '],
+      [{ ...good, lines: [{ count: 1 }, { count: "2" }] }, '"lines[1].count" must be number. '],
+      [{ ...good, lines: {} }, '"lines" must be Array<{ "count": number; }>. '],
+      [{ id: "a", stauts: "done" }, 'It has no "stauts". '],
+      [{ id: "a" }, '"status" is missing. '],
+      [null, ""],
+      [[good], ""],
+    ] as const)
+      expect(refused(input as AppBackendJson)).toEqual({
+        code: "invalid_input",
+        message: `${problem}${takes}`,
+      });
+  });
+
+  it("lets a result hold more than the contract names, and tells only the owner what is wrong", () => {
+    expect(contractRefusal(action, "output", { id: "a", more: 1 }, "owner")).toBeNull();
+    expect(contractRefusal(action, "output", { more: 1 }, "owner")).toEqual({
+      code: "invalid_result",
+      message:
+        'setStatus returned something its contract does not allow. "id" is missing. It must return { "id": string; }.',
+    });
+    expect(contractRefusal(action, "output", {}, "link")?.message).toBe(
+      "Set status did not work. Tell the app's owner.",
+    );
+    expect(contractRefusal(action, "input", {}, "link")).toEqual({
+      code: "invalid_input",
+      message: "Set status can't take that input.",
+    });
+  });
+
+  it("checks nothing unless the contract says so, and keeps each message within the host's limit", () => {
+    const { checked: _checked, ...unchecked } = contract;
+    expect(contractRefusal(parse(unchecked).operations[1]!, "input", 1, "owner")).toBeNull();
+    const long = parse({
+      input: { enum: Array.from({ length: 64 }, (_, index) => `${index}${"é".repeat(60)}`) },
+      checked: true,
+    }).operations[1]!;
+    const { message } = contractRefusal(long, "input", "x", "owner")!;
+    expect(Buffer.byteLength(message)).toBeLessThanOrEqual(1024);
+    expect(message).toMatch(/^setStatus takes "0é+" \| .*…$/);
   });
 });
 
@@ -110,7 +181,7 @@ function revision(definition: DatasetDefinition, number: number): DatasetRevisio
 
 describe("contract drift", () => {
   const drift = (
-    before: DatasetOperationContract,
+    before: DatasetOperationContract | undefined,
     after: DatasetOperationContract | undefined,
     options: { bindingCurrent?: boolean; preservesAccess?: boolean } = {},
   ) => {
@@ -163,6 +234,13 @@ describe("contract drift", () => {
     ],
   ])("input: %s", (_name, before, after, expected) => {
     expect(drift({ input: before }, { input: after })).toEqual(expected);
+  });
+
+  it("tells an app when an action that took anything starts to check its input", () => {
+    const after = { input: object({ id: "string" }) };
+    expect(drift(undefined, after)).toEqual(quiet);
+    expect(drift(undefined, { ...after, checked: true })).toEqual(inputBreak(""));
+    expect(drift(after, { ...after, checked: true })).toEqual(quiet);
   });
 
   it.each<[string, DatasetContractType, DatasetContractType, object]>([

@@ -18,6 +18,8 @@ const kitExportsAtLevel: Record<number, string> = {
   6: "946c669d43e127f90d2a2221af9140b49c38a8b411df7a73ed4604395bcfaa18",
   // Level 7 adds the fieldNames key on a Collection binding; the exports are the same.
   7: "946c669d43e127f90d2a2221af9140b49c38a8b411df7a73ed4604395bcfaa18",
+  // Level 8 adds checked contracts on a Collection's actions; the exports are the same.
+  8: "946c669d43e127f90d2a2221af9140b49c38a8b411df7a73ed4604395bcfaa18",
 };
 
 it("raises the app level when the app kit's exports change", async () => {

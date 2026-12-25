@@ -8,7 +8,7 @@ import {
   type AppBackendRuntimeOptions,
   type JsonValue,
 } from "@dohc/app-backend-runtime";
-import { missingUndo } from "@dohc/app-backend-runtime/dataset-host";
+import { refusedDatasetResult } from "@dohc/app-backend-runtime/dataset-host";
 import { orderedRequestIds } from "@dohc/app-backend-runtime/supervisor";
 import {
   OwnerAppPublicationRequest,
@@ -37,6 +37,7 @@ import {
 } from "@dohc/security-contract/app-publication";
 import type { DatasetRevision } from "@dohc/security-contract/dataset";
 import { nameAppDatasetCall } from "@dohc/security-contract/dataset-call";
+import { contractRefusal } from "@dohc/security-contract/dataset-contract";
 import { dohcDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import { isShareablePath } from "@dohc/security-contract/share-selector";
 import { isSharedWithMePath } from "@dohc/workspace-core";
@@ -700,11 +701,17 @@ export async function createDryRunAppHost(
     signal: AbortSignal | undefined,
     requestId = nextRequestId(),
   ) {
+    const defined = state.resolved.revision.definition.operations.find(
+      (item) => item.operationId === operation.operationId,
+    )!;
+    const caller = callerOf(state);
+    const refusedInput = contractRefusal(defined, "input", operationInput, caller.kind);
+    if (refusedInput) throw new AppBackendRuntimeError(refusedInput);
     const evaluated = await evaluateAppOperation(
       {
         source: state.compiledSource,
         operation: operation.name,
-        caller: callerOf(state),
+        caller,
         input: operationInput,
         nowMs: Date.now(),
         requestId,
@@ -716,11 +723,8 @@ export async function createDryRunAppHost(
       },
       input.datasetRuntime,
     );
-    const defined = state.resolved.revision.definition.operations.find(
-      (item) => item.operationId === operation.operationId,
-    );
-    const undoRefusal = defined?.reversedBy !== undefined && missingUndo(defined, evaluated.result);
-    if (undoRefusal) throw new AppBackendRuntimeError(undoRefusal);
+    const refusal = refusedDatasetResult(defined, evaluated.result, caller);
+    if (refusal) throw new AppBackendRuntimeError(refusal);
     if (!operation.readOnly && evaluated.changed) {
       state.currentDb = evaluated.database;
       state.dbRevision++;

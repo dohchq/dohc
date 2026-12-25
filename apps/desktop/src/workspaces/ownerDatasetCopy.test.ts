@@ -114,6 +114,11 @@ it("persists real owner reads across restart, catches up, refuses offline writes
         access: "owner",
         readOnly: true,
         fieldIds: [],
+        contract: {
+          input: { object: { since: "number" } },
+          output: { object: { entries: "string" } },
+          checked: true,
+        },
       },
     ],
   };
@@ -291,6 +296,11 @@ it("persists real owner reads across restart, catches up, refuses offline writes
       result: [{ id: 1, name: "Mom" }],
       copy: { offline: true },
     });
+    // The copy holds an action to its checked contract, as the server does.
+    const count = (input: Record<string, number>) =>
+      copy.data(remote, source, signal).invoke({ ...read, operationId: id(8), input });
+    await expect(count({ sinse: 1 })).rejects.toThrow('It has no "sinse". count takes');
+    await expect(count({ since: 1 })).rejects.toThrow('"entries" must be string.');
     await expect(
       copy.data(remote, source, signal).invoke({ ...read, operationId: id(5) }),
     ).rejects.toSatisfy(

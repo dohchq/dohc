@@ -32,6 +32,7 @@ import {
   hasGeneratedDatasetRevision,
 } from "@dohc/security-contract/dataset-authorization";
 import { nameAppDatasetCall } from "@dohc/security-contract/dataset-call";
+import { contractRefusal } from "@dohc/security-contract/dataset-contract";
 import {
   dohcDatasetOperations,
   generateDatasetOperations,
@@ -501,15 +502,23 @@ function synchronous<T>(run: () => T): T {
     throw new Error("Dataset host callbacks must be synchronous.");
   return result;
 }
+/** Why an action's result cannot be saved or answered, or null. */
+export function refusedDatasetResult(
+  operation: DatasetOperation,
+  result: JsonValue,
+  caller: Pick<AppBackendCaller, "kind">,
+): AppOperationRefusal | null {
+  return (
+    (operation.reversedBy === undefined ? null : missingUndo(operation, result)) ??
+    contractRefusal(operation, "output", result, caller.kind)
+  );
+}
 /**
  * Why a reversible action's result cannot commit, or null: it must hold
  * `undo`, the input its reverse action takes, within DATASET_UNDO_BYTES, so
  * every change it makes has a way back.
  */
-export function missingUndo(
-  operation: DatasetOperation,
-  result: JsonValue,
-): AppOperationRefusal | null {
+function missingUndo(operation: DatasetOperation, result: JsonValue): AppOperationRefusal | null {
   const undo =
     result !== null &&
     typeof result === "object" &&
@@ -2898,9 +2907,8 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
               approved: permitted.revision,
               actor: committedBy,
             }),
-          ...(operation.reversedBy === undefined
-            ? {}
-            : { refuseResult: (result: JsonValue) => missingUndo(operation, result) }),
+          refuseInput: (value) => contractRefusal(operation, "input", value, authority.caller.kind),
+          refuseResult: (result) => refusedDatasetResult(operation, result, authority.caller),
         });
       } catch (error) {
         recordTrace(traceFailure(operation.name, authority.caller.kind, started, error));
@@ -3091,9 +3099,10 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
                 approved: permitted.revision,
                 actor: committedBy,
               }),
-            ...(operation.reversedBy === undefined
-              ? {}
-              : { refuseResult: (result: JsonValue) => missingUndo(operation, result) }),
+            refuseInput: (value) =>
+              contractRefusal(operation, "input", value, permitted.authority.caller.kind),
+            refuseResult: (result) =>
+              refusedDatasetResult(operation, result, permitted.authority.caller),
           });
         let page = input;
         const list = generatedRead ? listPage(input) : null;
@@ -3182,6 +3191,11 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
               changes: { token: state.token, ...(changes ? { ids: changes.ids } : {}) },
             };
         }
+        // A write was checked before it was saved, and one sent again answers what it saved then.
+        const refused =
+          operation.readOnly &&
+          refusedDatasetResult(operation, response.result, permitted.authority.caller);
+        if (refused) throw new AppBackendRuntimeError(refused);
         if (approvedLinkRead)
           response = {
             ...response,

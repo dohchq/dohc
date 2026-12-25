@@ -2464,6 +2464,106 @@ it("starts an automation for every record of a batch over the claims one change 
   ).toEqual([{ state: "pending", n: 210 }]);
 });
 
+it("runs an action with a checked contract only on input that fits, and saves only a result that fits", async () => {
+  const f = await fixture();
+  const contract = {
+    input: { object: { value: "string" as const } },
+    output: { object: { accepted: "boolean" as const } },
+    checked: true as const,
+  };
+  const action = { tableId: id(2), kind: "action" as const, fieldIds: [], contract };
+  const files = {
+    schemaSql,
+    operationSource: `globalThis.operations={
+      put(ctx,input){ctx.db.execute('INSERT INTO items VALUES(?,?,?)',[ctx.requestId,input.value,'private']);return {accepted:input.value==='odd'?'yes':true};},
+      count(ctx,input){return {accepted:input.value==='odd'?'yes':true,count:ctx.db.query('SELECT * FROM items').length};}
+    };`,
+  };
+  const revision = describeDatasetRevision({
+    definition: {
+      ...definition,
+      operations: [
+        {
+          ...action,
+          operationId: id(6),
+          name: "put",
+          label: "Put",
+          access: "link",
+          readOnly: false,
+        },
+        {
+          ...action,
+          operationId: id(7),
+          name: "count",
+          label: "Count",
+          access: "link",
+          readOnly: true,
+        },
+      ],
+    },
+    revision: 1,
+    ...files,
+  });
+  await f.host.activate("owner", { workspaceId: scope.workspaceId, revision, ...files });
+  const { revisionSha256 } = revision;
+  f.host.setBinding("owner", {
+    ...scope,
+    appId: "form",
+    binding: { ...f.binding([id(6), id(7)]), revisionSha256 },
+  });
+  const base = { ...scope, revision: 1, revisionSha256 };
+  const invoke = (
+    context: Context,
+    operationId: string,
+    input: JsonValue,
+    idempotencyKey: string,
+  ) =>
+    f.host.invoke(context, {
+      ...base,
+      operationId,
+      input,
+      idempotencyKey,
+      access: { kind: "app", appId: "form" },
+    });
+  const refusal = (code: string, message: string) => ({ refusal: { code, message } });
+
+  await expect(invoke("owner", id(6), { valeu: "a" }, "typo")).rejects.toMatchObject(
+    refusal("invalid_input", 'It has no "valeu". put takes { "value": string; }.'),
+  );
+  await expect(invoke("friend", id(6), { valeu: "a" }, "typo")).rejects.toMatchObject(
+    refusal("invalid_input", "Put can't take that input."),
+  );
+  for (const [operationId, name] of [
+    [id(6), "put"],
+    [id(7), "count"],
+  ] as const)
+    await expect(invoke("owner", operationId, { value: "odd" }, "odd")).rejects.toMatchObject(
+      refusal(
+        "invalid_result",
+        `${name} returned something its contract does not allow. "accepted" must be boolean. It must return { "accepted": boolean; }.`,
+      ),
+    );
+  // A refused call saved nothing, so its key is free for one that fits.
+  expect(await invoke("friend", id(6), { value: "a" }, "typo")).toMatchObject({ replayed: false });
+  expect(
+    await f.host.invokeMany("owner", {
+      ...base,
+      operationId: id(6),
+      rows: [1, "odd", "b"].map((value) => ({ idempotencyKey: `row-${value}`, input: { value } })),
+    }),
+  ).toMatchObject({
+    rows: [
+      { kind: "refused", code: "invalid_input" },
+      { kind: "refused", code: "invalid_result" },
+      { kind: "saved", result: { accepted: true } },
+    ],
+  });
+  expect((await invoke("owner", id(7), { value: "all" }, "count")).result).toEqual({
+    accepted: true,
+    count: 2,
+  });
+});
+
 it("takes a batch only from the owner, and refuses a malformed one before any row runs", async () => {
   const f = await fixture();
   await f.activate();

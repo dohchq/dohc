@@ -694,4 +694,54 @@ describe("createDryRunAppHost", () => {
       }),
     ).rejects.toThrow(/^Seed step 1: addBooking has no field "Seat"\.$/);
   });
+
+  it("holds an action to its checked contract, and saves nothing it refuses", async () => {
+    const { signal } = new AbortController();
+    const [book, list] = WORKSHOP_DEF.operations;
+    const revision = describeDatasetRevision({
+      definition: {
+        ...WORKSHOP_DEF,
+        operations: [
+          {
+            ...book!,
+            contract: {
+              input: { object: { seats: "number" } },
+              output: { object: { bookingId: "string" } },
+              checked: true,
+            },
+          },
+          list!,
+        ],
+      },
+      revision: 1,
+      schemaSql: WORKSHOP_SCHEMA,
+      operationSource: WORKSHOP_BACKEND,
+    });
+    const { candidate, files: built } = await prepare(
+      signal,
+      {
+        ...files,
+        "apps/booking/app.publish.json": files["apps/booking/app.publish.json"]!.replace(
+          WORKSHOP_REVISION.revisionSha256,
+          revision.revisionSha256,
+        ),
+      },
+      revision,
+    );
+    const seeded = (input: object) =>
+      createDryRunAppHost({
+        candidate,
+        files: built,
+        resolvedDatasets: new Map([[revision.datasetId, { ...approved, revision }]]),
+        datasetRuntime: {},
+        compileDataset: (source, path) => compileDatasetOperations(source, path),
+        signal,
+        assertCurrent: () => {},
+        seed: [{ kind: "invoke", operation: "bookSeat", input }],
+      });
+    await expect(seeded({ seat: 1 })).rejects.toThrow(
+      'Seed step 1: It has no "seat". bookSeat takes { "seats": number; }.',
+    );
+    await expect(seeded({ seats: 1 })).rejects.toThrow('"bookingId" is missing.');
+  });
 });

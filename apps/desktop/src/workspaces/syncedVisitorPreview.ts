@@ -5,7 +5,7 @@ import {
   type AppBackendRuntimeOptions,
   type JsonValue,
 } from "@dohc/app-backend-runtime";
-import { missingUndo } from "@dohc/app-backend-runtime/dataset-host";
+import { refusedDatasetResult } from "@dohc/app-backend-runtime/dataset-host";
 import { orderedRequestIds } from "@dohc/app-backend-runtime/supervisor";
 import {
   APP_BACKEND_OPERATION_FILES,
@@ -23,6 +23,7 @@ import {
 } from "@dohc/security-contract/dataset-attempts";
 import type { AppDatasetCapability } from "@dohc/security-contract/app-publication";
 import type { DatasetRevision } from "@dohc/security-contract/dataset";
+import { contractRefusal } from "@dohc/security-contract/dataset-contract";
 import { dohcDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import {
   LocalAppConflictError,
@@ -305,11 +306,14 @@ export function createSyncedVisitorPreview(options: {
     signal: AbortSignal,
     files: AppBackendFile[],
   ) => {
+    const caller = linkCaller(visitor);
+    const refusedInput = contractRefusal(defined, "input", input, caller.kind);
+    if (refusedInput) throw new AppBackendRuntimeError(refusedInput);
     const evaluated = await evaluateAppOperation(
       {
         source: state.compiledSource,
         operation: defined.name,
-        caller: linkCaller(visitor),
+        caller,
         input,
         nowMs: Date.now(),
         requestId: nextRequestId(),
@@ -321,8 +325,8 @@ export function createSyncedVisitorPreview(options: {
       },
       options.runtime,
     );
-    const undoRefusal = defined.reversedBy !== undefined && missingUndo(defined, evaluated.result);
-    if (undoRefusal) throw new AppBackendRuntimeError(undoRefusal);
+    const refusal = refusedDatasetResult(defined, evaluated.result, caller);
+    if (refusal) throw new AppBackendRuntimeError(refusal);
     if (!defined.readOnly && evaluated.changed && !session.signal.aborted) {
       state.currentDb = evaluated.database;
       state.dbRevision += 1;

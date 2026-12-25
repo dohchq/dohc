@@ -62,7 +62,7 @@ export function newAppFiles(appRoot: string, needsRoot: boolean): Record<string,
         operation("deleteTask", "Delete a task", "delete", []),
         {
           ...operation("clearDone", "Clear finished tasks", "action", []),
-          contract: { output: { object: { cleared: "number" } } },
+          contract: { output: { object: { cleared: "number" } }, checked: true },
         },
       ],
     }),

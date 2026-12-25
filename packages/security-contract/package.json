@@ -13,6 +13,7 @@
     "./app-backend": "./src/appBackend.ts",
     "./dataset-authorization": "./src/datasetAuthorization.ts",
     "./dataset-call": "./src/datasetCall.ts",
+    "./dataset-contract": "./src/datasetContract.ts",
     "./dataset-operations": "./src/datasetOperations.ts",
     "./dataset-schema": "./src/datasetSchema.ts",
     "./dataset-sort": "./src/datasetSort.ts",

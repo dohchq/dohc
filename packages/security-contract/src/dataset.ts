@@ -91,7 +91,7 @@ export interface DatasetOperation {
    * without a valid `undo` of at most DATASET_UNDO_BYTES.
    */
   reversedBy?: string;
-  /** An action's declared input and output. The host does not check values against it. */
+  /** An action's declared input and output. The host checks values against it when it is `checked`. */
   contract?: DatasetOperationContract;
   /**
    * A generated read, edit, or delete reaches only records whose field holds this caller value.
@@ -118,6 +118,8 @@ export type DatasetContractType =
 export interface DatasetOperationContract {
   input?: DatasetContractType;
   output?: DatasetContractType;
+  /** Refuses input, before the action runs, and output, before it is saved, that do not fit. */
+  checked?: true;
 }
 const DATASET_CONTRACT_MAX_DEPTH = 8;
 const DATASET_CONTRACT_MAX_TYPES = 256;
@@ -623,7 +625,7 @@ function operation(value: unknown, index = 0): DatasetOperation {
   return result;
 }
 function operationContract(value: unknown, path: string): DatasetOperationContract {
-  const row = record(value, [], ["input", "output"], path);
+  const row = record(value, [], ["input", "output", "checked"], path);
   const sides = (["input", "output"] as const).filter((side) => Object.hasOwn(row, side));
   if (sides.length === 0) fail(`${path} must declare input, output, or both.`);
   const counted = { types: 0 };
@@ -631,6 +633,10 @@ function operationContract(value: unknown, path: string): DatasetOperationContra
   for (const side of sides) result[side] = contractType(row[side], `${path}.${side}`, counted, 1);
   if (counted.types > DATASET_CONTRACT_MAX_TYPES)
     fail(`${path} has ${counted.types} types, over the ${DATASET_CONTRACT_MAX_TYPES}-type limit.`);
+  if (Object.hasOwn(row, "checked")) {
+    if (row.checked !== true) fail(`${path}.checked must be true, or left out.`);
+    result.checked = true;
+  }
   return result;
 }
 function contractType(
