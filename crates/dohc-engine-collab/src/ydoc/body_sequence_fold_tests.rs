@@ -814,6 +814,80 @@ fn a_save_weighs_a_bounded_number_of_lines() {
     assert!(count < 10, "{count} pairs");
 }
 
+/// What a peer's change of one setting and a save merge into, in both orders.
+fn setting_beside(base: &str, save: &str, change: impl Fn(&Ydoc)) -> [String; 2] {
+    let live = seeded(2, base);
+    add_empty_line(&live);
+    [[1, 2], [2, 1]].map(|order| {
+        let [theirs, ours] = order.map(|client| copy(&live, CLIENTS[client]));
+        change(&theirs);
+        fold(&ours, save);
+        let [here, there] = merged(&ours, &theirs);
+        assert_eq!(here, there);
+        here
+    })
+}
+
+/// A part with very many lines to weigh leaves the small ones their share.
+#[test]
+fn a_huge_part_takes_no_work_from_a_small_one() {
+    let equations = "$$\nx\n$$\n\n$$\nx\n$$\n\n";
+    let file = |code: String, one: &str, last: &str| {
+        format!("```\n{code}```\n\nDivider\n\n{one}\n\n{equations}{last}\n")
+    };
+    let equal = |first: &str, last: &str| format!("{first}\n{}{last}\n", "x\n".repeat(998));
+    // Different lines, but none that stands only once.
+    let twice = |first: &str, last: &str| {
+        let lines = (0..499).map(|n| format!("line {n}\nline {n}\n"));
+        format!("{first}\n{}{last}\n", lines.collect::<String>())
+    };
+    for (had, given) in [
+        (equal("New", "Now"), equal("Old", "Was")),
+        (twice("New", "Now"), twice("Old", "Was")),
+    ] {
+        let merged = setting_beside(&file(had, "P", "Q"), &file(given, "R", "S\n\nT"), |doc| {
+            let mut lines = boundaries(doc).into_iter();
+            let equation = lines.find(|line| {
+                let _reading = doc.doc.transact();
+                body_sequence::stored_under(line, "type") == Some(Any::from("mathBlock"))
+            });
+            let equation = equation.expect("an equation");
+            edited(doc, |txn, _, _| {
+                equation.insert_attribute(txn, "tex", "x + Orchid");
+            });
+        });
+        for text in merged {
+            assert!(
+                text.contains("x + Orchid"),
+                "{:?}",
+                text.split("Divider").last()
+            );
+        }
+    }
+}
+
+/// A line whose text is replaced is still the one in its own container.
+#[test]
+fn a_replaced_line_keeps_the_callout_it_is_in() {
+    for first in ["> [!note] Red\n> cat", "fog"] {
+        let base = format!("{first}\n\n> [!note] Blue\n> dog\n");
+        let merged = setting_beside(&base, "> [!note] Blue\n> fox\n", |doc| {
+            let containers = doc.doc.get_or_insert_map(ROOT_CONTAINERS);
+            let title = containers
+                .iter(&doc.doc.transact())
+                .find_map(|(key, value)| {
+                    (value == Out::Any(Any::from("Blue"))).then(|| key.to_string())
+                })
+                .expect("the title");
+            edited(doc, |txn, _, containers| {
+                containers.insert(txn, title, "Blue Orchid");
+            });
+        });
+        let whole = "> [!note] Blue Orchid\n> fox\n";
+        assert_eq!(merged, [whole, whole], "{first}");
+    }
+}
+
 /// Images whose settings read alike one after the other are not the same.
 #[test]
 fn images_that_run_together_alike_keep_their_own_captions() {

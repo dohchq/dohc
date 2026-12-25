@@ -489,7 +489,7 @@ pub(super) fn paired(
         splits = in_order(&splits);
     }
     splits.push((had.len(), given.len()));
-    let mut left = MOST_PAIRS;
+    let mut gaps = Vec::new();
     for (to, wanted_to) in splits {
         let equal = |&(at, wanted): &(usize, usize)| cost(at, wanted) == 0;
         let start = (line..to).zip(wanted..wanted_to).take_while(equal).count();
@@ -497,17 +497,27 @@ pub(super) fn paired(
         (line, wanted) = (line + start, wanted + start);
         let end = (line..to).rev().zip((wanted..wanted_to).rev());
         let end = end.take_while(equal).count();
-        let (rows, columns) = (to - end - line, wanted_to - end - wanted);
-        let weighed = rows.saturating_mul(columns);
+        gaps.push((line..to - end, wanted..wanted_to - end));
+        pairs.extend((to - end..=to).zip(wanted_to - end..));
+        (line, wanted) = (to + 1, wanted_to + 1);
+    }
+    // The smallest first, so that one huge gap leaves the others their share.
+    let weighs = |gap: &(Range<usize>, Range<usize>)| gap.0.len().saturating_mul(gap.1.len());
+    gaps.sort_by_key(weighs);
+    let mut left = MOST_PAIRS;
+    for gap in gaps {
+        let weighed = weighs(&gap);
+        let (lines, wanted) = gap;
+        let (rows, columns) = (lines.len(), wanted.len());
         if weighed > left {
             if rows == columns {
-                pairs.extend((line..to - end).zip(wanted..));
+                pairs.extend(lines.zip(wanted));
             }
         } else if weighed > 0 {
             left -= weighed;
             let row = columns + 1;
             let mut costs = vec![0_u64; (rows + 1) * row];
-            let step = |at: usize, to: usize| cost(line + at, wanted + to);
+            let step = |at: usize, to: usize| cost(lines.start + at, wanted.start + to);
             for at in 0..=rows {
                 for to in 0..=columns {
                     costs[at * row + to] = match (at, to) {
@@ -521,7 +531,6 @@ pub(super) fn paired(
                 }
             }
             let (mut at, mut to) = (rows, columns);
-            let first = pairs.len();
             while at > 0 && to > 0 {
                 let here = costs[at * row + to];
                 if here == costs[at * row + to - 1] + CHANGED {
@@ -530,14 +539,12 @@ pub(super) fn paired(
                     at -= 1;
                 } else {
                     (at, to) = (at - 1, to - 1);
-                    pairs.push((line + at, wanted + to));
+                    pairs.push((lines.start + at, wanted.start + to));
                 }
             }
-            pairs[first..].reverse();
         }
-        pairs.extend((to - end..=to).zip(wanted_to - end..));
-        (line, wanted) = (to + 1, wanted_to + 1);
     }
+    pairs.sort_unstable();
     pairs
 }
 
@@ -576,26 +583,25 @@ fn changed(before: &Trace, target: &Target, have: usize) -> Vec<Change> {
         _ => given_part(target, at),
     });
     let cost = |line: usize, wanted: usize| {
-        let (line, wanted, equal) = (
-            &had[line],
-            &given[wanted],
-            had_holds[line] == given_holds[wanted],
-        );
-        if !equal {
-            let apart = |end: usize| u64::from(line.ends[end] != wanted.ends[end]);
-            return CHANGED + UNLIKE + apart(0) + apart(1);
-        }
+        let equal = had_holds[line] == given_holds[wanted];
+        let (line, wanted) = (&had[line], &given[wanted]);
         let kind = |kinds: &[[u64; 2]], block: usize| block.checked_sub(1).map(|at| kinds[at]);
         let kinds = (
             kind(&kinds.had, line.block),
             kind(&kinds.given, wanted.block),
         );
-        match kinds {
-            (Some([had, _]), Some([given, _])) if had != given => CHANGED,
-            _ if !same(line.at, wanted.at) => CHANGED,
-            (Some([_, had]), Some([_, given])) => u64::from(had != given),
-            _ => 0,
+        let (near, exact) = match kinds {
+            (Some(had), Some(given)) => (had[0] != given[0], had[1] != given[1]),
+            _ => (false, false),
+        };
+        let moved = near || !same(line.at, wanted.at);
+        if equal {
+            return if moved { CHANGED } else { u64::from(exact) };
         }
+        // At most 14: its kind and containers count for more than its ends.
+        let apart = |end: usize| u64::from(line.ends[end] != wanted.ends[end]);
+        let kind = u64::from(moved) * 8 + u64::from(exact) * 4;
+        CHANGED + UNLIKE + kind + apart(0) + apart(1)
     };
     let pairs = paired(&had_holds, &given_holds, cost);
     let had_at = |line: usize| had.get(line).map_or(end, |line| line.at);
