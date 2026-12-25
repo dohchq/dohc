@@ -2,7 +2,11 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { DatasetDefinition } from "@dohc/security-contract/dataset";
-import type { SearchResultsEvent, ImportWorkspaceFilesResult } from "../../ipc/bridgeContract";
+import type {
+  ImportWorkspaceFilesResult,
+  SearchResultsEvent,
+  WorkspaceActivityEvent,
+} from "../../ipc/bridgeContract";
 import { collectionsRefusalError } from "../../ipc/errorWords";
 import { deferred } from "../../testing/deferred";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
@@ -13,14 +17,21 @@ import { sourceName } from "./canvasReport";
 import type { CanvasContext, Point, Source } from "./types";
 import { recordShakes } from "../shakes.testSupport";
 
+type OnTables = (
+  listener: (event: { workspaceId: string; datasetId?: string }) => void,
+) => () => void;
 const api = vi.hoisted(() => ({
   workspaceSearch: vi.fn(async () => ({ results: [] as unknown[], complete: true })),
-  onWorkspaceActivity: vi.fn<
-    (listener: (event: { workspaceId: string; paths: string[] }) => void) => () => void
-  >(() => vi.fn()),
+  onWorkspaceActivity: vi.fn<(listener: (event: WorkspaceActivityEvent) => void) => () => void>(
+    () => vi.fn(),
+  ),
   onSearchResults: vi.fn<(listener: (batch: SearchResultsEvent) => void) => () => void>(() =>
     vi.fn(),
   ),
+  onCollectionRecordsChanged: vi.fn<OnTables>(() => vi.fn()),
+  onCollectionRulesChanged: vi.fn<OnTables>(() => vi.fn()),
+  onCollectionCopyChanged: vi.fn<OnTables>(() => vi.fn()),
+  onAutomationRunsChanged: vi.fn<OnTables>(() => vi.fn()),
   searchWorkspace:
     vi.fn<(input: { searchId: string; query: string }) => Promise<{ status: string }>>(),
   cancelWorkspaceSearch: vi.fn(async () => {}),
@@ -127,6 +138,7 @@ api.searchWorkspace.mockImplementation(async ({ searchId }) => {
   return { status: "accepted" };
 });
 const findsNothing = api.searchWorkspace.getMockImplementation()!;
+const recallsNothing = api.workspaceSearch.getMockImplementation()!;
 
 const folder = "canvas-f0d85ec8-19ab-4aea-848a-e059e96b6a80";
 function context() {
@@ -203,6 +215,8 @@ afterEach(() => {
   cleanup();
   vi.clearAllMocks();
   api.searchWorkspace.mockImplementation(findsNothing);
+  api.workspaceSearch.mockImplementation(recallsNothing);
+  api.describeWorkReferences.mockReset();
   api.dataset.mockImplementation(listed);
 });
 
@@ -1762,6 +1776,493 @@ const page = (rows: { id: string; status: string }[], nextCursor: unknown = null
     rows: rows.map(({ id, status }) => ({ id, version: 1, values: { status } })),
     nextCursor,
   },
+});
+
+// Search whose conversations, records and tables answer only when a test says so.
+// `placed` are what the fair's widgets open.
+function slowMatches(placed: Record<string, string>[] = []) {
+  const fair = { ...newCanvas("Spring fair"), roomId: "fair-room" };
+  const links = placed.map((open, i) => ({ reference: String(i).repeat(43), open }));
+  for (const { reference } of links)
+    fair.cards.push({
+      reference,
+      id: crypto.randomUUID(),
+      z: 1,
+      bounds: { x: 0, y: 0, width: 400, height: 400 },
+    });
+  api.describeWorkReferences.mockResolvedValue({ links });
+  const recalls: { done: (answer: unknown) => void; fail: (error: Error) => void }[] = [];
+  api.workspaceSearch.mockImplementation(
+    () => new Promise<never>((done, fail) => recalls.push({ done: done as never, fail })),
+  );
+  let reads: { id: unknown; table: string; search: string; done: (answer: unknown) => void }[] = [];
+  let unlisted = "";
+  api.dataset.mockImplementation(async (input) => {
+    const asked = input as unknown as Read & { datasetPath: string; invocationId: string };
+    const { datasetPath: table, invocationId: id } = asked;
+    if (asked.action === "cancelInvoke") {
+      reads = reads.filter((read) => read.id !== id);
+      return { kind: "cancelled" };
+    }
+    if (asked.action === "invoke")
+      return new Promise((done) => reads.push({ id, table, search: asked.input.search, done }));
+    const answer = (await listed(input)) as { datasets: Record<string, unknown>[] };
+    const [stock] = answer.datasets.filter(({ datasetId }) => datasetId === "stock");
+    const other = { ...stock, datasetId: "other", datasetPath: "other/dataset.json" };
+    return stock
+      ? { ...answer, datasets: [stock, other].filter((each) => each.datasetId !== unlisted) }
+      : answer;
+  });
+  const heard = new Set<(event: WorkspaceActivityEvent) => void>();
+  api.onWorkspaceActivity.mockImplementation((listener) => {
+    heard.add(listener);
+    return () => void heard.delete(listener);
+  });
+  const ctx = context();
+  ctx.files = [...ctx.files, { kind: "file", path: "orders/stall.md" }];
+  const open = vi.fn();
+  const close = vi.fn();
+  const jump = vi.fn();
+  type Shown = {
+    workspaceId?: string;
+    canvases?: (typeof fair)[];
+    deleted?: string[];
+    files?: CanvasContext["files"];
+  };
+  const search = ({
+    workspaceId = "home",
+    canvases = [fair],
+    deleted = [],
+    files = ctx.files,
+  }: Shown = {}) => (
+    <WorkspaceSessionProvider workspaceId={workspaceId}>
+      <CanvasAdd
+        ctx={{ ...ctx, workspaceId, files }}
+        search
+        close={close}
+        findCanvases={canvases}
+        deletedFolders={new Set(deleted)}
+        onOpenConversation={open}
+        onOpenWidget={jump}
+        preview={(path) => <p>Viewing {path}</p>}
+      />
+    </WorkspaceSessionProvider>
+  );
+  const view = render(search());
+  const box = () => screen.getByRole("textbox");
+  return {
+    ctx,
+    fair,
+    open,
+    close,
+    jump,
+    show: (shown?: Shown) => view.rerender(search(shown)),
+    type: (value: string) => fireEvent.change(box(), { target: { value } }),
+    press: (key: string) => fireEvent.keyDown(document.activeElement ?? box(), { key }),
+    rows: () => [...document.querySelectorAll(".cv-add-entry")].map((row) => row.textContent),
+    answer: async (times: number, results: unknown[] | Error) => {
+      await waitFor(() => expect(recalls).toHaveLength(times));
+      await act(async () =>
+        results instanceof Error
+          ? recalls.at(-1)!.fail(results)
+          : recalls.at(-1)!.done({ complete: true, results }),
+      );
+    },
+    answerTable: async (table: string, search: string, statuses: string[]) => {
+      const asked = () => reads.findIndex((read) => read.table === table && read.search === search);
+      await waitFor(() => expect(asked()).not.toBe(-1));
+      await act(async () =>
+        reads
+          .splice(asked(), 1)[0]!
+          .done(page(statuses.map((status, i) => ({ id: `${table}-${i}`, status })))),
+      );
+    },
+    asked: (times: number) => waitFor(() => expect(recalls).toHaveLength(times)),
+    changed: (event: WorkspaceActivityEvent) =>
+      act(() => {
+        for (const listener of heard) listener(event);
+      }),
+    tablesChanged: (
+      on: Extract<keyof typeof api, `onCollection${string}` | "onAutomationRunsChanged">,
+      event: { workspaceId: string; datasetId?: string },
+    ) => act(() => api[on].mock.calls.at(-1)![0](event)),
+    unlist: async (datasetId: string) => {
+      unlisted = datasetId;
+      ctx.revision += 1;
+      await act(async () => view.rerender(search()));
+    },
+  };
+}
+const said = (thread: string, snippet: string) => ({
+  kind: "chat",
+  id: thread,
+  title: "Spring plan",
+  snippet,
+  threadId: thread,
+  messageId: "post",
+  channelWireId: "fair-room",
+});
+const marigolds = [
+  said("order", "Order marigolds on Thursday"),
+  said("marrow", "Water the marrow"),
+  {
+    kind: "record",
+    id: "stall",
+    title: "Stall",
+    path: "orders/stall.md",
+    snippet: "White marigolds",
+  },
+];
+
+it("keeps conversations and records that still hold the longer words until the next answer", async () => {
+  const { type, answer, rows, press, open, close } = slowMatches();
+  type("mar");
+  await answer(1, marigolds);
+  expect(rows()).toEqual([
+    expect.stringContaining("Order marigolds"),
+    expect.stringContaining("Water the marrow"),
+    expect.stringContaining("White marigolds"),
+  ]);
+  type("marig");
+  expect(rows()).toEqual([
+    expect.stringContaining("Order marigolds"),
+    expect.stringContaining("White marigolds"),
+  ]);
+  // The arrow keys reach one, and it keeps the focus when the answer still has it.
+  press("ArrowDown");
+  press("ArrowDown");
+  expect(document.activeElement?.textContent).toContain("White marigolds");
+  await answer(2, [marigolds[2], marigolds[0]]);
+  expect(document.activeElement?.textContent).toContain("White marigolds");
+  expect(rows()[0]).toContain("White marigolds");
+  // Enter opens the first one on screen, and never one that no longer matches.
+  type("marigolds on");
+  expect(rows()).toEqual([expect.stringContaining("Order marigolds")]);
+  screen.getByRole("textbox").focus();
+  press("Enter");
+  expect(close).toHaveBeenCalledOnce();
+  expect(open.mock.calls).toEqual([[{ thread: "order", message: "post", room: "fair-room" }]]);
+  type("marigolds in");
+  expect(rows()).toEqual([]);
+  press("Enter");
+  expect(open).toHaveBeenCalledOnce();
+  // A name match still comes first.
+  type("int");
+  await answer(3, [said("intro", "Rewrite the intro")]);
+  type("intro");
+  expect(rows()).toEqual([
+    expect.stringContaining("intro.md"),
+    expect.stringContaining("Rewrite the intro"),
+  ]);
+  press("Enter");
+  expect(screen.getByText("Viewing orders/intro.md")).toBeTruthy();
+});
+
+it("takes the keys back to the box when the kept row they had reached goes", async () => {
+  const { type, answer, press, changed, open } = slowMatches();
+  const box = screen.getByRole("textbox");
+  type("mar");
+  await answer(1, marigolds);
+  type("marig");
+  press("ArrowDown");
+  press("ArrowDown");
+  expect(document.activeElement?.textContent).toContain("White marigolds");
+  await answer(2, [marigolds[0]]);
+  expect(document.activeElement).toBe(box);
+  press("ArrowDown");
+  expect(document.activeElement?.textContent).toContain("Order marigolds");
+  type("marigo");
+  changed({ workspaceId: "home" });
+  expect(document.activeElement).toBe(box);
+  press("Enter");
+  expect(open).not.toHaveBeenCalled();
+  // Focus that is somewhere else stays there.
+  screen.getByLabelText("Clear search").focus();
+  await answer(3, [marigolds[0]]);
+  expect(document.activeElement).toBe(screen.getByLabelText("Clear search"));
+});
+
+it("keeps a record only for words its row shows", async () => {
+  const { type, answer, rows } = slowMatches();
+  type("mar");
+  const name = { name: "Name", value: "White marigolds" };
+  const record = { ...marigolds[2], title: "stall.md", snippet: "For the fair" };
+  await answer(1, [{ ...record, matchedFields: [name] }]);
+  type("marig");
+  expect(rows()).toEqual([expect.stringMatching(/^White marigolds.*For the fair/)]);
+  // The file is found by its own name instead.
+  type("stall");
+  expect(rows()).toEqual([expect.stringMatching(/^stall\.md/)]);
+});
+
+it("opens a kept record from a click", async () => {
+  const { type, answer } = slowMatches();
+  type("mar");
+  await answer(1, marigolds);
+  type("marig");
+  const row = screen.getByText("White marigolds").closest("button")!;
+  row.focus();
+  fireEvent.click(row);
+  expect(screen.getByText("Viewing orders/stall.md")).toBeTruthy();
+  // Going back shows what the box still asks for.
+  fireEvent.click(screen.getByLabelText("Back"));
+  expect(screen.getByText("White marigolds")).toBeTruthy();
+  // An answer leaves the keys alone once the person has left the box.
+  screen.getByRole("textbox").focus();
+  screen.getByRole("textbox").blur();
+  await answer(2, [marigolds[0]]);
+  expect(document.activeElement).toBe(document.body);
+});
+
+it("opens kept records where they are placed, or adds them to this canvas", async () => {
+  const data = { to: "data", datasetId: "stock", tableId: "item" };
+  const { type, answer, answerTable, rows, jump, fair, ctx } = slowMatches([
+    { to: "file", path: "orders/stall.md" },
+    { ...data, datasetPath: "orders/dataset.json" },
+  ]);
+  await screen.findByText("Table · Spring fair");
+  type("mar");
+  await answer(1, marigolds);
+  await answerTable("orders/dataset.json", "mar", ["Marigold tray"]);
+  type("marig");
+  expect(rows()).toHaveLength(3);
+  fireEvent.click(screen.getByText("White marigolds"));
+  fireEvent.click(screen.getByText("Marigold tray"));
+  expect(jump.mock.calls.map(([to]) => [to.canvas, to.card])).toEqual(
+    fair.cards.map((card) => [fair.id, card.id]),
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: "Add Stall from Spring fair to this canvas" }),
+  );
+  expect(ctx.open).toHaveBeenLastCalledWith({ kind: "file", path: "orders/stall.md" });
+  fireEvent.click(
+    screen.getByRole("button", { name: "Add Items from Spring fair to this canvas" }),
+  );
+  expect(ctx.open).toHaveBeenLastCalledWith(
+    expect.objectContaining({ kind: "table", datasetId: "stock", tableId: "item" }),
+  );
+});
+
+it("shows more than sixty kept matches, and none whose file is gone", async () => {
+  const { type, answer, rows, show, open } = slowMatches();
+  const comment = { ...said("note", "Check marigolds"), linkedFilePath: "orders/stall.md" };
+  const many = Array.from({ length: 70 }, (_, i) => said(`order-${i}`, `Order marigolds ${i}`));
+  type("mar");
+  await answer(1, [{ ...comment, channelWireId: undefined }, marigolds[2], ...many]);
+  type("marig");
+  expect(rows()).toHaveLength(60);
+  fireEvent.click(screen.getByText("Show more"));
+  expect(rows()).toHaveLength(72);
+  fireEvent.click(screen.getByText("Order marigolds 69"));
+  expect(open).toHaveBeenLastCalledWith({
+    thread: "order-69",
+    message: "post",
+    room: "fair-room",
+  });
+  show({ files: [] });
+  expect(rows()).toHaveLength(70);
+  expect(screen.queryByText(/Check marigolds|White marigolds/)).toBeNull();
+});
+
+it("lets kept conversations and records go for good with their home, access or search", async () => {
+  const { type, answer, rows, show } = slowMatches();
+  let asked = 0;
+  const keep = async () => {
+    type("mar");
+    await answer(++asked, marigolds);
+    type("marig");
+    expect(rows()).toHaveLength(2);
+  };
+  // Another home, a canvas that is no longer here, or a folder that was deleted.
+  for (const other of [{ workspaceId: "other" }, { canvases: [] }, { deleted: ["gone"] }]) {
+    await keep();
+    show(other);
+    expect(rows()).toEqual([]);
+    show();
+    expect(rows()).toEqual([]);
+  }
+  await keep();
+  type("");
+  type("marigo");
+  expect(rows()).toEqual([]);
+  // A search that finds nothing, or fails, even while it is tried again.
+  await keep();
+  await answer(++asked, []);
+  type("marigo");
+  expect(rows()).toEqual([]);
+  await keep();
+  await answer(++asked, new Error("offline"));
+  expect(rows()).toEqual([]);
+  fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+  type("marigo");
+  expect(rows()).toEqual([]);
+});
+
+it("opens nothing kept from before a message, record or access went", async () => {
+  const { type, asked, answer, answerTable, rows, press, open, close, ctx, ...home } =
+    slowMatches();
+  const { changed, tablesChanged, show, unlist } = home;
+  const stock = "orders/dataset.json";
+  await screen.findAllByText("Items");
+  let times = 0;
+  const search = async () => {
+    type("mar");
+    await answer(++times, marigolds);
+    await answerTable(stock, "mar", ["Marigold tray"]);
+  };
+  const nothing = () => {
+    expect(rows()).toEqual([]);
+    screen.getByRole("textbox").focus();
+    press("Enter");
+    press("ArrowDown");
+    press("Enter");
+    expect(document.activeElement).toBe(screen.getByRole("textbox"));
+    expect(screen.queryByText(/^Viewing/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add to canvas" })).toBeNull();
+    for (const opened of [open, close, vi.mocked(ctx.open)]) expect(opened).not.toHaveBeenCalled();
+  };
+  // A deleted message, an edited file, and access, which names no home.
+  for (const gone of [
+    { workspaceId: "home", chatChanged: true as const, paths: [] },
+    { workspaceId: "home", paths: ["orders/stall.md"] },
+    {},
+  ]) {
+    // After the letter, and before it.
+    await search();
+    type("marig");
+    expect(rows()).toHaveLength(3);
+    changed({ ...gone, workspaceId: "other" });
+    expect(rows()).toHaveLength(3);
+    changed(gone);
+    nothing();
+    // Nor for the words that had found them.
+    type("mar");
+    nothing();
+    await search();
+    changed(gone);
+    type("marig");
+    nothing();
+  }
+  // A table's records, which change without any of those.
+  for (const [on, gone] of [
+    ["onCollectionRecordsChanged", { datasetId: "stock" }],
+    ["onCollectionRulesChanged", { datasetId: "stock" }],
+    ["onCollectionCopyChanged", {}],
+    ["onAutomationRunsChanged", {}],
+  ] as const) {
+    await search();
+    type("marig");
+    tablesChanged(on, { ...gone, workspaceId: "other" });
+    expect(rows()).toHaveLength(3);
+    tablesChanged(on, { ...gone, workspaceId: "home" });
+    nothing();
+  }
+  // While the box holds words that are not searched.
+  for (const words of ["-", "a".repeat(1001)]) {
+    await search();
+    type(words);
+    changed({ workspaceId: "home", chatChanged: true, paths: [] });
+    type("marig");
+    nothing();
+  }
+  // An answer that was already on its way.
+  type("mar");
+  await answerTable(stock, "mar", ["Marigold tray"]);
+  await asked(++times);
+  changed({ workspaceId: "home" });
+  await answer(times, marigolds);
+  expect(rows()).toHaveLength(4);
+  type("marig");
+  nothing();
+  // The first table to answer the new words brings none back.
+  await search();
+  type("marig");
+  tablesChanged("onCollectionRecordsChanged", { workspaceId: "home", datasetId: "stock" });
+  await answerTable("other/dataset.json", "marig", ["Marigold pot"]);
+  expect(rows()).toEqual([expect.stringContaining("Marigold pot")]);
+  await asked(++times);
+  type("");
+  // A Room, file and table that are no longer the person's, before anything says so.
+  await search();
+  await unlist("stock");
+  type("marig");
+  show({ canvases: [], files: [] });
+  nothing();
+});
+
+it("keeps table records from tables that had answered, while they are still listed", async () => {
+  const { type, answerTable, rows, press, show, unlist } = slowMatches();
+  const [stock, other] = ["orders/dataset.json", "other/dataset.json"];
+  await screen.findAllByText("Items");
+  type("Op");
+  // The other table never answers for these words.
+  await answerTable(stock, "Op", ["Open", "Opal"]);
+  expect(rows()).toHaveLength(2);
+  type("Ope");
+  expect(rows()).toEqual([expect.stringContaining("Open")]);
+  type("Open");
+  await answerTable(other, "Open", ["Open late"]);
+  expect(rows()).toEqual([
+    expect.stringMatching(/^Open(?! late)/),
+    expect.stringContaining("Open late"),
+  ]);
+  // Once every table has answered, only what they found is left.
+  await answerTable(stock, "Open", []);
+  expect(rows()).toEqual([expect.stringContaining("Open late")]);
+  for (const words of ["Open l", "Ope"]) {
+    type(words);
+    expect(rows()).toEqual([expect.stringContaining("Open late")]);
+  }
+  // They go for good with a deleted folder or another set of canvases.
+  for (const gone of [{ deleted: ["other"] }, { canvases: [] }]) {
+    show(gone);
+    expect(rows()).toEqual([]);
+    show();
+    expect(rows()).toEqual([]);
+    type("Open");
+    await answerTable(other, "Open", ["Open late"]);
+    type("Ope");
+    expect(rows()).toHaveLength(1);
+  }
+  await unlist("other");
+  expect(rows()).toEqual([]);
+  type("Open");
+  expect(rows()).toEqual([]);
+  type("Op");
+  await answerTable(stock, "Op", ["Open"]);
+  type("Ope");
+  // They go for good with an emptied box, another home or a search that fails.
+  type("");
+  type("Ope");
+  expect(rows()).toEqual([]);
+  type("Op");
+  await answerTable(stock, "Op", ["Open"]);
+  show({ workspaceId: "other" });
+  show();
+  type("Ope");
+  expect(rows()).toEqual([]);
+  type("Op");
+  await answerTable(stock, "Op", ["Open"]);
+  api.dataset.mockRejectedValueOnce(new Error("offline"));
+  type("Ope");
+  expect(rows()).toHaveLength(1);
+  await screen.findByText("Some tables couldn’t be searched.");
+  type("Open");
+  expect(rows()).toEqual([]);
+  // A record's newest match is the one kept, also while another table still searches.
+  await unlist("");
+  type("Op");
+  await answerTable(stock, "Op", ["Opal"]);
+  type("Ope");
+  await answerTable(stock, "Ope", ["Open late"]);
+  type("Open");
+  expect(rows()).toEqual([expect.stringContaining("Open late")]);
+  // Enter opens one that still holds the words.
+  type("Op");
+  await answerTable(stock, "Op", ["Open"]);
+  type("Ope");
+  press("Enter");
+  expect(screen.getByRole("button", { name: "Add to canvas" })).toBeTruthy();
 });
 
 it("finds a table's record past any that match only by an id the table doesn't show", async () => {

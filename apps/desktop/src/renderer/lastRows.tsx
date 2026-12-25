@@ -62,6 +62,28 @@ export class LastRows {
   }
 }
 
+/** Hears that records may have changed in one of the workspace's Collections, or in any of them when it names none. */
+export function watchRecords(
+  workspaceId: string,
+  onChange: (datasetId?: string) => void,
+): () => void {
+  const changed = (event: { workspaceId: string; datasetId?: string | undefined }) => {
+    if (event.workspaceId === workspaceId) onChange(event.datasetId);
+  };
+  const stops = [
+    bridge().onCollectionRecordsChanged(changed),
+    bridge().onCollectionRulesChanged(changed),
+    bridge().onCollectionCopyChanged(changed),
+    // A run or its Undo does not say which Collections it changed.
+    bridge().onAutomationRunsChanged((event) => changed({ workspaceId: event.workspaceId })),
+    // The person's own change, before main says so.
+    subscribeToSaves(changed),
+  ];
+  return () => {
+    for (const stop of stops) stop();
+  };
+}
+
 export const LastRowsContext = createContext<LastRows | null>(null);
 
 /**
@@ -76,22 +98,9 @@ export function LastRowsProvider({
   children?: ReactNode;
 }) {
   const [rows] = useState(() => new LastRows());
-  useEffect(() => {
-    const changed = (event: { workspaceId: string; datasetId?: string | undefined }) => {
-      if (event.workspaceId === workspaceId) rows.forget(event.datasetId);
-    };
-    const stops = [
-      bridge().onCollectionRecordsChanged(changed),
-      bridge().onCollectionRulesChanged(changed),
-      bridge().onCollectionCopyChanged(changed),
-      // A run or its Undo does not say which Collections it changed.
-      bridge().onAutomationRunsChanged((event) => changed({ workspaceId: event.workspaceId })),
-      // The person's own change, before main says so.
-      subscribeToSaves(changed),
-    ];
-    return () => {
-      for (const stop of stops) stop();
-    };
-  }, [workspaceId, rows]);
+  useEffect(
+    () => watchRecords(workspaceId, (datasetId) => rows.forget(datasetId)),
+    [workspaceId, rows],
+  );
   return <LastRowsContext value={rows}>{children}</LastRowsContext>;
 }
