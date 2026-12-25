@@ -327,6 +327,8 @@ export interface CellEditorProps {
   fromRecord?: boolean;
   /** The edit starts from a value the host did not save, so a picker saves it again unchanged. */
   refused?: boolean;
+  /** The edit starts from a value that is about to be undone, so the same date typed again is saved. */
+  undone?: boolean;
   /** Highest saved edit id reflected in this indexed value; 0 before any edit. */
   acknowledgedWriteId: number;
   subscribeToDiscardedWrites?: (listener: (writeId: number) => void) => () => void;
@@ -371,6 +373,7 @@ export function CellEditor({
   typed,
   fromRecord,
   refused,
+  undone,
   acknowledgedWriteId,
   subscribeToDiscardedWrites,
   carried,
@@ -413,6 +416,7 @@ export function CellEditor({
           label={label}
           current={value === null ? null : asText(value)}
           refused={refused}
+          undone={undone}
           emit={emit}
           close={close}
           abandon={abandon}

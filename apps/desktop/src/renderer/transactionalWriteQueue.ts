@@ -841,6 +841,7 @@ export class WriteQueue {
     )
       return false;
     last.undoNext = { from, order: this.nextOrder() };
+    this.changed();
     return true;
   }
   /** Whether an Undo pressed while a cell's newest change saves will take its value back. */
@@ -2440,11 +2441,18 @@ export class WriteQueue {
           value = {
             value: typed.value as CollectionValue,
             ...(seen === undefined ? {} : { seen: seen as CollectionValue }),
+            ...(write.undoNext ? { undone: true as const } : {}),
           };
         show(
           record,
           field,
-          [reason === null ? "unconfirmed" : (reason ?? "pending"), write.id, typed.value, seen],
+          [
+            reason === null ? "unconfirmed" : (reason ?? "pending"),
+            write.id,
+            typed.value,
+            seen,
+            write.undoNext !== undefined,
+          ],
           () =>
             reason === null
               ? {

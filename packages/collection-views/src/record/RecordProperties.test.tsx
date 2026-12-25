@@ -147,6 +147,20 @@ describe("a record's properties", () => {
     expect(changes).toEqual([]);
   });
 
+  it.each([
+    ["saves nothing from the date a cell has, typed again", {}, []],
+    ["saves the date an Undo is taking back, typed again", { undone: true }, ["2026-12-25"]],
+  ] as const)("%s", (_what, undoing, saved) => {
+    const { store } = statusStore({
+      "rec-a:due": { state: "pending", value: "2026-12-25", ...undoing },
+    });
+    const { changes } = renderProperties({ cellStatuses: store });
+    const input = openEditor("due").querySelector("input")!;
+    for (const value of ["", "2026-12-25"]) fireEvent.change(input, { target: { value } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(changes.map((change) => change.value)).toEqual(saved);
+  });
+
   it("shows a change the host has not confirmed in each state, with its actions", () => {
     const retry = vi.fn(),
       discard = vi.fn(),

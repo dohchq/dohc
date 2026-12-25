@@ -121,7 +121,12 @@ export interface TableFieldMark {
  * A `held` change is kept and lands later: the cell shows the stored value beside the words until dismissed.
  * `seen` is the stored value the person last saw in a cell that now shows their own.
  */
-export type TableCellStatus = { value: CollectionValue; seen?: CollectionValue } & (
+export type TableCellStatus = {
+  value: CollectionValue;
+  seen?: CollectionValue;
+  /** An Undo already pressed takes this value back once it saves, so the same value given again is a new edit. */
+  undone?: true;
+} & (
   | { state: "pending" }
   | { state: "waiting"; reason: string }
   | { state: "held"; reason: string; dismiss(): void }
@@ -2990,6 +2995,7 @@ export function TableView({
                           refused={
                             statuses.get(editing.recordId, editing.field)?.state === "refused"
                           }
+                          undone={statuses.get(editing.recordId, editing.field)?.undone}
                           // The edit starts from what was typed, so a refused value is not typed twice.
                           indexed={editStart(
                             editingField,

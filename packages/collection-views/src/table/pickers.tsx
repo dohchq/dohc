@@ -721,6 +721,7 @@ export function DatePicker({
   label,
   current,
   refused = false,
+  undone = false,
   emit,
   close,
   abandon,
@@ -729,6 +730,7 @@ export function DatePicker({
   /** The stored value, or the refused one. Anything that is not a date opens on today. */
   current: string | null;
   refused?: boolean;
+  undone?: boolean;
   emit: (value: CollectionValue) => number;
   close: CellClose;
   abandon?: (text: string, value: CollectionValue | undefined) => void;
@@ -758,8 +760,8 @@ export function DatePicker({
     close,
   );
   const pick = (next: string | null) => {
-    // A date typed out is saved as a cell's text is, even the same one. The host skips one that changes nothing.
-    if (refused || edited || next !== current) emit(next);
+    // The date being undone, typed again, is a new edit.
+    if (refused || (undone && edited) || next !== current) emit(next);
     end();
   };
   // The week starts where the calendar view's does.

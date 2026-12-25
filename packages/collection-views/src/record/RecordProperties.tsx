@@ -429,6 +429,7 @@ function PropertyRow(props: RowProps) {
                 carried={props.carried}
                 fromRecord={showsRecordValue(status)}
                 refused={status?.state === "refused"}
+                undone={status?.undone}
                 // The edit starts from what was typed, so a refused value is not typed twice.
                 indexed={editStart(
                   field,
