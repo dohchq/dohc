@@ -257,7 +257,12 @@ export interface TransactionalCollectionPageProps extends CollectionResources {
   invoke(
     request: TransactionalInvoke,
     signal: AbortSignal,
-  ): Promise<{ result: AppBackendJson; revision?: number; asked?: number }>;
+  ): Promise<{
+    result: AppBackendJson;
+    revision?: number;
+    asked?: number;
+    copy?: DatasetCopyStatus;
+  }>;
   /** `identity` names one row in Notices, which a newer report with it replaces. */
   onError(fallback: string, error: unknown, retry: (() => void) | null, identity?: string): void;
   /** The records loaded, so the row their last failed load left in Notices goes. */
@@ -969,6 +974,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     clearTimeout(readAgain.current);
     readAgain.current = undefined;
   }
+  // The shown records were read under rules that have changed since, which may hide some of them now.
+  const underOldRules = useRef(false);
   // A full read of records holds the page's own controls. A change never does.
   const locked = useRef(false);
   // The read in flight replaces a placement's rows with another search, filter or sort, so the old rows take no edits.
@@ -1106,12 +1113,13 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         if (grid) grid.scrollTop = 0;
       }
       setPage(loaded);
+      underOldRules.current = false;
       keepRows(next, loaded, since);
       setPageReadVersion((value) => value + 1);
       setQuery(next);
       setPrevious(history);
       settle();
-      showRead(shows, loaded.rows);
+      showRead(shows, loaded.rows, response.copy?.offline);
       shown = loaded.rows;
     } catch (cause) {
       if (alive.current && sequence.current === mine && !abort.signal.aborted) {
@@ -1249,6 +1257,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     priorFields.current = table?.fields ?? [];
     const sameRead = priorRead.current === readKey && readActive.current === null;
     priorRead.current = readKey;
+    if (!sameRead) underOldRules.current = true;
     sequence.current++;
     readActive.current?.abort();
     openRecordRead.current?.abort();
@@ -1405,7 +1414,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
    * After a change to the fields, or to records by this page, the page's
    * last read is stale, so a failure is reported in `failure`'s words, as a
    * load's is. A server that refused only for being asked too often said
-   * nothing of the records, so the page keeps them and reads again soon.
+   * nothing of the records, so the page keeps those read under the rules
+   * in force and reads again soon.
    */
   async function reread(failure?: string): Promise<void> {
     if (!read || !alive.current || locked.current) return;
@@ -1424,11 +1434,12 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       const loaded = parsePage(response.result, read.fieldIds);
       nowShows(asked, response, JSON.stringify(asked.input));
       setPage(loaded);
+      underOldRules.current = false;
       keepRows(next, loaded, since);
       setPageReadVersion((value) => value + 1);
       settle();
       showOpenRecord(loaded.rows);
-      showRead(shows, loaded.rows);
+      showRead(shows, loaded.rows, response.copy?.offline);
     } catch (cause) {
       // Otherwise nothing to say: the change happened elsewhere, and the page still shows its last read.
       if (
@@ -1438,8 +1449,11 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         abort.signal.aborted
       )
         return;
-      if (page !== null && isDatasetRateLimited(cause)) {
-        readAgain.current = setTimeout(() => void rereadNow.current(failure), READ_AGAIN_MS);
+      if (page !== null && !underOldRules.current && isDatasetRateLimited(cause)) {
+        readAgain.current = setTimeout(() => {
+          readAgain.current = undefined;
+          void rereadNow.current(failure);
+        }, READ_AGAIN_MS);
         return;
       }
       setPage(null);
@@ -1487,9 +1501,11 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   /**
    * Tells the queue the page shows a read's records, which ends the time of confirmed values on their
    * cells. An open record the read left out has no row to show them, so it takes them first, with the
-   * version its receipt gave. `shows`: what the queue gave when the read started.
+   * version its receipt gave. `shows`: what the queue gave when the read started. An offline copy that
+   * answers a read sent online can be older than those values, so they stay.
    */
-  function showRead(shows: number, rows: readonly TransactionalRow[]): void {
+  function showRead(shows: number, rows: readonly TransactionalRow[], offlineCopy?: boolean): void {
+    if (offlineCopy && shows >= 0) return;
     const key = openKeyRef.current;
     const shown = detailsRef.current;
     if (
@@ -1683,7 +1699,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       return;
     changedVersion.current = props.recordsChanged;
     if (visual) setVisualChanged((value) => value + 1);
-    else void reread();
+    // A read that waits for the server shows this too, and clears the list if access is lost.
+    else if (readAgain.current === undefined) void reread();
   }, [props.recordsChanged, busy, visualBusy, resourceBusy]);
   // A read the queue asked for while another read held the page, which runs once that one ends.
   const readWanted = useRef(false);
@@ -1756,6 +1773,15 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   }
   /** The host confirmed a change. The table shows it once a read does. */
   function confirmed(write: QueuedWrite, receipt: AppBackendJson): void {
+    // The read that leaves a deleted record out may have to wait for a share's server.
+    if (write.kind === "delete" && !props.owner)
+      setPage(
+        (current) =>
+          current && {
+            ...current,
+            rows: current.rows.filter((row) => JSON.stringify(row.id) !== write.record?.key),
+          },
+      );
     // Undo holds only under the rules its edit ran under.
     const current =
       write.request?.revision === dataset.revision &&
