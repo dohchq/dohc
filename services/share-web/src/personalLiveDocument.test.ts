@@ -334,3 +334,19 @@ it("says an agent below Edit can't edit, once, with no retry, and edits once the
     await f.call("dohc_edit_document", { find: "world", replacement: "friend" }),
   ).toMatchObject({ ok: true, outcome: "applied" });
 });
+
+it("tells an agent the relay gives no more tickets for now to try again in a minute, for a read and an edit", async () => {
+  const f = await fixture({
+    ticket: () => Response.json({ ok: false, code: "link_read_rate_limited" }, { status: 429 }),
+  });
+  const wait = {
+    ok: false,
+    code: "rate_limited",
+    error: "This agent has reached its request limit. Try again in a minute.",
+  };
+  expect(await f.call("dohc_read_document")).toMatchObject(wait);
+  expect(
+    await f.call("dohc_edit_document", { find: "world", replacement: "friend" }),
+  ).toMatchObject({ ...wait, outcome: "not-applied" });
+  expect(f.sockets).toEqual([]);
+});

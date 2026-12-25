@@ -38,7 +38,11 @@ import {
 } from "@dohc/live-session-contract/live-update-admission";
 import type { LiveObjectBinding } from "@dohc/live-session-contract/live-object-binding";
 import type { SyncRelayStorage } from "./storage.js";
-import { createLiveOpenRefusalLog, liveOpenFailureWords } from "./liveOpenRefusalLog";
+import {
+  createLiveOpenRefusalLog,
+  liveOpenFailureWords,
+  LiveTicketFailure,
+} from "./liveOpenRefusalLog";
 import type { createLiveTickets } from "./liveTickets.js";
 import {
   liveBrowserActor,
@@ -665,12 +669,15 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
           : refusal();
       } catch (error) {
         // A personal agent learns when to try again: its account can't be read now, or it asked too often.
-        if (kind === "personal")
+        if (kind === "personal") {
+          if (!signal.aborted && error instanceof LiveTicketFailure && error.ticketsRetained)
+            return errorResponse(relayError("link_read_rate_limited"));
           return !signal.aborted &&
             error instanceof RelayError &&
             (error.statusCode === 503 || error.statusCode === 429)
             ? errorResponse(error)
             : refusal();
+        }
         if (kind === "named" && !signal.aborted && isServerBusy(error)) return privateBusy();
         const failed =
           vouched && wellFormed && !(error instanceof RelayError && error.statusCode < 500);

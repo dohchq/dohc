@@ -259,6 +259,20 @@ it.each<Record<string, string>>([
   },
 );
 
+it("tells a link that holds its share of tickets that live editing is unavailable for now", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => undefined);
+  const f = await fixture(limits, true);
+  const ticket = { discriminator: f.discriminator, objectId: binding.objectId };
+  let response = await f.post("/sync/live/link-tickets", ticket);
+  for (let count = 1; response.status === 200 && count <= 16; count++)
+    response = await f.post("/sync/live/link-tickets", ticket);
+  expect(response.status).toBe(503);
+  expect(await response.json()).toMatchObject({ code: "link_live_unavailable" });
+  expect(vi.mocked(console.error).mock.calls).toEqual([
+    ["[sync-relay] live open told to try again: the open failed: Error (1x)"],
+  ]);
+});
+
 it("answers a View link's ticket for a list inside a shared canvas as not found", async () => {
   const f = await fixture(limits, true);
   const canvas = "canvas-11111111-2222-4333-8444-555555555555";
