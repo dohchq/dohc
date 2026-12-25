@@ -913,7 +913,7 @@ Afterwards, turn the schedule back on.
 3. To remove its data too, [delete the account](#delete-a-server-account).
 
 **What it costs the server.** Each check sends five small requests and adds about 220 bytes to the relay database, or about 23 MB a year. Every snapshot you keep grows by the same amount.
-A database that sleeps when idle is unaffected, because the server's own health checks already query it every 5 seconds.
+A database that sleeps when idle is unaffected, because the server's own health checks already query it every 30 seconds.
 Deleting the account removes its edits from the next snapshot. To start again from nothing, turn the check off, delete the account and set it up with a new one.
 
 ### Rotate the workspace secrets key
