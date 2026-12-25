@@ -1,6 +1,12 @@
 import { z } from "zod";
+import type { CloudSyncSnapshot } from "./relaySyncEngine";
 
 const Answer = z.object({ threadIds: z.array(z.string().min(1)) });
+// The server can't tell what a change still to send, such as a move, will show. After a launch, the
+// first pass that ends tells whether an earlier session left one.
+export const sentEverything = (sync: CloudSyncSnapshot | undefined) =>
+  sync?.pendingChangeCount === 0 && sync.lastSyncedAtMs !== null;
+
 type Threads = Promise<ReadonlySet<string> | null>;
 
 // Reads the threads on a shared file that nobody but its owner reads, or null while the server can't

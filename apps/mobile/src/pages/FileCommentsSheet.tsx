@@ -20,13 +20,14 @@ import { MessageRow } from "../conversation/MessageRow";
 import { fileCommentRows } from "../conversation/outboxMessages";
 import { localAuthor, localMessage } from "../conversation/serverMessages";
 import { useConversationWrites, useLocalActions, useOutboxState } from "../conversation/useOutbox";
+import { useVisible } from "../conversation/useVisible";
 import { SheetModal } from "../home/FileNameSheet";
 import { ActionPill } from "../notices/ActionPill";
 import { views } from "../server/workspaceData";
 import { useTheme, workspaceMarkFills } from "../theme";
 import { pressFill, ripple, TOUCH } from "../touch";
 import { EmptyLine, HoldRow } from "../workspace/ListStates";
-import { useConfirmed, useView } from "../workspace/useView";
+import { useView } from "../workspace/useView";
 
 const COMMENT_LANES: Lanes = { post: false, send: true };
 
@@ -95,7 +96,15 @@ export function FileCommentsSheet(props: {
     prevSaved.current = savedKey;
   }, [open, savedKey, data, path]);
 
-  const sure = useConfirmed(view, state, open);
+  // No feed reports a share made elsewhere, so it asks when shown or back in front, and every 30 seconds.
+  const visible = useVisible() && open;
+  useEffect(() => {
+    if (!visible || !data || !view) return;
+    data.invalidate(view);
+    const timer = setInterval(retry, 30_000);
+    return () => clearInterval(timer);
+  }, [visible, data, view, retry]);
+  const sure = !state.fromCache && !state.stale && !state.problem;
   const mark = (thread: { ownerOnly?: boolean }) =>
     sure && thread.ownerOnly ? ` · ${documentWords.commentOwnerOnly}` : "";
   const sendState = fileCommentSendState({

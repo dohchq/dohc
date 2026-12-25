@@ -6,7 +6,8 @@ import { readCurrentShareGrant } from "./currentShareGrant";
 
 // A copy opened from a link has what the link has. A canvas share's lists aren't among its paths.
 const GRANTS = `SELECT g.grant_id, s.selector_json, g.principal_kind = 'link' AS link, n.relay_seq,
-    (SELECT share_id FROM sync_relay_canvas_share_collections WHERE share_id = s.share_id) AS lists
+    (SELECT share_id FROM sync_relay_canvas_share_collections WHERE share_id = s.share_id
+      LIMIT 1) AS lists
   FROM sync_relay_share_grants g JOIN sync_relay_shares s USING (share_id)
   LEFT JOIN sync_relay_named_link_copies n USING (grant_id)
   WHERE s.workspace_id = ? AND g.status = 'active' AND g.parent_grant_id IS NULL`;
@@ -40,6 +41,7 @@ export function ownerOnlyThreads(
   }
   const read = pushChatResolver(storage, workspaceId);
   const threads = asked.size ? storage.db.prepare(THREADS).all(workspaceId, objectId, path) : [];
+  const selectors = [...asked.values()];
   return threads.flatMap(({ id }) => {
     const threadId = String(id);
     const bound = read.threadFileBinding(threadId);
@@ -47,6 +49,6 @@ export function ownerOnlyThreads(
     const reads = (share: shares.AnyShareSelector) =>
       shares.filterOpForShare(share, "chat.message.append", JSON.stringify({ threadId }), chat)
         .allowed;
-    return [...asked.values()].some(reads) ? [] : [threadId];
+    return selectors.some(reads) ? [] : [threadId];
   });
 }

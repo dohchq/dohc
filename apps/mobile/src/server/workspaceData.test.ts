@@ -304,24 +304,54 @@ describe("the change feed", () => {
     );
   });
 
-  it("takes who reads a comment from each read of its thread, though its messages stay the same", async () => {
+  it("puts a file's open comments in doubt at once when a chat or the file changes, until a newer answer", async () => {
     const server = testServer();
-    const says = (ownerOnly?: true) => {
-      const answer = thread("thread-1", "hello");
-      return ops(
-        { ...answer, thread: { ...answer.thread, ...(ownerOnly && { ownerOnly }) } },
-        "0.5.2",
-      );
+    const mine = { id: "mine", title: "", updatedAtMs: 1, ownerOnly: true };
+    const chats = (cursor: string, ...threads: object[]) =>
+      ops({ ok: true, fileObjectId: "object-a", threads }, cursor);
+    const asks: ReturnType<typeof deferred<Answer>>[] = [];
+    server.on("POST", "/sync/ws-a/ops/fileChats", () => {
+      asks.push(deferred<Answer>());
+      return asks.at(-1)!.promise;
+    });
+    const feeds = [2, 3, 4].map(() => deferred<Answer>());
+    feeds.forEach((each, n) =>
+      server.on("GET", feedPath("ws-a", `0.${n + 2}.0`), () => each.promise),
+    );
+    server.on("GET", feedPath("ws-a", "0.5.0"), held);
+    const { data } = open(server, "ws-a");
+    const view = views.fileChats("a.md");
+    // What a screen says of it each time it hears of a change.
+    const said: string[] = [];
+    const say = () => {
+      const { value, stale, problem } = data.state(view);
+      const now = value && !stale && !problem && value.threads[0]?.ownerOnly ? "only" : "none";
+      if (now !== said.at(-1)) said.push(now);
     };
-    server.on("POST", "/sync/ws-a/ops/chat", says(true), says());
-    server.on("GET", feedPath("ws-a", "0.5.2"), held);
-    const { data } = open(server, "ws-a", createReadCache());
-    const view = views.thread("thread-1");
-    data.subscribe(view, () => {});
-    await vi.waitFor(() => expect(data.state(view).value).toMatchObject({ ownerOnly: true }));
+    data.subscribe(view, say);
+    await vi.waitFor(() => expect(asks).toHaveLength(1));
+    asks[0]!.resolve(chats("0.2.0", mine));
+    await vi.waitFor(() => expect(said).toEqual(["none", "only"]));
+
+    // The file moved. Nothing says it's still so until the read that follows answers.
+    feeds[0]!.resolve(feed({ cursor: "0.3.0", changed: { files: ["object-a"] } }));
+    await vi.waitFor(() => expect(asks).toHaveLength(2));
+    expect(said.at(-1)).toBe("none");
+    asks[1]!.resolve(chats("0.3.0", mine));
+    await vi.waitFor(() => expect(said.at(-1)).toBe("only"));
+
+    // A change while a regular read is on its way: that read's older answer doesn't count.
     data.retry(view);
-    await vi.waitFor(() => expect(count(server, "/sync/ws-a/ops/chat")).toBe(2));
-    await vi.waitFor(() => expect(data.state(view).value).not.toHaveProperty("ownerOnly"));
+    await vi.waitFor(() => expect(asks).toHaveLength(3));
+    expect(said.at(-1)).toBe("only");
+    feeds[1]!.resolve(feed({ cursor: "0.4.0", changed: { chats: ["other"] } }));
+    await vi.waitFor(() => expect(said.at(-1)).toBe("none"));
+    const before = said.length;
+    asks[2]!.resolve(chats("0.3.0", mine));
+    await vi.waitFor(() => expect(asks).toHaveLength(4));
+    asks[3]!.resolve(chats("0.4.0"));
+    await vi.waitFor(() => expect(data.state(view).value?.threads).toEqual([]));
+    expect(said).toHaveLength(before);
   });
 
   it("reads every open view again on replace, and drops the rest", async () => {

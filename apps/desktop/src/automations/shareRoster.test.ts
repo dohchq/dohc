@@ -274,6 +274,29 @@ describe("keeping the roster current", () => {
     };
   }
 
+  it("says at once that shares changed, before a slow listing says how", async () => {
+    const answer = deferred<RosterAnswer>();
+    const said: string[] = [];
+    const r = createShareRosters({
+      findWorkspace: store.find,
+      context: () => 1,
+      saveRoster: store.setShareRoster,
+      markRosterPulled: store.markShareRosterPulled,
+      listRoster: () => answer.promise,
+      localUserId: async () => null,
+      localPersonId: async () => null,
+      syncHistory: async () => "never-synced",
+      logError: () => {},
+      onChanged: (id) => said.push(`changed ${id}`),
+      onListed: (id) => said.push(`listed ${id}`),
+    });
+    r.sharesChanged(WORKSPACE);
+    expect(said).toEqual([`changed ${WORKSPACE}`]);
+    const listing = { grants: [ana], links: [], formerGrants: [], endedGrants: [] };
+    answer.resolve({ kind: "answered", listing });
+    await vi.waitFor(() => expect(said).toHaveLength(2));
+  });
+
   it("lets live reload wait for a current listing without accepting an answer for another attachment", async () => {
     let generation = 1;
     const context = () => generation;

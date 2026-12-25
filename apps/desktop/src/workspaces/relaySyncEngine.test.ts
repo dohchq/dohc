@@ -15,6 +15,7 @@ import { RelayBusyError, RelayLimitReachedError } from "./engineRelayClient";
 import { createRelaySyncEngine, type RelaySyncOperations } from "./relaySyncEngine";
 import { createRelayLogWait, type RelayLogChange } from "./relayLogWait";
 import { assertServerKeepsWorkspace, probeRelayWorkspace } from "./relayWorkspaceProbe";
+import { sentEverything } from "./ownerOnlyThreads";
 import type { WorkspaceEngineCapture } from "./workspaceEngineCapture";
 import { join } from "node:path";
 import type { RosterAnswer } from "@dohc/automation-executor/roster-listing";
@@ -241,6 +242,31 @@ describe("relaySyncEngine", () => {
   });
 
   // "Only you" on a comment asks the server only once nothing waits to be sent.
+  it("doesn't know that everything was sent until a launch's first pass sent what was left", async () => {
+    const left = Promise.withResolvers<void>();
+    const answer = { originsPushed: [], ownerAdmissionPending: [], sharingDeclined: [] };
+    pushMock.mockImplementationOnce(async () => {
+      await left.promise;
+      return { pushed: 1, hasMore: false, ...answer };
+    });
+    const reports: boolean[] = [];
+    const sync = engine({
+      capture: capture(),
+      onChange: () => reports.push(sentEverything(sync.snapshot())),
+    });
+    expect(sentEverything(undefined)).toBe(false);
+    expect(sentEverything(sync.snapshot())).toBe(false);
+    const started = sync.start();
+    await vi.waitFor(() => expect(pushMock).toHaveBeenCalledOnce());
+    expect(sync.snapshot().pendingChangeCount).toBe(0);
+    expect(sentEverything(sync.snapshot())).toBe(false);
+    left.resolve();
+    await started;
+    // The window is told, so it asks then.
+    expect(reports.at(-1)).toBe(true);
+    await sync.stop();
+  });
+
   it("counts a local change until the server has it, and reports that it does", async () => {
     const reports: number[] = [];
     const sync = engine({

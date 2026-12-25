@@ -471,8 +471,7 @@ export const views = {
         const messages = keep(previous.messages, next.messages, (each) => each.id, sameMessage);
         return messages === previous.messages &&
           previous.id === next.id &&
-          previous.title === next.title &&
-          previous.ownerOnly === next.ownerOnly
+          previous.title === next.title
           ? previous
           : { ...next, messages };
       },
@@ -489,6 +488,8 @@ export const views = {
   fileChats(path: string): View<FileChatsRead> {
     return {
       id: `fileChats:${path}`,
+      // It says which comments only the owner reads, which any change can end.
+      mustConfirm: true,
       codec: FileChatsRead,
       read: (client, workspaceId, signal) => readFileChats(client, workspaceId, path, signal),
       threads: (value) => value.threads.map((thread) => thread.id),
@@ -2093,7 +2094,7 @@ export function createWorkspaceData(options: {
 
   function markStale(target: Entry) {
     markCacheStale(target);
-    if (!target.state.stale) target.state = { ...target.state, stale: true };
+    if (!target.state.stale) set(target, { ...target.state, stale: true });
   }
 
   /**

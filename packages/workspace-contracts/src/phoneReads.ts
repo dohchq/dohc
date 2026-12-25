@@ -337,7 +337,7 @@ export const PHONE_READS = {
   chatThread: z.discriminatedUnion("ok", [
     z.object({
       ok: z.literal(true),
-      thread: z.object({ id, title, ownerOnly: z.optional(z.boolean()) }),
+      thread: z.object({ id, title }),
       messages: z.array(ChatMessage),
     }),
     refused("missing"),
