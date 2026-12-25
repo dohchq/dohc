@@ -295,20 +295,43 @@ it("takes an edit of text by the rules for text, also where another version has 
   }
 });
 
-it("keeps the new name of text when an edit under the old one arrives late", () => {
+it("lists the text of a once large file as it lists any note", () => {
+  const start = { path: "old.md", sha: sha("a") };
+  const moved = { path: "new.md", sha: sha("a") };
+  const late = { path: "old.md", sha: sha("b") };
+  // One computer renames the note while another edits it, and then someone keeps
+  // the old name, the new one or neither and goes on from there.
+  const goesOn = [
+    [late, { path: "old.md", sha: sha("c") }, null],
+    [moved, { path: "new.md", sha: sha("c") }, { path: "last.md", sha: sha("c") }],
+    [late, { path: "last.md", sha: sha("b") }, { path: "last.md", sha: sha("d") }],
+    [moved, null],
+  ];
   for (const versionId of ["main", "draft"]) {
     for (const replaces of [true, false]) {
-      const home = largeFileHome(() => replaces);
-      try {
-        const text = { payloadAfterContentKind: "text", versionId };
-        const start = home.change("m0", null, { path: "old.md", sha: sha("a") }, text);
-        const moved = home.change("m1", start, { path: "new.md", sha: sha("a") }, text);
-        home.change("m2", start, { path: "old.md", sha: sha("b") }, text);
-        expect(home.files(versionId)).toEqual(["new.md=a"]);
-        home.change("m3", moved, { path: "new.md", sha: sha("c") }, text);
-        expect(home.files(versionId)).toEqual(["new.md=c"]);
-      } finally {
-        home.db.close();
+      for (const first of [moved, late]) {
+        for (const [from, ...changes] of goesOn) {
+          const [once, never] = ["film", "note"].map((objectId) => {
+            const home = largeFileHome(() => replaces);
+            try {
+              const more = { payloadAfterContentKind: "text", versionId, objectId };
+              const begun = home.change("m0", null, start, more);
+              const sides = [first, first === moved ? late : moved].map((side, index) =>
+                home.change(`side${index}`, begun, side, more),
+              );
+              let last = sides.find((side) => side?.sha === from?.sha) ?? null;
+              const listed = [home.files(versionId)];
+              for (const [index, next] of changes.entries()) {
+                last = home.change(`next${index}`, last, next, more);
+                listed.push(home.files(versionId));
+              }
+              return listed;
+            } finally {
+              home.db.close();
+            }
+          });
+          expect(once).toEqual(never);
+        }
       }
     }
   }

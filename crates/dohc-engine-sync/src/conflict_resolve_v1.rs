@@ -3415,6 +3415,7 @@ fn close_settled_questions(
             &payload.target_version_id,
             file,
             payload.effect_context.recorded_at_ms,
+            true,
             &covers,
         )?;
     }

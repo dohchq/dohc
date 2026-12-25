@@ -3854,10 +3854,12 @@ fn close_questions_about_an_earlier_save(
         &payload.object_id,
     )
     .map_err(|_| SyncError::CoordinateDiverged)?;
-    if dohc_engine_collab::read_marker_in(tx, &key)
+    // The saved text of an open note can be behind the note itself, so only an
+    // answer closes a question about one.
+    let is_open_note = dohc_engine_collab::read_marker_in(tx, &key)
         .map_err(SyncError::corrupt)?
-        .is_some()
-    {
+        .is_some();
+    if is_open_note && payload.answers_moment_id.is_none() {
         return Ok(());
     }
     let about_a_deletion = match payload.answers_moment_id.as_deref() {
@@ -3873,6 +3875,7 @@ fn close_questions_about_an_earlier_save(
         &payload.version_id,
         &payload.object_id,
         envelope.recorded_at_ms,
+        !is_open_note,
         &|question| {
             if !question.incoming.is_present() {
                 return Ok(about_a_deletion);

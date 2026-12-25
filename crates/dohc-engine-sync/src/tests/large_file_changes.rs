@@ -375,6 +375,54 @@ fn an_answer_to_a_question_elsewhere_leaves_one_question_here() {
     }
 }
 
+/// The film was replaced by a note here, and the note is open.
+#[test]
+fn an_answer_elsewhere_closes_questions_about_a_note_that_is_open_here() {
+    let start = file("start", "film.mov", 0);
+    let two = [file("first", "film.mov", 2), file("second", "film.mov", 4)];
+    let chosen = file("answer", "film.mov", 3);
+    for [from, other] in [[&two[0], &two[1]], [&two[1], &two[0]]] {
+        let (_scratch, _path, mut engine) = home();
+        receive(&mut engine, &film_change(None, &start));
+        let words = "what happens in the film";
+        let mut note = film_change(Some(&start), &file("note", "film.md", 1));
+        note.payload["payloadAfterBlobSha256"] = json!(hex_sha256(words.as_bytes()));
+        note.payload["payloadAfterContentKind"] = json!("text");
+        engine
+            .write_with(&NoFaults, |tx| {
+                tx.execute(
+                    "INSERT INTO blobs(sha256,byte_length,text) VALUES (?1,?2,?3)",
+                    params![hex_sha256(words.as_bytes()), words.len() as i64, words],
+                )
+                .map_err(StorageError::persist_public)
+            })
+            .unwrap();
+        receive(&mut engine, &note);
+        engine
+            .write_with(&NoFaults, |tx| {
+                tx.execute(
+                    "INSERT INTO ydoc_docs(workspace_id,version_id,object_id,content_kind,\
+                       updated_at_ms,file_export_lane,path) \
+                     VALUES ('ws','main','film','plaintext',1,1,'film.md')",
+                    [],
+                )
+                .map_err(StorageError::persist_public)
+            })
+            .unwrap();
+        for made in &two {
+            receive(&mut engine, &film_change(Some(&start), made));
+        }
+        assert_eq!(questions(&engine), 2);
+        let answered = answer(film_change(Some(from), &chosen), other.moment);
+        receive(&mut engine, &answered);
+        assert_eq!(questions(&engine), 1);
+        let offered = "SELECT incoming_latest_moment_id FROM conflicts WHERE status='open'";
+        assert_eq!(text(&engine, offered), "answer");
+        let here = "SELECT path||' '||latest_moment_id FROM snapshots WHERE version_id='main'";
+        assert_eq!(text(&engine, here), "film.md note");
+    }
+}
+
 /// Someone deleted the film and someone else changed it, and both were asked. A
 /// third computer has its own version.
 #[test]

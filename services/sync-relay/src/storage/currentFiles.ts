@@ -553,13 +553,9 @@ export function applyCurrentFileOp(
     const here = currentFileOf(statements, workspaceId, objectId, versionId, largeFiles);
     // Another file at the name it starts from is not the file it is about.
     if (!here && before && statements.get.get(workspaceId, versionId, before.path)) return noEffect;
-    // Text is never large, also where another version has the file large. An edit
-    // under a name that the file has left must not give it a second one.
-    const isText =
-      operation === "write" &&
-      before?.path === here?.path &&
-      here?.content_kind === "text" &&
-      payload.payloadAfterContentKind === "text";
+    // Text is never large, also where another version has the file large, so it
+    // goes by the rules for any note.
+    const isText = here?.content_kind === "text" && payload.payloadAfterContentKind === "text";
     const differs = here && (before?.path !== here.path || before?.blobSha256 !== here.blob_sha256);
     const follows =
       differs && comesAfter(statements, { workspaceId, objectId, versionId, payload, here });
