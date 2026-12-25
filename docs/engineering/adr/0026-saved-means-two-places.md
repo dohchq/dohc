@@ -10,6 +10,8 @@ A florist takes an order on a phone, and the page says "Saved". A minute later t
 
 Work on a computer is saved there first and never waits for this. The second copy is optional, and a server without one works as it does today.
 
+This records a decision. The second copy isn't built yet.
+
 ## The rules
 
 - **Nothing leaves early.** Answers, live edits to other people, alerts and outgoing requests wait until the second copy holds every change they could reveal. Removing access waits too, also when an operator does it with a command on the server, so a recovered server never gives it back.
@@ -24,7 +26,7 @@ Work on a computer is saved there first and never waits for this. The second cop
 
 Accounts live in Postgres and need their own second copy with the same promise. Then each side recovers everything it confirmed, and the two agree. Restoring accounts to an earlier point is a separate, manual recovery that ends every session first.
 
-The server's rebuilt copy of each home isn't included. After a recovery it's made again from the relay. Automation runs in progress, run history and their Undo are lost.
+The server's rebuilt copy of each home isn't included. After a recovery it's made again from the relay. Automation runs in progress, run history and their Undo are lost, and so are versions set aside after a conflict.
 
 ## What we tried
 

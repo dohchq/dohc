@@ -22,16 +22,17 @@ export interface SecondCopyBucket {
 
 /** Plain names only, so that no URL, listing or proxy on the way can spell one differently. */
 const plainName = /^[A-Za-z0-9][A-Za-z0-9_.-]*(\/[A-Za-z0-9][A-Za-z0-9_.-]*)*$/;
-const passing = (status: number) =>
-  // 409 answers a create that collided with another one still being decided.
-  [408, 409, 429, 500, 502, 503, 504].includes(status);
-
 interface Answer {
   status: number;
   body: Buffer;
 }
 const errorCode = (answer: Answer) =>
   /<Code>([A-Za-z0-9]{1,64})<\/Code>/.exec(answer.body.toString("utf8"))?.[1];
+/** Failures that can pass. 409 answers a create that collided with another one still being decided. */
+const passing = (answer: Answer) =>
+  [408, 409, 429].includes(answer.status) ||
+  (answer.status >= 500 && answer.status !== 501) ||
+  (answer.status === 400 && errorCode(answer) === "RequestTimeout");
 const refused = (answer: Answer) => {
   const code = errorCode(answer);
   return new Error(
@@ -103,7 +104,7 @@ export function openSecondCopyBucket(
     for (let wait = 100; ; wait = Math.min(wait * 2, 2_000)) {
       try {
         const answer = await sendOnce(method, path, query, body, signal);
-        if (!passing(answer.status)) return answer;
+        if (!passing(answer)) return answer;
         failure = refused(answer);
       } catch (error) {
         // Running out of time says less than the failure before it.
@@ -155,7 +156,14 @@ export function openSecondCopyBucket(
             throw new Error("The second copy's storage returned a listing that is out of order.");
           previous = name;
         }
-        if (more === undefined || (more === "true" && !page.length))
+        const count = /<KeyCount>(\d+)<\/KeyCount>/.exec(text)?.[1];
+        if (
+          more === undefined ||
+          (more === "true" && !page.length) ||
+          // A body can end early without an error, after it said that nothing more follows.
+          !text.trimEnd().endsWith("</ListBucketResult>") ||
+          (count !== undefined && Number(count) !== page.length)
+        )
           throw new Error("The second copy's storage returned an incomplete listing.");
         names.push(...page);
         if (more === "false") return names;

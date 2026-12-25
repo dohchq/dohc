@@ -12,7 +12,7 @@ const credentials = { region: "auto", accessKeyId: "id", secretAccessKey: "secre
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** What one request gets instead of the normal answer. "lost" does the work, then drops the reply. */
-type Fault = number | "drop" | "lost" | "silent" | undefined;
+type Fault = number | "RequestTimeout" | "drop" | "lost" | "silent" | undefined;
 
 /** S3 as the second copy uses it: signed, create-once PUTs, GETs, and listings of up to `pageSize` names. */
 async function fakeS3(
@@ -24,15 +24,19 @@ async function fakeS3(
     ignoresCondition?: boolean;
     /** Answers "taken" but replaces the object anyway. */
     replacesOnRefusal?: boolean;
+    /** Keeps the rule for a name's first 8 writes only, then replaces the object and answers this. */
+    afterRace?: 200 | 412;
     /** Answers a listing or a read as of this many stored objects ago. */
     listsBehind?: number;
     readsBehind?: number;
+    listsOnlyNewest?: boolean;
     remembersMissing?: boolean;
     listing?: (body: string) => string;
   } = {},
 ) {
   const objects = new Map<string, Buffer>(),
     missing = new Set<string>(),
+    writes = new Map<string, number>(),
     requests: string[] = [];
   const server = createServer((request, response) => {
     const url = new URL(request.url!, "http://s3.invalid"),
@@ -52,6 +56,8 @@ async function fakeS3(
       if (fault === "drop") return void request.socket.destroy();
       if (fault === "silent") return;
       if (typeof fault === "number") return fail(fault, "Fault");
+      // S3 answers a slow upload with this 400.
+      if (fault === "RequestTimeout") return fail(400, fault);
       const body = Buffer.concat(chunks),
         names = ["content-md5", "host", "if-none-match", "x-amz-content-sha256", "x-amz-date"];
       const headers = Object.fromEntries(
@@ -75,7 +81,15 @@ async function fakeS3(
       if (method === "PUT") {
         if (createHash("md5").update(body).digest("base64") !== headers["content-md5"])
           return fail(400, "InvalidDigest");
-        const taken = objects.has(name) && !behavior.ignoresCondition;
+        const write = (writes.get(name) ?? 0) + 1;
+        writes.set(name, write);
+        if (behavior.afterRace && write > 8) {
+          objects.set(name, body);
+          return answer(behavior.afterRace);
+        }
+        // Without the header, S3 replaces the object.
+        const taken =
+          headers["if-none-match"] === "*" && objects.has(name) && !behavior.ignoresCondition;
         if (taken && behavior.replacesOnRefusal) objects.set(name, body);
         if (taken) return fail(412, "PreconditionFailed");
         if (behavior.lateStoreMs) await pause(behavior.lateStoreMs);
@@ -88,11 +102,13 @@ async function fakeS3(
         if (!there && behavior.remembersMissing) missing.add(name);
         return there ? answer(200, objects.get(name)) : fail(404, "NoSuchKey");
       }
+      if (query["list-type"] !== "2") return fail(400, "InvalidArgument");
       const all = asOf(behavior.listsBehind)
         .filter((key) => key.startsWith(query.prefix!) && key > (query["start-after"] ?? ""))
-        .sort();
+        .sort()
+        .slice(behavior.listsOnlyNewest ? -1 : 0);
       const page = all.slice(0, behavior.pageSize ?? 1000);
-      const listing = `<ListBucketResult><Prefix>${query.prefix}</Prefix><IsTruncated>${page.length < all.length}</IsTruncated>${page.map((key) => `<Contents><Key>${key}</Key></Contents>`).join("")}</ListBucketResult>`;
+      const listing = `<ListBucketResult><Prefix>${query.prefix}</Prefix><KeyCount>${page.length}</KeyCount><IsTruncated>${page.length < all.length}</IsTruncated>${page.map((key) => `<Contents><Key>${key}</Key></Contents>`).join("")}</ListBucketResult>`;
       answer(200, behavior.listing?.(listing) ?? listing);
     });
   });
@@ -132,17 +148,41 @@ describe("second copy storage calls", () => {
     expect(await bucket.list("none/")).toEqual([]);
   });
 
-  it.each([
-    ["cut short", (body: string) => body.slice(0, 40)],
-    ["truncated but empty", () => "<IsTruncated>true</IsTruncated>"],
-    ["out of order", () => "<IsTruncated>false</IsTruncated><Key>log/2</Key><Key>log/1</Key>"],
-    ["about other names", () => "<IsTruncated>false</IsTruncated><Key>base/1</Key>"],
-  ])("refuses a listing that is %s", async (_, listing) => {
-    const bucket = (await fakeS3({ listing })).open();
-    await expect(bucket.list("log/")).rejects.toThrow(/listing/);
+  const result = (more: boolean, ...names: string[]) =>
+    `<ListBucketResult><IsTruncated>${more}</IsTruncated>${names.map((name) => `<Contents><Key>${name}</Key></Contents>`).join("")}</ListBucketResult>`;
+  // Some storage leaves the count out, so the end of the document has to be enough.
+  const uncounted = (body: string) => body.replace(/<KeyCount>.*<\/KeyCount>/, "");
+  it.each<[string, (body: string) => string, RegExp]>([
+    ["cut before it says whether more follows", (body) => body.slice(0, 40), /incomplete/],
+    [
+      "cut inside its last name",
+      (body) => uncounted(body).slice(0, uncounted(body).indexOf("log/3") + 4),
+      /incomplete/,
+    ],
+    [
+      "cut between two names",
+      (body) => uncounted(body).slice(0, uncounted(body).indexOf("<Contents><Key>log/3")),
+      /incomplete/,
+    ],
+    ["missing a name it counted", (body) => body.replace("<Key>log/3</Key>", ""), /incomplete/],
+    ["truncated but empty", () => result(true), /incomplete/],
+    ["out of order", () => result(false, "log/3", "log/2"), /out of order/],
+    [
+      "starting at the name it should follow",
+      () => result(false, "log/1", "log/2"),
+      /out of order/,
+    ],
+    ["about other names", () => result(false, "zzz/1"), /out of order/],
+  ])("refuses a listing that is %s", async (_, listing, problem) => {
+    const behavior: Parameters<typeof fakeS3>[0] = {},
+      bucket = (await fakeS3(behavior)).open();
+    for (const name of ["log/1", "log/2", "log/3"]) await bucket.put(name, Buffer.from(name));
+    expect(await bucket.list("log/", "log/1")).toEqual(["log/2", "log/3"]);
+    behavior.listing = listing;
+    await expect(bucket.list("log/", "log/1")).rejects.toThrow(problem);
   });
 
-  it.each([500, 503, 429, 409, "drop", "silent"] as const)(
+  it.each([500, 503, 520, 429, 409, "RequestTimeout", "drop", "silent"] as const)(
     "tries again after %s and reports the new object as created",
     async (fault) => {
       const s3 = await fakeS3({ fault: ({ count }) => (count <= 2 ? fault : undefined) });
@@ -172,6 +212,12 @@ describe("second copy storage calls", () => {
       cause: { message: expect.stringMatching(/503/) },
     });
     expect(down.requests.length).toBeGreaterThan(1);
+    const silent = await fakeS3({ fault: () => "silent" }),
+      asked = performance.now();
+    await expect(silent.open({ tryForMs: 300, silentForMs: 60_000 }).get("log/1")).rejects.toThrow(
+      /in time/,
+    );
+    expect(performance.now() - asked).toBeLessThan(5_000);
     const denied = await fakeS3({ fault: () => 403 });
     await expect(denied.open().put("log/1", Buffer.from("x"))).rejects.toThrow(/403/);
     expect(denied.requests).toHaveLength(1);
@@ -194,7 +240,10 @@ describe("second copy bucket check", () => {
     ["reads old data", { readsBehind: 1 }, /read right after/],
     ["remembers that an object was missing", { remembersMissing: true }, /read right after/],
     ["lists old data", { listsBehind: 1 }, /listing right after/],
-  ])("refuses storage that %s", async (_, behavior, problem) => {
+    ["lists only its newest object", { listsOnlyNewest: true }, /left out/],
+    ["forgets a taken name after a while", { afterRace: 200 }, /later write replace/],
+    ["later replaces an object it refused to", { afterRace: 412 }, /refused write changed/],
+  ] as const)("refuses storage that %s", async (_, behavior, problem) => {
     const bucket = (await fakeS3(behavior)).open();
     await expect(checkSecondCopyBucket(bucket)).rejects.toThrow(problem);
   });
