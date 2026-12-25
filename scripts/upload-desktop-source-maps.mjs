@@ -92,23 +92,18 @@ export function sourceMapUpload(env) {
   };
 }
 
+function scriptsWithSourceMaps(directory) {
+  return readdirSync(directory, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile() && /\.[cm]?js$/.test(entry.name))
+    .map((entry) => join(entry.parentPath, entry.name))
+    .filter((path) => existsSync(`${path}.map`));
+}
+
 /** The scripts under `directories` with a source map that carry no chunk ID. */
 export function scriptsWithoutChunkIds(directories) {
-  const missing = [];
-  const visit = (directory) => {
-    for (const entry of readdirSync(directory, { withFileTypes: true })) {
-      const path = join(directory, entry.name);
-      if (entry.isDirectory()) visit(path);
-      else if (
-        /\.[cm]?js$/.test(entry.name) &&
-        existsSync(`${path}.map`) &&
-        !/\n\/\/# chunkId=[0-9a-f-]{36}\s*$/.test(readFileSync(path, "utf8"))
-      )
-        missing.push(path);
-    }
-  };
-  for (const directory of directories) visit(directory);
-  return missing;
+  return directories
+    .flatMap(scriptsWithSourceMaps)
+    .filter((path) => !/\n\/\/# chunkId=[0-9a-f-]{36}\s*$/.test(readFileSync(path, "utf8")));
 }
 
 /** Downloads the CLI archive into `directory`, checks its SHA-256 before anything reads it, and unpacks it. Returns the CLI's path. */
@@ -150,6 +145,16 @@ export async function uploadSourceMaps(
   if (upload.skip) {
     console.log(upload.skip);
     return;
+  }
+  // electron-vite writes source maps only when the build sees the key, so a
+  // build without it must stop here rather than ship frames nobody can read.
+  const unmapped = upload.dryRun
+    ? []
+    : directories.filter((directory) => scriptsWithSourceMaps(directory).length === 0);
+  if (unmapped.length > 0) {
+    throw new Error(
+      `${unmapped.join(" and ")} ${unmapped.length > 1 ? "have" : "has"} no source maps. Set DOHC_POSTHOG_KEY when you run pnpm build:desktop, then upload again.`,
+    );
   }
   const directory = await mkdtemp(join(tmpdir(), "dohc-posthog-cli-"));
   try {
