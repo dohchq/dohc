@@ -135,34 +135,39 @@ describe("CommentsPanel", () => {
     });
   }
 
-  it("says a post was rate limited and preserves the draft", async () => {
-    const code = "link_read_rate_limited";
-    vi.useFakeTimers();
-    let posts = 0;
-    vi.stubGlobal(
-      "fetch",
-      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
-        if (init?.method === "POST") {
-          posts++;
-          return Promise.resolve(jsonResponse(linkRefusalBody(code), LINK_REFUSALS[code].status));
-        }
-        const path = requestPath(input);
-        if (!path.includes("/activity")) return Promise.resolve(discussionPage());
-        if (path.includes("hold=0")) return Promise.resolve(availableActivityAt(7));
-        return new Promise<Response>(() => {});
-      }),
-    );
-    await render("comment");
-    await settle(() => !bodyInput().disabled);
-    setControlValue(bodyInput(), "Keep this draft");
-    submit();
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(120_000);
-    });
-    await settle(() => container.textContent!.includes(LINK_REFUSALS[code].error));
-    expect(bodyInput().value).toBe("Keep this draft");
-    expect(posts).toBeGreaterThan(1);
-  });
+  it.each([
+    ["link_read_rate_limited", true],
+    ["link_full", false],
+  ] as const)(
+    "says why a post was refused as %s and preserves the draft",
+    async (code, retried) => {
+      vi.useFakeTimers();
+      let posts = 0;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+          if (init?.method === "POST") {
+            posts++;
+            return Promise.resolve(jsonResponse(linkRefusalBody(code), LINK_REFUSALS[code].status));
+          }
+          const path = requestPath(input);
+          if (!path.includes("/activity")) return Promise.resolve(discussionPage());
+          if (path.includes("hold=0")) return Promise.resolve(availableActivityAt(7));
+          return new Promise<Response>(() => {});
+        }),
+      );
+      await render("comment");
+      await settle(() => !bodyInput().disabled);
+      setControlValue(bodyInput(), "Keep this draft");
+      submit();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(120_000);
+      });
+      await settle(() => container.textContent!.includes(LINK_REFUSALS[code].error));
+      expect(bodyInput().value).toBe("Keep this draft");
+      expect(posts > 1).toBe(retried);
+    },
+  );
 
   function clickButton(label: string): void {
     const button = [...container.querySelectorAll("button")].find(

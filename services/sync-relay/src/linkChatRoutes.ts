@@ -83,6 +83,7 @@ export function refusePost(
     case "rate-limit":
       throw relayError("link_read_rate_limited");
     case "principal-limit":
+      return linkRefusal("link_full");
     case "lifetime-limit":
     case "share-limit":
       throw relayError("discussion_limit_reached", "chat message limit reached");
