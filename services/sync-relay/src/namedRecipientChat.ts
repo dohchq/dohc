@@ -73,7 +73,7 @@ const MAX_THREAD_TITLE_UNITS = 200;
 export const MAX_BROWSER_CHAT_FOLLOWS_PER_WORKSPACE = 512;
 /**
  * The scan windows one request for older messages reads before it answers with
- * none: at most 16,000 rows, about 30 ms. A rate limit counts the request once.
+ * none: at most 16,000 rows, about 40 ms. A rate limit counts the request once.
  */
 export const CHAT_HISTORY_WINDOWS = 8;
 const cacheHeaders = { "cache-control": "private, no-store" };
