@@ -868,6 +868,8 @@ async fn a_file_named_by_its_path_gets_a_reference_while_the_import_runs() {
         assert_eq!(waits.code, ErrorCode::Overloaded);
         assert_eq!(waits.retry, Retryability::AfterBackoff);
     }
+    // What someone saves while it waits is what gets recorded.
+    write_file(scratch.path(), &last, b"saved while it waited");
     probe.pause_after_next_import_commit();
     probe.release_import_commit();
     tokio::time::timeout(WAIT, probe.wait_until_import_commit_paused())
@@ -961,12 +963,13 @@ async fn a_file_named_by_its_path_gets_a_reference_while_the_import_runs() {
     let settled = make(140, file).await.expect("after the import");
     assert_eq!(settled["reference"], made["reference"]);
     assert_eq!(settled["created"], json!(false));
-    assert_eq!(
-        read_text(&transport, &handle, 141, "New note.md")
-            .await
-            .as_deref(),
-        Some("typed")
-    );
+    for (id, path, text) in [
+        (141, "New note.md", "typed"),
+        (142, last.as_str(), "saved while it waited"),
+    ] {
+        let held = read_text(&transport, &handle, id, path).await;
+        assert_eq!(held.as_deref(), Some(text), "{path}");
+    }
     close_workspace(&transport, handle, 150).await;
 }
 
