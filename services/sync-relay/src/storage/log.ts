@@ -970,6 +970,8 @@ function fetchPlacedMessages(
 }
 
 // A deleted message keeps its coordinate as a tombstone, so a retry finds it.
+// Keep the `+` before relay_seq. Without it SQLite walks the whole workspace log,
+// file changes included, to avoid a sort. With it SQLite reads only this sender's rows.
 export function fetchChatMessage(
   storage: StorageContext,
   input: {
@@ -981,7 +983,7 @@ export function fetchChatMessage(
   const row = storage.db
     .prepare(`SELECT * FROM sync_relay_log
     WHERE workspace_id = ? AND origin_id = ? AND op_kind IN ('chat.message.append', 'chat.message.tombstone')
-      AND json_extract(payload_json, '$.messageId') = ? ORDER BY relay_seq LIMIT 1`)
+      AND json_extract(payload_json, '$.messageId') = ? ORDER BY +relay_seq LIMIT 1`)
     .get(input.workspaceId, input.originId, input.messageId);
   return row ? rowToLogRow(row) : null;
 }
