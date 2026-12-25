@@ -21,7 +21,7 @@ import {
 
 afterEach(closeTestStorages);
 
-type JournalRow = { journalCursor: number; objectId: string; path: string };
+type JournalRow = { journalCursor: number; objectId: string; path: string; receivedAtMs: number };
 
 function backlog(log: AccountFeedLogRow[], journal: JournalRow[]) {
   const largest: number[] = [];
@@ -99,11 +99,13 @@ describe("the change feed's parts", () => {
           journalCursor,
           objectId: "page-a",
           path: "docs/a.md",
+          receivedAtMs: 1,
         })),
         ...range(1_201, 1_300, (journalCursor) => ({
           journalCursor,
           objectId: "page-b",
           path: "docs/b.md",
+          receivedAtMs: 1,
         })),
       ],
     );

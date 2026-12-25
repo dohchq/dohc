@@ -1,11 +1,12 @@
 import { classifyEngineFilePathForRead } from "@dohc/security-contract/engine-path-floor";
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
 import {
+  accountFeedGatherGroup,
   accountFeedWaitGroup,
   DiscussionActivityCapacityError,
   type DiscussionActivityHub,
 } from "./discussionActivity";
-import { badRequest, notFound, RelayError } from "./errors";
+import { badRequest, isServerBusy, notFound, RelayError } from "./errors";
 import { observeAcceptedLiveUpdates } from "./relayWriteChanges";
 import type { SyncRelayStorage } from "./storage";
 import type { AccountFeedStanding } from "./storage/accountFeed";
@@ -96,6 +97,8 @@ export type AccountFeedAnswer =
 
 // The log rows, and the journal rows, one answer reads at most. A longer gap answers in parts.
 const ROWS_PER_READ = 1_000;
+/** How old a live edit gets before the feed answers it, so steady typing answers about once a second, not at each edit. */
+const GATHER_MS = 1_000;
 /** The feed requests one account may hold waiting at once, across its sign-ins. */
 export const ACCOUNT_FEED_WAITS_PER_ACCOUNT = 16;
 
@@ -104,7 +107,12 @@ function readChanges(
   workspaceId: string,
   since: Cursor,
   standing: Omit<Cursor, "reach">,
-): { next: Cursor; changed: AccountFeedChanges | null } {
+): {
+  next: Cursor;
+  changed: AccountFeedChanges | null;
+  /** When the oldest live edit was accepted, if live edits are all that changed. */
+  editsSinceMs: number | null;
+} {
   const files = new Set<string>(),
     pages = new Set<string>(),
     chats = new Set<string>();
@@ -151,8 +159,11 @@ function readChanges(
   });
   const journal =
     accepted.length === ROWS_PER_READ ? accepted.at(-1)!.journalCursor : standing.journal;
+  let oldestEditAtMs: number | null = null;
   for (const row of accepted) {
-    if (pathShown(row.path)) pages.add(row.objectId);
+    if (!pathShown(row.path)) continue;
+    pages.add(row.objectId);
+    oldestEditAtMs ??= row.receivedAtMs;
   }
   const changed: AccountFeedChanges = {
     ...(files.size > 0 ? { files: [...files] } : {}),
@@ -160,17 +171,21 @@ function readChanges(
     ...(pages.size > 0 ? { pages: [...pages] } : {}),
     ...(chatsChanged ? { chats: [...chats] } : {}),
   };
+  const editsOnly = changed.files === undefined && changed.chats === undefined;
   return {
     next: { floor: standing.floor, log, journal, reach: since.reach },
     changed: Object.keys(changed).length > 0 ? changed : null,
+    editsSinceMs: editsOnly ? oldestEditAtMs : null,
   };
 }
 
 /**
  * Feed waits, in each workspace's own group. A write to the workspace's log
  * wakes them through the hub's wakeLog, an accepted live edit through the
- * journal, and a credential fence through wakeAccount. A change to the owner,
- * "Show on phone" or the account fence is found at the next check.
+ * journal, and a credential fence through wakeAccount. A feed gathering live
+ * edits waits in a second group, which all of those wake but the next edit. A
+ * change to the owner, "Show on phone" or the account fence is found at the
+ * next check.
  */
 export function createAccountFeedWaits(
   storage: object,
@@ -197,6 +212,8 @@ export function createAccountFeedWaits(
       caller: string;
       holdMs: number;
       signal: AbortSignal;
+      /** Whether it gathers live edits, so the next one doesn't wake it. */
+      gather?: boolean;
       shouldPark(): boolean;
     }): Promise<void> {
       if (held(input.userId) >= ACCOUNT_FEED_WAITS_PER_ACCOUNT) throw busy();
@@ -204,7 +221,8 @@ export function createAccountFeedWaits(
       accounts.set(input.userId, workspaces);
       workspaces.set(input.workspaceId, (workspaces.get(input.workspaceId) ?? 0) + 1);
       try {
-        await hub.wait(accountFeedWaitGroup(input.workspaceId), `account:${input.caller}`, {
+        const group = input.gather ? accountFeedGatherGroup : accountFeedWaitGroup;
+        await hub.wait(group(input.workspaceId), `account:${input.caller}`, {
           holdMs: input.holdMs,
           signal: input.signal,
           shouldPark: input.shouldPark,
@@ -220,8 +238,10 @@ export function createAccountFeedWaits(
     },
     /** The account's credentials changed: its waits check them again. */
     wakeAccount(userId: string): void {
-      for (const workspaceId of accounts.get(userId)?.keys() ?? [])
+      for (const workspaceId of accounts.get(userId)?.keys() ?? []) {
         hub.wake(accountFeedWaitGroup(workspaceId));
+        hub.wake(accountFeedGatherGroup(workspaceId));
+      }
     },
     close: stopObserving,
   };
@@ -234,6 +254,9 @@ export type AccountFeedWaits = ReturnType<typeof createAccountFeedWaits>;
  * `holdMs` for a change when nothing has. A change on a hidden file never
  * answers, and neither does it end the wait. A gap longer than one part
  * answers each part, changed or not, so one request reads at most one part.
+ * When only live edits changed, it waits once more, until the oldest is a
+ * second old, and answers them with any that joined them. Any other change
+ * ends that wait.
  * `authorize` checks the caller again after every wait; the caller checks it
  * once more before it answers.
  */
@@ -252,6 +275,7 @@ export async function readAccountFeed(
 ): Promise<AccountFeedAnswer> {
   let since = parseCursor(input.since);
   const deadlineAtMs = Date.now() + input.holdMs;
+  let gathered = false;
   for (;;) {
     const standing = storage.accountFeedStanding(input.workspaceId);
     if (standing === null) throw notFound();
@@ -267,7 +291,37 @@ export async function readAccountFeed(
       return { cursor: format({ ...standing, reach }), replace: true };
     }
     const read = readChanges(storage, input.workspaceId, since, standing);
-    if (read.changed) return { cursor: format(read.next), changed: read.changed };
+    if (read.changed) {
+      const now = Date.now();
+      // GATHER_MS bounds the wait if the clock moved back since the edit.
+      const gatherMs =
+        gathered || read.editsSinceMs === null
+          ? 0
+          : Math.min(GATHER_MS, read.editsSinceMs + GATHER_MS - now, deadlineAtMs - now);
+      if (gatherMs <= 0 || input.signal.aborted)
+        return { cursor: format(read.next), changed: read.changed };
+      gathered = true;
+      try {
+        await waits.wait({
+          workspaceId: input.workspaceId,
+          userId: input.userId,
+          caller: input.caller,
+          holdMs: gatherMs,
+          signal: input.signal,
+          gather: true,
+          shouldPark: () => {
+            const current = storage.accountFeedStanding(input.workspaceId);
+            return current?.floor === standing.floor && current.log === standing.log;
+          },
+        });
+      } catch (error) {
+        // With no room to wait, the edits already here still answer.
+        if (!isServerBusy(error)) throw error;
+      }
+      await input.authorize();
+      // `since` hasn't moved, so the next read answers these edits again, with what the wait added.
+      continue;
+    }
     since = read.next;
     if (since.log < standing.log || since.journal < standing.journal)
       return { cursor: format(since), changed: {} };
