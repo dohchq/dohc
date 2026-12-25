@@ -3,6 +3,7 @@ import { filesFromAccumulator, foldLogOps, type RelayOp } from "../../share-web/
 import type { SyncRelayHandler } from "./server";
 import type { SyncRelayStorage } from "./storage";
 import type { StorageContext } from "./storage/context";
+import { currentLiveDocumentMoment } from "./storage/liveDocumentAuthority";
 import {
   appendLog,
   claimWorkspace,
@@ -321,6 +322,75 @@ describe("a change the server refused", () => {
     expect(refused()).toBe(0);
   });
 
+  it("resets no link page for a file whose first change was refused", async () => {
+    const { h, shareId, send } = await shared("view");
+    const capability = await openLink(h, shareId, "view");
+    const C = "docs/c.txt";
+    await send(
+      moment(A, "stale", { objectId: "object-c" }),
+      moment(C, "other", { objectId: "object-c" }),
+    );
+    const read = async (path: string) =>
+      json(await h(linkRequest(capability, `/sync/link${path}`)));
+    const { nextCursor } = await read("/log?current=true&since=0&limit=500");
+    await send(change("delete", [C, "other"], [C, "other"], "object-c"));
+    const { ops } = await read(`/log?current=true&since=${String(nextCursor)}&limit=500`);
+    expect(ops).toMatchObject([{ opKind: "file.current", payload: { file: null } }]);
+  });
+
+  it("builds a proposal on the file that is there, not on one a refused move named", async () => {
+    const { h, storage, shareId, send } = await shared("edit");
+    await send(change("rename", ["private/p.txt", "hidden"], [A, "hidden"], "object-p"));
+    const after = "proposed";
+    await h(
+      request("reader", `/sync/shares/${shareId}/blobs/${sha256(after)}`, {
+        method: "PUT",
+        body: after,
+      }),
+    );
+    const op = {
+      basedOnPath: A,
+      basedOnBlobSha256: sha256("new"),
+      operation: "write",
+      afterPath: A,
+      afterBlobSha256: sha256(after),
+      afterContentKind: "text",
+      afterByteLength: after.length,
+      recordedAtMs: 9000,
+    };
+    const proposals = `/sync/shares/${shareId}/proposals`;
+    const sent = await h(request("reader", proposals, jsonBody({ submitId: "one", ops: [op] })));
+    expect(sent.status, await sent.clone().text()).toBe(200);
+    const { db } = storage as StorageContext;
+    expect(
+      db.prepare("SELECT based_on_object_id AS id FROM sync_relay_share_proposal_ops").all(),
+    ).toEqual([{ id: "object-a" }]);
+  });
+
+  it("opens the file that is there for live editing, and no private one", async () => {
+    const { storage, send } = await shared("edit");
+    const sized = { payloadAfterContentKind: "text", payloadAfterByteLength: 3 };
+    const op = (made: ReturnType<typeof moment>) => ({
+      ...made,
+      payload: { ...made.payload, ...sized },
+    });
+    await send(
+      op(change("write", [A, "new"], [A, "newer"], "object-a")),
+      op(change("rename", ["private/p.txt", "hidden"], [A, "hidden"], "object-p")),
+      op(change("write", [A, "old"], [A, "stale"], "object-a")),
+    );
+    const opened = (objectId: string) =>
+      currentLiveDocumentMoment(
+        storage as StorageContext,
+        { workspaceId: WORKSPACE, mainVersionId: "main", objectId, lineageClaimId: "claim" },
+        A,
+      )?.blob_sha256;
+    const main = { workspaceId: WORKSPACE, versionId: "main" };
+    expect(storage.objectIdAtPathInVersion({ ...main, path: A })).toBe("object-a");
+    expect(opened("object-a")).toBe(sha256("newer"));
+    expect(opened("object-p")).toBeUndefined();
+  });
+
   it("changes no earlier version that a link with Edit reads", async () => {
     const { h, storage, shareId, send } = await shared("edit");
     const capability = await openLink(h, shareId, "edit");
@@ -373,6 +443,7 @@ describe("any mix of changes", () => {
     let refused = 0;
     let reused = 0;
     let pages = 0;
+    let takenLater = 0;
     for (let seed = 1; seed <= 12; seed += 1) {
       resetOpSeq();
       const { next, pick } = randomFrom(seed);
@@ -480,7 +551,14 @@ describe("any mix of changes", () => {
       // files a version began with. From then on this opens the page anew.
       const owners = new Map(begin.map(({ path, objectId }) => [path, objectId]));
       let follows = at === "main";
-      for (let step = 0; step < STEPS; step += 1) {
+      const lost: {
+        op: ReturnType<typeof moment>;
+        objectId: string;
+        before: State;
+        after: State;
+      }[] = [];
+      let sentAgain = 0;
+      const change = (step: number) => {
         const objectId = next() < 0.2 ? `later-${step}` : pick([...known.keys()]);
         const states = known.get(objectId) ?? [null];
         // Often what the file is now, and otherwise what it was for a computer that is behind.
@@ -490,7 +568,7 @@ describe("any mix of changes", () => {
           before && next() < 0.2
             ? null
             : { path, body: next() < 0.6 ? (before?.body ?? "one") : pick(BODIES) };
-        if (!before && !after) continue;
+        if (!before && !after) return null;
         const operation = !after
           ? "delete"
           : before && before.path !== after.path
@@ -503,11 +581,28 @@ describe("any mix of changes", () => {
           versionId: at,
           ...(before ? { beforePath: before.path, beforeContent: before.body } : {}),
         });
+        return { op, objectId, before, after };
+      };
+      for (let step = 0; step < STEPS; step += 1) {
+        // A computer that lost its place sends a change again, as another one.
+        const again = lost.length > 0 && next() < 0.2;
+        const made = again ? pick(lost) : change(step);
+        if (!made) continue;
+        const { op, objectId, before, after } = made;
+        const states = known.get(objectId) ?? [null];
+        const to = after ?? before!;
         const were = places();
-        await appendLog(h, GRANTER, WORKSPACE, [op]);
-        if (JSON.stringify(places()) === JSON.stringify(were)) refused += 1;
-        else {
+        if (again)
+          await appendLog(h, GRANTER, WORKSPACE, [{ ...op, originSeq: sentAgain++ }], {
+            originId: "origin-b",
+          });
+        else await appendLog(h, GRANTER, WORKSPACE, [op]);
+        if (JSON.stringify(places()) === JSON.stringify(were)) {
+          refused += 1;
+          lost.push(made);
+        } else {
           taken += 1;
+          if (again) takenLater += 1;
           if (before && owners.get(before.path) !== objectId) follows = false;
           if (before) owners.delete(before.path);
           if (after && [...owners.values()].includes(objectId)) follows = false;
@@ -546,6 +641,7 @@ describe("any mix of changes", () => {
       await closeTestStorages();
     }
     expect(Math.min(taken, refused, reused)).toBeGreaterThan(40);
+    expect(takenLater).toBeGreaterThan(4);
     if (at === "main") expect(pages).toBeGreaterThan(40);
   });
 });

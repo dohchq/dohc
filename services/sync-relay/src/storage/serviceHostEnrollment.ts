@@ -1,5 +1,6 @@
 import { sharedCollectionOf, visibleSharePath } from "@dohc/security-contract/share-selector";
 import type { StorageContext } from "./context";
+import { notRefusedSql } from "./currentFiles";
 import type { SqliteDb, SyncRelayShareRow, SyncRelayStorage } from "./types";
 import { parseLiveUpdateIdentifier } from "@dohc/live-session-contract/live-update-admission";
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
@@ -2298,7 +2299,7 @@ export function listRetiredServiceHostEnrollments(
     .prepare(`SELECT e.* FROM ${SERVICE_HOST_ENROLLMENTS} e INDEXED BY ${RETIRED_INDEX}
     WHERE e.workspace_id=? AND e.retired=1 AND e.path>? AND NOT COALESCE((SELECT m.path IS NULL
       FROM sync_relay_object_moments m WHERE m.workspace_id=e.workspace_id AND m.version_id='main'
-        AND m.object_id=e.object_id ORDER BY m.relay_seq DESC LIMIT 1),0)
+        AND m.object_id=e.object_id AND ${notRefusedSql("m")} ORDER BY m.relay_seq DESC LIMIT 1),0)
     ORDER BY e.path LIMIT ?`)
     .all(workspace, cursor, SERVICE_HOST_MAX_DOCUMENTS + 1);
   const documents = values.slice(0, SERVICE_HOST_MAX_DOCUMENTS).map(row);

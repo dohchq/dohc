@@ -153,8 +153,8 @@ function momentSeq(
   const row = storage.db
     .prepare(
       `SELECT MIN(relay_seq) AS relay_seq
-         FROM sync_relay_object_moments INDEXED BY idx_sync_relay_object_moments_identity
-        WHERE workspace_id = ? AND object_id = ? AND moment_id = ? AND version_id = 'main'`,
+         FROM sync_relay_object_moments AS m INDEXED BY idx_sync_relay_object_moments_identity
+        WHERE ${notRefusedSql("m")} AND workspace_id = ? AND object_id = ? AND moment_id = ? AND version_id = 'main'`,
     )
     .get(workspaceId, objectId, momentId);
   return row?.relay_seq == null ? null : Number(row.relay_seq);

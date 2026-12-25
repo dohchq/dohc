@@ -260,7 +260,9 @@ function scope(
     if (!object) return null;
     objectId = String(object);
   } else objectId = target.objectId;
-  const moment = storage.objectMoment({ workspaceId, versionId: target.versionId, objectId });
+  // An owner's computer can link a file whose first change main refused.
+  const ofObject = { workspaceId, versionId: target.versionId, objectId };
+  const moment = storage.objectMoment({ ...ofObject, orRefused: true });
   const snapshot = moment
     ? null
     : snapshotObject(storage, workspaceId, target.versionId, "object_id", objectId);

@@ -2360,6 +2360,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     workspaceId: string;
     versionId: string;
     path: string;
+    orRefused?: true;
   }): string | undefined {
     return objectIndexStorage.objectIdAtPathInVersion(this, input);
   }
@@ -2373,6 +2374,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     objectId: string;
     versionId: string;
     blobSha256?: string;
+    orRefused?: true;
   }): ObjectMomentRow | null {
     return objectIndexStorage.objectMoment(this, input);
   }

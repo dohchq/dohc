@@ -492,6 +492,46 @@ describe("recipient canvas layouts", () => {
     await check(testHandler(reopenTestStorage(path)));
   });
 
+  it("keeps a page a page when the server refused to put it in the layout's place", async () => {
+    const { h } = await seedCanvas();
+    const recipient = { recipientUserId: RECIPIENT, paths: [CANVAS] };
+    const id = await createShare(h, OWNER, WORKSPACE, { ...recipient, access: "edit" });
+    const page = { objectId: "object-plan", beforeContent: "plan two" };
+    await putBlob(h, OWNER, WORKSPACE, "plan three");
+    await appendLog(h, OWNER, WORKSPACE, [
+      moment(LAYOUT, "plan two", { ...page, operation: "rename", beforePath: PAGE }),
+      // That computer goes on from its own move.
+      moment(LAYOUT, "plan three", { ...page, beforePath: LAYOUT }),
+    ]);
+    const { ops } = await readLog(h, id);
+    const saved = ops.filter(({ payload }) => payload.path === PAGE).at(-1)!;
+    expect(saved.payload.payloadAfterBlobSha256).toBe(sha256("plan two"));
+    for (const content of ["plan one", "plan two"])
+      expect(await blobStatus(h, id, content)).toBe(200);
+    expect(await blobStatus(h, id, original)).toBe(404);
+  });
+
+  it("keeps a layout private that the server first heard of in a change it refused", async () => {
+    const { h } = await seedCanvas();
+    const id = await createShare(h, OWNER, WORKSPACE, {
+      recipientUserId: RECIPIENT,
+      paths: [CANVAS],
+      access: "edit",
+    });
+    const { raw, clean } = example("Elsewhere");
+    await putBlob(h, OWNER, WORKSPACE, raw);
+    const other = { objectId: "object-other", operation: "rename", beforeContent: raw } as const;
+    const layout = "canvas-22222222-2222-4333-8444-555555555555/canvas.dohc.json";
+    await appendLog(h, OWNER, WORKSPACE, [
+      moment(PAGE, raw, { ...other, beforePath: layout }),
+      moment(`${CANVAS}/other.md`, raw, { ...other, beforePath: PAGE.replace(".md", " 2.md") }),
+    ]);
+    const { ops, text } = await readLog(h, id);
+    expect(text).not.toContain(sha256(raw));
+    expect(ops.at(-1)!.payload.payloadAfterBlobSha256).toBe(sha256(clean));
+    expect(await blobStatus(h, id, raw)).toBe(404);
+  });
+
   it("shares a copy of a layout and a file that only looks like one as they are", async () => {
     const { h } = await seedCanvas();
     const id = await createShare(h, OWNER, WORKSPACE, {

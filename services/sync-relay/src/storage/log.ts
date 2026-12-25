@@ -564,42 +564,36 @@ export function appendLogBatchInTransaction(
         isOwnerSaveOfUnhostedNote(storage, ownerSave)
       );
     };
-    let landed: string | null = null;
-    if (op.opKind === "moment.append") {
-      // Keep "which moment produced this content?" answerable, which is what a
-      // proposal's base resolves to at accept.
-      const moment = objectMomentFromMomentPayload(op.payloadJson);
-      if (moment) {
-        if (moment.versionId === "main") {
-          landed = moment.path;
-          objectSeenStmt.run(input.workspaceId, moment.objectId);
-        }
-        updateWorkReferenceScopes(
-          storage,
-          input.workspaceId,
-          moment.objectId,
-          moment.versionId,
-          moment.path,
-        );
-        if (moment.versionId === "main" && moment.path !== null)
-          notifyDesktopReadiness(storage, { workspaceId: input.workspaceId, path: moment.path });
-        if (moment.versionId === "main") forgetCollectionFilePresence(storage, input.workspaceId);
-        if (moment.versionId === "main" && moment.deleted)
-          forgetDeletedOrdinaryCheckpoints(storage, input.workspaceId, moment.objectId);
-        objectMomentStmt.run(
-          input.workspaceId,
-          moment.objectId,
-          Number(result.lastInsertRowid),
-          moment.momentId,
-          moment.versionId,
-          moment.path,
-          moment.blobSha256,
-          moment.contentKind,
-          moment.byteLength,
-          moment.recordedAtMs,
-        );
-        recordMomentLayouts(storage.db, input.workspaceId, moment, op.payloadJson);
-      }
+    // Keep "which moment produced this content?" answerable, which is what a
+    // proposal's base resolves to at accept.
+    const moment =
+      op.opKind === "moment.append" ? objectMomentFromMomentPayload(op.payloadJson) : null;
+    if (moment) {
+      if (moment.versionId === "main") objectSeenStmt.run(input.workspaceId, moment.objectId);
+      updateWorkReferenceScopes(
+        storage,
+        input.workspaceId,
+        moment.objectId,
+        moment.versionId,
+        moment.path,
+      );
+      if (moment.versionId === "main" && moment.path !== null)
+        notifyDesktopReadiness(storage, { workspaceId: input.workspaceId, path: moment.path });
+      if (moment.versionId === "main") forgetCollectionFilePresence(storage, input.workspaceId);
+      if (moment.versionId === "main" && moment.deleted)
+        forgetDeletedOrdinaryCheckpoints(storage, input.workspaceId, moment.objectId);
+      objectMomentStmt.run(
+        input.workspaceId,
+        moment.objectId,
+        Number(result.lastInsertRowid),
+        moment.momentId,
+        moment.versionId,
+        moment.path,
+        moment.blobSha256,
+        moment.contentKind,
+        moment.byteLength,
+        moment.recordedAtMs,
+      );
     }
     if (op.opKind === "version.create") {
       const versionId = versionIdFromVersionCreatePayload(op.payloadJson);
@@ -634,15 +628,20 @@ export function appendLogBatchInTransaction(
         if (path) objectLeftStmt.run(input.workspaceId, path, at ? objectId : null);
       if (at && objectId)
         objectPathStmt.run(input.workspaceId, objectId, at, Number(result.lastInsertRowid));
+      if (at) {
+        const listFolder = canvasListFolderOf(at);
+        if (listFolder) canvasListFolderStmt.run(input.workspaceId, listFolder);
+        endReplacedCollections(storage, input.workspaceId, at, Number(result.lastInsertRowid));
+      }
     }
     if (did?.large)
       recordLargeFileChangeInTransaction(storage.db, Number(result.lastInsertRowid), did.large);
     if (did?.refused) refusedStmt.run(Number(result.lastInsertRowid));
-    else if (landed !== null) {
-      const listFolder = canvasListFolderOf(landed);
-      if (listFolder) canvasListFolderStmt.run(input.workspaceId, listFolder);
-      endReplacedCollections(storage, input.workspaceId, landed, Number(result.lastInsertRowid));
-    }
+    if (moment)
+      recordMomentLayouts(storage.db, input.workspaceId, moment, {
+        payloadJson: op.payloadJson,
+        relaySeq: Number(result.lastInsertRowid),
+      });
   }
   // A batch that took the workspace over rolls back.
   if (newOps.length > 0 && !input.quotaExempt)

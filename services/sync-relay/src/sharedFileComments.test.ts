@@ -200,6 +200,21 @@ describe("a change the server didn't take", () => {
     });
 });
 
+// A computer has a file before the server takes it, and people can talk about it there meanwhile.
+describe("a file the server refused at first, and took later", () => {
+  for (const [first, then, shown] of [
+    ["docs/taken.md", "docs/page.md", true],
+    ["private/taken.md", "docs/page.md", false],
+  ] as const)
+    it(`${shown ? "brings" : "keeps"} the comments made while it was at ${first}`, async () => {
+      const r = await relay();
+      const other = moment(first, TEXT, { objectId: "other" });
+      const shareId = await share(r, BEN, ["docs"]);
+      await owner(r, other, put(first), start("t"), say("m", "t"), put(then));
+      expect((await read(r, BEN, shareId)).messages).toEqual(shown ? ["m"] : []);
+    });
+});
+
 // Two computers that were offline can each move the same file, or one move it and one edit it.
 describe("a file the server has at two paths", () => {
   const place = "team/page.md";

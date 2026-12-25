@@ -2,6 +2,7 @@ import { sharedCollectionOf } from "@dohc/security-contract/share-selector";
 import { pathCollisionKey } from "../pathCollisionKey";
 import { parseStoredAnyShareSelectorJson } from "../shareFilter";
 import type { StorageContext } from "./context";
+import { notRefusedSql } from "./currentFiles";
 import { threadCreateRows } from "./objectIndex";
 import { sharedCollections } from "./sharedCollections";
 import type { SqliteDb } from "./types";
@@ -169,12 +170,15 @@ export function threadShown(storage: StorageContext, shareId: string, grantId: s
       ...at,
     );
     if (!place || Number(place.relay_seq) <= seq) return [place?.path];
-    const elsewhere = read(
-      `SELECT 1 FROM sync_relay_object_moments
-        WHERE workspace_id = ? AND object_id = ? AND relay_seq <= ? LIMIT 1`,
+    // Main may have refused the file first, where that computer had it.
+    const sent = read(
+      `SELECT path, version_id <> 'main' OR ${notRefusedSql("m")} AS elsewhere
+        FROM sync_relay_object_moments m
+        WHERE workspace_id = ? AND object_id = ? AND relay_seq <= ?`,
       ...at,
     );
-    return elsewhere.length ? [null] : [place.path, hint ?? place.path];
+    if (sent.some((moment) => moment.elsewhere)) return [null];
+    return [place.path, hint ?? place.path, ...sent.map((moment) => moment.path)];
   };
   const ask = (objectId: string, threadId: string, path: string): boolean => {
     const { workspaceId, paths } = share();

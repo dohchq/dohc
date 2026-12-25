@@ -530,6 +530,44 @@ describe("a Document Collection in a canvas share", () => {
     );
   });
 
+  it("goes by when the server took a change that it refused before", async () => {
+    const { h } = await setup();
+    // Refused while another record has the name, and taken once it is free. In between it was elsewhere.
+    const record = moment("Tasks/a.md", "record c", { objectId: "c", momentId: "record-c" });
+    await putBlob(h, OWNER, WS, "record c");
+    await appendLog(h, OWNER, WS, [record]);
+    await add(h, [["Private/c.md", "record c", "c"]]);
+    await remove(h, ["Private/c.md", "record c", "c"]);
+    await remove(h, RECORDS[0]!);
+    await appendLog(h, OWNER, WS, [{ ...record, originSeq: 0 }], { originId: "origin-b" });
+    const ids = await shared(h, "edit");
+    const held = async () => Object.fromEntries(apply(new Map(), (await log(h, ids)).moments));
+    expect(await held()).toEqual(
+      files(DEFINITION, PLAN, RECORDS[1]!, ["Tasks/a.md", "record c", "c"]),
+    );
+  });
+
+  it("takes the definition back when a change that was refused before replaces it", async () => {
+    const { h } = await setup();
+    const ids = await shared(h, "edit");
+    const other = moment(DEFINITION[0], "name: Other\n", {
+      objectId: "other-definition",
+      momentId: "takes-over",
+      beforePath: DEFINITION[0],
+      beforeContent: "name: To do\n",
+    });
+    await putBlob(h, OWNER, WS, "name: Other\n");
+    await putBlob(h, OWNER, WS, "name: To do\n");
+    await appendLog(h, OWNER, WS, [other]);
+    await edit(h, DEFINITION, "name: To do\n");
+    const { cursor } = await log(h, ids);
+    await appendLog(h, OWNER, WS, [{ ...other, originSeq: 0 }], { originId: "origin-b" });
+    const { moments } = await log(h, ids, cursor);
+    expect(moments.map(({ payload }) => [payload.operation, payload.path])).toEqual([
+      ["delete", DEFINITION[0]],
+    ]);
+  });
+
   it("keeps a canvas's page that a refused move would have put in a list", async () => {
     const page: File = [`${CANVAS}/notes/page.md`, "a page", "page"];
     const { h } = await setup([DEFINITION, page]);

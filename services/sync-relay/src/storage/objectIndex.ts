@@ -13,6 +13,7 @@ import { rowToLogRow, rowToObjectMomentRow } from "./rows";
 import { asRecord } from "@dohc/workspace-core";
 import type { ChatMessage } from "@dohc/workspace-contracts/engine";
 import { isOwnerLogOrigin } from "../relayLogInputs";
+import { notRefusedSql } from "./currentFiles";
 import { firstDeletedInThread, messageDeleted } from "./messageDeletes";
 import { agentIdForChannelWireId } from "@dohc/security-contract/chat-wire-ids";
 
@@ -519,6 +520,7 @@ export function objectIdAtPathInVersion(
     workspaceId: string;
     versionId: string;
     path: string;
+    orRefused?: true;
   },
 ): string | undefined {
   if (!input.path || !input.versionId) return undefined;
@@ -537,6 +539,7 @@ export function objectIdAtPathInVersion(
              WHERE latest.workspace_id = m.workspace_id
                AND latest.object_id = m.object_id
                AND latest.version_id = m.version_id
+               ${input.orRefused ? "" : `AND ${notRefusedSql("latest")}`}
            )
          ORDER BY m.relay_seq DESC
          LIMIT 1`,
@@ -552,6 +555,7 @@ export function objectMoment(
     objectId: string;
     versionId: string;
     blobSha256?: string;
+    orRefused?: true;
   },
 ): ObjectMomentRow | null {
   if (!input.objectId || !input.versionId) return null;
@@ -561,8 +565,9 @@ export function objectMoment(
   const row = storage.db
     .prepare(
       `SELECT moment_id, version_id, path, blob_sha256, content_kind, byte_length, recorded_at_ms
-         FROM sync_relay_object_moments
+         FROM sync_relay_object_moments m
          WHERE workspace_id = ? AND object_id = ? AND version_id = ?
+           ${input.orRefused ? "" : `AND ${notRefusedSql("m")}`}
            ${input.blobSha256 === undefined ? "" : "AND blob_sha256 = ?"}
          ORDER BY relay_seq DESC LIMIT 1`,
     )

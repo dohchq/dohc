@@ -1172,8 +1172,8 @@ export function currentObjectFile(
        ORDER BY relay_seq DESC LIMIT 32
      )
      SELECT current.path, current.blob_sha256, current.content_kind, moment.relay_seq, moment.path AS moment_path,
-       (SELECT MIN(relay_seq) FROM sync_relay_object_moments INDEXED BY idx_sync_relay_object_moments_latest
-        WHERE workspace_id = ? AND version_id = ? AND object_id = ? AND relay_seq > ?) AS oldest_relay_seq
+       (SELECT MIN(relay_seq) FROM sync_relay_object_moments AS m INDEXED BY idx_sync_relay_object_moments_latest
+        WHERE workspace_id = ? AND version_id = ? AND object_id = ? AND relay_seq > ? AND ${notRefusedSql("m")}) AS oldest_relay_seq
      FROM moments moment LEFT JOIN sync_relay_current_files current
        ON moment.workspace_id = current.workspace_id AND moment.version_id = current.version_id
       AND moment.path = current.path AND moment.relay_seq = current.state_relay_seq

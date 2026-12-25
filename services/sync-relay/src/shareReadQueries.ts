@@ -303,7 +303,7 @@ export function createShareReadQueries(
   // One that starts from such a file becomes a new file, for they had none there.
   const withoutLargeFiles = (
     workspaceId: string,
-    row: Pick<SyncRelayLogRow, "relaySeq" | "opKind">,
+    row: Pick<SyncRelayLogRow, "opKind">,
     served: Record<string, unknown>,
   ): Record<string, unknown> | null => {
     const isLarge = (sha256: unknown) =>

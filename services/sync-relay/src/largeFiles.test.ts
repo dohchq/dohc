@@ -318,7 +318,9 @@ describe("receiving", () => {
       db.exec("DROP TABLE sync_relay_large_file_left_out_snapshots");
       const path = storagePath(storage);
       closeTestStorage(storage);
-      const again = engine(handler(reopenTestStorage(path, { largeFiles: on })));
+      const reopened = reopenTestStorage(path, { largeFiles: on });
+      expect(reopened.refusedChange(1)).toBe(true);
+      const again = engine(handler(reopened));
       expect((await again.append([{ ...names(file.sha256), originSeq: 1 }])).status).toBe(200);
     },
   );
