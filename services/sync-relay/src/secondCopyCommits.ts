@@ -35,6 +35,9 @@ interface Position {
  *
  * It can read what a crash left behind before anything opens the database. It must never open the database file
  * itself: closing that file would release this process's SQLite locks on it.
+ *
+ * It can't notice every commit it missed, for example one cleared before the first read. The caller must also
+ * compare how many commits it read with the relay's commit number, which every commit raises by one.
  */
 export class RelayCommitReader {
   readonly #path: string;
@@ -49,16 +52,25 @@ export class RelayCommitReader {
     this.#path = `${relayPath}-wal`;
   }
 
-  /** Stops SQLite from clearing the log by itself. Call it before the first write. Closing the database still clears the log. */
+  /**
+   * Stops SQLite from clearing the log by itself. Call it before the first write. Closing the database still clears
+   * the log. If a crash left commits, call `clear` once the second copy has them, also before the first write:
+   * SQLite may otherwise start the log again, and `next` then reports missed commits.
+   */
   hold(db: SqliteDb): void {
     if (db.prepare("PRAGMA journal_mode").get()?.journal_mode !== "wal")
       throw new Error("A second copy needs the relay database in WAL mode.");
     if (db.prepare("PRAGMA wal_autocheckpoint = 0").get()?.wal_autocheckpoint !== 0)
       throw new Error("SQLite did not stop clearing its log by itself.");
+    // Opening and closing the database deletes the log, so the file read until now may be gone.
+    this.close();
     this.#db = db;
   }
 
-  /** The oldest commit not read yet, or null when there is none. */
+  /**
+   * The oldest commit not read yet, or null when there is none. Never call it after a COMMIT that failed: the log
+   * can hold that commit although SQLite dropped it.
+   */
   next(): RelayCommit | null {
     const found = this.#read();
     if (!found) return null;
@@ -76,9 +88,12 @@ export class RelayCommitReader {
     if (this.#read()) throw new Error("The log still holds a commit that was not read.");
     // PASSIVE never waits for a reader, as SQLite's own clearing doesn't.
     const result = this.#db.prepare("PRAGMA wal_checkpoint(PASSIVE)").get();
-    const done = result?.busy === 0 && result.log === result.checkpointed;
-    if (done) this.#cleared = true;
-    return done;
+    if (result?.busy !== 0) return false;
+    if (result.log !== this.#position.frames)
+      throw new RelayCommitsMissedError("The second copy did not read the same log as SQLite.");
+    if (result.log !== result.checkpointed) return false;
+    this.#cleared = true;
+    return true;
   }
 
   close(): void {
@@ -129,14 +144,21 @@ export class RelayCommitReader {
 
   #open(): boolean {
     if (this.#file !== undefined) return true;
+    let file: number;
     try {
-      this.#file = openSync(this.#path, "r+");
+      file = openSync(this.#path, "r+");
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
       throw error;
     }
     // A crash can leave a commit that this disk has not flushed. The second copy must never be ahead of it.
-    fsyncSync(this.#file);
+    try {
+      fsyncSync(file);
+    } catch (error) {
+      closeSync(file);
+      throw error;
+    }
+    this.#file = file;
     return true;
   }
 

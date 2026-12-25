@@ -16,12 +16,24 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { buildRelayFixture } from "../scripts/build.mjs";
 import { initializeRelayDeployment } from "./relayDeployment";
 import { applyRelayCommit, RelayCommitReader, RelayCommitsMissedError } from "./secondCopyCommits";
 import { openHeldRelay } from "./secondCopyCommits.test-helper";
 import type { SqliteDb } from "./storage/types";
+
+const disk = vi.hoisted(() => ({ failing: false }));
+vi.mock("node:fs", async (original) => {
+  const fs = await original<typeof import("node:fs")>();
+  return {
+    ...fs,
+    fsyncSync(file: number) {
+      if (disk.failing) throw new Error("The disk did not flush.");
+      fs.fsyncSync(file);
+    },
+  };
+});
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {
@@ -232,19 +244,22 @@ describe("rebuilding a relay from its commits", () => {
       const from = stampOf(copy.path);
       const reader = closing(new RelayCommitReader(relayPath));
       const commits = copy.applyAll(reader);
-      reader.close();
       // SQLite recovers the relay by its own rules here.
-      const recovered = new DatabaseSync(relayPath);
-      try {
-        expect(commits).toBe(stampIn(recovered) - from);
-        const claimed = recovered
-          .prepare("SELECT 1 FROM sync_relay_workspaces WHERE workspace_id = 'interrupted'")
-          .get();
-        expect(claimed !== undefined).toBe(saved);
-        expect(everyRowIn(copy.path)).toEqual(everyRow(recovered));
-      } finally {
-        recovered.close();
-      }
+      const recovered = closing(new DatabaseSync(relayPath));
+      expect(commits).toBe(stampIn(recovered) - from);
+      const claimed = recovered
+        .prepare("SELECT 1 FROM sync_relay_workspaces WHERE workspace_id = 'interrupted'")
+        .get();
+      expect(claimed !== undefined).toBe(saved);
+      expect(everyRowIn(copy.path)).toEqual(everyRow(recovered));
+
+      // The next start holds the log, checkpoints it as openRelayDeployment does, and goes on writing.
+      reader.hold(recovered as unknown as SqliteDb);
+      recovered.exec("PRAGMA wal_checkpoint(FULL)");
+      expect(reader.clear()).toBe(true);
+      recovered.exec("UPDATE sync_relay_continuity SET stamp = stamp + 1");
+      expect(copy.applyAll(reader)).toBe(1);
+      expect(everyRowIn(copy.path)).toEqual(everyRow(recovered));
     },
     60_000,
   );
@@ -352,15 +367,19 @@ describe("reading SQLite's log", () => {
     db.exec("INSERT INTO notes (body) VALUES ('three')");
     expect(copy.applyAll(reader)).toBe(1);
     other.exec("COMMIT");
-    expect(reader.clear()).toBe(true);
-    // This reader sees the newest pages, so clearing finishes but SQLite can't start the log again yet.
+    // This one reads the newest pages from the log, so clearing finishes but SQLite can't start the log again yet.
     other.exec("BEGIN");
     other.prepare("SELECT * FROM notes").all();
+    const salts = () => readFileSync(`${path}-wal`).toString("hex", 16, 24);
+    const before = salts();
+    expect(reader.clear()).toBe(true);
     db.exec("INSERT INTO notes (body) VALUES ('four')");
+    expect(salts()).toBe(before);
     expect(copy.applyAll(reader)).toBe(1);
     other.exec("COMMIT");
     expect(reader.clear()).toBe(true);
     db.exec("INSERT INTO notes (body) VALUES ('five')");
+    expect(salts()).not.toBe(before);
     expect(copy.applyAll(reader)).toBe(1);
     expect(everyRowIn(copy.path)).toEqual(everyRow(db));
   });
@@ -386,6 +405,70 @@ describe("reading SQLite's log", () => {
     expect(copy.applyAll(reader)).toBe(1);
     expect(statSync(copy.path).size).toBeLessThan(large);
     expect(everyRowIn(copy.path)).toEqual(everyRow(db));
+  });
+
+  it("goes on after a restart when the log outlived the last process", () => {
+    const { path, db, copy, reader: earlier } = smallDatabase();
+    db.exec("INSERT INTO notes (body) VALUES ('one')");
+    // Another connection keeps the log from being deleted, and SQLite remembers that all of it was cleared.
+    closing(new DatabaseSync(path, { readOnly: true }))
+      .prepare("SELECT * FROM notes")
+      .all();
+    expect(copy.applyAll(earlier)).toBe(1);
+    expect(earlier.clear()).toBe(true);
+    earlier.close();
+    db.close();
+
+    const reader = closing(new RelayCommitReader(path));
+    // The commit is still in the log. Applying it again changes nothing.
+    expect(copy.applyAll(reader)).toBe(1);
+    const reopened = closing(new DatabaseSync(path));
+    reader.hold(reopened as unknown as SqliteDb);
+    expect(reader.clear()).toBe(true);
+    reopened.exec("INSERT INTO notes (body) VALUES ('two')");
+    expect(copy.applyAll(reader)).toBe(1);
+    expect(everyRowIn(copy.path)).toEqual(everyRow(reopened));
+  });
+
+  it("notices when the log it read was deleted before the database was held", () => {
+    const { path, db, copy, reader: earlier } = smallDatabase();
+    earlier.close();
+    db.exec("INSERT INTO notes (body) VALUES ('one')");
+    const reader = closing(new RelayCommitReader(path));
+    expect(copy.applyAll(reader)).toBe(1);
+    // Closing the last connection deletes the log. The reader still has the deleted file open.
+    db.close();
+    const reopened = closing(new DatabaseSync(path));
+    reader.hold(reopened as unknown as SqliteDb);
+    reopened.exec("INSERT INTO notes (body) VALUES ('two')");
+    expect(() => reader.next()).toThrow(RelayCommitsMissedError);
+    expect(() => reader.clear()).toThrow(RelayCommitsMissedError);
+  });
+
+  it("refuses to clear a log that SQLite counts differently", () => {
+    const { path, db, reader } = smallDatabase();
+    db.exec("INSERT INTO notes (body) VALUES ('one')");
+    // The reader sees an empty log here, as it would after following the wrong file.
+    const elsewhere = closing(new RelayCommitReader(`${path}-other`));
+    elsewhere.hold(db as unknown as SqliteDb);
+    expect(elsewhere.next()).toBeNull();
+    expect(() => elsewhere.clear()).toThrow(RelayCommitsMissedError);
+    expect(reader.next()).not.toBeNull();
+  });
+
+  it("returns nothing until what a crash left is flushed to disk", () => {
+    const { path, db, reader: earlier } = smallDatabase();
+    earlier.close();
+    db.exec("INSERT INTO notes (body) VALUES ('one')");
+    const reader = closing(new RelayCommitReader(path));
+    disk.failing = true;
+    try {
+      expect(() => reader.next()).toThrow("disk");
+      expect(() => reader.next()).toThrow("disk");
+    } finally {
+      disk.failing = false;
+    }
+    expect(reader.next()).not.toBeNull();
   });
 
   it("starts over when the first write after opening was rolled back", () => {
