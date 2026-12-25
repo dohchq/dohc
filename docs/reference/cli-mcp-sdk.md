@@ -1170,17 +1170,17 @@ Returns `{ ok: true, name, path, conflicts } | { ok: false, code, reason, paths?
 
 ### `dohc_merge_private_copy`
 
-Ask the person at this computer to merge the private copy called name into the workspace. Only they can approve, in dohc. This call is how you ask, so say what changed and make it without a yes in chat first. It updates the copy first, then waits for their answer. If your client stops waiting, the question stays open, and dohc_review_private_copy lists no changes once the merge is done. Records never merge. Owner workspace only.
+Ask the person at this computer to merge the private copy called name into the workspace. Only they can approve, in dohc. This call is how you ask, so say what changed and make it without a yes in chat first. It updates the copy first, then waits for their answer. notApproved lists the files they left out, which stay in the copy. If your client stops waiting, the question stays open, and dohc_review_private_copy lists what the workspace still lacks. A Data Collection's records never merge. Owner workspace only.
 
 Private copies are the workspace owner's, so a shared view does not offer this tool.
 
 - `name`: `string`. Required.
 
-Returns `{ ok: true, name, workspace, changes: { path, change, from?, edited?: true }[], changesTotal, notMerged } | { ok: false, code, reason, paths? }`.
+Returns `{ ok: true, name, workspace, changes: { path, change, from?, edited?: true }[], changesTotal, notApproved, notApprovedTotal, notMerged } | { ok: false, code, reason, paths? }`.
 
 ### `dohc_finish_private_copy`
 
-Move the folder of the private copy called name to the trash. It refuses while the copy has files the workspace doesn't have, or its own Git repository, and lists them. It doesn't look inside node_modules folders. Records changed in the copy don't count, as they never merge. Set discard only when the person said to drop that work. Owner workspace only.
+Move the folder of the private copy called name to the trash. It refuses while the copy has files the workspace doesn't have, or its own Git repository, and lists them. It doesn't look inside node_modules folders. A Data Collection's records don't count, as they never merge. Set discard only when the person said to drop that work. Owner workspace only.
 
 Private copies are the workspace owner's, so a shared view does not offer this tool.
 
@@ -1835,7 +1835,7 @@ dohc copy create <name> [options]
 
 Copy this workspace's files and records into a folder of their own.
 
-Run it in the workspace's folder. It prints the new folder. Work there with any tool. Each Collection's records come as a SQLite database, and dohc-dev runs an app in the copy on them. No merge takes them back. Files attached to records, chats, canvas layouts, automations, access rules, secrets and files dohc doesn't track stay in the workspace. The answer lists the files and records the copy leaves out.
+Run it in the workspace's folder. It prints the new folder. Work there with any tool. Each Data Collection's records come as a SQLite database, and dohc-dev runs an app in the copy on them. No merge takes them back. Files attached to records, chats, canvas layouts, automations, access rules, secrets and files dohc doesn't track stay in the workspace. The answer lists the files and records the copy leaves out.
 
 - `--empty`: Leave the records out, so Collections start empty in the copy.
 
@@ -1900,9 +1900,9 @@ dohc copy merge [name] [options]
 
 Ask to merge the copy's changes into the workspace.
 
-It updates the copy, then dohc asks the person at this computer. No command can answer for them. If you stop this command, the question stays open. If a file changes after they approve, dohc merges nothing, or stops at that file if it had already started. Merge again to review what's left. To undo a merged file, restore it from History.
+It updates the copy, then dohc shows the person at this computer each change. They can leave files out. No command can answer for them. If you stop this command, the question stays open. If a file changes after they approve, dohc merges nothing, or stops at that file if it had already started. Merge again to review what's left. To undo a merged file, restore it from History.
 
-With `--json`, prints `{ schemaVersion, ok: true, name, workspace, changes: { path, change, from?, edited?: true }[], changesTotal, notMerged }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
+With `--json`, prints `{ schemaVersion, ok: true, name, workspace, changes: { path, change, from?, edited?: true }[], changesTotal, notApproved, notApprovedTotal, notMerged }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
 
 #### `dohc copy finish`
 
@@ -1912,7 +1912,7 @@ dohc copy finish [name] [options]
 
 Move a copy's folder to the trash.
 
-It refuses while the copy has files the workspace doesn't have, even ones a merge leaves behind, or its own Git repository, and lists them. Records changed in the copy don't count, as they never merge. It doesn't look inside node_modules folders. Run it from the workspace's folder. The files stay in the trash until you empty it.
+It refuses while the copy has files the workspace doesn't have, even ones a merge leaves behind, or its own Git repository, and lists them. A Data Collection's records don't count, as they never merge. It doesn't look inside node_modules folders. Run it from the workspace's folder. The files stay in the trash until you empty it.
 
 - `--discard`: Finish it even if the workspace lacks some changes.
 

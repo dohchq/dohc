@@ -931,8 +931,18 @@ it("names a private copy only outside its folder, and prints what needs a decisi
     renderCliResult("privateCopyMerge", {
       ...{ ok: true, name: "checkout", workspace: "Shop" },
       ...{ changes: [], changesTotal: 0, notMerged: [".env"] },
+      ...{ notApproved: [], notApprovedTotal: 0 },
     } as const),
   ).toBe("Shop already has every other change in checkout.\nThe merge left these behind:\n  .env");
+  expect(
+    renderCliResult("privateCopyMerge", {
+      ...{ ok: true, name: "checkout", workspace: "Shop", notMerged: [] },
+      ...{ notApproved: ["b.md"], notApprovedTotal: 3 },
+      ...{ changes: [{ path: "a.md", change: "added" }], changesTotal: 1 },
+    } as const),
+  ).toBe(
+    "Merged 1 file into Shop:\n  added a.md\nThe person left these out, so they stay in the copy:\n  b.md\n  and 2 more",
+  );
 });
 
 it("names the change that lists older ones", () => {

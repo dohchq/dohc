@@ -1054,6 +1054,19 @@ const LISTED_CAPABILITIES = {
     "Ask a person to approve a private copy's changes, then merge them into the workspace.",
   ),
   "device.private.copy.finish": capability("Move a private copy to this computer's trash."),
+  "device.private.copy.reviews.list": capability(
+    "List the merges of private copies that wait for a person.",
+  ),
+  "device.private.copy.review.read": capability("Read which files a waiting merge would change."),
+  "device.private.copy.review.file.read": capability(
+    "Read one file of a waiting merge, as it is and as it would be.",
+  ),
+  "device.private.copy.review.settle": capability(
+    "Approve a waiting merge, leave out some of its files, or decline it.",
+  ),
+  "device.private.copy.folder.show": capability(
+    "Show a private copy's folder in this computer's file manager.",
+  ),
   "device.privacy.open": capability("Open macOS privacy settings at Files & Folders."),
   "account.delete.preview": capability(
     "Review what deleting the connected server account removes.",

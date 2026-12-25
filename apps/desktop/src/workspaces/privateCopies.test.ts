@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 import { readdir, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { mergeQuestionBox } from "./privateCopies";
 import {
   ApprovedFilesChangedError,
   writeApprovedFiles,
@@ -10,29 +9,6 @@ import {
 } from "./privateCopyFiles";
 import { createTestScratch } from "./testTemp";
 import type { CaptureVersionedTextStore } from "./workspaceEngineCaptureLiveStore";
-
-it("asks with the files it would change, and cancels unless a person chooses to merge", () => {
-  const box = mergeQuestionBox({
-    name: "checkout",
-    workspace: { workspaceId: "ws-1", name: "Shop", rootPath: "/work/Shop" },
-    folder: "/copies/checkout",
-    changes: [
-      ...Array.from({ length: 14 }, (_, i) => ({ path: `${i}.md`, change: "deleted" as const })),
-      { path: "b\nEdit c\u202Edm.txt", from: "a.md", change: "moved", edited: true },
-      { path: "d.md", change: "added" },
-      { path: "e.md", change: "added" },
-    ],
-    notMerged: 2,
-  });
-  expect(box.message).toBe("Merge “checkout” into Shop?");
-  expect(box.detail).toContain("Delete 14, Move and edit 1, Add 2.\n\nDelete 0.md\n");
-  expect(box.detail).toContain(
-    "Delete 13.md\nMove and edit a.md to b Edit c\uFFFDdm.txt\nand 2 files more.",
-  );
-  expect(box.detail).toContain("2 files can’t be merged.");
-  expect(box.detail).toContain("from /copies/checkout to /work/Shop.");
-  expect(box).toMatchObject({ buttons: ["Merge 17 files", "Cancel"], defaultId: 1, cancelId: 1 });
-});
 
 const file: FileContent = {
   kind: "text",

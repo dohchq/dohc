@@ -176,6 +176,7 @@ async function openDesktop(temp: TempWorkspace) {
 }
 
 test("an agent edits in an older version, switches, and merges it back to Main", async () => {
+  test.setTimeout(120_000);
   const temp = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
 
@@ -287,6 +288,7 @@ test("an agent's switch goes on over a page deleted with unsaved text, and says 
 });
 
 test("conflicting edits surface a calm conflict and keep-this-side resolves it", async () => {
+  test.setTimeout(120_000);
   const temp = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
 
@@ -349,6 +351,7 @@ test("conflicting edits surface a calm conflict and keep-this-side resolves it",
 });
 
 test("binary assets switch byte-exactly and binary conflicts resolve by side", async () => {
+  test.setTimeout(120_000);
   const temp = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
 

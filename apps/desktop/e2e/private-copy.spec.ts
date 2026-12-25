@@ -33,26 +33,13 @@ test("@canvas-cutover-home an agent's private copy merges once a person approves
     const plan = await placeCanvasFile(page, "Plan.md");
     await expect(plan).toContainText("Dinner at eight");
     const trash = join(temp.baseDir, "trash");
-    const questions = await app.evaluateHandle(({ dialog, shell }, trashFolder) => {
-      const asked: { message: string; detail?: string; buttons?: string[]; reply: number }[] = [];
-      dialog.showMessageBox = async (
-        owner: Electron.BaseWindow | Electron.MessageBoxOptions,
-        options?: Electron.MessageBoxOptions,
-      ) => {
-        const box = options ?? owner;
-        if (!("message" in box)) throw Error("Missing question");
-        // The first time the person takes the default, and then the merge.
-        const reply = asked.length === 0 ? (box.defaultId ?? -1) : 0;
-        asked.push({ message: box.message, detail: box.detail, buttons: box.buttons, reply });
-        return { response: reply, checkboxChecked: false };
-      };
+    await app.evaluate(({ shell }, trashFolder) => {
       shell.trashItem = async (path) => {
         const { basename, join } = process.getBuiltinModule("node:path");
         const { mkdir, rename } = process.getBuiltinModule("node:fs/promises");
         await mkdir(trashFolder, { recursive: true });
         await rename(path, join(trashFolder, basename(path)));
       };
-      return asked;
     }, trash);
 
     const dataset = async (verb: string, input: object) =>
@@ -124,21 +111,39 @@ test("@canvas-cutover-home an agent's private copy merges once a person approves
     await page.keyboard.type(", picnic");
     await expect(plan).toContainText("Train at nine");
 
-    const declined = await inCopy("copy", "merge").catch((error: DohcCliFailure) => error);
-    expect(declined.stderr).toContain("The merge wasn't approved, so nothing was merged.");
+    // dohc shows each change, and the command waits for the answer.
+    const declined = inCopy("copy", "merge").catch((error: DohcCliFailure) => error);
+    const toast = page.getByTestId("private-copy-toast");
+    await toast.getByRole("button", { name: "Review" }).click();
+    const review = page.getByTestId("private-copy-review");
+    await expect(review.getByRole("heading")).toContainText("Merge “Night train” into");
+    await expect(review.getByTestId("private-copy-review-file")).toHaveText([
+      "Plan.mdEdited",
+      "Old route.md to Route.mdMoved",
+      "Tickets.mdAdded",
+    ]);
+    await review.getByRole("button", { name: /^Plan\.md/ }).click();
+    await expect(review.getByTestId("private-copy-review-diff")).toContainText(
+      "Night train at ten",
+    );
+    await page.screenshot({ path: info.outputPath("review.png") });
+    await review.getByRole("button", { name: "Don’t merge" }).click();
+    await expect(review).toBeHidden();
+    expect((await declined).stderr).toContain("The merge wasn't approved, so nothing was merged.");
     const onDisk = (path: string) => readFile(join(temp.rootPath, path), "utf8");
     await expect.poll(() => onDisk("Plan.md")).toContain("Dinner at eight, picnic");
     expect(await onDisk("Plan.md")).toContain("Train at nine");
     await expect(access(join(temp.rootPath, "Tickets.md"))).rejects.toThrow();
 
-    const merged = await inCopy("copy", "merge");
-    expect(merged.stdout).toContain("Merged 3 files into");
-    const [first, second] = await questions.jsonValue();
-    expect(first).toMatchObject({ buttons: ["Merge 3 files", "Cancel"], reply: 1 });
-    expect(second!.message).toContain("Merge “Night train” into");
-    expect(second!.detail).toContain(
-      "Edit Plan.md\nMove Old route.md to Route.md\nAdd Tickets.md\n",
-    );
+    // Put off, the question waits in Notices.
+    const merged = inCopy("copy", "merge");
+    await toast.getByRole("button", { name: "Close" }).click();
+    await expect(toast).toBeHidden();
+    await page.getByRole("button", { name: /Notices/ }).click();
+    await page.getByRole("button", { name: "Review", exact: true }).click();
+    await review.getByRole("button", { name: "Merge 3 files" }).click();
+    expect((await merged).stdout).toContain("Merged 3 files into");
+    await expect(page.getByText(/^Merged 3 files from “Night train” into/)).toBeVisible();
     await expect(plan).toContainText("Night train at ten");
     await expect(plan).toContainText("Dinner at eight, picnic");
     expect(await onDisk("Plan.md")).toContain("Night train at ten");
