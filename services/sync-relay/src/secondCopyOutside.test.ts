@@ -39,6 +39,7 @@ import {
   type Deployment,
   type S3,
 } from "./secondCopyStart.test-helper";
+import { renewPhoneAppLaunch } from "./storage/phoneApps";
 import { RelayWriteOwner } from "./storage/writeOwner";
 
 vi.mock("./relaySnapshot", { spy: true });
@@ -301,6 +302,35 @@ describe("another program that writes while the relay runs", () => {
     claim(started);
     await started.saved();
     expect(kinds(await expectComplete(relay, s3)).at(-1)).toBe("commits");
+  });
+
+  it.each([
+    ["does nothing", 0],
+    ["clears the log", 1],
+  ])("%s after an open phone app is renewed: the copy has the renewal", async (_, clears) => {
+    const { relay, s3 } = await startedBefore();
+    const started = await start(relay, s3);
+    const { storage } = started;
+    const [app, hash] = ["c".repeat(32), "a".repeat(64)];
+    storage.workspaces.claim({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
+    write(
+      started,
+      `INSERT INTO sync_relay_phone_app_approvals VALUES ('${app}', 'owner', 'w', '${hash}', 1, 1);
+       INSERT INTO sync_relay_phone_app_launches
+         VALUES ('${hash}', 'host', '${app}', 'owner', 'session', 'w', '${hash}', 1, 1000);`,
+    );
+    // Enough for the relay to clear SQLite's log itself, so that the renewal starts it again.
+    fill(started, 2, 1_100);
+    await started.saved();
+    const other = another(relay);
+    const renewal = { launchHash: hash, nowMs: 1, expiresAtMs: 5_000 };
+    expect(renewPhoneAppLaunch(storage, renewal)).toBe(true);
+    if (clears) other.exec("PRAGMA wal_checkpoint(PASSIVE)");
+    claim(started);
+    await started.saved();
+    // The renewal costs no full copy. The clearing does: the relay can't know that nothing was lost with it.
+    expect(fullCopies(await expectComplete(relay, s3))).toBe(1 + clears);
+    expect(notes(relay, "outside")).toHaveLength(clears);
   });
 
   it("just as it stops: the next start finds what nobody looked for", async () => {
