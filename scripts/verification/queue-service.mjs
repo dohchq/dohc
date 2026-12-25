@@ -308,6 +308,40 @@ export const freeMemoryGb = (platform = process.platform) =>
 
 export const defaultMemoryFailGb = (bytes = totalmem()) => Math.min(3, bytes / 1024 ** 3 / 10);
 
+/** The free memory a run waits for: 10 GB, or a third of a machine under 30 GiB, which rarely has 10 GB free. */
+export const defaultMemoryFloorGb = (bytes = totalmem()) => Math.min(10, bytes / 1024 ** 3 / 3);
+
+/**
+ * How long a run with no other beside it waits for memory: until `floorGb` is free, or for `limitMs`.
+ * `waits` is asked only while such a run could start. `end` forgets the wait, so the next one gets the full limit.
+ */
+export function loneRunWait({ floorGb, limitMs }) {
+  let since = null;
+  return {
+    waits(freeGb, now) {
+      if (freeGb >= floorGb) return false;
+      // A clock set back starts the wait again instead of stretching it.
+      since = Math.min(since ?? now, now);
+      return now - since < limitMs;
+    },
+    end() {
+      since = null;
+    },
+    /** When the waiting run starts regardless, or null. */
+    get until() {
+      return since === null ? null : since + limitMs;
+    },
+  };
+}
+
+/** Add one sample to a run's load: its lowest free memory, when that first fell under `failGb`, and for how long in all. */
+export function sampleMemory(load, freeGb, { failGb, now, awakeMs }) {
+  load.minFreeMemGb = Math.min(load.minFreeMemGb, freeGb);
+  if (freeGb >= failGb) return;
+  load.lowMemAt ??= new Date(now).toISOString();
+  load.lowMemMs += awakeMs;
+}
+
 /** Only the immediately preceding low-memory check failure can corroborate this receipt. */
 export function trustCheckFailure(outcome, receipt, gates, previous, { disk, memory, docker }) {
   if (outcome.outcome !== "failed" || outcome.cause !== "check") return outcome;
@@ -396,8 +430,10 @@ export async function runService({
   heartbeatMs = 10_000,
   timeLimitMs = 120 * 60_000,
   floorGb = resolveBuildBudget()?.diskFloorGb ?? 40,
-  // Another run starts only with this much free memory; a check that failed after it fell under the second floor is not trusted.
-  memoryFloorGb = 10,
+  // A run starts with this much free memory. Another run waits for it as long as it takes, a lone run only for the limit.
+  // A check that failed after free memory fell under the second floor is not trusted.
+  memoryFloorGb = defaultMemoryFloorGb(),
+  loneMemoryWaitMs = 15 * 60_000,
   memoryFailGb = defaultMemoryFailGb(),
   freeMemory = freeMemoryGb,
   freeDisk = () => freeDiskGb(lane) ?? freeDiskGb(root),
@@ -460,13 +496,17 @@ export async function runService({
   let laneCount = 1;
   // The host's CPU and free memory at the last clock tick.
   const host = { cpuBusyPercent: null, freeMemGb: null };
-  // The load an attempt verified under: the lane count, the most runs at once, the lowest free memory, and the mean CPU use.
+  const loneWait = loneRunWait({ floorGb: memoryFloorGb, limitMs: loneMemoryWaitMs });
+  // The load an attempt verified under: the lane count, the most runs at once, the lowest free memory, when memory
+  // first fell under the floor for trusting a failure and for how long in all, and the mean CPU use.
   const runLoad = (current) =>
     current.load.samples
       ? {
           lanes: current.load.lanes,
           peakRuns: current.load.peakRuns,
           minFreeMemGb: Math.round(current.load.minFreeMemGb * 10) / 10,
+          lowMemAt: current.load.lowMemAt,
+          lowMemSeconds: Math.round(current.load.lowMemMs / 1000),
           cpuBusyPercent: Math.round(current.load.cpuBusy / current.load.samples),
         }
       : null;
@@ -926,7 +966,15 @@ export async function runService({
       phase: "preparing",
       phaseAt: Date.now(),
       awakeMs: 0,
-      load: { lanes: 0, peakRuns: 0, minFreeMemGb: Infinity, cpuBusy: 0, samples: 0 },
+      load: {
+        lanes: 0,
+        peakRuns: 0,
+        minFreeMemGb: Infinity,
+        lowMemAt: null,
+        lowMemMs: 0,
+        cpuBusy: 0,
+        samples: 0,
+      },
       limitMs: Math.min(timeLimitMs, requestBudgetMs - used),
       prepareMs: 0,
       abort: new AbortController(),
@@ -1095,8 +1143,10 @@ export async function runService({
             ? "Docker is not responding; runs with the JavaScript gate wait"
             : // Memory holds back a run only while a lane is free for it.
               running.size && running.size < laneCount && freeMemory() < memoryFloorGb
-              ? `waiting for memory: ${freeMemory().toFixed(1)} GB free, ${memoryFloorGb} GB needed to start another run`
-              : null;
+              ? `waiting for memory: ${freeMemory().toFixed(1)} GB free, ${Number(memoryFloorGb.toFixed(1))} GB needed to start another run`
+              : loneWait.until !== null
+                ? `waiting for memory: ${freeMemory().toFixed(1)} GB free, ${Number(memoryFloorGb.toFixed(1))} GB needed; the next run starts by ${new Date(loneWait.until).toISOString()} regardless`
+                : null;
   }
 
   function prune(requests) {
@@ -1185,7 +1235,7 @@ export async function runService({
         current.awakeMs += awake;
         current.load.lanes = Math.max(current.load.lanes, laneCount);
         current.load.peakRuns = Math.max(current.load.peakRuns, running.size);
-        current.load.minFreeMemGb = Math.min(current.load.minFreeMemGb, memoryGb);
+        sampleMemory(current.load, memoryGb, { failGb: memoryFailGb, now, awakeMs: awake });
         current.load.cpuBusy += host.cpuBusyPercent;
         current.load.samples += 1;
       }
@@ -1269,7 +1319,8 @@ export async function runService({
         // because they carry its id and their removal would stop its next run; it holds no turn meanwhile.
         // A restart or a pause, even one requested during this tick, starts nothing new and waits for the runs in flight.
         const started = new Set(running.keys());
-        // A lone run always starts; another one waits while free memory is low.
+        // Another run waits while free memory is low. A lone run waits too, but only for its limit, so it always starts.
+        let waits = false;
         while (
           running.size < laneCount &&
           (running.size === 0 || freeMemory() >= memoryFloorGb) &&
@@ -1279,12 +1330,16 @@ export async function runService({
         ) {
           const entry = nextRequest(requests, health, now, started, cleanupPending);
           if (!entry) break;
+          waits = running.size === 0 && loneWait.waits(freeMemory(), now);
+          if (waits) break;
           started.add(entry.id);
           attempt(entry).catch((error) => {
             log(`attempt bookkeeping failed: ${error.stack ?? error.message}`);
             fatal = error;
           });
         }
+        // A start, a pause, or an empty line ends the wait.
+        if (!waits) loneWait.end();
         if (now - lastPrune > 10 * 60_000) {
           prune(requests);
           lastPrune = now;
