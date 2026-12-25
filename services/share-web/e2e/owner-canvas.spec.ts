@@ -312,7 +312,9 @@ test("a list change the server hasn't confirmed stays while the page is open, an
     // An edit that never reaches the server. Leaving asks first, and so does the browser on a reload.
     await go("Lisbon trip");
     await page.route(collections, (route) =>
-      route.request().postData()!.includes("collectionEdit") ? route.abort() : route.continue(),
+      /collection(Edit|Create)/.test(route.request().postData()!)
+        ? route.abort()
+        : route.continue(),
     );
     await list.getByRole("button", { name: "Edit Amount: 960" }).click();
     await list.getByRole("textbox", { name: "Amount, Hotel" }).fill("1010");
@@ -328,6 +330,27 @@ test("a list change the server hasn't confirmed stays while the page is open, an
     const warning = await warned;
     expect(warning.type()).toBe("beforeunload");
     await warning.dismiss();
+    await expect(list.getByText("1010")).toBeVisible();
+
+    // However many wait, a phone can reach each one and still open their list.
+    for (const item of ["Tram", "Museum", "Dinner", "Taxi"]) {
+      await list.getByRole("button", { name: "New record" }).click();
+      await form.getByLabel("Item").fill(item);
+      await form.getByRole("button", { name: "Save record" }).click();
+      await expect(form).toHaveCount(0);
+    }
+    await page.setViewportSize({ width: 390, height: 780 });
+    await expect(kept.getByRole("button", { name: "Discard" })).toHaveCount(5);
+    await shoot(page, "kept-many-phone");
+    await page.getByRole("button", { name: "Open Trip budget" }).click({ timeout: 5_000 });
+    await expect(kept).toHaveCount(0);
+    await page.goBack();
+    for (let left = 4; left > 0; left -= 1) {
+      await kept.getByRole("button", { name: "Discard" }).last().click();
+      await question.getByRole("button", { name: "Discard" }).click();
+      await expect(kept.getByRole("button", { name: "Discard" })).toHaveCount(left);
+    }
+    await page.setViewportSize({ width: 1280, height: 800 });
     await expect(list.getByText("1010")).toBeVisible();
 
     // The last canvas goes away elsewhere. Its page stays while it holds the edit.

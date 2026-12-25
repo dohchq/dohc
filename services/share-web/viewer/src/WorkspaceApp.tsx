@@ -563,25 +563,32 @@ function MemberEntry({
     if (!signingOut.current) await alone(() => askSignOut(through));
   };
   const askSignOut = async (through: SignOutThrough = (leave) => leave()) => {
-    let asked = false;
-    // Another account may have signed in since, and a sign-out would be theirs.
-    const mine = async () => {
-      if (await lists.ready()) return true;
-      if (lists.unanswered) setError(SIGN_OUT_FAILED);
-      return false;
+    // What the person agreed to lose. The page can still be used while the account is checked.
+    const agreed = { asked: false, typing: false, requests: new Set<unknown>() };
+    const covered = () =>
+      lists.snapshot().changes.every((change) => agreed.requests.has(change.request)) &&
+      (!lists.count || agreed.typing || !agreed.asked || !typing.current);
+    const agree = async (): Promise<boolean> => {
+      // Another account may have signed in since, and a sign-out would be theirs.
+      if ((lists.count || agreed.asked) && !(await lists.ready())) {
+        if (lists.unanswered) setError(SIGN_OUT_FAILED);
+        return false;
+      }
+      if (covered()) return true;
+      const requests = new Set<unknown>(lists.snapshot().changes.map((change) => change.request)),
+        typed = typing.current;
+      if (!(await ask(signOutWords(lists.count, typed)))) return false;
+      Object.assign(agreed, { asked: true, typing: typed, requests });
+      return agree();
     };
-    if (lists.count && !(await mine())) return;
-    if (lists.count) {
-      asked = true;
-      if (!(await ask(signOutWords(lists.count, typing.current))) || !(await mine())) return;
-    }
+    if (!(await agree())) return;
     // Leaving a page can ask a question of its own, and someone else may have signed in by its answer.
     through(
       () =>
         void alone(async () => {
-          if (!asked || (await mine())) leaveAccount();
+          if (await agree()) leaveAccount();
         }),
-      asked,
+      agreed.asked,
     );
   };
   const leaveAccount = () => {
@@ -1127,7 +1134,7 @@ function MemberWorkspace({
     };
     if (!lists.count) return guardLeave(go);
     // Another account isn't told what this one kept. With no answer, the page already says there's something.
-    if (!(await lists.ready()) && !lists.unanswered) return;
+    if (!(await lists.ready()) && (lists.away || !lists.unanswered)) return;
     if (!lists.count) return guardLeave(go);
     if (!(await ask(leaveWords(lists.count, tableDirty.current)))) return;
     tableDirty.current = false;

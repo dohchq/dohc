@@ -117,6 +117,10 @@ export class ListChanges {
   get unanswered() {
     return this.#failed || this.#away;
   }
+  /** The page is out of view, where it asks nothing either. */
+  get away() {
+    return this.#away;
+  }
 
   #set(next: Partial<Snapshot>) {
     this.#snapshot = { ...this.#snapshot, ...next };

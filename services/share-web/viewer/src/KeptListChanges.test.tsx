@@ -922,6 +922,25 @@ describe("the account", () => {
     expect(user).toEqual({ id: "lee", name: "Lee" });
   });
 
+  it("asks again about a change sent after the person agreed to sign out", async () => {
+    await kept();
+    await press("Sign out");
+    await asked();
+    heldPath = "/api/account/session";
+    await focus();
+    await press("Sign out", dialog()!);
+    fates = ["lost-request"];
+    await edit("90", "Edit Amount: 80");
+    await act(async () => letGo!());
+    await asked();
+    expect(dialog()!.textContent).toContain("A list also has a change you haven't submitted.");
+    await press("Cancel", dialog()!);
+    expect(user).toEqual({ id: "ana", name: "Ana" });
+    await settle(() => writes.length === 1);
+    expect(writes[0]).toMatchObject({ recordId: "train", value: 90 });
+    await settle(() => text().split(LOST).length === 3);
+  });
+
   it("deletes a change the canvas's own read of the account ended, though the next one fails", async () => {
     await kept();
     const real = vi.mocked(fetch).getMockImplementation()!;
@@ -1116,6 +1135,25 @@ describe("leaving the page", () => {
     // The browser doesn't ask what the person just answered.
     expect(moved).toHaveBeenCalledWith(expect.stringContaining(ownerPagePath(HOME)));
     expect(leaving()).toBe(false);
+  });
+
+  it("opens no question about a link once the page went out of view", async () => {
+    const moved = vi.spyOn(navigate, "to").mockReturnValue();
+    await openTrip();
+    fates = ["lost-request"];
+    await edit("1010");
+    await shows("dohc could not confirm this change.");
+    heldPath = "/api/account/session";
+    await focus();
+    const files = [...host.querySelectorAll("a")].find((each) => each.textContent === "Files")!;
+    await act(async () => files.click());
+    await sleep();
+    await act(async () => letGo!());
+    expect(dialog()).toBeNull();
+    await wake();
+    await shows("dohc could not confirm this change.");
+    expect(dialog()).toBeNull();
+    expect(moved).not.toHaveBeenCalled();
   });
 
   it("doesn't ask another account about what this one kept", async () => {
