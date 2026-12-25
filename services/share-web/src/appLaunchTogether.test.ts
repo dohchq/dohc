@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { expect, it, vi } from "vitest";
-import { APP_HANDOFF_MS, createAppLaunchHandler } from "./appLaunch";
+import { APP_HANDOFF_MS, APP_SESSION_MS, createAppLaunchHandler } from "./appLaunch";
 
 const config = { viewerOrigin: "https://viewer.example.com", appDomain: "example.net" };
 const small = "a".repeat(64),
@@ -38,6 +38,32 @@ function fixture() {
     new Response(publicationId === large ? largeJs : js, {
       headers: { "content-type": "text/javascript; charset=utf-8" },
     });
+  const fetchRelay = async (request: Request) => {
+    const path = new URL(request.url).pathname,
+      publicationId = /[a-e]{64}/.exec(path)![0];
+    if (path.includes("/events")) {
+      eventChecks.push(publicationId);
+      await new Promise<void>((resolve, reject) => {
+        request.signal.addEventListener("abort", () => reject(request.signal.reason));
+        void Promise.resolve(eventsHeld).then(resolve);
+      });
+      return Response.json({ changed: [] });
+    }
+    if (!path.includes("/blobs/")) {
+      const held = nextCheck;
+      nextCheck = undefined;
+      await held;
+      return answers.get(publicationId)?.() ?? describe(publicationId);
+    }
+    downloads.push(publicationId);
+    const waiting = slow.get(publicationId);
+    if (!waiting) return files(publicationId);
+    return new Promise<Response>((answer, reject) => {
+      // Holding the request, as fetch does, keeps its abort arriving.
+      waiting.push({ request, answer });
+      request.signal.addEventListener("abort", () => reject(request.signal.reason));
+    });
+  };
   const handler = createAppLaunchHandler({
     config,
     relayUrl: "https://relay.example.org",
@@ -49,36 +75,24 @@ function fixture() {
       setCookie: null,
       currentCapability: async () => "capability",
     }),
-    fetchRelay: async (request) => {
-      const path = new URL(request.url).pathname,
-        publicationId = /[a-e]{64}/.exec(path)![0];
-      if (path.includes("/events")) {
-        eventChecks.push(publicationId);
-        await eventsHeld;
-        return Response.json({ changed: [] });
-      }
-      if (!path.includes("/blobs/")) {
-        const held = nextCheck;
-        nextCheck = undefined;
-        await held;
-        return answers.get(publicationId)?.() ?? describe(publicationId);
-      }
-      downloads.push(publicationId);
-      const waiting = slow.get(publicationId);
-      if (!waiting) return files(publicationId);
-      return new Promise((answer, reject) => {
-        // Holding the request, as fetch does, keeps its abort arriving.
-        waiting.push({ request, answer });
-        request.signal.addEventListener("abort", () => reject(request.signal.reason));
-      });
-    },
+    resolveNamedMaterial: async (_workspace, _publication, cookie) => ({
+      ok: true,
+      kind: "named",
+      admissionKey: cookie!,
+      setCookie: null,
+      fetchRelay,
+    }),
+    fetchRelay,
   });
   /** Gets a person as far as the app's own page, whose request builds the document. */
-  async function arrive(publicationId: string) {
+  async function arrive(publicationId: string, named = false) {
     const issued = await handler.handle(
       new Request(config.viewerOrigin + "/api/apps/launch", {
         method: "POST",
-        body: JSON.stringify({ discriminator: "abcdefghijkl", publicationId }),
+        body: JSON.stringify({
+          ...(named ? { workspaceId: "workspace" } : { discriminator: "abcdefghijkl" }),
+          publicationId,
+        }),
         headers: {
           host: "viewer.example.com",
           origin: config.viewerOrigin,
@@ -271,10 +285,11 @@ it("counts a document being read, and never pushes it out", async () => {
   await f.checkHeld();
   // Reading it twice at once would hold another copy.
   expect(await page.read()).toBe(503);
-  const noRoom = await f.open(large);
+  // One that doesn't fit is refused, not answered with a page that has nothing to collect.
+  expect((await f.open(large)).status).toBe(404);
+  expect((await page.reload()).status).toBe(404);
   release();
-  expect(await read).toBe(200);
-  expect(await noRoom.read()).toBe(404);
+  expect(await read).toBe(404);
   expect(await (await f.open(large)).read()).toBe(200);
 });
 
@@ -288,6 +303,31 @@ it("holds two finished documents at most while their event checks are slow", asy
   release();
   expect((await Promise.all(pages)).map((page) => page.status)).toEqual([200, 200, 200, 200]);
   expect(f.eventChecks).toHaveLength(4);
+});
+
+it("opens an app whose event check runs out of time, and asks the person behind it to try again", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const f = fixture();
+    f.holdEvents();
+    const page = f.open(small);
+    await vi.waitFor(() => expect(f.eventChecks).toHaveLength(1));
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect((await page).status).toBe(200);
+    expect(await (await page).read()).toBe(200);
+    // A relay check that ignores its deadline keeps its turn past it.
+    const people = await Promise.all([f.arrive(other), f.arrive(other, true)]);
+    const release = f.holdNextCheck(),
+      first = people[0]!.open();
+    await f.checkHeld();
+    const waiting = people[1]!.open();
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect((await waiting).status).toBe(503);
+    release();
+    expect((await first).status).toBe(404);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("gives a reloaded page its own document while the old page's is still being checked", async () => {
@@ -309,11 +349,29 @@ it("still counts a document that expires while it's being read", async () => {
     read = page.read();
   await f.checkHeld();
   f.advance(APP_HANDOFF_MS);
-  const noRoom = await f.open(large);
-  expect(await noRoom.read()).toBe(404);
+  expect((await f.open(large)).status).toBe(404);
   release();
   expect(await read).toBe(404);
   expect(await (await f.open(large)).read()).toBe(200);
+});
+
+it("lets go of an uncollected document when its session ends during a reload", async () => {
+  const f = fixture(),
+    page = await f.open(large);
+  expect(await page.read()).toBe(200);
+  f.advance(APP_SESSION_MS - 1_000);
+  const waiting = await f.open(small),
+    uncollected = await page.reload();
+  const release = f.holdNextCheck(),
+    late = uncollected.reload();
+  await f.checkHeld();
+  f.advance(1_000);
+  release();
+  expect((await late).status).toBe(404);
+  // Still held, it would take the room and push out the page that waits.
+  const next = await f.open(large);
+  expect(await waiting.read()).toBe(200);
+  expect(await next.read()).toBe(200);
 });
 
 it("rebuilds a collected document on reload without extending the session", async () => {

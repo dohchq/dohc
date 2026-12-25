@@ -1175,9 +1175,9 @@ export function createAppLaunchHandler(options: {
               signal.throwIfAborted()
             )
               await Promise.race([left, ...building.values()]);
-          } catch (error) {
+          } catch {
             launch.rebuilding = false;
-            throw error;
+            throw new RelayUnavailable();
           }
           const watched = relayAppEvents(
             {
@@ -1204,7 +1204,13 @@ export function createAppLaunchHandler(options: {
             )
             .catch(() => null);
           // The event check is part of the turn, so finished documents can't pile up behind a slow one.
-          const build = Promise.all([document(launch, signal), watched]).finally(() => {
+          const build = Promise.all([
+            document(launch, signal).then((doc) => {
+              signal.throwIfAborted();
+              return doc;
+            }),
+            watched,
+          ]).finally(() => {
             building.delete(app);
             launch.rebuilding = false;
           });
@@ -1216,13 +1222,9 @@ export function createAppLaunchHandler(options: {
             ),
           );
           const [doc, seen] = await build;
-          signal.throwIfAborted();
-          if (launches.get(host) !== launch) return refusal();
-          if (launch.expires <= now()) {
-            launches.delete(host);
-            return refusal();
-          }
+          if (launches.get(host) !== launch || launch.expires <= now()) return refusal();
           stage(launch, doc.html);
+          if (!launch.staged) throw new RelayUnavailable();
           const proof = token();
           launch.cookieHash = hash(cookie);
           launch.proofHash = hash(proof);
