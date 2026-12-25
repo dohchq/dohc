@@ -155,14 +155,23 @@ export function createT3CodeConnection(dependencies: {
     return openT3CodeSession({ origin, signIn, fetch: dependencies.fetch });
   };
 
-  async function use<T>(call: (session: T3CodeSession) => Promise<T>): Promise<T> {
+  async function use<T>(
+    call: (session: T3CodeSession) => Promise<T>,
+    signal?: AbortSignal,
+  ): Promise<T> {
     const made = changes;
     const current = (opening ??= open());
+    let opened = false;
     try {
-      return await call(await current);
+      const session = await current;
+      opened = true;
+      return await call(session);
     } catch (error) {
       // Other calls may be using the session, so it ends only when it may be at fault.
-      const fine = error instanceof T3CodeError && ABOUT_ONE_THREAD.includes(error.problem);
+      // A read its caller no longer needs says nothing of the session. One stopped for being late may.
+      const unneeded = opened && signal?.aborted && !(signal.reason instanceof T3CodeError);
+      const fine =
+        unneeded || (error instanceof T3CodeError && ABOUT_ONE_THREAD.includes(error.problem));
       if (opening === current && !fine) drop();
       // T3 Code no longer takes this sign-in, so dohc keeps it no longer.
       if (error instanceof T3CodeError && error.problem === "not-allowed" && made === changes)
@@ -214,15 +223,18 @@ export function createT3CodeConnection(dependencies: {
     projects: () => use(listT3CodeProjects),
     models: () => use(listT3CodeModels),
     threads: (input) => use((session) => listT3CodeThreads(session, input)),
-    conversation: (id, signal) => use((session) => canvasConversation(session, id, signal)),
+    conversation: (id, signal) => use((session) => canvasConversation(session, id, signal), signal),
     children: (projectId, parent, signal) =>
-      use((session) => canvasChildren(session, projectId, parent, signal)),
-    activity: (input, signal) => use((session) => listT3CodeThreadActivity(session, input, signal)),
-    look: (threadId, signal) => use((session) => lookAtT3CodeThread(session, threadId, signal)),
+      use((session) => canvasChildren(session, projectId, parent, signal), signal),
+    activity: (input, signal) =>
+      use((session) => listT3CodeThreadActivity(session, input, signal), signal),
+    look: (threadId, signal) =>
+      use((session) => lookAtT3CodeThread(session, threadId, signal), signal),
     startThread: (input) => use((session) => startT3CodeThread(session, input)),
-    thread: (threadId, signal) => use((session) => readT3CodeThread(session, threadId, signal)),
+    thread: (threadId, signal) =>
+      use((session) => readT3CodeThread(session, threadId, signal), signal),
     run: (threadId, runId, signal) =>
-      use((session) => readT3CodeRun(session, { threadId, runId }, signal)),
+      use((session) => readT3CodeRun(session, { threadId, runId }, signal), signal),
     question: (threadId, requestId) =>
       use((session) => readT3CodeQuestion(session, { threadId, requestId })),
     answer: (threadId, requestId, answers) =>

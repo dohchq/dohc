@@ -189,6 +189,7 @@ function TestDesk(props: {
   openSearch?: () => void;
   closeTop?: () => boolean;
   openCanvasNumber?: (number: number) => void;
+  openThreadWidget?: (target: { canvas: string; link: string }) => string | null;
   children?: ReactNode;
 }) {
   const { runtime, openCanvasSettings, closeSheets, openChat } = props;
@@ -211,6 +212,7 @@ function TestDesk(props: {
       openCanvasNumber: (number) => desk.current.openCanvasNumber?.(number),
       closeSheets,
       openChat,
+      openThreadWidget: (target) => desk.current.openThreadWidget?.(target) ?? null,
     });
     return () => registerDesk(null);
   }, [registerDesk, openCanvasSettings, closeSheets, openChat]);
@@ -278,6 +280,7 @@ function renderHost(
     openSearch?: () => void;
     closeTop?: () => boolean;
     openCanvasNumber?: (number: number) => void;
+    openThreadWidget?: (target: { canvas: string; link: string }) => string | null;
     desk?: ReactNode;
     onRuntime?: (runtime: CanvasRuntimeHandle) => void;
   },
@@ -322,6 +325,7 @@ function renderHost(
               openSearch={options?.openSearch}
               closeTop={options?.closeTop}
               openCanvasNumber={options?.openCanvasNumber}
+              openThreadWidget={options?.openThreadWidget}
             >
               {options?.desk}
             </TestDesk>
@@ -377,7 +381,10 @@ function pageBridge(text: string) {
 // until the canvas decides.
 type CanvasOpens =
   | { surface: string; shows?: string; query?: string }
-  | { desk: "openChat" | "openAgentSettings" | "openCanvasSettings"; with: unknown };
+  | {
+      desk: "openChat" | "openAgentSettings" | "openCanvasSettings" | "openThreadWidget";
+      with: unknown;
+    };
 const CANVAS_TARGETS: {
   [K in NoticeTarget["to"]]: {
     target: Extract<NoticeTarget, { to: K }>;
@@ -403,6 +410,10 @@ const CANVAS_TARGETS: {
   "chat-channel": {
     target: { to: "chat-channel", channel: "chan-1" },
     opens: { desk: "openChat", with: { channelId: "chan-1" } },
+  },
+  "thread-widget": {
+    target: { to: "thread-widget", canvas: "canvas-1", link: "link-1" },
+    opens: { desk: "openThreadWidget", with: expect.objectContaining({ link: "link-1" }) },
   },
   collection: {
     target: { to: "collection", path: "tasks" },
@@ -1234,7 +1245,12 @@ describe("CanvasRuntimeHost", () => {
           ],
         })),
       });
-      const desk = { openChat: vi.fn(), openAgentSettings: vi.fn(), openCanvasSettings: vi.fn() };
+      const desk = {
+        openChat: vi.fn(),
+        openAgentSettings: vi.fn(),
+        openCanvasSettings: vi.fn(),
+        openThreadWidget: vi.fn(() => null),
+      };
       let runtime: CanvasRuntimeHandle | null = null;
       renderHost(desk.openCanvasSettings, { ...desk, onRuntime: (next) => (runtime = next) });
       // The status has loaded, so a too-large document's Notice can open.
@@ -1255,6 +1271,17 @@ describe("CanvasRuntimeHost", () => {
       else expect(screen.queryByText(/dohc cannot open/)).toBeNull();
     },
   );
+
+  it("says why a thread's Notice can't open its canvas", async () => {
+    setupBridge();
+    let runtime: CanvasRuntimeHandle | null = null;
+    renderHost(vi.fn(), {
+      openThreadWidget: () => "The canvas is gone.",
+      onRuntime: (next) => (runtime = next),
+    });
+    act(() => runtime!.openNoticeTarget({ to: "thread-widget", canvas: "gone", link: "link-1" }));
+    expect(await screen.findByText("The canvas is gone.")).toBeTruthy();
+  });
 
   it("opens Main's App access for an app that waits", async () => {
     setupBridge();

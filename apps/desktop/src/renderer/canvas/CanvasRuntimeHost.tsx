@@ -172,6 +172,8 @@ export interface CanvasDeskCallbacks {
   openCanvasNumber: (number: number) => void;
   closeSheets?: () => void;
   openChat?: (target: { channelId?: string | null; threadId?: string; messageId?: string }) => void;
+  // Goes to a thread's widget, on whichever canvas it is, or says why it can't.
+  openThreadWidget?: (target: { canvas: string; link: string }) => string | null;
 }
 
 export interface CanvasRuntimeHandle {
@@ -745,6 +747,9 @@ export function CanvasRuntimeHost(props: {
           deskRef.current.openChat({ channelId: target.channel });
           return Promise.resolve(null);
         }
+      }
+      if (target.to === "thread-widget" && deskRef.current?.openThreadWidget) {
+        return Promise.resolve(deskRef.current.openThreadWidget(target));
       }
       if (target.to === "history") {
         openHomeHistory();

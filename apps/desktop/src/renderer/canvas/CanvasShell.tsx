@@ -1948,6 +1948,18 @@ function Desk({
     if (roomReveal.canvas === id && card) stage.current?.reveal(card.bounds);
   }, [roomReveal, id, current]);
 
+  // A thread widget opened from elsewhere comes into view once its canvas has read its threads.
+  const [threadReveal, setThreadReveal] = useState<{ canvas: string; link: string } | null>(null);
+  useLayoutEffect(() => {
+    const reading = threads.pending || (localThreads === undefined && !threads.error);
+    if (!threadReveal || (threadReveal.canvas === id && reading)) return;
+    setThreadReveal(null);
+    const link = localThreads?.find((each) => each.id === threadReveal.link);
+    if (threadReveal.canvas !== id || !link) return;
+    setActive("thread:" + link.id);
+    stage.current?.reveal(link.bounds);
+  }, [threadReveal, id, localThreads, threads.pending, threads.error]);
+
   // Only `reopen` takes a canvas out of Settled. Looking at one, or editing it, leaves it there.
   function select(canvas: string) {
     if (!live.current) return;
@@ -2624,6 +2636,15 @@ function Desk({
     deskCallbackRef.current.closeSync?.();
     setSettingsPage(null);
   }
+  function openThreadWidget(target: { canvas: string; link: string }) {
+    if (!records.some((record) => record.layout.id === target.canvas))
+      return unavailableIds.includes(target.canvas)
+        ? "dohc can't read this thread's canvas right now."
+        : "This thread's canvas is no longer on this computer.";
+    select(target.canvas);
+    setThreadReveal({ canvas: target.canvas, link: target.link });
+    return null;
+  }
   function openChatTarget(target: {
     channelId?: string | null;
     threadId?: string;
@@ -2967,6 +2988,7 @@ function Desk({
     showAppAccess,
     close,
     openChatTarget,
+    openThreadWidget,
     retryDeletion,
     replacementFor,
     closeSync: runtime.syncSettings?.close,
@@ -3004,6 +3026,7 @@ function Desk({
         deskCallbackRef.current.close();
       },
       openChat: (target) => deskCallbackRef.current.openChatTarget(target),
+      openThreadWidget: (target) => deskCallbackRef.current.openThreadWidget(target),
     });
     return () => registerDesk(null);
   }, [registerDesk, openHomeFiles, files, folders, canvasTitles, current]);

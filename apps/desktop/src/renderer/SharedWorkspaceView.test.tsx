@@ -820,6 +820,10 @@ const SHARED_TARGETS: {
   },
   chat: { target: { to: "chat", thread: "thread-1", message: "msg-1" }, says: NO_CHAT_HERE },
   "chat-channel": { target: { to: "chat-channel", channel: "chan-1" }, says: NO_CHAT_HERE },
+  "thread-widget": {
+    target: { to: "thread-widget", canvas: "canvas-1", link: "link-1" },
+    says: CANNOT_HERE,
+  },
   automation: { target: { to: "automation", automation: "triage" }, says: CANNOT_HERE },
   "share-changes": { target: { to: "share-changes", proposalId: "proposal-1" }, says: CANNOT_HERE },
   "sharing-declined": {

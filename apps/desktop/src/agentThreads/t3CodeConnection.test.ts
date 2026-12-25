@@ -138,6 +138,61 @@ describe("dohc's connection to T3 Code", () => {
     await vi.waitFor(() => expect(t3.ended).toBe(1));
   });
 
+  it("keeps the shared session when dohc itself stops a read, and ends it when T3 Code is late", async () => {
+    const methods: (string | undefined)[] = [];
+    const { t3, connection, forward } = await setup({
+      fetch: (input, init) => {
+        methods.push(init?.method);
+        return fetch(input, init);
+      },
+    });
+    await connection.signIn({ open: browser });
+    await forward("f1");
+    const ended = () => methods.filter((method) => method === "DELETE").length;
+    const stopWith = async (reason?: Error) => {
+      const stop = new AbortController();
+      const asked = new Promise<void>((resolve) => {
+        t3.tools.t3_thread_list = async () => {
+          resolve();
+          await new Promise(() => {});
+        };
+      });
+      const read = problemOf(connection.activity({ projectId: null }, stop.signal));
+      await asked;
+      stop.abort(reason);
+      expect(await read).toBe("not-running");
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    };
+    await stopWith();
+    expect(ended()).toBe(0);
+    await forward("f2");
+    await stopWith(new T3CodeError("not-running", "T3 Code did not answer in time."));
+    expect(ended()).toBe(1);
+  });
+
+  it("opens a session anew after one failed to open for a read that was stopped meanwhile", async () => {
+    let open = false;
+    let asked = (_refuse: () => void) => {};
+    const opening = new Promise<() => void>((resolve) => (asked = resolve));
+    const { connection, forward } = await setup({
+      fetch: (input, init) =>
+        open
+          ? fetch(input, init)
+          : new Promise((_, reject) => asked(() => reject(new TypeError("fetch failed")))),
+    });
+    open = true;
+    await connection.signIn({ open: browser });
+    open = false;
+    const stop = new AbortController();
+    const read = problemOf(connection.activity({ projectId: null }, stop.signal));
+    const refuse = await opening;
+    stop.abort();
+    refuse();
+    expect(await read).toBe("not-running");
+    open = true;
+    await forward("f1");
+  });
+
   it("drops a sign-in T3 Code no longer takes", async () => {
     const { t3, store, connection, forward } = await setup();
     await store.save({
@@ -196,6 +251,54 @@ describe("dohc's connection to T3 Code", () => {
     expect(saved).toEqual([null]);
     expect((await store.load())?.access).toBeNull();
     expect(await connection.access()).toBeNull();
+  });
+
+  it("says when a private box may lie behind a thread's newest activity, and asks which threads at work wait", async () => {
+    const { t3, connection } = await setup();
+    await connection.signIn({ open: browser });
+    const box = { itemId: "box", type: "secret_request", runId: "run", status: "waiting" };
+    const other = { itemId: "tool", type: "dynamic_tool", runId: "run", status: "completed" };
+    const read = async (activeRunId: string | null, items: unknown[], more: object) => {
+      t3.tools.t3_thread_read = () => ({
+        thread: {
+          title: "Shop",
+          activeRunId,
+          pendingRequestCount: 0,
+          archived: false,
+          settled: false,
+        },
+        recentRuns: [],
+        items,
+        ...more,
+      });
+      return connection.thread("t1");
+    };
+    const older = { earlierPosition: 40 };
+    expect(await read("run", [box], older)).toMatchObject({
+      waitingOnPerson: true,
+      waitingItemId: "box",
+      privateBox: "box",
+      mayHideBox: false,
+    });
+    const hidden = await read("run", [other], older);
+    expect(hidden).toMatchObject({ waitingOnPerson: false, mayHideBox: true });
+    expect(hidden.privateBox).toBeUndefined();
+    // Nothing is older than what T3 Code gave, or no work goes on that could wait on a box.
+    expect(await read("run", [other], {})).toMatchObject({ mayHideBox: false });
+    expect(await read(null, [box], older)).toMatchObject({
+      waitingOnPerson: false,
+      mayHideBox: false,
+    });
+
+    t3.tools.t3_thread_list = () => ({ threads: [], nextCursor: null });
+    await connection.activity({ projectId: null, open: true });
+    expect(t3.calls.at(-1)!.args).toEqual({
+      allProjects: true,
+      settled: false,
+      includeSubagents: true,
+      limit: 100,
+      statuses: ["preparing", "starting", "running", "waiting"],
+    });
   });
 
   it("forgets the sign-in on request", async () => {

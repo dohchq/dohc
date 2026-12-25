@@ -2,6 +2,7 @@ import type { LinkedChatStore } from "@dohc/workspace-contracts/engine";
 import { MAX_FORWARD_ROWS, type ForwardLedger, type ForwardRow } from "./forwardLedger";
 import { forwardIdOf } from "./forwarding";
 import { T3CodeError, type T3CodeRun, type T3CodeThreadState } from "./t3Code";
+import type { T3CodeConnection } from "./t3CodeConnection";
 
 // What an agent thread is doing with the last message dohc forwarded to it
 // from each chat thread, for the line at the foot of the chat (ADR 0016): in
@@ -51,6 +52,8 @@ export interface ThreadStatesDependencies {
   ledger: ForwardLedger;
   tool: {
     thread(threadId: string, signal: AbortSignal): Promise<T3CodeThreadState>;
+    /** One page of the threads at work, with whether each waits on the person. */
+    activity: T3CodeConnection["activity"];
     /** Where one run stands, asked by its id. The tool lists only a thread's newest runs. */
     run(threadId: string, runId: string, signal: AbortSignal): Promise<T3CodeRun["state"]>;
     forward(input: {
@@ -87,18 +90,22 @@ const STATUS_READ_MS = 10_000;
 const FAILED_LOOKS_BEFORE_UNCHECKED = 2;
 const PAGE = 200;
 
-function bounded<T>(read: (signal: AbortSignal) => Promise<T>): Promise<T> {
+/** What `read` gives, or a refusal once T3 Code has taken too long. */
+export function bounded<T>(
+  read: (signal: AbortSignal) => Promise<T>,
+  ms = STATUS_READ_MS,
+): Promise<T> {
   const stop = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       const error = new T3CodeError(
         "not-running",
-        `T3 Code did not answer within ${STATUS_READ_MS / 1_000} seconds.`,
+        `T3 Code did not answer within ${ms / 1_000} seconds.`,
       );
       reject(error);
       stop.abort(error);
-    }, STATUS_READ_MS);
+    }, ms);
     timer.unref?.();
   });
   return Promise.race([read(stop.signal), late]).finally(() => clearTimeout(timer));
@@ -121,8 +128,22 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
   // The last message order read in each row's chat thread, so a reply is looked for once.
   const read = new Map<string, number>();
   const lastAnswer = new Map<string, { atMs: number; failedLooks: number }>();
+  // What waits on the person in each row's thread, and since when dohc has seen it wait.
+  // `box` is the private box dohc saw in a run, which other work there can put out of sight.
+  interface Asks {
+    what: string;
+    questionId: string | null;
+    sinceMs: number;
+    box: { runId: string; itemId: string } | null;
+  }
+  const asks = new Map<string, Asks>();
+  // The rows whose thread the last look heard about.
+  const heard = new Set<string>();
+  // Those of them whose thread has no private box that dohc never saw.
+  const cleared = new Set<string>();
   const answeredThisLook = new Map<string, number | false>();
   let stopped = false;
+  let ready = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let checking: Promise<void> | null = null;
   // What a look that is asked for during another must cover: every workspace, or these.
@@ -142,6 +163,7 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
   // meets the row it may already have.
   let writes: Promise<void> = ledger.list().then((saved) => {
     for (const row of saved.slice(-maxRows)) rows.set(keyOf(row), row);
+    ready = true;
   }, failed);
   const loaded = writes;
   const write = (work: () => Promise<void>): Promise<void> => {
@@ -158,6 +180,9 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
     lines.delete(key);
     read.delete(key);
     lastAnswer.delete(key);
+    asks.delete(key);
+    heard.delete(key);
+    cleared.delete(key);
     void write(() => ledger.remove(row)).catch(() => undefined);
     return true;
   };
@@ -285,13 +310,102 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
     });
   }
 
-  /** Sets a row's line from what its thread is doing, and reminds the thread when its work ended in silence. */
-  async function follow(row: ForwardRow, thread: T3CodeThreadState): Promise<void> {
+  /**
+   * Whether the tool's list of the threads at work says that this one waits on
+   * the person. It counts a private box however much came after it. Null when
+   * the list doesn't say.
+   */
+  async function listedWaiting(threadId: string): Promise<boolean | null> {
+    try {
+      return await bounded(async (signal) => {
+        for (let cursor: number | undefined; ;) {
+          const page = await dependencies.tool.activity(
+            { projectId: null, open: true, cursor },
+            signal,
+          );
+          const row = page.threads.find((entry) => entry.threadId === threadId);
+          if (row) return row.waiting;
+          if (page.nextCursor === null || page.nextCursor <= (cursor ?? 0)) return null;
+          signal.throwIfAborted();
+          cursor = page.nextCursor;
+        }
+      });
+    } catch (error) {
+      failed(error);
+      return null;
+    }
+  }
+
+  /**
+   * The thread, with the private box dohc saw there while T3 Code doesn't say
+   * that it is over, and whether dohc knows what waits there. The newest
+   * activity can leave out a box, which nothing else in the thread's own state
+   * tells of. `lists` holds what the list said in this look, by thread.
+   */
+  async function withBox(
+    row: ForwardRow,
+    thread: T3CodeThreadState,
+    lists: Map<string, Promise<boolean | null>>,
+  ): Promise<{ thread: T3CodeThreadState; sure: boolean }> {
+    const key = keyOf(row);
+    if (!thread.mayHideBox) cleared.add(key);
+    const box = asks.get(key)?.box;
+    const seen = box && box.runId === thread.activeRunId ? box : null;
+    if (!thread.mayHideBox || thread.waitingOnPerson || (!seen && cleared.has(key)))
+      return { thread, sure: true };
+    let listed = lists.get(row.toolThreadId);
+    if (!listed) lists.set(row.toolThreadId, (listed = listedWaiting(row.toolThreadId)));
+    const waiting = await listed;
+    if (waiting === false) {
+      if (isCurrent(row)) cleared.add(key);
+      return { thread, sure: true };
+    }
+    if (!seen) return { thread, sure: false };
+    return {
+      thread: {
+        ...thread,
+        waitingOnPerson: true,
+        waitingItemId: seen.itemId,
+        privateBox: seen.itemId,
+      },
+      sure: waiting === true,
+    };
+  }
+
+  /**
+   * Sets a row's line from what its thread is doing, and reminds the thread
+   * when its work ended in silence. `sure` is whether dohc knows what waits there.
+   */
+  async function follow(row: ForwardRow, thread: T3CodeThreadState, sure: boolean): Promise<void> {
     const { reminder } = row;
+    const key = keyOf(row);
+    const { questionId } = thread;
+    const what = questionId ?? thread.waitingItemId ?? "";
+    if (!thread.waitingOnPerson) asks.delete(key);
+    else {
+      const was = asks.get(key);
+      const { activeRunId: runId, privateBox: itemId } = thread;
+      let box = was?.box?.runId === runId && thread.mayHideBox ? was.box : null;
+      if (runId !== null && itemId !== undefined)
+        box = was?.box?.runId === runId && was.box.itemId === itemId ? was.box : { runId, itemId };
+      if (was?.what !== what || was.questionId !== questionId || was.box !== box)
+        asks.set(key, {
+          what,
+          questionId,
+          sinceMs: was?.what === what ? was.sinceMs : nowMs(),
+          box,
+        });
+    }
     // What the thread waits on, for a message whose work waits or is in line behind work that does.
     const waiting = thread.waitingOnPerson
       ? { on: true, questionId: thread.questionId }
       : { on: false, questionId: null };
+    // A question can outlive the work that asked it. dohc stops asking about a
+    // silent row, so the row isn't one while something may wait there.
+    const quiet = (sentAtMs: number, toolMs: number) => {
+      if (thread.waitingOnPerson) show(row, "waiting-in-tool", sentAtMs, nowMs(), waiting);
+      else if (sure) show(row, "silent", sentAtMs, toolMs);
+    };
     if (reminder.state === "recorded") {
       // dohc stopped between recording the reminder and learning whether the
       // tool took it. None follows it. The line goes by the work the thread
@@ -303,7 +417,7 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
           : show(row, "working", reminder.atMs, reminder.atMs);
       if (since.some((entry) => entry.state === "in-line"))
         return show(row, "in-line", reminder.atMs, reminder.atMs, waiting);
-      return show(row, "silent", reminder.atMs, nowMs());
+      return quiet(reminder.atMs, nowMs());
     }
     const sentAtMs = reminder.state === "sent" ? reminder.atMs : row.forwardedAtMs;
     const { phase, run } = await phaseOf(
@@ -317,7 +431,7 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
       return thread.waitingOnPerson
         ? show(row, "waiting-in-tool", sentAtMs, nowMs(), waiting)
         : show(row, "working", sentAtMs, run?.startedAtMs ?? sentAtMs);
-    if (reminder.state === "sent") return show(row, "silent", sentAtMs, run?.endedAtMs ?? nowMs());
+    if (reminder.state === "sent") return quiet(sentAtMs, run?.endedAtMs ?? nowMs());
 
     const message = await dependencies.reminder(row);
     if (!isCurrent(row) || message === "later") return;
@@ -367,12 +481,15 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
     let anyFailed = false;
     answeredThisLook.clear();
     const threads = new Map<string, Promise<Answer<T3CodeThreadState>>>();
+    const lists = new Map<string, Promise<boolean | null>>();
     const changed = new Set<string>();
     for (const first of [...rows.values()]) {
       if (stopped) return false;
       if (!isCurrent(first)) continue;
       const key = keyOf(first);
       const before = lines.get(key);
+      const asked = asks.get(key);
+      const wasHeard = heard.has(key);
       const settled = before?.state === "silent";
       const chatChanged = scope.all || scope.workspaces.has(first.workspaceId);
       try {
@@ -386,7 +503,16 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
             threads.set(first.toolThreadId, thread);
           }
           const state = await status(first, thread);
-          if (isCurrent(first)) await follow(first, state);
+          const known = isCurrent(first) ? await withBox(first, state, lists) : null;
+          if (known && isCurrent(first)) {
+            await follow(first, known.thread, known.sure);
+            // A reminder puts another row in place for the same message.
+            const { messageId, toolThreadId } = rows.get(key) ?? {};
+            if (messageId === first.messageId && toolThreadId === first.toolThreadId) {
+              if (known.sure) heard.add(key);
+              else heard.delete(key);
+            }
+          }
         }
       } catch (error) {
         if (error instanceof T3CodeError && error.problem === "thread-gone") {
@@ -395,11 +521,19 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
             if (row.toolThreadId === first.toolThreadId && drop(row)) changed.add(row.workspaceId);
         } else {
           anyFailed = true;
+          heard.delete(key);
+          cleared.delete(key);
           failed(error);
         }
       }
       tallyLook(key);
-      if (lines.get(key) !== before || !rows.has(key)) changed.add(first.workspaceId);
+      if (
+        lines.get(key) !== before ||
+        asks.get(key) !== asked ||
+        heard.has(key) !== wasHeard ||
+        !rows.has(key)
+      )
+        changed.add(first.workspaceId);
     }
     for (const workspaceId of changed) {
       try {
@@ -471,19 +605,22 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
         const had = rows.get(key);
         if (had?.messageId === row.messageId && had.toolThreadId === row.toolThreadId) return;
         const next: ForwardRow = { ...row, reminder: { state: "none" } };
-        const shown = lines.delete(key);
+        lines.delete(key);
+        asks.delete(key);
+        heard.delete(key);
+        cleared.delete(key);
         read.delete(key);
         lastAnswer.delete(key);
         rows.delete(key);
         rows.set(key, next);
         void write(() => ledger.put(next)).catch(() => undefined);
         // More rows than the ledger keeps: the oldest give way.
-        const gone = new Set<string>(shown ? [row.workspaceId] : []);
+        const changed = new Set([row.workspaceId]);
         for (const oldest of rows.values()) {
           if (rows.size <= maxRows) break;
-          if (drop(oldest)) gone.add(oldest.workspaceId);
+          if (drop(oldest)) changed.add(oldest.workspaceId);
         }
-        for (const workspaceId of gone) changedNow(workspaceId);
+        for (const workspaceId of changed) changedNow(workspaceId);
         wantsPoll = true;
         void run();
       });
@@ -510,6 +647,20 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
           ? [`${row.agentId}:${row.chatThreadId}`]
           : [],
       );
+    },
+    /**
+     * The rows of every workspace whose threads dohc still asks about, with
+     * what waits on the person in each and whether the last look heard about
+     * it. Null when the saved rows can't be read.
+     */
+    async followed() {
+      await loaded;
+      if (!ready) return null;
+      return [...rows].flatMap(([key, row]) => {
+        const line = lines.get(key);
+        if (line?.state === "silent") return [];
+        return [{ ...row, line, asks: asks.get(key), heard: heard.has(key) }];
+      });
     },
     /** Forgets every row that matches, such as a workspace's when it leaves this computer or an agent's when it is removed. */
     async forget(match: (row: ForwardRow) => boolean): Promise<void> {

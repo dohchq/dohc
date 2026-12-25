@@ -24,6 +24,7 @@ import type { T3CodeConnection } from "./t3CodeConnection";
 import type { RoomWorkspace } from "../workspaces/room";
 import { agentRooms } from "../workspaces/sharedRoomRequests";
 import { createThreadStates, type AgentThreadLine } from "./threadStates";
+import type { RoomThreads, RoomWaits } from "./threadWaits";
 
 // What the desktop does with agents that have a thread: it forwards each
 // open workspace's messages to them when a chat write lands and when their
@@ -65,6 +66,12 @@ export interface AgentThreadsDependencies {
 }
 
 const WAITING = "agent-waiting:";
+// Names one thing that waits, without saying what. It is its Notice's id too.
+const waitId = (workspaceId: string, agentId: string, ...what: string[]) =>
+  `${WAITING}${agentId}:${createHash("sha256")
+    .update(JSON.stringify([workspaceId, agentId, ...what]))
+    .digest("hex")
+    .slice(0, 40)}`;
 
 function served(
   agent: Pick<AgentWithThread, "id" | "name" | "thread" | "whileBusy" | "note">,
@@ -194,13 +201,7 @@ export function createAgentThreads(dependencies: AgentThreadsDependencies) {
           states
             .lines(workspaceId)
             .filter((line) => line.threadWaiting && line.questionId !== null)
-            .map((line) => [
-              `${WAITING}${line.agentId}:${createHash("sha256")
-                .update(JSON.stringify([workspaceId, line.agentId, line.questionId]))
-                .digest("hex")
-                .slice(0, 40)}`,
-              line,
-            ]),
+            .map((line) => [waitId(workspaceId, line.agentId, line.questionId!), line]),
         );
         for (const [id, waiter] of ids)
           if (!waits.has(id) && !(waiter !== undefined && pending.has(waiter))) {
@@ -338,6 +339,46 @@ export function createAgentThreads(dependencies: AgentThreadsDependencies) {
     },
     /** What each agent thread is doing with the last message forwarded from each of the workspace's chat threads. */
     lines: (workspaceId: string): AgentThreadLine[] => states.lines(workspaceId),
+    /** What waits on the person in the threads that have a message from the workspace's chats in hand. */
+    async waits(workspaceId: string): Promise<RoomWaits> {
+      const { agents } = await dependencies.readSettings();
+      const followed = (await states.followed())?.filter((row) => row.workspaceId === workspaceId);
+      const waiting = new Map<string, RoomWaits["waiting"][number]>();
+      for (const { toolThreadId, agentId, chatThreadId, asks } of followed ?? []) {
+        if (!asks) continue;
+        const requestId = asks.questionId;
+        const id = waitId(
+          workspaceId,
+          agentId,
+          ...(requestId === null ? ["in-tool", toolThreadId, asks.what] : [requestId]),
+        );
+        waiting.set(id, {
+          id,
+          source: { from: "room", chatThreadId, agentId },
+          title: noticeAgentName(agents[agentId]?.name),
+          requestId,
+          sinceMs: Math.min(asks.sinceMs, waiting.get(id)?.sinceMs ?? asks.sinceMs),
+          toolThreadId,
+        });
+      }
+      return {
+        waiting: [...waiting.values()],
+        complete: followed?.every((row) => row.heard) ?? false,
+      };
+    },
+    /** The threads with a message from any workspace's chats in hand, with when the newest went there, and the questions that have a Notice from here. */
+    async roomThreads(): Promise<RoomThreads> {
+      const followed = (await states.followed()) ?? [];
+      const following = new Map<string, number>();
+      for (const { toolThreadId, forwardedAtMs } of followed)
+        following.set(toolThreadId, Math.max(forwardedAtMs, following.get(toolThreadId) ?? 0));
+      return {
+        following,
+        telling: new Set(
+          followed.flatMap(({ line }) => (line?.threadWaiting && line.questionId) || []),
+        ),
+      };
+    },
     /** Asks the tool now what a workspace's agent threads are doing, as after the person answered a thread's question. */
     look(workspaceId: string): void {
       void states.check(workspaceId);

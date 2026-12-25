@@ -855,6 +855,12 @@ export interface T3CodeThreadState {
    * question, and may come from earlier work than the run dohc follows.
    */
   questionId: string | null;
+  /** T3 Code's id for the oldest approval, private box or question that waits, where its newest activity names one. */
+  waitingItemId?: string;
+  /** T3 Code's id for the private box that waits in the run going now, where the newest activity shows one. */
+  privateBox?: string;
+  /** A private box may wait in the run going now behind the newest activity, which shows none. */
+  mayHideBox?: boolean;
   /** The thread was archived or settled, so it takes no more work. */
   closed: boolean;
   /** The thread's newest runs, newest first, as many as T3 Code gives at once. */
@@ -895,13 +901,26 @@ const ThreadRead = z.object({
       completedAt: time.nullable(),
     }),
   ),
-  // The thread's newest activity, read only for a private box that waits.
-  items: z.array(z.object({ type: z.string(), status: z.string(), runId: z.string().nullable() })),
+  // The thread's newest activity, read only for what waits on the person.
+  items: z.array(
+    z.object({
+      itemId: z.string().nullish(),
+      type: z.string(),
+      status: z.string(),
+      runId: z.string().nullable(),
+    }),
+  ),
+  // Given only when the thread has older activity than this.
+  earlierPosition: z.number().nullish(),
 });
 
 // How much of a thread's newest activity dohc reads for a private box. The
-// agent's run waits on the box, so little comes after it.
+// agent's run waits on the box, so little comes after it, unless the run does
+// other work beside it.
 const ACTIVITY_READ = 20;
+
+// What waits on the person among a thread's activity.
+const ASKS = ["secret_request", "approval_request", "user_input_request"];
 
 // T3 Code's words for a run that is over, whatever way it ended.
 const ENDED = ["completed", "interrupted", "failed", "cancelled", "rolled_back"];
@@ -1007,11 +1026,15 @@ function closedQuestion(error: unknown): "already-answered" | "closed" | null {
 }
 
 /** T3 Code's ids for the questions that wait on the person in a thread. */
-async function listT3CodeQuestions(session: T3CodeSession, threadId: string): Promise<string[]> {
+async function listT3CodeQuestions(
+  session: T3CodeSession,
+  threadId: string,
+  signal?: AbortSignal,
+): Promise<string[]> {
   try {
     return shaped(
       QuestionIds,
-      await session.call("t3_pending_request", { action: "list", threadId }),
+      await session.call("t3_pending_request", { action: "list", threadId }, signal),
     ).requestIds;
   } catch (error) {
     // A T3 Code that refuses to list questions still says what the thread is doing.
@@ -1057,6 +1080,9 @@ export async function readT3CodeQuestion(
   }
 }
 
+/** What became of an answer. A question that is `closed` can come back, as when an approval hid it. */
+export type T3CodeAnswered = "answered" | "already-answered" | "closed";
+
 /**
  * Answers a thread's question box. T3 Code lets this call answer a question
  * and never an approval. The first answer wins: one that comes second, from
@@ -1065,7 +1091,7 @@ export async function readT3CodeQuestion(
 export async function answerT3CodeQuestion(
   session: T3CodeSession,
   input: { threadId: string; requestId: string; answers: T3CodeAnswers },
-): Promise<"answered" | "already-answered" | "closed"> {
+): Promise<T3CodeAnswered> {
   try {
     await session.call("t3_pending_request", { action: "respond", ...input });
     return "answered";
@@ -1082,7 +1108,7 @@ export async function readT3CodeThread(
   threadId: string,
   signal?: AbortSignal,
 ): Promise<T3CodeThreadState> {
-  const { thread, recentRuns, items } = shaped(
+  const { thread, recentRuns, items, earlierPosition } = shaped(
     ThreadRead,
     await session.call(
       "t3_thread_read",
@@ -1101,14 +1127,16 @@ export async function readT3CodeThread(
     ),
   );
   // Only the person can fill the box, and only in T3 Code.
-  const privateBoxWaits =
-    thread.activeRunId !== null &&
-    items.some(
-      (item) =>
-        item.type === "secret_request" &&
-        item.status === "waiting" &&
-        item.runId === thread.activeRunId,
-    );
+  const privateBox =
+    thread.activeRunId === null
+      ? undefined
+      : items.find(
+          (item) =>
+            item.type === "secret_request" &&
+            item.status === "waiting" &&
+            item.runId === thread.activeRunId,
+        );
+  const privateBoxWaits = privateBox !== undefined;
   // T3 Code counts every request that waits on the person together. Only its
   // list of questions tells a question from an approval. A question is given
   // only when every request that waits is one: beside an approval or a
@@ -1116,7 +1144,7 @@ export async function readT3CodeThread(
   // the chat cannot show.
   const questions =
     thread.pendingRequestCount > 0 && !privateBoxWaits
-      ? await listT3CodeQuestions(session, threadId)
+      ? await listT3CodeQuestions(session, threadId, signal)
       : [];
   const first = questions[0];
   const questionId =
@@ -1125,12 +1153,26 @@ export async function readT3CodeThread(
     first.length <= MAX_ID_CHARS
       ? first
       : null;
+  const waiting = items.filter((item) => item.status === "waiting");
+  const waitingItemId = (
+    waiting.find(
+      (item) =>
+        ASKS.includes(item.type) &&
+        (thread.activeRunId === null || item.runId === thread.activeRunId),
+    ) ??
+    // A card that asks to link something can outlive its run, and keeps this
+    // status after the thread went on without it. The newest item is last.
+    waiting.findLast((item) => item.type === "link_request")
+  )?.itemId;
   return {
     title: thread.title,
     working: thread.activeRunId !== null,
     activeRunId: thread.activeRunId,
     waitingOnPerson: thread.pendingRequestCount > 0 || privateBoxWaits,
     questionId,
+    ...(waitingItemId ? { waitingItemId } : {}),
+    ...(privateBox && { privateBox: privateBox.itemId ?? "" }),
+    mayHideBox: thread.activeRunId !== null && !privateBox && earlierPosition != null,
     closed: thread.archived || thread.settled,
     runs: recentRuns.map((run) => ({
       id: run.runId,
@@ -1284,14 +1326,22 @@ export interface T3CodeThreadActivity {
   subagentOf: string | null;
   status: string;
   runId: string | null;
-  waiting: boolean;
+  // Whether it waits on the person. Null from a T3 Code that does not say.
+  waiting: boolean | null;
   updatedAtMs: number;
 }
 const AT_WORK_OR_WAITING = ["preparing", "starting", "running", "waiting"];
-/** One page of what a project's threads are doing, newest activity first. No titles leave this call. */
+/**
+ * One page of what threads are doing, newest activity first: a project's, or
+ * with a null project every thread that isn't settled. `open` gives only those
+ * at work. No titles leave this call.
+ */
 export async function listT3CodeThreadActivity(
   session: T3CodeSession,
-  input: { projectId: string; open: boolean; cursor?: number },
+  input: { cursor?: number } & (
+    | { projectId: string; open: boolean }
+    | { projectId: null; open?: boolean }
+  ),
   signal?: AbortSignal,
 ): Promise<{ threads: T3CodeThreadActivity[]; nextCursor: number | null }> {
   const page = shaped(
@@ -1299,9 +1349,11 @@ export async function listT3CodeThreadActivity(
     await session.call(
       "t3_thread_list",
       {
-        projectId: input.projectId,
+        ...(input.projectId === null
+          ? { allProjects: true, settled: false }
+          : { projectId: input.projectId }),
         includeSubagents: true,
-        limit: input.open ? 100 : 25,
+        limit: input.projectId === null || input.open ? 100 : 25,
         ...(input.open ? { statuses: AT_WORK_OR_WAITING } : {}),
         ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
       },
@@ -1315,7 +1367,7 @@ export async function listT3CodeThreadActivity(
         thread.relationshipToParent === "subagent" ? (thread.parentThreadId ?? null) : null,
       status: thread.status,
       runId: thread.latestRunId ?? null,
-      waiting: thread.waitingForInput === true,
+      waiting: thread.waitingForInput ?? null,
       updatedAtMs: thread.updatedAt,
     })),
     nextCursor: page.nextCursor,

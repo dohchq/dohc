@@ -208,6 +208,7 @@ export const OPERATION_TABLE_CHANNELS = {
   readShareProposalFileContent: "desktop:read-share-proposal-file-content",
   readT3CodeConnection: "desktop:read-t3-code-connection",
   readUsageRecord: "desktop:read-usage-record",
+  readWaitingAgentQuestions: "desktop:read-waiting-agent-questions",
   readWorkspaceText: "desktop:read-workspace-text",
   readyAgentThread: "desktop:ready-agent-thread",
   refreshShareMounts: "desktop:refresh-share-mounts",
