@@ -377,6 +377,27 @@ it("leaves a note alone when one that was once large was refused its name", () =
   }
 });
 
+it("deletes a note that was once large where a version began with it", () => {
+  const home = largeFileHome();
+  try {
+    const text = { ...copy, payloadBeforeContentKind: "text", payloadAfterContentKind: "text" };
+    const film = { ...forkRow("film", "a.md"), contentKind: "text" };
+    home.append("version.create", { ...copy, forkSnapshots: [film] });
+    const start = { id: "film-0", path: "a.md", sha: sha("a") };
+    const other = { ...text, objectId: "other" };
+    const taken = home.change("n0", null, { path: "b.md", sha: sha("b") }, other);
+    const refused = home.change("m1", start, { path: "b.md", sha: sha("a") }, text);
+    home.change("n1", taken, null, other);
+    const edited = home.change("m2", refused, { path: "b.md", sha: sha("c") }, text);
+    expect(home.files("copy")).toEqual(["a.md=a", "b.md=c"]);
+    home.change("m3", start, null, text);
+    home.change("m4", edited, null, text);
+    expect(home.files("copy")).toEqual([]);
+  } finally {
+    home.db.close();
+  }
+});
+
 it("never lists a large file under two names, whichever computer renamed it first", () => {
   for (const kept of ["cut", "end", "deleted"] as const) {
     const home = largeFileHome();

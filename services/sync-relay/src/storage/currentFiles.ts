@@ -394,16 +394,14 @@ function digest(value: unknown): string | null {
   return typeof value === "string" && /^[a-f0-9]{64}$/u.test(value) ? value : null;
 }
 
-/** The file `objectId` as it is in a version now. */
-function currentFileOf(
+/** The file `objectId` as a version began with it, while that is still there. */
+function begunWithFile(
   statements: CurrentFileStatements,
   workspaceId: string,
   objectId: string,
   versionId: string,
   largeFiles: Pick<LargeFiles, "takenSnapshots">,
 ): Record<string, unknown> | undefined {
-  const changed = statements.ofObject.get(workspaceId, objectId, versionId);
-  if (changed) return changed;
   const row = statements.begunWith.get(workspaceId, objectId, versionId);
   if (!row) return undefined;
   const payload = asRecord(JSON.parse(String(row.payload_json)));
@@ -416,6 +414,20 @@ function currentFileOf(
   return begunWith?.objectId === objectId
     ? { ...row, moment_id: begunWith.latestMomentId }
     : undefined;
+}
+
+/** The file `objectId` as it is in a version now. */
+function currentFileOf(
+  statements: CurrentFileStatements,
+  workspaceId: string,
+  objectId: string,
+  versionId: string,
+  largeFiles: Pick<LargeFiles, "takenSnapshots">,
+): Record<string, unknown> | undefined {
+  return (
+    statements.ofObject.get(workspaceId, objectId, versionId) ??
+    begunWithFile(statements, workspaceId, objectId, versionId, largeFiles)
+  );
 }
 
 /** How far back a change to a large file may start from the file that is here. */
@@ -566,7 +578,8 @@ export function applyCurrentFileOp(
       before &&
       before.path !== here?.path &&
       statements.get.get(workspaceId, versionId, before.path) &&
-      !statements.isAt.get(workspaceId, versionId, before.path, objectId);
+      !statements.isAt.get(workspaceId, versionId, before.path, objectId) &&
+      begunWithFile(statements, workspaceId, objectId, versionId, largeFiles)?.path !== before.path;
     if (!here && startsAtAnother) return noEffect;
     // Text is never large, also where another version has the file large, so it
     // goes by the rules for any note.

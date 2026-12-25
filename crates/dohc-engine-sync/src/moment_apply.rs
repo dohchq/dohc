@@ -1319,16 +1319,18 @@ fn apply_moment_append(
                 &payload.object_id,
             )?;
             // Another deletion is what this one leaves, so nobody has to choose
-            // between them.
-            crate::conflict_review::close_settled_questions_in_tx(
-                tx,
-                &envelope.workspace_id,
-                &payload.version_id,
-                &payload.object_id,
-                envelope.recorded_at_ms,
-                true,
-                &|_| Ok(false),
-            )?;
+            // between them. An answer that moves a file only deletes it for now.
+            if mode.ordinary() {
+                crate::conflict_review::close_settled_questions_in_tx(
+                    tx,
+                    &envelope.workspace_id,
+                    &payload.version_id,
+                    &payload.object_id,
+                    envelope.recorded_at_ms,
+                    true,
+                    &|_| Ok(false),
+                )?;
+            }
             let materialization_changes = active
                 .then(|| MomentMaterializationChange {
                     version_id: payload.version_id.clone(),
