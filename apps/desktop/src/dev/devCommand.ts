@@ -15,6 +15,7 @@ import {
   type DevRecords,
 } from "./devRunner";
 import { newAppFiles } from "./newApp";
+import type { AppCollection } from "./operationTypes";
 
 export const DEV_HELP = `Usage: dohc-dev [app folder] [options]
 
@@ -285,13 +286,17 @@ export async function runDevCommand(
       await createApp(folder, root, needsRoot);
       report({ event: "created", folder });
     }
-    if (io.types)
-      await writeAppTypes(folder, io.types).catch((error: unknown) =>
-        report({
-          event: "warning",
-          message: `Could not write the app's types: ${error instanceof Error ? error.message : String(error)}`,
-        }),
-      );
+    const { types } = io;
+    const writeTypes =
+      types &&
+      ((collections?: readonly AppCollection[]) =>
+        writeAppTypes(folder, types, collections).catch((error: unknown) =>
+          report({
+            event: "warning",
+            message: `Could not write the app's types: ${error instanceof Error ? error.message : String(error)}`,
+          }),
+        ));
+    await writeTypes?.();
     const options = {
       ...folders,
       calls: args.calls,
@@ -299,6 +304,7 @@ export async function runDevCommand(
       migrations: args.migrations,
       empty: args.empty,
       runtime: io.runtime,
+      built: writeTypes,
       report,
       signal: io.signal,
     };

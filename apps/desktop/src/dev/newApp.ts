@@ -60,7 +60,10 @@ export function newAppFiles(appRoot: string, needsRoot: boolean): Record<string,
         operation("addTask", "Add a task", "create", ["title"]),
         operation("editTask", "Change a task", "edit", ["title", "done"]),
         operation("deleteTask", "Delete a task", "delete", []),
-        operation("clearDone", "Clear finished tasks", "action", []),
+        {
+          ...operation("clearDone", "Clear finished tasks", "action", []),
+          contract: { output: { object: { cleared: "number" } } },
+        },
       ],
     }),
     "schema.sql": `CREATE TABLE tasks (
@@ -84,21 +87,15 @@ import { createRoot } from "react-dom/client";
 import { AppProvider, useDatasetMutation, useDatasetPages } from "dohc/app";
 import "./styles.css";
 
-interface Task {
-  id: string;
-  version: number;
-  values: { Title: string; Done: boolean };
-}
-
 function Tasks() {
   // Reads again by itself when anyone changes the records.
-  const list = useDatasetPages<{ rows: Task[] }>("listTasks", {
+  const list = useDatasetPages("listTasks", {
     sort: { field: "Title", direction: "asc" },
   });
   const add = useDatasetMutation("addTask");
   const edit = useDatasetMutation("editTask");
   const remove = useDatasetMutation("deleteTask");
-  const clear = useDatasetMutation<object, { cleared: number }>("clearDone");
+  const clear = useDatasetMutation("clearDone");
   const [title, setTitle] = useState("");
   const tasks = list.data?.flatMap((page) => page.rows) ?? [];
   const error = [list, add, edit, remove, clear].find((call) => call.error)?.error;
