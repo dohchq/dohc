@@ -55,18 +55,40 @@ pub fn clear_in(
     Ok(())
 }
 
+/// Every path a pull took out of `version_id` and may have left on disk.
+pub fn left_in(
+    conn: &Connection,
+    workspace_id: &str,
+    version_id: &str,
+) -> Result<Vec<String>, StorageError> {
+    conn.prepare_cached("SELECT path FROM pulled_removals WHERE workspace_id=?1 AND version_id=?2")
+        .and_then(|mut statement| {
+            statement
+                .query_map([workspace_id, version_id], |row| row.get(0))?
+                .collect()
+        })
+        .map_err(StorageError::corrupt_public)
+}
+
 /// The paths a pull took out of `version_id`, and may not have taken off disk
 /// yet, that a disk can name `path`. None when the version has a file there.
+/// Each comes with every version whose History can hold the copy on disk:
+/// `version_id`, and the ones it was made from.
 pub fn waiting_in(
     conn: &Connection,
     workspace_id: &str,
     version_id: &str,
     path: &str,
     key: &str,
-) -> Result<Vec<String>, StorageError> {
+) -> Result<Vec<(String, String)>, StorageError> {
     conn.prepare_cached(
-        "SELECT path FROM pulled_removals
-             WHERE workspace_id=?1 AND version_id=?2 AND path_key=?3
+        "WITH RECURSIVE line(version_id) AS (
+             SELECT ?2 UNION
+             SELECT v.fork_version_id FROM line JOIN versions v
+                 ON v.workspace_id=?1 AND v.version_id=line.version_id
+             WHERE v.fork_version_id IS NOT NULL)
+             SELECT line.version_id,r.path FROM pulled_removals r CROSS JOIN line
+             WHERE r.workspace_id=?1 AND r.version_id=?2 AND r.path_key=?3
              AND NOT EXISTS(SELECT 1 FROM path_aliases
                  WHERE workspace_id=?1 AND version_id=?2 AND path=?4)
              AND NOT EXISTS(SELECT 1 FROM secret_files
@@ -75,28 +97,32 @@ pub fn waiting_in(
     .and_then(|mut statement| {
         statement
             .query_map(params![workspace_id, version_id, key, path], |row| {
-                row.get(0)
+                Ok((row.get(0)?, row.get(1)?))
             })?
             .collect()
     })
     .map_err(StorageError::corrupt_public)
 }
 
-/// Whether History has the plain file at `path` with exactly this content.
+/// Whether `version_id`'s History has the plain file at `path` with exactly
+/// this content.
 pub fn history_holds_in(
     conn: &Connection,
     workspace_id: &str,
+    version_id: &str,
     path: &str,
     sha256: &str,
 ) -> Result<bool, StorageError> {
     conn.prepare_cached(
         "SELECT EXISTS(SELECT 1 FROM moments
-                 WHERE after_blob_sha256=?3 AND workspace_id=?1 AND path=?2)
+                 WHERE after_blob_sha256=?4 AND workspace_id=?1 AND version_id=?2 AND path=?3)
              OR EXISTS(SELECT 1 FROM moments
-                 WHERE after_binary_sha256=?3 AND workspace_id=?1 AND path=?2)",
+                 WHERE after_binary_sha256=?4 AND workspace_id=?1 AND version_id=?2 AND path=?3)",
     )
     .and_then(|mut statement| {
-        statement.query_row(params![workspace_id, path, sha256], |row| row.get(0))
+        statement.query_row(params![workspace_id, version_id, path, sha256], |row| {
+            row.get(0)
+        })
     })
     .map_err(StorageError::corrupt_public)
 }
@@ -110,34 +136,45 @@ mod tests {
     fn a_removal_waits_in_its_version_while_the_pull_runs() {
         let dir = dohc_test_scratch::ScratchDir::new_named("pulled-removals").unwrap();
         let mut store = EngineStore::open(&dir.join("engine.db"), 1).unwrap();
-        let mut removed = |setup: &str| {
-            store
-                .write_with(&NoFaults, |tx| {
-                    tx.execute_batch(setup).unwrap();
-                    note_in(tx, "ws", "main", "Docs/a.md", "docs/a.md")
-                })
-                .unwrap();
-            store
-                .read_with(|conn| waiting_in(conn, "ws", "main", "docs/a.md", "docs/a.md"))
-                .unwrap()
-        };
-        // Nothing takes this one off disk, and nothing would forget it.
-        let outside_a_pull = removed(
-            "INSERT INTO versioned_workspaces VALUES ('ws','main'); \
-             INSERT INTO sync_identity(workspace_id,origin_id,replication_epoch,stream_identity,created_at_ms) \
-             VALUES ('ws','origin','epoch','stream',0);",
-        );
-        assert!(outside_a_pull.is_empty());
-        assert_eq!(
-            removed("UPDATE sync_identity SET ordinary_pull_token='pull'"),
-            ["Docs/a.md"]
-        );
         let waits = |store: &EngineStore, version| {
             store
                 .read_with(|conn| waiting_in(conn, "ws", version, "docs/a.md", "docs/a.md"))
                 .unwrap()
         };
+        let removed = |store: &mut EngineStore, version, setup: &str| {
+            store
+                .write_with(&NoFaults, |tx| {
+                    tx.execute_batch(setup).unwrap();
+                    note_in(tx, "ws", version, "Docs/a.md", "docs/a.md")
+                })
+                .unwrap();
+            waits(store, version)
+        };
+        // Nothing takes this one off disk, and nothing would forget it.
+        let outside_a_pull = removed(
+            &mut store,
+            "main",
+            "INSERT INTO versioned_workspaces VALUES ('ws','main'); \
+             INSERT INTO versions(workspace_id,version_id,kind,name,created_at_ms,fork_version_id) \
+             VALUES ('ws','main','main','Main',0,NULL),('ws','draft','named','Draft',0,'main'); \
+             INSERT INTO sync_identity(workspace_id,origin_id,replication_epoch,stream_identity,created_at_ms) \
+             VALUES ('ws','origin','epoch','stream',0);",
+        );
+        assert!(outside_a_pull.is_empty());
+        // Main's copy never came from the draft. The draft's can be Main's.
+        let at = |version: &str| (version.to_owned(), "Docs/a.md".to_owned());
+        assert_eq!(
+            removed(
+                &mut store,
+                "main",
+                "UPDATE sync_identity SET ordinary_pull_token='pull'"
+            ),
+            [at("main")]
+        );
         assert!(waits(&store, "draft").is_empty());
+        let mut from_draft = removed(&mut store, "draft", "");
+        from_draft.sort();
+        assert_eq!(from_draft, [at("draft"), at("main")]);
         store
             .write_with(&NoFaults, |tx| {
                 tx.execute_batch("UPDATE sync_identity SET ordinary_pull_token=NULL")

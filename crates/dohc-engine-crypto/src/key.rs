@@ -206,13 +206,17 @@ pub fn load_key_file(engine_dir: &std::path::Path) -> Result<Option<SecretDataKe
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
-        let mode = file
-            .metadata()
-            .map_err(|_| CryptoError::KeyFileMalformed)?
-            .permissions()
-            .mode();
-        if mode & 0o077 != 0 {
+        let mode = || match file.metadata() {
+            Ok(metadata) => Ok(metadata.permissions().mode() & 0o777),
+            Err(_) => Err(CryptoError::KeyFileMalformed),
+        };
+        // Setting the mode it already has still changes the file, and a change
+        // to this one makes capture scan the whole workspace. A scan that reads
+        // the key would ask for the next.
+        if mode()? != 0o600 {
+            let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+        }
+        if mode()? & 0o077 != 0 {
             return Err(CryptoError::KeyFileMalformed);
         }
     }
@@ -579,6 +583,26 @@ mod tests {
         assert_eq!(loaded, key);
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "a restored/hand-copied key is re-tightened");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn loading_a_private_key_leaves_its_file_unchanged() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = dohc_test_scratch::ScratchDir::new_named("keyread-test").unwrap();
+        create_key_file(&dir).expect("mint");
+        let changed = |name: &str| {
+            let metadata = std::fs::metadata(dir.join(name)).unwrap();
+            (metadata.ctime(), metadata.ctime_nsec())
+        };
+        let before = changed(SECRET_KEY_FILE_NAME);
+        // A file's clock moves in steps: wait for the next one.
+        std::fs::write(dir.join("later"), "").unwrap();
+        while changed("later") == before {
+            std::fs::write(dir.join("later"), "later").unwrap();
+        }
+        load_key_file(&dir).expect("load").expect("present");
+        assert_eq!(changed(SECRET_KEY_FILE_NAME), before);
     }
 
     #[test]

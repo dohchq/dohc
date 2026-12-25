@@ -433,6 +433,16 @@ fn look_again(open: &OpenWorkspace, removed: Vec<String>) {
     }
 }
 
+/// Have capture record the files a pull was to delete, once it is given up.
+pub(super) fn keep_files_of_abandoned_pull(open: &OpenWorkspace) {
+    if let Some(files) = lock(&open.capture)
+        .as_ref()
+        .and_then(|capture| capture.live_files())
+    {
+        files.request_rescan();
+    }
+}
+
 fn relay_cursor_json(cursor: &RelayCursor) -> Value {
     json!({
         "kind": "relay",
@@ -1308,11 +1318,14 @@ impl EngineService {
     /// Run a relay step that can abandon an unfinished ordinary pull: a final
     /// claim refusal, which the step saves and then answers with, or a
     /// replication identity change. Once the pull's token is gone, the
-    /// Collections update it held back runs, whatever the step answered.
+    /// Collections update it held back runs, whatever the step answered. Under
+    /// a new identity the pull starts over and deletes its files then, so only
+    /// one that `ends` leaves them to capture.
     async fn wake_after_abandoned_pull<T>(
         &self,
         ctx: &RequestContext,
         open: &OpenWorkspace,
+        ends: bool,
         step: impl std::future::Future<Output = Result<T, WireError>>,
     ) -> Result<T, WireError> {
         let unfinished = || {
@@ -1324,6 +1337,9 @@ impl EngineService {
         let answer = step.await;
         if held && matches!(unfinished().await, Ok(false)) {
             self.collections_changed(ctx, open).await;
+            if ends {
+                keep_files_of_abandoned_pull(open);
+            }
         }
         answer
     }
@@ -2247,6 +2263,7 @@ impl EngineService {
             .wake_after_abandoned_pull(
                 ctx,
                 &open,
+                true,
                 self.relay_execute(ctx, &open, configuration, claim, "sync.claim"),
             )
             .await?;
@@ -2459,6 +2476,7 @@ impl EngineService {
             .wake_after_abandoned_pull(
                 ctx,
                 &open,
+                false,
                 self.relay_execute(ctx, &open, configuration, recover, "sync.recoverOrigin"),
             )
             .await?;

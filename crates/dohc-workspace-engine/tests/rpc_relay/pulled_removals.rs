@@ -8,9 +8,11 @@ use super::*;
 use crate::capture_after_switch::{Home, WS};
 
 const REMOVED: [&str; 4] = ["docs/.env", "docs/a.md", "docs/b.md", "docs/pic.png"];
+const IN_DRAFT: &str = "from the draft\n";
+const SECRET_IN_DRAFT: &str = "KEY=draft\n";
 
 /// `here` has deleted or renamed each of [`REMOVED`] and `there` has the pull
-/// in History only.
+/// in History only. A draft on `there` has text of its own at two of them.
 async fn removed_in_history(relay: &FakeRelay) -> (Home, Home, Value) {
     let (here, there) = two_devices(relay).await;
     write_file(here.root(), "docs/.env", b"KEY=one\n");
@@ -19,6 +21,14 @@ async fn removed_in_history(relay: &FakeRelay) -> (Home, Home, Value) {
     let key = ".dohc/engine/secret.key";
     std::fs::copy(here.root().join(key), there.root().join(key)).expect("share the key");
     sync(relay, &here, &there).await;
+    let draft = json!({"workspaceId": WS, "name": "Draft", "fromVersionId": "main"});
+    let draft = there.call("versions.createNamed", draft).await["id"].clone();
+    let plain = json!({"workspaceId": WS, "versionId": draft, "path": "docs/a.md",
+        "text": IN_DRAFT, "origin": "api"});
+    there.call("versionedText.write", plain).await;
+    let secret = json!({"workspaceId": WS, "versionId": draft, "path": "docs/.env",
+        "text": SECRET_IN_DRAFT, "origin": "api", "momentId": "secret-in-draft"});
+    there.call("secrets.write", secret).await;
     for path in ["docs/.env", "docs/a.md", "docs/pic.png"] {
         std::fs::remove_file(here.root().join(path)).expect("delete");
     }
@@ -45,10 +55,11 @@ async fn assert_both_have(relay: &FakeRelay, here: &Home, there: &Home, expected
 async fn a_scan_before_the_files_go_keeps_them_removed() {
     let relay = FakeRelay::start(RelayState::default());
     let (here, there, page) = removed_in_history(&relay).await;
-    write_file(there.root(), "docs/a.md", b"edited there\n");
+    write_file(there.root(), "docs/a.md", IN_DRAFT.as_bytes());
+    write_file(there.root(), "docs/.env", SECRET_IN_DRAFT.as_bytes());
     look(&there).await;
-    // An edit is not the copy the pull removed.
-    let kept = ["docs/a.md", "docs/sub/c.md", "docs/z.md"];
+    // An edit is not the copy the pull removed, even to text only the draft had.
+    let kept = ["docs/.env", "docs/a.md", "docs/sub/c.md", "docs/z.md"];
     assert_eq!(history(&there, "main"), kept);
 
     let cursor = json!({"workspaceId": WS, "pendingCursor": page["pendingCursor"]});
@@ -57,11 +68,11 @@ async fn a_scan_before_the_files_go_keeps_them_removed() {
         .await;
     there.call("sync.commitCursor", cursor).await;
     assert_both_have(&relay, &here, &there, &kept).await;
-    assert_eq!(text(&here, "docs/a.md"), "edited there\n");
+    assert_eq!(text(&here, "docs/a.md"), IN_DRAFT);
+    assert_eq!(text(&here, "docs/.env"), SECRET_IN_DRAFT);
 
     // Once the files are gone, one put back is a file like any other.
     write_file(there.root(), "docs/b.md", b"docs/b.md\n");
-    write_file(there.root(), "docs/.env", b"KEY=one\n");
     look(&there).await;
     let mut restored = vec!["docs/.env", "docs/a.md", "docs/b.md"];
     restored.extend(["docs/sub/c.md", "docs/z.md"]);
@@ -70,23 +81,39 @@ async fn a_scan_before_the_files_go_keeps_them_removed() {
     there.close().await;
 }
 
-/// The desktop deletes and writes a page's files itself, then commits it.
+/// dohc can stop before the files go, and open again with no server to go on
+/// with.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn stopping_before_the_files_go_keeps_them_removed() {
     let relay = FakeRelay::start(RelayState::default());
     let (here, mut there, _) = removed_in_history(&relay).await;
     there.close().await;
+    // An edit, to text only the draft had.
+    write_file(there.root(), "docs/a.md", IN_DRAFT.as_bytes());
     there.reopen().await;
-    let left = ["docs/sub/c.md", "docs/z.md"];
-    assert_eq!(history(&there, "main"), left);
+    assert_eq!(files(&there), ["docs/a.md", "docs/sub/c.md"]);
+    // It reads the whole folder first, so a file that still waited would stop it.
+    there.create_version("Other").await;
+    there.switch("main").await.expect("switch back");
 
-    let page = apply_pull(&there).await;
+    let kept = ["docs/a.md", "docs/sub/c.md", "docs/z.md"];
+    assert_both_have(&relay, &here, &there, &kept).await;
+    assert_eq!(text(&here, "docs/a.md"), IN_DRAFT);
+    here.close().await;
+    there.close().await;
+}
+
+/// The desktop deletes and writes a page's files itself, then commits it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_file_put_back_before_the_page_is_done_counts_once_it_is() {
+    let relay = FakeRelay::start(RelayState::default());
+    let (here, there, page) = removed_in_history(&relay).await;
     for path in REMOVED {
         std::fs::remove_file(there.root().join(path)).expect("delete");
     }
     write_file(there.root(), "docs/z.md", b"docs/b.md\n");
-    // One put back before the page is done counts once it is, with nothing
-    // else on disk to make capture look: it has seen the last change here.
+    // Nothing else on disk makes capture look again: it has seen the last
+    // change here.
     write_file(there.root(), "docs/pic.png", &[137, 80, 78, 71, 0, 1, 2]);
     look(&there).await;
     write_file(there.root(), "docs/new.md", b"new\n");
@@ -96,6 +123,24 @@ async fn stopping_before_the_files_go_keeps_them_removed() {
     let restored = ["docs/new.md", "docs/pic.png", "docs/sub/c.md", "docs/z.md"];
     wait_for_history(&there, &restored).await;
     assert_both_have(&relay, &here, &there, &restored).await;
+    here.close().await;
+    there.close().await;
+}
+
+/// A server that no longer takes this device ends the pull while the folder is
+/// open. Capture has passed the files by then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_claim_before_the_files_go_keeps_the_files() {
+    let relay = FakeRelay::start(RelayState::default());
+    let (here, there, _) = removed_in_history(&relay).await;
+    look(&there).await;
+    assert_eq!(history(&there, "main"), ["docs/sub/c.md", "docs/z.md"]);
+    relay.state.lock().expect("relay").refuse_claims = true;
+    let claim = there.try_call("sync.claim", json!({"workspaceId": WS}));
+    claim.await.expect_err("refused");
+    let mut expected = REMOVED.to_vec();
+    expected.extend(["docs/sub/c.md", "docs/z.md"]);
+    wait_for_history(&there, &expected).await;
     here.close().await;
     there.close().await;
 }
