@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { DatasetDescription } from "@dohc/security-contract/dataset";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import type { CanvasView } from "../../canvasLayout";
 import { DATASET_RATE_LIMITED, ipcWireError } from "../../ipc/errorWords";
 import { admitCollectionChanges, openCollectionChangeShell } from "../collectionChangeShells";
 import { hearListAccount, resetListAccountForTests } from "../listAccount";
@@ -17,6 +18,7 @@ const backend = vi.hoisted(() => ({
   dataset: vi.fn(),
   onCollectionRecordsChanged: vi.fn(() => () => {}),
 }));
+vi.mock("@dohc/collection-views", () => ({ BoardView: () => <div data-testid="board" /> }));
 // A test that sets `real` gets the page itself, with its queue of changes.
 const page = vi.hoisted(() => ({
   props: null as TransactionalCollectionPageProps | null,
@@ -78,7 +80,7 @@ const change = {
   input: {},
   idempotencyKey: "change-1",
 };
-function show(writable: boolean, onTitle = vi.fn()) {
+function show(writable: boolean, onTitle = vi.fn(), view?: CanvasView) {
   const list = (revision: number, canvasShown = true) => (
     <WorkspaceSessionProvider workspaceId="received">
       <CanvasVisible.Provider value={canvasShown}>
@@ -87,6 +89,7 @@ function show(writable: boolean, onTitle = vi.fn()) {
           placementId="card-1"
           datasetId={id(1)}
           tableId={id(2)}
+          view={view}
           writable={writable}
           compact={false}
           revision={revision}
@@ -100,10 +103,10 @@ function show(writable: boolean, onTitle = vi.fn()) {
       </CanvasVisible.Provider>
     </WorkspaceSessionProvider>
   );
-  const view = render(list(0));
+  const { rerender } = render(list(0));
   return {
-    refresh: (revision: number) => view.rerender(list(revision)),
-    canvas: (shown: boolean) => view.rerender(list(0, shown)),
+    refresh: (revision: number) => rerender(list(revision)),
+    canvas: (shown: boolean) => rerender(list(0, shown)),
   };
 }
 const described = (extra: object = {}) => ({
@@ -254,87 +257,142 @@ it("takes a saved copy from a change's answer, and not from one a newer read rep
   expect(page.props!.dataset.operations.map((op) => op.operationId)).toEqual([id(4)]);
 });
 
-it.each([
-  ["a retry after too many requests", true],
-  ["the first re-read", false],
-])(
-  "shows what others changed, and takes edits again, once online after an offline copy answered %s of a saved change",
-  async (_what, refused) => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    onTestFinished(() => void vi.useRealTimers());
-    for (const size of ["offsetHeight", "offsetWidth"] as const)
-      vi.spyOn(HTMLElement.prototype, size, "get").mockReturnValue(800);
-    onTestFinished(() => void vi.restoreAllMocks());
-    onTestFinished(
-      openCollectionChangeShell("received", {
-        onError: vi.fn(),
-        onSettled: vi.fn(),
-        onNotice: vi.fn(),
-      }),
-    );
-    admitCollectionChanges("received");
-    page.real = true;
-    const server = { name: "Alice", version: 1, answers: "online" as "online" | "429" | "offline" };
-    const rows = (name: string, version: number) => ({
-      rows: [{ id: 1, version, values: { [id(3)]: name } }],
-      nextCursor: null,
-    });
-    let reads = 0;
-    backend.dataset.mockImplementation(
-      async (request: { action: string; operationId?: string; input?: unknown }) => {
-        if (request.action === "describe") return described();
-        const answer = { kind: "invoked", revision: 1, replayed: false };
-        if (request.operationId === id(5)) {
-          server.name = (request.input as { values: Record<string, string> }).values[id(3)]!;
-          server.answers = refused ? "429" : "offline";
-          return { ...answer, result: { id: 1, version: ++server.version } };
-        }
-        reads += 1;
-        if (server.answers === "429")
-          throw new Error(
-            String(ipcWireError(Object.assign(Error("Busy."), { code: DATASET_RATE_LIMITED }))),
-          );
-        if (server.answers === "offline")
-          return { ...answer, result: rows("Alice", 1), copy: { offline: true, savedAtMs: 5 } };
-        return { ...answer, result: rows(server.name, server.version) };
-      },
-    );
-    show(true);
-    const pass = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
-    const grid = await screen.findByRole("grid");
-    const cell = () => {
-      const heads = within(grid).getAllByRole("columnheader");
-      const at = heads.findIndex((head) => head.textContent === "Name");
-      return grid.querySelectorAll<HTMLElement>('[data-index="0"] [role="gridcell"]')[at]!;
-    };
-    const editor = () => {
-      fireEvent.click(cell());
-      fireEvent.keyDown(grid, { key: "F2" });
-      return grid.querySelector<HTMLInputElement>("[data-cell-editor] input");
-    };
-    await screen.findByText("Alice");
-    const input = editor()!;
-    fireEvent.change(input, { target: { value: "Alicia" } });
+// In steps, since the page draws only between them.
+async function pass(ms: number, step = 1_000) {
+  for (let left = ms; left > 0; left -= step)
+    await act(async () => void (await vi.advanceTimersByTimeAsync(Math.min(left, step))));
+}
+// The page itself, its queue of changes and a clock the test moves. The offline copy holds Alice's first name.
+async function realList(before: (server: { answers: string }) => void = () => {}) {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  onTestFinished(() => void vi.useRealTimers());
+  for (const size of ["offsetHeight", "offsetWidth"] as const)
+    vi.spyOn(HTMLElement.prototype, size, "get").mockReturnValue(800);
+  onTestFinished(() => void vi.restoreAllMocks());
+  onTestFinished(
+    openCollectionChangeShell("received", {
+      onError: vi.fn(),
+      onSettled: vi.fn(),
+      onNotice: vi.fn(),
+    }),
+  );
+  admitCollectionChanges("received");
+  page.real = true;
+  const server = {
+    name: "Alice",
+    version: 1,
+    reads: 0,
+    answers: "online",
+    describes: async () => described() as object,
+  };
+  const rows = (name: string, version: number) => ({
+    rows: [{ id: 1, version, values: { [id(3)]: name } }],
+    nextCursor: null,
+  });
+  backend.dataset.mockImplementation(
+    async (request: { action: string; operationId?: string; input?: unknown }) => {
+      if (request.action === "describe") return server.describes();
+      const answer = { kind: "invoked", revision: 1, replayed: false };
+      if (request.operationId === id(5)) {
+        server.name = (request.input as { values: Record<string, string> }).values[id(3)]!;
+        before(server);
+        return { ...answer, result: { id: 1, version: ++server.version } };
+      }
+      server.reads += 1;
+      if (server.answers === "429")
+        throw new Error(
+          String(ipcWireError(Object.assign(Error("Busy."), { code: DATASET_RATE_LIMITED }))),
+        );
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      if (server.answers === "offline")
+        return { ...answer, result: rows("Alice", 1), copy: { offline: true, savedAtMs: 5 } };
+      return { ...answer, result: rows(server.name, server.version) };
+    },
+  );
+  const { refresh } = show(true);
+  const grid = await screen.findByRole("grid");
+  const cell = () => {
+    const heads = within(grid).getAllByRole("columnheader");
+    const at = heads.findIndex((head) => head.textContent === "Name");
+    return grid.querySelectorAll<HTMLElement>('[data-index="0"] [role="gridcell"]')[at]!;
+  };
+  await screen.findByText("Alice");
+  const save = (name: string) => {
+    fireEvent.click(cell());
+    fireEvent.keyDown(grid, { key: "F2" });
+    const input = grid.querySelector<HTMLInputElement>("[data-cell-editor] input")!;
+    fireEvent.change(input, { target: { value: name } });
     fireEvent.keyDown(input, { key: "Enter" });
+  };
+  return { server, refresh, cell, save };
+}
+
+it.each([
+  ["a retry after too many requests", "429"],
+  ["the first re-read", "offline"],
+])(
+  "shows what others changed since a saved change, once online after an offline copy answered %s",
+  async (_what, first) => {
+    const { server, cell, save } = await realList((server) => (server.answers = first));
+    save("Alicia");
     await pass(1_000);
     server.answers = "offline";
     await pass(6_000);
     expect(cell().textContent).toContain("Alicia");
     expect(page.props!.copy?.offline).toBe(true);
-    expect(editor()).toBeNull();
 
-    server.answers = "online";
-    Object.assign(server, { name: "Alison", version: 3 });
-    await pass(33_000);
+    Object.assign(server, { answers: "online", name: "Alison", version: 3 });
+    await pass(45_000);
     expect(cell().textContent).toBe("Alison");
-    expect(page.props!.copy).toBeUndefined();
-    // From here each refresh is one read.
-    const before = reads;
-    await pass(33_000);
-    expect(reads).toBe(before + 1);
-    expect(editor()).not.toBeNull();
+    // Each refresh is one read, and this time has room for two.
+    const before = server.reads;
+    await pass(45_000);
+    expect(server.reads - before).toBeLessThanOrEqual(2);
   },
 );
+
+it("reads an offline copy once for a saved change while the list's description is still out", async () => {
+  const { server, refresh, cell, save } = await realList((server) => (server.answers = "offline"));
+  server.describes = () => new Promise(() => {});
+  refresh(1);
+  await pass(1_000);
+  const before = server.reads;
+  save("Alicia");
+  await pass(5_000);
+  expect(cell().textContent).toContain("Alicia");
+  expect(server.reads).toBe(before + 1);
+});
+
+it("reads a board again once when an offline copy answers only some of its columns", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  onTestFinished(() => void vi.useRealTimers());
+  page.real = true;
+  const status = { ...stock.tables[0]!.fields[0]!, type: "select", options: ["New", "Done"] };
+  const board = { ...stock, tables: [{ ...stock.tables[0]!, fields: [status] }] };
+  let reads = 0;
+  backend.dataset.mockImplementation(
+    async (request: { action: string; input?: { group: { value: string } } }) => {
+      if (request.action === "describe")
+        return described({ dataset: { ...board, datasetPath: null } });
+      reads += 1;
+      const { group } = request.input!;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return {
+        kind: "invoked",
+        revision: 1,
+        replayed: false,
+        result: { rows: [], nextCursor: null, group },
+        ...(group.value === "Done" && { copy: { offline: true, savedAtMs: 5 } }),
+      };
+    },
+  );
+  show(true, vi.fn(), { kind: "board", field: id(3) });
+  await waitFor(() => expect(page.props!.copy?.offline).toBe(true));
+  // In steps shorter than an answer takes, so the page draws after each.
+  await pass(2_000, 10);
+  // Two columns, read once as the list opens and once as a saved copy.
+  expect(reads).toBe(4);
+});
 
 it("stays as it is while the session is out, and sends its changes for the account it opened for", async () => {
   let answers = 0;

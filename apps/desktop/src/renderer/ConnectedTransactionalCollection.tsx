@@ -423,10 +423,8 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
         nothingSent: result.nothingSent,
       });
     if (result.kind !== "invoked") throw Error("dohc could not confirm the Collection action.");
-    // A change's answer says nothing of the copy, which stays as the last read found it. A read the server
-    // answered ends an offline one.
-    if ((result.copy || !changes) && sequence === request.current && !signal.aborted)
-      setCopy((last) => (result.copy || last?.offline ? result.copy : last));
+    // A change's answer says nothing of the copy, which stays as the last read found it.
+    if (result.copy && sequence === request.current && !signal.aborted) setCopy(result.copy);
     if (changes) setWrites((value) => value + 1);
     return { ...result, asked };
   };

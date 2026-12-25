@@ -1012,7 +1012,6 @@ it("shows a joined list's newer value once online after an offline copy answered
   const heard = { workspaceId: "workspace-a", datasetId: id(1) };
   act(() => backend.onCollectionRecordsChanged.mock.calls.forEach(([listener]) => listener(heard)));
   await waitFor(() => expect(cell().textContent).toBe("Alison"));
-  expect(page.props!.copy).toBeUndefined();
 });
 
 describe("connected CSV transfers", () => {

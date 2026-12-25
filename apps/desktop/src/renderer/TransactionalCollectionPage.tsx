@@ -976,15 +976,18 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   }
   // The shown records were read under rules that have changed since, which may hide some of them now.
   const underOldRules = useRef(false);
-  // The records whose deletion a share confirmed since its server last answered a read.
-  const deleted = useRef(new Set<string>());
-  /** A read's records. An offline copy can be older than a confirmed deletion, so it brings no such record back. */
+  // The records whose deletion a share confirmed, each with the page's newest read then. They stay out of what
+  // the page reads until its server answers a read that started later, since an offline copy can be older.
+  const deleted = useRef(new Map<string, number>());
   function readRows(
     { result, copy }: Awaited<ReturnType<typeof invoke>>,
     fieldIds: readonly string[],
+    started: number,
   ): TransactionalPage {
     const loaded = parsePage(result, fieldIds);
-    if (!copy?.offline) deleted.current.clear();
+    if (!copy?.offline)
+      for (const [key, newest] of deleted.current)
+        if (newest < started) deleted.current.delete(key);
     return {
       ...loaded,
       rows: loaded.rows.filter((row) => !deleted.current.has(JSON.stringify(row.id))),
@@ -1120,7 +1123,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       const asked = request(read, pageInput(next), crypto.randomUUID());
       const response = await invoke(asked, abort.signal);
       if (!alive.current || sequence.current !== mine || abort.signal.aborted) return;
-      const loaded = readRows(response, read.fieldIds);
+      const loaded = readRows(response, read.fieldIds, mine);
       nowShows(asked, response, JSON.stringify(asked.input));
       if (replaces) {
         const grid = tableBox.current?.querySelector('[role="grid"]');
@@ -1133,7 +1136,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       setQuery(next);
       setPrevious(history);
       settle();
-      showRead(shows, loaded.rows, response.copy?.offline);
+      showRead(response.copy?.offline ? -1 : shows, loaded.rows);
       shown = loaded.rows;
     } catch (cause) {
       if (alive.current && sequence.current === mine && !abort.signal.aborted) {
@@ -1228,17 +1231,11 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   const priorContract = useRef(contractKey);
   // What the shown records were read under. A person who may no longer change them still reads the same ones.
   const readKey = useMemo(
-    () =>
-      JSON.stringify([
-        dataset.revision,
-        dataset.revisionSha256,
-        read,
-        table?.fields,
-        props.copy?.offline ?? false,
-      ]),
-    [dataset.revision, dataset.revisionSha256, read, table?.fields, props.copy?.offline],
+    () => JSON.stringify([dataset.revision, dataset.revisionSha256, read, table?.fields]),
+    [dataset.revision, dataset.revisionSha256, read, table?.fields],
   );
-  const priorRead = useRef(readKey);
+  const priorRead = useRef(readKey),
+    priorOffline = useRef(offline);
   // The fields the shown records, Undo and a board or calendar were read under.
   const priorFields = useRef(table?.fields ?? []);
   // Changing the grouping or date field leaves the current quick filters in place.
@@ -1269,9 +1266,13 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     const now = new Map((table?.fields ?? []).map((field) => [field.fieldId, field]));
     const stale = staleUnder(priorFields.current, table?.fields ?? []);
     priorFields.current = table?.fields ?? [];
-    const sameRead = priorRead.current === readKey && readActive.current === null;
+    if (priorRead.current !== readKey) underOldRules.current = true;
+    const sameRead =
+      priorRead.current === readKey &&
+      priorOffline.current === offline &&
+      readActive.current === null;
     priorRead.current = readKey;
-    if (!sameRead) underOldRules.current = true;
+    priorOffline.current = offline;
     sequence.current++;
     readActive.current?.abort();
     openRecordRead.current?.abort();
@@ -1445,7 +1446,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       const asked = request(read, pageInput(next), crypto.randomUUID());
       const response = await invoke(asked, abort.signal);
       if (!alive.current || sequence.current !== mine || abort.signal.aborted) return;
-      const loaded = readRows(response, read.fieldIds);
+      const loaded = readRows(response, read.fieldIds, mine);
       nowShows(asked, response, JSON.stringify(asked.input));
       setPage(loaded);
       underOldRules.current = false;
@@ -1453,7 +1454,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       setPageReadVersion((value) => value + 1);
       settle();
       showOpenRecord(loaded.rows);
-      showRead(shows, loaded.rows, response.copy?.offline);
+      showRead(response.copy?.offline ? -1 : shows, loaded.rows);
     } catch (cause) {
       // Otherwise nothing to say: the change happened elsewhere, and the page still shows its last read.
       if (
@@ -1515,11 +1516,10 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   /**
    * Tells the queue the page shows a read's records, which ends the time of confirmed values on their
    * cells. An open record the read left out has no row to show them, so it takes them first, with the
-   * version its receipt gave. `shows`: what the queue gave when the read started. An offline copy that
-   * answers a read sent online can be older than those values, so they stay.
+   * version its receipt gave. `shows`: what the queue gave when the read started, or -1 for an offline
+   * copy, which can be older than those values.
    */
-  function showRead(shows: number, rows: readonly TransactionalRow[], offlineCopy?: boolean): void {
-    if (offlineCopy && shows >= 0) return;
+  function showRead(shows: number, rows: readonly TransactionalRow[]): void {
     const key = openKeyRef.current;
     const shown = detailsRef.current;
     if (
@@ -1790,7 +1790,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     // The read that leaves a deleted record out may have to wait for a share's server.
     if (write.kind === "delete" && !props.owner && write.record) {
       const { key } = write.record;
-      deleted.current.add(key);
+      deleted.current.set(key, sequence.current);
       setPage(
         (current) =>
           current && {
@@ -1820,7 +1820,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     const made = rowCreates.current.get(write.id);
     const key = rowCreates.current.delete(write.id) ? receiptKey(receipt) : null;
     if (key === null) return;
-    rowMade.current.push({ key, at: view.readStarted() });
+    rowMade.current.push({ key, at: offline ? -1 : view.readStarted() });
     made?.(key);
   }
   /**
@@ -4154,7 +4154,10 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
                 onError={failLoad}
                 onLoaded={settle}
                 read={(input, signal) => {
-                  visualRead.current = Math.min(visualRead.current, view.readStarted());
+                  visualRead.current = Math.min(
+                    visualRead.current,
+                    offline ? -1 : view.readStarted(),
+                  );
                   return invoke(request(read, input, crypto.randomUUID()), signal);
                 }}
                 openRecord={openKey}

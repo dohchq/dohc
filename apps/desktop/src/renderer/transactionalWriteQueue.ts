@@ -192,7 +192,7 @@ export interface WriteQueuePage {
   sync(host: WriteQueueHost): void;
   /** The page opened. Returns what closes it. */
   open(): () => void;
-  /** Call when a read of records starts, and pass what it returns to `readShown`. A saved offline page shows no change. */
+  /** Call when a read of records starts, and pass what it returns to `readShown`, or -1 if an offline copy answered, which shows no change. */
   readStarted(): number;
   /**
    * What the Collection confirmed for a record and a read that started at `token` would show: its changed
@@ -686,7 +686,7 @@ export class WriteQueue {
           ? { stored, unseen: false, seen: stored, version: row.version }
           : { stored, unseen: true, seen, version: row.version };
       },
-      readStarted: () => (page.host?.offline ? -1 : this.seq),
+      readStarted: () => this.seq,
       confirmed: (token, recordKey, shown) => {
         const values: Record<string, AppBackendJson> = {};
         for (const [fieldId, settled] of page.settled.get(recordKey) ?? [])
@@ -699,7 +699,8 @@ export class WriteQueue {
         return { values, version: after(steps, shown) };
       },
       readShown: (token, rows) => {
-        page.readAsked = false;
+        // Asked again at once, a copy that answered a page still online would give the same records.
+        if (token >= 0 || page.host?.offline) page.readAsked = false;
         page.seen = Math.max(page.seen, token);
         for (const [recordKey, fields] of page.settled) {
           for (const [fieldId, settled] of fields) if (settled.seq <= token) fields.delete(fieldId);

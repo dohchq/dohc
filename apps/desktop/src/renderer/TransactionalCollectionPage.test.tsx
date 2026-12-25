@@ -828,7 +828,7 @@ describe("a read in place the server refuses", () => {
     acrossIpc(Object.assign(new Error(busyWords), { code: DATASET_RATE_LIMITED }));
   const savedCopy = { offline: true, savedAtMs: 1_700_000_000_000 };
   // The server holds Alice's record and Bea's. Set `refuse` to refuse the reads, or `offline` to answer them
-  // from the copy saved before any change.
+  // from the copy saved before any change. An answer waits for the `hold` set when it was asked for.
   async function shared(overrides: Parameters<typeof setup>[0] = {}) {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     onTestFinished(() => void vi.useRealTimers());
@@ -838,6 +838,7 @@ describe("a read in place the server refuses", () => {
       deleted: false,
       refuse: null as Error | null,
       offline: false,
+      hold: Promise.resolve(),
     };
     const invoke = vi.fn(
       async (
@@ -849,14 +850,12 @@ describe("a read in place the server refuses", () => {
           const values = { [name]: server.name, [amount]: 5, [status]: "New" };
           const bea = { [name]: "Bea", [amount]: 7, [status]: "New" };
           const alice = { id: 1, version: server.version, values };
-          return {
-            result: {
-              rows: [...(server.deleted ? [] : [alice]), { id: 2, version: 4, values: bea }],
-              nextCursor: null,
-            },
-          };
+          const rows = [...(server.deleted ? [] : [alice]), { id: 2, version: 4, values: bea }];
+          await server.hold;
+          return { result: { rows, nextCursor: null } };
         }
         if (request.operationId === remove) {
+          await server.hold;
           server.deleted = true;
           return { result: { id: 1 } };
         }
@@ -1045,6 +1044,56 @@ describe("a read in place the server refuses", () => {
     rerender(<TransactionalCollectionPage {...props} copy={savedCopy} />);
     await pass(1_000);
     expect(cell("Name").textContent).toBe("Alice");
+  });
+
+  it("keeps a deleted record away when a read sent before the deletion answers after it, and then an offline copy", async () => {
+    const { server, reads, pass, rerender, props } = await shared({
+      confirmDelete: async () => true,
+    });
+    await screen.findByText("Alice");
+    const deletion = deferred<void>(),
+      older = deferred<void>();
+    server.hold = deletion.promise;
+    openPanel();
+    fireEvent.click(recordCommand("Delete record…"));
+    await pass(1_000);
+    server.hold = older.promise;
+    rerender(<TransactionalCollectionPage {...props} recordsVersion={9} />);
+    await pass(1_000);
+    expect(reads()).toBe(2);
+    deletion.resolve();
+    await pass(1_000);
+    expect(server.deleted).toBe(true);
+    server.offline = true;
+    older.resolve();
+    await pass(1_000);
+    expect(reads()).toBe(3);
+    expect(cell("Name").textContent).toBe("Bea");
+  });
+
+  it("keeps the records a reconnect brought when too many requests refuse the next read, and reads again soon", async () => {
+    const { server, reads, pass, rerender, props, onError } = await shared();
+    await screen.findByText("Alice");
+    server.offline = true;
+    rerender(<TransactionalCollectionPage {...props} copy={savedCopy} />);
+    await pass(1_000);
+    server.offline = false;
+    server.name = "Alison";
+    rerender(<TransactionalCollectionPage {...props} copy={savedCopy} recordsChanged={1} />);
+    await pass(1_000);
+    expect(cell("Name").textContent).toBe("Alison");
+    // The list's description answers too, so the page reads as an online one.
+    server.refuse = tooMany();
+    rerender(<TransactionalCollectionPage {...props} copy={undefined} recordsChanged={1} />);
+    await pass(1_000);
+    const before = reads();
+    expect(cell("Name").textContent).toBe("Alison");
+    server.refuse = null;
+    server.name = "Alison B";
+    await pass(5_000);
+    expect(reads()).toBe(before + 1);
+    expect(cell("Name").textContent).toBe("Alison B");
+    expect(onError).not.toHaveBeenCalled();
   });
 
   it("reports a first load that too many requests refused", async () => {
