@@ -521,7 +521,8 @@ export function CanvasAdd({
     manual: !references.length,
     load: () => resolveCardsReporting(ctx.workspaceId, references),
   });
-  const locating = places.pending && !places.value;
+  // True from the first render, before the read starts.
+  const locating = !!references.length && !places.value && places.error === null;
   const { retry: retryPlaces } = places;
   useEffect(() => {
     if (readRevision.current === ctx.revision) return;
@@ -965,6 +966,43 @@ export function CanvasAdd({
     search.current?.focus();
   }, [list]);
 
+  // Enter can come before a row knows which widget it opens. The row that was on top then opens
+  // once it does, unless the person does something else first.
+  const [entered, setEntered] = useState<{
+    session: WorkspaceSession;
+    version?: string;
+    filter: string;
+    row: string;
+  }>();
+  const version = ctx.openVersion?.id;
+  if (
+    entered &&
+    (entered.session !== session || entered.version !== version || entered.filter !== filter)
+  )
+    setEntered(undefined);
+  useEffect(() => {
+    if (!entered) return;
+    const forget = (event: Event) => {
+      if (!(event instanceof KeyboardEvent && event.key === "Enter" && event.repeat))
+        setEntered(undefined);
+    };
+    window.addEventListener("keydown", forget, true);
+    window.addEventListener("pointerdown", forget, true);
+    return () => {
+      window.removeEventListener("keydown", forget, true);
+      window.removeEventListener("pointerdown", forget, true);
+    };
+  }, [entered]);
+  useEffect(() => {
+    if (!entered || locating) return;
+    setEntered(undefined);
+    // Opening a widget draws its canvas at once, which React allows only after this effect.
+    queueMicrotask(() => {
+      const rows = results.current?.querySelectorAll<HTMLButtonElement>(".cv-add-entry") ?? [];
+      [...rows].find((row) => row.dataset.row === entered.row)?.click();
+    });
+  }, [entered, locating]);
+
   // Names that need a second line to tell their entries apart.
   const repeated = useMemo(() => {
     const seen = new Set<string>();
@@ -1278,7 +1316,9 @@ export function CanvasAdd({
                     (list.length || (!pending && queries.every((query) => !query.error)))
                   ) {
                     event.preventDefault();
-                    first.click();
+                    if (event.repeat) return;
+                    if (!first.disabled) first.click();
+                    else setEntered({ session, version, filter, row: first.dataset.row! });
                   }
                 }}
               />
@@ -1421,6 +1461,7 @@ export function CanvasAdd({
                     <button
                       className="cv-add-entry"
                       disabled={spotlight && locating}
+                      data-row={recordKey(item)}
                       data-kept={(searchingText && !!item.line) || undefined}
                       title={source.path}
                       aria-label={[
