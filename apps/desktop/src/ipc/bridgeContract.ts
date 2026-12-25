@@ -10390,6 +10390,12 @@ export const windowEvents = {
     payload: CollectionCopyChangedEvent,
     audience: "workspace",
   },
+  // An action started or stopped waiting for a person's yes.
+  actionRequestsChanged: {
+    channel: "desktop:action-requests-changed",
+    payload: WorkspaceIdPayload,
+    audience: "workspace",
+  },
   // A private copy's merge started or stopped waiting for a person's answer.
   privateCopyReviewsChanged: {
     channel: "desktop:private-copy-reviews-changed",

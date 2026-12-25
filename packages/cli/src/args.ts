@@ -2409,6 +2409,7 @@ const DATASET_HELP: Record<CliDatasetRequest["action"], JsonVerbHelp> = {
       "An operation someone wrote gets input as it is, and a guess may save, so read its code first.",
       "Each change needs a new idempotencyKey. When no answer comes, send the same call with the same key and expectedDatasetId, and it saves once. replayed: true means an earlier call with this key saved it, and this one changed nothing.",
       "expectedDatasetId refuses the call when another Collection now has this path.",
+      "An action can need a person's yes each time. It answers refused with needs_approval while dohc asks them in its window. Send the same call with the same key to hear the answer. declined means they said no.",
     ],
   },
   invoke: {
@@ -2417,7 +2418,7 @@ const DATASET_HELP: Record<CliDatasetRequest["action"], JsonVerbHelp> = {
       'Use describe to find approved operation IDs and whether each operation is readOnly. Generated create operations take input: { values: { "<fieldId>": value } }; generated edit operations take input: { id, expectedVersion, values: { "<fieldId>": value } } (keyed by field UUIDs).',
       "When place.kind is server, writes (readOnly: false) commit directly on place.host at the returned revision and fail offline rather than queuing. When copy is present, the read ran on a local replica or saved copy; direct relay reads omit copy. Use history with limit 1 for the server's live headRevision.",
       "In a received canvas, use datasetId from links work. Changes require Edit and the specific operation.",
-      "Retry an uncertain write with the same input and idempotencyKey.",
+      "Retry an uncertain write with the same input and idempotencyKey. Do the same after needs_approval, which means dohc is asking a person in its window.",
       "Send a fresh invocationId to allow cancelInvoke to stop this running request. Cancellation cannot undo committed changes.",
       "To change many records, use invokeMany.",
     ],
@@ -2426,6 +2427,7 @@ const DATASET_HELP: Record<CliDatasetRequest["action"], JsonVerbHelp> = {
     summary: "Run one approved create, edit, or delete operation on many records.",
     notes: [
       `Owner only. Send up to ${DATASET_BATCH_ROWS} rows and 2 MiB. Each row takes the same input as invoke and its own idempotencyKey.`,
+      "An action that needs a person's yes each time runs only with invoke or call.",
       "rows answers each row in order. saved changed the record. refused and failed did not, and message says why. One row's refusal does not stop the others.",
       "not_run means dohc stopped before that row, which also happens after about a second of work. Send those rows again with the same idempotencyKeys until none are left.",
       "uncertain means the row may be saved. If the request itself fails, every row is uncertain. Send the same rows and idempotencyKeys again. A saved row answers replayed and is not saved twice.",

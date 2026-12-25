@@ -5,6 +5,7 @@ import type { AppBackendJson } from "./appBackend";
 import {
   datasetDefinitionDigestContent,
   datasetRevisionDigestContent,
+  datasetRevisionsPreserveAccess,
   describeApprovedDataset,
   parseDatasetDefinition,
   type DatasetContractType,
@@ -180,6 +181,44 @@ function revision(definition: DatasetDefinition, number: number): DatasetRevisio
   value.revisionSha256 = hash(datasetRevisionDigestContent(value));
   return value;
 }
+
+it("lets only an owner's action that changes records need a yes", () => {
+  const needing = (more: object) => {
+    const rules = draft();
+    Object.assign(rules.operations[1]!, { needsApproval: true }, more);
+    return parseDatasetDefinition(rules, { descriptorPath: "tasks/dataset.json" });
+  };
+  const rules = needing({});
+  expect(rules.operations[1]).toMatchObject({ access: "owner", needsApproval: true });
+  for (const more of [
+    { needsApproval: false },
+    { access: "link" },
+    { readOnly: true },
+    { profile: "bulk" },
+    { kind: "edit", fields: ["status"] },
+  ])
+    expect(() => needing(more)).toThrow("needsApproval: true is only allowed on");
+
+  // An app bound to the rules before keeps its access, and the host reads the ones approved now.
+  const before = revision(parse(), 1);
+  const after = revision(rules, 2);
+  expect(datasetRevisionsPreserveAccess(before, after)).toBe(true);
+  const drift = (pinned: DatasetRevision) => {
+    const { datasetId, revision, revisionSha256, definition } = pinned;
+    const operationIds = [definition.operations[1]!.operationId];
+    const bound = { kind: "dataset", datasetId, revision, revisionSha256, operationIds } as const;
+    return assessAppDatasetDrift(resolveAppDatasetCapability(bound, pinned), after, {
+      ...{ scope: "local", bindingCurrent: true, preservesAccess: true, pinnedRevision: pinned },
+    }).reasons;
+  };
+  expect([before, after].map(drift)).toEqual([
+    [`Action "Set status" now needs a person's yes each time, so no app can run it.`],
+    [],
+  ]);
+  expect(describeApprovedDataset(revision(rules, 2), rules.operations).operations).toEqual(
+    describeApprovedDataset(before, before.definition.operations).operations,
+  );
+});
 
 // dohc 0.4.0 refuses a whole list of Collections when it meets a key it does not know in one of them.
 it("describes a checked contract without saying that it is checked", () => {

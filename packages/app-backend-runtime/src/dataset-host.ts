@@ -449,6 +449,8 @@ export interface InvokeDatasetInput extends DatasetScope {
   changes?: string;
   /** A read of dohc's own through the app, which takes and gives field IDs whatever the app does. The app never sets it. */
   byFieldId?: true;
+  /** A person said yes to this call. Only dohc's own window can, so whoever passes this checked that. */
+  approved?: true;
   signal?: AbortSignal;
 }
 /** The same approved write for many rows, by the Owner only. Each row has its own retry key. */
@@ -505,15 +507,25 @@ function synchronous<T>(run: () => T): T {
 /** The operation as approved now. An app bound to older rules keeps their access, not their contracts. */
 const approvedOperation = (approved: DatasetRevision, { operationId }: DatasetOperation) =>
   approved.definition.operations.find((operation) => operation.operationId === operationId)!;
-/** Why an action's result cannot be saved or answered, or null. */
+/**
+ * Why an action's result cannot be saved or answered, or null. A missing yes comes last, so a person is only
+ * asked about a call that would save. The action has run by then, and what it did is rolled back.
+ */
 export function refusedDatasetResult(
   operation: DatasetOperation,
   result: JsonValue,
   caller: Pick<AppBackendCaller, "kind">,
+  approved = false,
 ): AppOperationRefusal | null {
   return (
     (operation.reversedBy === undefined ? null : missingUndo(operation, result)) ??
-    contractRefusal(operation, "output", result, caller.kind)
+    contractRefusal(operation, "output", result, caller.kind) ??
+    (operation.needsApproval && !approved
+      ? {
+          code: "needs_approval",
+          message: `"${operation.label}" needs a person's yes each time, so nothing was saved. Call it from dohc on the owner's computer, one call at a time.`,
+        }
+      : null)
   );
 }
 /**
@@ -3108,7 +3120,12 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
             refuseInput: (value) =>
               contractRefusal(contracted, "input", value, permitted.authority.caller.kind),
             refuseResult: (result) =>
-              refusedDatasetResult(contracted, result, permitted.authority.caller),
+              refusedDatasetResult(
+                contracted,
+                result,
+                permitted.authority.caller,
+                raw.approved === true,
+              ),
           });
         let page = input;
         const list = generatedRead ? listPage(input) : null;
