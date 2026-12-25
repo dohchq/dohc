@@ -67,6 +67,10 @@ const SHORT_QUERY_CHAT_SCAN_CAP: usize = 1000;
 const CANDIDATE_TEXT_CAP_BYTES: i64 = 256 * 1024;
 pub(crate) const SCHEMA_TEXT_CAP_BYTES: i64 = 64 * 1024;
 const TOTAL_HYDRATED_BYTES_BUDGET: usize = 8 * 1024 * 1024;
+/// A search's own page cache, as SQLite's negative KiB form, like the
+/// writer's. Search looks notes up by object ID across the whole store, and
+/// SQLite's default 2 MiB keeps dropping pages it is about to read again.
+const SEARCH_CACHE_SIZE_KIB: i64 = -16_000;
 const MAX_MATCHED_FIELDS: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -778,6 +782,10 @@ impl ActorHandle {
                 return Err(RuntimeError::Cancelled);
             }
             let mut store = HeldReader::open(held)?;
+            store.read_with(|conn| {
+                conn.pragma_update(None, "cache_size", SEARCH_CACHE_SIZE_KIB)
+                    .map_err(StorageError::corrupt_public)
+            })?;
             let resolver = prepared_resolver.map(cache::Prepared::build);
             let cancel = token.clone();
             store.set_read_progress_handler(1000, Some(move || cancel.is_cancelled()))?;
