@@ -964,13 +964,15 @@ export function createOwnerAppPublicationHandler<
                   (row.active && row.linkCurrent) === (row.publicationId !== live),
               )) ||
             (
-              await dependencies.withAdapter(operation.workspace, (adapter) =>
-                adapter.listTextFileMetadata({
-                  workspaceId: input.workspaceId,
-                  versionId: "main",
-                  under,
-                }),
-              )
+              await dependencies
+                .withAdapter(operation.workspace, (adapter) =>
+                  adapter.listTextFileMetadata({
+                    workspaceId: input.workspaceId,
+                    versionId: "main",
+                    under,
+                  }),
+                )
+                .catch(() => null)
             )?.length === 0);
         if (result.kind === "canvasApps") return result;
         if (

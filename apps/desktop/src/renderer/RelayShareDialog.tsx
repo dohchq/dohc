@@ -315,7 +315,11 @@ export function RelayShareDialog(props: {
   const canvas = props.target.kind === "paths" ? props.target.canvas : undefined;
   const canvasLists = useCanvasShareLists(props.workspaceId, held ? null : (canvas?.id ?? null));
   const [invitedRevision, setInvitedRevision] = useState(0);
-  const [appsGrantId, setAppsGrantId] = useState(canvas?.appsFor ?? null);
+  const [appsGrantId, setAppsGrantId] = useState<string | null>(null);
+  // Each open brings its own canvas, also while this dialog shows.
+  useEffect(() => {
+    if (canvas?.appsFor) setAppsGrantId(canvas.appsFor);
+  }, [canvas]);
   const scopeNow = useRef(scope);
   scopeNow.current = scope;
   const [removedHere, setRemovedHere] = useState<GrantsOfScope>({ scope, grantIds: [] });

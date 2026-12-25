@@ -1411,18 +1411,24 @@ describe("people and links on one surface", () => {
     Object.assign(HTMLElement.prototype, { scrollIntoView: scroll });
     const crashed = vi.fn();
     window.addEventListener("error", crashed);
-    render(
+    const opened = (appsFor: string) => (
       <RelayShareDialog
         workspaceId="ws-1"
-        target={{ kind: "paths", paths, canvas: { id, appsFor: "ben" } }}
+        target={{ kind: "paths", paths, canvas: { id, appsFor } }}
         onClose={() => {}}
-      />,
+      />
     );
+    const { rerender } = render(opened("ben"));
     const asked = await screen.findByTestId("share-invited-ben");
     const apps = within(asked).getByRole("region", { name: /^Apps for / });
     await within(apps).findByText(/^Place an app/);
     expect(scroll.mock.contexts).toContain(apps);
     expect(document.activeElement).toBe(apps);
+    // Another person's Notice, while the dialog is still open.
+    rerender(opened("ana"));
+    const next = await screen.findByRole("region", { name: /^Apps for / });
+    expect(screen.getByTestId("share-invited-ana").contains(next)).toBe(true);
+    await waitFor(() => expect(document.activeElement).toBe(next));
     cleanup();
     Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
     window.removeEventListener("error", crashed);
