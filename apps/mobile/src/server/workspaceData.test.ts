@@ -1,13 +1,16 @@
 import { marker, newCanvas, print } from "@dohc/workspace-contracts/canvas";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAccount, type StoredSignIn } from "./account";
+import { createCacheRows } from "./cacheRows";
 import { createServerClient } from "./client";
+import { keptDisk } from "./testKeptDisk";
 import { deferred, memoryStore, serveSessionEnd, testServer, type Answer } from "./testServer";
 import {
   cacheScope,
   createReadCache,
   createWorkspaceData,
   BUSY_RETRIES,
+  LIVE_READ_MS,
   views,
   type ReadCache,
 } from "./workspaceData";
@@ -909,6 +912,273 @@ describe("the file list when only file content changes", () => {
     expect(data.state(views.files).value).toMatchObject([{ path: "new.md" }]);
     await say(kept("object-b"));
     expect(reads("listFiles")).toBe(3);
+    data.stop();
+  });
+});
+
+describe("a page that is live", () => {
+  let now = 0;
+  beforeEach(() => {
+    now = 1_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+  });
+  afterEach(() => void vi.restoreAllMocks());
+
+  const PAGE = views.page("a.md");
+  const typed = { pages: ["object-a"] };
+
+  /** An open page whose text names the edit the server is at. `say` adds one and answers the feed with it. */
+  async function livePage(cache: ReadCache = createReadCache()) {
+    const server = testServer();
+    const waits: { ms: number; done: () => void }[] = [];
+    let at = 10;
+    let objectId = "object-a";
+    let waiting = deferred<Answer>();
+    let slow: ReturnType<typeof deferred<void>> | null = null;
+    const on = (cursor: number, answer: () => Promise<Answer>) =>
+      server.on("GET", feedPath("ws-a", `0.${cursor}.0`), answer);
+    on(at, () => waiting.promise);
+    server.on("POST", "/sync/ws-a/ops/listFiles", () =>
+      ops({ ...files(["a.md", objectId]), settled: true }, `0.${at}.0`),
+    );
+    server.on("POST", "/sync/ws-a/ops/documentRead", async () => {
+      const answer = ops({ ok: true, path: "a.md", markdown: `edit ${at}`, objectId }, `0.${at}.0`);
+      await slow?.promise;
+      return answer;
+    });
+    const { data } = open(
+      server,
+      "ws-a",
+      cache,
+      (ms) => new Promise((done) => waits.push({ ms, done })),
+    );
+    data.subscribe(views.files, () => {});
+    const leave = data.subscribe(PAGE, () => {});
+    await vi.waitFor(() => expect(data.state(PAGE).value).not.toBeNull());
+    await vi.waitFor(() => expect(data.state(views.files).value).not.toBeNull());
+    await vi.waitFor(() => expect(count(server, feedPath("ws-a", "0.10.0"))).toBe(1));
+    return {
+      server,
+      cache,
+      data,
+      leave,
+      waits,
+      end: data.holdLive(PAGE),
+      reads: () => count(server, "/sync/ws-a/ops/documentRead"),
+      text: () => (data.state(PAGE).value as { markdown?: string } | null)?.markdown,
+      /** Another file takes the page's path. */
+      replaceFile: () => void (objectId = "object-b"),
+      /** Holds the answers of the reads that start from now, until the returned call. */
+      hold() {
+        const own = (slow = deferred<void>());
+        return async () => {
+          slow = null;
+          own.resolve();
+          await settled();
+          await settled();
+        };
+      },
+      async say(changed: object | "replace") {
+        const answered = waiting;
+        waiting = deferred<Answer>();
+        at += 1;
+        const next = waiting;
+        on(at, () => next.promise);
+        answered.resolve(
+          feed({
+            cursor: `0.${at}.0`,
+            ...(changed === "replace" ? { replace: true } : { changed }),
+          }),
+        );
+        await vi.waitFor(() => expect(count(server, feedPath("ws-a", `0.${at}.0`))).toBe(1));
+        await settled();
+        await settled();
+      },
+    };
+  }
+
+  it("is read once for a burst of edits, a while after its last read, with the last edit", async () => {
+    const page = await livePage();
+    now += 1000;
+    for (let edit = 0; edit < 10; edit += 1) await page.say(typed);
+    // A saved file whose list stays as it is only wrote content too.
+    await page.say({ files: ["object-a"], fileListUnchanged: true });
+    expect(page.reads()).toBe(1);
+    expect(page.waits.map(({ ms }) => ms)).toEqual([LIVE_READ_MS - 1000]);
+
+    now += LIVE_READ_MS - 1000;
+    page.waits[0]!.done();
+    await vi.waitFor(() => expect(page.text()).toBe("edit 21"));
+    expect(page.reads()).toBe(2);
+
+    // An edit after a quiet while doesn't wait.
+    now += LIVE_READ_MS;
+    await page.say(typed);
+    expect(page.reads()).toBe(3);
+    expect(page.waits).toHaveLength(1);
+    page.data.stop();
+  });
+
+  it("waits as long after a read that edits overtook", async () => {
+    const page = await livePage();
+    now += LIVE_READ_MS;
+    const answer = page.hold();
+    await page.say(typed);
+    await page.say(typed);
+    await answer();
+    expect(page.reads()).toBe(2);
+    expect(page.waits.map(({ ms }) => ms)).toEqual([LIVE_READ_MS]);
+    page.waits[0]!.done();
+    await vi.waitFor(() => expect(page.text()).toBe("edit 12"));
+    page.data.stop();
+  });
+
+  type Live = Awaited<ReturnType<typeof livePage>>;
+  const atOnce: [string, (page: Live) => unknown][] = [
+    ["a move, rename or delete", (page) => page.say({ files: ["object-a"] })],
+    ["a replaced feed", (page) => page.say("replace")],
+    ["Try again", (page) => page.data.retry(PAGE)],
+    ["a refresh", (page) => page.data.refresh(PAGE)],
+    ["an invalidate", (page) => page.data.invalidate(PAGE)],
+    ["an invalidate that drops the text", (page) => page.data.invalidate(PAGE, true)],
+    [
+      "a file list that names another file",
+      (page) => {
+        page.replaceFile();
+        return page.say({ files: ["object-b"] });
+      },
+    ],
+  ];
+  it.each(atOnce)("is read at once for %s, in place of the read that waited", async (_, act) => {
+    const page = await livePage();
+    await page.say(typed);
+    expect([page.reads(), page.waits.length]).toEqual([1, 1]);
+    await act(page);
+    await vi.waitFor(() => expect(page.reads()).toBe(2));
+    await settled();
+    await settled();
+    page.waits[0]!.done();
+    await settled();
+    expect(page.reads()).toBe(2);
+    expect(page.data.state(PAGE)).toMatchObject({ loading: false, problem: null });
+    page.data.stop();
+  });
+
+  it("is read right after a slow read that a move or another file's list overtook", async () => {
+    const moved = { files: ["object-a"] };
+    const replaced = { files: ["object-b"] };
+    for (const changes of [
+      [typed, moved],
+      [typed, replaced],
+      [replaced, { pages: ["object-b"] }],
+    ]) {
+      const page = await livePage();
+      now += LIVE_READ_MS;
+      const answer = page.hold();
+      await page.say(typed);
+      for (const change of changes) {
+        if (change === replaced) page.replaceFile();
+        await page.say(change);
+      }
+      expect(page.reads()).toBe(2);
+      await answer();
+      expect([page.reads(), page.text()]).toEqual([3, "edit 13"]);
+      page.data.stop();
+    }
+  });
+
+  it("doesn't keep reading a page whose reads fail while the list names another file", async () => {
+    const page = await livePage();
+    page.server.on("POST", "/sync/ws-a/ops/documentRead", { status: 400, body: { ok: false } });
+    page.replaceFile();
+    let reads = page.reads();
+    for (let change = 0; change < 3; change += 1) {
+      await page.say({ files: ["object-b"] });
+      for (let turn = 0; turn < 10; turn += 1) await settled();
+      // At most one for the change and one for the list's answer.
+      expect(page.reads() - reads).toBeGreaterThanOrEqual(1);
+      expect(page.reads() - reads).toBeLessThanOrEqual(2);
+      reads = page.reads();
+    }
+    for (let turn = 0; turn < 20; turn += 1) await settled();
+    expect(page.reads()).toBe(reads);
+    expect(page.data.state(PAGE)).toMatchObject({ loading: false, value: { markdown: "edit 10" } });
+    page.data.stop();
+  });
+
+  it("saves its latest text as the app goes to the background, for an offline launch", async () => {
+    for (const [overtaken, ends] of [
+      [false, null],
+      [true, null],
+      [false, "before"],
+      [false, "after"],
+    ] as const) {
+      const disk = keptDisk();
+      const files = createCacheRows(disk.cache.launch());
+      const page = await livePage(createReadCache(files));
+      if (overtaken) now += LIVE_READ_MS;
+      const answer = page.hold();
+      await page.say(typed);
+      await page.say(typed);
+      expect(page.reads()).toBe(overtaken ? 2 : 1);
+      if (ends === "before") page.end();
+      // As the app does in the background, before any read can answer.
+      page.data.pause();
+      page.cache.flush();
+      if (ends === "after") page.end();
+      await answer();
+      await vi.waitFor(() => expect(page.text()).toBe("edit 12"));
+      expect(page.reads()).toBe(overtaken ? 3 : 2);
+      await vi.waitFor(() =>
+        expect(
+          disk.cache.sql("SELECT value FROM view_rows WHERE view_id = ?", PAGE.id)[0]?.value,
+        ).toContain("edit 12"),
+      );
+      page.data.stop();
+      await files.flush();
+    }
+  });
+
+  it("is read once when it stops being live, and then for every change", async () => {
+    const page = await livePage();
+    for (let edit = 0; edit < 3; edit += 1) await page.say(typed);
+    page.end();
+    page.end();
+    await vi.waitFor(() => expect(page.text()).toBe("edit 13"));
+    page.waits[0]!.done();
+    await settled();
+    expect(page.reads()).toBe(2);
+    for (let edit = 0; edit < 3; edit += 1) await page.say(typed);
+    expect([page.reads(), page.waits.length]).toEqual([5, 1]);
+    page.data.stop();
+  });
+
+  it("is not read when it stops being live with nothing new", async () => {
+    const page = await livePage();
+    page.leave();
+    page.end();
+    await settled();
+    expect(page.reads()).toBe(1);
+    page.data.stop();
+  });
+
+  it("keeps its latest text for the next opening, offline too, whatever changes while it closes", async () => {
+    const page = await livePage();
+    for (let edit = 0; edit < 3; edit += 1) await page.say(typed);
+    const answer = page.hold();
+    page.leave();
+    page.end();
+    await page.say(typed);
+    await answer();
+    expect(page.reads()).toBe(2);
+    expect(page.data.state(PAGE)).toMatchObject({ value: { markdown: "edit 13" }, stale: true });
+    page.data.stop();
+
+    page.server.on("POST", "/sync/ws-a/ops/documentRead", "offline");
+    const { data } = open(page.server, "ws-a", page.cache);
+    data.subscribe(PAGE, () => {});
+    await vi.waitFor(() => expect(data.state(PAGE).problem).toBe("offline"));
+    expect(data.state(PAGE).value).toMatchObject({ markdown: "edit 13" });
     data.stop();
   });
 });

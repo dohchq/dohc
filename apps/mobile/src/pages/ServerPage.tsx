@@ -412,13 +412,15 @@ function PageScreen(props: {
   useEffect(() => {
     if (liveShown) timing?.("live");
   }, [liveShown, timing]);
+  const liveNow = liveState.phase === "open" && liveShown;
+  useEffect(() => {
+    if (liveNow) return data?.holdLive(view);
+  }, [liveNow, data, view]);
   const visible = useVisible();
   const others = usePagePeople(
     signIn,
     data,
-    visible && !deleted && liveState.phase === "open" && liveShown
-      ? (liveState.objectId ?? null)
-      : null,
+    visible && !deleted && liveNow ? (liveState.objectId ?? null) : null,
   );
   const lifecycle = useFileLifecycle(currentWorkspace);
   const readObjectId = state.value?.kind === "page" ? (state.value.objectId ?? null) : null;
