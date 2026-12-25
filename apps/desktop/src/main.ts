@@ -889,6 +889,7 @@ import { CredentialSessionCache } from "./workspaces/credentialSessionCache";
 import { WindowAccount } from "./workspaces/windowAccount";
 import { createRelaySyncEngine } from "./workspaces/relaySyncEngine";
 import { signalChatWrite, subscribeChatWrites } from "./workspaces/chatWriteSignals";
+import { signalCollectionChange } from "./workspaces/collectionChangeSignals";
 import {
   createLinkedRoomReader,
   pullLinkedRoom,
@@ -1498,6 +1499,7 @@ function notifyCollectionAutomationsChanged(workspaceId: string): void {
 // A change to a Collection's fields or rules applied: the windows on that
 // workspace read that Collection again where they show it.
 function notifyCollectionRulesChanged(workspaceId: string, datasetId: string): void {
+  signalCollectionChange(workspaceId, datasetId);
   windowEmit.collectionRulesChanged({ workspaceId, datasetId });
   phoneAppSender?.datasetsChanged(workspaceId);
 }
@@ -1513,6 +1515,7 @@ function notifyCollectionRecordsChanged(workspaceId: string, datasetId: string):
   setTimeout(() => {
     recordsChangedSoon.delete(key);
     windowEmit.collectionRecordsChanged({ workspaceId, datasetId });
+    signalCollectionChange(workspaceId, datasetId);
   }, RECORDS_CHANGED_MS);
 }
 
@@ -1527,6 +1530,7 @@ function notifyCollectionCopyChanged(
   windowEmit.collectionCopyChanged(
     datasetId === undefined ? { workspaceId } : { workspaceId, datasetId },
   );
+  if (datasetId !== undefined) signalCollectionChange(workspaceId, datasetId);
   if (datasetId !== undefined && revision !== undefined) {
     activeDatasetHostsByWorkspace
       .get(workspaceId)

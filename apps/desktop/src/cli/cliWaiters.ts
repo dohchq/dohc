@@ -1,31 +1,32 @@
-interface Batch {
-  messages: readonly unknown[];
-}
-
-export class ChatMessageWaiters {
+/** Requests held open until their answer says something, their time runs out or their caller leaves. */
+export class CliWaiters {
   private readonly cancellations = new Set<() => void>();
   private closed = false;
 
-  constructor(private readonly limit = 32) {}
+  constructor(
+    private readonly subject: "Chat" | "Collection",
+    private readonly limit = 32,
+  ) {}
 
   get size(): number {
     return this.cancellations.size;
   }
 
-  wait<Result extends Batch>(input: {
+  wait<Result>(input: {
     subscribe(listener: () => void): () => void;
     query(): Promise<Result>;
+    /** Whether an answer ends the wait. */
+    ready(result: Result): boolean;
     empty: Result;
     timeoutMs: number;
     signal?: AbortSignal;
     refresh?(): void;
   }): Promise<Result> {
-    if (this.closed) return Promise.reject(new Error("Chat waits are closed."));
+    const waits = this.subject === "Chat" ? "chat waits" : "Collection waits";
+    if (this.closed) return Promise.reject(new Error(`${this.subject} waits are closed.`));
     if (this.size >= this.limit)
-      return Promise.reject(
-        new Error("Too many chat waits. Finish an existing wait and try again."),
-      );
-    if (input.signal?.aborted) return Promise.reject(new Error("Chat wait cancelled."));
+      return Promise.reject(new Error(`Too many ${waits}. Finish an existing wait and try again.`));
+    if (input.signal?.aborted) return Promise.reject(new Error(`${this.subject} wait cancelled.`));
     return new Promise<Result>((resolve, reject) => {
       let finished = false;
       let querying = false;
@@ -42,7 +43,7 @@ export class ChatMessageWaiters {
         if (error !== undefined) reject(error);
         else resolve(result!);
       };
-      const cancel = () => finish(undefined, new Error("Chat wait cancelled."));
+      const cancel = () => finish(undefined, new Error(`${this.subject} wait cancelled.`));
       const timer =
         input.timeoutMs === 0 ? undefined : setTimeout(() => finish(empty), input.timeoutMs);
       const query = async () => {
@@ -53,7 +54,7 @@ export class ChatMessageWaiters {
           while (dirty && !finished) {
             dirty = false;
             const result = await input.query();
-            if (result.messages.length > 0) finish(result);
+            if (input.ready(result)) finish(result);
             else {
               empty = result;
               if (input.timeoutMs === 0) finish(result);

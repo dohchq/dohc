@@ -115,3 +115,63 @@ describe("chat watch", () => {
     ]);
   });
 });
+
+describe("dataset watch", () => {
+  const stock = "33333333-3333-4333-8333-333333333333";
+  const change = { revision: 4, operation: "Add item", recordedAtMs: 1 };
+  const batch = (afterRevision: number, changes: (typeof change)[] = []) => ({
+    kind: "changes",
+    datasetId: stock,
+    changes,
+    afterRevision,
+  });
+  const run = async (argv: string[], answers: object[]) => {
+    const stop = new AbortController();
+    const printed: string[] = [];
+    const asked: unknown[] = [];
+    const result = await executeCli({
+      argv: [
+        "dataset",
+        "watch",
+        '{"workspaceId":"ws","datasetPath":"stock/dataset.json"}',
+        ...argv,
+      ],
+      env: {},
+      signal: stop.signal,
+      writeStdout: (text) => printed.push(text),
+      request: async (request) => {
+        if (request.verb === "dataset") asked.push(structuredClone(request.args.request));
+        const answer = answers.shift();
+        if (answers.length === 0 && !argv.includes("--once")) stop.abort();
+        return answer;
+      },
+    });
+    return { result, printed, asked };
+  };
+
+  it("prints a line for each batch and continues after it, in the same Collection", async () => {
+    const { result, printed, asked } = await run([], [batch(3), batch(4, [change]), batch(4)]);
+    expect(result.exitCode).toBe(0);
+    expect(printed).toHaveLength(1);
+    expect(printed[0]).toMatch(/^\{.*\}\n$/u);
+    expect(JSON.parse(printed[0]!)).toMatchObject({ changes: [change], afterRevision: 4 });
+    expect(asked).toMatchObject([
+      { action: "watch" },
+      { afterRevision: 3, expectedDatasetId: stock },
+      { afterRevision: 4, expectedDatasetId: stock },
+    ]);
+  });
+
+  it("takes a time limit only for one wait", async () => {
+    const argv = (request: string) => ["dataset", "watch", request];
+    const request = '{"workspaceId":"ws","datasetPath":"stock/dataset.json","timeoutMs":0}';
+    expect(() => parseCliArguments(argv(request))).toThrow("only with --once");
+    expect(parseCliArguments([...argv(request), "--once"])).toMatchObject({ once: true });
+  });
+
+  it("ends at the first changes with --once, however long they take", async () => {
+    const { result, asked } = await run(["--once"], [batch(3), batch(3), batch(4, [change])]);
+    expect(asked).toHaveLength(3);
+    expect(JSON.parse(result.stdout)).toMatchObject({ changes: [change], afterRevision: 4 });
+  });
+});

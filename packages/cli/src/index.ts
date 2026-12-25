@@ -866,6 +866,11 @@ export async function executeCli(options: CliExecutionOptions): Promise<CliExecu
     // The desktop runs the request from this workspace's folder in place of the caller's.
     if (command.workspaceId !== undefined)
       Object.assign(request, { workspaceId: command.workspaceId });
+    const writeStdout =
+      options.writeStdout ??
+      ((text: string) => {
+        process.stdout.write(text);
+      });
     while (true) {
       if (options.signal?.aborted) return { exitCode: 0, stdout: "", stderr: "" };
       let result: CliResultByVerb[typeof command.verb];
@@ -900,15 +905,29 @@ export async function executeCli(options: CliExecutionOptions): Promise<CliExecu
           });
       if (command.verb === "watch" && !command.once && request.verb === "watch") {
         const batch = result as CliResultByVerb["watch"];
-        if (batch.messages.length > 0)
-          (
-            options.writeStdout ??
-            ((text) => {
-              process.stdout.write(text);
-            })
-          )(`${output}\n`);
+        if (batch.messages.length > 0) writeStdout(`${output}\n`);
         request.args.cursor = batch.cursor;
         continue;
+      }
+      if (
+        command.verb === "dataset" &&
+        request.verb === "dataset" &&
+        request.args.request.action === "watch"
+      ) {
+        const batch = result as CliResultByVerb["dataset"];
+        const asked = request.args.request;
+        if ("kind" in batch && batch.kind === "changes") {
+          const { changes, afterRevision, datasetId } = batch;
+          if (!command.once && changes.length > 0)
+            writeStdout(
+              `${JSON.stringify({ schemaVersion: CLI_JSON_SCHEMA_VERSION, ...batch })}\n`,
+            );
+          // Once waits for as long as the first change takes, unless the caller set a time.
+          if (!command.once || (changes.length === 0 && asked.timeoutMs === undefined)) {
+            request.args.request = { ...asked, afterRevision, expectedDatasetId: datasetId };
+            continue;
+          }
+        }
       }
       const warning = result && "warning" in result ? result.warning : null;
       return {
@@ -946,7 +965,7 @@ export async function executeCli(options: CliExecutionOptions): Promise<CliExecu
 async function runCliProcess(argv = process.argv.slice(2)): Promise<void> {
   const cancellation = new AbortController();
   const stop = () => cancellation.abort();
-  const watching = argv[0] === "chat" && argv[1] === "watch";
+  const watching = (argv[0] === "chat" || argv[0] === "dataset") && argv[1] === "watch";
   if (watching) {
     process.once("SIGINT", stop);
     process.once("SIGTERM", stop);

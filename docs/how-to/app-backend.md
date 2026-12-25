@@ -145,6 +145,17 @@ History shows saved record operations and field or rule revisions to the owner.
 For eligible reversible edits under the current approved rules, it also shows previous values for the operation's declared fields.
 Other input and result fields remain excluded. Choose **Undo edit** to restore the shown values if the record has not changed.
 
+To act when records change, let a script or an agent wait for them instead of reading them again and again:
+
+```sh
+dohc dataset watch '{"workspaceId":"WORKSPACE_ID","datasetPath":"fundraiser/dataset.json"}'
+```
+
+It prints one line of JSON for each batch of changes until you stop it. Each change says who made it, with which operation, and which tables it changed.
+Add `--once` to end at the first changes. Pass the last `afterRevision` it printed to continue from there without missing a change.
+An agent connected through MCP waits with `dohc_dataset` and the action `watch`, up to 25 seconds a call.
+For work that should run whether or not an agent is waiting, use an [automation](../../skills/dohc/references/automations.md).
+
 Manage explicit data grants through **Access** or `dataset setGrant` and `dataset removeGrant`.
 Source-folder access alone does not grant Collection access. An app binding and a data grant are separate permissions.
 On a workspace the server hosts, an Admin can list and describe every Collection there and run its read-only actions, Owner-only ones included, without a grant. Their agents get the same reads. Changes to records still need a grant or a default.
