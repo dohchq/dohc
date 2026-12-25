@@ -188,3 +188,41 @@ describe("link authors", () => {
     ).toEqual(["human"]);
   });
 });
+
+describe("a home's open questions", () => {
+  engineIt("lists only the owner's agents' questions, newest first", async () => {
+    const adapter = await engineAdapter();
+    const channelId = await channel(adapter, "Launch");
+    for (const [id, authorUserId] of [
+      ["local", undefined],
+      ["owners", "owner"],
+      ["recipients", "recipient"],
+    ] as const)
+      await adapter.startChannelThread({
+        authorActorKey: null,
+        workspaceId: "workspace",
+        channelId,
+        threadId: `thread-${id}`,
+        messageId: id,
+        author: { kind: "agent", displayName: "Nova" },
+        ...(authorUserId ? { authorUserId } : {}),
+        body: "Ship it?",
+        needsDecision: true,
+      });
+    const listed = (id: string) => ({
+      workspaceId: "workspace",
+      threadId: `thread-${id}`,
+      messageId: id,
+      askedAtMs: expect.any(Number),
+      channelId,
+      lane: "posts",
+    });
+    const list = async (ownerUserId: string | null) =>
+      await adapter.listOpenQuestions({ workspaceId: "workspace", ownerUserId });
+    const found = await list("owner");
+    expect(found.truncated).toBe(false);
+    expect(found.questions).toHaveLength(2);
+    expect(found.questions).toEqual(expect.arrayContaining([listed("local"), listed("owners")]));
+    expect(await list(null)).toEqual({ questions: [listed("local")], truncated: false });
+  });
+});

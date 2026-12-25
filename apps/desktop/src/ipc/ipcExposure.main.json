@@ -205,6 +205,7 @@
     "desktop:list-live-draft-recovery",
     "desktop:list-my-share-changes",
     "desktop:list-notices",
+    "desktop:list-open-questions",
     "desktop:list-owner-live-documents",
     "desktop:list-owner-live-recovery-packages",
     "desktop:list-owner-live-refusals",
