@@ -1367,7 +1367,7 @@ and [synced preview tests](../../apps/desktop/src/workspaces/serverDatasetApps.t
 A canvas share can include lists whose records are Markdown files. Their folders aren't paths of the grant. The relay keeps each folder with the share, pinned to the object that was its `collection.yaml` when the owner shared, and checks it on every read, comment, proposal and live edit.
 
 - Only `.md` files directly in the folder take the share's level. `collection.yaml` is read-only at every level. The relay refuses every other file in or beside the folder.
-- A record counts by where its object is now. Once it leaves the folder or is deleted, its content, earlier versions, comments and live edits are refused, including by a content hash the person saved. The log then holds a delete with no content for the name they knew. It never gives the new name, and never names a record that left before the share. A record that left and came back before the share is known only from its return, except that its comments come with it, including any written while it was elsewhere.
+- A record counts by where its object is now. Once it leaves the folder or is deleted, its content, earlier versions, comments and live edits are refused, including by a content hash the person saved. The log then holds a delete with no content for the name they knew. It never gives the new name, and never names a record that left before the share. A record that left and came back before the share is known only from its return, except that all its comments [come with the share](#sharing-a-place-shares-its-comments).
 - The relay acts on a move once the owner's computer sends it. dohc refuses to move a record while someone has it open for live editing. If another app moves that file, dohc asks the owner what to do, and the record stays shared until they answer.
 - The list ends for good once the pinned object leaves `collection.yaml` or another file replaces it there. Either way, the log then holds a delete with no content for `collection.yaml`. A conflicting file from another computer that doesn't replace it ends nothing. A different list at the same path isn't shared.
 - Only named grants without a parent link grant reach a list. Link visitors, and people who signed in through a link, are refused. To give them the list, share the canvas with them by name.
@@ -1446,7 +1446,7 @@ A named person reads and answers the comments on a file only while the share
 covers the file's place on Main. That place is where Main's last accepted change
 put the file. A change in another version, or one the relay refused, doesn't
 move it. A share of a named version carries no comments. The owner reads every
-comment. See the [shared file comment tests](../../services/sync-relay/src/sharedFileComments.test.ts).
+comment. Which threads the person reads is [its own rule](#sharing-a-place-shares-its-comments).
 
 A named person's direct write or proposal names each file's content by its hash. The
 relay takes only hashes that person uploaded to the workspace through a share, and asks
@@ -1460,6 +1460,31 @@ sensitive text from an Edit share requires withdrawing the file or revoking the 
 Every read rechecks current authority and uses bounded history scans.
 See [share reads](../../services/sync-relay/src/shareReadQueries.ts) and the
 [named recipient tests](../../services/sync-relay/src/namedShareHistory.test.ts).
+
+## Sharing a place shares its comments
+
+Sharing a file, folder, canvas or list with someone by name shares the comments on it, also when the file was renamed, moved or merged there before. Moving a file into a place that is already shared leaves its earlier threads with the owner. dohc asks nothing at either step.
+
+- A thread is read whole or not at all. The file must be in the share now, and must have been in it when the thread started, or when the place was first shared if that is later. The order of the server's log decides, never a client's clock.
+- A place stays shared from the first person the owner names until the last one is removed. Everyone invited there by name reads the same threads, whoever came first. Undo of a removal goes on from there. Once nobody is left, sharing the place again brings every comment on it.
+- A folder shared inside a shared one, or around one, doesn't bring out a thread that people already named on any of those folders can't read.
+- A file that leaves and returns shows the threads its people had. A thread started while it was away stays with the owner.
+- Only a move the server accepted on Main counts, whoever made it. A merge from a version is one.
+- A link carries no comments, and neither does the copy someone opened from one. Once the owner names that person, the copy reads the threads that start from then on. Replies on an older thread stay out of it too. To give them the earlier threads, the owner removes them and invites them by name.
+- A list in a canvas share counts until it ends. Sharing its folder again then brings the comments there.
+- A person can't reply to a thread they can't read, and gets no alert or work link for it.
+
+The app sends its recorded changes before it shares files or names a link's person, and waits at most 10 seconds. If they arrive later, a file moved in just before counts as moved into a shared place.
+
+Limits:
+
+- A link's copy may miss a thread that starts between the removal of its person's name and Undo.
+- When a home gets a new stream after a restore, no file counts as anywhere until the server has it again.
+- A thread that reaches the server before its file counts where the file first arrived on Main and where the thread says it was. Both must be in the share.
+- A copy that asks the server while a file is away from the share may never get the comments it hadn't received by then, though its person may read them: replies written meanwhile, and a whole thread that started before the file left. The same goes for a reply between a rename and a save at View or Comment.
+- People named before the server had this rule start at its update and keep the comments they showed. Comments already on a person's computer stay there.
+
+See the [rule](../../services/sync-relay/src/storage/sharedComments.ts) and its [tests](../../services/sync-relay/src/sharedFileComments.test.ts).
 
 ## Protected `.env` files
 

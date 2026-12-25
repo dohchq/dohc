@@ -7,6 +7,7 @@ import {
   appendLog,
   chatChannelCreate,
   claimWorkspace,
+  createShare,
   closeTestStorages,
   json,
   jsonBody,
@@ -713,6 +714,38 @@ describe("comments on a shared list's records", () => {
     expect((await log(h, ids)).comments).toHaveLength(2);
     expect(await blob(h, ids, "saved meanwhile")).toBe(200);
     expect(await comment(h, ids, "ben-a", "Tasks/a.md")).toBe(200);
+  });
+
+  it("brings a record's comments with the list, and leaves those of one moved in later", async () => {
+    const { h } = await setup();
+    const on = (id: string, linkedObjectId: string) => [
+      thread(id, { linkedObjectId }),
+      message(id),
+    ];
+    await appendLog(h, OWNER, WS, [...on("on-a", "a"), ...on("while-private", "private")]);
+    const ids = await shared(h, "comment");
+    await move(h, ["Private/p.md", "private page", "private"], "Tasks/p.md");
+    await appendLog(h, OWNER, WS, on("in-the-list", "private"));
+    const { comments } = await log(h, ids);
+    const shown = new Set(comments.map((op) => op.payload.threadId));
+    expect(shown).toEqual(new Set(["on-a", "in-the-list"]));
+  });
+
+  it("brings them when a folder is shared again after the list in it ended", async () => {
+    const { h } = await setup();
+    await appendLog(h, OWNER, WS, [thread("private", { linkedObjectId: "private" })]);
+    await shared(h, "comment");
+    // Ben's list is gone for good, so nobody has the folder until the owner shares it again.
+    await move(h, DEFINITION, "Archive/collection.yaml");
+    await add(h, [["Tasks/collection.yaml", "name: Next\n", "next"]]);
+    await move(h, ["Private/p.md", "private page", "private"], "Tasks/p.md");
+    const threads = async (ids: Ids, as: string) =>
+      (await log(h, ids, 0, as)).comments.map((op) => op.payload.threadId);
+    const cara = await shared(h, "comment", { recipientEmail: "cara@dohc.test" });
+    expect(await threads(cara, "cara")).toEqual(["private"]);
+    const dan = { recipientUserId: "dan", paths: ["Tasks"], access: "comment" };
+    const folder = await createShare(h, OWNER, WS, dan);
+    expect(await threads({ shareId: folder } as Ids, "dan")).toEqual(["private"]);
   });
 
   it("takes comments on records from Comment up, and on nothing else in the folder", async () => {
