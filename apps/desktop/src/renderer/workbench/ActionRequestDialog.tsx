@@ -88,7 +88,9 @@ export function ActionRequestDialog(props: {
             {request.askedBy === null
               ? "Asked from the command line"
               : `${plain(request.askedBy)} asked for this`}{" "}
-            {relativeTime(request.askedAtMs)}. The action runs once, with this input:
+            {relativeTime(request.askedAtMs)}. It runs{" "}
+            <code className="text-ink">{plain(request.operation)}</code> from{" "}
+            <code className="text-ink">{plain(request.datasetPath)}</code> once, with this input:
           </p>
           <pre
             aria-label="Input"

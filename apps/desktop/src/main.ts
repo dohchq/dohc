@@ -13229,7 +13229,7 @@ function registerIpcHandlers(): AgentDoors {
           if (!data.approveMigrationCandidate)
             throw new Error("Collection rule changes are unavailable on this host.");
           const approved = await data.approveMigrationCandidate(input);
-          phoneAppSender?.datasetsChanged(workspace.workspaceId);
+          notifyCollectionRulesChanged(workspace.workspaceId, input.datasetId);
           return approved;
         },
         discardMigrationCandidate: (input) => {

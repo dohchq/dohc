@@ -509,6 +509,7 @@ describe("a call by name", () => {
       const held = approvals.ask.mock.calls[0]![0];
       expect(held).toMatchObject({
         ...{ collection: "Tasks", action: "createTask", agent, agentId: "codex" },
+        ...{ operation: "createTask", datasetPath: request.datasetPath },
         rulesSha256: rules.revision.revisionSha256,
       });
       // A caller can't say yes for a person.

@@ -145,8 +145,16 @@ function reviewWarnings(
         needsApproval &&
         definition.operations.some((now) => now.operationId === operationId && !now.needsApproval),
     )
-    .map(({ label }) => `"${label}" stops asking a person first, so an agent can run it alone.`);
-  const warnings = [...stopsAsking, ...unread];
+    .map(({ label }) => `"${label}"`);
+  const more = stopsAsking.length > 3 ? ` and ${stopsAsking.length - 3} more` : "";
+  const warnings = [
+    ...(stopsAsking.length > 0
+      ? [
+          `An agent can run these without asking a person first from now on: ${stopsAsking.slice(0, 3).join(", ")}${more}.`,
+        ]
+      : []),
+    ...unread,
+  ];
   return warnings.length > 0 ? { warnings } : {};
 }
 // Why this computer can't list the Collections, or null for any other error.
@@ -2014,6 +2022,8 @@ export function createDatasetHandler<
                   ...sent,
                   collection: rules.definition.name,
                   action: action.label,
+                  operation: action.name,
+                  datasetPath,
                   rulesSha256: rules.revisionSha256,
                   agent,
                   request: {

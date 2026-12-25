@@ -718,6 +718,7 @@ describe("CanvasRuntimeHost", () => {
   it("asks about an action that needs a person's yes, and runs it from the toast", async () => {
     const request = {
       ...{ requestId: "3f1b7a52-6c1e-4a0e-8b62-0f4c1f0f9d21", action: "Close month" },
+      ...{ operation: "closeMonth", datasetPath: "orders/dataset.json" },
       ...{ collection: "Orders", askedBy: "Codex", input: '{ "month": "2026-11" }', askedAtMs: 1 },
     };
     const settleActionRequest = vi.fn(async () => ({ refused: null }));

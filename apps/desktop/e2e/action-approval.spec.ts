@@ -110,7 +110,7 @@ test("@canvas-cutover-home an action that needs a yes saves once a person runs t
     await save({});
     const change = await dataset("prepareMigration", { datasetPath: "Orders/dataset.json" });
     expect(change.warnings).toEqual([
-      '"Clear orders" stops asking a person first, so an agent can run it alone.',
+      'An agent can run these without asking a person first from now on: "Clear orders".',
     ]);
     const approved = await dataset("approveMigration", {
       preparationId: change.preparationId,

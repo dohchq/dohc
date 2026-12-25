@@ -12,6 +12,9 @@ const ActionRequest = z
     /** The action's name and its Collection's, as the Collection shows them. */
     action: z.string(),
     collection: z.string(),
+    /** Which action of which Collection it is, because the names above can repeat. */
+    operation: z.string(),
+    datasetPath: z.string(),
     /** The agent that asked, as it names itself. Null for the command line. */
     askedBy: z.string().nullable(),
     /** Exactly what the action would take, as formatted JSON. */

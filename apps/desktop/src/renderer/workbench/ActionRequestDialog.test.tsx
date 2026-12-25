@@ -9,6 +9,7 @@ vi.mock("../bridge", () => ({ bridge: () => ({ settleActionRequest }) }));
 
 const request = {
   ...{ requestId: "request", action: "Clear old orders", collection: "Orders" },
+  ...{ operation: "clearOld", datasetPath: "fair/orders/dataset.json" },
   ...{ askedBy: "Codex", askedAtMs: 1, input: '{\n  "note": "\u202Esafe"\n}' },
 };
 const onRan = vi.fn();
@@ -25,7 +26,9 @@ it("shows what the action takes and runs it only when someone presses Run", asyn
   const user = userEvent.setup();
   render(dialog());
   screen.getByRole("heading", { name: "Run “Clear old orders” in Orders?" });
-  expect(screen.getByText(/^Codex asked for this/u)).toBeTruthy();
+  expect(screen.getByText(/^Codex asked for this/u).textContent).toContain(
+    "It runs clearOld from fair/orders/dataset.json once, with this input:",
+  );
   expect(screen.getByLabelText("Input").textContent).toBe('{\n  "note": "\\u202esafe"\n}');
   // A stray key press can't approve it.
   await user.keyboard("{Enter} ");

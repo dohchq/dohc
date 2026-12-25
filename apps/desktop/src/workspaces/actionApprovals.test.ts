@@ -8,7 +8,8 @@ function setup() {
   const asked = (idempotencyKey: string, more: Partial<AskedAction> = {}): AskedAction => ({
     ...{ workspaceId: "home", action: "Clear old orders", collection: "Orders", askedBy: "Codex" },
     ...{ datasetId: "orders", operationId: "clear", input: { days: 30 }, idempotencyKey, run },
-    ...{ agentId: "codex", rulesSha256: "first", ...more },
+    ...{ agentId: "codex", rulesSha256: "first", operation: "clearOld" },
+    ...{ datasetPath: "orders/dataset.json", ...more },
   });
   const approvals = createActionApprovals({ changed, show });
   const answer = async (decision: "run" | "decline") =>
@@ -58,6 +59,10 @@ it("asks again under other rules or for another agent, so a yes only covers what
   expect(approvals.list("home")).toHaveLength(1);
   approvals.rulesChanged("home", "orders");
   expect(approvals.list("home")).toEqual([]);
+  await approvals.ask(asked("b"));
+  await answer("decline");
+  approvals.rulesChanged("home", "orders");
+  expect(approvals.declined(asked("b"))).toBeNull();
 });
 
 it("closes the same call from another agent once it has saved, declined or not", async () => {
@@ -73,6 +78,9 @@ it("closes the same call from another agent once it has saved, declined or not",
   await approvals.ask(from(null, "b"));
   await answer("run");
   expect(approvals.list("home")).toEqual([]);
+  // One that was on its way from a third agent opens no new question.
+  expect((await approvals.ask(from("claude", "b"))).message).toContain("just ran");
+  expect(approvals.list("home")).toEqual([]);
 });
 
 it("runs the newest try, and passes on the action's own refusal in the same code", async () => {
@@ -80,7 +88,8 @@ it("runs the newest try, and passes on the action's own refusal in the same code
   await approvals.ask(asked("a"));
   const own = { code: "needs_approval", message: "A manager has to review this." };
   const newest = vi.fn(async () => own);
-  await approvals.ask(asked("a", { run: newest }));
+  await approvals.ask(asked("a", { run: newest, datasetPath: "moved/dataset.json" }));
+  expect(approvals.list("home")).toMatchObject([{ datasetPath: "moved/dataset.json" }]);
   expect(await answer("run")).toEqual({ refused: own.message });
   expect([run, newest].map(({ mock }) => mock.calls.length)).toEqual([0, 1]);
   expect(await approvals.ask(asked("a"))).toEqual(own);

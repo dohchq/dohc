@@ -39,6 +39,9 @@ const questionOf = (sent: SentAction) => JSON.stringify([sent.agentId, callOf(se
 export interface AskedAction extends SentAction {
   action: string;
   collection: string;
+  /** Labels and names can repeat. These say which action of which Collection it is. */
+  operation: string;
+  datasetPath: string;
   /** The rules the person answers under. A yes never carries over to others. */
   rulesSha256: string;
   askedBy: string | null;
@@ -97,7 +100,7 @@ export function createActionApprovals(dependencies: {
     saved(sent: SentAction): void {
       const call = callOf(sent);
       const known = [...requests.values()].find(
-        (request) => request.call === call && isOpen(request),
+        (request) => request.call === call && request.state !== "saved",
       );
       if (known) finish(known, "saved");
     },
@@ -106,23 +109,25 @@ export function createActionApprovals(dependencies: {
     async ask(asked: AskedAction): Promise<AppOperationRefusal> {
       const no = declined(asked);
       if (no) return no;
-      const question = questionOf(asked);
+      const [call, question] = [callOf(asked), questionOf(asked)];
       const { workspaceId, action } = asked;
       const known = requests.get(question);
-      if (known?.state === "saved") {
+      if ([...requests.values()].some((each) => each.call === call && each.state === "saved")) {
         // Someone ran it while this one was on its way. A later one hears the saved result instead.
         return {
           code: NEEDS_APPROVAL,
           message: `"${action}" just ran with a person's yes. Send this same call again with the same idempotencyKey to hear the answer.`,
         };
       }
-      if (known?.refusal) {
+      const sameRules = known?.rulesSha256 === asked.rulesSha256;
+      if (known?.refusal && sameRules) {
         requests.delete(question);
         return known.refusal;
       }
-      if (known?.state === "waiting" && known.rulesSha256 === asked.rulesSha256) {
+      if (known?.state === "waiting" && sameRules) {
         // The newest try is the one to run: the Collection may have moved since the first.
         known.run = asked.run;
+        known.datasetPath = asked.datasetPath;
       } else if (known?.state !== "running") {
         requests.delete(question);
         if (open(workspaceId).length >= WAITING)
@@ -132,7 +137,7 @@ export function createActionApprovals(dependencies: {
         const request: Request = {
           ...asked,
           requestId: randomUUID(),
-          call: callOf(asked),
+          call,
           askedAtMs: Date.now(),
           state: "waiting",
         };
@@ -156,13 +161,15 @@ export function createActionApprovals(dependencies: {
     },
 
     list: (workspaceId: string): ActionRequest[] =>
-      open(workspaceId).map(({ requestId, action, collection, askedBy, input, askedAtMs }) => ({
-        requestId,
-        action,
-        collection,
-        askedBy,
-        input: JSON.stringify(input, null, 2),
-        askedAtMs,
+      open(workspaceId).map((request) => ({
+        requestId: request.requestId,
+        action: request.action,
+        collection: request.collection,
+        operation: request.operation,
+        datasetPath: request.datasetPath,
+        askedBy: request.askedBy,
+        input: JSON.stringify(request.input, null, 2),
+        askedAtMs: request.askedAtMs,
       })),
 
     async settle({
@@ -220,13 +227,14 @@ export function createActionApprovals(dependencies: {
         if (request.workspaceId === workspaceId) requests.delete(question);
     },
 
-    /** Nobody can answer under rules that are gone. The same call sent again asks under the new ones. */
+    /** A question and its answer end with the rules they were about. The same call sent again asks anew. */
     rulesChanged(workspaceId: string, datasetId: string): void {
       for (const [question, request] of requests)
         if (
           request.workspaceId === workspaceId &&
           request.datasetId === datasetId &&
-          request.state === "waiting"
+          request.state !== "running" &&
+          request.state !== "saved"
         )
           requests.delete(question);
       dependencies.changed(workspaceId);

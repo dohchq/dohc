@@ -16,6 +16,7 @@ import {
 } from "@dohc/security-contract/app-backend";
 import {
   DATASET_MAX_FIELDS,
+  DATASET_MAX_TABLES,
   parseDatasetDefinition,
   parseDatasetRevision,
   parseDatasetDescription,
@@ -901,7 +902,11 @@ export const DesktopDatasetRequest = z.union([
   ]),
 ]);
 export type DesktopDatasetRequest = z.infer<typeof DesktopDatasetRequest>;
-const preparationWarnings = z.array(z.string().min(1).max(512)).max(64).optional();
+/** One for each table, and one for the actions that stop asking a person. */
+const preparationWarnings = z
+  .array(z.string().min(1).max(512))
+  .max(DATASET_MAX_TABLES + 1)
+  .optional();
 export const DatasetPreparation = z
   .object({
     preparationId: identity,
