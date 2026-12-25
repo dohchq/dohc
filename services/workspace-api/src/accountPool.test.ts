@@ -133,6 +133,6 @@ test("a connection whose statement timed out is closed on release, and the other
   healthy.release();
   expect(pool.idleCount).toBe(2);
   expect(sockets.map((socket) => socket.destroyed)).toEqual([true, false, false]);
-  expect(sockets.map((socket) => socket.keepAlive)).toEqual(sockets.map(() => [true, 10_000]));
+  expect(sockets.map((socket) => socket.keepAlive)).toEqual(sockets.map(() => [true, 1_000]));
   await pool.end();
 });

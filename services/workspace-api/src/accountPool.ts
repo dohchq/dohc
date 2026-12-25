@@ -6,9 +6,10 @@ export const ACCOUNT_POOL = {
   // Longer than the 30 s health check interval in docker-compose.self-host.yml. Otherwise an idle server
   // closes its connection between checks, and every check opens and verifies a new one.
   idleTimeoutMillis: 60_000,
-  // An idle connection that the network dropped leaves the pool after about 20 s: 10 s, then ten probes 1 s apart.
+  // An idle connection that the network dropped leaves the pool after about 11 s: 1 s, then ten probes 1 s apart.
+  // After a drop, each request may wait 5 s for one of them, so the sooner they go, the fewer requests wait.
   keepAlive: true,
-  keepAliveInitialDelayMillis: 10_000,
+  keepAliveInitialDelayMillis: 1_000,
   query_timeout: 5000,
   statement_timeout: 5000,
 } satisfies PoolConfig;
