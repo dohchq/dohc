@@ -152,7 +152,6 @@ describe("workspace version actions", () => {
     expect(h.steps).toContain("sync ws-1");
     for (const [fails, repaints] of [
       [new MergeStoppedError([deleted], new Error("The disk is full.")), true],
-      [new MergeStoppedError([], new Error("The disk is full.")), false],
       [new ApprovedFilesChangedError(["a.md"]), false],
     ] as const) {
       const stopped = setup({ fails });

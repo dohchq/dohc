@@ -181,6 +181,27 @@ List operations must match the table, approved revision and current access.
 Received work also needs a live grant. Stopping, leaving the workspace or
 losing access ends the request. Changes already made remain in the work.
 
+## Agent runs in private copies
+
+A run the owner starts in a chat may write in its workspace and in that workspace's
+[private copies](../how-to/build-with-agents.md#let-an-agent-work-on-a-copy), which are in one folder,
+`~/dohc-copies/<workspace>-<ID>`. A run in a Room, one an automation started, and one in a
+workspace someone shared get no access to it. dohc reads the workspace from the run's
+secret, so its copy commands reach only that workspace's copies, whatever folder they
+start in.
+
+- Only the desktop window can answer a merge. A run hears that dohc asked and ends. A merge
+  writes the files a person saw, checked by their hashes, so a file that changes later stops it.
+- dohc fills a new copy outside that folder, then moves it in whole, only where nothing is yet.
+  A link a run leaves in the folder can't lead dohc to write anywhere else.
+- Each program's own rules keep the run's edits in those folders. If the path has a character those
+  rules could read as a pattern, the run starts without the copies.
+- Claude Code and OpenCode can't edit any copy's `.dohc` folder. Codex can't write in the
+  `.dohc` of a copy that is there when it starts, but it can in one made during the run.
+  That can break that copy, and changes nothing in the workspace. A Codex run of a workspace
+  with more than 40 copies starts without them.
+- With Commands on, Claude Code and OpenCode run commands as the person, in any folder.
+
 ## Agents act with their link's access
 
 An agent connection holds no authority beyond its link grant. The relay keeps

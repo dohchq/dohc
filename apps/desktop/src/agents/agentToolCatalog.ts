@@ -44,6 +44,7 @@ export interface ProfileToolCard extends AgentToolCard {
     privateAsk?: boolean;
     shell: boolean;
     memory?: { sessionId: string; resume: boolean };
+    copiesFolder?: string;
   }): string[];
   /** The name of dohc's MCP server in a run. */
   serverName: string;
@@ -238,6 +239,7 @@ export function agentProfileArguments(
   memory?: { sessionId: string; resume: boolean },
   model?: string,
   privateAsk = false,
+  copiesFolder?: string,
 ): string[] {
   const own = readOnly ? [] : (profile.arguments ?? []);
   return profileTool(profile.tool).arguments({
@@ -247,6 +249,7 @@ export function agentProfileArguments(
     privateAsk,
     shell,
     memory,
+    ...(copiesFolder !== undefined && { copiesFolder }),
   });
 }
 

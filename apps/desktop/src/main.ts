@@ -368,8 +368,6 @@ import {
   createWorkspaceRootApproval,
   registerWorkspaceRegistryIpcHandlers,
   registerOpenWorkspaceIpcHandler,
-  folderSegment,
-  freeFolder,
 } from "./ipc/workspaceRegistryIpc";
 import { createAppLifecycle } from "./appLifecycle";
 import { captureOpenPathFailureTarget } from "./window/openPathFailureTarget";
@@ -3409,7 +3407,7 @@ const privateCopyReviews = createPrivateCopyReviews({
     if (!entry) throw new Error("This workspace isn't on dohc's list.");
     await desktopWindows.openWorkspaceInWindow(workspaceSummaryFor(entry), shows);
   },
-  now: Date.now,
+  report: (error) => console.error("[desktop] private copy merge:", error),
 });
 
 // Private copies of this computer's workspaces. dohc copy runs them.
@@ -3474,15 +3472,8 @@ const privateCopies = createPrivateCopies({
     };
   },
   // Beside dohc's own folder, never in it: that folder can be a workspace.
-  freeFolder: async (workspaceName, name) => {
-    const segment = folderSegment(name);
-    return segment === null
-      ? null
-      : freeFolder(
-          join(effectiveHome(), "dohc-copies", folderSegment(workspaceName) ?? "Workspace"),
-          segment,
-        );
-  },
+  copiesHome: () => join(effectiveHome(), "dohc-copies"),
+  stateDir,
   createFolder: async (rootPath) =>
     (
       await createWorkspaceFolderWithFreshness({
@@ -5536,6 +5527,12 @@ const chatDispatchService = createChatDispatchService({
     listAgents((await readCachedUserSettingsFile(stateDir())).settings),
   readRunLogKeepDays: async () => runLogKeepDays(await readCachedUserSettingsFile(stateDir())),
   agentMemory,
+  privateCopiesFor: async ({ workspaceId, rootPath }, options) => {
+    const entry = findWorkspace(workspaceId);
+    return !entry || shareViewIsPresent(entry.shareView) || entry.joinBootstrapPending
+      ? null
+      : privateCopies.forRun({ workspaceId, name: basename(rootPath) }, options);
+  },
   runModelFor: runModels.modelFor,
   agentToolVersion: (tool, executable) => toolVersion(tool, executable, resourcesBasePath()),
   stateDir,

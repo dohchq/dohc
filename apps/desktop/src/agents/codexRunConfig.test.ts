@@ -147,6 +147,31 @@ describe("a dohc Codex run", () => {
     expect(entry(other, "default_permissions=")).not.toBe(`default_permissions=${profile}`);
   });
 
+  it("lets a run write in its workspace's private copies, but not in the .dohc of one that is there", () => {
+    const folder = "/home/sam/dohc-copies/Shop-1a2b3c4d";
+    const run = (copies: string[], user = "") =>
+      filesystem(
+        codexRunConfig({
+          rootPath: "/w",
+          runId: "run_1",
+          platform: "linux",
+          files: { requirements: [], config: [USER], managedPreferences: [] },
+          copies: { folder, copies },
+          ...disk("linux", ["/w", folder]),
+          readConfig: (path) => (path === USER ? user : missing(path)),
+        }),
+      );
+    const rules = { ".": "write", "work/.dohc": "read", "try 2/.dohc": "read" };
+    expect(run(["work", "try 2"])).toEqual({
+      ":workspace_roots": { ".dohc": "read" },
+      [folder]: rules,
+    });
+    // A folder the person already lets Codex write in keeps the closer rule.
+    expect(
+      run(["work", "try 2"], `[sandbox_workspace_write]\nwritable_roots = ['${folder}']\n`)[folder],
+    ).toEqual(rules);
+  });
+
   it("leaves the person's own dohc servers out of a Room's run and keeps their others", () => {
     const room = (user: string) =>
       codexRunConfig({

@@ -2,6 +2,7 @@ import type { MemoryTurn } from "./agentMemory";
 import type { AgentLaunchProfile, ProfileTool } from "./agentToolCatalog";
 import type { ToolStores, ToolThread, ToolThreadList } from "./agentToolThreads";
 import { claudeCodeDriver } from "./claudeCodeDriver";
+import type { RunCopies } from "../workspaces/privateCopies";
 import type { CodexConfigFiles } from "./codexRunConfig";
 import { codexDriver } from "./codexDriver";
 import { openCodeDriver } from "./openCodeDriver";
@@ -28,6 +29,8 @@ export interface ToolRun {
   memory?: MemoryTurn;
   // The model the person picked for the message that started the run (agentModels.ts).
   model?: string;
+  // Where the run may work in its workspace's private copies.
+  copies?: RunCopies;
   env: NodeJS.ProcessEnv;
   // The run's dohc MCP server, started in cliBin.
   server: { command: string; args: string[]; cliBin: string };

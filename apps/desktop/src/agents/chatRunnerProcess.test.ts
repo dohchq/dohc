@@ -1,6 +1,13 @@
-import { type spawn } from "node:child_process";
+import { execFileSync, type spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { delimiter, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createTestScratch } from "../workspaces/testTemp";
@@ -12,6 +19,7 @@ import {
   type RunnerSpawnOptions,
 } from "./chatRunnerProcess";
 import type { AgentLaunchProfile } from "./agentToolCatalog";
+import type { RunCopies } from "../workspaces/privateCopies";
 import { READ_ONLY_DISABLED_FEATURES, REPLY_ONLY_DISABLED_FEATURES } from "./codexRunConfig";
 
 const [bundledPlatform, bundledArch] =
@@ -66,8 +74,10 @@ async function runnerFixture(
     rootPath = root,
     chained = false,
     room = false,
+    copies?: RunCopies,
   ) =>
     runner.spawnConfiguredRunner({
+      copies,
       shell,
       chained,
       room,
@@ -426,6 +436,35 @@ describe("OpenCode runs", () => {
       expect(checks).toEqual([]);
     },
   );
+
+  it("lets OpenCode work in its workspace's private copies, from inside a Git checkout too", async () => {
+    const { calls, root, spawn } = await runnerFixture("linux");
+    const folder = join(realpathSync.native(root), "dohc-copies", "Shop-1a2b3c4d");
+    const checkout = join(root, "repo");
+    const workspace = join(checkout, "shop");
+    mkdirSync(workspace, { recursive: true });
+    execFileSync("git", ["init", "--quiet", checkout]);
+    const permission = async (rootPath?: string) => {
+      const copies = { folder, copies: ["work"] };
+      await spawn("", () => undefined, opencode, "all", false, rootPath, false, false, copies);
+      return config(calls.at(-1)!.options.env).agent["dohc-run"].permission;
+    };
+    const inCopies = `${folder.replaceAll("\\", "/")}/*/*`;
+    const { external_directory, edit: anywhere } = await permission();
+    // The last rule that matches decides.
+    expect(Object.entries(external_directory)).toEqual([
+      ["*", "deny"],
+      [inCopies, "allow"],
+    ]);
+    expect(anywhere).toEqual(edit);
+    expect(Object.entries((await permission(workspace)).edit).slice(0, 5)).toEqual([
+      ["*", "deny"],
+      ["shop/*", "allow"],
+      ["../dohc-copies/Shop-1a2b3c4d/*/*", "allow"],
+      [inCopies, "allow"],
+      [".dohc/*", "deny"],
+    ]);
+  });
 
   it("leaves the person's own dohc servers out of a Room's run and keeps their others", async () => {
     const mine = { type: "local", command: ["node", "/opt/dohc/cli-bin/dohc-mcp.mjs"] };

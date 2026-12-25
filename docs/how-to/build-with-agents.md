@@ -55,6 +55,8 @@ For a change that touches many files, give your agent a private copy. It's a fol
 4. Run `dohc copy merge`, or let your agent run it. dohc brings in what changed in your workspace since, then asks you in its window. Choose **Review** to see each change, and uncheck a file to leave it in the copy. No command can approve for you.
 5. Run `dohc copy finish faster-checkout` in the workspace's folder to move the copy to the trash.
 
+You can also ask an agent in a dohc chat to try something in a private copy. It makes the copy, works there and asks you to review the merge. It ends without waiting for you, and can look up your answer the next time you ask it something. It can work in every private copy of that workspace. Agents in a Room or an automation can't use private copies. Neither can any agent dohc starts if the path to your home folder has characters other than letters, digits, spaces and `. _ - @ +`.
+
 If your workspace and the copy changed the same lines, dohc lists the file and waits for you to choose with `dohc copy resolve`. Secrets, files over 10 MB and files dohc doesn't track never merge. `dohc copy review` lists the ones a merge leaves behind. To undo a merged file, restore it from History.
 
 Each Data Collection's records come as a SQLite database in the copy's `.dohc/local/records` folder. They are your real records, and an agent in that folder can read them. To leave them out, run `dohc copy create faster-checkout --empty`. A merge never brings records back. `dohc copy update` replaces the copy's records with your workspace's current ones. If a Collection's records can't come, or it's gone from your workspace, the copy keeps the ones it had until you finish the copy.
