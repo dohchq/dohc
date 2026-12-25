@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { load } from "js-yaml";
 import {
   assertTaskCoverage,
@@ -14,6 +15,11 @@ import {
 import { readWorkspacePackages } from "./selection.mjs";
 import { desktopProofTags } from "./verify.mjs";
 import { aggregateJavascript, aggregateRust } from "./cloud-aggregate.mjs";
+import {
+  doctestArgs,
+  doctestPackages,
+  possibleDoctests,
+} from "../../tools/rust-engine-program/doctests.mjs";
 import { JS_SHARDS } from "./cloud.mjs";
 import {
   RUST_ARCHIVE_PROOFS,
@@ -216,6 +222,77 @@ test("JavaScript receipts reject missing, failed, duplicated, or different-head 
     mutate(broken);
     assert.throws(() => aggregateJavascript(broken));
   }
+});
+
+test("the doctest step finds every form of doctest that rustdoc runs", () => {
+  const runs = {
+    "a block with no language": "/// ```\n/// a();\n/// ```",
+    "a Rust block": "//! ```rust\n//! a();\n//! ```",
+    "a tilde fence": "/// ~~~\n/// a();\n/// ~~~",
+    "a block that only compiles": "/// ```no_run\n/// a();\n/// ```",
+    "a block that must not compile": "/// ```compile_fail,E0277\n/// a();\n/// ```",
+    "a block ignored on one target": "/// ```ignore-windows\n/// a();\n/// ```",
+    "a block after one that never runs": "/// ```text\n/// a\n/// ```\n/// ```\n/// a();\n/// ```",
+    "a block inside a list": "/// - ```\n///   a();\n///   ```",
+    "an indented block": "/// Example:\n///\n///     a();",
+    "an indented block with no space after the slashes": "///Example:\n///\n///    a();",
+    "an indented block under a heading": "/// # Example\n///     a();",
+    "a block comment": "/** ```\na();\n``` */\nfn a() {}",
+    "a block comment after code": "struct A { /** ``` */ b: u8 }",
+    "an included document": '#![doc = include_str!("../README.md")]',
+    "a conditional document": '#[cfg_attr(\n  doctest,\n  doc = include_str!("../README.md")\n)]',
+  };
+  for (const [name, source] of Object.entries(runs))
+    assert.notDeepEqual(possibleDoctests(source), [], name);
+  const never = {
+    "a text block": "/// ```text\n/// a\n/// ```",
+    "an ignored block": "/// ```ignore\n/// a();\n/// ```",
+    "an indented line of a paragraph": "/// - one item that\n///     goes on here",
+    "a path pattern": 'let a = "docs/**"; // skips .git/**',
+    "a variable named doc": "let doc = open();",
+    "a hidden item": "#[doc(hidden)]\npub fn a() {}",
+    "an ordinary comment": "// ```\n// a();\n// ```\n//// ```",
+  };
+  for (const [name, source] of Object.entries(never))
+    assert.deepEqual(possibleDoctests(source), [], name);
+});
+
+test("the doctest step runs Cargo for exactly the libraries that may hold a doctest", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "dohc-doctests-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const write = (path, text) => {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
+  };
+  const doctest = "/// ```\n/// a();\n/// ```\npub fn a() {}\n";
+  write(
+    "Cargo.toml",
+    '[workspace]\nmembers = [\n  "crates/one",\n  "crates/two",\n  "other/bin",\n]\n',
+  );
+  write("crates/one/Cargo.toml", '[package]\nname = "one"\n');
+  write("crates/one/src/lib.rs", "pub mod deep;\n");
+  write("crates/one/src/deep/mod.rs", "pub fn a() {}\n");
+  write("crates/two/Cargo.toml", '[package]\nedition = "2024"\nname = "package-two"\n');
+  write("crates/two/src/lib.rs", "pub fn a() {}\n");
+  write("other/bin/Cargo.toml", '[package]\nname = "bin"\n');
+  write("other/bin/src/main.rs", doctest);
+  assert.deepEqual(doctestPackages(root), []);
+  write("crates/two/src/lib.rs", doctest);
+  assert.deepEqual(doctestPackages(root), [
+    { name: "package-two", places: ["crates/two/src/lib.rs:1"] },
+  ]);
+  write("crates/one/src/deep/mod.rs", doctest);
+  assert.deepEqual(doctestArgs(doctestPackages(root)), [
+    "test",
+    "--locked",
+    "--doc",
+    "--package",
+    "one",
+    "--package",
+    "package-two",
+  ]);
+  write("Cargo.toml", '[workspace]\nmembers = ["crates/*"]\n');
+  assert.throws(() => doctestPackages(root), /each workspace member by its path/u);
 });
 
 test("Rust receipts require every policy row and exactly the full passing test inventory", () => {
