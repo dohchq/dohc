@@ -216,6 +216,39 @@ describe("the order changes go in", () => {
     expect(rules.denied).toHaveBeenCalledTimes(lost ? 0 : 1);
   });
 
+  it("tells the page of no refusal when the record of a change that may have run is gone", async () => {
+    const rules = host(),
+      { queue, page } = open(rules);
+    const newer = queue.enqueue(edit(row(1, 2), name, "Newer"), page);
+    rules.calls[0]!.answer.reject(new Error("Lost reply"));
+    await vi.waitFor(() => expect(state(page, 1, name)).toBe("unconfirmed"));
+    // An older change to the record comes back from this computer's file, and the person lets it go.
+    queue.hydrateOfflineWrites([
+      {
+        kind: "edit",
+        record: { id: 1, key: "1" },
+        operationId: "edit",
+        values: { amount: { value: 4, under: amount } },
+        baseVersion: 1,
+        key: "00000000-0000-4000-8000-000000000001",
+        label: "Saved the edit",
+        undo: false,
+        order: 1,
+        uncertain: true,
+      },
+    ]);
+    for (const item of queue.attention())
+      if (item.kind === "unconfirmed" && item.write.id !== newer) queue.discard(item.write.id);
+    queue.retry(newer);
+    page.readShown(page.readStarted(), []);
+    await vi.waitFor(() => expect(rules.calls).toHaveLength(2));
+    expect(rules.calls[1]!.request.operationId).toBe("read");
+    rules.calls[1]!.answer.resolve({ result: { rows: [], nextCursor: null } });
+    await vi.waitFor(() => expect(queue.size).toBe(0));
+    expect(rules.dropped).toHaveBeenCalled();
+    expect(rules.denied).not.toHaveBeenCalled();
+  });
+
   it("keeps a change that may have run as one dohc could not confirm, with its Try again, when its retry meets a refused connection", async () => {
     const rules = host(),
       { queue, page } = open(rules);
