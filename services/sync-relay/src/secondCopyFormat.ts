@@ -18,13 +18,13 @@ export interface LogPlace {
   generation: number;
   /** Counts from 1 in each generation. */
   index: number;
-  /** The id of the server start that wrote it. */
-  writer: string;
   /** The SHA-256 of the object before it, or "" for the first. */
   previous: string;
   /** The relay's commit number and random marker after this object. */
   stamp: number;
   nonce: string;
+  /** The `RelayFingerprint` of the database after this object. */
+  fingerprint: string;
 }
 export type LogContent =
   /** The commits after number `from`, in order. There are none in an object that only keeps the server's place. */
@@ -55,7 +55,7 @@ const BODY_AT = TAG_AT + TAG_BYTES;
 const STEP_BYTES = 1024 * 1024;
 const decompress = promisify(zstdDecompress);
 
-function derive(key: Buffer, use: string, length: number): Buffer {
+export function deriveSecondCopyKey(key: Buffer, use: string, length: number): Buffer {
   // A blank or cut-off setting would otherwise seal objects that anyone can open.
   if (key.length !== 32) throw new Error("The second copy key must be 32 bytes.");
   return Buffer.from(hkdfSync("sha256", key, "", `dohc second copy v1 ${use}`, length));
@@ -91,9 +91,9 @@ export async function sealObject(
   content: Buffer | Buffer[],
 ): Promise<Buffer> {
   const pieces = Array.isArray(content) ? content : [content];
-  const keyId = derive(key, "key id", KEY_ID_BYTES);
+  const keyId = deriveSecondCopyKey(key, "key id", KEY_ID_BYTES);
   const iv = randomBytes(IV_BYTES);
-  const cipher = createCipheriv("aes-256-gcm", derive(key, "objects", 32), iv);
+  const cipher = createCipheriv("aes-256-gcm", deriveSecondCopyKey(key, "objects", 32), iv);
   cipher.setAAD(authenticated(name, keyId));
   let bytes = 0;
   for (const piece of pieces) bytes += piece.length;
@@ -120,12 +120,12 @@ export async function openObject(key: Buffer, name: string, sealed: Buffer): Pro
   if (sealed.length < BODY_AT || !sealed.subarray(0, MAGIC.length).equals(MAGIC))
     throw new Error(`${name} is not a second copy object.`);
   const keyId = sealed.subarray(MAGIC.length, MAGIC.length + KEY_ID_BYTES);
-  if (!keyId.equals(derive(key, "key id", KEY_ID_BYTES)))
+  if (!keyId.equals(deriveSecondCopyKey(key, "key id", KEY_ID_BYTES)))
     throw new Error(`${name} was sealed with a different second copy key.`);
   const ivAt = MAGIC.length + KEY_ID_BYTES;
   const decipher = createDecipheriv(
     "aes-256-gcm",
-    derive(key, "objects", 32),
+    deriveSecondCopyKey(key, "objects", 32),
     sealed.subarray(ivAt, TAG_AT),
     { authTagLength: TAG_BYTES },
   );
@@ -146,8 +146,8 @@ export const objectHash = (sealed: Buffer) => createHash("sha256").update(sealed
 
 /** An object's content: its header's length, the header as JSON, then each commit's pages. */
 export async function sealLogObject(key: Buffer, object: LogObject): Promise<Buffer> {
-  const { namespace, generation, index, writer, previous, stamp, nonce } = object;
-  const place: LogPlace = { namespace, generation, index, writer, previous, stamp, nonce };
+  const { namespace, generation, index, previous, stamp, nonce, fingerprint } = object;
+  const place: LogPlace = { namespace, generation, index, previous, stamp, nonce, fingerprint };
   const chunks: Buffer[] = [];
   let header: object;
   if (object.kind === "full") header = { ...place, kind: object.kind, parts: object.parts };
@@ -230,8 +230,14 @@ export function assertFollows(
     throw broken("it doesn't follow the object before it");
   if (next.kind === "commits" && next.from !== before.stamp) throw broken("commits are missing");
   if (next.stamp < before.stamp) throw broken("it goes back to an older commit");
-  if (next.stamp === before.stamp && next.nonce !== before.nonce)
+  if (next.stamp > before.stamp) return;
+  // Another program can change the database without raising the number. A snapshot from before that change would
+  // otherwise look as new as the full copy that holds it.
+  if (next.kind === "full") throw broken("its full copy has no commit number of its own");
+  if (next.nonce !== before.nonce)
     throw broken("it holds a different commit under the same number");
+  if (next.fingerprint !== before.fingerprint)
+    throw broken("it says that the database changed without a commit");
 }
 
 function u32(value: number): Buffer {

@@ -3,6 +3,7 @@ import { open } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import type { SecondCopyBucket } from "./secondCopyBucket";
 import type { RelayCommit } from "./secondCopyCommits";
+import { RelayFingerprint } from "./secondCopyFingerprint";
 import {
   assertFollows,
   fullCopyPrefix,
@@ -22,7 +23,16 @@ export type RelayState = Pick<LogPlace, "stamp" | "nonce">;
 /** A copy of the whole database file on this disk, and the relay's state in it. */
 export interface RelayFullCopy extends RelayState {
   path: string;
+  pageSize: number;
   remove(): void;
+}
+/** What this disk remembers about the objects that it may have sent. A failure here stops the second copy. */
+export interface SentObjects {
+  /** Notes the hash of an object's sealed bytes, and flushes the note to this disk before it returns. */
+  add(name: string, hash: string): void;
+  has(name: string, hash: string): boolean;
+  /** This object is stored, so notes about places before it can go. All notes about its own place must stay. */
+  stored(name: string): void;
 }
 /** The newest object of a log, and the hash of its sealed bytes. */
 export interface LogEnd {
@@ -54,6 +64,9 @@ export const LOG_LIMITS = {
  * order is what shuts out a server that was replaced: whoever takes the next place owns the log. A failure is tried
  * again until it works, always with the same bytes under the same name, so an earlier try that arrives late changes
  * nothing.
+ *
+ * Each object is noted on this disk before it is sent. A disk that doesn't know the newest object of the log is an older
+ * copy, or belongs to another server, and must not continue the log.
  */
 export class SecondCopyLog {
   readonly #options;
@@ -61,8 +74,10 @@ export class SecondCopyLog {
   readonly #stop = new AbortController();
   readonly #waiting: Waiting[] = [];
   #end: LogEnd | null;
-  /** The relay's state after everything that was added. */
+  /** The relay's state after everything that was added. Null until a full copy was added, if one is needed first. */
   #added: RelayState | null;
+  /** The fingerprint of what was sent so far. Only bytes that were sent count, never the live database. */
+  #fingerprint: RelayFingerprint | null;
   #addedCount = 0;
   #storedCount = 0;
   #waiters: { count: number; resolve: () => void; reject: (error: unknown) => void }[] = [];
@@ -76,20 +91,26 @@ export class SecondCopyLog {
     key: Buffer;
     namespace: string;
     generation: number;
-    /** The id of this server start. It must be on this disk before the first object is sent. */
-    writer: string;
-    /** The ids of this disk's starts. This start's own id may be among them. */
-    writers: ReadonlySet<string>;
+    sent: SentObjects;
     /** Where the log ends, or null to start one. The caller has checked that this disk may continue it. */
     end: LogEnd | null;
-    /** Copies the database with everything added so far. Pages must keep their places. */
+    /** The relay database, if it was compared and is equal to the end of the log. Without it, a full copy comes first. */
+    fingerprint: RelayFingerprint | null;
+    /**
+     * Copies the database with everything added so far. Pages must keep their places. Each time, it must first make and
+     * add a commit, so that no earlier snapshot has the same commit number as the copy. If it fails, it is called again.
+     */
     fullCopy: () => Promise<RelayFullCopy>;
     limits?: Partial<typeof LOG_LIMITS>;
   }) {
+    const { end, fingerprint } = options;
+    if (fingerprint && fingerprint.value !== end?.place.fingerprint)
+      throw new Error("The relay database isn't equal to the end of its second copy.");
     this.#options = options;
     this.#limits = { ...LOG_LIMITS, ...options.limits };
-    this.#end = options.end;
-    this.#added = options.end?.place ?? null;
+    this.#end = end;
+    this.#fingerprint = fingerprint;
+    this.#added = fingerprint && end!.place;
   }
 
   /** Aborted once nothing more can be sent. The reason is a `RelayHistoryChangedError` if another server took over. */
@@ -128,7 +149,7 @@ export class SecondCopyLog {
   /** Puts a copy of the whole database next in the log, which brings the second copy to at least this state. */
   addFullCopy({ stamp, nonce }: RelayState): void {
     this.stopped.throwIfAborted();
-    const before = this.#added;
+    const before = this.#added ?? this.#end?.place;
     if (before && (stamp < before.stamp || (stamp === before.stamp && nonce !== before.nonce)))
       throw new Error("The relay doesn't hold what was already added to its second copy.");
     this.#push({ kind: "full", asked: true, stamp, nonce, sinceMs: performance.now() });
@@ -181,19 +202,20 @@ export class SecondCopyLog {
 
   async #sendNext(first: Waiting): Promise<void> {
     if (first.kind === "full") {
-      const before = this.#waiting.length;
-      const { parts, ...state } = await this.#keepTrying(() => this.#sendParts());
+      const { parts, state, fingerprint, before } = await this.#keepTrying(() => this.#sendParts());
       // The relay goes on while it is copied, so the copy can already hold commits that were added since.
       if (!this.#waiting.some((one) => one.stamp === state.stamp && one.nonce === state.nonce))
         throw new Error("The full copy doesn't match any state that was added.");
+      if (state.stamp <= before.stamp)
+        throw new Error("The full copy has no commit number of its own.");
       let covered = 0;
       for (const one of this.#waiting) {
         // A full copy that was asked for meanwhile has to be made after that.
-        const later = covered >= before && one.kind === "full" && one.asked;
+        const later = covered >= before.count && one.kind === "full" && one.asked;
         if (later || one.stamp > state.stamp) break;
         covered += 1;
       }
-      if (covered < before) throw new Error("The full copy is older than the relay.");
+      this.#fingerprint = fingerprint;
       return this.#sendObject({ kind: "full", parts }, state, covered);
     }
     const commits: RelayCommit[] = [];
@@ -208,27 +230,33 @@ export class SecondCopyLog {
       covered += 1;
       last = waiting;
     }
+    for (const commit of commits) this.#fingerprint!.apply(commit);
     const from = last.stamp - commits.length;
     await this.#sendObject({ kind: "commits", from, commits }, last, covered);
   }
 
   /** Stores the next object of the log, which brings the second copy to this state and covers the first few waiting. */
   async #sendObject(content: LogContent, state: RelayState, covered: number): Promise<void> {
-    const { key, namespace, generation, writer } = this.#options;
+    const { key, namespace, generation, sent } = this.#options;
     const place: LogPlace = {
       namespace,
       generation,
       index: this.#nextIndex,
-      writer,
       previous: this.#end?.hash ?? "",
       stamp: state.stamp,
       nonce: state.nonce,
+      fingerprint: this.#fingerprint!.value,
     };
     const object: LogObject = { ...place, ...content };
     assertFollows(namespace, this.#end, object);
     const sealed = await sealLogObject(key, object);
-    await this.#store(logName(generation, place.index), sealed);
-    this.#end = { place, hash: objectHash(sealed) };
+    const name = logName(generation, place.index),
+      hash = objectHash(sealed);
+    // Before the first try, because any try can be stored without an answer.
+    sent.add(name, hash);
+    await this.#store(name, sealed);
+    sent.stored(name);
+    this.#end = { place, hash };
     this.#waiting.splice(0, covered);
     this.#storedCount += covered;
     const ready = this.#waiters.filter(({ count }) => count <= this.#storedCount);
@@ -240,9 +268,11 @@ export class SecondCopyLog {
     return (this.#end?.place.index ?? 0) + 1;
   }
 
-  async #sendParts(): Promise<RelayState & { parts: { name: string; sha256: string }[] }> {
+  async #sendParts() {
     const { key, generation, fullCopy } = this.#options;
     const { partBytes, partsAtOnce } = this.#limits;
+    // The copy holds what is waiting now. Taken again for each try, because more can be added in between.
+    const before = { count: this.#waiting.length, stamp: this.#added!.stamp };
     // A new name for each try, because each one can copy a newer database.
     const prefix = `${fullCopyPrefix(generation, this.#nextIndex)}${randomUUID()}/`;
     const copy = await fullCopy();
@@ -251,6 +281,8 @@ export class SecondCopyLog {
       const file = await open(copy.path);
       try {
         const { size } = await file.stat();
+        const { pageSize, stamp, nonce } = copy;
+        const fingerprint = new RelayFingerprint(key, pageSize, size / pageSize);
         const parts = Array.from({ length: Math.ceil(size / partBytes) }, (_, at) => ({
           name: prefix + String(at + 1).padStart(6, "0"),
           sha256: "",
@@ -265,6 +297,7 @@ export class SecondCopyLog {
               if (bytesRead === 0) throw new Error("The full copy got shorter while it was sent.");
               read += bytesRead;
             }
+            fingerprint.read((at * partBytes) / pageSize + 1, content);
             const part = parts[at]!;
             const sealed = await sealObject(key, part.name, content);
             await this.#store(part.name, sealed);
@@ -281,7 +314,7 @@ export class SecondCopyLog {
         );
         await Promise.all(sending);
         if (failures.length) throw failures[0];
-        return { parts, stamp: copy.stamp, nonce: copy.nonce };
+        return { parts, state: { stamp, nonce }, fingerprint, before };
       } finally {
         await file.close().catch(() => {});
       }
@@ -309,19 +342,16 @@ export class SecondCopyLog {
   }
 
   async #takenBy(sealed: Buffer): Promise<Error> {
-    const { key, namespace, generation, writer, writers } = this.#options;
-    let earlier: string | undefined;
-    try {
-      const other = await openLogObject(key, generation, this.#nextIndex, sealed);
-      assertFollows(namespace, this.#end, other);
-      earlier = other.writer;
-    } catch {}
-    // An object that an earlier start sent just before it died can arrive after this start read the log. This start
-    // never uses its own id for two objects in one place, so its own id means that a copy of this server is running.
-    if (earlier !== undefined && earlier !== writer && writers.has(earlier))
-      return new Error(
-        "An object from this server's last run arrived late. Start the server again.",
-      );
+    const { key, namespace, generation, sent } = this.#options;
+    const index = this.#nextIndex;
+    // An object that an earlier start sent just before it died can arrive after this start read the log.
+    if (sent.has(logName(generation, index), objectHash(sealed)))
+      try {
+        assertFollows(namespace, this.#end, await openLogObject(key, generation, index, sealed));
+        return new Error(
+          "An object from this server's last run arrived late. Start the server again.",
+        );
+      } catch {}
     return new RelayHistoryChangedError("Another server has taken over this relay's second copy.");
   }
 
