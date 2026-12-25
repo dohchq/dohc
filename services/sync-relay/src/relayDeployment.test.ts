@@ -288,10 +288,23 @@ describe("a change that is a single statement", () => {
         sealedValue: "sealed again",
       });
     },
+    "removing an old webhook delivery": (relay, there) =>
+      relay.incomingWebhooks.pruneExpiredDeliveries(there ? 30 * 24 * 60 * 60_000 : 2),
   };
   function prepared() {
     const f = fixture();
-    const open = () => openRelayDeployment(f.configPath).storage as StorageContext;
+    const open = () => {
+      const relay = openRelayDeployment(f.configPath).storage as StorageContext;
+      // An open database can't be removed on Windows, which would hide why a test failed.
+      cleanups.push(() => {
+        try {
+          relay.close();
+        } catch {
+          // The test closed it.
+        }
+      });
+      return relay;
+    };
     const relay = open();
     relay.workspaces.claim({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
     relay.tx(() =>
@@ -302,6 +315,9 @@ describe("a change that is a single statement", () => {
         INSERT INTO sync_relay_incoming_webhooks (webhook_id, workspace_id, name, collection_path, token_hash,
           created_at_ms, updated_at_ms, storage_bytes, signing_json)
           VALUES ('webhook-1', 'w', 'name', 'Inbox', '${HASH}', 1, 1, 100, '${SEAL.signingJson}');
+        INSERT INTO sync_relay_webhook_deliveries (delivery_id, webhook_id, workspace_id, payload_sha256, content_type,
+          headers_json, state, created_at_ms, updated_at_ms, settled_at_ms, storage_bytes)
+          VALUES ('delivery', 'webhook-1', 'w', '${HASH}', 'text/plain', '{}', 'settled', 1, 1, 1, 100);
         INSERT INTO sync_relay_workspace_secrets
           VALUES ('w', 'name', 'http-header', '[]', 'sealed', 'old', 1, 1, 1, 100);
         INSERT INTO sync_relay_shares (share_id, workspace_id, granter_user_id, selector_json, created_at_ms)
@@ -322,9 +338,9 @@ describe("a change that is a single statement", () => {
     (_, change) => {
       const { relay, number, open } = prepared();
       const before = number();
-      expect(change(relay, false)).toBe(false);
+      expect(Number(change(relay, false))).toBe(0);
       expect(number()).toBe(before);
-      expect(change(relay, true)).toBe(true);
+      expect(Number(change(relay, true))).toBe(1);
       expect(number()).toBe(before + 1);
       relay.close();
       open().close();

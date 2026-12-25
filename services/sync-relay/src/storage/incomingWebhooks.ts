@@ -71,7 +71,7 @@ export interface IncomingWebhooks {
   readonly hasPendingDeliveries: Bound<typeof hasPendingIncomingWebhookDeliveries>;
   readonly nextRetryAtMs: Bound<typeof nextIncomingWebhookRetryAtMs>;
   readonly workspacesWithWebhooks: Bound<typeof workspacesWithIncomingWebhooks>;
-  readonly pruneExpiredDeliveries: Bound<typeof pruneExpiredIncomingWebhookDeliveries>;
+  readonly pruneExpiredDeliveries: (nowMs: number) => number;
 }
 
 export function createIncomingWebhooks(storage: StorageContext): IncomingWebhooks {
@@ -97,7 +97,8 @@ export function createIncomingWebhooks(storage: StorageContext): IncomingWebhook
     hasPendingDeliveries: bind(hasPendingIncomingWebhookDeliveries),
     nextRetryAtMs: bind(nextIncomingWebhookRetryAtMs),
     workspacesWithWebhooks: bind(workspacesWithIncomingWebhooks),
-    pruneExpiredDeliveries: bind(pruneExpiredIncomingWebhookDeliveries),
+    pruneExpiredDeliveries: (nowMs) =>
+      storage.quietTx(() => pruneExpiredIncomingWebhookDeliveries(storage, nowMs)),
   };
 }
 
