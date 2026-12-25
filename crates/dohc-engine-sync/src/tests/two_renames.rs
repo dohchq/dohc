@@ -2,7 +2,6 @@
 //! device on the same file. Changes travel through one relay log.
 
 use super::record_file_edit::{a_changes, a_journals, device, resolve_named};
-use super::ydoc_base::copy_seed_blobs;
 use super::*;
 use dohc_engine_collab::{DocKey, Ydoc};
 use dohc_engine_domain::ResolveConflictKind::{ApplyIncoming, KeepCurrent};
@@ -99,8 +98,7 @@ impl Devices {
     /// Send the relay what `who` journaled since it last did.
     pub(super) fn sends(&mut self, who: usize) {
         let origin = ORIGINS[who];
-        let sent = self.relay.iter().filter(|op| op.origin_id == origin);
-        let after = i64::try_from(sent.count()).expect("a short log") - 1;
+        let after = crate::read_pushed_seq(&self.stores[who], "ws", origin).expect("what was sent");
         let ops = list_replication_ops(&self.stores[who], "ws", origin, after, 500);
         self.relay.extend(ops.expect("journal"));
         self.stores[who]
@@ -115,15 +113,38 @@ impl Devices {
             .expect("record what was sent");
     }
 
+    /// `who` gets the content that `ops` name, and no more.
+    pub(super) fn downloads(&mut self, who: usize, ops: &[ReplicationEnvelope]) {
+        use crate::hydration::BlobKind;
+        use crate::relay::{collect_blob_refs, local_blob_bytes};
+        for (sha, kinds) in collect_blob_refs(ops).expect("content") {
+            for kind in kinds {
+                let mut sources = self.stores.iter();
+                let bytes =
+                    sources.find_map(|from| local_blob_bytes(from, &sha, kind).expect("content"));
+                let bytes = bytes.expect("content somebody sent");
+                self.stores[who]
+                    .write_with(&NoFaults, |tx| {
+                        if kind != BlobKind::Text {
+                            dohc_engine_storage::blob::put_binary_blob(tx, &bytes)?;
+                            return Ok(());
+                        }
+                        let text = std::str::from_utf8(&bytes).expect("text");
+                        tx.execute(
+                            "INSERT OR IGNORE INTO blobs(sha256,byte_length,text) VALUES (?1,?2,?3)",
+                            rusqlite::params![sha, text.len() as i64, text],
+                        )
+                        .map(drop)
+                        .map_err(SyncError::persist)
+                    })
+                    .expect("download");
+            }
+        }
+    }
+
     /// One pull pass on `who`, which retries what an earlier pass held.
     pub(super) fn pulls(&mut self, who: usize, leases: &dyn LeaseProbe) {
-        for from in (0..3).filter(|from| *from != who) {
-            let [source, target] = self
-                .stores
-                .get_disjoint_mut([from, who])
-                .expect("two devices");
-            copy_seed_blobs(source, target);
-        }
+        self.downloads(who, &self.relay.clone());
         let store = &mut self.stores[who];
         let end = i64::try_from(self.relay.len()).expect("a short log");
         let pages = (0..=self.relay.len()).map(|from| {
@@ -138,6 +159,16 @@ impl Devices {
             (i64::try_from(from).expect("a short log"), page)
         });
         let mut relay = PagedRelay::new(pages);
+        let journaled = store
+            .read_with(|conn| {
+                conn.prepare("SELECT origin_id,origin_seq FROM replication_log")?
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect::<Result<Vec<(String, i64)>, _>>()
+            })
+            .expect("journal");
+        for (origin, seq) in journaled {
+            relay = relay.with_coordinate(&origin, seq, LogCoordinateResponse::Absent);
+        }
         for (relay_seq, op) in (1..).zip(&self.relay) {
             let mut op = op.clone();
             op.relay_seq = Some(relay_seq);
@@ -343,8 +374,12 @@ impl Devices {
     /// B typed in its live note `name`. The typing reaches everyone, but no
     /// saved version of the file holds it.
     pub(super) fn b_types(&mut self, name: &str, text: &str) {
+        self.types(B, name, text);
+    }
+
+    pub(super) fn types(&mut self, who: usize, name: &str, text: &str) {
         let key = DocKey::new("ws", "main", FILE).expect("the note");
-        let (doc, claim) = self.stores[B]
+        let (doc, claim) = self.stores[who]
             .read_with(|conn| {
                 let marker = dohc_engine_collab::read_marker_in(conn, &key)?.expect("live note");
                 Ok::<_, dohc_engine_collab::CollabError>((
@@ -353,19 +388,25 @@ impl Devices {
                 ))
             })
             .expect("the note");
-        let sha = self.stores[B]
+        let sha = self.stores[who]
             .put_binary_blob(&doc.plaintext_insert(0, text))
             .expect("the typing");
-        self.relay.push(envelope(
+        let sent = self.relay.iter().filter(|op| op.origin_id == "device-d");
+        let sent = sent.count();
+        // A pull applies entries in the order they were recorded.
+        let last = self.relay.iter().map(|op| op.recorded_at_ms).max();
+        let mut typing = envelope(
             "device-d",
-            1,
+            i64::try_from(sent).expect("a short log"),
             "ydoc.update",
             json!({
                 "versionId":"main", "objectId":FILE, "path":self.kind.path(name),
                 "contentKind":"plaintext", "updateBlobSha256":sha, "lineageClaimId":claim,
                 "isBaseState":false,
             }),
-        ));
+        );
+        typing.recorded_at_ms = typing.recorded_at_ms.max(last.unwrap_or(0));
+        self.relay.push(typing);
     }
 
     /// The path and content of each side of the question `who` has open.
