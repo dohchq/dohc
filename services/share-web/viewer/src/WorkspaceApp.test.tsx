@@ -147,6 +147,8 @@ function server(
     collections?: Array<{ datasetId: string; name: string }>;
     // What the log answers after a change number, when a read does not wait.
     log?: (since: number) => unknown;
+    // A test can add a Group while the page is open.
+    groups?: Array<{ wire: string; name: string }>;
   } = {},
 ) {
   let signedIn = options.signedIn ?? true,
@@ -161,7 +163,7 @@ function server(
   // The relay's keyed signature of the member's reach: it changes with the level or a rule.
   const reach = () => JSON.stringify([levelNow(), options.fileLevels ?? {}]);
   const access = () => (levelNow() === "view" ? "read-only" : "read-write");
-  const groups = [
+  const groups = options.groups ?? [
     { wire: "wire-plans", name: "plans" },
     { wire: "wire-food", name: "food" },
   ];
@@ -501,6 +503,28 @@ it("posts in a Group at Comment, counts another Group's new messages, and opens 
   expect(groupPanel().querySelector("h2")?.textContent).toBe("food");
   // One follow serves every Group, whichever is open.
   await settle(() => following("chat").length === 1);
+});
+
+it("lists a Group made while the page is open, from a follow that moved with no message", async () => {
+  const groups = [{ wire: "wire-plans", name: "plans" }];
+  const fetch = server({ groups });
+  await render();
+  await opened();
+  const listings = () =>
+    fetch.mock.calls.filter(([input]) => String(input).includes("/api/named-chat/channels"));
+  const before = listings().length;
+  groups.push({ wire: "wire-packing", name: "packing" });
+  await act(async () =>
+    following("chat")[0]!.answer({
+      shareId: "share",
+      nextCursor: 40,
+      hasMore: false,
+      messages: [],
+    }),
+  );
+  await settle(() => listings().length === before + 1);
+  await click("All Groups");
+  await settle(() => buttons().some((node) => node.textContent?.startsWith("packing")));
 });
 
 const composer = () => groupPanel().querySelector<HTMLTextAreaElement>('textarea[name="body"]')!;

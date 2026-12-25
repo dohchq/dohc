@@ -17,6 +17,7 @@ import {
   type SyncRelayLogInput,
   type AppendLogBatchGuardContext,
   type AppendLogBatchResult,
+  type FetchChatPageResult,
   type FetchLogPageResult,
   type SyncRelayLogRow,
   type SqliteDb,
@@ -838,7 +839,7 @@ export function fetchChatMessages(
     channelWireId: string;
     authorUserId?: string;
   },
-): FetchLogPageResult & { latestCursor: number } {
+): FetchChatPageResult {
   return fetchPlacedMessages(
     storage,
     input,
@@ -851,7 +852,7 @@ export function fetchChatMessages(
 export function fetchChannelMessages(
   storage: StorageContext,
   input: ChatPageInput,
-): FetchLogPageResult & { latestCursor: number } {
+): FetchChatPageResult {
   return fetchPlacedMessages(storage, input, {
     sql: "json_extract(create_json, '$.channelWireId') IS NOT NULL",
     params: [],
@@ -869,7 +870,7 @@ export function fetchCommentMessages(
     objectId: string;
     path: string;
   },
-): FetchLogPageResult & { latestCursor: number } {
+): FetchChatPageResult {
   return fetchPlacedMessages(storage, input, {
     sql: "(json_extract(create_json, '$.linkedObjectId') = ? OR json_extract(create_json, '$.linkedPath') = ?)",
     params: [input.objectId, input.path],
@@ -882,7 +883,7 @@ export function fetchThreadMessages(
   input: ChatPageInput & {
     threadId: string;
   },
-): FetchLogPageResult & { latestCursor: number } {
+): FetchChatPageResult {
   return fetchPlacedMessages(storage, input, { sql: "thread_id = ?", params: [input.threadId] });
 }
 
@@ -893,10 +894,10 @@ function fetchPlacedMessages(
   input: ChatPageInput,
   place: { sql: string; params: string[] },
   authorUserId?: string,
-): FetchLogPageResult & { latestCursor: number } {
+): FetchChatPageResult {
   const older = input.direction === "older";
   const coordinates = storage.db
-    .prepare(`SELECT relay_seq, octet_length(payload_json) AS payload_bytes FROM sync_relay_log
+    .prepare(`SELECT relay_seq, op_kind, octet_length(payload_json) AS payload_bytes FROM sync_relay_log
     WHERE workspace_id = ? ${input.cursor === null ? "" : `AND relay_seq ${older ? "<" : ">"} ?`}
     ORDER BY relay_seq ${older ? "DESC" : "ASC"} LIMIT ?`)
     .iterate(
@@ -906,7 +907,8 @@ function fetchPlacedMessages(
     );
   const window: number[] = [];
   let payloadBytes = 0,
-    byteLimited = false;
+    byteLimited = false,
+    channelCreated = false;
   for (const row of coordinates) {
     const bytes = Number(row.payload_bytes);
     if (window.length > 0 && payloadBytes + bytes > CHAT_HISTORY_SCAN_BYTES) {
@@ -914,6 +916,7 @@ function fetchPlacedMessages(
       break;
     }
     window.push(Number(row.relay_seq));
+    if (row.op_kind === "chat.channel.create") channelCreated = true;
     payloadBytes += bytes;
     if (payloadBytes >= CHAT_HISTORY_SCAN_BYTES) {
       byteLimited = true;
@@ -926,6 +929,7 @@ function fetchPlacedMessages(
       nextCursor: input.cursor ?? 0,
       latestCursor: input.cursor ?? 0,
       hasMore: false,
+      channelCreated,
     };
   const first = window[0]!,
     edge = window[window.length - 1]!;
@@ -966,6 +970,7 @@ function fetchPlacedMessages(
     nextCursor: truncated ? rows[rows.length - 1]!.relaySeq : edge,
     latestCursor: Math.max(first, edge),
     hasMore: truncated || byteLimited || window.length === CHAT_HISTORY_SCAN_WINDOW,
+    channelCreated,
   };
 }
 

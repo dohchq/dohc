@@ -343,6 +343,14 @@ describe("link chat on a Group share", () => {
     const link = await groupLink(f);
     const capability = String(link.exchanged.capabilityToken);
     const { poll } = await parkFollow(f, capability);
+    let answered = false;
+    void poll.then(() => (answered = true));
+    // It waits on through file changes, and still ends with the link.
+    for (const change of fileChanges(3)) {
+      appendOwnerOps(f.storage, `files-${String(change.payload.path)}`, [change]);
+      await vi.waitFor(() => expect(f.activity.stats().waiters).toBe(1));
+    }
+    expect(answered).toBe(false);
 
     const changed = await f.h(
       request(

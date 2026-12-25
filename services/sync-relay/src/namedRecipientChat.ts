@@ -1262,6 +1262,9 @@ export async function readSharedChannelPage<Message extends { relaySeq: number }
   // An older page's `nextCursor` stays its first window's, however far back it
   // reads, so a follow hears a message that lands between two windows.
   let followFrom = 0;
+  // A new Group ends the wait. The browser lists the Groups again when its
+  // follow moves, and a request keeps what it first learned about each Group.
+  let channelCreated = false;
   const readPage = () =>
     readAuthorized(input.storage, authorize, (selector) => {
       pageStart = position;
@@ -1278,6 +1281,7 @@ export async function readSharedChannelPage<Message extends { relaySeq: number }
           ? input.storage.fetchChannelMessages(page)
           : input.storage.fetchChatMessages({ ...page, channelWireId: input.channelWireId });
       position = result.nextCursor;
+      channelCreated = result.channelCreated;
       if (pageStart === start) followFrom = result.latestCursor;
       const messages: PagedChatMessage[] = [];
       // The deletes this page passes. An open follow is past each deleted
@@ -1383,9 +1387,15 @@ export async function readSharedChannelPage<Message extends { relaySeq: number }
     if (input.signal.aborted || input.admitWindow?.() === false) break;
     page = readPage();
   }
-  const caughtUp = () =>
-    page.messages.length === 0 && page.nextCursor === since && "hasMore" in page && !page.hasMore;
-  if (following && hold > 0 && caughtUp()) {
+  // Whether a follow has nothing to tell its reader. Each read of a wait starts
+  // where the last one ended, so file changes are scanned once and passed.
+  const quiet = () =>
+    page.messages.length === 0 &&
+    page.deleted.length === 0 &&
+    !channelCreated &&
+    "hasMore" in page &&
+    !page.hasMore;
+  if (following && hold > 0 && quiet()) {
     const deadline = Date.now() + hold;
     while (!input.signal.aborted && Date.now() < deadline) {
       try {
@@ -1395,7 +1405,7 @@ export async function readSharedChannelPage<Message extends { relaySeq: number }
           shouldPark: () => {
             try {
               page = readPage();
-              return caughtUp();
+              return quiet();
             } catch {
               return false;
             }
@@ -1405,8 +1415,8 @@ export async function readSharedChannelPage<Message extends { relaySeq: number }
         if (error instanceof DiscussionActivityCapacityError) throw relayError(input.busyCode);
         throw error;
       }
-      if (caughtUp()) page = readPage();
-      if (!caughtUp()) break;
+      if (quiet()) page = readPage();
+      if (!quiet()) break;
     }
   }
   // A personal agent's post written while the relay found no name for its
