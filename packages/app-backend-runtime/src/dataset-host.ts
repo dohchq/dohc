@@ -31,7 +31,9 @@ import {
   parseDatasetBinding,
   hasGeneratedDatasetRevision,
 } from "@dohc/security-contract/dataset-authorization";
+import { nameAppDatasetCall } from "@dohc/security-contract/dataset-call";
 import {
+  dohcDatasetOperations,
   generateDatasetOperations,
   longPageDatasetOperations,
 } from "@dohc/security-contract/dataset-operations";
@@ -76,6 +78,7 @@ import type {
 } from "./supervisor.js";
 import {
   DEFAULT_LIMITS,
+  AppBackendRuntimeError,
   isAppBackendRuntimeError,
   operationLimits,
   type AppOperationRefusal,
@@ -264,6 +267,8 @@ export interface DatasetAuthority {
   principalKey: string;
   /** Required for app access, after checking the current publication credential. */
   appId?: string;
+  /** An app's preview has no binding here, so the host says whether the app names fields. */
+  fieldNames?: true;
   /** Host permission/publication generation; changes invalidate in-flight work. */
   authorityToken?: string;
   /**
@@ -441,6 +446,8 @@ export interface InvokeDatasetInput extends DatasetScope {
    * changed since. When only the changes cannot be told, the answer is the ordinary page. The app never sets it.
    */
   changes?: string;
+  /** A read of dohc's own through the app, which takes and gives field IDs whatever the app does. The app never sets it. */
+  byFieldId?: true;
   signal?: AbortSignal;
 }
 /** The same approved write for many rows, by the Owner only. Each row has its own retry key. */
@@ -473,6 +480,7 @@ type Permission = {
   discover: boolean;
   linkReads?: AppDatasetBinding["linkReads"];
   createFields?: AppDatasetBinding["createFields"];
+  fieldNames?: true;
 };
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 function text(value: string, maximum = 256): string {
@@ -922,6 +930,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
       caller,
       principalKey: text(result.principalKey),
       appId: result.appId === undefined ? undefined : text(result.appId),
+      fieldNames: result.fieldNames,
       authorityToken:
         result.authorityToken === undefined ? undefined : text(result.authorityToken, 1024),
       chainDepth: chainDepth(result.chainDepth, caller),
@@ -1034,6 +1043,29 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
       ? remember(approvedSources, cacheKey, frozen({ schemaSql, operationSource }))
       : { schemaSql, operationSource };
   }
+  const dohcOperations = new Map<string, ReadonlySet<string>>();
+  /** Whether dohc's code runs for this operation, so its input and its answer have the shape dohc gives them. */
+  function runsDohcCode(
+    key: DatasetScope,
+    approved: DatasetRevision,
+    { name }: DatasetOperation,
+  ): boolean {
+    let names = dohcOperations.get(approved.revisionSha256);
+    if (!names) {
+      const source = approvedSource(key, approved);
+      if (
+        hash(source.schemaSql) !== approved.schemaSha256 ||
+        hash(source.operationSource) !== approved.operationsSha256
+      )
+        return false;
+      names = remember(
+        dohcOperations,
+        approved.revisionSha256,
+        dohcDatasetOperations({ definition: approved.definition, ...source }),
+      );
+    }
+    return names.has(name);
+  }
   async function compile(source: string, path: string): Promise<string> {
     if (path.endsWith(".ts") && !options.compileOperations)
       throw new Error("This host cannot build TypeScript Collection actions.");
@@ -1111,6 +1143,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
     let operations = approved.definition.operations,
       token = "owner",
       discover = true,
+      fieldNames = verified.fieldNames,
       createFields: AppDatasetBinding["createFields"],
       linkReads: AppDatasetBinding["linkReads"];
     if (through.kind === "app") {
@@ -1153,6 +1186,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
       discover = false;
       createFields = binding.createFields;
       linkReads = binding.linkReads;
+      fieldNames = binding.fieldNames;
     } else if (verified.caller.kind === "webhook") {
       operations = operations.filter((operation) => operation.access === "webhook");
       token = "webhook";
@@ -1213,6 +1247,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
       discover,
       createFields,
       linkReads,
+      fieldNames,
     };
   }
   function describePermission(permission: Permission): DatasetDescription {
@@ -2919,7 +2954,23 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
         if (error instanceof AppBackendLimitError) throw error;
         throw new DatasetHostError("invalid", "Invalid operation input.");
       }
+      // A receipt holds the call as it was sent, which is what a form keeps while it waits for an answer.
+      const sent = input;
       const restricted = permitted.createFields?.find((entry) => entry.operationId === operationId);
+      const named =
+        permitted.fieldNames && !raw.byFieldId && runsDohcCode(key, permitted.revision, operation)
+          ? nameAppDatasetCall(
+              resolvedRevision.definition,
+              permitted,
+              operationId,
+              input,
+              permitted.authority.caller,
+            )
+          : undefined;
+      if (named) {
+        if ("refused" in named) throw new AppBackendRuntimeError(named.refused);
+        input = named.input;
+      }
       if (restricted) {
         if (
           !input ||
@@ -3025,7 +3076,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
             callerKey,
             input: page,
             idempotencyKey,
-            payloadSha256: hash(JSON.stringify([raw.revisionSha256, operationId, input])),
+            payloadSha256: hash(JSON.stringify([raw.revisionSha256, operationId, sent])),
             readOnly: operation.readOnly,
             files: resources.files,
             accountAndAttach: resources.accountAndAttach,
@@ -3143,6 +3194,8 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
           };
       } catch (error) {
         recordTrace(traceFailure(operation.name, permitted.authority.caller.kind, started, error));
+        if (named && isAppBackendRuntimeError(error))
+          throw new AppBackendRuntimeError(named.refusal(error.refusal));
         throw error;
       }
       const { metrics, changesetBytes, ...publicResponse } = response;
@@ -3157,7 +3210,9 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
         ),
       );
       if (approvedLinkRead) authorize();
-      return publicResponse;
+      return named
+        ? { ...publicResponse, result: named.result(publicResponse.result) }
+        : publicResponse;
     },
     async querySql(
       context: Context,
@@ -3228,7 +3283,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
           "invalid",
           "Choose a Collection action that only reads to open this file.",
         );
-      const result = await host.invoke(context, raw);
+      const result = await host.invoke(context, { ...raw, byFieldId: true });
       return transaction(() => {
         const check = () => {
           raw.signal?.throwIfAborted();

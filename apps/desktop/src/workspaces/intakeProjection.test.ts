@@ -107,7 +107,7 @@ const definition: DatasetDefinition = {
 /** The parts of the generated app.publish.json the refusals change. */
 interface FormManifest {
   inputs: string[];
-  dataset: { operationIds: string[] };
+  dataset: { operationIds: string[]; fieldNames?: true };
 }
 const appRoot = "clients/acme/intake-form";
 const manifestPath = `${appRoot}/app.publish.json`;
@@ -357,6 +357,16 @@ describe("preparing a form to take entries from a link", () => {
     expect(other.projection.revision.definition.tables[0]!.tableId).not.toBe(
       projected.tables[0]!.tableId,
     );
+  });
+
+  it("lets a form's visitors use field names, and delivers their entries by field ID", async () => {
+    const f = fixture();
+    f.editManifest((manifest) => {
+      manifest.dataset.fieldNames = true;
+    });
+    const { candidate, local } = await f.prepare(randomUUID());
+    expect(candidate.capabilities).toMatchObject([{ operationIds: [CREATE], fieldNames: true }]);
+    expect(local).not.toHaveProperty("fieldNames");
   });
 
   it("lets a visitor only add an entry, and lets the owner read its values and remove it", async () => {

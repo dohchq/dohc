@@ -31,11 +31,14 @@ import {
 } from "@dohc/security-contract/dataset";
 import {
   assessAppDatasetDrift,
-  hasGeneratedDatasetRevision,
   resolveAppDatasetCapability,
 } from "@dohc/security-contract/dataset-authorization";
+import { operationSourceToApprove } from "@dohc/security-contract/dataset-artifacts";
 import { resolveNamedDatasetCall } from "@dohc/security-contract/dataset-call";
-import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
+import {
+  dohcDatasetOperations,
+  generateDatasetOperations,
+} from "@dohc/security-contract/dataset-operations";
 import { automationDefinitionList } from "@dohc/workspace-contracts/automation-controls";
 import {
   APP_PUBLISH_VERSION,
@@ -1217,10 +1220,15 @@ export async function createEverydayDesktop(
         if (schemaSql === null) {
           throw new Error(`Schema file not found: ${definition.schemaPath}.`);
         }
-        const operationSource = await readWorkspaceText(root, definition.operationsPath);
-        if (operationSource === null) {
+        const authoredSource = await readWorkspaceText(root, definition.operationsPath);
+        if (authoredSource === null) {
           throw new Error(`Operations file not found: ${definition.operationsPath}.`);
         }
+        const existing = datasetsByPath.get(descriptorPath);
+        const operationSource = operationSourceToApprove(
+          { definition, schemaSql, operationSource: authoredSource },
+          existing?.revision ?? null,
+        );
         const compiledSource = await compileDatasetOperations(
           operationSource,
           definition.operationsPath,
@@ -1229,7 +1237,6 @@ export async function createEverydayDesktop(
           schemaSql,
           tables: tableSqlNames(definition),
         });
-        const existing = datasetsByPath.get(descriptorPath);
         const nextNumber = existing ? existing.revision.revision + 1 : 1;
         const rev = buildDatasetRevision({
           definition,
@@ -1495,8 +1502,16 @@ export async function createEverydayDesktop(
         const nextDefinition = parseDatasetDefinition(parsedDef);
         const schemaSql =
           (await readWorkspaceText(root, nextDefinition.schemaPath)) ?? stored.schemaSql;
-        const operationSource =
-          (await readWorkspaceText(root, nextDefinition.operationsPath)) ?? stored.operationSource;
+        const operationSource = operationSourceToApprove(
+          {
+            definition: nextDefinition,
+            schemaSql,
+            operationSource:
+              (await readWorkspaceText(root, nextDefinition.operationsPath)) ??
+              stored.operationSource,
+          },
+          stored.revision,
+        );
         let migrationSql = "SELECT 1;";
         if (migrationPath !== null) {
           const text = await readWorkspaceText(root, migrationPath);
@@ -1685,7 +1700,11 @@ export async function createEverydayDesktop(
         const stored = datasetsByPath.get(datasetPath);
         if (!stored) throw new Error(`Collection reference broken: ${datasetPath}.`);
         const call = resolveNamedDatasetCall(stored.revision.definition, req, {
-          generated: hasGeneratedDatasetRevision(stored.revision),
+          generated: dohcDatasetOperations({
+            definition: stored.revision.definition,
+            schemaSql: stored.schemaSql,
+            operationSource: stored.operationSource,
+          }).has(req.operation),
         });
         if ("refused" in call) return { kind: "refused", ...call.refused };
         if (!call.readOnly && req.idempotencyKey === undefined)

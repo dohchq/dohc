@@ -2405,8 +2405,8 @@ const DATASET_HELP: Record<CliDatasetRequest["action"], JsonVerbHelp> = {
     summary: "Run an approved operation by its name, with fields by their names.",
     notes: [
       'For example: {"workspaceId":"...","datasetPath":"tasks/dataset.json","operation":"createTask","input":{"values":{"Title":"Ship it"}},"idempotencyKey":"<new key>"}.',
-      "It runs under the rules approved when it runs, so it needs no describe first. A wrong operation name changes nothing and answers with the ones there are. So does a wrong field or value, where dohc made every operation.",
-      "Where someone wrote the code for any operation, input and answer stay as they are, so fields go by ID and a guess may save. Read that code first.",
+      "It runs under the rules approved when it runs, so it needs no describe first. A wrong operation name changes nothing and answers with the ones there are. So does a wrong field or value, where dohc wrote the operation.",
+      "An operation someone wrote gets input as it is, and a guess may save, so read its code first.",
       "Each change needs a new idempotencyKey. When no answer comes, send the same call with the same key and expectedDatasetId, and it saves once. replayed: true means an earlier call with this key saved it, and this one changed nothing.",
       "expectedDatasetId refuses the call when another Collection now has this path.",
     ],

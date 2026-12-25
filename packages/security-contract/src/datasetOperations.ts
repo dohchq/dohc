@@ -96,6 +96,33 @@ export function brokenDatasetOperations(files: DatasetFiles): {
   return { unwritten, unfilled };
 }
 
+/**
+ * The names of the operations dohc's code answers in an approved source. Someone's own always runs instead, so
+ * there are none when the source may define more than its text shows.
+ */
+export function dohcDatasetOperations(files: DatasetFiles): ReadonlySet<string> {
+  const { definition, operationSource } = files;
+  const own = ownDatasetOperations(operationSource);
+  const generated = generatedDefinition(own);
+  // Someone may have added code below what dohc generated.
+  const added = generated ? own.slice(generateDatasetOperations(generated).length) : own;
+  const authored = authoredOperations(added);
+  if (!authored.exact || authored.unseen) return new Set();
+  const { source, written } = complete(files);
+  const names = new Set(source === operationSource ? written.map(({ name }) => name) : []);
+  if (!generated) return names;
+  const before = generated.operations.filter(({ operationId, name }) =>
+    definition.operations.some((now) => now.operationId === operationId && now.name === name),
+  );
+  const kept = authoredOperations(
+    added,
+    before.map(({ name }) => name),
+  );
+  for (const { name } of before)
+    if (kept.names.has(name) && !authored.names.has(name)) names.add(name);
+  return names;
+}
+
 /** The first field dohc's code for a create needs and the operation leaves out. dohc gives a record its text id. */
 export function unfilledCreateField(
   definition: DatasetDefinition,

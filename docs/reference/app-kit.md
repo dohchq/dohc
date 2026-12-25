@@ -200,7 +200,7 @@ const rows = useMemo(() => data?.flatMap((page) => page.rows) ?? [], [data]);
 
 ## Minimal `app.publish.json`
 
-`version` is the app level: the oldest dohc features the app needs. Set it to 6, the current level. An older dohc refuses the app and asks the person to update dohc instead of failing to build it. See [app level](workspace-file-versions.md#app-level).
+`version` is the app level: the oldest dohc features the app needs. Set it to 7, the current level. An older dohc refuses the app and asks the person to update dohc instead of failing to build it. See [app level](workspace-file-versions.md#app-level).
 
 `inputs` and `packageMap` are optional. When `inputs` is omitted, dohc includes the supported source files in the app folder and leaves out `app.publish.json`, `dataset.json`, co-located Collection schemas and operations, strict Collection subfolders, top-level `changes/` and `revisions/`, `collection.yaml`, `automations.yaml`, `package.json`, `dohc.json`, `tsconfig*.json`, `*.test.*`, `*.spec.*`, dotfiles, and `node_modules`. Relative script imports without extensions (for example `./Summary` or `./date.utils`) resolve unambiguously across `.tsx`, `.ts`, `.jsx`, `.js`, and `index.*`.
 
@@ -208,7 +208,7 @@ A Collection binding can name operations directly and omit `revision` and `revis
 
 ```json
 {
-  "version": 6,
+  "version": 7,
   "entryPath": "main.tsx",
   "dataset": {
     "kind": "dataset",
@@ -218,13 +218,48 @@ A Collection binding can name operations directly and omit `revision` and `revis
 }
 ```
 
+## Field names (`fieldNames`)
+
+A generated operation takes field IDs. With `"fieldNames": true` on the binding, the app sends field names and gets them back:
+
+```json
+{
+  "version": 7,
+  "entryPath": "main.tsx",
+  "dataset": {
+    "kind": "dataset",
+    "datasetPath": "expenses/dataset.json",
+    "operations": ["listExpenses", "addExpense"],
+    "fieldNames": true
+  }
+}
+```
+
+```tsx
+type Expenses = { rows: { id: string; values: { Merchant: string; Amount: number } }[] };
+
+const largest = useDatasetQuery<Expenses>("listExpenses", {
+  sort: { field: "Amount", direction: "desc" },
+});
+const addExpense = useDatasetMutation("addExpense");
+await addExpense.mutate({ values: { Merchant: "Corner shop", Amount: 4.5 } });
+```
+
+- `filters`, `sort`, `range`, and `group` take `field` in place of `fieldId`. `groupBy` takes a name, and `values` is keyed by name.
+- It covers the operations dohc wrote. An operation you wrote gets its input, and returns its result, unchanged.
+- Write yours as `globalThis.operations.name = …`, or together in one `globalThis.operations = { … }`. If the source adds any another way, such as with a loop, a spread, or `Object.assign`, or names a variable `operations`, dohc can't tell whose code runs, and every operation of that Collection uses field IDs.
+- An app uses the names from the rules it was approved with, so it keeps working after someone renames a field. Prepare it again to use the new names.
+- A wrong name changes nothing. The Collection's owner is told which fields the operation takes. Anyone else is told only which name was wrong, or to sign in first where a row rule needs it.
+- In an app with several Collections, each binding sets its own. Personal apps cannot use it.
+- `dohc dataset types` describes `values` by field ID.
+
 ## Multi-Collection apps (`datasets`)
 
 An app can bind between 1 and 16 Collections on the same host by replacing `dataset` with a `datasets` map keyed by lowercase alias (`^[a-z][a-z0-9_-]{0,63}$`, excluding the reserved names `constructor` and `prototype`). Each alias maps to one Collection reference and cannot share a `datasetId` with another alias. Share links, Member apps, and phone apps take `datasets` too, and hear when any of their Collections changes.
 
 ```json
 {
-  "version": 6,
+  "version": 7,
   "entryPath": "main.tsx",
   "datasets": {
     "expenses": {
