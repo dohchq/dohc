@@ -424,7 +424,9 @@ pub(super) fn sets_aside_write(
             return Ok(QueuedWrite::Runs);
         }
         // The folder never had the file. What is there is the person's own.
-        store.mark_materialization_complete(&job.job_id, now_ms)?;
+        // A deletion that reads complete would end the older ones still
+        // waiting at this path, and another version's may have a file to remove.
+        store.mark_materialization_cancelled(&job.job_id, now_ms)?;
         return Ok(QueuedWrite::Cancelled);
     }
     let impossible = name_is_impossible(path);

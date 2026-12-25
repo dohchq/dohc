@@ -3,8 +3,8 @@
 use dohc_engine_collab::{ContentKind, LeaseRegistry, Regime, Ydoc};
 use dohc_engine_domain::{
     CaptureIngest, CaptureRetire, ChangeActorKind, ChangeAttribution, CreateNamedVersion,
-    DeleteTextFile, ListMomentsQuery, RollbackTextFileMutation, WriteBinary, WriteText,
-    write_text_in_tx,
+    DeleteTextFile, ListMomentsQuery, RenameTextFile, RollbackTextFileMutation, WriteBinary,
+    WriteText, write_text_in_tx,
 };
 use dohc_engine_runtime::{
     ActiveVersionSwitch, ActorHandle, CancellationToken, NoFaults, RuntimeError, VersionSwitch,
@@ -135,13 +135,13 @@ impl Home {
             .unwrap();
     }
 
-    /// Write a picture here, in the folder too when `main` is shown.
-    async fn add_picture(&self, path: &str, moment: &str) {
+    /// Write a picture here, in the folder too when `version` is shown.
+    async fn add_picture(&self, version: &str, path: &str, moment: &str) {
         self.actor
             .versioned_binary_write(
                 WriteBinary {
                     workspace_id: WS.into(),
-                    version_id: "main".into(),
+                    version_id: version.into(),
                     object_id: format!("object-{moment}"),
                     path: path.into(),
                     bytes: PICTURE.into(),
@@ -152,6 +152,32 @@ impl Home {
                     author_json: None,
                     now_ms: 45,
                     request_id: None,
+                },
+                self.scratch.path().into(),
+                Arc::new(()),
+                Arc::new(NoFaults),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+    }
+
+    /// Move a file of `main`, in the folder too.
+    async fn move_file(&self, from: &str, to: &str, moment: &str) {
+        self.actor
+            .versioned_text_rename(
+                RenameTextFile {
+                    workspace_id: WS.into(),
+                    version_id: "main".into(),
+                    from_path: from.into(),
+                    to_path: to.into(),
+                    moment_id: moment.into(),
+                    request_id: None,
+                    metadata_origin: "api".into(),
+                    metadata_summary: None,
+                    metadata_correlation_id: None,
+                    author_json: None,
+                    now_ms: 45,
                 },
                 self.scratch.path().into(),
                 Arc::new(()),
@@ -1394,7 +1420,7 @@ async fn undoing_a_new_file_that_is_set_aside_leaves_the_persons_own() {
     home.receive("main", "plan.md", "sync").await;
     home.named_version("draft").await;
     home.allow_everything();
-    home.add_picture(path, "added").await;
+    home.add_picture("main", path, "added").await;
     home.switch("draft").await;
     std::fs::write(home.disk(".dohc/files.toml"), RULES).unwrap();
     home.switch("main").await;
@@ -1407,6 +1433,34 @@ async fn undoing_a_new_file_that_is_set_aside_leaves_the_persons_own() {
     home.replay().await;
 
     assert_eq!(std::fs::read(home.disk(path)).unwrap(), PICTURE);
+}
+
+/// Two versions can each have a deletion waiting at one path.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn moving_one_back_never_ends_another_versions_deletion() {
+    let home = Home::new().await;
+    let path = "renders/picture.png";
+    home.receive("main", "plan.md", "sync").await;
+    home.named_version("draft").await;
+    home.allow_everything();
+    home.add_picture("main", "picture.png", "added").await;
+    home.move_file("picture.png", path, "moved").await;
+    home.switch("draft").await;
+    std::fs::write(home.disk(".dohc/files.toml"), RULES).unwrap();
+    home.switch("main").await;
+    assert_eq!(home.set_aside().await, [("rules", vec![path.to_owned()])]);
+    home.switch("draft").await;
+    home.allow_everything();
+    home.add_picture("draft", path, "other").await;
+    assert!(home.disk(path).exists());
+    let stop = ScriptedFaults::crash_at(FaultPoint::RollbackBeforeActiveVersionLookup);
+    home.undo("draft", path, "other", stop).await;
+    home.undo("main", path, "moved", Arc::new(NoFaults)).await;
+    assert!(home.disk(path).exists());
+
+    home.replay().await;
+
+    assert!(!home.disk(path).exists());
 }
 
 /// Programs that use the engine choose the ids of their own changes.
@@ -1422,7 +1476,7 @@ async fn undoing_a_new_file_is_never_taken_for_another_change() {
     home.switch("main").await;
     home.allow_everything();
     let moment = format!("mat_moment-draft-{path}");
-    home.add_picture(path, &moment).await;
+    home.add_picture("main", path, &moment).await;
     assert!(home.disk(path).exists());
 
     home.undo("main", path, &moment, Arc::new(NoFaults)).await;
