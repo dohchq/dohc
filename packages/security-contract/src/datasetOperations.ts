@@ -37,6 +37,84 @@ export function hasGeneratedDatasetOperations(
   return source === generateDatasetOperations(definition);
 }
 
+const COMPLETED_START =
+  "// dohc wrote this part: dataset.json declares these operations and the code above leaves them out.";
+const COMPLETED_END = "// End of the part dohc wrote.";
+const COMPLETED = new RegExp(`^${COMPLETED_START}\\r?\\n[^]*?^${COMPLETED_END}(?:\\r?\\n|$)`, "m");
+const COMMENTS = /\/\*[^]*?\*\/|\/\/.*/g;
+
+/**
+ * A Collection's own source with dohc's code added for each read, create, edit and delete it declares
+ * and leaves out. Approve and run this text, so the person sees the added code. What dohc wrote before
+ * is replaced, so it follows the definition.
+ */
+export function completeDatasetOperations(input: {
+  definition: DatasetDefinition;
+  schemaSql: string;
+  operationSource: string;
+}): string {
+  const { definition, schemaSql } = input;
+  const generated = generatedDefinition(input.operationSource) !== null;
+  const own = generated ? "" : input.operationSource.replace(COMPLETED, "");
+  const code = own.replace(COMMENTS, " ");
+  const missing = definition.operations.filter(({ kind, name, tableId }) => {
+    if (kind === "action" || definesOperation(code, name)) return false;
+    const { sqlName } = definition.tables.find((table) => table.tableId === tableId)!;
+    if (generated || !lacksRecordVersion(schemaSql, sqlName)) return true;
+    // Code that names it may define it in a way that reading the text can't tell.
+    if (code.includes(name)) return false;
+    throw new Error(
+      `${definition.operationsPath} has no code for ${name}. Write it, or add this column to ${sqlName} in ${definition.schemaPath} and dohc writes it: "_record_version" INTEGER NOT NULL DEFAULT 1.`,
+    );
+  });
+  if (!missing.length) return own;
+  // With no code of its own, a Collection gets everything dohc does for its generated rules.
+  if (missing.length === definition.operations.length && !code.trim())
+    return generateDatasetOperations(definition);
+  return `${!own || own.endsWith("\n") ? own : `${own}\n`}${COMPLETED_START}
+// To change one, write it above. dohc replaces this part.
+;(() => {
+const authored = globalThis.operations;
+${generateDatasetOperations({ ...definition, operations: missing })}globalThis.operations = { ...globalThis.operations, ...authored };
+})();
+${COMPLETED_END}
+`;
+}
+
+/** The definition a source was generated for, or null for a source someone wrote or changed. */
+function generatedDefinition(source: string): DatasetDefinition | null {
+  const json = /^const definition = (\{.*\});\n/.exec(source)?.[1];
+  if (!json) return null;
+  try {
+    const definition = parseDatasetDefinition(JSON.parse(json));
+    return source === generateDatasetOperations(definition) ? definition : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether code looks like it defines an operation: `{ name(`, `{ name:`, `{ name }`, `{ ["name"]:`,
+ * `operations.name =`, or `name: "name"` in a definition the code goes through, as dohc's own does. The
+ * source's own operations win when it runs, so one this misses still works.
+ */
+function definesOperation(code: string, name: string): boolean {
+  const word = name.replace(/[.-]/g, "\\$&");
+  const quoted = `(["'\`])${word}\\1`;
+  return [
+    `[{,]\\s*(?:async\\s+)?${word}\\s*[(:,}]`,
+    `[{,]\\s*(?:async\\s+)?(?:${quoted}|\\[\\s*(["'\`])${word}\\2\\s*\\])\\s*[(:]`,
+    `operations(?:\\.${word}|\\[\\s*${quoted}\\s*\\])\\s*=(?!=)`,
+    `\\bname["']?\\s*:\\s*${quoted}`,
+  ].some((pattern) => new RegExp(pattern).test(code));
+}
+
+function lacksRecordVersion(schemaSql: string, sqlName: string): boolean {
+  const table = new RegExp(`\\btable\\b[^(]*\\b${sqlName}\\b`, "i");
+  const statements = schemaSql.split(";").filter((statement) => table.test(statement));
+  return statements.length > 0 && !statements.some((sql) => sql.includes("_record_version"));
+}
+
 /**
  * The generated operations a host runs itself to answer a list page longer than an app may ask for, one row alone, or
  * only the rows named in `ids`.

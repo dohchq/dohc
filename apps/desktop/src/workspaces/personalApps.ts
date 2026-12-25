@@ -12,6 +12,7 @@ import {
   type DatasetDescription,
 } from "@dohc/security-contract/dataset";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
+import { completeDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import { isShareablePath } from "@dohc/security-contract/share-selector";
 import { pathCollisionKey } from "@dohc/workspace-contracts/path-floor";
 import { isSharedWithMePath } from "@dohc/workspace-core";
@@ -271,19 +272,24 @@ export async function readCollectionRules(
   const definition = parseDatasetDefinition(JSON.parse(descriptor!), {
     descriptorPath: options.datasetPath,
   });
-  const [schemaSql, operationSource] = await read([
+  const [schemaSql, authoredSource] = await read([
     definition.schemaPath,
     definition.operationsPath,
   ]);
+  const operationSource = completeDatasetOperations({
+    definition,
+    schemaSql: schemaSql!,
+    operationSource: authoredSource!,
+  });
   return {
     revision: describeDatasetRevision({
       definition,
       revision: options.revision,
       schemaSql: schemaSql!,
-      operationSource: operationSource!,
+      operationSource,
     }),
     schemaSql: schemaSql!,
-    operationSource: operationSource!,
+    operationSource,
   };
 }
 

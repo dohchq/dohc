@@ -36,8 +36,8 @@ A Data Collection keeps its records in a dataset. Every Data Collection is defin
   - `edit`: `{ id, expectedVersion, values: { "<fieldId>": value } }` (`expectedVersion` is `row.version` from `read`).
   - `delete`: `{ id, expectedVersion }` (no `values`).
   - To add, change, or delete more than a few records, use `invokeMany` with one row per record instead of calling `invoke` or `dohc_call` for each.
-- **Custom business rules (`backend.ts` or `operations.js`)**: Write `dataset.json`, `schema.sql`, and `backend.ts` with `dohc_write_file`, then call `prepare` followed by `approve`.
-- **Table view needs a read**: dohc's desktop table view opens a table only through a `kind: "read"` operation on that table that takes the generated `read` input above and returns `{ rows: [{ id, version, values: { "<fieldId>": value } }], nextCursor: { id, value } | null }`, or `{ groupBy, groups, nextGroupCursor: { value } | null }` when the input has `groupBy`. A table with only `"action"` operations can't be browsed, even by its owner. Add one such read per table the owner should browse (`access: "owner"` is fine), or use generated CRUD. `prepare`, `prepareMigration`, and `create` return `warnings` naming each table without a read.
+- **Custom business rules (`backend.ts` or `operations.js`)**: Write `dataset.json`, `schema.sql`, and `backend.ts` with `dohc_write_file`, then call `prepare` followed by `approve`. Declare the plain `read`, `create`, `edit`, and `delete` operations too and leave them out of `backend.ts`: dohc adds its generated code for each one, with the input shapes above. Their table needs `"_record_version" INTEGER NOT NULL DEFAULT 1` in `schema.sql`. Write only the `"action"` operations and those that need their own rules.
+- **Table view needs a read**: dohc's desktop table view opens a table only through a `kind: "read"` operation on that table that takes the generated `read` input above and returns `{ rows: [{ id, version, values: { "<fieldId>": value } }], nextCursor: { id, value } | null }`, or `{ groupBy, groups, nextGroupCursor: { value } | null }` when the input has `groupBy`. A table with only `"action"` operations can't be browsed, even by its owner. Declare one such read per table the owner should browse (`access: "owner"` is fine), and dohc writes its code unless you do. `prepare`, `prepareMigration`, and `create` return `warnings` naming each table without a read.
 - **App + Collection created or changed together**: Use `dohc_publish_app` `stage` to save the Collection changes and the local app as one review. The person approves it in dohc under App access, because it creates or changes a Collection. Staging activates only the local app and does not update live share-link publications; share-link apps still require `prepare` + `approve`.
 
 ### Read and change records by name
@@ -102,6 +102,8 @@ globalThis.operations = {
 };
 ```
 
+- dohc approves and runs your source with its code for left-out operations added at the end. An operation you write is always used instead of dohc's.
+- When an action changes a row that a generated edit or delete can change too, add `_record_version = _record_version + 1` to its `UPDATE`, so an edit from an older read is refused as `stale_record`.
 - `ctx.db.query(sql, params)` returns rows; `ctx.db.execute(sql, params)` returns `{ changes }`. Parameters are strings, finite numbers, or `null`, up to 256 KiB as JSON per statement. Another type is refused as `invalid_input`.
 - Pass a list as JSON text and read it with `json_each(?)`. SQL the operation can't use is refused as `sql_not_allowed`, naming the table or function.
 - `ctx.refuse(code, message)` rolls back the transaction and returns a structured refusal (`code` matches `/^[a-z][a-z0-9_]{0,63}$/`).

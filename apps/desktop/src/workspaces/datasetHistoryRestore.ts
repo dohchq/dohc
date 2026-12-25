@@ -7,6 +7,7 @@ import {
   type DatasetOperation,
 } from "@dohc/security-contract/dataset";
 import { verifyDatasetArtifacts } from "@dohc/security-contract/dataset-artifacts";
+import { completeDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import type { DatasetHistoryRevision } from "@dohc/cli/dataset";
 import {
   datasetColumnShape,
@@ -157,7 +158,11 @@ export function generateDatasetHistoryRestore(
     descriptorPath = posix.join(directory, "revision.json"),
     migrationPath = posix.join(directory, "migration.sql");
   const schemaSql = current.schemaSql,
-    operationSource = restoresSource ? saved.operationSource : current.operationSource,
+    operationSource = completeDatasetOperations({
+      definition: parsed,
+      schemaSql,
+      operationSource: restoresSource ? saved.operationSource : current.operationSource,
+    }),
     migrationSql = "SELECT 1;";
   return {
     definition: parsed,

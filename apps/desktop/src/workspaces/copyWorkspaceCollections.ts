@@ -6,6 +6,7 @@ import {
   type DatasetRevision,
 } from "@dohc/security-contract/dataset";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
+import { completeDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import { isDatasetDescriptor } from "./datasetAddress";
 
 /** Why a Collection stays in the old workspace. */
@@ -134,9 +135,14 @@ async function readNamed(
     const sources = [definition.schemaPath, definition.operationsPath];
     // A source that stays behind, such as an untracked one, would leave the Collection broken.
     if (!sources.every((source) => files.has(source))) return unreadable(datasetId, sources);
-    const [schemaSql, operationSource] = (await Promise.all(
+    const [schemaSql, authoredSource] = (await Promise.all(
       sources.map((source) => readFile(join(rootPath, source), "utf8")),
     )) as [string, string];
+    const operationSource = completeDatasetOperations({
+      definition,
+      schemaSql,
+      operationSource: authoredSource,
+    });
     return {
       path,
       datasetId,
@@ -144,7 +150,7 @@ async function readNamed(
       files: new Map([
         [path, text],
         [definition.schemaPath, schemaSql],
-        [definition.operationsPath, operationSource],
+        [definition.operationsPath, authoredSource],
       ]),
       read: { schemaSql, operationSource },
       describe: (revision) => {

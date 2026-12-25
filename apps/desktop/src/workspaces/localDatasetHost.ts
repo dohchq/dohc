@@ -126,7 +126,10 @@ import {
   type CollectionsAdmission,
   type CollectionsHolderCheck,
 } from "./collectionsHolder";
-import { hasGeneratedDatasetOperations } from "@dohc/security-contract/dataset-operations";
+import {
+  completeDatasetOperations,
+  hasGeneratedDatasetOperations,
+} from "@dohc/security-contract/dataset-operations";
 import { DatasetPermissionsPage } from "@dohc/cli/dataset";
 import {
   advanceIntakeLocalBinding,
@@ -1341,9 +1344,13 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
         const schemaSql = decode(
           captured.files.find((file) => file.path === definition.schemaPath)!.bytes,
         );
-        const operationSource = decode(
-          captured.files.find((file) => file.path === definition.operationsPath)!.bytes,
-        );
+        const operationSource = completeDatasetOperations({
+          definition,
+          schemaSql,
+          operationSource: decode(
+            captured.files.find((file) => file.path === definition.operationsPath)!.bytes,
+          ),
+        });
         const revision = describeDatasetRevision({
           definition,
           revision: 1,

@@ -4,6 +4,7 @@ import {
   parseDatasetDefinition,
   type DatasetDefinition,
 } from "@dohc/security-contract/dataset";
+import { completeDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import type { DatasetMigrationPreparation, DesktopDatasetRequest } from "@dohc/cli/dataset";
 import type { DohcDesktopBridge, EngineMomentRecord } from "../../ipc/bridgeContract";
 import {
@@ -53,7 +54,7 @@ const hex = (bytes: ArrayBuffer) =>
 const sha256 = async (text: string) =>
   hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
 
-/** `datasetChangeDigest` of `describeDatasetRevision`, for the renderer, which has no node:crypto. */
+/** The `datasetChangeDigest` dohc prepares from these files, for the renderer, which has no node:crypto. */
 export async function collectionChangeDigest(input: {
   definition: unknown;
   revision: number;
@@ -65,7 +66,7 @@ export async function collectionChangeDigest(input: {
   const [definitionSha256, schemaSha256, operationsSha256, migrationSha256] = await Promise.all([
     sha256(datasetDefinitionDigestContent(definition)),
     sha256(input.schemaSql),
-    sha256(input.operationSource),
+    sha256(completeDatasetOperations({ ...input, definition })),
     sha256(input.migrationSql),
   ]);
   const revisionSha256 = await sha256(

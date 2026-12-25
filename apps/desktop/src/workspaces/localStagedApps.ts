@@ -24,6 +24,7 @@ import {
   type DatasetRevision,
 } from "@dohc/security-contract/dataset";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
+import { completeDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import { displayAppDatasetCapability } from "@dohc/security-contract/dataset-authorization";
 import type { DatasetCursor } from "@dohc/app-backend-runtime/journal";
 import type { MigrateDatasetInput } from "@dohc/app-backend-runtime/dataset-host";
@@ -825,7 +826,11 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
         const readCaptured = (path: string) =>
           decodeUtf8(captured.find((file) => file.path === path)!.bytes);
         const schemaSql = readCaptured(definition.schemaPath);
-        const operationSource = readCaptured(definition.operationsPath);
+        const operationSource = completeDatasetOperations({
+          definition,
+          schemaSql,
+          operationSource: readCaptured(definition.operationsPath),
+        });
 
         const existing = await deps.tryApprovedArtifacts(definition.datasetId, input.signal);
         deps.assertCurrent();
