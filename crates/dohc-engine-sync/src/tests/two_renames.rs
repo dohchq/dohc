@@ -901,6 +901,23 @@ fn an_answer_leaves_the_question_about_something_else() {
             assert_eq!(here.len(), usize::from(!deletes), "{case}");
             assert_eq!(here, there, "{case}");
             assert_eq!(d.open()[C], 1, "{case}: C is still asked the other");
+            if once_large {
+                let [shown, file] = [
+                    "SELECT CASE current_exists WHEN 1 THEN current_path||' '||\
+                       current_latest_moment_id END FROM conflicts WHERE status='open'",
+                    "SELECT max(path||' '||latest_moment_id) FROM snapshots \
+                       WHERE version_id='main'",
+                ]
+                .map(|side| {
+                    d.stores[C]
+                        .read_with(|conn| {
+                            conn.query_row(side, [], |row| row.get::<_, Option<String>>(0))
+                        })
+                        .expect("the side here")
+                });
+                assert_eq!(file.is_some(), !deletes, "{case}");
+                assert_eq!(shown, file, "{case}: it shows what the answer left");
+            }
         }
     }
 }
