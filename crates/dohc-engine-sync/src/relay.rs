@@ -363,6 +363,8 @@ pub struct KeyEnvelopeDownloadResponse {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShareReplicationEnvelope {
+    /// Its place in the owner's log, on an op the relay serves.
+    pub relay_seq: Option<i64>,
     pub origin_id: String,
     pub origin_seq: i64,
     pub op_kind: String,
@@ -799,6 +801,9 @@ pub struct ShareViewPullOutcome {
     /// it; one that advanced silently would lose the skip. So it advances,
     /// and the skip is recorded.
     pub pending_cursor: crate::ShareCursor,
+    /// The log ended, and the cursor goes back for comments of files that have
+    /// come since. `has_more` says so too.
+    pub goes_back: bool,
     /// The page's reach signatures, when they differ from the reach the grant
     /// carries. The page then applied nothing and the cursor stays where it
     /// was: the caller reads the reach again before it pulls on.
@@ -5992,6 +5997,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                         op.payload,
                     )?;
                     let envelope = ShareReplicationEnvelope {
+                        relay_seq: None,
                         origin_id: identity.origin_id.clone(),
                         origin_seq: dense_seq,
                         op_kind: op.op_kind,
@@ -6205,6 +6211,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 batch.push((
                     op.origin_seq,
                     ShareReplicationEnvelope {
+                        relay_seq: None,
                         origin_id: identity.origin_id.clone(),
                         origin_seq: dense_seq,
                         op_kind: op.op_kind,
@@ -6664,6 +6671,12 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         let mut cursor =
             crate::read_share_cursor(store, workspace_id, share_id, crate::CursorKind::ShareView)
                 .map_err(local)?;
+        let log = crate::share_comments::ShareLog {
+            workspace_id,
+            share_id,
+            faults,
+        };
+        let read = log.open(store).map_err(local)?;
         let scope_id = format!("view:{share_id}");
         let reference_after =
             work_reference_page_after(store, workspace_id, &scope_id).map_err(reference_error)?;
@@ -6740,6 +6753,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                         share_id: share_id.to_owned(),
                         cursor: starting_cursor,
                     },
+                    goes_back: false,
                     reach_changed: Some(served),
                     stopped_at_move,
                 });
@@ -6793,7 +6807,8 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             share_id,
             &boundary,
             ops.iter()
-                .filter_map(|(_, envelope)| envelope.as_ref().ok()),
+                .filter_map(|(_, envelope)| envelope.as_ref().ok())
+                .filter(|envelope| !read.holds(envelope)),
         );
         for (index, (coordinate, envelope)) in ops.into_iter().enumerate() {
             let envelope = match envelope {
@@ -6821,7 +6836,14 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 skipped += 1;
                 continue;
             }
-            match crate::apply_shared_envelope(store, &boundary, &envelope, faults) {
+            let takes = log
+                .takes(store, read, &boundary, &envelope)
+                .map_err(local)?;
+            let Some(late) = takes else {
+                skipped += 1;
+                continue;
+            };
+            match crate::share::apply_shared(store, &boundary, &envelope, late, faults) {
                 Ok(outcome) => {
                     let ApplyOutcome {
                         primary,
@@ -6893,6 +6915,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             // `refuse_replay_unit`. What reaches here is only what must abort.
             replay_share_view_op(&mut replay, &envelope)?;
         }
+        let mut back = None;
         if !page.has_more {
             let mappings = received_work_reference_mappings(
                 store,
@@ -6908,13 +6931,16 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 page.next_reference_after.as_deref(),
             )
             .map_err(reference_error)?;
+            if !page.reference_has_more {
+                back = log.at_end(store, read, cursor).map_err(local)?;
+            }
         }
         if applied > 0 || !changed.is_empty() {
             make_pull_durable(store, workspace_id, faults)?;
         }
         Ok(ShareViewPullOutcome {
             fetched,
-            has_more: page.has_more || page.reference_has_more,
+            has_more: page.has_more || page.reference_has_more || back.is_some(),
             applied,
             skipped,
             refusals,
@@ -6922,8 +6948,9 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             pending_cursor: crate::ShareCursor {
                 kind: crate::CursorKind::ShareView,
                 share_id: share_id.to_owned(),
-                cursor,
+                cursor: back.unwrap_or(cursor),
             },
+            goes_back: back.is_some(),
             reach_changed: None,
             stopped_at_move: false,
         })
@@ -6938,6 +6965,14 @@ impl<T: RelayTransport> RelaySyncClient<T> {
     ) -> Result<TxnOutcome<()>, RelayError> {
         if cursor.kind != crate::CursorKind::ShareView {
             return Err(RelayError::InvalidResponse);
+        }
+        let log = crate::share_comments::ShareLog {
+            workspace_id,
+            share_id: &cursor.share_id,
+            faults,
+        };
+        if log.goes_back(store, cursor.cursor).map_err(local)? {
+            return Ok(TxnOutcome::Committed(()));
         }
         crate::commit_share_cursor(store, workspace_id, cursor, faults).map_err(local)
     }
@@ -9089,6 +9124,9 @@ fn validate_share_page(
         || !(0..=crate::MAX_WIRE_INTEGER).contains(&next_cursor)
         || next_cursor < cursor
         || (has_more && next_cursor <= cursor)
+        || !(ops.iter().filter_map(|op| op.relay_seq))
+            .chain([next_cursor])
+            .is_sorted()
     {
         return Err(RelayError::InvalidResponse);
     }
@@ -9169,7 +9207,7 @@ fn share_envelope(
         workspace_id: workspace_id.to_owned(),
         origin_id: op.origin_id,
         origin_seq: op.origin_seq,
-        relay_seq: None,
+        relay_seq: op.relay_seq,
         op_kind: op.op_kind,
         payload: op.payload,
         recorded_at_ms: op.recorded_at_ms,
@@ -10422,6 +10460,111 @@ fn share_write_request_id(
     (key, request_id)
 }
 
+/// Whether this row of the owner's log has applied, and then whether a file of
+/// it was refused. Rows apply in the log's order, so all up to the last that
+/// changed a file have. The relay can serve one row as a delete, a rename or a
+/// write, by the reader's level and by where the file has gone since, so the
+/// record of one form can't say.
+fn share_row_applied(
+    store: &EngineStore,
+    workspace_id: &str,
+    share_id: &str,
+    envelope: &ReplicationEnvelope,
+) -> Result<Option<bool>, RelayError> {
+    let sql = "SELECT EXISTS(SELECT 1 FROM share_view_fences \
+                 WHERE workspace_id=?1 AND share_id='refused:'||?2||':'||?3) \
+               FROM share_view_fences \
+               WHERE workspace_id=?1 AND share_id='applied:'||?2 AND log_head>=?3";
+    let values = params![workspace_id, share_id, envelope.relay_seq];
+    let applied = |conn: &rusqlite::Connection| {
+        let applied = conn.query_row(sql, values, |row| row.get(0));
+        applied.optional().map_err(SyncError::corrupt)
+    };
+    store.read_with(applied).map_err(local)
+}
+
+/// Keeps, with the change it makes, that this row has applied. A share id holds
+/// no colon, so the row of `share_view_fences` is no share's own. A version's
+/// create makes a change for each file, so it leaves the number to later rows.
+fn record_share_row(
+    tx: &Transaction<'_>,
+    workspace_id: &str,
+    share_id: &str,
+    envelope: &ReplicationEnvelope,
+) -> Result<(), DomainError> {
+    let row = envelope
+        .relay_seq
+        .filter(|_| envelope.op_kind == "moment.append");
+    tx.execute(
+        "INSERT INTO share_view_fences SELECT ?1,'applied:'||?2,?3 WHERE ?3 IS NOT NULL \
+         ON CONFLICT DO UPDATE SET log_head=max(log_head,excluded.log_head)",
+        params![workspace_id, share_id, row],
+    )
+    .map_err(|err| DomainError::Storage(StorageError::persist_public(err)))?;
+    Ok(())
+}
+
+/// Whether the file at `path` is one that `object`'s row can take away: that
+/// object, or one received before the relay named objects. A row that names
+/// none can take any received file. The person's own files are never one.
+fn share_row_names(
+    store: &EngineStore,
+    workspace_id: &str,
+    version_id: &str,
+    object: Option<&str>,
+    path: &str,
+) -> Result<bool, RelayError> {
+    let sql = "SELECT object_id FROM path_aliases \
+               WHERE workspace_id=?1 AND version_id=?2 AND path=?3";
+    let held = store.read_with(|conn| {
+        conn.query_row(sql, params![workspace_id, version_id, path], |row| {
+            row.get::<_, String>(0)
+        })
+        .optional()
+        .map_err(SyncError::corrupt)
+    });
+    let object = object.filter(|id| received_object_token(id));
+    Ok(held.map_err(local)?.is_some_and(|held| {
+        held.starts_with("object-share-")
+            || object.map_or_else(|| received_object_token(&held), |object| object == held)
+    }))
+}
+
+/// Reports `path` as the copy holds it now, and answers the kind of file there.
+fn report_share_path(
+    store: &EngineStore,
+    workspace_id: &str,
+    version_id: &str,
+    path: &str,
+    changed: &mut BTreeMap<String, ShareViewChangedPath>,
+) -> Result<Option<&'static str>, RelayError> {
+    let kind: Option<String> = store
+        .read_with(|conn| {
+            conn.query_row(
+                "SELECT s.content_kind FROM path_aliases a \
+                 JOIN snapshots s ON s.workspace_id=a.workspace_id \
+                   AND s.version_id=a.version_id AND s.object_id=a.object_id \
+                 WHERE a.workspace_id=?1 AND a.version_id=?2 AND a.path=?3",
+                params![workspace_id, version_id, path],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map_err(SyncError::corrupt)
+        })
+        .map_err(local)?
+        .flatten();
+    let kind = kind.map(|kind| if kind == "binary" { "binary" } else { "text" });
+    changed.insert(
+        path.to_owned(),
+        ShareViewChangedPath {
+            path: path.to_owned(),
+            operation: if kind.is_some() { "write" } else { "delete" },
+            content_kind: kind.unwrap_or("text"),
+        },
+    );
+    Ok(kind)
+}
+
 fn share_write_applied(store: &EngineStore, request_id: &str) -> Result<bool, RelayError> {
     store
         .read_with(|conn| {
@@ -10823,6 +10966,7 @@ fn replay_share_view_op<T: RelayTransport>(
                 &main_version_id,
                 context.share_id,
                 envelope,
+                moment.object_id,
                 path,
                 context.faults,
                 &mut *context.applied,
@@ -10848,6 +10992,20 @@ fn replay_share_view_op<T: RelayTransport>(
             &mut *context.blobs,
         ) {
             refuse_replay_unit(context, &mut refused, write.path, error)?;
+            // Later rows count it as applied. Then this says to look again.
+            let id = envelope
+                .relay_seq
+                .map(|row| format!("refused:{}:{row}", context.share_id));
+            context
+                .store
+                .write_with(context.faults, |tx| {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO share_view_fences SELECT ?1,?2,0 WHERE ?2 IS NOT NULL",
+                        params![context.workspace_id, id],
+                    )
+                    .map_err(SyncError::persist)
+                })
+                .map_err(local)?;
         }
     }
     record_refused_blobs(context, envelope, &refused);
@@ -10912,28 +11070,22 @@ fn replay_share_write<T: RelayTransport>(
             .map_err(SyncError::corrupt)
         })
         .map_err(local)?;
-    if already_applied {
-        // The path the move actually left, which need not be the op's own old
-        // path. The first pull reported it, and a lost page must not lose it.
-        if let Some(before) = moved_from {
-            changed.insert(
-                before.clone(),
-                ShareViewChangedPath {
-                    path: before,
-                    operation: "delete",
-                    content_kind,
-                },
-            );
+    // The path the move actually left, which need not be the op's own old path.
+    // The first pull reported it, and a lost page must not lose it.
+    let mut report = |store: &EngineStore| -> Result<(), RelayError> {
+        for path in moved_from
+            .as_deref()
+            .into_iter()
+            .chain(rename_from)
+            .chain([path])
+        {
+            report_share_path(store, workspace_id, version_id, path, changed)?;
         }
-        changed.insert(
-            path.to_owned(),
-            ShareViewChangedPath {
-                path: path.to_owned(),
-                operation: "write",
-                content_kind,
-            },
-        );
-        return Ok(());
+        Ok(())
+    };
+    let row = share_row_applied(store, workspace_id, share_id, envelope)?;
+    if already_applied || row == Some(false) {
+        return report(store);
     }
     // After the request record, because that one is about this path and this
     // one is about the blob. A row whose write already landed is not refused
@@ -11011,6 +11163,10 @@ fn replay_share_write<T: RelayTransport>(
             )
         })?)
     };
+    // The refused file of this row is another's.
+    if row.is_some() {
+        return report(store);
+    }
     // An op can name an object this copy holds at a path the op does not:
     // a rename made while the path was hidden from this member arrives as a
     // write at the new path, and a later rename then starts from that path.
@@ -11034,7 +11190,13 @@ fn replay_share_write<T: RelayTransport>(
             .map_err(local)?,
         None => None,
     };
-    let rename_from = held_at.as_deref().or(rename_from);
+    // Another file can have the old name by now, and keeps it.
+    let rename_from = match held_at.as_deref().or(rename_from) {
+        Some(before) if share_row_names(store, workspace_id, version_id, object_id, before)? => {
+            Some(before)
+        }
+        _ => None,
+    };
     if let Some(before) = rename_from {
         let input = dohc_engine_domain::RenameTextFile {
             workspace_id: workspace_id.to_owned(),
@@ -11067,6 +11229,7 @@ fn replay_share_write<T: RelayTransport>(
                     });
                 }
                 record_move_source(tx, &moved_from_id, before, envelope.recorded_at_ms)?;
+                record_share_row(tx, workspace_id, share_id, envelope)?;
                 dohc_engine_storage::count_remote_change_in_tx(tx, workspace_id)?;
                 Ok(())
             });
@@ -11157,6 +11320,7 @@ fn replay_share_write<T: RelayTransport>(
                         )?;
                     }
                     let result = dohc_engine_domain::write_binary_in_tx(tx, &input)?;
+                    record_share_row(tx, workspace_id, share_id, envelope)?;
                     if let Some(delete) = &rename_delete {
                         delete_received_rename_source_in_tx(tx, delete)?;
                         record_move_source(
@@ -11213,6 +11377,7 @@ fn replay_share_write<T: RelayTransport>(
                         )?;
                     }
                     let result = dohc_engine_domain::write_text_in_tx(tx, &input)?;
+                    record_share_row(tx, workspace_id, share_id, envelope)?;
                     if let Some(delete) = &rename_delete {
                         delete_received_rename_source_in_tx(tx, delete)?;
                         record_move_source(
@@ -11233,23 +11398,8 @@ fn replay_share_write<T: RelayTransport>(
     if !deduped {
         *applied = applied.checked_add(1).ok_or(RelayError::InvalidResponse)?;
     }
-    changed.insert(
-        path.to_owned(),
-        ShareViewChangedPath {
-            path: path.to_owned(),
-            operation: "write",
-            content_kind,
-        },
-    );
-    if let Some(before) = rename_from {
-        changed.insert(
-            before.to_owned(),
-            ShareViewChangedPath {
-                path: before.to_owned(),
-                operation: "delete",
-                content_kind,
-            },
-        );
+    for path in rename_from.into_iter().chain([path]) {
+        report_share_path(store, workspace_id, version_id, path, changed)?;
     }
     Ok(())
 }
@@ -11376,44 +11526,38 @@ fn replay_share_delete(
     version_id: &str,
     share_id: &str,
     envelope: &ReplicationEnvelope,
+    object: Option<&str>,
     path: &str,
     faults: &dyn FaultInjector,
     applied: &mut usize,
     changed: &mut BTreeMap<String, ShareViewChangedPath>,
 ) -> Result<(), RelayError> {
-    let existing_kind = store
-        .read_with(|conn| {
-            conn.query_row(
-                "SELECT s.content_kind FROM path_aliases a \
-                 JOIN snapshots s ON s.workspace_id=a.workspace_id \
-                   AND s.version_id=a.version_id AND s.object_id=a.object_id \
-                 WHERE a.workspace_id=?1 AND a.version_id=?2 AND a.path=?3",
-                params![workspace_id, version_id, path],
-                |row| row.get::<_, Option<String>>(0),
-            )
-            .optional()
-            .map_err(SyncError::corrupt)
-        })
-        .map_err(local)?
-        .flatten();
-    let Some(existing_kind) = existing_kind else {
-        changed.insert(
-            path.to_owned(),
-            ShareViewChangedPath {
-                path: path.to_owned(),
-                operation: "delete",
-                content_kind: "text",
-            },
-        );
-        return Ok(());
-    };
+    let content_kind = report_share_path(store, workspace_id, version_id, path, changed)?;
     let key = replay_id(share_id, envelope, "delete", path);
+    let request_id = format!("share-view:{key}");
+    if share_row_applied(store, workspace_id, share_id, envelope)?.is_some()
+        || share_write_applied(store, &request_id)?
+    {
+        return Ok(());
+    }
+    let named = share_row_names(store, workspace_id, version_id, object, path)?;
+    let Some(content_kind) = content_kind.filter(|_| named) else {
+        // It has nothing to take, and takes nothing that comes here later.
+        return replay_share_change(
+            store,
+            workspace_id,
+            faults,
+            |tx| record_share_row(tx, workspace_id, share_id, envelope),
+            |()| true,
+        )
+        .map_err(domain);
+    };
     let input = DeleteTextFile {
         workspace_id: workspace_id.to_owned(),
         version_id: version_id.to_owned(),
         path: path.to_owned(),
         moment_id: format!("moment-share-{key}"),
-        request_id: Some(format!("share-view:{key}")),
+        request_id: Some(request_id),
         metadata_origin: "sync".to_owned(),
         metadata_summary: None,
         metadata_correlation_id: None,
@@ -11424,7 +11568,10 @@ fn replay_share_delete(
         store,
         workspace_id,
         faults,
-        |tx| dohc_engine_domain::delete_text_in_tx(tx, &input),
+        |tx| {
+            record_share_row(tx, workspace_id, share_id, envelope)?;
+            dohc_engine_domain::delete_text_in_tx(tx, &input)
+        },
         |result| result.deduped,
     );
     match result {
@@ -11441,11 +11588,7 @@ fn replay_share_delete(
         ShareViewChangedPath {
             path: path.to_owned(),
             operation: "delete",
-            content_kind: if existing_kind == "binary" {
-                "binary"
-            } else {
-                "text"
-            },
+            content_kind,
         },
     );
     Ok(())

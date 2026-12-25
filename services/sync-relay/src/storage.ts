@@ -2353,6 +2353,10 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     return objectIndexStorage.findThreadCreateFileBinding(this, workspaceId, threadId);
   }
 
+  threadsBeforeFile(workspaceId: string, objectId: string): SyncRelayLogRow[] {
+    return objectIndexStorage.threadsBeforeFile(this, workspaceId, objectId);
+  }
+
   objectIdAtPath(workspaceId: string, path: string): string | undefined {
     return objectIndexStorage.objectIdAtPath(this, workspaceId, path);
   }

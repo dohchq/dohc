@@ -268,6 +268,7 @@ fn share_proposal_submit_never_offers_a_pulled_granter_change_back() {
                     next_reference_after: None,
                     reference_has_more: false,
                     ops: vec![ShareReplicationEnvelope {
+                        relay_seq: None,
                         origin_id: "granter".to_owned(),
                         origin_seq: 0,
                         op_kind: "moment.append".to_owned(),

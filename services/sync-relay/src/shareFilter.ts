@@ -965,6 +965,8 @@ export type ShareOpDecision =
       // delete or write they see. Their copy can't tell it from an ordinary
       // one otherwise, and it changes which History they may hold.
       reachMove?: "departure" | "arrival";
+      // The row takes back another file than its own, so it names none.
+      ofAnother?: true;
     };
 
 function collectString(value: unknown): string | null {
@@ -1366,7 +1368,8 @@ function collectionMomentDecision(
   const active = (path: string) => sharedCollectionOf(collections.active, path) !== null;
   const before = collectString(record.payloadBeforePath);
   const after = record.operation === "delete" ? null : collectString(record.payloadAfterPath);
-  if (after !== null && collections.replaced(objectId, after, momentId)) return takenBack(after);
+  if (after !== null && collections.replaced(objectId, after, momentId))
+    return takenBack(after, true);
   const knows =
     before !== null &&
     (inList(before) ? collections.held(objectId, before, momentId) : visible(before));
@@ -1396,7 +1399,7 @@ function collectionMomentDecision(
 }
 
 // A delete that says nothing but the name the recipient knew.
-function takenBack(path: string): ShareOpDecision {
+function takenBack(path: string, ofAnother?: true): ShareOpDecision {
   return {
     allowed: true,
     payload: {
@@ -1408,6 +1411,7 @@ function takenBack(path: string): ShareOpDecision {
       payloadBeforePath: path,
     },
     blobSha256s: [],
+    ...(ofAnother ? { ofAnother } : {}),
   };
 }
 

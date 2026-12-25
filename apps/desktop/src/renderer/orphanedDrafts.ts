@@ -479,6 +479,11 @@ export function atRiskOrphanedDraftIds(): readonly number[] {
   return ids;
 }
 
+/** The path this draft is kept under, until it is taken or dismissed. */
+export function orphanedDraftPath(workspaceId: string, id: number): string | undefined {
+  return findWorkspaceDraft(workspaceId, (draft) => draft.id === id)?.path;
+}
+
 export function orphanedDraftStoreSettled(id: number): Promise<void> {
   return storedDraftSettled(id);
 }

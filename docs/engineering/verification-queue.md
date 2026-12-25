@@ -63,6 +63,30 @@ Each extra lane takes about 10 GB more disk. Keep the Mac at one lane: desktop t
 
 To check the build slots without joining them, run `node tools/rust-engine-program/build-slot.mjs --status`.
 
+## Heavy JavaScript checks
+
+On a shared host, at most three heavy JavaScript checks run at once, so agents don't run the computer out of memory. These take a check slot and wait for one when all are held:
+
+- `pnpm test`, `typecheck`, `test:repo`, `test:repo:tree`, `test:repo:source`, `qa:smoke`, `qa:e2e`, `test:together`, and `test:apps:e2e`
+- a whole vitest suite in `desktop`, `sync-relay`, `workspace-api`, `share-web`, or `ydoc-projection`
+
+In those packages, a vitest run whose file filters match at most five test files takes no slot and starts at once, with two workers. So does watch mode. Any other vitest run there counts as a whole suite, however it is started: `vitest run`, `vitest --run`, or plain `vitest` without a terminal. So does a filter that matches no test file. Other packages' suites, one package's typecheck, and `node --test` on a file are not limited.
+
+- **Waiting:** the check says who holds the slots. After an hour it stops with exit code 75. It ran nothing, so it has no result. It doesn't go ahead without a slot, because every waiter would then start at once on a full host.
+- **Nested checks** share the slot of the check that started them. The queue's lanes take no check slots, because the lane count already limits them.
+- **Release:** a slot is freed when its check passes or fails. After a crash, the next waiter frees it within a few minutes.
+- **Interrupting a command from the first list:** on macOS and Linux, the command and everything it started get at least 15 seconds to stop. What still runs is killed, and then the slot is freed. If that can't be confirmed, or the terminal was closed, the slot is left as after a crash. On Windows, the wrapper waits only for the command itself. Ending the wrapper there also ends the command, but a process started through a shell can keep running.
+- **Interrupting a vitest suite started directly:** vitest exits before its workers have stopped, so its slot is always left as after a crash.
+- **Lock order:** check slot, then build slot. `qa:e2e` can wait for a build slot while it holds a check slot. Never start a check from code that holds a build slot, or the two can deadlock.
+
+To change the limit, write a number from 1 to 8 to `heavy-checks` in the build slot root. `0` turns the limit off:
+
+```powershell
+Set-Content C:\w\_locks\heavy-checks 4
+```
+
+`node scripts/verification/heavy-check.mjs --status` shows the holders and the line. CI and computers without the queue have no limit. The code is in [`heavy-check.mjs`](../../scripts/verification/heavy-check.mjs).
+
 ## Rust on Linux
 
 On the Windows host, a run that selects Rust also builds Rust in WSL, so a Linux-only break fails before merge. A PR run runs clippy and the app compiler's Landlock and seccomp tests there. A full run runs every Rust test. `C:\w\_locks\verification-linux` names the WSL distro. Without that file, nothing runs on Linux.

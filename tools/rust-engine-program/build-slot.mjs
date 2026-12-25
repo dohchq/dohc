@@ -1275,7 +1275,7 @@ export class TicketEvidenceError extends Error {}
  * `hold({ claimed })` is a last check once slot number `claimed` is taken and before anything runs in it.
  * If it returns a reason, the slot is given back.
  */
-async function acquireSlot({
+export async function acquireSlot({
   root,
   slots,
   maxSlots = slots,

@@ -715,9 +715,13 @@ impl RelayTransport for PagedRelay {
     }
 }
 
+type ViewLog = Box<dyn Fn(i64) -> Result<ShareViewResponse, RelayError>>;
+
 struct PagedShareRelay {
     shared_pages: BTreeMap<i64, SharedChannelResponse>,
     view_pages: BTreeMap<i64, ShareViewResponse>,
+    /// Answers a view's pull from this cursor in place of `view_pages`.
+    view_log: Option<ViewLog>,
     shared_pulls: Mutex<Vec<i64>>,
     reference_pulls: Mutex<Vec<(bool, Option<String>)>>,
     shared_pushes: Mutex<Vec<ShareLogPushRequest>>,
@@ -775,6 +779,7 @@ impl PagedShareRelay {
         Self {
             shared_pages: shared_pages.into_iter().collect(),
             view_pages: view_pages.into_iter().collect(),
+            view_log: None,
             shared_pulls: Mutex::new(Vec::new()),
             reference_pulls: Mutex::new(Vec::new()),
             shared_pushes: Mutex::new(Vec::new()),
@@ -980,6 +985,9 @@ impl RelayTransport for PagedShareRelay {
             .push((req.cursor, req.limit));
         if let Some(after_view_pull) = &self.after_view_pull {
             after_view_pull();
+        }
+        if let Some(log) = &self.view_log {
+            return log(req.cursor);
         }
         self.view_pages
             .get(&req.cursor)
@@ -1305,8 +1313,10 @@ mod relay_pull_bench;
 mod remote_changes;
 mod secret;
 mod sent_large_files;
+mod share_comments;
 mod share_direct_write;
 mod share_proposal;
+mod share_restarts;
 mod share_view;
 mod shared_channel;
 mod two_renames;

@@ -752,6 +752,7 @@ fn status_classes_and_all_transport_endpoints_preserve_auth_and_wire_shapes() {
             share_id: "share-1".to_owned(),
             origin_id: "member".to_owned(),
             ops: vec![ShareReplicationEnvelope {
+                relay_seq: None,
                 origin_id: "member".to_owned(),
                 origin_seq: 0,
                 op_kind: "probe".to_owned(),

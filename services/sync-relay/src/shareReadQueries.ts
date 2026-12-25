@@ -76,6 +76,7 @@ export function createShareReadQueries(
     | "findThreadCreateFileBinding"
     | "objectCurrentPath"
     | "objectIdAtPath"
+    | "threadsBeforeFile"
     | "messageDeleted"
     | "largeFiles"
     | "fetchLogPage"
@@ -438,7 +439,7 @@ export function createShareReadQueries(
               selector,
               chat: chatResolver,
               opKind: row.opKind,
-              original,
+              original: decision.ofAnother ? {} : original,
               served: payload as Record<string, unknown>,
               ...(accountlessProjection ? { projectPath: accountlessProjection.projectPath } : {}),
             });
@@ -485,6 +486,19 @@ export function createShareReadQueries(
                     : null,
               },
             };
+          }
+          // A computer can send comments before their file, and a copy that read on in between
+          // was given none of them. A thread this reader doesn't get isn't mentioned.
+          if (recipient && authenticatedMoment && original) {
+            const served = payload as Record<string, unknown>;
+            const first =
+              served.operation !== "delete" &&
+              storage
+                .threadsBeforeFile(workspaceId, String(original.objectId))
+                .find(
+                  (thread) => readDecision(selector, thread, chatResolver, audience, half).allowed,
+                );
+            if (first) served.commentsFrom = first.relaySeq - 1;
           }
           if (authenticatedMoment && original) {
             (payload as Record<string, unknown>).authors = sharedMomentAuthors(

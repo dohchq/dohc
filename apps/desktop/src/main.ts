@@ -9891,7 +9891,16 @@ const desktopEngine = createDesktopEngine({
   recordEngineProblem: (error, stage) => recordCrash({ kind: "engine", error, stage }),
   workspaceAuthorities,
   notifyRenderer,
-  collectionAutomations: { current: collectionAutomationsOf },
+  collectionAutomations: {
+    current: collectionAutomationsOf,
+    mayOpen: (workspaceId) =>
+      withWorkspaceAttachment(
+        { workspaceId },
+        ({ state }) =>
+          state.activityClosing === null &&
+          workspaceActivity.engineCaptureFor(state.activity) !== null,
+      ) === true,
+  },
   noteWriteDeferred: (workspaceId, path) =>
     activity.engineCaptureFor(workspaceId)?.noteWriteDeferred(path),
   noteOpenFileMoved: (workspaceId, path) => {

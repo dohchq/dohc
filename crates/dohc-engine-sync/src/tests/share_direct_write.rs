@@ -139,6 +139,7 @@ fn record_creation_is_durable_offline_and_retries_the_same_submission_after_rest
         next_reference_after: None,
         reference_has_more: false,
         ops: vec![ShareReplicationEnvelope {
+            relay_seq: None,
             origin_id: "owner-relay-write".to_owned(), origin_seq: 0, op_kind: "moment.append".to_owned(), recorded_at_ms: 2_500,
             payload: json!({ "versionId": "main", "objectId": token, "operation": "write", "path": path,
                 "payloadAfterPath": path, "payloadAfterBlobSha256": created, "payloadAfterContentKind": "text" }),
@@ -208,6 +209,7 @@ fn record_creation_is_durable_offline_and_retries_the_same_submission_after_rest
         next_reference_after: None,
         reference_has_more: false,
         ops: vec![ShareReplicationEnvelope {
+            relay_seq: None,
             origin_id: "owner-adoption".to_owned(), origin_seq: 0, op_kind: "moment.append".to_owned(), recorded_at_ms: 3_000,
             payload: json!({ "versionId": "main", "operation": "write", "path": path,
                 "payloadAfterPath": path, "payloadAfterBlobSha256": sha, "payloadAfterContentKind": "text" }),

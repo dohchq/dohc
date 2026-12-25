@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
+import { checkWorkers } from "../../scripts/verification/heavy-check.mjs";
 import { desktopTestFiles } from "./vitest.projects.ts";
 
 // macOS $TMPDIR is a link into /private. Tests that make folders under
@@ -83,7 +84,7 @@ export default defineConfig({
   test: {
     ...common.test,
     // Keep the cap global so --maxWorkers also controls each inline project.
-    maxWorkers: WORKER_CAP,
+    maxWorkers: await checkWorkers(WORKER_CAP, { outside: EXAMPLE_TESTS }),
     projects: [
       {
         ...common,

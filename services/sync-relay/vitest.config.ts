@@ -2,6 +2,7 @@ import { lstatSync, mkdirSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { configDefaults, defineConfig } from "vitest/config";
+import { checkWorkers } from "../../scripts/verification/heavy-check.mjs";
 import { sharedRelayTests } from "./vitest.projects.ts";
 
 // macOS $TMPDIR is a link into /private. Tests that make folders under
@@ -44,6 +45,8 @@ const relay = {
 
 export default defineConfig({
   test: {
+    // At the root, so one limit covers both projects.
+    maxWorkers: await checkWorkers(),
     projects: [
       // Every test file runs here unless vitest.projects.ts lists it, so none can go missing.
       { test: { ...relay, name: "relay", exclude: [...configDefaults.exclude, ...shared] } },
