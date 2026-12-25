@@ -836,10 +836,12 @@ view hides its changes. When the page comes back or gets focus while it holds a
 change, it asks the server who is signed in before it shows or sends any, and
 before it signs out. If another account is signed in, the page deletes the
 changes and shows nothing about them. If nobody is, it deletes them and says
-only that unsent list changes were deleted. A check that gets no answer deletes
-nothing, and hides the changes until one does. An answer from before the page
-went out of view counts for nothing, and an open question about the changes
-closes when the page is hidden or its account changes. The server still decides what each request may do from its cookie.
+only that unsent list changes were deleted, also when the canvas's or the
+files' own read is what found out. A check that gets no answer deletes nothing,
+and hides the changes until one does. An answer from before the page went out of
+view counts for nothing. An open question about the changes closes when they are
+hidden or the account changes. The server still decides what each request may do
+from its cookie.
 
 Two cases are decided and accepted:
 

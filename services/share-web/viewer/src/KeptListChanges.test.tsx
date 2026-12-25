@@ -5,7 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { newCanvas, type Card } from "@dohc/workspace-contracts/canvas";
 import type { BrowserCanvases } from "@dohc/workspace-contracts/canvas-view";
 import "./OwnerCanvas";
+import "./MemberLivePage";
 import WorkspaceApp from "./WorkspaceApp";
+import { liveSession } from "./liveTesting";
+import { memberDocument, openMemberPage } from "./memberLive";
 import { navigate } from "./navigate";
 import { jsonResponse, setControlValue, settle } from "./testing";
 import { ownerCanvasPath, ownerPagePath, workspaceTarget } from "./workspaceTarget";
@@ -13,10 +16,17 @@ import { ownerCanvasPath, ownerPagePath, workspaceTarget } from "./workspaceTarg
 // A list change in the owner's own home, from the moment it's submitted until the server confirms it: what the open
 // page keeps, what it sends again, and what it never shows or sends under another account.
 
+vi.mock("./memberLive", () => ({
+  openMemberPage: vi.fn(),
+  memberPageReady: vi.fn(),
+  memberDocument: vi.fn(),
+}));
+
 const HOME = "home-1",
   TRIP = "11111111-1111-4111-8111-111111111111",
   WORK = "22222222-2222-4222-8222-222222222222",
   BUDGET = "c".repeat(43),
+  PLAN = "d".repeat(43),
   FIRST = "1".repeat(64),
   RESTORED = "2".repeat(64);
 const LOST = "Kept only while this page stays open.";
@@ -65,6 +75,9 @@ let host: HTMLDivElement,
   heldPath: string | null,
   letGo: (() => void) | null,
   twoTables: boolean,
+  /** Trip shows its list twice, and Work shows a page. */
+  twoWidgets: boolean,
+  withPage: boolean,
   release: (() => void) | null;
 
 function apply(write: Write): object {
@@ -115,8 +128,27 @@ async function answer(input: RequestInfo | URL, init?: RequestInit): Promise<Res
                 z: 1,
                 bounds: { x: 0, y: 0, width: 600, height: 400 },
               } as Card,
+              ...(twoWidgets
+                ? [
+                    {
+                      id: "00000000-0000-4000-8000-000000000002",
+                      reference: BUDGET,
+                      z: 2,
+                      bounds: { x: 0, y: 500, width: 600, height: 400 },
+                    } as Card,
+                  ]
+                : []),
             ]
-          : [],
+          : withPage
+            ? [
+                {
+                  id: "00000000-0000-4000-8000-000000000003",
+                  reference: PLAN,
+                  z: 1,
+                  bounds: { x: 0, y: 0, width: 600, height: 400 },
+                } as Card,
+              ]
+            : [],
     },
     objectId: "object-canvas",
     revision: "f".repeat(64),
@@ -132,7 +164,17 @@ async function answer(input: RequestInfo | URL, init?: RequestInit): Promise<Res
               name: "Trip budget",
             },
           }
-        : {},
+        : withPage
+          ? {
+              [PLAN]: {
+                kind: "file",
+                path: "trip/plan.md",
+                objectId: "object-plan",
+                blobSha256: "a".repeat(64),
+                contentKind: "text",
+              },
+            }
+          : {},
   });
   const reads = (body.operation as string | undefined) ?? url.pathname;
   if (heldPath === reads) {
@@ -280,6 +322,8 @@ async function answer(input: RequestInfo | URL, init?: RequestInit): Promise<Res
       return jsonResponse({ ok: true, result });
     }
   }
+  if (url.pathname.startsWith("/api/view/blob/"))
+    return new Response("Leave at nine.", { headers: { "content-type": "text/plain" } });
   throw Error(`Unexpected ${url.pathname}`);
 }
 
@@ -303,7 +347,7 @@ beforeEach(() => {
   writes = [];
   fates = [];
   release = letGo = heldPath = null;
-  twoTables = false;
+  twoTables = twoWidgets = withPage = false;
   visible("visible");
   vi.stubGlobal("matchMedia", (query: string) => ({
     matches: query.includes("max-width") ? narrow : false,
@@ -560,6 +604,81 @@ describe("one record at a time", () => {
     expect(text()).toContain("Ferry");
   });
 
+  it("opens no refused record in another table when reading its own then fails", async () => {
+    twoTables = true;
+    await open(ownerPagePath(HOME));
+    await press("Trip budget");
+    await settle(() => button("Edit Amount: 960") !== undefined);
+    fates = ["held-refusal"];
+    await add("Ferry");
+    await settle(() => release !== null);
+    const pick = async (table: string) => {
+      const select = host.querySelector<HTMLSelectElement>('select[aria-label="Table"]')!;
+      await act(async () => {
+        select.value = table;
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+    };
+    await pick("plans");
+    await settle(() => button("Edit Plan: Hotel") !== undefined);
+    heldPath = "collectionRecords";
+    rowsHistory = () => RESTORED;
+    await pick("costs");
+    await settle(() => letGo !== null);
+    await act(async () => release!());
+    await act(async () => letGo!());
+    rowsHistory = null;
+    await press("Try again");
+    await settle(() => button("Edit Plan: Hotel") !== undefined);
+    expect(host.querySelector(".named-create-form")).toBeNull();
+    await pick("costs");
+    await shows("Too much.");
+    expect(text()).toContain("Ferry");
+  });
+
+  it("lets a table choice stand when an earlier Load current row answers", async () => {
+    twoTables = true;
+    await open(ownerPagePath(HOME));
+    await press("Trip budget");
+    await settle(() => button("Edit Amount: 960") !== undefined);
+    rows[0] = { id: "hotel", version: 7, values: { item: "Hotel", amount: 500 } };
+    await edit("1010");
+    await shows("This row changed since it loaded.");
+    history_ = RESTORED;
+    heldPath = "collectionRecords";
+    await press("Load current row");
+    await settle(() => letGo !== null);
+    const row = letGo!;
+    letGo = null;
+    heldPath = "collectionRecords";
+    const select = host.querySelector<HTMLSelectElement>('select[aria-label="Table"]')!;
+    await act(async () => {
+      select.value = "plans";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await settle(() => letGo !== null);
+    await act(async () => row());
+    await act(async () => letGo!());
+    await settle(() => button("Edit Plan: Hotel") !== undefined);
+  });
+
+  it("deletes no record from a question another widget's edit overtook", async () => {
+    twoWidgets = true;
+    await openTrip();
+    const [first, second] = host.querySelectorAll("section.cv-card");
+    await settle(() => button("Edit Amount: 960", second) !== undefined);
+    await press("Delete", first);
+    fates = ["lost-request"];
+    await press("Edit Amount: 960", second);
+    setControlValue(second!.querySelector<HTMLInputElement>(".named-cell-editor input")!, "1010");
+    await act(async () =>
+      second!.querySelector<HTMLFormElement>(".named-cell-editor")!.requestSubmit(),
+    );
+    await shows("dohc could not confirm this change.");
+    expect(button("Confirm delete", first)!.disabled).toBe(true);
+    expect(rows).toHaveLength(2);
+  });
+
   it("closes an editor whose change was discarded beside the closed preview", async () => {
     narrow = true;
     await open(ownerCanvasPath(HOME, TRIP));
@@ -771,6 +890,66 @@ describe("the account", () => {
     },
   );
 
+  it("checks the account again after a page's own question, before it signs out", async () => {
+    withPage = true;
+    const session = liveSession();
+    vi.mocked(openMemberPage).mockImplementation(async (_target, _path, _signal, objectId) => ({
+      kind: "owner",
+      objectId: objectId!,
+      lineageClaimId: "c".repeat(64),
+      token: "ab".repeat(32),
+      limits: {},
+    }));
+    vi.mocked(memberDocument).mockReturnValue({ session: session as never, close: vi.fn() });
+    await kept();
+    await goTo("Work");
+    await press("Edit plan");
+    await settle(
+      () => host.querySelector('.named-body-editor:not([hidden]) [role="textbox"]') !== null,
+    );
+    await act(async () => session.type("Leave at ten."));
+    await act(async () => session.drop("disconnected"));
+    await press("Sign out");
+    await asked();
+    await press("Sign out", dialog()!);
+    await settle(() => button("Discard", dialog() ?? host) !== undefined && dialog() !== null);
+    user = { id: "lee", name: "Lee" };
+    heldPath = "/api/account/session";
+    await focus();
+    await press("Discard", dialog()!);
+    await act(async () => letGo!());
+    await shows("This browser is now signed in as Lee.");
+    expect(user).toEqual({ id: "lee", name: "Lee" });
+  });
+
+  it("deletes a change the canvas's own read of the account ended, though the next one fails", async () => {
+    await kept();
+    const real = vi.mocked(fetch).getMockImplementation()!;
+    let checks = 0;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (String(input).includes("/api/account/session") && ++checks > 1)
+        return jsonResponse({ ok: false }, 503);
+      return real(input, init);
+    });
+    user = null;
+    await act(async () => void window.dispatchEvent(new Event("online")));
+    await shows("Unsent list changes in this tab were deleted");
+    expect(leaving()).toBe(false);
+  });
+
+  it("takes an open question away when a check gets no answer", async () => {
+    await kept();
+    await press("Discard");
+    await asked();
+    sessionFails = true;
+    await focus();
+    await shows("still in this tab");
+    expect(dialog()).toBeNull();
+    // Whoever comes back next isn't told of it before the server answers.
+    await sleep();
+    expect(text()).not.toContain("still in this tab");
+  });
+
   it("never signs out another account on a yes given before the check answered", async () => {
     await kept();
     await press("Sign out");
@@ -807,9 +986,12 @@ describe("the account", () => {
     if (!host.querySelector(".named-cell-editor")) await press("Edit");
     setControlValue(host.querySelector<HTMLInputElement>(".named-cell-editor input")!, "1200");
     await sleep();
-    expect(host.querySelector(".named-cell-editor")).toBeNull();
+    // Out of sight but still there, since a phone's file picker hides the page too.
+    const editor = host.querySelector<HTMLElement>(".named-cell-editor")!;
+    expect(editor.style.display).toBe("none");
     await wake();
-    await settle(() => host.querySelector(".named-cell-editor") !== null);
+    await settle(() => editor.style.display === "");
+    expect(host.querySelector(".named-cell-editor")).toBe(editor);
     expect(host.querySelector<HTMLInputElement>(".named-cell-editor input")!.value).toBe("1200");
   });
 
@@ -934,6 +1116,24 @@ describe("leaving the page", () => {
     // The browser doesn't ask what the person just answered.
     expect(moved).toHaveBeenCalledWith(expect.stringContaining(ownerPagePath(HOME)));
     expect(leaving()).toBe(false);
+  });
+
+  it("doesn't ask another account about what this one kept", async () => {
+    const moved = vi.spyOn(navigate, "to").mockReturnValue();
+    await openTrip();
+    fates = ["lost-request"];
+    await edit("1010");
+    await shows("dohc could not confirm this change.");
+    user = { id: "lee", name: "Lee" };
+    heldPath = "/api/account/session";
+    await focus();
+    const files = [...host.querySelectorAll("a")].find((each) => each.textContent === "Files")!;
+    await act(async () => files.click());
+    expect(dialog()).toBeNull();
+    await act(async () => letGo!());
+    await shows("This browser is now signed in as Lee.");
+    expect(dialog()).toBeNull();
+    expect(moved).not.toHaveBeenCalled();
   });
 });
 

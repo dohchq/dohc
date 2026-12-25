@@ -874,7 +874,8 @@ export function CollectionTable(props: {
       busy = editing !== null || creating !== null || deleting !== null;
     if (answer.refused) {
       const refused = lists?.get(change.id);
-      if (mine && !busy && table && refused?.state === "refused") reopen(refused);
+      if (mine && !busy && table && !reading.current && refused?.state === "refused")
+        reopen(refused);
       return;
     }
     if (!answer.saved || change.kind === "create") return quiet();
@@ -1331,6 +1332,8 @@ export function CollectionTable(props: {
 
   const confirmDelete = async (item: Deleting) => {
     if (!described || !table || item.saving) return;
+    // Another widget of this list can have sent an edit since this asked.
+    if (changeOf(item.rowId)) return setDeleting({ ...item, notice: BUSY });
     const wasUncertain = item.uncertain === true;
     const attempt: DeleteAttempt = item.attempt ?? {
       datasetId: collection.datasetId,
@@ -1619,6 +1622,8 @@ export function CollectionTable(props: {
     );
   };
 
+  // Out of sight, not gone. A phone's file picker hides the page too, and its file comes back to this same form.
+  const away = (from?: ListChange) => (hidden && from ? { display: "none" } : undefined);
   const editor = (field: Field, row: Row, edit: Editing) => {
     const set = (draft: DraftValue) =>
       setEditing((current) =>
@@ -1650,7 +1655,12 @@ export function CollectionTable(props: {
     const label = `${field.name}, ${shown(row.values[primaryField?.fieldId ?? ""], primaryField, files, relations) || "this row"}`;
     const notice = edit.notice && (NOTICES[edit.notice] ?? edit.notice);
     return (
-      <form className="named-cell-editor" onSubmit={submit} onKeyDown={keys}>
+      <form
+        className="named-cell-editor"
+        onSubmit={submit}
+        onKeyDown={keys}
+        style={away(edit.from)}
+      >
         {renderFieldInput(field, edit.draft, label, set, {
           autoFocus: true,
           disabled: edit.saving,
@@ -1730,6 +1740,8 @@ export function CollectionTable(props: {
             disabled={dirty}
             onChange={(event) => {
               cancelUploads();
+              // The row an editor was loading is in the table being left.
+              writes.current?.abort();
               setSaved(null);
               setEditing(null);
               setCreating(null);
@@ -1797,11 +1809,12 @@ export function CollectionTable(props: {
         changes
           .filter((change) => change.kind === "create" && change.id !== creating?.from?.id)
           .map(keptChange)}
-      {creating && table && !(hidden && creating.from) && (
+      {creating && table && (
         <form
           className="named-create-form"
           aria-label={`New ${table.name} record`}
           onSubmit={(event) => void submitCreate(event)}
+          style={away(creating.from)}
         >
           {supportedCreateFields.map((field, index) => (
             <div key={field.fieldId} className="named-create-field">
@@ -1862,7 +1875,6 @@ export function CollectionTable(props: {
       {/* A reload can leave the row being edited out. What was typed stays. */}
       {editing &&
         editField &&
-        !(hidden && editing.from) &&
         !rows?.some((row) => row.id === editing.rowId) &&
         editor(editField, editing.row, editing)}
       {saved && (
@@ -1959,9 +1971,7 @@ export function CollectionTable(props: {
                       };
                       return (
                         <td key={field.fieldId}>
-                          {editing?.rowId === row.id &&
-                          editing.fieldId === field.fieldId &&
-                          !(hidden && editing.from) ? (
+                          {editing?.rowId === row.id && editing.fieldId === field.fieldId ? (
                             editor(field, row, editing)
                           ) : !hidden &&
                             change?.kind === "edit" &&
@@ -2033,7 +2043,7 @@ export function CollectionTable(props: {
                             <button
                               type="button"
                               className="handoff-button danger"
-                              disabled={deleting.saving}
+                              disabled={deleting.saving || change !== undefined}
                               onClick={() => void confirmDelete(deleting)}
                             >
                               {deleting.saving ? "Deleting…" : "Confirm delete"}

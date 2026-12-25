@@ -370,6 +370,10 @@ export default function WorkspaceApp({ target }: { target: WorkspaceTarget | nul
   };
   const listChanges = useListChanges(lists)!.changes.length;
   const keptListChanges = useKeptSlot(keptLists, signedIn);
+  const { hidden } = useListChanges(lists)!;
+  useLayoutEffect(() => {
+    if (hidden) keptLists.dropQuestion();
+  }, [hidden, keptLists]);
   // A page out of view keeps none of them on it, since whoever comes back may be someone else.
   useEffect(() => {
     const hide = () =>
@@ -549,12 +553,14 @@ function MemberEntry({
    * Signs out, once the person agreed to lose the list changes this tab holds. `through` leaves what's open first, and
    * hears whether that question already covered a list being edited. The changes go only once signing out worked.
    */
-  const signingOut = useRef(false);
+  const signingOut = useRef(0);
+  // One at a time, however often it's pressed while the account is checked.
+  const alone = async (work: () => Promise<void>) => {
+    signingOut.current += 1;
+    await work().finally(() => (signingOut.current -= 1));
+  };
   const signOut = async (through?: SignOutThrough) => {
-    // One at a time, however often it's pressed while the account is checked.
-    if (signingOut.current) return;
-    signingOut.current = true;
-    await askSignOut(through).finally(() => (signingOut.current = false));
+    if (!signingOut.current) await alone(() => askSignOut(through));
   };
   const askSignOut = async (through: SignOutThrough = (leave) => leave()) => {
     let asked = false;
@@ -569,7 +575,14 @@ function MemberEntry({
       asked = true;
       if (!(await ask(signOutWords(lists.count, typing.current))) || !(await mine())) return;
     }
-    through(leaveAccount, asked);
+    // Leaving a page can ask a question of its own, and someone else may have signed in by its answer.
+    through(
+      () =>
+        void alone(async () => {
+          if (!asked || (await mine())) leaveAccount();
+        }),
+      asked,
+    );
   };
   const leaveAccount = () => {
     const controller = start("sign-out");
@@ -992,13 +1005,16 @@ function MemberWorkspace({
     new URLSearchParams(owner ? { workspaceId: target.workspaceId } : { grantId: grantId ?? "" }),
   );
   const [attempt, setAttempt] = useState(0);
+  const { lists, ask, dropQuestion } = useKeptLists()!;
   const {
     view,
     failures,
     retry: retryFiles,
     recheck: recheckFiles,
-  } = useMemberFiles(session, account.id, attempt, onSessionEnded);
-  const { lists, ask, dropQuestion } = useKeptLists()!;
+  } = useMemberFiles(session, account.id, attempt, () => {
+    lists.signedOut();
+    onSessionEnded();
+  });
   // Nobody else learns of this account's changes, and none of them can be sent.
   useLayoutEffect(() => {
     if (view.status !== "other-account") return;
@@ -1109,6 +1125,9 @@ function MemberWorkspace({
       lists.allowLeaving();
       navigate.to(path);
     };
+    if (!lists.count) return guardLeave(go);
+    // Another account isn't told what this one kept. With no answer, the page already says there's something.
+    if (!(await lists.ready()) && !lists.unanswered) return;
     if (!lists.count) return guardLeave(go);
     if (!(await ask(leaveWords(lists.count, tableDirty.current)))) return;
     tableDirty.current = false;

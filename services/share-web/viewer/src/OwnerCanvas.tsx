@@ -115,13 +115,16 @@ export default function OwnerCanvas({
   );
   // Only a canvas this browser remembered gives way to another. One the person chose says why it can't open.
   const remembered = useRef(!asked);
+  const { lists, ask, dropQuestion } = useKeptLists()!;
   const { view, accountKnown, recheck, latest, retry } = useCanvas(
     workspaceId,
     canvasId,
     account.id,
-    onSessionEnded,
+    () => {
+      lists.signedOut();
+      onSessionEnded();
+    },
   );
-  const { lists, ask, dropQuestion } = useKeptLists()!;
   const listChanges = useListChanges(lists)!.changes.length;
   // Nobody else learns of this account's changes, and none of them can be sent.
   useLayoutEffect(() => {
@@ -191,6 +194,9 @@ export default function OwnerCanvas({
       lists.allowLeaving();
       navigate.to(href);
     };
+    if (!lists.count) return guard(go);
+    // Another account isn't told what this one kept. With no answer, the page already says there's something.
+    if (!(await lists.ready()) && !lists.unanswered) return;
     if (!lists.count) return guard(go);
     if (!(await ask(leaveWords(lists.count, dirty.current.size > 0)))) return;
     discardTyping();

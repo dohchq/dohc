@@ -160,6 +160,13 @@ export class ListChanges {
   clear() {
     this.#keep([]);
   }
+  /** The server said nobody is signed in, whichever part of the page asked it. */
+  signedOut() {
+    this.#stopChecking();
+    const deleted = this.#snapshot.deleted || this.count > 0;
+    this.#keep([]);
+    this.#set({ deleted });
+  }
   forgetDeleted() {
     if (this.#snapshot.deleted) this.#set({ deleted: false });
   }
@@ -172,7 +179,7 @@ export class ListChanges {
     // An answer from before says nothing about who comes back.
     this.#stopChecking();
     this.#away = this.#unsure = true;
-    this.#set({ hidden: true });
+    this.#set({ hidden: true, checkFailed: false });
   }
   /** The page is in view, or in use, again. */
   back() {
