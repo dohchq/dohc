@@ -8832,7 +8832,7 @@ const chatWrites = createChatWrites({
   scanChatDispatch: (workspaceId) => chatDispatchService.scanWorkspace(workspaceId),
   betweenDispatchScans: (workspaceId, write) =>
     chatDispatchService.betweenScans(workspaceId, write),
-  notifyRenderer: (workspaceId) => notifyRenderer({ workspaceId, chatChanged: true }),
+  notifyRenderer: (workspaceId) => notifyRenderer({ workspaceId, chatChanged: true, paths: [] }),
   agentPosted: (workspaceId, threadId, messageId) => {
     // The run at work there already shows, and its own end says how it went.
     const run = withWorkspaceAttachment({ workspaceId }, (lease) =>

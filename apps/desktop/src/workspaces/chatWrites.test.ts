@@ -1109,6 +1109,21 @@ describe("chat writes", () => {
     ]);
   });
 
+  it("tells the windows when a person answers a question, by either path", async () => {
+    const test = fixture();
+    await test.writeEach.send();
+    expect(test.effects.notifyRenderer).not.toHaveBeenCalled();
+    await test.writeEach.answer();
+    expect(test.effects.notifyRenderer.mock.calls).toEqual([["workspace"]]);
+    const host = test.writes.host(test.place, { writer: PERSON });
+    await answerDecisions(host, {
+      threadId: "thread",
+      body: "Monday",
+      resolves: [{ messageId: "question", chosenOption: "Monday" }],
+    });
+    expect(test.effects.notifyRenderer.mock.calls).toEqual([["workspace"], ["workspace"]]);
+  });
+
   it("posts without waking any agent in a Room that anyone else may read", async () => {
     const test = fixture();
     inRoom(test);

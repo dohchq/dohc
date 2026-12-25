@@ -5,6 +5,7 @@ import { ChatFileMentionEntry } from "@dohc/workspace-contracts/chat-file-mentio
 import { WorkspaceSyncPauseStatus } from "@dohc/workspace-contracts/workspace-sync";
 import { OutsideChange } from "@dohc/workspace-contracts/outside-changes";
 import { LiveNoteRecord } from "@dohc/workspace-contracts/live-note";
+import { HomeOpenQuestions } from "@dohc/workspace-contracts/open-questions";
 import { isSafeRelativePath } from "@dohc/workspace-contracts/workspace-paths";
 import { documentSearchTooLong } from "@dohc/workspace-contracts/document-views";
 import { SharedDocumentOpenState } from "./sharedDocumentOpenState";
@@ -3054,6 +3055,19 @@ export const ListChatThreadDecisionsResult = z.object({
   decisions: z.array(ChatDecisionRecord),
 });
 export type ListChatThreadDecisionsResult = z.infer<typeof ListChatThreadDecisionsResult>;
+
+// The open questions this person's own agents asked in their own home, newest
+// first. It works with no account and no network, and refuses a workspace
+// received from someone else. It holds none of a question's words, so read each
+// thread before showing one. Read it again on every WorkspaceActivityEvent for
+// the workspace, and on one that names no workspace. An event that only names
+// `paths` counts too: a moved file can hide or show its threads, and the engine
+// can take the move in after the event that first reports it.
+export const ListOpenQuestionsPayload = z.object({ workspaceId: WORKSPACE_ID });
+export type ListOpenQuestionsPayload = z.infer<typeof ListOpenQuestionsPayload>;
+
+export const ListOpenQuestionsResult = HomeOpenQuestions;
+export type ListOpenQuestionsResult = z.infer<typeof ListOpenQuestionsResult>;
 
 export const ListChatThreadAttachmentsPayload = z.object({
   workspaceId: WORKSPACE_ID,

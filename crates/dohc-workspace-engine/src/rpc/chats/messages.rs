@@ -106,6 +106,12 @@ struct ChatDecisionResolveParams {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ChatOpenQuestionsParams {
+    owner_user_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ChatReactionAuthorParams {
     author_id: String,
     kind: String,
@@ -766,6 +772,39 @@ impl EngineService {
             "decisions": values[..included].to_vec(),
             "nextCursor": next_cursor,
         }))
+    }
+
+    /// The home's owner account comes from the desktop's own records. Reading
+    /// none lists only questions written on this computer with no account.
+    pub(crate) async fn chats_decisions_list_open(
+        &self,
+        ctx: &RequestContext,
+        handle: Option<WorkspaceHandle>,
+        params: Value,
+    ) -> Result<Value, WireError> {
+        let params: ChatOpenQuestionsParams = parse(params)?;
+        let open = self.open(handle.as_ref())?;
+        let found = Self::read_under_ctx(
+            &OperationCancellation::new(ctx),
+            "chats.decisions.listOpen",
+            open.actor
+                .chat_open_questions(open.workspace_id.clone(), params.owner_user_id),
+        )
+        .await?;
+        let questions: Vec<Value> = found
+            .questions
+            .iter()
+            .map(|question| {
+                json!({
+                    "threadId": question.thread_id,
+                    "messageId": question.message_id,
+                    "askedAtMs": question.asked_at_ms,
+                    "channelId": question.channel_id,
+                    "lane": question.lane.as_str(),
+                })
+            })
+            .collect();
+        Ok(json!({ "questions": questions, "truncated": found.truncated }))
     }
 
     pub(crate) async fn chats_reactions_set(
