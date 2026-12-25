@@ -54,6 +54,22 @@ describe("sealed objects", () => {
       expect(log.includes(text)).toBe(false);
   });
 
+  it("seals large content in steps, whole or in pieces", async () => {
+    const MiB = 1024 * 1024;
+    // Random bytes can't be compressed, and zeros can.
+    const content = Buffer.concat([randomBytes(2 * MiB + 1), Buffer.alloc(MiB), randomBytes(7)]);
+    const pages = Array.from({ length: Math.ceil(content.length / 4_096) }, (_, at) =>
+      content.subarray(at * 4_096, (at + 1) * 4_096),
+    );
+    const large = [content.subarray(0, 3), content.subarray(3, 5), content.subarray(5)];
+    for (const pieces of [content, pages, large, [Buffer.alloc(0), content]]) {
+      const sealed = await sealObject(KEY, "log/a", pieces);
+      expect(sealed.length).toBeLessThan(2.1 * MiB);
+      expect((await openObject(KEY, "log/a", sealed)).equals(content)).toBe(true);
+    }
+    expect(await openObject(KEY, "log/a", await sealObject(KEY, "log/a", []))).toHaveLength(0);
+  });
+
   it("refuses any changed byte, any cut, another name and another key", async () => {
     const sealed = await sealObject(KEY, "log/a", Buffer.from("content"));
     for (let at = 0; at < sealed.length; at += 1) {

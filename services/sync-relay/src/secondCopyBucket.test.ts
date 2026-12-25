@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { createServer } from "node:http";
-import { afterEach, describe, expect, it } from "vitest";
+import { connect, createServer as createLine, type AddressInfo, type Socket } from "node:net";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { signS3Request } from "./relaySnapshot";
 import { checkSecondCopyBucket, openSecondCopyBucket } from "./secondCopyBucket";
 
@@ -21,9 +22,6 @@ async function fakeS3(
     pageSize?: number;
     /** Looks whether a name is free, then stores a little later, as storage without a real condition would. */
     lateStoreMs?: number;
-    /** Waits this long in the middle of an object that is read. */
-    slowReadMs?: number;
-    tellsSize?: boolean;
     ignoresCondition?: boolean;
     /** Answers "taken" but replaces the object anyway. */
     replacesOnRefusal?: boolean;
@@ -104,12 +102,7 @@ async function fakeS3(
         const there = asOf(behavior.readsBehind).includes(name) && !missing.has(name);
         if (!there && behavior.remembersMissing) missing.add(name);
         if (!there) return fail(404, "NoSuchKey");
-        const stored = objects.get(name)!;
-        if (!behavior.slowReadMs) return answer(200, stored);
-        response.writeHead(200, behavior.tellsSize ? { "content-length": stored.length } : {});
-        response.write(stored.subarray(0, stored.length / 2));
-        await pause(behavior.slowReadMs);
-        return void response.end(stored.subarray(stored.length / 2));
+        return answer(200, objects.get(name));
       }
       if (query["list-type"] !== "2") return fail(400, "InvalidArgument");
       const all = asOf(behavior.listsBehind)
@@ -130,9 +123,45 @@ async function fakeS3(
       }),
   );
   const endpoint = new URL(`http://127.0.0.1:${(server.address() as { port: number }).port}`);
-  const open = (options?: Parameters<typeof openSecondCopyBucket>[1], bucket = "copy") =>
-    openSecondCopyBucket({ endpoint, bucket, ...credentials }, options);
-  return { objects, requests, open };
+  const open = (
+    options?: Parameters<typeof openSecondCopyBucket>[1],
+    bucket = "copy",
+    line = endpoint,
+  ) => openSecondCopyBucket({ endpoint: line, bucket, ...credentials }, options);
+  return { objects, requests, open, endpoint };
+}
+
+/** A line to the storage that all connections share. It stops for good after `stopsAfter` bytes. */
+async function slowLine(to: URL, bytesPerMs: number, stopsAfter = Infinity) {
+  let freeAt = 0,
+    carried = 0;
+  const carry = (from: Socket, into: Socket) => {
+    let last: Promise<unknown> = Promise.resolve();
+    from.on("data", (chunk: Buffer) => {
+      from.pause();
+      freeAt = Math.max(freeAt, performance.now()) + chunk.length / bytesPerMs;
+      carried += chunk.length;
+      if (carried > stopsAfter) return;
+      last = pause(freeAt - performance.now()).then(() => {
+        into.write(chunk);
+        from.resume();
+      });
+    });
+    from.on("error", () => {}).on("close", () => void last.then(() => into.end()));
+  };
+  const sockets: Socket[] = [];
+  const line = createLine((near) => {
+    const far = connect(Number(to.port), to.hostname);
+    sockets.push(near, far);
+    carry(near, far);
+    carry(far, near);
+  });
+  await new Promise<void>((resolve) => line.listen(0, "127.0.0.1", resolve));
+  cleanups.unshift(async () => {
+    line.close();
+    for (const socket of sockets) socket.destroy();
+  });
+  return new URL(`http://127.0.0.1:${(line.address() as AddressInfo).port}`);
 }
 
 describe("second copy storage calls", () => {
@@ -225,7 +254,7 @@ describe("second copy storage calls", () => {
     expect(down.requests.length).toBeGreaterThan(1);
     const silent = await fakeS3({ fault: () => "silent" }),
       asked = performance.now();
-    await expect(silent.open({ tryForMs: 300, silentForMs: 60_000 }).get("log/1")).rejects.toThrow(
+    await expect(silent.open({ tryForMs: 300, silentForMs: 200 }).get("log/1")).rejects.toThrow(
       /in time/,
     );
     expect(performance.now() - asked).toBeLessThan(5_000);
@@ -234,22 +263,62 @@ describe("second copy storage calls", () => {
     expect(denied.requests).toHaveLength(1);
   });
 
-  it("gives a large object more time, both ways", async () => {
-    const small = Buffer.alloc(10),
-      large = randomBytes(2 * 1024 * 1024);
-    const bucket = (await fakeS3({ lateStoreMs: 600 })).open({ tryForMs: 200 });
-    await expect(bucket.put("log/1", small)).rejects.toThrow(/in time/);
-    expect(await bucket.put("log/2", large)).toBe("created");
+  // Each of these takes far longer than a call may go on trying, and than the storage may stay silent.
+  const patience = { tryForMs: 200, silentForMs: 200, slowestBytesPerMs: 500 };
 
-    const behavior: Parameters<typeof fakeS3>[0] = { slowReadMs: 600 },
-      s3 = await fakeS3(behavior),
-      reader = s3.open({ tryForMs: 200 });
-    s3.objects.set("log/1", small).set("log/2", large);
-    await expect(reader.get("log/1")).rejects.toThrow(/in time/);
-    expect((await reader.get("log/2"))?.equals(large)).toBe(true);
-    // The size counts from the start, so a slow first half may take some of the second half's time.
-    Object.assign(behavior, { slowReadMs: 1_600, tellsSize: true });
-    expect((await reader.get("log/2"))?.equals(large)).toBe(true);
+  it("never cuts off a transfer that keeps moving, both ways", async () => {
+    const s3 = await fakeS3(),
+      bucket = s3.open(patience, "copy", await slowLine(s3.endpoint, 2_000)),
+      large = randomBytes(4 * 1024 * 1024),
+      started = performance.now();
+    expect(await bucket.put("log/1", large)).toBe("created");
+    expect(performance.now() - started).toBeGreaterThan(1_500);
+    expect((await bucket.get("log/1"))?.equals(large)).toBe(true);
+    expect(performance.now() - started).toBeGreaterThan(3_000);
+    expect(s3.requests).toEqual(["PUT", "GET"]);
+  });
+
+  it("lets four objects share a slow line", async () => {
+    const s3 = await fakeS3(),
+      bucket = s3.open(patience, "copy", await slowLine(s3.endpoint, 2_000)),
+      parts = Array.from({ length: 4 }, () => randomBytes(1024 * 1024));
+    const stored = parts.map((part, at) => bucket.put(`full/${at}`, part));
+    expect(await Promise.all(stored)).toEqual(parts.map(() => "created"));
+    const read = await Promise.all(parts.map((_, at) => bucket.get(`full/${at}`)));
+    expect(read.every((part, at) => part?.equals(parts[at]!))).toBe(true);
+    expect(s3.requests).toHaveLength(8);
+  });
+
+  it.each(["put", "get"] as const)("ends a %s that stops halfway", async (call) => {
+    const s3 = await fakeS3(),
+      large = randomBytes(4 * 1024 * 1024),
+      line = await slowLine(s3.endpoint, 20_000, 2 * 1024 * 1024),
+      bucket = s3.open({ ...patience, slowestBytesPerMs: 4_000 }, "copy", line),
+      started = performance.now();
+    if (call === "get") s3.objects.set("log/1", large);
+    await expect(
+      call === "put" ? bucket.put("log/1", large) : bucket.get("log/1"),
+    ).rejects.toMatchObject({ cause: { message: "The storage went silent." } });
+    expect(performance.now() - started).toBeLessThan(5_000);
+  });
+
+  it("takes an answer that comes before the whole object was sent", async () => {
+    let closed = false;
+    const early = createServer((request, response) => {
+      request.on("error", () => {});
+      request.socket.on("close", () => (closed = true));
+      response.writeHead(403).end("<Error><Code>AccessDenied</Code></Error>");
+    });
+    await new Promise<void>((resolve) => early.listen(0, "127.0.0.1", resolve));
+    cleanups.push(async () => {
+      early.close();
+      early.closeAllConnections();
+    });
+    const line = new URL(`http://127.0.0.1:${(early.address() as AddressInfo).port}`),
+      bucket = (await fakeS3()).open(patience, "copy", line);
+    await expect(bucket.put("log/1", randomBytes(16 * 1024 * 1024))).rejects.toThrow(/403/);
+    // The rest of the object is not sent.
+    await vi.waitFor(() => expect(closed).toBe(true), 2_000);
   });
 
   it("stops at once when it is told to, during a request and between two", async () => {
