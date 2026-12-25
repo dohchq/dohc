@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { load } from "js-yaml";
@@ -241,6 +249,13 @@ test("the doctest step finds every form of doctest that rustdoc runs", () => {
     "a block comment after code": "struct A { /** ``` */ b: u8 }",
     "an included document": '#![doc = include_str!("../README.md")]',
     "a conditional document": '#[cfg_attr(\n  doctest,\n  doc = include_str!("../README.md")\n)]',
+    "a condition with a bracket": '#[cfg_attr(not(feature = "[a]"), doc = "```\na();\n```")]',
+    "a block comment after an attribute": "#[inline]/** ```\na();\n``` */\nfn a() {}",
+    "an indented block after an HTML comment": "/// <!-- a -->\n///     a();",
+    "an indented fence": "/// Example:\n///\n///     ```text",
+    "a block after an HTML comment that holds a fence":
+      "/// <!--\n///\n/// ```text\n/// -->\n/// ```\n/// a();",
+    "an indented block of the next item": "//! Text\n///     a();\n/// more",
   };
   for (const [name, source] of Object.entries(runs))
     assert.notDeepEqual(possibleDoctests(source), [], name);
@@ -248,6 +263,8 @@ test("the doctest step finds every form of doctest that rustdoc runs", () => {
     "a text block": "/// ```text\n/// a\n/// ```",
     "an ignored block": "/// ```ignore\n/// a();\n/// ```",
     "an indented line of a paragraph": "/// - one item that\n///     goes on here",
+    "an indented line in a text block": "/// ```text\n///     a\n/// ```\n/// b",
+    "a third-level list": "/// - a\n///   1. b\n///      - c",
     "a path pattern": 'let a = "docs/**"; // skips .git/**',
     "a variable named doc": "let doc = open();",
     "a hidden item": "#[doc(hidden)]\npub fn a() {}",
@@ -257,29 +274,72 @@ test("the doctest step finds every form of doctest that rustdoc runs", () => {
     assert.deepEqual(possibleDoctests(source), [], name);
 });
 
-test("the doctest step runs Cargo for exactly the libraries that may hold a doctest", (t) => {
-  const root = mkdtempSync(join(tmpdir(), "dohc-doctests-"));
+test("the doctest step finds code inside quotes and lists", () => {
+  const runs = {
+    "an indented block in a quote": "/// >\n/// >     a();",
+    "an indented block in a quote in a quote": "/// > >     a();",
+    "an indented block in a quote in a list": "/// - > a\n///   >\n///   >     a();",
+    "an indented block that opens an item": "/// -     a();",
+    "an indented block in a numbered item": "/// 1. a\n///\n///        a();",
+    "an indented block after a tab": "/// >\t\ta();",
+    "an indented block after a heading in a quote": "/// > # a\n///     a();",
+    "an indented block after an item that holds HTML": "/// -    <div>\n///     a();",
+    "a fence in a quote in a list": "/// - > ```\n///   > a();\n///   > ```",
+    "a block after a quote that ended in a text block": "/// > ```text\n/// > a\n/// ```\n/// a();",
+    "a block after an item that ended in a text block":
+      "/// - ```text\n///   a\n///\n/// ```\n/// a();",
+  };
+  for (const [name, source] of Object.entries(runs))
+    assert.notDeepEqual(possibleDoctests(source), [], name);
+});
+
+const doctest = "/// ```\n/// a();\n/// ```\npub fn a() {}\n";
+
+function doctestWorkspace(t) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "dohc-doctests-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const write = (path, text) => {
     mkdirSync(dirname(join(root, path)), { recursive: true });
     writeFileSync(join(root, path), text);
   };
-  const doctest = "/// ```\n/// a();\n/// ```\npub fn a() {}\n";
+  return { root, write };
+}
+
+test("the doctest step reads every workspace member, however the list is written", (t) => {
+  const { root, write } = doctestWorkspace(t);
+  for (const name of ["one", "two"]) {
+    write(`${name}/Cargo.toml`, `[package]\nname = "${name}"\nedition = "2024"\n`);
+    write(`${name}/src/lib.rs`, name === "two" ? doctest : "pub fn a() {}\n");
+  }
+  for (const members of ['["one", "two"]', '[\n  "one", "two",\n]', '["*"]', "['one', 'two']"]) {
+    write("Cargo.toml", `[workspace]\nresolver = "3"\nmembers = ${members}\n`);
+    assert.deepEqual(
+      doctestPackages(root),
+      [{ name: "two", places: ["two/src/lib.rs:1", "two/src/lib.rs:3"] }],
+      members,
+    );
+  }
+  write("Cargo.toml", '[workspace]\nresolver = "3"\nmembers = ["one", "missing"]\n');
+  assert.throws(() => doctestPackages(root), /cargo metadata failed/u);
+});
+
+test("the doctest step runs Cargo for exactly the libraries that may hold a doctest", (t) => {
+  const { root, write } = doctestWorkspace(t);
   write(
     "Cargo.toml",
-    '[workspace]\nmembers = [\n  "crates/one",\n  "crates/two",\n  "other/bin",\n]\n',
+    '[workspace]\nresolver = "3"\nmembers = [\n  "crates/one",\n  "crates/two",\n  "other/bin",\n]\n',
   );
-  write("crates/one/Cargo.toml", '[package]\nname = "one"\n');
+  write("crates/one/Cargo.toml", '[package]\nname = "one"\nedition = "2024"\n');
   write("crates/one/src/lib.rs", "pub mod deep;\n");
   write("crates/one/src/deep/mod.rs", "pub fn a() {}\n");
   write("crates/two/Cargo.toml", '[package]\nedition = "2024"\nname = "package-two"\n');
   write("crates/two/src/lib.rs", "pub fn a() {}\n");
-  write("other/bin/Cargo.toml", '[package]\nname = "bin"\n');
+  write("other/bin/Cargo.toml", '[package]\nname = "other"\nedition = "2024"\n');
   write("other/bin/src/main.rs", doctest);
   assert.deepEqual(doctestPackages(root), []);
   write("crates/two/src/lib.rs", doctest);
   assert.deepEqual(doctestPackages(root), [
-    { name: "package-two", places: ["crates/two/src/lib.rs:1"] },
+    { name: "package-two", places: ["crates/two/src/lib.rs:1", "crates/two/src/lib.rs:3"] },
   ]);
   write("crates/one/src/deep/mod.rs", doctest);
   assert.deepEqual(doctestArgs(doctestPackages(root)), [
@@ -291,8 +351,26 @@ test("the doctest step runs Cargo for exactly the libraries that may hold a doct
     "--package",
     "package-two",
   ]);
-  write("Cargo.toml", '[workspace]\nmembers = ["crates/*"]\n');
-  assert.throws(() => doctestPackages(root), /each workspace member by its path/u);
+});
+
+test("the doctest step counts a source that it does not read", (t) => {
+  const { root, write } = doctestWorkspace(t);
+  write("Cargo.toml", '[workspace]\nresolver = "3"\nmembers = ["one"]\n');
+  write("one/Cargo.toml", '[package]\nname = "one"\nedition = "2024"\n');
+  write("one/src/deep.rs", "pub fn a() {}\n");
+  const places = (source) => {
+    write("one/src/lib.rs", source);
+    return doctestPackages(root).flatMap((found) => found.places);
+  };
+  for (const source of ['#[path = "deep.rs"]\nmod a;', 'include!("deep.rs");'])
+    assert.deepEqual(places(source), [], source);
+  for (const source of [
+    '#[path = "../../shared/a.rs"]\nmod a;',
+    '#[cfg_attr(unix, path = "deep.inc")]\nmod a;',
+    'include!("../../shared/a.rs");',
+    'include!(concat!(env!("OUT_DIR"), "/a.rs"));',
+  ])
+    assert.deepEqual(places(source), ["one/src/lib.rs:1"], source);
 });
 
 test("Rust receipts require every policy row and exactly the full passing test inventory", () => {

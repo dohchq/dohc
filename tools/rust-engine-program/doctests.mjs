@@ -5,86 +5,112 @@
 //
 //   node tools/rust-engine-program/doctests.mjs
 //
-// The reading errs towards running. A code block counts as a doctest unless its
-// language is one rustdoc never runs, and documentation this cannot read (a
-// block comment, a `#[doc = ...]` value) counts as one too.
+// The reading errs towards running. It knows a few plain forms that rustdoc
+// never runs, and every other line that could hold code counts as a doctest. It
+// cannot see documentation that a macro from another package writes.
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { readdirSync, readFileSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
+const DOC_LINE = /^\s*\/\/(\/(?!\/)|!)(.*)$/u;
+const FENCE = /`{3}|~{3}/u;
 // Rustdoc runs a block with any other info string, or may: `should_panic`,
-// `ignore-windows` and an empty one all run.
-const NEVER_RUN = new Set(["text", "ignore", "json", "sh", "sql", "toml"]);
+// `ignore-windows` and an empty one all run. Inside a list or a quote the block
+// can end before its closing fence, so only one at the left edge is skipped.
+const NEVER_RUN = /^ ?(`{3,}|~{3,})(?:text|ignore|json|sh|sql|toml)\s*$/u;
+// Code that starts right after a quote or list marker, and any tab before the
+// text, whose width depends on where it stands.
+const CONTAINED_CODE = /^[\s>*+\-\d.)]*(?:[>*+\-.)]\s{5,}\S|\t)/u;
+// After an HTML tag, what looks like a fence or a paragraph may be neither.
+const HTML = /^[\s>*+\-\d.)]*<(?:[!?/]|[a-z][a-z\d-]*(?:[\s/>]|$))/iu;
+// A line that can only be text, perhaps the first of a list item. An indented
+// line that follows such lines continues their paragraph.
+const TEXT = /^\s*(?:(?:[-*+]|\d+[.)]) {1,4})?(?!\d+[.)](?:\s|$))[\p{L}\p{N}`"'(<]/u;
+// A doc comment after code on its line, or a block doc comment. A path pattern
+// such as "docs/**" follows a word, a quote or a placeholder instead.
+const OTHER_DOC =
+  /(?<![:/])\/\/(?:\/(?!\/)|!)|(?<![\w"])(?!(?<=[}*])\/\*\*["\\])\/\*(?:\*(?![*/])|!)/u;
+const DOC_VALUE = /#!?\[[^\]]*\bdoc\s*=|\bdoc\s*=\s*(?:r?#*"|[\w:]+!|\$)|\bdoc(?:test|_comment)!/gu;
+const OTHER_SOURCE = /(?:\binclude!\s*[({[]|#!?\[[^\]]*\bpath\s*=)\s*(?:"([^"]*)"\s*[)}\],])?/gu;
 
-const LINE_DOC = /^\s*\/\/(?:\/(?!\/)|!)(.*)$/u;
-const FENCE = /^\s*(?:>\s*|[-*+]\s+|\d+[.)]\s+)*(`{3,}|~{3,})\s*(.*?)\s*$/u;
-const INDENTED = /^(?: {4}|\s*\t)\s*\S/u;
-// Only a paragraph absorbs an indented line. After a blank line, heading, rule
-// or link definition the same line starts a code block.
-const NOT_PROSE = /^\s*(?:$|#|\[[^\]]*\]:|[-=_*\s]+$|`{3}|~{3})/u;
-// A doc comment that opens after code on its line, or a block doc comment. A
-// path pattern such as "docs/**" follows a path or a quote instead.
-const UNREAD_DOC = /(?:^|[\s({[,;])\/\*(?:\*(?![*/])|!)|\S.*\/\/[/!].*(?:`{3}|~{3})/u;
-const DOC_VALUE = /#!?\[(?:[^\]]*[\s(,])?doc\s*=/gu;
+const lineAt = (source, index) => source.slice(0, index).split("\n").length;
 
 /** The 1-based lines of `source` where rustdoc may find a doctest it runs. */
 export function possibleDoctests(source) {
   const found = new Set();
-  for (const { index } of source.matchAll(DOC_VALUE))
-    found.add(source.slice(0, index).split("\n").length);
-  let fence = null;
-  let previous = "";
-  source.split(/\r?\n/u).forEach((line, index) => {
-    const doc = LINE_DOC.exec(line)?.[1];
-    if (doc === undefined) {
-      if (!/^\s*\/\//u.test(line) && UNREAD_DOC.test(line)) found.add(index + 1);
+  for (const { index } of source.matchAll(DOC_VALUE)) found.add(lineAt(source, index));
+  const lines = source.split(/\r?\n/u);
+  // Rustdoc drops the indentation that all lines share, which is one space when
+  // each line has it.
+  const code = lines.some((line) => /^\S/u.test(DOC_LINE.exec(line)?.[2] ?? "")) ? 4 : 5;
+  let comment, fence, html, paragraph;
+  lines.forEach((line, index) => {
+    const [, kind, doc] = DOC_LINE.exec(line) ?? [];
+    if (kind !== comment) {
+      comment = kind;
       fence = null;
-      previous = "";
-      return;
+      html = false;
+      paragraph = null;
     }
-    const [, marks, info] = FENCE.exec(doc) ?? [];
-    if (marks && info && !NEVER_RUN.has(info)) found.add(index + 1);
-    if (fence) {
-      if (marks?.startsWith(fence) && !info) fence = null;
-    } else if (marks) {
-      fence = marks;
-      if (!info) found.add(index + 1);
-    } else if (INDENTED.test(doc) && NOT_PROSE.test(previous)) found.add(index + 1);
-    previous = doc;
+    const mayRun = () => found.add(index + 1);
+    if (kind === undefined) {
+      if (!/^\s*\/\//u.test(line) && OTHER_DOC.test(line)) mayRun();
+    } else if (fence) {
+      if (doc.trim() === fence && /^ ?\S/u.test(doc)) fence = null;
+      else if (FENCE.test(doc)) mayRun();
+    } else if (!doc.trim()) paragraph = null;
+    else if (FENCE.test(doc)) {
+      fence = html ? null : NEVER_RUN.exec(doc)?.[1];
+      if (!fence) mayRun();
+      paragraph = null;
+    } else {
+      if (CONTAINED_CODE.test(doc) || (/^\s*/u.exec(doc)[0].length >= code && !paragraph)) mayRun();
+      html ||= HTML.test(doc);
+      paragraph = !html && paragraph !== false && TEXT.test(doc);
+    }
   });
   return [...found].sort((a, b) => a - b);
 }
 
-function workspaceMembers(root) {
-  const list = /^members\s*=\s*\[([^\]]*)\]/mu.exec(readFileSync(join(root, "Cargo.toml"), "utf8"));
-  const members = [...(list?.[1] ?? "").matchAll(/^\s*"([^"]+)"/gmu)].map(([, path]) => path);
-  if (!members.length || members.some((path) => path.includes("*")))
-    throw new Error("Cargo.toml must list each workspace member by its path.");
-  return members;
+/** The lines of a file that bring in a source this step does not read. */
+function unreadSources(source, file, folder) {
+  const inside = (path) => {
+    const from = relative(folder, resolve(dirname(file), path));
+    return path.endsWith(".rs") && !from.startsWith("..") && !isAbsolute(from);
+  };
+  return [...source.matchAll(OTHER_SOURCE)]
+    .filter(([, path]) => !path || !inside(path))
+    .map(({ index }) => lineAt(source, index));
+}
+
+function workspacePackages(root) {
+  const args = ["metadata", "--no-deps", "--format-version", "1"];
+  const result = spawnSync("cargo", args, { cwd: root, encoding: "utf8", maxBuffer: 1 << 26 });
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error(`cargo metadata failed:\n${result.stderr}`);
+  return JSON.parse(result.stdout).packages;
 }
 
 /** Each workspace library that may hold a doctest, with the places found. */
 export function doctestPackages(root = repoRoot) {
-  return workspaceMembers(root).flatMap((member) => {
-    const manifest = readFileSync(join(root, member, "Cargo.toml"), "utf8");
-    // Rustdoc tests libraries only, and Cargo refuses `--doc` for any other package.
-    if (!existsSync(join(root, member, "src/lib.rs")) && !/^\[lib\]/mu.test(manifest)) return [];
-    const places = readdirSync(join(root, member), { recursive: true })
-      .map((path) => path.replaceAll("\\", "/"))
+  return workspacePackages(root).flatMap(({ name, manifest_path: manifest, targets }) => {
+    // Cargo refuses `--doc` for a package that has no library.
+    if (!targets.some(({ doctest }) => doctest)) return [];
+    const folder = dirname(manifest);
+    const files = readdirSync(folder, { recursive: true })
       .filter((path) => path.endsWith(".rs"))
-      .sort()
-      .flatMap((path) =>
-        possibleDoctests(readFileSync(join(root, member, path), "utf8")).map(
-          (line) => `${member}/${path}:${line}`,
-        ),
-      );
-    if (!places.length) return [];
-    const name = /^\[package\][^[]*?^name\s*=\s*"([^"]+)"/mu.exec(manifest)?.[1];
-    if (!name) throw new Error(`${member}/Cargo.toml names no package.`);
-    return [{ name, places }];
+      .map((path) => join(folder, path));
+    for (const { doctest, src_path: file } of targets)
+      if (doctest && !files.includes(file)) files.push(file);
+    const places = files.sort().flatMap((file) => {
+      const source = readFileSync(file, "utf8");
+      const lines = [...possibleDoctests(source), ...unreadSources(source, file, folder)];
+      return lines.map((line) => `${relative(root, file).replaceAll("\\", "/")}:${line}`);
+    });
+    return places.length ? [{ name, places }] : [];
   });
 }
 
