@@ -49,7 +49,7 @@ const checked = (appRoot: string, state: string): Checked => {
       ? "unapproved"
       : state === "gone"
         ? "unchecked"
-        : state === "changed"
+        : state === "changed" || state === "renamed and changed"
           ? "changed"
           : "approved",
     approval,
@@ -71,7 +71,7 @@ const answer = async (request: OwnerAppPublicationRequest): Promise<unknown> => 
         path: "/apps",
         apps: Object.entries(apps).map(([appRoot, state]) => ({
           appRoot,
-          ...(state === "gone" ? { missing: true } : {}),
+          ...(state === "gone" || state.startsWith("renamed") ? { missing: true } : {}),
         })),
       };
     case "checkLocal":
@@ -104,6 +104,10 @@ const answer = async (request: OwnerAppPublicationRequest): Promise<unknown> => 
       };
     case "launchLocal":
       return { kind: "localLaunched", publicationId: request.publicationId, url: OPENS };
+    case "withdraw":
+      // Without an approval or a folder, main no longer lists it.
+      delete apps.trip;
+      return { kind: "withdrawn", publicationId: request.publicationId, authorityRevision: 2 };
     default:
       return { kind: "cancelled" };
   }
@@ -204,6 +208,26 @@ it("shows which apps open, which wait and why, with each one's next step", async
   await row("board").findByText("Ready to open");
   expect(buttons("board")).toEqual(["App access", "Open"]);
 });
+
+// The folder is "Trip" now, on a disk that ignores case, so main still reads it as "trip".
+it.each(["renamed", "renamed and changed", "gone"])(
+  "stops an app whose folder is %s, and prepares nothing for it",
+  async (state) => {
+    apps = { trip: state, board: "ready" };
+    show();
+    await openList();
+    await row("trip").findByText("Folder missing");
+    const next = row("trip").getByRole("button", { name: "App access" });
+    expect(next.hasAttribute("data-next")).toBe(true);
+    await user.click(row("trip").getByRole("button", { name: "App access" }));
+    await user.click(await screen.findByRole("button", { name: "Remove approval" }));
+    await waitFor(() => expect(screen.queryByTestId("your-app-trip")).toBeNull());
+    expect(screen.queryByTestId("app-publication-dialog")).toBeNull();
+    await row("board").findByText("Ready to open");
+    expect(actions("prepareLocal")).toEqual([]);
+    expect(reportError).not.toHaveBeenCalled();
+  },
+);
 
 it("opens an app in the browser, and reports one that doesn't open", async () => {
   apps = { board: "ready" };

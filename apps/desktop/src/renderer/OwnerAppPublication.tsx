@@ -222,6 +222,8 @@ type PublicationProps = {
   publishOnly?: boolean;
   /** The person's own app on a canvas shared with them. It runs only here, and Approve opens it in the browser. */
   personal?: boolean;
+  /** The app's folder is gone, so there is nothing to prepare. Its approval can still be removed. */
+  sourceMissing?: boolean | undefined;
   reportError?: ReportPermissionError;
   onLocalChange?: () => void;
   onCollectionsChange?: () => void;
@@ -902,7 +904,7 @@ function PublicationDialog(
   // Only a first review stages the island, which creates its Collections. A changed source prepares like any app, so an
   // island that now calls outside services can still be approved here.
   const stageIsland = props.appRoot === ISLAND_APP_ROOT && publishes && !approval;
-  const needsCandidate = !!review && !staged && (!approval || changed);
+  const needsCandidate = !props.sourceMissing && !!review && !staged && (!approval || changed);
 
   // A first review or changed source shows the exact candidate, so approval binds what the person read.
   const prepareLocalCandidate = async () => {

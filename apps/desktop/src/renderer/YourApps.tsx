@@ -33,7 +33,9 @@ export function YourApps(props: {
     setOpen(true);
     setReads((count) => count + 1);
   }, []);
-  const [access, setAccess] = useState<string | null>(null);
+  const [access, setAccess] = useState<{ appRoot: string; missing?: true | undefined } | null>(
+    null,
+  );
   const [offering, setOffering] = useState(false);
   const [opening, setOpening] = useState<string | null>(null);
   const mounted = useRef(true);
@@ -168,7 +170,7 @@ export function YourApps(props: {
                     onReadAgain={show}
                     opening={opening === appRoot}
                     onOpen={(publicationId) => void launch(appRoot, publicationId)}
-                    onAccess={() => setAccess(appRoot)}
+                    onAccess={() => setAccess({ appRoot, missing })}
                     onOffer={
                       owner !== null && !offering && !missing ? () => void offer(appRoot) : null
                     }
@@ -186,7 +188,14 @@ export function YourApps(props: {
           <LazyOwnerAppReviewDialog
             personal
             workspaceId={workspaceId}
-            appRoot={access}
+            appRoot={access.appRoot}
+            sourceMissing={access.missing}
+            onLocalChange={() => {
+              // Without its folder, an app that was stopped has nothing left to show.
+              if (!access.missing) return;
+              setAccess(null);
+              show();
+            }}
             reportError={reportError}
             visible
             onClose={() => setAccess(null)}
@@ -243,14 +252,15 @@ function AppRow(props: {
   const approval = value?.approval;
   const changed = value?.review === "changed" || value?.collectionsChanged === true;
   const unsure = value?.review === "unchecked" || value?.collectionsUnchecked === true;
-  const ready = !!approval?.active && !changed && !unsure;
+  // A disk that ignores case still reads a folder that has another name now.
+  const ready = !!approval?.active && !props.missing && !changed && !unsure;
   const [Icon, tone, words] = ready
     ? ([CircleCheck, "text-success", "Ready to open"] as const)
     : approval
       ? ([
           TriangleAlert,
           "text-warning",
-          changed ? "Changes wait for you" : props.missing ? "Folder missing" : "Couldn’t check",
+          props.missing ? "Folder missing" : changed ? "Changes wait for you" : "Couldn’t check",
         ] as const)
       : value?.ended.length
         ? ([CircleDashed, "text-muted", "Stopped"] as const)
