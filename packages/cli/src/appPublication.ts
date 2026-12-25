@@ -962,7 +962,14 @@ export const OwnerAppPublicationResult = z.discriminatedUnion("kind", [
       stage: StagedAppSummary.optional(),
     })
     .strict(),
-  z.object({ kind: z.literal("stagedListed"), stages: z.array(StagedAppSummary).max(16) }).strict(),
+  // incomplete says that dohc couldn't read every staged review, so one may be missing.
+  z
+    .object({
+      kind: z.literal("stagedListed"),
+      stages: z.array(StagedAppSummary).max(16),
+      incomplete: z.literal(true).optional(),
+    })
+    .strict(),
   z
     .object({
       kind: z.literal("stagedApproved"),

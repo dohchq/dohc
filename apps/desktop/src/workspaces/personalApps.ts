@@ -29,7 +29,7 @@ import {
 import type { ClosedAppBuild, ClosedAppBuildRequest } from "./closedAppCompiler";
 import type { LocalAppLaunchBackend, LocalAppLaunchHost } from "./localAppLaunch";
 import { datasetTypes, DATASET_TYPES_FOLDER } from "./datasetTypes";
-import type { AppApprover } from "./appApproval";
+import type { AppApprover, AppWaits } from "./appApproval";
 import {
   createLocalAppStore,
   type LocalAppKind,
@@ -101,7 +101,11 @@ async function walk(folder: string, under: string | undefined) {
   const visit = async (relative: string) => {
     const entries = await readdir(join(folder, ...relative.split("/").filter(Boolean)), {
       withFileTypes: true,
-    }).catch(() => []);
+    }).catch((error: NodeJS.ErrnoException) => {
+      // An app's folder that can't be read is not an app without files.
+      if (relative === under && error.code !== "ENOENT") throw error;
+      return [];
+    });
     for (const entry of entries) {
       if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
       const path = relative ? `${relative}/${entry.name}` : entry.name;
@@ -540,6 +544,7 @@ export function createPersonalApps(options: {
     approval: store.approval,
     checkApproval: store.checkApproval,
     has: (publicationId: string) => store.has(publicationId),
+    heldApp: (publicationId: string) => store.heldRow(publicationId)?.candidate,
     list: (appRoot: string) =>
       store.list(appRoot).map((row) => ({
         ...ofKind(row.kind).describe(row),
@@ -612,6 +617,7 @@ export function createPersonalAppPublication<
     operation: Operation,
     input: { submitId: string; files: OfferedFile[] },
   ): ReturnType<typeof sendShareProposal>;
+  waits?(workspaceId: string, appRoot: string, asks: AppWaits | null): Promise<void>;
   verify?(): Pick<VerifyLocalAppFrontendDeps, "compileDataset" | "datasetRuntime" | "runBrowser">;
 }) {
   const folderOf = (workspace: Workspace) =>
@@ -723,6 +729,7 @@ export function createPersonalAppPublication<
       return memberDatasetCapability(reference, datasetId, description, edits, alias);
     },
     appSource,
+    ...(deps.waits ? { waits: deps.waits } : {}),
     ...(deps.verify ? { verifyFrontend } : {}),
     launchLocalDataset: async (workspace, publicationId, signal) =>
       (await deps.hostFor(workspace, signal)).launcher.launch(publicationId, signal),
@@ -750,8 +757,9 @@ export function createPersonalAppPublication<
     if (reviewing && (await deps.hostFor(workspace, signal)).apps.approval(appRoot).revision)
       return;
     const { apps } = await openPersonalAppFolder(folderOf(workspace), []);
-    if (!apps.some((app) => app.appRoot === appRoot))
-      throw new Error("Set appRoot to the app's folder name, exactly as personalFolder lists it.");
+    if (apps.some((app) => app.appRoot === appRoot)) return;
+    await deps.waits?.(workspace.workspaceId, appRoot, null);
+    throw new Error("Set appRoot to the app's folder name, exactly as personalFolder lists it.");
   };
   // Every refusal comes before anything leaves this computer.
   const offer = async (

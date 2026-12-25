@@ -454,6 +454,12 @@ what one reaches in the window, under Your apps on that canvas. The share doesn'
 include its lists' rules, so any changed rules wait for the person. A Personal app
 runs only the actions their own access allows, and stays on this computer.
 
+An app refused on this computer, or a Personal app, leaves one row in that
+workspace's Notices with what the comparison found. The row approves nothing, and
+agents can't read it. If an agent takes the request back, the row stays until the
+person opens the app's access card, which then finds that nothing waits. A refused
+earlier version leaves none, and neither do links and canvas recipients yet.
+
 A person can ask a private Room to build and open a new local app. Only the
 authenticated run on Main in the owning home can open it, and only with no
 data or the exact Collection revisions it created. The local store checks the

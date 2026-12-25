@@ -159,6 +159,7 @@ export interface CanvasDeskCallbacks {
   openCanvasSettings: (page?: "automations") => void;
   // Settings › Agents, at the personal agent whose id is given.
   openAgentSettings: (agentId?: string) => void;
+  showAppAccess: (appRoot: string, versionId?: string) => void;
   openCanvasHistory: () => void;
   placeFileOnCanvas: (path: string) => void;
   importFiles: () => void;
@@ -849,6 +850,7 @@ export function CanvasRuntimeHost(props: {
     reviewingAccountDeletion: props.accountDeletion.reviewing,
     onChangePrivacy: changePrivacy,
     onOpenTarget: openNoticeTarget,
+    onOpenAppAccess: (appRoot) => deskRef.current?.showAppAccess(appRoot, "main"),
     privateCopyNotices: privateCopyReviews.notices,
     bellContainer: workspaceStopped ? null : bellSlot,
   });

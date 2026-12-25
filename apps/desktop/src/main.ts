@@ -688,7 +688,7 @@ import {
   syncedLiveReloadRoster,
 } from "./workspaces/liveReloadPolicy";
 import { captureLiveBuild } from "./workspaces/liveBuildCapture";
-import { checkKeptRules } from "./workspaces/appApproval";
+import { checkKeptRules, type AppWaits } from "./workspaces/appApproval";
 import {
   CollectionAutomations,
   type CollectionAutomationsOptions,
@@ -13091,6 +13091,12 @@ function registerIpcHandlers(): AgentDoors {
       },
     };
   };
+  const waits = (workspaceId: string, appRoot: string, asks: AppWaits | null) =>
+    noticeStore()
+      .setAppWaits(workspaceId, appRoot, asks)
+      // An open access card shows what the app asks for now.
+      .then((changed) => void (changed && asks && windowEmit.localAppsChanged({ workspaceId })))
+      .catch((error) => console.warn("[desktop] app waits notice:", error));
   const localPublication = createLocalOwnerAppPublicationHandler<
     DesktopRendererWorkspaceOperation["workspace"],
     {
@@ -13101,6 +13107,7 @@ function registerIpcHandlers(): AgentDoors {
     }
   >({
     ...ownerPublicationDependencies,
+    waits,
     islandUpdate,
     datasetForWorkspace: localDatasetHostFor,
     approvedArtifacts: async (workspace, datasetId, signal) =>
@@ -13220,6 +13227,7 @@ function registerIpcHandlers(): AgentDoors {
       await warmCredentialCache();
       return sharedViewOf(workspace.workspaceId)?.writer === "other";
     },
+    waits,
     hostFor: personalAppsFor,
     data: datasetDependencies.namedDataForWorkspace,
     withAdapter: ownerPublicationDependencies.withAdapter,
