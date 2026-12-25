@@ -10,8 +10,20 @@ import { documentWords } from "@dohc/interface-words/documents";
 import { isUtf8 } from "node:buffer";
 import { createHash, randomUUID } from "node:crypto";
 import type { FileHandle } from "node:fs/promises";
-import { link, lstat, mkdir, open, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import {
+  link,
+  lstat,
+  mkdir,
+  open,
+  readdir,
+  realpath,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { TextDecoder } from "node:util";
 import { renameWithRetry } from "../atomicReplaceFile";
 import { isInside } from "../security/pathContainment";
@@ -159,17 +171,49 @@ export async function resolveWorkspaceFile(
   return target;
 }
 
+// A save moves the old file into .dohc, then moves the new one from beside it
+// into its place. For a moment nothing is there, or the path seems to lead
+// elsewhere. The longest such moment measured on a busy PC was 82 ms.
+const SAVE_WAIT_MS = 500;
+
+async function isSavingBeside(
+  rootPath: string,
+  relativePath: string,
+  access: "read" | "write",
+): Promise<boolean> {
+  try {
+    // The path may have been refused, so list only a folder it may lead to.
+    const { resolvedAbsolute } = await assertResolvedWorkspacePath({
+      ...{ rootPath, absolutePath: dirname(join(rootPath, relativePath)) },
+      ...{ spelled: relativePath, label: "Document path", access },
+    });
+    const names = await readdir(resolvedAbsolute);
+    return names.some((name) => name.startsWith(".dohc-write-") && name.endsWith(".tmp"));
+  } catch {
+    return false;
+  }
+}
+
+/** Null when no document is there. Waits for a save that is replacing its file. */
 export async function resolveWorkspaceDocument(
   rootPath: string,
   relativePath: string,
   access: "read" | "write",
 ): Promise<string | null> {
-  try {
-    return (await resolveWorkspaceFile(rootPath, relativePath, access)).resolvedPath;
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException)?.code;
-    if (code === "ENOENT" || code === "ENOTDIR") return null;
-    throw error;
+  const until = performance.now() + SAVE_WAIT_MS;
+  for (let last = false; ;) {
+    try {
+      return (await resolveWorkspaceFile(rootPath, relativePath, access)).resolvedPath;
+    } catch (error) {
+      if (last) {
+        const code = (error as NodeJS.ErrnoException)?.code;
+        if (code === "ENOENT" || code === "ENOTDIR") return null;
+        throw error;
+      }
+      // A save can end between two looks, so there is always one more.
+      last = performance.now() > until || !(await isSavingBeside(rootPath, relativePath, access));
+      if (!last) await delay(10);
+    }
   }
 }
 

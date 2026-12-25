@@ -639,6 +639,59 @@ describe("CanvasRuntimeHost", () => {
     expect(await screen.findByTestId("conflict-review-dialog")).toBeTruthy();
   });
 
+  it("offers each waiting merge in a toast, then keeps it in Notices until it ends", async () => {
+    const waiting = (reviewId: string, name: string) => ({
+      ...{ reviewId, name, files: 1, askedAtMs: 1 },
+    });
+    let reviews = [
+      waiting("7c1e0f0a-3a52-4a44-9a0a-0d2c5f6b7e81", "Night train"),
+      waiting("0b0ff7f1-6df5-4a0b-8f2f-5b7f2a4c9d10", "\u202EPicnic"),
+    ];
+    let changed = (_event: { workspaceId: string }) => {};
+    const file = { path: "plan.md", change: "edited", together: 0 };
+    const review = { workspace: "Trip", workspaceFolder: "/t", folder: "/c", files: [file] };
+    setupBridge({
+      listPrivateCopyReviews: vi.fn(async () => ({ reviews })),
+      onPrivateCopyReviewsChanged: (listener: typeof changed) => {
+        changed = listener;
+        return () => undefined;
+      },
+      readPrivateCopyReview: vi.fn(async ({ reviewId }: { reviewId: string }) => ({
+        ...{ ...review, unlisted: [], notMerged: [], notMergedTotal: 0 },
+        name: reviews.find((asked) => asked.reviewId === reviewId)!.name,
+      })),
+    });
+    renderHost(vi.fn(), {});
+    const toasts = await screen.findAllByTestId("private-copy-toast");
+    expect(toasts.map((toast) => toast.querySelector("span")!.textContent)).toEqual([
+      "“Night train” is ready to merge. 1 file waits for your answer.",
+      "“\uFFFDPicnic” is ready to merge. 1 file waits for your answer.",
+    ]);
+    // Nothing opens over someone's work until they ask for it.
+    expect(screen.queryByTestId("private-copy-review")).toBeNull();
+    fireEvent.click(within(toasts[1]!).getByRole("button", { name: "Close" }));
+    fireEvent.click(within(toasts[0]!).getByRole("button", { name: "Review" }));
+    await screen.findByRole("heading", { name: "Merge “Night train” into Trip?" });
+    expect(screen.queryByTestId("private-copy-toast")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Finish later" }));
+    await waitFor(() => expect(screen.queryByTestId("private-copy-review")).toBeNull());
+
+    fireEvent.click(screen.getByRole("button", { name: /Notices/u }));
+    const row = await screen.findByTestId(`notice-private-copy-${reviews[1]!.reviewId}`);
+    fireEvent.click(within(row).getByRole("button", { name: "Review" }));
+    await screen.findByTestId("private-copy-review");
+    reviews = reviews.slice(0, 1);
+    await act(async () => changed({ workspaceId: WORKSPACE.workspaceId }));
+    await waitFor(() => expect(screen.queryByTestId("private-copy-review")).toBeNull());
+
+    // Coming back to the workspace shows its row, not the toast again.
+    cleanup();
+    renderHost(vi.fn(), {});
+    fireEvent.click(await screen.findByRole("button", { name: /Notices/u }));
+    await screen.findByTestId(`notice-private-copy-${reviews[0]!.reviewId}`);
+    expect(screen.queryByTestId("private-copy-toast")).toBeNull();
+  });
+
   it("renders WorkspaceFolderMissingCover at z-20, isolates inert canvas, closes desk sheets, and keeps open-workspace working", async () => {
     const pickWorkspaceRoot = vi.fn(async () => null);
     const closeSheets = vi.fn();

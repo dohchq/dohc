@@ -15,6 +15,7 @@ import { readDrawing } from "./workspaces/drawingEdit";
 import { linksOperations } from "./ipc/linksOperations";
 import { retrievalOperations } from "./ipc/retrievalOperations";
 import { heldChangeOperations } from "./ipc/heldChangeOperations";
+import { privateCopyReviewOperations } from "./ipc/privateCopyReviewOperations";
 import { createWorkspaceHeldChanges } from "./workspaces/workspaceHeldChanges";
 import {
   shareHandoffOperations,
@@ -393,7 +394,8 @@ import { createMessageDeleteAction } from "./ipc/messageDeleteAction";
 import { removeDirectCache } from "./workspaces/directCacheCleanup";
 import { createEndedCopies, type ShareStanding } from "./workspaces/endedCopy";
 import { WorkspaceCopyStoppedError } from "./workspaces/copyWorkspaceFiles";
-import { createPrivateCopies, mergeQuestionBox } from "./workspaces/privateCopies";
+import { createPrivateCopies } from "./workspaces/privateCopies";
+import { createPrivateCopyReviews } from "./workspaces/privateCopyReviews";
 import { isInsideOrUnknown } from "./security/pathContainment";
 import { readSharedViewProjectionDebt } from "./workspaces/sharedView";
 import {
@@ -3269,6 +3271,7 @@ const removePhysicalWorkspace = createPhysicalWorkspaceRemoval({
     cachedAgentThreads?.canvasLinksChanged();
     forwardProblems.delete(workspaceId);
     chatDispatchNotices.clear(workspaceId, "forward-stuck");
+    privateCopyReviews.forget(workspaceId);
   },
   confirmRemoval: keptTypingRemoval.confirmRemoval,
   removeDrafts: keptTypingRemoval.removeDrafts,
@@ -3348,8 +3351,31 @@ const endedCopies = createEndedCopies({
   logError: (message, error) => console.warn(message, error),
 });
 
-// Private copies of this computer's workspaces. dohc copy runs them. A person
-// approves each merge here.
+// The merges that wait for a person, who answers in the workspace's window.
+const privateCopyReviews = createPrivateCopyReviews({
+  changed: (workspaceId) => windowEmit.privateCopyReviewsChanged({ workspaceId }),
+  show: async (workspaceId) => {
+    const shows = (window: BrowserWindow) =>
+      windowShowsWorkspace(
+        rendererWorkspaceSessions.current(window.webContents),
+        workspaceId,
+        workspaceAuthorities,
+      );
+    const window = workspaceWindows.answering().find(shows);
+    if (window) {
+      // Someone may be typing somewhere else, so an open window only asks to
+      // be seen. A new one comes to the front, where no key press can approve.
+      if (!window.isFocused()) window.flashFrame(true);
+      return;
+    }
+    const entry = findWorkspace(workspaceId);
+    if (!entry) throw new Error("This workspace isn't on dohc's list.");
+    await desktopWindows.openWorkspaceInWindow(workspaceSummaryFor(entry), shows);
+  },
+  now: Date.now,
+});
+
+// Private copies of this computer's workspaces. dohc copy runs them.
 const privateCopies = createPrivateCopies({
   file: () => join(stateDir(), "private-copies.json"),
   workspaceName: (workspaceId) => {
@@ -3446,18 +3472,7 @@ const privateCopies = createPrivateCopies({
       await sessions.closeWorkspace(folder);
     }
   },
-  askToMerge: async (question) => {
-    const window =
-      desktopWindows.workspaceWindows
-        .answering()
-        .find(
-          ({ webContents }) =>
-            rendererWorkspaceSessions.current(webContents)?.workspaceId ===
-            question.workspace.workspaceId,
-        ) ?? liveWorkspaceWindow();
-    const { response } = await showMessageBox(mergeQuestionBox(question), window);
-    return response === 0;
-  },
+  reviews: privateCopyReviews,
   person: localPerson,
   trashItem: (path) => shell.trashItem(path),
   now: Date.now,
@@ -10650,6 +10665,7 @@ const appLifecycle = createAppLifecycle<BrowserWindow, WorkspaceSummary, Desktop
           automationWakeConsumer.stop(),
           chatWakes.stop(),
           cloudSessionEnd.stop(),
+          privateCopyReviews.close(),
         ]);
       },
       stopSearch: () => workspaceSearchOwner.dispose(),
@@ -10808,6 +10824,7 @@ const openPathOpener = createOpenPathOpener<WorkspaceSummary, BrowserWindow>({
     folderNames: (path) => folderNamesSync(path),
   },
   confirm: async (folder, window) => {
+    await privateCopies.refuseOpening(folder.rootPath);
     const parent = window ?? liveWorkspaceWindow();
     const cloudSync = await detectCloudSyncFolder(folder.rootPath).catch(() => null);
     const confirmed = await confirmOpenPathWorkspace(
@@ -10821,7 +10838,6 @@ const openPathOpener = createOpenPathOpener<WorkspaceSummary, BrowserWindow>({
     return confirmed;
   },
   register: async (rootPath) => {
-    await privateCopies.refuseOpening(rootPath);
     const created = await createWorkspaceFolder({
       rootPath,
       homeDir: effectiveHome(),
@@ -11412,6 +11428,16 @@ function registerIpcHandlers(): AgentDoors {
     readHeldChange: async ({ path }, { operation }) => ({
       change: await workspaceHeldChanges.change(operation.workspace, path),
     }),
+  });
+  registerOperations(operationBoundary, privateCopyReviewOperations, {
+    listPrivateCopyReviews: async ({ workspaceId }) => privateCopyReviews.list(workspaceId),
+    readPrivateCopyReview: ({ workspaceId, reviewId }) =>
+      privateCopyReviews.read(workspaceId, reviewId),
+    readPrivateCopyReviewFile: ({ workspaceId, reviewId, file }) =>
+      privateCopyReviews.readFile(workspaceId, reviewId, file),
+    showPrivateCopyFolder: async ({ workspaceId, reviewId }) =>
+      shell.showItemInFolder(privateCopyReviews.folder(workspaceId, reviewId)),
+    settlePrivateCopyReview: (input) => privateCopyReviews.settle(input),
   });
   registerOperations(operationBoundary, shareCopyOperations, {
     getShareCopyDetails: (input, { event }) => shareCopyHandler(event.sender, input),

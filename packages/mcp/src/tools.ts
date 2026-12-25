@@ -2657,6 +2657,7 @@ export async function requestDeclaredWriteTool(
   ctx: ToolContext,
   tool: DeclaredWriteTool,
   args: unknown,
+  signal?: AbortSignal,
 ): Promise<Record<string, unknown> | null> {
   const { socket } = DECLARED_WRITE_TOOLS[tool];
   const shape = Object.hasOwn(WRITE_TOOL_SHAPES, tool)
@@ -2672,10 +2673,12 @@ export async function requestDeclaredWriteTool(
     input = { ...input, path: resolved.normalized };
   }
   const namesRun = socket.admission.run === "may-name-its-run" && ctx.runId !== undefined;
-  const result = (await requestCli(ctx, socket.verb, {
-    ...(namesRun ? { runId: ctx.runId } : {}),
-    ...input,
-  } as never)) as Record<string, unknown> | null;
+  const result = (await requestCli(
+    ctx,
+    socket.verb,
+    { ...(namesRun ? { runId: ctx.runId } : {}), ...input } as never,
+    signal,
+  )) as Record<string, unknown> | null;
   return shape?.fromSocket ? shape.fromSocket(result) : result;
 }
 
