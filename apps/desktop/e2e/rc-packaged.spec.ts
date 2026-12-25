@@ -1109,8 +1109,28 @@ const listId = (page: Page, workspaceId: string, name: string) =>
     },
     [workspaceId, name],
   );
+/** Opens an empty row to type in. A new list opens with its first row ready, and then offers no Add record. */
+async function startRow(list: ReturnType<typeof canvasWidget>) {
+  const input = list.locator("[data-cell-editor] input");
+  const add = list.getByRole("grid").getByRole("button", { name: "Add record", exact: true });
+  await expect(input.or(add).first()).toBeVisible();
+  if (!(await input.isVisible())) await add.click();
+}
+/** Closes the notices in the corner, which can cover what a person wants to press. */
+async function closeNotices(page: Page) {
+  const close = page
+    .getByTestId("notice-toasts")
+    .getByRole("button", { name: /^(Close|Dismiss)/u });
+  for (let press = 0; press < 5 && (await close.count()) > 0; press++) {
+    await close
+      .first()
+      .click({ timeout: 5_000 })
+      .catch(() => undefined);
+    await delay(400);
+  }
+}
 async function addRow(list: ReturnType<typeof canvasWidget>, text: string, shown = true) {
-  await list.getByRole("grid").getByRole("button", { name: "Add record", exact: true }).click();
+  await startRow(list);
   const input = list.locator("[data-cell-editor] input");
   await input.fill(text);
   await input.press("Enter");
@@ -1388,7 +1408,7 @@ test("rows survive the app ending while it saves them", async () => {
     const entered: Array<{ text: string; at: number }> = [];
     let ended = false;
     const typing = (async () => {
-      await list.getByRole("grid").getByRole("button", { name: "Add record", exact: true }).click();
+      await startRow(list);
       for (let at = 1; !ended; at++) {
         const text = `Round ${round} row ${at}`;
         const input = list.locator("[data-cell-editor] input");
@@ -1616,7 +1636,7 @@ test("entering rows quickly", async () => {
       )
       .toBe(true);
     await fault(id, phase.server);
-    await list.getByRole("grid").getByRole("button", { name: "Add record", exact: true }).click();
+    await startRow(list);
     await expect(list.locator("[data-cell-editor] input")).toBeVisible();
     // Typed inside the window, so the numbers hold the app's own work and not the test driver's.
     const measured = await pc.page.evaluate(
@@ -1904,6 +1924,7 @@ test("a change discarded while signed out never comes back", async () => {
     await expect(discard.first()).toBeVisible({ timeout: 30_000 });
     let pressed = 0;
     for (; pressed < 10 && (await discard.count()) > 0; pressed++) {
+      await closeNotices(desk);
       await discard.first().click();
       await delay(1_000);
     }
