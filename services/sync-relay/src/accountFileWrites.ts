@@ -45,7 +45,9 @@ import {
   ServiceHostRetirementConflict,
   endIdleRetireHold,
   type RetireIdleServiceHostEnrollmentResult,
+  type ServiceHostEnrollment,
   type ServiceHostRetirementPreparation,
+  LiveHostingRefusal,
 } from "./storage/serviceHostEnrollment";
 
 export type AccountFileWriteOperation =
@@ -633,6 +635,31 @@ async function prepareLiveMutation(
     }
   }
   return { blocked: null, release: outcome.release };
+}
+
+/**
+ * Opens a page for live editing. When a deleted page still holds the name, lets go of that page
+ * first. Null while the host is still letting it go: nothing waits here, so the caller asks again
+ * with access and a page read afresh. A delete made on a phone does this itself, and one that syncs
+ * in from a computer leaves it to the next open.
+ */
+export function openLivePage(
+  storage: SyncRelayStorage,
+  input: Parameters<SyncRelayStorage["ensureOwnedLiveDocument"]>[0] & {
+    /** Whether the live host detached the copy it holds an enrollment in. */
+    diverged(enrollment: ServiceHostEnrollment): boolean;
+  },
+): ServiceHostEnrollment | null {
+  try {
+    return storage.ensureOwnedLiveDocument(input);
+  } catch (error) {
+    if (!(error instanceof RelayError) || error.code !== "conflict") throw error;
+    const released = storage.releaseDeletedServiceHostEnrollment(input);
+    if (released === "draining") return null;
+    if (released === "diverged") throw new LiveHostingRefusal("session-host-diverged");
+    if (released !== "released") throw error;
+    return storage.ensureOwnedLiveDocument(input);
+  }
 }
 
 export async function retireIdleLiveNote(

@@ -590,13 +590,14 @@ export async function startSelfHostedLiveHost(options: {
       if (selected && !signal.aborted) {
         for (const row of selected.obsolete) leave(row);
         // A sibling document keeps its workspace attached, so its replica confirms each departed document gone.
-        for (const row of selected.departing) {
-          if (
-            selected.targets.some((target) => target.workspaceId === row.workspaceId) &&
-            current?.retains(row) === false
-          )
-            leave(row);
-        }
+        // So does a departing sibling the host still holds, which can wait for its owner without holding back the others.
+        const attaching = new Set(
+          [...selected.targets, ...selected.departing.filter((row) => current?.retains(row))].map(
+            (row) => row.workspaceId,
+          ),
+        );
+        for (const row of selected.departing)
+          if (attaching.has(row.workspaceId) && current?.retains(row) === false) leave(row);
         // Once every retired document on the page left, or stayed through a pull
         // after it departed whose departed list reached it, the next page gets
         // its turn, so documents that stay cannot keep the ones after them from

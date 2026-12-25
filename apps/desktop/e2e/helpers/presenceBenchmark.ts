@@ -331,6 +331,7 @@ export async function createPresenceFixture(options: {
       changes,
       readinessLimits: profile.desktopReadiness,
       hostsMemberDocuments: () => false,
+      diverged: () => false,
     });
     const live = createNamedLiveRoutes({
       kind: "named",

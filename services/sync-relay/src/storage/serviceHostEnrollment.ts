@@ -43,6 +43,7 @@ import { LIVE_JOURNAL_TABLE } from "./schema";
 import { badRequest, notFound, relayError } from "../errors";
 import { liveEditors } from "../liveEditors";
 import { NO_LIVE_AUTHORITY, notifyRelayWrite } from "../relayWriteChanges";
+import { currentFileObjectId, hasCurrentFile } from "./currentFiles";
 import { hostedSeedSource } from "./objectIndex";
 import {
   AGENT_ONLY_MAX_DOCUMENTS,
@@ -311,7 +312,8 @@ export type LiveHostingRefusalReason =
   | "paused"
   | "live_paused_by_owner"
   | "live_host_full"
-  | "document-unavailable";
+  | "document-unavailable"
+  | "session-host-diverged";
 export class LiveHostingRefusal extends Error {
   constructor(readonly reason: LiveHostingRefusalReason) {
     super(
@@ -321,7 +323,9 @@ export class LiveHostingRefusal extends Error {
           ? "Live editing is stopped for this document. Resume it to continue."
           : reason === "document-unavailable"
             ? "The document is no longer at this path."
-            : "The owner stopped live editing for this document.",
+            : reason === "session-host-diverged"
+              ? "The server's live editing copy needs its operator."
+              : "The owner stopped live editing for this document.",
     );
   }
 }
@@ -2762,6 +2766,64 @@ export function clearDrainedDeletedServiceHostEnrollment(
   return ownedObjectTx(storage, input, (workspaceId, objectId) =>
     clearDrainedDeletedInTx(storage, workspaceId, objectId),
   );
+}
+
+/**
+ * Frees a name whose enrollment belongs to a deleted page once another page has the name. The host
+ * let the deleted page go already, so this retires it as `reclaim` does, and clears it once the
+ * host has drained it. Edits that aren't saved yet, or an open editor, keep it. "none" when no
+ * deleted page holds the name, and "diverged" when the host will never drain it.
+ */
+export function releaseDeletedServiceHostEnrollment(
+  storage: StorageContext,
+  input: {
+    workspaceId: string;
+    path: string;
+    nowMs: number;
+    guard(): void;
+    diverged(enrollment: ServiceHostEnrollment): boolean;
+  },
+): "none" | "released" | "held" | "draining" | "diverged" {
+  const workspaceId = parseWorkspaceId(input.workspaceId),
+    path = canonicalPath(input.path),
+    nowMs = timestamp(input.nowMs),
+    main = { workspaceId, versionId: "main" },
+    standing = storage.captureStanding(),
+    afterCommit: Array<() => void> = [];
+  const result = storage.tx((): ReturnType<typeof releaseDeletedServiceHostEnrollment> => {
+    standing();
+    input.guard();
+    const current = read(storage, workspaceId, path);
+    if (!current) return "none";
+    const { objectId } = current;
+    const there = storage.objectIdAtPathInVersion({ ...main, path });
+    const last = storage.objectMoment({ ...main, objectId });
+    // The log also keeps a delete that computers refused, made from an older text. The stored files
+    // show whether the page really left and the other one took the name.
+    if (
+      there === undefined ||
+      there === objectId ||
+      last?.path !== null ||
+      currentFileObjectId(storage, { ...main, path }) !== there ||
+      hasCurrentFile(storage, { ...main, objectId })
+    )
+      return "none";
+    if (isMutationFenced(storage, workspaceId, objectId)) return "held";
+    if (liveEditors(storage).connected(current)) return "held";
+    if (clearDrainedDeletedInTx(storage, workspaceId, objectId)) return "released";
+    if (
+      hasPendingLiveState(storage.db, workspaceId, objectId) ||
+      hasServiceHostConflictEffect(storage, current)
+    )
+      return "held";
+    if (current.hostDrainedAtMs === null && input.diverged(current)) return "diverged";
+    if (!current.retired) reclaim(storage, current, nowMs, afterCommit);
+    if (current.hostDrainedAtMs === null) return "draining";
+    // Nothing is left for the host to drain, as for a paused page, so waiting wouldn't free the name.
+    return clearDrainedDeletedInTx(storage, workspaceId, objectId) ? "released" : "held";
+  });
+  for (const run of afterCommit) run();
+  return result;
 }
 
 const EDIT_SHARE_COLUMNS = `s.share_id,s.workspace_id,s.granter_user_id,s.selector_json,s.created_at_ms`;

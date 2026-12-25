@@ -54,7 +54,10 @@ import {
   LiveRoomTerminalHostError,
   type LiveRooms,
 } from "./liveRoom";
-import { isObjectMutationFenced } from "./storage/serviceHostEnrollment";
+import {
+  isObjectMutationFenced,
+  type ServiceHostEnrollment,
+} from "./storage/serviceHostEnrollment";
 import { createLiveTickets } from "./liveTickets";
 import { createNamedDesktopLive } from "./namedDesktopLive";
 import type { NamedLiveBrowserHttpLimits } from "./namedLiveBrowserHttp";
@@ -868,6 +871,7 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
             control.configuredHostId === selfHostedLiveHostId(deployment.history.namespace)
           );
         },
+        diverged: (row: ServiceHostEnrollment) => !!readiness && readiness.diverged(row),
         hostBlocked: (document: { workspaceId: string; objectId: string }) =>
           storage.getLiveHostControl()?.configuredMode === "service"
             ? selfHost?.blocked(document)

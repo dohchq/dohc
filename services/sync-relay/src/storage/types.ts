@@ -980,6 +980,11 @@ export interface SyncRelayStorage {
       typeof import("./serviceHostEnrollment").rebindRetiredServiceHostEnrollment
     >[1],
   ): import("./serviceHostEnrollment").RebindRetiredServiceHostEnrollmentResult;
+  releaseDeletedServiceHostEnrollment(
+    input: Parameters<
+      typeof import("./serviceHostEnrollment").releaseDeletedServiceHostEnrollment
+    >[1],
+  ): ReturnType<typeof import("./serviceHostEnrollment").releaseDeletedServiceHostEnrollment>;
   clearDrainedDeletedServiceHostEnrollment(
     input: Parameters<
       typeof import("./serviceHostEnrollment").clearDrainedDeletedServiceHostEnrollment
