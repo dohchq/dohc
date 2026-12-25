@@ -860,6 +860,7 @@ function savedFile(payloadJson: string) {
     ? { objectId, path, before }
     : null;
 }
+// Both run while the save is being decided: its own row is there, and the current file is still the one before it.
 function stoppedBy(
   storage: StorageContext,
   input: { workspaceId: string; userId: string; objectId: string; path: string },
@@ -873,7 +874,7 @@ function stoppedBy(
     .get(workspaceId, objectId, userId);
   return (
     enrollment?.path === path &&
-    storage.objectIdAtPathInVersion({ workspaceId, versionId: "main", path }) === objectId
+    storage.currentFileObjectId({ workspaceId, versionId: "main", path }) === objectId
   );
 }
 export function isOwnerSaveOfStoppedNote(
@@ -897,7 +898,7 @@ export function isResumedHostSave(
     : null;
   if (
     !save ||
-    storage.objectIdAtPathInVersion({ workspaceId, versionId: "main", path: save.path }) !==
+    storage.currentFileObjectId({ workspaceId, versionId: "main", path: save.path }) !==
       save.objectId
   )
     return false;

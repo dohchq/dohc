@@ -367,6 +367,55 @@ describe("a change the server refused", () => {
     ).toEqual([{ id: "object-a" }]);
   });
 
+  it.each(["main", "copy"])(
+    "finds no replaced file in %s once the one in its place is gone",
+    async (at) => {
+      const storage = await testStorage();
+      const h = relay(storage);
+      await claimWorkspace(h, GRANTER, WORKSPACE);
+      for (const body of ["old", "new", "other"]) await putBlob(h, GRANTER, WORKSPACE, body);
+      const text = { payloadAfterContentKind: "text", payloadAfterByteLength: 3 };
+      const send = (...ops: ReturnType<typeof moment>[]) =>
+        appendLog(
+          h,
+          GRANTER,
+          WORKSPACE,
+          ops.map((op) => ({ ...op, payload: { ...op.payload, ...text, versionId: at } })),
+        );
+      const fork = { path: B, objectId: "object-fork", blobSha256: sha256("other") };
+      await appendLog(h, GRANTER, WORKSPACE, [
+        logOp("version.create", {
+          ...{ versionId: "copy", name: "Copy", kind: "named", createdAtMs: 1 },
+          forkSnapshots: [{ ...fork, contentKind: "text", latestMomentId: "m", updatedAtMs: 1 }],
+        }),
+      ]);
+      const found = (path: string) =>
+        storage.objectIdAtPathInVersion({ workspaceId: WORKSPACE, versionId: at, path });
+      for (const late of [false, true]) {
+        await send(
+          moment(A, "old", { objectId: "object-a" }),
+          change("write", [A, "old"], [A, "new"], "object-b"),
+        );
+        expect(found(A)).toBe("object-b");
+        if (late) await send(change("delete", [A, "old"], [A, "old"], "object-a"));
+        await send(change("delete", [A, "new"], [A, "new"], "object-b"));
+        expect.soft(found(A), `with a late delete: ${late}`).toBeUndefined();
+        const document = { workspaceId: WORKSPACE, mainVersionId: "main", lineageClaimId: "claim" };
+        const opened = { ...document, objectId: "object-a" };
+        expect
+          .soft(
+            currentLiveDocumentMoment(storage as StorageContext, opened, A),
+            `with a late delete: ${late}`,
+          )
+          .toBeUndefined();
+      }
+      if (at === "main") return;
+      // A file the version began with is found once a change to it names it.
+      await send(change("write", [B, "other"], [B, "new"], "object-fork"));
+      expect(found(B)).toBe("object-fork");
+    },
+  );
+
   it("opens the file that is there for live editing, and no private one", async () => {
     const { storage, send } = await shared("edit");
     const sized = { payloadAfterContentKind: "text", payloadAfterByteLength: 3 };

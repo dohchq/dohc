@@ -1,3 +1,4 @@
+import { seedCurrentFiles } from "./testing/seedCurrentFiles";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
@@ -191,6 +192,7 @@ async function withBindingFixture(
     expect(
       storage.registerLiveHost({ ...readHost, updatedAtMs: 2, guard: () => undefined }).ok,
     ).toBe(true);
+    seedCurrentFiles(path);
     run(storage, path);
   } finally {
     storage.close();

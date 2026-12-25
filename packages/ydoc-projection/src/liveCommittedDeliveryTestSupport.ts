@@ -23,6 +23,7 @@ import {
 import type { StorageContext } from "../../../services/sync-relay/src/storage/context.js";
 import { liveJournalCheckpointDue } from "../../../services/sync-relay/src/storage/liveJournalCheckpoint.js";
 import { openEmptyRelayTestStorage } from "../../../services/sync-relay/src/testing/emptyRelayStorage.js";
+import { seedCurrentFiles } from "../../../services/sync-relay/src/testing/seedCurrentFiles.js";
 
 export const policy = {
   maxStructVisits: 1_000_000,
@@ -165,6 +166,7 @@ function fixture(
           .join(",")})`,
       ).run(...(Object.values(row) as Array<string | number | null>));
     });
+    seedCurrentFiles(path);
   };
   const rows = () => ({
     documents: raw

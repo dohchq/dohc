@@ -1,3 +1,4 @@
+import { seedCurrentFiles } from "../../../services/sync-relay/src/testing/seedCurrentFiles.js";
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -114,6 +115,7 @@ function fixture(options: { workspaceQuotaBytes?: number } = {}) {
           .join(",")})`,
       )
       .run(...(Object.values(row) as Array<string | number | null>));
+    seedCurrentFiles(path);
   };
   const rows = () => ({
     documents: raw

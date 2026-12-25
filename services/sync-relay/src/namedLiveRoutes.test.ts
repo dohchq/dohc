@@ -1,3 +1,4 @@
+import { seedCurrentFiles } from "./testing/seedCurrentFiles";
 import { captureOwnerLiveFrameHost } from "./namedLiveFrameHost";
 import { selfHostLiveProfile } from "./selfHostLiveProfile";
 import { createLiveConnectionAdmission } from "./liveConnectionAdmission";
@@ -264,6 +265,7 @@ it("answers a View link's ticket for a list inside a shared canvas as not found"
   f.raw.exec(`UPDATE sync_relay_object_moments SET path='${canvas}/notes/a.md';
     UPDATE sync_relay_shares SET selector_json='{"paths":["${canvas}"],"versionId":null}';
     UPDATE sync_relay_share_grants SET access='view'`);
+  seedCurrentFiles(f.path);
   const ticket = { discriminator: f.discriminator, objectId: binding.objectId };
   // An ordinary page of the canvas hears its level.
   const page = await f.post("/sync/live/link-tickets", ticket);

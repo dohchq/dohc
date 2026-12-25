@@ -31,6 +31,7 @@ function recordLayout(
     blobSha256: unknown;
     objectId: unknown;
   },
+  byText = false,
 ) {
   if (
     typeof file.path !== "string" ||
@@ -38,11 +39,9 @@ function recordLayout(
     typeof file.objectId !== "string"
   )
     return;
-  if (
-    !isCanvasLayoutPath(file.path) &&
-    !(wasLayout(db, workspaceId, file.objectId) && storedLayout(db, workspaceId, file.blobSha256))
-  )
-    return;
+  const inPlace = isCanvasLayoutPath(file.path);
+  if (!inPlace && !wasLayout(db, workspaceId, file.objectId)) return;
+  if ((byText || !inPlace) && !storedLayout(db, workspaceId, file.blobSha256)) return;
   db.prepare(
     "INSERT OR IGNORE INTO sync_relay_layout_revisions (workspace_id, blob_sha256, object_id) VALUES (?,?,?)",
   ).run(workspaceId, file.blobSha256, file.objectId);
@@ -50,7 +49,7 @@ function recordLayout(
 
 /**
  * Records a change's own revision and the earlier side it names, which may have no revision of its own.
- * A refused change put nothing anywhere. It tells only where a file was that the server didn't have.
+ * A refused change put nothing in the layout's place, so there only the text tells a layout from a page.
  */
 export function recordMomentLayouts(
   db: SqliteDb,
@@ -59,27 +58,14 @@ export function recordMomentLayouts(
   { payloadJson, relaySeq }: { payloadJson: string; relaySeq: number },
 ) {
   const payload = JSON.parse(payloadJson);
-  const objectId = payload.beforeObjectId ?? payload.objectId;
-  const refused = refusedChange({ db }, relaySeq);
-  if (typeof objectId !== "string") return;
-  if (refused && hadFile(db, workspaceId, objectId, relaySeq)) return;
-  recordLayout(db, workspaceId, {
+  const byText = refusedChange({ db }, relaySeq);
+  const before = {
     path: payload.payloadBeforePath,
     blobSha256: payload.payloadBeforeBlobSha256,
-    objectId,
-  });
-  if (!refused) recordLayout(db, workspaceId, after);
+    objectId: payload.beforeObjectId ?? payload.objectId,
+  };
+  for (const side of [before, after]) recordLayout(db, workspaceId, side, byText);
 }
-
-const hadFile = (db: SqliteDb, workspaceId: string, objectId: unknown, relaySeq: number) =>
-  db
-    .prepare(
-      `SELECT 1 FROM sync_relay_object_moments m
-         WHERE workspace_id = ?1 AND object_id = ?2 AND relay_seq < ?3 AND ${notRefusedSql("m")}
-       UNION ALL SELECT 1 FROM sync_relay_work_reference_snapshot_objects
-         WHERE workspace_id = ?1 AND object_id = ?2 AND relay_seq < ?3 LIMIT 1`,
-    )
-    .get(workspaceId, objectId, relaySeq) !== undefined;
 
 export function recordLayoutSnapshots(db: SqliteDb, workspaceId: string, payloadJson: string) {
   const forkSnapshots: unknown = JSON.parse(payloadJson)?.forkSnapshots;
@@ -123,8 +109,8 @@ function once(db: SqliteDb, migration: string, run: () => void) {
 
 function recordLayoutPaths(db: SqliteDb) {
   for (const row of db
-    .prepare(`SELECT workspace_id, path, blob_sha256, object_id FROM sync_relay_object_moments
-      WHERE path IS NOT NULL AND blob_sha256 IS NOT NULL`)
+    .prepare(`SELECT workspace_id, path, blob_sha256, object_id FROM sync_relay_object_moments m
+      WHERE path IS NOT NULL AND blob_sha256 IS NOT NULL AND ${notRefusedSql("m")}`)
     .iterate()) {
     recordLayout(db, String(row.workspace_id), {
       path: row.path,

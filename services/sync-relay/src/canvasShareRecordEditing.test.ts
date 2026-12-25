@@ -36,6 +36,9 @@ async function fixture(grant: { access?: string; parent?: string } = {}) {
     content: new TextEncoder().encode(content),
     createdAtMs: 1,
   });
+  raw
+    .prepare("UPDATE sync_relay_current_files SET blob_sha256=? WHERE path=?")
+    .run(sha256(content), binding.currentPath);
   const place = (objectId: string, before: string | null, after: string | null) => {
     const { payload, ...op } = moment((after ?? before)!, content, {
       originSeq: storage.maxOriginSeq(scope.workspaceId, "owner-desktop") + 1,

@@ -514,6 +514,11 @@ export function objectLastKnownPath(
   return typeof row?.path === "string" ? row.path : undefined;
 }
 
+const IS_CURRENT_FILE_SQL = `AND m.relay_seq = (
+             SELECT f.state_relay_seq FROM sync_relay_current_files f
+             WHERE f.workspace_id = m.workspace_id AND f.version_id = m.version_id AND f.path = m.path
+           )`;
+
 export function objectIdAtPathInVersion(
   storage: StorageContext,
   input: {
@@ -528,6 +533,7 @@ export function objectIdAtPathInVersion(
   // moment that moved the object away leaves a newer row naming another
   // path, so that object no longer answers here — which is what makes this
   // "who is at this path now, in this version" rather than "who was ever".
+  // A file that another one replaced has no newer row, so the current file decides.
   const row = storage.db
     .prepare(
       `SELECT m.object_id
@@ -541,6 +547,7 @@ export function objectIdAtPathInVersion(
                AND latest.version_id = m.version_id
                ${input.orRefused ? "" : `AND ${notRefusedSql("latest")}`}
            )
+           ${input.orRefused ? "" : IS_CURRENT_FILE_SQL}
          ORDER BY m.relay_seq DESC
          LIMIT 1`,
     )
