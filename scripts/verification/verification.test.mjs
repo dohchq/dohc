@@ -12,7 +12,8 @@ import {
 } from "node:fs";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, posix } from "node:path";
+import { isNativeInput, nativeInputs, nativeKey, planSwap } from "./android-app.mjs";
 import { sourceFingerprint } from "./build.mjs";
 import { desktopProofTags, postgres, readSelfHostNativeProof } from "./verify.mjs";
 import {
@@ -530,6 +531,126 @@ test("verification scripts select the Rust gate unless no Rust job reads them, a
       file,
     );
   }
+});
+
+test("the Android sample check reuses main's app only while every native input is the same", () => {
+  const native = [
+    "pnpm-lock.yaml",
+    "pnpm-workspace.yaml",
+    "package.json",
+    ".npmrc",
+    ".pnpmfile.cjs",
+    ".node-version",
+    "patches/react-native@1.0.0.patch",
+    "packages/brand/src/DohcLogo.tsx",
+    "packages/interface-words/android/build.gradle",
+    "packages/interface-words/expo-module.config.json",
+    "apps/mobile/app.json",
+    "apps/mobile/package.json",
+    "apps/mobile/assets/icon.png",
+    "apps/mobile/plugins/androidLaunchTheme.js",
+    "apps/mobile/modules/durable-file/android/build.gradle",
+    "apps/mobile/modules/durable-file/android/src/main/java/app/dohc/DurableFileModule.kt",
+    "apps/mobile/modules/durable-file/expo-module.config.json",
+    // Files nobody has classified, a dotfile among them.
+    "apps/mobile/app.config.ts",
+    "apps/mobile/.unknown",
+    "apps/mobile/modules/durable-file/cpp/new.cpp",
+    ".github/workflows/android-ui.yml",
+    ".github/workflows/warm-android-app.yml",
+    "scripts/verification/android-app.mjs",
+  ];
+  const script = [
+    "apps/mobile/app/index.tsx",
+    "apps/mobile/src/pages/Page.tsx",
+    "apps/mobile/src/server/client.test.ts",
+    "apps/mobile/editor/page.ts",
+    "apps/mobile/sketch/canvas.tsx",
+    "apps/mobile/scripts/build-editor.mjs",
+    "apps/mobile/index.js",
+    "apps/mobile/metro.config.js",
+    "apps/mobile/AGENTS.md",
+    "apps/mobile/uitests/CaptureTests.swift",
+    "apps/mobile/modules/durable-file/index.ts",
+    "apps/mobile/modules/durable-file/ios/DurableFileModule.swift",
+    "packages/interface-words/src/index.ts",
+    "packages/interface-words/package.json",
+    "crates/engine/src/lib.rs",
+  ];
+  const files = Object.fromEntries([...native, ...script].map((file) => [file, "before"]));
+  // As `git ls-files -s -z` lists them.
+  const key = (contents) =>
+    nativeKey(
+      Object.entries(contents)
+        .map(([file, blob]) => `100644 ${blob} 0\t${file}\0`)
+        .join(""),
+    );
+  const saved = key(files);
+  assert.match(saved, /^android-sample-app-v1-[0-9a-f]{64}$/u);
+  for (const file of script)
+    assert.equal(key({ ...files, [file]: "after" }), saved, `${file} keeps main's app`);
+  for (const file of native) {
+    assert.notEqual(key({ ...files, [file]: "after" }), saved, `${file} changed`);
+    const { [file]: blob, ...without } = files;
+    assert.notEqual(key(without), saved, `${file} deleted`);
+    assert.notEqual(key({ ...without, [file.replace(/[^/]+$/u, "renamed-$&")]: blob }), saved);
+  }
+  assert.notEqual(
+    key({ ...files, "apps/mobile/modules/new/android/build.gradle": "added" }),
+    saved,
+  );
+});
+
+test("main saves its Android app for each native input, and whatever the native build reads by path is one", () => {
+  const workflow = (name) =>
+    readFileSync(join(repoRoot, ".github/workflows", name), "utf8").replaceAll("\r\n", "\n");
+  const paths = workflow("warm-android-app.yml").match(/\n {4}paths:\n((?: {6}- '[^']+'\n)+)/u)[1];
+  assert.deepEqual(
+    [...paths.matchAll(/'([^']+)'/gu)].map(([, path]) => path),
+    nativeInputs,
+  );
+  // A prefix match would put this checkout's JavaScript into an app built from other native inputs.
+  const restore = workflow("android-ui.yml").match(/- id: saved-app\n(?: {8}.*\n)+/u)[0];
+  assert.match(restore, /key: \$\{\{ steps\.native\.outputs\.key \}\}/u);
+  assert.doesNotMatch(restore, /restore-keys/u);
+  const tracked = execFileSync(
+    "git",
+    [
+      ...["ls-files", "-z", "--", ":(glob)apps/mobile/plugins/**"],
+      ":(glob)apps/mobile/modules/*/android/**/*.gradle",
+    ],
+    { cwd: repoRoot, encoding: "utf8" },
+  )
+    .split("\0")
+    .filter(Boolean);
+  assert.ok(tracked.includes("apps/mobile/plugins/androidLaunchTheme.js"));
+  for (const file of tracked)
+    for (const [, path] of readFileSync(join(repoRoot, file), "utf8").matchAll(
+      /["'](\.\.\/[^"'\n]+)["']/gu,
+    ))
+      assert.ok(isNativeInput(posix.join(posix.dirname(file), path)), `${file} reads ${path}`);
+});
+
+test("a reused Android app gets every changed asset, or is built whole", () => {
+  const saved = {
+    assets: { "raw/page.html": "a", "raw/font.woff2": "b", "drawable-mdpi/back.png": "c" },
+    entries: { "raw/page.html": "res/xY.html", "raw/font.woff2": "res/0a.woff2" },
+  };
+  assert.deepEqual(planSwap(saved, saved.assets), { replace: [] });
+  assert.deepEqual(planSwap(saved, { ...saved.assets, "raw/page.html": "new" }), {
+    replace: [["raw/page.html", "res/xY.html"]],
+  });
+  // Gradle crunched this image, so the app doesn't hold it as Metro wrote it.
+  assert.match(
+    planSwap(saved, { ...saved.assets, "drawable-mdpi/back.png": "new" }).rebuild,
+    /drawable-mdpi\/back\.png in another form/u,
+  );
+  assert.match(
+    planSwap(saved, { ...saved.assets, "raw/new.html": "d" }).rebuild,
+    /added \(raw\/new\.html\)/u,
+  );
+  const { "raw/font.woff2": _, ...fewer } = saved.assets;
+  assert.match(planSwap(saved, fewer).rebuild, /removed \(raw\/font\.woff2\)/u);
 });
 
 test("a docs-only PR records clean provenance without code tools, while dirty heads and forced gates still fail", () => {
