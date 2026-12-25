@@ -1307,3 +1307,27 @@ test("an iOS run selects every class and leaves out the tests that need the Mac"
   for (const excluded of Object.keys(IOS_UI_EXCLUSIONS))
     assert.ok(args.includes(`-skip-testing:dohcUITests/${excluded}`), excluded);
 });
+
+test("the iOS build step's flag command reads a build flag from the bundle", () => {
+  const folder = mkdtempSync(join(tmpdir(), "dohc-ios-flag-"));
+  const bundle = join(folder, "main.jsbundle");
+  const flag = (text, wanted) => {
+    writeFileSync(bundle, text);
+    const script = join(repoRoot, "scripts/verification/ios-ui.mjs");
+    const args = [script, "flag", bundle, "sampleBuild", wanted];
+    const { status, stdout, stderr } = spawnSync(process.execPath, args, { encoding: "utf8" });
+    assert.equal(stderr, "");
+    return [status, stdout.split(" (")[0]];
+  };
+  try {
+    const on = 'exports.sampleBuild = "1" === "1";';
+    const off = 'exports.sampleBuild = undefined === "1";';
+    assert.deepEqual(flag(on, "on"), [0, "sampleBuild: on"]);
+    assert.deepEqual(flag(off, "on"), [1, "sampleBuild: off"]);
+    assert.deepEqual(flag(off, "off"), [0, "sampleBuild: off"]);
+    assert.deepEqual(flag(on + off, "on"), [1, "sampleBuild: undetermined"]);
+    assert.deepEqual(flag("exports.other = 1;", "on"), [1, "sampleBuild: undetermined"]);
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});

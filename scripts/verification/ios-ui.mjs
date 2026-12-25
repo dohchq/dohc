@@ -263,6 +263,22 @@ async function runAppearance(appearance, udid) {
   return failed || problems.length ? 1 : 0;
 }
 
+/** How the plain JS bundle sets an exported build flag: `on`, `off`, or `undetermined`. */
+export function flagReading(text, name) {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  // The assignment ends at a semicolon, a comma, or the module wrapper's closing brace or parenthesis.
+  const hits = [...text.matchAll(new RegExp(`${escaped}\\s*=(?!=)[^;,})\\n]{0,120}`, "gu"))].map(
+    ([hit]) => hit.trim(),
+  );
+  const on = hits.filter((hit) => /["']1["']\s*===\s*["']1["']|=\s*(?:true|!0)\s*$/u.test(hit));
+  const off = hits.filter((hit) =>
+    /(?:undefined|void 0)\s*===\s*["']1["']|=\s*(?:false|!1)\s*$/u.test(hit),
+  );
+  if (on.length && !off.length) return { state: "on", hit: on[0] };
+  if (off.length && !on.length) return { state: "off", hit: off[0] };
+  return { state: "undetermined", hit: hits.slice(0, 3).join(" | ") };
+}
+
 async function main([command, ...args]) {
   if (command === "classes") {
     console.log(IOS_UI_CLASSES.join("\n"));
