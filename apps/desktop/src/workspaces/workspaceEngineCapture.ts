@@ -120,6 +120,7 @@ import {
   type RetainedCopiesListResult,
   type RetainedCopiesSummary,
   type RetainedCopy,
+  type StoredContent,
   type YdocContentKind,
   type YdocDeliveredHead,
 } from "@dohc/workspace-engine-client";
@@ -1069,7 +1070,7 @@ export type WorkspaceEngineCaptureFailure = EngineStoreRefusal | "other" | null;
 
 export interface EngineDiskWriter {
   writeTextFile(absolutePath: string, text: string): Promise<void>;
-  writeBinaryFile(absolutePath: string, bytes: Uint8Array): Promise<void>;
+  writeBinaryFile(absolutePath: string, bytes: Uint8Array | StoredContent): Promise<void>;
   deletePath(absolutePath: string): Promise<void>;
 }
 
@@ -1913,7 +1914,7 @@ async function readDiskSecretState(
 // name looks like one Windows makes for a longer name.
 type MaterializeOperation = { path: string; fits?: boolean } & (
   | { kind: "write"; text: string; protected?: boolean }
-  | { kind: "write-binary"; bytes: Uint8Array }
+  | { kind: "write-binary"; bytes: Uint8Array | StoredContent }
   | { kind: "delete"; protected?: boolean }
 );
 
@@ -2008,18 +2009,20 @@ function assertEngineWritablePath(
 type EngineReplaceFile = (
   path: string,
   temporary: string,
-  data: string | Uint8Array,
+  data: string | Uint8Array | StoredContent,
 ) => Promise<void>;
 
 // Exported for direct regression tests of the containment invariants below;
 // production code always goes through WorkspaceEngineCaptureOptions.diskWriter
 // defaulting.
-// With `replaceFile`, the engine writes the temp after the checks here. On
-// macOS and Windows a temp Node creates takes the folder's inherited ACL
-// entries; the engine gives it the replaced file's ACL instead.
+// With `replaceFile`, the engine writes the temp after the checks here. It
+// always writes content only it holds. On macOS and Windows it writes every
+// file: a temp Node creates there takes the folder's inherited ACL entries,
+// and the engine gives it the replaced file's ACL instead.
 export function createDefaultDiskWriter(
   rootPath: string,
   replaceFile?: EngineReplaceFile,
+  platform: NodeJS.Platform = process.platform,
 ): EngineDiskWriter {
   // Symlink containment (the same defense versionedFileWorkspace applies to
   // its write path):
@@ -2129,7 +2132,10 @@ export function createDefaultDiskWriter(
   // The bytes go to a flushed `.dohc-write-` sibling, which capture ignores,
   // and a rename puts them in place. The target holds its old bytes or the
   // new ones, never a cut-off file, even if the app stops mid-write.
-  async function writeEngineFile(absolutePath: string, data: string | Uint8Array): Promise<void> {
+  async function writeEngineFile(
+    absolutePath: string,
+    data: string | Uint8Array | StoredContent,
+  ): Promise<void> {
     await assertContainedNearestAncestor(dirname(absolutePath));
     // Entry mode, so this is the resolved parent chain plus the held-back
     // name: the directories are canonical and only the leaf is still spelling.
@@ -2151,10 +2157,12 @@ export function createDefaultDiskWriter(
         await rmdir(folder);
       }
     }
-    if (replaceFile) {
+    const stored = typeof data !== "string" && !(data instanceof Uint8Array);
+    if (replaceFile && (stored || platform === "darwin" || platform === "win32")) {
       await replaceFile(workspacePath, basename(temporaryFor(target)), data);
       return;
     }
+    if (stored) throw new Error("Only the engine can write a file this large.");
     await atomicReplaceFile(
       target,
       async (temporary) => {
@@ -2251,16 +2259,11 @@ export function createWorkspaceEngineCapture(
   };
   const diskWriter =
     options.diskWriter ??
-    createDefaultDiskWriter(
-      rootPath,
-      process.platform === "darwin" || process.platform === "win32"
-        ? async (path, temporary, data) => {
-            const { replaceFile } = await engineStore();
-            if (!replaceFile) throw new Error("This engine can't write a file whole.");
-            await replaceFile({ path, temporary, data });
-          }
-        : undefined,
-    );
+    createDefaultDiskWriter(rootPath, async (path, temporary, data) => {
+      const { replaceFile } = await engineStore();
+      if (!replaceFile) throw new Error("This engine can't write a file whole.");
+      await replaceFile({ path, temporary, data });
+    });
   const outsideCopies = outsideWriteCopies({ workspaceId, rootPath, attachmentId });
   let lastOutsideCopies: [string, string, string][] | null = null;
   let reportedOutsideCopies: string | null = null;
@@ -3262,7 +3265,10 @@ export function createWorkspaceEngineCapture(
             async (path, sha256) => copy === "unrecorded" && isRecorded(operation, path, sha256),
           );
           copied = checked.kept;
-          if (engineHeads && operation.kind === "write" && checked.engine) {
+          const engineWrites =
+            operation.kind === "write" ||
+            (operation.kind === "write-binary" && !(operation.bytes instanceof Uint8Array));
+          if (engineHeads && engineWrites && checked.engine) {
             engineHeads.push({ path: operation.path, diskSha256: checked.engine.diskSha256 });
             continue;
           }
@@ -3353,22 +3359,21 @@ export function createWorkspaceEngineCapture(
     return operations;
   }
 
-  async function materializeWriteForSnapshot(
-    engine: Pick<VersionedTextStore, "readBinaryFile">,
-    snapshot: { versionId: string; path: string; contentKind?: "text" | "binary"; text: string },
+  // A large file's bytes stay in the engine, which writes them itself.
+  async function materializeBinaryWrite(
+    engine: Pick<CaptureVersionedTextStore, "readBinaryFileUpTo">,
+    versionId: string,
+    path: string,
+    fits: boolean,
   ): Promise<MaterializeOperation> {
-    if (snapshot.contentKind === "binary") {
-      const bytes = await engine.readBinaryFile({
-        workspaceId,
-        versionId: snapshot.versionId,
-        path: snapshot.path,
-      });
-      if (!bytes) {
-        throw new Error(`Binary content for ${snapshot.path} is no longer available.`);
-      }
-      return { kind: "write-binary", path: snapshot.path, bytes };
-    }
-    return { kind: "write", path: snapshot.path, text: snapshot.text };
+    const bytes = await engine.readBinaryFileUpTo({
+      workspaceId,
+      versionId,
+      path,
+      maxBytes: MAX_ENGINE_CAPTURE_BINARY_BYTES,
+    });
+    if (!bytes) throw new Error(`Binary content for ${path} is no longer available.`);
+    return { kind: "write-binary", path, bytes, fits };
   }
 
   // Closes every open page before a version change. A page on its file saves to
@@ -9605,24 +9610,17 @@ export function createWorkspaceEngineCapture(
               }
               return { ...target, kind: "write", text: materialized.text, protected: true };
             }
-            if (change.contentKind === "binary") {
-              const bytes = await engine.readBinaryFile({
-                workspaceId,
-                versionId: activeVersionId,
-                path,
-              });
-              if (!bytes) {
-                throw new Error(`Binary content for ${path} is no longer available.`);
-              }
-              return { ...target, kind: "write-binary", bytes };
-            }
+            if (change.contentKind === "binary")
+              return materializeBinaryWrite(engine, activeVersionId, path, target.fits);
             const snapshot = await engine.readTextFile({
               workspaceId,
               versionId: change.versionId,
               path,
             });
             if (!snapshot) return null;
-            return { ...(await materializeWriteForSnapshot(engine, snapshot)), fits: target.fits };
+            if (snapshot.contentKind === "binary")
+              return materializeBinaryWrite(engine, snapshot.versionId, snapshot.path, target.fits);
+            return { path: snapshot.path, kind: "write", text: snapshot.text, fits: target.fits };
           };
           const write = async (operations: readonly MaterializeOperation[]) => {
             const heads: { path: string; diskSha256: string | null }[] = [];

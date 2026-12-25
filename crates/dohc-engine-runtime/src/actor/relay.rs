@@ -7,16 +7,17 @@ use dohc_engine_sync::{
     BlobHaveResponse, BlobUploadRequest, ClaimRequest, ClaimResponse, DirectWritePushOutcome,
     EpochRequest, EpochResponse, FileUploadRequest, FileUploadResponse, HostedCursor,
     HostedPassOutcome, HostedPullRequest, HostedPullResponse, KeyEnvelopeDownloadRequest,
-    KeyEnvelopeDownloadResponse, KeyEnvelopeRequest, KeyEnvelopeResponse, LogCoordinateRequest,
-    LogCoordinateResponse, MAX_BASE_REPAIR_LOOKUPS, MAX_BLOB_DOWNLOAD_BATCH, ProbeRequest,
-    ProbeResponse, PullRequest, PullResponse, PushRequest, PushResponse, PushWorkspaceProgress,
-    RecoverResponse, RelayCursor, RelayError, RelaySyncClient, RelayTransport, SeedClaimRequest,
-    SeedClaimResult, ShareBlobRequest, ShareBlobUploadRequest, ShareCollectionWriteRequest,
-    ShareCollectionWriteResponse, ShareCursor, ShareLogPushRequest, ShareProposalSubmitOutcome,
-    ShareProposalSubmitRequest, ShareProposalSubmitResponse, ShareViewPullOutcome,
-    ShareViewRequest, ShareViewResponse, SharedChannelPullOutcome, SharedChannelPushOutcome,
-    SharedChannelRequest, SharedChannelResponse, SyncError, SyncPassOutcome, adopt_join_identity,
-    create_claim_identity, create_hosted_replica, is_hosted_replica, read_sync_identity,
+    KeyEnvelopeDownloadResponse, KeyEnvelopeRequest, KeyEnvelopeResponse, LargeFilesSent,
+    LogCoordinateRequest, LogCoordinateResponse, MAX_BASE_REPAIR_LOOKUPS, MAX_BLOB_DOWNLOAD_BATCH,
+    ProbeRequest, ProbeResponse, PullRequest, PullResponse, PushRequest, PushResponse,
+    PushWorkspaceProgress, RecoverResponse, RelayCursor, RelayError, RelaySyncClient,
+    RelayTransport, SeedClaimRequest, SeedClaimResult, ShareBlobRequest, ShareBlobUploadRequest,
+    ShareCollectionWriteRequest, ShareCollectionWriteResponse, ShareCursor, ShareLogPushRequest,
+    ShareProposalSubmitOutcome, ShareProposalSubmitRequest, ShareProposalSubmitResponse,
+    ShareViewPullOutcome, ShareViewRequest, ShareViewResponse, SharedChannelPullOutcome,
+    SharedChannelPushOutcome, SharedChannelRequest, SharedChannelResponse, SyncError,
+    SyncPassOutcome, adopt_join_identity, create_claim_identity, create_hosted_replica,
+    is_hosted_replica, read_sync_identity,
 };
 use dohc_engine_sync_http::HttpRelayTransport;
 use std::sync::{Arc, Mutex};
@@ -102,6 +103,10 @@ pub enum RelayOperation {
         workspace_id: String,
         now_ms: i64,
         max_read_bytes: usize,
+    },
+    /// Uploads for about five seconds, and the next one goes on.
+    SendLargeFiles {
+        workspace_id: String,
     },
     FetchPull {
         workspace_id: String,
@@ -254,6 +259,7 @@ impl RelayOperation {
     fn workspace_id(&self) -> &str {
         match self {
             Self::Push { workspace_id, .. }
+            | Self::SendLargeFiles { workspace_id }
             | Self::FetchPull { workspace_id, .. }
             | Self::ApplyPull { workspace_id, .. }
             | Self::CommitCursor { workspace_id, .. }
@@ -285,7 +291,8 @@ impl RelayOperation {
             Self::CreateHostedReplica { .. }
             | Self::PullHosted { .. }
             | Self::CommitHostedCursor { .. } => Replicas::Hosted,
-            Self::FetchPull { .. }
+            Self::SendLargeFiles { .. }
+            | Self::FetchPull { .. }
             | Self::ApplyPull { .. }
             | Self::CommitCursor { .. }
             | Self::Probe { .. }
@@ -1070,6 +1077,8 @@ mod deferred_relay_tests {
 #[derive(Debug)]
 pub enum RelayOperationOutcome {
     Sync(SyncPassOutcome),
+    /// `None` when the server takes no large files.
+    LargeFilesSent(Option<LargeFilesSent>),
     PullFetched(Arc<dohc_engine_sync::PreparedOrdinaryPull>),
     /// The fetch, or the pull of a received share, stopped partway through its
     /// large files. The next goes on.
@@ -1605,6 +1614,7 @@ impl ActorHandle {
             // runs to its answer and the fetch stays cancellable.
             let mut preparation_attempt = 0;
             let mut out_of_time = false;
+            let mut heard = None;
             loop {
                 if token.is_cancelled() {
                     return Err(RuntimeError::Cancelled);
@@ -1618,7 +1628,11 @@ impl ActorHandle {
                 let outcome = self
                     .run_with_registrations(move |store, cache, registrations| {
                         let _reservation = queued_reservation;
-                        let is_push = matches!(&queued_operation, RelayOperation::Push { .. });
+                        // Sending a large file changes no live document.
+                        let is_push = matches!(
+                            &queued_operation,
+                            RelayOperation::Push { .. } | RelayOperation::SendLargeFiles { .. }
+                        );
                         let is_pull = matches!(&queued_operation, RelayOperation::ApplyPull { .. });
                         let is_fetch = matches!(
                             &queued_operation,
@@ -1737,9 +1751,18 @@ impl ActorHandle {
                                 biased;
                                 () = token.cancelled() => return Err(RuntimeError::Cancelled),
                                 () = self.pulls.closed.cancelled() => return Err(RuntimeError::ActorUnavailable),
-                                sent = self.pulls.uploads.send(files, account, started, &stop, &execute_io) => sent,
+                                sent = self.pulls.uploads.send(files, account, started, &mut heard, &stop, &execute_io) => sent,
                             };
                             let Some(sent) = sent else {
+                                if matches!(operation, RelayOperation::SendLargeFiles { .. }) {
+                                    // What it logged so far goes with the next push.
+                                    return Ok(RelayOperationOutcome::LargeFilesSent(Some(
+                                        LargeFilesSent {
+                                            has_more: true,
+                                            ..LargeFilesSent::default()
+                                        },
+                                    )));
+                                }
                                 // The push sends what comes before the files, if
                                 // anything does, and else asks for them again.
                                 if std::mem::replace(&mut out_of_time, true) {
@@ -2296,6 +2319,20 @@ fn run_relay_operation(
             outcome
                 .map(RelayOperationOutcome::Sync)
                 .map_err(RuntimeError::from)
+        }
+        RelayOperation::SendLargeFiles { workspace_id } => {
+            let mut progress = client
+                .transport()
+                .push_progress
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match client.send_large_files(store, &workspace_id, &NoFaults, &mut progress) {
+                Ok(sent) => Ok(RelayOperationOutcome::LargeFilesSent(Some(sent))),
+                Err(RelayError::LargeFilesUnsupported) => {
+                    Ok(RelayOperationOutcome::LargeFilesSent(None))
+                }
+                Err(error) => Err(RuntimeError::from(error)),
+            }
         }
         RelayOperation::FetchPull {
             workspace_id,

@@ -582,6 +582,44 @@ describe("VersionedLiveAdapter", () => {
     expect(blobHandlers.size).toBe(0);
   });
 
+  it("names a file over the caller's limit by digest, and has the engine write it", async () => {
+    const sha256 = "a".repeat(64);
+    const requests: Request[] = [];
+    const client: MinimalDaemonClient = {
+      close: () => undefined,
+      helloAck: { capabilities: ["blobs"] },
+      async sendRequest(request): Promise<Response> {
+        requests.push(request);
+        if (request.method !== VERSIONED_METHOD.binaryRead) {
+          return { id: request.id, result: { replaced: true } };
+        }
+        return {
+          id: request.id,
+          result: {
+            objectId: "object",
+            sha256,
+            byteLength: 11,
+            bytesBase64: null,
+            inbandLimitBytes: 48 * 1024,
+          },
+        };
+      },
+    };
+    const adapter = new VersionedLiveAdapter(client, WORKSPACE, { workspaceId: WORKSPACE });
+    const content = await adapter.readBinaryFileUpTo({
+      workspaceId: WORKSPACE,
+      versionId: "main",
+      path: "film.mov",
+      maxBytes: 10,
+    });
+    expect(content).toEqual({ sha256 });
+    await adapter.replaceFile({ path: "film.mov", temporary: "film.tmp", data: { sha256 } });
+    expect(requests.map(({ method, params }) => [method, params])).toEqual([
+      [VERSIONED_METHOD.binaryRead, { versionId: "main", path: "film.mov" }],
+      ["files.replace", { path: "film.mov", temporary: "film.tmp", sha256 }],
+    ]);
+  });
+
   it("round-trips a BOM-prefixed over-cap text body exactly", async () => {
     const text = `\uFEFF${"x".repeat(128 * 1024 + 1)}`;
     const bytes = new TextEncoder().encode(text);

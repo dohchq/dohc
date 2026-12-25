@@ -4,6 +4,7 @@ import { createReadStream, type Stats } from "node:fs";
 import { lstat, open, readFile, readdir, unlink, type FileHandle } from "node:fs/promises";
 import { dirname, join, posix, relative, sep } from "node:path";
 import { z } from "zod";
+import type { StoredContent } from "@dohc/workspace-engine-client";
 import { atomicWriteFile } from "../atomicReplaceFile";
 import {
   localStateFolder,
@@ -310,7 +311,7 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
     },
     beforeWrite(
       path: string,
-      incoming: Uint8Array | null,
+      incoming: Uint8Array | StoredContent | null,
       admitCopy: (path: string) => void,
       isRecorded: (path: string, sha256: string) => Promise<boolean>,
     ): Promise<{ kept: boolean; engine: { diskSha256: string | null } | null }> {
@@ -320,7 +321,8 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
         const diskSha256 = source.sha256;
         // History failures stop the write without suggesting a folder-access fix.
         if (
-          (incoming !== null && sha256Hex(incoming) === diskSha256) ||
+          (incoming !== null &&
+            (incoming instanceof Uint8Array ? sha256Hex(incoming) : incoming.sha256) === diskSha256) ||
           (await isRecorded(path, diskSha256))
         )
           return { kept: false, engine: plain ? { diskSha256 } : null };

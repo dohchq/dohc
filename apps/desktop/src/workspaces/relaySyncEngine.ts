@@ -19,7 +19,7 @@ import {
 import { DaemonRefusalError, VersionFilesError } from "@dohc/workspace-engine-client";
 import { EngineWorkspaceShuttingDownError } from "@dohc/workspace-engine-client/daemon";
 import { syncBlockedWords } from "../cli/versionFilesWords";
-import { RelayBusyError, RelayLimitReachedError } from "./engineRelayClient";
+import { RelayBusyError, RelayLimitReachedError, type LargeFilesSent } from "./engineRelayClient";
 import type { WorkspaceEngineCapture } from "./workspaceEngineCapture";
 import { pushWithIdentity } from "./pushWithIdentity";
 import { startRelayWatch } from "./relayWatch";
@@ -36,6 +36,7 @@ function blockedFilesWords(error: unknown): string | null {
 export interface RelaySyncOperations {
   claim(): Promise<void>;
   push(): Promise<PushWorkspaceToRelayResult>;
+  sendLargeFiles(): Promise<LargeFilesSent>;
   pull(
     runBatch: RunRelayPullBatch,
     filesArriving: () => Promise<void>,
@@ -212,6 +213,11 @@ type PushOutcome = {
 // edits follow at this pace. Each upload makes that computer pull.
 const WATCHED_UPLOAD_INTERVAL_MS = 1_000;
 
+// How long a pass with nothing new here leaves large files alone after a try
+// that failed, or that the server refused.
+const LARGE_FILES_RETRY_MS = 60_000;
+const LARGE_FILES_REFUSED_MS = 10 * 60_000;
+
 // The server checks the same identity on a download.
 const IDENTITY_REFUSALS: ReadonlySet<string> = new Set([
   "EPOCH_SUPERSEDED",
@@ -278,6 +284,8 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
   // When the pending backoff pass is due, so a failed retry someone asked for
   // can keep that deadline instead of moving it.
   let backoffDueAtMs: number | null = null;
+  // Set while large files wait for their next try.
+  let largeFilesTimer: ReturnType<typeof setTimeout> | undefined;
   // The pull a quiet engine makes on its own after `idlePullMs`.
   let idlePullTimer: ReturnType<typeof setTimeout> | undefined;
   // The cursor a reported change was past, until a pass starts to pull it.
@@ -363,6 +371,8 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
   function clearTimers(): Promise<void> {
     setWatched(false);
     clearPassTimers();
+    clearTimeout(largeFilesTimer);
+    largeFilesTimer = undefined;
     forgetOwnAppends();
     return watch?.stop() ?? Promise.resolve();
   }
@@ -720,6 +730,33 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
       }
       if (watched) watchedDirty ||= result.hasMore;
     };
+    // Files over 10 MB go up a few seconds at a time, once everything else is
+    // sent. They never hold up or fail the pass. Whoever waits for this pass
+    // waits for the rest only.
+    const sendLargeFiles = async () => {
+      if (pushed || guard || uploadRefused || pushHasMore || stopped) return;
+      if (largeFilesTimer !== undefined && !retrying && beforePending === 0) return;
+      clearTimeout(largeFilesTimer);
+      largeFilesTimer = undefined;
+      let retryMs = LARGE_FILES_RETRY_MS;
+      let sent: LargeFilesSent | undefined;
+      try {
+        sent = await operations.sendLargeFiles();
+        retryMs = !sent.accepted || sent.refused.length > 0 ? LARGE_FILES_REFUSED_MS : 0;
+      } catch (error) {
+        if (error instanceof Error && endsPass(error)) throw error;
+        console.error(`[desktop] sending large files failed for ${options.rootDir}:`, error);
+      }
+      if (stopped) return;
+      if (retryMs > 0)
+        largeFilesTimer = setTimeout(() => {
+          largeFilesTimer = undefined;
+          void runPass(false, true);
+        }, retryMs);
+      if (!sent?.accepted) return;
+      if (sent.hasChanges) await push();
+      pushHasMore ||= sent.hasMore;
+    };
     let pageWritten = false;
     const stoppedWaiting = new Error("The move stopped waiting while large files arrived.");
     const endIfStopped = () => {
@@ -761,6 +798,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     if (!bootstrapPass) {
       try {
         await push();
+        await sendLargeFiles();
       } catch (error) {
         if (!(error instanceof RelayOriginDivergedError)) throw error;
         // The local engine.db was restored-from-older or cloned, so its

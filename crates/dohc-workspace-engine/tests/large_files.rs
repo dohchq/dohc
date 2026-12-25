@@ -902,3 +902,33 @@ async fn a_kept_large_file_past_the_scan_limit_is_followed_after_a_new_spelling(
     home.look().await;
     assert_eq!(head(&home, "main", "Film.mov"), None);
 }
+
+/// The desktop names content by digest when it can't bring its bytes along.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_is_replaced_with_content_the_store_holds() {
+    let home = home_with_film().await;
+    let film = sha(&content(1));
+    let replace = |extra: serde_json::Value| {
+        let mut params = json!({"path": "beside.mov", "temporary": ".dohc-write-0a.tmp"});
+        params
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        home.try_call("files.replace", params)
+    };
+    std::fs::write(home.root().join("beside.mov"), b"old").unwrap();
+    for (extra, refusal) in [
+        (json!({"sha256": sha(b"never stored")}), "file-not-found"),
+        (json!({"sha256": film, "bytesBase64": ""}), "invalid-input"),
+        (json!({}), "invalid-input"),
+    ] {
+        let refused = replace(extra).await.unwrap_err();
+        assert!(refused.contains(refusal), "{refused}");
+        assert_eq!(
+            std::fs::read(home.root().join("beside.mov")).unwrap(),
+            b"old"
+        );
+    }
+    replace(json!({"sha256": film})).await.unwrap();
+    assert!(std::fs::read(home.root().join("beside.mov")).unwrap() == content(1));
+}

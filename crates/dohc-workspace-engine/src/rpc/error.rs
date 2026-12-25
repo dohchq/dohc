@@ -638,7 +638,7 @@ fn error_chain(error: &(dyn std::error::Error + 'static)) -> String {
     text
 }
 
-fn map_relay_code(error: &RelayError) -> ErrorCode {
+pub(super) fn map_relay_code(error: &RelayError) -> ErrorCode {
     match error {
         RelayError::Unauthorized => ErrorCode::AuthFailed,
         RelayError::Forbidden => ErrorCode::Forbidden,

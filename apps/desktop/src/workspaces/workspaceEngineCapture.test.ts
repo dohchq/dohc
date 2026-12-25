@@ -8,6 +8,7 @@ import type {
   RelayMaterializedPath,
 } from "@dohc/workspace-contracts/relay";
 import { createHash } from "node:crypto";
+import { MAX_ENGINE_CAPTURE_BINARY_BYTES } from "./workspaceEngineCaptureLimits";
 import { type PathLike } from "node:fs";
 import {
   lstat,
@@ -410,6 +411,49 @@ describe("workspaceEngineCapture relay sync materialization", () => {
       }
     },
   );
+
+  it("has the engine write a file too large for one message, and keeps what was there", async () => {
+    const root = await createTestScratch("relay-large-file-");
+    await openedLocalState({ workspaceId: WORKSPACE_ID, rootPath: root });
+    const loopback = new VersionedLoopbackEngine();
+    const film = Buffer.alloc(MAX_ENGINE_CAPTURE_BINARY_BYTES + 1, 0xff);
+    const paths = ["film.mov", "new.mov"];
+    for (const path of paths)
+      loopback.seedBinaryFile({ workspace: WORKSPACE_ID, path, bytes: [...film], origin: "sync" });
+    await write(root, "film.mov", "only here");
+    const requests: Request[] = [];
+    const engine = liveCapture(root, loopback, { requests });
+    try {
+      const change = { versionId: "main", operation: "write", contentKind: "binary" } as const;
+      await engine.runRelaySync((page) =>
+        page([{ ...change, path: "film.mov", placement: "setAside" }]),
+      );
+      expect(await readFile(join(root, "film.mov"), "utf8")).toBe("only here");
+      await engine.runRelaySync((page) =>
+        page([
+          { ...change, path: "film.mov", placement: "arriving" },
+          { ...change, path: "new.mov" },
+        ]),
+      );
+      for (const path of paths) expect(film.equals(await readFile(join(root, path)))).toBe(true);
+      expect(await readFile(join(root, "film (kept copy).mov"), "utf8")).toBe("only here");
+      const sent = (method: string) =>
+        requests.filter((request) => request.method === method).map((request) => request.params);
+      expect(sent("files.materializeHeads")).toEqual([
+        { files: [{ path: "new.mov", diskSha256: null }] },
+      ]);
+      expect(sent("files.replace")).toEqual([
+        {
+          path: "film.mov",
+          temporary: expect.stringMatching(/^\.dohc-write-/),
+          sha256: createHash("sha256").update(film).digest("hex"),
+        },
+      ]);
+      expect(sent(VERSIONED_METHOD.binaryReadBlob)).toEqual([]);
+    } finally {
+      await engine.stop();
+    }
+  });
 
   async function protectedCopyFiles(root: string): Promise<string[]> {
     const dir = join(root, ".dohc/local/protected-copies");

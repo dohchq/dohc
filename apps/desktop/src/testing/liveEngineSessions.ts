@@ -178,7 +178,7 @@ function loopbackSessions(
       if (answered) return answered;
       const root = roots.get(String(request.workspace));
       if (request.method === "files.replace" && root !== undefined)
-        return replaceFileOnScratchDisk(root, request);
+        return replaceFileOnScratchDisk(root, loopback, request);
       if (request.method === "files.materializeHeads" && root !== undefined)
         return materializeHeadsOnScratchDisk(root, loopback, request);
       const lifecycle = daemonCaptureLifecycleAnswer(request);

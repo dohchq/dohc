@@ -1752,6 +1752,7 @@ mod tests {
         for method in [
             "sync.claim",
             "sync.push",
+            "sync.sendLargeFiles",
             "sync.resetClaimRefusal",
             "sync.dismissRefusal",
             "sync.materializePendingCursor",

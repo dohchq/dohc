@@ -100,7 +100,8 @@ struct CaptureMoveFileParams {
 struct FilesReplaceParams {
     path: String,
     temporary: String,
-    bytes_base64: String,
+    bytes_base64: Option<String>,
+    sha256: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -371,7 +372,8 @@ async fn flush_through(
 }
 
 impl EngineService {
-    /// Write given bytes over a workspace file whole, through the
+    /// Write given bytes, or content the store holds, over a workspace file
+    /// whole, through the
     /// materializer's temp, and save nothing: capture sees the change as it
     /// sees any edit on disk. The desktop's sync writes use it on macOS, where
     /// a temp Node creates takes the folder's inherited ACL entries.
@@ -390,15 +392,29 @@ impl EngineService {
                 "Replacing a file needs the owning handle",
             ));
         }
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(&params.bytes_base64)
-            .map_err(|_| WireError::new(ErrorCode::InvalidParams, "invalid-input"))?;
-        if bytes.len() > dohc_engine_domain::MAX_TEXT_BYTES {
-            return Err(WireError::new(
-                ErrorCode::InvalidParams,
-                "content-exceeds-capture-cap",
-            ));
-        }
+        let invalid = || WireError::new(ErrorCode::InvalidParams, "invalid-input");
+        let bytes = match (params.bytes_base64, params.sha256) {
+            (Some(bytes), None) => {
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(&bytes)
+                    .map_err(|_| invalid())?;
+                if bytes.len() > dohc_engine_domain::MAX_TEXT_BYTES {
+                    return Err(WireError::new(
+                        ErrorCode::InvalidParams,
+                        "content-exceeds-capture-cap",
+                    ));
+                }
+                bytes
+            }
+            (None, Some(sha256)) => open
+                .actor
+                .read_binary_blob_for_egress(open.workspace_id.clone(), sha256)
+                .await
+                .map_err(map_runtime)?
+                .and_then(|blob| blob.bytes)
+                .ok_or_else(|| WireError::new(ErrorCode::InvalidParams, "file-not-found"))?,
+            _ => return Err(invalid()),
+        };
         let root = open.root.clone();
         tokio::task::spawn_blocking(move || {
             dohc_engine_files::materialize::replace_file_whole(

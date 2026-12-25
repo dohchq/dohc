@@ -52,12 +52,15 @@ pub(super) struct FileUploads(Arc<tokio::sync::Mutex<Uploads>>);
 impl FileUploads {
     /// Sends `files` for the push that began at `began`, except those that are
     /// on their way or have arrived since. None if they are not all there when
-    /// the push has to answer. They then go on until `stop`.
+    /// the push has to answer. They then go on until `stop`. `heard` is when the
+    /// last failure came that this push heard. It hears each once, as it can go on
+    /// with its other files.
     pub(super) async fn send<F, Fut>(
         &self,
         files: &[BlobUploadRequest],
         account: Option<&RelayConfiguration>,
         began: Instant,
+        heard: &mut Option<Instant>,
         stop: &CancellationToken,
         execute_io: &F,
     ) -> Option<Result<(), RelayError>>
@@ -99,7 +102,9 @@ impl FileUploads {
             }
             if let Some((at, error)) = &uploads.failed
                 && *at >= began
+                && heard.is_none_or(|heard| *at > heard)
             {
+                *heard = Some(*at);
                 return Some(Err(error.clone()));
             }
             // One that was stopped starts over.
@@ -125,6 +130,7 @@ impl FileUploads {
                 // an ended sign-in, is for the app to hear. Long after, it is not.
                 Err(error) if at.elapsed() < UNCLAIMED_FOR => {
                     uploads.failed = Some((at, error.clone()));
+                    *heard = Some(at);
                     return Some(Err(error));
                 }
                 Err(_) => {}

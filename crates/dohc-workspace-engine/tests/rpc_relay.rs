@@ -149,6 +149,8 @@ struct RelayState {
     lose_share_write_answer: bool,
     // Refuses every share log push as unauthorized, storing nothing.
     refuse_share_pushes: bool,
+    // The parts of each large file it was sent. Unset, it takes no large files.
+    large_files: Option<HashMap<String, Value>>,
 }
 
 struct FakeRelay {
@@ -347,9 +349,55 @@ fn handle_request(state: &Arc<Mutex<RelayState>>, request: TestRequest) -> TestR
     if path.ends_with("/blobs/have") {
         return TestResponse::json(json!({ "missing": [] }));
     }
+    if let Some((_, sha256)) = path.rsplit_once("/files/") {
+        let RelayState {
+            large_files,
+            workspace_blobs,
+            ..
+        } = &mut *state;
+        let Some(files) = large_files else {
+            return TestResponse {
+                status: 404,
+                ..TestResponse::json(json!({ "code": "not_found" }))
+            };
+        };
+        let mut file = request.json();
+        let parts = file["partSha256s"].as_array().expect("parts");
+        let missing: Vec<Value> = parts
+            .iter()
+            .filter(|part| !workspace_blobs.contains_key(part.as_str().expect("part")))
+            .cloned()
+            .collect();
+        if missing.is_empty() {
+            let parts = file["partSha256s"].take();
+            let parts = json!({ "byteLength": file["byteLength"], "partSha256s": parts });
+            files.insert(sha256.to_owned(), parts);
+        }
+        return TestResponse::json(json!({ "missing": missing }));
+    }
+    if method == "PUT"
+        && let Some((_, sha256)) = path.rsplit_once("/blobs/")
+    {
+        state
+            .workspace_blobs
+            .insert(sha256.to_owned(), request.body);
+        return TestResponse::json(json!({ "ok": true }));
+    }
     if method == "GET"
         && let Some((_, sha256)) = path.rsplit_once("/blobs/")
     {
+        if let Some(file) = state.large_files.as_ref().and_then(|all| all.get(sha256)) {
+            let part = request
+                .target
+                .contains("part=")
+                .then(|| usize::try_from(request.query_i64("part")).expect("part"));
+            return match part.map(|part| &file["partSha256s"][part]) {
+                Some(part) => {
+                    TestResponse::bytes(state.workspace_blobs[part.as_str().expect("part")].clone())
+                }
+                None => TestResponse::json(file.clone()).with_header("x-dohc-file-parts", "1"),
+            };
+        }
         return TestResponse::bytes(
             state
                 .workspace_blobs

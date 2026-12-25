@@ -137,6 +137,11 @@ class VersionedAdapterCapabilityError extends Error {
   }
 }
 
+/** Content the engine holds, for a file whose bytes it reads and writes itself. */
+export interface StoredContent {
+  sha256: string;
+}
+
 export interface AdapterWriteMetadata {
   origin: VersionedOrigin;
   summary?: string;
@@ -604,6 +609,17 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
     versionId: string;
     path: string;
   }): Promise<Uint8Array | null> {
+    const content = await this.readBinaryFileUpTo({ ...input, maxBytes: Infinity });
+    return content === null || content instanceof Uint8Array ? content : null;
+  }
+
+  /** The file's bytes, or only their digest when there are more than `maxBytes`. */
+  async readBinaryFileUpTo(input: {
+    workspaceId: string;
+    versionId: string;
+    path: string;
+    maxBytes: number;
+  }): Promise<Uint8Array | StoredContent | null> {
     this.assertWorkspace(input.workspaceId);
     let result: VersionedMethodResultMap["versionedBinary.read"];
     try {
@@ -630,6 +646,7 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
     if (result.bytesBase64 !== null) {
       return this.decodeBase64(result.bytesBase64);
     }
+    if (result.byteLength > input.maxBytes) return { sha256: result.sha256 };
     return this.readBinaryBlob({
       workspaceId: input.workspaceId,
       sha256: result.sha256,
@@ -1905,21 +1922,24 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
     return await this.workspaceRequest(WORKSPACE_METHOD.captureMoveFile, input);
   }
 
-  // Writes the bytes over the file whole through the engine's temp file, and
+  // Writes the content over the file whole through the engine's temp file, and
   // saves nothing. Capture sees the change as any edit on disk.
   async replaceFile(input: {
     path: string;
     temporary: string;
-    data: string | Uint8Array;
+    data: string | Uint8Array | StoredContent;
   }): Promise<void> {
+    const { data } = input;
     await this.workspaceRequest(WORKSPACE_METHOD.filesReplace, {
       path: input.path,
       temporary: input.temporary,
-      bytesBase64: Buffer.from(input.data).toString("base64"),
+      ...(typeof data === "string" || data instanceof Uint8Array
+        ? { bytesBase64: Buffer.from(data).toString("base64") }
+        : { sha256: data.sha256 }),
     });
   }
 
-  /** Writes each text file's head where the disk still holds `diskSha256`, or no file for null. */
+  /** Writes each text or large file's head where the disk still holds `diskSha256`, or no file for null. */
   async materializeHeads(files: { path: string; diskSha256: string | null }[]): Promise<void> {
     const answer = await this.workspaceRequest(WORKSPACE_METHOD.filesMaterializeHeads, { files });
     if ("blocked" in answer)

@@ -84,7 +84,7 @@ export {
   type ChatUnreadFileThread,
 } from "./chats/chatsWireContract";
 
-export { VersionedLiveAdapter } from "./versioned/versionedLiveAdapter";
+export { VersionedLiveAdapter, type StoredContent } from "./versioned/versionedLiveAdapter";
 export { VersionFilesError, type VersionFilesOutcome } from "./versioned/versionFilesError";
 export {
   VERSIONED_METHOD,

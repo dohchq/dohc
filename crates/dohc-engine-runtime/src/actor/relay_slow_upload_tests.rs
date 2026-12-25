@@ -313,6 +313,17 @@ impl Lane {
         epoch: &str,
         began: Instant,
     ) -> Option<Result<(), RelayError>> {
+        self.send_on(files, epoch, began, &mut None).await
+    }
+
+    /// For a push that heard its last failure at `heard`.
+    async fn send_on(
+        &self,
+        files: &str,
+        epoch: &str,
+        began: Instant,
+        heard: &mut Option<Instant>,
+    ) -> Option<Result<(), RelayError>> {
         let files: Vec<_> = files
             .chars()
             .map(|name| BlobUploadRequest {
@@ -339,7 +350,7 @@ impl Lane {
             }
         };
         self.uploads
-            .send(&files, None, began, &self.stop, &execute_io)
+            .send(&files, None, began, heard, &self.stop, &execute_io)
             .await
     }
 
@@ -383,6 +394,22 @@ async fn a_push_hears_what_refused_an_upload_whichever_files_it_wants() {
     let refused = Some(Err(RelayError::Unauthorized));
     assert_eq!(lane.send("b", "epoch").await, refused);
     assert_eq!(lane.requests(), [answered("a")]);
+}
+
+/// As when the server has no room for one large file, but has for the next.
+#[tokio::test(start_paused = true)]
+async fn an_operation_that_heard_of_a_refusal_goes_on_with_its_other_files() {
+    let lane = Lane::default();
+    *lane.refusal.lock().unwrap() = Some(RelayError::QuotaExceeded);
+    assert_eq!(lane.send("a", "epoch").await, None);
+    let (began, mut heard) = (Instant::now(), None);
+    let refused = Some(Err(RelayError::QuotaExceeded));
+    let first = lane.send_on("a", "epoch", began, &mut heard).await;
+    assert_eq!(first, refused);
+    let next = lane.send_on("b", "epoch", began, &mut heard).await;
+    assert_eq!(next, None);
+    assert_eq!(lane.send("b", "epoch").await, Some(Ok(())));
+    assert_eq!(lane.requests(), [answered("a"), answered("b")]);
 }
 
 #[tokio::test(start_paused = true)]

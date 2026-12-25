@@ -29,6 +29,7 @@ import { createTestScratch } from "./testTemp";
 // exactly like the real capture implementation.
 const claimMock = vi.fn<() => Promise<void>>();
 const pushMock = vi.fn<RelaySyncOperations["push"]>();
+const sendLargeFilesMock = vi.fn<RelaySyncOperations["sendLargeFiles"]>();
 const pullMock =
   vi.fn<(materializePage: MaterializeRelayPullPage) => Promise<PullWorkspaceFromRelayResult>>();
 const recoverMock = vi.fn<RelaySyncOperations["recoverOrigin"]>();
@@ -37,6 +38,7 @@ function mockOperations(): RelaySyncOperations {
   return {
     claim: claimMock,
     push: pushMock,
+    sendLargeFiles: sendLargeFilesMock,
     pull: (runBatch) => runBatch(pullMock),
     recoverOrigin: recoverMock,
   };
@@ -182,6 +184,9 @@ beforeEach(() => {
   vi.useFakeTimers();
   claimMock.mockReset().mockResolvedValue(undefined);
   pushMock.mockReset();
+  sendLargeFilesMock
+    .mockReset()
+    .mockResolvedValue({ accepted: true, hasChanges: false, hasMore: false, refused: [] });
   pullMock.mockReset();
   recoverMock.mockReset();
   pushMock.mockImplementation(async () => ({
@@ -202,6 +207,113 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+describe("large files", () => {
+  const sent = { accepted: true as const, hasChanges: false, hasMore: false, refused: [] };
+  const refused = {
+    ...sent,
+    refused: [{ versionId: "main", objectId: "film", sha256: "a", code: "QUOTA_EXCEEDED" }],
+  };
+  const pushed = { pushed: 1, hasMore: false, originsPushed: [], ownerAdmissionPending: [] };
+
+  it("go after other changes, a while at a time, with a pull in between", async () => {
+    const events: string[] = [];
+    let backlog = true;
+    pushMock.mockImplementation(async () => {
+      events.push("push");
+      const hasMore = backlog;
+      backlog = false;
+      return { ...pushed, hasMore, sharingDeclined: [] };
+    });
+    sendLargeFilesMock
+      .mockImplementationOnce(async () => (events.push("send"), { ...sent, hasMore: true }))
+      .mockImplementationOnce(async () => (events.push("send"), { ...sent, hasChanges: true }))
+      .mockImplementation(async () => (events.push("send"), sent));
+    pullMock.mockImplementation(async () => (events.push("pull"), pullResult()));
+    const sync = engine({ capture: capture() });
+    await sync.start();
+    expect(events).toEqual(["push", "pull"]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(events.splice(0)).toEqual(["push", "pull", "push", "send", "pull"]);
+    expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 1, lastSyncedAtMs: null });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(events.splice(0)).toEqual(["push", "send", "push", "pull"]);
+    expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 0, lastSyncedAtMs: 12345 });
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(events).toEqual([]);
+    await sync.stop();
+  });
+
+  it.each([
+    { answer: "takes none", minutes: 10, send: async () => ({ accepted: false as const }) },
+    { answer: "has no room for one", minutes: 10, send: async () => refused },
+    { answer: "fails", minutes: 1, send: () => Promise.reject(new RelayUnreachableError()) },
+  ])("wait $minutes min when the server $answer, and nothing else does", async (answer) => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    sendLargeFilesMock.mockImplementation(answer.send);
+    const sync = engine({ capture: capture() });
+    await sync.start();
+    expect(sync.snapshot()).toMatchObject({ syncFailure: null, lastSyncedAtMs: 12345 });
+    sync.queuePull();
+    await vi.advanceTimersByTimeAsync(answer.minutes * 60_000 - 1);
+    expect(pullMock).toHaveBeenCalledTimes(2);
+    expect(sendLargeFilesMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(sendLargeFilesMock).toHaveBeenCalledTimes(2);
+    // A new change here can be a file with room, and someone can ask for a try.
+    sync.queueSync();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(sendLargeFilesMock).toHaveBeenCalledTimes(3);
+    await sync.retryNow({ countsAsAttempt: true });
+    expect(sendLargeFilesMock).toHaveBeenCalledTimes(4);
+    await sync.stop();
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(sendLargeFilesMock).toHaveBeenCalledTimes(4);
+  });
+
+  it("go on past one that is refused", async () => {
+    sendLargeFilesMock
+      .mockResolvedValueOnce({ ...refused, hasMore: true })
+      .mockResolvedValue(refused);
+    const sync = engine({ capture: capture() });
+    await sync.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sendLargeFilesMock).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(sendLargeFilesMock).toHaveBeenCalledTimes(2);
+    await sync.stop();
+  });
+
+  it("don't hold up work that waits for a pass", async () => {
+    sendLargeFilesMock.mockResolvedValue({ ...sent, hasMore: true });
+    const sync = engine({ capture: capture() });
+    await sync.pushRecorded();
+    await sync.drainRecorded();
+    await sync.catchUp({ signal: new AbortController().signal });
+    expect(pushMock).toHaveBeenCalledTimes(3);
+    expect(sendLargeFilesMock).not.toHaveBeenCalled();
+    await sync.stop();
+  });
+
+  it("stay here when the other changes couldn't be sent, and before a joined home is here", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    pushMock.mockRejectedValueOnce(new RelayLimitReachedError());
+    const sync = engine({ capture: capture() });
+    await sync.start().catch(() => {});
+    expect(pullMock).toHaveBeenCalledTimes(1);
+    expect(sendLargeFilesMock).not.toHaveBeenCalled();
+    await sync.stop();
+  });
+
+  it("find out like any upload that this computer's copy is older", async () => {
+    sendLargeFilesMock.mockRejectedValueOnce(new RelayOriginDivergedError());
+    const sync = engine({ capture: capture() });
+    await sync.start();
+    expect(recoverMock).toHaveBeenCalledTimes(1);
+    expect(sync.snapshot().syncFailure).toBeNull();
+    await sync.stop();
+  });
 });
 
 describe("relaySyncEngine", () => {

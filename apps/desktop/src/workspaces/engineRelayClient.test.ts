@@ -992,6 +992,27 @@ describe("EngineRelayClient", () => {
     }
   });
 
+  it("sends large files in a call of their own", async () => {
+    const answers = [
+      { accepted: false },
+      { accepted: true, hasChanges: true, hasMore: true, refused: [] },
+    ];
+    const daemon = new MockDaemon((request) => {
+      if (request.method !== "sync.sendLargeFiles") return undefined;
+      const answer = answers.shift();
+      if (answer) return answer;
+      throw new DaemonRefusalError(
+        { code: "OVERLOADED", message: "relay-server-busy", retry: "afterBackoff" },
+        undefined,
+      );
+    });
+    const expected = [...answers];
+    const { sessions, client } = await harness(daemon);
+    for (const answer of expected) expect(await client.sendLargeFiles()).toEqual(answer);
+    await expect(client.sendLargeFiles()).rejects.toBeInstanceOf(RelayBusyError);
+    await sessions.closeAll();
+  });
+
   it("tells a push the server refused at a limit from other failures", async () => {
     const daemon = new MockDaemon((request) => {
       if (request.method !== "sync.push") return undefined;

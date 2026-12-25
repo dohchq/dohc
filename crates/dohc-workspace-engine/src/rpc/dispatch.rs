@@ -607,6 +607,10 @@ impl EngineService {
             "sync.push" => {
                 Box::pin(self.sync_push(&ctx, request.workspace, request.params)).await?
             }
+            "sync.sendLargeFiles" => {
+                Box::pin(self.sync_send_large_files(&ctx, request.workspace, request.params))
+                    .await?
+            }
             "sync.fetchPull" => {
                 Box::pin(self.sync_fetch_pull(&ctx, request.workspace, request.params)).await?
             }

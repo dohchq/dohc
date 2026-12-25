@@ -3825,6 +3825,7 @@ function engineForWorkspace(
         await daemonRelay.claim();
       },
       push: () => daemonRelay.push(),
+      sendLargeFiles: () => daemonRelay.sendLargeFiles(),
       // Each page's files, once written, go to the Collection automation
       // executor: a pull need not leave a watcher batch.
       pull: async (runBatch, filesArriving) => {

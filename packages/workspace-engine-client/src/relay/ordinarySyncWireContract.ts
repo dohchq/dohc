@@ -70,6 +70,20 @@ const OrdinarySyncResultSchemas = {
       sharingDeclined: Schema.mutable(Schema.Array(SharingDeclined)),
     }),
   ]),
+  "sync.sendLargeFiles": Schema.Union([
+    /** This server doesn't take files over 10 MB, and was sent none of one. */
+    mutableStruct({ accepted: Schema.Literal(false) }),
+    mutableStruct({
+      accepted: Schema.Literal(true),
+      /** The next push has new changes to send. */
+      hasChanges: Schema.Boolean,
+      /** The next call goes on. */
+      hasMore: Schema.Boolean,
+      refused: Schema.mutable(
+        Schema.Array(mutableStruct({ versionId: Text, objectId: Text, sha256: Text, code: Text })),
+      ),
+    }),
+  ]),
   "sync.fetchPull": Schema.Union([
     /** Large files are still arriving. Nothing can apply yet, and the next fetch goes on. */
     mutableStruct({ filesArriving: Schema.Literal(true) }),

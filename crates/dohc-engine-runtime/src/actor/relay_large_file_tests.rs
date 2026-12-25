@@ -33,6 +33,12 @@ struct Relay {
     busy: Mutex<Option<ActorHandle>>,
     /// How long the log takes to answer.
     log_takes: Mutex<Duration>,
+    /// The parts it was sent, in order.
+    taken: Mutex<Vec<String>>,
+    /// How long it thinks before it says which parts it wants, once.
+    thinks: Mutex<Duration>,
+    /// How long the next parts take to arrive.
+    parts_take: Mutex<Duration>,
 }
 
 impl Relay {
@@ -50,6 +56,9 @@ impl Relay {
             cut_off_at: Mutex::default(),
             busy: Mutex::default(),
             log_takes: Mutex::default(),
+            taken: Mutex::default(),
+            thinks: Mutex::default(),
+            parts_take: Mutex::default(),
         })
     }
 
@@ -158,6 +167,11 @@ impl Relay {
         })
     }
 
+    async fn parts_arrive(&self) {
+        let takes = std::mem::take(&mut *self.parts_take.lock().unwrap());
+        tokio::time::sleep(takes).await;
+    }
+
     async fn answer(&self, request: RelayIoRequest) -> Result<RelayIoResponse, RelayError> {
         match request {
             RelayIoRequest::Pull(request) => {
@@ -178,6 +192,24 @@ impl Relay {
                     .await;
                 }
                 self.download(&request).map(RelayIoResponse::DownloadBlobs)
+            }
+            RelayIoRequest::UploadFile(request) => {
+                std::thread::sleep(std::mem::take(&mut *self.thinks.lock().unwrap()));
+                let taken = self.taken.lock().unwrap();
+                let mut missing = request.parts.part_sha256s;
+                missing.retain(|part| !taken.contains(part));
+                Ok(RelayIoResponse::UploadFile(FileUploadResponse { missing }))
+            }
+            RelayIoRequest::UploadBlob(part) => {
+                self.parts_arrive().await;
+                self.taken.lock().unwrap().push(part.sha256);
+                Ok(RelayIoResponse::UploadBlob)
+            }
+            RelayIoRequest::UploadBlobs(parts) => {
+                self.parts_arrive().await;
+                let parts = parts.into_iter().map(|part| part.sha256);
+                self.taken.lock().unwrap().extend(parts);
+                Ok(RelayIoResponse::UploadBlob)
             }
             other => panic!("unexpected request: {other:?}"),
         }
@@ -651,5 +683,93 @@ async fn an_approved_write_replaces_only_the_version_the_caller_read() {
     assert!(std::fs::read(&disk).unwrap() == films[0]);
     approve(hex_sha256(&films[0])).await.unwrap();
     assert!(std::fs::read(&disk).unwrap() == films[1]);
+
+    // The same for a version of it that is stored whole.
+    let whole = [0xff, 1, 2];
+    actor
+        .run(move |store, _cache| {
+            store.write_with(&NoFaults, |tx| {
+                let sha256 = dohc_engine_storage::put_binary_blob(tx, &whole)?;
+                tx.execute("UPDATE snapshots SET binary_sha256 = ?1", [sha256])
+                    .map_err(dohc_engine_storage::StorageError::persist_public)
+            })?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    approve(hex_sha256(&films[1])).await.unwrap();
+    assert!(std::fs::read(&disk).unwrap() == whole);
+    supervisor.close(&path).unwrap();
+}
+
+/// A server that is slow to answer, or a slow connection to it, still gets a
+/// part in each call, and no part twice.
+#[tokio::test(start_paused = true)]
+async fn a_long_upload_answers_in_time_and_the_next_call_goes_on() {
+    // The first is longer than one call goes on for, the second longer than
+    // one can wait.
+    let (long, longer) = (Duration::from_millis(5_100), Duration::from_secs(25));
+    for (thinks, parts_take, arrived) in [(long, Duration::ZERO, 1), (Duration::ZERO, longer, 0)] {
+        sends_the_rest_in_the_next_call(thinks, parts_take, arrived).await;
+    }
+}
+
+async fn sends_the_rest_in_the_next_call(thinks: Duration, parts_take: Duration, arrived: usize) {
+    let (_scratch, path) = home();
+    let supervisor = crate::WorkspaceSupervisor::new();
+    let actor = supervisor.open(&path, 1_100).unwrap().actor;
+    // A home sends large files once it has synced.
+    pull(&actor, &[film(1)], false).await;
+    let film = film(0);
+    let parts: Vec<String> = film.chunks(FILE_PART_BYTES).map(hex_sha256).collect();
+    let capture = dohc_engine_domain::CaptureIngestBinary {
+        workspace_id: "ws".into(),
+        version_id: "main".into(),
+        path: "film.mov".into(),
+        bytes: film,
+        metadata_origin: "capture".into(),
+        metadata_summary: None,
+        metadata_correlation_id: None,
+        author_json: None,
+        now_ms: 1_200,
+        request_id: None,
+        claim_foreign_head: true,
+        track_large: true,
+    };
+    actor
+        .capture_ingest_binary(
+            capture,
+            LeaseRegistry::default(),
+            Arc::new(NoFaults),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+    let relay = Relay::new(Duration::ZERO);
+    let send = || RelayOperation::SendLargeFiles {
+        workspace_id: "ws".into(),
+    };
+    *relay.thinks.lock().unwrap() = thinks;
+    *relay.parts_take.lock().unwrap() = parts_take;
+    let sent = relay_slow_link_tests::as_time_passes(&actor, run(&actor, &relay, send())).await;
+    let Ok(RelayOperationOutcome::LargeFilesSent(Some(sent))) = sent else {
+        panic!("{sent:?}");
+    };
+    assert!(sent.has_more && !sent.has_changes, "{sent:?}");
+    assert_eq!(relay.taken.lock().unwrap().len(), arrived);
+
+    let sent = relay_slow_link_tests::as_time_passes(&actor, run(&actor, &relay, send())).await;
+    let Ok(RelayOperationOutcome::LargeFilesSent(Some(sent))) = sent else {
+        panic!("{sent:?}");
+    };
+    assert!(!sent.has_more && sent.has_changes, "{sent:?}");
+    assert!(sent.refused.is_empty());
+    let mut taken = relay.taken.lock().unwrap().clone();
+    assert_eq!(taken.len(), PARTS, "each part goes once");
+    taken.sort_unstable();
+    let mut parts = parts;
+    parts.sort_unstable();
+    assert_eq!(taken, parts);
     supervisor.close(&path).unwrap();
 }
