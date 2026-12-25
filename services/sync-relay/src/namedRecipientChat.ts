@@ -1133,6 +1133,8 @@ export function createNamedRecipientChat(options: {
           query: url.searchParams,
           comments: file && commentsOn(storage, share.workspaceId, file),
           authorize: () => recheck().effectiveSelector,
+          everyGroup: () =>
+            owned !== undefined && storage.workspaces.isOwnedBy(owned, actor.userId),
           activity: options.activity,
           waiter: `named:${actor.userId}`,
           signal: controller.signal,
@@ -1190,6 +1192,7 @@ interface FileComments {
     cursor: number | null;
     direction: "older" | "newer";
     limit: number;
+    everyGroup?: boolean;
   }): ReturnType<SyncRelayStorage["fetchCommentMessages"]>;
   onFile(threadId: string): boolean;
 }
@@ -1233,6 +1236,12 @@ export async function readSharedChannelPage<Message extends { relaySeq: number }
   comments?: FileComments | null;
   query: URLSearchParams;
   authorize(): AnyShareSelector;
+  /**
+   * Whether the reader may read every Group, by the server's own check and never
+   * the request's word. It runs after `authorize` in every read. Left out, the
+   * page's cursors show nothing of the chats the reader can't see.
+   */
+  everyGroup?(): boolean;
   activity: Pick<DiscussionActivityHub, "wait">;
   waiter: string;
   signal: AbortSignal;
@@ -1259,6 +1268,7 @@ export async function readSharedChannelPage<Message extends { relaySeq: number }
         cursor: position,
         direction: following ? ("newer" as const) : ("older" as const),
         limit,
+        everyGroup: input.everyGroup?.() === true,
       };
       const { comments } = input;
       const result = comments

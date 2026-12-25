@@ -1664,12 +1664,14 @@ export interface SyncRelayStorage {
     cursor: number | null;
     direction: "older" | "newer";
     limit: number;
+    everyGroup?: boolean;
   }): FetchLogPageResult & { latestCursor: number };
   fetchChannelMessages(input: {
     workspaceId: string;
     cursor: number | null;
     direction: "older" | "newer";
     limit: number;
+    everyGroup?: boolean;
   }): FetchLogPageResult & { latestCursor: number };
   fetchCommentMessages(input: {
     workspaceId: string;
@@ -1678,6 +1680,7 @@ export interface SyncRelayStorage {
     cursor: number | null;
     direction: "older" | "newer";
     limit: number;
+    everyGroup?: boolean;
   }): FetchLogPageResult & { latestCursor: number };
   fetchThreadMessages(input: {
     workspaceId: string;

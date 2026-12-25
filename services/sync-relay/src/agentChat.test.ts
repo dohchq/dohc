@@ -22,6 +22,7 @@ import {
   type ChatOp,
   type HandlerOverrides,
 } from "./testing";
+import { becomeFileChange } from "./testing/hiddenChat";
 
 const OWNER = "acct-owner-agent-chat";
 const MEMBER = "acct-member-agent-chat";
@@ -270,6 +271,22 @@ async function expectCode(response: Response, status: number, code: string): Pro
   expect(response.status).toBe(status);
   expect(await json(response)).toMatchObject({ code });
 }
+
+// A link agent reads chat only forward, through its wait.
+it("shows a waiting link agent nothing of where other chats have messages", async () => {
+  const f = await fixture();
+  const agent = await connect(f, "read-only");
+  ownerSays(f, "for-agent", "thread-team", "@Helper hello");
+  ownerSays(f, "hidden", "thread-private", "SENTINEL");
+  const answer = async () => await (await wait(f, agent, { timeoutMs: 0 })).text();
+  const asMessage = await answer();
+  expect(JSON.parse(asMessage)).toMatchObject({
+    cursor: f.storage.shareLogHead(workspaceId),
+    messages: [{ messageId: "for-agent" }],
+  });
+  becomeFileChange(f.storage, "owner", ownerSeq - 1);
+  expect(await answer()).toBe(asMessage);
+});
 
 describe("an agent's posts through its link", () => {
   it("records the agent connection as the author under its link principal, whatever the request names", async () => {

@@ -24,6 +24,7 @@ import {
   type ChatOp,
   type HandlerOverrides,
 } from "./testing";
+import { expectHiddenChatUnseen } from "./testing/hiddenChat";
 import { holdLogReaders } from "./testing/logWakes";
 
 const OWNER = "acct-owner-7f3a";
@@ -201,6 +202,17 @@ async function parkFollow(f: Fixture, capability: string) {
 }
 
 describe("link chat on a Group share", () => {
+  it("shows a link nothing of where other chats have messages", async () => {
+    const f = await fixture();
+    const { exchanged } = await groupLink(f);
+    await expectHiddenChatUnseen(f.storage, workspaceId, {
+      seen: (id) => chatMessageAppend(id, "thread-team", "hello", { authorUserId: OWNER }),
+      hidden: (id, pad) =>
+        chatMessageAppend(id, "thread-private", "SENTINEL", { authorUserId: OWNER, pad }),
+      read: (_page, query) => readChat(f, String(exchanged.capabilityToken), `${history}&${query}`),
+    });
+  });
+
   it.each(["read-write"] as const)("lets a %s link read the Group's channel", async (access) => {
     const f = await fixture();
     const link = await groupLink(f, access);

@@ -16,6 +16,7 @@ import {
 } from "./testing";
 import { UnauthorizedError } from "@dohc/workspace-auth/session";
 import { inspectDatabase, storagePath } from "./testing";
+import { expectHiddenChatUnseen } from "./testing/hiddenChat";
 import type { SyncRelayStorage, SyncRelayShareGrantRow } from "./storage";
 
 const limits = {
@@ -196,6 +197,16 @@ describe("named browser chat authorization and replication", () => {
         payload: expect.objectContaining({ messageId: "owner-link", body }),
       }),
     );
+  });
+
+  it("shows a recipient nothing of where other chats have messages", async () => {
+    const f = await fixture();
+    await expectHiddenChatUnseen(f.storage, workspaceId, {
+      seen: (id) => chatMessageAppend(id, "thread-team", "hello", { authorUserId: "owner" }),
+      hidden: (id, pad) =>
+        chatMessageAppend(id, "thread-private", "SENTINEL", { authorUserId: "owner", pad }),
+      read: (_page, query) => f.call(`${history}&${query}`, "reader"),
+    });
   });
 
   it("lets read-only recipients read and refuses writes at both relay entry points", async () => {

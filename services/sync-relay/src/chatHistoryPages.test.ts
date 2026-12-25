@@ -22,8 +22,9 @@ import {
   testStorage,
 } from "./testing";
 
-// A page of chat history counts chat rows, however many files changed since.
-// A follow still passes every log row.
+// A page of the owner's chat history counts chat rows, however many files changed
+// since. A follow still passes every log row, and so does everyone else's page:
+// `expectHiddenChatUnseen` holds each of them to that.
 
 afterEach(closeTestStorages);
 
@@ -113,16 +114,21 @@ const follow = (h: SyncRelayHandler, since: number) =>
   read(h, { since: String(since), hold: "5000" });
 const ids = (page: Page) => page.messages.map((message) => message.messageId);
 
-describe("a page of chat history", () => {
-  it("opens a chat behind 2,500 file changes with its messages", async () => {
+describe("a page of the owner's chat history", () => {
+  it.each([2_500, 10_000])("opens behind %i file changes with its messages", async (changes) => {
     const { storage, h } = await fixture([
       ...many(30, (index) => say(`m-${index}`)),
-      ...many(2_500, (index) => fileChange(index)),
+      ...many(changes, (index) => fileChange(index)),
     ]);
     const page = await read(h, { channelWireId: GROUP });
     expect(ids(page)).toEqual(many(30, (index) => `m-${29 - index}`));
     expect(page.olderCursor).toBeNull();
     expect(page.nextCursor).toBe(storage.shareLogHead(WORKSPACE));
+    // An older page answers with the cursor it was asked for, not with a chat row it found.
+    for (const before of [page.nextCursor, 1])
+      expect((await read(h, { channelWireId: GROUP, before: String(before) })).nextCursor).toBe(
+        before,
+      );
   });
 
   it("follows from the end of a log with files and no messages, and hears the first message", async () => {
@@ -283,16 +289,21 @@ it("walks every chat row of a mixed log once, both ways, for every reader", asyn
   ];
   for (const [name, reader, expected] of readers) {
     expect(expected.length, name).toBeGreaterThan(20);
-    for (const direction of ["older", "newer"] as const) {
+    for (const [direction, everyGroup] of [
+      ["older", false],
+      ["older", true],
+      ["newer", false],
+      ["newer", true],
+    ] as const) {
       const walked: number[] = [];
       let cursor = direction === "older" ? null : 0;
       for (let more = true; more;) {
-        const page = reader({ workspaceId: WORKSPACE, cursor, direction, limit: 7 });
+        const page = reader({ workspaceId: WORKSPACE, cursor, direction, limit: 7, everyGroup });
         walked.push(...page.rows.map((row) => row.relaySeq));
         cursor = page.nextCursor;
         more = page.hasMore;
       }
-      expect(walked, `${name}, ${direction}`).toEqual(
+      expect(walked, `${name}, ${direction}, ${everyGroup}`).toEqual(
         direction === "older" ? expected.toReversed() : expected,
       );
     }
@@ -306,5 +317,6 @@ function older(storage: SyncRelayStorage, cursor: number | null) {
     cursor,
     direction: "older",
     limit: 40,
+    everyGroup: true,
   });
 }
