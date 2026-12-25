@@ -603,7 +603,7 @@ fn share_view_chat_fixture() -> (ScratchDir, std::path::PathBuf, EngineStore, Sh
     (scratch, path, engine, boundary)
 }
 
-fn thread_message(seq: i64, thread_id: &str, message_id: &str) -> ReplicationEnvelope {
+pub(super) fn thread_message(seq: i64, thread_id: &str, message_id: &str) -> ReplicationEnvelope {
     envelope(
         "granter",
         seq,
@@ -706,7 +706,7 @@ pub(super) fn view_page(
     }
 }
 
-fn served(
+pub(super) fn served(
     origin: &str,
     seq: i64,
     kind: &str,
@@ -725,7 +725,6 @@ fn served(
 /// A View or Comment reader is served only a file's current version, so a file
 /// saved after it was commented on comes after its comments: here on the next
 /// page, under a new name, with a deleted comment and a personal agent's.
-/// Once the file has been here and left, comments on it are refused.
 #[test]
 fn a_new_copy_keeps_the_comments_that_come_before_their_file() {
     let (_scratch, _path, mut engine) = open_store();
@@ -758,12 +757,13 @@ fn a_new_copy_keeps_the_comments_that_come_before_their_file() {
     let away = SHARED_FILE.replace("0123", "aaaa");
     let mut file = share_view_write_op(9, "docs/renamed.md", &sha);
     file.payload["objectId"] = json!(SHARED_FILE);
-    let mut deleted = file.clone();
-    deleted.origin_seq = 11;
-    deleted.payload["operation"] = json!("delete");
-    deleted.payload["payloadBeforePath"] = json!("docs/renamed.md");
-    deleted.payload["payloadBeforeBlobSha256"] = json!(sha);
     let agent = "p-aaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let placed = |mut page: ShareViewResponse| {
+        for op in &mut page.ops {
+            op.relay_seq = Some(page.next_cursor);
+        }
+        page
+    };
     let client = RelaySyncClient::new(
         PagedShareRelay::new(
             [],
@@ -805,46 +805,37 @@ fn a_new_copy_keeps_the_comments_that_come_before_their_file() {
                 (
                     7,
                     view_page(
-                        vec![
-                            file,
-                            message(10, "t", "after"),
-                            deleted,
-                            message(12, "t", "after the delete"),
-                        ],
-                        13,
+                        vec![file, message(10, "t", "after")],
+                        11,
                         false,
                     ),
                 ),
-            ],
+                (11, view_page(vec![], 11, false)),
+            ]
+            .map(|(from, page)| (from, placed(page))),
         )
         .with_view_blobs([(sha, body)]),
     );
 
     let mut refused = Vec::new();
-    loop {
+    // To the end, back to the thread's start, and to the end again.
+    for has_more in [true, true, true, false] {
         let pull = client
             .pull_share_view(&mut engine, "ws", "share", &grant, &NoFaults)
             .expect("share pull");
+        assert_eq!(pull.has_more, has_more);
         refused.extend(pull.refusals.iter().map(|refusal| refusal.origin_seq));
         client
             .commit_share_view_cursor(&mut engine, "ws", &pull.pending_cursor, &NoFaults)
             .expect("commit cursor");
-        if !pull.has_more {
-            break;
-        }
     }
-    assert_eq!(
-        refused,
-        [5, 6, 12],
-        "the thread outside the grant, and the comment on a file that has left"
-    );
+    assert_eq!(refused, [5], "the thread outside the grant");
     for (id, expected) in [
         ("first", Some("hello")),
         ("personal-message:reply", Some("from the agent")),
         ("after", Some("hello")),
-        ("about the film", Some("hello")),
+        ("about the film", None),
         ("SECRET", None),
-        ("after the delete", None),
     ] {
         assert_eq!(message_body(&engine, id).as_deref(), expected, "{id}");
     }

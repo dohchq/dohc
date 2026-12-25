@@ -497,6 +497,36 @@ describe("EngineRelayClient", () => {
     await sessions.closeAll();
   });
 
+  it("reads on when the end of the log sends a copy back", async () => {
+    const pages = [
+      { nextCursor: 5, hasMore: true },
+      { nextCursor: 2, hasMore: true, goesBack: true },
+      { nextCursor: 4, hasMore: true },
+      { nextCursor: 9, hasMore: false },
+    ];
+    let pulls = 0;
+    const daemon = new MockDaemon((request) => {
+      if (request.method !== "share.view.pull") return undefined;
+      return {
+        fetched: 1,
+        applied: 1,
+        skipped: 0,
+        refusals: [],
+        changedPaths: [],
+        ...pages[pulls++]!,
+        pendingCursor: { kind: "shareView", token: `share-cursor-${pulls}` },
+      };
+    });
+    const { sessions, client } = await harness(daemon);
+    const pull = await client.pullShareView({
+      shareId: "share-view",
+      grantedSelector: { paths: ["docs"], versionId: null, access: "view" },
+    });
+    expect(pull).toMatchObject({ fetched: 4, applied: 4, nextCursor: 9 });
+    expect(pulls).toBe(pages.length);
+    await sessions.closeAll();
+  });
+
   it("waits for a large shared file, and ends a refresh it outlasts", async () => {
     let arrivesAt = 2;
     let pulls = 0;
