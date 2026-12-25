@@ -52,6 +52,8 @@ mod search_index_build;
 mod search_performance;
 #[path = "secret_queued_jobs.rs"]
 mod secret_queued_jobs;
+#[path = "set_aside_files.rs"]
+mod set_aside_files;
 #[path = "switch_bench.rs"]
 mod switch_bench;
 #[path = "switch_file_holds.rs"]

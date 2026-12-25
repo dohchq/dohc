@@ -85,7 +85,12 @@ import {
 } from "@dohc/workspace-contracts/engine";
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
 import { pathCollisionKey } from "@dohc/workspace-contracts/path-floor";
-import type { MaterializeRelayPullPage } from "@dohc/workspace-contracts/relay";
+import type {
+  MaterializeRelayPullPage,
+  RelayMaterializedPath,
+  SetAsideFiles,
+} from "@dohc/workspace-contracts/relay";
+import { workspaceDestinationError } from "@dohc/workspace-contracts/workspace-paths";
 import {
   openEngineYdocProviderSession,
   DaemonRefusalError,
@@ -1042,6 +1047,8 @@ export interface WorkspaceEngineCaptureOptions extends RestartSafeYDocSessionHoo
   onOutsideChanges?: (changes: OutsideChange[]) => void;
   // Files too large to sync, whose older version History still has.
   onOutgrownFiles?: (paths: string[]) => void;
+  // Files History has that this computer's folder can't hold.
+  onSetAsideFiles?: (files: SetAsideFiles[]) => void;
   onOutsideChangeTaken?: () => void;
   // Injectable disk mutation seam so tests can exercise mid-switch failures
   // without real fs faults. Defaults to careful direct fs writes with
@@ -1902,10 +1909,13 @@ async function readDiskSecretState(
 // this in-memory operation on its way to the workspace folder (the single
 // authorized materialization boundary) and is validated against the secret
 // floor instead of the tracked-path policy.
-type MaterializeOperation =
-  | { kind: "write"; path: string; text: string; protected?: boolean }
-  | { kind: "write-binary"; path: string; bytes: Uint8Array }
-  | { kind: "delete"; path: string; protected?: boolean };
+// `fits` says the engine found that this disk can hold the path, though its
+// name looks like one Windows makes for a longer name.
+type MaterializeOperation = { path: string; fits?: boolean } & (
+  | { kind: "write"; text: string; protected?: boolean }
+  | { kind: "write-binary"; bytes: Uint8Array }
+  | { kind: "delete"; protected?: boolean }
+);
 
 // Delete first so a case or Unicode normalization alias cannot remove a new write.
 function deletesBeforeWrites(operations: readonly MaterializeOperation[]): MaterializeOperation[] {
@@ -1913,6 +1923,23 @@ function deletesBeforeWrites(operations: readonly MaterializeOperation[]): Mater
     ...operations.filter((operation) => operation.kind === "delete"),
     ...operations.filter((operation) => operation.kind !== "delete"),
   ];
+}
+
+// Whether no file on this disk can have this path as its name.
+function nameIsImpossible(path: string): boolean {
+  const { platform } = process;
+  const length = (name: string) => (platform === "linux" ? Buffer.byteLength(name) : name.length);
+  return (
+    workspaceDestinationError(path, platform) !== null ||
+    path.split("/").some((name) => length(name) > 255)
+  );
+}
+
+// Whether a file that isn't on this disk yet could be created under its name.
+function nameFitsDisk(path: string): boolean {
+  return (
+    !nameIsImpossible(path) && validateUserMaterializePath(path, { platform: process.platform }).ok
+  );
 }
 
 function policyTracksPath(path: string, policy: WorkspaceEnginePolicySnapshot): boolean {
@@ -1942,12 +1969,14 @@ async function orderFileSteps(
 function assertEngineWritablePath(
   path: string,
   policy: WorkspaceEnginePolicySnapshot,
-  options: { protected?: boolean } = {},
+  options: { protected?: boolean; fits?: boolean } = {},
 ): void {
   // The disk-materialize boundary runs Check A + Check B (win32): a name that
   // cannot be written on this disk is refused here (and surfaced) while
   // classification/capture/store writes stayed permissive (Check A only).
-  const check = validateUserMaterializePath(path, { platform: process.platform });
+  const check = options.fits
+    ? validateUserWritePath(path)
+    : validateUserMaterializePath(path, { platform: process.platform });
   if (!check.ok && check.reason === "unsupported-name") {
     throw new UnsupportedWorkspacePathError(path);
   }
@@ -1968,7 +1997,8 @@ function assertEngineWritablePath(
       `Engine refused to write secret path through the text flow: ${path}`,
     );
   }
-  if (!policyTracksPath(path, policy)) {
+  // A folder's marker says who can open it, so no files rule leaves it out.
+  if (!isFolderMarkerPath(path) && !policyTracksPath(path, policy)) {
     throw new EngineWritePolicyError(`Engine refused to write non-engine-owned path: ${path}`);
   }
 }
@@ -3210,6 +3240,7 @@ export function createWorkspaceEngineCapture(
     for (const operation of operations) {
       assertEngineWritablePath(operation.path, policy, {
         ...(operation.kind !== "write-binary" && operation.protected ? { protected: true } : {}),
+        fits: operation.fits,
       });
       const absolute = join(rootPath, operation.path);
       const cancel =
@@ -3227,7 +3258,7 @@ export function createWorkspaceEngineCapture(
               : operation.kind === "write"
                 ? Buffer.from(operation.text)
                 : operation.bytes,
-            (path) => assertEngineWritablePath(path, policy),
+            (path) => assertEngineWritablePath(path, policy, { fits: operation.fits }),
             async (path, sha256) => copy === "unrecorded" && isRecorded(operation, path, sha256),
           );
           copied = checked.kept;
@@ -3280,6 +3311,9 @@ export function createWorkspaceEngineCapture(
     }
   }
   const secretKeyFileExists = () => presentOnDisk(SECRET_KEY_RELATIVE_PATH);
+  // Whether History alone can have a file at this path.
+  const missesDisk = async (path: string) =>
+    nameIsImpossible(path) || (!nameFitsDisk(path) && !(await presentOnDisk(path)));
 
   async function planSecretMaterialization(
     targetVersionId: string,
@@ -3676,7 +3710,7 @@ export function createWorkspaceEngineCapture(
         }
         mergedFileCount += 1;
         replacedProtectedPaths.push(path);
-        if (activeVersionId === targetVersionId) {
+        if (activeVersionId === targetVersionId && !(await missesDisk(path))) {
           const materialized = await secrets.materializeSecretFile({
             workspaceId,
             versionId: targetVersionId,
@@ -4005,6 +4039,7 @@ export function createWorkspaceEngineCapture(
           options.onHeldFiles?.(status.heldFiles);
           options.onOutsideChanges?.(await outsideChangesKept(engine, status));
           options.onOutgrownFiles?.(status.outgrownFiles);
+          options.onSetAsideFiles?.(status.setAsideFiles);
           for (const path of status.deferredWrites) liveYDocSessions.get(path)?.takeOutsideWrite();
         }
         const healthy = captureWorks(status);
@@ -5867,6 +5902,7 @@ export function createWorkspaceEngineCapture(
       }
       const secretPath = secretMoment.path;
       const secretCorrelationId = `restore-${createId()}`;
+      const historyOnly = await missesDisk(secretPath);
       const disk = await readDiskSecretState(rootPath, secretPath);
       if (disk.kind === "unreadable") {
         throw new Error(`Could not read the current ${secretPath} on disk.`);
@@ -5886,7 +5922,7 @@ export function createWorkspaceEngineCapture(
             correlationId: secretCorrelationId,
           },
         });
-      } else {
+      } else if (!historyOnly) {
         await secrets.deleteSecretFile({
           workspaceId,
           versionId: activeVersionId,
@@ -5916,7 +5952,7 @@ export function createWorkspaceEngineCapture(
       const alreadyCurrent = materialized.present
         ? currentDisk.kind === "text" && currentDisk.text === materialized.text
         : currentDisk.kind === "absent";
-      if (!alreadyCurrent) {
+      if (!alreadyCurrent && !historyOnly) {
         await materialize(
           [
             materialized.present
@@ -9509,70 +9545,84 @@ export function createWorkspaceEngineCapture(
           // quiescent relay tick does not need either one.
           const policy = await readPolicyForTask();
           const activeVersionId = await activeVersionIdOf(engine);
-          const materializations: MaterializeOperation[] = [];
           let locked: boolean | undefined;
-          for (const change of changed) {
+          const plan = async (
+            change: RelayMaterializedPath,
+          ): Promise<MaterializeOperation | null> => {
             // A failed disk materialization leaves the relay cursor behind.
             // If the user switches versions before the retry, the redelivered
             // path still belongs to the version that produced it. Never read
             // from or delete the newly active version's disk projection.
-            if (change.versionId !== activeVersionId) continue;
+            if (change.versionId !== activeVersionId) return null;
+            const { path } = change;
+            const target = { path, fits: change.placement !== undefined };
             if (change.operation === "delete") {
-              materializations.push({
+              return {
+                ...target,
                 kind: "delete",
-                path: change.path,
                 ...(change.contentKind === "secret" ? { protected: true } : {}),
-              });
-              continue;
+              };
             }
             if (change.contentKind === "secret") {
               locked ??= !(await secretKeyFileExists());
-              if (locked) continue;
+              if (locked) return null;
               const materialized = await secretStoreFor().materializeSecretFile({
                 workspaceId,
                 versionId: change.versionId,
-                path: change.path,
+                path,
               });
               if (!materialized.present) {
-                throw new Error(`Protected content for ${change.path} is no longer available.`);
+                throw new Error(`Protected content for ${path} is no longer available.`);
               }
-              materializations.push({
-                kind: "write",
-                path: change.path,
-                text: materialized.text,
-                protected: true,
-              });
-              continue;
+              return { ...target, kind: "write", text: materialized.text, protected: true };
             }
             if (change.contentKind === "binary") {
               const bytes = await engine.readBinaryFile({
                 workspaceId,
                 versionId: activeVersionId,
-                path: change.path,
+                path,
               });
               if (!bytes) {
-                throw new Error(`Binary content for ${change.path} is no longer available.`);
+                throw new Error(`Binary content for ${path} is no longer available.`);
               }
-              materializations.push({ kind: "write-binary", path: change.path, bytes });
-              continue;
+              return { ...target, kind: "write-binary", bytes };
             }
             const snapshot = await engine.readTextFile({
               workspaceId,
               versionId: change.versionId,
-              path: change.path,
+              path,
             });
-            if (!snapshot) continue;
-            materializations.push(await materializeWriteForSnapshot(engine, snapshot));
-          }
-          const heads: { path: string; diskSha256: string | null }[] = [];
-          await materialize(materializations, policy, "unrecorded", heads);
-          if (heads.length) {
+            if (!snapshot) return null;
+            return { ...(await materializeWriteForSnapshot(engine, snapshot)), fits: target.fits };
+          };
+          const write = async (operations: readonly MaterializeOperation[]) => {
+            const heads: { path: string; diskSha256: string | null }[] = [];
+            await materialize(operations, policy, "unrecorded", heads);
+            if (!heads.length) return;
             await engine.materializeHeads(heads).catch((error: unknown) => {
               const target = heads.length === 1 ? heads[0]!.path : `${heads.length} files`;
               throw new Error(`Could not update ${target} on disk: ${errorMessage(error)}`, {
                 cause: error,
               });
             });
+          };
+          const materializations: MaterializeOperation[] = [];
+          for (const change of changed) {
+            // The engine records a file set aside as missing here, not deleted.
+            if (change.placement === "setAside" || change.placement === "arriving") continue;
+            const operation = await plan(change);
+            if (operation) materializations.push(operation);
+          }
+          await write(materializations);
+          // One that can't be written stays set aside until a later page.
+          for (const change of changed) {
+            if (change.placement !== "arriving") continue;
+            try {
+              const operation = await plan(change);
+              if (operation) await write([operation]);
+            } catch (error) {
+              onError(`arrival of ${change.path}`, error);
+            }
           }
           if (locked !== undefined) options.onProtectedFilesLocked?.(locked);
           // The daemon watcher must manifest the pulled disk state before the
@@ -9593,7 +9643,11 @@ export function createWorkspaceEngineCapture(
         const activeVersionId = await activeVersionIdOf(engine);
         const absent: MaterializeOperation[] = [];
         for (const operation of await planSecretMaterialization(activeVersionId, activeVersionId))
-          if (operation.kind === "write" && !(await presentOnDisk(operation.path)))
+          if (
+            operation.kind === "write" &&
+            nameFitsDisk(operation.path) &&
+            !(await presentOnDisk(operation.path))
+          )
             absent.push(operation);
         await materialize(absent, policy);
         await engine.reconcileCapture?.();

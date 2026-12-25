@@ -59,6 +59,7 @@ export function captureForWorkspace(
       onHeldFiles: hooks.onHeldFiles,
       onOutsideChanges: hooks.onOutsideChanges,
       onOutgrownFiles: hooks.onOutgrownFiles,
+      onSetAsideFiles: hooks.onSetAsideFiles,
       onRecoveryUnavailable: hooks.onRecoveryUnavailable,
       onSecretKeyUnavailable: hooks.onSecretKeyUnavailable,
       onProtectedFilesLocked: hooks.onProtectedFilesLocked,

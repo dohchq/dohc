@@ -1672,7 +1672,7 @@ fn publication_applied_on_store(
 
 #[allow(clippy::too_many_arguments)]
 fn publish_write_job(
-    store: &EngineStore,
+    store: &mut EngineStore,
     root: &std::path::Path,
     workspace_id: &str,
     version_id: &str,
@@ -2879,7 +2879,7 @@ fn scene_asset_delete_jobs_in_tx(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn materialize_scene_asset_deletes(
-    store: &EngineStore,
+    store: &mut EngineStore,
     root_dir: &std::path::Path,
     workspace_id: &str,
     jobs: &[(String, i64)],
@@ -3440,7 +3440,7 @@ fn restore_scene_assets_deleted_with_in_tx(
 /// already saved, so nothing here can fail it: an image that cannot be written
 /// now keeps its job, as any file does.
 fn materialize_scene_assets_restored_with(
-    store: &EngineStore,
+    store: &mut EngineStore,
     root_dir: &std::path::Path,
     input: &WriteText,
     restore_moment_id: &str,
@@ -3643,7 +3643,7 @@ fn restore_scene_assets_in_tx(
 }
 
 fn materialize_restored_scene_assets(
-    store: &EngineStore,
+    store: &mut EngineStore,
     root_dir: &std::path::Path,
     workspace_id: &str,
     job_ids: &[String],
@@ -4068,7 +4068,7 @@ fn conflict_resolve_on_store(
 }
 
 fn place_resolution(
-    store: &EngineStore,
+    store: &mut EngineStore,
     root: &std::path::Path,
     workspace_id: &str,
     waiting: HashSet<String>,

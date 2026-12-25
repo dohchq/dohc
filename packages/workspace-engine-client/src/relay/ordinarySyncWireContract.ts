@@ -45,6 +45,7 @@ const ChangedPath = mutableStruct({
   path: Text,
   operation: Schema.Literals(["write", "delete"]),
   contentKind: Schema.Literals(["text", "binary", "secret"]),
+  placement: Schema.optionalKey(Schema.Literals(["setAside", "arriving", "stored"])),
 });
 const Refusal = mutableStruct({
   workspaceId: Text,

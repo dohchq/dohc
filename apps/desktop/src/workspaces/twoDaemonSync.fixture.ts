@@ -2769,3 +2769,65 @@ export async function runDeleteRepros(cases: DeleteReproCase[]): Promise<void> {
     vi.unstubAllEnvs();
   }
 }
+
+/** One of two computers that sync a workspace. */
+export interface Device {
+  daemon: LiveDaemonCapture;
+  root: string;
+  reopen(): Promise<void>;
+}
+
+/**
+ * Two computers that sync one workspace. `here` makes it and runs `seed`.
+ * `there` joins after that, in a folder `prepare` filled, and has pulled
+ * nothing when `work` starts.
+ */
+export async function twoDevices(options: {
+  seed: (here: Device) => Promise<void>;
+  prepare?: (thereRoot: string) => Promise<void>;
+  work: (here: Device, there: Device) => Promise<void>;
+}) {
+  const workspaceId = `two-devices-${randomUUID()}`;
+  const relayRoot = await createTestScratch("dohc-two-devices-relay-");
+  const server = await spawnSyncRelay({
+    dbPath: join(relayRoot, "relay", "relay.sqlite"),
+    compiledMain: compiledRelayMain,
+  });
+  const relay = { baseUrl: server.baseUrl, token: `test:${workspaceId}` };
+  const devices: Device[] = [];
+  const device = async (
+    first: typeof openLiveDaemonCapture,
+    prepare?: (rootPath: string) => Promise<void>,
+  ): Promise<Device> => {
+    const root = await createTestScratch("dohc-two-devices-");
+    await prepare?.(root);
+    const opened: Device = {
+      root,
+      daemon: await first({ workspaceId, rootPath: root, relay }),
+      async reopen() {
+        await opened.daemon.close();
+        opened.daemon = await openLiveDaemonCapture({ workspaceId, rootPath: root, relay });
+      },
+    };
+    devices.push(opened);
+    return opened;
+  };
+  try {
+    const here = await device(openLiveDaemonCapture);
+    await here.daemon.relay.claim();
+    await here.daemon.chats.ensureGeneralChannel({ workspaceId });
+    await options.seed(here);
+    await pushUntilDrained(here.daemon.relay);
+    const there = await device(openJoinedDaemonCapture, options.prepare);
+    await options.work(here, there);
+  } finally {
+    await Promise.allSettled(devices.map((opened) => opened.daemon.close()));
+    await server.stop();
+  }
+}
+
+/** The paths this computer's History records as deleted, newest first. */
+export async function deletedPaths({ daemon }: Device): Promise<string[]> {
+  const { moments } = await daemon.capture.listMoments({ limit: 1_000 });
+  return moments.filter((moment) => moment.operation === "delete").map((moment) => moment.path);
+}

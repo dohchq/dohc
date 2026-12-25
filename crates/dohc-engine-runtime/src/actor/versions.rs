@@ -4,6 +4,7 @@ use super::materialization::{
     MaterializationReplayScope, SelfWriteRecorder, SupersededWrites, active_head_sha,
     end_superseded_writes, replay_pending_materializations, rollback_job_matches_active,
 };
+use super::set_aside::{Placement, SwitchLeaves, place_page_on_store, set_aside_now};
 use super::switch_files::{
     SkippedFile, SwitchBlock, VersionSwitch, finish_active_version_on_store, is_secret_switch_job,
     switch_blocks, target_kind, unwritten_files, waiting_write_blocks,
@@ -17,9 +18,11 @@ use dohc_engine_domain::{
     list_secret_files_keyless, validate_addressable_plaintext_path,
 };
 use dohc_engine_files::floor::path_collision_key;
+use dohc_engine_files::reconcile::is_access_marker;
 use dohc_engine_files::{
     FileIdentity, PlacementHolds, ProjectionProbe, ProjectionTargetKind, ProjectionTargetState,
-    Unsaveable, disk_spelling, may_share_entry, remove_empty_directory_target,
+    SetAsideReason, Unsaveable, disk_spelling, may_share_entry, name_fits, name_is_impossible,
+    remove_empty_directory_target,
 };
 use dohc_engine_storage::{
     EngineStore, FaultInjector, MaterializationJobSpec, MaterializationOperation, Preimage,
@@ -330,6 +333,7 @@ struct SwitchSnapshotMeta {
     path: String,
     updated_at_ms: i64,
     content_sha256: String,
+    captured: bool,
 }
 
 fn list_switch_snapshot_metadata(
@@ -342,7 +346,7 @@ fn list_switch_snapshot_metadata(
             let mut stmt = conn
                 .prepare_cached(
                     "SELECT s.path, s.updated_at_ms, COALESCE(s.content_kind, 'text'), \
-                     b.sha256, bb.sha256 \
+                     b.sha256, bb.sha256, s.metadata_origin = 'capture' \
                      FROM snapshots s \
                      LEFT JOIN blobs b ON b.sha256 = s.blob_sha256 \
                      LEFT JOIN binary_blobs bb ON bb.sha256 = s.binary_sha256 \
@@ -358,12 +362,13 @@ fn list_switch_snapshot_metadata(
                         row.get::<_, String>(2)?,
                         row.get::<_, Option<String>>(3)?,
                         row.get::<_, Option<String>>(4)?,
+                        row.get::<_, bool>(5)?,
                     ))
                 })
                 .map_err(StorageError::corrupt_public)?;
             let mut out = Vec::new();
             for row in rows {
-                let (path, updated_at_ms, content_kind, text_sha, binary_sha) =
+                let (path, updated_at_ms, content_kind, text_sha, binary_sha, captured) =
                     row.map_err(StorageError::corrupt_public)?;
                 let content_sha256 = match content_kind.as_str() {
                     "text" => text_sha.ok_or(DomainError::StateCorrupt {
@@ -382,6 +387,7 @@ fn list_switch_snapshot_metadata(
                     path,
                     updated_at_ms,
                     content_sha256,
+                    captured,
                 });
             }
             Ok::<_, DomainError>(out)
@@ -1127,6 +1133,7 @@ fn plan_plaintext_switch(
     holds: &PlacementHolds,
     stayed: &mut StayedFiles,
     skipped: &mut Vec<SkippedFile>,
+    aside: &mut Vec<(String, SetAsideReason)>,
 ) -> Result<Vec<SwitchProjection>, RuntimeError> {
     let target = list_switch_snapshot_metadata(store, workspace_id, target_version_id)?;
     let target_paths: HashSet<&str> = target
@@ -1187,6 +1194,15 @@ fn plan_plaintext_switch(
             ProjectionTargetKind::Plaintext
         }
     };
+    let leaves = SwitchLeaves::load(
+        store,
+        workspace_id,
+        target_version_id,
+        previous_version_id,
+        disk_version_id,
+        root_dir,
+        |path| previous_content.contains_key(path),
+    )?;
     let mut previous_inner = PreviousPaths::new(workspace_id, previous_version_id);
     let mut projections = Vec::new();
     if !policy.is_degraded() {
@@ -1194,13 +1210,32 @@ fn plan_plaintext_switch(
             if token.is_cancelled() {
                 return Err(RuntimeError::Cancelled);
             }
-            if !resolve_effective_policy(
-                &snapshot.path,
-                policy.files_policy.as_deref(),
-                policy.visibility_policy.as_deref(),
-            )
-            .tracked
+            // This computer made a captured file, so its short name is taken
+            // only while it reaches another file.
+            let unfit = !name_fits(root_dir, &snapshot.path)
+                && (!snapshot.captured
+                    || name_is_impossible(&snapshot.path)
+                    || root_dir.join(&snapshot.path).symlink_metadata().is_ok());
+            if unfit {
+                aside.push((snapshot.path.clone(), SetAsideReason::Name));
+                continue;
+            }
+            if !is_access_marker(&snapshot.path)
+                && !resolve_effective_policy(
+                    &snapshot.path,
+                    policy.files_policy.as_deref(),
+                    policy.visibility_policy.as_deref(),
+                )
+                .tracked
             {
+                // The folder lacks what another computer put here, and capture
+                // must not read that as a deletion.
+                if !snapshot.captured {
+                    aside.push((snapshot.path.clone(), SetAsideReason::Rules));
+                }
+                continue;
+            }
+            if leaves.waiting.contains(&snapshot.path) {
                 continue;
             }
             let held = holds.get(&snapshot.path);
@@ -1274,21 +1309,24 @@ fn plan_plaintext_switch(
             if token.is_cancelled() {
                 return Err(RuntimeError::Cancelled);
             }
-            if holds
-                .get(&path)
-                .is_some_and(|(path, _)| target_holds.contains(path))
+            if leaves.unheld.contains(&path)
+                || !name_fits(root_dir, &path)
+                || holds
+                    .get(&path)
+                    .is_some_and(|(path, _)| target_holds.contains(path))
                 || projection_target_contains(
                     root_dir,
                     &path,
                     &target_paths,
                     &mut target_case_paths,
                 )
-                || !resolve_effective_policy(
-                    &path,
-                    policy.files_policy.as_deref(),
-                    policy.visibility_policy.as_deref(),
-                )
-                .tracked
+                || !is_access_marker(&path)
+                    && !resolve_effective_policy(
+                        &path,
+                        policy.files_policy.as_deref(),
+                        policy.visibility_policy.as_deref(),
+                    )
+                    .tracked
             {
                 continue;
             }
@@ -1390,6 +1428,7 @@ fn plan_secret_switch(
     secret_key: &mut Option<SecretDataKey>,
     holds: &PlacementHolds,
     skipped: &mut Vec<SkippedFile>,
+    aside: &mut Vec<(String, SetAsideReason)>,
 ) -> Result<Vec<SwitchProjection>, RuntimeError> {
     let target = list_secret_files_keyless(store, workspace_id, target_version_id)?;
     let target_paths: HashSet<&str> = target.iter().map(|stat| stat.path.as_str()).collect();
@@ -1403,11 +1442,27 @@ fn plan_secret_switch(
         previous.iter().map(|stat| stat.path.as_str()),
         &target_paths,
     );
+    let leaves = SwitchLeaves::load(
+        store,
+        workspace_id,
+        target_version_id,
+        previous_version_id,
+        previous_version_id,
+        root_dir,
+        |path| previous.iter().any(|stat| stat.path == path),
+    )?;
     let mut previous_inner = PreviousPaths::new(workspace_id, previous_version_id);
     let mut projections = Vec::new();
     for stat in &target {
         if token.is_cancelled() {
             return Err(RuntimeError::Cancelled);
+        }
+        if !name_fits(root_dir, &stat.path) {
+            aside.push((stat.path.clone(), SetAsideReason::Name));
+            continue;
+        }
+        if leaves.waiting.contains(&stat.path) {
+            continue;
         }
         let held = holds.get(&stat.path);
         if held.is_some_and(|(_, hold)| hold.source_version_id == target_version_id) {
@@ -1493,9 +1548,11 @@ fn plan_secret_switch(
         if token.is_cancelled() {
             return Err(RuntimeError::Cancelled);
         }
-        if holds
-            .get(&stat.path)
-            .is_some_and(|(path, _)| target_holds.contains(path))
+        if leaves.unheld.contains(&stat.path)
+            || !name_fits(root_dir, &stat.path)
+            || holds
+                .get(&stat.path)
+                .is_some_and(|(path, _)| target_holds.contains(path))
             || projection_target_contains(
                 root_dir,
                 &stat.path,
@@ -1564,6 +1621,7 @@ pub(super) fn reconcile_active_plaintext_projection_on_store(
 ) -> Result<(), RuntimeError> {
     let holds = PlacementHolds::load(store, workspace_id)?;
     let probe = ProjectionProbe::new(root_dir).ok();
+    let mut aside = Vec::new();
     let mut projections = plan_plaintext_switch(
         store,
         workspace_id,
@@ -1578,7 +1636,9 @@ pub(super) fn reconcile_active_plaintext_projection_on_store(
         &holds,
         &mut StayedFiles::default(),
         &mut Vec::new(),
+        &mut aside,
     )?;
+    super::set_aside::set_aside(store, workspace_id, active_version_id, &aside, now_ms)?;
     keep_folder_writes_the_switch_clears(store, root_dir, &holds, &mut projections);
     if projections.is_empty() && holds.is_empty() {
         return Ok(());
@@ -1684,9 +1744,11 @@ pub(super) fn switch_active_version_on_store(
     let mut secret_key = None;
     let probe = ProjectionProbe::new(root_dir).ok();
     let mut last_plan = false;
+    let mut aside = Vec::new();
     let projections = loop {
         let mut skipped = Vec::new();
         stayed.leaving.clear();
+        aside.clear();
         let mut projections = plan_plaintext_switch(
             store,
             workspace_id,
@@ -1701,6 +1763,7 @@ pub(super) fn switch_active_version_on_store(
             &holds,
             stayed,
             &mut skipped,
+            &mut aside,
         )?;
         projections.extend(plan_secret_switch(
             store,
@@ -1714,6 +1777,7 @@ pub(super) fn switch_active_version_on_store(
             &mut secret_key,
             &holds,
             &mut skipped,
+            &mut aside,
         )?);
         skipped.extend(keep_folder_writes_the_switch_clears(
             store,
@@ -1759,7 +1823,8 @@ pub(super) fn switch_active_version_on_store(
         for projection in &projections {
             upsert_projection_job(tx, &projection.spec, projection.operation)?;
         }
-        Ok::<_, StorageError>(())
+        super::set_aside::set_aside_all_in_tx(tx, workspace_id, version_id, &aside, now_ms)?;
+        Ok::<_, RuntimeError>(())
     })?;
     if matches!(outcome, TxnOutcome::Crashed { .. }) {
         return Err(RuntimeError::OperationCrashed);
@@ -1796,6 +1861,7 @@ pub(super) fn switch_active_version_on_store(
     }
     let mut failed = replay.failed_jobs;
     failed.extend(replay.kept_out);
+    record_page_on_disk(store, workspace_id, root_dir, &[], now_ms)?;
 
     // Rollbacks against inactive versions intentionally leave their inverse
     // disk intents pending. Once that version becomes active, drain every
@@ -1949,6 +2015,11 @@ impl ActorHandle {
                 .map(|change| change.path.clone())
                 .collect();
             if !paths.is_empty() {
+                let aside = set_aside_now(store, &workspace_id, &active, &root_dir)?.still;
+                let paths: Vec<String> = paths
+                    .into_iter()
+                    .filter(|path| !aside.iter().any(|file| file.path == *path))
+                    .collect();
                 let holds = PlacementHolds::load(store, &workspace_id)?;
                 end_page_projection_writes(
                     store,
@@ -1976,18 +2047,47 @@ pub(super) fn materialize_relay_page_on_store(
     now_ms: i64,
     token: &CancellationToken,
 ) -> Result<(), RuntimeError> {
-    let page = changes.clone();
+    let placed = place_page_on_store(store, workspace_id, root_dir, changes, now_ms)?;
+    // The page is done with a file it set aside too.
+    let done: Vec<_> = placed.iter().map(|placed| placed.change.clone()).collect();
+    let mut page = Vec::with_capacity(placed.len());
+    let mut arriving = Vec::new();
+    for change in placed {
+        match change.placement {
+            Some(Placement::SetAside) => {}
+            Some(Placement::Arriving) => arriving.push(change.change),
+            Some(Placement::Stored) | None => page.push(change.change),
+        }
+    }
     materialize_page_on_store(
         store,
         workspace_id,
         root_dir,
-        changes,
+        page,
         None,
         self_writes,
         now_ms,
         token,
     )?;
-    record_page_on_disk(store, workspace_id, root_dir, &page, now_ms)
+    for change in arriving {
+        let path = change.path.clone();
+        let arrived = materialize_page_on_store(
+            store,
+            workspace_id,
+            root_dir,
+            vec![change],
+            None,
+            self_writes,
+            now_ms,
+            token,
+        );
+        match arrived {
+            Ok(()) => {}
+            Err(RuntimeError::Cancelled) => break,
+            Err(error) => eprintln!("engine: {path} stays set aside: {error}"),
+        }
+    }
+    record_page_on_disk(store, workspace_id, root_dir, &done, now_ms)
 }
 
 /// Threads that look at a page's files at once. Each holds one file at a time.
@@ -2035,7 +2135,9 @@ pub(super) fn heads_on_disk<'a>(
 /// Record each file the page wrote for the version on disk when the disk now
 /// stores its head at its path, so capture tracks it from the next
 /// start. This looks at the disk, never at job status: a held or stale
-/// projection completes unwritten. The page is done with every path it
+/// projection completes unwritten. A file set aside earlier that the disk now
+/// holds is no longer, and one the folder still can't hold is not looked at:
+/// what is there is the person's own. The page is done with every path it
 /// changed, so capture records what appears at one it removed as new again.
 fn record_page_on_disk(
     store: &mut EngineStore,
@@ -2050,16 +2152,45 @@ fn record_page_on_disk(
     let version = VersionedTextStore::new(store)
         .get_active_version(workspace_id)?
         .version_id;
-    let written: Vec<&String> = changes
+    let aside = set_aside_now(store, workspace_id, &version, root_dir)?;
+    let was_aside: HashSet<&String> = aside
+        .still
+        .iter()
+        .chain(&aside.fits)
+        .map(|file| &file.path)
+        .collect();
+    let mut written: Vec<&String> = changes
         .iter()
         .filter(|change| change.version_id == version && change.operation == "write")
         .map(|change| &change.path)
+        .filter(|path| !was_aside.contains(*path))
         .collect();
+    written.extend(aside.fits.iter().map(|file| &file.path));
     let seen = heads_on_disk(root_dir, &written);
     let removals =
         store.read_with(|conn| dohc_engine_storage::pulled_removals::any_in(conn, workspace_id))?;
     if seen.is_empty() && !removals {
         return Ok(());
+    }
+    let mut arrived = HashSet::new();
+    let mut secret_key = None;
+    for file in &aside.fits {
+        let Some((_, sha)) = seen.iter().find(|(path, _)| **path == file.path) else {
+            continue;
+        };
+        let change = dohc_engine_sync::MomentMaterializationChange {
+            version_id: version.clone(),
+            path: file.path.clone(),
+            operation: "write",
+            content_kind: file.content_kind.as_str(),
+        };
+        match relay_head(store, workspace_id, &version, &change, &mut secret_key) {
+            Ok(Some(head)) if head.file_sha == *sha => {
+                arrived.insert(file.path.as_str());
+            }
+            Ok(_) => {}
+            Err(error) => eprintln!("engine: {} stays set aside: {error}", file.path),
+        }
     }
     let outcome = store.write_with(&dohc_engine_storage::NoFaults, |tx| {
         if removals {
@@ -2074,6 +2205,9 @@ fn record_page_on_disk(
             }
         }
         for (path, sha) in &seen {
+            if arrived.contains(path.as_str()) {
+                dohc_engine_domain::end_set_aside_in_tx(tx, workspace_id, &version, path)?;
+            }
             dohc_engine_domain::record_head_observed_in_tx(
                 tx,
                 workspace_id,
@@ -2153,6 +2287,7 @@ fn materialize_page_on_store(
         }
         let tracked = admitted
             || change.content_kind == "secret"
+            || is_access_marker(&change.path)
             || resolve_effective_policy(
                 &change.path,
                 policy.files_policy.as_deref(),

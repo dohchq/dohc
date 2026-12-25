@@ -35,6 +35,7 @@ pub use history::{
 };
 mod request_ledger;
 mod rollback;
+mod set_aside;
 mod source_capture;
 
 pub use source_capture::{
@@ -68,6 +69,11 @@ pub use capture_write::{
 pub(crate) use capture_write::{
     is_large_content, refuse_large_content_at_text_path, refuse_tracked_file_at_text_path,
     refuse_tracking_recorded_file, tracked_file_takes_text_name, write_revived_text_in_tx,
+};
+
+pub use set_aside::{
+    FileContentKind, SetAsideFile, end_set_aside_in_tx, file_kind_in, is_set_aside_in,
+    set_aside_files_in, set_aside_in_tx, set_aside_paths_in,
 };
 
 pub use delete_rename::{
@@ -1202,6 +1208,12 @@ impl<'a> VersionedTextStore<'a> {
                 tx, ws, &input.from_version_id, &input.new_version_id,
             ).map_err(DomainError::sql_persist)?;
             crate::secrets::fork_version_in_tx(
+                tx,
+                ws,
+                &input.from_version_id,
+                &input.new_version_id,
+            )?;
+            set_aside::copy_set_aside_in_tx(
                 tx,
                 ws,
                 &input.from_version_id,

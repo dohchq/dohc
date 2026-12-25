@@ -513,7 +513,23 @@ impl<'a> SecretFileStore<'a> {
         let ws = input.workspace_id.clone();
         // OWNERSHIP: a tip written any other way (API, replication) may
         // legitimately have no plaintext on disk, so capture only claims it
-        // when it observed the disk transition.
+        // when it observed the disk transition. A tip that is set aside was
+        // never in the folder, so what is at its path is the person's own,
+        // unless it is the tip's own text: then the folder has the file now.
+        let aside = {
+            let (ws, version, path) = (ws.clone(), input.version_id.clone(), path.clone());
+            self.store
+                .read_with(move |conn| crate::is_set_aside_in(conn, &ws, &version, &path))?
+        };
+        if aside {
+            let tip = self.materialize_secret_file(&ws, &input.version_id, &path)?;
+            if tip.is_none_or(|tip| tip.as_bytes() != input.text.as_bytes()) {
+                return Err(DomainError::CaptureNotOwned);
+            }
+            committed(self.store.write_with(faults, |tx| {
+                crate::end_set_aside_in_tx(tx, &ws, &input.version_id, &path)
+            })?)?;
+        }
         if !input.claim_foreign_head {
             let version = input.version_id.clone();
             let path = path.clone();
@@ -1793,6 +1809,13 @@ where
     validate_identifier(&input.version_id, "version_id")?;
     let path = validate_secret_path(&input.path)?;
     let ws = input.workspace_id.clone();
+    let aside = {
+        let (ws, version, path) = (ws.clone(), input.version_id.clone(), path.clone());
+        store.read_with(move |conn| crate::is_set_aside_in(conn, &ws, &version, &path))?
+    };
+    if aside {
+        return Ok(None);
+    }
     // OWNERSHIP: a disk-driven retire must never destroy a tip written any
     // other way (API, replication) — its plaintext may never have been on disk
     // at all, so absence proves nothing about it.

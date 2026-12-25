@@ -1448,6 +1448,16 @@ const WorkspaceResultSchemas = {
     outsideChanges: Schema.mutable(Schema.Array(OutsideChangeSchema)),
     // Files over the size History keeps, which still has an older version.
     outgrownFiles: Schema.mutable(Schema.Array(Schema.NonEmptyString)),
+    // Files History has that this computer's folder can't hold, by reason.
+    setAsideFiles: Schema.mutable(
+      Schema.Array(
+        mutableStruct({
+          reason: Schema.Literals(["name", "rules", "waiting"]),
+          count: NonNegativeIntSchema,
+          paths: Schema.mutable(Schema.Array(Schema.NonEmptyString)),
+        }),
+      ),
+    ),
     running: Schema.Boolean,
     degraded: Schema.Boolean,
     terminal: Schema.Boolean,

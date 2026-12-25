@@ -1188,6 +1188,9 @@ fn replay_materializations(
         )?;
         reconcile_settlement_attempts(store, scope.workspace_id, now_ms, faults)?;
     }
+    if selected.is_none() {
+        super::set_aside::set_aside_impossible_names(store, root_dir, scope.workspace_id, now_ms)?;
+    }
     let mut jobs = if let Some(selected) = selected {
         let mut jobs = selected
             .iter()
@@ -1319,6 +1322,18 @@ fn replay_materializations(
             }
             if holds.blocks(&job.target_path) {
                 summary.parked += 1;
+                continue;
+            }
+            if super::set_aside::sets_aside_write(
+                store,
+                root_dir,
+                scope.workspace_id,
+                job,
+                selected.is_none(),
+                now_ms,
+            )? {
+                prepared.discard(&job.job_id);
+                summary.completed += 1;
                 continue;
             }
             let switch_secret = job.job_id.starts_with("version-switch-secret-mat_");
@@ -1945,7 +1960,7 @@ const ACTIVE_PROJECTION_PATHS: &str =
        AND (?3 IS NULL OR path=?3 COLLATE NOCASE OR path GLOB '*[^ -~]*'
             OR path GLOB '*[. ]/*' OR path GLOB '*[. ]')";
 
-fn active_projection_paths(
+pub(super) fn active_projection_paths(
     store: &EngineStore,
     workspace_id: &str,
     collision_key: Option<&str>,
@@ -2029,7 +2044,7 @@ fn projection_write_pending(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn materialize_pending_job(
-    store: &EngineStore,
+    store: &mut EngineStore,
     root_dir: &std::path::Path,
     workspace_id: &str,
     job: &MaterializationJob,
@@ -2040,6 +2055,18 @@ pub(super) fn materialize_pending_job(
 ) -> (bool, PostCommitMaterializeOutcome) {
     if job.job_id.starts_with("restore-delete-mat_") {
         return (false, PostCommitMaterializeOutcome::Skipped);
+    }
+    match super::set_aside::sets_aside_write(store, root_dir, workspace_id, job, false, now_ms) {
+        Ok(false) => {}
+        // History has the change, and the folder can't hold the file.
+        Ok(true) => return (true, PostCommitMaterializeOutcome::Superseded),
+        Err(error) => {
+            eprintln!(
+                "engine: setting a file aside failed for {}: {error}",
+                job.target_path
+            );
+            return (false, PostCommitMaterializeOutcome::Error);
+        }
     }
     match delete_leaves_file(store, root_dir, workspace_id, job) {
         Ok(false) => {}
@@ -2098,7 +2125,7 @@ pub(super) fn materialize_pending_job(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn materialize_expected_job(
-    store: &EngineStore,
+    store: &mut EngineStore,
     root_dir: &std::path::Path,
     workspace_id: &str,
     job_id: &str,
