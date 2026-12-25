@@ -96,13 +96,20 @@ const loadOwnerCanvas = () =>
   ));
 // A browser can keep a failed import failed until the page reloads, so trying again here could not work.
 function CanvasNotLoaded({ kept }: { kept: ReactNode }) {
+  // Whoever comes back to the page may be someone else, and only a reload asks who is signed in. The tab keeps the text.
+  const [left, setLeft] = useState(document.visibilityState === "hidden");
+  useEffect(() => {
+    const turned = () => document.visibilityState === "hidden" && setLeft(true);
+    document.addEventListener("visibilitychange", turned);
+    return () => document.removeEventListener("visibilitychange", turned);
+  }, []);
   return (
     <StatePage icon="alert" failed title="dohc could not open this canvas.">
       <p>Check your connection, then choose Reload.</p>
       <button className="handoff-button secondary" type="button" onClick={() => location.reload()}>
         Reload
       </button>
-      {kept}
+      {!left && kept}
     </StatePage>
   );
 }

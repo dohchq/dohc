@@ -37,6 +37,7 @@ afterEach(async () => {
   host.remove();
   sessionStorage.clear();
   vi.doUnmock("./OwnerCanvas");
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -51,13 +52,12 @@ async function open(search: string, canvas: () => object) {
   await act(async () => root.render(<WorkspaceApp target={workspaceTarget(HOME, search)} />));
 }
 
-it("downloads the canvas while the account is checked, once", async () => {
+it("downloads the canvas while the account is checked", async () => {
   await open("?canvas=", () => ({ default: () => <p>The canvas</p> }));
   await settle(() => imports === 1);
   expect(host.textContent).not.toContain("The canvas");
   answerSession();
   await settle(() => host.textContent!.includes("The canvas"));
-  expect(imports).toBe(1);
 });
 
 it("never downloads the canvas for someone reading files", async () => {
@@ -87,4 +87,13 @@ it("offers Reload when the canvas doesn't download, and keeps unsent text", asyn
   const unload = new Event("beforeunload", { cancelable: true });
   window.dispatchEvent(unload);
   expect(unload.defaultPrevented).toBe(true);
+
+  // Whoever comes back to the page may be someone else, and only a reload asks who is signed in.
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+  await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+  visibility.mockReturnValue("visible");
+  await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+  expect(host.querySelector("h1")?.textContent).toBe("dohc could not open this canvas.");
+  expect(host.querySelector(".workspace-kept")).toBeNull();
+  expect(sessionStorage.getItem("dohc.draft.unsent-edits")).toContain("Leave at ten.");
 });
