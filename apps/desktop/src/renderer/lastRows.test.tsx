@@ -621,6 +621,17 @@ describe("the rows a home keeps", () => {
     expect(rows.find("list 0")).toBeNull();
   });
 
+  it("takes a newer read of a list it still has, though a list read later went to make room", () => {
+    const rows = new LastRows();
+    const [older, newer] = [rows.start(), rows.start()];
+    rows.keep("later", "work", page("later"), rows.start());
+    rows.keep("list", "work", page("old"), older);
+    for (let n = 0; n < 7; n++) rows.keep(`list ${n}`, "work", page(`${n}`), rows.start());
+    expect(rows.find("later")).toBeNull();
+    rows.keep("list", "work", { rows: [], nextCursor: null }, newer);
+    expect(rows.find("list")).toBeNull();
+  });
+
   it("keeps no page of long text and no empty page, nor what the list showed before", () => {
     const rows = new LastRows();
     for (const next of [page("x".repeat(250_001)), { rows: [], nextCursor: null }]) {

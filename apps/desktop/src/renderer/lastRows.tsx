@@ -36,9 +36,8 @@ export class LastRows {
   keep(key: string, datasetId: string, page: TransactionalPage, since: number): void {
     const overtaken = Math.max(
       this.allForgotten,
-      this.dropped,
       this.forgotten.get(datasetId) ?? 0,
-      this.lists.get(key)?.since ?? 0,
+      this.lists.get(key)?.since ?? this.dropped,
     );
     if (overtaken > since) return;
     const fits = page.rows.length > 0 && JSON.stringify(page).length <= MAX_PAGE_LENGTH;
