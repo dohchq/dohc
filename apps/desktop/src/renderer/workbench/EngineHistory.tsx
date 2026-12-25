@@ -1638,7 +1638,7 @@ function HistoryScopeBar(props: { scope: HistoryScope; onClear?: () => void }) {
   return (
     <div
       data-testid="history-scope-bar"
-      className="flex shrink-0 items-center gap-1.5 px-2 pb-1 text-[12px] text-muted"
+      className="flex shrink-0 items-center gap-1.5 px-2 pt-2 pb-1 text-[12px] text-muted"
     >
       <Icon size={12} aria-hidden className="shrink-0 text-subtle" />
       <span
