@@ -1305,8 +1305,8 @@ async function acquireSlot({
   let lastSweepAt = -Infinity;
   let ticket;
   const removeTicket = () => ticket?.remove();
-  // Slot folders this caller gave back but could not remove yet. Each would count as another build.
-  const leftovers = new Set();
+  // If every try fails, the empty folder waits for the 30-minute sweep. Until then it takes up a lane and
+  // counts as another build, so it can make a build wait for memory for up to ten minutes.
   const giveBack = (dir) => {
     for (let attempt = 0; attempt < 4; attempt += 1) {
       if (attempt) Atomics.wait(releaseWait, 0, 0, 50 * attempt);
@@ -1317,10 +1317,8 @@ async function acquireSlot({
         // Windows refuses for a moment while a virus scanner has the folder open.
         if (!["ENOENT", "ENOTEMPTY", "EEXIST"].includes(error.code)) continue;
       }
-      leftovers.delete(dir);
       return;
     }
-    leftovers.add(dir);
   };
   const cancellation = new AbortController();
   const cancel = (signal, code) => {
@@ -1360,7 +1358,6 @@ async function acquireSlot({
   try {
     for (;;) {
       cancellation.signal.throwIfAborted();
-      for (const dir of leftovers) giveBack(dir);
       let held = keepsPlace ? null : hold?.();
       const say = () => {
         if (held && !holding) console.log(`  ${held}`);

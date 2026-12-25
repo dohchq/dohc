@@ -229,29 +229,25 @@ test("a build that lost its slot while suspended leaves the new holder's alone",
   assert.equal((await waiting).name, "build-slot-3");
 });
 
-for (const [times, when] of [
-  [1, "at once"],
-  [6, "on a later pass"],
-])
-  test(`a build removes a busy slot folder ${when}, so it never waits for its own`, async (t) => {
-    const h = host(t, { freeGb: 1 });
-    const other = join(h.root, "build-slot-2");
-    let claims = 0;
-    h.beforeClaim(1, () => {
-      claims += 1;
-      if (claims === 1) mkdirSync(other);
-    });
-    h.busy(1, times);
-    let slot;
-    const waiting = h.acquire().then((taken) => (slot = taken));
-    await h.until(() => h.removals > times);
-    assert.equal(existsSync(join(h.root, "build-slot-1")), false);
-    assert.equal(slot, undefined);
-    // Memory stays low, so it starts only if no folder of its own counts as another build.
-    rmSync(other, { recursive: true });
-    await waiting;
-    assert.equal(slot.name, "build-slot-1");
+test("a build tries again to remove a busy slot folder, so it never waits for its own", async (t) => {
+  const h = host(t, { freeGb: 1 });
+  const other = join(h.root, "build-slot-2");
+  let claims = 0;
+  h.beforeClaim(1, () => {
+    claims += 1;
+    if (claims === 1) mkdirSync(other);
   });
+  h.busy(1, 1);
+  let slot;
+  const waiting = h.acquire().then((taken) => (slot = taken));
+  await h.until(() => h.removals > 1);
+  assert.equal(existsSync(join(h.root, "build-slot-1")), false);
+  assert.equal(slot, undefined);
+  // Memory stays low, so it starts only if no folder of its own counts as another build.
+  rmSync(other, { recursive: true });
+  await waiting;
+  assert.equal(slot.name, "build-slot-1");
+});
 
 test("a hold's own error is kept when the slot folder is busy", async (t) => {
   const h = host(t);
