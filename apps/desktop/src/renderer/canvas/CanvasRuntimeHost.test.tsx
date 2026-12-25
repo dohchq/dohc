@@ -1300,8 +1300,8 @@ describe("CanvasRuntimeHost", () => {
         readAtMs: 1,
       }) as NoticeRow;
     const notices = [
-      wait("link", { grantId: null, live: null }),
-      wait("g", { grantId: "g", live: null, reference: "r", canvas }),
+      wait("link", { account: "me", grantId: null, live: null }),
+      wait("g", { account: "me", grantId: "g", live: null, reference: "r", canvas }),
     ];
     renderHost(vi.fn(), {
       showPublish,

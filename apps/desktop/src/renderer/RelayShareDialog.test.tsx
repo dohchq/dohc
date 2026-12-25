@@ -1406,7 +1406,11 @@ describe("people and links on one surface", () => {
     expect(within(ben).getByRole("region", { name: /^Apps for / })).toBeTruthy();
     expect(within(ana).queryByRole("region", { name: /^Apps for / })).toBeNull();
     cleanup();
-    // A Notice opens one person's apps at once.
+    // A Notice opens one person's apps at once, and in view. Chromium answers with a promise.
+    const scroll = vi.fn(async () => undefined);
+    Object.assign(HTMLElement.prototype, { scrollIntoView: scroll });
+    const crashed = vi.fn();
+    window.addEventListener("error", crashed);
     render(
       <RelayShareDialog
         workspaceId="ws-1"
@@ -1415,7 +1419,13 @@ describe("people and links on one surface", () => {
       />,
     );
     const asked = await screen.findByTestId("share-invited-ben");
-    expect(within(asked).getByRole("region", { name: /^Apps for / })).toBeTruthy();
+    const apps = within(asked).getByRole("region", { name: /^Apps for / });
+    await within(apps).findByText(/^Place an app/);
+    expect(scroll.mock.contexts).toContain(apps);
+    cleanup();
+    Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+    window.removeEventListener("error", crashed);
+    expect(crashed).not.toHaveBeenCalled();
   });
 
   it("shows the share a person already has when inviting them again is refused", async () => {

@@ -75,6 +75,12 @@ export function CanvasShareApps({
     },
   });
   const current = inventory.value;
+  // It opens under the invite form, which can fill the dialog.
+  const section = useRef<HTMLElement>(null);
+  const loaded = !!current;
+  useEffect(() => {
+    section.current?.scrollIntoView?.({ block: "nearest" });
+  }, [loaded]);
   const act = async (work: () => Promise<OwnerAppPublicationResult>) => {
     if (busy) return;
     const token = requests.next();
@@ -119,11 +125,12 @@ export function CanvasShareApps({
     );
   return (
     <section
+      ref={section}
       aria-label={`Apps for ${person.name}`}
       className="flex flex-col gap-2 py-2 text-[13px]"
     >
       <div className="flex items-center justify-between gap-2">
-        <SectionLabel as="h3" className="m-0">
+        <SectionLabel as="h3" className="m-0 min-w-0 break-words">
           Apps for {person.name}
         </SectionLabel>
         <SecondaryButton size="compact" disabled={busy} onClick={close}>

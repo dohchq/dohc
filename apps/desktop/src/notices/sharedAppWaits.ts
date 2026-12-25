@@ -13,13 +13,15 @@ export function createSharedAppWaits(deps: {
   shares(workspaceId: string): RosterListing | null;
   canvasTitle(workspaceId: string, folder: string): Promise<string>;
 }) {
-  const warn = (error: unknown) => console.warn("[desktop] shared app waits notice:", error);
+  // An error can quote a file, so the log has only its kind.
+  const warn = (error: NodeJS.ErrnoException) =>
+    console.warn("[desktop] shared app waits notice:", error.code ?? error.name);
   const grantsOf = (workspaceId: string) =>
     deps.shares(workspaceId)?.grants?.filter((grant) => grant.status === "active");
   const settle = (workspaceId: string, settled: SettledApps) =>
     deps.store().settleSharedApps(workspaceId, settled).catch(warn);
   const ask = async (workspaceId: string, { appRoot, waits }: AppWaitsError, at: SharedAppWait) => {
-    const { grantId, live, reference } = at;
+    const { account, grantId, live, reference } = at;
     let who = "people with the link";
     let canvas: string | undefined;
     if (reference !== undefined) {
@@ -33,8 +35,8 @@ export function createSharedAppWaits(deps: {
     }
     await deps.store().setAppWaits(workspaceId, appRoot, {
       words: `For ${who}, ${waits.words[0]!.toLowerCase()}${waits.words.slice(1)}`,
-      request: `${waits.request}:${grantId}:${live}`,
-      sharedApp: { grantId, live, reference, canvas },
+      request: `${waits.request}:${account}:${grantId}:${live}`,
+      sharedApp: { account, grantId, live, reference, canvas },
     });
   };
   return {

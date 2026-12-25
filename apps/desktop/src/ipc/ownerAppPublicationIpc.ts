@@ -60,6 +60,7 @@ import {
 } from "../workspaces/appApproval";
 import type { SettledApps } from "../notices/noticeStore";
 import type { SharedAppWaits } from "../notices/sharedAppWaits";
+import { chatShareSessionKey } from "../mainChatIpcHandlers";
 import type { SharedAppWait } from "./bridgeContract";
 
 /**
@@ -300,9 +301,6 @@ export function createOwnerAppPublicationHandler<
     /** Where this request shares its app, and which waiting apps its answer settles. */
     let at: (SharedAppWait & { appRoot: string }) | undefined;
     let settled: SettledApps | undefined;
-    const sharing = ({ appRoot, grantId, canvas }: PrepareRequest, live?: string | null) => {
-      at = { appRoot, grantId: grantId ?? null, live: live ?? null, reference: canvas?.reference };
-    };
     const isShared: SettledApps = (appRoot, wait) =>
       appRoot === at?.appRoot &&
       wait.reference === at.reference &&
@@ -608,6 +606,14 @@ export function createOwnerAppPublicationHandler<
           )?.candidate,
           APP_PUBLICATION_LIMITS,
         );
+      const sharing = ({ appRoot, grantId, canvas }: PrepareRequest, live?: string | null) => {
+        const place = {
+          grantId: grantId ?? null,
+          live: live ?? null,
+          reference: canvas?.reference,
+        };
+        at = { appRoot, account: chatShareSessionKey(remote.credentials)!, ...place };
+      };
       /** Refuses an app that gives its audience more than the live version does. Only the window may share that. */
       const assertWithinShared = async (
         audience: "link" | "canvas",

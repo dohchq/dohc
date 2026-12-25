@@ -855,10 +855,11 @@ export function CanvasRuntimeHost(props: {
     onOpenAppAccess: (appRoot, shared) => {
       if (!shared) return deskRef.current?.showAppAccess(appRoot, "main");
       if (!shared.canvas) return deskRef.current?.showPublish(appRoot);
+      const folder = canvasFolder(shared.canvas);
       openShareTarget({
         kind: "paths",
-        paths: [canvasFolder(shared.canvas)],
-        label: deskCanvasTitles?.get(shared.canvas),
+        paths: [folder],
+        label: deskCanvasTitles?.get(folder),
         canvas: { id: shared.canvas, appsFor: shared.grantId },
       });
     },

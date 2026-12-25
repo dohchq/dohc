@@ -126,8 +126,8 @@ it("shows a request it told of before a restart without another toast, and a new
 });
 
 it("keeps a row for each place an app waits, and opens that one", async () => {
-  const link = { grantId: "g1", live: null };
-  const ana = { grantId: "g2", live: null, reference: "r", canvas: "c" };
+  const link = { account: "me", grantId: "g1", live: null };
+  const ana = { account: "me", grantId: "g2", live: null, reference: "r", canvas: "c" };
   const at = (share: string, sharedApp: NoticeRow["sharedApp"]) =>
     row("board", share, { target: { path: "board", share }, sharedApp });
   rows = [row("board", "itself"), at("link", link), at("g2", ana)];

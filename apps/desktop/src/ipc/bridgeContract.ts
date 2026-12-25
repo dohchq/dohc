@@ -8515,6 +8515,8 @@ export const RefusalCoordinate = z.union([
 export type RefusalCoordinate = z.infer<typeof RefusalCoordinate>;
 // An app that waits for Publish app, or with a canvas for Manage apps. `live` is what people had when the agent asked.
 export const SharedAppWait = z.object({
+  // The only account that sees it.
+  account: z.string().min(1).max(8_192),
   grantId: z.string().max(128).nullable(),
   live: z.string().max(128).nullable(),
   reference: z.string().max(128).optional(),

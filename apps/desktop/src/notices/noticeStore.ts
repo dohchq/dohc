@@ -1289,6 +1289,7 @@ export function createNoticeStore(deps: {
       if (pruneLocal(local)) await saveLocal(local);
       const rows = local.rows
         .filter((row) => row.dismissedAtMs === null)
+        .filter(({ sharedApp }) => !sharedApp || sharedApp.account === account?.key)
         .map((row): NoticeRow => ({
           store: "local",
           noticeId: row.noticeId,

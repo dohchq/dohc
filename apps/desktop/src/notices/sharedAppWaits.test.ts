@@ -1,8 +1,11 @@
 import { expect, it, vi } from "vitest";
 import type { ListedGrant, RosterListing } from "@dohc/automation-executor/roster-listing";
 import type { AppPublicationCandidate } from "@dohc/security-contract/app-publication";
+import type { SyncRelayConnection } from "@dohc/workspace-contracts/relay";
 import { createTestScratch } from "../workspaces/testTemp";
 import { AppWaitsError } from "../workspaces/appApproval";
+import type { WorkspaceSummary } from "../ipc/bridgeContract";
+import { agentNotices } from "./agentNotices";
 import { createNoticeStore } from "./noticeStore";
 import { createSharedAppWaits } from "./sharedAppWaits";
 
@@ -17,10 +20,18 @@ const grant = (grantId: string, recipientEmail: string | null) =>
   }) as unknown as ListedGrant;
 
 const opened = async (directory?: string) => {
+  let account: string | null = "owner";
   const kept = directory ?? (await createTestScratch("shared-app-waits-"));
   const store = createNoticeStore({
     directory: kept,
-    session: async () => null,
+    session: async () =>
+      account
+        ? {
+            account: { key: account, userId: account, relay: {} as SyncRelayConnection },
+            reachFor: () => null,
+            isCurrent: () => true,
+          }
+        : null,
     installId: () => "install-laptop",
     onChanged: vi.fn(),
   });
@@ -41,12 +52,13 @@ const opened = async (directory?: string) => {
     kept,
     store,
     ask: (grantId: string | null, live: string | null = null, reference?: string) =>
-      waits.ask("w", refused, { grantId, live, reference }),
+      waits.ask("w", refused, { account: "owner", grantId, live, reference }),
     list: async (next: RosterListing | null) => {
       listing = next;
       await waits.sharesListed("w");
     },
     settle: waits.settle,
+    signIn: (next: string | null) => (account = next),
     rows: async () => (await store.list()).notices,
     bodies: async () => (await store.list()).notices.map(({ body }) => body).sort(),
   };
@@ -112,4 +124,28 @@ it("drops the row of a person who left, and none while it can't read the shares"
   // Without the person's canvas there is no place to open.
   await h.ask("ana", null, "ref");
   expect(await h.bodies()).toEqual([LINK]);
+});
+
+it("shows a person's address only to the account that shares with them, never to agents", async () => {
+  const h = await opened();
+  await h.ask("ana", null, "ref");
+  const rows = await h.rows();
+  expect(rows).toHaveLength(1);
+  const home = { workspaceId: "w", rootPath: "/w", kind: "personal", mode: "local-first" };
+  expect(agentNotices(rows, [home as WorkspaceSummary], "w")).toEqual([]);
+  for (const other of ["someone-else", null]) {
+    h.signIn(other);
+    expect(await h.rows()).toEqual([]);
+  }
+  h.signIn("owner");
+  expect(await h.rows()).toEqual(rows);
+});
+
+it("keeps names and addresses out of the log when a row can't be saved", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  const h = await opened();
+  vi.spyOn(h.store, "setAppWaits").mockRejectedValue(new Error("ana@example.test, apps/board"));
+  await h.ask("ana", null, "ref");
+  expect(warn.mock.calls).toEqual([["[desktop] shared app waits notice:", "Error"]]);
+  warn.mockRestore();
 });

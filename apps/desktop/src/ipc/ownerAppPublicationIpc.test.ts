@@ -140,8 +140,9 @@ function harness() {
   /** The apps that wait here, as the notice store keeps them. */
   const waiting = new Map<string, { says: string; at: SharedAppWait }>();
   const waits: Pick<SharedAppWaits, "ask" | "settle"> = {
-    async ask(_workspaceId, { appRoot, waits: { words } }, { grantId, live, reference }) {
-      waiting.set(appRoot, { says: words, at: { grantId, live, reference } });
+    async ask(_workspaceId, { appRoot, waits: { words } }, { account, grantId, live, reference }) {
+      expect(account).toBe("https://account.example#https://relay.example#owner");
+      waiting.set(appRoot, { says: words, at: { account, grantId, live, reference } });
     },
     async settle(_workspaceId, settled) {
       for (const [appRoot, { at }] of waiting)
@@ -479,7 +480,7 @@ it("lets an agent update what a canvas recipient has, and leaves the first inclu
     `This app asks to use Responses, and no one has shared that yet. ${refusal}`,
   );
   expect(h.upload).not.toHaveBeenCalled();
-  const at = { grantId: "g", live: null, reference: canvas.reference };
+  const at = { account: expect.any(String), grantId: "g", live: null, reference: canvas.reference };
   expect([...h.waiting]).toEqual([["app", { says: "It asks to use Responses.", at }]]);
 
   const first = await include(h.invoke, null);

@@ -297,8 +297,9 @@ function harness(
   /** The apps that wait here, as the notice store keeps them. */
   const waiting = new Map<string, { says: string; at: SharedAppWait }>();
   const waits: Pick<SharedAppWaits, "ask" | "settle"> = {
-    async ask(_workspaceId, { appRoot, waits: { words } }, { grantId, live, reference }) {
-      waiting.set(appRoot, { says: words, at: { grantId, live, reference } });
+    async ask(_workspaceId, { appRoot, waits: { words } }, { account, grantId, live, reference }) {
+      expect(account).toBe("https://account.example#https://relay.example#owner");
+      waiting.set(appRoot, { says: words, at: { account, grantId, live, reference } });
     },
     async settle(_workspaceId, settled) {
       for (const [appRoot, { at }] of waiting)
@@ -573,7 +574,10 @@ describe("deploy", () => {
     const h = harness();
     useCollection(h);
     await expect(h.deploy()).rejects.toThrow(ONLY_A_PERSON);
-    const first = { says, at: { grantId: null, live: null, reference: undefined } };
+    const first = {
+      says,
+      at: { account: expect.any(String), grantId: null, live: null, reference: undefined },
+    };
     expect(h.waiting.get("app")).toEqual(first);
     // Opening Publish app settles nothing by itself.
     await h.click(listed);
@@ -639,7 +643,7 @@ describe("deploy", () => {
     await expect(approveDirectly(h)).rejects.toThrow("This app was unpublished from this link.");
     expect(h.waiting.get("app")).toEqual({
       says: "It asks to be published again and use more of app/responses.",
-      at: { grantId: "g1", live: null, reference: undefined },
+      at: { account: expect.any(String), grantId: "g1", live: null, reference: undefined },
     });
     await h.share();
     expect(h.waiting.size).toBe(0);
