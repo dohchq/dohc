@@ -210,8 +210,11 @@ impl Scanner {
     /// files for it. `None` uses the ordinary pool, also when the threads can't
     /// start.
     fn first_scan_pool(&self, files: usize) -> Option<HashPool> {
-        let workers = self.bounds.first_scan_hash_workers.get().min(files);
-        if self.scanned.replace(true) || workers <= self.pool.workers() {
+        if self.scanned.replace(true) {
+            return None;
+        }
+        let workers = self.bounds.first_scan_hash_workers?.get().min(files);
+        if workers <= self.pool.workers() {
             return None;
         }
         HashPool::with_gauge(

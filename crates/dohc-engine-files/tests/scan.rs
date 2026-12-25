@@ -6,8 +6,11 @@ use dohc_engine_files::{
     ScanIoOperation, ScanListing, ScanManifest, ScanOutcome, Scanner, SkipReason,
 };
 use dohc_engine_storage::hex_sha256;
+use std::collections::HashSet;
 use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
+use std::thread::ThreadId;
 use std::time::Duration;
 
 fn scan(scanner: &Scanner, root: &std::path::Path) -> ScanListing {
@@ -205,32 +208,33 @@ fn mid_scan_write_voids_the_mtime_pairing_and_the_next_scan_rehashes() {
     );
 }
 
-/// Holds each file being hashed until `wanted` are at once, or `limit` passes.
-struct HashedAtOnce {
-    state: Mutex<AtOnce>,
+/// Records the threads that hash, and holds each file until `wanted` threads
+/// have one.
+#[derive(Default)]
+struct HashThreads {
+    seen: Mutex<HashSet<ThreadId>>,
     arrived: Condvar,
+    wanted: AtomicUsize,
 }
 
-struct AtOnce {
-    wanted: usize,
-    limit: Duration,
-    now: usize,
-    most: usize,
+impl HashThreads {
+    fn take(&self) -> HashSet<ThreadId> {
+        std::mem::take(&mut *self.seen.lock().expect("threads"))
+    }
 }
 
-impl ScanIoFaultInjector for HashedAtOnce {
+impl ScanIoFaultInjector for HashThreads {
     fn error(&self, _path: &str, operation: ScanIoOperation) -> Option<std::io::Error> {
         if operation == ScanIoOperation::Hash {
-            let mut state = self.state.lock().expect("state");
-            state.now += 1;
-            state.most = state.most.max(state.now);
+            let mut seen = self.seen.lock().expect("threads");
+            seen.insert(std::thread::current().id());
             self.arrived.notify_all();
-            let limit = state.limit;
-            let (mut state, _) = self
-                .arrived
-                .wait_timeout_while(state, limit, |state| state.most < state.wanted)
-                .expect("state");
-            state.now -= 1;
+            let wanted = self.wanted.load(Ordering::Relaxed);
+            drop(
+                self.arrived
+                    .wait_timeout_while(seen, Duration::from_secs(30), |seen| seen.len() < wanted)
+                    .expect("threads"),
+            );
         }
         None
     }
@@ -242,33 +246,26 @@ fn only_the_first_scan_uses_the_first_scan_workers() {
     for name in ["a.md", "b.md", "c.md"] {
         ws.write(name, b"note\n");
     }
-    let at_once = Arc::new(HashedAtOnce {
-        state: Mutex::new(AtOnce {
-            wanted: 3,
-            limit: Duration::from_secs(30),
-            now: 0,
-            most: 0,
-        }),
-        arrived: Condvar::new(),
-    });
+    let threads = Arc::new(HashThreads::default());
     let bounds = ScanBounds {
         hash_workers: NonZeroUsize::MIN,
-        first_scan_hash_workers: NonZeroUsize::new(3).expect("workers"),
+        first_scan_hash_workers: NonZeroUsize::new(3),
         ..ScanBounds::default()
     };
-    let scanner = Scanner::new_with_io_faults(bounds, at_once.clone()).expect("scanner");
+    let scanner = Scanner::new_with_io_faults(bounds, threads.clone()).expect("scanner");
 
+    threads.wanted.store(3, Ordering::Relaxed);
     assert_eq!(scan(&scanner, ws.path()).files.len(), 3);
-    assert_eq!(at_once.state.lock().expect("state").most, 3);
+    assert_eq!(threads.take().len(), 3);
 
-    // No earlier listing is passed, so every file is hashed again.
-    *at_once.state.lock().expect("state") = AtOnce {
-        wanted: 2,
-        limit: Duration::from_millis(100),
-        now: 0,
-        most: 0,
-    };
+    // Later scans share the one lasting thread. A thread's id is never reused,
+    // so another temporary pool would show here. No earlier listing is passed,
+    // so every file is hashed again.
+    threads.wanted.store(1, Ordering::Relaxed);
     assert_eq!(scan(&scanner, ws.path()).files.len(), 3);
-    assert_eq!(at_once.state.lock().expect("state").most, 1);
-    assert_eq!(scanner.pool().gauge().hashed(), 6);
+    let second = threads.take();
+    assert_eq!(second.len(), 1);
+    assert_eq!(scan(&scanner, ws.path()).files.len(), 3);
+    assert_eq!(threads.take(), second);
+    assert_eq!(scanner.pool().gauge().hashed(), 9);
 }
