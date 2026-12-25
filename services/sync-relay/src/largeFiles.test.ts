@@ -309,13 +309,21 @@ describe("receiving", () => {
   it.each([true, false])(
     "adds what an earlier release's tables lack, turned on: %s",
     async (on) => {
-      const { storage } = await synced();
+      const { storage, now } = await synced();
+      const other = names(file.sha256, {
+        objectId: "other",
+        path: "b.mov",
+        payloadAfterPath: "b.mov",
+      });
+      expect((await now.append([other], "origin-b")).status).toBe(200);
       const { db } = storage as unknown as { db: SqliteDb };
       db.exec("DROP TABLE sync_relay_refused_changes");
       db.exec(`CREATE TABLE sync_relay_large_file_outdated_ops (relay_seq INTEGER PRIMARY KEY) STRICT;
-        INSERT INTO sync_relay_large_file_outdated_ops SELECT MAX(relay_seq) FROM sync_relay_log`);
+        INSERT INTO sync_relay_large_file_outdated_ops SELECT MIN(relay_seq) FROM sync_relay_log`);
       db.exec("DROP TABLE sync_relay_large_file_replacements");
       db.exec("DROP TABLE sync_relay_large_file_left_out_snapshots");
+      // Opening it then also reads the log for layouts.
+      db.exec("DELETE FROM sync_relay_migrations WHERE migration_id LIKE 'canvas-layout-%'");
       const path = storagePath(storage);
       closeTestStorage(storage);
       const reopened = reopenTestStorage(path, { largeFiles: on });
