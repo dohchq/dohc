@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
-import { hashAgentCredential, pkceS256Challenge } from "./linkSecurity";
+import { hashAgentCredential, LinkEgressRateLimiter, pkceS256Challenge } from "./linkSecurity";
 import { linkRefusal, opaqueLinkRefusal } from "./linkRefusal";
 import type { SyncRelayHandler } from "./server";
 import { filterCollectionWriteForShare, type ProposedChange } from "./shareFilter";
@@ -338,6 +338,21 @@ describe("an agent reading its link", () => {
     expect(await blob.text()).toBe(SHARED);
     await expectRefused(await f.h(agentRequest(agent, `/sync/link/blobs/${sha256(HIDDEN)}`)));
     expect(connection(f, agent).last_action_at_ms).toBeNull();
+  });
+
+  it("counts what it reads against its link's download allowance", async () => {
+    const f = await fixture({
+      ...RELEASED,
+      linkGrantEgressRateLimiter: new LinkEgressRateLimiter(1, 0.001, 10),
+    });
+    const agent = await connect(f, await createLink(f));
+    for (const path of [
+      "/sync/link/share",
+      "/sync/link/current",
+      "/sync/link/log?current=true&since=0&limit=100",
+      `/sync/link/blobs/${sha256(SHARED)}`,
+    ])
+      expect((await f.h(agentRequest(agent, path))).status, path).toBe(429);
   });
 
   it("refuses every credential that is not exactly the agent's own, with the bytes of a missing link", async () => {
