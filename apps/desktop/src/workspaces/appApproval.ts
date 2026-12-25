@@ -43,12 +43,7 @@ export const asksFor = (parts: readonly string[]) => {
 };
 
 /** What an app waits for: words for its notice, and a digest that also tells apart requests that read the same. */
-export type AppWaits = {
-  words: string;
-  request: string;
-  sharedApp?: SharedAppWait;
-  askedAtMs?: number;
-};
+export type AppWaits = { words: string; request: string; sharedApp?: SharedAppWait };
 
 /** A refusal that waits for a person, with what it compared. */
 export class AppWaitsError extends Error {

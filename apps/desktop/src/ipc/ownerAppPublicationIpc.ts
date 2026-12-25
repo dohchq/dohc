@@ -215,7 +215,7 @@ export function createOwnerAppPublicationHandler<
     binding: AppDatasetRevisionLookup,
     signal: AbortSignal,
   ): Promise<{ revision: DatasetRevision; schemaSql: string }>;
-  waits?: Pick<SharedAppWaits, "ask" | "settle">;
+  waits?: Pick<SharedAppWaits, "mark" | "ask" | "settle">;
   /** Which lists changed rules without giving the app more reach, as `checkKeptRules` answers. */
   keptRules?(
     workspace: Workspace,
@@ -298,7 +298,7 @@ export function createOwnerAppPublicationHandler<
     const request = OwnerAppPublicationRequest.parse(raw);
     const callerKey = dependencies.callerKey(caller);
     const room = dependencies.inRoom?.(caller) === true;
-    const startedAtMs = Date.now();
+    const since = dependencies.waits?.mark() ?? 0;
     /** Where this request shares its app, and which waiting apps its answer settles. */
     let at: (SharedAppWait & { appRoot: string }) | undefined;
     let settled: SettledApps | undefined;
@@ -1895,7 +1895,7 @@ export function createOwnerAppPublicationHandler<
     return dependencies.withWorkspaceOperation(caller, request.workspaceId, async (operation) => {
       try {
         const result = await run(operation, request);
-        if (settled) await dependencies.waits?.settle(request.workspaceId, startedAtMs, settled);
+        if (settled) await dependencies.waits?.settle(request.workspaceId, since, settled);
         return result;
       } catch (error) {
         // A Room's app waits on its canvas.

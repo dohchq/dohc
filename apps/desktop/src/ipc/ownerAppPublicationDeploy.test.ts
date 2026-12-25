@@ -647,42 +647,35 @@ describe("deploy", () => {
   });
 
   it("keeps what an agent asked for after the list or the publication that answers started", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    try {
-      const h = harness();
-      const first = await h.publishFirst();
-      const relay = h.server.relay.getMockImplementation()!;
-      /** An agent asks for more once `path` is on its way, and the request answers with what it had read. */
-      const askDuring = (matches: (path: string, method?: string) => boolean) =>
-        h.server.relay.mockImplementation(async (credentials, path, init) => {
-          const answer = await relay(credentials, path, init);
-          if (!matches(path, init?.method)) return answer;
-          h.server.relay.mockImplementation(relay);
-          vi.advanceTimersByTime(5);
-          useCollection(h);
-          await expect(h.deploy()).rejects.toThrow(ONLY_A_PERSON);
-          return answer;
-        });
-      h.server.publications.get(first.publicationId)!.active = false;
-      askDuring((path) => path.includes("app-publications?"));
-      // The old answer has no version, and the agent compared with one published since.
-      const stale = h.click(listed);
-      h.server.publications.get(first.publicationId)!.active = true;
-      await stale;
-      expect(h.waiting.get("app")?.at.live).toBe(first.publicationId);
+    const h = harness();
+    const first = await h.publishFirst();
+    const relay = h.server.relay.getMockImplementation()!;
+    /** An agent asks for more once `path` is on its way, and the request answers with what it had read. */
+    const askDuring = (matches: (path: string, method?: string) => boolean) =>
+      h.server.relay.mockImplementation(async (credentials, path, init) => {
+        const answer = await relay(credentials, path, init);
+        if (!matches(path, init?.method)) return answer;
+        h.server.relay.mockImplementation(relay);
+        useCollection(h);
+        await expect(h.deploy()).rejects.toThrow(ONLY_A_PERSON);
+        return answer;
+      });
+    h.server.publications.get(first.publicationId)!.active = false;
+    askDuring((path) => path.includes("app-publications?"));
+    // The old answer has no version, and the agent compared with one published since.
+    const stale = h.click(listed);
+    h.server.publications.get(first.publicationId)!.active = true;
+    await stale;
+    expect(h.waiting.get("app")?.at.live).toBe(first.publicationId);
 
-      vi.advanceTimersByTime(5);
-      h.source.set("app/app.publish.json", manifest());
-      h.edit("document.body.textContent='v2';");
-      expect(await h.deploy()).toMatchObject({ kind: "deployed" });
-      expect(h.waiting.size).toBe(0);
-      h.edit("document.body.textContent='v3';");
-      askDuring((path, method) => method === "POST" && path.endsWith("/app-publications"));
-      await h.share();
-      expect(h.waiting.size).toBe(1);
-    } finally {
-      vi.useRealTimers();
-    }
+    h.source.set("app/app.publish.json", manifest());
+    h.edit("document.body.textContent='v2';");
+    expect(await h.deploy()).toMatchObject({ kind: "deployed" });
+    expect(h.waiting.size).toBe(0);
+    h.edit("document.body.textContent='v3';");
+    askDuring((path, method) => method === "POST" && path.endsWith("/app-publications"));
+    await h.share();
+    expect(h.waiting.size).toBe(1);
   });
 
   it("stops waiting once the app is gone", async () => {

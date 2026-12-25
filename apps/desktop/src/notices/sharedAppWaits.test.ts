@@ -44,26 +44,40 @@ const opened = async (directory?: string) => {
   });
   let listing: RosterListing | null = shares(["ana", "ben"]);
   const refresh = vi.fn(async (): Promise<unknown> => null);
+  const canvasTitle = vi.fn(async () => "Team plan");
   const waits = createSharedAppWaits({
     store: () => store,
-    shares: () => ({ listing, checkedAtMs: Date.now() }),
+    shares: () => listing,
     refresh,
-    canvasTitle: async () => "Team plan",
+    canvasTitle,
   });
   const app = { appRoot: "apps/board", capabilities: [] } as unknown as AppPublicationCandidate;
-  const refused = new AppWaitsError("Only a person can.", app, ["use Stock"]);
   return {
     kept,
     store,
-    ask: (grantId: string | null, live: string | null = null, reference?: string) =>
-      waits.ask("w", refused, { account: "owner", grantId, live, reference }),
+    ask: (
+      grantId: string | null,
+      live: string | null = null,
+      reference?: string,
+      wants = "use Stock",
+    ) =>
+      waits.ask("w", new AppWaitsError("Only a person can.", app, [wants]), {
+        account: "owner",
+        grantId,
+        live,
+        reference,
+      }),
     refresh,
-    list: async (next: RosterListing | null) => {
+    canvasTitle,
+    mark: waits.mark,
+    list: async (next: RosterListing | null, during?: () => Promise<void>) => {
+      waits.listingShares("w");
+      await during?.();
       listing = next;
       await waits.sharesListed("w");
     },
-    settle: (workspaceId: string, settled: SettledApps, sinceMs = Date.now()) =>
-      waits.settle(workspaceId, sinceMs, settled),
+    settle: (workspaceId: string, settled: SettledApps, since = waits.mark()) =>
+      waits.settle(workspaceId, since, settled),
     signIn: (next: string | null) => (account = next),
     rows: async () => (await store.list()).notices,
     bodies: async () => (await store.list()).notices.map(({ body }) => body).sort(),
@@ -139,12 +153,49 @@ it("drops the row of a person who left or of a link that ended, and none while i
 
 it("keeps what was asked after a listing or an answer started", async () => {
   const h = await opened();
-  const before = Date.now() - 1;
+  await h.ask("ana", null, "ref");
+  const before = h.mark();
+  // The same request again, so its row stays as it is.
   await h.ask("ana", null, "ref");
   await h.settle("w", () => true, before);
   expect(await h.bodies()).toEqual([ANA]);
   await h.settle("w", () => true);
   expect(await h.bodies()).toEqual([]);
+  await h.ask("ana", null, "ref");
+  // It comes while the answer is weighed.
+  await h.settle("w", async () => {
+    await h.ask("ana", null, "ref");
+    return true;
+  });
+  expect(await h.bodies()).toEqual([ANA]);
+  // The link is newer than the listing under way.
+  await h.list(shares(["ana"]), () => h.ask("link"));
+  expect(await h.bodies()).toEqual([ANA, LINK]);
+  await h.list(shares(["ana"]));
+  expect(await h.bodies()).toEqual([ANA]);
+  // Rows from before a restart have no order, and settle.
+  const again = await opened(h.kept);
+  await again.settle("w", () => true);
+  expect(await again.bodies()).toEqual([]);
+});
+
+it("leaves no row for what was settled or replaced while it read the canvas's title", async () => {
+  const h = await opened();
+  const titles = [1, 2, 3].map(() => Promise.withResolvers<string>());
+  for (const { promise } of titles) h.canvasTitle.mockReturnValueOnce(promise);
+  const settled = h.ask("ben", null, "ref");
+  await h.settle("w", () => true);
+  titles[0]!.resolve("Team plan");
+  await settled;
+  expect(await h.rows()).toEqual([]);
+
+  const older = h.ask("ben", null, "ref");
+  const newer = h.ask("ben", null, "ref", "use Orders");
+  titles[2]!.resolve("Team plan");
+  await newer;
+  titles[1]!.resolve("Team plan");
+  await older;
+  expect(await h.bodies()).toEqual(["For someone on Team plan, it asks to use Orders."]);
 });
 
 it("asks once for a share made elsewhere, without holding up the agent", async () => {

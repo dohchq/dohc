@@ -2741,7 +2741,7 @@ const roomRosters = roomWiring(() => shareRosters, signalChatWrite);
 // reach check.
 const sharedAppWaits = createSharedAppWaits({
   store: noticeStore,
-  shares: (workspaceId) => shareRosters.observation(workspaceId),
+  shares: (workspaceId) => shareRosters.observation(workspaceId).listing,
   refresh: (workspaceId) => shareRosters.sharesNow(workspaceId),
   canvasTitle: async (workspaceId, folder) => {
     const root = findWorkspace(workspaceId)?.rootPath;
@@ -2754,6 +2754,7 @@ const shareRosters = createShareRosters({
   saveRoster: setWorkspaceShareRoster,
   markRosterPulled: markWorkspaceShareRosterPulled,
   listRoster: async (workspace) => {
+    sharedAppWaits.listingShares(workspace.workspaceId);
     let credentials: CloudSessionCredentials;
     try {
       ({ credentials } = await remoteForWorkspace(workspace, { allowPaused: true }));
