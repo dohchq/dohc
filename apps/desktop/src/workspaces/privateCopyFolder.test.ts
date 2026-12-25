@@ -7,7 +7,7 @@ import { createTestScratch } from "./testTemp";
 it("gives each workspace its own folder, by a name no agent tool reads as a pattern", async () => {
   const home = await createTestScratch("dohc-copies-");
   const shop = await copiesFolderOf(home, { workspaceId: "one", name: "Shop *(new)* [ä],{b}" });
-  expect(basename(shop)).toMatch(/^Shop new ä b-[0-9a-f]{8}$/u);
+  expect(basename(shop)).toMatch(/^Shop new ä b-[0-9a-f]{20}$/u);
   expect(await copiesFolderOf(home, { workspaceId: "two", name: "Shop *(new)* [ä],{b}" })).not.toBe(
     shop,
   );

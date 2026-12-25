@@ -5,18 +5,19 @@ import { setTimeout as delay } from "node:timers/promises";
 import { renameWithRetry } from "../atomicReplaceFile";
 import { folderSegment } from "../ipc/workspaceRegistryIpc";
 
-// Where a workspace's private copies go: ~/dohc-copies/Shop-1a2b3c4d/<copy>.
+// Where a workspace's private copies go: ~/dohc-copies/Shop-<20 hex>/<copy>.
 // A run dohc starts may work in its workspace's folder, so no two workspaces
 // share one, and the names hold nothing an agent tool's rules read as a pattern.
 
 // Short enough that the rules for many copies still fit a Windows command. A
-// person can rename a folder, so the rules check the second.
+// person can rename a folder, so the rules check the last.
 const LONGEST_NAME = 40;
+const LONGEST_WORKSPACE_NAME = 28;
 const LONGEST_IN_RULES = 64;
 
-function safeName(name: string): string | null {
+function safeName(name: string, longest: number): string | null {
   const safe = name.normalize("NFC").replace(/[^\p{L}\p{M}\p{N}._ -]+/gu, " ");
-  return folderSegment([...safe.trim()].slice(0, LONGEST_NAME).join(""));
+  return folderSegment([...safe.trim()].slice(0, longest).join(""));
 }
 
 /** The real path of a folder that may not exist yet. */
@@ -35,14 +36,17 @@ export async function copiesFolderOf(
   home: string,
   workspace: { workspaceId: string; name: string },
 ): Promise<string> {
-  const id = createHash("sha256").update(workspace.workspaceId).digest("hex").slice(0, 8);
+  // Long enough that nobody can make a workspace whose ID leads to another's copies.
+  const id = createHash("sha256").update(workspace.workspaceId).digest("hex").slice(0, 20);
   const made = (await readdir(home).catch(() => [])).find((name) => name.endsWith(`-${id}`));
-  return realPlace(join(home, made ?? `${safeName(workspace.name) ?? "Workspace"}-${id}`));
+  return realPlace(
+    join(home, made ?? `${safeName(workspace.name, LONGEST_WORKSPACE_NAME) ?? "Workspace"}-${id}`),
+  );
 }
 
 /** A folder for a new copy, where nothing is yet, not even a link. Null when the name has no use. */
 export async function newCopyFolder(folder: string, name: string): Promise<string | null> {
-  const segment = safeName(name);
+  const segment = safeName(name, LONGEST_NAME);
   if (segment === null) return null;
   for (let attempt = 1; attempt < 100; attempt += 1) {
     const path = join(folder, attempt === 1 ? segment : `${segment} ${attempt}`);
