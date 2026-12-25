@@ -1153,6 +1153,12 @@ export interface WorkspaceData {
    * whatever a later read does.
    */
   refresh(view: View<unknown>): Promise<void>;
+  /**
+   * Until the returned release, the page's text also arrives over its live connection, so changes that only wrote
+   * content read it at most every LIVE_READ_MS. Any other change, and every other call, still reads at once. The release
+   * reads it once if it is behind, whether or not a screen still shows it.
+   */
+  holdLive(view: View<PageRead>): () => void;
   /** Marks a view stale (or drops it) and reads it again if a screen is subscribed. */
   invalidate(view: View<unknown>, drop?: boolean): void;
   /** Keeps a value a screen learned outside a view's read. It goes whenever the store's reads do. */
@@ -1204,6 +1210,8 @@ export const FEED_FAILURES_SHOWN = 3;
  */
 export const BUSY_RETRIES = 2;
 export const BUSY_RETRY_MS = 1000;
+/** The shortest time between the background reads of a page while it is live. */
+export const LIVE_READ_MS = 5000;
 export const PREFETCH_MAX = 10;
 export const PROBE_TIMEOUT_MS = 3000;
 export const SLOW_PROBE_TIMEOUT_MS = 7000;
@@ -1230,6 +1238,16 @@ interface Entry {
   feedAgain?: boolean;
   /** Latest affecting feed cursor received while `inFlight` was on its way, or "mismatch" if incompatible. */
   feedAgainCursor?: string | "mismatch" | null;
+  /** Everything behind `feedAgain` only wrote content, so a live page can wait its turn. */
+  feedAgainPaced?: boolean;
+  /** How many screens hold this page live. */
+  liveHolds?: number;
+  /** When the latest read started, in ms since the epoch. */
+  readStartedAt?: number;
+  /** The wait for a live page's next read, until any read starts. */
+  liveWait?: object | null;
+  /** The read on its way is the one a live page ends with, so it lands though no screen shows the page. */
+  closing?: boolean;
   /** Only file content changed while the file list's `inFlight` was on its way: it reads again unless that settles it. */
   contentChanged?: boolean;
 }
@@ -1669,7 +1687,9 @@ export function createWorkspaceData(options: {
     const prevByPath = previous ? filesByPathOf(previous) : null;
     const nextByPath = filesByPathOf(next);
     for (const [id, target] of entries) {
-      if (target.stale || (target.state.value === null && !target.onDisk)) continue;
+      // A stale view already reads again, but a live page's next read may be waiting its turn.
+      const waits = target.liveWait || (target.feedAgain && target.feedAgainPaced);
+      if ((target.stale && !waits) || (target.state.value === null && !target.onDisk)) continue;
       let path: string | null = null;
       let loadedObjectId: string | null | undefined;
       if (id.startsWith("page:")) {
@@ -1715,6 +1735,9 @@ export function createWorkspaceData(options: {
     attempt = 0,
   ): Promise<unknown> {
     target.ahead = null;
+    target.liveWait = null;
+    target.closing = false;
+    target.readStartedAt = Date.now();
     if (typeof by === "string") {
       // A screen's or feed's read starts after every change reported so far, so it answers them all.
       target.inFlight = null;
@@ -1788,6 +1811,7 @@ export function createWorkspaceData(options: {
         const shownAs = target.view.shownAs;
         target.prefetched =
           target.listeners.size === 0 &&
+          !target.closing &&
           shownAs !== undefined &&
           (unseen || shownAs(value) !== shownAs(previous));
         const saved = { view: target.view, value, cursor: answer.cursor, stale };
@@ -1887,7 +1911,7 @@ export function createWorkspaceData(options: {
         target.feedAgain = false;
         target.feedAgainCursor = null;
         if (!live()) return;
-        if (target.listeners.size > 0) reread(target);
+        if (target.listeners.size > 0) reread(target, false, null, target.feedAgainPaced);
         else markStale(target);
       });
     }
@@ -2075,6 +2099,8 @@ export function createWorkspaceData(options: {
   /** Drops the answer of a read in flight for a view no screen has open: it may predate the change. */
   function forget(target: Entry) {
     target.ahead = null;
+    target.liveWait = null;
+    target.closing = false;
     target.inFlight = null;
     target.feedAgain = false;
     target.feedAgainCursor = null;
@@ -2106,9 +2132,11 @@ export function createWorkspaceData(options: {
   /**
    * Reads an open view again for a change. While a read is already on its way, later changes coalesce onto it and
    * take one more read only if its answer does not already cover `atCursor`. `now`, as for `replace`, reads at once.
+   * `paced`, for a change that only wrote content, waits until a live page's last read is LIVE_READ_MS old.
    */
-  function reread(target: Entry, now = false, atCursor: string | null = null) {
+  function reread(target: Entry, now = false, atCursor: string | null = null, paced = false) {
     if (target.inFlight && !now) {
+      target.feedAgainPaced = paced && (!target.feedAgain || target.feedAgainPaced === true);
       target.feedAgain = true;
       if (atCursor === null) {
         target.feedAgainCursor = "mismatch";
@@ -2122,7 +2150,20 @@ export function createWorkspaceData(options: {
       }
       return;
     }
-    void read(target, "feed");
+    // A clock moved back never makes the wait longer.
+    const left =
+      paced && target.liveHolds
+        ? Math.min(LIVE_READ_MS, (target.readStartedAt ?? 0) + LIVE_READ_MS - Date.now())
+        : 0;
+    if (left <= 0) return void read(target, "feed");
+    if (target.liveWait) return;
+    const own = (target.liveWait = {});
+    void wait(left, everything.signal).then(
+      () => {
+        if (live() && target.liveWait === own) void read(target, "feed");
+      },
+      () => {},
+    );
   }
 
   /** Whether the file list stays right until a file is added, moved or removed. */
@@ -2204,6 +2245,8 @@ export function createWorkspaceData(options: {
       ...(answer.changed.pages ? { changedPagesSet: new Set(answer.changed.pages) } : {}),
       ...(answer.changed.chats ? { changedChatsSet: new Set(answer.changed.chats) } : {}),
     };
+    const onlyContent =
+      answer.changed.files === undefined || answer.changed.fileListUnchanged === true;
     for (const target of entries.values()) {
       if (
         !target.stale &&
@@ -2213,9 +2256,9 @@ export function createWorkspaceData(options: {
       )
         continue;
       if (!target.view.affectedBy(answer.changed, known, target.state.value)) continue;
-      if (target.listeners.size > 0) {
+      if (target.listeners.size > 0 || (target.closing && target.inFlight && onlyContent)) {
         markOpenStale(target);
-        reread(target, false, answer.cursor);
+        reread(target, false, answer.cursor, onlyContent);
         continue;
       }
       forget(target);
@@ -2297,6 +2340,21 @@ export function createWorkspaceData(options: {
         if (live()) await read(target);
       };
       return restoring && restored ? restored.then(start) : start();
+    },
+    holdLive(view) {
+      const target = entry(view);
+      target.liveHolds = (target.liveHolds ?? 0) + 1;
+      let held = true;
+      return () => {
+        if (!held) return;
+        held = false;
+        target.liveHolds! -= 1;
+        // An entry dropped since, as by a delete, has nothing to catch up.
+        if (target.liveHolds! > 0 || !live() || entries.get(view.id) !== target) return;
+        // A read that started after the last change already catches up.
+        if (target.stale && (!target.inFlight || target.feedAgain)) void read(target, "feed");
+        target.closing = Boolean(target.inFlight);
+      };
     },
     invalidate(view, drop = false) {
       if (view.id.startsWith("page:")) tried.delete(view.id.slice("page:".length));

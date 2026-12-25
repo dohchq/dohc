@@ -44,6 +44,8 @@ const world = vi.hoisted(() => ({
   alerts: [] as { text: string; onPress?: () => void }[][],
   /** The page whose people the screen asks for. */
   peopleOf: null as string | null,
+  /** The pages the screen holds live in the store, by view. */
+  heldLive: [] as string[],
 }));
 
 vi.mock("react-native", () => ({
@@ -170,7 +172,15 @@ beforeEach(async () => {
   drafts = createPageDrafts({ store: keptDisk().launch(), held: () => false });
   world.stores = {
     pageDrafts: drafts,
-    data: { workspaceId: "ws-1", instance: 1, isOpen: () => true },
+    data: {
+      workspaceId: "ws-1",
+      instance: 1,
+      isOpen: () => true,
+      holdLive({ id }: { id: string }) {
+        world.heldLive.push(id);
+        return () => void world.heldLive.splice(world.heldLive.indexOf(id), 1);
+      },
+    },
     livePages: createScopedEnds(),
   };
   screen = document.createElement("div");
@@ -212,6 +222,25 @@ it("asks who else is here only while the page is live and not deleted", async ()
   expect(world.peopleOf).toBe("obj-1");
   await act(async () => server.latest().close());
   expect(world.peopleOf).toBeNull();
+});
+
+it("holds the page live in the store until the connection is lost or the page closes", async () => {
+  await settle();
+  expect(world.heldLive).toEqual([]);
+  let page = await editing();
+  expect(world.heldLive).toEqual(["page:Notes/Plan.md"]);
+  await act(async () => page.report(facts("live", 1)));
+  expect(world.heldLive).toEqual(["page:Notes/Plan.md"]);
+  await act(async () => server.latest().close());
+  expect(world.heldLive).toEqual([]);
+
+  // The system ends the web view, and Try again opens the page live once more.
+  await end(page);
+  await act(async () => world.retry?.());
+  page = await editing();
+  expect(world.heldLive).toEqual(["page:Notes/Plan.md"]);
+  await unmount();
+  expect(world.heldLive).toEqual([]);
 });
 
 it("says the latest edits may be lost when the system ends an editor that still held some", async () => {
