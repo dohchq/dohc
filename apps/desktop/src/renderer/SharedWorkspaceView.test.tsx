@@ -1910,44 +1910,62 @@ it("does not restore a receipt or an action when a delayed send answers after re
 
 it("offers an app the person built to the canvas's owner, and takes it back", async () => {
   let state = "open";
-  fake("publishOwnerApp").mockImplementation(async (request: { action: string }) =>
-    request.action === "personalFolder"
-      ? { kind: "personalFolder", path: "C:/apps", apps: [{ appRoot: "trip" }] }
-      : {
-          kind: "offered",
-          proposalId: "proposal-1",
-          state,
-          folder: "canvas/trip",
-          sourcePaths: ["canvas/trip/main.ts"],
-        },
-  );
+  let failing = false;
+  fake("publishOwnerApp").mockImplementation(async (request: { action: string }) => {
+    if (request.action === "personalFolder")
+      return { kind: "personalFolder", path: "C:/apps", apps: [{ appRoot: "trip" }] };
+    if (request.action === "checkLocal")
+      return { kind: "localChecked", review: "unapproved", approval: null, ended: [] };
+    if (failing) throw new Error("offline");
+    return {
+      kind: "offered",
+      proposalId: "proposal-1",
+      state,
+      folder: "canvas/trip",
+      sourcePaths: ["canvas/trip/main.ts"],
+    };
+  });
   fake("listMyShareChanges").mockResolvedValue({ proposals: [] });
   fake("withdrawShareChanges").mockResolvedValue({ state: "withdrawn" });
   const offers = () =>
     called("publishOwnerApp")
       .map(([request]) => request)
       .filter((request) => request.action === "offer");
-  // Only a canvas main says takes offers shows the control.
-  render(show(withShare({ access: "edit", canSendChanges: true })));
-  await screen.findByTestId("shared-view-send-changes");
-  expect(screen.queryByTestId("shared-view-offer-app")).toBeNull();
+  // Only a canvas main says holds the person's own apps shows them, until the share ends.
+  const own = { access: "edit", canSendChanges: true, personalApps: true } as const;
+  for (const share of [
+    { ...own, personalApps: undefined },
+    { ...own, ended: true },
+  ]) {
+    render(show(withShare(share)));
+    await screen.findByRole("button", { name: "Notes.md" });
+    expect(screen.queryByTestId("shared-view-your-apps")).toBeNull();
+    cleanup();
+  }
+  // Below Edit they stay the person's, with no one to offer them to.
+  render(show(withShare({ access: "view", personalApps: true })));
+  await screen.findByRole("button", { name: "Notes.md" });
+  fireEvent.click(screen.getByTestId("shared-view-your-apps"));
+  await screen.findByTestId("your-app-trip");
+  expect(screen.queryByRole("button", { name: "Offer to owner" })).toBeNull();
   cleanup();
+  fake("publishOwnerApp").mockClear();
 
-  render(show(withShare({ access: "edit", canSendChanges: true, canOfferApps: true })));
-  const button = await screen.findByTestId("shared-view-offer-app");
+  render(show(withShare({ ...own, canOfferApps: true })));
+  const button = await screen.findByTestId("shared-view-your-apps");
+  const offer = async () => {
+    fireEvent.click(button);
+    fireEvent.click(await screen.findByRole("button", { name: "Offer to owner" }));
+  };
   await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
   expect(called("publishOwnerApp")).toEqual([]);
-  fireEvent.click(button);
-  fake("publishOwnerApp").mockImplementationOnce(async () => {
-    throw new Error("offline");
-  });
   // A failed try keeps its operation id, so the next one can't become a second offer.
-  await waitFor(() => expect(called("publishOwnerApp").length).toBeGreaterThan(0));
-  fireEvent.click(await screen.findByRole("menuitem", { name: "trip" }));
+  failing = true;
+  await offer();
   await waitFor(() => expect(offers()).toHaveLength(1));
-  await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
-  fireEvent.click(button);
-  fireEvent.click(await screen.findByRole("menuitem", { name: "trip" }));
+  await waitFor(() => expect(button.textContent).toBe("Your apps"));
+  failing = false;
+  await offer();
   await waitFor(() => expect(offers()).toHaveLength(2));
   expect(offers()[1]).toEqual(offers()[0]);
   expect(offers()[0]).toMatchObject({ workspaceId: ID, appRoot: "trip" });
@@ -1962,9 +1980,8 @@ it("offers an app the person built to the canvas's owner, and takes it back", as
 
   // A retry can find the offer already answered, and then there's nothing to take back.
   state = "accepted";
-  await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
-  fireEvent.click(button);
-  fireEvent.click(await screen.findByRole("menuitem", { name: "trip" }));
+  await waitFor(() => expect(button.textContent).toBe("Your apps"));
+  await offer();
   await waitFor(() =>
     expect(screen.getByTestId("notices").textContent).toContain("accepted trip."),
   );

@@ -369,6 +369,8 @@ export const WorkspaceSummary = z.object({
       // (including folder-level rules on a joined workspace), and the view is
       // healthy, active, and not rebuilding.
       canSendChanges: z.boolean().optional(),
+      // The person can build apps of their own here, at any level, until the share ends.
+      personalApps: z.literal(true).optional(),
       // The person can offer the canvas's owner an app they built: the canvas
       // was shared with them by name, at Edit.
       canOfferApps: z.literal(true).optional(),

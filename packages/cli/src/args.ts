@@ -2425,7 +2425,7 @@ const APP_HELP: Record<OwnerAppPublicationRequest["action"], JsonVerbHelp> = {
       "Verify a candidate or a local app in dohc's sandbox against an empty ephemeral Collection.",
     notes: [
       "Pass exactly one of appRoot (compile candidate without preparing an approval) or publicationId (verify an active local publication's pinned bundle).",
-      "For a Personal app, from personalFolder in a canvas shared with you, add personal: true. A canvas share keeps its lists' rules with the owner, so for an app that uses a shared list verifyFrontend answers collection_rules_unavailable; go on to prepareLocal and approve.",
+      "For a Personal app, from personalFolder in a canvas shared with you, add personal: true. A canvas share keeps its lists' rules with the owner, so for an app that uses a shared list verifyFrontend answers collection_rules_unavailable; go on to prepareLocal, then approve an update within its access, or say that it waits for the person in Your apps on that canvas.",
       "Runs in an isolated offline sandbox against a fresh empty ephemeral database; live Collection records and workspace files are never read or mutated.",
       "Optional expectStartupBackend checks calls fired on load. Optional steps run waitFor (selector, optional textIncludes), fill (selector, value), and click (selector, optional expectBackend matched against calls triggered by that click).",
       "dohc_test_app only checks folder detection; verifyFrontend compiles and executes the app under dohc's real CSP and dohc-app-channel broker.",
@@ -2446,9 +2446,10 @@ const APP_HELP: Record<OwnerAppPublicationRequest["action"], JsonVerbHelp> = {
   personalFolder: {
     summary: "Show your Personal app folder for a canvas shared with you, and the apps in it.",
     notes: [
-      "Each subfolder is one Personal app. It stays on this computer and never syncs to the workspace.",
+      "Each subfolder is one Personal app. It stays on this computer and never syncs to the workspace. missing marks an approved app whose folder is gone; the person can stop it in Your apps.",
       "A canvas shared with you by name qualifies until the share ends. A copy opened from a share link doesn't.",
-      "Run prepareLocal, listLocal, and checkLocal with appRoot set to the subfolder's name, and verifyFrontend with that appRoot and personal: true. launchLocal and withdraw take the publicationId that listLocal shows.",
+      "Run prepareLocal, listLocal, and checkLocal with appRoot set to the subfolder's name, and verifyFrontend with that appRoot and personal: true. launchLocal and withdraw take the publicationId that listLocal shows, and reviewReactivation takes one from its history.",
+      "approve opens an app that asks for nothing, and an update within the access its person gave. Anything else, and a list's changed rules, waits for the person in dohc: Your apps on that canvas, then App access.",
       'On a canvas shared with you, name a list by its datasetId, from links work and dataset describe: { "dataset": { "kind": "dataset", "datasetId": "<id>", "operations": ["listTrips"] } }.',
       "Set open to true to show the folder in your file manager.",
     ],
