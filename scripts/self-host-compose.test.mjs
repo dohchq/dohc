@@ -21,6 +21,8 @@ import {
   dataDiskVolumeErrors,
   relayDeploymentCheck,
   relayDeploymentError,
+  rollingUpdateSteps,
+  startupWaitSeconds,
 } from "../tools/self-host/config.mjs";
 import { parseRecoveryArguments, recoveryComposeArgs } from "./self-host/recovery.mjs";
 import {
@@ -58,6 +60,39 @@ test("auth, relay, and share links advertise the same public origin and exchange
   assert.equal(
     api.DOHC_AUTH_TRUSTED_PROXIES,
     `${compose.services.gateway.networks.dohc.ipv4_address},${compose.services["share-web"].networks.dohc.ipv4_address}`,
+  );
+});
+
+test("the Node services check their health every 30 seconds, and a start still succeeds or fails within its wait", () => {
+  const seconds = (value) => Number(/^(\d+)s$/.exec(value)?.[1]);
+  const waits = rollingUpdateSteps(settings(), new Set());
+  for (const name of ["workspace-api", "sync-relay", "share-web"]) {
+    const { test: command, ...timing } = compose.services[name].healthcheck;
+    assert.deepEqual(command, ["CMD", "node", "/app/tools/self-host/health.mjs", name]);
+    // No start_interval: Compose 2.24.4, the oldest we support, refuses it on Docker Engine older than 25.
+    // workspace-api keeps an idle database connection for longer than this interval: accountPool.ts.
+    assert.deepEqual(
+      timing,
+      {
+        interval: "30s",
+        timeout: "5s",
+        retries: 3,
+        start_period: name === "sync-relay" ? "300s" : "40s",
+      },
+      name,
+    );
+    // Docker Engine 26 and older make the first check only after a whole interval.
+    const step = waits.find((args) => args.includes("--wait") && args.includes(name));
+    const wait = Number(step[step.indexOf("--wait-timeout") + 1]);
+    assert.ok(seconds(timing.interval) + seconds(timing.timeout) < wait, name);
+  }
+  const relay = compose.services["sync-relay"].healthcheck;
+  assert.ok(
+    seconds(relay.start_period) +
+      seconds(relay.timeout) +
+      relay.retries * (seconds(relay.interval) + seconds(relay.timeout)) <
+      startupWaitSeconds,
+    "a broken relay must turn unhealthy before the startup wait ends",
   );
 });
 

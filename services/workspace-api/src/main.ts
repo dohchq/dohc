@@ -15,6 +15,7 @@ import {
 } from "@dohc/workspace-auth/smtp";
 import { Pool } from "pg";
 import { accountEmailDelivery } from "./emailDelivery";
+import { ACCOUNT_POOL } from "./accountPool";
 import { ConfigError, readConfig, type WorkspaceApiConfig } from "./config";
 import { createCrashReportIntake, createPostgresCrashReportStore } from "./crashReports";
 import { createReadinessProbe } from "./readiness";
@@ -55,9 +56,7 @@ if (namespace !== undefined && (!process.env.POSTGRES_URL || config.testAuthSeam
 const pool = new Pool({
   onConnect: accountStoreGuard(namespace, fatal),
   connectionString: config.postgresUrl,
-  connectionTimeoutMillis: 3000,
-  query_timeout: 5000,
-  statement_timeout: 5000,
+  ...ACCOUNT_POOL,
 });
 // Each connection logs its own failure, idle or in use. A query on a failed
 // connection still fails in its caller. The pool also reports an idle
