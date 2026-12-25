@@ -5,14 +5,16 @@ import {
   parseDatasetDefinition,
   parseDatasetRevision,
   type DatasetDefinition,
+  type DatasetOperation,
   type DatasetRevision,
 } from "./dataset";
 import {
   DATASET_ARTIFACT_BYTES,
+  brokenDatasetOperations,
   completeDatasetOperations,
   generateDatasetOperations,
   hasGeneratedDatasetOperations,
-  unwrittenDatasetOperations,
+  unfilledCreateField,
 } from "./datasetOperations";
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -85,14 +87,29 @@ export function operationSourceToApprove(
     approved &&
     hash(operationSource) === approved.operationsSha256 &&
     hash(schemaSql) === approved.schemaSha256 &&
-    generateDatasetOperations(definition) === generateDatasetOperations(approved.definition)
+    // The same definition can list its parts in another order.
+    (hash(datasetDefinitionDigestContent(definition)) === approved.definitionSha256 ||
+      generateDatasetOperations(definition) === generateDatasetOperations(approved.definition))
   )
     return operationSource;
-  // One that never had code doesn't hold up another change.
-  const before = new Set(approved?.definition.operations.map(({ operationId }) => operationId));
-  const missing = unwrittenDatasetOperations(files).find(
-    ({ operationId }) => !before.has(operationId),
-  );
+  // One that never worked doesn't hold up another change.
+  const before = (operation: DatasetOperation) =>
+    approved?.definition.operations.find(
+      ({ operationId }) => operationId === operation.operationId,
+    );
+  const { unwritten, unfilled } = brokenDatasetOperations(files);
+  const missing = unwritten.find((operation) => !before(operation));
+  const generated =
+    approved?.operationsSha256 ===
+    hash(generateDatasetOperations(approved?.definition ?? definition));
+  const short = unfilled.find(({ operation }) => {
+    const earlier = generated ? before(operation) : undefined;
+    return !(earlier && unfilledCreateField(approved!.definition, earlier));
+  });
+  if (short)
+    throw new Error(
+      `dohc can't write ${short.operation.name}, because it leaves out ${short.field.name}, which every record needs. Add that field to its fieldIds, or write its code in ${definition.operationsPath}.`,
+    );
   if (missing) {
     const { sqlName } = definition.tables.find(({ tableId }) => tableId === missing.tableId)!;
     throw new Error(

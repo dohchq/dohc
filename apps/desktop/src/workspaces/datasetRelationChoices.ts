@@ -8,7 +8,10 @@ import {
   type DatasetRevision,
 } from "@dohc/security-contract/dataset";
 import { operationSourceToApprove } from "@dohc/security-contract/dataset-artifacts";
-import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
+import {
+  generateDatasetOperations,
+  ownDatasetOperations,
+} from "@dohc/security-contract/dataset-operations";
 
 /** Prepare a separate source revision. Only owner approval can activate the public read action. */
 export function generateDatasetRelationChoices(input: {
@@ -59,9 +62,14 @@ export function generateDatasetRelationChoices(input: {
     throw Error(
       "This Collection keeps each person's records separate, so its public label must be a required text or select field.",
     );
+  // One that never names them left every operation to dohc, whose part comes last.
+  const start = /\boperations\b/.test(ownDatasetOperations(input.operationSource))
+    ? ""
+    : "\nglobalThis.operations = {};";
   const authored = ruled
     ? generateDatasetOperations(parsed)
     : input.operationSource +
+      start +
       `\n;(() => {\nconst settings = ${JSON.stringify({ table: quote(target.sqlName), key: quote(key.sqlColumn), label: quote(label.sqlColumn), keyFieldId: key.fieldId, labelFieldId: label.fieldId, numeric: key.type === "number" })};\n${READ_SOURCE.replace("[settings.name]", `.${name}`)}\n})();\n`;
   const operationSource = operationSourceToApprove(
     { definition: parsed, schemaSql: input.schemaSql, operationSource: authored },

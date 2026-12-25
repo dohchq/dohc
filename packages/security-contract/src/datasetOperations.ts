@@ -3,6 +3,7 @@ import { authoredOperations } from "./authoredOperations";
 import {
   datasetColumnFields,
   parseDatasetDefinition,
+  type DatasetColumnField,
   type DatasetDefinition,
   type DatasetOperation,
 } from "./dataset";
@@ -64,22 +65,59 @@ export const DATASET_ARTIFACT_BYTES = 256 * 1024;
  */
 export function completeDatasetOperations(files: DatasetFiles): string {
   const { source } = complete(files);
+  const bytes = new TextEncoder().encode(source).length;
+  if (bytes <= DATASET_ARTIFACT_BYTES) return source;
   // A long source of someone's own keeps working when dohc's code no longer fits beside it.
-  return new TextEncoder().encode(source).length > DATASET_ARTIFACT_BYTES
-    ? files.operationSource
-    : source;
+  if (ownDatasetOperations(files.operationSource) === files.operationSource)
+    return files.operationSource;
+  throw new Error(
+    `${files.definition.operationsPath} would be ${bytes} bytes with the part dohc writes, and it can have ${DATASET_ARTIFACT_BYTES}. Shorten the code above that part.`,
+  );
 }
 
-/** The operations a Collection declares that nobody wrote and dohc can't, for want of a version column. */
-export function unwrittenDatasetOperations(files: DatasetFiles): DatasetOperation[] {
-  return complete(files).unwritten;
+/** A source without the part dohc wrote for the operations it left out. */
+export function ownDatasetOperations(source: string): string {
+  return source.replace(COMPLETED, "");
+}
+
+/**
+ * The operations a Collection declares that could never run: `unwritten` ones nobody wrote and dohc can't,
+ * for want of a version column, and `unfilled` creates dohc writes that leave out a field a record needs.
+ */
+export function brokenDatasetOperations(files: DatasetFiles): {
+  unwritten: DatasetOperation[];
+  unfilled: Array<{ operation: DatasetOperation; field: DatasetColumnField }>;
+} {
+  const { unwritten, written } = complete(files);
+  const unfilled = written.flatMap((operation) => {
+    const field = unfilledCreateField(files.definition, operation);
+    return field ? [{ operation, field }] : [];
+  });
+  return { unwritten, unfilled };
+}
+
+/** The first field dohc's code for a create needs and the operation leaves out. dohc gives a record its text id. */
+export function unfilledCreateField(
+  definition: DatasetDefinition,
+  operation: DatasetOperation,
+): DatasetColumnField | undefined {
+  if (operation.kind !== "create") return undefined;
+  const table = definition.tables.find(({ tableId }) => tableId === operation.tableId)!;
+  return datasetColumnFields(table).find(
+    (field) =>
+      !operation.fieldIds.includes(field.fieldId) &&
+      (field.sqlColumn === table.primaryKey
+        ? field.type !== "text"
+        : field.required && !Object.hasOwn(field, "default")),
+  );
 }
 
 function complete({ definition, schemaSql, operationSource }: DatasetFiles): {
   source: string;
+  written: DatasetOperation[];
   unwritten: DatasetOperation[];
 } {
-  const own = operationSource.replace(COMPLETED, "");
+  const own = ownDatasetOperations(operationSource);
   const generated = generatedDefinition(own);
   const added = generated ? own.slice(generateDatasetOperations(generated).length) : own;
   // What dohc generated follows the definition until someone adds to it.
@@ -92,6 +130,7 @@ function complete({ definition, schemaSql, operationSource }: DatasetFiles): {
   const missing = definition.operations.filter((operation) => {
     const { kind, name, tableId } = operation;
     if (kind === "action" || authored.names.has(name)) return false;
+    if (!authored.exact && authored.mentions(name)) return false;
     const { sqlName } = definition.tables.find((table) => table.tableId === tableId)!;
     if (
       generated?.operations.some((before) => before.tableId === tableId) ||
@@ -102,10 +141,10 @@ function complete({ definition, schemaSql, operationSource }: DatasetFiles): {
     if (authored.exact) unwritten.push(operation);
     return false;
   });
-  if (!missing.length) return { source: own, unwritten };
+  if (!missing.length) return { source: own, written: missing, unwritten };
   // With no code of its own, a Collection gets everything dohc does for its generated rules.
   if (missing.length === definition.operations.length && authored.empty)
-    return { source: generateDatasetOperations(definition), unwritten };
+    return { source: generateDatasetOperations(definition), written: missing, unwritten };
   const source = `${!kept || kept.endsWith("\n") ? kept : `${kept}\n`}${COMPLETED_START}
 // To change one, write it above. dohc replaces this part.
 ;(() => {
@@ -114,7 +153,7 @@ ${generateDatasetOperations({ ...definition, operations: missing })}Object.defin
 })();
 ${COMPLETED_END}
 `;
-  return { source, unwritten };
+  return { source, written: missing, unwritten };
 }
 
 /** The definition dohc generated the start of a source for, or null for a source someone wrote or changed. */

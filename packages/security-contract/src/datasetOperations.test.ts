@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { DatasetDefinition, DatasetOperation } from "./dataset";
 import {
+  DATASET_ARTIFACT_BYTES,
+  brokenDatasetOperations,
   completeDatasetOperations,
   generateDatasetOperations,
-  unwrittenDatasetOperations,
 } from "./datasetOperations";
 
 const id = (number: number) => `00000000-0000-4000-8000-${String(number).padStart(12, "0")}`;
@@ -77,6 +78,15 @@ describe("completeDatasetOperations", () => {
     });
   });
 
+  // The text may not show all a source defines, so one it mentions is taken for its own.
+  it.each([
+    `const operations = { read() {}, edit() {} }; globalThis.operations = Object.freeze(operations);`,
+    `"use strict"; Object.defineProperty(globalThis, "operations", { value: { read() {}, edit() {} } });`,
+    `const rules = ${JSON.stringify(standard)}; globalThis.operations = Object.fromEntries(rules.map(({ name }) => [name, run]));`,
+  ])("leaves a source alone that may define what it mentions: %s", (source) => {
+    expect(complete(source, standard)).toBe(source);
+  });
+
   // Whatever the text shows, the source's own operation is the one that runs.
   it.each([
     `globalThis.operations = { finish() {}, ["re" + "ad"]: "own" };`,
@@ -121,11 +131,9 @@ globalThis.operations = {
 };
 function read(ctx) {}
 `,
-    `const labels = { read: "Read", edit: "Edit" }, operations = { read() {} };
-operations.edit = labels.edit;
-globalThis.operations = Object.freeze({ finish() { return [{ name: "read" }, labels]; } });`,
     `globalThis.operations = { read() {}, edit() {} };
-globalThis.operations = { finish() { globalThis.operations.read = globalThis.operations.edit(); } };`,
+globalThis.operations = { finish() { return globalThis.operations.edit(); } };`,
+    "const edit = 1, tag = () => edit; function read() {} globalThis.operations = { finish: tag`${edit, read()}` };",
   ])("does not take other text for an operation's code: %s", (source) => {
     expect(Object.keys(run(complete(source))).sort()).toEqual(["edit", "finish", "read"]);
   });
@@ -133,6 +141,13 @@ globalThis.operations = { finish() { globalThis.operations.read = globalThis.ope
   it("keeps a long source of someone's own when dohc's code doesn't fit beside it", () => {
     const source = `globalThis.operations = { finish() {} }; // ${"é".repeat(130_000)}`;
     expect(complete(source)).toBe(source);
+    // Kept as it is, a part dohc wrote before would no longer follow the definition.
+    const first = complete("globalThis.operations = { finish() {} };");
+    const full = `//${"x".repeat(DATASET_ARTIFACT_BYTES - first.length - 3)}\n${first}`;
+    expect(complete(full)).toBe(full);
+    expect(() => complete(full, [...standard, operation(8, "all", "read"), finish])).toThrow(
+      /^tasks\/operations\.js would be \d+ bytes with the part dohc writes, and it can have 262144\./,
+    );
   });
 
   it("replaces what it wrote before when the definition changes", () => {
@@ -160,15 +175,20 @@ globalThis.operations = { finish() { globalThis.operations.read = globalThis.ope
   it("leaves out what a table without the version column can't run", () => {
     const plain = `CREATE TABLE tasks(id TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL DEFAULT ';');`;
     const unwritten = (operationSource: string, schema = plain) =>
-      unwrittenDatasetOperations({
+      brokenDatasetOperations({
         definition: define([...standard, finish]),
         schemaSql: schema,
         operationSource,
-      }).map(({ name }) => name);
+      }).unwritten.map(({ name }) => name);
     const source = "globalThis.operations = { finish() {} };";
     expect(complete(source, undefined, plain)).toBe(source);
     expect(unwritten(source)).toEqual(["read", "edit"]);
     expect(unwritten(`declare global { var operations: Rules; }\n${source}`)).toHaveLength(2);
+    expect(
+      unwritten(
+        `(globalThis as unknown as { operations: Rules }).operations = { finish(ctx: Ctx) {} };`,
+      ),
+    ).toHaveLength(2);
     expect(unwritten(source, plain.replace("title", "source_record_version"))).toHaveLength(2);
     // The text may not show all a source defines.
     for (const more of [
@@ -195,11 +215,11 @@ globalThis.operations = { finish() { globalThis.operations.read = globalThis.ope
       fields: tasks!.fields!.map((field, at) => ({ ...field, fieldId: id(11 + at) })),
     });
     expect(
-      unwrittenDatasetOperations({
+      brokenDatasetOperations({
         definition,
         schemaSql: `${schemaSql}\nCREATE TABLE notes(id TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL);`,
         operationSource: generateDatasetOperations(define(standard)),
-      }).map(({ name }) => name),
+      }).unwritten.map(({ name }) => name),
     ).toEqual(["notes"]);
   });
 });

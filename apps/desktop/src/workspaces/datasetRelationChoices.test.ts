@@ -115,24 +115,29 @@ describe("public relation choice source", () => {
     expect(next.files[next.descriptorPath]).toBe(JSON.stringify(next.definition, null, 2) + "\n");
   });
 
+  const archive = "globalThis.operations = { archive() {} };";
   it.each([
-    ["with the code dohc added", completeDatasetOperations],
+    ["with the code dohc added", completeDatasetOperations, archive],
     [
       "approved before dohc added any",
       (files: { operationSource: string }) => files.operationSource,
+      archive,
     ],
-  ])("prepares a source of someone's own as it was reviewed, %s", (_name, before) => {
+    ["with every operation dohc's", completeDatasetOperations, "const label = String;"],
+  ])("prepares a source of someone's own as it was reviewed, %s", (_name, before, own) => {
     const products = { ...definition.operations[0]!, tableId: id(2), access: "owner" as const };
     const files = {
       definition: {
         ...definition,
         operations: [
           { ...products, operationId: id(10), name: "read", kind: "read" as const, readOnly: true },
-          { ...products, operationId: id(11), name: "archive", kind: "action" as const },
+          ...(own === archive
+            ? [{ ...products, operationId: id(11), name: "archive", kind: "action" as const }]
+            : []),
         ].map((operation) => ({ ...operation, fieldIds: [id(4)] })),
       },
       schemaSql,
-      operationSource: "globalThis.operations = { archive() {} };",
+      operationSource: own,
     };
     const operationSource = before(files);
     const revision = describeDatasetRevision({ ...files, operationSource, revision: 1 });

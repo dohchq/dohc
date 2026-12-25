@@ -4,7 +4,10 @@ import {
   parseDatasetDefinition,
   type DatasetDefinition,
 } from "@dohc/security-contract/dataset";
-import { completeDatasetOperations } from "@dohc/security-contract/dataset-operations";
+import {
+  completeDatasetOperations,
+  ownDatasetOperations,
+} from "@dohc/security-contract/dataset-operations";
 import type { DatasetMigrationPreparation, DesktopDatasetRequest } from "@dohc/cli/dataset";
 import type { DohcDesktopBridge, EngineMomentRecord } from "../../ipc/bridgeContract";
 import {
@@ -162,14 +165,17 @@ async function definitionSteps(
   return [{ definition: base, author: null, atMs: null }, ...newer.reverse()];
 }
 
+const ownCode = (source: string) => ownDatasetOperations(source).trimEnd();
+
 /** Who made each row, from the files' History up to `untilMs`. */
 async function attribute(
   api: Api,
   workspaceId: string,
   proposal: CollectionChangeProposal,
-  base: DatasetDefinition,
+  approved: { revision: { definition: DatasetDefinition }; operationSource: string },
   untilMs: number,
 ) {
+  const base = approved.revision.definition;
   const paths = [
     proposal.datasetPath,
     base.schemaPath,
@@ -183,15 +189,22 @@ async function attribute(
   );
   const before = (path: string) =>
     (history.get(path) ?? []).filter((moment) => moment.recordedAtMs <= untilMs);
-  const files = Object.fromEntries(
-    paths.map((path) => {
-      const latest = before(path)[0];
-      return [
-        path,
-        { author: latest ? momentAuthor(latest) : null, atMs: latest?.recordedAtMs ?? null },
-      ];
-    }),
-  );
+  const files: Record<string, { author: CollectionChangeAuthor | null; atMs: number | null }> = {};
+  for (const path of paths) {
+    const [latest] = before(path);
+    files[path] = {
+      author: latest ? momentAuthor(latest) : null,
+      atMs: latest?.recordedAtMs ?? null,
+    };
+  }
+  const [code] = before(base.operationsPath);
+  if (code && proposal.rows.some((row) => row.kind === "code-changed")) {
+    const read = await api.readEngineMoment({ workspaceId, momentId: code.id }).catch(() => null);
+    const saved = read && "moment" in read ? read.moment?.afterText : null;
+    // dohc rewrites its own part to follow the definition, so nobody may have changed the file.
+    if (saved != null && ownCode(saved) === ownCode(approved.operationSource))
+      files[base.operationsPath] = { author: null, atMs: null };
+  }
   const rows = attributeCollectionChangeRows(proposal.rows, {
     definitionPath: proposal.datasetPath,
     operationsPath: base.operationsPath,
@@ -262,9 +275,8 @@ export async function loadCollectionChange(
   });
   if (described.kind !== "description" || saved.kind !== "history-revision")
     throw new Error(`dohc could not read ${proposal.name}.`);
-  const head = described.dataset,
-    base = saved.revision.definition;
-  const { rows, paths, history } = await attribute(api, workspaceId, proposal, base, postedAtMs);
+  const head = described.dataset;
+  const { rows, paths, history } = await attribute(api, workspaceId, proposal, saved, postedAtMs);
   const state = await changeState(api, { proposal, head, paths, history, postedAtMs, selection });
   return { proposal, rows, state };
 }
@@ -300,16 +312,17 @@ async function changeState(
     ]);
     if (schemaSql !== null && operationSource !== null && migrationSql !== null) {
       const files = { definition, schemaSql, operationSource };
-      // The files as they are, or with the code dohc adds.
-      for (const source of new Set([operationSource, completeDatasetOperations(files)])) {
-        const digest = await collectionChangeDigest({
+      const digest = async (source: () => string) =>
+        collectionChangeDigest({
           ...files,
           revision: head.revision + 1,
-          operationSource: source,
+          operationSource: source(),
           migrationSql,
-        }).catch(() => null);
-        if (digest === proposal.changeSha256) return { kind: "waiting" };
-      }
+        });
+      // The files as they are, or with the code dohc adds.
+      for (const source of [() => operationSource, () => completeDatasetOperations(files)])
+        if ((await digest(source).catch(() => null)) === proposal.changeSha256)
+          return { kind: "waiting" };
     }
   }
   const latest = input.paths
@@ -573,13 +586,7 @@ export async function prepareCollectionChangeReview(
         operationsPath,
       }),
     };
-    const { rows } = await attribute(
-      api,
-      workspaceId,
-      listed,
-      saved.revision.definition,
-      Number.MAX_SAFE_INTEGER,
-    );
+    const { rows } = await attribute(api, workspaceId, listed, saved, Number.MAX_SAFE_INTEGER);
     const definition = (value: DatasetDefinition) => `${JSON.stringify(value, null, 2)}\n`;
     const sides: Record<string, { before: string; after: string }> = {
       [asked.datasetPath]: {

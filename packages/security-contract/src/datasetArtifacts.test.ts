@@ -6,6 +6,7 @@ import {
   verifyDatasetArtifacts,
 } from "./datasetArtifacts";
 import type { DatasetDefinition } from "./dataset";
+import { generateDatasetOperations } from "./datasetOperations";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 function fixture() {
@@ -109,6 +110,9 @@ describe("a Collection's files and the rules approved before", () => {
     const approved = describeDatasetRevision({ ...files(), revision: 1 });
     const { definition, schemaSql, operationSource } = files();
     expect(operationSourceToApprove(files(), approved)).toBe(operationSource);
+    definition.operations.reverse();
+    expect(operationSourceToApprove({ ...files(), definition }, approved)).toBe(operationSource);
+    definition.operations.reverse();
     definition.name = "Stock";
     expect(operationSourceToApprove({ ...files(), definition }, approved)).toBe(operationSource);
     const completed = operationSourceToApprove(files(), null);
@@ -142,5 +146,38 @@ describe("a Collection's files and the rules approved before", () => {
     const before = describeDatasetRevision({ ...files(), schemaSql, revision: 1 });
     const edited = { ...files(), schemaSql, operationSource: `${files().operationSource}\n` };
     expect(operationSourceToApprove(edited, before)).toBe(edited.operationSource);
+  });
+
+  it("refuses a create dohc would write that no record could come from", () => {
+    const { definition, schemaSql, operationSource } = files();
+    definition.tables[0]!.fields!.push({
+      fieldId: id(6),
+      name: "Title",
+      sqlColumn: "title",
+      type: "text",
+      required: true,
+      unique: false,
+    });
+    const create = { ...definition.operations[0]!, operationId: id(7), name: "add", label: "Add" };
+    definition.operations.push({ ...create, kind: "create", readOnly: false, fieldIds: [] });
+    const input = { definition, schemaSql, operationSource };
+    const message =
+      "dohc can't write add, because it leaves out Title, which every record needs. Add that field to its fieldIds, or write its code in inventory/operations.js.";
+    expect(() => operationSourceToApprove(input, null)).toThrow(message);
+    const own = "globalThis.operations={list(){},all(){},add(){}}";
+    expect(operationSourceToApprove({ ...input, operationSource: own }, null)).toBe(own);
+    // Its code is gone now, so dohc would write it.
+    const approved = describeDatasetRevision({ ...input, operationSource: own, revision: 1 });
+    expect(() => operationSourceToApprove(input, approved)).toThrow(message);
+    definition.operations.at(-1)!.fieldIds = [id(6)];
+    expect(operationSourceToApprove(input, null)).toContain("// dohc wrote this part");
+    // dohc can't make up a number for the primary key either.
+    Object.assign(definition.tables[0]!.fields![0]!, { type: "number" });
+    expect(() => operationSourceToApprove(input, null)).toThrow("it leaves out ID");
+    // Rules that never could add a record stay changeable.
+    const generated = { ...input, operationSource: generateDatasetOperations(definition) };
+    const before = describeDatasetRevision({ ...generated, revision: 1 });
+    const edited = { ...generated, schemaSql: `${schemaSql}\n` };
+    expect(operationSourceToApprove(edited, before)).toBe(generated.operationSource);
   });
 });

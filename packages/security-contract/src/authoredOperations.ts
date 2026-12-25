@@ -22,6 +22,8 @@ function tokens(source: string): string[] {
       else if (source.startsWith("${", at)) {
         at += 1;
         templates.push(depth);
+        // A comma in there starts no key.
+        found.push("(");
         break;
       }
     }
@@ -49,6 +51,7 @@ function tokens(source: string): string[] {
       templateText();
     } else if (token === "}" && templates.at(-1) === depth) {
       templates.pop();
+      found.push(")");
       templateText();
     } else if (!/^(?:\s|\/[/*])/.test(token)) {
       if (token === "{") depth += 1;
@@ -67,16 +70,23 @@ const text = (token: string | undefined) =>
 /**
  * The operations a source certainly defines, read from its text: the keys of the object it sets
  * `globalThis.operations` to, each `globalThis.operations.name = …`, and `written`, which code before it
- * defined. `exact` is false when it may define more, so leaving a name out is always safe.
+ * defined. `exact` is false when it may define more, and then one its code `mentions` is likely its own.
  */
 export function authoredOperations(
   source: string,
   written: Iterable<string> = [],
-): { names: ReadonlySet<string>; exact: boolean; empty: boolean } {
+): {
+  names: ReadonlySet<string>;
+  exact: boolean;
+  empty: boolean;
+  mentions(name: string): boolean;
+} {
   const code = tokens(source);
   const names = new Set(written);
   // An open string means this lost its place.
-  let exact = !code.includes('"');
+  const lost = code.includes('"');
+  let exact = !lost;
+  const mentioned = new Set([...names, ...code.map((token) => text(token) ?? token)]);
   /** Adds the keys of the object that opens at `open`, and gives where it ends. */
   const literal = (open: number): number => {
     let depth = 0;
@@ -108,6 +118,8 @@ export function authoredOperations(
     if (text(token) === "operations") exact = false;
     // `declare global { var operations: … }` only names its type.
     if (token !== "operations" || code.slice(at - 3, at).join(" ") === "global { var") return;
+    // Nor does `globalThis as unknown as { operations: … }`.
+    if (code[at - 1] === "{" && /^(?:as|&)$/.test(code[at - 2] ?? "")) return;
     const start = globalStart(code, at);
     const [next, second, third, fourth] = code.slice(at + 1, at + 5);
     const property =
@@ -132,13 +144,18 @@ export function authoredOperations(
       exact = false;
     }
   });
-  return { names, exact, empty: !code.length };
+  return {
+    names,
+    exact,
+    empty: !code.length,
+    mentions: (name) => lost || mentioned.has(name),
+  };
 }
 
 /** Where `globalThis.operations` or `(globalThis as …).operations` starts, for the `operations` at `at`. */
 function globalStart(code: string[], at: number): number | undefined {
   if (code[at - 1] !== ".") return undefined;
-  if (code[at - 2] === "globalThis") return at - 2;
+  if (code[at - 2] === "globalThis") return code[at - 3] === "." ? undefined : at - 2;
   let depth = 0;
   for (let open = at - 2; open >= Math.max(0, at - 64); open -= 1) {
     if (/^[})\]]$/.test(code[open]!)) depth += 1;
