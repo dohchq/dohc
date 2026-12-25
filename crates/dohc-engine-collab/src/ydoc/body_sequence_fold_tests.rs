@@ -663,6 +663,42 @@ fn saves_of_other_lines_come_out_whole_beside_each_other() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+fn add_empty_line(doc: &Ydoc) {
+    edited(doc, |txn, sequence, _| {
+        let end = sequence.len(txn);
+        let line = yrs::XmlElementPrelim::empty(body_sequence::BOUNDARY);
+        let line = sequence.insert_embed(txn, end, line);
+        line.insert_attribute(txn, "type", "paragraph");
+        line.insert_attribute(txn, "path", Any::from(Vec::<Any>::new()));
+    });
+}
+
+/// A live editor keeps an empty line below the last one, and a file doesn't
+/// show it. A save that changes the last line still changes it by its letters.
+#[test]
+fn typing_at_the_end_of_a_changed_line_stays_there_beside_empty_lines() {
+    let base = "Alpha one.\n\nDelta four.\n\nEpsilon added.\n";
+    let save = "Alpha saved.\n\nDelta four.\n\nEpsilon saved.\n";
+    let whole = "Alpha saved.\n\nDelta four.\n\nEpsilon saved. TYPED\n";
+    for empty in [0, 1] {
+        let live = seeded(2, base);
+        if empty == 1 {
+            add_empty_line(&live);
+        }
+        assert_eq!(markdown_of(&live), base);
+        for (saving, typing) in [(CLIENTS[1], CLIENTS[2]), (CLIENTS[2], CLIENTS[1])] {
+            let (saving, typing) = (copy(&live, saving), copy(&live, typing));
+            fold(&saving, save);
+            assert_eq!(markdown_of(&saving), save);
+            edited(&typing, |txn, sequence, _| {
+                let end = sequence.len(txn) - empty;
+                sequence.insert(txn, end, " TYPED");
+            });
+            assert_eq!(merged(&saving, &typing), [whole, whole], "{empty} empty lines");
+        }
+    }
+}
+
 /// Random saves over every kind of line: each reads as its file, and what two
 /// computers saved reads the same on both.
 #[test]
@@ -946,7 +982,11 @@ fn random_saves_of_lines_apart_merge_into_exactly_both() {
             continue;
         }
         let both = markdown_of(&seeded(2, &file(&apply(&[&edits[0], &edits[1]]))));
-        let (ours, theirs) = peers(&seeded(2, &file(&base)));
+        let live = seeded(2, &file(&base));
+        if round % 4 < 2 {
+            add_empty_line(&live);
+        }
+        let (ours, theirs) = peers(&live);
         fold(&ours, &file(&mine));
         fold(&theirs, &file(&other));
         checked += 1;

@@ -271,7 +271,8 @@ fn lines_in<'a>(
 /// once on each side, then, between two of those, each one that stands as
 /// often on both. Where lines were added or taken away, one that stands more
 /// often on one side stays too, matched from both ends. Between two lines that
-/// stay, as many lines as there were are each changed on their own.
+/// stay, as many lines as there were are each changed on their own. An empty
+/// line counts only where it makes both sides as long.
 fn changed(before: &Trace, target: &Target) -> Vec<Change> {
     let (have, want) = (before.slots.len(), target.slots.len());
     let whole = Change {
@@ -363,13 +364,23 @@ fn changed(before: &Trace, target: &Target) -> Vec<Change> {
     };
     let (mut line, mut wanted) = (0, 0);
     for (stay, stay_wanted) in stays {
-        if stay - line == stay_wanted - wanted {
-            for (line, wanted) in (line..stay).zip(wanted..) {
-                add(line..line + 1, wanted..wanted + 1);
-            }
+        let pairs: Vec<(usize, usize)> = if stay - line == stay_wanted - wanted {
+            (line..stay).zip(wanted..stay_wanted).collect()
         } else {
-            add(line..stay, wanted..stay_wanted);
+            let had: Vec<usize> = (line..stay).filter(|&at| had[at].1.is_some()).collect();
+            let given = (wanted..stay_wanted).filter(|&at| given[at].1.is_some());
+            let given: Vec<usize> = given.collect();
+            match had.len() == given.len() {
+                true => had.into_iter().zip(given).collect(),
+                false => Vec::new(),
+            }
+        };
+        for (at, to) in pairs {
+            add(line..at, wanted..to);
+            add(at..at + 1, to..to + 1);
+            (line, wanted) = (at + 1, to + 1);
         }
+        add(line..stay, wanted..stay_wanted);
         (line, wanted) = (stay + 1, stay_wanted + 1);
     }
     let changes = within_work(before, target, changes);
