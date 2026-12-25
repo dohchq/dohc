@@ -199,8 +199,9 @@ export async function checkWorkers(
   const slot = await takeCheckSlot(`vitest in ${basename(process.cwd())}`, { env });
   if (slot) {
     Object.assign(env, admittedEnvironment(slot.dir));
-    // An interrupted vitest exits before its workers have stopped. The slot then waits for the stale sweep.
-    for (const signal of ["SIGINT", "SIGTERM"]) process.prependOnceListener(signal, slot.abandon);
+    // An interrupted vitest exits before its workers have stopped. The slot then waits for the stale sweep. The
+    // listener stays on: signal-exit, which rolldown loads, ends the process by the signal when only its own is left.
+    for (const signal of ["SIGINT", "SIGTERM"]) process.prependListener(signal, slot.abandon);
   }
   return workers;
 }
