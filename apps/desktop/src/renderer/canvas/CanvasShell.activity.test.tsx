@@ -138,6 +138,7 @@ async function openHome(
   const held: {
     lookup?: Promise<void>;
     place?: Promise<void>;
+    write?: Promise<void> | undefined;
     // What the next item placed is given.
     reference?: string;
     // Refused with its batch once more, as recording ends between two batches.
@@ -151,6 +152,8 @@ async function openHome(
     questions?: Record<string, { by: "agent" | "human" | "link"; lane: "chat" | "posts" }>;
     // Holds back what a Room's conversations say.
     conversations?: Promise<void> | undefined;
+    // Answers for a home with no lists, holding back one being made.
+    list?: Promise<void>;
   } = {};
   let finished = (_event: { workspaceId: string; channelId: string }) => {};
   const cache = new WorkspaceFileListingCache();
@@ -201,6 +204,7 @@ async function openHome(
     },
     writeWorkspaceText: async (write: { relativePath: string; text: string }) => {
       writes.push(write);
+      await held.write;
       texts.set(write.relativePath, write.text);
       return { status: "written", contentHash: write.text };
     },
@@ -259,6 +263,13 @@ async function openHome(
         },
       ],
     }),
+    dataset: async (input: { action?: string; definition?: { datasetId: string } }) => {
+      if (!held.list) return await new Promise(() => undefined);
+      if (input.action !== "create") return { kind: "list", nextCursor: null, datasets: [] };
+      await held.list;
+      const { definition } = input;
+      return { kind: "approved", revision: { datasetId: definition!.datasetId, definition } };
+    },
     createWorkspaceFile: async (file: { relativePath: string; initialText: string }) => {
       if (texts.has(file.relativePath)) throw Object.assign(new Error("Taken"), { code: "EEXIST" });
       texts.set(file.relativePath, file.initialText);
@@ -547,6 +558,114 @@ it("looks again for a widget's missing file when a save elsewhere shares the sta
   });
   expect(reads).toMatchObject({ layouts: 0, links: 1 });
 });
+
+it("gives a list that finished after Choose again was closed a place of its own", async () => {
+  const home = await openHome([card]);
+  let made = () => {};
+  home.held.list = new Promise((resolve) => (made = resolve));
+  home.held.reference = "b".repeat(43);
+  await home.after(() => undefined);
+  fireEvent.click(screen.getAllByRole("button", { name: "Choose again" })[0]!);
+  fireEvent.click(await screen.findByRole("button", { name: "Table" }));
+  fireEvent.click(await screen.findByRole("button", { name: "New table" }));
+  fireEvent.click(screen.getByRole("button", { name: "Create" }));
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  await home.settle();
+  fireEvent.click(screen.getByRole("button", { name: "Add" }));
+  await screen.findByRole("button", { name: "Table" });
+  home.writes.length = 0;
+
+  await home.after(() => made());
+  await waitFor(() => expect(home.writes).not.toHaveLength(0));
+  // The widget that was open to a new choice keeps its source, and the panel stays open.
+  const { cards } = JSON.parse(home.writes.at(-1)!.text) as Layout;
+  expect(cards.map(({ reference }) => reference)).toEqual([reference, home.held.reference]);
+  expect(screen.getByRole("button", { name: "Table" })).toBeTruthy();
+});
+
+it.each([
+  ["replaced before it finished", "replaced", "making"],
+  ["deleted before it finished", "deleted", "making"],
+  ["replaced while it was placed", "replaced", "placing"],
+  ["deleted while it was placed", "deleted", "placing"],
+  ["still being deleted when it was placed", "deleting", "placing"],
+  ["deleted before Try again placed it", "deleted", "refused"],
+  ["replaced before Try again placed it", "replaced", "refused"],
+] as const)("says where a list is when its canvas was %s", async (_, how, during) => {
+  const home = await openHome([], undefined, "Cheaper trip");
+  let made = () => {};
+  let placed = () => {};
+  let written = () => {};
+  home.held.list = new Promise((resolve) => (made = resolve));
+  fireEvent.click(screen.getByRole("button", { name: "Add" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Table" }));
+  fireEvent.click(await screen.findByRole("button", { name: "New table" }));
+  fireEvent.click(screen.getByRole("button", { name: "Create" }));
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  if (during === "placing") home.held.place = new Promise((resolve) => (placed = resolve));
+  if (during === "refused") home.open.places = false;
+  if (during !== "making") await home.after(() => made());
+  if (during === "refused") await screen.findByText(/^Couldn’t add Tasks to /);
+  if (how === "replaced") await home.changeVersion("main");
+  else {
+    const title = shownCanvas()!;
+    if (how === "deleting") home.held.write = new Promise((resolve) => (written = resolve));
+    fireEvent.contextMenu(screen.getByRole("button", { name: title }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Delete canvas", hidden: true }));
+    if (how === "deleted") await waitFor(() => expect(tabs()).not.toContain(title));
+  }
+  await home.settle();
+  const ready = "Tasks is ready. Add it to a canvas from the Library.";
+  expect(screen.queryByText(ready)).toBeNull();
+  home.open.places = true;
+  home.writes.length = 0;
+
+  if (during === "refused") {
+    // The deletion's own notice covers the failure, which stays in Notices.
+    if (how === "deleted") fireEvent.click(screen.getByRole("button", { name: /^Notices/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+  }
+  await home.after(() => (made(), placed()));
+  expect(await screen.findByText(ready)).toBeTruthy();
+  if (how === "deleting") {
+    await home.after(() => written());
+    await screen.findByText(/ to Deleted\.$/);
+    // The deletion's own notice covers it, and it stays in Notices.
+    fireEvent.click(screen.getByRole("button", { name: /^Notices/ }));
+    expect(await screen.findByText(ready)).toBeTruthy();
+  }
+  expect(home.writes).toEqual([]);
+});
+
+it.each([false, true])(
+  "says in the next home that a list was left while it was placed (after Try again: %s)",
+  async (again) => {
+    const home = await openHome();
+    let made = () => {};
+    let placed = () => {};
+    const hold = () => (home.held.place = new Promise((resolve) => (placed = resolve)));
+    home.held.list = new Promise((resolve) => (made = resolve));
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Table" }));
+    fireEvent.click(await screen.findByRole("button", { name: "New table" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    if (again) home.open.places = false;
+    else hold();
+    await home.after(() => made());
+    if (again) {
+      const retry = await screen.findByRole("button", { name: "Try again" });
+      home.open.places = true;
+      hold();
+      await home.after(() => fireEvent.click(retry));
+    }
+    await home.restart();
+    expect(screen.queryByText(/^You left before/)).toBeNull();
+    await home.after(() => placed());
+    expect(await screen.findByText(/^You left before Tasks was ready for /)).toBeTruthy();
+    expect(screen.queryByText(/^Tasks is ready/)).toBeNull();
+  },
+);
 
 it("looks again on a status change after the first lookup failed", async () => {
   const home = await openHome([card], new Error("restarting"));

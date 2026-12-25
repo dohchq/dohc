@@ -407,6 +407,24 @@ const tagPicked = (name: string) =>
   screen.getByRole("option", { name }).getAttribute("aria-selected") === "true";
 
 describe("CollectionPage", () => {
+  it("opens by itself once a new home's files are recorded, without a failure", async () => {
+    const api = makeBridge([record("rec_aaaaaaaaaaaaaaaaaaaaaaaaaa", "Socks")]);
+    const refused = new Error(
+      "DaemonRefusalError [OVERLOADED]: Workspace is still updating. Try again.",
+    );
+    api.getCollection.mockRejectedValueOnce(refused);
+    api.queryCollectionRecords.mockRejectedValueOnce(refused);
+    api.listCollectionAutomations.mockRejectedValueOnce(refused);
+    const onError = vi.fn();
+    renderPage(api, undefined, undefined, { onError });
+    expect(
+      await screen.findByText(/This Collection opens by itself when it finishes\./),
+    ).toBeTruthy();
+    act(() => api.emitWorkspaceActivity({ workspaceId: "ws-1" }));
+    expect(await screen.findByText("Socks")).toBeTruthy();
+    expect(onError).not.toHaveBeenCalled();
+  });
+
   it("keeps draft delivery separate from owner application, retries, and reverses local discard", async () => {
     const draft = {
       ...record("rec_aaaaaaaaaaaaaaaaaaaaaaaaaa", "Socks"),

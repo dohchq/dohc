@@ -15,11 +15,12 @@ import {
   type TransactionalFieldDraft,
 } from "../collections/datasetDefinitionFromDrafts";
 import { parseOptionsText } from "../collections/FieldForm";
+import { reportInstallationFailure } from "../shell/installationNotices";
 import { isCanvasFolder } from "./canvasLibrary";
 import type { CanvasView, Source } from "./types";
 
 export type ListKind = CanvasView["kind"];
-type TableSource = Extract<Source, { kind: "table" }>;
+export type TableSource = Extract<Source, { kind: "table" }>;
 
 export type ListPlan = { kind: ListKind; definition: DatasetDefinition; field?: string };
 
@@ -98,4 +99,12 @@ export async function createList(workspaceId: string, plan: ListPlan): Promise<T
     name: definition.tables[0]!.name,
     ...(kind !== "table" && { view: { kind, ...(field && { field }) } }),
   };
+}
+
+/** Leaving a home ends its work, and only the home shown now can still say so. */
+export function reportLeftBehind(name: string, canvas: string) {
+  reportInstallationFailure({
+    message: `You left before ${name} was ready for ${canvas}. If it isn’t in that home’s Library, add it again there.`,
+    serverUrl: null,
+  });
 }

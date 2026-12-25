@@ -10,6 +10,7 @@ import { createDatasetHandler, type HeldDatasetCall } from "./datasetIpc";
 import { type LocalDatasetHost, type LocalDatasetInvocation } from "../workspaces/localDatasetHost";
 import type { SentAction } from "../workspaces/actionApprovals";
 import { generateDatasetSources } from "../workspaces/datasetGenerator";
+import { datasetDefinitionFromDrafts } from "../renderer/collections/datasetDefinitionFromDrafts";
 import { type AppDatasetCapability, type DatasetDefinition } from "@dohc/security-contract/dataset";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import { onServer, reachingServer, type OwnerDatasetData } from "../workspaces/remoteDataset";
@@ -42,6 +43,7 @@ function fixture(
     | "dataForWorkspace"
     | "collectionRulesChanged"
     | "approvals"
+    | "recorded"
   > = {},
 ) {
   const abort = new AbortController();
@@ -220,6 +222,30 @@ function fixture(
     },
   };
 }
+
+it("writes no file of a new Collection until a new home's files are recorded", async () => {
+  let settle!: PromiseWithResolvers<void>;
+  const recorded = vi.fn(() => (settle = Promise.withResolvers<void>()).promise);
+  const f = fixture(undefined, undefined, undefined, undefined, undefined, { recorded });
+  const definition = datasetDefinitionFromDrafts({
+    name: "Tasks",
+    schemaPath: "Tasks/schema.sql",
+    operationsPath: "Tasks/operations.js",
+    fields: [{ name: "Name", type: "text", required: true, unique: false }],
+  });
+  const create = () =>
+    f.handler("person", { action: "create", workspaceId: "workspace", definition });
+  const refused = create();
+  await vi.waitFor(() => expect(recorded).toHaveBeenCalledOnce());
+  settle.reject(new Error("Workspace is still updating. Try again."));
+  await expect(refused).rejects.toThrow("Workspace is still updating. Try again.");
+  const left = create();
+  await vi.waitFor(() => expect(recorded).toHaveBeenCalledTimes(2));
+  f.stale();
+  settle.resolve();
+  await expect(left).rejects.toThrow("stale workspace");
+  expect(f.createSources).not.toHaveBeenCalled();
+});
 
 it("does not treat a descriptor's ID as a grant", async () => {
   const remote = {

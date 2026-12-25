@@ -122,6 +122,7 @@ import {
   useSourcesOpening,
   widgetHeading,
 } from "./canvasReport";
+import { reportLeftBehind } from "./canvasNewList";
 import { type ChatThreadReads, useChatThreadReads } from "../workbench/chatThreadView";
 import { agentAsksInRoom } from "./roomQuestion";
 import { PendingSendNotices } from "../workbench/pendingSends";
@@ -257,8 +258,11 @@ import {
 import "./shell.css";
 
 type CanvasActions = Required<
-  Pick<CanvasContext, "open" | "openSettings" | "openChat" | "changeView" | "refuseAdd">
->;
+  Pick<CanvasContext, "openSettings" | "openChat" | "changeView" | "refuseAdd">
+> & {
+  // Answers once it has placed what it could.
+  open: (...args: Parameters<CanvasContext["open"]>) => Promise<void>;
+};
 
 type Props = {
   accountDeletion: AccountDeletion;
@@ -1483,7 +1487,8 @@ function Desk({
       const keep = before.filter((v) =>
         v.kind === "browser"
           ? browsers.has(v.key)
-          : apps.some((a) => a.key === v.key) || (opening && v.key === openingApp?.key),
+          : apps.some((a) => a.key === v.key) ||
+            (opening && v.canvas === id && v.key === openingApp?.key),
       );
       // Keep running apps in recency order (LRU first, active canvas last) without evicting on switch.
       const background = keep.filter((v) => v.canvas !== id);
@@ -2431,6 +2436,12 @@ function Desk({
         } else fullUrls.push(source.url);
         return url ? [{ ...source, url }] : [];
       });
+      // A finished list whose canvas is gone, or being deleted, is still in the Library.
+      const unplaced = () => {
+        const list = intent === "background" && pending.find(({ kind }) => kind === "table");
+        if (list && appEdits.live.current)
+          notice(`${sourceName(list)} is ready. Add it to a canvas from the Library.`);
+      };
       const { center, size } = viewOf(canvas);
       // A new home records its files first, which can hold an item back.
       const waiting = "canvas-adding:" + crypto.randomUUID();
@@ -2469,12 +2480,14 @@ function Desk({
               refused
                 ? null
                 : () =>
-                    void open(
-                      source,
-                      at,
-                      intent === "openApp" ? undefined : intent,
-                      hold && live.current ? holdTypeAhead(hold.note) : undefined,
-                    ),
+                    void (intent === "background" && source.kind === "table"
+                      ? placeLater(source)
+                      : open(
+                          source,
+                          at,
+                          intent === "openApp" ? undefined : intent,
+                          hold && live.current ? holdTypeAhead(hold.note) : undefined,
+                        )),
               identity,
             );
             continue;
@@ -2485,16 +2498,18 @@ function Desk({
       }
       clearTimeout(timer);
       clearReport(waiting);
-      if (!live.current) return;
+      if (!live.current) return unplaced();
       const pages: View[] = [];
       let appCard: string | undefined;
       let alreadyPlaced = false;
+      let reached = false;
       // What took this long doesn't take someone from what they do now.
       const inFront =
         intent !== "background" &&
         (visit === undefined || visit === openRequest.current) &&
         !(slow && departures.current !== departuresBefore);
       const { changed: placedAll } = change(canvas, (now) => {
+        reached = true;
         const match = intent === "reference" ? intent : "view";
         // A single new card gets its own free space below. Don't shrink it to fit a stack.
         const single = selected.current === canvas && inFront && items.length === 1;
@@ -2586,6 +2601,7 @@ function Desk({
         }
         return placed.layout;
       });
+      if (items.length && !reached) unplaced();
       if (appCard && (placedAll || alreadyPlaced) && !Array.isArray(input) && input.kind === "app")
         openApp(canvas, appCard, input.path, opensDirectly(record));
       // A web page someone just placed opens right away.
@@ -2615,6 +2631,12 @@ function Desk({
     };
     const stable = stableActionsFor(canvas);
     actionsFor.current.get(canvas)!.latest = latest;
+    const placeLater = async (source: Source) => {
+      // A deleted canvas has no latest actions. This open says where the list is.
+      const here = layerDeskRef.current.recordsById.has(canvas);
+      await (here ? stable.open : open)(source, undefined, "background");
+      if (!appEdits.live.current) reportLeftBehind(sourceName(source), layout.title);
+    };
     return {
       ...stable,
       canvasTitles,
@@ -2622,6 +2644,7 @@ function Desk({
       channel,
       folder: canvasFolder(canvas),
       title: layout.title,
+      placeLater,
       files,
       folders,
       settings,

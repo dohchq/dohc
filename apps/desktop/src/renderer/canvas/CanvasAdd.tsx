@@ -37,6 +37,7 @@ import { createActivityCoalescer } from "../workspaceActivityCoalescer";
 import {
   HELD_COLLECTIONS_REFUSALS,
   isUnanswered,
+  isWorkspaceUpdatingError,
   KEEPABLE_COLLECTIONS_REFUSALS,
   readCollectionsRefusal,
 } from "../../ipc/errorWords";
@@ -63,6 +64,7 @@ import {
   containingFolder,
   findContent,
   findRecords,
+  HomeUpdating,
   MOST_RECORD_SEARCH,
   widgetLocations,
   sourceKey,
@@ -73,7 +75,14 @@ import {
   type LibraryItem,
 } from "./canvasLibrary";
 import { type Layout, resolveCardsReporting, workReferences, canvasFolder } from "./canvasStore";
-import { createList, planList, type ListKind, type ListPlan } from "./canvasNewList";
+import {
+  createList,
+  planList,
+  reportLeftBehind,
+  type ListKind,
+  type ListPlan,
+  type TableSource,
+} from "./canvasNewList";
 import type { CanvasContext, Source } from "./types";
 import "./add.css";
 
@@ -295,12 +304,15 @@ function NewFolder({
   );
 }
 
+// Names of the lists being made in each visit to a home, which no file holds yet, by dataset.
+const listsBeingMade = new WeakMap<WorkspaceSession, Map<string, string>>();
+
 function NewList({
   ctx,
   kind,
   name,
   busy,
-  setBusy,
+  setMaking,
   onKept,
   done,
 }: {
@@ -308,10 +320,16 @@ function NewList({
   kind: ListKind;
   name: string;
   busy: boolean;
-  setBusy: (busy: boolean) => void;
+  setMaking: (name: string) => void;
   onKept: () => void;
   done: () => void;
 }) {
+  const session = useWorkspaceSession();
+  function making() {
+    const names = listsBeingMade.get(session) ?? new Map<string, string>();
+    listsBeingMade.set(session, names);
+    return names;
+  }
   // Without a search, start from a free name, selected, so Enter creates the list.
   const [draft, setDraft] = useState(() => {
     let free = "Tasks";
@@ -327,7 +345,33 @@ function NewList({
   function taken(folder: string) {
     const key = folder.toLowerCase();
     const matches = (path: string) => path.split("/", 1)[0]!.toLowerCase() === key;
-    return ctx.folders.some(matches) || ctx.files.some((file) => matches(file.path));
+    return (
+      making().has(key) || ctx.folders.some(matches) || ctx.files.some((file) => matches(file.path))
+    );
+  }
+  function make(plan: ListPlan) {
+    const { datasetId, tables } = plan.definition;
+    const key = tables[0]!.name.toLowerCase();
+    const names = making();
+    // Trying a failed list again leaves its name with a newer list that took it.
+    if (!names.has(key)) names.set(key, datasetId);
+    return createList(ctx.workspaceId, plan).finally(() => {
+      if (names.get(key) === datasetId) names.delete(key);
+    });
+  }
+  /** Puts a list on the canvas, or says why not, after its form was closed. */
+  async function finish(plan: ListPlan, made: Promise<TableSource>) {
+    const [list] = await Promise.allSettled([made]);
+    const { name } = plan.definition.tables[0]!;
+    if (ctx.appEdits?.live.current === false) return reportLeftBehind(name, ctx.title);
+    ctx.refresh();
+    if (list.status === "fulfilled") return ctx.placeLater?.(list.value);
+    ctx.report(
+      `Couldn’t create ${name}.`,
+      list.reason,
+      () => void finish(plan, make(plan)),
+      "canvas-new-list:" + plan.definition.datasetId,
+    );
   }
   async function create() {
     if (busy || held) return;
@@ -338,22 +382,25 @@ function NewList({
       return setError(plan.error);
     }
     const token = requests.next();
-    setBusy(true);
+    setMaking(plan.definition.tables[0]!.name);
     setError(null);
+    const made = make(plan);
+    // Leaving the home can end this before React says the form is gone.
+    const left = () => !requests.isCurrent(token) || ctx.appEdits?.live.current === false;
     try {
-      const source = await createList(ctx.workspaceId, plan);
-      if (!requests.isCurrent(token)) return;
+      const source = await made;
+      if (left()) return void finish(plan, made);
       ctx.refresh();
       // Only a table has a first row to type in.
       ctx.open(source, undefined, kind === "table" ? "edit" : undefined);
       done();
     } catch (cause) {
-      if (!requests.isCurrent(token)) return;
+      if (left()) return void finish(plan, made);
       ctx.refresh();
       setRetry(plan);
       setError(cause);
       if (!isUnanswered(cause)) refuse(field.current);
-      setBusy(false);
+      setMaking("");
     }
   }
   return (
@@ -488,7 +535,13 @@ export function CanvasAdd({
         ? "browser"
         : undefined,
   );
-  const [savingList, setSavingList] = useState(false);
+  // The name of the list being made. A new home's files are recorded first, so it can take a while.
+  const [making, setMaking] = useState("");
+  const savingList = making !== "";
+  const leave = () => {
+    if (savingList) ctx.notice(`${making} goes on ${ctx.title} when it’s ready.`);
+    close();
+  };
   const [limit, setLimit] = useState(60);
   const session = useWorkspaceSession();
   const search = useRef<HTMLInputElement>(null);
@@ -675,6 +728,10 @@ export function CanvasAdd({
     canFindRecords,
     records.retry,
   ]);
+  // Refused while a new home is recorded. The activity that ends it searches again.
+  const contentWaits = content.error instanceof HomeUpdating;
+  const recallWaits = isWorkspaceUpdatingError(recall.error);
+  const recording = contentWaits || recallWaits;
   const searching =
     searchingText ||
     (canRecall && !recall.value && !recall.error) ||
@@ -1069,6 +1126,9 @@ export function CanvasAdd({
     ...(section === "Table" || layout ? [] : [apps]),
     ...(section === "Apps" ? [] : [tables]),
   ];
+  // Reads refused until a new home's files are recorded, which then run again.
+  const waits =
+    recording || [...queries, places].some(({ error }) => isWorkspaceUpdatingError(error));
   // A read again after a change keeps its list, so only a first read says Loading.
   const pending = queries.some((query) => query.pending && query.value === undefined);
   const freshKind = listKind ?? suggestion?.kind;
@@ -1174,7 +1234,7 @@ export function CanvasAdd({
         : "Search library";
   return (
     <Overlay
-      onClose={savingList ? undefined : close}
+      onClose={leave}
       panelProps={{
         ...dialogPanel(spotlight ? "Search" : "Add to canvas"),
         className: selected ? "cv-add" : spotlight ? "cv-add cv-search" : "cv-add cv-library",
@@ -1202,7 +1262,7 @@ export function CanvasAdd({
             </button>
           )}
           <h2 title={selected || folder}>{heading}</h2>
-          <button aria-label="Close" disabled={savingList} onClick={close}>
+          <button aria-label="Close" onClick={leave}>
             <X size={17} />
           </button>
         </div>
@@ -1276,7 +1336,7 @@ export function CanvasAdd({
             kind={drafted}
             name={suggestion?.name ?? query}
             busy={savingList}
-            setBusy={setSavingList}
+            setMaking={setMaking}
             onKept={tables.retry}
             done={close}
           />
@@ -1563,31 +1623,40 @@ export function CanvasAdd({
               )}
               {(pending || locating) && <p role="status">Loading…</p>}
               {searching && !list.length && <p role="status">Searching…</p>}
-              {(places.error !== null || places.value?.missed) && (
+              {((places.error !== null && !isWorkspaceUpdatingError(places.error)) ||
+                places.value?.missed) && (
                 <p role="alert">
                   Some canvas locations couldn’t load.{" "}
                   <button onClick={() => void places.retry()}>Try again</button>
                 </p>
               )}
-              {content.error !== null && (
+              {waits && (
+                <p role="status">
+                  dohc is still reading this home’s files. This {needle ? "search" : "list"}{" "}
+                  finishes by itself.
+                </p>
+              )}
+              {content.error !== null && !contentWaits && (
                 <p role="alert">
                   {ipcErrorMessage(content.error, "Couldn’t search file contents.")}{" "}
                   <button onClick={() => void content.retry()}>Try again</button>
                 </p>
               )}
               {content.value?.notice && <p role="status">{content.value.notice}</p>}
-              {recall.error !== null && (
+              {recall.error !== null && !recallWaits && (
                 <p role="alert">
                   Couldn’t search conversations and records.{" "}
                   <button onClick={() => void recall.retry()}>Try again</button>
                 </p>
               )}
-              {canFindRecords && (records.error !== null || records.value?.missed) && (
-                <p role="status">
-                  Some tables couldn’t be searched.{" "}
-                  <button onClick={() => void records.retry()}>Try again</button>
-                </p>
-              )}
+              {canFindRecords &&
+                !recording &&
+                (records.error !== null || records.value?.missed) && (
+                  <p role="status">
+                    Some tables couldn’t be searched.{" "}
+                    <button onClick={() => void records.retry()}>Try again</button>
+                  </p>
+                )}
               {spotlight && phrase.length > MOST_RECORD_SEARCH && !!tables.value?.length && (
                 <p role="status">
                   Table searches accept {MOST_RECORD_SEARCH} characters. You entered {phrase.length}
@@ -1615,7 +1684,8 @@ export function CanvasAdd({
               )}
               {queries.map(
                 (query, i) =>
-                  query.error !== null && (
+                  query.error !== null &&
+                  !isWorkspaceUpdatingError(query.error) && (
                     <div key={i} role="alert">
                       {query === tables && canKeep ? (
                         <>
@@ -1654,6 +1724,8 @@ export function CanvasAdd({
                 !content.error &&
                 phrase.length <= 1000 &&
                 !pending &&
+                !waits &&
+                !locating &&
                 queries.every((query) => !query.error) && (
                   <p role="status">
                     {needle

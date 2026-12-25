@@ -1,5 +1,14 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { useState } from "react";
 import { flushSync } from "react-dom";
 import { afterEach, expect, it, vi } from "vitest";
@@ -11,6 +20,7 @@ import type {
 } from "../../ipc/bridgeContract";
 import { collectionsRefusalError } from "../../ipc/errorWords";
 import { deferred } from "../../testing/deferred";
+import { useInstallationNotices } from "../shell/installationNotices";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { CanvasAdd, insideFolders } from "./CanvasAdd";
 import { newCanvas } from "./canvasStore";
@@ -161,6 +171,7 @@ function context() {
     settings: null,
     revision: 1,
     open,
+    placeLater: vi.fn(async () => undefined),
     report,
     refuseAdd: vi.fn(),
     refresh: vi.fn(),
@@ -354,7 +365,6 @@ it.each([
     const pending = deferred<never>();
     api.dataset.mockReturnValueOnce(pending.promise);
     fireEvent.click(screen.getByRole("button", { name: "Create" }));
-    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Close" }).disabled).toBe(true);
     expect(screen.getByRole<HTMLButtonElement>("button", { name: "Back" }).disabled).toBe(true);
     expect(screen.getByRole<HTMLButtonElement>("button", { name: "Board" }).disabled).toBe(true);
     const definition = created();
@@ -371,6 +381,123 @@ it.each([
       definition,
     });
     expect(ctx.open).toHaveBeenCalledOnce();
+  },
+);
+
+it("finishes a list by itself for someone who closes its form, and offers a failed one again", async () => {
+  const { ctx, close } = emptyHome();
+  fireEvent.click(screen.getByRole("button", { name: "Table" }));
+  fireEvent.click(await screen.findByRole("button", { name: "New table" }));
+  const pending = deferred<never>();
+  api.dataset.mockReturnValueOnce(pending.promise);
+  fireEvent.click(screen.getByRole("button", { name: "Create" }));
+  const definition = created();
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  expect(close).toHaveBeenCalledOnce();
+  expect(ctx.notice).toHaveBeenCalledExactlyOnceWith("Tasks goes on Print fair when it’s ready.");
+  cleanup();
+
+  const error = new Error("Source capture interrupted.");
+  pending.reject(error);
+  await waitFor(() => expect(ctx.report).toHaveBeenCalledOnce());
+  const [words, cause, again, identity] = vi.mocked(ctx.report).mock.calls[0]!;
+  // Its own notice, so a second list that fails doesn't take this one's Try again.
+  expect([words, cause, identity]).toEqual([
+    "Couldn’t create Tasks.",
+    error,
+    "canvas-new-list:" + definition.datasetId,
+  ]);
+  expect(ctx.placeLater).not.toHaveBeenCalled();
+  again!();
+  await waitFor(() => expect(ctx.placeLater).toHaveBeenCalledOnce());
+  expect(api.dataset).toHaveBeenLastCalledWith({
+    action: "create",
+    workspaceId: "home",
+    definition,
+  });
+  expect(ctx.placeLater).toHaveBeenCalledWith(
+    expect.objectContaining({ kind: "table", datasetId: definition.datasetId }),
+  );
+  expect(ctx.open).not.toHaveBeenCalled();
+  expect(ctx.notice).toHaveBeenCalledOnce();
+  expect(ctx.report).toHaveBeenCalledOnce();
+});
+
+it("keeps a new list's name for it while it is being made", async () => {
+  emptyHome();
+  cleanup();
+  const ctx = context();
+  const sheet = (key: string) => (
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasAdd key={key} ctx={ctx} close={vi.fn()} />
+    </WorkspaceSessionProvider>
+  );
+  const openForm = async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Table" }));
+    fireEvent.click(await screen.findByRole("button", { name: "New table" }));
+    return screen.getByRole<HTMLInputElement>("textbox", { name: "Name" });
+  };
+  const view = render(sheet("first"));
+  await openForm();
+  const pending = deferred<never>();
+  api.dataset.mockReturnValueOnce(pending.promise);
+  fireEvent.click(screen.getByRole("button", { name: "Create" }));
+
+  view.rerender(sheet("second"));
+  expect((await openForm()).value).toBe("Tasks 2");
+  fireEvent.change(screen.getByLabelText("Name"), { target: { value: "tasks" } });
+  fireEvent.click(screen.getByRole("button", { name: "Create" }));
+  expect(screen.getByRole("alert").textContent).toBe("tasks already exists.");
+  expect(api.dataset.mock.calls.filter(([input]) => input.action === "create")).toHaveLength(1);
+
+  // One that failed gives its name back.
+  pending.reject(new Error("Source capture interrupted."));
+  await waitFor(() => expect(ctx.report).toHaveBeenCalledOnce());
+  view.rerender(sheet("third"));
+  expect((await openForm()).value).toBe("Tasks");
+  // Trying the failed one again leaves the name with the list that took it.
+  const newer = deferred<never>();
+  api.dataset.mockReturnValueOnce(newer.promise);
+  fireEvent.click(screen.getByRole("button", { name: "Create" }));
+  api.dataset.mockRejectedValueOnce(new Error("Tasks already exists."));
+  act(() => vi.mocked(ctx.report).mock.calls[0]![2]!());
+  await waitFor(() => expect(ctx.report).toHaveBeenCalledTimes(2));
+  view.rerender(sheet("fourth"));
+  expect((await openForm()).value).toBe("Tasks 2");
+  newer.reject(new Error("Source capture interrupted."));
+  await waitFor(() => expect(ctx.report).toHaveBeenCalledTimes(3));
+});
+
+it.each([true, false])(
+  "says in the next home that a list was left behind (form closed first: %s)",
+  async (closed) => {
+    const { ctx } = emptyHome();
+    const live = { current: true };
+    ctx.appEdits = { live, pending: new Set(), listeners: new Set() };
+    fireEvent.click(screen.getByRole("button", { name: "Table" }));
+    fireEvent.click(await screen.findByRole("button", { name: "New table" }));
+    const pending = deferred<never>();
+    api.dataset.mockReturnValueOnce(pending.promise);
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    // With the form open, main can answer before React cleans up after the old home.
+    if (closed) {
+      fireEvent.click(screen.getByRole("button", { name: "Close" }));
+      cleanup();
+    }
+    live.current = false;
+    const next = vi.fn();
+    renderHook(() => useInstallationNotices(next));
+
+    pending.reject(new Error("The workspace changed."));
+    await waitFor(() =>
+      expect(next).toHaveBeenCalledExactlyOnceWith({
+        message:
+          "You left before Tasks was ready for Print fair. If it isn’t in that home’s Library, add it again there.",
+        serverUrl: null,
+      }),
+    );
+    expect(ctx.report).not.toHaveBeenCalled();
+    expect(ctx.open).not.toHaveBeenCalled();
   },
 );
 
@@ -1263,6 +1390,83 @@ it("keeps text matches that still hold the longer words, but not for Enter", asy
   last.type("intro s");
   fireEvent.click(screen.getByText("Paint the Intro sign"));
   expect(screen.getByText("Viewing a.md at 3")).toBeTruthy();
+});
+
+it("says a search waits while a new home's files are recorded, then finishes it by itself", async () => {
+  render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasAdd ctx={context()} search close={vi.fn()} />
+    </WorkspaceSessionProvider>,
+  );
+  api.searchWorkspace.mockResolvedValueOnce({ status: "refused" });
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "zebra" } });
+  expect(
+    await screen.findByText(
+      "dohc is still reading this home’s files. This search finishes by itself.",
+    ),
+  ).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  expect(screen.queryByText("No matches")).toBeNull();
+  api.onWorkspaceActivity.mock.calls.at(-1)![0]({ workspaceId: "home" });
+  expect(await screen.findByText("No matches")).toBeTruthy();
+  expect(screen.queryByText(/This search finishes by itself/)).toBeNull();
+});
+
+it("says the lists wait while a new home's files are recorded, then shows them by itself", async () => {
+  const updating = new Error(
+    "DaemonRefusalError [OVERLOADED]: Workspace is still updating. Try again.",
+  );
+  api.dataset.mockRejectedValue(updating);
+  const ctx = context();
+  const sheet = (revision: number) => (
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasAdd ctx={{ ...ctx, revision }} close={vi.fn()} />
+    </WorkspaceSessionProvider>
+  );
+  const view = render(sheet(1));
+  fireEvent.click(screen.getByRole("button", { name: "Table" }));
+  expect(
+    await screen.findByText(
+      "dohc is still reading this home’s files. This list finishes by itself.",
+    ),
+  ).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  api.dataset.mockImplementation(listed);
+  view.rerender(sheet(2));
+  expect(await screen.findByText("Items")).toBeTruthy();
+  expect(screen.queryByText(/finishes by itself/)).toBeNull();
+});
+
+it("says a search waits when only its widgets' places are still unread", async () => {
+  api.describeWorkReferences.mockRejectedValueOnce(
+    new Error("DaemonRefusalError [OVERLOADED]: Workspace is still updating. Try again."),
+  );
+  const layout = newCanvas("Print fair");
+  layout.cards = [
+    { id: "card", reference: "a".repeat(43), z: 0, bounds: { x: 0, y: 0, width: 1, height: 1 } },
+  ];
+  const ctx = context();
+  const sheet = (revision: number) => (
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasAdd ctx={{ ...ctx, revision }} search findCanvases={[layout]} close={vi.fn()} />
+    </WorkspaceSessionProvider>
+  );
+  const view = render(sheet(1));
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "zebra" } });
+  const waits = "dohc is still reading this home’s files. This search finishes by itself.";
+  expect(await screen.findByText(waits)).toBeTruthy();
+  await act(async () => void (await new Promise((resolve) => setTimeout(resolve, 400))));
+  expect(screen.queryByText("No matches")).toBeNull();
+  expect(screen.queryByText(/Some canvas locations couldn’t load/)).toBeNull();
+  const places = deferred<{ links: [] }>();
+  api.describeWorkReferences.mockReturnValueOnce(places.promise);
+  view.rerender(sheet(2));
+  await waitFor(() => expect(screen.queryByText(waits)).toBeNull());
+  expect(screen.queryByText("No matches")).toBeNull();
+  places.resolve({ links: [] });
+  expect(await screen.findByText("No matches")).toBeTruthy();
+  expect(screen.queryByText(waits)).toBeNull();
 });
 
 it("opens a path match with Enter while a kept text match is above it", async () => {

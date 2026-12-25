@@ -643,6 +643,41 @@ it("drops a signed-out copy when an account signs in, shows none meanwhile, and 
   expect(screen.queryByLabelText("Collection view state")).toBeNull();
 });
 
+it("reads a table's automations once they open in a new home, without a failure", async () => {
+  backend.dataset.mockResolvedValue({ kind: "description", dataset });
+  const listeners = new Set<(event: { workspaceId: string }) => void>();
+  backend.onCollectionAutomationsChanged.mockImplementation((listener) => {
+    listeners.add(listener);
+    return () => void listeners.delete(listener);
+  });
+  backend.findDatasetCollection
+    .mockRejectedValueOnce(
+      new Error("DaemonRefusalError [OVERLOADED]: Workspace is still updating. Try again."),
+    )
+    .mockResolvedValue({ status: "found", collectionPath: "data" });
+  backend.listCollectionAutomations.mockResolvedValue({ status: "missing" });
+  const onError = vi.fn();
+  render(
+    <ConnectedTransactionalCollection
+      workspaceId="workspace-a"
+      datasetPath="data/dataset.json"
+      tableId={id(2)}
+      onError={onError}
+      onFormCreated={vi.fn()}
+      onOpenFile={vi.fn()}
+      onOpenScheduleSettings={vi.fn()}
+    />,
+  );
+  await screen.findByLabelText("Collection view state");
+  expect(backend.findDatasetCollection).toHaveBeenCalledOnce();
+  expect(backend.listCollectionAutomations).not.toHaveBeenCalled();
+  act(() => {
+    for (const listener of [...listeners]) listener({ workspaceId: "workspace-a" });
+  });
+  await waitFor(() => expect(backend.listCollectionAutomations).toHaveBeenCalledOnce());
+  expect(onError).not.toHaveBeenCalled();
+});
+
 /** A page whose "Draw winner" action was run and may have finished. */
 async function loseAnAction() {
   const heard = new Set<(event: { workspaceId: string; datasetId: string }) => void>();

@@ -265,15 +265,18 @@ export function useWorkspaceNotices(props: WorkspaceNoticesProps): WorkspaceNoti
       reportShellFailure({
         message: error.message,
         cause: error.cause,
-        retry: () => {
-          if (latest.current.reviewingAccountDeletion?.()) return false;
-          if (error.retry?.()) return;
-          if (error.serverUrl !== null && latest.current.onConnectServer) {
-            latest.current.onConnectServer(error.serverUrl);
-          } else {
-            latest.current.onOpenSyncSettings?.();
-          }
-        },
+        retry:
+          error.retry === undefined
+            ? null
+            : () => {
+                if (latest.current.reviewingAccountDeletion?.()) return false;
+                if (error.retry?.()) return;
+                if (error.serverUrl !== null && latest.current.onConnectServer) {
+                  latest.current.onConnectServer(error.serverUrl);
+                } else {
+                  latest.current.onOpenSyncSettings?.();
+                }
+              },
       }),
     [reportShellFailure],
   );

@@ -31,6 +31,7 @@ import type {
   ScheduleHostResult,
   WriteCollectionAutomationsResult,
 } from "../../ipc/bridgeContract";
+import { isWorkspaceUpdatingError } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
 import { KeptWork } from "../keptWork";
 import { listAccount, ListAccountContext } from "../listAccount";
@@ -584,7 +585,8 @@ export function useCollectionAutomations(
         }));
       }
     } catch (error) {
-      if (request.isCurrent(token))
+      // Not a failure: automations say they changed once they open.
+      if (request.isCurrent(token) && !isWorkspaceUpdatingError(error))
         reportError.current(
           "dohc could not read this Collection's automations.",
           error,

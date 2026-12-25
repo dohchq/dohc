@@ -9,6 +9,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { useEffect } from "react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -33,7 +34,7 @@ import { deferred } from "../../testing/deferred";
 import { resetOrphanedDrafts } from "../orphanedDrafts";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { StandaloneNotices } from "./connectionNotices";
-import { reportInstallationFailure } from "./installationNotices";
+import { reportInstallationFailure, useInstallationNotices } from "./installationNotices";
 import { CAPTURE_RECOVERY_TITLE } from "./useCaptureRecoveryNotices";
 import type { SentNotices } from "./useSentNotices";
 import {
@@ -977,7 +978,30 @@ describe("WorkspaceNotices", () => {
     ).closest("li")!;
     await user.click(within(connRow2).getByRole("button", { name: "Try again" }));
     expect(onConnectServer).toHaveBeenCalledWith("https://cloud.dohc.test");
+
+    // One with nothing to try again offers no Try again.
+    act(() => reportInstallationFailure({ message: "You left too soon.", serverUrl: null }));
+    const leftRow = (
+      await within(await openNotices(user)).findByText("You left too soon.")
+    ).closest("li")!;
+    expect(within(leftRow).queryByRole("button", { name: "Try again" })).toBeNull();
   });
+});
+
+it("hears a failure from the moment its home starts to open", () => {
+  // Opening a home ends the work of the one left, which then says so.
+  const left = { message: "You left too soon.", serverUrl: null };
+  function Opening() {
+    useEffect(() => reportInstallationFailure(left), []);
+    return null;
+  }
+  const heard = vi.fn();
+  function Shell() {
+    useInstallationNotices(heard);
+    return <Opening />;
+  }
+  render(<Shell />);
+  expect(heard).toHaveBeenCalledExactlyOnceWith(left);
 });
 
 it("keeps the children's handle when the shell re-renders with the same props", async () => {
