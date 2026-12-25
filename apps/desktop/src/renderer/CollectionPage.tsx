@@ -203,6 +203,8 @@ export interface NewRecordOptions {
     recordId?: string;
     /** No answer came, as with no connection, so nothing said no. */
     unanswered?: boolean;
+    /** What makes records here went away with its page, so asking it again makes none. */
+    gone?: boolean;
   }): boolean;
 }
 
@@ -1077,12 +1079,13 @@ export function CollectionPage({
             }
             // No row is left to say why, so what it held is kept with the failure. A file that exists and is not
             // finished keeps the shell's own resume, which writes these values when it finishes. Where nothing
-            // was made, Try again makes the record again.
+            // was made, Try again makes the record again, while there is something to make it.
             keep(
               values,
               typed,
               failure.reason,
-              failure.retry ?? (failure.partial ? null : () => void save(values, made)),
+              failure.retry ??
+                (failure.partial || failure.gone ? null : () => void save(values, made)),
               undefined,
               failure.partial,
               failure.unanswered,
@@ -1117,7 +1120,7 @@ export function CollectionPage({
           );
         const why = mayNotWrite.current() ?? "The field changed, or this view no longer shows it.";
         const message = `dohc did not save what you typed in the ${field} field of the new record. ${why} You typed: ${typed}`;
-        noticeTyped(rowHost.current, message, typed);
+        noticeTyped(collectionChangeShell(workspaceId) ?? rowHost.current, message, typed);
         return `The ${field} field changed, so its value left this row. A notice has what you typed.`;
       },
     };

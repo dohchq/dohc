@@ -34,6 +34,7 @@ import type { AutomationButtonState } from "@dohc/automation-executor/automation
 import { CollectionPage, type CollectionPageProps } from "./CollectionPage";
 import { ExternalLinkConfirm } from "./ExternalLinkConfirm";
 import { resetAutomationButtonsForTests } from "./collections/useAutomationButtons";
+import { useCreateCollectionRecord } from "./collections/useCreateCollectionRecord";
 import { deferred } from "../testing/deferred";
 import { TextNotSavedError } from "./shell/copyDetails";
 import {
@@ -862,6 +863,7 @@ describe("a new record in the table", () => {
     openCollectionChangeShell("ws-1", { onError });
   });
   afterEach(() => closeCollectionChangeShellsForTests());
+  const NO_FILES: never[] = [];
   const TWO_FIELDS: CollectionSchema = {
     ...SCHEMA,
     fields: [
@@ -929,31 +931,67 @@ describe("a new record in the table", () => {
   });
 
   it("reports each row that was not made to the shell open by then, in a notice no other one replaces", async () => {
-    const onNewRecord = vi.fn<CollectionPageProps["onNewRecord"]>();
-    const closed = vi.fn();
-    const view = renderPage(makeBridge([], TWO_FIELDS), onNewRecord, undefined, {
-      onError: closed,
+    const creations: Array<(error: Error) => void> = [];
+    vi.stubGlobal("dohcDesktop", {
+      ...makeBridge([], TWO_FIELDS),
+      createCollectionRecord: () => new Promise((_, reject) => creations.push(reject)),
     });
+    const closed = vi.fn();
+    function Shell() {
+      const create = useCreateCollectionRecord({
+        workspaceId: "ws-1",
+        files: NO_FILES,
+        onOpenPath: closed,
+        report: closed,
+      });
+      return pageWithHost(create, undefined, { onError: closed });
+    }
+    const view = render(<Shell />);
     await startRow("One", "Enter");
     typeNext("Two");
+    expect(creations).toHaveLength(2);
     // The person leaves the workspace and comes back, so its shell is a new one.
     view.unmount();
     onError.mockClear();
     const reopened = vi.fn();
     openCollectionChangeShell("ws-1", { onError: reopened });
-    for (const [, , options] of onNewRecord.mock.calls)
-      options!.onFailure!({ reason: "The window changed workspaces.", retry: null });
+    await act(async () => {
+      for (const fail of creations) fail(new Error("The window changed workspaces."));
+    });
 
     expect(reopened.mock.calls.map(([, error]) => (error as TextNotSavedError).typed)).toEqual([
       "title: One",
       "title: Two",
     ]);
+    // What makes a record went with the page, so neither offers Try again.
+    expect(reopened.mock.calls.map(([, , retry]) => retry)).toEqual([null, null]);
     // Notices show the start of a long message, so two can read the same.
     const identities = reopened.mock.calls.map(([, , , identity]) => identity);
     expect(identities).toEqual([expect.any(String), expect.any(String)]);
     expect(new Set(identities).size).toBe(2);
     expect(closed).not.toHaveBeenCalled();
     expect(onError).not.toHaveBeenCalled();
+  });
+
+  it("reports what a row held to the shell when its field goes away", async () => {
+    const bridge = makeBridge([], TWO_FIELDS);
+    const own = vi.fn();
+    renderPage(bridge, undefined, undefined, { onError: own });
+    await startRow("One", "Tab");
+    bridge.getCollection.mockResolvedValue({
+      path: "tasks",
+      objectId: "object-test",
+      status: "valid",
+      reasons: [],
+      schema: { ...TWO_FIELDS, fields: TWO_FIELDS.fields.slice(1) },
+      recordCount: 0,
+    });
+    act(() =>
+      bridge.emitWorkspaceActivity({ workspaceId: "ws-1", paths: ["tasks/collection.yaml"] }),
+    );
+    await waitFor(() => expect(onError).toHaveBeenCalledOnce());
+    expect((onError.mock.calls[0]![1] as TextNotSavedError).typed).toBe("title: One");
+    expect(own).not.toHaveBeenCalled();
   });
 });
 
