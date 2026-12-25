@@ -48,7 +48,9 @@ const world = vi.hoisted(() => ({
   heldLive: [] as string[],
   /** The page is in front, and what its store says of the server. */
   visible: true,
+  focused: true,
   reach: "answering",
+  copied: [] as string[],
   /** What the strip under the header offers. */
   tryAgain: undefined as (() => void) | undefined,
   /** Closes the last question without a button. */
@@ -105,7 +107,7 @@ vi.mock("expo-router", () => {
   const Toolbar = Object.assign(Pass, { Button: Nothing, Menu: Pass, MenuAction });
   return {
     Stack: { Screen: Nothing, Toolbar },
-    useIsFocused: () => true,
+    useIsFocused: () => world.focused,
     useLocalSearchParams: () => ({ path: "Notes/Plan.md", workspace: "ws-1" }),
     usePreventRemove: (_holds: boolean, asked: (leaving: { repeat: () => void }) => void) => {
       world.leave = asked;
@@ -127,7 +129,10 @@ vi.mock("../chats/Workspaces", () => ({
 }));
 vi.mock("../collections/DocumentCollectionScreens", () => ({ PropertyEditorSheet: () => null }));
 vi.mock("../confirm", () => ({}));
-vi.mock("../copy", () => ({ useCopiedMark: () => [false, () => {}] }));
+vi.mock("../copy", () => ({
+  copyText: (text: string) => void world.copied.push(text),
+  useCopiedMark: () => [false, () => {}],
+}));
 vi.mock("../home/FileNameSheet", () => ({
   // The person confirms at once, and the change itself never answers.
   useFileLifecycle: () => {
@@ -205,6 +210,8 @@ beforeEach(async () => {
   world.page = world.read({ kind: "page", markdown: "Hello", objectId: "obj-1" });
   world.alerts = [];
   world.visible = true;
+  world.focused = true;
+  world.copied = [];
   world.reach = "answering";
   drafts = createPageDrafts({ store: keptDisk().launch(), held: () => false });
   world.stores = {
@@ -535,5 +542,141 @@ describe("reconnecting by itself", () => {
     expect(screen.textContent).not.toBe("");
     await act(async () => world.tryAgain!());
     expect(screen.textContent).toBe("");
+  });
+
+  it("reconnects after each of four outages while someone types", async () => {
+    const page = await steady();
+    for (let outage = 1; outage <= 4; outage++) {
+      await wait(10 * 60_000);
+      // The newest edit is on its way when the connection drops.
+      await act(async () => page.report(facts("live", 1), outage));
+      await drop();
+      await wait(1_000);
+      expect(asks()).toBe(1 + outage);
+      await act(async () => server.latest().open());
+      await act(async () => page.report(facts("live", 1), 1 + outage));
+      await act(async () => page.report(facts("live"), 1 + outage));
+    }
+  });
+
+  it.each([
+    ["the discard question opens", () => act(async () => world.leave!({ repeat() {} }))],
+    ["the page is hidden", () => show(false)],
+  ])("closes its own connection when %s before the page is live on it", async (_what, pause) => {
+    const page = await steady();
+    await act(async () => page.report(facts("live", 1)));
+    await drop();
+    await wait(1_000);
+    await act(async () => server.latest().open());
+    expect(server.sockets).toHaveLength(2);
+    expect(server.latest().closed).toBe(false);
+    await pause();
+    expect(server.latest().closed).toBe(true);
+    await wait(10 * 60_000);
+    expect(asks()).toBe(2);
+  });
+
+  it("keeps a connection the page is already live on when the discard question opens", async () => {
+    const page = await steady();
+    await drop();
+    await wait(1_000);
+    await liveAgain(page);
+    await act(async () => page.report(facts("live", 1), 2));
+    await act(async () => world.leave!({ repeat() {} }));
+    expect(server.latest().closed).toBe(false);
+  });
+
+  const press = (label: string) =>
+    act(async () => world.alerts.at(-1)!.find(({ text }) => text === label)!.onPress!());
+
+  it("sends nothing after Discard, however long the page takes to close", async () => {
+    await leaving();
+    await press(documentWords.discardEdits);
+    await wait(30_000);
+    expect(asks()).toBe(1);
+    await unmount();
+    await wait(30_000);
+    expect(asks()).toBe(1);
+  });
+
+  it("sends nothing while a slow Copy is on its way, nor after it", async () => {
+    let left = false;
+    const page = await leaving(() => void (left = true));
+    await press(documentWords.copyAsMarkdown);
+    await wait(30_000);
+    expect([asks(), left]).toEqual([1, false]);
+    await act(async () => page.say({ kind: "markdown", markdown: "Hello there" }));
+    expect([world.copied, left]).toEqual([["Hello there"], true]);
+    await wait(30_000);
+    expect(asks()).toBe(1);
+  });
+
+  it("sends nothing while a second Copy waits after the first never answered", async () => {
+    let left = false;
+    const page = await leaving();
+    await press(documentWords.copyAsMarkdown);
+    await act(async () => world.leave!({ repeat: () => void (left = true) }));
+    await press(documentWords.copyAsMarkdown);
+    await wait(30_000);
+    expect([asks(), left]).toEqual([1, false]);
+    await act(async () => page.say({ kind: "markdown", markdown: "Hello there" }));
+    expect(left).toBe(true);
+  });
+
+  it("reconnects again when another export takes the place of the Copy", async () => {
+    await leaving();
+    await press(documentWords.copyAsMarkdown);
+    await wait(30_000);
+    expect(asks()).toBe(1);
+    await act(async () => world.menu["square.and.arrow.up"]!());
+    await wait(1_000);
+    expect(asks()).toBe(2);
+  });
+
+  it("reconnects by itself again after the web view ended during the Copy", async () => {
+    const page = await leaving();
+    await press(documentWords.copyAsMarkdown);
+    await wait(30_000);
+    expect(asks()).toBe(1);
+    await act(async () => editorPool.lost(page.id));
+    await act(async () => world.retry!());
+    await wait(100);
+    const next = world.pages.at(-1) as Page;
+    expect(next.id).not.toBe(page.id);
+    await act(async () => next.say({ kind: "started" }));
+    await wait(100);
+    expect(asks()).toBe(2);
+    await act(async () => server.latest().open());
+    await act(async () => next.report(facts("live")));
+    await wait(60_000);
+    await drop();
+    await wait(1_000);
+    expect(asks()).toBe(3);
+  });
+
+  it.each([
+    ["Try again", () => act(async () => world.tryAgain!())],
+    [
+      "a return",
+      async () => {
+        world.focused = false;
+        await show(false);
+        world.focused = true;
+        await show(true);
+      },
+    ],
+  ])("reconnects by itself again after a stopped way out and %s", async (_what, back) => {
+    const page = await leaving();
+    await press(documentWords.discardEdits);
+    await wait(30_000);
+    expect(asks()).toBe(1);
+    await back();
+    await wait(1_000);
+    expect(asks()).toBe(2);
+    await liveAgain(page);
+    await wait(60_000);
+    await drop();
+    await wait(1_000);
+    expect(asks()).toBe(3);
   });
 });

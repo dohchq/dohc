@@ -418,11 +418,19 @@ function PageScreen(props: {
     if (liveNow) return data?.holdLive(view);
   }, [liveNow, data, view]);
   const visible = useVisible();
-  // While someone decides whether to discard unsent edits, no reconnect may send them.
+  // From the question about unsent edits until the page closes or the person stays, no reconnect may send them. Another
+  // page can still stop the way out: then coming back here, or Try again, ends it.
   const [deciding, setDeciding] = useState(false);
+  useEffect(() => {
+    if (focused) setDeciding(false);
+  }, [focused]);
   const { state: feedState } = useFeed();
   const reconnect = usePageReconnect(live, visible && !deciding, feedState.reach);
   const shownLive = reconnect.state ?? liveState;
+  const tryAgain = () => {
+    setDeciding(false);
+    reconnect.tryAgain();
+  };
   const others = usePagePeople(
     signIn,
     data,
@@ -810,11 +818,12 @@ function PageScreen(props: {
       images.current?.ask(from, data.token, data.src);
     // The answer to the one Copy or Export waiting for it; the page can't send its Markdown unasked.
     if (data.kind === "markdown" || data.kind === "markdownUnavailable") {
-      const done = wantsMarkdown.current;
+      const wants = wantsMarkdown.current;
       wantsMarkdown.current = null;
       const text =
         "markdown" in data && typeof data.markdown === "string" ? data.markdown : markdown;
-      if (text !== null) done?.(text);
+      if (text !== null) wants?.run(text);
+      else wants?.failed?.();
     }
   };
   useEffect(() => {
@@ -842,22 +851,32 @@ function PageScreen(props: {
   }, [started, mount, markdown, painted, live, path, host]);
 
   // Copy and Export take the live document once the page shows it, edits included; otherwise the text as it was read.
-  const wantsMarkdown = useRef<((text: string) => void) | null>(null);
-  const withMarkdown = (run: (text: string) => void) => {
+  // `failed` runs when no text will come: another copy or export took its place, or the web view is gone.
+  const wantsMarkdown = useRef<{ run(text: string): void; failed?(): void } | null>(null);
+  const withMarkdown = (run: (text: string) => void, failed?: () => void) => {
     if (web.current && live && liveState.phase !== "ended" && liveState.shown) {
-      wantsMarkdown.current = run;
+      wantsMarkdown.current?.failed?.();
+      wantsMarkdown.current = { run, failed };
       web.current.injectJavaScript(
         `(window.__dohcCopyMarkdown ?? (() => window.ReactNativeWebView?.postMessage('{"kind":"markdownUnavailable"}')))(); true;`,
       );
     } else if (markdown !== null) run(markdown);
+    else failed?.();
   };
+  useEffect(
+    () => () => {
+      wantsMarkdown.current?.failed?.();
+      wantsMarkdown.current = null;
+    },
+    [mount],
+  );
   const [copied, markCopied] = useCopiedMark();
-  const copyMarkdown = (then?: () => void) =>
+  const copyMarkdown = (then?: () => void, failed?: () => void) =>
     withMarkdown((text) => {
       copyText(text);
       markCopied();
       then?.();
-    });
+    }, failed);
   const exportCleanup = useRef<(() => void) | null>(null);
   useEffect(
     () => () => {
@@ -885,31 +904,26 @@ function PageScreen(props: {
   const [leaving, setLeaving] = useState<(() => void) | null>(null);
   usePreventRemove(holdsUnsent(liveState) && !leaving, ({ repeat }) => {
     const leave = () => setLeaving(() => repeat);
-    const decided = () => setDeciding(false);
+    const stay = () => setDeciding(false);
+    // This question replaces an earlier one whose copy never came.
+    if (wantsMarkdown.current?.failed) wantsMarkdown.current = null;
     setDeciding(true);
     Alert.alert(
       documentWords.unsentTitle,
       documentWords.unsentBody,
       [
-        { text: confirmWords.cancel, style: "cancel", onPress: decided },
-        {
-          text: documentWords.copyAsMarkdown,
-          onPress() {
-            decided();
-            copyMarkdown(leave);
-          },
-        },
+        { text: confirmWords.cancel, style: "cancel", onPress: stay },
+        { text: documentWords.copyAsMarkdown, onPress: () => copyMarkdown(leave, stay) },
         {
           text: documentWords.discardEdits,
           style: "destructive",
           onPress() {
-            decided();
             keptEdits.current?.discard();
             leave();
           },
         },
       ],
-      { cancelable: true, onDismiss: decided },
+      { cancelable: true, onDismiss: stay },
     );
   });
   useEffect(() => leaving?.(), [leaving]);
@@ -1141,7 +1155,7 @@ function PageScreen(props: {
         icon="lock"
         text={explanationOf(markKey)}
         {...(shownLive.reason === "live_host_full"
-          ? { action: documentWords.tryAgain, onAction: reconnect.tryAgain }
+          ? { action: documentWords.tryAgain, onAction: tryAgain }
           : {})}
       />
     ) : lostReason !== null ? (
@@ -1152,7 +1166,7 @@ function PageScreen(props: {
           openProblem(lostReason),
         )}
         action={documentWords.tryAgain}
-        onAction={reconnect.tryAgain}
+        onAction={tryAgain}
       />
     ) : null;
 

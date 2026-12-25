@@ -2,15 +2,16 @@ import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "r
 import type { FeedState } from "../server/workspaceData";
 import type { PageLive, PageLiveState } from "./pageLive";
 
-// A page in front reconnects by itself after its live connection drops. It stops after a few connections in a row that
-// were short or left an edit unconfirmed: each may send that edit again, and the provider refuses the page for good
-// after too many sends. A server that closes a connection over its limit also reads as a drop here.
+// A page in front reconnects by itself after its live connection drops. It stops after a few connections in a row
+// without a moment when the page had been live a while and every edit was confirmed: each may send the same edit again,
+// and the provider refuses the page for good after too many sends. A server that closes a connection over its limit
+// also reads as a drop here.
 
 const FIRST_WAIT_MS = 1_000;
 const LONGEST_WAIT_MS = 30_000;
-/** A page live this long, with every edit confirmed, worked: the next drop starts over. */
+/** A page live this long with every edit confirmed starts over, even if a newer edit is on its way when it drops. */
 export const STEADY_MS = 10_000;
-/** This many other connections in a row leave the page to Try again. */
+/** This many drops in a row without that leave the page to Try again. */
 export const SHORT_CONNECTIONS = 3;
 const DROPS: ReadonlySet<string | null> = new Set(["connection", "offline", "server-busy"]);
 
@@ -22,6 +23,8 @@ export function createPageReconnect(
   let tries = 0;
   let short = 0;
   let opened = false;
+  /** The page was live with every edit confirmed at its last change. */
+  let clean = false;
   let liveAt: number | null = null;
   /** What the page had lost when it last asked by itself, until that try goes live or ends. */
   let trying: PageLiveState | null = null;
@@ -59,11 +62,13 @@ export function createPageReconnect(
   const changed = () => {
     const { phase, facts, unsent } = live.state();
     const isLive = phase === "open" && facts?.status === "live";
+    const worked = clean && Date.now() - liveAt! >= STEADY_MS;
+    if (worked) tries = short = 0;
+    clean = isLive && !unsent;
     if (isLive) liveAt ??= Date.now();
     if (phase === "open") opened = true;
     else if (opened) {
-      if (liveAt !== null && Date.now() - liveAt >= STEADY_MS && !unsent) tries = short = 0;
-      else short += 1;
+      if (!worked) short += 1;
       opened = false;
       liveAt = null;
     }
