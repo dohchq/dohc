@@ -10,11 +10,18 @@
 const escapeStack: symbol[] = [];
 const backdropPresses = new Map<symbol, () => void>();
 const closers = new Map<symbol, () => void>();
+const layers = new Map<symbol, number>();
 const openListeners = new Set<() => void>();
 const closeListeners = new Set<() => void>();
 
-export function pushOverlay(id: symbol, onBackdropPress: () => void, close: () => void): void {
+export function pushOverlay(
+  id: symbol,
+  layer: number,
+  onBackdropPress: () => void,
+  close: () => void,
+): void {
   escapeStack.push(id);
+  layers.set(id, layer);
   backdropPresses.set(id, onBackdropPress);
   closers.set(id, close);
   announceOverlayOpen();
@@ -48,6 +55,7 @@ export function removeOverlay(id: symbol): void {
   if (index !== -1) escapeStack.splice(index, 1);
   backdropPresses.delete(id);
   closers.delete(id);
+  layers.delete(id);
   announceOverlayClose();
 }
 
@@ -61,6 +69,24 @@ export function pressTopBackdrop(): void {
  * Escape closed every open overlay instead of the one on top. */
 export function isTopOverlay(id: symbol): boolean {
   return escapeStack[escapeStack.length - 1] === id;
+}
+
+/** Where an overlay that opens now is drawn: above every open one, so the one
+ * a person sees on top is the one with the keyboard. */
+export function nextOverlayLayer(): number {
+  const top = escapeStack[escapeStack.length - 1];
+  return top ? layers.get(top)! + 1 : 0;
+}
+
+/** True once another overlay opened over `id`. */
+export function isCoveredOverlay(id: symbol): boolean {
+  return escapeStack.includes(id) && !isTopOverlay(id);
+}
+
+/** Calls `listener` each time an overlay opens or closes, until the returned stop. */
+export function onOverlayChange(listener: () => void): () => void {
+  const stops = [onOverlayOpen(listener), onOverlayClose(listener)];
+  return () => stops.forEach((stop) => stop());
 }
 
 /** Closes the overlay on top, as ⌘W in it would. True when one was open, even

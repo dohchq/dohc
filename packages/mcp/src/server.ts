@@ -828,7 +828,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     "dohc_list_version_conflicts",
     {
       description:
-        "Read one page of open conflicts from merges and from sync, with each side's text. origin sync means two computers changed the file; waiting says another computer's newer version waits until that conflict is resolved. When dohc joined both changes, review.ownTextMomentId is the History change whose text before it is this computer's own: read it with dohc_read_change. Files History does not track are left out. Continue with afterConflictId set to nextAfterConflictId until it is null. Owner workspace only.",
+        "Read one page of open conflicts from merges and from sync, with each side's text. origin sync means two computers changed the file, or in a note the same words in different ways; waiting says another computer's newer version waits until that conflict is resolved. When only History has this computer's own text, review.ownTextMomentId is the change that replaced it: read its text before with dohc_read_change. Files History does not track are left out. Continue with afterConflictId set to nextAfterConflictId until it is null. Owner workspace only.",
       inputSchema: { afterConflictId: z.string().min(1).max(200).optional() },
       annotations: READ,
     },

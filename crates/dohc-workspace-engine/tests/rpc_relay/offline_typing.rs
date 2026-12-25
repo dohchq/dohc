@@ -15,10 +15,11 @@ const SAVED: &str =
 /// One computer with its own engine, on the relay both share.
 pub(super) struct Computer {
     pub(super) scratch: ScratchDir,
-    pub(super) service: Arc<EngineService>,
+    service: Arc<EngineService>,
     pub(super) transport: InProcessTransport<EngineService>,
     pub(super) workspace: WorkspaceHandle,
-    pub(super) id: u64,
+    id: u64,
+    pub(super) path: &'static str,
     _reader: ScratchDir,
 }
 
@@ -44,6 +45,7 @@ impl Computer {
             transport,
             workspace,
             id,
+            path: PATH,
             _reader: reader,
         };
         // A workspace that has never sent anything keeps no live copy of a
@@ -75,18 +77,30 @@ impl Computer {
     }
 
     pub(super) fn file(&self) -> String {
-        std::fs::read_to_string(self.scratch.path().join(PATH)).unwrap()
+        std::fs::read_to_string(self.scratch.path().join(self.path)).unwrap()
     }
 
     /// Edits the note in a live editor and closes it, as its page does.
     pub(super) async fn edit_live(&mut self, edit: impl FnOnce(&[u8]) -> Vec<u8>) {
-        let opened = self
+        let session = self.type_live(edit).await;
+        self.call("ydoc.settle", json!({"sessionId":session})).await;
+        self.call("ydoc.close", json!({"sessionId":session})).await;
+    }
+
+    /// Edits the file in a live editor, which stays open.
+    pub(super) async fn type_live(&mut self, edit: impl FnOnce(&[u8]) -> Vec<u8>) -> Value {
+        let kind = if self.path.ends_with(".md") {
+            "richdoc"
+        } else {
+            "plaintext"
+        };
+        let mut opened = self
             .call(
                 "ydoc.open",
-                json!({"versionId":"main","path":PATH,"contentKind":"richdoc"}),
+                json!({"versionId":"main","path":self.path,"contentKind":kind}),
             )
             .await;
-        let session = &opened["sessionId"];
+        let session = opened["sessionId"].take();
         self.id += 1;
         let state = service_call_with_busy_retry(
             self.service.as_ref(),
@@ -110,8 +124,7 @@ impl Computer {
             }),
         )
         .await;
-        self.call("ydoc.settle", json!({"sessionId":session})).await;
-        self.call("ydoc.close", json!({"sessionId":session})).await;
+        session
     }
 
     pub(super) async fn history(&mut self) -> Vec<Value> {
@@ -134,7 +147,7 @@ impl Computer {
         self.call(
             "versionedText.write",
             json!({
-                "versionId":"main","path":PATH,"text":before,"origin":"restore","publish":true,
+                "versionId":"main","path":self.path,"text":before,"origin":"restore","publish":true,
                 "restoreBeforeMomentId":moment["momentId"],
                 "expectedSha256":hex_sha256(self.file().as_bytes()),
             }),
@@ -145,7 +158,7 @@ impl Computer {
 
     /// Saves the note's file from another program, and waits until dohc has it.
     pub(super) async fn save_file(&mut self, text: &str) {
-        std::fs::write(self.scratch.path().join(PATH), text).unwrap();
+        std::fs::write(self.scratch.path().join(self.path), text).unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(20);
         while !self.has_in_history(text).await {
             assert!(std::time::Instant::now() < deadline, "the save is recorded");

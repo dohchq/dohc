@@ -1014,7 +1014,7 @@ export function ConflictReviewDialog(props: {
   const canCloseByEscape = state.status !== "ready" || (!anyOpen && unlistedDrafts.length === 0);
 
   return (
-    <Overlay onClose={() => (canCloseByEscape ? props.onClose() : undefined)}>
+    <Overlay scrim="on-top" onClose={() => (canCloseByEscape ? props.onClose() : undefined)}>
       <div
         data-testid="conflict-review-dialog"
         role="dialog"

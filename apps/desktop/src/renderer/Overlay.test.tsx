@@ -40,6 +40,35 @@ describe("Overlay", () => {
     fireEvent.keyDown(document, { key: "Tab", shiftKey: true });
     expect(document.activeElement).toBe(last);
   });
+
+  it("shows the dialog that opened last on top, wherever it is in the page, and dims once", () => {
+    const later = vi.fn();
+    const question = (
+      <Overlay key="question" scrim="on-top" panelProps={{ "data-testid": "question" }}>
+        Question
+      </Overlay>
+    );
+    const file = (
+      <Overlay key="file" onClose={later} panelProps={{ "data-testid": "file" }}>
+        File
+      </Overlay>
+    );
+    const { rerender } = render(<>{[question]}</>);
+    const frame = (id: string) => screen.getByTestId(id).parentElement!;
+    expect(frame("question").className).toContain("bg-scrim");
+
+    rerender(<>{[file, question]}</>);
+    expect(Number(frame("file").style.zIndex)).toBeGreaterThan(
+      Number(frame("question").style.zIndex),
+    );
+    expect(document.activeElement).toBe(screen.getByTestId("file"));
+    expect(frame("question").className).not.toContain("bg-scrim");
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(later).toHaveBeenCalledOnce();
+
+    rerender(<>{[question]}</>);
+    expect(frame("question").className).toContain("bg-scrim");
+  });
 });
 
 function backdrop(): HTMLElement {

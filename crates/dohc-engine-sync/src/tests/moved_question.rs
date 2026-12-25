@@ -33,7 +33,7 @@ fn shown(d: &mut Devices, who: usize) -> Vec<Shown> {
                 .expect("review");
             Shown {
                 conflict_id: conflict.conflict_id.clone(),
-                review,
+                review: review.map(|review| review.id),
                 sides: [&conflict.current, &conflict.incoming].map(side),
             }
         })

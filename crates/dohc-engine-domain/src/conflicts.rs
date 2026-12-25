@@ -378,10 +378,16 @@ pub struct WaitingVersion {
 pub struct ListedTextConflict {
     pub conflict: TextConflict,
     pub waiting_version: Option<WaitingVersion>,
-    /// Names what a question from sync shows, for an answer to it.
-    pub review_id: Option<String>,
-    /// The change in History that joined another computer's text into this
-    /// one's, when what this computer had before is on neither side.
+    pub review: Option<ConflictReview>,
+}
+
+/// What a question from sync shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConflictReview {
+    /// Names what it shows, for an answer to it.
+    pub id: String,
+    /// The change in History that joined the other computer's text into this
+    /// one's, when only the text before it is this computer's own.
     pub own_text_moment_id: Option<String>,
 }
 

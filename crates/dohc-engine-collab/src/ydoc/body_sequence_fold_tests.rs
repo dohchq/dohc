@@ -1493,7 +1493,7 @@ const ALONE: [&str; 11] = [
     "> [!tip] t\n> ",
     "$",
 ];
-const TOGETHER: [&str; 4] = ["```", "\n", "  \n", "|"];
+const TOGETHER: [&str; 5] = ["```", "\n", "  \n", "|", "\n  - "];
 const EMPTY_ENDS: [&str; 8] = [
     "- a\n- ",
     "- [ ] ",
@@ -1516,6 +1516,8 @@ fn written(blocks: &[Vec<Said>], end: &str) -> String {
                 .join(" | b |\n| ")
                 .replacen(" | b |", " | b |\n| --- | --- |", 1),
             "\n" | "  \n" => said.join(kind),
+            // Each item below the first is one of its items.
+            "\n  - " => format!("- {}", said.join(kind)),
             _ => format!("{kind}{}", said[0]),
         }
     };
@@ -1529,12 +1531,20 @@ fn written(blocks: &[Vec<Said>], end: &str) -> String {
     blocks.join("\n\n") + "\n"
 }
 
-/// The lines a note shows, in any order, each with the kind of its block.
+/// The lines a note shows, in any order, each with the kind of its block and
+/// every space that isn't a table's.
 fn shown_lines(markdown: &str) -> Vec<String> {
     let mut lines = Vec::new();
     let mut within = "";
     for line in markdown.lines() {
-        let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        let line = match line.starts_with('|') {
+            true => line.split_whitespace().collect::<Vec<_>>().join(" "),
+            // An empty item has no space after it at the note's end.
+            false if line.ends_with(['.', ']', ' ']) && line.trim_end().ends_with(['.', ']']) => {
+                line.trim_end().to_owned()
+            }
+            false => line.to_owned(),
+        };
         if line.starts_with("```") || line == "$$" {
             let fence = if line == "$$" { "$" } else { "`" };
             within = if within.is_empty() { fence } else { "" };
@@ -1609,7 +1619,8 @@ fn random_mixed_saves(seed: u64, rounds: usize) -> Tally {
                 return format!("Phase {names}.");
             }
             let word = match kind {
-                "$" | "```" => "ab",
+                "$" => "ab",
+                "```" => ["ab", "  ab", "      ab"][random(3)],
                 _ => marked[random(marked.len())],
             };
             format!("{word} n{names}")
@@ -1617,7 +1628,7 @@ fn random_mixed_saves(seed: u64, rounds: usize) -> Tally {
         let mut base: Vec<Vec<Said>> = Vec::new();
         for _ in 0..3 + random(5) {
             let (kind, count) = match random(3) {
-                0 => (TOGETHER[random(4)], 1 + random(5)),
+                0 => (TOGETHER[random(5)], 1 + random(5)),
                 _ => (ALONE[random(11)], 1),
             };
             let mut say = || match random(3) < round % 3 {
@@ -1673,6 +1684,9 @@ fn random_mixed_saves(seed: u64, rounds: usize) -> Tally {
                 match random(7) {
                     0 if first => edit.lines.clear(),
                     1 if first => edit.lines = vec![(*kind, fresh(&mut random, kind))],
+                    2 if first && *kind == "```" => {
+                        edit.lines = vec![(*kind, format!("  {said}"))];
+                    }
                     2 if first => edit.lines = vec![(*kind, format!("{said}!"))],
                     3 if alone || (at == start && random(2) == 0) => {
                         let kind = ALONE[random(11)];
@@ -1687,13 +1701,14 @@ fn random_mixed_saves(seed: u64, rounds: usize) -> Tally {
                     5 if first && alone => edit.lines = vec![(ALONE[random(10)], said.clone())],
                     6 if first && at.abs_diff(to) > 1 && !taken(to) && edits[who][to].is_none() => {
                         let place = flat[to].0;
+                        let said = said.trim_start().to_owned();
                         let mut there = LineEdit::default();
                         match ALONE.contains(&place) {
                             true => {
                                 let kind = if alone { *kind } else { "" };
-                                there.above.push((kind, said.clone()));
+                                there.above.push((kind, said));
                             }
-                            false => there.lines.push((place, said.clone())),
+                            false => there.lines.push((place, said)),
                         }
                         there.lines.push(flat[to].clone());
                         edits[who][to] = Some(there);
@@ -1825,4 +1840,104 @@ fn random_saves_of_mixed_lines_apart_merge_into_both() {
     assert!(tally.differ.is_empty(), "{}", some(&tally.differ));
     assert!(tally.broken.is_empty(), "{}", some(&tally.broken));
     assert!(tally.clear > 400, "{tally:?}");
+}
+
+/// Both sides change words and spaces of a few lines, often of one line. A
+/// join that asks nobody is exactly both changes, and they are of other words.
+#[test]
+fn a_random_join_that_asks_nobody_holds_both_changes_to_the_space() {
+    // A line's indent, then each word with the space before it, and what
+    // follows it.
+    type Line = Vec<String>;
+    let mut state = 0x0dd_ba11_u64;
+    let mut random = |below: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % below as u64) as usize
+    };
+    let written = |code: bool, lines: &[Line]| {
+        let line = |line: &Line| {
+            let mark = if code { "" } else { "-" };
+            format!("{}{mark}{}\n", line[0], line[1..].concat())
+        };
+        let lines: String = lines.iter().map(line).collect();
+        let lines = if code {
+            format!("```\n{lines}```\n")
+        } else {
+            lines
+        };
+        format!("Aa\n\n{lines}\nZz\n")
+    };
+    let (mut quiet, mut asked, mut clashes) = (0, 0, 0);
+    for round in 0..1_500 {
+        let code = round % 3 == 0;
+        let deepest = if code { 2 } else { 1 };
+        let mut words = 0;
+        let mut fresh = |random: &mut dyn FnMut(usize) -> usize| {
+            words += 1;
+            match random(4) {
+                0 => format!(" `c{words}  d`"),
+                _ => format!(" w{words}"),
+            }
+        };
+        let base: Vec<Line> = (0..1 + random(3))
+            .map(|at| {
+                let mut line = vec!["  ".repeat(random(at + 1).min(deepest))];
+                for _ in 0..1 + random(4) {
+                    line.extend([fresh(&mut random), String::new()]);
+                }
+                line
+            })
+            .collect();
+        let mut sides = [base.clone(), base.clone()];
+        for side in &mut sides {
+            for _ in 0..1 + random(2) {
+                let line = random(base.len());
+                let at = random(base[line].len());
+                let near = at.saturating_sub(1)..(at + 2).min(base[line].len());
+                if side[line][near.clone()] != base[line][near] {
+                    continue;
+                }
+                let was = &base[line][at];
+                side[line][at] = match (at, random(3)) {
+                    (0, by) => "  ".repeat(by.min(line).min(deepest)),
+                    _ if was.contains('`') => was.replace("  d", " d"),
+                    (at, _) if at % 2 == 0 => fresh(&mut random),
+                    (_, 0) if base[line].len() > 3 => String::new(),
+                    (_, 1) if code => format!("  {was}"),
+                    _ => fresh(&mut random),
+                };
+            }
+        }
+        // Each part as the side that changed it has it.
+        let (mut both, mut clash) = (base.clone(), false);
+        for (line, parts) in both.iter_mut().enumerate() {
+            for (at, part) in parts.iter_mut().enumerate() {
+                let [one, two] = [0, 1].map(|side| sides[side][line][at].clone());
+                clash |= one != two && one != *part && two != *part;
+                *part = if one == *part { two } else { one };
+            }
+        }
+        let live = seeded(2, &written(code, &base));
+        let (ours, theirs) = peers(&live);
+        fold(&ours, &written(code, &sides[0]));
+        fold(&theirs, &written(code, &sides[1]));
+        let [had, one, two] = [&live, &ours, &theirs].map(markdown_of);
+        let [joined, _] = merged(&ours, &theirs);
+        if one == had || two == had {
+            continue;
+        }
+        let both = markdown_of(&seeded(2, &written(code, &both)));
+        clashes += usize::from(clash);
+        if dohc_engine_domain::holds_both_changes(&had, &one, &two, &joined) {
+            quiet += 1;
+            let told = format!("{round}: {had:?}\n  {one:?}\n  {two:?}\n  gave {joined:?}");
+            assert!(!clash && joined == both, "{told}\n  want {both:?}");
+        } else {
+            asked += usize::from(!clash && joined == both);
+        }
+    }
+    println!("WORDS quiet {quiet}, clashes {clashes}, asked without need {asked}");
+    assert!(quiet > 400 && clashes > 100, "{quiet} {clashes}");
 }

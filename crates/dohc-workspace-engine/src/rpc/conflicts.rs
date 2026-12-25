@@ -461,13 +461,14 @@ fn listed_conflict_json(listed: &ListedTextConflict, body: TextBody) -> Value {
                 "originSeq": waiting.origin_seq,
             })
         });
-    row["review"] = listed
-        .review_id
-        .as_ref()
-        .map_or(Value::Null, |id| json!({ "id": id }));
-    if let (Some(own), Some(review)) = (&listed.own_text_moment_id, row["review"].as_object_mut()) {
-        review.insert("ownTextMomentId".to_owned(), json!(own));
-    }
+    row["review"] =
+        listed
+            .review
+            .as_ref()
+            .map_or(Value::Null, |review| match &review.own_text_moment_id {
+                Some(own) => json!({ "id": review.id, "ownTextMomentId": own }),
+                None => json!({ "id": review.id }),
+            });
     row
 }
 

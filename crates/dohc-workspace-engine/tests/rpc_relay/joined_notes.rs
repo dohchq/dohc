@@ -2,6 +2,7 @@
 
 use super::offline_typing::{Computer, page};
 use super::*;
+use dohc_engine_storage::{EngineStore, NoFaults};
 
 /// How one computer changes the note: typed in its open page, or saved to the
 /// file by another program.
@@ -30,6 +31,15 @@ impl Computer {
             .as_array()
             .unwrap()
             .clone()
+    }
+
+    /// The text from before the change in History that `question` names.
+    async fn own_text(&mut self, question: &Value) -> Option<String> {
+        let join = question["review"]["ownTextMomentId"].as_str()?;
+        let history = self.history().await;
+        let join = history.iter().find(|moment| moment["momentId"] == join);
+        let before = &join.expect("the join is in History")["beforeText"];
+        Some(before.as_str().unwrap().to_owned())
     }
 }
 
@@ -107,11 +117,8 @@ async fn expect_way(
         assert_eq!(asked.len(), usize::from(asks), "{case}, computer {at}");
         assert!(computer.has_in_history(&own[at]).await, "{case}");
         for question in asked {
-            let join = question["review"]["ownTextMomentId"].clone();
-            let history = computer.history().await;
-            let join = history.iter().find(|moment| moment["momentId"] == join);
-            let before = &join.expect("the join is in History")["beforeText"];
-            assert_eq!(before.as_str(), Some(own[at].as_str()), "{case}");
+            let before = computer.own_text(&question).await;
+            assert_eq!(before.as_ref(), Some(&own[at]), "{case}");
         }
     }
 }
@@ -329,5 +336,196 @@ async fn three_computers_are_asked_only_about_the_words_that_clash() {
             "{asked:#?}"
         );
         assert!(asks == 1 || asked.iter().all(Vec::is_empty), "{asked:#?}");
+    }
+}
+
+const BIG: &str = "Bring a big suitcase.\n";
+const SMALL: &str = "Bring a small bag.\n";
+const LARGE: &str = "Bring a large backpack.\n";
+
+/// The question on A leads to A's own text, whatever B saves next, until A has
+/// that text back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_question_leads_to_your_own_text_while_only_history_has_it() {
+    let changes = [(File, SMALL), (File, LARGE)];
+    let (relay, [mut a, mut b], _) = changed_apart(BIG, changes, false).await;
+    let joined = a.file();
+    for again in ["Bring", "Please bring"] {
+        b.save_file(&joined.replace("Bring", again)).await;
+        b.sync(&relay).await;
+        a.sync(&relay).await;
+        let asked = a.asked().await;
+        assert_eq!(asked.len(), 1, "{asked:#?}");
+        assert_eq!(a.own_text(&asked[0]).await.as_deref(), Some(SMALL));
+    }
+    // An edit here keeps it, and a restore gives the text back.
+    a.save_file(&a.file().replace("Please", "Do")).await;
+    let asked = a.asked().await;
+    assert_eq!(a.own_text(&asked[0]).await.as_deref(), Some(SMALL));
+    a.restore_before(&joined).await;
+    assert_eq!(a.file(), SMALL);
+    let asked = a.asked().await;
+    assert_eq!(a.own_text(&asked[0]).await, None, "{asked:#?}");
+}
+
+/// B's page sends its words one by one, while A's page is closed or open. The
+/// question leads to the text A had before the first of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn your_own_text_is_from_before_the_first_word_that_came() {
+    for page_open in [false, true] {
+        let relay = FakeRelay::start(RelayState::default());
+        let mut b = Computer::new(&relay).await;
+        b.change(Page, BIG).await;
+        b.push(&relay).await;
+        let mut a = Computer::new(&relay).await;
+        a.pull().await;
+        a.change(File, SMALL).await;
+        let mut page = Value::Null;
+        if page_open {
+            let note = json!({"versionId":"main","path":"notes/trip.md","contentKind":"richdoc"});
+            page = a.call("ydoc.open", note).await["sessionId"].take();
+        }
+        for text in ["Bring a large suitcase.\n", LARGE] {
+            b.change(Page, text).await;
+            b.push(&relay).await;
+            a.pull().await;
+        }
+        b.save_file("Bring a large blue backpack.\n").await;
+        b.push(&relay).await;
+        a.pull().await;
+        if page_open {
+            a.call("ydoc.close", json!({"sessionId":page})).await;
+            a.pull().await;
+        }
+        let asked = a.asked().await;
+        assert_eq!(asked.len(), 1, "{asked:#?}");
+        assert_eq!(a.own_text(&asked[0]).await.as_deref(), Some(SMALL));
+    }
+}
+
+/// B saves again before it heard of A. The open question shows B's new text,
+/// though its last change alone would be quiet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_open_question_shows_the_next_save() {
+    let relay = FakeRelay::start(RelayState::default());
+    let mut b = Computer::new(&relay).await;
+    b.change(Page, BIG).await;
+    b.push(&relay).await;
+    let mut a = Computer::new(&relay).await;
+    a.pull().await;
+    a.change(File, SMALL).await;
+    for saved in [LARGE, "Please bring a large backpack.\n"] {
+        b.save_file(saved).await;
+        b.push(&relay).await;
+        a.pull().await;
+        let asked = a.asked().await;
+        assert_eq!(asked.len(), 1, "{asked:#?}");
+        assert_eq!(
+            asked[0]["incoming"]["snapshot"]["text"], saved,
+            "{asked:#?}"
+        );
+        assert_eq!(a.own_text(&asked[0]).await.as_deref(), Some(SMALL));
+    }
+}
+
+/// Two files that want one name: no join asked, though one had come in before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_question_about_two_files_names_no_text_in_history() {
+    let relay = FakeRelay::start(RelayState::default());
+    let mut b = Computer::new(&relay).await;
+    b.change(Page, BIG).await;
+    b.push(&relay).await;
+    let (mut a, mut c) = (Computer::new(&relay).await, Computer::new(&relay).await);
+    a.pull().await;
+    b.change(File, LARGE).await;
+    b.push(&relay).await;
+    a.pull().await;
+    c.change(Page, "Another note.\n").await;
+    c.push(&relay).await;
+    a.pull().await;
+    let asked = a.asked().await;
+    assert_eq!(asked.len(), 1, "{asked:#?}");
+    assert_eq!(a.own_text(&asked[0]).await, None, "{asked:#?}");
+}
+
+/// Words typed here that no save holds yet are part of what the question shows,
+/// so it isn't the two changes alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn words_typed_before_the_save_came_count() {
+    let relay = FakeRelay::start(RelayState::default());
+    let mut b = Computer::new(&relay).await;
+    b.change(Page, "Meet at nine by the gate.\n").await;
+    b.push(&relay).await;
+    let mut a = Computer::new(&relay).await;
+    a.pull().await;
+    a.change(File, "Meet at ten by the gate.\n").await;
+    b.change(File, "Meet at nine by the station.\n").await;
+    b.push(&relay).await;
+    let save = relay.state.lock().unwrap().workspace_ops.pop().unwrap();
+    assert_eq!(save["opKind"], "moment.append");
+    a.pull().await;
+    let typed = "Meet at ten by the station. Bring tea.\n";
+    a.type_live(|state| page(state, typed)).await;
+    a.call("workspace.close", json!({})).await;
+
+    let save: dohc_engine_sync::ReplicationEnvelope = serde_json::from_value(save).unwrap();
+    let mut store = EngineStore::open(&engine_db_path(&a.scratch).unwrap(), 1).unwrap();
+    let saved = "Meet at nine by the station.\n";
+    store
+        .read_with(|conn| {
+            conn.execute(
+                "INSERT OR IGNORE INTO blobs (sha256,byte_length,text) VALUES (?1,?2,?3)",
+                rusqlite::params![hex_sha256(saved.as_bytes()), saved.len() as i64, saved],
+            )
+        })
+        .unwrap();
+    dohc_engine_sync::apply_replication_envelope(
+        &mut store,
+        &mut dohc_engine_collab::WriterDocCache::new(),
+        &save,
+        &NoFaults,
+        &dohc_engine_sync::NoLiveLeases,
+    )
+    .unwrap();
+    let shown: Vec<String> = store
+        .read_with(|conn| {
+            conn.prepare("SELECT b.text FROM conflicts c JOIN blobs b ON b.sha256=c.current_blob_sha256 WHERE c.status='open'")?
+                .query_map([], |row| row.get(0))?
+                .collect::<Result<_, rusqlite::Error>>()
+        })
+        .unwrap();
+    assert_eq!(shown, [typed]);
+}
+
+/// A file that isn't a note asks as before, also when it was open in dohc.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_text_file_with_a_live_document_still_asks() {
+    let typed = |end: bool, words: &'static str| {
+        move |state: &[u8]| {
+            let file = Ydoc::wire();
+            file.apply(state).unwrap();
+            let at = if end {
+                file.plaintext_string().encode_utf16().count()
+            } else {
+                0
+            };
+            file.plaintext_insert(at as u32, words)
+        }
+    };
+    for end in [false, true] {
+        let relay = FakeRelay::start(RelayState::default());
+        let mut b = Computer::new(&relay).await;
+        b.path = "notes/trip.txt";
+        b.edit_live(typed(false, "Meet at nine.")).await;
+        b.push(&relay).await;
+        let mut a = Computer::new(&relay).await;
+        a.path = b.path;
+        a.pull().await;
+        a.edit_live(typed(end, if end { " Bring tea." } else { "Tea. " }))
+            .await;
+        b.save_file("Meet at ten.").await;
+        b.push(&relay).await;
+        a.pull().await;
+        assert_eq!(a.asked().await.len(), 1, "{:?}", a.file());
     }
 }

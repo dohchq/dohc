@@ -3632,7 +3632,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
         ],
         notes: [
           "With --json, print each conflict's sides, and the review id of a sync conflict.",
-          "When dohc joined both computers' changes, also name the change in History that has your own text before it.",
+          "When two computers changed one note, dohc asks only about words both changed in different ways. When only History has your own text from before, also name the change that replaced it.",
         ],
         parse: (input) => {
           noExtraArgs(input.operands, "version conflicts");
