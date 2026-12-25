@@ -19,6 +19,14 @@ cargo install cargo-nextest --locked --version 0.9.143
 
 ## Prove the change
 
+While you edit, run only the checks for what you changed. Run the full `pnpm test:repo` once, after your last edit.
+
+Save a long command's full output to a file and search the file. Don't rerun the command to filter its output differently:
+
+```sh
+pnpm test:repo > .agent-artifacts/test-repo.log 2>&1
+```
+
 - `pnpm qa:smoke`: launches desktop canvas, creates a canvas, edits a note, verifies disk state, restarts.
 - `pnpm qa:e2e -- --grep <test-name>`: runs one desktop flow.
 - `pnpm qa:e2e -- --grep "@two-computer-conflict|@two-computer-drag|@canvas-cutover"`: two-computer sync/conflict and canvas cutover proofs.
