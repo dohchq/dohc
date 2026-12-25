@@ -1,11 +1,19 @@
 use crate::EngineService;
+use crate::capture_driver::policy_excludes;
+use crate::lock;
+use crate::rpc::error::initial_capture_updating;
 use crate::rpc::request::{OperationCancellation, now_ms, parse};
+use dohc_engine_domain::DomainError;
 use dohc_engine_domain::work_references::WorkTargetInput;
+use dohc_engine_files::floor::is_excluded_file;
 use dohc_engine_protocol::error::{ErrorCode, WireError};
 use dohc_engine_protocol::transport::RequestContext;
 use dohc_engine_protocol::wire::WorkspaceHandle;
+use dohc_engine_runtime::RuntimeError;
+use dohc_engine_runtime::search::read_engine_search_policy;
 use serde::Deserialize;
 use serde_json::Value;
+use std::path::Path;
 
 /// A target is a handful of ids and at most one path.
 const MAX_MAKE_BYTES: usize = 16 * 1024;
@@ -20,6 +28,21 @@ struct MakeParams {
 #[serde(deny_unknown_fields)]
 struct ResolveParams {
     reference: String,
+}
+
+/// Whether the running import can still record the file at `path`: it is on
+/// disk, and no rule keeps it out of History.
+fn import_may_record(root: &Path, path: &str) -> bool {
+    if is_excluded_file(path) {
+        return false;
+    }
+    match std::fs::symlink_metadata(root.join(path)) {
+        Ok(metadata) if !metadata.is_file() => return false,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return false,
+        _ => {}
+    }
+    let policy = read_engine_search_policy(root);
+    !policy_excludes(&policy.files_policy, path) && policy.admits_new_file(path)
 }
 
 impl EngineService {
@@ -37,18 +60,58 @@ impl EngineService {
         }
         let params: MakeParams = parse(params)?;
         let open = self.open(workspace.as_ref())?;
+        let importing = open.initial_capture_is_running();
+        let named_file = match &params.target {
+            WorkTargetInput::File {
+                object_id: None,
+                path: Some(path),
+                ..
+            }
+            | WorkTargetInput::App {
+                object_id: None,
+                path: Some(path),
+                ..
+            } => Some(path.clone()),
+            _ => None,
+        };
+        if importing && named_file.is_none() {
+            return Err(initial_capture_updating());
+        }
         let cancellation = OperationCancellation::new(ctx);
-        let made = Self::read_under_ctx(
-            &cancellation,
-            "workReferences.make",
-            open.actor.make_work_reference(
+        let made = open
+            .actor
+            .make_work_reference(
                 open.workspace_id.clone(),
                 params.target,
                 now_ms()?,
                 cancellation.token(),
-            ),
-        )
-        .await?;
+            )
+            .await;
+        if importing
+            && let Some(path) = named_file
+            && let Err(RuntimeError::Domain(DomainError::WorkTargetNotFound)) = &made
+        {
+            let (root, file) = (open.root.clone(), path.clone());
+            let import = tokio::task::spawn_blocking(move || import_may_record(&root, &file));
+            let may_record = tokio::select! {
+                biased;
+                () = cancellation.token.cancelled() => {
+                    return Err(cancellation.interruption("workReferences.make (file probe)"));
+                }
+                may_record = import => may_record
+                    .map_err(|_| WireError::new(ErrorCode::Internal, "workspace operation failed"))?,
+            };
+            if may_record {
+                // The import records the file next, and its progress wake tells
+                // the caller to ask again.
+                if let Some(driver) = lock(&open.capture).as_ref() {
+                    driver.request_import_priority(&path);
+                }
+                return Err(initial_capture_updating());
+            }
+        }
+        let made =
+            Self::read_under_ctx(&cancellation, "workReferences.make", async { made }).await?;
         serde_json::to_value(made).map_err(|_| WireError::new(ErrorCode::Internal, "encode"))
     }
 

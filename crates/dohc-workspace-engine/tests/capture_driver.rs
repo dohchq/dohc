@@ -830,6 +830,146 @@ async fn a_reopen_finishes_an_interrupted_first_import_under_its_id() {
     assert_eq!(summary.as_deref(), Some("Changed while dohc was closed"));
 }
 
+/// While the first import runs, a reference answers for one file named by its
+/// path, from that file's own record. Everything else keeps waiting.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_file_named_by_its_path_gets_a_reference_while_the_import_runs() {
+    let scratch = ScratchDir::new().expect("scratch");
+    write_file(
+        scratch.path(),
+        ".dohc/files.toml",
+        b"[[rule]]\npath = \"private/**\"\ntracked = false\n",
+    );
+    write_file(scratch.path(), "private/plan.md", b"left out by a rule");
+    write_file(scratch.path(), "node_modules/app/index.html", b"left out");
+    let probe = CaptureApplyProbe::default();
+    let (transport, handle, mut events) = open_paused_import(&scratch, &probe).await;
+    let make = async |id: u64, target: serde_json::Value| {
+        transport
+            .call(
+                RequestContext::unbounded(),
+                request(
+                    id,
+                    "workReferences.make",
+                    Some(handle.clone()),
+                    json!({ "target": target }),
+                ),
+            )
+            .await
+            .map(|answer| answer.result)
+    };
+
+    // The file waits for its own record, then answers while the rest imports.
+    let last = format!("bulk/seed-{:04}.md", EARLY_IMPORT_MIN_ADDED_FILES - 1);
+    let vanished = format!("bulk/seed-{:04}.md", EARLY_IMPORT_MIN_ADDED_FILES - 2);
+    let file = json!({ "kind": "file", "path": last });
+    for (id, target) in [(100, file.clone()), (101, file.clone())] {
+        let waits = make(id, target).await.expect_err("the file has no record");
+        assert_eq!(waits.code, ErrorCode::Overloaded);
+        assert_eq!(waits.retry, Retryability::AfterBackoff);
+    }
+    probe.pause_after_next_import_commit();
+    probe.release_import_commit();
+    tokio::time::timeout(WAIT, probe.wait_until_import_commit_paused())
+        .await
+        .expect("the named file is the next unit");
+    let made = make(102, file.clone()).await.expect("the file is recorded");
+    assert_eq!(made["created"], json!(true));
+    let again = make(103, file.clone()).await.expect("the same file again");
+    assert_eq!(again["reference"], made["reference"]);
+    assert_eq!(again["created"], json!(false));
+
+    // A file dohc just wrote has a record too, before the import reads it.
+    call(
+        &transport,
+        &handle,
+        104,
+        "versionedText.write",
+        json!({
+            "versionId": "main", "objectId": "new-note", "path": "New note.md",
+            "text": "typed", "momentId": "new-note", "origin": "api",
+        }),
+    )
+    .await;
+    make(105, json!({ "kind": "file", "path": "New note.md" }))
+        .await
+        .expect("a file dohc wrote is recorded at once");
+
+    // Nothing will record these, so nobody waits for them.
+    let waits = make(110, json!({ "kind": "file", "path": vanished })).await;
+    assert_eq!(waits.expect_err("not recorded").code, ErrorCode::Overloaded);
+    std::fs::remove_file(scratch.path().join(&vanished)).expect("the file goes away");
+    for (id, path) in [
+        (111, vanished.as_str()),
+        (112, "missing.md"),
+        (113, "bulk"),
+        (114, "private/plan.md"),
+    ] {
+        for kind in ["file", "app"] {
+            let refused = make(id, json!({ "kind": kind, "path": path })).await;
+            let refused = refused.expect_err(path);
+            assert_eq!(refused.code, ErrorCode::InvalidParams, "{path}");
+            assert_eq!(refused.message, "work-target-not-found", "{path}");
+        }
+    }
+    for (id, path) in [(115, "node_modules/app/index.html"), (116, ".env")] {
+        let refused = make(id, json!({ "kind": "file", "path": path })).await;
+        let refused = refused.expect_err(path);
+        assert_eq!(refused.code, ErrorCode::InvalidParams, "{path}");
+    }
+
+    // Any other target could need a record that is still to come.
+    for (id, target) in [
+        (120, json!({ "kind": "file", "objectId": "new-note" })),
+        (121, json!({ "kind": "app", "objectId": "new-note" })),
+        (122, json!({ "kind": "documentCollection", "path": "bulk" })),
+        (123, json!({ "kind": "documentRecord", "recordId": "r" })),
+        (124, json!({ "kind": "message", "messageId": "m" })),
+        (125, json!({ "kind": "chat", "channelId": "c" })),
+        (126, json!({ "kind": "thread", "threadId": "t" })),
+        (
+            127,
+            json!({ "kind": "transactionalCollection", "datasetId": "d", "tableId": "t" }),
+        ),
+        (
+            128,
+            json!({
+                "kind": "transactionalRecord", "datasetId": "d", "tableId": "t", "recordId": 1,
+            }),
+        ),
+    ] {
+        let refused = make(id, target.clone()).await.expect_err("fenced");
+        assert_eq!(refused.code, ErrorCode::Overloaded, "{target}");
+    }
+    let resolve = transport
+        .call(
+            RequestContext::unbounded(),
+            request(
+                130,
+                "workReferences.resolve",
+                Some(handle.clone()),
+                json!({ "reference": made["reference"] }),
+            ),
+        )
+        .await
+        .expect_err("resolving waits for the import");
+    assert_eq!(resolve.code, ErrorCode::Overloaded);
+
+    assert_no_initial_settled_event(&mut events);
+    probe.release_import_commit();
+    wait_for_initial_settled_event(&mut events).await;
+    let settled = make(140, file).await.expect("after the import");
+    assert_eq!(settled["reference"], made["reference"]);
+    assert_eq!(settled["created"], json!(false));
+    assert_eq!(
+        read_text(&transport, &handle, 141, "New note.md")
+            .await
+            .as_deref(),
+        Some("typed")
+    );
+    close_workspace(&transport, handle, 150).await;
+}
+
 const STAT_HINTS: &str = ".dohc/engine/capture-stat-hints";
 
 /// Write `bytes` at `path` with an mtime well past the scanner's 2s racy-write
