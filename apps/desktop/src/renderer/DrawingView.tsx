@@ -190,6 +190,7 @@ export function DrawingView({
   }, [editor.valueRevision, truncated]);
 
   const canvasReadOnly = readOnly || engineReadOnly;
+  const file = useMemo(() => ({ workspaceId, path }), [workspaceId, path]);
   const drawingReady = engineMode || document.value !== null;
   const editorRef = useRef(editor);
   editorRef.current = editor;
@@ -357,6 +358,7 @@ export function DrawingView({
               key={engineMode ? "engine-scene" : editor.valueRevision}
               document={document.value ?? parseExcalidrawDocument(EMPTY_EXCALIDRAW_DOCUMENT)}
               sceneDoc={engine.doc ?? undefined}
+              file={file}
               images={images}
               onImageLoadFailures={setImageLoadFailures}
               imageLoadAttempt={imageLoadAttempt}

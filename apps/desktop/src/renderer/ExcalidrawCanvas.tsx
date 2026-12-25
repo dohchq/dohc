@@ -15,7 +15,7 @@ import type {
   ExcalidrawImperativeAPI,
   ExcalidrawInitialDataState,
 } from "@excalidraw/excalidraw/types";
-import { EXCALIDRAW_EXPORTABLE_APP_STATE } from "@dohc/excalidraw-scene";
+import { EXCALIDRAW_EXPORTABLE_APP_STATE, revisionDominates } from "@dohc/excalidraw-scene";
 import { openElements, restoreUpdate } from "@dohc/excalidraw-scene/opening";
 import type * as Y from "yjs";
 import type { ExcalidrawDocument } from "./excalidrawDocument";
@@ -28,6 +28,7 @@ import {
   type ExcalidrawPresenceBinding,
   type ExcalidrawPresenceCollaboration,
 } from "./collab/excalidrawPresence";
+import { registerYDocDelivery, type EditedFile } from "./pendingYDocDeliveries";
 import { useColorScheme } from "./useColorScheme";
 
 export type ExcalidrawCanvasProps = {
@@ -38,6 +39,8 @@ export type ExcalidrawCanvasProps = {
   onChange?: (serialized: string) => void;
   onLazyChange?: (serialize: () => string) => void;
   sceneDoc?: Y.Doc;
+  /** The file `sceneDoc` belongs to, so a move of it saves the stroke being drawn. */
+  file?: EditedFile;
   images?: SketchImageStore;
   // How many images did not load. A higher `imageLoadAttempt` tries them again.
   onImageLoadFailures?: (count: number) => void;
@@ -49,6 +52,10 @@ export type ExcalidrawCanvasProps = {
 const CANVAS_UI = { disabled: { minimap: true } };
 // Excalidraw otherwise starts a small canvas on the lasso.
 const SELECTION_TOOL = { type: "selection", initialized: true } as const;
+
+// Each write of a stroke in progress holds every point so far. The engine saves the whole file 800 ms after the last update
+// (DEFAULT_SETTLE_DEBOUNCE_MS), so this and the 32 ms batch (SCENE_UPDATE_FLUSH_DELAY_MS) must stay well under that.
+const HELD_WRITE_MS = 500;
 
 type LocalElementRevision = {
   id: unknown;
@@ -271,15 +278,29 @@ export default function ExcalidrawCanvas(props: ExcalidrawCanvasProps) {
       }),
     [sceneBinding],
   );
-  const activeSceneBinding = useRef(sceneBinding);
-  activeSceneBinding.current = sceneBinding;
   const pendingSceneChange = useRef<{
-    binding: ExcalidrawSceneBinding;
+    // The sketch the change was drawn in.
+    images: NonNullable<typeof sketchImages>;
     elements: readonly unknown[];
     appState: Record<string, unknown>;
     files: Record<string, unknown>;
   } | null>(null);
   const sceneChangeFrame = useRef<number | null>(null);
+  const heldWriteTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const writePendingScene = useCallback(() => {
+    const pending = pendingSceneChange.current;
+    pendingSceneChange.current = null;
+    // If editing has just stopped, this was drawn before. The document sends nothing more, but the copy set aside gets it.
+    if (pending) pending.images.apply(pending);
+  }, []);
+  const holdWrites = useCallback(() => {
+    heldWriteTimer.current = setTimeout(() => {
+      heldWriteTimer.current = undefined;
+      if (!pendingSceneChange.current) return;
+      holdWrites();
+      writePendingScene();
+    }, HELD_WRITE_MS);
+  }, [writePendingScene]);
   const presenceBinding = useRef<ExcalidrawPresenceBinding | null>(null);
   const presenceHandoff = useRef<Promise<void>>(Promise.resolve());
   const boundSceneDoc = useRef(props.sceneDoc);
@@ -302,37 +323,51 @@ export default function ExcalidrawCanvas(props: ExcalidrawCanvasProps) {
   }, []);
 
   useLayoutEffect(() => {
-    if (props.readOnly && sceneChangeFrame.current !== null) {
-      cancelAnimationFrame(sceneChangeFrame.current);
-      sceneChangeFrame.current = null;
-      pendingSceneChange.current = null;
-    }
+    const unregister = registerYDocDelivery({
+      ...(props.file && { target: props.file }),
+      pending: () => pendingSceneChange.current !== null,
+      flush: async () => writePendingScene(),
+    });
     return () => {
-      if (sceneChangeFrame.current !== null) {
-        cancelAnimationFrame(sceneChangeFrame.current);
-        sceneChangeFrame.current = null;
-      }
-      pendingSceneChange.current = null;
+      unregister();
+      if (sceneChangeFrame.current !== null) cancelAnimationFrame(sceneChangeFrame.current);
+      sceneChangeFrame.current = null;
+      clearTimeout(heldWriteTimer.current);
+      heldWriteTimer.current = undefined;
+      writePendingScene();
     };
-  }, [props.readOnly, sceneBinding]);
+  }, [props.file, props.readOnly, sceneBinding, writePendingScene]);
 
   const renderSceneDoc = useCallback(
     (transaction?: Y.Transaction) => {
       if (!sceneBinding || !readyApi) return;
+      const known = new Set(sceneBinding.current().elements.map((e) => e.id));
       const scene = sceneBinding.remote(transaction);
-      // An edit reaches the document a frame after it is made. Someone else's update must not undo it before then.
+      // An edit reaches the document up to HELD_WRITE_MS after it is made. Someone else's update must not undo it before then.
       const edited = new Map(
         transaction && !readOnlyRef.current
           ? readyApi.getSceneElementsIncludingDeleted().map((e) => [e.id, e])
           : [],
       );
+      const { newElement, multiElement } = readyApi.getAppState();
+      const drawing = (newElement ?? multiElement)?.id;
       // An element's connections depend on what else has arrived, so each update restores the whole scene.
       const elements = restoreUpdate(scene.elements as unknown as DrawnElement[], {
         restoreElements,
       }).map((element) => {
         const edit = edited.get(element.id);
-        return edit && edit.version > element.version ? edit : element;
+        edited.delete(element.id);
+        if (!edit) return element;
+        // Excalidraw adds the next points to its own copy of what is being drawn, so an equal one must not replace it.
+        // Any other equal copy is no edit, and may lack a connection to what just arrived.
+        const keep =
+          element.id === drawing
+            ? !revisionDominates(element, edit.version, edit.versionNonce)
+            : revisionDominates(edit, element.version, element.versionNonce);
+        return keep ? edit : element;
       });
+      // What the document lacks now and lacked before is still to be written. The rest, someone else deleted.
+      for (const edit of edited.values()) if (!known.has(edit.id)) elements.push(edit);
       readyApi.updateScene({
         elements: (sketchImages?.shown(elements) ?? elements) as typeof elements,
         appState: scene.appState as unknown as Parameters<
@@ -495,28 +530,22 @@ export default function ExcalidrawCanvas(props: ExcalidrawCanvasProps) {
             : (elements, appState, files) => {
                 if (readOnlyRef.current) return;
                 presenceBinding.current?.updateSelection(appState.selectedElementIds);
-                if (sceneBinding) {
+                if (sketchImages) {
                   pendingSceneChange.current = {
-                    binding: sceneBinding,
+                    images: sketchImages,
                     elements,
                     appState: appState as unknown as Record<string, unknown>,
                     files: files as unknown as Record<string, unknown>,
                   };
-                  if (sceneChangeFrame.current === null) {
-                    sceneChangeFrame.current = requestAnimationFrame(() => {
-                      sceneChangeFrame.current = null;
-                      const pending = pendingSceneChange.current;
-                      pendingSceneChange.current = null;
-                      if (
-                        !pending ||
-                        readOnlyRef.current ||
-                        activeSceneBinding.current !== pending.binding
-                      ) {
-                        return;
-                      }
-                      sketchImages?.apply(pending);
-                    });
-                  }
+                  const held = appState.cursorButton === "down";
+                  if (held && heldWriteTimer.current !== undefined) return;
+                  clearTimeout(heldWriteTimer.current);
+                  heldWriteTimer.current = undefined;
+                  if (held) holdWrites();
+                  sceneChangeFrame.current ??= requestAnimationFrame(() => {
+                    sceneChangeFrame.current = null;
+                    writePendingScene();
+                  });
                   return;
                 }
                 const appStateRecord = appState as unknown as Record<string, unknown>;
