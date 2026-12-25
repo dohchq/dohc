@@ -531,7 +531,9 @@ jobs:
           path: ${{ steps.pnpm-store.outputs.path }}
           key: node-cache-${{ runner.os }}-x64-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
           restore-keys: node-cache-${{ runner.os }}-x64-pnpm-
+      # The last worker only lints. The others run rustc to check the prepared engine.
       - name: Rust toolchain
+        if: matrix.shard != 13
         run: rustup show active-toolchain || rustup toolchain install
       - name: Install dependencies
         run: pnpm install --frozen-lockfile && pnpm --filter @dohc/app-backend-runtime build

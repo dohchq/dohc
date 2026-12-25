@@ -361,6 +361,16 @@ test("the final CI check rejects failed, cancelled, missing, and unexpectedly sk
   );
 });
 
+test("every JavaScript worker but the last, which only lints, installs the Rust toolchain", () => {
+  const job = load(workflow).jobs["javascript-workers"];
+  assert.deepEqual(
+    job.strategy.matrix.shard,
+    Array.from({ length: JS_SHARDS }, (_, index) => index),
+  );
+  const toolchain = job.steps.find((step) => step.name === "Rust toolchain");
+  assert.equal(toolchain.if, `matrix.shard != ${JS_SHARDS - 1}`);
+});
+
 test("workflows reject self-hosted runner labels", async () => {
   const directory = fileURLToPath(new URL("../.github/workflows/", import.meta.url));
   const files = (await readdir(directory, { recursive: true })).filter((file) =>
