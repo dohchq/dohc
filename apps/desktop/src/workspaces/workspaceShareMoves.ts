@@ -6,9 +6,9 @@ import { z } from "zod";
 import { sharingWords } from "@dohc/interface-words/sharing";
 import { isShareablePath } from "@dohc/security-contract/share-selector";
 import { atomicWriteFile } from "../atomicReplaceFile";
-import { WORKSPACE_NOT_SYNCED } from "../ipc/errorWords";
+import { isUnanswered, readCollectionStorageFull, WORKSPACE_NOT_SYNCED } from "../ipc/errorWords";
 import { absentAsNull, diskSpelling } from "./diskSpelling";
-import { relayIsAway } from "./relayWorkspaceProbe";
+import { RelayBusyError } from "./engineRelayClient";
 import { withExclusiveWorkspaceOperation } from "./workspaceAssets";
 import { historyPathAdmission, readWorkspaceEnginePolicy } from "./workspaceEnginePolicyFile";
 import {
@@ -96,15 +96,23 @@ const writeQueue = async (workspace: LocalStateWorkspace, queue: ShareMove[]) =>
 
 /** The home isn't open or its server isn't there now, so nothing says that the link can't follow. */
 const notYet = (error: unknown) =>
-  relayIsAway(error) ||
+  isUnanswered(error) ||
+  error instanceof RelayBusyError ||
   error instanceof LocalStateUnavailableError ||
   (error instanceof Error &&
-    (error.name === "AbortError" ||
-      ("code" in error && error.code === WORKSPACE_NOT_SYNCED) ||
-      ("status" in error && [502, 503, 504].includes(error.status as number))));
+    (("code" in error && error.code === WORKSPACE_NOT_SYNCED) ||
+      // A full server answers 503 too, until someone makes room.
+      ("status" in error &&
+        [502, 503, 504].includes(error.status as number) &&
+        readCollectionStorageFull(error) === null)));
 
-export function createWorkspaceShareMoves(
-  follow: (workspace: LocalStateWorkspace, move: ShareMove) => Promise<void>,
+export function createWorkspaceShareMoves<Operation extends { workspace: LocalStateWorkspace }>(
+  /** Runs work in the open home. */
+  withHome: <Result>(
+    workspaceId: string,
+    work: (operation: Operation) => Result | Promise<Result>,
+  ) => Promise<Result>,
+  follow: (operation: Operation, move: ShareMove) => Promise<void>,
   report: (
     workspace: LocalStateWorkspace,
     failure: { error: unknown } | null,
@@ -112,7 +120,15 @@ export function createWorkspaceShareMoves(
 ) {
   const running = new Map<string, Promise<void>>();
   const waiting = new Set<string>();
-  const resume = (workspace: LocalStateWorkspace): Promise<void> => {
+  /** Follows the move in the home that `workspace` opened. A later open starts over by itself. */
+  const followIn = (workspace: LocalStateWorkspace, move: ShareMove) =>
+    withHome(workspace.workspaceId, async (operation) => {
+      const { attachmentId, rootPath } = operation.workspace;
+      if (attachmentId !== workspace.attachmentId || rootPath !== workspace.rootPath)
+        throw new LocalStateUnavailableError("not-opened");
+      await follow(operation, move);
+    });
+  const run = (workspace: LocalStateWorkspace): Promise<void> => {
     const root = workspace.rootPath;
     const active = running.get(root);
     if (active) return active;
@@ -146,7 +162,7 @@ export function createWorkspaceShareMoves(
           };
         });
         if (!next) return;
-        if (next.matches) await follow(workspace, next.move);
+        if (next.matches) await followIn(workspace, next.move);
         await locked(async () => {
           const queue = await readQueue(workspace);
           await writeQueue(workspace, queue.slice(next.count));
@@ -164,6 +180,8 @@ export function createWorkspaceShareMoves(
     running.set(root, pending);
     return pending;
   };
+  const resume = async ({ workspaceId }: { workspaceId: string }): Promise<void> =>
+    run(await withHome(workspaceId, ({ workspace }) => workspace));
   const record: RecordShareMove = async (workspace, from, to) => {
     if (!isShareablePath(from) || !isShareablePath(to)) return;
     const files = await movedFiles(workspace.rootPath, from, to);
