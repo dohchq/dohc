@@ -468,10 +468,15 @@ describe("heavy check slots", { concurrency: 4 }, () => {
   test("a run is focused when its names match at most five test files", (t) => {
     const root = mkdtempSync(join(tmpdir(), "dohc-heavy-focus-"));
     t.after(() => rmSync(root, { recursive: true, force: true }));
-    for (const folder of ["src/few", "src/many", "node_modules/few"])
+    for (const folder of ["src/few", "src/five", "src/many", "node_modules/few", "e2e", "scripts"])
       mkdirSync(join(root, folder), { recursive: true });
     for (let index = 0; index < 6; index += 1)
       writeFileSync(join(root, `src/many/${index}.test.ts`), "");
+    for (let index = 0; index < 5; index += 1)
+      writeFileSync(join(root, `src/five/${index}.test.ts`), "");
+    // Playwright and node:test run these, not vitest.
+    for (const file of ["e2e/five.spec.ts", "scripts/five.test.mjs"])
+      writeFileSync(join(root, file), "");
     for (const file of ["src/few/Note.test.tsx", "node_modules/few/x.test.ts", "src/few/Note.tsx"])
       writeFileSync(join(root, file), "");
     for (const names of [
@@ -481,6 +486,7 @@ describe("heavy check slots", { concurrency: 4 }, () => {
       [join(root, "src/few/Note.test.tsx")],
       ["note", "src/many/0.test.ts"],
       ["src/few"],
+      ["five"],
     ])
       assert.equal(focusedRun(names, root, root), true, names.join(" "));
     for (const names of [
@@ -491,6 +497,7 @@ describe("heavy check slots", { concurrency: 4 }, () => {
       [".test.ts"],
       ["note", "many"],
       ["typo"],
+      ["e2e/five.spec.ts"],
     ])
       assert.equal(focusedRun(names, root, root), false, names.join(" "));
     // vitest resolves a filter against the working directory, not its root.

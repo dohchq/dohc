@@ -166,7 +166,8 @@ export function focusedRun(filters, root = process.cwd(), cwd = process.cwd(), o
     const name = filter.replace(/:\d+$/u, "");
     return [plain(name), plain(relative(root, resolve(cwd, name)))];
   });
-  const files = globSync("**/*.{test,spec}.*", {
+  // Every package that calls checkWorkers keeps its vitest files here. Playwright and node:test run the others.
+  const files = globSync("**/src/**/*.test.{ts,tsx}", {
     cwd: root,
     exclude: (path) => basename(path) === "node_modules",
   });
