@@ -179,6 +179,31 @@ it("opens once the workspace opens, after an open that came first could not read
   }
 });
 
+it("says a new workspace's files are still being read, then opens once they are", async () => {
+  const store = createAutomationRunStore(
+    testStoreFolder(await createTestScratch("dohc-open-while-reading-")),
+  );
+  const { executor, evaluator } = emptyExecutor(store);
+  const updating = new DaemonRefusalError(
+    {
+      code: "OVERLOADED",
+      message: "Workspace is still updating. Try again.",
+      retry: "afterBackoff",
+    },
+    undefined,
+  );
+  vi.spyOn(store, "readReachVerdicts").mockRejectedValueOnce(updating);
+  try {
+    await executor.open();
+    await expect(executor.automationsIn("Tasks")).rejects.toBe(updating);
+    await executor.workspaceOpened();
+    expect(await executor.automationsIn("Tasks")).toMatchObject({ status: "missing" });
+  } finally {
+    await executor.dispose();
+    await evaluator.close();
+  }
+});
+
 it("keeps private reach reasons out of a recipient's direct press and retry", async () => {
   const store = createAutomationRunStore(
     testStoreFolder(await createTestScratch("dohc-button-privacy-")),

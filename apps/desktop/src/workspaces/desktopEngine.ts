@@ -61,6 +61,7 @@ type EngineAuthorityState = {
 interface CollectionAutomationsLifecycle {
   notifyClaimed(): void;
   failuresChanged(): void;
+  workspaceOpened(): Promise<void>;
   pauseForEngineRestart(): void;
   resumeAfterEngineRestart(): void;
 }
@@ -91,7 +92,12 @@ interface DesktopEngineDependencies<State extends EngineAuthorityState> {
   collectionAutomations: {
     current(
       workspaceId: string,
-    ): Pick<CollectionAutomationsLifecycle, "notifyClaimed" | "failuresChanged"> | undefined;
+    ):
+      | Pick<
+          CollectionAutomationsLifecycle,
+          "notifyClaimed" | "failuresChanged" | "workspaceOpened"
+        >
+      | undefined;
   };
   notifyRenderer(scope?: WorkspaceActivityScope): void;
   // The engine announced that a workspace's drive has no rename that refuses
@@ -452,6 +458,12 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
       );
       rustEngineDaemon.onEvent((event) => {
         if (event.name === "sync.refusalsChanged") dependencies.onRefusalsChanged?.();
+        // Automations can't open while a new workspace's files are first read.
+        if (event.name === CAPTURE_INITIAL_SETTLED_EVENT) {
+          const scope = scopeOf(event.payload);
+          if (scope)
+            void dependencies.collectionAutomations.current(scope.workspaceId)?.workspaceOpened();
+        }
         if (event.name === CAPTURE_MOMENT_RECORDED_EVENT && dependencies.backgroundLiveStart) {
           const scope = scopeOf(event.payload);
           if (scope?.paths) dependencies.backgroundLiveStart.note(scope.workspaceId, scope.paths);

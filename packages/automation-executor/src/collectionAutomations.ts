@@ -58,6 +58,7 @@ import type { WatcherEvent } from "@dohc/workspace-core";
 import {
   isInvalidInputRefusal,
   isEngineStoreBusyRefusal,
+  isWorkspaceUpdatingRefusal,
   type AutomationClaim,
   type AutomationClaimSummary,
   type SharedChangeAuthor,
@@ -1581,6 +1582,8 @@ export class CollectionAutomations {
   private verdictChain: Promise<unknown> = Promise.resolve();
   private verdictsDirty = false;
   private opened: Promise<void> | null = null;
+  /** Why the last open failed, when the engine was still reading a new workspace's files. */
+  private unread: unknown = null;
   private state: "closed" | "open" | "paused" | "disposed" = "closed";
   /** Rises at each pause and close, so an open that began before one stops. */
   private generation = 0;
@@ -1686,6 +1689,7 @@ export class CollectionAutomations {
     }).then(
       () => {
         if (!current()) return;
+        this.unread = null;
         this.options.onAutomationsChanged();
         this.rosterChanged();
         this.options.onSchedulesChanged?.();
@@ -1695,7 +1699,10 @@ export class CollectionAutomations {
       },
       (error: unknown) => {
         // A later open tries again.
-        if (current()) this.opened = null;
+        if (current()) {
+          this.opened = null;
+          this.unread = isWorkspaceUpdatingRefusal(error) ? error : null;
+        }
         if (current() && isEngineStoreBusyRefusal(error)) this.scheduleBusyRetry(true);
         else this.options.onError("open Collection automations", error);
       },
@@ -6084,7 +6091,10 @@ export class CollectionAutomations {
   /** Waits for the open that reads the index. Only the workspace's own open starts one. */
   private async ready(): Promise<void> {
     if (this.opened === null)
-      throw new Error("dohc is still opening this workspace's automations. Try again in a moment.");
+      throw (
+        this.unread ??
+        new Error("dohc is still opening this workspace's automations. Try again in a moment.")
+      );
     await this.opened;
   }
 

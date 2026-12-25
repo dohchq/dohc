@@ -23,6 +23,7 @@ type State = {
   collectionAutomations: {
     notifyClaimed: Mock<() => void>;
     failuresChanged: Mock<() => void>;
+    workspaceOpened: Mock<() => Promise<void>>;
     pauseForEngineRestart: Mock<() => void>;
     resumeAfterEngineRestart: Mock<() => void>;
   };
@@ -105,6 +106,7 @@ function fixture() {
         collectionAutomations: {
           notifyClaimed: vi.fn(),
           failuresChanged: vi.fn(),
+          workspaceOpened: vi.fn(async () => {}),
           pauseForEngineRestart: vi.fn(),
           resumeAfterEngineRestart: vi.fn(),
         },
@@ -351,6 +353,21 @@ describe("desktop engine restart coordination", () => {
 });
 
 describe("desktop engine composed sessions and events", () => {
+  it("opens automations again once a new workspace's files are first read", async () => {
+    const f = fixture();
+    await f.addWorkspace("workspace");
+    try {
+      await f.engine.start();
+      const { workspaceOpened } = f.states.get("workspace")!.collectionAutomations;
+      f.client.emit("capture.importProgress", { workspaceId: "workspace" });
+      expect(workspaceOpened).not.toHaveBeenCalled();
+      f.client.emit("capture.initialSettled", { workspaceId: "workspace" });
+      expect(workspaceOpened).toHaveBeenCalledOnce();
+    } finally {
+      await f.close();
+    }
+  });
+
   it("uses the 120 second workspace open deadline and the same relay route owner", async () => {
     const f = fixture();
     const workspace = {
