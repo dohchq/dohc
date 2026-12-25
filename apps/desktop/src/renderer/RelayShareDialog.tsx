@@ -144,25 +144,24 @@ function useInvitation(
 
 // The people this selection was shared with, from the listing the Sharing
 // view reads: `invited` by email, and `onLinkShares`, whom the links list.
-// `scope` names the workspace and the selection. The list is read while
-// sharing can work, and again whenever `revision` changes.
-function useSharedPeople(input: {
+// `check` asks the server first. Without it, this is whom main last listed.
+function useListedPeople(input: {
   workspaceId: string;
   target: RelayShareTarget;
-  scope: string;
-  read: boolean;
-  revision: number;
+  key: string;
+  manual: boolean;
+  check: boolean;
 }) {
-  const { workspaceId, target, scope, read, revision } = input;
-  const query = useWorkspaceQuery(useWorkspaceSession(), {
-    // Sharing that stops retires the read under way.
-    key: `${scope}\0${read ? "read" : "held"}`,
-    manual: true,
+  const { workspaceId, target, key, manual, check } = input;
+  return useWorkspaceQuery(useWorkspaceSession(), {
+    key,
+    manual,
     load: async (signal) => {
       // A share made a moment ago is already being listed; this waits for it.
-      await bridge()
-        .requestAccessRefresh({ workspaceId, reason: "sharing-open" })
-        .catch(() => undefined);
+      if (check)
+        await bridge()
+          .requestAccessRefresh({ workspaceId, reason: "sharing-open" })
+          .catch(() => undefined);
       const invited: ListedPerson[] = [];
       const onLinkShares: ListedPerson[] = [];
       const seen = new Set<string>();
@@ -223,12 +222,43 @@ function useSharedPeople(input: {
       return { invited, onLinkShares };
     },
   });
+}
+
+// `scope` names the workspace and the selection. The list is read while
+// sharing can work, and again whenever `revision` changes. `saved` is whom
+// main last listed, and only while a check runs with no checked list to show.
+function useSharedPeople(input: {
+  workspaceId: string;
+  target: RelayShareTarget;
+  scope: string;
+  read: boolean;
+  revision: number;
+}) {
+  const { workspaceId, target, scope, read, revision } = input;
+  const query = useListedPeople({
+    workspaceId,
+    target,
+    // Sharing that stops retires the read under way.
+    key: `${scope}\0${read ? "read" : "held"}`,
+    manual: true,
+    check: true,
+  });
+  // The check's end, answered or failed, retires this read and what it held.
+  const unchecked = read && query.value === undefined && query.error === null;
+  const saved = useListedPeople({
+    workspaceId,
+    target,
+    key: `${scope}\0${unchecked ? "unchecked" : "checked"}`,
+    manual: !unchecked,
+    check: false,
+  });
   const { retry } = query;
   useEffect(() => {
     if (read) void retry();
   }, [read, retry, revision]);
   return {
     people: query.value?.invited ?? NO_PEOPLE,
+    saved: saved.value?.invited ?? NO_PEOPLE,
     onLinkShares: query.value?.onLinkShares ?? NO_PEOPLE,
     read: query.value != null,
     failed: query.error !== null,
@@ -323,9 +353,13 @@ export function RelayShareDialog(props: {
     ...(props.shareRemovals ? { shareRemovals: props.shareRemovals } : {}),
     ...(props.disconnectedAgents ? { disconnectedAgents: props.disconnectedAgents } : {}),
   });
-  const invitedPeople = (
-    held ? [] : [...local.answered(invited.people), ...local.unlisted(invited.people)]
-  ).filter(
+  const knownPeople = [...local.answered(invited.people), ...local.unlisted(invited.people)];
+  // Someone this dialog already has an answer for is not waiting for the check.
+  const uncheckedPeople = invited.saved.filter(
+    ({ grantId }) =>
+      !local.retired.includes(grantId) && !knownPeople.some((known) => known.grantId === grantId),
+  );
+  const invitedPeople = (held ? [] : [...uncheckedPeople, ...knownPeople]).filter(
     (person) =>
       !linkPane.peopleGrantIds.has(person.grantId) && !removedNow.includes(person.grantId),
   );
@@ -457,6 +491,7 @@ export function RelayShareDialog(props: {
                       workspaceId={props.workspaceId}
                       target={props.target}
                       person={person}
+                      checking={uncheckedPeople.includes(person)}
                       shareRemovals={props.shareRemovals}
                       shareCodeToo={
                         invitationCanBeBrowserLink(person.access, props.target) &&
@@ -535,6 +570,8 @@ function InvitedPersonRow(props: {
   workspaceId: string;
   target: RelayShareTarget;
   person: ListedPerson;
+  // From the saved list, so nothing changes their access until the check ends.
+  checking: boolean;
   shareRemovals: ShareRemovalNotices | undefined;
   shareCodeToo: boolean;
   onEnded: () => void;
@@ -616,7 +653,7 @@ function InvitedPersonRow(props: {
           </span>
         </>
       }
-      busy={removing}
+      busy={removing || props.checking}
       actions={[
         ...(appCanvas
           ? [
@@ -662,7 +699,7 @@ function InvitedPersonRow(props: {
       ]}
       onAccessChanged={props.onAccessChanged}
     >
-      {appCanvas && appsOpen && !removing ? (
+      {appCanvas && appsOpen && !removing && !props.checking ? (
         <CanvasShareApps
           key={`${workspaceId}:${appCanvas.id}:${person.grantId}:${person.generation}`}
           workspaceId={workspaceId}

@@ -1409,18 +1409,209 @@ describe("people and links on one surface", () => {
 
   it("shows the share a person already has when inviting them again is refused", async () => {
     const already = "This is already shared with this person. Change its level instead.";
+    // The saved list and the check's.
     bridgeMock.listSharingAccess
+      .mockResolvedValueOnce(sharingAccess([]))
       .mockResolvedValueOnce(sharingAccess([]))
       .mockResolvedValue(sharingAccess([invitedRow("ana", "ana@dohc.test")]));
     bridgeMock.createRelayShare.mockRejectedValue(new Error(already));
     const user = userEvent.setup();
     render(<RelayShareDialog workspaceId="ws-1" target={PLAN} onClose={() => {}} />);
-    await waitFor(() => expect(bridgeMock.listSharingAccess).toHaveBeenCalled());
+    await waitFor(() => expect(bridgeMock.listSharingAccess).toHaveBeenCalledTimes(2));
     expect(screen.queryByTestId("share-invited-ana")).toBeNull();
     await user.type(await screen.findByTestId("share-email"), "ana@dohc.test");
     await user.click(screen.getByTestId("share-create"));
     expect(await screen.findByText(already)).toBeTruthy();
     expect(await screen.findByTestId("share-invited-ana")).toBeTruthy();
+  });
+
+  describe("while the people are checked", () => {
+    const ana = invitedRow("ana", "ana@dohc.test");
+    const ben = invitedRow("ben", "ben@dohc.test");
+    const menuOf = (name: string) =>
+      screen.getByRole<HTMLButtonElement>("button", {
+        name: new RegExp(`${name}@dohc.test: Can view$`),
+      });
+    const unlisted = {
+      ...sharingAccess([]),
+      coverage: { kind: "unavailable", complete: false, observation: "interval" },
+    };
+    // Each check waits until the test ends it.
+    const holdChecks = () => {
+      const checks: ReturnType<typeof controllable<{ status: string }>>[] = [];
+      bridgeMock.requestAccessRefresh.mockImplementation(() => {
+        const check = controllable<{ status: string }>();
+        checks.push(check);
+        return check.promise;
+      });
+      return checks;
+    };
+    const inviteCy = async (user: User) => {
+      bridgeMock.createRelayShare.mockResolvedValue({
+        shareId: "share-cy",
+        grantId: "cy",
+        shareCode: SHARE_CODE,
+        recipientEmail: "cy@dohc.test",
+      });
+      await user.type(screen.getByTestId("share-email"), "cy@dohc.test");
+      await user.click(screen.getByTestId("share-create"));
+      await screen.findByTestId("share-invited-cy");
+    };
+
+    it("shows who had access with their menus off, then only who still does", async () => {
+      const checks = holdChecks();
+      bridgeMock.listSharingAccess.mockResolvedValue(sharingAccess([ana, ben]));
+      const user = userEvent.setup();
+      render(<RelayShareDialog workspaceId="ws-1" target={PLAN} onClose={() => {}} />);
+
+      await screen.findByTestId("share-invited-ana");
+      expect(menuOf("ana").disabled).toBe(true);
+      expect(menuOf("ben").disabled).toBe(true);
+      await user.click(menuOf("ana"));
+      expect(screen.queryByRole("menu", { hidden: true })).toBeNull();
+
+      // Someone invited meanwhile is the relay's own answer, so they can change at once.
+      await inviteCy(user);
+      expect(menuOf("cy").disabled).toBe(false);
+      expect(menuOf("ben").disabled).toBe(true);
+
+      bridgeMock.listSharingAccess.mockResolvedValue(
+        sharingAccess([ben, invitedRow("cy", "cy@dohc.test")]),
+      );
+      await act(async () => checks.at(-1)!.resolve({ status: "requested" }));
+      await waitFor(() => expect(menuOf("ben").disabled).toBe(false));
+      expect(screen.queryByTestId("share-invited-ana")).toBeNull();
+      expect(menuOf("cy").disabled).toBe(false);
+    });
+
+    it("never puts a saved list that answers late over the checked one", async () => {
+      const saved = controllable<ReturnType<typeof sharingAccess>>();
+      bridgeMock.listSharingAccess
+        .mockReturnValueOnce(saved.promise)
+        .mockResolvedValue(sharingAccess([ben]));
+      render(<RelayShareDialog workspaceId="ws-1" target={PLAN} onClose={() => {}} />);
+      await screen.findByTestId("share-invited-ben");
+      await act(async () => saved.resolve(sharingAccess([ana])));
+      expect(screen.queryByTestId("share-invited-ana")).toBeNull();
+      expect(menuOf("ben").disabled).toBe(false);
+    });
+
+    it("keeps today's answers when the server gives none, and when main has no list", async () => {
+      const checks = holdChecks();
+      bridgeMock.listSharingAccess.mockResolvedValue(sharingAccess([ana]));
+      const user = userEvent.setup();
+      render(<RelayShareDialog workspaceId="ws-1" target={PLAN} onClose={() => {}} />);
+      await screen.findByTestId("share-invited-ana");
+      await act(async () => checks[0]!.resolve({ status: "unavailable" }));
+      await waitFor(() => expect(menuOf("ana").disabled).toBe(false));
+      cleanup();
+
+      render(<RelayShareDialog workspaceId="ws-1" target={PLAN} onClose={() => {}} />);
+      await screen.findByTestId("share-invited-ana");
+      bridgeMock.listSharingAccess.mockResolvedValue(unlisted);
+      await act(async () => checks[1]!.resolve({ status: "unavailable" }));
+      const failed = await screen.findByTestId("share-people-failed");
+      expect(screen.queryByTestId("share-invited-ana")).toBeNull();
+      // The names seen before the failure stay gone while it tries again.
+      await user.click(within(failed).getByRole("button", { name: "Try again" }));
+      await waitFor(() => expect(checks).toHaveLength(3));
+      expect(screen.queryByTestId("share-invited-ana")).toBeNull();
+    });
+
+    it("leaves on the menu of someone just invited when main lists them before the check ends", async () => {
+      const checks = holdChecks();
+      bridgeMock.listSharingAccess.mockResolvedValue(unlisted);
+      const user = userEvent.setup();
+      render(<RelayShareDialog workspaceId="ws-1" target={PLAN} onClose={() => {}} />);
+      await waitFor(() => expect(checks).toHaveLength(1));
+      await act(async () => checks[0]!.resolve({ status: "unavailable" }));
+      await screen.findByTestId("share-people-failed");
+
+      // The invitation starts another check, and main has a list by now.
+      bridgeMock.listSharingAccess.mockResolvedValue(
+        sharingAccess([ben, invitedRow("cy", "cy@dohc.test")]),
+      );
+      await inviteCy(user);
+      await screen.findByTestId("share-invited-ben");
+      expect(menuOf("ben").disabled).toBe(true);
+      expect(menuOf("cy").disabled).toBe(false);
+      expect(screen.getAllByTestId("share-invited-cy")).toHaveLength(1);
+
+      // Main's list still has them when their invitation turns out to have ended.
+      bridgeMock.getShareCopyDetails.mockResolvedValue({ status: "ended" });
+      await choosePersonOption(user, screen.getByTestId("share-invited-cy"), "Copy invitation");
+      await waitFor(() => expect(screen.queryByTestId("share-invited-cy")).toBeNull());
+      expect(menuOf("ben").disabled).toBe(true);
+      bridgeMock.listSharingAccess.mockResolvedValue(sharingAccess([ben]));
+      await act(async () => checks.at(-1)!.resolve({ status: "requested" }));
+      await waitFor(() => expect(menuOf("ben").disabled).toBe(false));
+    });
+
+    it("keeps an open app review closed until the check ends after sharing stops and returns", async () => {
+      const id = "11111111-2222-4333-8444-555555555555";
+      const paths: [string] = [`canvas-${id}`];
+      const checks = holdChecks();
+      bridgeMock.listSharingAccess.mockResolvedValue(
+        sharingAccess([
+          invitedRow("ana", "ana@dohc.test", { selector: { paths, versionId: null } }),
+        ]),
+      );
+      bridgeMock.publishOwnerApp.mockResolvedValue({ kind: "canvasApps", generation: 1, apps: [] });
+      const dialog = (accessContext: AccessContext) => (
+        <RelayShareDialog
+          workspaceId="ws-1"
+          target={{ kind: "paths", paths, canvas: { id } }}
+          onClose={() => {}}
+          accessContext={accessContext}
+        />
+      );
+      const review = () => screen.queryByRole("region", { name: /^Apps for / });
+      const user = userEvent.setup();
+      const view = render(dialog(CAN_SHARE));
+      await screen.findByTestId("share-invited-ana");
+      await act(async () => checks[0]!.resolve({ status: "requested" }));
+      await waitFor(() => expect(menuOf("ana").disabled).toBe(false));
+      await choosePersonOption(user, screen.getByTestId("share-invited-ana"), "Manage apps…");
+      expect(review()).toBeTruthy();
+
+      view.rerender(
+        dialog(
+          accessContextFor({
+            connected: false,
+            workspaceSynced: false,
+            workspaceSyncConnected: false,
+          }),
+        ),
+      );
+      expect(screen.queryByTestId("share-invited-ana")).toBeNull();
+      view.rerender(dialog(CAN_SHARE));
+      await screen.findByTestId("share-invited-ana");
+      expect(menuOf("ana").disabled).toBe(true);
+      expect(review()).toBeNull();
+      await act(async () => checks.at(-1)!.resolve({ status: "requested" }));
+      await waitFor(() => expect(menuOf("ana").disabled).toBe(false));
+      expect(review()).toBeTruthy();
+    });
+
+    it("closes, and leaves one workspace's people out of the next", async () => {
+      const checks = holdChecks();
+      bridgeMock.listSharingAccess.mockImplementation(async ({ workspaceId }) =>
+        workspaceId === "ws-1" ? sharingAccess([ana]) : unlisted,
+      );
+      const onClose = vi.fn();
+      const user = userEvent.setup();
+      const { rerender } = render(
+        <RelayShareDialog workspaceId="ws-1" target={PLAN} onClose={onClose} />,
+      );
+      await screen.findByTestId("share-invited-ana");
+      await user.click(screen.getByRole("button", { name: "Close" }));
+      expect(onClose).toHaveBeenCalledOnce();
+
+      rerender(<RelayShareDialog workspaceId="ws-2" target={PLAN} onClose={onClose} />);
+      expect(screen.queryByTestId("share-invited-ana")).toBeNull();
+      await act(async () => checks[0]!.resolve({ status: "requested" }));
+      expect(screen.queryByTestId("share-invited-ana")).toBeNull();
+    });
   });
 
   describe("asks again which files can move", () => {
@@ -1484,6 +1675,7 @@ describe("people and links on one surface", () => {
       invitedRow("ben", "ben@dohc.test"),
     ]);
     bridgeMock.listSharingAccess
+      .mockResolvedValueOnce(both)
       .mockResolvedValueOnce(both)
       .mockResolvedValue(sharingAccess([invitedRow("ben", "ben@dohc.test")]));
     const shareRemovals = { removed: vi.fn(), failed: vi.fn(), agentDisconnected: vi.fn() };
