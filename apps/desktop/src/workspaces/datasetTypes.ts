@@ -28,14 +28,15 @@ export function datasetTypesPath(
   return `${DATASET_TYPES_FOLDER}/${slug || "collection"}-${definition.datasetId.toLowerCase()}.d.ts`;
 }
 
-const text = (value: string) =>
+/** A string as TypeScript writes it. */
+export const text = (value: string) =>
   JSON.stringify(value)
     .replace(/\u2028/g, "\\u2028")
     .replace(/\u2029/g, "\\u2029");
-const union = (values: readonly string[], empty: string) =>
+export const union = (values: readonly string[], empty: string) =>
   values.length ? values.map(text).join(" | ") : empty;
 
-function contractText(type: DatasetContractType | undefined): string {
+export function contractText(type: DatasetContractType | undefined): string {
   if (type === undefined) return "unknown";
   if (typeof type === "string") return type;
   if ("enum" in type)
@@ -51,11 +52,12 @@ function contractText(type: DatasetContractType | undefined): string {
   return `{ ${members.join(" ")} }`;
 }
 
-type TypesDefinition = Pick<DatasetDefinition, "name" | "operations"> & {
+export type TypesDefinition = Pick<DatasetDefinition, "name" | "operations"> & {
   tables: ReadonlyArray<Pick<DatasetTable, "tableId" | "sqlName" | "fields">>;
 };
 
-function valueType(definition: TypesDefinition, field: DatasetColumnField) {
+/** What a field's value is in a record, as dohc's own operations read and write it. */
+export function valueType(definition: TypesDefinition, field: DatasetColumnField) {
   const relation = field.relation;
   const target =
     relation &&

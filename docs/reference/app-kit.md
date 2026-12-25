@@ -315,7 +315,20 @@ Collection definitions can use `formatVersion: 2` to declare tables, fields, and
 
 ## Typed rows and operations
 
-`dohc dataset types` writes TypeScript declarations for a Collection's approved revision to `.dohc/types/<name>-<datasetId>.d.ts` at the workspace root and returns the exact `path`. `<name>` comes from the Collection's folder, for example `.dohc/types/expenses-11111111-1111-4111-8111-111111111101.d.ts` for `expenses/dataset.json`.
+With [`dohc-dev`](../../apps/desktop/src/dev/README.md#types-in-your-editor), the hooks know your Collections' operations by themselves. `useDatasetQuery("listExpenses")` returns that operation's rows, and a wrong operation, field or input is a type error. Leave out the hooks' type arguments to get this. A call with its own, such as `useDatasetQuery<Row[]>("listExpenses")`, takes any operation and input and returns what you named. `DatasetInput<"name">` and `DatasetOutput<"name">` from `dohc/app` are the same types by name, with the alias second in an app with several Collections:
+
+```tsx
+import { useDatasetPages, type DatasetOutput } from "dohc/app";
+
+type Expense = DatasetOutput<"listExpenses">["rows"][number];
+const { data } = useDatasetPages("listExpenses", { sort: { field: "Amount", direction: "desc" } });
+```
+
+- They cover the operations dohc wrote, by field name with `fieldNames` and by field ID without it. An operation of your own takes and returns `unknown` until it has a [contract](#typed-actions).
+- A `groupBy` read returns groups instead of rows, so name its type yourself: `useDatasetQuery<Groups>("listExpenses", { groupBy: "Category" })`.
+- `useApp()`'s `invoke` and `read` aren't typed this way.
+
+Without dohc-dev, `dohc dataset types` writes TypeScript declarations for a Collection's approved revision to `.dohc/types/<name>-<datasetId>.d.ts` at the workspace root and returns the exact `path`. `<name>` comes from the Collection's folder, for example `.dohc/types/expenses-11111111-1111-4111-8111-111111111101.d.ts` for `expenses/dataset.json`.
 
 ```bash
 dohc dataset types '{"workspaceId":"<workspaceId>","datasetPath":"expenses/dataset.json"}'

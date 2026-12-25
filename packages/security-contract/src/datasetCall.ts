@@ -21,8 +21,12 @@ export interface NamedDatasetCall {
 
 type Row = { [key: string]: AppBackendJson };
 
-// The host takes and gives no JSON with these as keys, so a field with such a name keeps its id in an answer.
+// The host takes and gives no JSON with these as keys.
 const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+/** What an answer by name calls a field: its name, or its id where the name can't be a key. */
+export const datasetFieldKey = ({ fieldId, name }: Pick<DatasetColumnField, "fieldId" | "name">) =>
+  UNSAFE_KEYS.has(name) ? fieldId : name;
 
 // The host refuses a longer refusal, measured in UTF-8.
 const REFUSAL_BYTES = 1024;
@@ -180,9 +184,7 @@ function nameDatasetFields(
     operation.fieldIds.includes(field.fieldId),
   );
   const ids = new Map(fields.map((field) => [field.name, field.fieldId]));
-  const names = new Map(
-    fields.flatMap(({ fieldId, name }) => (UNSAFE_KEYS.has(name) ? [] : [[fieldId, name]])),
-  );
+  const names = new Map(fields.map((field) => [field.fieldId, datasetFieldKey(field)]));
   const fieldId = (name: string) => {
     const id = ids.get(name);
     if (id === undefined) {
