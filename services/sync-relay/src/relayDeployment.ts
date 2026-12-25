@@ -149,6 +149,9 @@ class DeploymentContinuity implements RelayContinuity {
     }
     this.secondCopy?.committed({ stamp, nonce });
   }
+  unnumbered(): void {
+    this.secondCopy?.committed(null);
+  }
   close(): void {
     const { lock, side, file } = this.deployment;
     if (file !== undefined) closeSync(file);

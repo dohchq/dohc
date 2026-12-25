@@ -57,6 +57,7 @@ import {
   marker,
   moment,
   notes,
+  openLog,
   ownerOf,
   outsideOnce,
   PAGE,
@@ -359,6 +360,26 @@ describe("a relay with a second copy", () => {
       // The relay did this itself, so it doesn't count towards the limit for other programs.
       expect(notes(relay, "outside")).toEqual([]);
     });
+
+    it.each(["right after the start", "after the log was cleared before"])(
+      "is never lost when another program clears SQLite's log before the next commit, %s",
+      async (when) => {
+        const { relay, s3 } = await startedBefore();
+        const started = await start(relay, s3);
+        if (when !== "right after the start") {
+          fill(started, 2, 1_100);
+          await started.saved();
+        }
+        const other = another(relay);
+        const { length } = await openLog(s3, marker(relay.relayPath).namespace);
+        write(started, "PRAGMA user_version = 1234567");
+        // SQLite then starts its log again, and `data_version` stays as it is.
+        other.exec("PRAGMA wal_checkpoint(PASSIVE)");
+        claim(started);
+        await started.saved();
+        expect(kinds((await expectComplete(relay, s3)).slice(length))).toContain("full");
+      },
+    );
 
     it.each(["a clean stop", "a crash"])("leads to a full copy after %s", async (stop) => {
       const { relay, s3, started } = await withOne();
@@ -1180,24 +1201,47 @@ describe("the setting", () => {
     openRelayDeployment(relay.configPath).storage.close();
   });
 
-  it("lets nothing but the second copy's reader clear SQLite's log directly", () => {
+  /** How often each file of the relay's own code has this in it. */
+  function inSource(pattern: RegExp) {
     const root = fileURLToPath(new URL(".", import.meta.url));
-    const found = readdirSync(root, { recursive: true, encoding: "utf8" })
+    return readdirSync(root, { recursive: true, encoding: "utf8" })
+      .map((name) => name.replaceAll("\\", "/"))
       .filter(
         (name) =>
-          name.endsWith(".ts") && !/\.(test|fixture|test-helper|integration)\.ts$/.test(name),
+          name.endsWith(".ts") &&
+          !name.startsWith("testing/") &&
+          !/\.(test|fixture|test-helper|integration)\.ts$/.test(name),
       )
       .flatMap((name) => {
-        const text = readFileSync(join(root, name), "utf8");
-        const count = text.match(/wal_checkpoint|wal_autocheckpoint\s*[=(]/gi)?.length ?? 0;
-        return count ? [`${name.replaceAll("\\", "/")}: ${count}`] : [];
-      });
+        const count = readFileSync(join(root, name), "utf8").match(pattern)?.length ?? 0;
+        return count ? [`${name}: ${count}`] : [];
+      })
+      .sort();
+  }
+
+  it("lets nothing but the second copy's reader clear SQLite's log directly", () => {
     // Each direct clearing costs a full copy. Use `RelayCommitReader.clear`. The deployment settles an interrupted write
     // at a start, when the log is empty already. The removal of Direct messages ran once.
-    expect(found.sort()).toEqual([
+    expect(inSource(/wal_checkpoint|wal_autocheckpoint\s*[=(]/gi)).toEqual([
       "relayDeployment.ts: 2",
       "secondCopyCommits.ts: 3",
       "storage/directMessageRemoval.ts: 1",
+    ]);
+  });
+
+  it("lets nothing but the write owner begin a transaction that writes to the relay's database", () => {
+    // The second copy looks after each COMMIT of the owner. It would notice another one too late, so use `storage.tx`.
+    expect(
+      inSource(/"[^"\n]*\b(BEGIN( DEFERRED| IMMEDIATE| EXCLUSIVE)?|SAVEPOINT \w+);?"/g),
+    ).toEqual([
+      "relayContentSalvage.ts: 1", // Reads a snapshot.
+      "relayDeployment.ts: 4", // The continuity record and the lock.
+      "relaySnapshot.ts: 1", // The lock.
+      "relayUsage.ts: 1", // Reads, on a connection of its own.
+      "secondCopyStart.ts: 3", // Its notes, the comparison before the owner exists, and what a full copy reads.
+      "storage.ts: 1", // `readTx`, which only reads.
+      "storage/notices.ts: 1", // Inside a transaction of the owner.
+      "storage/writeOwner.ts: 1",
     ]);
   });
 });

@@ -130,6 +130,11 @@ export class SecondCopyLog {
     return oldest ? performance.now() - oldest.sinceMs : 0;
   }
 
+  /** Whether something that was added is not stored yet. */
+  get waits(): boolean {
+    return this.#waiting.length > 0;
+  }
+
   /** Why the last try failed. Undefined once something was stored after it. */
   get problem(): unknown {
     return this.#problem;

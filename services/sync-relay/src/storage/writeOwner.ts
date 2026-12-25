@@ -5,6 +5,8 @@ import type { SqliteDb } from "./types";
 
 export interface RelayContinuity {
   confirm(stamp: number, nonce: string, previousNonce: string): void;
+  /** Called after a COMMIT without a new number. It can still have written something, such as `PRAGMA user_version`. */
+  unnumbered?(): void;
   close(): void;
 }
 
@@ -110,6 +112,7 @@ export class RelayWriteOwner {
       began = false;
       const committedAt = timed ? performance.now() : 0;
       if (changed) this.continuity!.confirm(stamp, nonce, this.#nonce);
+      else this.continuity?.unnumbered?.();
       this.#stamp = stamp;
       this.#nonce = nonce;
       // Without continuity the owner cannot tell a write that changed nothing, so it counts every write.

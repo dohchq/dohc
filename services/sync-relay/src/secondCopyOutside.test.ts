@@ -402,9 +402,19 @@ describe("another program that writes while a full copy is made", () => {
 });
 
 describe("another program that keeps writing", () => {
-  /** Each change needs a full copy, and the relay stays alive for all of them. */
   /** How often another program changed the database in the last 24 hours. */
   const nine = () => Array.from({ length: 9 }, (_, n) => `${Date.now() - HOUR} ${n}`);
+  /** Runs this while the relay looks for room, which is the one wait before a full copy gets its number. */
+  async function whileLookingForRoom(then: () => void) {
+    const { filesystemSpace: real } =
+      await vi.importActual<typeof import("./relaySnapshot")>("./relaySnapshot");
+    vi.mocked(filesystemSpace).mockImplementationOnce(async (path) => {
+      const room = await real(path);
+      then();
+      return room;
+    });
+  }
+  /** Each change needs a full copy, and the relay stays alive for all of them. */
   async function changeOnce(
     started: Awaited<ReturnType<typeof start>>,
     other: DatabaseSync,
@@ -533,6 +543,99 @@ describe("another program that keeps writing", () => {
     await saving;
     await started.close();
   });
+
+  it.each([8, 9])(
+    "makes one full copy for one change, also when the relay writes while it looks for room (%i before)",
+    async (before) => {
+      const { relay, s3 } = await startedBefore();
+      const time = clock();
+      addNotes(relay, "outside", nine().slice(9 - before));
+      const started = await start(relay, s3);
+      await whileLookingForRoom(() => {
+        claim(started);
+        write(started, "PRAGMA user_version = 7000");
+      });
+      await changeOnce(started, another(relay), time);
+      claim(started);
+      await started.saved();
+      expect(vi.mocked(filesystemSpace)).toHaveBeenCalledTimes(1);
+      expect(notes(relay, "outside")).toHaveLength(before + 1);
+      expect(fullCopies(await expectComplete(relay, s3))).toBe(2);
+    },
+  );
+
+  it("counts a change once when it comes while the relay looks for room", async () => {
+    const { relay, s3 } = await startedBefore();
+    const time = clock();
+    addNotes(relay, "outside", nine());
+    const started = await start(relay, s3);
+    const other = another(relay);
+    await whileLookingForRoom(() => outside(other));
+    // This full copy is the relay's own.
+    write(started, "PRAGMA user_version = 7000");
+    time.pass(61 * SECOND);
+    const saving = started.saved();
+    const passing = setInterval(() => time.pass(61 * SECOND), 200);
+    await saving;
+    clearInterval(passing);
+    expect(notes(relay, "outside")).toHaveLength(10);
+    expect(fullCopies(await expectComplete(relay, s3))).toBe(2);
+  });
+
+  it("never counts an eleventh change, also while it looks for room again", async () => {
+    const { relay, s3 } = await startedBefore();
+    const time = clock();
+    addNotes(relay, "outside", nine());
+    const started = await start(relay, s3);
+    const other = another(relay);
+    const raise = vi.spyOn(RelayWriteOwner.prototype, "raise");
+    loseTheCopy(relay);
+    outside(other);
+    const saving = expect(started.saved()).rejects.toThrow("The limit is 10");
+    time.pass(61 * SECOND);
+    await vi.waitFor(() => expect(raise).toHaveBeenCalledTimes(1), 10_000);
+    await new Promise((resolve) => setTimeout(resolve, 5 * RETRY_MS));
+    await whileLookingForRoom(() => {
+      outside(other);
+      claim(started);
+    });
+    time.pass(61 * SECOND);
+    await saving;
+    expect(raise).toHaveBeenCalledTimes(1);
+    expect(notes(relay, "outside")).toHaveLength(10);
+    await started.close();
+  });
+
+  it("counts each time that something clears SQLite's log while a full copy is made", async () => {
+    const { relay, s3 } = await startedBefore();
+    const time = clock();
+    const started = await start(relay, s3);
+    const other = another(relay);
+    const { note } = SecondCopyNotes.prototype;
+    let copies = 0;
+    vi.spyOn(SecondCopyNotes.prototype, "note").mockImplementation(function (
+      this: SecondCopyNotes,
+      kind,
+      value,
+    ) {
+      note.call(this, kind, value);
+      if (kind !== "copying") return;
+      copies += 1;
+      other.exec("PRAGMA wal_checkpoint(PASSIVE)");
+      for (let n = 0; n < 2; n += 1) claim(started);
+    });
+    const passing = setInterval(() => time.pass(61 * SECOND), 100);
+    write(started, "PRAGMA user_version = 7000");
+    const goOn = async () => {
+      while (copies < 20) await started.saved();
+    };
+    await expect(goOn()).rejects.toThrow("The limit is 10");
+    clearInterval(passing);
+    // The first copy was the relay's own.
+    expect(notes(relay, "outside")).toHaveLength(10);
+    expect(copies).toBe(11);
+    await started.close();
+  }, 30_000);
 
   it("leaves no full copy for another reason either, once there were ten", async () => {
     const { relay, s3 } = await startedBefore();

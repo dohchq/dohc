@@ -261,8 +261,8 @@ export class RelaySecondCopy {
   #opening = true;
   /** A start is refused where a running relay tries again. */
   #starting = true;
-  /** A full copy gets its new number at this moment. */
-  #raising = false;
+  /** A try of a full copy has begun, and the database is not read yet. */
+  #preparing = false;
   #closing = false;
   #failedCopy: { error: unknown; atMs: number } | undefined;
   #telling: ReturnType<typeof setInterval> | undefined;
@@ -336,10 +336,14 @@ export class RelaySecondCopy {
     owner.unavailable.addEventListener("abort", () => void this.close(), { once: true });
   }
 
-  /** The write owner calls this after each commit that it has recorded. It never runs after a COMMIT that failed. */
-  committed(state: RelayState): void {
-    this.#state = state;
-    if (!this.#opening) this.#look(1);
+  /**
+   * The write owner calls this after each commit that it has recorded, and with null after one without a new number.
+   * That one must be noticed right away too, before SQLite can use its place in the log again. It never runs after a
+   * COMMIT that failed.
+   */
+  committed(state: RelayState | null): void {
+    if (state) this.#state = state;
+    if (!this.#opening) this.#look(state ? 1 : 0);
   }
 
   /** The database is open. Resolves once the second copy has exactly what is in it. */
@@ -487,9 +491,9 @@ export class RelaySecondCopy {
   }
 
   #needFullCopy(words: string): void {
-    // Right after its new number, a full copy is made that also holds whatever was found then.
-    this.#log.addFullCopy(this.#state, !this.#raising);
-    if (this.#raising) return;
+    // The full copy that is about to be made holds this too.
+    this.#log.addFullCopy(this.#state, !this.#preparing);
+    if (this.#preparing) return;
     this.#tellUntilStored();
     if (words === this.#told) return;
     this.#told = words;
@@ -514,31 +518,30 @@ export class RelaySecondCopy {
     if (this.#starting) this.#log.stop(error);
   }
 
-  /** Makes a full copy whose commit number no earlier snapshot can have. */
-  async #newCopy(): Promise<RelayFullCopy> {
-    const { stopped } = this.#log;
+  /** Gives the database the new commit number that belongs to the next full copy. */
+  async #newNumber(): Promise<void> {
     const { notes } = this.#source;
-    // A try that failed for another reason goes on with the same full copy.
-    if (!this.#counted || this.#outside || this.#dataVersion() !== this.#version)
-      this.#limitOutside();
+    this.#limitOutside();
+    // Before the commit, so that a full disk doesn't cause one with every try.
+    await this.#checkRoom();
+    this.#log.stopped.throwIfAborted();
 
-    // Everything up to here is in the copy, whoever wrote it. Anything after this makes it start over.
+    // Nothing else runs from here to the new number. Everything up to it is in the copy, whoever wrote it.
     this.#readLog();
     const version = this.#dataVersion();
     if (version !== this.#version) this.#outside = true;
+    // Again, because another program may have written during the wait.
+    this.#limitOutside();
     this.#version = version;
-
-    // Before the commit, so that a full disk doesn't cause one with every try.
-    await this.#checkRoom();
-    stopped.throwIfAborted();
     if (this.#outside) {
       notes.addOutside(Date.now());
       this.#counted = true;
       this.#outside = false;
     }
-    this.#raising = true;
     try {
       this.#owner!.raise();
+      // Whatever this commit's own look found is in the copy too.
+      this.#outside = false;
     } catch (error) {
       if (!isBusy(error)) throw error;
       const problem = new SecondCopyProblem(
@@ -547,10 +550,18 @@ export class RelaySecondCopy {
       );
       if (this.#starting) this.#log.stop(problem);
       throw problem;
-    } finally {
-      this.#raising = false;
     }
+  }
 
+  /** Makes a full copy whose commit number no earlier snapshot can have. */
+  async #newCopy(): Promise<RelayFullCopy> {
+    const { stopped } = this.#log;
+    this.#preparing = true;
+    try {
+      await this.#newNumber();
+    } finally {
+      this.#preparing = false;
+    }
     let copy: RelayFullCopy | undefined;
     try {
       copy = await copyDatabase(this.#source);
@@ -560,8 +571,7 @@ export class RelaySecondCopy {
       if (!changed) this.#flush();
       if (!changed) {
         const counted = this.#counted;
-        // The copy holds whatever was found between its new number and now.
-        this.#counted = this.#outside = false;
+        this.#counted = false;
         const failed = (error: unknown) => {
           this.#counted = counted;
           this.#copyFailed(error);
@@ -580,6 +590,8 @@ export class RelaySecondCopy {
 
   /** Another program that keeps writing would need one full copy after another. */
   #limitOutside(): void {
+    // A try that failed for another reason goes on with the same full copy.
+    if (this.#counted && !this.#outside && this.#dataVersion() === this.#version) return;
     const times = this.#source.notes.outside(Date.now());
     if (times.length >= OUTSIDE_CHANGES_PER_DAY) {
       const oldest = times.at(-OUTSIDE_CHANGES_PER_DAY)!;
@@ -641,7 +653,7 @@ export class RelaySecondCopy {
     this.#telling = setInterval(() => tell(this.#status()), TELL_EVERY_MS);
     const untilStored = async () => {
       do await this.#log.saved();
-      while (this.#log.behindForMs() > 0);
+      while (this.#log.waits);
     };
     const done = () => {
       clearInterval(this.#telling);
