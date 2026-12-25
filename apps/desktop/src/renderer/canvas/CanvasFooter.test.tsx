@@ -1,8 +1,16 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { parseRichdocMarkdown } from "@dohc/ydoc-projection";
 import { afterEach, expect, it, vi } from "vitest";
-import { CanvasFooter, clipBrowserToNote, createMarkdown, pasteOnCanvas } from "./CanvasFooter";
+import {
+  CanvasFooter,
+  clipBrowserToNote,
+  createMarkdown,
+  keepTyped,
+  pasteOnCanvas,
+} from "./CanvasFooter";
+import { dismissOrphanedDraft, useOrphanedDrafts } from "../orphanedDrafts";
+import { hasPendingEditorDrafts, saveDraftsBeforeVersionChange } from "../pendingEditorDrafts";
 import { holdTypeAhead, takeTypeAhead, type TypeAheadHold } from "./typeAhead";
 import type { CanvasContext } from "./types";
 import type { MenuEntry } from "../ui/Menu";
@@ -200,10 +208,14 @@ it("clips a page's words as plain text under a name that fits on disk", async ()
 
 it("starts a note that could not be created again with what was typed for it", async () => {
   let fail!: (error: Error) => void;
-  const ctx = context(() => new Promise((_, reject) => (fail = reject)));
+  const create = vi.fn(
+    (_: { relativePath: string; initialText?: string }) =>
+      new Promise<{ path: string }>((_, reject) => (fail = reject)),
+  );
+  const ctx = context(create);
   const button = document.body.appendChild(document.createElement("button"));
   button.focus();
-  const creating = createMarkdown(ctx);
+  let creating = createMarkdown(ctx);
   expect(document.activeElement).toBe(document.body);
   type("Pick");
   // The Library gives focus back to the button that opened it.
@@ -212,22 +224,100 @@ it("starts a note that could not be created again with what was typed for it", a
   await creating;
   expect(document.activeElement).toBe(document.body);
   expect(ctx.refuseAdd).toHaveBeenCalledOnce();
-  type(" up");
-  // A control the person moved to hears its own keys.
-  button.focus();
-  expect(fireEvent.keyDown(button, { key: "Enter" })).toBe(true);
+  type(" up_");
+
+  // Another note fails while the first one's notice waits.
+  creating = createMarkdown(ctx, { initialText: "Pasted" });
+  type("Print");
+  fail(new Error("disk full"));
+  await creating;
+  const [first, second] = vi.mocked(ctx.report).mock.calls;
+  expect(first![3]).not.toBe(second![3]);
   button.remove();
 
-  vi.stubGlobal("dohcDesktop", {
-    platform: "darwin",
-    createWorkspaceFile: async ({ relativePath }: { relativePath: string }) => ({
-      path: relativePath,
-    }),
-  });
-  vi.mocked(ctx.report).mock.lastCall![2]!();
-  type(" prints");
+  create.mockImplementation(async ({ relativePath }) => ({ path: relativePath }));
+  first![2]!();
   await vi.waitFor(() => expect(ctx.open).toHaveBeenCalledOnce());
-  expect(takeTypeAhead(ctx.open.mock.lastCall![3] as TypeAheadHold)).toBe("Pick up prints");
+  expect(create.mock.lastCall![0].initialText).toBe("Pick up\\_");
+  expect(ctx.open.mock.lastCall![3]).toMatchObject({ caret: "end" });
+  second![2]!();
+  await vi.waitFor(() => expect(ctx.open).toHaveBeenCalledTimes(2));
+  expect(create.mock.lastCall![0].initialText).toBe("Pasted\n\nPrint");
+});
+
+it("leaves a control the person moved to its focus and its keys when a note is refused", async () => {
+  let fail!: (error: Error) => void;
+  const ctx = context(() => new Promise((_, reject) => (fail = reject)));
+  const button = document.body.appendChild(document.createElement("button"));
+  const creating = createMarkdown(ctx);
+  type("Pick");
+  fireEvent.keyDown(document.body, { key: "Tab" });
+  button.focus();
+  fail(new Error("disk full"));
+  await creating;
+  expect(document.activeElement).toBe(button);
+  expect(fireEvent.keyDown(button, { key: "Enter" })).toBe(true);
+  button.remove();
+});
+
+const refusedNote = (bridge: object) => {
+  vi.stubGlobal("dohcDesktop", bridge);
+  const report = vi.fn();
+  const hold = holdTypeAhead();
+  keepTyped(hold, { workspaceId: "ws", versionId: "v1", path: "canvas-1/Untitled.md" }, report);
+  return { hold, report };
+};
+
+it("adds what was typed for a refused note after what its file says", async () => {
+  const writeWorkspaceText = vi.fn(async () => ({ status: "written" }));
+  const { hold, report } = refusedNote({
+    readWorkspaceText: async () => ({ text: "Pasted", contentHash: "h1", truncated: false }),
+    writeWorkspaceText,
+  });
+  expect(hasPendingEditorDrafts()).toBe(false);
+  type(" Milk");
+  // A version change or an exit waits for the words.
+  expect(hasPendingEditorDrafts()).toBe(true);
+  expect(await saveDraftsBeforeVersionChange("ws")).toBeNull();
+  expect(hasPendingEditorDrafts()).toBe(false);
+  await hold.kept;
+  expect(writeWorkspaceText).toHaveBeenCalledExactlyOnceWith({
+    workspaceId: "ws",
+    relativePath: "canvas-1/Untitled.md",
+    expectedVersionId: "v1",
+    expectedContentHash: "h1",
+    text: "Pasted\n\nMilk",
+  });
+  expect(report).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["can’t be read", { readWorkspaceText: () => Promise.reject(new Error("No such file")) }],
+  [
+    "isn’t plain text",
+    { readWorkspaceText: async () => ({ text: "", contentHash: "h1", notUtf8: true }) },
+  ],
+  [
+    "changed",
+    {
+      readWorkspaceText: async () => ({ text: "", contentHash: "h1" }),
+      writeWorkspaceText: async () => ({ status: "conflict" }),
+    },
+  ],
+])("sets aside what was typed for a refused note whose file %s", async (_, bridge) => {
+  const { hold, report } = refusedNote(bridge);
+  type("Milk");
+  hold.end();
+  await hold.kept;
+  const { result } = renderHook(() => useOrphanedDrafts("ws", "canvas-1/Untitled.md"));
+  expect(result.current.map(({ text, versionId }) => ({ text, versionId }))).toEqual([
+    { text: "Milk", versionId: "v1" },
+  ]);
+  expect(report.mock.lastCall![0]).toBe(
+    "Couldn’t add what you typed to Untitled.md. Open the note to copy it.",
+  );
+  expect(hasPendingEditorDrafts()).toBe(false);
+  dismissOrphanedDraft("ws", "canvas-1/Untitled.md", result.current[0]!.id);
 });
 
 it("lets go of typing after a press elsewhere, in a field, or five seconds after the last key", async () => {

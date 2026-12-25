@@ -61,6 +61,23 @@ export async function readLayout(workspaceId: string, id: string) {
   }
 }
 
+/** Adds a paragraph to the end of a note that isn't open. */
+export async function addToNote(
+  { workspaceId, versionId: expectedVersionId, path: relativePath }: NoteFile,
+  words: string,
+) {
+  const at = { workspaceId, relativePath, expectedVersionId };
+  const file = await bridge().readWorkspaceText(at);
+  if (file.truncated || file.notUtf8) throw Error("The file is too large or isn’t plain text.");
+  const { status } = await bridge().writeWorkspaceText({
+    ...at,
+    text: file.text ? file.text + "\n\n" + words : words,
+    expectedContentHash: file.contentHash,
+  });
+  if (status !== "written") throw Error("The note changed while dohc saved it.");
+}
+export type NoteFile = { workspaceId: string; versionId: string; path: string };
+
 export class OccupiedFolder extends Error {}
 // The layout belongs to the version it was made in, and another one is open now.
 export class LayoutVersionChanged extends Error {}

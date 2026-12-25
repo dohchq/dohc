@@ -18,13 +18,20 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import { isPathTaken, isUnanswered } from "../../ipc/errorWords";
 import { nextPagePath, pageFileStem } from "../workbench/new-file-name";
 import { bridge } from "../bridge";
+import { captureOrphanedDraft } from "../orphanedDrafts";
+import { basenameOf } from "../path";
+import {
+  notifyPendingEditorDraftSettled,
+  registerPendingEditorDraft,
+} from "../pendingEditorDrafts";
 import { refuse } from "../reducedMotion";
 import { isContextMenuKey } from "../ui/keys";
 import { Menu, type MenuEntry } from "../ui/Menu";
 import { registerMenuCloser } from "../ui/useDismiss";
 import { importCanvasFiles } from "./canvasImport";
+import { addToNote, type NoteFile } from "./canvasStore";
 import { useTabDrag } from "./tabDrag";
-import { holdTypeAhead, keepTypeAhead } from "./typeAhead";
+import { holdTypeAhead, keepTypeAhead, type TypeAheadHold } from "./typeAhead";
 import { pageTitle, quoteExcerpt } from "./browserUrl";
 import type { CanvasContext, Point } from "./types";
 import { CanvasPicture } from "./CanvasBackground";
@@ -101,10 +108,15 @@ function scrollTabsWithWheel(nav: HTMLElement | null) {
 // lands in it (focusCreatedFile in CanvasShell).
 export async function createMarkdown(
   ctx: CanvasContext,
-  options: { title?: string; initialText?: string; at?: Point } = {},
-  typed = "",
+  options: {
+    title?: string;
+    initialText?: string;
+    at?: Point;
+    caret?: TypeAheadHold["caret"];
+  } = {},
 ) {
-  const hold = holdTypeAhead(typed);
+  const hold = holdTypeAhead();
+  hold.caret = options.caret ?? "start";
   const used = new Set(
     [...ctx.files.map((f) => f.path), ...ctx.folders].map((path) => path.toLowerCase()),
   );
@@ -129,10 +141,14 @@ export async function createMarkdown(
       keepTypeAhead(hold, () => undefined);
       ctx.refresh();
       if (!isUnanswered(cause)) ctx.refuseAdd();
-      ctx.report("Couldn’t create a note.", cause, () => {
+      const tryAgain = () => {
         hold.end();
-        void createMarkdown(ctx, options, hold.text);
-      });
+        const words = typedText(hold.text);
+        const initialText = [options.initialText, words].filter(Boolean).join("\n\n");
+        void createMarkdown(ctx, words ? { ...options, initialText, caret: "end" } : options);
+      };
+      // Another note that fails must not replace this notice, which has the words.
+      ctx.report("Couldn’t create a note.", cause, tryAgain, "create-note:" + crypto.randomUUID());
       return;
     }
   }
@@ -155,20 +171,43 @@ export function pasteOnCanvas(ctx: CanvasContext, text: string, files: File[]) {
   return createMarkdown(ctx, { initialText: plainText(text) });
 }
 
-/** Adds what was typed for a note that never opened to the end of its file. */
-export async function addTypedText(workspaceId: string, relativePath: string, typed: string) {
-  // As in an open note, typing doesn't start with a space.
-  const words = plainText(typed.replace(/^ +/, ""));
-  if (!words) return;
-  const file = await bridge().readWorkspaceText({ workspaceId, relativePath });
-  if (file.truncated || file.notUtf8) throw Error("The note can’t take more text.");
-  const saved = await bridge().writeWorkspaceText({
-    workspaceId,
-    relativePath,
-    text: file.text ? file.text + "\n\n" + words : words,
-    expectedContentHash: file.contentHash,
+// As in an open note, typing doesn't start with a space.
+const typedText = (typed: string) => plainText(typed.replace(/^ +/, ""));
+
+/**
+ * Adds what is typed for a note that isn't open to the end of its file, once
+ * typing ends. A version change or an exit waits for that. Words the file
+ * can't take are set aside, and the note shows them.
+ */
+export function keepTyped(hold: TypeAheadHold, note: NoteFile, report: CanvasContext["report"]) {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const setAside = () =>
+    captureOrphanedDraft(note.workspaceId, note.path, hold.text, undefined, note.versionId);
+  let kept = false;
+  const unregister = registerPendingEditorDraft(
+    () => !kept && hold.text !== "",
+    () => {
+      hold.end();
+      return promise;
+    },
+    setAside,
+  );
+  hold.kept = promise;
+  keepTypeAhead(hold, (typed) => {
+    const words = typedText(typed);
+    void (words ? addToNote(note, words) : Promise.resolve())
+      .catch((cause: unknown) => {
+        setAside();
+        const name = basenameOf(note.path);
+        report(`Couldn’t add what you typed to ${name}. Open the note to copy it.`, cause, null);
+      })
+      .finally(() => {
+        kept = true;
+        unregister();
+        notifyPendingEditorDraftSettled();
+        resolve();
+      });
   });
-  if (saved.status !== "written") throw Error("The note changed while dohc saved it.");
 }
 
 /** A note beside a web page with its title, address and what was selected on it. */

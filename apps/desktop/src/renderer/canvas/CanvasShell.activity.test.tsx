@@ -88,10 +88,16 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error, versionNam
   ];
   const open = { version: versionName ? "v1" : "main", lookups: true, home: true, places: true };
   const appOpens: string[] = [];
-  const writes: { relativePath: string; text: string; expectedVersionId?: string }[] = [];
+  const writes: {
+    relativePath: string;
+    text: string;
+    expectedVersionId?: string;
+    expectedContentHash?: string;
+  }[] = [];
   let round: ((message: VersionRoundMessage) => void) | undefined;
   const held: {
     lookup?: Promise<void>;
+    save?: Promise<void>;
     activeRun?: boolean;
     lastRun?: object;
     // By Room, what an agent's own thread does with a message forwarded from it.
@@ -149,7 +155,12 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error, versionNam
       reads.layouts += 1;
       return { text, contentHash: text, truncated: false };
     },
-    writeWorkspaceText: async (write: { relativePath: string; text: string }) => {
+    writeWorkspaceText: async (write: (typeof writes)[number]) => {
+      await held.save;
+      if (write.expectedVersionId && write.expectedVersionId !== open.version)
+        throw new Error("Another version is open.");
+      if (write.expectedContentHash !== texts.get(write.relativePath))
+        return { status: "conflict" };
       writes.push(write);
       texts.set(write.relativePath, write.text);
       return { status: "written", contentHash: write.text };
@@ -200,7 +211,7 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error, versionNam
       ],
     }),
     createWorkspaceFile: async (file: { relativePath: string; initialText: string }) => {
-      if (texts.has(file.relativePath)) throw new Error("EEXIST: file already exists");
+      if (texts.has(file.relativePath)) throw Object.assign(new Error("Taken"), { code: "EEXIST" });
       texts.set(file.relativePath, file.initialText);
       return { path: file.relativePath };
     },
@@ -997,13 +1008,17 @@ it("says only that the canvas is settled when no agent is at work there", async 
   expect(await screen.findByText("Canvas settled.")).toBeTruthy();
 });
 
-it("keeps what is typed for a note the canvas refuses in that note, and makes no other", async () => {
-  const home = await openHome();
+async function refusedNote(versionName?: string) {
+  const home = await openHome([], undefined, versionName);
   home.open.places = false;
-  const notes = () => [...home.texts].filter(([path]) => path.endsWith(".md"));
   const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
   await user.click(screen.getByRole("button", { name: "Note" }));
   await screen.findByText(/^Couldn’t add Untitled\.md to /);
+  return { home, user, notes: () => [...home.texts].filter(([path]) => path.endsWith(".md")) };
+}
+
+it("keeps what is typed for a note the canvas refuses in that note, and makes no other", async () => {
+  const { home, user, notes } = await refusedNote();
   // Space presses a button that has focus.
   await user.keyboard("Pick up milk");
   expect(notes()).toEqual([[expect.stringMatching(/\/Untitled\.md$/), ""]]);
@@ -1016,9 +1031,35 @@ it("keeps what is typed for a note the canvas refuses in that note, and makes no
   await home.settle();
   expect(notes()).toEqual([[expect.anything(), "Pick up milk\n\nand eggs"]]);
 
+  // The note opens only once its words are in the file.
+  await user.click(screen.getByRole("button", { name: "Try again" }));
+  await screen.findByText(/^Couldn’t add Untitled\.md to /);
+  await user.keyboard("bread");
   home.open.places = true;
+  let save!: () => void;
+  home.held.save = new Promise((resolve) => (save = resolve));
   await user.click(screen.getByRole("button", { name: "Try again" }));
   await home.settle();
+  expect(home.known.get(reference)).toBeUndefined();
+  save();
+  await home.settle();
   expect(home.known.get(reference)).toBe(notes()[0]![0]);
-  expect(notes()).toHaveLength(1);
+  expect(notes()).toEqual([[expect.anything(), "Pick up milk\n\nand eggs\n\nbread"]]);
+});
+
+it("keeps a refused note's words, and lets go of typing, when the version changes or the home closes", async () => {
+  const { home, user, notes } = await refusedNote("Draft");
+  const typing = () => !fireEvent.keyDown(document.body, { key: "!" });
+  await user.keyboard("Milk");
+  expect(typing()).toBe(true);
+  await home.changeVersion("main");
+  expect(home.writes.at(-1)).toMatchObject({ text: "Milk\\!", expectedVersionId: "v1" });
+  expect(typing()).toBe(false);
+
+  await user.click(screen.getByRole("button", { name: "Note" }));
+  await screen.findByText(/^Couldn’t add Untitled 2\.md to /);
+  await user.keyboard("Eggs");
+  await home.restart();
+  expect(notes().at(-1)).toEqual([expect.stringMatching(/\/Untitled 2\.md$/), "Eggs"]);
+  expect(typing()).toBe(false);
 });
