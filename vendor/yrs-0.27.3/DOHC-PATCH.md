@@ -43,6 +43,18 @@ y-prosemirror and the per-edit check, and
 `the_engines_own_writer_embeds_nothing_in_a_paragraphs_text` in
 `crates/dohc-engine-collab/src/ydoc/body_sequence.rs` for the engine's writer.
 
+`remove`, in the same file, now leaves its position with the formatting that
+stands before it. Upstream passes the position's own attributes to
+`clean_format_gap`, which reads on through the formatting items after the
+position. It can also delete one before it. A change that then wrote letters
+there, as a delta does, took the marks that end or begin just after them for
+its own: `**ab**c` changed to `**a**Xc` read `**aX**c`. The cleanup now reads
+ahead on a copy, and the position's attributes are read again from the items
+left before it. Yjs keeps them apart in `cleanupFormattingGap` too. A delete
+with nothing written after it stores what it did before. Test:
+`letters_written_where_others_are_deleted_take_only_their_own_marks` in
+`crates/yrs-interop/tests/body_sequence.rs`.
+
 `src/types/text.rs` adds `Text::try_visit_items` and `TextItem`. It visits
 every live item of a text in stored order and delivers a formatting item as
 it is stored, where `try_visit_diff` folds every formatting key into a map of

@@ -1,19 +1,25 @@
 //! Folds a new tree onto a note stored as one sequence (format 2), keeping
-//! every item the two share at either end and around each changed line. The rules are section 4 of
-//! `docs/engineering/note-body-sequence.md`, and
+//! every item the two share at either end and around each changed line. The
+//! rules are section 4 of `docs/engineering/note-body-sequence.md`, and
 //! `packages/ydoc-projection/src/fixtures/body-sequence-folds.json` pins what
 //! each fold reads as.
 
-use super::body_sequence::{self, Line, Slot, Stored, Trace, BOUNDARY, CONTAINERS, LEAVES};
+use super::body_sequence::{
+    self, Line, Slot, Stored, Trace, BOUNDARY, CONTAINERS, LEAVES, PARAGRAPH,
+};
 use super::body_sequence_writer::{self, NewBody, Piece};
 use super::*;
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use yrs::types::text::TextItem;
 use yrs::types::{Attrs, Delta};
 
 const FRESH_ID_LETTERS: usize = 12;
+
+/// A save with more changes than this is written as one range.
+const MOST_CHANGES: usize = 1_000;
+/// Letters in one block can be one string, and each change in it copies what
+/// follows. A block with more changes times letters is written as one range.
+const MOST_BLOCK_WORK: usize = 100_000_000;
 
 enum Wanted {
     Unit(u16, usize),
@@ -140,6 +146,7 @@ pub(super) struct Fold {
 }
 
 /// The slots a change replaces, and the slots it writes for them.
+#[derive(Clone)]
 struct Change {
     had: Range<usize>,
     given: Range<usize>,
@@ -196,56 +203,75 @@ fn trimmed(before: &Trace, target: &Target, change: Change) -> Change {
     at(start - slid, end + slid)
 }
 
-const LINE_FEED: u16 = 0x0A;
-
 /// A slot of either side, as lines are compared by it.
 enum Part<'a> {
-    Boundary,
+    Boundary(&'static str, &'a Stored),
     Unit(u16),
-    Item(&'a (&'static str, Stored)),
+    Item(&'static str, &'a Stored),
     Skipped,
 }
 
-/// Where each line in `range` starts, and a hash lines of one content share.
-/// A line starts at a boundary, or at a line feed inside a block. An empty one
-/// has no hash.
+impl Part<'_> {
+    /// A line starts at a boundary, and inside a block at a line feed or a
+    /// hard break.
+    fn starts_a_line(&self) -> bool {
+        match self {
+            Part::Boundary(..) => true,
+            Part::Unit(unit) => *unit == 0x0A,
+            Part::Item(tag, _) => *tag == "hardBreak",
+            Part::Skipped => false,
+        }
+    }
+
+    /// `hash` with this slot in it. Lines with one hash are still compared.
+    fn hashed(&self, hash: u64) -> u64 {
+        let mix =
+            |hash: u64, next: u64| (hash.rotate_left(5) ^ next).wrapping_mul(0x517c_c1b7_2722_0a95);
+        let text = |hash, text: &str| text.bytes().map(u64::from).fold(hash, mix);
+        match self {
+            Part::Boundary(tag, attributes) | Part::Item(tag, attributes) => {
+                let settings = attributes.iter().filter_map(|(name, value)| match value {
+                    Any::String(value) if !matches!(*name, "type" | "path") => Some(value),
+                    _ => None,
+                });
+                settings.fold(text(hash, tag), |hash, value| text(hash, value))
+            }
+            Part::Unit(unit) => mix(hash, u64::from(*unit)),
+            Part::Skipped => hash,
+        }
+    }
+}
+
+/// Where each line in `range` starts, and a hash lines of one content share: of
+/// what a line holds, or of a block's own settings where it holds nothing. An
+/// empty paragraph, and an empty line inside a block, has none.
 fn lines_in<'a>(
     range: Range<usize>,
     part: impl Fn(usize) -> Part<'a>,
 ) -> Vec<(usize, Option<u64>)> {
-    let mut lines: Vec<(usize, Option<u64>)> = Vec::new();
-    let mut hasher = DefaultHasher::new();
-    for at in range {
-        let part = part(at);
-        let starts = matches!(part, Part::Boundary | Part::Unit(LINE_FEED));
-        if starts || lines.is_empty() {
-            lines.push((at, None));
-            hasher = DefaultHasher::new();
-        }
-        match part {
-            Part::Boundary | Part::Skipped => {}
-            Part::Unit(unit) => unit.hash(&mut hasher),
-            Part::Item((tag, attributes)) => {
-                tag.hash(&mut hasher);
-                for value in attributes.values() {
-                    if let Any::String(value) = value {
-                        value.hash(&mut hasher);
-                    }
-                }
-            }
-        }
-        if let Some((_, hash)) = lines.last_mut().filter(|_| !starts) {
-            *hash = Some(hasher.finish());
-        }
-    }
-    lines
+    let starts = |at: &usize| *at == range.start || part(*at).starts_a_line();
+    let mut starts: Vec<usize> = range.clone().filter(starts).collect();
+    starts.push(range.end);
+    let hashed = |line: &[usize]| {
+        let (first, holds) = (part(line[0]), line[1] > line[0] + 1);
+        let from = match first {
+            Part::Boundary(..) if holds => line[0] + 1,
+            Part::Boundary(tag, _) if tag != PARAGRAPH => line[0],
+            _ if holds => line[0],
+            _ => return (line[0], None),
+        };
+        let hash = (from..line[1]).fold(0, |hash, at| part(at).hashed(hash));
+        (line[0], Some(hash))
+    };
+    starts.windows(2).map(hashed).collect()
 }
 
 /// Every range the fold replaces, in order. Lines that hold the same on both
 /// sides stay and split what changed around them: first each line that stands
 /// once on each side, then, between two of those, each one that stands as
-/// often on both. Between two lines that stay, as many lines as there were are
-/// each changed on their own.
+/// often on both. Where lines were added or taken away, one that stands more
+/// often on one side stays too, matched from both ends. Between two lines that
+/// stay, as many lines as there were are each changed on their own.
 fn changed(before: &Trace, target: &Target) -> Vec<Change> {
     let (have, want) = (before.slots.len(), target.slots.len());
     let whole = Change {
@@ -253,32 +279,31 @@ fn changed(before: &Trace, target: &Target) -> Vec<Change> {
         given: 0..want,
     };
     let whole = trimmed(before, target, whole);
-    if whole.had.is_empty() && whole.given.is_empty() {
-        return Vec::new();
-    }
     if whole.had.is_empty() || whole.given.is_empty() {
-        return vec![whole];
+        let changes = whole.had.len() != whole.given.len();
+        return Vec::from_iter(changes.then_some(whole));
     }
     let had = |at: usize| match &before.slots[at] {
-        Slot::Line(_) => Part::Boundary,
+        Slot::Line(at) => Part::Boundary(before.lines[*at].tag, &before.lines[*at].attributes),
         Slot::Unit(unit, _) => Part::Unit(*unit),
-        Slot::Inline(item) => Part::Item(&before.inline[*item]),
+        Slot::Inline(at) => Part::Item(before.inline[*at].0, &before.inline[*at].1),
         Slot::Skipped => Part::Skipped,
     };
     let given = |at: usize| match &target.slots[at] {
-        Wanted::Line(_) => Part::Boundary,
+        Wanted::Line(at) => Part::Boundary(target.lines[*at].tag, &target.lines[*at].attributes),
         Wanted::Unit(unit, _) => Part::Unit(*unit),
-        Wanted::Inline(item) => Part::Item(&target.inline[*item]),
+        Wanted::Inline(at) => Part::Item(target.inline[*at].0, &target.inline[*at].1),
     };
-    let starts = |at: &usize| matches!(had(*at), Part::Boundary | Part::Unit(LINE_FEED));
+    let starts = |at: &usize| had(*at).starts_a_line();
     let start = (0..whole.had.start).rev().find(starts).unwrap_or(0);
     let end = (whole.had.end..have).find(starts).unwrap_or(have);
-    let had = lines_in(start..end, had);
-    let given = lines_in(start..whole.given.end + end - whole.had.end, given);
-    let had_at = |line: usize| had.get(line).map_or(end, |line| line.0);
     let given_end = whole.given.end + end - whole.had.end;
+    let had = lines_in(start..end, had);
+    let given = lines_in(start..given_end, given);
+    let had_at = |line: usize| had.get(line).map_or(end, |line| line.0);
     let given_at = |line: usize| given.get(line).map_or(given_end, |line| line.0);
     let stay = |lines: Range<usize>, wanted: Range<usize>, once: bool| {
+        let grew = lines.len() != wanted.len();
         let mut places: HashMap<u64, [Vec<usize>; 2]> = HashMap::new();
         for (side, lines, all) in [(0, lines, &had), (1, wanted, &given)] {
             for line in lines {
@@ -289,8 +314,18 @@ fn changed(before: &Trace, target: &Target) -> Vec<Change> {
         }
         let mut pairs: Vec<(usize, usize)> = places
             .into_values()
-            .filter(|[had, given]| had.len() == given.len() && (!once || had.len() == 1))
-            .flat_map(|[had, given]| had.into_iter().zip(given))
+            .filter(|[had, given]| match once {
+                true => (had.len(), given.len()) == (1, 1),
+                false => grew || had.len() == given.len(),
+            })
+            .flat_map(|[had, given]| {
+                let both = had.len().min(given.len());
+                let past = [had.len() - both, given.len() - both];
+                (0..both).map(move |at| match at < both.div_ceil(2) {
+                    true => (had[at], given[at]),
+                    false => (had[past[0] + at], given[past[1] + at]),
+                })
+            })
             .filter(|&(line, wanted)| {
                 let (at, to) = (had_at(line), given_at(wanted));
                 let length = had_at(line + 1) - at;
@@ -337,7 +372,57 @@ fn changed(before: &Trace, target: &Target) -> Vec<Change> {
         }
         (line, wanted) = (stay + 1, stay_wanted + 1);
     }
-    changes
+    let changes = within_work(before, target, changes);
+    match changes.len() > MOST_CHANGES {
+        true => vec![whole],
+        false => changes,
+    }
+}
+
+/// `changes`, with those of a block that takes too much work made one.
+fn within_work(before: &Trace, target: &Target, changes: Vec<Change>) -> Vec<Change> {
+    let block = |change: &Change| {
+        before
+            .lines
+            .partition_point(|line| line.slot <= change.had.start)
+    };
+    let end = |block: usize| {
+        before
+            .lines
+            .get(block)
+            .map_or(before.slots.len(), |line| line.slot)
+    };
+    let mut bounded = Vec::with_capacity(changes.len());
+    for group in changes.chunk_by(|a, b| block(a) == block(b)) {
+        // Letters that stay but change their marks are cut out of the string too.
+        let restyled = |pair: &[Change]| {
+            let kept = (pair[0].had.end..pair[1].had.start).zip(pair[0].given.end..);
+            let mut last = None;
+            kept.filter(|&(at, wanted)| {
+                let marks = match (&before.slots[at], &target.slots[wanted]) {
+                    (Slot::Unit(_, had), Wanted::Unit(_, given)) => Some((*had, *given)),
+                    _ => None,
+                };
+                std::mem::replace(&mut last, marks) != marks
+                    && marks.is_some_and(|(had, given)| {
+                        before.marks[had as usize] != target.marks[given]
+                    })
+            })
+            .count()
+        };
+        let cuts = group.len() + group.windows(2).map(restyled).sum::<usize>();
+        let (first, last) = (&group[0], &group[group.len() - 1]);
+        let line = block(first);
+        let letters = end(line) - line.checked_sub(1).map_or(0, end);
+        match group.len() > 1 && cuts * letters > MOST_BLOCK_WORK {
+            true => bounded.push(Change {
+                had: first.had.start..last.had.end,
+                given: first.given.start..last.given.end,
+            }),
+            false => bounded.extend_from_slice(group),
+        }
+    }
+    bounded
 }
 
 /// Each slot the fold keeps, and the slot it is on the other side.
@@ -615,7 +700,8 @@ fn formatting_at<T: ReadTxn>(
     let mut asked = asked.into_iter().peekable();
     let _ = sequence.try_visit_items(txn, |item| {
         let formats = matches!(item, TextItem::Format(..));
-        while let Some(at) = asked.next_if(|&(at, standing)| passed >= at && !(standing && formats))
+        while let Some(at) =
+            asked.next_if(|&(at, standing)| passed > at || (passed == at && !(standing && formats)))
         {
             found.insert(at, attrs.clone());
         }
@@ -843,9 +929,7 @@ impl Fold {
         for (element, name, value) in self.attributes {
             element.insert_attribute(txn, name, value);
         }
-        if !self.formats.is_empty() {
-            sequence.apply_delta(txn, self.formats);
-        }
+        sequence.apply_delta(txn, self.formats);
         let promote = |txn: &mut yrs::TransactionMut, (offset, attributes): (u32, Stored)| {
             let element =
                 sequence.insert_embed(txn, offset, yrs::XmlElementPrelim::empty(BOUNDARY));
@@ -856,11 +940,8 @@ impl Fold {
         for given in self.given {
             promote(txn, given);
         }
-        for delta in [self.middle, self.placed] {
-            if !delta.is_empty() {
-                sequence.apply_delta(txn, delta);
-            }
-        }
+        sequence.apply_delta(txn, self.middle);
+        sequence.apply_delta(txn, self.placed);
     }
 }
 
