@@ -18,20 +18,14 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import { isPathTaken, isUnanswered } from "../../ipc/errorWords";
 import { nextPagePath, pageFileStem } from "../workbench/new-file-name";
 import { bridge } from "../bridge";
-import { captureOrphanedDraft } from "../orphanedDrafts";
-import { basenameOf } from "../path";
-import {
-  notifyPendingEditorDraftSettled,
-  registerPendingEditorDraft,
-} from "../pendingEditorDrafts";
+import { openVersionOf } from "../documentVersionKey";
 import { refuse } from "../reducedMotion";
 import { isContextMenuKey } from "../ui/keys";
 import { Menu, type MenuEntry } from "../ui/Menu";
 import { registerMenuCloser } from "../ui/useDismiss";
 import { importCanvasFiles } from "./canvasImport";
-import { addToNote, type NoteFile } from "./canvasStore";
 import { useTabDrag } from "./tabDrag";
-import { holdTypeAhead, keepTypeAhead, type TypeAheadHold } from "./typeAhead";
+import { holdTypeAhead, refuseTypeAhead, renameTypeAhead, type TypeAheadHold } from "./typeAhead";
 import { pageTitle, quoteExcerpt } from "./browserUrl";
 import type { CanvasContext, Point } from "./types";
 import { CanvasPicture } from "./CanvasBackground";
@@ -108,20 +102,22 @@ function scrollTabsWithWheel(nav: HTMLElement | null) {
 // lands in it (focusCreatedFile in CanvasShell).
 export async function createMarkdown(
   ctx: CanvasContext,
-  options: {
-    title?: string;
-    initialText?: string;
-    at?: Point;
-    caret?: TypeAheadHold["caret"];
-  } = {},
+  options: { title?: string; initialText?: string; at?: Point } = {},
+  earlier?: TypeAheadHold,
 ) {
-  const hold = holdTypeAhead();
-  hold.caret = options.caret ?? "start";
   const used = new Set(
     [...ctx.files.map((f) => f.path), ...ctx.folders].map((path) => path.toLowerCase()),
   );
+  const nextPath = () =>
+    nextPagePath(ctx.folder, options.title ?? "Untitled", used, bridge().platform);
+  let path = nextPath();
+  const versionId = openVersionOf(ctx.workspaceId);
+  const hold = holdTypeAhead(
+    { workspaceId: ctx.workspaceId, versionId, path },
+    // What was typed in another version stays in Recovery.
+    earlier?.note.versionId === versionId ? earlier : undefined,
+  );
   for (;;) {
-    const path = nextPagePath(ctx.folder, options.title ?? "Untitled", used, bridge().platform);
     try {
       const file = await bridge().createWorkspaceFile({
         workspaceId: ctx.workspaceId,
@@ -135,20 +131,14 @@ export async function createMarkdown(
     } catch (cause) {
       if (isPathTaken(cause)) {
         used.add(path.toLowerCase());
+        path = nextPath();
+        renameTypeAhead(hold, path);
         continue;
       }
-      // There is no file to keep the words in, so Try again starts the note with them.
-      keepTypeAhead(hold, () => undefined);
+      refuseTypeAhead(hold);
       ctx.refresh();
       if (!isUnanswered(cause)) ctx.refuseAdd();
-      const tryAgain = () => {
-        hold.end();
-        const words = typedText(hold.text);
-        const initialText = [options.initialText, words].filter(Boolean).join("\n\n");
-        void createMarkdown(ctx, words ? { ...options, initialText, caret: "end" } : options);
-      };
-      // Another note that fails must not replace this notice, which has the words.
-      ctx.report("Couldn’t create a note.", cause, tryAgain, "create-note:" + crypto.randomUUID());
+      ctx.report("Couldn’t create a note.", cause, () => void createMarkdown(ctx, options, hold));
       return;
     }
   }
@@ -157,57 +147,16 @@ export async function createMarkdown(
 // A page's words show as written, never as links, images, lists or HTML.
 const literal = (text: string) => text.replace(/[\\`*_{}[\]()<>#+!|~&.:@$-]/g, "\\$&");
 
-// Protect indented lines from code blocks and keep blank lines as hard breaks.
-const plainText = (text: string) =>
-  literal(text.replace(/\r\n?/g, "\n"))
+export function pasteOnCanvas(ctx: CanvasContext, text: string, files: File[]) {
+  if (files.length) return importCanvasFiles(ctx, files);
+  // Protect indented lines from code blocks and keep blank lines as hard breaks.
+  const initialText = literal(text.replace(/\r\n?/g, "\n"))
     .replace(/=/g, "\\=")
     .replace(/^[ \t]/gm, (first) => (first === " " ? "&#32;" : "&#9;"))
     .replace(/\n+/g, (breaks, offset, source) =>
       offset + breaks.length === source.length ? breaks : "\\\n".repeat(breaks.length),
     );
-
-export function pasteOnCanvas(ctx: CanvasContext, text: string, files: File[]) {
-  if (files.length) return importCanvasFiles(ctx, files);
-  return createMarkdown(ctx, { initialText: plainText(text) });
-}
-
-// As in an open note, typing doesn't start with a space.
-const typedText = (typed: string) => plainText(typed.replace(/^ +/, ""));
-
-/**
- * Adds what is typed for a note that isn't open to the end of its file, once
- * typing ends. A version change or an exit waits for that. Words the file
- * can't take are set aside, and the note shows them.
- */
-export function keepTyped(hold: TypeAheadHold, note: NoteFile, report: CanvasContext["report"]) {
-  const { promise, resolve } = Promise.withResolvers<void>();
-  const setAside = () =>
-    captureOrphanedDraft(note.workspaceId, note.path, hold.text, undefined, note.versionId);
-  let kept = false;
-  const unregister = registerPendingEditorDraft(
-    () => !kept && hold.text !== "",
-    () => {
-      hold.end();
-      return promise;
-    },
-    setAside,
-  );
-  hold.kept = promise;
-  keepTypeAhead(hold, (typed) => {
-    const words = typedText(typed);
-    void (words ? addToNote(note, words) : Promise.resolve())
-      .catch((cause: unknown) => {
-        setAside();
-        const name = basenameOf(note.path);
-        report(`Couldn’t add what you typed to ${name}. Open the note to copy it.`, cause, null);
-      })
-      .finally(() => {
-        kept = true;
-        unregister();
-        notifyPendingEditorDraftSettled();
-        resolve();
-      });
-  });
+  return createMarkdown(ctx, { initialText });
 }
 
 /** A note beside a web page with its title, address and what was selected on it. */

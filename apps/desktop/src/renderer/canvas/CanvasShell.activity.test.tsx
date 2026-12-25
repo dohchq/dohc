@@ -1,7 +1,17 @@
 // @vitest-environment jsdom
 import type { Card, Layout } from "@dohc/workspace-contracts/canvas";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useEffect } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type {
   VersionRoundMessage,
@@ -16,14 +26,32 @@ import {
 } from "../../ipc/workspaceActivityBroadcast";
 import { createDesktopWorkspaceCallbacks } from "../../workspaces/desktopWorkspaceCallbacks";
 import type { NoticeTarget } from "../../notices/noticeTarget";
+import type { PageEditor } from "../MarkdownView";
 import type { RegistryEntry } from "../../workspaces/registryStore";
 import { createWorkspaceAuthorityOwner } from "../../workspaces/workspaceAuthorityOwner";
 import { WorkspaceFileListingCache } from "../../workspaces/workspaceFileListingCache";
 import { canvasFolder, newCanvas } from "./canvasStore";
+import { dismissOrphanedDraft, useAllOrphanedDrafts } from "../orphanedDrafts";
 import { playSound } from "../sound";
 import { recordShakes } from "../shakes.testSupport";
 
 vi.mock("../sound", () => ({ playSound: vi.fn(), soundOn: () => true, setSoundOn: vi.fn() }));
+
+// The page a new note's card hands over once it is ready. Left out: it never is.
+const opened = vi.hoisted(() => ({ page: undefined as unknown }));
+vi.mock("./CanvasFile", async (load) => {
+  const actual = await load<typeof import("./CanvasFile")>();
+  return {
+    ...actual,
+    FileWidget: (props: Parameters<typeof actual.FileWidget>[0]) => {
+      const { onEditorReady } = props;
+      useEffect(() => {
+        if (opened.page !== undefined) onEditorReady?.(opened.page as PageEditor | null);
+      }, [onEditorReady]);
+      return <actual.FileWidget {...props} />;
+    },
+  };
+});
 
 vi.hoisted(() => {
   class ObserverStub {
@@ -57,12 +85,16 @@ const HOME: WorkspaceSummary = {
 beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: true }));
 afterEach(() => {
   cleanup();
+  opened.page = undefined;
+  for (const { workspaceId, path, draft } of setAside())
+    void dismissOrphanedDraft(workspaceId, path, draft.id);
   vi.useRealTimers();
   vi.unstubAllGlobals();
   localStorage.clear();
 });
 
 const reference = "a".repeat(43);
+const setAside = () => renderHook(() => useAllOrphanedDrafts()).result.current;
 
 /** A home of three canvases behind main's real activity path: callbacks, listing cache, batching and payload. */
 async function openHome(cards: Card[] = [], firstLookupError?: Error, versionName?: string) {
@@ -88,16 +120,10 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error, versionNam
   ];
   const open = { version: versionName ? "v1" : "main", lookups: true, home: true, places: true };
   const appOpens: string[] = [];
-  const writes: {
-    relativePath: string;
-    text: string;
-    expectedVersionId?: string;
-    expectedContentHash?: string;
-  }[] = [];
+  const writes: { relativePath: string; text: string; expectedVersionId?: string }[] = [];
   let round: ((message: VersionRoundMessage) => void) | undefined;
   const held: {
     lookup?: Promise<void>;
-    save?: Promise<void>;
     activeRun?: boolean;
     lastRun?: object;
     // By Room, what an agent's own thread does with a message forwarded from it.
@@ -155,12 +181,7 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error, versionNam
       reads.layouts += 1;
       return { text, contentHash: text, truncated: false };
     },
-    writeWorkspaceText: async (write: (typeof writes)[number]) => {
-      await held.save;
-      if (write.expectedVersionId && write.expectedVersionId !== open.version)
-        throw new Error("Another version is open.");
-      if (write.expectedContentHash !== texts.get(write.relativePath))
-        return { status: "conflict" };
+    writeWorkspaceText: async (write: { relativePath: string; text: string }) => {
       writes.push(write);
       texts.set(write.relativePath, write.text);
       return { status: "written", contentHash: write.text };
@@ -1008,58 +1029,81 @@ it("says only that the canvas is settled when no agent is at work there", async 
   expect(await screen.findByText("Canvas settled.")).toBeTruthy();
 });
 
+/** A home whose engine refuses to place the note just asked for. */
 async function refusedNote(versionName?: string) {
   const home = await openHome([], undefined, versionName);
   home.open.places = false;
   const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
   await user.click(screen.getByRole("button", { name: "Note" }));
   await screen.findByText(/^Couldn’t add Untitled\.md to /);
-  return { home, user, notes: () => [...home.texts].filter(([path]) => path.endsWith(".md")) };
+  return {
+    home,
+    user,
+    notes: () => [...home.texts].filter(([path]) => path.endsWith(".md")),
+    aside: () => setAside().map(({ path, draft }) => [path, draft.text, draft.versionId]),
+    tryAgain: () => user.click(screen.getByRole("button", { name: "Try again" })),
+  };
 }
 
-it("keeps what is typed for a note the canvas refuses in that note, and makes no other", async () => {
-  const { home, user, notes } = await refusedNote();
+const page = (text: string) => ({
+  editor: {
+    getMarkdown: () => text,
+    insertTypedText: vi.fn((_text: string, _caret: number, _at: string) => true),
+    focus: vi.fn(),
+  },
+});
+
+it("keeps what is typed for a note the canvas refuses until Try again puts it there, and makes no other note", async () => {
+  const { home, user, notes, aside, tryAgain } = await refusedNote();
   // Space presses a button that has focus.
   await user.keyboard("Pick up milk");
-  expect(notes()).toEqual([[expect.stringMatching(/\/Untitled\.md$/), ""]]);
-  await user.click(screen.getByRole("button", { name: "Try again" }));
-  await waitFor(() => expect(notes()).toEqual([[expect.anything(), "Pick up milk"]]));
-
-  // Refused again, then left alone.
+  const made = [[expect.stringMatching(/\/Untitled\.md$/), ""]];
+  expect(notes()).toEqual(made);
+  const note = notes()[0]![0];
+  await tryAgain();
+  await screen.findByText(/^Couldn’t add Untitled\.md to /);
   await user.keyboard(" and eggs");
   await home.settle();
   await home.settle();
-  expect(notes()).toEqual([[expect.anything(), "Pick up milk\n\nand eggs"]]);
+  expect(aside()).toEqual([[note, "Pick up milk and eggs", "main"]]);
 
-  // The note opens only once its words are in the file.
-  await user.click(screen.getByRole("button", { name: "Try again" }));
-  await screen.findByText(/^Couldn’t add Untitled\.md to /);
-  await user.keyboard("bread");
   home.open.places = true;
-  let save!: () => void;
-  home.held.save = new Promise((resolve) => (save = resolve));
-  await user.click(screen.getByRole("button", { name: "Try again" }));
+  const { editor } = (opened.page = page(""));
+  await tryAgain();
   await home.settle();
-  expect(home.known.get(reference)).toBeUndefined();
-  save();
-  await home.settle();
-  expect(home.known.get(reference)).toBe(notes()[0]![0]);
-  expect(notes()).toEqual([[expect.anything(), "Pick up milk\n\nand eggs\n\nbread"]]);
+  expect(editor.insertTypedText.mock.calls).toEqual([["Pick up milk and eggs", 21, "end"]]);
+  expect(editor.focus).toHaveBeenCalled();
+  expect(aside()).toEqual([]);
+  expect(notes()).toEqual(made);
 });
 
-it("keeps a refused note's words, and lets go of typing, when the version changes or the home closes", async () => {
-  const { home, user, notes } = await refusedNote("Draft");
+it.each([
+  ["opens without an editor", null],
+  ["has another note at its path", page("Someone else’s")],
+])("sets aside what was typed for a refused note that %s", async (_, ready) => {
+  const { home, user, notes, aside, tryAgain } = await refusedNote();
+  await user.keyboard("Milk");
+  home.open.places = true;
+  opened.page = ready;
+  await tryAgain();
+  await home.settle();
+  expect(ready?.editor.insertTypedText.mock.calls ?? []).toEqual([]);
+  expect(aside()).toEqual([[notes()[0]![0], "Milk", "main"]]);
+});
+
+it("sets aside a refused note's words, and lets go of typing, when the version changes or the home closes", async () => {
+  const { home, user, aside } = await refusedNote("Draft");
   const typing = () => !fireEvent.keyDown(document.body, { key: "!" });
   await user.keyboard("Milk");
   expect(typing()).toBe(true);
   await home.changeVersion("main");
-  expect(home.writes.at(-1)).toMatchObject({ text: "Milk\\!", expectedVersionId: "v1" });
+  expect(aside()).toEqual([[expect.stringMatching(/\/Untitled\.md$/), "Milk!", "v1"]]);
   expect(typing()).toBe(false);
 
   await user.click(screen.getByRole("button", { name: "Note" }));
   await screen.findByText(/^Couldn’t add Untitled 2\.md to /);
   await user.keyboard("Eggs");
   await home.restart();
-  expect(notes().at(-1)).toEqual([expect.stringMatching(/\/Untitled 2\.md$/), "Eggs"]);
+  expect(aside()[1]).toEqual([expect.stringMatching(/\/Untitled 2\.md$/), "Eggs", "main"]);
   expect(typing()).toBe(false);
 });

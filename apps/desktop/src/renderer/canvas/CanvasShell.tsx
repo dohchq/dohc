@@ -127,7 +127,6 @@ import {
   CanvasFooter,
   CanvasStyle,
   createMarkdown,
-  keepTyped,
   pasteOnCanvas,
   type QuickSection,
   palette,
@@ -246,7 +245,7 @@ import {
   endTypeAhead,
   holdTypeAhead,
   isTypingAhead,
-  releaseFocus,
+  refuseTypeAhead,
   takeTypeAhead,
   type TypeAheadHold,
 } from "./typeAhead";
@@ -1175,15 +1174,18 @@ function Desk({
   useEffect(() => endTypeAhead, []);
   const focusCreatedFile = useCallback((page: PageEditor | null) => {
     setFocusFile(undefined);
+    const hold = focusHold.current;
+    const typing = isTypingAhead();
+    const taken = takeTypeAhead(hold, (typed) => {
+      // Try again opens what is at the path now, which can be another note.
+      if (!page || (hold?.again && page.editor.getMarkdown().trim())) return false;
+      return page.editor.insertTypedText(typed, typed.length, "end");
+    });
     // Typing is for a newer note now.
-    if (focusHold.current?.replaced) return;
-    // A note doesn't start with a space, which Markdown would have to escape.
-    const typed = takeTypeAhead(focusHold.current).replace(/^ +/, "");
-    if (!page) return;
-    if (typed && page.editor.insertTypedText(typed, typed.length, "end"))
-      return page.editor.focus();
+    if (!page || hold?.replaced) return;
+    if (taken && typing) return page.editor.focus();
     const target = document.activeElement;
-    if (!target || target === document.body) page.editor.focus(focusHold.current?.caret ?? "start");
+    if (!target || target === document.body) page.editor.focus(taken ? "end" : "start");
   }, []);
   // Counts each press on the desk and sheet opened, so work that finishes later can tell the person moved on.
   const departures = useRef(0);
@@ -2389,24 +2391,12 @@ function Desk({
       heading?: HeadingTarget,
       scrollTarget?: ScrollTarget,
     ) => {
-      let placed = false;
+      // A new note that ends up with no editor to wait for lets go of typing.
       try {
-        placed = await place(input, at, intent, hold, heading, scrollTarget);
+        await place(input, at, intent, hold, heading, scrollTarget);
       } finally {
-        if (hold && !placed && !Array.isArray(input) && input.kind === "file")
-          keepWords(hold, input.path);
-        // A new note that ends up with no editor to wait for lets go of typing.
-        else if (focusHold.current !== hold) hold?.end();
+        if (focusHold.current !== hold && !hold?.refused) hold?.end();
       }
-    };
-    // A new note that was refused still has its file, so what was typed for it goes there.
-    const keepWords = (hold: TypeAheadHold, path: string) => {
-      if (focusHold.current === hold) {
-        focusHold.current = undefined;
-        setFocusFile(undefined);
-      }
-      if (!hold.kept) keepTyped(hold, { workspaceId, versionId, path }, report);
-      if (!live.current) hold.end();
     };
     const place = async (
       input: Source | Source[],
@@ -2415,7 +2405,7 @@ function Desk({
       hold: TypeAheadHold | undefined,
       heading?: HeadingTarget,
       scrollTarget?: ScrollTarget,
-    ): Promise<boolean> => {
+    ) => {
       const fullUrls: string[] = [];
       const visit = intent === "openApp" ? ++openRequest.current : undefined;
       const departuresBefore = departures.current;
@@ -2441,13 +2431,14 @@ function Desk({
             return reference;
           }),
         );
-        if (!live.current || (visit !== undefined && visit !== openRequest.current)) return false;
+        if (!live.current || (visit !== undefined && visit !== openRequest.current)) return;
         for (const [j, result] of results.entries()) {
           const source = batch[j]!;
           const identity = addNoticeIdentity(canvas, source);
           if (result.status === "rejected") {
             // Trying again repeats the refusal, so there is no Try again.
             const refused = isWorkFileRefused(result.reason);
+            if (hold) refuseTypeAhead(hold);
             if (!isUnanswered(result.reason)) refuseOn(canvas, []);
             report(
               refused
@@ -2456,15 +2447,13 @@ function Desk({
               result.reason,
               refused
                 ? null
-                : () => {
-                    const again = intent === "openApp" ? undefined : intent;
-                    if (!hold || source.kind !== "file") return void open(source, at, again);
-                    // Its words are in the file before it opens, and typing goes on after them.
-                    const next = holdTypeAhead();
-                    next.caret = "end";
-                    keepTyped(next, { workspaceId, versionId, path: source.path }, report);
-                    void hold.kept?.then(() => open(source, at, again, next));
-                  },
+                : () =>
+                    void open(
+                      source,
+                      at,
+                      intent === "openApp" ? undefined : intent,
+                      hold && live.current ? holdTypeAhead(hold.note, hold) : undefined,
+                    ),
               identity,
             );
             continue;
@@ -2506,8 +2495,6 @@ function Desk({
             const target = document.activeElement;
             if (target instanceof HTMLElement && target.matches(".cv-add-button, .cv-stage"))
               target.blur();
-            // Try again leaves focus on the Notices button.
-            if (hold) releaseFocus(hold);
             setFocusFile(focus.id);
             focusHold.current = hold;
           }
@@ -2523,8 +2510,10 @@ function Desk({
           );
           setExpanded(null);
           const existing = placed.layout === now;
-          alreadyPlaced = existing;
-          if (intent === "openApp" && focus.reference === items[0]?.reference) appCard = focus.id;
+          if (intent === "openApp" && focus.reference === items[0]?.reference) {
+            appCard = focus.id;
+            alreadyPlaced = existing;
+          }
           if (
             !existing &&
             !at &&
@@ -2571,7 +2560,6 @@ function Desk({
           launches.current.set(page.key, fullUrls[i]!);
           startRunning(page);
         });
-      return placedAll || alreadyPlaced;
     };
     const latest: CanvasActions = {
       open,
