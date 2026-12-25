@@ -13,7 +13,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use crate::SyncError;
 use crate::conflict_resolve_v1::newest_incoming_text;
 use crate::moment_apply::{
-    ConflictRole, ConflictSide, ContentKind, Metadata, coalesce_conflict_side,
+    ConflictRole, ConflictSide, ContentKind, Metadata, coalesce_conflict_side, text_before,
 };
 use crate::ydoc_apply::map_domain_hard_error;
 
@@ -102,6 +102,26 @@ pub fn review_conflict_in(
     ]);
     *conflict = shown;
     Ok(Some(hex_sha256(named.to_string().as_bytes())))
+}
+
+/// The change in History that joined another computer's text into this one's
+/// and that this question asked about, when neither side shows what this
+/// computer had before it.
+pub fn own_text_moment_in(
+    conn: &Connection,
+    asked: &TextConflict,
+) -> Result<Option<String>, SyncError> {
+    let (Some(joined), Some(incoming)) = (&asked.current.snapshot, &asked.incoming.snapshot) else {
+        return Ok(None);
+    };
+    let join = &joined.latest_moment_id;
+    if asked.status != ConflictStatus::Open || !join.starts_with("moment-ydoc-apply-") {
+        return Ok(None);
+    }
+    let own = text_before(conn, &asked.workspace_id, join)?;
+    Ok(own
+        .filter(|own| own != &incoming.blob_sha256)
+        .map(|_| join.clone()))
 }
 
 /// Point an open question at the file as it is now, for an answer given to

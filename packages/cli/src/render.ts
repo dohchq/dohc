@@ -54,6 +54,11 @@ function conflictLines(
             "  A newer version from another computer is waiting. It comes in after you resolve this conflict.",
           ]
         : []),
+      ...(conflict.review?.ownTextMomentId
+        ? [
+            `  Your own text from before is in History: dohc history show ${conflict.review.ownTextMomentId} --before`,
+          ]
+        : []),
     ]),
     ...(page.nextAfterConflictId
       ? [`More conflicts; use --after ${page.nextAfterConflictId}`]

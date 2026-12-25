@@ -71,7 +71,7 @@ pub use conflict_resolve_v1::{
     FormatTwoConversion, PreparedLocalConflictResolveV1, commit_local_conflict_resolve_v1_in_tx,
     convert_note_to_format_two_in_tx, prepare_local_conflict_resolve_v1_in_tx,
 };
-pub use conflict_review::{answer_review_in_tx, review_conflict_in};
+pub use conflict_review::{answer_review_in_tx, own_text_moment_in, review_conflict_in};
 pub use cursor::{
     CursorCommit, CursorKind, OrdinaryPullCompletion, RelayCursor, ShareCursor, SharedPeerPosition,
     abandon_ordinary_pull, commit_relay_cursor, commit_share_cursor, ordinary_pull_unfinished_in,

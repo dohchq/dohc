@@ -1,3 +1,4 @@
+import { documentWords } from "@dohc/interface-words/documents";
 import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
 import { ChevronDown, FileArchive, FileText, Hourglass } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -30,6 +31,8 @@ const CHANGED_BEFORE_CHOICE =
 
 const shownPath = (path: string) =>
   `${path.slice(0, path.lastIndexOf("/") + 1)}${fileDisplayName(path)}`;
+
+type OpenHistory = (moment: { momentId: string; path: string }) => void;
 
 type ConflictPage = Awaited<ReturnType<ReturnType<typeof bridge>["listWorkspaceVersionConflicts"]>>;
 
@@ -205,8 +208,10 @@ function ConflictResolver(props: {
   onDraft: (conflictId: string, draft: WorkspaceVersionConflict | null) => void;
   onResolved: (remaining: ResolveWorkspaceVersionConflictResult) => void;
   onStale?: () => void;
+  onOpenHistory?: OpenHistory;
 }) {
-  const { closed, conflict, expanded, onDraft, workspaceId } = props;
+  const { closed, conflict, expanded, onDraft, onOpenHistory, workspaceId } = props;
+  const ownTextMomentId = conflict.review?.ownTextMomentId;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [combined, setCombined] = useState<string | null>(null);
@@ -443,6 +448,22 @@ function ConflictResolver(props: {
               conflict.
             </p>
           ) : null}
+          {ownTextMomentId && onOpenHistory ? (
+            <div
+              data-testid="version-conflict-own-text"
+              className="mb-2 flex flex-wrap items-center gap-2 text-[12px] leading-4 text-muted"
+            >
+              {documentWords.ownTextInHistory}
+              <SecondaryButton
+                size="compact"
+                type="button"
+                data-testid="version-conflict-open-history"
+                onClick={() => onOpenHistory({ momentId: ownTextMomentId, path: conflict.path })}
+              >
+                {documentWords.openHistory}
+              </SecondaryButton>
+            </div>
+          ) : null}
           {isBinary ? (
             <div
               data-testid="version-conflict-binary"
@@ -605,6 +626,7 @@ export function ConflictList(props: {
   onResolved: (remaining: ResolveWorkspaceVersionConflictResult) => void;
   // Reads the window again after a refusal, because a file in it changed.
   onStale?: () => void;
+  onOpenHistory?: OpenHistory;
 }) {
   // `undefined` means the user has not chosen yet. `null` means the user
   // collapsed the open card, which is a state they are allowed to be in — the
@@ -658,6 +680,7 @@ export function ConflictList(props: {
           onToggle={() => setChosenId(conflict.conflictId === openId ? null : conflict.conflictId)}
           onResolved={props.onResolved}
           onStale={props.onStale}
+          onOpenHistory={props.onOpenHistory}
         />
       ))}
       {props.hasMore ? (
@@ -723,6 +746,7 @@ export function ConflictReviewDialog(props: {
   // Omit it only when the operation did not change the active version, or
   // when it failed and nobody knows what stuck.
   onWorkspaceStateChanged: (activeVersionId?: string) => void;
+  onOpenHistory?: OpenHistory;
   onClose: () => void;
 }) {
   const { workspaceId } = props;
@@ -1050,6 +1074,7 @@ export function ConflictReviewDialog(props: {
               ]}
               onResolved={onResolved}
               onStale={() => refreshRef.current?.schedule()}
+              onOpenHistory={props.onOpenHistory}
             />
           ) : null}
         </div>

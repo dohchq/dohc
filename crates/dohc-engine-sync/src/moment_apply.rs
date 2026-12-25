@@ -1614,6 +1614,19 @@ fn apply_moment_append(
     }
     ensure_file_object(tx, &envelope.workspace_id, payload)?;
     insert_moment(tx, &envelope.workspace_id, payload, &remote_before, true)?;
+    if mode.ordinary()
+        && payload.operation == "write"
+        && conflicting_occupant.is_none()
+        && let (Some(snapshot), Some(text)) = (local.as_ref(), after_text.as_deref())
+        && snapshot.path == payload.payload_after_path
+        && joined_without_a_clash(tx, envelope, payload, snapshot, text)?
+    {
+        return Ok(MomentApplyResult {
+            conflicts_opened: 0,
+            materialization_changes: Vec::new(),
+            record_facts: None,
+        });
+    }
     let recorded_head = if ydoc_holds_current {
         select_snapshot_by_object(
             tx,
@@ -1720,6 +1733,77 @@ fn apply_moment_append(
         materialization_changes: Vec::new(),
         record_facts: None,
     })
+}
+
+/// Whether the note here is exactly both computers' changes to the text they
+/// shared, and they changed different words. Then nothing is left to ask.
+fn joined_without_a_clash(
+    tx: &Transaction<'_>,
+    envelope: &ReplicationEnvelope,
+    payload: &MomentAppendPayload,
+    here: &Snapshot,
+    text: &str,
+) -> Result<bool, SyncError> {
+    let (workspace, version) = (&envelope.workspace_id, &payload.version_id);
+    let key = DocKey::new(workspace, version, &payload.object_id)
+        .map_err(|_| SyncError::CoordinateDiverged)?;
+    let was_text = ContentKind::from_wire(payload.before_content_kind.as_deref());
+    let shared = payload.before_blob_sha256.as_deref();
+    let Some(shared) = shared.filter(|_| was_text == ContentKind::Text) else {
+        return Ok(false);
+    };
+    if crate::ydoc_apply::open_sync_conflict_for_object(tx, workspace, version, &payload.object_id)?
+        .is_some()
+    {
+        return Ok(false);
+    }
+    // A save's own edits come just before it. The last one joined them here.
+    let joined_at: Option<i64> = tx
+        .query_row(
+            "SELECT MAX(origin_seq) FROM replication_log WHERE workspace_id=?1 AND origin_id=?2 \
+               AND origin_seq<?3 AND op_kind='ydoc.update' \
+               AND json_extract(payload_json,'$.versionId')=?4 \
+               AND json_extract(payload_json,'$.objectId')=?5",
+            params![
+                workspace,
+                envelope.origin_id,
+                envelope.origin_seq,
+                version,
+                payload.object_id
+            ],
+            |row| row.get(0),
+        )
+        .map_err(SyncError::corrupt)?;
+    let origin = &envelope.origin_id;
+    let join =
+        joined_at.map(|seq| crate::ydoc_apply::ydoc_apply_moment_id(&key, &here.path, origin, seq));
+    if join.as_ref() != Some(&here.latest_moment_id) {
+        return Ok(false);
+    }
+    let Some(own) = text_before(tx, workspace, &here.latest_moment_id)? else {
+        return Ok(false);
+    };
+    let (shared, own) = (require_blob_text(tx, shared)?, require_blob_text(tx, &own)?);
+    Ok(dohc_engine_domain::holds_both_changes(
+        &shared, &own, text, &here.text,
+    ))
+}
+
+/// The hash of the text a change in History replaced.
+pub(crate) fn text_before(
+    conn: &rusqlite::Connection,
+    workspace_id: &str,
+    moment_id: &str,
+) -> Result<Option<String>, SyncError> {
+    conn.query_row(
+        "SELECT before_blob_sha256 FROM moments WHERE workspace_id=?1 AND moment_id=?2 \
+           AND COALESCE(sync_record_only,0)=0",
+        params![workspace_id, moment_id],
+        |row| row.get(0),
+    )
+    .optional()
+    .map(Option::flatten)
+    .map_err(SyncError::corrupt)
 }
 
 /// Show `current` in a question about this file's two names. A question about

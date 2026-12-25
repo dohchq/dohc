@@ -1707,7 +1707,7 @@ it("gives an agent a conflict's review id and both names of its file", async () 
         current: side("left.md"),
         incoming: side("right.md"),
         metadata: { origin: "sync" },
-        review: { id: "r1" },
+        review: { id: "r1", ownTextMomentId: "join-1" },
       },
     ],
     nextAfterConflictId: null,
@@ -1736,7 +1736,7 @@ it("gives an agent a conflict's review id and both names of its file", async () 
       currentText: "left.md",
       incomingText: "right.md",
       baseText: "order.md",
-      review: { id: "r1" },
+      review: { id: "r1", ownTextMomentId: "join-1" },
     },
   ]);
 });

@@ -67,6 +67,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+const onOpenHistory = vi.fn();
+
 function show() {
   render(
     <WorkspaceSessionProvider workspaceId="ws-1">
@@ -74,6 +76,7 @@ function show() {
         beginLineageOperation={async () => () => {}}
         workspaceId="ws-1"
         onWorkspaceStateChanged={() => {}}
+        onOpenHistory={onOpenHistory}
         onClose={() => {}}
       />
     </WorkspaceSessionProvider>,
@@ -102,6 +105,20 @@ it.each(["keep-current", "keep-incoming"])(
     await waitFor(() => expect(sent()).toEqual(["first", "second"]));
   },
 );
+
+it("leads to your own text in History when dohc joined both changes", async () => {
+  await open(asked("first", { review: { id: "first", ownTextMomentId: "join-1" } }));
+  expect(screen.getByTestId("version-conflict-own-text").textContent).toContain(
+    "Your own text from before is in History.",
+  );
+  press("open-history");
+  expect(onOpenHistory).toHaveBeenCalledWith({ momentId: "join-1", path: "notes.md" });
+});
+
+it("says nothing about History when your own text is one of the copies", async () => {
+  await open(asked("first"));
+  expect(screen.queryByTestId("version-conflict-own-text")).toBeNull();
+});
 
 /** Lets a test tell the dialog that the file changed. */
 function activity() {

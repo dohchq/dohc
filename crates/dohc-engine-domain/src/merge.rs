@@ -1853,16 +1853,16 @@ fn committed<T>(outcome: TxnOutcome<T>) -> Result<T, DomainError> {
     }
 }
 
-struct Hunk<'a> {
-    base_start: usize,
-    base_end: usize,
-    replacement: &'a [&'a str],
+pub(crate) struct Hunk<'a, 'text> {
+    pub(crate) base_start: usize,
+    pub(crate) base_end: usize,
+    pub(crate) replacement: &'a [&'text str],
 }
 
 const MATCH_SCORE: u32 = 1 << 16;
 const CHECK_WORK: usize = 4;
 
-fn align(base: &[&str], side: &[&str], prefer: &[bool]) -> Vec<(usize, usize)> {
+pub(crate) fn align(base: &[&str], side: &[&str], prefer: &[bool]) -> Vec<(usize, usize)> {
     let (rows, columns) = (base.len(), side.len());
     let width = columns + 1;
     let mut score = vec![0_u32; (rows + 1) * width];
@@ -1897,7 +1897,11 @@ fn align(base: &[&str], side: &[&str], prefer: &[bool]) -> Vec<(usize, usize)> {
     pairs
 }
 
-fn hunks<'a>(base: &[&str], side: &'a [&'a str], pairs: &[(usize, usize)]) -> Vec<Hunk<'a>> {
+pub(crate) fn hunks<'a, 'text>(
+    base: &[&str],
+    side: &'a [&'text str],
+    pairs: &[(usize, usize)],
+) -> Vec<Hunk<'a, 'text>> {
     let mut hunks = Vec::new();
     let (mut base_start, mut side_start) = (0, 0);
     for &(base_end, side_end) in pairs.iter().chain([&(base.len(), side.len())]) {
@@ -1914,7 +1918,7 @@ fn hunks<'a>(base: &[&str], side: &'a [&'a str], pairs: &[(usize, usize)]) -> Ve
     hunks
 }
 
-fn touches(left: &Hunk<'_>, right: &Hunk<'_>) -> bool {
+pub(crate) fn touches(left: &Hunk<'_, '_>, right: &Hunk<'_, '_>) -> bool {
     let left_inserts = left.base_start == left.base_end;
     let right_inserts = right.base_start == right.base_end;
     (left.base_start == right.base_start && (left_inserts || right_inserts))
@@ -1923,10 +1927,10 @@ fn touches(left: &Hunk<'_>, right: &Hunk<'_>) -> bool {
 
 fn combine<'a>(
     base: &[&'a str],
-    local: Vec<Hunk<'a>>,
-    remote: Vec<Hunk<'a>>,
+    local: Vec<Hunk<'a, 'a>>,
+    remote: Vec<Hunk<'a, 'a>>,
 ) -> Option<Vec<&'a str>> {
-    let mut all: Vec<(bool, Hunk<'a>)> = local
+    let mut all: Vec<(bool, Hunk<'a, 'a>)> = local
         .into_iter()
         .map(|hunk| (false, hunk))
         .chain(remote.into_iter().map(|hunk| (true, hunk)))

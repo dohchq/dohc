@@ -3791,8 +3791,12 @@ export const WorkspaceVersionConflict = z.object({
   // Where the incoming side has the file, when that is not `path`. Null when
   // either side has no file.
   incomingPath: PATH_STRING.nullable().default(null),
-  // Names what a sync conflict shows, for the answer to it.
-  review: z.object({ id: OPAQUE_ID }).nullable().default(null),
+  // Names what a sync conflict shows, for the answer to it. `ownTextMomentId`
+  // is the change in History before which this computer had its own text.
+  review: z
+    .object({ id: OPAQUE_ID, ownTextMomentId: OPAQUE_ID.optional() })
+    .nullable()
+    .default(null),
 });
 export type WorkspaceVersionConflict = z.infer<typeof WorkspaceVersionConflict>;
 

@@ -30,8 +30,8 @@ use dohc_engine_storage::{
 };
 use dohc_engine_sync::{
     ApplyDisposition, ApplyOutcome, ConflictApplyResult, ReplicationEnvelope, answer_review_in_tx,
-    apply_conflict_envelope, read_replayed_refusal, retain_refusal_for_direct_retry,
-    review_conflict_in,
+    apply_conflict_envelope, own_text_moment_in, read_replayed_refusal,
+    retain_refusal_for_direct_retry, review_conflict_in,
 };
 use rusqlite::{OptionalExtension, params};
 use std::collections::HashSet;
@@ -750,17 +750,23 @@ impl ActorHandle {
             let reviews = store.read_with(|conn| {
                 conflicts
                     .iter_mut()
-                    .map(|conflict| review_conflict_in(conn, conflict))
+                    .map(|conflict| {
+                        let own_text = own_text_moment_in(conn, conflict)?;
+                        Ok((review_conflict_in(conn, conflict)?, own_text))
+                    })
                     .collect::<Result<Vec<_>, dohc_engine_sync::SyncError>>()
             })?;
             Ok(conflicts
                 .into_iter()
                 .zip(reviews)
-                .map(|(conflict, review_id)| ListedTextConflict {
-                    waiting_version: waiting.remove(&conflict.conflict_id),
-                    conflict,
-                    review_id,
-                })
+                .map(
+                    |(conflict, (review_id, own_text_moment_id))| ListedTextConflict {
+                        waiting_version: waiting.remove(&conflict.conflict_id),
+                        conflict,
+                        review_id,
+                        own_text_moment_id,
+                    },
+                )
                 .collect())
         })
         .await

@@ -1800,6 +1800,17 @@ export function CanvasRuntimeHost(props: {
         />
       ) : null}
 
+      {dialog.conflictReview ? (
+        <LazyConflictReviewDialog
+          workspaceId={workspaceId}
+          onError={(message, cause) => notices.reportError(message, cause)}
+          beginLineageOperation={beginLineageOperation}
+          onWorkspaceStateChanged={onWorkspaceStateChanged}
+          onOpenHistory={openHomeHistory}
+          onClose={() => closeDialog("conflictReview")}
+        />
+      ) : null}
+
       {!workspaceStopped && historyModal ? (
         <LazyCanvasHomeHistoryModal
           workspaceId={workspaceId}
@@ -1902,16 +1913,6 @@ export function CanvasRuntimeHost(props: {
             />
           </DialogBoundary>
         </Overlay>
-      ) : null}
-
-      {dialog.conflictReview ? (
-        <LazyConflictReviewDialog
-          workspaceId={workspaceId}
-          onError={(message, cause) => notices.reportError(message, cause)}
-          beginLineageOperation={beginLineageOperation}
-          onWorkspaceStateChanged={onWorkspaceStateChanged}
-          onClose={() => closeDialog("conflictReview")}
-        />
       ) : null}
 
       {dialog.proposalReview ? (

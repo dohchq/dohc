@@ -465,6 +465,9 @@ fn listed_conflict_json(listed: &ListedTextConflict, body: TextBody) -> Value {
         .review_id
         .as_ref()
         .map_or(Value::Null, |id| json!({ "id": id }));
+    if let (Some(own), Some(review)) = (&listed.own_text_moment_id, row["review"].as_object_mut()) {
+        review.insert("ownTextMomentId".to_owned(), json!(own));
+    }
     row
 }
 

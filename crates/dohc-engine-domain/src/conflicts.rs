@@ -380,6 +380,9 @@ pub struct ListedTextConflict {
     pub waiting_version: Option<WaitingVersion>,
     /// Names what a question from sync shows, for an answer to it.
     pub review_id: Option<String>,
+    /// The change in History that joined another computer's text into this
+    /// one's, when what this computer had before is on neither side.
+    pub own_text_moment_id: Option<String>,
 }
 
 #[derive(Debug, Clone)]
