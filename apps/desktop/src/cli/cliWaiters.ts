@@ -20,6 +20,8 @@ export class CliWaiters {
     ready(result: Result): boolean;
     empty: Result;
     timeoutMs: number;
+    /** Ends with one more look when time runs out, for changes that nothing signals. */
+    lookAgain?: boolean;
     signal?: AbortSignal;
     refresh?(): void;
   }): Promise<Result> {
@@ -32,6 +34,8 @@ export class CliWaiters {
       let finished = false;
       let querying = false;
       let dirty = false;
+      // The look that is running, or the next one, ends the wait whatever it finds.
+      let ending = input.timeoutMs === 0;
       let empty = input.empty;
       let unsubscribe = () => {};
       const stopped = new AbortController();
@@ -47,8 +51,13 @@ export class CliWaiters {
         else resolve(result!);
       };
       const cancel = () => finish(undefined, new Error(`${this.subject} wait cancelled.`));
-      const timer =
-        input.timeoutMs === 0 ? undefined : setTimeout(() => finish(empty), input.timeoutMs);
+      const timer = ending
+        ? undefined
+        : setTimeout(() => {
+            if (!input.lookAgain) return finish(empty);
+            ending = true;
+            void query();
+          }, input.timeoutMs);
       const query = async () => {
         dirty = true;
         if (querying || finished) return;
@@ -57,11 +66,8 @@ export class CliWaiters {
           while (dirty && !finished) {
             dirty = false;
             const result = await input.query(stopped.signal);
-            if (input.ready(result)) finish(result);
-            else {
-              empty = result;
-              if (input.timeoutMs === 0) finish(result);
-            }
+            if (ending || input.ready(result)) finish(result);
+            else empty = result;
           }
         } catch (error) {
           finish(undefined, error);

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseCliArguments, type ParsedCliCommand } from "./args";
+import { isWatchCommand, parseCliArguments, type ParsedCliCommand } from "./args";
 import { sendCliRequest, type CliClientOptions } from "./client";
 import { cliErrorLine, DohcCliError } from "./errors";
 import { renderCliHelp } from "./help";
@@ -963,9 +963,7 @@ export async function executeCli(options: CliExecutionOptions): Promise<CliExecu
 async function runCliProcess(argv = process.argv.slice(2)): Promise<void> {
   const cancellation = new AbortController();
   const stop = () => cancellation.abort();
-  const watching = argv.some(
-    (word, index) => (word === "chat" || word === "dataset") && argv[index + 1] === "watch",
-  );
+  const watching = isWatchCommand(argv);
   if (watching) {
     process.once("SIGINT", stop);
     process.once("SIGTERM", stop);

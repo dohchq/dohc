@@ -38,44 +38,51 @@ export async function watchCollection(
   collection.expectedDatasetId = datasetId;
   start = afterRevision ?? headRevision;
 
-  const changesSinceStart = async (stopped?: AbortSignal): Promise<DatasetChanges> => {
+  const changesSinceStart = async (stopped: AbortSignal): Promise<DatasetChanges> => {
     const head = (await history({ limit: 1 })).headRevision;
-    // A revision can have no entry, as when its rules were checked and stayed the same.
-    for (let from = start; from < head;) {
-      const to = Math.min(from + BATCH, head);
-      const changes: DatasetChanges["changes"] = [];
-      let before: number | null = to + 1;
-      while (before !== null && before > from + 1) {
-        stopped?.throwIfAborted();
-        const page = await history({ beforeRevision: before, limit: before - from - 1 });
-        for (const entry of page.entries)
-          if (entry.revision > from)
-            changes.unshift({
-              revision: entry.revision,
-              operation: entry.operation,
-              recordedAtMs: entry.recordedAtMs,
-              ...(entry.tableIds && { tableIds: entry.tableIds }),
-              ...(entry.automation && { automation: entry.automation }),
-              ...(entry.actor && { actor: entry.actor }),
-            });
-        before = page.nextBeforeRevision;
+    for (let from = start, to = Math.min(from + BATCH, head); from < head;) {
+      stopped.throwIfAborted();
+      const page = await history({ beforeRevision: to + 1, limit: to - from });
+      const entries = page.entries.filter(({ revision }) => revision > from);
+      // A page of large changes ends early, without the oldest. Answer fewer, so none is skipped
+      // and one look stays short.
+      if (page.nextBeforeRevision !== null && page.nextBeforeRevision > from + 1) {
+        to = from + Math.max(1, Math.min(entries.length, Math.floor((to - from) / 2)));
+        continue;
       }
-      if (changes.length > 0) return { kind: "changes", datasetId, changes, afterRevision: to };
+      if (entries.length > 0)
+        return {
+          kind: "changes",
+          datasetId,
+          changes: entries
+            .map(({ revision, operation, recordedAtMs, tableIds, automation, actor }) => ({
+              revision,
+              operation,
+              recordedAtMs,
+              ...(tableIds && { tableIds }),
+              ...(automation && { automation }),
+              ...(actor && { actor }),
+            }))
+            .toReversed(),
+          afterRevision: to,
+        };
+      // A revision can have no entry, as when its rules were checked and stayed the same.
       from = to;
+      to = Math.min(from + BATCH, head);
     }
     return { kind: "changes", datasetId, changes: [], afterRevision: head };
   };
 
-  const waited = await waiters.wait({
+  return waiters.wait({
     subscribe: (listener) =>
       subscribeCollectionChanges(collection.workspaceId, datasetId, listener),
     query: changesSinceStart,
     ready: ({ changes }) => changes.length > 0,
     empty: { kind: "changes", datasetId, changes: [], afterRevision: start },
     timeoutMs: timeoutMs ?? DATASET_WATCH_MAX_TIMEOUT_MS,
+    // Rules approved with an app, and a save on the workspace's server that has yet to reach this
+    // computer, send no signal.
+    lookAgain: true,
     signal,
   });
-  // Nothing signals some changes, such as rules approved with an app, or a save on the workspace's
-  // server that has yet to reach this computer.
-  return waited.changes.length > 0 || timeoutMs === 0 ? waited : changesSinceStart(signal);
 }

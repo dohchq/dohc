@@ -3905,6 +3905,15 @@ function seeHelp(name: string, candidates: readonly string[]): string {
   return meant ? `did you mean '${meant}'? Run` : "run";
 }
 
+/** Whether these arguments run a watch, which ends quietly on Ctrl+C. */
+export function isWatchCommand(argv: readonly string[]): boolean {
+  try {
+    return stripGlobalFlags(argv).tokens[1] === "watch";
+  } catch {
+    return false;
+  }
+}
+
 export function parseCliArguments(
   argv: readonly string[],
   env: Readonly<Record<string, string | undefined>> = process.env,
@@ -3938,9 +3947,15 @@ export function parseCliArguments(
     global.actorFlag ||
     global.agentId !== undefined ||
     (commandName === "chat" && (verbName === "watch" || env.DOHC_CHAT_ACTOR === "agent"));
-  const body = verb.parse({ ...readVerbInput(`${commandName} ${verbName}`, verb, tokens), env });
-  // A watch that keeps running takes its secret from the environment.
-  if (global.agentSecret !== undefined && verbName === "watch" && !tokens.includes("--once"))
+  const input = readVerbInput(`${commandName} ${verbName}`, verb, tokens);
+  const body = verb.parse({ ...input, env });
+  // A watch that keeps running takes its secret from the environment. A Collection's runs until the
+  // first change even once.
+  if (
+    global.agentSecret !== undefined &&
+    verbName === "watch" &&
+    (commandName === "dataset" || !input.flags.has("--once"))
+  )
     fail("A watch keeps running, so set DOHC_AGENT_SECRET instead of --agent-secret");
   return {
     actor: agent ? "agent" : "human",

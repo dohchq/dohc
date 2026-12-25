@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { parseCliArguments } from "./args";
+import { isWatchCommand, parseCliArguments } from "./args";
 import { executeCli } from "./index";
 import {
   CLI_JSON_SCHEMA_VERSION,
@@ -47,6 +47,14 @@ describe("chat watch", () => {
     expect(() =>
       parseCliArguments(["chat", "watch", "--agent-id", "terminal", "--agent-secret", "x"], {}),
     ).toThrow("--agent-secret requires the secret Settings › Agents shows");
+    // A Collection's watch can run for days even once, and --once can be another flag's value.
+    for (const watch of [
+      ["dataset", "watch", '{"workspaceId":"ws","datasetPath":"stock/dataset.json"}', "--once"],
+      ["chat", "watch", "--group", "--once"],
+    ])
+      expect(() =>
+        parseCliArguments([...watch, "--agent-id", "terminal", "--agent-secret", secret], {}),
+      ).toThrow("set DOHC_AGENT_SECRET");
 
     const request = vi.fn(async () => ({ messages: [], cursor: "next" }));
     await executeCli({
@@ -169,6 +177,11 @@ describe("dataset watch", () => {
       { afterRevision: 3, expectedDatasetId: stock },
       { afterRevision: 4, expectedDatasetId: stock },
     ]);
+  });
+
+  it("is told apart from other commands wherever global flags stand", () => {
+    expect(isWatchCommand(["--json", "dataset", "--workspace", "ws", "watch", "{}"])).toBe(true);
+    expect(isWatchCommand(["chat", "post", "general", "--title", "chat", "watch"])).toBe(false);
   });
 
   it("takes a time limit only for one wait", async () => {

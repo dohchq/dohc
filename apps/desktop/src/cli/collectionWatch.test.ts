@@ -86,6 +86,15 @@ it("catches up oldest first without skipping a change", async () => {
   expect(afterRevision).toBe(182);
 });
 
+it("answers fewer changes when they are large, so one look stays short", async () => {
+  const revisions = Array.from({ length: 50 }, (_, index) => index + 1);
+  const { state, watch } = collection(revisions, 50, 5);
+  const batch = await watch({ afterRevision: 0, timeoutMs: 0 });
+  expect(revisionsOf(batch)).toEqual([1, 2, 3, 4, 5]);
+  expect(batch.afterRevision).toBe(5);
+  expect(state.looks).toBe(4);
+});
+
 it("refuses to wait for a revision the Collection has not reached", async () => {
   const { state, watch } = collection([1, 2], 2);
   await expect(watch({ afterRevision: 9 })).rejects.toThrow(

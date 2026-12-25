@@ -52,6 +52,27 @@ describe("CLI waits", () => {
     expect(f.listeners.size).toBe(0);
   });
 
+  it("keeps its slot while it looks once more after its time runs out", async () => {
+    const f = fixture(1);
+    const last = Promise.withResolvers<typeof empty>();
+    const looking = Promise.withResolvers<void>();
+    let calls = 0;
+    const wait = { subscribe: f.subscribe, empty, ready, lookAgain: true, timeoutMs: 1 };
+    const pending = f.waiters.wait({
+      ...wait,
+      query: async () => {
+        if (++calls === 1) return empty;
+        looking.resolve();
+        return last.promise;
+      },
+    });
+    await looking.promise;
+    await expect(f.waiters.wait({ ...wait, query: async () => empty })).rejects.toThrow("Too many");
+    last.resolve({ messages: ["quiet"], cursor: "next" });
+    expect((await pending).messages).toEqual(["quiet"]);
+    expect(f.waiters.size).toBe(0);
+  });
+
   it("bounds waits and releases the slot on cancellation", async () => {
     const f = fixture(1);
     const controller = new AbortController();
