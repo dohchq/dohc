@@ -4059,8 +4059,7 @@ function engineForWorkspace(
       void chatWakes.pulled({ applied, recovered });
       void noticeStore().sync();
       if (recovered) receivedShareAcquisition.relayAnswered();
-      if ((recovered || workspaceShareMoves?.waits(workspace)) && !uploadRefused)
-        void resumeShareMoves(workspace);
+      if (!uploadRefused) void workspaceShareMoves?.synced(workspace.workspaceId, recovered);
       refreshShareLabels();
       automationHosts.relayAnswered(workspace.workspaceId);
       collectionAutomationsOf(workspace.workspaceId)?.relayAnswered();
@@ -5804,7 +5803,7 @@ function resumeLinkRewrites(
         ),
     },
   })
-    .then(() => resumeShareMoves(workspace))
+    .then(() => workspaceShareMoves?.resume(workspace.workspaceId))
     .catch((error) => console.warn("[desktop] link rewrite recovery:", error));
 }
 
@@ -8903,11 +8902,6 @@ const recordShareMove: RecordShareMove = async (workspace, from, to) => {
   for (const folder of new Set(linked))
     if (await holdsApp(folder)) return workspaceShareMoves?.record(workspace, from, to);
 };
-function resumeShareMoves(workspace: EngineWorkspace): Promise<void> | undefined {
-  const entry = findWorkspace(workspace.workspaceId);
-  if (entry && !shareViewIsPresent(entry.shareView))
-    return workspaceShareMoves?.resume(workspace).catch(() => undefined);
-}
 const shareCopyReader = createShareCopyReader<RegistryEntry>({
   remoteForWorkspace,
   currentCredentialGeneration: () => credentialCacheGeneration,
@@ -13906,6 +13900,7 @@ function registerIpcHandlers(): AgentDoors {
           console.warn("[desktop] shared app move notice:", error);
         });
     },
+    (workspaceId) => activity.queueCloudPull(workspaceId),
   );
   const sendsToPhones = async () =>
     (await readCachedUserSettingsFile(stateDir())).settings.apps.sendToPhones;
@@ -15349,8 +15344,7 @@ function registerIpcHandlers(): AgentDoors {
       }),
       retryAutomationNotice: (input) =>
         retryFromFailureNotice({ notices: noticeStore(), retry: retryAutomationFromNotice }, input),
-      // Rejects with what failed, for the window to show.
-      retryShareMove: async (input) => workspaceShareMoves?.resume(input),
+      retryShareMove: async (input) => workspaceShareMoves?.retry(input),
       takeWorkspacePathOpenFailures: (_input, { event }) => openPathFailures.take(event.sender),
       retryWorkspacePathOpen: (input, { event }) =>
         openPathFailures.retry(input.attemptId, event.sender),

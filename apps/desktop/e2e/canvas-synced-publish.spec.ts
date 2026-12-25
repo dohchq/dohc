@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { datasetDefinitionFromDrafts } from "../src/renderer/collections/datasetDefinitionFromDrafts";
 import { fieldCells } from "./helpers/dataCollection";
@@ -427,6 +427,27 @@ test("@canvas-synced-publish a synced canvas publishes an app from the widget me
       await expect(fresh.locator('iframe[title="Shared app"]')).toHaveCount(0);
       await fresh.close();
       await expectOneOrder();
+    });
+
+    await test.step("A record of moves dohc can't follow shows after a sync, until Try again works", async () => {
+      const record = join(workspace.rootPath, ".dohc", "local", "share-moves.json");
+      const moveNotices = () =>
+        page.evaluate(async () => {
+          const { notices } = await window.dohcDesktop!.listNotices({});
+          return notices.filter(({ kind }) => kind === "share-move-failed").length;
+        });
+      expect(desktop!.logs.filter(({ level }) => level === "pageerror")).toEqual([]);
+      await desktop!.close();
+      await writeFile(record, "{");
+      desktop = await launch();
+      page = desktop.page;
+      await expect.poll(moveNotices, { timeout: 60_000 }).toBe(1);
+      await rm(record);
+      await page.evaluate(
+        (id) => window.dohcDesktop!.retryShareMove({ workspaceId: id }),
+        workspaceId,
+      );
+      await expect.poll(moveNotices).toBe(0);
     });
 
     expect(shared.failures).toEqual([]);

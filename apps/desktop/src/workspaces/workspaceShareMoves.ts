@@ -6,14 +6,12 @@ import { z } from "zod";
 import { sharingWords } from "@dohc/interface-words/sharing";
 import { isShareablePath } from "@dohc/security-contract/share-selector";
 import { atomicWriteFile } from "../atomicReplaceFile";
-import { isUnanswered, readCollectionStorageFull, WORKSPACE_NOT_SYNCED } from "../ipc/errorWords";
 import { absentAsNull, diskSpelling } from "./diskSpelling";
-import { RelayBusyError } from "./engineRelayClient";
 import { withExclusiveWorkspaceOperation } from "./workspaceAssets";
 import { historyPathAdmission, readWorkspaceEnginePolicy } from "./workspaceEnginePolicyFile";
 import {
+  currentLocalStateOpen,
   localStateDir,
-  LocalStateUnavailableError,
   readOwnedLocalState,
   type LocalStateWorkspace,
 } from "./workspaceLocalState";
@@ -94,18 +92,10 @@ const readQueue = (workspace: LocalStateWorkspace): Promise<ShareMove[]> =>
 const writeQueue = async (workspace: LocalStateWorkspace, queue: ShareMove[]) =>
   atomicWriteFile(join(await localStateDir(workspace), QUEUE), JSON.stringify(queue));
 
-/** The home isn't open or its server isn't there now, so nothing says that the link can't follow. */
-const notYet = (error: unknown) =>
-  isUnanswered(error) ||
-  error instanceof RelayBusyError ||
-  error instanceof LocalStateUnavailableError ||
-  (error instanceof Error &&
-    (("code" in error && error.code === WORKSPACE_NOT_SYNCED) ||
-      // A full server answers 503 too, until someone makes room.
-      ("status" in error &&
-        [502, 503, 504].includes(error.status as number) &&
-        readCollectionStorageFull(error) === null)));
-
+/**
+ * Follows recorded moves. One that can't be followed stays recorded and waits for the home's next good sync, whatever
+ * failed. If it fails again then, with the home open and its server just there, `report` tells the person.
+ */
 export function createWorkspaceShareMoves<Operation extends { workspace: LocalStateWorkspace }>(
   /** Runs work in the open home. */
   withHome: <Result>(
@@ -117,22 +107,22 @@ export function createWorkspaceShareMoves<Operation extends { workspace: LocalSt
     workspace: LocalStateWorkspace,
     failure: { error: unknown } | null,
   ) => void | Promise<void>,
+  /** Asks the home's sync to pull soon. */
+  pull: (workspaceId: string) => void,
 ) {
   const running = new Map<string, Promise<void>>();
   const waiting = new Set<string>();
-  /** Follows the move in the home that `workspace` opened. A later open starts over by itself. */
-  const followIn = (workspace: LocalStateWorkspace, move: ShareMove) =>
-    withHome(workspace.workspaceId, async (operation) => {
-      const { attachmentId, rootPath } = operation.workspace;
-      if (attachmentId !== workspace.attachmentId || rootPath !== workspace.rootPath)
-        throw new LocalStateUnavailableError("not-opened");
-      await follow(operation, move);
+  /** Runs work while the home is still the one that opened as `opened`. */
+  const inHome = (opened: LocalStateWorkspace, work: (operation: Operation) => unknown) =>
+    withHome(opened.workspaceId, (operation) => {
+      if (operation.workspace.attachmentId !== opened.attachmentId)
+        throw new Error("This workspace was closed. Open it again.");
+      return work(operation);
     });
-  const run = (workspace: LocalStateWorkspace): Promise<void> => {
-    const root = workspace.rootPath;
+  const run = (workspace: LocalStateWorkspace, tell: boolean): Promise<void> => {
+    const { rootPath: root, workspaceId } = workspace;
     const active = running.get(root);
     if (active) return active;
-    waiting.delete(root);
     const locked = <T>(work: () => Promise<T>) =>
       withExclusiveWorkspaceOperation(root, work, { markOnSuccess: false });
     const pending = (async () => {
@@ -141,6 +131,7 @@ export function createWorkspaceShareMoves<Operation extends { workspace: LocalSt
           const queue = await readQueue(workspace);
           let [move] = queue;
           if (!move) {
+            waiting.delete(workspaceId);
             await report(workspace, null);
             running.delete(root);
             return null;
@@ -162,7 +153,7 @@ export function createWorkspaceShareMoves<Operation extends { workspace: LocalSt
           };
         });
         if (!next) return;
-        if (next.matches) await followIn(workspace, next.move);
+        if (next.matches) await inHome(workspace, (operation) => follow(operation, next.move));
         await locked(async () => {
           const queue = await readQueue(workspace);
           await writeQueue(workspace, queue.slice(next.count));
@@ -170,8 +161,13 @@ export function createWorkspaceShareMoves<Operation extends { workspace: LocalSt
       }
     })()
       .catch(async (error: unknown) => {
-        if (notYet(error)) waiting.add(root);
-        else await report(workspace, { error });
+        waiting.add(workspaceId);
+        // A try in a home that closed meanwhile says nothing about the move.
+        const open = inHome(workspace, () => currentLocalStateOpen(workspace));
+        if (await open.catch(() => null)) {
+          if (!tell) pull(workspaceId);
+          else if (waiting.delete(workspaceId)) await report(workspace, { error });
+        }
         throw error;
       })
       .finally(() => {
@@ -180,8 +176,16 @@ export function createWorkspaceShareMoves<Operation extends { workspace: LocalSt
     running.set(root, pending);
     return pending;
   };
-  const resume = async ({ workspaceId }: { workspaceId: string }): Promise<void> =>
-    run(await withHome(workspaceId, ({ workspace }) => workspace));
+  const start = async (workspaceId: string, tell: boolean) =>
+    run(await withHome(workspaceId, ({ workspace }) => workspace), tell);
+  const resume = (workspaceId: string) => start(workspaceId, false).catch(() => undefined);
+  /** After a good sync of the home. `recovered`: the one before it failed. */
+  const synced = async (workspaceId: string, recovered: boolean) =>
+    recovered || waiting.has(workspaceId)
+      ? start(workspaceId, true).catch(() => undefined)
+      : undefined;
+  /** For a person, so it rejects with what failed. */
+  const retry = ({ workspaceId }: { workspaceId: string }) => start(workspaceId, true);
   const record: RecordShareMove = async (workspace, from, to) => {
     if (!isShareablePath(from) || !isShareablePath(to)) return;
     const files = await movedFiles(workspace.rootPath, from, to);
@@ -190,10 +194,8 @@ export function createWorkspaceShareMoves<Operation extends { workspace: LocalSt
     const queue = await readQueue(workspace);
     queue.push({ sequence: (queue.at(-1)?.sequence ?? 0) + 1, from, to, files });
     await writeQueue(workspace, queue);
-    return () => resume(workspace).catch(() => undefined);
+    return () => resume(workspace.workspaceId);
   };
   const pending = async (workspace: LocalStateWorkspace) => (await readQueue(workspace)).length > 0;
-  /** Whether a move waits for the home or its server, to resume after the next pull. */
-  const waits = (workspace: LocalStateWorkspace) => waiting.has(workspace.rootPath);
-  return { record, resume, pending, waits };
+  return { record, resume, synced, retry, pending };
 }
