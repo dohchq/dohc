@@ -178,6 +178,8 @@ describe("second copy storage calls", () => {
       bucket = (await fakeS3(behavior)).open();
     for (const name of ["log/1", "log/2", "log/3"]) await bucket.put(name, Buffer.from(name));
     expect(await bucket.list("log/", "log/1")).toEqual(["log/2", "log/3"]);
+    behavior.listing = uncounted;
+    expect(await bucket.list("log/", "log/1")).toEqual(["log/2", "log/3"]);
     behavior.listing = listing;
     await expect(bucket.list("log/", "log/1")).rejects.toThrow(problem);
   });
