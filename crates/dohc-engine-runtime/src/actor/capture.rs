@@ -1825,6 +1825,13 @@ fn capture_ingest_in_tx(
             &input.path,
             input.text.as_bytes(),
         )?;
+        ensure_no_pending_pulled_removal(
+            tx,
+            &input.workspace_id,
+            &input.version_id,
+            &input.path,
+            input.text.as_bytes(),
+        )?;
     }
     let placement_admission = if held {
         Ok(())
@@ -2328,6 +2335,13 @@ fn capture_ingest_binary_on_store(
         let mut admitted = false;
         if hold.is_none() {
             ensure_no_pending_switch_placement(tx, &input.workspace_id, &input.path, &input.bytes)?;
+            ensure_no_pending_pulled_removal(
+                tx,
+                &input.workspace_id,
+                &input.version_id,
+                &input.path,
+                &input.bytes,
+            )?;
             ensure_no_pending_undo_placement(tx, &input.workspace_id, &input.path)?;
         }
         let mut result = capture_ingest_binary_with_admission_in_tx(
@@ -2526,10 +2540,11 @@ fn ensure_no_pending_head_placement(
     Ok(())
 }
 
-/// The capture refusal while the active version's switch has yet to replace or
-/// delete a file that still holds the previous version's bytes.
-/// Replay lands the switch's write, and capture sees the path again then.
-pub const CAPTURE_WAITS_FOR_SWITCH: &str = "capture-waits-for-switch";
+/// The capture refusal while the disk still holds bytes that dohc has yet to
+/// replace or delete: the previous version's, until a switch of the active
+/// version lands there, or those of a file a pull took out of History.
+/// Capture sees the path again once that is done.
+pub const CAPTURE_WAITS_FOR_PLACEMENT: &str = "capture-waits-for-placement";
 
 /// Whether `disk` is exactly what a pending write or delete of the active
 /// version's switch expects to replace at `path`. Capturing those bytes would
@@ -2596,11 +2611,37 @@ fn ensure_no_pending_switch_placement(
     disk: &[u8],
 ) -> Result<(), RuntimeError> {
     if switch_placement_waits(conn, workspace, path, disk)? {
-        return Err(RuntimeError::Sync(
-            dohc_engine_sync::SyncError::RetryableState {
-                reason: CAPTURE_WAITS_FOR_SWITCH,
-            },
-        ));
+        return Err(waits_for_placement());
+    }
+    Ok(())
+}
+
+fn waits_for_placement() -> RuntimeError {
+    RuntimeError::Sync(dohc_engine_sync::SyncError::RetryableState {
+        reason: CAPTURE_WAITS_FOR_PLACEMENT,
+    })
+}
+
+/// Refuse the file at `path` while it is the copy a pull has yet to delete:
+/// the pull took it out of History, and `disk` is content History has for the
+/// path. Other bytes are an edit, and capture records them.
+fn ensure_no_pending_pulled_removal(
+    conn: &Connection,
+    workspace: &str,
+    version: &str,
+    path: &str,
+    disk: &[u8],
+) -> Result<(), RuntimeError> {
+    use dohc_engine_storage::pulled_removals;
+    if pulled_removals::waits_in(conn, workspace, version, path)?
+        && pulled_removals::history_holds_in(
+            conn,
+            workspace,
+            path,
+            &dohc_engine_storage::hex_sha256(disk),
+        )?
+    {
+        return Err(waits_for_placement());
     }
     Ok(())
 }
@@ -2678,17 +2719,31 @@ fn capture_secret_on_store(
     if token.is_cancelled() {
         return Err(RuntimeError::Cancelled);
     }
-    // The actor's writer runs the switch too, so no switch job can appear
-    // between this read and the capture's write.
-    store.read_with(|conn| {
+    // The actor's writer runs the switch and the pull too, so neither can
+    // change the path between this read and the capture's write.
+    let removed = store.read_with(|conn| {
         ensure_no_pending_switch_placement(
             conn,
             &input.workspace_id,
             &input.path,
             input.text.as_bytes(),
+        )?;
+        dohc_engine_storage::pulled_removals::waits_in(
+            conn,
+            &input.workspace_id,
+            &input.version_id,
+            &input.path,
         )
+        .map_err(RuntimeError::from)
     })?;
-    SecretFileStore::new(store, key)
+    let mut secrets = SecretFileStore::new(store, key);
+    // As for a plain file, but only the key can compare a protected one.
+    if removed
+        && secrets.secret_text_recorded(&input.workspace_id, &input.path, input.text.as_bytes())?
+    {
+        return Err(waits_for_placement());
+    }
+    secrets
         .capture_secret_with(input, faults, |tx, result| {
             journal_secret_put_outbound_in_tx(tx, result)
         })

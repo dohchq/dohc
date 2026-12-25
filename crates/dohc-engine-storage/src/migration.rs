@@ -3919,7 +3919,25 @@ pub(crate) static BASELINE_MIGRATIONS: &[Migration] = &[
         sql: V2_CHAT_LATE_MESSAGES_DDL,
         sets_user_version: None,
     },
+    // Files a pull took out of History and may still have to take off disk
+    // (see `pulled_removals`). It starts empty: a pull that waits across the
+    // upgrade arrives again and is written then.
+    Migration {
+        ordinal: 125,
+        id: "v2-pulled-removals",
+        sql: V2_PULLED_REMOVALS_DDL,
+        sets_user_version: None,
+    },
 ];
+
+const V2_PULLED_REMOVALS_DDL: &str = "\
+CREATE TABLE pulled_removals (
+    workspace_id TEXT NOT NULL
+      REFERENCES versioned_workspaces(workspace_id) ON DELETE CASCADE,
+    path         TEXT NOT NULL,
+    PRIMARY KEY (workspace_id, path)
+) STRICT, WITHOUT ROWID;
+";
 
 // `read_here` is 1 once the person read the message while signed out, until a
 // mark that may publish tells their other copies.
@@ -6443,6 +6461,10 @@ mod tests {
             (
                 "v2-chat-late-messages",
                 "70c6b5991b3578081e7d788bbf034b366dbce447b192d82e182b5117cecc6534",
+            ),
+            (
+                "v2-pulled-removals",
+                "8b8be1034611a67a09ab9e0b801d055ab66491829062401cd2dc09479340ef74",
             ),
         ];
         assert_eq!(BASELINE_MIGRATIONS.len(), pinned.len());

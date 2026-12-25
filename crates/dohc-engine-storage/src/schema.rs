@@ -143,6 +143,7 @@ const REQUIRED_TABLES: &[&str] = &[
     "active_versions",
     "capture_file_holds",
     "held_outside_changes",
+    "pulled_removals",
     "capture_first_imports",
     "work_references",
     "work_reference_outbox",

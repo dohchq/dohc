@@ -1819,8 +1819,8 @@ impl ActorHandle {
         .await
     }
 
-    /// End the projection writes a pull page queued at the paths a desktop
-    /// page wrote itself.
+    /// End what waited for a pull page whose files a desktop wrote itself: the
+    /// projection writes the page queued at their paths, and its removals.
     pub async fn end_relay_page_projection_writes(
         &self,
         workspace_id: String,
@@ -1841,19 +1841,18 @@ impl ActorHandle {
                 .filter(|change| change.version_id == active && change.operation == "write")
                 .map(|change| change.path.clone())
                 .collect();
-            if paths.is_empty() {
-                return Ok(());
+            if !paths.is_empty() {
+                let holds = PlacementHolds::load(store, &workspace_id)?;
+                end_page_projection_writes(
+                    store,
+                    &root_dir,
+                    &workspace_id,
+                    self_writes.as_ref(),
+                    &holds,
+                    &paths,
+                    now_ms,
+                )?;
             }
-            let holds = PlacementHolds::load(store, &workspace_id)?;
-            end_page_projection_writes(
-                store,
-                &root_dir,
-                &workspace_id,
-                self_writes.as_ref(),
-                &holds,
-                &paths,
-                now_ms,
-            )?;
             record_page_on_disk(store, &workspace_id, &root_dir, &changes, now_ms)
         })
         .await
@@ -1929,7 +1928,8 @@ pub(super) fn heads_on_disk<'a>(
 /// Record each file the page wrote for the version on disk when the disk now
 /// stores its head at its path, so capture tracks it from the next
 /// start. This looks at the disk, never at job status: a held or stale
-/// projection completes unwritten.
+/// projection completes unwritten. The page is done with every path it
+/// changed, so capture records what appears at one it removed as new again.
 fn record_page_on_disk(
     store: &mut EngineStore,
     workspace_id: &str,
@@ -1949,10 +1949,17 @@ fn record_page_on_disk(
         .map(|change| &change.path)
         .collect();
     let seen = heads_on_disk(root_dir, &written);
-    if seen.is_empty() {
+    let removals =
+        store.read_with(|conn| dohc_engine_storage::pulled_removals::any_in(conn, workspace_id))?;
+    if seen.is_empty() && !removals {
         return Ok(());
     }
     let outcome = store.write_with(&dohc_engine_storage::NoFaults, |tx| {
+        if removals {
+            for change in changes {
+                dohc_engine_storage::pulled_removals::clear_in(tx, workspace_id, &change.path)?;
+            }
+        }
         for (path, sha) in &seen {
             dohc_engine_domain::record_head_observed_in_tx(
                 tx,

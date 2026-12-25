@@ -19,7 +19,7 @@ async fn device(relay: &FakeRelay) -> Home {
     home
 }
 
-async fn push(home: &Home, relay: &FakeRelay) {
+pub(super) async fn push(home: &Home, relay: &FakeRelay) {
     while home.call("sync.push", json!({"workspaceId": WS})).await["hasMore"] == true {}
     publish_pushed_ops(relay, WS, &home.scratch);
 }
@@ -48,13 +48,13 @@ async fn settled(home: &Home) {
 }
 
 /// [`Home::look`], after which capture is well.
-async fn look(home: &Home) {
+pub(super) async fn look(home: &Home) {
     home.look().await;
     settled(home).await;
 }
 
 /// Apply a pull to History, and leave the disk for the step after it.
-async fn apply_pull(home: &Home) -> Value {
+pub(super) async fn apply_pull(home: &Home) -> Value {
     let params = json!({"workspaceId": WS});
     call(
         &home.transport,
@@ -67,7 +67,7 @@ async fn apply_pull(home: &Home) -> Value {
 }
 
 /// Send what each device has to the other until neither has news.
-async fn sync(relay: &FakeRelay, here: &Home, there: &Home) {
+pub(super) async fn sync(relay: &FakeRelay, here: &Home, there: &Home) {
     for _ in 0..3 {
         push(here, relay).await;
         pull(there).await;
@@ -77,7 +77,7 @@ async fn sync(relay: &FakeRelay, here: &Home, there: &Home) {
 }
 
 /// Every file on disk below the workspace, as the disk spells it.
-fn files(home: &Home) -> Vec<String> {
+pub(super) fn files(home: &Home) -> Vec<String> {
     fn walk(dir: &std::path::Path, below: &str, found: &mut Vec<String>) {
         for entry in std::fs::read_dir(dir).expect("list").map(Result::unwrap) {
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -109,7 +109,7 @@ fn rows(home: &Home, sql: &str, version: &str) -> Vec<String> {
 }
 
 /// Every file the version has in History, protected ones included.
-fn history(home: &Home, version: &str) -> Vec<String> {
+pub(super) fn history(home: &Home, version: &str) -> Vec<String> {
     rows(
         home,
         "SELECT path FROM path_aliases WHERE workspace_id = ?1 AND version_id = ?2 \
@@ -161,7 +161,7 @@ fn assert_history(home: &Home, version: &str, expected: &[&str]) {
     );
 }
 
-fn text(home: &Home, path: &str) -> String {
+pub(super) fn text(home: &Home, path: &str) -> String {
     String::from_utf8(
         home.disk(path)
             .unwrap_or_else(|| panic!("{path} is on disk")),
@@ -187,7 +187,7 @@ fn disk_ignores_case(home: &Home) -> bool {
     ignores
 }
 
-fn rename_on_disk(home: &Home, from: &str, to: &str) {
+pub(super) fn rename_on_disk(home: &Home, from: &str, to: &str) {
     std::fs::rename(home.root().join(from), home.root().join(to)).expect("rename on disk");
 }
 
@@ -275,7 +275,7 @@ async fn fill(home: &Home) {
     look(home).await;
 }
 
-async fn two_devices(relay: &FakeRelay) -> (Home, Home) {
+pub(super) async fn two_devices(relay: &FakeRelay) -> (Home, Home) {
     let here = device(relay).await;
     let there = device(relay).await;
     fill(&here).await;

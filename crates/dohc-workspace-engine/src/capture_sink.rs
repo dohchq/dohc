@@ -923,7 +923,7 @@ impl StoreCaptureSink {
             }
             Err(error) if held_as_new_file(&error) => Ok(DomainIngest::HeldAsNewFile),
             Err(error) if write_waits_for_session(&error) => Ok(DomainIngest::WriteDeferred),
-            Err(error) if waits_for_switch(&error) => Ok(DomainIngest::WaitsForSwitch),
+            Err(error) if waits_for_placement(&error) => Ok(DomainIngest::WaitsForPlacement),
             Err(RuntimeError::CaptureFileHeld { .. }) => Ok(DomainIngest::Held),
             Err(_) => Err(INGEST_FAILED),
         }
@@ -991,7 +991,7 @@ impl StoreCaptureSink {
             }
             Err(error) if held_as_new_file(&error) => Ok(DomainIngest::HeldAsNewFile),
             Err(error) if write_waits_for_session(&error) => Ok(DomainIngest::WriteDeferred),
-            Err(error) if waits_for_switch(&error) => Ok(DomainIngest::WaitsForSwitch),
+            Err(error) if waits_for_placement(&error) => Ok(DomainIngest::WaitsForPlacement),
             Err(RuntimeError::CaptureFileHeld { .. }) => Ok(DomainIngest::Held),
             Err(_) => Err(BINARY_INGEST_FAILED),
         }
@@ -1069,7 +1069,7 @@ impl StoreCaptureSink {
                     Err(RuntimeError::Domain(DomainError::CaptureNotOwned)) => {
                         Ok(IngestOutcome::Captured { size, sha256 })
                     }
-                    Err(error) if waits_for_switch(&error) => {
+                    Err(error) if waits_for_placement(&error) => {
                         Ok(IngestOutcome::Captured { size, sha256 })
                     }
                     Err(_) => Err(SECRET_INGEST_FAILED),
@@ -1531,10 +1531,11 @@ enum DomainIngest {
     HeldAsNewFile,
     /// A recorded file's outside bytes wait for its live session to release.
     WriteDeferred,
-    /// The disk still holds the bytes a pending version switch replaces, so
-    /// nothing was written. As for a foreign head, the manifest tracks those
-    /// bytes, so the switch's landed write or a later edit arrives as `Changed`.
-    WaitsForSwitch,
+    /// The disk still holds bytes that a version switch or a pull has yet to
+    /// replace or delete, so nothing was written. As for a foreign head, the
+    /// manifest tracks those bytes, so what lands there or a later edit
+    /// arrives as a change.
+    WaitsForPlacement,
     Held,
 }
 
@@ -1563,9 +1564,9 @@ fn write_waits_for_session(error: &RuntimeError) -> bool {
         if *reason == dohc_engine_runtime::actor::CAPTURE_WRITE_WAITS_FOR_SESSION)
 }
 
-fn waits_for_switch(error: &RuntimeError) -> bool {
+fn waits_for_placement(error: &RuntimeError) -> bool {
     matches!(error, RuntimeError::Sync(dohc_engine_sync::SyncError::RetryableState { reason })
-        if *reason == dohc_engine_runtime::actor::CAPTURE_WAITS_FOR_SWITCH)
+        if *reason == dohc_engine_runtime::actor::CAPTURE_WAITS_FOR_PLACEMENT)
 }
 
 struct PreparedTextCapture {
@@ -1856,7 +1857,7 @@ impl StoreCaptureSink {
                             self.remember_deferred_write(&path, &sha256);
                             Ok(IngestOutcome::WriteDeferred)
                         }
-                        Err(error) if waits_for_switch(&error) => {
+                        Err(error) if waits_for_placement(&error) => {
                             Ok(IngestOutcome::Captured { size, sha256 })
                         }
                         Err(RuntimeError::CaptureFileHeld { .. }) => {
@@ -2102,7 +2103,7 @@ impl CaptureSink for StoreCaptureSink {
                     DomainIngest::ForeignHead => Ok(IngestOutcome::Captured { size, sha256 }),
                     DomainIngest::HeldAsNewFile => held_new_file_outcome(size),
                     DomainIngest::WriteDeferred => Ok(IngestOutcome::WriteDeferred),
-                    DomainIngest::WaitsForSwitch => Ok(IngestOutcome::Captured { size, sha256 }),
+                    DomainIngest::WaitsForPlacement => Ok(IngestOutcome::Captured { size, sha256 }),
                     DomainIngest::Held => {
                         self.self_writes.clear_path(&self.workspace_id, path);
                         Ok(IngestOutcome::Held { size, sha256 })
@@ -2189,7 +2190,7 @@ impl CaptureSink for StoreCaptureSink {
                     DomainIngest::ForeignHead => Ok(IngestOutcome::Captured { size, sha256 }),
                     DomainIngest::HeldAsNewFile => held_new_file_outcome(size),
                     DomainIngest::WriteDeferred => Ok(IngestOutcome::WriteDeferred),
-                    DomainIngest::WaitsForSwitch => Ok(IngestOutcome::Captured { size, sha256 }),
+                    DomainIngest::WaitsForPlacement => Ok(IngestOutcome::Captured { size, sha256 }),
                     DomainIngest::Held => Ok(IngestOutcome::Held { size, sha256 }),
                 }
             }
