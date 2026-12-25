@@ -4114,7 +4114,7 @@
       "owner"
     ],
     "name": "dohc_finish_private_copy",
-    "description": "Move the folder of the private copy called name to the trash. It refuses while the copy has files the workspace doesn't have, or its own Git repository, and lists them. It doesn't look inside node_modules folders. Records changed in the copy don't count, as they never merge. Set discard only when the person said to drop that work. Owner workspace only.",
+    "description": "Move the folder of the private copy called name to the trash. It refuses while the copy has files the workspace doesn't have, or its own Git repository, and lists them. It doesn't look inside node_modules folders. A Data Collection's records don't count, as they never merge. Set discard only when the person said to drop that work. Owner workspace only.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -5148,7 +5148,7 @@
       "owner"
     ],
     "name": "dohc_list_private_copies",
-    "description": "List this workspace's private copies, with each one's folder and state. mergeStopped means a merge wrote only some of its files. Owner workspace only.",
+    "description": "List this workspace's private copies, with each one's folder and state. mergeStopped means a merge wrote only some of its files. lastMerge says what a person answered the last time dohc asked them to merge it. Owner workspace only.",
     "inputSchema": {
       "type": "object",
       "properties": {},
@@ -5293,7 +5293,7 @@
       "owner"
     ],
     "name": "dohc_merge_private_copy",
-    "description": "Ask the person at this computer to merge the private copy called name into the workspace. Only they can approve, in dohc. This call is how you ask, so say what changed and make it without a yes in chat first. It updates the copy first, then waits for their answer. If your client stops waiting, the question stays open, and dohc_review_private_copy lists no changes once the merge is done. Records never merge. Owner workspace only.",
+    "description": "Ask the person at this computer to merge the private copy called name into the workspace. Only they can approve, in dohc. This call is how you ask, so say what changed and make it without a yes in chat first. It updates the copy first, then waits for their answer. outcome merged means they approved, and notApproved lists the files they left out, which stay in the copy. outcome nothing means the copy had nothing to merge, so dohc asked nobody. outcome asked means nothing is merged yet: dohc started your run, so it doesn't wait. Say that the merge waits for them in dohc, leave the copy's files alone and finish. If your client stops waiting, the question stays open. lastMerge in dohc_list_private_copies tells the answer later. A Data Collection's records never merge. Owner workspace only.",
     "inputSchema": {
       "type": "object",
       "properties": {

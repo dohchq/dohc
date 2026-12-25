@@ -94,6 +94,7 @@ export function useCreateCollectionRecord(params: {
             retry: moved() ? null : retry,
             partial,
             unanswered,
+            gone: moved(),
             ...(recordId === undefined ? {} : { recordId }),
           }) ?? false;
         const could =

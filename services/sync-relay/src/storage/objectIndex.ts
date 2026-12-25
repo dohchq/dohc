@@ -767,7 +767,7 @@ export function threadCreateRows(
 ): IterableIterator<Record<string, unknown>> {
   return storage.db
     .prepare(
-      `SELECT payload_json FROM sync_relay_log
+      `SELECT relay_seq, payload_json FROM sync_relay_log
          WHERE workspace_id = ? AND op_kind = 'chat.thread.create'
            AND json_valid(payload_json) AND json_extract(payload_json, '$.threadId') = ?
            AND relay_seq > ?

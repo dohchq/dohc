@@ -117,7 +117,9 @@ export function createWorkspaceFilesIpc<
   waitingList?: (
     operation: Operation,
     visible: (path: string) => boolean,
-  ) => Promise<string | undefined>;
+  ) => Promise<
+    { path: string; datasetId: string; tableId: string; uncertain: boolean } | undefined
+  >;
   workspaceFileMutations: WorkspaceFileMutationOwner<Event>;
   listOwnedWorkspaceFilesFor(workspace: Workspace): Promise<WorkspacePathListing>;
   lookupOwnedWorkspaceFilesFor(
@@ -338,11 +340,13 @@ export function createWorkspaceFilesIpc<
           files.has(p) &&
           policy(p).visibility === "visible" &&
           classifyEngineFilePathForRead(p, process.platform).kind === "tracked";
-        const path = await dependencies.waitingList?.(operation, visible);
+        const list = await dependencies.waitingList?.(operation, visible);
         operation.assertCurrent();
-        if (path) {
+        if (list) {
+          const { datasetId, tableId, uncertain: attention } = list;
+          const listChangesWaiting = { datasetId, tableId, attention };
           const marked = listing.files.map((file) =>
-            file.path === path ? { ...file, listChangesWaiting: true as const } : file,
+            file.path === list.path ? { ...file, listChangesWaiting } : file,
           );
           return { ...listing, visibility, files: marked };
         }

@@ -369,6 +369,8 @@ export const WorkspaceSummary = z.object({
       // (including folder-level rules on a joined workspace), and the view is
       // healthy, active, and not rebuilding.
       canSendChanges: z.boolean().optional(),
+      // The person can build apps of their own here, at any level, until the share ends.
+      personalApps: z.literal(true).optional(),
       // The person can offer the canvas's owner an app they built: the canvas
       // was shared with them by name, at Edit.
       canOfferApps: z.literal(true).optional(),
@@ -797,7 +799,15 @@ export type ListWorkspaceFilesPayload = z.infer<typeof ListWorkspaceFilesPayload
 
 export const WorkspaceFileEntry = z.object({
   path: PATH_STRING,
-  listChangesWaiting: z.literal(true).optional(),
+  /** A table here has changes this computer keeps for its server. `attention`: they won't go by themselves. */
+  listChangesWaiting: z
+    .object({
+      datasetId: z.string().min(1).max(200),
+      tableId: z.string().min(1).max(200),
+      attention: z.boolean(),
+    })
+    .strict()
+    .optional(),
   kind: z.enum(["file", "database"]),
 });
 export type WorkspaceFileEntry = z.infer<typeof WorkspaceFileEntry>;
@@ -4747,7 +4757,19 @@ export const CloudStatusPayload = z.object({
 });
 export type CloudStatusPayload = z.infer<typeof CloudStatusPayload>;
 
+/** Whose work the window shows, as main decides it: see workspaces/windowAccount.ts. */
+export const WindowAccountAnswer = z.object({
+  account: z.string().nullable(),
+  expired: z.boolean(),
+  relay: z.string().nullable(),
+  changes: z.number().int().nonnegative(),
+  answer: z.number().int().positive(),
+});
+
+export type WindowAccountAnswer = z.infer<typeof WindowAccountAnswer>;
+
 export const CloudStatusResult = z.object({
+  account: WindowAccountAnswer.optional(),
   ownPresentation: ActorPresentation.optional(),
   connected: z.boolean(),
   // The signed-in account (server and user id), as onCloudSessionChanged names it. Read from this computer.
@@ -10193,6 +10215,7 @@ export const CloudSessionChangedEvent = z
     sessionKey: z.string().nullable().catch(null),
     phase: z.enum(["changing", "ready"]).catch("changing"),
     settled: z.boolean().catch(false),
+    account: WindowAccountAnswer.optional().catch(undefined),
   })
   .catch({ sessionKey: null, phase: "changing", settled: false });
 export type CloudSessionChangedEvent = z.infer<typeof CloudSessionChangedEvent>;
@@ -10338,6 +10361,12 @@ export const windowEvents = {
   collectionCopyChanged: {
     channel: "desktop:collection-copy-changed",
     payload: CollectionCopyChangedEvent,
+    audience: "workspace",
+  },
+  // A private copy's merge started or stopped waiting for a person's answer.
+  privateCopyReviewsChanged: {
+    channel: "desktop:private-copy-reviews-changed",
+    payload: WorkspaceIdPayload,
     audience: "workspace",
   },
   localAppsChanged: {

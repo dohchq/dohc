@@ -6,6 +6,7 @@
   "desktop:keep-collections-here": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "dataset.holder.keep" },
   "desktop:read-offline-collection-writes": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "dataset.offline.writes.read" },
   "desktop:save-offline-collection-writes": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "dataset.offline.writes.save" },
+  "desktop:let-go-of-list-changes": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "dataset.offline.writes.settle" },
   "desktop:keep-outside-change": { "guard": "trusted-sender", "scope": "workspace", "handlerCheck": { "check": "withRendererWorkspaceOperation" }, "capability": "capture.outside.keep" },
   "desktop:get-user-settings": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "settings.user.read" },
   "desktop:reload-user-settings": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "settings.user.reload" },
@@ -300,5 +301,10 @@
   "desktop:delete-incoming-webhook": { "guard": "trusted-sender", "scope": "workspace", "handlerCheck": { "check": "incomingWebhooksHandlers.currentRendererSession" }, "capability": "workspace.webhooks.delete" },
   "desktop:links-connections": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "links.connections" },
   "desktop:drawing-read": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "drawing.read" },
-  "desktop:apply-automation-change": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "automation.run.apply" }
+  "desktop:apply-automation-change": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "automation.run.apply" },
+  "desktop:list-private-copy-reviews": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "device.private.copy.reviews.list" },
+  "desktop:read-private-copy-review": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "device.private.copy.review.read" },
+  "desktop:read-private-copy-review-file": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "device.private.copy.review.file.read" },
+  "desktop:show-private-copy-folder": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "device.private.copy.folder.show" },
+  "desktop:settle-private-copy-review": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "device.private.copy.review.settle" }
 }

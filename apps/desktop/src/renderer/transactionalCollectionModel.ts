@@ -1,11 +1,13 @@
 import { parseAppBackendJson, type AppBackendJson } from "@dohc/security-contract/app-backend";
 import {
   datasetColumnFields,
+  isDatasetDate,
   isDatasetWebAddress,
   type DatasetColumnField,
   type DatasetDescription,
   type DatasetOperation,
 } from "@dohc/security-contract/dataset";
+import type { CollectionValue } from "@dohc/workspace-contracts";
 
 export type TransactionalField = Omit<DatasetColumnField, "sqlColumn">;
 /** The grid, Library and field review use the same read. A second operation has its own field list. */
@@ -126,6 +128,19 @@ export function parsePage(
   }
   return { rows, nextCursor };
 }
+/** A value from the table as the Collection's operations take it, or undefined for a kind they can't take. */
+export function jsonValue(value: CollectionValue): AppBackendJson | undefined {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return value;
+  if (typeof value === "number") return Number.isFinite(value) ? value : undefined;
+  if (!Array.isArray(value)) return undefined;
+  const items: AppBackendJson[] = [];
+  for (const entry of value) {
+    const item = jsonValue(entry);
+    if (item === undefined) return undefined;
+    items.push(item);
+  }
+  return items;
+}
 export function display(value: AppBackendJson | undefined): string {
   if (value === undefined || value === null) return "";
   if (Array.isArray(value)) return value.map(display).join(", ");
@@ -195,6 +210,8 @@ export function inputProblem(field: TransactionalField, value: AppBackendJson): 
   if (value === null || value === "") return field.required ? `Enter ${field.name}.` : null;
   if (field.type === "number" && (typeof value !== "number" || !Number.isFinite(value)))
     return "Enter a number.";
+  if (field.type === "date" && (typeof value !== "string" || !isDatasetDate(value)))
+    return "Enter a date.";
   if (
     field.type === "attachment" &&
     (typeof value !== "string" || !/^[A-Za-z0-9_-]{16,128}$/.test(value))

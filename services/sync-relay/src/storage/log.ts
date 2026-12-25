@@ -635,7 +635,8 @@ export function appendLogBatchInTransaction(
     );
     if (did?.taken) {
       const { left, at, objectId } = did.taken;
-      for (const path of [left, at]) if (path) objectLeftStmt.run(input.workspaceId, path);
+      for (const path of [left, at])
+        if (path) objectLeftStmt.run(input.workspaceId, path, at ? objectId : null);
       if (at && objectId)
         objectPathStmt.run(input.workspaceId, objectId, at, Number(result.lastInsertRowid));
     }

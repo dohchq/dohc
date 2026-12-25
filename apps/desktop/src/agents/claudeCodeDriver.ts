@@ -191,6 +191,7 @@ export const claudeCodeDriver: AgentToolDriver = {
         run.memory,
         run.privateAsk ? privateClaudeModel(run) : run.model,
         run.privateAsk,
+        run.copies?.folder,
       ),
       env: run.env,
     };

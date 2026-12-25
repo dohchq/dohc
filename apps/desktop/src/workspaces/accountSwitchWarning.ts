@@ -15,26 +15,37 @@ function named(workspaces: readonly string[]): string {
  * computer, or null when it removes nothing. An earlier one can be the same
  * account's, or several accounts'. `workspaces` are the folders of
  * the workspaces whose Collection copies go, and `unchecked` says dohc could
- * not look in all of them. `queued` counts the changes that never reached
- * their server.
+ * not look in all of them. `unsaved` counts the list changes that no server
+ * confirmed, and `unreadable` says there is a file of them dohc can't read.
  */
 export function accountSwitchWarning({
   workspaces,
   unchecked,
-  queued,
+  unsaved,
+  unreadable,
 }: {
   workspaces: readonly string[];
   unchecked: boolean;
-  queued: number;
+  unsaved: number;
+  unreadable: boolean;
 }): { title: string; detail: string; confirm: string } | null {
-  const changes = `${queued} queued offline Collection ${queued === 1 ? "change" : "changes"}`,
-    them = queued === 1 ? "it" : "them",
-    sync = `To try to sync ${them} first, cancel and sign in with the account that made ${queued === 1 ? "it" : "each one"}.`;
+  const changes = `${unsaved} unsaved Collection ${unsaved === 1 ? "change" : "changes"}`,
+    them = unsaved === 1 ? "it" : "them",
+    sync = `To try to sync ${them} first, cancel and sign in with the account that made ${unsaved === 1 ? "it" : "each one"}.`,
+    damaged =
+      "This computer also has a file of unsaved Collection changes that dohc can't read. Signing in removes it.";
   if (workspaces.length === 0 && !unchecked) {
-    if (queued === 0) return null;
+    if (unsaved === 0 && !unreadable) return null;
     return {
-      title: "Discard queued offline Collection changes?",
-      detail: `This computer has ${changes} from another sign-in. Signing in with this account can remove ${them} for good. ${sync}`,
+      title: "Discard unsaved Collection changes?",
+      detail: [
+        ...(unsaved > 0
+          ? [
+              `This computer has ${changes} from another sign-in. Signing in with this account can remove ${them} for good. ${sync}`,
+            ]
+          : []),
+        ...(unreadable ? [damaged] : []),
+      ].join("\n\n"),
       confirm: "Sign in and discard",
     };
   }
@@ -47,9 +58,10 @@ export function accountSwitchWarning({
     detail: [
       copies,
       "dohc can download them again only if the server they came from still has them. If that server lost its data, these may be the last copies. Cancel to keep them.",
-      ...(queued > 0
+      ...(unsaved > 0
         ? [`${changes} from another sign-in can be removed for good too. ${sync}`]
         : []),
+      ...(unreadable ? [damaged] : []),
       "Your files stay where they are.",
     ].join("\n\n"),
     confirm: "Sign in and remove",

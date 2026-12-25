@@ -306,3 +306,19 @@ test("one starts a new line in a to-do while the other types at the end of it", 
       ),
   );
 });
+
+// One person, and nobody else editing. Unless `clickAt` waits, the editor takes the third quick
+// click for a triple click, which selects the line, and the next word replaces it.
+test("quick edits at one spot on the screen keep every word", async ({ server }) => {
+  const note = await server.shareNote(`quick-${String(++notes)}.md`, NOTE);
+  const { context, page } = await openPerson(server.browser, note, "the person who edits quickly");
+  const target = lines(page).nth(START.indexOf("Bravo Banana"));
+  // The page can move by a line while it first says it is saving, so there are clicks to spare.
+  const words = ["one", "two", "three", "four", "five", "six"];
+  for (const word of words) {
+    await clickEndOf(target);
+    await page.keyboard.insertText(` ${word}`);
+  }
+  expect(await target.innerText()).toBe(["Bravo Banana", ...words].join(" "));
+  await context.close();
+});

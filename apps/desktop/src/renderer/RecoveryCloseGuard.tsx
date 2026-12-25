@@ -18,7 +18,7 @@ import { Overlay } from "./Overlay";
 import { atRiskOrphanedDraftIds, useAllOrphanedDrafts } from "./orphanedDrafts";
 import { RecoveryList } from "./RecoveryList";
 import { subscribeToTableChanges, tableChangesAtRisk } from "./transactionalWriteQueue";
-import { startOfflineWriteSessionSync } from "./offlineCollectionReplay";
+import { parkedWork, startListAccount, useListAccount } from "./listAccount";
 import {
   pausePendingSends,
   pendingSendsAtRisk,
@@ -250,6 +250,8 @@ type ExitRisk = {
   label: string;
   reason: string;
   settling: boolean;
+  /** This computer keeps the change, so an exit waits for its answer once and never warns of it. */
+  safe?: true;
   text?: string;
   copyLabel?: string;
   discard?: () => void;
@@ -269,8 +271,24 @@ const SHARED_MOVES = {
   settling: true,
 };
 
+/** What other accounts left here, which goes with dohc. It says how many and nothing else about them. */
+function otherAccounts(): ExitRisk[] {
+  const work = parkedWork();
+  if (work.length === 0) return [];
+  return [
+    {
+      // One more change, or one less, is another question.
+      key: `parked:${work.map(({ key }) => key).join()}`,
+      label: `${work.length} unfinished ${work.length === 1 ? "change" : "changes"} from another account`,
+      reason: `${work.length === 1 ? "It comes" : "They come"} back if that account signs in again before dohc closes.`,
+      settling: work.some(({ settling }) => settling),
+    },
+  ];
+}
+
 function changesAtRisk(): ExitRisk[] {
   return [
+    ...otherAccounts(),
     ...(hasPendingYDocDeliveries() || hasPendingEditorDrafts() ? [DOCUMENTS] : []),
     ...(hasUnsentSharedMoves() ? [SHARED_MOVES] : []),
     ...collectionFieldWritesAtRisk(),
@@ -280,6 +298,8 @@ function changesAtRisk(): ExitRisk[] {
 }
 
 let approved: ReadonlySet<string> = new Set();
+// The changes this computer keeps that an exit already waited for.
+const waitedFor = new Set<string>();
 let rearmTimer: ReturnType<typeof setTimeout> | undefined;
 
 function rearmGuard(keys: readonly string[] = []): void {
@@ -288,13 +308,15 @@ function rearmGuard(keys: readonly string[] = []): void {
   if (keys.length > 0 && activeRound === null) rearmTimer = setTimeout(rearmGuard, BYPASS_REARM_MS);
 }
 
-const unapproved = (risk: { key: string }) => !approved.has(risk.key);
+const unapproved = (risk: { key: string; safe?: true }) =>
+  !approved.has(risk.key) && !(risk.safe && waitedFor.has(risk.key));
+/** What an exit now would lose. */
+const changesLost = () => changesAtRisk().filter((risk) => !risk.safe);
 
 function hasUnapprovedRisks(covered = approved): boolean {
-  return [
-    ...atRiskOrphanedDraftIds().map((id) => ({ key: `draft:${id}` })),
-    ...changesAtRisk(),
-  ].some((risk) => !covered.has(risk.key));
+  return [...atRiskOrphanedDraftIds().map((id) => ({ key: `draft:${id}` })), ...changesLost()].some(
+    (risk) => !covered.has(risk.key),
+  );
 }
 
 function hasUnsettledWrites(): boolean {
@@ -315,6 +337,7 @@ async function settleWritesForExit(): Promise<void> {
             ...collectionFieldWritesAtRisk(),
             ...tableChangesAtRisk(),
             ...pendingSendsAtRisk(),
+            ...otherAccounts(),
           ];
           if (!risks.some((risk) => risk.settling && unapproved(risk))) resolve();
         };
@@ -330,6 +353,7 @@ async function settleWritesForExit(): Promise<void> {
   ]);
   clearTimeout(deadline);
   stops.forEach((stop) => stop());
+  for (const risk of tableChangesAtRisk()) if (risk.safe) waitedFor.add(risk.key);
 }
 
 function warnFor(pending: PendingUnload | null): void {
@@ -363,7 +387,7 @@ function holdUnloadForWrites(pending: PendingUnload | null): void {
     if (drain.request !== exitRequest) return;
     const claimed = drain.pending;
     const roundAsks = claimed !== null && activeRound?.kind === claimed.kind;
-    if (changesAtRisk().some(unapproved) || (roundAsks && hasUnapprovedRisks())) {
+    if (changesLost().some(unapproved) || (roundAsks && hasUnapprovedRisks())) {
       rearmGuard();
       return warnFor(claimed);
     }
@@ -389,6 +413,7 @@ export function resetGuardedExits(): void {
   proceededRound = null;
   heldRound = null;
   roundRequest = null;
+  waitedFor.clear();
   rearmGuard();
 }
 
@@ -476,7 +501,9 @@ export function RecoveryCloseGuard(props: { children: ReactNode }) {
   const liveDrafts = useMemo(() => allDrafts.filter((row) => !row.persisted), [allDrafts]);
   const warningOpen = closeWarning !== null;
   const [, refresh] = useReducer((count: number) => count + 1, 0);
-  useEffect(() => startOfflineWriteSessionSync(), []);
+  useEffect(startListAccount, []);
+  // What other accounts left here changes with the account.
+  useListAccount();
   useEffect(() => {
     if (!warningOpen) return;
     const stops = [
@@ -487,7 +514,7 @@ export function RecoveryCloseGuard(props: { children: ReactNode }) {
     ];
     return () => stops.forEach((stop) => stop());
   }, [warningOpen]);
-  const changes = warningOpen ? changesAtRisk() : [];
+  const changes = warningOpen ? changesLost() : [];
   const liveCount = liveDrafts.length + changes.length;
   const warningVisible = warningOpen && liveCount > 0;
   const warningRef = useRef<HTMLDivElement | null>(null);

@@ -2470,9 +2470,10 @@ async function dispatchEndedCopy(
 }
 
 async function dispatchPrivateCopy(
+  { workspace, runIn }: Extract<AdmittedCall, { at: "device" }>,
   request: PrivateCopyRequest,
-  workspace: CliRegistryWorkspace | null,
   options: CliServerOptions,
+  signal: AbortSignal | undefined,
 ): Promise<unknown> {
   const copies = options.privateCopies;
   if (!copies) return { ok: false, code: "failed", reason: "Private copies are unavailable here." };
@@ -2483,7 +2484,7 @@ async function dispatchPrivateCopy(
       code: "workspace",
       reason: "Someone shared this workspace with you. Run this from your own workspace's folder.",
     };
-  const caller = { cwd: request.args.cwd, workspaceId: workspace?.workspaceId ?? null };
+  const caller = { cwd: request.args.cwd, workspaceId: workspace?.workspaceId ?? null, runIn };
   switch (request.verb) {
     case "privateCopyCreate":
       return copies.create({ name: request.args.name, empty: request.args.empty }, caller);
@@ -2498,7 +2499,7 @@ async function dispatchPrivateCopy(
       return copies.resolve({ name, file, keep }, caller);
     }
     case "privateCopyMerge":
-      return copies.merge({ name: request.args.name }, caller);
+      return copies.merge({ name: request.args.name }, caller, signal);
     case "privateCopyFinish": {
       const { name, discard } = request.args;
       return copies.finish({ name, discard }, caller);
@@ -5545,7 +5546,7 @@ async function dispatchAdmitted(
       if (isEndedCopyRequest(request))
         return dispatchEndedCopy(request, admitted.workspace, options);
       if (isPrivateCopyRequest(request))
-        return dispatchPrivateCopy(request, admitted.workspace, options);
+        return dispatchPrivateCopy(admitted, request, options, signal);
       if (request.verb === "workspaceStatus") return dispatchWorkspaceStatus(request, options);
       return dispatchAccount(request, options);
     }

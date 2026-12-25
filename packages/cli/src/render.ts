@@ -8,6 +8,7 @@ import {
   type CliGrepMatch,
   type CliResultByVerb,
 } from "./protocol";
+import type { PrivateCopyLastMerge } from "@dohc/workspace-contracts/private-copy";
 import { renderAuthorDisplayName } from "./chatIdentity";
 import {
   formatStreamPosition,
@@ -166,8 +167,30 @@ const copyConflicts = (conflicts: readonly string[]): string[] =>
         "  Settle each with dohc copy resolve <path> --keep copy or --keep workspace.",
       ];
 
-const notMerged = (paths: readonly string[], intro: string): string[] =>
-  paths.length === 0 ? [] : [intro, ...listOf(paths)];
+// What a person said to the last merge, or that they still can.
+function lastMergeLine({ lastMerge }: { lastMerge?: PrivateCopyLastMerge }): string[] {
+  if (!lastMerge) return [];
+  const { askedAtMs, state, files = 0, leftOut = 0, reason } = lastMerge;
+  const asked = `Last asked to merge ${dateTime(askedAtMs)}:`;
+  switch (state) {
+    case "waiting":
+      return [`${asked} waiting for a person in dohc.`];
+    case "unknown":
+      return [`${asked} the question ended, and dohc kept no answer.`];
+    case "merged":
+      return [
+        `${asked} merged ${counted(files, "file", "files")}${leftOut > 0 ? `, left ${leftOut} out` : ""}.`,
+      ];
+    case "declined":
+    case "changed":
+    case "stopped":
+    case "failed":
+      return [`${asked} ${lineSafe(reason ?? "not merged.")}`];
+  }
+}
+
+const notMerged = (paths: readonly string[], intro: string, total?: number): string[] =>
+  paths.length === 0 ? [] : [intro, ...listOf(paths, total)];
 
 // Each database's path, which any SQLite tool opens.
 const copyRecords = ({
@@ -217,14 +240,16 @@ function renderCopyList({ copies }: CopyAnswer<"privateCopyList">): string {
     .flatMap((copy) => [
       `${lineSafe(copy.name)}, from ${lineSafe(copy.workspace)}, made ${dateTime(copy.createdAtMs)}${COPY_STATES[copy.state]}`,
       `  ${lineSafe(copy.folder)}`,
-      ...(copy.mergeStopped ? ["  Its last merge stopped partway. Merge again to finish it."] : []),
+      ...(copy.mergeStopped ? ["  A merge stopped partway. Merge again to finish it."] : []),
+      ...lastMergeLine(copy).map((line) => `  ${line}`),
     ])
     .join("\n");
 }
 
 function renderCopyReview(review: CopyAnswer<"privateCopyReview">): string {
   return [
-    ...(review.mergeStopped ? ["The last merge stopped partway. Merge again to finish it."] : []),
+    ...(review.mergeStopped ? ["A merge stopped partway. Merge again to finish it."] : []),
+    ...lastMergeLine(review),
     ...(review.changesTotal === 0
       ? [`${lineSafe(review.name)} changed nothing since its last update.`]
       : [
@@ -772,15 +797,25 @@ export function renderCliResult<Verb extends keyof CliResultByVerb>(
     }
     case "privateCopyMerge": {
       const done = result as CopyAnswer<"privateCopyMerge">;
+      if (done.outcome === "asked")
+        return [
+          lineSafe(done.message),
+          ...copyChanges({ changes: done.asked, changesTotal: done.askedTotal }),
+          ...notMerged(done.notMerged, "A merge leaves these behind:"),
+        ].join("\n");
+      if (done.outcome === "nothing")
+        return [
+          `${lineSafe(done.workspace)} already has every${done.notMerged.length > 0 ? " other" : ""} change in ${lineSafe(done.name)}.`,
+          ...notMerged(done.notMerged, "A merge leaves these behind:"),
+        ].join("\n");
       return [
-        ...(done.changesTotal === 0
-          ? [
-              `${lineSafe(done.workspace)} already has every${done.notMerged.length > 0 ? " other" : ""} change in ${lineSafe(done.name)}.`,
-            ]
-          : [
-              `Merged ${counted(done.changesTotal, "file", "files")} into ${lineSafe(done.workspace)}:`,
-              ...copyChanges(done),
-            ]),
+        `Merged ${counted(done.changesTotal, "file", "files")} into ${lineSafe(done.workspace)}:`,
+        ...copyChanges(done),
+        ...notMerged(
+          done.notApproved,
+          "The person left these out, so they stay in the copy:",
+          done.notApprovedTotal,
+        ),
         ...notMerged(done.notMerged, "The merge left these behind:"),
       ].join("\n");
     }

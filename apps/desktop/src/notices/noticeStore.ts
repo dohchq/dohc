@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename } from "node:fs/promises";
 import { atomicWriteFile, type DurableFileOperations } from "../atomicReplaceFile";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { z } from "zod";
 import { sharingWords } from "@dohc/interface-words/sharing";
 import {
@@ -23,6 +23,7 @@ import {
   type AutomationWake,
   isNoticeLine,
   isNoticeTarget,
+  NOTICE_BODY_MAX_CHARS,
   NOTICE_DISMISSED_RETENTION_MS,
   NOTICE_FROM_PREFIX,
   NOTICE_KINDS,
@@ -48,6 +49,8 @@ import {
   RefusalCoordinate,
   type NoticeRef,
 } from "../ipc/bridgeContract";
+import { APP_WAITS_KIND } from "../ipc/bridgeConstants";
+import type { AppWaits } from "../workspaces/appApproval";
 import { relayRequest } from "../workspaces/relayRequest";
 import { isRefusalNoticeKind, MARKDOWN_SAVE_PENDING } from "./refusalNoticeKind";
 
@@ -114,6 +117,9 @@ export interface NoticeStore {
   // Throws when the notice breaks the relay's rules, before keeping it.
   postNotice(input: PostNoticeInput): Promise<void>;
   setShareMoveFailure(workspaceId: string, failed: boolean): Promise<void>;
+  // One row for each app that waits. The same request again changes nothing, also
+  // once dismissed. Answers whether anything changed.
+  setAppWaits(workspaceId: string, appRoot: string, asks: AppWaits | null): Promise<boolean>;
   // The rows and the key of the signed-in account they belong to, read
   // from one session.
   list(): Promise<{ account: string | null; notices: NoticeRow[] }>;
@@ -1053,30 +1059,49 @@ export function createNoticeStore(deps: {
     if (changed) deps.onChanged();
   }
 
-  async function setShareMoveFailure(workspaceId: string, failed: boolean): Promise<void> {
-    const kind = "share-move-failed";
-    const matches = (row: LocalRow) => row.kind === kind && row.workspaceId === workspaceId;
+  // Keeps the one local row of this kind and target, or none without words.
+  async function setLocalNotice(
+    { kind, workspaceId, target }: Pick<LocalRow, "kind" | "workspaceId" | "target">,
+    words: Pick<LocalRow, "title" | "body" | "detail"> | null,
+  ): Promise<boolean> {
+    const matches = (row: LocalRow) =>
+      row.kind === kind && row.workspaceId === workspaceId && row.target.path === target.path;
     const changed = await locked(async () => {
       const local = await loadLocal();
-      if (failed === local.rows.some(matches)) return false;
+      const held = local.rows.find(matches);
+      if (held ? words && held.detail === words.detail : !words) return false;
       const next = { ...local, rows: local.rows.filter((row) => !matches(row)) };
-      if (failed)
-        addLocal(
-          next,
-          {
-            noticeId: kind + ":" + randomUUID(),
-            kind,
-            workspaceId,
-            title: sharingWords.appLinkMoveFailed,
-            body: sharingWords.appLinkMoveFailedBody,
-            target: {},
-          },
-          nowMs(),
-        );
+      const noticeId = kind + ":" + randomUUID();
+      if (words) addLocal(next, { noticeId, kind, workspaceId, ...words, target }, nowMs());
+      // One row that can't be read back would cost the whole list.
+      if (!LocalFile.safeParse(next).success) return false;
       await saveLocal(next);
       return true;
     });
     if (changed) deps.onChanged();
+    return changed;
+  }
+
+  async function setShareMoveFailure(workspaceId: string, failed: boolean): Promise<void> {
+    await setLocalNotice(
+      { kind: "share-move-failed", workspaceId, target: {} },
+      failed
+        ? { title: sharingWords.appLinkMoveFailed, body: sharingWords.appLinkMoveFailedBody }
+        : null,
+    );
+  }
+
+  function setAppWaits(workspaceId: string, appRoot: string, asks: AppWaits | null) {
+    const ends = " waits for you";
+    const name = cutText(basename(appRoot), NOTICE_TITLE_MAX_CHARS - ends.length);
+    return setLocalNotice(
+      { kind: APP_WAITS_KIND, workspaceId, target: { path: appRoot } },
+      asks && {
+        title: name + ends,
+        body: cutText(asks.words, NOTICE_BODY_MAX_CHARS),
+        detail: asks.request,
+      },
+    );
   }
 
   async function postNotice(input: PostNoticeInput): Promise<void> {
@@ -1634,6 +1659,7 @@ export function createNoticeStore(deps: {
   return {
     postNotice,
     setShareMoveFailure,
+    setAppWaits,
     list,
     mark,
     sync,

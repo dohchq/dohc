@@ -17,6 +17,7 @@ import { isFolderMarkerPath } from "@dohc/security-contract/access-rules";
 import {
   MAX_VERSIONED_BINARY_FILE_BYTES,
   type MomentWriteAuthor,
+  VersionedTextStoreError,
 } from "@dohc/workspace-contracts/engine";
 import { pathCollisionKey } from "@dohc/workspace-contracts/path-floor";
 import { validateUserMaterializePath } from "@dohc/workspace-contracts/workspace-paths";
@@ -79,7 +80,8 @@ type Heads = ReadonlyMap<string, Head>;
 export type CopyStep =
   | { change: "added"; path: string; after: FileContent }
   | { change: "edited"; path: string; before: FileContent; after: FileContent }
-  | { change: "deleted"; path: string; before: FileContent }
+  /** `to` is where it went, when a move had to become a delete and an add. */
+  | { change: "deleted"; path: string; before: FileContent; to?: string }
   | { change: "moved"; from: string; path: string; before: FileContent; after: FileContent };
 
 const before = (step: CopyStep) => (step.change === "added" ? undefined : step.before);
@@ -87,6 +89,63 @@ const after = (step: CopyStep) => (step.change === "deleted" ? undefined : step.
 const same = (a: FileContent | undefined, b: FileContent | undefined) =>
   a === b || (a !== undefined && b !== undefined && a.kind === b.kind && a.sha256 === b.sha256);
 const content = ({ kind, sha256 }: FileContent): FileContent => ({ kind, sha256 });
+const EMPTY = createHash("sha256").digest("hex");
+type Move = Extract<CopyStep, { change: "moved" }>;
+const isEditedMove = (step: CopyStep): step is Move =>
+  step.change === "moved" && !same(step.before, step.after);
+
+/**
+ * For each step, the first of the steps it can only merge together with. One
+ * that frees a name goes with the one that takes it, or that needs a folder
+ * there: merging only one of them would always fail. One that removes a file's
+ * content goes with the one that puts it somewhere else, so it's never lost.
+ */
+export function stepsTogether(steps: readonly CopyStep[]): number[] {
+  const first = steps.map((_, index) => index);
+  const root = (index: number): number =>
+    first[index] === index ? index : (first[index] = root(first[index]!));
+  const join = (a: number, b: number) => {
+    const [low, high] = [root(a), root(b)].sort((x, y) => x - y);
+    first[high!] = low!;
+  };
+  const named = new Map<string, number>();
+  const names = steps.map((step) =>
+    [
+      step.path,
+      ...(step.change === "moved" ? [step.from] : []),
+      ...(step.change === "deleted" && step.to !== undefined ? [step.to] : []),
+    ].map(pathCollisionKey),
+  );
+  names.forEach((keys, index) => {
+    for (const key of keys) {
+      const other = named.get(key);
+      if (other === undefined) named.set(key, index);
+      else join(other, index);
+    }
+  });
+  names.forEach((keys, index) => {
+    for (const key of keys)
+      for (let at = key.lastIndexOf("/"); at > 0; at = key.lastIndexOf("/", at - 1)) {
+        const above = named.get(key.slice(0, at));
+        if (above !== undefined) join(above, index);
+      }
+  });
+  // dohc sees some moves as a file that went and one that came. An edit only
+  // happens to share content, as two notes from one template do.
+  const came = Map.groupBy(steps.keys(), (index) => {
+    const step = steps[index]!;
+    return step.change === "added" || isEditedMove(step) ? step.after.sha256 : undefined;
+  });
+  steps.forEach((step, index) => {
+    if (step.change !== "deleted" && !isEditedMove(step)) return;
+    // An empty file has nothing to lose.
+    if (step.before.sha256 === EMPTY) return;
+    const others = came.get(step.before.sha256) ?? [];
+    // The rest are together from here on, so the next one needs only the first.
+    for (const other of [...others.splice(1), ...others]) join(other, index);
+  });
+  return steps.map((_, index) => root(index));
+}
 
 interface ListedFile {
   path: string;
@@ -226,7 +285,7 @@ function untangled(steps: readonly CopyStep[]): CopyStep[] {
     if (others === 0 && !folders.has(key) && !above(key).some((folder) => left.has(folder)))
       return [step];
     return [
-      { change: "deleted", path: from, before },
+      { change: "deleted", path: from, before, to: path },
       { change: "added", path, after },
     ];
   });
@@ -240,9 +299,6 @@ const inWriteOrder = (steps: readonly CopyStep[]) =>
   untangled(steps).sort(
     (a, b) => ORDER[a.change] - ORDER[b.change] || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0),
   );
-
-export const sameSteps = (a: readonly CopyStep[], b: readonly CopyStep[]): boolean =>
-  JSON.stringify(a) === JSON.stringify(b);
 
 type ContentReader = (file: FileContent) => Promise<string | Uint8Array>;
 const contentReader =
@@ -473,7 +529,7 @@ const leaves = (step: CopyStep) =>
 export async function changesIn(
   copy: OpenCopy,
   workspace: OpenFolder,
-): Promise<{ all: CopyStep[]; steps: CopyStep[]; notMerged: string[] }> {
+): Promise<{ steps: CopyStep[]; notMerged: string[] }> {
   const { steps: all, mine } = await workIn(copy);
   const theirs = await sideOf(workspace);
   const { rootPath } = workspace;
@@ -507,7 +563,6 @@ export async function changesIn(
   }
   const left = all.filter((step) => !able.has(step)).map(({ path }) => path);
   return {
-    all,
     steps: inWriteOrder([...able.keys()]),
     notMerged: [...new Set([...mine.apart, ...left])].sort(),
   };
@@ -542,11 +597,12 @@ export async function settleConflict(
   return "settled";
 }
 
-/** The workspace no longer matches what the person approved. Nothing was written. */
+/** The workspace no longer has the files dohc asked about. Nothing was written. */
 export class ApprovedFilesChangedError extends Error {
   override name = "ApprovedFilesChangedError";
   constructor(readonly paths: string[]) {
-    super("The workspace changed after you approved the merge, so nothing was merged.");
+    const more = paths.length > 1 ? ` and ${paths.length - 1} more` : "";
+    super(`${paths[0]}${more} changed after dohc asked.`);
   }
 }
 
@@ -607,8 +663,10 @@ export async function writeApprovedFiles(
 
   const at = { workspaceId, versionId, author, metadata: { ...quiet, summary, correlationId } };
   const done: CopyStep[] = [];
+  let writing = "";
   try {
     for (const step of steps) {
+      writing = step.path;
       if (step.change === "deleted") {
         const { path, before } = step;
         await engine.deleteTextFile({ ...at, path, expectedSha256: before.sha256 });
@@ -639,7 +697,11 @@ export async function writeApprovedFiles(
       done.push(step);
     }
   } catch (error) {
-    throw new MergeStoppedError(done, error);
+    const changed =
+      error instanceof VersionedTextStoreError &&
+      ["write-precondition-failed", "target-path-exists"].includes(error.code);
+    const cause = changed ? new ApprovedFilesChangedError([writing]) : error;
+    throw done.length > 0 ? new MergeStoppedError(done, cause) : cause;
   }
 }
 
@@ -649,7 +711,7 @@ async function moveFile(
   engine: CaptureVersionedTextStore,
   rootPath: string,
   at: Omit<Parameters<CaptureVersionedTextStore["renameTextFile"]>[0], "fromPath" | "toPath">,
-  { from, path, before }: Extract<CopyStep, { change: "moved" }>,
+  { from, path, before }: Move,
   onMoved: () => void,
 ): Promise<void> {
   const { holdCapture, releaseCapture, moveFileUnderHold } = engine;
@@ -668,7 +730,7 @@ async function moveFile(
       createHash("sha256")
         .update(await readFile(source))
         .digest("hex") === before.sha256;
-    if (!approved) throw new Error(`${from} changed after you approved the merge.`);
+    if (!approved) throw new ApprovedFilesChangedError([from]);
     const outcome = await moveFileUnderHold.call(engine, { holdId, fromPath: from, toPath: path });
     if (!outcome.moved) {
       // A Mac says a file's own name in other capitals is taken, and some disks

@@ -29,7 +29,15 @@ import {
 import type { ClosedAppBuild, ClosedAppBuildRequest } from "./closedAppCompiler";
 import type { LocalAppLaunchBackend, LocalAppLaunchHost } from "./localAppLaunch";
 import { datasetTypes, DATASET_TYPES_FOLDER } from "./datasetTypes";
-import { createLocalAppStore } from "./localAppStore";
+import type { AppApprover, AppWaits } from "./appApproval";
+import {
+  createLocalAppStore,
+  type LocalAppKind,
+  type LocalAppPrepared,
+  type LocalAppRow,
+} from "./localAppStore";
+import type { LocalAppKindAdapter } from "./localApps";
+import { createLocalUnconnectedApps, localUnconnectedAppStorage } from "./localUnconnectedApps";
 import {
   approvedOperation,
   datasetCapabilitiesOf,
@@ -61,14 +69,18 @@ export function personalAppFolder(stateDir: string, workspaceId: string) {
   return join(stateDir, "personal-apps", workspaceId);
 }
 
-export async function openPersonalAppFolder(folder: string) {
+async function openPersonalAppFolder(folder: string, approved: readonly string[]) {
   await mkdir(folder, { recursive: true });
   if (!(await lstat(folder)).isDirectory())
     throw new Error(`${folder} is not a folder. Move it away and try again.`);
-  const apps = (await readdir(folder, { withFileTypes: true }))
+  const names = (await readdir(folder, { withFileTypes: true }))
     .filter((entry) => entry.isDirectory() && isShareablePath(entry.name))
-    .map((entry) => ({ appRoot: entry.name }))
-    .sort((a, b) => (a.appRoot < b.appRoot ? -1 : a.appRoot > b.appRoot ? 1 : 0));
+    .map((entry) => entry.name);
+  const gone = approved.filter((appRoot) => !names.includes(appRoot));
+  const apps = [
+    ...names.map((appRoot) => ({ appRoot })),
+    ...gone.map((appRoot) => ({ appRoot, missing: true as const })),
+  ].sort((a, b) => (a.appRoot < b.appRoot ? -1 : a.appRoot > b.appRoot ? 1 : 0));
   return { kind: "personalFolder" as const, path: folder, apps };
 }
 
@@ -89,7 +101,11 @@ async function walk(folder: string, under: string | undefined) {
   const visit = async (relative: string) => {
     const entries = await readdir(join(folder, ...relative.split("/").filter(Boolean)), {
       withFileTypes: true,
-    }).catch(() => []);
+    }).catch((error: NodeJS.ErrnoException) => {
+      // An app's folder that can't be read is not an app without files.
+      if (relative === under && error.code !== "ENOENT") throw error;
+      return [];
+    });
     for (const entry of entries) {
       if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
       const path = relative ? `${relative}/${entry.name}` : entry.name;
@@ -386,6 +402,8 @@ export function createPersonalApps(options: {
   lifetime: AbortSignal;
   data(signal: AbortSignal): Promise<MemberData>;
   edits(datasetId: string, signal?: AbortSignal): Promise<boolean>;
+  /** An approval changed, so what the window shows of these apps may be out of date. */
+  onChanged?(): void;
 }) {
   const { DatabaseSync } = createRequire(import.meta.url)(
     "node:sqlite",
@@ -394,7 +412,7 @@ export function createPersonalApps(options: {
   const assertCurrent = () => options.lifetime.throwIfAborted();
   const store = createLocalAppStore({
     db,
-    sources: [localDatasetAppStorage(db)],
+    sources: [localDatasetAppStorage(db), localUnconnectedAppStorage(db)],
     assertCurrent,
     transaction: (work) => {
       db.exec("BEGIN IMMEDIATE");
@@ -408,7 +426,7 @@ export function createPersonalApps(options: {
       }
     },
     charge: () => {},
-    personal: true,
+    reach: "open Your apps on that canvas",
   });
   const data = (signal?: AbortSignal) =>
     options.data(signal ? AbortSignal.any([signal, options.lifetime]) : options.lifetime);
@@ -497,34 +515,63 @@ export function createPersonalApps(options: {
       },
     },
   });
+  const unconnected = createLocalUnconnectedApps({
+    store,
+    workspaceId: options.workspaceId,
+    assertCurrent,
+  });
+  const ofKind = (kind: LocalAppKind): LocalAppKindAdapter =>
+    kind === "unconnected" ? unconnected : apps;
+  const of = (publicationId: string) => ofKind(store.row(publicationId).kind);
+  // Only an app that uses a list has a binding that ends with its approval.
+  const end = (row: LocalAppRow | undefined, commit: () => void) =>
+    row?.kind === "dataset" ? apps.withdrawBinding(row, commit) : commit();
   const backend: LocalAppLaunchBackend = {
     browserPublication(publicationId) {
-      apps.current(publicationId);
+      of(publicationId).current(publicationId);
       return store.browserPublication(publicationId);
     },
     assertBrowserPublication: (publicationId, authorityRevision) =>
-      void apps.current(publicationId, authorityRevision),
-    request: (publicationId, action, input, signal, activated) =>
-      apps.request(publicationId, action, input, signal, activated),
+      void of(publicationId).current(publicationId, authorityRevision),
+    request: async (publicationId, ...rest) => of(publicationId).request(publicationId, ...rest),
     operation: (publicationId, authorityRevision, name, alias) =>
       approvedOperation(store.row(publicationId, authorityRevision).candidate, name, alias),
-    readBrowserFile: (publicationId, input, signal) =>
-      apps.readBrowserFile(publicationId, input, signal),
+    readBrowserFile: async (publicationId, ...rest) =>
+      of(publicationId).readBrowserFile(publicationId, ...rest),
   };
   return {
     backend,
     approval: store.approval,
     checkApproval: store.checkApproval,
     has: (publicationId: string) => store.has(publicationId),
+    heldApp: (publicationId: string) => store.heldRow(publicationId)?.candidate,
     list: (appRoot: string) =>
       store.list(appRoot).map((row) => ({
-        ...apps.describe(row),
+        ...ofKind(row.kind).describe(row),
         accessApproval: store.accessApproval(row.publicationId),
         versionId: "main",
       })),
-    activate: apps.activate,
+    activeRoots: () =>
+      db
+        .prepare("SELECT app_root FROM local_app_roots WHERE active_publication_id IS NOT NULL")
+        .all()
+        .map((value) => String(value.app_root)),
+    history: store.history,
+    readHistory: store.readHistory,
+    async activate(
+      prepared: LocalAppPrepared,
+      signal: AbortSignal,
+      by: AppApprover,
+      expected?: number,
+    ) {
+      const kind = prepared.candidate.capabilities.length ? "dataset" : "unconnected";
+      const approved = await ofKind(kind).activate(prepared, signal, by, expected, end);
+      options.onChanged?.();
+      return approved;
+    },
     async withdraw(publicationId: string, expected: number) {
-      const ended = store.withdraw(publicationId, expected, apps.withdrawBinding);
+      const ended = store.withdraw(publicationId, expected, end);
+      options.onChanged?.();
       return {
         kind: "withdrawn" as const,
         publicationId,
@@ -570,6 +617,7 @@ export function createPersonalAppPublication<
     operation: Operation,
     input: { submitId: string; files: OfferedFile[] },
   ): ReturnType<typeof sendShareProposal>;
+  waits?(workspaceId: string, appRoot: string, asks: AppWaits | null): Promise<void>;
   verify?(): Pick<VerifyLocalAppFrontendDeps, "compileDataset" | "datasetRuntime" | "runBrowser">;
 }) {
   const folderOf = (workspace: Workspace) =>
@@ -650,7 +698,7 @@ export function createPersonalAppPublication<
         // A share includes a list through its actions, never its rule files.
         if (datasetPath === undefined || !joinedWorkspace(workspace.shareView))
           throw new CollectionRulesUnavailableError(
-            `${description.name}'s rules aren't available to people it's shared with, so dohc can't check this app on an empty copy. Prepare and approve it to run it on the shared records.`,
+            `${description.name}'s rules aren't available to people it's shared with, so dohc can't check this app on an empty copy. Prepare it, then approve it, or say that it waits for the person in Your apps on that canvas.`,
           );
         const read = await artifacts(datasetPath, description.revision).catch(() => {
           signal.throwIfAborted();
@@ -681,6 +729,7 @@ export function createPersonalAppPublication<
       return memberDatasetCapability(reference, datasetId, description, edits, alias);
     },
     appSource,
+    ...(deps.waits ? { waits: deps.waits } : {}),
     ...(deps.verify ? { verifyFrontend } : {}),
     launchLocalDataset: async (workspace, publicationId, signal) =>
       (await deps.hostFor(workspace, signal)).launcher.launch(publicationId, signal),
@@ -698,6 +747,20 @@ export function createPersonalAppPublication<
     if (result?.kind !== "prepared") throw new Error("dohc could not capture this app.");
     return handler.take(result.approvalId, callerKey, operation.signal);
   };
+  // An app is one folder, by the name it has on disk. A disk that ignores case would open one app under two names.
+  // One approved here is also known by the name it had then, so a person can still review and stop it.
+  const assertAppRoot = async (
+    { workspace, signal }: Operation,
+    appRoot: string,
+    reviewing = false,
+  ) => {
+    if (reviewing && (await deps.hostFor(workspace, signal)).apps.approval(appRoot).revision)
+      return;
+    const { apps } = await openPersonalAppFolder(folderOf(workspace), []);
+    if (apps.some((app) => app.appRoot === appRoot)) return;
+    await deps.waits?.(workspace.workspaceId, appRoot, null);
+    throw new Error("Set appRoot to the app's folder name, exactly as personalFolder lists it.");
+  };
   // Every refusal comes before anything leaves this computer.
   const offer = async (
     operation: Operation,
@@ -706,8 +769,7 @@ export function createPersonalAppPublication<
     const { workspace } = operation;
     const canvas = offerCanvas(workspace.shareView);
     if (!workspace.rootPath) throw new Error("dohc could not find this canvas. Open it again.");
-    if (appRoot.includes("/") || !isShareablePath(appRoot))
-      throw new Error("Set appRoot to the app's folder name, as personalFolder lists it.");
+    await assertAppRoot(operation, appRoot);
     const { candidate, likelySecrets } = await capture(operation, appRoot);
     const manifestPath = `${appRoot}/app.publish.json`;
     if (!candidate.inputs.some((file) => file.path === manifestPath))
@@ -781,11 +843,23 @@ export function createPersonalAppPublication<
     operation.signal.throwIfAborted();
     if (input.action === "offer") return offer(operation, input);
     if (!personalAppsAllowed(operation.workspace.shareView)) return null;
-    if (input.action !== "personalFolder")
-      return handler(input, callerKey, operation, agent, fromWindow);
-    const folder = await openPersonalAppFolder(folderOf(operation.workspace));
-    if (input.open) await deps.openFolder(folder.path);
-    return folder;
+    if (input.action === "personalFolder") {
+      const { apps } = await deps.hostFor(operation.workspace, operation.signal);
+      const folder = await openPersonalAppFolder(folderOf(operation.workspace), apps.activeRoots());
+      if (input.open) await deps.openFolder(folder.path);
+      return folder;
+    }
+    if ("appRoot" in input && input.appRoot !== undefined)
+      await assertAppRoot(operation, input.appRoot, /^(?:list|check)Local$/.test(input.action));
+    const result = await handler(input, callerKey, operation, agent, fromWindow);
+    // An offer may ask for it: the owner can publish the app on a link.
+    if (result?.kind === "prepared" && result.signIn) {
+      handler.take(result.approvalId, callerKey, operation.signal);
+      throw new Error(
+        'Visitor sign-in works only on a published link, and a Personal app has none. Remove "signIn" from its app.publish.json.',
+      );
+    }
+    return result;
   };
   return Object.assign(publication, {
     /** The member's Personal app folder for this workspace, or null outside a joined workspace. */

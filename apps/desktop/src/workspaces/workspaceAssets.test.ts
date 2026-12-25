@@ -1,10 +1,11 @@
-import { mkdir, readFile, readdir, symlink, truncate, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, symlink, truncate, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   prepareWorkspaceFileRead,
   readWorkspaceText,
+  resolveWorkspaceDocument,
   resolveWorkspaceFile,
   writeWorkspaceAsset,
   writeWorkspaceText,
@@ -15,6 +16,16 @@ import { createTestScratch } from "./testTemp";
 // bytes, so its negative paths are security boundaries: traversal and symlink
 // escapes must be refused, and the size caps must hold (one oversized file
 // must never freeze the main process or stream unbounded bytes over IPC).
+
+let onFolderRead: (() => Promise<unknown>) | null = null;
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  const read = async (...args: Parameters<typeof actual.readdir>) => {
+    await onFolderRead?.();
+    return actual.readdir(...args);
+  };
+  return { ...actual, readdir: read };
+});
 
 async function makeWorkspace(): Promise<string> {
   const root = join(await createTestScratch("dohc-assets-"), "ws");
@@ -30,6 +41,7 @@ function contentHash(text: string): string {
 const INITIAL_CONTENT_HASH = contentHash("# A\n");
 
 afterEach(() => {
+  onFolderRead = null;
   vi.restoreAllMocks();
 });
 
@@ -82,6 +94,41 @@ describe("resolveWorkspaceFile containment", () => {
       Array.from({ length: 20 }, () => readWorkspaceText(root, "notes/a.md")),
     );
     expect(new Set(reads.map((read) => read.contentHash))).toEqual(new Set([INITIAL_CONTENT_HASH]));
+  });
+});
+
+describe("resolveWorkspaceDocument", () => {
+  // A save moves the old file away, then puts the new one from beside it in its place.
+  it("waits for a save that is replacing a page's file", async () => {
+    const root = await makeWorkspace();
+    const [page, saved] = ["a.md", ".dohc-write-1.tmp"].map((name) => join(root, "notes", name));
+    await rename(page!, saved!);
+    let reads = 0;
+    onFolderRead = async () => ++reads === 2 && rename(saved!, page!);
+    expect(await resolveWorkspaceDocument(root, "notes/a.md", "write")).toBe("notes/a.md");
+  });
+
+  it("says a page is missing, and waits for no save that isn't there or never finishes", async () => {
+    const root = await makeWorkspace();
+    const reads = vi.fn(async () => {});
+    onFolderRead = reads;
+    // The engine keeps old files in this folder, long after a save.
+    await mkdir(join(root, "notes", ".dohc-write-displaced"));
+    expect(await resolveWorkspaceDocument(root, "notes/b.md", "read")).toBeNull();
+    expect(reads).toHaveBeenCalledOnce();
+    await writeFile(join(root, "notes", ".dohc-write-1.tmp"), "# B\n");
+    expect(await resolveWorkspaceDocument(root, "notes/b.md", "read")).toBeNull();
+  });
+
+  it("never lists a folder it refuses to look in", async () => {
+    const root = await makeWorkspace();
+    await mkdir(join(root, ".dohc"));
+    await symlink(join(root, ".dohc"), join(root, "meta"), "junction");
+    const reads = vi.fn(async () => {});
+    onFolderRead = reads;
+    for (const path of ["meta/a.md", "../a.md"])
+      await expect(resolveWorkspaceDocument(root, path, "read")).rejects.toThrow();
+    expect(reads).not.toHaveBeenCalled();
   });
 });
 

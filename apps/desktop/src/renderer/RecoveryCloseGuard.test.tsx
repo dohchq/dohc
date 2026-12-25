@@ -28,11 +28,18 @@ import {
   useAllOrphanedDrafts,
 } from "./orphanedDrafts";
 import { draftFilesForTests } from "./orphanedDraftFiles.testHarness";
+import { keepTyped, resetAccountNoticesForTests } from "./accountNotices";
+import { hearListAccount, resetListAccountForTests } from "./listAccount";
 import { deferred, type Deferred } from "../testing/deferred";
 import type { AppBackendJson } from "@dohc/security-contract/app-backend";
 import { admitCollectionChanges, openCollectionChangeShell } from "./collectionChangeShells";
 import type { TransactionalField } from "./transactionalCollectionModel";
-import { NOT_CONFIRMED, resetWriteQueuesForTests, writeQueueFor } from "./transactionalWriteQueue";
+import {
+  NOT_CONFIRMED,
+  resetWriteQueuesForTests,
+  writeQueueFor,
+  type WriteQueueHost,
+} from "./transactionalWriteQueue";
 
 let disk = draftFilesForTests();
 
@@ -616,6 +623,71 @@ describe("RecoveryCloseGuard with pending collection writes", () => {
   });
 });
 
+describe("RecoveryCloseGuard with another account's unfinished work", () => {
+  let answers = 0;
+  const signIn = (account: string | null) =>
+    act(async () =>
+      hearListAccount(
+        { account, expired: false, relay: null, changes: ++answers, answer: answers },
+        true,
+      ),
+    );
+  const keep = (value: string) =>
+    act(() =>
+      keepTyped("A", {
+        workspaceId: "ws-1",
+        collection: "Secret trips",
+        words: "dohc did not save this.",
+        values: { Town: value },
+      }),
+    );
+  const unload = () => {
+    const event = new Event("beforeunload", { cancelable: true });
+    act(() => void window.dispatchEvent(event));
+    return event.defaultPrevented;
+  };
+  afterEach(() => {
+    resetAccountNoticesForTests();
+    resetListAccountForTests();
+  });
+
+  it("asks before it goes with dohc, and says only how much there is", async () => {
+    const closeSpy = vi.spyOn(window, "close").mockImplementation(() => undefined);
+    await signIn("A");
+    render(<RecoveryCloseGuard>Workspace</RecoveryCloseGuard>);
+    keep("Lisbon");
+    keep("Faro");
+    await signIn("B");
+    expect(unload()).toBe(true);
+    const dialog = await screen.findByTestId("recovery-close-warning");
+    expect(within(dialog).getByText("2 unfinished changes from another account")).toBeTruthy();
+    expect(
+      within(dialog).getByText("They come back if that account signs in again before dohc closes."),
+    ).toBeTruthy();
+    expect(dialog.textContent).not.toMatch(/Lisbon|Faro|Town|Secret trips/);
+    expect(within(dialog).queryByTestId("recovery-change-discard")).toBeNull();
+    expect(within(dialog).queryByTestId("recovery-change-copy")).toBeNull();
+
+    await userEvent.click(within(dialog).getByTestId("recovery-close-anyway"));
+    await waitFor(() => expect(closeSpy).toHaveBeenCalledOnce());
+    expect(unload(), "the person has agreed to these").toBe(false);
+    // One more came back refused after they agreed.
+    keep("Porto");
+    expect(unload()).toBe(true);
+    closeSpy.mockRestore();
+  });
+
+  it("says nothing of it once that account is back", async () => {
+    await signIn("A");
+    render(<RecoveryCloseGuard>Workspace</RecoveryCloseGuard>);
+    keep("Lisbon");
+    await signIn("B");
+    await signIn("A");
+    unload();
+    expect(document.body.textContent).not.toContain("another account");
+  });
+});
+
 describe("RecoveryCloseGuard with Data Collection changes", () => {
   const nameField: TransactionalField = {
     fieldId: "name",
@@ -631,7 +703,7 @@ describe("RecoveryCloseGuard with Data Collection changes", () => {
     resetWriteQueuesForTests();
   });
 
-  function openTable() {
+  function openTable(rules: Partial<WriteQueueHost> = {}) {
     const closeShell = openCollectionChangeShell("ws-1", {
       onError: vi.fn(),
       onSettled: vi.fn(),
@@ -673,6 +745,7 @@ describe("RecoveryCloseGuard with Data Collection changes", () => {
       unconfirmed: vi.fn(),
       read: vi.fn(),
       describe: vi.fn(),
+      ...rules,
     });
     const closePage = page.open();
     closeTable = () => {
@@ -735,6 +808,42 @@ describe("RecoveryCloseGuard with Data Collection changes", () => {
     await waitFor(() => expect(screen.queryByTestId("recovery-close-warning")).toBeNull());
     expect(closeSpy).toHaveBeenCalledOnce();
     expect(dispatchUnload().defaultPrevented).toBe(false);
+    closeSpy.mockRestore();
+  });
+
+  it("closes without a warning when this computer keeps the change dohc could not confirm", async () => {
+    const table = openTable({
+      onServer: true,
+      allowOfflineQueue: true,
+      saveChanges: async () => ({ notKept: [], gone: [] }),
+    });
+    renderGuard();
+    table.change(1, "Ada");
+    await waitFor(() => expect(table.answers).toHaveLength(1));
+    const closeSpy = vi.spyOn(window, "close").mockImplementation(() => undefined);
+    expect(dispatchUnload().defaultPrevented, "its answer may come in a moment").toBe(true);
+    await table.lose(0);
+    await waitFor(() => expect(closeSpy).toHaveBeenCalledOnce());
+    expect(screen.queryByTestId("recovery-close-warning")).toBeNull();
+    expect(dispatchUnload().defaultPrevented).toBe(false);
+    closeSpy.mockRestore();
+  });
+
+  it("warns before closing when this computer could not keep the change", async () => {
+    const table = openTable({
+      onServer: true,
+      allowOfflineQueue: true,
+      saveChanges: async () => Promise.reject(new Error("The disk is full.")),
+    });
+    renderGuard();
+    table.change(1, "Ada");
+    await waitFor(() => expect(table.answers).toHaveLength(1));
+    const closeSpy = vi.spyOn(window, "close").mockImplementation(() => undefined);
+    dispatchUnload();
+    await table.lose(0);
+    const dialog = await screen.findByTestId("recovery-close-warning");
+    expect(within(dialog).getByText("Name of record 1 in People")).toBeTruthy();
+    expect(closeSpy).not.toHaveBeenCalled();
     closeSpy.mockRestore();
   });
 });

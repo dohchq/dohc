@@ -2,6 +2,7 @@
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import type { DatasetDescription } from "@dohc/security-contract/dataset";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { hearListAccount, resetListAccountForTests } from "../listAccount";
 import type { TransactionalCollectionPageProps } from "../TransactionalCollectionPage";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { CanvasVisible } from "../ui/CanvasTopLayer";
@@ -49,6 +50,7 @@ afterEach(() => {
   cleanup();
   vi.clearAllMocks();
   page.props = null;
+  resetListAccountForTests();
 });
 
 const change = {
@@ -121,8 +123,33 @@ it("reads and changes a granted list by its id through the share, never by a pat
     idempotencyKey: "change-1",
   };
   await act(() => page.props!.invoke(change, new AbortController().signal));
-  expect(backend.dataset).toHaveBeenLastCalledWith({ ...change, action: "invoke" });
+  expect(backend.dataset).toHaveBeenLastCalledWith({ ...change, action: "invoke", account: null });
   expect(JSON.stringify(backend.dataset.mock.calls)).not.toContain("datasetPath");
+});
+
+it("sends a change for its account after the list stops taking changes of its kind", async () => {
+  const hear = (expired: boolean, answer: number) =>
+    act(async () =>
+      hearListAccount({ account: "A", expired, relay: "relay.test", changes: 1, answer }, true),
+    );
+  await hear(false, 1);
+  backend.dataset.mockResolvedValue({
+    kind: "description",
+    dataset: { ...stock, datasetPath: null, operations: [operation(4, "read")] },
+  });
+  show(true);
+  await screen.findByTestId("records");
+  // With the session out main answers at once. A read would wait here for the next sign-in.
+  await hear(true, 2);
+  backend.dataset.mockResolvedValue({
+    kind: "refused",
+    code: "other_account",
+    message: "Sign in again to save this.",
+    nothingSent: true,
+  });
+  void page.props!.invoke(change, new AbortController().signal).catch(() => {});
+  await act(async () => {});
+  expect(backend.dataset).toHaveBeenLastCalledWith({ ...change, action: "invoke", account: "A" });
 });
 
 it("offers no changes on a share below Edit, even when the grant lists one", async () => {
@@ -209,6 +236,58 @@ it("takes a saved copy from a change's answer, and not from one a newer read rep
   await act(() => page.props!.invoke(change, new AbortController().signal));
   expect(page.props!.copy).toEqual(copy);
   expect(page.props!.dataset.operations.map((op) => op.operationId)).toEqual([id(4)]);
+});
+
+it("stays as it is while the session is out, and sends its changes for the account it opened for", async () => {
+  let answers = 0;
+  const hear = (expired: boolean) =>
+    act(async () =>
+      hearListAccount(
+        { account: "A", expired, relay: "relay.test", changes: 1, answer: ++answers },
+        true,
+      ),
+    );
+  const signedOut = { offline: true, signedOut: true, savedAtMs: 5 };
+  await hear(false);
+  backend.dataset.mockResolvedValue(described());
+  const { refresh } = show(true);
+  await screen.findByTestId("records");
+  const operations = () => page.props!.dataset.operations.map((op) => op.operationId);
+
+  // A read was out as the session ended, and answers with the signed-out copy.
+  let answer!: (value: unknown) => void;
+  backend.dataset.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+  refresh(1);
+  await waitFor(() => expect(answer).toBeDefined());
+  await hear(true);
+  await act(async () => answer(described({ copy: signedOut })));
+  expect(page.props!.copy).toBeUndefined();
+  expect(operations()).toEqual([id(4), id(5)]);
+  const calls = backend.dataset.mock.calls.length;
+  refresh(2);
+  await act(async () => {});
+  expect(backend.dataset.mock.calls.length, "nothing is read again meanwhile").toBe(calls);
+
+  // Main turns a late change away. It is the page's to keep, and the list stays.
+  backend.dataset.mockResolvedValue({
+    kind: "refused",
+    code: "other_account",
+    message: "Sign in again to save this.",
+    nothingSent: true,
+  });
+  await expect(page.props!.invoke(change, new AbortController().signal)).rejects.toMatchObject({
+    refusal: { code: "other_account" },
+    nothingSent: true,
+  });
+  expect(backend.dataset).toHaveBeenLastCalledWith({ ...change, action: "invoke", account: "A" });
+  expect(operations()).toEqual([id(4), id(5)]);
+
+  // Signed in again, it reads once, in place.
+  const shown = page.props!.recordsVersion!;
+  backend.dataset.mockResolvedValue(described());
+  await hear(false);
+  await waitFor(() => expect(page.props!.recordsVersion).toBeGreaterThan(shown));
+  expect(operations()).toEqual([id(4), id(5)]);
 });
 
 it("reads its records again while its canvas shows, and not behind another canvas", async () => {

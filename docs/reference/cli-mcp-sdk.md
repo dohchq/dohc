@@ -1128,13 +1128,13 @@ Returns `{ ok: true, name, workspace, folder, files, leftOut, leftOutTotal, reco
 
 ### `dohc_list_private_copies`
 
-List this workspace's private copies, with each one's folder and state. mergeStopped means a merge wrote only some of its files. Owner workspace only.
+List this workspace's private copies, with each one's folder and state. mergeStopped means a merge wrote only some of its files. lastMerge says what a person answered the last time dohc asked them to merge it. Owner workspace only.
 
 Private copies are the workspace owner's, so a shared view does not offer this tool.
 
 No arguments.
 
-Returns `{ ok: true, copies: { name, workspace, folder, createdAtMs, state, mergeStopped }[] } | { ok: false, code, reason, paths? }`.
+Returns `{ ok: true, copies: { name, workspace, folder, createdAtMs, state, mergeStopped, lastMerge? }[] } | { ok: false, code, reason, paths? }`.
 
 ### `dohc_update_private_copy`
 
@@ -1154,7 +1154,7 @@ Private copies are the workspace owner's, so a shared view does not offer this t
 
 - `name`: `string`. Required.
 
-Returns `{ ok: true, name, workspace, folder, workspaceFolder, changes: { path, change, from?, edited?: true }[], changesTotal, conflicts, notMerged, mergeStopped } | { ok: false, code, reason, paths? }`.
+Returns `{ ok: true, name, workspace, folder, workspaceFolder, changes: { path, change, from?, edited?: true }[], changesTotal, conflicts, notMerged, mergeStopped, lastMerge?: { askedAtMs, state, files?, leftOut?, reason? } } | { ok: false, code, reason, paths? }`.
 
 ### `dohc_resolve_private_copy`
 
@@ -1170,17 +1170,17 @@ Returns `{ ok: true, name, path, conflicts } | { ok: false, code, reason, paths?
 
 ### `dohc_merge_private_copy`
 
-Ask the person at this computer to merge the private copy called name into the workspace. Only they can approve, in dohc. This call is how you ask, so say what changed and make it without a yes in chat first. It updates the copy first, then waits for their answer. If your client stops waiting, the question stays open, and dohc_review_private_copy lists no changes once the merge is done. Records never merge. Owner workspace only.
+Ask the person at this computer to merge the private copy called name into the workspace. Only they can approve, in dohc. This call is how you ask, so say what changed and make it without a yes in chat first. It updates the copy first, then waits for their answer. outcome merged means they approved, and notApproved lists the files they left out, which stay in the copy. outcome nothing means the copy had nothing to merge, so dohc asked nobody. outcome asked means nothing is merged yet: dohc started your run, so it doesn't wait. Say that the merge waits for them in dohc, leave the copy's files alone and finish. If your client stops waiting, the question stays open. lastMerge in dohc_list_private_copies tells the answer later. A Data Collection's records never merge. Owner workspace only.
 
 Private copies are the workspace owner's, so a shared view does not offer this tool.
 
 - `name`: `string`. Required.
 
-Returns `{ ok: true, name, workspace, changes: { path, change, from?, edited?: true }[], changesTotal, notMerged } | { ok: false, code, reason, paths? }`.
+Returns `{ ok: true, outcome: "merged", name, workspace, changes: { path, change, from?, edited?: true }[], changesTotal, notApproved, notApprovedTotal, notMerged } | { ok: true, outcome: "nothing", name, workspace, notMerged } | { ok: true, outcome: "asked", message, name, workspace, asked: { path, change, from?, edited?: true }[], askedTotal, notMerged } | { ok: false, code, reason, paths? }`.
 
 ### `dohc_finish_private_copy`
 
-Move the folder of the private copy called name to the trash. It refuses while the copy has files the workspace doesn't have, or its own Git repository, and lists them. It doesn't look inside node_modules folders. Records changed in the copy don't count, as they never merge. Set discard only when the person said to drop that work. Owner workspace only.
+Move the folder of the private copy called name to the trash. It refuses while the copy has files the workspace doesn't have, or its own Git repository, and lists them. It doesn't look inside node_modules folders. A Data Collection's records don't count, as they never merge. Set discard only when the person said to drop that work. Owner workspace only.
 
 Private copies are the workspace owner's, so a shared view does not offer this tool.
 
@@ -1835,7 +1835,7 @@ dohc copy create <name> [options]
 
 Copy this workspace's files and records into a folder of their own.
 
-Run it in the workspace's folder. It prints the new folder. Work there with any tool. Each Collection's records come as a SQLite database, and dohc-dev runs an app in the copy on them. No merge takes them back. Files attached to records, chats, canvas layouts, automations, access rules, secrets and files dohc doesn't track stay in the workspace. The answer lists the files and records the copy leaves out.
+Run it in the workspace's folder. It prints the new folder. Work there with any tool. Each Data Collection's records come as a SQLite database, and dohc-dev runs an app in the copy on them. No merge takes them back. Files attached to records, chats, canvas layouts, automations, access rules, secrets and files dohc doesn't track stay in the workspace. The answer lists the files and records the copy leaves out.
 
 - `--empty`: Leave the records out, so Collections start empty in the copy.
 
@@ -1851,7 +1851,7 @@ List this workspace's private copies.
 
 Outside every workspace, it lists all the copies on this computer.
 
-With `--json`, prints `{ schemaVersion, ok: true, copies: { name, workspace, folder, createdAtMs, state, mergeStopped }[] }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
+With `--json`, prints `{ schemaVersion, ok: true, copies: { name, workspace, folder, createdAtMs, state, mergeStopped, lastMerge? }[] }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
 
 #### `dohc copy update`
 
@@ -1875,7 +1875,7 @@ List what the copy changed since its last update.
 
 It changes no files. Compare the two folders it names to see each change. To find new conflicts, run dohc copy update first. A merge does too.
 
-With `--json`, prints `{ schemaVersion, ok: true, name, workspace, folder, workspaceFolder, changes: { path, change, from?, edited?: true }[], changesTotal, conflicts, notMerged, mergeStopped }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
+With `--json`, prints `{ schemaVersion, ok: true, name, workspace, folder, workspaceFolder, changes: { path, change, from?, edited?: true }[], changesTotal, conflicts, notMerged, mergeStopped, lastMerge?: { askedAtMs, state, files?, leftOut?, reason? } }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
 
 #### `dohc copy resolve`
 
@@ -1900,9 +1900,9 @@ dohc copy merge [name] [options]
 
 Ask to merge the copy's changes into the workspace.
 
-It updates the copy, then dohc asks the person at this computer. No command can answer for them. If you stop this command, the question stays open. If a file changes after they approve, dohc merges nothing, or stops at that file if it had already started. Merge again to review what's left. To undo a merged file, restore it from History.
+It updates the copy, then dohc shows the person at this computer each change. They can leave files out. No command can answer for them. If you stop this command, the question stays open. In a run dohc started, the command ends with exit code 1 once dohc has asked. If a file changes after they approve, dohc merges nothing, or stops at that file if it had already started. Merge again to review what's left. To undo a merged file, restore it from History.
 
-With `--json`, prints `{ schemaVersion, ok: true, name, workspace, changes: { path, change, from?, edited?: true }[], changesTotal, notMerged }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
+With `--json`, prints `{ schemaVersion, ok: true, outcome: "merged", name, workspace, changes: { path, change, from?, edited?: true }[], changesTotal, notApproved, notApprovedTotal, notMerged }` or `{ schemaVersion, ok: true, outcome: "nothing", name, workspace, notMerged }` or `{ schemaVersion, ok: true, outcome: "asked", message, name, workspace, asked: { path, change, from?, edited?: true }[], askedTotal, notMerged }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
 
 #### `dohc copy finish`
 
@@ -1912,7 +1912,7 @@ dohc copy finish [name] [options]
 
 Move a copy's folder to the trash.
 
-It refuses while the copy has files the workspace doesn't have, even ones a merge leaves behind, or its own Git repository, and lists them. Records changed in the copy don't count, as they never merge. It doesn't look inside node_modules folders. Run it from the workspace's folder. The files stay in the trash until you empty it.
+It refuses while the copy has files the workspace doesn't have, even ones a merge leaves behind, or its own Git repository, and lists them. A Data Collection's records don't count, as they never merge. It doesn't look inside node_modules folders. Run it from the workspace's folder. The files stay in the trash until you empty it.
 
 - `--discard`: Finish it even if the workspace lacks some changes.
 
@@ -3427,7 +3427,7 @@ Each verb takes one JSON object that names workspaceId (or - to read the JSON fr
 
 Verify a candidate or a local app in dohc's sandbox against an empty ephemeral Collection.
 
-Pass exactly one of appRoot (compile candidate without preparing an approval) or publicationId (verify an active local publication's pinned bundle). For a Personal app, from personalFolder in a canvas shared with you, add personal: true. A canvas share keeps its lists' rules with the owner, so for an app that uses a shared list verifyFrontend answers collection_rules_unavailable; go on to prepareLocal and approve. Runs in an isolated offline sandbox against a fresh empty ephemeral database; live Collection records and workspace files are never read or mutated. Optional expectStartupBackend checks calls fired on load. Optional steps run waitFor (selector, optional textIncludes), fill (selector, value), and click (selector, optional expectBackend matched against calls triggered by that click). dohc_test_app only checks folder detection; verifyFrontend compiles and executes the app under dohc's real CSP and dohc-app-channel broker. Optional versionId names a version from Versions. It defaults to the active version. Apps on a version other than Main open as read-only previews and change no Collection.
+Pass exactly one of appRoot (compile candidate without preparing an approval) or publicationId (verify an active local publication's pinned bundle). For a Personal app, from personalFolder in a canvas shared with you, add personal: true. A canvas share keeps its lists' rules with the owner, so for an app that uses a shared list verifyFrontend answers collection_rules_unavailable; go on to prepareLocal, then approve an update within its access, or say that it waits for the person in Your apps on that canvas. Runs in an isolated offline sandbox against a fresh empty ephemeral database; live Collection records and workspace files are never read or mutated. Optional expectStartupBackend checks calls fired on load. Optional steps run waitFor (selector, optional textIncludes), fill (selector, value), and click (selector, optional expectBackend matched against calls triggered by that click). dohc_test_app only checks folder detection; verifyFrontend compiles and executes the app under dohc's real CSP and dohc-app-channel broker. Optional versionId names a version from Versions. It defaults to the active version. Apps on a version other than Main open as read-only previews and change no Collection.
 
 - `workspaceId`: `string`. Required.
 - `appRoot`: `string`
@@ -3461,12 +3461,12 @@ Returns `{ kind: "linkCreated", shareId, grantId, selector: { paths, versionId }
 
 Show your Personal app folder for a canvas shared with you, and the apps in it.
 
-Each subfolder is one Personal app. It stays on this computer and never syncs to the workspace. A canvas shared with you by name qualifies until the share ends. A copy opened from a share link doesn't. Run prepareLocal, listLocal, and checkLocal with appRoot set to the subfolder's name, and verifyFrontend with that appRoot and personal: true. launchLocal and withdraw take the publicationId that listLocal shows. On a canvas shared with you, name a list by its datasetId, from links work and dataset describe: { "dataset": { "kind": "dataset", "datasetId": "<id>", "operations": ["listTrips"] } }. Set open to true to show the folder in your file manager.
+Each subfolder is one Personal app. It stays on this computer and never syncs to the workspace. missing marks an approved app whose folder is gone; the person can stop it in Your apps. A canvas shared with you by name qualifies until the share ends. A copy opened from a share link doesn't. Run prepareLocal, listLocal, and checkLocal with appRoot set to the subfolder's name, and verifyFrontend with that appRoot and personal: true. launchLocal and withdraw take the publicationId that listLocal shows, and reviewReactivation takes one from its history. approve opens an app that asks for nothing, and an update within the access its person gave. Anything else, and a list's changed rules, waits for the person in dohc: Your apps on that canvas, then App access. On a canvas shared with you, name a list by its datasetId, from links work and dataset describe: { "dataset": { "kind": "dataset", "datasetId": "<id>", "operations": ["listTrips"] } }. Set open to true to show the folder in your file manager.
 
 - `workspaceId`: `string`. Required.
 - `open`: `boolean`
 
-Returns `{ kind: "personalFolder", path, apps: { appRoot }[] }`.
+Returns `{ kind: "personalFolder", path, apps: { appRoot, missing?: true }[] }`.
 
 #### `dohc app offer`
 
@@ -3539,7 +3539,7 @@ Pass optional appRoot to filter to one app folder.
 - `workspaceId`: `string`. Required.
 - `appRoot`: `string`
 
-Returns `{ kind: "stagedListed", stages: { stageId, appRoot, reviewDigest, createdAtMs, sourceRevision, sourcePaths, likelySecrets, collections, capabilities, external?, workSummary?: true, agent?: true, signIn?: true, change?, approvalRevision?, externalNetwork: true }[] }`.
+Returns `{ kind: "stagedListed", stages: { stageId, appRoot, reviewDigest, createdAtMs, sourceRevision, sourcePaths, likelySecrets, collections, capabilities, external?, workSummary?: true, agent?: true, signIn?: true, change?, approvalRevision?, externalNetwork: true }[], incomplete?: true }`.
 
 #### `dohc app approveStaged`
 
