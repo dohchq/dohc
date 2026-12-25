@@ -172,19 +172,20 @@ describe("dohc's connection to T3 Code", () => {
 
   it("opens a session anew after one failed to open for a read that was stopped meanwhile", async () => {
     let open = false;
-    let refuse = () => {};
+    let asked = (_refuse: () => void) => {};
+    const opening = new Promise<() => void>((resolve) => (asked = resolve));
     const { connection, forward } = await setup({
       fetch: (input, init) =>
         open
           ? fetch(input, init)
-          : new Promise((_, reject) => (refuse = () => reject(new TypeError("fetch failed")))),
+          : new Promise((_, reject) => asked(() => reject(new TypeError("fetch failed")))),
     });
     open = true;
     await connection.signIn({ open: browser });
     open = false;
     const stop = new AbortController();
     const read = problemOf(connection.activity({ projectId: null }, stop.signal));
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    const refuse = await opening;
     stop.abort();
     refuse();
     expect(await read).toBe("not-running");
