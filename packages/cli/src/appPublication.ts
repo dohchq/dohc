@@ -682,6 +682,7 @@ export const PERSONAL_APP_ACTIONS: ReadonlySet<OwnerAppPublicationRequest["actio
   "launchLocal",
   "verifyFrontend",
   "withdraw",
+  "reviewReactivation",
 ]);
 /** Whether a request is for a Personal app, which lives in the Personal app folder. */
 export function isPersonalAppRequest(request: OwnerAppPublicationRequest) {

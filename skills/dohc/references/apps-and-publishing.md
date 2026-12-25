@@ -237,7 +237,9 @@ A Room agent can only `deploy` what the owner already shares with unchanged acce
 
 "Personal app" means a private local app on work someone else owns: a canvas someone shared with you by name. A named share qualifies until it ends. Copies opened from a share link don't build Personal apps, and neither do shares of a saved version. It does not apply to a workspace you own (`role: "owner"`), even if that workspace is named "Personal".
 
-You can build private Personal apps on this computer. `personalFolder` returns your Personal app folder on this computer. `prepareLocal`, `listLocal`, and `checkLocal` take one of its subfolders as `appRoot`, `verifyFrontend` takes it with `personal: true`, and `approve`, `cancel`, `launchLocal`, and `withdraw` work as they do in a workspace you own, except that you can still approve what a Personal app asks for. A Personal app stays on this computer, never syncs, and runs only the Collection actions your own access allows.
+You can build private Personal apps on this computer. `personalFolder` returns your Personal app folder on this computer. `prepareLocal`, `listLocal`, and `checkLocal` take one of its subfolders as `appRoot`, `verifyFrontend` takes it with `personal: true`, and `approve`, `cancel`, `reviewReactivation`, `launchLocal`, and `withdraw` work as they do in a workspace you own. A Personal app stays on this computer, never syncs, and runs only the Collection actions your own access allows.
+
+You can open a Personal app that asks for nothing, and update one within the access its person gave. `approve` refuses a new app that uses a list, wider access, and an app whose approval was removed. A list's changed rules wait too, because a Personal app can't read them. Tell the person what the app asks for and that it waits in dohc: they choose **Your apps** above that canvas, then **App access** beside the app. Then stop. They open, review and stop their apps there.
 
 On a canvas shared with you, name a list the share includes by its `datasetId`, from `dohc_links_work` and the `dohc_collection_access` `describe`, which also lists the actions you can use:
 
@@ -249,7 +251,7 @@ The share's level caps what the app does: changing records needs the share at Ed
 
 ### Offer a Personal app to the canvas's owner (`offer`)
 
-When the person wants the canvas's owner to have the app, send it with `{ action: "offer", workspaceId, appRoot, operationId: "<fresh UUID>" }`. Ask the person first: the owner, and everyone on the canvas once it's accepted, can read the app's files. The person can also choose **Offer an app** above the canvas.
+When the person wants the canvas's owner to have the app, send it with `{ action: "offer", workspaceId, appRoot, operationId: "<fresh UUID>" }`. Ask the person first: the owner, and everyone on the canvas once it's accepted, can read the app's files. The person can also choose **Your apps** above the canvas, then **Offer to owner**.
 
 - It needs a canvas shared with them by name at Edit, and an `app.publish.json` in the app.
 - It sends only the app's files, never list records. It stops if one looks like it holds a secret or sits outside the app's folder.

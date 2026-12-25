@@ -94,8 +94,8 @@ export function createLocalAppStore(options: {
   markWork?: WorkSummaryStore["markApp"];
   /** Runs as soon as any app's approval may have changed, even inside a commit that may still fail. */
   onApprovalChanged?: () => void;
-  /** Personal apps, whose access the canvas's owner limits, are approved without the check for now. */
-  personal?: true;
+  /** How a person gets to these apps' App access, for a refusal, when they aren't open on a canvas. */
+  reach?: string;
 }) {
   const { db } = options;
   // Every statement here is one of a fixed set built from the sources' table names.
@@ -280,7 +280,7 @@ export function createLocalAppStore(options: {
   /** Throws when `by` may not give the app what it asks for. */
   function checkApproval(candidate: AppPublicationCandidate, by: AppApprover) {
     options.assertCurrent();
-    if (!options.personal) assertMayApprove(candidate, by, approval(candidate.appRoot));
+    assertMayApprove(candidate, by, approval(candidate.appRoot), options.reach);
   }
   const grantedNow = (by: AppApprover): StoredAccess => ({
     window: by.window === true,

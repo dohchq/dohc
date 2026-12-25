@@ -13058,6 +13058,7 @@ function registerIpcHandlers(): AgentDoors {
             workspaceId: workspace.workspaceId,
             databasePath: `${folder}.approvals.sqlite`,
             lifetime: operation.signal,
+            onChanged: () => windowEmit.localAppsChanged({ workspaceId: workspace.workspaceId }),
             data: (dataSignal) => datasetDependencies.namedDataForWorkspace(current(), dataSignal),
             edits: async (datasetId, editSignal) => {
               const signal = AbortSignal.any([editSignal ?? operation.signal, operation.signal]);

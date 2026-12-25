@@ -29,7 +29,15 @@ import {
 import type { ClosedAppBuild, ClosedAppBuildRequest } from "./closedAppCompiler";
 import type { LocalAppLaunchBackend, LocalAppLaunchHost } from "./localAppLaunch";
 import { datasetTypes, DATASET_TYPES_FOLDER } from "./datasetTypes";
-import { createLocalAppStore } from "./localAppStore";
+import type { AppApprover } from "./appApproval";
+import {
+  createLocalAppStore,
+  type LocalAppKind,
+  type LocalAppPrepared,
+  type LocalAppRow,
+} from "./localAppStore";
+import type { LocalAppKindAdapter } from "./localApps";
+import { createLocalUnconnectedApps, localUnconnectedAppStorage } from "./localUnconnectedApps";
 import {
   approvedOperation,
   datasetCapabilitiesOf,
@@ -386,6 +394,8 @@ export function createPersonalApps(options: {
   lifetime: AbortSignal;
   data(signal: AbortSignal): Promise<MemberData>;
   edits(datasetId: string, signal?: AbortSignal): Promise<boolean>;
+  /** An approval changed, so what the window shows of these apps may be out of date. */
+  onChanged?(): void;
 }) {
   const { DatabaseSync } = createRequire(import.meta.url)(
     "node:sqlite",
@@ -394,7 +404,7 @@ export function createPersonalApps(options: {
   const assertCurrent = () => options.lifetime.throwIfAborted();
   const store = createLocalAppStore({
     db,
-    sources: [localDatasetAppStorage(db)],
+    sources: [localDatasetAppStorage(db), localUnconnectedAppStorage(db)],
     assertCurrent,
     transaction: (work) => {
       db.exec("BEGIN IMMEDIATE");
@@ -408,7 +418,7 @@ export function createPersonalApps(options: {
       }
     },
     charge: () => {},
-    personal: true,
+    reach: "open Your apps on that canvas",
   });
   const data = (signal?: AbortSignal) =>
     options.data(signal ? AbortSignal.any([signal, options.lifetime]) : options.lifetime);
@@ -497,19 +507,29 @@ export function createPersonalApps(options: {
       },
     },
   });
+  const unconnected = createLocalUnconnectedApps({
+    store,
+    workspaceId: options.workspaceId,
+    assertCurrent,
+  });
+  const ofKind = (kind: LocalAppKind): LocalAppKindAdapter =>
+    kind === "unconnected" ? unconnected : apps;
+  const of = (publicationId: string) => ofKind(store.row(publicationId).kind);
+  // Only an app that uses a list has a binding that ends with its approval.
+  const end = (row: LocalAppRow | undefined, commit: () => void) =>
+    row?.kind === "dataset" ? apps.withdrawBinding(row, commit) : commit();
   const backend: LocalAppLaunchBackend = {
     browserPublication(publicationId) {
-      apps.current(publicationId);
+      of(publicationId).current(publicationId);
       return store.browserPublication(publicationId);
     },
     assertBrowserPublication: (publicationId, authorityRevision) =>
-      void apps.current(publicationId, authorityRevision),
-    request: (publicationId, action, input, signal, activated) =>
-      apps.request(publicationId, action, input, signal, activated),
+      void of(publicationId).current(publicationId, authorityRevision),
+    request: async (publicationId, ...rest) => of(publicationId).request(publicationId, ...rest),
     operation: (publicationId, authorityRevision, name, alias) =>
       approvedOperation(store.row(publicationId, authorityRevision).candidate, name, alias),
-    readBrowserFile: (publicationId, input, signal) =>
-      apps.readBrowserFile(publicationId, input, signal),
+    readBrowserFile: async (publicationId, ...rest) =>
+      of(publicationId).readBrowserFile(publicationId, ...rest),
   };
   return {
     backend,
@@ -518,13 +538,27 @@ export function createPersonalApps(options: {
     has: (publicationId: string) => store.has(publicationId),
     list: (appRoot: string) =>
       store.list(appRoot).map((row) => ({
-        ...apps.describe(row),
+        ...ofKind(row.kind).describe(row),
+        ...(row.candidate.signIn ? { signIn: true as const } : {}),
         accessApproval: store.accessApproval(row.publicationId),
         versionId: "main",
       })),
-    activate: apps.activate,
+    history: store.history,
+    readHistory: store.readHistory,
+    async activate(
+      prepared: LocalAppPrepared,
+      signal: AbortSignal,
+      by: AppApprover,
+      expected?: number,
+    ) {
+      const kind = prepared.candidate.capabilities.length ? "dataset" : "unconnected";
+      const approved = await ofKind(kind).activate(prepared, signal, by, expected, end);
+      options.onChanged?.();
+      return approved;
+    },
     async withdraw(publicationId: string, expected: number) {
-      const ended = store.withdraw(publicationId, expected, apps.withdrawBinding);
+      const ended = store.withdraw(publicationId, expected, end);
+      options.onChanged?.();
       return {
         kind: "withdrawn" as const,
         publicationId,

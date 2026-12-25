@@ -220,6 +220,8 @@ type PublicationProps = {
   version?: { id: string; name?: string };
   title?: string;
   publishOnly?: boolean;
+  /** The person's own app on a canvas shared with them. It runs only here, and Approve opens it in the browser. */
+  personal?: boolean;
   reportError?: ReportPermissionError;
   onLocalChange?: () => void;
   onCollectionsChange?: () => void;
@@ -578,6 +580,7 @@ function PublicationDialog(
   const versionId = props.version?.id ?? "main";
   // Publishing and the work summary are Main's, and only Main's app updates by itself.
   const main = isMain(versionId);
+  const publishes = main && !props.personal;
   const folder = props.appRoot.split("/").pop() || props.appRoot;
   const title = props.title || folder;
   const closePreview = () => {
@@ -624,7 +627,7 @@ function PublicationDialog(
 
   // Links, publications and phones are Main's, so a version's review asks for none of them.
   useEffect(() => {
-    if (!main) return setLoading(false);
+    if (!publishes) return setLoading(false);
     let current = true;
     setLoading(true);
     setLoadError(null);
@@ -692,7 +695,7 @@ function PublicationDialog(
     return () => {
       current = false;
     };
-  }, [api, props.workspaceId, props.appRoot, main, reload]);
+  }, [api, props.workspaceId, props.appRoot, publishes, reload]);
   useEffect(
     () =>
       api.onLocalAppsChanged((event) => {
@@ -709,7 +712,7 @@ function PublicationDialog(
   const linksSignedOut =
     !!props.access && accessReasonForLane(props.access.context.facts, "granted") === "signed-out";
   useEffect(() => {
-    if (!main) return setPublicationsLoading(false);
+    if (!publishes) return setPublicationsLoading(false);
     let current = true;
     setPublicationsLoading(true);
     setPublicationsError(null);
@@ -781,7 +784,7 @@ function PublicationDialog(
     return () => {
       current = false;
     };
-  }, [api, props.workspaceId, props.appRoot, main, publicationsReload, linksSignedOut]);
+  }, [api, props.workspaceId, props.appRoot, publishes, publicationsReload, linksSignedOut]);
 
   useEffect(() => {
     let current = true;
@@ -802,7 +805,7 @@ function PublicationDialog(
   const [phones, setPhones] = useState<Phones>(null);
   const [phonesReload, setPhonesReload] = useState(0);
   useEffect(() => {
-    if (!main) return;
+    if (!publishes) return;
     let current = true;
     void (async () => {
       const settings = await api.getUserSettings();
@@ -820,7 +823,7 @@ function PublicationDialog(
     return () => {
       current = false;
     };
-  }, [api, props.workspaceId, props.appRoot, main, phonesReload]);
+  }, [api, props.workspaceId, props.appRoot, publishes, phonesReload]);
   const retryPhones = async (appRoot: string | null) => {
     try {
       await api.retryPhoneApp({ workspaceId: props.workspaceId, appRoot });
@@ -1177,7 +1180,8 @@ function PublicationDialog(
       closePreview();
       setLocalCandidate(null);
       localChanged();
-      // The app reopens in its Widget on its own once approved.
+      // The app reopens in its Widget on its own once approved. A Personal app has none.
+      if (props.personal && !approval) await openApproved(result.publicationId);
       if (alive.current && mine === request.current) props.onClose();
     } catch (cause) {
       if (!alive.current || mine !== request.current) return;
@@ -1656,7 +1660,7 @@ function PublicationDialog(
     return appLinkUrl(match?.url ?? created, publication.publicationId);
   };
   const showLinks =
-    main &&
+    publishes &&
     (props.publishOnly || !!review) &&
     synced === true &&
     !linksHidden &&
@@ -2162,11 +2166,13 @@ function PublicationDialog(
                           : "Approve this app to preview it in this version."
                       }
                     >
-                      <More>
-                        {main
-                          ? "In a private home, saved edits can appear here automatically with the same access."
-                          : "The preview is read-only. Main keeps its own approval."}
-                      </More>
+                      {props.personal ? null : (
+                        <More>
+                          {main
+                            ? "In a private home, saved edits can appear here automatically with the same access."
+                            : "The preview is read-only. Main keeps its own approval."}
+                        </More>
+                      )}
                     </StateLine>
                   )}
                   {review?.ended.map((row) =>
@@ -2186,7 +2192,8 @@ function PublicationDialog(
                           </SecondaryButton>
                         </div>
                       ) : null
-                    ) : "datasetCapability" in row || "datasetCapabilities" in row ? (
+                    ) : !props.personal &&
+                      ("datasetCapability" in row || "datasetCapabilities" in row) ? (
                       <p key={row.publicationId} className="m-0 text-[12px] text-warning">
                         This app's data is not active here. If you moved it to a share link, open
                         that publication.
@@ -2354,7 +2361,7 @@ function PublicationDialog(
                 <p role="status" className="m-0 text-[13px] text-muted">
                   Preparing app…
                 </p>
-              ) : main && (props.publishOnly || review) && synced === false ? (
+              ) : publishes && (props.publishOnly || review) && synced === false ? (
                 <p data-testid="app-publish-unsynced" className="m-0 text-[12px] text-muted">
                   {publishGuidance}
                 </p>
@@ -2420,15 +2427,16 @@ function PublicationDialog(
                       </>
                     ) : (
                       <>
-                        {!!localCandidate?.capabilities.length && exampleDataBox}
-                        {previewButton(
-                          localCandidate && {
-                            action: "openLocal",
-                            approvalId: localCandidate.approvalId,
-                            candidateDigest: localCandidate.candidateDigest,
-                          },
-                          candidateState !== "idle",
-                        )}
+                        {!props.personal && !!localCandidate?.capabilities.length && exampleDataBox}
+                        {!props.personal &&
+                          previewButton(
+                            localCandidate && {
+                              action: "openLocal",
+                              approvalId: localCandidate.approvalId,
+                              candidateDigest: localCandidate.candidateDigest,
+                            },
+                            candidateState !== "idle",
+                          )}
                         <SecondaryButton disabled={committing} onClick={props.onClose}>
                           Cancel
                         </SecondaryButton>
@@ -2458,8 +2466,8 @@ function PublicationDialog(
                   Restore earlier version
                 </h3>
                 <p className="m-0 text-[13px] text-muted">
-                  Restores this previously approved version on this device. Files in your workspace
-                  folder do not change.
+                  Restores this previously approved version on this device. Files in{" "}
+                  {props.personal ? "the app’s" : "your workspace"} folder do not change.
                 </p>
               </div>
               {approval && !prepared.change

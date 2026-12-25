@@ -74,12 +74,12 @@ import { JoinedWorkspaceMark, Titlebar, workspaceName } from "./Titlebar";
 import { SecondaryButton } from "./ui/controls";
 import { TitlebarUpdateButton } from "./UpdateButton";
 import { useMenuCommandsWithoutWorkspace } from "./appMenuCommands";
-import { OfferApp } from "./OfferApp";
 import { NoticeCenter, type WorkspaceErrorNotice } from "./workbench/NoticeCenter";
 import { ENDED_COPY_LABELS, EndedCopyDialog, type EndedCopyAction } from "./EndedCopyDialog";
 import { WorkspaceOpenFailure, workspaceOpenFailureFor } from "./WorkspaceOpenFailure";
 import { useWorkspaceQuery } from "./workspace/useWorkspaceQuery";
 import { useWorkspaceSession, WorkspaceSessionProvider } from "./workspace/workspaceSession";
+import { YourApps } from "./YourApps";
 
 export type SharedWorkspaceViewProps = {
   // A workspace with `shareView`: a received share or a joined workspace.
@@ -1233,11 +1233,11 @@ function View(props: SharedWorkspaceViewProps) {
                   {shareChangesSubmitting ? "Sending…" : "Send changes"}
                 </SecondaryButton>
               ) : null}
-              {canSendChanges && view.canOfferApps ? (
-                <OfferApp
+              {live && !otherAccount && !accountUnverified && view.personalApps ? (
+                <YourApps
                   session={session}
                   workspaceId={workspaceId}
-                  owner={granter}
+                  owner={canSendChanges && view.canOfferApps ? granter : null}
                   disabled={!ready}
                   onChanged={() => setSentRevision((value) => value + 1)}
                   showSuccess={showSuccessNotice}

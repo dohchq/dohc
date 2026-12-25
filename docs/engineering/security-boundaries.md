@@ -426,9 +426,12 @@ Sharing follows the same rule, against the version its audience has now. Outside
 the window, a link or a canvas recipient gets no more than their live version may
 still use, so access its owner ended doesn't come back. A first version that uses
 data waits for a person, and so does a link whose app was unpublished. An app
-that moved keeps the access its links had. Personal apps on a canvas
-shared with you don't follow it yet: an agent can approve one. It runs only the
-actions your own access allows, and stays on this computer.
+that moved keeps the access its links had.
+
+Personal apps on a canvas shared with you follow the rule too. The person allows
+what one reaches in the window, under Your apps on that canvas. The share doesn't
+include its lists' rules, so any changed rules wait for the person. A Personal app
+runs only the actions their own access allows, and stays on this computer.
 
 A person can ask a private Room to build and open a new local app. Only the
 authenticated run on Main in the owning home can open it, and only with no

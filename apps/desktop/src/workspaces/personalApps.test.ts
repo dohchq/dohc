@@ -30,6 +30,7 @@ vi.mock("node:fs/promises", async (original) => {
   return { ...actual, readFile, default: { ...actual, readFile } };
 });
 
+type Door = "agent" | "terminal" | "window";
 const cleanups: Array<() => Promise<unknown>> = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
@@ -311,27 +312,46 @@ async function memberWorkspace() {
     propose,
     verify: () => ({ compileDataset, datasetRuntime: {}, runBrowser }),
   });
-  const publish = createOwnerAppPublicationHandler<string, typeof workspace, typeof operation>({
+  const doorway = {
     sharesChanged() {},
-    callerKey: (caller) => caller,
-    withWorkspaceOperation: (_caller, _workspaceId, work) => work(operation),
+    callerKey: (caller: string) => caller,
+    withWorkspaceOperation: <Result>(
+      _caller: string,
+      _workspaceId: string,
+      work: (current: typeof operation) => Promise<Result>,
+    ) => work(operation),
     remoteForWorkspace: vi.fn(async () => {
       throw new Error("The owner's server is not for members.");
     }),
     currentCredentialGeneration: () => 1,
     flushCapture: async () => ({ deferredWrites: [] }),
-    withAdapter: async (_workspace, work) => work(adapter),
-    compile: (request) => compileClosedApp(request),
+    withAdapter: async <Result>(
+      _workspace: typeof workspace,
+      work: (current: typeof adapter) => Promise<Result>,
+    ) => work(adapter),
+    compile: (request: Parameters<typeof compileClosedApp>[0]) => compileClosedApp(request),
     relayJson: vi.fn(),
     relayJsonOrUnavailable: vi.fn(),
     upload: vi.fn(),
     localPublication,
     personalPublication: personal,
     sharedVerifyFrontend,
+  };
+  const outside = createOwnerAppPublicationHandler<string, typeof workspace, typeof operation>(
+    doorway,
+  );
+  const inWindow = createOwnerAppPublicationHandler<string, typeof workspace, typeof operation>({
+    ...doorway,
+    fromWindow: true,
   });
-  const invoke = async (request: Record<string, unknown>) =>
+  /** A command from Ana's terminal, which main can't tell from an agent's, unless `by` says more. */
+  const invoke = async (request: Record<string, unknown>, by: Door = "terminal") =>
     OwnerAppPublicationResult.parse(
-      await publish("ana-cli", { workspaceId: "local", ...request }, null),
+      await (by === "window" ? inWindow : outside)(
+        `ana-${by}`,
+        { workspaceId: "local", ...request },
+        by === "agent" ? { kind: "agent", label: "Scout", labelSource: "agent-declared" } : null,
+      ),
     );
   const writeApp = async (appRoot: string, dataset: Record<string, unknown>) => {
     const folder = await invoke({ action: "personalFolder" });
@@ -354,14 +374,15 @@ async function memberWorkspace() {
     await writeFile(join(folder.path, appRoot, "main.ts"), "document.body.textContent = 'trip';");
     return folder.path;
   };
-  const approve = async (appRoot: string) => {
-    const prepared = await invoke({ action: "prepareLocal", appRoot });
+  const approve = async (
+    appRoot: string,
+    by: Door = "window",
+    request: object = { action: "prepareLocal", appRoot },
+  ) => {
+    const prepared = await invoke({ ...request }, by);
     if (prepared.kind !== "prepared") throw new Error("Not prepared");
-    const published = await invoke({
-      action: "approve",
-      approvalId: prepared.approvalId,
-      candidateDigest: prepared.candidateDigest,
-    });
+    const { approvalId, candidateDigest } = prepared;
+    const published = await invoke({ action: "approve", approvalId, candidateDigest }, by);
     if (published.kind !== "published") throw new Error("Not approved");
     return { prepared, publicationId: published.publicationId };
   };
@@ -436,21 +457,173 @@ async function memberWorkspace() {
   };
 }
 
-it("lets an agent update a Personal app after the owner renames its list", async () => {
+const APP_ACCESS = "in dohc: open Your apps on that canvas and choose App access.";
+
+/** An app on the shared list that Ana can change in what it asks for and what it shows. */
+async function tripApp() {
   const m = await memberWorkspace();
-  await m.writeApp("trip", { operations: ["read"] });
+  m.shareView.grantedSelector = {
+    paths: ["canvas-1"],
+    versionId: null,
+    access: "edit",
+    wholeWorkspace: undefined,
+  };
+  m.shareView.fromLink = false;
+  let edits = 0;
+  const save = async (operations: string[]) => {
+    const folder = await m.writeApp("trip", { datasetId: id(1), operations });
+    await writeFile(join(folder, "trip", "main.ts"), `document.body.textContent = "${++edits}";`);
+  };
+  const check = async () => {
+    const checked = await m.invoke({ action: "checkLocal", appRoot: "trip" }, "window");
+    if (checked.kind !== "localChecked") throw new Error("Not checked");
+    return checked;
+  };
+  /** What the app may run now and who allowed it. */
+  const active = async () => {
+    const { approval } = await check();
+    return (
+      approval && {
+        runs:
+          "datasetCapability" in approval
+            ? approval.datasetCapability.operations.map(({ name }) => name)
+            : [],
+        by: approval.accessApproval?.by,
+      }
+    );
+  };
+  return { ...m, save, check, active };
+}
+
+for (const door of ["agent", "terminal"] as const) {
+  it(`leaves a Personal app's wider access to the person, when asked by ${door}`, async () => {
+    const m = await tripApp();
+    await m.save(["read"]);
+    await expect(m.approve("trip", door)).rejects.toThrow(
+      `This app asks to use Trips, which no one has approved yet. It is waiting for a person to approve it ${APP_ACCESS}`,
+    );
+    expect(await m.active()).toBeNull();
+    await m.approve("trip");
+    expect(await m.active()).toEqual({ runs: ["read"], by: "person" });
+
+    // An update within the access goes through, and the access stays the person's.
+    await m.save(["read"]);
+    const { publicationId } = await m.approve("trip", door);
+    expect(await m.active()).toEqual({ runs: ["read"], by: "person" });
+    expect(await m.invoke({ action: "launchLocal", publicationId }, door)).toMatchObject({
+      kind: "localLaunched",
+    });
+
+    await m.save(["read", "edit"]);
+    await expect(m.approve("trip", door)).rejects.toThrow(
+      `This app asks to run "edit" in Trips, which its approval doesn't allow. It is waiting for a person to approve it ${APP_ACCESS}`,
+    );
+    expect(await m.active()).toEqual({ runs: ["read"], by: "person" });
+    await m.approve("trip");
+    expect(await m.active()).toEqual({ runs: ["read", "edit"], by: "person" });
+  }, 60_000);
+
+  it(`restores a Personal app only within its access, when asked by ${door}`, async () => {
+    const m = await tripApp();
+    for (const operations of [["read", "edit"], ["read"], ["read"]]) {
+      await m.save(operations);
+      await m.approve("trip");
+    }
+    const [narrow, wide] = (await m.check()).history!.map(({ publicationId }) => ({
+      action: "reviewReactivation",
+      publicationId,
+    }));
+    await expect(m.approve("trip", door, wide)).rejects.toThrow(
+      "A person must restore it in dohc: open Your apps on that canvas, choose App access, then choose Review beside that version under Earlier versions.",
+    );
+    await m.approve("trip", door, narrow);
+    expect(await m.active()).toEqual({ runs: ["read"], by: "person" });
+    await m.approve("trip", "window", wide);
+    expect(await m.active()).toEqual({ runs: ["read", "edit"], by: "person" });
+  }, 60_000);
+
+  it(`keeps a Personal app stopped once its approval is removed, when asked by ${door}`, async () => {
+    const m = await tripApp();
+    await m.save(["read"]);
+    const { publicationId } = await m.approve("trip");
+    await m.invoke({ action: "withdraw", publicationId, expectedAuthorityRevision: 1 }, "window");
+    await expect(m.approve("trip", door)).rejects.toThrow(
+      `This app's approval was removed. Only a person can approve it again, ${APP_ACCESS}`,
+    );
+    expect(await m.active()).toBeNull();
+    await m.approve("trip");
+    expect(await m.active()).toEqual({ runs: ["read"], by: "person" });
+  }, 60_000);
+
+  it(`opens a Personal app that asks for nothing, when asked by ${door}`, async () => {
+    const m = await tripApp();
+    const folder = await m.writeApp("trip", { operations: ["read"] });
+    await rm(join(folder, "trip"), { recursive: true });
+    await mkdir(join(folder, "trip"));
+    await writeFile(join(folder, "trip", "index.html"), "<!doctype html><p>Hi</p>");
+    const { publicationId } = await m.approve("trip", door);
+    expect(await m.active()).toEqual({ runs: [], by: door === "agent" ? "agent" : "unknown" });
+    expect(await m.invoke({ action: "launchLocal", publicationId }, door)).toMatchObject({
+      kind: "localLaunched",
+    });
+    await expect(
+      m.apps.backend.request(publicationId, "invoke", {
+        authorityRevision: 1,
+        operation: "read",
+        input: {},
+        idempotencyKey: "read-1",
+      }),
+    ).rejects.toThrow("This app is not approved for workspace data.");
+    // Once it asks for a list, it waits like any other.
+    await rm(join(folder, "trip", "index.html"));
+    await m.save(["read"]);
+    await expect(m.approve("trip", door)).rejects.toThrow(APP_ACCESS);
+    await m.approve("trip");
+    expect(await m.active()).toEqual({ runs: ["read"], by: "person" });
+    expect(m.apps.list("trip").filter((row) => row.active)).toHaveLength(1);
+  }, 60_000);
+}
+
+it("leaves a list's changed rules to the person, who sees them wait without a new source", async () => {
+  const m = await tripApp();
+  await m.save(["read"]);
   const before = await m.approve("trip");
+  expect(await m.check()).toMatchObject({ review: "approved" });
+  expect((await m.check()).collectionsChanged).toBeUndefined();
   await m.renameTrips();
+  await expect(m.approve("trip", "agent")).rejects.toThrow(
+    "This app asks to use the changed rules of Journeys, which its approval doesn't allow.",
+  );
+  // The person can't read the owner's rules, so dohc doesn't say the approved version still runs.
+  expect(await m.check()).toMatchObject({
+    review: "approved",
+    collectionsChanged: true,
+    collectionsUnchecked: true,
+    approval: { publicationId: before.publicationId },
+  });
   const after = await m.approve("trip");
   expect(after.prepared.change).toEqual({
-    adds: [expect.stringMatching(/^use the changed rules of /)],
+    adds: ["use the changed rules of Journeys"],
     drops: [],
   });
   expect(after.publicationId).not.toBe(before.publicationId);
-  expect(await m.invoke({ action: "listLocal", appRoot: "trip" })).toMatchObject({
-    publications: [{ publicationId: after.publicationId, active: true }],
-  });
-});
+  expect((await m.check()).collectionsChanged).toBeUndefined();
+}, 60_000);
+
+it("refuses a Personal app that calls outside services or messages an agent, in the window too", async () => {
+  const m = await tripApp();
+  await m.save(["read"]);
+  const folder = await m.writeApp("trip", { datasetId: id(1), operations: ["read"] });
+  const manifest = join(folder, "trip", "app.publish.json");
+  await writeFile(
+    manifest,
+    JSON.stringify({ ...JSON.parse(await readFile(manifest, "utf8")), agent: true }),
+  );
+  for (const door of ["agent", "window"] as const)
+    await expect(m.approve("trip", door)).rejects.toThrow(
+      "which only the workspace owner's own apps can do",
+    );
+}, 60_000);
 
 it("lets a member compile, approve, and launch a Personal app that runs a granted action as them", async () => {
   const m = await memberWorkspace();

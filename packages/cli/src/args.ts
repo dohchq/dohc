@@ -2448,7 +2448,8 @@ const APP_HELP: Record<OwnerAppPublicationRequest["action"], JsonVerbHelp> = {
     notes: [
       "Each subfolder is one Personal app. It stays on this computer and never syncs to the workspace.",
       "A canvas shared with you by name qualifies until the share ends. A copy opened from a share link doesn't.",
-      "Run prepareLocal, listLocal, and checkLocal with appRoot set to the subfolder's name, and verifyFrontend with that appRoot and personal: true. launchLocal and withdraw take the publicationId that listLocal shows.",
+      "Run prepareLocal, listLocal, and checkLocal with appRoot set to the subfolder's name, and verifyFrontend with that appRoot and personal: true. launchLocal and withdraw take the publicationId that listLocal shows, and reviewReactivation takes one from its history.",
+      "approve opens an app that asks for nothing, and an update within the access its person gave. Anything else, and a list's changed rules, waits for the person in dohc: Your apps on that canvas, then App access.",
       'On a canvas shared with you, name a list by its datasetId, from links work and dataset describe: { "dataset": { "kind": "dataset", "datasetId": "<id>", "operations": ["listTrips"] } }.',
       "Set open to true to show the folder in your file manager.",
     ],
