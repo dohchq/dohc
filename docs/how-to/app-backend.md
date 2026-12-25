@@ -136,7 +136,7 @@ dohc dataset permissions '{"workspaceId":"WORKSPACE_ID","datasetPath":"fundraise
 ```
 
 A wrong operation name changes nothing and answers with the ones the Collection has. So does a wrong field or value where dohc wrote the operation.
-An operation you wrote gets `input` unchanged, so it decides what a wrong value does.
+An operation you wrote gets `input` unchanged, so it decides what a wrong value does, unless its [contract is checked](../reference/app-kit.md#typed-actions).
 Add `expectedDatasetId` to refuse a call when another Collection now has that path. Add it to every retry.
 Use `dohc dataset invoke` with the operation's ID and approved revision when a script must stop if the rules change.
 Generate a fresh retry key for each intended change. Keep the same key and exact input after a lost response.
