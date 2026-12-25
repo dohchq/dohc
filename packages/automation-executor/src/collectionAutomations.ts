@@ -58,6 +58,7 @@ import type { WatcherEvent } from "@dohc/workspace-core";
 import {
   isInvalidInputRefusal,
   isEngineStoreBusyRefusal,
+  isWorkspaceUpdatingRefusal,
   type AutomationClaim,
   type AutomationClaimSummary,
   type SharedChangeAuthor,
@@ -1581,6 +1582,8 @@ export class CollectionAutomations {
   private verdictChain: Promise<unknown> = Promise.resolve();
   private verdictsDirty = false;
   private opened: Promise<void> | null = null;
+  /** Why the last open failed, when the engine was still reading a new workspace's files. */
+  private unread: unknown = null;
   private state: "closed" | "open" | "paused" | "disposed" = "closed";
   /** Rises at each pause and close, so an open that began before one stops. */
   private generation = 0;
@@ -1677,6 +1680,7 @@ export class CollectionAutomations {
       if (missing && (await this.options.holdUnprovenWithoutHistory?.())) {
         await this.updateVerdicts(() => this.holdUnproven(), true);
       }
+      if (!current()) return;
       this.noteEnabledSchedules(true);
       this.state = "open";
       this.waitingFor.clear();
@@ -1686,6 +1690,7 @@ export class CollectionAutomations {
     }).then(
       () => {
         if (!current()) return;
+        this.unread = null;
         this.options.onAutomationsChanged();
         this.rosterChanged();
         this.options.onSchedulesChanged?.();
@@ -1695,7 +1700,10 @@ export class CollectionAutomations {
       },
       (error: unknown) => {
         // A later open tries again.
-        if (current()) this.opened = null;
+        if (current()) {
+          this.opened = null;
+          this.unread = isWorkspaceUpdatingRefusal(error) ? error : null;
+        }
         if (current() && isEngineStoreBusyRefusal(error)) this.scheduleBusyRetry(true);
         else this.options.onError("open Collection automations", error);
       },
@@ -1708,7 +1716,11 @@ export class CollectionAutomations {
    * that failed, so it tries again once any open under way settles.
    */
   workspaceOpened(): Promise<void> {
-    return this.open().then(() => this.open());
+    const generation = this.generation;
+    return this.open().then(() => {
+      // Closed since: only the next open of the workspace starts them again.
+      if (generation === this.generation) return this.open();
+    });
   }
 
   /** The settled watcher batch: re-read the Collections whose automations or schema changed. */
@@ -2134,6 +2146,11 @@ export class CollectionAutomations {
     if (this.state !== "open") {
       // A close during an engine restart also cancels its reopen.
       this.reopenAfterRestart = false;
+      // An open still reading, or about to try again, would otherwise finish after this close.
+      if (this.state === "closed") {
+        this.generation += 1;
+        this.opened = null;
+      }
       this.stopRuns();
       return;
     }
@@ -6083,9 +6100,15 @@ export class CollectionAutomations {
 
   /** Waits for the open that reads the index. Only the workspace's own open starts one. */
   private async ready(): Promise<void> {
-    if (this.opened === null)
-      throw new Error("dohc is still opening this workspace's automations. Try again in a moment.");
-    await this.opened;
+    for (let opened = this.opened; opened !== null; opened = this.opened) {
+      await opened;
+      // One that failed is gone by now, and a later one may have taken its place.
+      if (opened === this.opened) return;
+    }
+    throw (
+      this.unread ??
+      new Error("dohc is still opening this workspace's automations. Try again in a moment.")
+    );
   }
 
   private enqueue(work: () => Promise<void>): Promise<void> {
