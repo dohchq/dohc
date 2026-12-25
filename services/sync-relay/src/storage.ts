@@ -1866,6 +1866,10 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     return blobsStorage.getBlob(this, workspaceId, sha256);
   }
 
+  getBlobWithin(input: { workspaceId: string; sha256: string; maxBytes: number }) {
+    return blobsStorage.getBlobWithin(this, input);
+  }
+
   missingBlobs(workspaceId: string, sha256s: string[]): string[] {
     return blobsStorage.missingBlobs(this, workspaceId, sha256s);
   }

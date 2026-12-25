@@ -1612,6 +1612,11 @@ export interface SyncRelayStorage {
     options: { nowMs: number },
   ): Promise<CollectUnreferencedBlobsResult>;
   getBlob(workspaceId: string, sha256: string): Uint8Array | null;
+  getBlobWithin(input: {
+    workspaceId: string;
+    sha256: string;
+    maxBytes: number;
+  }): { byteLength: number; bytes: Uint8Array | null } | null;
   missingBlobs(workspaceId: string, sha256s: string[]): string[];
   // Create-only on first write (expectedSha256 null), compare-and-swap
   // thereafter: the caller must present the sha256 of the envelope it intends

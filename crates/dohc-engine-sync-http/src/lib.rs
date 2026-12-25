@@ -6,10 +6,12 @@ mod quiet_limit;
 #[cfg(unix)]
 mod unix_socket;
 
+use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
+use base64::Engine as _;
 use dohc_engine_sync::{
     BlobDownloadBatchRequest, BlobDownloadBatchResponse, BlobDownloadResponse, BlobHaveRequest,
     BlobHaveResponse, BlobUploadRequest, ClaimRequest, ClaimResponse, EpochRequest, EpochResponse,
@@ -326,6 +328,9 @@ pub struct HttpRelayTransport {
     hosted: bool,
     next_share_blobs_width: AtomicUsize,
     relay_accepts_gzip_request: std::sync::Arc<AtomicBool>,
+    /// The typed updates that came with the last log page, by digest. A download
+    /// takes them from here, and they are checked and stored like any other.
+    page_updates: std::sync::Mutex<HashMap<String, Vec<u8>>>,
 }
 
 impl std::fmt::Debug for HttpRelayTransport {
@@ -368,6 +373,7 @@ impl HttpRelayTransport {
                 hosted: false,
                 next_share_blobs_width: AtomicUsize::new(1),
                 relay_accepts_gzip_request,
+                page_updates: std::sync::Mutex::default(),
                 agent: Agent::with_parts(
                     config,
                     unix_socket::UnixConnector(socket_path.into())
@@ -473,6 +479,7 @@ impl HttpRelayTransport {
             hosted: false,
             next_share_blobs_width: AtomicUsize::new(1),
             relay_accepts_gzip_request,
+            page_updates: std::sync::Mutex::default(),
         })
     }
 
@@ -617,6 +624,14 @@ impl HttpRelayTransport {
                     .limit_bytes
                     .checked_add(1)
                     .ok_or(RelayError::InvalidResponse)?;
+                if blob.part.is_none()
+                    && let Some(bytes) = self.page_updates().get(&blob.sha256)
+                {
+                    return Ok(BlobDownloadResponse {
+                        bytes: bytes.clone(),
+                        parts: None,
+                    });
+                }
                 let url = self.workspace_url(
                     &req.workspace_id,
                     &format!("{}/blobs/{}", self.feed(), encode_segment(&blob.sha256)),
@@ -713,6 +728,12 @@ impl HttpRelayTransport {
             results.push(result);
         }
         Ok(BlobDownloadBatchResponse { results })
+    }
+
+    fn page_updates(&self) -> std::sync::MutexGuard<'_, HashMap<String, Vec<u8>>> {
+        self.page_updates
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn authorization(&self) -> String {
@@ -1352,6 +1373,8 @@ impl RelayTransport for HttpRelayTransport {
                 ("limit", req.limit.to_string()),
                 ("includeReferences", req.include_work_references.to_string()),
                 ("referenceAfter", req.reference_after.unwrap_or_default()),
+                // An older relay ignores this, and each update is downloaded.
+                ("updates", "true".to_owned()),
             ],
         )?;
         let response = self
@@ -1359,7 +1382,12 @@ impl RelayTransport for HttpRelayTransport {
             .get(&url)
             .header("authorization", &self.authorization())
             .call();
-        let wire: WireLogPage = self.json(response, RequestContext::Workspace)?;
+        let mut wire: WireLogPage = self.json(response, RequestContext::Workspace)?;
+        *self.page_updates() = wire
+            .ops
+            .iter_mut()
+            .filter_map(WireLogRow::take_update)
+            .collect();
         Ok(PullResponse {
             work_references: wire.work_references,
             next_reference_after: wire.next_reference_after,
@@ -2400,9 +2428,22 @@ struct WireLogRow {
     // which it serves as a delete or a write.
     #[serde(default)]
     reach_move: Option<String>,
+    // The bytes of a small typed update, in base64, on the owner's pages only.
+    #[serde(default)]
+    update: Option<String>,
 }
 
 impl WireLogRow {
+    /// The digest this row names and the bytes that came with it. Bytes that
+    /// can't be read are left out, and downloaded instead.
+    fn take_update(&mut self) -> Option<(String, Vec<u8>)> {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(self.update.take()?)
+            .ok()?;
+        let sha256 = self.payload.get("updateBlobSha256")?.as_str()?;
+        Some((sha256.to_owned(), bytes))
+    }
+
     fn into_workspace_envelope(self, workspace_id: String) -> ReplicationEnvelope {
         ReplicationEnvelope {
             settlement_admission: self.settlement_admission,
@@ -2465,7 +2506,6 @@ mod tests {
     use std::sync::Arc;
     use std::thread;
 
-    use base64::Engine as _;
     use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
     use rustls::{ServerConfig, ServerConnection, StreamOwned};
 
@@ -2664,6 +2704,7 @@ mod tests {
             hosted: false,
             next_share_blobs_width: AtomicUsize::new(1),
             relay_accepts_gzip_request,
+            page_updates: std::sync::Mutex::default(),
         }
     }
 
