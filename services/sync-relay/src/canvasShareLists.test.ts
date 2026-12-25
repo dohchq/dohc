@@ -534,9 +534,14 @@ describe("recipient canvas layouts", () => {
     expect(await blobStatus(h, id, json)).toBe(200);
   });
 
-  it.each([false, true])(
-    "keeps a once large file itself after a refused move to the layout's place, a layout: %s",
-    async (isLayout) => {
+  it.each(
+    ["at once", "once the place is free", "in a version"].flatMap((follows) => [
+      { follows, isLayout: false },
+      { follows, isLayout: true },
+    ]),
+  )(
+    "keeps a once large file itself after a refused move to the layout's place: $follows, a layout: $isLayout",
+    async ({ follows: how, isLayout }) => {
       const storage = await testStorage({ largeFiles: true });
       const { db } = storage as StorageContext;
       const handler = testHandler(storage);
@@ -574,11 +579,51 @@ describe("recipient canvas layouts", () => {
           momentId: "refused",
           beforePath: "films/a.mov",
         }),
-        moment("films/b.mov", content, { ...film, ...follows("refused"), beforePath: LAYOUT }),
+        ...(how === "once the place is free"
+          ? [
+              moment(LAYOUT, original, {
+                objectId: "object-layout",
+                operation: "delete",
+                beforePath: LAYOUT,
+                beforeContent: original,
+                afterPath: null,
+                afterContent: null,
+              }),
+              moment("films/a.mov", content, {
+                ...film,
+                ...follows("made"),
+                operation: "delete",
+                beforePath: "films/a.mov",
+                afterPath: null,
+                afterContent: null,
+              }),
+            ]
+          : []),
+        how === "in a version"
+          ? logOp("version.create", {
+              versionId: "version-draft",
+              name: "Draft",
+              kind: "named",
+              createdAtMs: 1,
+              forkSnapshots: [
+                {
+                  path: LAYOUT,
+                  objectId: "object-film",
+                  blobSha256: sha256(content),
+                  updatedAtMs: 1,
+                  latestMomentId: "refused",
+                  metadata: {},
+                },
+              ],
+            })
+          : moment("films/b.mov", content, { ...film, ...follows("refused"), beforePath: LAYOUT }),
       ]);
       const { ops } = await readLog(h, id);
-      expect(ops.at(-1)!.payload).toMatchObject({
-        path: "films/b.mov",
+      expect(
+        ops.findLast(({ payload }) => (payload as { operation?: string }).operation !== "delete")!
+          .payload,
+      ).toMatchObject({
+        path: how === "in a version" ? "films/a.mov" : "films/b.mov",
         payloadAfterBlobSha256: sha256(isLayout ? clean : content),
       });
       expect(await blobStatus(h, id, content)).toBe(isLayout ? 404 : 200);

@@ -21,6 +21,14 @@ function storedLayout(db: SqliteDb, workspaceId: string, sha256: string) {
   return !(content instanceof Uint8Array) || readsAsLayout(content);
 }
 
+// A change to such a file can count here although it follows a refused one, which
+// names a place the file never had. So only its text tells.
+const wasEverLarge = (db: SqliteDb, workspaceId: string, objectId: string) =>
+  hasLargeFileTables(db) &&
+  !!db
+    .prepare("SELECT 1 FROM sync_relay_large_file_objects WHERE workspace_id=? AND object_id=?")
+    .get(workspaceId, objectId);
+
 // A rename or fork preserves the file's identity, so a layout stays one through
 // later edits at any path, until it is rewritten as something else. A separate
 // object with the same bytes, even at the same path, has its own history.
@@ -42,7 +50,8 @@ function recordLayout(
     return;
   const inPlace = isCanvasLayoutPath(file.path);
   if (!inPlace && !wasLayout(db, workspaceId, file.objectId)) return;
-  if ((byText || !inPlace) && !storedLayout(db, workspaceId, file.blobSha256)) return;
+  const goesByText = byText || !inPlace || wasEverLarge(db, workspaceId, file.objectId);
+  if (goesByText && !storedLayout(db, workspaceId, file.blobSha256)) return;
   db.prepare(
     "INSERT OR IGNORE INTO sync_relay_layout_revisions (workspace_id, blob_sha256, object_id) VALUES (?,?,?)",
   ).run(workspaceId, file.blobSha256, file.objectId);
@@ -65,14 +74,8 @@ export function recordMomentLayouts(
     blobSha256: payload.payloadBeforeBlobSha256,
     objectId: payload.beforeObjectId ?? payload.objectId,
   };
-  recordLayout(db, workspaceId, before, byText || startsElsewhere(db, relaySeq));
-  recordLayout(db, workspaceId, after, byText);
+  for (const side of [before, after]) recordLayout(db, workspaceId, side, byText);
 }
-
-// A file that once was large can follow a change that was refused, from a place it never had here.
-const startsElsewhere = (db: SqliteDb, relaySeq: number) =>
-  hasLargeFileTables(db) &&
-  !!db.prepare("SELECT 1 FROM sync_relay_large_file_replacements WHERE relay_seq=?").get(relaySeq);
 
 export function recordLayoutSnapshots(db: SqliteDb, workspaceId: string, payloadJson: string) {
   const forkSnapshots: unknown = JSON.parse(payloadJson)?.forkSnapshots;
