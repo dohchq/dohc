@@ -42,9 +42,8 @@ import { TextDraftValue, type TextDraft } from "./textDraft";
 import { agentMentionId, type Agent } from "../../settings/userSettings";
 import { useAgentOffer } from "./AgentOffer";
 import { AgentThreadLines } from "./AgentThreadLines";
-import { DecisionStatus } from "./ChatPosts";
+import { changeFileOf, DecisionStatus } from "./ChatPosts";
 import { DECLINE_POLL_BODY, MultiPollDock, takeAnswers, useBatchPolls } from "./MultiPollDock";
-import { COLLECTION_CHANGE_FILE } from "../collections/collectionChangeFlow";
 import { CollectionChangeCard } from "./CollectionChangeCard";
 import {
   DispatchAnnouncement,
@@ -60,13 +59,6 @@ import { neutralPresentation } from "./actorPresentation";
 import { answerPlace } from "@dohc/workspace-contracts/conversation";
 import { type ChatThreadReads, useChatThreadView } from "./chatThreadView";
 import { agentModelTool, ModelPicker, usePickedModel } from "./ModelPicker";
-
-// The change to a Collection's rules a message asks a person to apply.
-const changeFileOf = (message: ChatMessageRecord) =>
-  message.attachments?.find(
-    (attachment) =>
-      attachment.pathHint !== undefined && COLLECTION_CHANGE_FILE.test(attachment.pathHint),
-  )?.pathHint;
 
 const NO_IDS: readonly string[] = [];
 const NO_MESSAGES: ChatMessageRecord[] = [];

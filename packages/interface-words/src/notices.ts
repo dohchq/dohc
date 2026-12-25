@@ -48,6 +48,9 @@ export const noticesWords = {
     count === 1 ? "You skipped 1 question." : `You skipped ${count} questions.`,
   showSkipped: "Show skipped",
   questionReadFailed: "dohc could not read this question.",
+  answerNotSent: "Your answer wasn’t sent:",
+  /** Sending it failed, and the question ended all the same. */
+  answerMaybeNotSent: "Your answer may not have been sent:",
   questionsReadFailed: "dohc could not check for open questions.",
   moreQuestions: "There may be more questions than dohc can list. Check your chats.",
 } as const;

@@ -131,6 +131,7 @@ import {
   type QuickSection,
   palette,
 } from "./CanvasFooter";
+import { NeedsYou, useNeedsYouStore } from "./needsYou/NeedsYou";
 import { AgentLightsContext } from "./AgentLight";
 import { useSparks } from "./widgetSpark";
 import type { AgentLights } from "./agentLights";
@@ -2582,6 +2583,29 @@ function Desk({
     [allRecords],
   );
   const ctx = current && context(current);
+  const needsYouStore = useNeedsYouStore(workspaceId, report);
+  const needsYou = (
+    <NeedsYou
+      store={needsYouStore}
+      behind={list}
+      home={{
+        workspaceId,
+        report,
+        notice,
+        canvasOf(place) {
+          const layout = records.find((record) =>
+            "canvasId" in place
+              ? record.layout.id === place.canvasId
+              : record.channel.id === place.channelId,
+          )?.layout;
+          return layout ? { id: layout.id, title: layout.title } : null;
+        },
+        openChat: openChatTarget,
+        openWidget: ({ canvasId, linkId }) => openThreadWidget({ canvas: canvasId, link: linkId }),
+        openPath: (file) => runtime.openHomeFile(file),
+      }}
+    />
+  );
   const path = ctx && inkPath(ctx.folder);
   const hasInk = !!path && filePaths.has(path);
   // Points an unavailable widget at the source chosen in its place, such as
@@ -3269,6 +3293,7 @@ function Desk({
         </span>
         <div className="cv-tools">
           {runtime.statusBar}
+          {!(ctx && id) && needsYou}
           {!id && (
             <button
               className="cv-icon"
@@ -3327,6 +3352,7 @@ function Desk({
           expanded={!!expanded}
           focusMode={focusMode}
           toggleFocus={() => setFocusMode((v) => !v)}
+          needsYou={needsYou}
           tabs={tabs}
           moveCanvas={moveCanvas}
           picker={

@@ -12,7 +12,7 @@ import {
   RotateCcw,
   Zap,
 } from "lucide-react";
-import { memo, type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { memo, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { showMessage } from "./chatsOnScreen";
 import type {
   ActorPresentation,
@@ -187,7 +187,7 @@ export function PollOptions(props: {
   decision: ChatDecisionRecord;
   selectedOption?: string;
   disabled?: boolean;
-  onChoose?: (option: string) => void;
+  onChoose?: (option: string, byKey?: boolean) => void;
   testIdPrefix: string;
 }) {
   const id = useId();
@@ -207,7 +207,7 @@ export function PollOptions(props: {
         const option = /^[1-9]$/.test(event.key) ? options[Number(event.key) - 1] : undefined;
         if (option === undefined) return;
         event.preventDefault();
-        choose(option);
+        choose(option, true);
       }}
     >
       {options.map((option, index) => (
@@ -230,6 +230,13 @@ export function PollOptions(props: {
   );
 }
 
+// The change to a Collection's rules a message asks a person to apply.
+export const changeFileOf = (message: Pick<ChatMessageRecord, "attachments">) =>
+  message.attachments?.find(
+    (attachment) =>
+      attachment.pathHint !== undefined && COLLECTION_CHANGE_FILE.test(attachment.pathHint),
+  )?.pathHint;
+
 export function DecisionStatus(props: {
   decision: ChatDecisionRecord;
   selectedOption?: string;
@@ -242,6 +249,8 @@ export function DecisionStatus(props: {
   onAnswerOption?: (option: string) => Promise<boolean> | void;
   onFreeForm?: (body: string) => Promise<boolean> | void;
   onDecline?: () => Promise<boolean> | void;
+  // The place it shows in already says the question is open.
+  unlabelled?: boolean;
   testIdPrefix: string;
 }) {
   const [ownSelectedOption, setOwnSelectedOption] = useState<string | undefined>(undefined);
@@ -251,6 +260,8 @@ export function DecisionStatus(props: {
   const [ownOtherText, setOwnOtherText] = useState("");
   const [otherError, setOtherError] = useState<string | null>(null);
   const otherInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const sendRef = useRef<HTMLButtonElement | null>(null);
+  const chosenByKey = useRef(false);
   const otherErrorId = useId();
   const otherText = props.otherDraft ?? ownOtherText;
   const setOtherText = props.onOtherDraftChange ?? setOwnOtherText;
@@ -284,6 +295,12 @@ export function DecisionStatus(props: {
     if (otherOpen && !otherWasOpen.current) otherInputRef.current?.focus();
     otherWasOpen.current = otherOpen;
   }, [otherOpen]);
+  // A number goes on to Send answer. Left on another option, Enter would change the choice.
+  useLayoutEffect(() => {
+    if (!chosenByKey.current) return;
+    chosenByKey.current = false;
+    sendRef.current?.focus();
+  });
   if (props.decision.state === "resolved") {
     return (
       <div className={frame}>
@@ -343,11 +360,14 @@ export function DecisionStatus(props: {
   const activeOption = otherOpen ? undefined : stagedOption;
   const hasSelection = otherOpen || activeOption !== undefined;
   const otherKey = !sending && options.length < 9 ? String(options.length + 1) : undefined;
-  const pickPreset = (option: string) => {
+  const pickPreset = (option: string, byKey = false) => {
     if (sending) return;
+    // The same number again changes nothing, so nothing would come to move focus.
+    if (byKey && activeOption === option) return sendRef.current?.focus();
+    chosenByKey.current = byKey;
     setOtherOpen(false);
     setOtherError(null);
-    setStagedOption(activeOption === option ? undefined : option);
+    setStagedOption(activeOption === option && !byKey ? undefined : option);
   };
   const toggleOther = () => {
     if (sending) return;
@@ -428,18 +448,25 @@ export function DecisionStatus(props: {
         if (props.onFreeForm && otherKey && event.key === otherKey) {
           event.preventDefault();
           toggleOther();
+          return;
         }
+        const option = /^[1-9]$/.test(event.key) ? options[Number(event.key) - 1] : undefined;
+        if (option === undefined || !props.onAnswerOption) return;
+        event.preventDefault();
+        pickPreset(option, true);
       }}
     >
-      <span className="inline-flex flex-wrap items-center gap-1.5">
-        <span
-          data-testid={`${props.testIdPrefix}-decision-open`}
-          className="inline-flex items-center gap-1 text-[12px] text-warning"
-        >
-          <CircleHelp size={12} strokeWidth={2} aria-hidden />
-          {chatWords.unanswered}
+      {props.unlabelled ? null : (
+        <span className="inline-flex flex-wrap items-center gap-1.5">
+          <span
+            data-testid={`${props.testIdPrefix}-decision-open`}
+            className="inline-flex items-center gap-1 text-[12px] text-warning"
+          >
+            <CircleHelp size={12} strokeWidth={2} aria-hidden />
+            {chatWords.unanswered}
+          </span>
         </span>
-      </span>
+      )}
       <div className="flex flex-col">
         <PollOptions
           decision={props.decision}
@@ -527,6 +554,7 @@ export function DecisionStatus(props: {
             </GhostButton>
           ) : null}
           <PrimaryButton
+            ref={sendRef}
             size="compact"
             disabled={sending || !hasSelection}
             data-testid={`${props.testIdPrefix}-poll-send`}
