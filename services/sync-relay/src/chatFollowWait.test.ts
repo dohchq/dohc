@@ -135,13 +135,15 @@ it("holds one request through 20 file changes, scans each once, and answers with
   const start = f.head();
   const answer = f.follow();
   await f.editFiles(answer, 20);
-  // Each read of the wait starts where the last one ended.
-  expect([...new Set(f.pages.mock.calls.map(([page]) => page.cursor))]).toEqual(
-    Array.from({ length: 21 }, (_, index) => start + index),
-  );
   f.append(say("after"));
   const page = await answer.page();
   expect(ids(page)).toEqual(["after"]);
+  // Two reads to start, then one a change, each from where the last one ended.
+  expect(f.pages.mock.calls.map(([page]) => page.cursor)).toEqual([
+    start,
+    start,
+    ...Array.from({ length: 21 }, (_, index) => start + index),
+  ]);
   expect(page).toMatchObject({ nextCursor: f.head(), hasMore: false });
 });
 
@@ -191,6 +193,41 @@ it("delivers a message sent after its Group's create arrived late", async () => 
   await f.editFiles(second, 1);
   f.append(say("later", "t-late"));
   expect(ids(await second.page())).toEqual(["later"]);
+});
+
+it("delivers a message that arrives together with its Group's late create", async () => {
+  const f = await fixture();
+  const answer = f.follow();
+  await f.editFiles(answer, 1);
+  f.append(chatThreadCreate("t-late", "wire-late"), say("early", "t-late"));
+  await f.editFiles(answer, 1);
+  f.append(
+    chatChannelCreate("wire-late", { type: "both", folderPath: "late" }),
+    say("later", "t-late"),
+  );
+  expect(ids(await answer.page())).toEqual(["later"]);
+});
+
+it("tells only a reader who can list a new channel about it", async () => {
+  const f = await fixture();
+  const owner = f.follow();
+  await f.editFiles(owner, 1);
+  f.append(chatChannelCreate("wire-dm", { kind: "dm" }));
+  await f.editFiles(owner, 1);
+  f.append(say("done"));
+  expect(ids(await owner.page())).toEqual(["done"]);
+
+  const shareId = await createShare(f.h, OWNER, WORKSPACE, {
+    channelWireId: GROUP,
+    access: "read-write",
+    recipientUserId: "ana",
+  });
+  const ana = f.follow({ shareId });
+  await f.editFiles(ana, 1);
+  f.append(chatChannelCreate("wire-new", { type: "both", folderPath: "new" }));
+  await f.editFiles(ana, 1);
+  f.append(say("for-ana"));
+  expect(ids(await ana.page())).toEqual(["for-ana"]);
 });
 
 it("returns the newest position when the wait runs out", async () => {

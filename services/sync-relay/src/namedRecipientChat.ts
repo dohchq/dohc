@@ -1131,7 +1131,7 @@ export function createNamedRecipientChat(options: {
         }
         const page = await readSharedChannelPage({
           storage,
-          resolver: resolver ?? options.reads.chatResolverFor(share.workspaceId),
+          resolver: () => options.reads.chatResolverFor(share.workspaceId),
           workspaceId: share.workspaceId,
           shareId,
           channelWireId,
@@ -1231,7 +1231,8 @@ export async function readSharedChannelPage<Message extends { relaySeq: number }
     | "readShareTx"
     | "deletedMessageTimes"
   >;
-  resolver: ChatShareThreadResolver;
+  /** Starts a lookup for one read. A lookup remembers a missing Group, and a wait can outlast that. */
+  resolver(): ChatShareThreadResolver;
   workspaceId: string;
   shareId: string;
   channelWireId: string | null;
@@ -1262,11 +1263,12 @@ export async function readSharedChannelPage<Message extends { relaySeq: number }
   // An older page's `nextCursor` stays its first window's, however far back it
   // reads, so a follow hears a message that lands between two windows.
   let followFrom = 0;
-  // A new Group ends the wait. The browser lists the Groups again when its
-  // follow moves, and a request keeps what it first learned about each Group.
-  let channelCreated = false;
+  // A Group new to a reader of every Group ends the wait: the browser lists
+  // the Groups again when its follow moves.
+  let groupCreated = false;
   const readPage = () =>
     readAuthorized(input.storage, authorize, (selector) => {
+      const resolver = input.resolver();
       pageStart = position;
       const page = {
         workspaceId: input.workspaceId,
@@ -1281,7 +1283,10 @@ export async function readSharedChannelPage<Message extends { relaySeq: number }
           ? input.storage.fetchChannelMessages(page)
           : input.storage.fetchChatMessages({ ...page, channelWireId: input.channelWireId });
       position = result.nextCursor;
-      channelCreated = result.channelCreated;
+      groupCreated =
+        !comments &&
+        input.channelWireId === null &&
+        result.createdChannels.some((id) => workspaceGroupReachable(id, resolver));
       if (pageStart === start) followFrom = result.latestCursor;
       const messages: PagedChatMessage[] = [];
       // The deletes this page passes. An open follow is past each deleted
@@ -1312,21 +1317,14 @@ export async function readSharedChannelPage<Message extends { relaySeq: number }
         if (comments) return comments.onFile(threadId) ? {} : null;
         if (input.channelWireId !== null) return {};
         // A file's Comments are not a Group.
-        const channelWireId = input.resolver.threadChannelWireId(threadId);
-        return isWorkspaceSelector(selector) &&
-          workspaceGroupReachable(channelWireId, input.resolver)
+        const channelWireId = resolver.threadChannelWireId(threadId);
+        return isWorkspaceSelector(selector) && workspaceGroupReachable(channelWireId, resolver)
           ? { channelWireId }
           : null;
       };
       for (const row of result.rows) {
         if (row.settlementAdmission?.status === "refused") continue;
-        const decision = filterOpForShare(
-          selector,
-          row.opKind,
-          row.payloadJson,
-          input.resolver,
-          "chat",
-        );
+        const decision = filterOpForShare(selector, row.opKind, row.payloadJson, resolver, "chat");
         if (row.opKind === MESSAGE_DELETE_OP_KIND) {
           const op = decision.allowed ? (decision.payload as Record<string, unknown>) : null;
           if (
@@ -1392,13 +1390,16 @@ export async function readSharedChannelPage<Message extends { relaySeq: number }
   const quiet = () =>
     page.messages.length === 0 &&
     page.deleted.length === 0 &&
-    !channelCreated &&
+    !groupCreated &&
     "hasMore" in page &&
     !page.hasMore;
   if (following && hold > 0 && quiet()) {
     const deadline = Date.now() + hold;
+    let failure = null as { error: unknown } | null;
     while (!input.signal.aborted && Date.now() < deadline) {
       try {
+        // Each turn reads once, after its waiter is registered. A change that
+        // comes as the time runs out is left for the reader's next request.
         await input.activity.wait(browserChatWaitGroup(input.workspaceId), input.waiter, {
           holdMs: Math.max(1, deadline - Date.now()),
           signal: input.signal,
@@ -1406,7 +1407,8 @@ export async function readSharedChannelPage<Message extends { relaySeq: number }
             try {
               page = readPage();
               return quiet();
-            } catch {
+            } catch (error) {
+              failure = { error };
               return false;
             }
           },
@@ -1415,7 +1417,7 @@ export async function readSharedChannelPage<Message extends { relaySeq: number }
         if (error instanceof DiscussionActivityCapacityError) throw relayError(input.busyCode);
         throw error;
       }
-      if (quiet()) page = readPage();
+      if (failure) throw failure.error;
       if (!quiet()) break;
     }
   }

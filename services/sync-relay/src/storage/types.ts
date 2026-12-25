@@ -203,8 +203,8 @@ export interface FetchLogPageResult {
 
 export interface FetchChatPageResult extends FetchLogPageResult {
   latestCursor: number;
-  /** Whether a channel was created in the rows this page scanned. */
-  channelCreated: boolean;
+  /** The channels created in the rows this page scanned, of every kind. */
+  createdChannels: string[];
 }
 
 export interface CurrentFileStateRow {
