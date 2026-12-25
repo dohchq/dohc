@@ -7,8 +7,8 @@ use dohc_engine_domain::{
     WriteText, write_text_in_tx,
 };
 use dohc_engine_runtime::{
-    ActiveVersionSwitch, ActorHandle, CancellationToken, NoFaults, RuntimeError, VersionSwitch,
-    WorkspaceSupervisor, YdocOpenState, YdocSettleOutcome,
+    ActiveVersionSwitch, ActorHandle, CancellationToken, NoFaults, RollbackExecutionResult,
+    RuntimeError, VersionSwitch, WorkspaceSupervisor, YdocOpenState, YdocSettleOutcome,
 };
 use dohc_engine_storage::{EngineStore, FaultAction, FaultInjector, FaultPoint};
 use dohc_engine_sync::MomentMaterializationChange;
@@ -189,7 +189,13 @@ impl Home {
     }
 
     /// Undo the change `moment` made at `path`.
-    async fn undo(&self, version: &str, path: &str, moment: &str, faults: Arc<dyn FaultInjector>) {
+    async fn undo(
+        &self,
+        version: &str,
+        path: &str,
+        moment: &str,
+        faults: Arc<dyn FaultInjector>,
+    ) -> RollbackExecutionResult {
         self.actor
             .versioned_text_rollback(
                 RollbackTextFileMutation {
@@ -197,7 +203,7 @@ impl Home {
                     version_id: version.into(),
                     path: path.into(),
                     mutation_moment_id: moment.into(),
-                    request_id: None,
+                    request_id: Some(format!("undo-{moment}")),
                     metadata_origin: "api".into(),
                     author_json: None,
                 },
@@ -207,7 +213,7 @@ impl Home {
                 CancellationToken::new(),
             )
             .await
-            .unwrap();
+            .unwrap()
     }
 
     /// Change the store as only another program could, with dohc closed.
@@ -1154,7 +1160,7 @@ async fn a_queued_write_for_one_that_is_gone_ends() {
         )
         .unwrap();
     });
-    assert_eq!(home.queued(), [long.clone()]);
+    assert_eq!(home.queued(), [long.as_str()]);
 
     home.page_of(&[(&long, "delete")]).await;
     assert_eq!(home.queued(), [""; 0]);
@@ -1346,7 +1352,7 @@ async fn deleting_a_protected_one_never_stops_the_queue() {
         home.write_protected(&path).await;
         home.named_version("draft").await;
         home.delete_protected("draft", &path).await;
-        assert_eq!(home.queued(), [path.clone()]);
+        assert_eq!(home.queued(), [path.as_str()]);
         // A folder of the person's own can't be read as a file.
         if path == "names~1/.env" {
             std::fs::create_dir_all(home.disk(&path)).unwrap();
@@ -1461,6 +1467,41 @@ async fn moving_one_back_never_ends_another_versions_deletion() {
     home.replay().await;
 
     assert!(!home.disk(path).exists());
+}
+
+/// The old place of a moved file can fail to take it back until a later try.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn moving_one_back_again_says_it_is_done() {
+    let mut home = Home::new().await;
+    let path = "renders/picture.png";
+    home.receive("main", "plan.md", "sync").await;
+    home.named_version("draft").await;
+    home.allow_everything();
+    home.add_picture("main", "picture.png", "added").await;
+    home.move_file("picture.png", path, "moved").await;
+    home.switch("draft").await;
+    std::fs::write(home.disk(".dohc/files.toml"), RULES).unwrap();
+    home.switch("main").await;
+    assert_eq!(home.set_aside().await, [("rules", vec![path.to_owned()])]);
+    let stop = ScriptedFaults::crash_at(FaultPoint::RollbackBeforeActiveVersionLookup);
+    home.undo("main", path, "moved", stop).await;
+    home.replay().await;
+    std::fs::remove_file(home.disk("picture.png")).unwrap();
+    home.edit_store(|tx| {
+        let queued = tx
+            .execute(
+                "UPDATE materialization_jobs SET status = 'pending', completed_at_ms = NULL \
+                 WHERE job_id GLOB 'binary-rename-0-write-mat_*' AND target_path = 'picture.png'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(queued, 1);
+    });
+
+    let again = home.undo("main", path, "moved", Arc::new(NoFaults)).await;
+
+    assert_eq!(std::fs::read(home.disk("picture.png")).unwrap(), PICTURE);
+    assert!(again.deduped && again.materialized, "{again:?}");
 }
 
 /// Programs that use the engine choose the ids of their own changes.

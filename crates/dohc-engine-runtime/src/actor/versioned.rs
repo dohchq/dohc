@@ -3331,9 +3331,9 @@ fn versioned_text_rollback_on_store(
             faults,
             None,
         ),
-        JobStatus::Conflict | JobStatus::Cancelled => {
-            (false, PostCommitMaterializeOutcome::Conflict)
-        }
+        // It ended unrun: the folder never held the file at that place.
+        JobStatus::Cancelled => (true, PostCommitMaterializeOutcome::Superseded),
+        JobStatus::Conflict => (false, PostCommitMaterializeOutcome::Conflict),
     };
     Ok(RollbackExecutionResult {
         automation_claims: automation_claims.clone(),
