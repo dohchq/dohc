@@ -71,9 +71,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   await runLanes(buildLanes(), ({ script, bundles }, signal) =>
     script
       ? run([script], { signal })
-      : run([electronVite, "build"], {
+      : run([electronVite, "build", ...process.argv.slice(2)], {
           signal,
-          env: bundles ? { ...process.env, DOHC_DESKTOP_BUNDLES: bundles } : process.env,
+          env: { ...process.env, DOHC_DESKTOP_BUNDLES: bundles },
         }),
   );
 }
