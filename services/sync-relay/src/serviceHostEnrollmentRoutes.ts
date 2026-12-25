@@ -202,6 +202,8 @@ export function discoverServiceHostDocuments(
   );
   // Homes the server had no room for in this search. The next search asks again.
   const full = new Set<string>();
+  // One time for the whole search, so no page turns idle partway and its place goes to a later home.
+  const nowMs = Date.now();
   const page = storage.scanServiceHostCandidateShares(after);
   for (const share of page.shares) {
     if (full.has(share.workspaceId)) continue;
@@ -228,7 +230,7 @@ export function discoverServiceHostDocuments(
           ownerUserId,
           shareId: share.shareId,
           path,
-          nowMs: Date.now(),
+          nowMs,
           guard: storage.captureStanding(),
         });
       } catch (error) {

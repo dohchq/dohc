@@ -1,10 +1,12 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { RECLAIM_MIN_HOLD_MS } from "./liveHostingLimits";
 import {
   discoverServiceHostDocuments,
   serviceHostEnrollmentRefusals,
   serviceHostSharePaths,
 } from "./serviceHostEnrollmentRoutes";
 import type { StorageContext } from "./storage/context";
+import { SERVICE_HOST_ENROLLMENTS } from "./storage/serviceHostEnrollment";
 import { closeTestStorages, testStorage } from "./testing";
 
 afterEach(async () => {
@@ -128,6 +130,34 @@ it("fills all 64 places, then refuses each remaining home once", async () => {
   expect(f.live("home-b")).toEqual(pages(25));
 });
 
+it("doesn't give a later home the place of a page that turns idle during the search", async () => {
+  const f = await server();
+  f.home("home-a", [...pages(63), "notes/own.md"]);
+  expect(f.search()).toEqual([]);
+  const opened = Date.now();
+  f.storage.ensureOwnedLiveDocument({
+    intent: "owner-open",
+    workspaceId: "home-a",
+    ownerUserId: OWNER,
+    path: "notes/own.md",
+    nowMs: opened,
+    guard() {},
+  });
+  f.context.db.exec(`UPDATE ${SERVICE_HOST_ENROLLMENTS} SET state='live'`);
+  f.home("home-b", ["docs/a.md", "docs/b.md"]);
+  f.home("home-c", ["docs/a.md"]);
+
+  // The owner's page turns idle after home-b was refused and before home-c is tried.
+  let clock = opened + RECLAIM_MIN_HOLD_MS - 1;
+  vi.spyOn(Date, "now").mockImplementation(() => clock++);
+  expect(f.search()).toEqual([FULL, FULL]);
+  expect([f.live("home-b"), f.live("home-c")]).toEqual([[], []]);
+
+  clock = opened + RECLAIM_MIN_HOLD_MS + 1;
+  expect(f.search()).toEqual([FULL, FULL]);
+  expect([f.live("home-b"), f.live("home-c")]).toEqual([["docs/a.md"], []]);
+});
+
 it("keeps asking for a home's other pages after its storage quota refuses one", async () => {
   const f = await server();
   const long = `docs/a${"a".repeat(200)}.md`;
@@ -136,7 +166,7 @@ it("keeps asking for a home's other pages after its storage quota refuses one", 
   f.context.tx(() =>
     f.context.db
       .prepare("UPDATE sync_relay_workspace_usage SET usage_bytes=? WHERE workspace_id='home-a'")
-      .run(f.storage.options.workspaceQuotaBytes - 300),
+      .run(f.context.options.workspaceQuotaBytes - 300),
   );
   expect(f.search()).toEqual([expect.stringContaining("workspace storage quota exceeded")]);
   expect(f.live("home-a")).toEqual(["docs/b.md"]);
