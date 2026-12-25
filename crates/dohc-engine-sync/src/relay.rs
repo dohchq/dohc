@@ -10310,6 +10310,16 @@ fn share_write_request_id(
     (key, request_id)
 }
 
+fn share_delete_request_id(
+    share_id: &str,
+    envelope: &ReplicationEnvelope,
+    path: &str,
+) -> (String, String) {
+    let key = replay_id(share_id, envelope, "delete", path);
+    let request_id = format!("share-view:{key}");
+    (key, request_id)
+}
+
 fn share_write_applied(store: &EngineStore, request_id: &str) -> Result<bool, RelayError> {
     store
         .read_with(|conn| {
@@ -10789,6 +10799,16 @@ fn replay_share_write<T: RelayTransport>(
     dohc_engine_domain::validate_plaintext_storable_path(path).map_err(replayed_domain)?;
     let (key, request_id) = share_write_request_id(share_id, envelope, write);
     let moved_from_id = format!("share-view-moved-from:{key}");
+    // Once the file moves on, the relay serves this rename as a delete of its
+    // old path. That is then applied already, and another file may have the name.
+    let left_id = rename_from.map(|before| share_delete_request_id(share_id, envelope, before).1);
+    let record_move = |tx: &Transaction<'_>, before: &str| {
+        record_path_left(tx, &moved_from_id, before, envelope.recorded_at_ms)?;
+        match &left_id {
+            Some(id) => record_path_left(tx, id, "", envelope.recorded_at_ms),
+            None => Ok(()),
+        }
+    };
     let (already_applied, moved_from) = store
         .read_with(|conn| {
             conn.query_row(
@@ -10954,7 +10974,7 @@ fn replay_share_write<T: RelayTransport>(
                         reason: "received rename does not match its object and content",
                     });
                 }
-                record_move_source(tx, &moved_from_id, before, envelope.recorded_at_ms)?;
+                record_move(tx, before)?;
                 dohc_engine_storage::count_remote_change_in_tx(tx, workspace_id)?;
                 Ok(())
             });
@@ -10990,13 +11010,13 @@ fn replay_share_write<T: RelayTransport>(
     }
     // The rename receipt covers the fallback write and source delete together.
     let rename_delete = rename_from.map(|before| {
-        let key = replay_id(share_id, envelope, "delete", before);
+        let (key, request_id) = share_delete_request_id(share_id, envelope, before);
         DeleteTextFile {
             workspace_id: workspace_id.to_owned(),
             version_id: version_id.to_owned(),
             path: before.to_owned(),
             moment_id: format!("moment-share-{key}"),
-            request_id: Some(format!("share-view:{key}")),
+            request_id: Some(request_id),
             metadata_origin: "sync".to_owned(),
             metadata_summary: None,
             metadata_correlation_id: None,
@@ -11047,12 +11067,7 @@ fn replay_share_write<T: RelayTransport>(
                     let result = dohc_engine_domain::write_binary_in_tx(tx, &input)?;
                     if let Some(delete) = &rename_delete {
                         delete_received_rename_source_in_tx(tx, delete)?;
-                        record_move_source(
-                            tx,
-                            &moved_from_id,
-                            &delete.path,
-                            envelope.recorded_at_ms,
-                        )?;
+                        record_move(tx, &delete.path)?;
                     }
                     Ok(result)
                 },
@@ -11103,12 +11118,7 @@ fn replay_share_write<T: RelayTransport>(
                     let result = dohc_engine_domain::write_text_in_tx(tx, &input)?;
                     if let Some(delete) = &rename_delete {
                         delete_received_rename_source_in_tx(tx, delete)?;
-                        record_move_source(
-                            tx,
-                            &moved_from_id,
-                            &delete.path,
-                            envelope.recorded_at_ms,
-                        )?;
+                        record_move(tx, &delete.path)?;
                     }
                     Ok(result)
                 },
@@ -11155,10 +11165,12 @@ fn delete_received_rename_source_in_tx(
 
 // The path a committed move left, for a deduped retry to report. It can differ
 // from the op's own old path, so neither the op nor the moved store can say.
-// Kept beside the move's request record, with the path as its payload.
-fn record_move_source(
+// Kept beside the move's request record, with the path as its payload. A delete
+// that found no file has this record alone, without the path: this copy may
+// never have had the file, and keeps no name of it.
+fn record_path_left(
     tx: &Transaction<'_>,
-    moved_from_id: &str,
+    id: &str,
     before: &str,
     now_ms: i64,
 ) -> Result<(), DomainError> {
@@ -11166,7 +11178,7 @@ fn record_move_source(
         "INSERT INTO engine_requests(request_id,payload_hash,result_seq,committed_at,kind) \
          VALUES(?1,?2,0,?3,'share-view-moved-from') \
          ON CONFLICT(request_id) DO UPDATE SET payload_hash=excluded.payload_hash",
-        params![moved_from_id, before, now_ms],
+        params![id, before, now_ms],
     )
     .map_err(|err| DomainError::Storage(StorageError::persist_public(err)))?;
     Ok(())
@@ -11269,6 +11281,8 @@ fn replay_share_delete(
     applied: &mut usize,
     changed: &mut BTreeMap<String, ShareViewChangedPath>,
 ) -> Result<(), RelayError> {
+    let (key, request_id) = share_delete_request_id(share_id, envelope, path);
+    let applied_before = share_write_applied(store, &request_id)?;
     let existing_kind = store
         .read_with(|conn| {
             conn.query_row(
@@ -11284,7 +11298,21 @@ fn replay_share_delete(
         })
         .map_err(local)?
         .flatten();
+    // Applied before, it leaves the file that has come to its path since.
+    if applied_before && existing_kind.is_some() {
+        return Ok(());
+    }
     let Some(existing_kind) = existing_kind else {
+        if !applied_before {
+            replay_share_change(
+                store,
+                workspace_id,
+                faults,
+                |tx| record_path_left(tx, &request_id, "", envelope.recorded_at_ms),
+                |()| true,
+            )
+            .map_err(domain)?;
+        }
         changed.insert(
             path.to_owned(),
             ShareViewChangedPath {
@@ -11295,13 +11323,12 @@ fn replay_share_delete(
         );
         return Ok(());
     };
-    let key = replay_id(share_id, envelope, "delete", path);
     let input = DeleteTextFile {
         workspace_id: workspace_id.to_owned(),
         version_id: version_id.to_owned(),
         path: path.to_owned(),
         moment_id: format!("moment-share-{key}"),
-        request_id: Some(format!("share-view:{key}")),
+        request_id: Some(request_id),
         metadata_origin: "sync".to_owned(),
         metadata_summary: None,
         metadata_correlation_id: None,
