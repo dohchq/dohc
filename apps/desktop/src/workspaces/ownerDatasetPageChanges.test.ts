@@ -25,7 +25,7 @@ async function listWithEdits(names: string[]) {
     for (const name of added) await writer.write(id(5), { values: { [id(4)]: name } });
   };
   await add(...names);
-  return { relay, add };
+  return { relay, add, writer };
 }
 type Computer = Awaited<ReturnType<Awaited<ReturnType<typeof startTestRelay>>["computer"]>>;
 const asked = (computer: Computer, action: string) =>
@@ -71,6 +71,29 @@ it("fetches each change on its own from a server that sends none with the page, 
   await some.open();
   expect(await names(some)).toEqual(edits.slice(0, 5));
   expect(asked(some, "blob")).toBe(3);
+}, 60_000);
+
+it("catches up past an edit that changed nothing", async () => {
+  const { relay, add, writer } = await listWithEdits(["Row 10"]);
+  const away = await relay.computer();
+  await away.open();
+  // The value the record already has: an edit with no bytes.
+  await writer.write(id(7), { id: 1, name: "Row 10" });
+  await add("Row 11");
+
+  const computer = await relay.computer();
+  const lengths: number[] = [];
+  computer.around(
+    pages((page) => {
+      lengths.push(...page.records.map((record) => record.byteLength));
+      return page;
+    }),
+  );
+  await computer.open();
+  expect(lengths).toContain(0);
+  expect(await names(computer)).toEqual(["Row 10", "Row 11"]);
+  expect(asked(computer, "blob")).toBe(1);
+  await shows(away, 2);
 }, 60_000);
 
 it("refuses a page whose changes are wrong and keeps the copy it had", async () => {

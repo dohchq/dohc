@@ -30,7 +30,7 @@ const headers = {
 
 /**
  * The page with each change's bytes beside its record, up to APP_BACKEND_CATCH_UP_BYTES for the whole answer.
- * A checkpoint, or a change that doesn't fit, is null, and the copy fetches it on its own.
+ * Null marks a change with no bytes, and a checkpoint or a change that doesn't fit, which the copy fetches on its own.
  */
 function withChanges(
   host: RelayDatasetHost,
@@ -42,7 +42,12 @@ function withChanges(
   let bytes = Buffer.byteLength(JSON.stringify({ ...page, changes }));
   for (const [index, record] of page.records.entries()) {
     const encoded = 4 * Math.ceil(record.byteLength / 3) + 2;
-    if (record.kind !== "event" || bytes + encoded > APP_BACKEND_CATCH_UP_BYTES) continue;
+    if (
+      record.kind !== "event" ||
+      !record.byteLength ||
+      bytes + encoded > APP_BACKEND_CATCH_UP_BYTES
+    )
+      continue;
     changes[index] = Buffer.from(host.replicaBlob(auth, { ...scope, record, offset: 0 })).toString(
       "base64",
     );
