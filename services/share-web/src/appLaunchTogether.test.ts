@@ -27,7 +27,9 @@ function fixture() {
   let now = 1_000_000,
     people = 0,
     nextCheck: Promise<void> | undefined;
-  const downloads: string[] = [];
+  const downloads: string[] = [],
+    eventChecks: string[] = [];
+  let eventsHeld: Promise<void> | undefined;
   /** What the relay answers for an app in place of its description. */
   const answers = new Map<string, () => Response>();
   /** Apps whose files wait for the test, with the requests waiting for them. */
@@ -50,7 +52,11 @@ function fixture() {
     fetchRelay: async (request) => {
       const path = new URL(request.url).pathname,
         publicationId = /[a-e]{64}/.exec(path)![0];
-      if (path.includes("/events")) return Response.json({ changed: [] });
+      if (path.includes("/events")) {
+        eventChecks.push(publicationId);
+        await eventsHeld;
+        return Response.json({ changed: [] });
+      }
       if (!path.includes("/blobs/")) {
         const held = nextCheck;
         nextCheck = undefined;
@@ -121,6 +127,7 @@ function fixture() {
   return {
     handler,
     downloads,
+    eventChecks,
     answers,
     arrive,
     open: async (publicationId: string) => (await arrive(publicationId)).open(),
@@ -138,6 +145,12 @@ function fixture() {
     holdNextCheck() {
       const held = Promise.withResolvers<void>();
       nextCheck = held.promise;
+      return held.resolve;
+    },
+    /** Holds every event check until the returned function runs. */
+    holdEvents() {
+      const held = Promise.withResolvers<void>();
+      eventsHeld = held.promise;
       return held.resolve;
     },
     checkHeld: () => vi.waitFor(() => expect(nextCheck).toBeUndefined()),
@@ -262,6 +275,44 @@ it("counts a document being read, and never pushes it out", async () => {
   release();
   expect(await read).toBe(200);
   expect(await noRoom.read()).toBe(404);
+  expect(await (await f.open(large)).read()).toBe(200);
+});
+
+it("holds two finished documents at most while their event checks are slow", async () => {
+  const f = fixture(),
+    release = f.holdEvents();
+  const pages = [small, small, other, third].map((app) => f.open(app));
+  await f.downloading(small, other);
+  await settle();
+  expect(f.eventChecks).toEqual([small, other]);
+  release();
+  expect((await Promise.all(pages)).map((page) => page.status)).toEqual([200, 200, 200, 200]);
+  expect(f.eventChecks).toHaveLength(4);
+});
+
+it("gives a reloaded page its own document while the old page's is still being checked", async () => {
+  const f = fixture(),
+    page = await f.open(small);
+  const release = f.holdNextCheck(),
+    old = page.read();
+  await f.checkHeld();
+  const reloaded = await page.reload();
+  expect(await reloaded.read()).toBe(200);
+  release();
+  expect(await old).toBe(404);
+});
+
+it("still counts a document that expires while it's being read", async () => {
+  const f = fixture(),
+    page = await f.open(large);
+  const release = f.holdNextCheck(),
+    read = page.read();
+  await f.checkHeld();
+  f.advance(APP_HANDOFF_MS);
+  const noRoom = await f.open(large);
+  expect(await noRoom.read()).toBe(404);
+  release();
+  expect(await read).toBe(404);
   expect(await (await f.open(large)).read()).toBe(200);
 });
 
