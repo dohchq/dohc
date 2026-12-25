@@ -214,6 +214,7 @@ import type {
   Placement,
   Point,
   Source,
+  TypeAheadHold,
 } from "./types";
 import {
   createCanvasUndo,
@@ -247,7 +248,6 @@ import {
   isTypingAhead,
   refuseTypeAhead,
   takeTypeAhead,
-  type TypeAheadHold,
 } from "./typeAhead";
 import "./shell.css";
 

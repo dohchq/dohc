@@ -8,6 +8,7 @@ import {
   notifyPendingEditorDraftSettled,
   registerPendingEditorDraft,
 } from "../pendingEditorDrafts";
+import type { TypeAheadHold } from "./types";
 
 // What someone types between asking for a new note and its editor taking
 // focus. Creating and loading the note takes a moment, and without this the
@@ -24,25 +25,11 @@ const HOLD_MS = 5_000;
 const ELSEWHERE =
   "input, textarea, select, [contenteditable]:not([contenteditable=false]), [role=dialog], [role=alertdialog]";
 
-type NewNote = { workspaceId: string; versionId: string | undefined; path: string };
-export type TypeAheadHold = {
-  text: string;
-  note: NewNote;
-  /** The copy of `text` in Recovery, made when typing ends. */
-  draft: number | undefined;
-  /** A newer note asked for typing, so this note no longer takes focus. */
-  replaced: boolean;
-  /** The note could not be made or placed, so no editor is coming. */
-  refused: boolean;
-  /** The note has no text yet. If it has some when it opens, it can be another note. */
-  blank: boolean;
-  end: () => void;
-};
 let held: TypeAheadHold | null = null;
 // The newest note, even after a press ended its typing.
 let newest: TypeAheadHold | null = null;
 
-export function holdTypeAhead(note: NewNote, blank = true): TypeAheadHold {
+export function holdTypeAhead(note: TypeAheadHold["note"], blank = true): TypeAheadHold {
   if (newest) newest.replaced = true;
   held?.end();
   const hold: TypeAheadHold = {

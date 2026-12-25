@@ -15,14 +15,8 @@ import {
   settlePendingEditorDrafts,
 } from "../pendingEditorDrafts";
 import { CanvasFooter, clipBrowserToNote, createMarkdown, pasteOnCanvas } from "./CanvasFooter";
-import {
-  holdTypeAhead,
-  isTypingAhead,
-  refuseTypeAhead,
-  takeTypeAhead,
-  type TypeAheadHold,
-} from "./typeAhead";
-import type { CanvasContext } from "./types";
+import { holdTypeAhead, isTypingAhead, refuseTypeAhead, takeTypeAhead } from "./typeAhead";
+import type { CanvasContext, TypeAheadHold } from "./types";
 import type { MenuEntry } from "../ui/Menu";
 
 const setAside = () =>
