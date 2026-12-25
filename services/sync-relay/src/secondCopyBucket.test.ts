@@ -4,6 +4,7 @@ import { connect, createServer as createLine, type AddressInfo, type Socket } fr
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { checkSecondCopyBucket } from "./secondCopyBucket";
 import { fakeS3, pause, stopFakeS3, type Fault } from "./secondCopyBucket.test-helper";
+import { ServerLogError } from "./serverLogWords";
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -193,7 +194,9 @@ describe("second copy storage calls", () => {
     const line = new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
     return (await fakeS3()).open(patience, "copy", line);
   };
-  const tooEarly = { cause: new Error("The storage answered before it had the whole object.") };
+  const tooEarly = {
+    cause: new ServerLogError("The storage answered before it had the whole object."),
+  };
 
   it("sends no more of an object that was refused", async () => {
     let closed = false;

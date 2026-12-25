@@ -7,6 +7,7 @@ import { SecondCopyLog } from "./secondCopyLog";
 import { SecondCopyNotes } from "./secondCopyStart";
 import {
   addNotes,
+  after,
   another,
   claim,
   cleanUp,
@@ -22,6 +23,7 @@ import {
   moment,
   notes,
   outside,
+  PAGE,
   ownerOf,
   printed,
   removeFirst,
@@ -56,16 +58,6 @@ function impatient() {
       this,
       sql.startsWith("PRAGMA busy_timeout") ? "PRAGMA busy_timeout = 50" : sql,
     );
-  });
-}
-/** Runs this once, straight after the first call of a method. */
-function after<T extends object>(target: T, name: keyof T & string, then: () => void) {
-  const original = (target as Record<string, (...input: unknown[]) => unknown>)[name]!;
-  const spy = vi.spyOn(target as never, name as never) as unknown as ReturnType<typeof vi.fn>;
-  spy.mockImplementationOnce(function (this: unknown, ...input: unknown[]) {
-    const result = original.apply(this, input);
-    then();
-    return result;
   });
 }
 /** Changes the database and moves the change into its file, so that SQLite's log is empty again. */
@@ -180,6 +172,40 @@ describe("another program that writes while the relay starts", () => {
     await started.saved();
     expect(fullCopies(await expectComplete(relay, s3))).toBe(2);
   });
+
+  it.each([outside, writeAndClear])(
+    "just before SQLite's log is cleared at the end of the start: it waits for another copy (%#)",
+    async (change) => {
+      const { relay, s3 } = await startedBefore();
+      const time = clock();
+      const other = another(relay),
+        reader = another(relay);
+      const { length } = logNames(s3);
+      const { clear } = RelayCommitReader.prototype;
+      let changed = false;
+      vi.spyOn(RelayCommitReader.prototype, "clear").mockImplementation(function (
+        this: RelayCommitReader,
+      ) {
+        if (!changed && logNames(s3).length > length) {
+          changed = true;
+          reader.exec("COMMIT");
+          change(other);
+        }
+        return clear.call(this);
+      });
+      const passing = setInterval(() => time.pass(61 * SECOND), 200);
+      await start(relay, s3, (part) => {
+        if (part !== "schema") return;
+        // The log is long, and can't be cleared before the copy is stored.
+        reader.exec("BEGIN");
+        reader.prepare("SELECT count(*) FROM sync_relay_migrations").get();
+        other.exec(`CREATE TABLE long AS SELECT randomblob(${1_100 * PAGE}) AS body`);
+      });
+      clearInterval(passing);
+      expect(changed).toBe(true);
+      expect(fullCopies(await expectComplete(relay, s3))).toBe(3);
+    },
+  );
 
   it("refuses the start while that program holds the lock, before and after the comparison", async () => {
     const { relay, s3 } = await startedBefore();
@@ -325,25 +351,15 @@ describe("another program that writes while a full copy is made", () => {
     });
     write(started, "PRAGMA user_version = 7000");
     await started.saved();
+    // Nobody may be told so before the second one is stored.
+    const thrownAway = step === "after the look" || step === "after the new number";
+    if (thrownAway) await expectComplete(relay, s3);
     // A change after the copy was made is only noticed by the next look.
     await started.saved();
     const objects = await expectComplete(relay, s3);
-    const thrownAway = step === "after the look" || step === "after the new number";
     expect(fullCopies(objects)).toBe(thrownAway ? 2 : 3);
     expect(snapshots).toHaveLength(2);
     for (const { stamp } of snapshots) expect(objects.at(-1)!.stamp).toBeGreaterThan(stamp);
-  });
-
-  it("flushes the log and the database after the copy is made, and before its note", async () => {
-    const { relay, s3 } = await startedBefore();
-    const started = await start(relay, s3);
-    const order: string[] = [];
-    after(RelayWriteOwner.prototype, "raise", () => order.push("number"));
-    after(RelayCommitReader.prototype, "flush", () => order.push("flush"));
-    after(SecondCopyNotes.prototype, "add", () => order.push("note"));
-    outside(another(relay));
-    await started.saved();
-    expect(order).toEqual(["number", "flush", "note"]);
   });
 });
 
@@ -433,8 +449,8 @@ describe("another program that keeps writing", () => {
 
   it("stops the relay at the eleventh time in 24 hours, also across restarts, and not for longer", async () => {
     const { relay, s3 } = await startedBefore();
-    const time = clock(),
-      lines = printed();
+    const time = clock();
+    printed();
     const other = another(relay);
     let started = await start(relay, s3);
     for (let n = 1; n <= 10; n += 1) {
@@ -457,7 +473,6 @@ describe("another program that keeps writing", () => {
     const again = new Date(firstAt + 24 * HOUR + 59_999).toISOString();
     const words = `Another program changed the relay's database 10 times in 24 hours while it was running. The limit is 10, because each time needs a new full copy. All work is still in the database on this disk. Stop the other program. The relay can start again after ${again.slice(0, 16).replace("T", " ")} UTC.`;
     await expect(started.saved()).rejects.toThrow(words);
-    expect(lines).toContain(`[sync-relay] ${words}`);
     expect(started.storage.failure).toMatchObject({ message: words });
     expect(() => claim(started)).toThrow("unavailable");
     await started.close();

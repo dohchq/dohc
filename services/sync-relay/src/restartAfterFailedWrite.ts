@@ -1,4 +1,6 @@
 import { filesystemSpace } from "./relaySnapshot";
+import { SecondCopyTakenError } from "./secondCopyLog";
+import { SecondCopyProblem } from "./secondCopyStart";
 import { serverLogLine } from "./serverLogWords";
 import type { SyncRelayStorage } from "./storage/types";
 import { RelayHistoryChangedError } from "./storage/writeOwner";
@@ -54,9 +56,19 @@ export function restartAfterFailedWrite(options: {
     const error = storage.failure;
     // Closing storage at shutdown also makes it unavailable.
     if (error === undefined || shuttingDown()) return;
+    if (error instanceof SecondCopyTakenError) {
+      console.error(
+        `[sync-relay] ${error.message} Syncing stays stopped. Find out which server should go on before you restart this one.`,
+      );
+      return;
+    }
+    if (error instanceof SecondCopyProblem) {
+      console.error(`[sync-relay] ${error.message} Syncing stays stopped.`);
+      return;
+    }
     if (error instanceof RelayHistoryChangedError) {
       console.error(
-        `[sync-relay] Something else changed the relay's database, its continuity record or its second copy (${serverLogLine(error)}). Syncing stays stopped. Find and stop any other relay that uses them before you restart this one.`,
+        "[sync-relay] Something else changed the relay's database or its continuity record. Syncing stays stopped. Find and stop any other relay that uses these files before you restart this one.",
       );
       return;
     }

@@ -16,7 +16,10 @@ import {
   type LogObject,
   type LogPlace,
 } from "./secondCopyFormat";
+import { ServerLogError } from "./serverLogWords";
 import { RelayHistoryChangedError } from "./storage/writeOwner";
+
+export class SecondCopyTakenError extends RelayHistoryChangedError {}
 
 /** The relay's commit number, and the random marker of that commit. */
 export type RelayState = Pick<LogPlace, "stamp" | "nonce">;
@@ -24,6 +27,8 @@ export type RelayState = Pick<LogPlace, "stamp" | "nonce">;
 export interface RelayFullCopy extends RelayState {
   path: string;
   pageSize: number;
+  /** The file could not be read or prepared for sending. Trying again makes a new copy. */
+  failed?(error: unknown): void;
   remove(): void;
 }
 /** What this disk remembers about the objects that it may have sent. A failure here stops the second copy. */
@@ -210,9 +215,9 @@ export class SecondCopyLog {
       const { parts, state, fingerprint, before } = await this.#keepTrying(() => this.#sendParts());
       // The relay goes on while it is copied, so the copy can already hold commits that were added since.
       if (!this.#waiting.some((one) => one.stamp === state.stamp && one.nonce === state.nonce))
-        throw new Error("The full copy doesn't match any state that was added.");
+        throw new ServerLogError("The full copy doesn't match any state that was added.");
       if (state.stamp <= before.stamp)
-        throw new Error("The full copy has no commit number of its own.");
+        throw new ServerLogError("The full copy has no commit number of its own.");
       let covered = 0;
       for (const one of this.#waiting) {
         // A full copy that was asked for meanwhile has to be made after that.
@@ -304,7 +309,8 @@ export class SecondCopyLog {
             const content = Buffer.allocUnsafe(Math.min(partBytes, size - at * partBytes));
             for (let read = 0; read < content.length;) {
               const { bytesRead } = await file.read(content, read, null, at * partBytes + read);
-              if (bytesRead === 0) throw new Error("The full copy got shorter while it was sent.");
+              if (bytesRead === 0)
+                throw new ServerLogError("The full copy got shorter while it was sent.");
               read += bytesRead;
             }
             fingerprint.read((at * partBytes) / pageSize + 1, content);
@@ -328,6 +334,9 @@ export class SecondCopyLog {
       } finally {
         await file.close().catch(() => {});
       }
+    } catch (error) {
+      copy.failed?.(error);
+      throw error;
     } finally {
       // A copy that can't be removed must not hide an earlier error, or have everything sent again.
       try {
@@ -342,7 +351,8 @@ export class SecondCopyLog {
       const { bucket } = this.#options;
       if ((await bucket.put(name, sealed, this.stopped)) === "exists") {
         const there = await bucket.get(name, this.stopped);
-        if (!there) throw new Error(`The storage says that ${name} exists, but doesn't return it.`);
+        if (!there)
+          throw new ServerLogError(`The storage says that ${name} exists, but doesn't return it.`);
         // Our own bytes are an earlier try whose answer was lost.
         if (!there.equals(sealed))
           this.stop(await this.#takenBy(there).catch((error: unknown) => error));
@@ -359,11 +369,11 @@ export class SecondCopyLog {
     if (sent.has(logName(generation, index), objectHash(sealed)))
       try {
         assertFollows(namespace, this.#end, await openLogObject(key, generation, index, sealed));
-        return new Error(
+        return new ServerLogError(
           "An object from this server's last run arrived late. Start the server again.",
         );
       } catch {}
-    return new RelayHistoryChangedError("Another server has taken over this relay's second copy.");
+    return new SecondCopyTakenError("Another server has taken over this relay's second copy.");
   }
 
   async #keepTrying<T>(attempt: () => Promise<T>): Promise<T> {

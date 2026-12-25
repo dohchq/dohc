@@ -3,7 +3,7 @@ import {
   parseHostControlIdentifier,
   parseHostEpoch,
 } from "@dohc/live-session-contract/host-control";
-import { startRelayDeployment } from "./relayDeployment.js";
+import { hasSecondCopy, startRelayDeployment } from "./relayDeployment.js";
 import {
   DeviceHostCredentialFileUnavailable,
   prepareDeviceHostCredentialFile,
@@ -56,7 +56,7 @@ async function main(args: string[]): Promise<void> {
   if (action === "provision") requireDeviceHostCredentialFileSupport();
   const { storage, saved, close } = await startRelayDeployment(configPath).catch(
     (error: unknown) => {
-      showWhy(error);
+      if (hasSecondCopy(configPath)) showWhy(error);
       throw error;
     },
   );

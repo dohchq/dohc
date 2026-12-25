@@ -25,6 +25,8 @@ import {
   openRelayDeployment,
   startRelayDeployment,
   withRelayDeploymentMaintenance,
+  validateRelayDeploymentMarker,
+  type DeploymentConfig,
 } from "./relayDeployment";
 import { filesystemSpace } from "./relaySnapshot";
 import { fakeS3 } from "./secondCopyBucket.test-helper";
@@ -33,10 +35,12 @@ import { openLogObject } from "./secondCopyFormat";
 import { SecondCopyNotes } from "./secondCopyStart";
 import {
   addNotes,
+  after,
   another,
   change,
   claim,
   cleanUp,
+  clock,
   clone,
   copyOf,
   cutLog,
@@ -55,6 +59,7 @@ import {
   ownerOf,
   outsideOnce,
   PAGE,
+  printed,
   removeFirst,
   RETRY_MS,
   start,
@@ -507,24 +512,128 @@ describe("a relay with a second copy", () => {
     expect(marker(relay.relayPath).stamp).toBe(waiting + 1);
   });
 
+  it("says every 30 seconds that a change waits for the storage, and why", async () => {
+    const { relay, s3 } = await startedBefore();
+    const started = await start(relay, s3);
+    const lines = printed();
+    const timers = vi.spyOn(globalThis, "setInterval");
+    s3.behavior.fault = ({ method }) => (method === "PUT" ? 403 : undefined);
+    claim(started);
+    const [say] = timers.mock.calls.find(([, every]) => every === 30_000)!;
+    await vi.waitFor(() => {
+      (say as () => void)();
+      expect(lines.at(-1)).toContain("answered HTTP 403");
+    }, 10_000);
+    expect(lines.at(-1)).toContain("The relay's second copy doesn't have everything yet.");
+    s3.behavior.fault = undefined;
+    await started.saved();
+  });
+
+  const loseTheCopy = (relay: Deployment) =>
+    after(RelayCommitReader.prototype, "flush", () => {
+      for (const name of leftCopies(relay)) rmSync(join(dirname(relay.relayPath), name));
+    });
+  it.each<[string, (relay: Deployment) => void, string]>([
+    [
+      "the free room can't be read",
+      () => vi.mocked(filesystemSpace).mockRejectedValue(new Error("disk I/O error")),
+      "disk I/O error",
+    ],
+    ["the finished copy can't be read", loseTheCopy, "ENOENT"],
+    [
+      "the new number can't be committed",
+      () => {
+        const { raise } = RelayWriteOwner.prototype;
+        vi.spyOn(RelayWriteOwner.prototype, "raise").mockImplementation(function (
+          this: RelayWriteOwner,
+        ) {
+          const { exec } = this.db;
+          vi.spyOn(this.db, "exec").mockImplementation((sql) => {
+            if (sql === "COMMIT") throw new Error("disk I/O error");
+            exec.call(this.db, sql);
+          });
+          raise.call(this);
+        });
+      },
+      "disk I/O error",
+    ],
+  ])("refuses a start and says why when %s", async (_, fail, words) => {
+    const { relay, s3 } = await startedBefore();
+    outsideOnce(relay);
+    fail(relay);
+    const before = logNames(s3);
+    await expect(start(relay, s3)).rejects.toThrow(words);
+    expect(logNames(s3)).toEqual(before);
+    vi.restoreAllMocks();
+    vi.mocked(filesystemSpace).mockReset();
+    expect(kinds(await startAgain(relay, s3))).toEqual(["full"]);
+  });
+
+  it("waits before it copies again when the finished copy can't be read", async () => {
+    const { relay, s3 } = await startedBefore();
+    const started = await start(relay, s3);
+    const time = clock();
+    const raised = vi.spyOn(RelayWriteOwner.prototype, "raise");
+    loseTheCopy(relay);
+    write(started, "PRAGMA user_version = 7");
+    const saving = started.saved();
+    await new Promise((resolve) => setTimeout(resolve, 10 * RETRY_MS));
+    expect(raised).toHaveBeenCalledTimes(1);
+    time.pass(61_000);
+    await saving;
+    expect(raised).toHaveBeenCalledTimes(2);
+    await expectComplete(relay, s3);
+  });
+
+  it("flushes the log and the database after the copy is made, and before its note", async () => {
+    const { relay, s3 } = await startedBefore();
+    vi.mocked(fs.openSync).mockClear();
+    const started = await start(relay, s3);
+    const { calls, results } = vi.mocked(fs.openSync).mock;
+    const file = results[calls.findIndex(([path]) => path === relay.relayPath)]!.value as number;
+    const order: string[] = [];
+    const { fsyncSync } = await vi.importActual<typeof fs>("node:fs");
+    vi.mocked(fs.fsyncSync).mockImplementation((handle) => {
+      if (handle === file) order.push("database");
+      fsyncSync(handle);
+    });
+    after(RelayWriteOwner.prototype, "raise", () => order.push("number"));
+    after(RelayCommitReader.prototype, "flush", () => {
+      expect(leftCopies(relay)).toHaveLength(1);
+      order.push("log");
+    });
+    after(SecondCopyNotes.prototype, "add", () => order.push("note"));
+    write(started, "PRAGMA user_version = 7");
+    await started.saved();
+    vi.mocked(fs.fsyncSync).mockReset();
+    expect(order).toEqual(["number", "log", "database", "note"]);
+  });
+
   it("refuses a start whose full copy can't be made, and doesn't try again at once while it runs", async () => {
     const { relay, s3 } = await startedBefore();
-    const broken = vi.spyOn(SecondCopyNotes.prototype, "note").mockImplementation(() => {
-      throw new Error("disk I/O error");
+    const { note } = SecondCopyNotes.prototype;
+    let tries = 0;
+    vi.spyOn(SecondCopyNotes.prototype, "note").mockImplementation(function (
+      this: SecondCopyNotes,
+      kind,
+      value,
+    ) {
+      if (kind === "copying") {
+        tries += 1;
+        throw new Error("disk I/O error");
+      }
+      note.call(this, kind, value);
     });
     const { relay: other } = await startedBefore();
     outsideOnce(other);
     await expect(start(other, s3)).rejects.toThrow("disk I/O error");
-    broken.mockRestore();
+    expect(tries).toBe(1);
 
     const started = await start(relay, s3);
-    const note = vi.spyOn(SecondCopyNotes.prototype, "note").mockImplementation(() => {
-      throw new Error("disk I/O error");
-    });
     const raised = vi.spyOn(RelayWriteOwner.prototype, "raise");
     write(started, "PRAGMA user_version = 7");
     started.saved().catch(() => {});
-    await vi.waitFor(() => expect(note).toHaveBeenCalled(), 10_000);
+    await vi.waitFor(() => expect(tries).toBe(2), 10_000);
     await new Promise((resolve) => setTimeout(resolve, 5 * RETRY_MS));
     expect(raised).toHaveBeenCalledTimes(1);
     await started.close();
@@ -679,7 +788,8 @@ describe("a process that stops while it makes a full copy", () => {
         this: SecondCopyNotes,
         name,
       ) {
-        left();
+        // A start also calls this, for the object that it found.
+        if (name.endsWith("2")) left();
         stored.call(this, name);
       });
     },
@@ -773,6 +883,25 @@ describe("a process that stops while it makes a full copy", () => {
   });
 });
 
+it("remembers that it used the storage when it died before it noted its first object as stored", async () => {
+  const relay = deployment(),
+    s3 = await fakeS3();
+  let left: ReturnType<typeof moment> | undefined;
+  const { stored } = SecondCopyNotes.prototype;
+  vi.spyOn(SecondCopyNotes.prototype, "stored").mockImplementationOnce(function (
+    this: SecondCopyNotes,
+    name,
+  ) {
+    left = moment(relay, s3);
+    stored.call(this, name);
+  });
+  await start(relay, s3);
+  const { relay: disk, objects } = left!;
+  expect(notes(disk, "log")).toEqual([]);
+  expect(await startAgain(disk, await copyOf(objects))).toEqual([]);
+  await expect(start(disk, await fakeS3())).rejects.toThrow("holds nothing of it");
+});
+
 describe("another server, or another disk", () => {
   it("stops a running relay whose place was taken, for good", async () => {
     const { relay, s3 } = await startedBefore();
@@ -831,14 +960,24 @@ describe("another server, or another disk", () => {
 
   it("gives every full copy a number that no snapshot from before has", async () => {
     const { relay, s3 } = await startedBefore();
-    const snapshot = marker(relay.relayPath);
+    const old = clone(relay);
+    const snapshot = marker(old.relayPath);
     outsideOnce(relay);
     const [full] = await startAgain(relay, s3);
     expect(full!.stamp).toBeGreaterThan(snapshot.stamp);
-    // Today's check before a restore compares exactly these two.
+    // What `restore` checks before it puts a snapshot in place.
+    const config = JSON.parse(readFileSync(relay.configPath, "utf8")) as DeploymentConfig;
     const now = marker(relay.relayPath);
-    expect(now.stamp).toBeGreaterThan(snapshot.stamp);
-    expect(now.nonce).not.toBe(snapshot.nonce);
+    const accepts = (path: string) => {
+      const db = new DatabaseSync(path, { readOnly: true });
+      try {
+        validateRelayDeploymentMarker(db, config, now.stamp, now.nonce);
+      } finally {
+        db.close();
+      }
+    };
+    accepts(relay.relayPath);
+    expect(() => accepts(old.relayPath)).toThrow("continuity is unavailable");
   });
 
   it("sends nothing of a database that doesn't match this server's own record", async () => {
@@ -852,6 +991,24 @@ describe("another server, or another disk", () => {
     const before = logNames(s3);
     await expect(start(relay, s3)).rejects.toThrow("continuity is unavailable");
     expect(logNames(s3)).toEqual(before);
+  });
+
+  it("doesn't count what this disk noted in another generation", async () => {
+    const { relay } = await startedBefore();
+    const record = new DatabaseSync(join(relay.continuityDirectory, "continuity.sqlite"));
+    record.exec("DELETE FROM second_copy");
+    record.close();
+    addNotes(relay, "log", ["log/000000/"]);
+    addNotes(relay, "sent", ["log/000000/000000000005 abc"]);
+    const s3 = await fakeS3();
+    expect(kinds(await startAgain(relay, s3))).toEqual(["full"]);
+    expect(notes(relay, "sent")).toContain("log/000000/000000000005 abc");
+    outsideOnce(relay);
+    await startAgain(relay, s3);
+    s3.objects.delete(logNames(s3).at(-1)!);
+    await expect(start(relay, s3)).rejects.toThrow("The storage lost objects");
+    s3.objects.clear();
+    await expect(start(relay, s3)).rejects.toThrow("holds nothing of it");
   });
 
   it("refuses a copy that a newer server continued in a generation of its own", async () => {
@@ -975,8 +1132,14 @@ describe("the setting", () => {
     await expect(restore(relay)).rejects.toThrow(refusal);
     turnOff(relay);
     await expect(restore(relay)).rejects.toThrow(refusal);
+    // A snapshot can also be there because the database is gone.
+    rmSync(relay.relayPath);
+    await expect(restore(relay)).rejects.toThrow(
+      "Nothing was changed. Keep the snapshot and the second copy.",
+    );
+    const { relay: other } = await startedBefore();
     for (const kind of ["backup", "check-backup"] as const)
-      await withRelayDeploymentMaintenance(relay.configPath, kind, async () => {});
+      await withRelayDeploymentMaintenance(other.configPath, kind, async () => {});
   });
 
   it("keeps everything else from opening a relay with a second copy", async () => {

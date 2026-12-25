@@ -104,8 +104,17 @@ export type Deployment = ReturnType<typeof deployment>;
 /** Copies a relay's disk, as cloning a server would. While it runs, this is what a crash at that moment leaves. */
 export function clone(original: Deployment): Deployment {
   const root = folder();
-  cpSync(original.root, root, { recursive: true });
   const at = (path: string) => root + path.slice(original.root.length);
+  // SQLite makes a full copy on another thread, so a file of it can go while this looks.
+  cpSync(original.root, root, { recursive: true, filter: (path) => !path.includes("-copy-") });
+  for (const name of leftCopies(original)) {
+    const path = join(dirname(original.relayPath), name);
+    try {
+      cpSync(path, at(path));
+    } catch (error) {
+      if (existsSync(path)) throw error;
+    }
+  }
   const copy = {
     root,
     configPath: at(original.configPath),
@@ -322,4 +331,14 @@ export function printed() {
   const lines: string[] = [];
   vi.spyOn(console, "error").mockImplementation((line) => void lines.push(String(line)));
   return lines;
+}
+/** Runs this once, straight after the first call of a method. */
+export function after<T extends object>(target: T, name: keyof T & string, then: () => void) {
+  const original = (target as Record<string, (...input: unknown[]) => unknown>)[name]!;
+  const spy = vi.spyOn(target as never, name as never) as unknown as ReturnType<typeof vi.fn>;
+  spy.mockImplementationOnce(function (this: unknown, ...input: unknown[]) {
+    const result = original.apply(this, input);
+    then();
+    return result;
+  });
 }

@@ -109,7 +109,8 @@ export class RelayCommitReader {
    */
   clear(): boolean {
     if (!this.#db) throw new Error("The relay database is not held.");
-    if (this.#read()) throw new Error("The log still holds a commit that was not read.");
+    if (this.#read())
+      throw new RelayCommitsMissedError("The log still holds a commit that was not read.");
     // PASSIVE never waits for a reader, as SQLite's own clearing doesn't.
     const result = this.#db.prepare("PRAGMA wal_checkpoint(PASSIVE)").get();
     if (result?.busy !== 0) return false;

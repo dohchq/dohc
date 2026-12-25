@@ -295,7 +295,7 @@ export async function withRelayDeploymentMaintenance<T>(
       (deployment.config.secondCopy || SecondCopyNotes.everUsed(deployment.side))
     )
       throw new Error(
-        "This relay has a second copy, which can hold newer work than a snapshot, so the snapshot was not restored. Nothing was changed. The database and the snapshot are still on this disk. Keep both, and the second copy too.",
+        `This relay has a second copy, which can hold newer work than a snapshot, so the snapshot was not restored. Nothing was changed. ${existsSync(deployment.config.relayPath) ? "The database and the snapshot are still on this disk. Keep both, and the second copy too." : "Keep the snapshot and the second copy."}`,
       );
     // A missing or corrupt database can still be repaired from a confirmed snapshot.
     let marker: ReturnType<typeof relayDeploymentMarker> | undefined;
@@ -419,6 +419,15 @@ export function validateRelayDeploymentMarker(
   validateRelayDeploymentMarkerValue(relayDeploymentMarker(db, config), stamp, nonce);
 }
 
+/** Whether this config turns a second copy on. False if it can't be read. */
+export function hasSecondCopy(configPath: string): boolean {
+  try {
+    return !!validate(configPath, JSON.parse(readFileSync(configPath, "utf8"))).secondCopy;
+  } catch {
+    return false;
+  }
+}
+
 /** Gives the deployment up. The database must be closed. */
 function release({ lock, side, file }: Acquired): void {
   if (file !== undefined) closeSync(file);
@@ -498,7 +507,8 @@ export async function startRelayDeployment(
     await secondCopy.opened();
   } catch (error) {
     await close();
-    throw error;
+    // After a write that failed, the second copy only knows that it was closed.
+    throw opened.storage.failure ?? error;
   }
   return { ...opened, saved: () => secondCopy.saved(), close };
 }

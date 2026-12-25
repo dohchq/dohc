@@ -23,7 +23,7 @@ import {
   type RelayState,
   type SentObjects,
 } from "./secondCopyLog";
-import { serverLogLine } from "./serverLogWords";
+import { ServerLogError, serverLogLine } from "./serverLogWords";
 import type { SqliteDb } from "./storage/types";
 import { RelayHistoryChangedError, type RelayWriteOwner } from "./storage/writeOwner";
 
@@ -38,10 +38,8 @@ const AFTER_FAILED_COPY_MS = 60_000;
 const TELL_EVERY_MS = 30_000;
 const READ_BYTES = 1024 * 1024;
 
-/** A problem of the second copy in words for the relay's own log. They never hold anything from the database. */
-class SecondCopyProblem extends Error {
-  override name = "SecondCopyProblem";
-}
+/** What the second copy waits for or stopped at, in words for a person. A start or a running relay can go on after it. */
+export class SecondCopyProblem extends ServerLogError {}
 const tell = (words: string) => console.error(`[sync-relay] ${words}`);
 
 export interface SecondCopySource {
@@ -201,7 +199,9 @@ export async function findSecondCopyEnd(source: SecondCopySource): Promise<LogEn
     throw new Error(`The second copy holds an object that isn't part of a log: ${newest}`);
   const { object, hash } = await read(index);
   if (object.namespace !== namespace)
-    throw new Error("This bucket holds the second copy of another relay. Use an empty bucket.");
+    throw new Error(
+      "This bucket holds the second copy of another relay. Check the bucket's name in the settings.",
+    );
   if (!notes.has(newest, hash)) {
     // The newest object that this disk knows to be stored is always noted, so the log can't end before it.
     const [oldest] = notes.all("sent").filter((sent) => sent.startsWith(prefix));
@@ -220,6 +220,8 @@ export async function findSecondCopyEnd(source: SecondCopySource): Promise<LogEn
   const parts = new Set(await bucket.list(fullCopyPrefix(generation, full.index)));
   if (!full.parts.every(({ name }) => parts.has(name))) throw lostObjects();
 
+  // The process that sent it may have died before it could note that it was stored.
+  notes.stored(newest);
   const { previous, stamp, nonce, fingerprint, fullCopy } = object;
   // Without the object's commits, which would otherwise stay in memory.
   const place = { namespace, generation, index, previous, stamp, nonce, fingerprint, fullCopy };
@@ -444,15 +446,17 @@ export class RelaySecondCopy {
   #look(made: number): boolean {
     try {
       const commits = this.#news(made);
-      if (commits && made) this.#log.add(commits, this.#state);
+      if (commits && made) {
+        this.#log.add(commits, this.#state);
+        this.#tellUntilStored();
+      }
       if (!commits)
         this.#needFullCopy(
           this.#outside
             ? this.#outsideWords()
             : "The relay's database changed in a way that its second copy can't follow. A full copy follows.",
         );
-      this.#clearLog();
-      return commits !== null;
+      return this.#clearLog() && commits !== null;
     } catch (error) {
       // Something was read but not added. It would be missing from the copy without a sign, so the relay stops.
       this.#owner?.fail(error);
@@ -460,19 +464,21 @@ export class RelaySecondCopy {
     }
   }
 
-  /** What was read is in memory, or a full copy follows. So the log isn't needed any more. */
-  #clearLog(): void {
-    if (this.#reader.logPages < CLEAR_AT_PAGES) return;
+  /** What was read is in memory, or a full copy follows. So the log isn't needed any more. False as for `#look`. */
+  #clearLog(): boolean {
+    if (this.#reader.logPages < CLEAR_AT_PAGES) return true;
     try {
       this.#reader.clear();
     } catch (error) {
       // SQLite also leaves a failure for a later try, and the next look finds a commit that wasn't read yet.
-      if (!(error instanceof RelayCommitsMissedError)) return;
+      if (!(error instanceof RelayCommitsMissedError)) return true;
       this.#readLog();
       this.#needFullCopy(
         "Something else cleared the log of the relay's database. A full copy follows.",
       );
+      return false;
     }
+    return true;
   }
 
   #needFullCopy(words: string): void {
@@ -482,14 +488,29 @@ export class RelaySecondCopy {
     this.#told = words;
   }
 
-  /**
-   * Makes a full copy whose commit number no earlier snapshot can have. The log calls this again if it throws, and then
-   * everything happens again, with another new number.
-   */
+  /** The log calls this again if it throws, and then everything happens again, with another new number. */
   async #fullCopy(): Promise<RelayFullCopy> {
+    if (this.#failedCopy && performance.now() - this.#failedCopy.atMs < AFTER_FAILED_COPY_MS)
+      throw this.#failedCopy.error;
+    try {
+      return await this.#newCopy();
+    } catch (error) {
+      if (!(error instanceof SecondCopyProblem)) this.#copyFailed(error);
+      throw error;
+    }
+  }
+
+  #copyFailed(error: unknown): void {
+    this.#failedCopy = { error, atMs: performance.now() };
+    if (this.#starting) this.#log.stop(error);
+  }
+
+  /** Makes a full copy whose commit number no earlier snapshot can have. */
+  async #newCopy(): Promise<RelayFullCopy> {
     const { stopped } = this.#log;
     const { notes } = this.#source;
-    this.#mayCopyNow();
+    // A try that failed for another reason goes on with the same full copy.
+    if (!this.#counted || this.#dataVersion() !== this.#version) this.#limitOutside();
 
     // Everything up to here is in the copy, whoever wrote it. Anything after this makes it start over.
     this.#readLog();
@@ -526,25 +547,16 @@ export class RelaySecondCopy {
       if (!changed) this.#flush();
       if (!changed) {
         this.#counted = false;
-        return copy;
+        return { ...copy, failed: (error) => this.#copyFailed(error) };
       }
     } catch (error) {
       copy?.remove();
-      this.#failedCopy = { error, atMs: performance.now() };
-      if (this.#starting) this.#log.stop(error);
       throw error;
     }
     copy.remove();
     throw new SecondCopyProblem(
       "The relay's database changed while it was copied, so the copy starts again.",
     );
-  }
-
-  #mayCopyNow(): void {
-    // A try that failed for another reason goes on with the same full copy.
-    if (!this.#counted || this.#dataVersion() !== this.#version) this.#limitOutside();
-    if (this.#failedCopy && performance.now() - this.#failedCopy.atMs < AFTER_FAILED_COPY_MS)
-      throw this.#failedCopy.error;
   }
 
   /** Another program that keeps writing would need one full copy after another. */
@@ -557,8 +569,6 @@ export class RelaySecondCopy {
       const problem = new SecondCopyProblem(
         `Another program changed the relay's database ${times.length} times in 24 hours while it was running. The limit is ${OUTSIDE_CHANGES_PER_DAY}, because each time needs a new full copy. All work is still in the database on this disk. Stop the other program. The relay can start again after ${again.toISOString().slice(0, 16).replace("T", " ")} UTC.`,
       );
-      // A start is refused with these words, so they show anyway.
-      if (!this.#starting) tell(problem.message);
       this.#log.stop(problem);
       throw problem;
     }

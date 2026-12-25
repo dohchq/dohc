@@ -107,7 +107,10 @@ async function main(args: string[]): Promise<void> {
         guard: storage.captureStanding(),
       });
       if (!result.ok) throw new Error();
-      await saved();
+      await saved().catch((error: unknown) => {
+        console.error("This server has the change, but its second copy doesn't.");
+        throw error;
+      });
       console.log("Service host provisioned.");
     } finally {
       await close();
