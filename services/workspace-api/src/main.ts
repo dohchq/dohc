@@ -6,6 +6,7 @@ import {
   signOutUnverifiedAccounts,
 } from "@dohc/workspace-auth/betterAuth";
 import { signUpInviteKey } from "@dohc/workspace-auth/signUp";
+import { ACCOUNT_POOL, closeTimedOutConnections } from "@dohc/workspace-auth/accountPool";
 import { accountStoreGuard } from "@dohc/workspace-auth/accountStore";
 import {
   createSmtpSender,
@@ -15,7 +16,6 @@ import {
 } from "@dohc/workspace-auth/smtp";
 import { Pool } from "pg";
 import { accountEmailDelivery } from "./emailDelivery";
-import { ACCOUNT_POOL, closeTimedOutConnections } from "./accountPool";
 import { ConfigError, readConfig, type WorkspaceApiConfig } from "./config";
 import { createCrashReportIntake, createPostgresCrashReportStore } from "./crashReports";
 import { createReadinessProbe } from "./readiness";
@@ -56,6 +56,7 @@ if (namespace !== undefined && (!process.env.POSTGRES_URL || config.testAuthSeam
 const pool = new Pool({
   onConnect: accountStoreGuard(namespace, fatal),
   connectionString: config.postgresUrl,
+  connectionTimeoutMillis: 3000,
   ...ACCOUNT_POOL,
 });
 closeTimedOutConnections(pool);

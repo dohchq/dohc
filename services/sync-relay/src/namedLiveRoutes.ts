@@ -217,7 +217,7 @@ export interface OwnerLiveSockets {
   stopPhoneWorkspace(userId: string, workspaceId: string): void;
 }
 
-/** How often a phone or desktop sign-in is read again, and how long that read may take before it counts as failed. */
+/** How often a phone or desktop sign-in is read again, and how long that may take, a second try included, before it counts as failed. */
 export const OWNER_SESSION_CHECK_MS = 60_000;
 const OWNER_SESSION_READ_DEADLINE_MS = 30_000;
 const MAX_TIMER_MS = 2_147_483_647;
@@ -376,7 +376,8 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
     options.kind === "owner" || bearerNamed ? options.accountSessions : undefined;
   const namedResolveAccountSession = bearerNamed ? options.resolveAccountSession : undefined;
   const ownerTickets = options.kind === "owner" ? options.tickets : undefined;
-  // A phone, browser or desktop sign-in is read again on this schedule however busy its connection is. A read that fails closes them all.
+  // A phone, browser or desktop sign-in is read again on this schedule however busy its connection is. A read that fails is
+  // tried once more, because the first can meet a database connection the network dropped. A second failure closes them all.
   async function checkTrackedSessions() {
     const tracked = [...connectionScopes].flatMap(([stop, scope]) =>
       scope.session && scope.userId && (bearerNamed || scope.session.clientKind !== "desktop")
@@ -384,12 +385,18 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
         : [],
     );
     if (!tracked.length) return;
+    const sessionIds = [...new Set(tracked.map(({ session }) => session.sessionId))];
+    const signal = AbortSignal.any([
+      AbortSignal.timeout(OWNER_SESSION_READ_DEADLINE_MS),
+      shutdown.signal,
+    ]);
+    const read = () => untilAborted(accountSessions!.read(sessionIds), signal);
     let stored: Map<string, StoredAccountSession> | undefined;
     try {
-      stored = await untilAborted(
-        accountSessions!.read([...new Set(tracked.map(({ session }) => session.sessionId))]),
-        AbortSignal.timeout(OWNER_SESSION_READ_DEADLINE_MS),
-      );
+      stored = await read().catch(() => {
+        signal.throwIfAborted();
+        return read();
+      });
     } catch {
       stored = undefined;
     }

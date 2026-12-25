@@ -220,15 +220,12 @@ export function createPostgresAccountSessions(pool: Pool, turns?: SignInTurns): 
     },
     async read(sessionIds) {
       if (sessionIds.length === 0) return new Map();
-      const result = await pool.query<{
-        id: string;
-        userId: string;
-        expiresAt: Date;
-        clientKind: string;
-      }>(
-        'select "id", "userId", "expiresAt", "clientKind" from "session" where "id" = any($1::text[])',
-        [sessionIds],
-      );
+      const read = () =>
+        pool.query<{ id: string; userId: string; expiresAt: Date; clientKind: string }>(
+          'select "id", "userId", "expiresAt", "clientKind" from "session" where "id" = any($1::text[])',
+          [sessionIds],
+        );
+      const result = await (turns ? turns.read(read) : read());
       return new Map(
         result.rows.map((row) => [
           row.id,

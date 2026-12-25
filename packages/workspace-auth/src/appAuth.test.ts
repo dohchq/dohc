@@ -1,10 +1,12 @@
 import { readdir, readFile } from "node:fs/promises";
 import pg from "pg";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { ACCOUNT_POOL } from "./accountPool";
 import {
   AppSignInInputError,
   createAppAuth,
   purgeAppSignInWorkspaces,
+  SWEEP_BATCH_ROWS,
   sweepAppSignIns,
   type AppAuth,
   type AppSignedIn,
@@ -493,5 +495,61 @@ describe.skipIf(!pgAvailable)("app sign-in codes", () => {
     await expect(
       auth.resolveSession({ workspaceId: WORKSPACE, appScopeId: APP, token: current.sessionToken }),
     ).resolves.not.toBeNull();
+  });
+
+  it("sweeps more expired rows than one batch, and leaves the rest", async () => {
+    const { appUserId } = await signIn("busy@example.test");
+    await pool.query("truncate app_auth_sessions, app_auth_codes, app_auth_limits");
+    const expired = SWEEP_BATCH_ROWS + 1;
+    const expires = "case when n <= $1 then now() else now() + interval '1 day' end";
+    const rows = "from generate_series(1, $1::int + 3) n";
+    await pool.query(
+      `insert into app_auth_sessions (token_hash, user_id, expires_at) select n, $2, ${expires} ${rows}`,
+      [expired, appUserId],
+    );
+    await pool.query(
+      `insert into app_auth_codes (code_key, workspace_id, code_hash, expires_at)
+       select n, $2, '', ${expires} ${rows}`,
+      [expired, WORKSPACE],
+    );
+    await pool.query(
+      `insert into app_auth_limits (bucket, hits, expires_at) select n, '{}', ${expires} ${rows}`,
+      [expired],
+    );
+    const query = vi.spyOn(pool, "query");
+    await sweepAppSignIns(pool);
+    // Each batch is a statement of its own, so a sweep that stops early keeps what it did.
+    expect(
+      await Promise.all(query.mock.results.map(async ({ value }) => (await value).rowCount)),
+    ).toEqual([SWEEP_BATCH_ROWS, 1, SWEEP_BATCH_ROWS, 1, SWEEP_BATCH_ROWS, 1]);
+    query.mockRestore();
+    const left = await pool.query(
+      `select (select count(*) from app_auth_sessions where expires_at > now())::int as sessions,
+              (select count(*) from app_auth_codes where expires_at > now())::int as codes,
+              (select count(*) from app_auth_limits where expires_at > now())::int as limits`,
+    );
+    expect(left.rows).toEqual([{ sessions: 3, codes: 3, limits: 3 }]);
+  });
+
+  it("purges for longer than the pool lets a statement run", async () => {
+    await send({ email: "pending@example.test" });
+    const limited = new pg.Pool({
+      connectionString: POSTGRES_URL,
+      options: `-c search_path=${schema}`,
+      ...ACCOUNT_POOL,
+      query_timeout: 500,
+      statement_timeout: 500,
+    });
+    const holder = await pool.connect();
+    await holder.query("begin");
+    await holder.query("select from app_auth_codes for update");
+    const purge = expect(purgeAppSignInWorkspaces(limited, [WORKSPACE])).resolves.toBeUndefined();
+    await expect(limited.query("select pg_sleep(5)")).rejects.toThrow("timeout");
+    await expect(limited.query("select pg_sleep(5)")).rejects.toThrow("timeout");
+    await holder.query("commit");
+    holder.release();
+    await purge;
+    expect((await pool.query("select from app_auth_codes")).rowCount).toBe(0);
+    await limited.end();
   });
 });
