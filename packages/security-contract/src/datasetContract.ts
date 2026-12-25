@@ -36,18 +36,22 @@ export function contractText(
   return `{ ${members.map((member) => `${member};`).join(" ")} }`;
 }
 
-/** The first place a value does not fit, in words, or undefined. `closed` refuses keys the type does not name. */
+/**
+ * The first place a value does not fit, in words, or undefined. `closed` refuses keys the type does not name.
+ * `whole` is the type as the contract writes it, with its `null`.
+ */
 function misfit(
   type: DatasetContractType,
   value: AppBackendJson,
   closed: boolean,
   path: string,
+  whole = type,
 ): string | undefined {
-  const wrong = () => (path ? `${literalText(path)} must be ${contractText(type)}. ` : "");
+  const wrong = () => (path ? `${literalText(path)} must be ${contractText(whole)}. ` : "");
   if (type === "unknown") return undefined;
   if (typeof type === "string") return typeof value === type ? undefined : wrong();
   if ("nullable" in type)
-    return value === null ? undefined : misfit(type.nullable, value, closed, path);
+    return value === null ? undefined : misfit(type.nullable, value, closed, path, whole);
   if ("enum" in type) return type.enum.some((entry) => entry === value) ? undefined : wrong();
   if ("array" in type) {
     if (!Array.isArray(value)) return wrong();

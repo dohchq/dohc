@@ -502,6 +502,9 @@ function synchronous<T>(run: () => T): T {
     throw new Error("Dataset host callbacks must be synchronous.");
   return result;
 }
+/** The operation as approved now. An app bound to older rules keeps their access, not their contracts. */
+const approvedOperation = (approved: DatasetRevision, { operationId }: DatasetOperation) =>
+  approved.definition.operations.find((operation) => operation.operationId === operationId)!;
 /** Why an action's result cannot be saved or answered, or null. */
 export function refusedDatasetResult(
   operation: DatasetOperation,
@@ -2816,6 +2819,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
       if (!operation || (operation.profile === "bulk" && operation.access !== "owner")) denied();
       if (operation.readOnly)
         throw new DatasetHostError("invalid", "Choose an operation that changes records.");
+      const contracted = approvedOperation(permitted.revision, operation);
       const refuseSize = (used: number) => {
         if (used > DATASET_BATCH_REQUEST_BYTES)
           throw new AppBackendLimitError(
@@ -2907,8 +2911,9 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
               approved: permitted.revision,
               actor: committedBy,
             }),
-          refuseInput: (value) => contractRefusal(operation, "input", value, authority.caller.kind),
-          refuseResult: (result) => refusedDatasetResult(operation, result, authority.caller),
+          refuseInput: (value) =>
+            contractRefusal(contracted, "input", value, authority.caller.kind),
+          refuseResult: (result) => refusedDatasetResult(contracted, result, authority.caller),
         });
       } catch (error) {
         recordTrace(traceFailure(operation.name, authority.caller.kind, started, error));
@@ -2939,6 +2944,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
         (operation) => operation.operationId === operationId,
       );
       if (!operation) denied();
+      const contracted = approvedOperation(permitted.revision, operation);
       const profile = operation.profile;
       if (
         profile === "bulk" &&
@@ -3100,9 +3106,9 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
                 actor: committedBy,
               }),
             refuseInput: (value) =>
-              contractRefusal(operation, "input", value, permitted.authority.caller.kind),
+              contractRefusal(contracted, "input", value, permitted.authority.caller.kind),
             refuseResult: (result) =>
-              refusedDatasetResult(operation, result, permitted.authority.caller),
+              refusedDatasetResult(contracted, result, permitted.authority.caller),
           });
         let page = input;
         const list = generatedRead ? listPage(input) : null;
@@ -3194,7 +3200,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
         // A write was checked before it was saved, and one sent again answers what it saved then.
         const refused =
           operation.readOnly &&
-          refusedDatasetResult(operation, response.result, permitted.authority.caller);
+          refusedDatasetResult(contracted, response.result, permitted.authority.caller);
         if (refused) throw new AppBackendRuntimeError(refused);
         if (approvedLinkRead)
           response = {

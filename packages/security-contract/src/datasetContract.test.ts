@@ -5,6 +5,7 @@ import type { AppBackendJson } from "./appBackend";
 import {
   datasetDefinitionDigestContent,
   datasetRevisionDigestContent,
+  describeApprovedDataset,
   parseDatasetDefinition,
   type DatasetContractType,
   type DatasetDefinition,
@@ -122,6 +123,7 @@ describe("checked contracts", () => {
     for (const [input, problem] of [
       [{ ...good, id: 1 }, '"id" must be string. '],
       [{ ...good, id: null }, '"id" must be string. '],
+      [{ ...good, note: 1 }, '"note" must be string | null. '],
       [{ ...good, status: "3" }, '"status" must be "done" | "open" | 3. '],
       [{ ...good, lines: [{ count: 1 }, { count: "2" }] }, '"lines[1].count" must be number. '],
       [{ ...good, lines: {} }, '"lines" must be Array<{ "count": number; }>. '],
@@ -178,6 +180,14 @@ function revision(definition: DatasetDefinition, number: number): DatasetRevisio
   value.revisionSha256 = hash(datasetRevisionDigestContent(value));
   return value;
 }
+
+// dohc 0.4.0 refuses a whole list of Collections when it meets a key it does not know in one of them.
+it("describes a checked contract without saying that it is checked", () => {
+  const input: DatasetContractType = { object: { id: "string" } };
+  const approved = revision(parse({ input, checked: true }), 1);
+  const [, action] = describeApprovedDataset(approved, approved.definition.operations).operations;
+  expect(action!.contract).toEqual({ input });
+});
 
 describe("contract drift", () => {
   const drift = (

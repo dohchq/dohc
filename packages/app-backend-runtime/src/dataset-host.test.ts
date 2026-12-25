@@ -2466,12 +2466,6 @@ it("starts an automation for every record of a batch over the claims one change 
 
 it("runs an action with a checked contract only on input that fits, and saves only a result that fits", async () => {
   const f = await fixture();
-  const contract = {
-    input: { object: { value: "string" as const } },
-    output: { object: { accepted: "boolean" as const } },
-    checked: true as const,
-  };
-  const action = { tableId: id(2), kind: "action" as const, fieldIds: [], contract };
   const files = {
     schemaSql,
     operationSource: `globalThis.operations={
@@ -2479,39 +2473,49 @@ it("runs an action with a checked contract only on input that fits, and saves on
       count(ctx,input){return {accepted:input.value==='odd'?'yes':true,count:ctx.db.query('SELECT * FROM items').length};}
     };`,
   };
-  const revision = describeDatasetRevision({
-    definition: {
-      ...definition,
-      operations: [
-        {
-          ...action,
-          operationId: id(6),
-          name: "put",
-          label: "Put",
-          access: "link",
-          readOnly: false,
-        },
-        {
-          ...action,
-          operationId: id(7),
-          name: "count",
-          label: "Count",
-          access: "link",
-          readOnly: true,
-        },
-      ],
-    },
-    revision: 1,
+  const rules = (revision: number, checked?: true) => {
+    const action = {
+      tableId: id(2),
+      kind: "action" as const,
+      access: "link" as const,
+      fieldIds: [],
+      contract: {
+        input: { object: { value: "string" as const } },
+        output: { object: { accepted: "boolean" as const } },
+        ...(checked ? { checked } : {}),
+      },
+    };
+    const operations = [
+      { ...action, operationId: id(6), name: "put", label: "Put", readOnly: false },
+      { ...action, operationId: id(7), name: "count", label: "Count", readOnly: true },
+    ];
+    return describeDatasetRevision({
+      definition: { ...definition, operations },
+      revision,
+      ...files,
+    });
+  };
+  const { workspaceId } = scope;
+  const { revisionSha256 } = await f.host.activate("owner", {
+    workspaceId,
+    revision: rules(1),
     ...files,
   });
-  await f.host.activate("owner", { workspaceId: scope.workspaceId, revision, ...files });
-  const { revisionSha256 } = revision;
+  const base = { ...scope, revision: 1, revisionSha256 };
   f.host.setBinding("owner", {
     ...scope,
     appId: "form",
     binding: { ...f.binding([id(6), id(7)]), revisionSha256 },
   });
-  const base = { ...scope, revision: 1, revisionSha256 };
+  // The app stays on the rules from before its actions were checked.
+  const checked = await f.host.prepareMigration("owner", {
+    workspaceId,
+    revision: rules(2, true),
+    ...files,
+    expected: f.host.approvedArtifacts("owner", scope).cursor,
+    migrationSql: "SELECT 1;",
+  });
+  await f.host.approveMigration("owner", { ...scope, ...checked });
   const invoke = (
     context: Context,
     operationId: string,

@@ -1314,13 +1314,15 @@ export function parseDatasetDescription(value: unknown): DatasetDescription {
   }
   return result;
 }
+const described = ({ checked: _checked, ...contract }: DatasetOperationContract) => contract;
 /**
  * What a caller holding `operations` may see of an approved revision: each
  * table an operation uses, the columns the operations list, and the table's
  * buttons. A button grants nothing: pressing one checks the operations its
  * automation's steps invoke. A relation to a column the caller cannot see
  * is left out. A row rule is described only beside its field, except to the
- * owner, who sees every rule.
+ * owner, who sees every rule. A contract's `checked` is left out, because dohc
+ * 0.4.0 refuses the whole list of Collections when one has a key it does not know.
  */
 export function describeApprovedDataset(
   approved: DatasetRevision,
@@ -1356,8 +1358,9 @@ export function describeApprovedDataset(
             }),
         };
       }),
-    operations: operations.map(({ rowFilter, rowStamp, ...operation }) => ({
+    operations: operations.map(({ rowFilter, rowStamp, contract, ...operation }) => ({
       ...operation,
+      ...(contract ? { contract: described(contract) } : {}),
       ...(rowFilter && (owner || fields.has(rowFilter.fieldId)) ? { rowFilter } : {}),
       ...(rowStamp && (owner || fields.has(rowStamp.fieldId)) ? { rowStamp } : {}),
     })),
