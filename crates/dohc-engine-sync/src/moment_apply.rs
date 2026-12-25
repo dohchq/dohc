@@ -645,6 +645,8 @@ pub(crate) fn materialization_decision_id_at(
     )
 }
 
+/// Keep the files `envelope` changed for the step that writes them to disk, and
+/// for a pull that arrives again because that step has not run.
 pub(crate) fn record_materialization_changes(
     tx: &Transaction<'_>,
     envelope: &ReplicationEnvelope,
@@ -652,6 +654,15 @@ pub(crate) fn record_materialization_changes(
 ) -> Result<(), SyncError> {
     if changes.is_empty() {
         return Ok(());
+    }
+    for change in changes.iter().filter(|change| change.operation == "delete") {
+        dohc_engine_storage::pulled_removals::note_in(
+            tx,
+            &envelope.workspace_id,
+            &change.version_id,
+            &change.path,
+            &dohc_engine_files::floor::path_collision_key(&change.path),
+        )?;
     }
     let encoded = serde_json::to_string(
         &changes

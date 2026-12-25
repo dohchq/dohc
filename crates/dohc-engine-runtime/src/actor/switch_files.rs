@@ -139,6 +139,7 @@ impl FileHistory {
         let mut recorded = |store: &mut EngineStore, path: &str| {
             Ok::<_, RuntimeError>(self.secrets(store)?.secret_sha256_recorded(
                 workspace_id,
+                None,
                 path,
                 byte_length,
                 sha256,

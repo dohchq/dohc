@@ -14,6 +14,7 @@ import {
   prepareLiveDeliveryWorkspace,
   registerLiveDeliveryBaseline,
 } from "./storage/liveDeliveryReservations.js";
+import { seedCurrentFiles } from "./testing/seedCurrentFiles.js";
 import { hashAgentCredential } from "./linkSecurity.js";
 import { createLinkAuthorityResolver } from "./linkAuthority.js";
 
@@ -326,6 +327,7 @@ export async function fixture(
           );
       }
     });
+    seedCurrentFiles(path);
     storage.provisionLiveHostControl({ ...host, updatedAtMs: 1, guard: () => undefined });
     storage.registerLiveHost({ ...host, updatedAtMs: 2, guard: () => undefined });
   } catch (error) {

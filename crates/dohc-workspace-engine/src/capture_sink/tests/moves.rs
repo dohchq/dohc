@@ -78,6 +78,129 @@ fn a_move_capture_saw_keeps_the_file_and_its_history() {
 }
 
 #[test]
+fn a_move_past_the_cap_takes_the_version_history_has() {
+    let scratch = ScratchDir::new().expect("scratch");
+    let supervisor = WorkspaceSupervisor::new();
+    let (db, mut sink) = sink_for(&scratch, &supervisor);
+    let object = captured(&scratch, &mut sink, &db);
+    let big = vec![b'a'; MAX_CAPTURE_TEXT_BYTES as usize + 1];
+    write_file(scratch.path(), "notes/a.md", &big);
+    ingest(&mut sink, "notes/a.md").expect("too big");
+    std::fs::rename(
+        scratch.path().join("notes/a.md"),
+        scratch.path().join("notes/b.md"),
+    )
+    .expect("move the file");
+
+    let outcome = sink.move_seen(&pair(scratch.path(), "notes/a.md", "notes/b.md", &big));
+    assert!(matches!(outcome.to, Ok(IngestOutcome::Captured { .. })));
+    assert_eq!(outcome.from, Ok(RetireOutcome::Retired));
+    assert!(sink.outgrown.contains("notes/b.md"));
+
+    drop(sink);
+    supervisor.close(&db).expect("close actor");
+    assert_eq!(object_at(&db, "notes/b.md"), Some(object));
+    assert_eq!(object_at(&db, "notes/a.md"), None);
+    assert_eq!(
+        snapshot(&db, "notes/b.md").expect("older version").text,
+        "alpha"
+    );
+}
+
+/// A file the scan did not hash, and a protected one, take their older version
+/// along too.
+#[test]
+fn a_move_past_the_cap_follows_what_the_scan_did_not_read_and_protected_files() {
+    let scratch = ScratchDir::new().expect("scratch");
+    let supervisor = WorkspaceSupervisor::new();
+    let (db, mut sink) = sink_for(&scratch, &supervisor);
+    captured(&scratch, &mut sink, &db);
+    write_file(scratch.path(), ".env", b"TOKEN=alpha");
+    ingest(&mut sink, ".env").expect("secret capture");
+    let rename = |from: &str, to: &str, bytes: &[u8]| {
+        std::fs::rename(scratch.path().join(from), scratch.path().join(to)).expect("rename");
+        write_file(scratch.path(), to, bytes);
+        pair(scratch.path(), from, to, bytes)
+    };
+
+    let big = vec![b'a'; MAX_CAPTURE_TEXT_BYTES as usize + 1];
+    let mut unread = rename("notes/a.md", "notes/b.md", &big);
+    unread.sha256 = String::new();
+    let outcome = sink.move_seen(&unread);
+    assert!(matches!(outcome.to, Ok(IngestOutcome::Captured { .. })));
+    assert_eq!(outcome.from, Ok(RetireOutcome::Retired));
+
+    let big = vec![b'a'; MAX_CAPTURE_SECRET_BYTES as usize + 1];
+    let outcome = sink.move_seen(&rename(".env", "prod.env", &big));
+    assert!(matches!(outcome.to, Ok(IngestOutcome::Captured { .. })));
+    assert_eq!(outcome.from, Ok(RetireOutcome::Retired));
+    assert!(sink.outgrown.contains("notes/b.md") && sink.outgrown.contains("prod.env"));
+
+    drop(sink);
+    supervisor.close(&db).expect("close actor");
+    assert_eq!(
+        snapshot(&db, "notes/b.md").expect("older version").text,
+        "alpha"
+    );
+    assert_eq!(secret_tip_len(&db, "prod.env"), Some(11));
+    assert_eq!(secret_tip_len(&db, ".env"), None);
+}
+
+/// History has the new name, and the file left it before capture read it there.
+/// The run fails, so a version switch waits for the scan that records what
+/// became of it.
+#[test]
+fn a_move_past_the_cap_is_followed_when_the_file_leaves_its_new_name_at_once() {
+    let scratch = ScratchDir::new().expect("scratch");
+    let supervisor = WorkspaceSupervisor::new();
+    let (db, mut sink) = sink_for(&scratch, &supervisor);
+    captured(&scratch, &mut sink, &db);
+    let big = vec![b'a'; MAX_CAPTURE_TEXT_BYTES as usize + 1];
+    write_file(scratch.path(), "notes/a.md", &big);
+    ingest(&mut sink, "notes/a.md").expect("too big");
+    let [from, to] = ["notes/a.md", "notes/b.md"].map(|path| scratch.path().join(path));
+    std::fs::rename(from, &to).expect("move the file");
+    let moved = pair(scratch.path(), "notes/a.md", "notes/b.md", &big);
+    assert_eq!(sink.record_outgrown_move(&moved), Ok(true));
+    std::fs::remove_file(to).expect("delete");
+    let unread = IngestOutcome::MovedUnread { size: moved.size };
+    assert_eq!(sink.settle_outgrown_move(&moved), unread);
+    assert!(sink.file_head("notes/b.md", false).expect("head").is_some());
+    let gone = sink.retire_seen("notes/b.md", "");
+    assert_eq!(gone, Ok(RetireOutcome::Retired));
+    assert!(sink.file_head("notes/b.md", false).expect("head").is_none());
+    drop(sink);
+    supervisor.close(&db).expect("close actor");
+}
+
+/// The scan saw another size than the file has when capture reads it. Neither
+/// name is recorded as deleted, and the next scan decides.
+#[test]
+fn a_move_that_crosses_the_cap_after_the_scan_waits() {
+    let small = b"alpha";
+    let big = vec![b'a'; MAX_CAPTURE_TEXT_BYTES as usize + 1];
+    for (seen, now) in [(&small[..], &big[..]), (&big, small)] {
+        let scratch = ScratchDir::new().expect("scratch");
+        let supervisor = WorkspaceSupervisor::new();
+        let (db, mut sink) = sink_for(&scratch, &supervisor);
+        let object = captured(&scratch, &mut sink, &db);
+        std::fs::rename(
+            scratch.path().join("notes/a.md"),
+            scratch.path().join("notes/b.md"),
+        )
+        .expect("move the file");
+        let planned = pair(scratch.path(), "notes/a.md", "notes/b.md", seen);
+        write_file(scratch.path(), "notes/b.md", now);
+        let outcome = sink.move_seen(&planned);
+        assert!(outcome.to.is_err() && outcome.from.is_err(), "{outcome:?}");
+        drop(sink);
+        supervisor.close(&db).expect("close actor");
+        assert_eq!(object_at(&db, "notes/a.md"), Some(object));
+        assert_eq!(object_at(&db, "notes/b.md"), None);
+    }
+}
+
+#[test]
 fn a_copy_is_not_a_move() {
     let scratch = ScratchDir::new().expect("scratch");
     let supervisor = WorkspaceSupervisor::new();
@@ -119,6 +242,7 @@ fn respelled(
         path: "A.md".to_owned(),
         sha256: hex_sha256(text),
         seen_sha256: Some(hex_sha256(b"alpha")),
+        seen_outgrown: false,
     };
     (db, sink, object, to)
 }
@@ -278,19 +402,35 @@ fn a_new_spelling_leaves_what_waits_for_the_file() {
     assert_eq!(left, 1);
 }
 
-/// Capture deletes a file of its own once it can't take in the content, and a
-/// rename would make the file capture's.
+/// The version from before the file outgrew History goes with its name,
+/// whether capture saw it grow or not.
 #[cfg(any(windows, target_os = "macos"))]
 #[test]
-fn a_new_spelling_with_content_capture_cannot_take_in_deletes_nothing() {
-    let scratch = ScratchDir::new().expect("scratch");
+fn a_new_spelling_past_the_cap_keeps_the_version_history_has() {
     let supervisor = WorkspaceSupervisor::new();
     let big = vec![b'a'; MAX_CAPTURE_TEXT_BYTES as usize + 1];
-    let (db, mut sink, object, to) = respelled(&scratch, &supervisor, &big);
-    assert!(sink.retire_respelled("a.md", &to).is_err());
-    ingest(&mut sink, "A.md").expect("too big");
-    assert_eq!(object_at(&db, "a.md"), Some(object));
-    assert_eq!(object_at(&db, "A.md"), None);
+    // The last one was past the cap and is small again.
+    for (seen, now) in [(&b"alpha"[..], &big[..]), (&big, &big), (&big, b"small")] {
+        let scratch = ScratchDir::new().expect("scratch");
+        let (db, mut sink, object, mut to) = respelled(&scratch, &supervisor, now);
+        to.seen_sha256 = Some(hex_sha256(seen));
+        to.seen_outgrown = seen.len() == big.len();
+        assert_eq!(
+            sink.retire_respelled("a.md", &to),
+            Ok(RespelledRetire::Retired)
+        );
+        ingest(&mut sink, "A.md").expect("too big");
+        assert_eq!(object_at(&db, "a.md"), None);
+        assert_eq!(object_at(&db, "A.md"), Some(object));
+        let kept = if now.len() == big.len() {
+            "alpha"
+        } else {
+            "small"
+        };
+        assert_eq!(snapshot(&db, "A.md").expect("a version").text, kept);
+        assert_eq!(sink.outgrown.contains("A.md"), kept == "alpha");
+        supervisor.close(&db).expect("close actor");
+    }
 }
 
 /// A device whose disk tells case apart can have two files with names this
@@ -307,4 +447,153 @@ fn a_new_spelling_that_is_another_file_leaves_both() {
     assert!(sink.retire_respelled("a.md", &to).is_err());
     assert_eq!(object_at(&db, "a.md"), Some(object));
     assert_eq!(object_at(&db, "A.md"), Some(other));
+}
+
+/// The older version of a protected file goes only to the file the scan paired
+/// it with, never to another one that took that name since.
+#[test]
+fn a_protected_move_past_the_cap_checks_which_file_it_finds() {
+    let scratch = ScratchDir::new().expect("scratch");
+    let supervisor = WorkspaceSupervisor::new();
+    let (db, mut sink) = sink_for(&scratch, &supervisor);
+    write_file(scratch.path(), ".env", b"TOKEN=alpha");
+    ingest(&mut sink, ".env").expect("secret capture");
+    let big = vec![b'a'; MAX_CAPTURE_SECRET_BYTES as usize + 1];
+    let at = |path: &str| scratch.path().join(path);
+    std::fs::rename(at(".env"), at("prod.env")).expect("rename");
+    write_file(scratch.path(), "prod.env", &big);
+    let planned = pair(scratch.path(), ".env", "prod.env", &big);
+    write_file(scratch.path(), "other.txt", &big);
+    std::fs::rename(at("other.txt"), at("prod.env")).expect("replace");
+
+    let outcome = sink.move_seen(&planned);
+    assert!(outcome.to.is_err() && outcome.from.is_err(), "{outcome:?}");
+
+    drop(sink);
+    supervisor.close(&db).expect("close actor");
+    assert_eq!(secret_tip_len(&db, ".env"), Some(11));
+    assert_eq!(secret_tip_len(&db, "prod.env"), None);
+}
+
+/// A protected file another device wrote stays under its old name when its
+/// file, now too large, is renamed. Capture cannot retire that name, so a move
+/// would leave the file in History twice.
+#[test]
+fn a_protected_file_another_device_wrote_is_not_doubled_by_a_rename() {
+    let scratch = ScratchDir::new().expect("scratch");
+    let supervisor = WorkspaceSupervisor::new();
+    let (db, mut sink) = sink_for(&scratch, &supervisor);
+    write_file(scratch.path(), ".env", b"TOKEN=alpha");
+    ingest(&mut sink, ".env").expect("secret capture");
+    drop(sink);
+    supervisor.close(&db).expect("close actor");
+    Connection::open(&db)
+        .expect("store")
+        .execute("UPDATE secret_moments SET capture_owned = 0", [])
+        .expect("another device wrote it");
+
+    let (db, mut sink) = sink_for(&scratch, &supervisor);
+    let big = vec![b'a'; MAX_CAPTURE_SECRET_BYTES as usize + 1];
+    std::fs::rename(scratch.path().join(".env"), scratch.path().join("prod.env")).expect("rename");
+    write_file(scratch.path(), "prod.env", &big);
+    sink.move_seen(&pair(scratch.path(), ".env", "prod.env", &big));
+
+    drop(sink);
+    supervisor.close(&db).expect("close actor");
+    assert_eq!(secret_tip_len(&db, ".env"), Some(11));
+    assert_eq!(secret_tip_len(&db, "prod.env"), None);
+}
+
+/// A shared page keeps its name in History. One past the size capture records,
+/// renamed outside dohc, waits: nothing is recorded as deleted, and the run is
+/// clean.
+#[test]
+fn a_shared_page_past_the_cap_waits_under_its_old_name() {
+    let scratch = ScratchDir::new().expect("scratch");
+    let supervisor = WorkspaceSupervisor::new();
+    let (db, mut sink) = sink_for(&scratch, &supervisor);
+    let object = captured(&scratch, &mut sink, &db);
+    drop(sink);
+    supervisor.close(&db).expect("close actor");
+    let store = Connection::open(&db).expect("store");
+    store
+        .pragma_update(None, "foreign_keys", false)
+        .expect("no claim is stored");
+    store
+        .execute(
+            "INSERT INTO ydoc_owner_bindings (workspace_id, main_version_id, object_id, \
+             lineage_claim_id, binding_json, relay_database_namespace, binding_revision, \
+             accepted_cursor, native_head_sequence, checkpoint_digest, max_pending_bytes, \
+             max_pending_age_ms) \
+             VALUES (?1, ?2, ?3, ?4, '{}', 'relay', 1, 0, 0, ?4, 1, 1)",
+            rusqlite::params![WORKSPACE_ID, VERSION_ID, object, hex_sha256(b"claim")],
+        )
+        .expect("share the page");
+
+    let (db, mut sink) = sink_for(&scratch, &supervisor);
+    let big = vec![b'a'; MAX_CAPTURE_TEXT_BYTES as usize + 1];
+    std::fs::rename(
+        scratch.path().join("notes/a.md"),
+        scratch.path().join("notes/b.md"),
+    )
+    .expect("rename");
+    write_file(scratch.path(), "notes/b.md", &big);
+    let outcome = sink.move_seen(&pair(scratch.path(), "notes/a.md", "notes/b.md", &big));
+    assert_eq!(
+        outcome,
+        MoveOutcome {
+            to: Ok(IngestOutcome::Deferred),
+            from: Ok(RetireOutcome::Deferred),
+        }
+    );
+    assert!(sink.outgrown.contains("notes/b.md"));
+
+    drop(sink);
+    supervisor.close(&db).expect("close actor");
+    assert_eq!(object_at(&db, "notes/a.md"), Some(object));
+}
+
+/// Another device's version that never got to this disk is not the older
+/// version of the file here, so it keeps its own name.
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn a_new_spelling_past_the_cap_leaves_a_version_this_disk_never_had() {
+    let scratch = ScratchDir::new().expect("scratch");
+    let supervisor = WorkspaceSupervisor::new();
+    let big = vec![b'a'; MAX_CAPTURE_TEXT_BYTES as usize + 1];
+    let (db, mut sink, object, mut to) = respelled(&scratch, &supervisor, &big);
+    to.seen_sha256 = Some(hex_sha256(b"what was here"));
+    Connection::open(&db)
+        .expect("store")
+        .execute("UPDATE snapshots SET metadata_origin = 'sync'", [])
+        .expect("another device's version");
+    sink.retire_respelled("a.md", &to).expect("nothing to do");
+    ingest(&mut sink, "A.md").expect("too big");
+    drop(sink);
+    supervisor.close(&db).expect("close actor");
+    assert_eq!(object_at(&db, "a.md"), Some(object));
+    assert_eq!(object_at(&db, "A.md"), None);
+}
+
+/// A protected file is recorded only under a name History stores as it is. It
+/// waits under its old name, and the file its new name stands for keeps its text.
+#[test]
+fn a_protected_move_past_the_cap_leaves_the_file_its_new_name_stands_for() {
+    let scratch = ScratchDir::new().expect("scratch");
+    let supervisor = WorkspaceSupervisor::new();
+    let (db, mut sink) = sink_for(&scratch, &supervisor);
+    write_file(scratch.path(), ".env", b"TOKEN=alpha");
+    write_file(scratch.path(), "prod.env", b"TOKEN=a longer one");
+    ingest(&mut sink, ".env").expect("secret capture");
+    ingest(&mut sink, "prod.env").expect("secret capture");
+    let big = vec![b'a'; MAX_CAPTURE_SECRET_BYTES as usize + 1];
+    let at = |path: &str| scratch.path().join(path);
+    std::fs::rename(at("prod.env"), at("%2eenv")).expect("rename");
+    write_file(scratch.path(), "%2eenv", &big);
+    sink.move_seen(&pair(scratch.path(), "prod.env", "%2eenv", &big));
+
+    drop(sink);
+    supervisor.close(&db).expect("close actor");
+    assert_eq!(secret_tip_len(&db, ".env"), Some(11));
+    assert_eq!(secret_tip_len(&db, "prod.env"), Some(18));
 }

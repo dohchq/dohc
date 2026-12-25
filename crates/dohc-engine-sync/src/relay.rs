@@ -1856,7 +1856,10 @@ fn base_repair_collab_error(error: dohc_engine_collab::CollabError) -> SyncError
 
 struct PendingBaseRelayRepair {
     key: dohc_engine_collab::DocKey,
+    /// The active lineage, whose position this learns.
     lineage_claim_id: String,
+    /// The base that orders it: its own, or the one its answer was given over.
+    base_claim_id: String,
     origin_id: String,
     origin_seq: i64,
     op_kind: String,
@@ -2031,40 +2034,43 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             .read_with(|conn| {
                 let mut statement = conn
                     .prepare(
-                        "WITH coordinates AS (
+                        // An answer keeps the coordinate of the base it was given
+                        // over, so its lineage is ordered by that base. The row
+                        // there names the base's own claim.
+                        "WITH waiting AS (
                              SELECT docs.workspace_id,docs.version_id,docs.object_id,
-                                    docs.lineage_claim_id,candidate.origin_id,candidate.origin_seq
+                                    docs.lineage_claim_id,docs.base_origin_id,docs.base_origin_seq,
+                                    CASE WHEN docs.lineage_parent_claim_id IS NOT NULL THEN
+                                      (SELECT json_extract(base.payload_json,'$.lineageClaimId')
+                                         FROM replication_log AS base
+                                        WHERE base.workspace_id=docs.workspace_id
+                                          AND base.origin_id=docs.base_origin_id
+                                          AND base.origin_seq=docs.base_origin_seq
+                                          AND base.op_kind='ydoc.update')
+                                    ELSE docs.lineage_claim_id END AS base_claim_id
                                FROM ydoc_docs AS docs
+                              WHERE docs.workspace_id=?1
+                                AND docs.lineage_claim_status='exact'
+                                AND docs.base_relay_seq IS NULL
+                                AND docs.base_relay_confirmed_absent=0
+                                AND docs.lineage_claim_id IS NOT NULL
+                         ), coordinates AS (
+                             SELECT docs.*,candidate.origin_id,candidate.origin_seq
+                               FROM waiting AS docs
                                JOIN ydoc_base_relay_candidates AS candidate
                                  ON candidate.workspace_id=docs.workspace_id
                                 AND candidate.version_id=docs.version_id
                                 AND candidate.object_id=docs.object_id
-                                AND candidate.lineage_claim_id=docs.lineage_claim_id
-                              WHERE docs.workspace_id=?1
-                                AND docs.lineage_claim_status='exact'
-                                AND docs.base_relay_seq IS NULL
-                                AND docs.base_relay_confirmed_absent=0
-                                AND docs.lineage_claim_id IS NOT NULL
-                             UNION ALL
-                             SELECT docs.workspace_id,docs.version_id,docs.object_id,
-                                    docs.lineage_claim_id,docs.base_origin_id,docs.base_origin_seq
-                               FROM ydoc_docs AS docs
-                              WHERE docs.workspace_id=?1
-                                AND docs.lineage_claim_status='exact'
-                                AND docs.base_relay_seq IS NULL
-                                AND docs.base_relay_confirmed_absent=0
-                                AND docs.lineage_claim_id IS NOT NULL
-                                AND docs.base_origin_id IS NOT NULL
+                                AND candidate.lineage_claim_id=docs.base_claim_id
+                             UNION
+                             SELECT docs.*,docs.base_origin_id,docs.base_origin_seq
+                               FROM waiting AS docs
+                              WHERE docs.base_origin_id IS NOT NULL
                                 AND docs.base_origin_seq IS NOT NULL
-                                AND NOT EXISTS (
-                                    SELECT 1 FROM ydoc_base_relay_candidates AS candidate
-                                     WHERE candidate.workspace_id=docs.workspace_id
-                                       AND candidate.version_id=docs.version_id
-                                       AND candidate.object_id=docs.object_id
-                                )
                          )
                          SELECT coordinate.version_id,coordinate.object_id,
-                                coordinate.lineage_claim_id,coordinate.origin_id,
+                                coordinate.lineage_claim_id,coordinate.base_claim_id,
+                                coordinate.origin_id,
                                 coordinate.origin_seq,log.op_kind,log.payload_json,
                                 log.recorded_at_ms
                            FROM coordinates AS coordinate
@@ -2083,11 +2089,12 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                             row.get::<_, String>(0)?,
                             row.get::<_, String>(1)?,
                             row.get::<_, String>(2)?,
-                            row.get::<_, String>(3)?,
-                            row.get::<_, i64>(4)?,
-                            row.get::<_, String>(5)?,
+                            row.get::<_, Option<String>>(3)?,
+                            row.get::<_, String>(4)?,
+                            row.get::<_, i64>(5)?,
                             row.get::<_, String>(6)?,
-                            row.get::<_, i64>(7)?,
+                            row.get::<_, String>(7)?,
+                            row.get::<_, i64>(8)?,
                         ))
                     })
                     .map_err(SyncError::corrupt)?;
@@ -2101,6 +2108,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             version_id,
             object_id,
             lineage_claim_id,
+            base_claim_id,
             origin_id,
             origin_seq,
             op_kind,
@@ -2108,6 +2116,9 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             recorded_at_ms,
         ) in rows
         {
+            let Some(base_claim_id) = base_claim_id else {
+                continue;
+            };
             let key =
                 dohc_engine_collab::DocKey::new(workspace_id.to_owned(), version_id, object_id)
                     .map_err(|error| local(SyncError::corrupt(error)))?;
@@ -2117,7 +2128,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 || !crate::ydoc_apply::is_exact_repairable_ydoc_base_claim(
                     &payload,
                     &key,
-                    &lineage_claim_id,
+                    &base_claim_id,
                 )
             {
                 continue;
@@ -2125,6 +2136,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             repairs.push(PendingBaseRelayRepair {
                 key,
                 lineage_claim_id,
+                base_claim_id,
                 origin_id,
                 origin_seq,
                 op_kind,
@@ -2459,7 +2471,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                             || !crate::ydoc_apply::is_exact_repairable_ydoc_base_claim(
                                 &op.payload,
                                 &repair.key,
-                                &repair.lineage_claim_id,
+                                &repair.base_claim_id,
                             )
                         {
                             return Err(RelayError::InvalidResponse);

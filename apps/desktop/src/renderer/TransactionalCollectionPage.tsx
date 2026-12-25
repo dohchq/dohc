@@ -9,6 +9,7 @@ import {
   Fragment,
   memo,
   useCallback,
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -20,6 +21,7 @@ import {
 } from "react";
 import { PreloadableFallback, preloadableLazy } from "./preloadableLazy";
 import { onEditHistory } from "./editHistory";
+import { LastRowsContext } from "./lastRows";
 import {
   AlertTriangle,
   Archive,
@@ -319,6 +321,7 @@ type Editor = { operation: DatasetOperation; column?: string };
 const NEW_RECORD = "new-record";
 /** The last confirmed edit that can be reversed: its record at the version its receipt reported, and the values it replaced. */
 type Undo = {
+  writeId: number;
   operation: DatasetOperation;
   id: string | number;
   name?: string;
@@ -370,6 +373,7 @@ function undoFromReceipt(
     )
       return null;
     return {
+      writeId: write.id,
       operation,
       id: write.record.id,
       name: write.name,
@@ -455,6 +459,8 @@ function leftValue({ value, text }: TableAbandonedDraft): AppBackendJson {
 // through that, so the table does not: each cell reads its own change from the queue.
 const DataTable = memo(TableView);
 const NO_BUTTONS: readonly string[] = [];
+const NO_ROWS: ReadonlyMap<string, TransactionalRow> = new Map();
+const noButton = () => null;
 
 /** A new record by the first thing the person typed in it, such as `the new record “Lisbon”`. */
 function newRecord(write: QueuedWrite): string {
@@ -649,6 +655,8 @@ export function TransactionalCollectionPage(props: TransactionalCollectionPagePr
 interface Live {
   /** The page's records and the open record, by key. */
   rows: ReadonlyMap<string, TransactionalRow>;
+  /** The records the table draws, which it only names: they can be what the list last showed. */
+  drawnRows: ReadonlyMap<string, TransactionalRow>;
   openRecord(row: TransactionalRow): void;
   fields: TransactionalField[];
   /** The fields a cell can change now, by id. */
@@ -804,6 +812,9 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     setLocalView(null);
   }, [props.activeView]);
   const [page, setPage] = useState<TransactionalPage | null>(null);
+  // What this list last showed, until its first read ends. Only the table and the notes draw it: everything else
+  // goes by `page`, so nothing edits, finds or links to a record that no read has shown yet.
+  const [lastPage, setLastPage] = useState<TransactionalPage | null>(null);
   const [busy, setBusy] = useState(false);
   // The last read of records that failed, until a read succeeds: its words, the toast's retry, and the wait a reopening Collection set.
   const [failure, setFailure] = useState<LoadFailure | null>(null);
@@ -997,10 +1008,40 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     if (next.sort) input.sort = { ...next.sort };
     return input;
   }
+  // Only a list on a canvas keeps its rows, and only the owner's on this computer. A file or a relation takes a
+  // read of its own to draw, so a list with one waits for its records.
+  const lastRows = useContext(LastRowsContext);
+  const ownHere = props.owner && !props.onServer && !props.copy;
+  const keptRows =
+    placement &&
+    ownHere &&
+    fields.every((field) => field.type !== "attachment" && field.type !== "relation")
+      ? lastRows
+      : null;
+  // Rows from while it was the owner's own here go once it is not, with those a read under way still finds.
+  useEffect(() => {
+    if (ownHere) return;
+    lastRows?.forget(dataset.datasetId);
+    setLastPage(null);
+  }, [ownHere, lastRows, dataset.datasetId]);
+  const drawn = page ?? (keptRows ? lastPage : null);
+  const rowsKey = (next: Query) =>
+    JSON.stringify([
+      dataset.datasetId,
+      dataset.revision,
+      dataset.revisionSha256,
+      tableId,
+      read?.operationId,
+      pageInput(next),
+    ]);
+  function keepRows(next: Query, loaded: TransactionalPage, since: number): void {
+    if (next.after === null) keptRows?.keep(rowsKey(next), dataset.datasetId, loaded, since);
+  }
   // One row in Notices for this table's failed loads: a newer failure replaces it, and a load that succeeds removes it.
   const loadIdentity = `collection-load:${dataset.datasetId}:${tableId}`;
   /** A read of records failed: the page says so in place, and Notices keeps one row for it. */
   function failLoad(words: string, cause: unknown, retry: () => void): void {
+    lastRows?.forget(dataset.datasetId);
     const wait = readCollectionReopenWait(cause);
     setFailure({
       words: wait?.words ?? readCollectionStorageFull(cause) ?? words,
@@ -1033,7 +1074,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     const abort = new AbortController();
     readActive.current = abort;
     const mine = ++sequence.current,
-      shows = view.readStarted();
+      shows = view.readStarted(),
+      since = keptRows?.start() ?? 0;
     locked.current = true;
     setBusy(true);
     setReplacing(replaces);
@@ -1049,6 +1091,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         if (grid) grid.scrollTop = 0;
       }
       setPage(loaded);
+      keepRows(next, loaded, since);
       setPageReadVersion((value) => value + 1);
       setQuery(next);
       setPrevious(history);
@@ -1072,6 +1115,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       if (alive.current && sequence.current === mine) {
         locked.current = false;
         setBusy(false);
+        setLastPage(null);
       }
     }
     // The open record stays open on another page of records, a search or a sort. The read no longer holds
@@ -1198,6 +1242,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     // The read stopped above can't end its own load now.
     locked.current = false;
     setBusy(false);
+    setLastPage(null);
     // A value read under a field's old definition must not show under its new one, so it goes until the read below fills it in.
     const strip = (row: TransactionalRow) => withoutStale(row, stale);
     setPage((current) => current && { ...current, rows: current.rows.map(strip) });
@@ -1320,11 +1365,15 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     // Another search, filter or sort of the same view keeps its rows until the new ones arrive, and letters typed since.
     if (!sameView) setPage(null);
     if (!sameView || !unsent.current) showSearch(search);
-    void load(
-      { after: null, search, filters: view?.filters, sort: view?.sort ?? undefined },
-      [],
-      sameView && placement !== undefined,
-    );
+    const next = { after: null, search, filters: view?.filters, sort: view?.sort ?? undefined };
+    const last = sameView || visual || !read ? null : (keptRows?.find(rowsKey(next)) ?? null);
+    setLastPage(last);
+    // The rows show with the search, filters and sort they were read with, and they are the first ones.
+    if (last) {
+      setQuery(next);
+      setPrevious([]);
+    }
+    void load(next, [], sameView && placement !== undefined);
   }, [activeViewKey]);
   useEffect(() => {
     if (loadedVersion.current === props.recordsVersion || busy || editor || resourceBusy) return;
@@ -1349,7 +1398,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     readActive.current = abort;
     const mine = ++sequence.current,
       next = currentQuery.current,
-      shows = view.readStarted();
+      shows = view.readStarted(),
+      since = keptRows?.start() ?? 0;
     try {
       const asked = request(read, pageInput(next), crypto.randomUUID());
       const response = await invoke(asked, abort.signal);
@@ -1357,6 +1407,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       const loaded = parsePage(response.result, read.fieldIds);
       nowShows(asked, response, JSON.stringify(asked.input));
       setPage(loaded);
+      keepRows(next, loaded, since);
       setPageReadVersion((value) => value + 1);
       settle();
       showOpenRecord(loaded.rows);
@@ -1683,15 +1734,18 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     const current =
       write.request?.revision === dataset.revision &&
       write.request.revisionSha256 === dataset.revisionSha256;
-    setUndo(
-      current
-        ? undoFromReceipt(
-            write,
-            operations.find((operation) => operation.operationId === write.operationId),
-            receipt,
-          )
-        : null,
-    );
+    const reversal = current
+      ? undoFromReceipt(
+          write,
+          operations.find((operation) => operation.operationId === write.operationId),
+          receipt,
+        )
+      : null;
+    setUndo(reversal);
+    // An Undo pressed while this edit saved runs now, before anything the person did after the press. A list that
+    // lost its records or its connection since then takes no change, so it forgets the press.
+    if (reversal && write.undoNext?.from === view && !offline && failure === null)
+      reverse(reversal, write.undoNext.order);
     if (awaitingRef.current === write.id) closeEditor();
     // A new row made the record. The page reads its records next, and the table then says whether a row on screen shows it.
     const made = rowCreates.current.get(write.id);
@@ -1937,19 +1991,25 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     }
   }
   function undoLast(): void {
-    if (!undo || !table) return;
+    if (undo) reverse(undo);
+  }
+  /** `order`: the place of an Undo pressed while its edit saved. */
+  function reverse(last: Undo, order?: number): void {
+    if (!table) return;
     const values: Record<string, Typed> = {};
-    for (const [fieldId, value] of Object.entries(undo.values)) {
+    for (const [fieldId, value] of Object.entries(last.values)) {
       const field = table.fields.find((entry) => entry.fieldId === fieldId);
       if (field) values[fieldId] = { value, under: field };
     }
+    queue.retire(last.writeId);
     queue.enqueue(
       {
         kind: "edit",
         undo: true,
-        record: { id: undo.id, version: undo.version },
-        name: undo.name,
-        operationId: undo.operation.operationId,
+        order,
+        record: { id: last.id, version: last.version },
+        name: last.name,
+        operationId: last.operation.operationId,
         values,
         label: "Reversed the last edit",
       },
@@ -1987,9 +2047,13 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   const formDisabled = draftLocked || resourceBusy;
   // Records that could not load take no changes until a read shows them; Search and Refresh still read again.
   const writeDisabled = disabled || failure !== null;
-  // ⌘Z and Edit > Undo among the records run Undo last edit while it is offered.
+  // ⌘Z and Edit > Undo among the records run Undo last edit while it is offered. While the last edit still saves,
+  // they wait for it, unless they were pressed in an open editor.
   undoByKey.current = () => {
-    if (!undo || offline || writeDisabled || queue.size > 0) return false;
+    if (offline || writeDisabled) return false;
+    if (queue.size > 0)
+      return !document.activeElement?.closest("[data-cell-editor]") && queue.undoOnceSaved(view);
+    if (!undo) return false;
     undoLast();
     return true;
   };
@@ -2028,7 +2092,11 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     [activeViewKey, contractKey],
   );
   const tools = useColumnTools(columnToolsKey, searchable, disabled || editor !== null);
-  const { records, rows } = useMemo(() => tableRecords(page?.rows ?? [], fields), [page, fieldKey]);
+  const { records, rows: drawnRows } = useMemo(
+    () => tableRecords(drawn?.rows ?? [], fields),
+    [drawn, fieldKey],
+  );
+  const rows = page ? drawnRows : NO_ROWS;
   const currentValuesByRecord = useMemo(() => {
     const map = new Map<string, Readonly<Record<string, AppBackendJson>>>();
     if (page) {
@@ -2155,8 +2223,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       const current =
         (notSaved && !shown.stored ? row.values[fieldId] : cellValue(shown, row.values[fieldId])) ??
         null;
-      // The same value saves nothing, and takes back a value dohc did not save.
-      if (value !== undefined && sameValue(value, current)) {
+      // The same value saves nothing, and takes back a value dohc did not save. One typed again after an Undo stays.
+      if (value !== undefined && sameValue(value, current) && !queue.undoes(recordKey, fieldId)) {
         if (notSaved) queue.dismiss(recordKey, fieldId);
         return queue.skip();
       }
@@ -2269,6 +2337,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     const now = live.current,
       row = now?.rows.get(record.id);
     if (now && row && !now.held) now.openRecord(row);
+    // A row no read has shown yet opens as a link to its record does, with what the read finds.
+    else if (now && !row) applyFocusRef.current({ lookup: { kind: "key", recordKey: record.id } });
   }, []);
   // A row's menu: Open, and Delete record… where the record panel offers it.
   const [rowMenu, setRowMenu] = useState<{
@@ -2348,7 +2418,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   }, [creatableKey]);
   const nameRecord = useCallback((record: CollectionRecord) => {
     const now = live.current,
-      row = now?.rows.get(record.id);
+      row = now?.rows.get(record.id) ?? now?.drawnRows.get(record.id);
     return now && row ? recordName(row, now.fields) : `record ${record.path}`;
   }, []);
   const buttons = props.buttons;
@@ -2714,7 +2784,9 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     () => (nameFieldId === undefined ? [] : [nameFieldId]),
     [nameFieldId],
   );
-  const applyFocusRef = useRef<(focusRequest: TransactionalRecordFocusRequest) => void>(() => {});
+  const applyFocusRef = useRef<
+    (focusRequest: Pick<TransactionalRecordFocusRequest, "lookup" | "edit">) => void
+  >(() => {});
   // A record an app asks to edit opens once it is found, with its first field that edits focused. One
   // not here, or a read that fails, changes nothing, and focus stays in the app.
   const editAsked = useRef(0),
@@ -2807,22 +2879,6 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       'h2 button, .dohc-row-open .dohc-row-open-target, [data-property-value] input[type="checkbox"]:not(:disabled)';
     recordPanel.element.current?.querySelector<HTMLElement>(fields)?.focus({ preventScroll: true });
   }, [editShown]);
-
-  // The row this panel actually loaded, including when it is off the current page.
-  const recordId =
-    openKey !== null && details && JSON.stringify(details.id) === openKey ? details.id : undefined;
-  // The view shows one settled set of records: the table's page or board, or the record open in the panel.
-  const canLink =
-    props.owner &&
-    table &&
-    read &&
-    !offline &&
-    !failure &&
-    !editor &&
-    !otherPanelOpen &&
-    (openKey === null
-      ? !!page || visual
-      : recordId !== undefined && detailsUnavailable?.id !== openKey);
 
   // The widget offers its own menu action only while it can show History.
   // A new record keeps its panel, including while the canvas sheet is open.
@@ -2921,6 +2977,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     });
   live.current = {
     rows: liveRows,
+    drawnRows,
     openRecord: openPanel,
     fields,
     editable: new Set(editableIds),
@@ -2960,13 +3017,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
                     value,
                   };
               if (sameTable) {
-                applyFocusRef.current({
-                  workspaceId,
-                  datasetPath: props.datasetPath ?? "",
-                  expectedDatasetId: dataset.datasetId,
-                  tableId: table.tableId,
-                  lookup,
-                });
+                applyFocusRef.current({ lookup });
               } else if (
                 props.datasetPath &&
                 props.onOpenRelatedTable?.({
@@ -3709,20 +3760,24 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   const letters =
     placement?.compact &&
     !toolsOpen &&
-    canLink &&
-    page &&
+    props.owner &&
+    !offline &&
+    !failure &&
+    !editor &&
+    !otherPanelOpen &&
+    drawn &&
     !visual &&
     openKey === null &&
     !props.activeView &&
     !activeQuery.items.length &&
     !previous.length &&
-    !page.nextCursor &&
+    !drawn.nextCursor &&
     !props.rulesNotice &&
     !props.rulesStatus &&
     !props.copy &&
     !queue.size &&
     !unshown.length &&
-    page.rows.length > 0 &&
+    drawn.rows.length > 0 &&
     fields.length > 1 &&
     fields.every((field) => field.type === "text");
   const widgetEntries = (): MenuEntry[] => {
@@ -3798,9 +3853,15 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   );
   if (letters)
     return (
-      <section ref={setPageAnchor} className="canvas-letters" aria-label={table.name}>
+      <section
+        ref={setPageAnchor}
+        className="canvas-letters"
+        aria-label={table.name}
+        // Text it last showed can't be copied. Inline, because add.css lets notes be selected.
+        style={page ? undefined : { userSelect: "none" }}
+      >
         {widgetList}
-        {page.rows.map((row) => {
+        {drawn.rows.map((row) => {
           const name = recordName(row, fields);
           return (
             <article key={typeof row.id === "string" ? `s:${row.id}` : `n:${row.id}`}>
@@ -3965,7 +4026,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
           </div>
         ) : null}
         {/* Lines stand in only for records not yet shown; a table already shown keeps its records under a loading line. */}
-        {busy && !page ? <PendingState label="Loading records…" className="first:mt-3" /> : null}
+        {busy && !drawn ? <PendingState label="Loading records…" className="first:mt-3" /> : null}
         {shownView?.kind === "calendar" &&
         !dateFields.length &&
         (!placement || props.onAddDateField) ? (
@@ -4073,7 +4134,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
           />
         ) : null}
         {/* The table always shows its columns, so an empty Collection already says what a record holds. An offline copy pauses an open editor with what it holds. */}
-        {!visual && page ? (
+        {!visual && drawn ? (
           <div ref={tableBox} className="relative min-h-0 flex-1">
             <DataTable
               schema={schema}
@@ -4092,7 +4153,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
               recordName={nameRecord}
               onCellChange={changeCell}
               onDraftAbandoned={keepDraft}
-              editingDisabled={readOnlyOffline || (busy && replacing)}
+              editingDisabled={readOnlyOffline || page === null || (busy && replacing)}
+              copyDisabled={page === null}
               canEditCell={canEditCell}
               cellStatuses={view.statuses}
               changeMarks={transactionalChangeMarks}
@@ -4100,14 +4162,14 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
               subscribeToDiscardedWrites={queue.subscribeToDiscarded}
               hostCells={hostCells}
               fieldMarks={tableMarks}
-              renderButton={renderButton}
+              renderButton={page ? renderButton : noButton}
               onOpenRecord={openRecord}
               onRecordMenu={openRowMenu}
               openRecordId={openKey}
               onPinnedOrder={recordPanel.setPinnedOrder}
-              newRecord={canCreate && !needsPanel ? tableNewRecord : undefined}
+              newRecord={page && canCreate && !needsPanel ? tableNewRecord : undefined}
               emptyText={
-                page.rows.length > 0 || (!filters.length && !query.search && canCreate)
+                drawn.rows.length > 0 || (!filters.length && !query.search && canCreate)
                   ? undefined
                   : filters.length
                     ? "No matching records."
@@ -4128,11 +4190,11 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
             {shownRowMenu}
           </div>
         ) : null}
-        {!visual && page && (page.nextCursor !== null || previous.length > 0) ? (
+        {!visual && drawn && (drawn.nextCursor !== null || previous.length > 0) ? (
           <footer className="-mt-3 flex shrink-0 items-center justify-between gap-2 border-t border-line bg-panel px-4 py-1 text-[12px] text-muted tabular-nums">
             <span>
-              {page.rows.length
-                ? `Rows ${rowOffset + 1}–${rowOffset + page.rows.length}`
+              {drawn.rows.length
+                ? `Rows ${rowOffset + 1}–${rowOffset + drawn.rows.length}`
                 : "No rows on this page"}
             </span>
             <div className="flex items-center gap-2">
@@ -4153,11 +4215,11 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
               <IconButton
                 aria-label="Next"
                 title="Next page"
-                disabled={disabled || editor !== null || page.nextCursor === null}
+                disabled={disabled || editor !== null || drawn.nextCursor === null}
                 onClick={() =>
-                  void load({ ...query, after: page.nextCursor }, [
+                  void load({ ...query, after: drawn.nextCursor }, [
                     ...previous,
-                    { after: query.after, end: rowOffset + page.rows.length },
+                    { after: query.after, end: rowOffset + drawn.rows.length },
                   ])
                 }
               >

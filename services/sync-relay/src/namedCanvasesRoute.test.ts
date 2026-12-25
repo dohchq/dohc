@@ -251,7 +251,12 @@ it("keeps showing a file after a conflicting change to it is refused", async () 
   const saved = await plan();
   expect(saved).toMatchObject({ kind: "file", path: "docs/plan.md" });
   const newest = () =>
-    storage.objectMoment({ workspaceId: ws, versionId: "main", objectId: "plan" })!.momentId;
+    storage.objectMoment({
+      workspaceId: ws,
+      versionId: "main",
+      objectId: "plan",
+      orRefused: true,
+    })!.momentId;
   const before = newest();
   await write("docs/plan.md", "from a device that never saw it", { objectId: "plan" });
   // The refused save is still the newest entry in the file's history.

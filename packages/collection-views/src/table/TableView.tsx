@@ -121,7 +121,12 @@ export interface TableFieldMark {
  * A `held` change is kept and lands later: the cell shows the stored value beside the words until dismissed.
  * `seen` is the stored value the person last saw in a cell that now shows their own.
  */
-export type TableCellStatus = { value: CollectionValue; seen?: CollectionValue } & (
+export type TableCellStatus = {
+  value: CollectionValue;
+  seen?: CollectionValue;
+  /** An Undo already pressed takes this value back once it saves, so the same value given again is a new edit. */
+  undone?: true;
+} & (
   | { state: "pending" }
   | { state: "waiting"; reason: string }
   | { state: "held"; reason: string; dismiss(): void }
@@ -293,6 +298,8 @@ export interface TableViewProps {
   onDraftAbandoned?: (draft: TableAbandonedDraft) => void;
   /** Pause controls while keeping the open editor and its draft mounted. */
   editingDisabled?: boolean;
+  /** Refuses copying too, for records that only stand in until the host has read them. */
+  copyDisabled?: boolean;
   /**
    * Whether this cell takes an edit now, by click or by key. Absent, every
    * cell does. The host checks again when it saves. Built once by the host:
@@ -821,6 +828,9 @@ export function StatusMark({
   );
 }
 
+/** Whether a cell shows its record's value, saved or on its way, and so an edit closed untouched changes nothing. */
+export const showsRecordValue = (status: TableCellStatus | undefined) =>
+  status === undefined || status.state === "pending";
 /** Whether a cell shows its stored value with what the person gave beside it, as not saved. */
 export const showsUnsaved = (status: TableCellStatus | undefined) =>
   status?.state === "refused" && status.stored !== undefined;
@@ -1236,6 +1246,7 @@ export function TableView({
   onCellChange,
   onDraftAbandoned,
   editingDisabled = false,
+  copyDisabled = false,
   canEditCell,
   canSortField,
   cellStatuses,
@@ -2528,6 +2539,7 @@ export function TableView({
       onCopy={(event) => {
         if (event.target !== event.currentTarget || !at || at.row === newRowIndex || editing)
           return;
+        if (copyDisabled) return refuse(selectedCellElement());
         event.preventDefault();
         event.clipboardData.setData(
           "text/plain",
@@ -2977,10 +2989,13 @@ export function TableView({
                               ? carriedSelection(editing)
                               : undefined
                           }
-                          fromRecord={!statuses.get(editing.recordId, editing.field)}
+                          fromRecord={showsRecordValue(
+                            statuses.get(editing.recordId, editing.field),
+                          )}
                           refused={
                             statuses.get(editing.recordId, editing.field)?.state === "refused"
                           }
+                          undone={statuses.get(editing.recordId, editing.field)?.undone}
                           // The edit starts from what was typed, so a refused value is not typed twice.
                           indexed={editStart(
                             editingField,

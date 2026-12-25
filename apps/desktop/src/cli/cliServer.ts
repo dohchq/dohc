@@ -9,7 +9,8 @@ import type {
   UndoAgentRunResult,
 } from "@dohc/workspace-contracts/agent-run-undo";
 import type { HeldNoteChangeInput, HeldNoteChangeResult } from "@dohc/workspace-engine-client";
-import { ChatMessageWaiters } from "./chatMessageWaiters";
+import { CliWaiters } from "./cliWaiters";
+import { watchCollection } from "./collectionWatch";
 import { signalChatWrite, subscribeChatWrites } from "../workspaces/chatWriteSignals";
 import { SECRET_READ_DENIED_REASON } from "@dohc/security-contract/engine-path-floor";
 import { HistoryOperationId } from "@dohc/workspace-contracts/history-operation";
@@ -690,7 +691,7 @@ export interface CliWorkspaceContext extends CliRegistryWorkspace {
   };
   // `agent` is the agent this socket's write is, or null for the person.
   dataset?(
-    request: import("@dohc/cli/dataset").CliDatasetRequest,
+    request: import("@dohc/cli/dataset").AnsweredDatasetRequest,
     agent: LocalDatasetAgent | null,
   ): Promise<import("@dohc/cli/dataset").DatasetResult>;
   // `origin` is the agent this socket's removal is, or null for the person.
@@ -871,6 +872,7 @@ export interface CliServerOptions {
   ): Promise<CliResultByVerb["workspaceStatus"]>;
   // The signed-in person's Notices rows that open in this workspace.
   notices?(workspaceId: string): Promise<AgentNotice[]>;
+  ownerOnlyThreads?(workspaceId: string, objectId: string): Promise<ReadonlySet<string> | null>;
   // Tells the person their agent commented on a file or replied in a comment.
   agentCommented?(comment: {
     workspaceId: string;
@@ -1569,6 +1571,7 @@ function chatsHost(context: CliWorkspaceContext, options: CliServerOptions): Cha
     filePath: (objectId) => context.filePathForObjectId(objectId),
     dispatch: (threadId) =>
       readThreadDispatchState(context.dispatchStore, context.workspaceId, threadId),
+    ownerOnlyThreads: async (objectId) => options.ownerOnlyThreads?.(context.workspaceId, objectId),
     writable: !context.readOnly,
     provisioned: () => notifyWrite(options, context),
     errorDetail: "full",
@@ -2035,8 +2038,8 @@ function runMessageLinkRecoveryQueue(options: CliServerOptions): RunMessageLinkR
 }
 
 export function disposeCliServerRuntime(options: CliServerOptions): void {
-  chatWaiters.get(options)?.close();
-  chatWaiters.delete(options);
+  closeWaiters(options);
+  serverWaiters.delete(options);
   runMessageLinkRecoveryQueues.get(options)?.close();
   runMessageLinkRecoveryQueues.delete(options);
 }
@@ -2941,6 +2944,7 @@ async function dispatchWorkspace(
   context: CliWorkspaceContext,
   options: CliServerOptions,
   completion: { replayed: boolean },
+  connectionSignal?: AbortSignal,
 ): Promise<unknown> {
   if (
     request.verb === "reply" &&
@@ -3140,6 +3144,13 @@ async function dispatchWorkspace(
       }
       const dataset = context.dataset;
       const input = request.args.request;
+      if (input.action === "watch")
+        return watchCollection(
+          input,
+          (look) => dataset(look, datasetAgent(context.writer)),
+          waitersFor(options).collections,
+          whileAsked(context, connectionSignal),
+        );
       if (context.inRoomRun && context.run && input.action === "create")
         return withRoomLayout(context, options, async (_layout, _folder, check, build) => {
           const result = await dataset(input, datasetAgent(context.writer));
@@ -5133,7 +5144,28 @@ async function dispatchAccount(
   return options.serverAccount.delete({ server, previewToken, password });
 }
 
-const chatWaiters = new WeakMap<CliServerOptions, ChatMessageWaiters>();
+interface ServerWaiters {
+  chat: CliWaiters;
+  collections: CliWaiters;
+}
+const serverWaiters = new WeakMap<CliServerOptions, ServerWaiters>();
+
+function waitersFor(options: CliServerOptions): ServerWaiters {
+  let waiters = serverWaiters.get(options);
+  if (!waiters) {
+    // Together below MAX_SOCKET_CONNECTIONS, since each wait holds its connection open.
+    waiters = { chat: new CliWaiters("Chat"), collections: new CliWaiters("Collection", 16) };
+    serverWaiters.set(options, waiters);
+  }
+  return waiters;
+}
+
+function closeWaiters(options: CliServerOptions): void {
+  const waiters = serverWaiters.get(options);
+  waiters?.chat.close();
+  waiters?.collections.close();
+}
+
 // A wait walks its reader's requests this many at a time, and returns at
 // most WATCH_BATCH of them.
 const WATCH_PAGE = 200;
@@ -5160,6 +5192,17 @@ type WatchSeen = [createdAtMs: number, messageId: string];
 
 function compareWatchSeen([leftAt, leftId]: WatchSeen, [rightAt, rightId]: WatchSeen): number {
   return leftAt - rightAt || (leftId < rightId ? -1 : leftId > rightId ? 1 : 0);
+}
+
+/** Aborts once the caller hangs up or the workspace closes. */
+function whileAsked(
+  context: CliWorkspaceContext,
+  connectionSignal: AbortSignal | undefined,
+): AbortSignal | undefined {
+  const signals = [connectionSignal, context.signal].filter(
+    (value): value is AbortSignal => value !== undefined,
+  );
+  return signals.length ? AbortSignal.any(signals) : undefined;
 }
 
 // A run dohc started waits as its run's reader: for the requests its agent
@@ -5224,11 +5267,6 @@ async function watchMessages(
   }
   const empty = { messages: [], cursor: request.args.cursor ?? encode([]) };
   const seenIds = new Set(seen.map(([, messageId]) => messageId));
-  let waiters = chatWaiters.get(options);
-  if (!waiters) chatWaiters.set(options, (waiters = new ChatMessageWaiters()));
-  const signals = [connectionSignal, context.signal].filter(
-    (value): value is AbortSignal => value !== undefined,
-  );
   // An agent you run reads as listening until the wait ends, aborts or times out.
   const endWait = context.connected ? options.agentWaiting?.(context.connected.agentId) : undefined;
   // What each answer's walk returned, with each request's thread, and the
@@ -5287,10 +5325,11 @@ async function watchMessages(
       roomWait = undefined;
     }
   };
-  const waited = waiters.wait<CliResultByVerb["watch"]>({
-    signal: signals.length ? AbortSignal.any(signals) : undefined,
+  const waited = waitersFor(options).chat.wait<CliResultByVerb["watch"]>({
+    signal: whileAsked(context, connectionSignal),
     timeoutMs: request.args.timeoutMs ?? CHAT_WATCH_TIMEOUT_MS,
     empty,
+    ready: ({ messages }) => messages.length > 0,
     subscribe: (listener) => subscribeChatWrites(context.workspaceId, listener),
     refresh: () => {
       void notifyRead(options, context, threadId ? { threadId } : undefined);
@@ -5572,7 +5611,7 @@ async function dispatchAdmitted(
       if (request.verb === "browser")
         return roomBrowser(request.args.request, context, options, signal);
       const answer = await withCallerPaths(request, context, (rebased) =>
-        dispatchWorkspace(rebased, context, options, completion),
+        dispatchWorkspace(rebased, context, options, completion, signal),
       );
       return namingKeptPages(answer, context.keptPages);
     }
@@ -5804,7 +5843,7 @@ export async function startCliServer(options: CliServerOptions): Promise<CliServ
     async close() {
       if (closed) return;
       closed = true;
-      chatWaiters.get(options)?.close();
+      closeWaiters(options);
       const serverClosed = closeServer(server);
       for (const socket of sockets) socket.destroy();
       await Promise.all([serverClosed, Promise.allSettled([...inFlight])]);

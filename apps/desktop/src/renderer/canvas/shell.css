@@ -73,15 +73,15 @@
 .cv-desk:not([data-cv-paper=Lakeside],[data-cv-backdrop]) :is(.cv-bar,.cv-saving:not(:empty)) {
   background:var(--cv-paper);box-shadow:0 0 0 5px var(--cv-paper);border-radius:10px;
 }
-.cv-tools,.cv-strip,.cv-dock,.cv-version,[data-cv-paper=Lakeside] .cv-bar,.cv-desk[data-cv-backdrop] .cv-bar {
+.cv-tools,.cv-strip,.cv-needs-place,.cv-dock,.cv-version,[data-cv-paper=Lakeside] .cv-bar,.cv-desk[data-cv-backdrop] .cv-bar {
   background:var(--cv-glass);
   box-shadow:0 1px 2px #5039110b,0 7px 18px -8px light-dark(#50391125,#0007),0 0 0 1px var(--cv-line);
   border-radius:18px;
   backdrop-filter:blur(16px) saturate(125%);
 }
-.cv-desk[data-cv-moving] :is(.cv-tools,.cv-strip,.cv-dock,.cv-version),
+.cv-desk[data-cv-moving] :is(.cv-tools,.cv-strip,.cv-needs-place,.cv-dock,.cv-version),
 .cv-desk[data-cv-moving]:is([data-cv-paper=Lakeside],[data-cv-backdrop]) .cv-bar,
-:is(.cv-desk,.cv-shared)[data-cv-backdrop=live] :is(.cv-tools,.cv-strip,.cv-dock,.cv-version,.cv-bar) {
+:is(.cv-desk,.cv-shared)[data-cv-backdrop=live] :is(.cv-tools,.cv-strip,.cv-needs-place,.cv-dock,.cv-version,.cv-bar) {
   backdrop-filter:none;
 }
 :is([data-cv-paper=Lakeside],.cv-desk[data-cv-backdrop]) .cv-bar {padding:6px 8px 6px 13px}
@@ -130,7 +130,7 @@
   display:grid;grid-template-columns:minmax(0,1fr) auto minmax(max-content,1fr);column-gap:14px;align-items:center;
 }
 .cv-strip,.cv-actions,.cv-zoom,.cv-tabs {display:flex;align-items:center;min-width:0}
-.cv-strip,.cv-actions>* {pointer-events:auto}
+.cv-strip,.cv-needs-place,.cv-actions>* {pointer-events:auto}
 .cv-strip {
   position:relative;grid-column:2;justify-self:center;gap:7px;padding:6px;
   max-width:calc(100vw - 610px);border-radius:19px;
@@ -162,7 +162,7 @@
 /* Too short for both rows as well, so a full-size widget or drawing takes the tabs' place.
    Back to canvas and Done drawing bring them back. */
 @media (max-width:660px) and (max-height:400px) {
-  .cv-shell:has([data-current-canvas] > :is([data-cv-has-expanded],[data-cv-ink-active])) .cv-strip:not(:has(.cv-pop,[role=menu])) {display:none}
+  .cv-shell:has([data-current-canvas] > :is([data-cv-has-expanded],[data-cv-ink-active])):not(:has(.cv-needs-place .cv-pop)) .cv-strip:not(:has(.cv-pop,[role=menu])) {display:none}
   .cv-shell .cv-card[data-cv-expanded] {bottom:74px}
   .cv-shell .cv-welcome {
     padding:0;background:none;

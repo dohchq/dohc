@@ -23,7 +23,7 @@
 //! sink's NotOwned branch. The seed preserves deletion detection, and paths
 //! whose policy widens re-ingest.
 
-use crate::capture_file_ids::FileIds;
+use crate::capture_file_ids::{FileIds, Observed};
 use crate::capture_folders::{DiskNames, LayerFolders, LayerNames};
 use crate::capture_sink::{
     CaptureProvenance, CapturedRoot, CarriedPass, DeferredWrites, FIRST_IMPORT_SUMMARY,
@@ -41,9 +41,9 @@ use dohc_engine_domain::{
 };
 use dohc_engine_files::{
     CancellationToken, CaptureApplyResult, CaptureOp, FileIdentity, FilesActor, FilesError,
-    FilesHandle, ImportPriority, IngestReason, ManifestEntry, PoolGauge, ReconcilePlan,
-    ReconcileRun, RespelledFolder, ScanBounds, ScanGeneration, ScanManifest,
-    apply_reconcile_plan_cancellable, take_history_name,
+    FilesHandle, ImportPriority, IngestReason, MAX_CAPTURE_BINARY_BYTES, ManifestEntry, PoolGauge,
+    ReconcilePlan, ReconcileRun, RespelledFolder, ScanBounds, ScanGeneration, ScanManifest,
+    apply_reconcile_plan_cancellable, outgrows_history, take_history_name,
 };
 use dohc_engine_runtime::actor::{
     CapturePassSettlement, CapturePlacementPath, FolderNames, RespelledFolders,
@@ -673,11 +673,12 @@ pub(crate) enum SwitchReconcileError {
     Unavailable,
     Degraded(Vec<String>),
     ApplyFailed,
-    /// The save failed, and this protected file is over the size History
-    /// takes in.
+    /// History can't take in this file, protected or under a new name, because
+    /// of its size.
     TooLarge {
         path: String,
         bytes: u64,
+        limit: u64,
     },
 }
 
@@ -896,6 +897,15 @@ impl ScanGauge {
 pub(crate) struct DriverStatus {
     bits: std::sync::atomic::AtomicU8,
     deferred_writes: std::sync::Mutex<DeferredWrites>,
+    /// Files past the size History keeps, whose older version it had when
+    /// capture last looked. Every start finds them again.
+    outgrown: std::sync::Mutex<BTreeSet<String>>,
+    /// Which file each path was at the newest look, while that look isn't the
+    /// running layer's: a version change's scan, or a layer that stopped. The
+    /// next layer's first look replaces it. Protected files' are kept nowhere
+    /// else, so one that waits under its old name is followed only while dohc
+    /// is open.
+    newest_ids: std::sync::Mutex<Option<FileIds>>,
     /// What the current layer's scans found of folders stored under another
     /// name. `None` until its opening scan has looked.
     folders: std::sync::Mutex<Option<LayerFolders>>,
@@ -1006,6 +1016,10 @@ pub(crate) struct StatusSnapshot {
 impl DriverStatus {
     pub(crate) fn deferred_writes(&self) -> Vec<String> {
         crate::lock(&self.deferred_writes).keys().cloned().collect()
+    }
+
+    pub(crate) fn outgrown(&self) -> Vec<String> {
+        crate::lock(&self.outgrown).iter().cloned().collect()
     }
 
     /// The disk and History agree on these new names for folders: dohc gave
@@ -1198,6 +1212,16 @@ impl DriverStatus {
 
 fn may_publish_early_import(status: &DriverStatus) -> bool {
     status.snapshot().phase == CapturePhase::Starting
+}
+
+/// Only the look the home's open waits for reads more files at once. A layer
+/// rebuilt in an open home scans beside the person's own work.
+fn layer_scan_bounds(status: &DriverStatus) -> ScanBounds {
+    if status.snapshot().phase == CapturePhase::Starting {
+        ScanBounds::for_opening_look()
+    } else {
+        ScanBounds::default()
+    }
 }
 
 #[cfg(test)]
@@ -1591,9 +1615,11 @@ impl FilesLayer {
     /// the layer holding the older fingerprint and the next tick restarts —
     /// recording the newer one would swallow the edit (the seed would
     /// reflect old policy while the layer claimed to be current).
+    #[allow(clippy::too_many_arguments)]
     async fn start_with_fingerprint(
         root: &Path,
         cancel: &CancellationToken,
+        bounds: ScanBounds,
         seed: Option<(ScanManifest, ScanGeneration)>,
         policy_fingerprint: Option<u64>,
         refresh_epoch: u64,
@@ -1601,9 +1627,7 @@ impl FilesLayer {
         observation: &Arc<crate::file_observation::FileObservation>,
     ) -> Result<(FilesLayer, RootBoundRun), FilesError> {
         let captured_root = bind_capture_root(root)?;
-        let files =
-            FilesActor::spawn_async_with_manifest(root.to_path_buf(), ScanBounds::default(), seed)
-                .await?;
+        let files = FilesActor::spawn_async_with_manifest(root.to_path_buf(), bounds, seed).await?;
         // Before the watcher's initial scan, so the scan's count is readable.
         scan.set(files.gauge());
         let handle = files.handle();
@@ -1866,12 +1890,21 @@ async fn manifest_seed(
         });
     }
     let manifest = ScanManifest::from_entries(entries.into_iter().map(|entry| {
-        let (size, sha256, mtime_ms) =
+        let (size, sha256, mut mtime_ms) =
             seed_identity(&policy, hints.map(|hints| &hints.stat_hints), &entry);
         let file_identity = hints.and_then(|hints| {
-            hints
-                .file_ids
-                .remembered_identity(&entry.path, size, mtime_ms, &sha256)
+            let ids = &hints.file_ids;
+            let saved = ids.remembered_identity(&entry.path, size, mtime_ms, &sha256);
+            let Some(newest) = &hints.newest_ids else {
+                return saved.or_else(|| ids.last_identity(&entry.path).filter(|_| mtime_ms == 0));
+            };
+            // The saved time belongs to the file saved with it, so it goes
+            // once the newest look found another one there.
+            let now = newest.last_identity(&entry.path);
+            if now != saved {
+                mtime_ms = 0;
+            }
+            now
         });
         (
             entry.path,
@@ -2499,6 +2532,9 @@ struct StatHintsState {
 struct SeedHints {
     stat_hints: StatHints,
     file_ids: FileIds,
+    /// The identities of a look newer than `file_ids`, which it overrules. An
+    /// older look can name a file that is no longer the one at its path.
+    newest_ids: Option<FileIds>,
     /// Leave off a head only these hints would add when the scan can't prove
     /// what became of its file (see [`stored_or_gone`]). The scan before a
     /// version change sets this, because a deletion it can't prove refuses the
@@ -2518,10 +2554,16 @@ struct LoadedHints {
 
 /// Read the stat hints beside the store, and the file ids when the root
 /// folder's identity can be read. Every failure is no hints.
-async fn load_seed_hints(actor: &ActorHandle, workspace_id: &str, root: &Path) -> LoadedHints {
+async fn load_seed_hints(
+    actor: &ActorHandle,
+    workspace_id: &str,
+    root: &Path,
+    status: &DriverStatus,
+) -> LoadedHints {
     let location = actor.location();
     let workspace_id = workspace_id.to_owned();
     let root = root.to_path_buf();
+    let newest_ids = crate::lock(&status.newest_ids).clone();
     tokio::task::spawn_blocking(move || {
         let (stat_hints, stat_hints_digest) =
             crate::capture_stat_hints::read_stat_hints(location.folder(), &workspace_id);
@@ -2538,6 +2580,7 @@ async fn load_seed_hints(actor: &ActorHandle, workspace_id: &str, root: &Path) -
             hints: SeedHints {
                 stat_hints,
                 file_ids,
+                newest_ids,
                 provable_only: false,
             },
             stat_hints_digest,
@@ -2554,31 +2597,38 @@ async fn load_seed_hints(actor: &ActorHandle, workspace_id: &str, root: &Path) -
 /// has not recorded yet shows as a difference from this look. It holds no
 /// mtimes, so the scan still hashes every file.
 async fn last_look(
+    root: &Path,
     actor: &ActorHandle,
     workspace_id: &str,
+    status: &DriverStatus,
     live_files: Option<FilesHandle>,
 ) -> SeedHints {
     let live = match live_files {
         Some(files) => files.stat_hints(None).await.ok().flatten(),
         None => None,
     };
-    let look = match live {
-        Some(live) => crate::capture_stat_hints::seen(live.entries),
+    // The identities tell a renamed file that waits under its old name from a
+    // deleted one.
+    let hints = match live {
+        Some(live) => {
+            let newest = crate::lock(&status.newest_ids).clone();
+            SeedHints {
+                newest_ids: newest.or_else(|| Some(FileIds::in_memory(&live))),
+                stat_hints: crate::capture_stat_hints::seen(live.entries),
+                ..SeedHints::default()
+            }
+        }
         // No layer, or one that stopped after the fence took its handle.
         None => {
-            let location = actor.location();
-            let workspace_id = workspace_id.to_owned();
-            tokio::task::spawn_blocking(move || {
-                crate::capture_stat_hints::read_stat_hints(location.folder(), &workspace_id).0
-            })
-            .await
-            .unwrap_or_default()
+            load_seed_hints(actor, workspace_id, root, status)
+                .await
+                .hints
         }
     };
     SeedHints {
-        stat_hints: look.without_mtimes(),
-        file_ids: FileIds::default(),
+        stat_hints: hints.stat_hints.without_mtimes(),
         provable_only: true,
+        ..hints
     }
 }
 
@@ -2607,6 +2657,7 @@ impl RealEnv {
         };
         if let Some(folders) = &*crate::lock(&self.status.folders) {
             snapshot.entries = folders.settled_entries(snapshot.entries);
+            snapshot.unread = folders.settled_entries(snapshot.unread);
         }
         // Without the policy, narrowed paths can't be told apart; wait for it.
         let PolicyState::Known(policy) = read_capture_policy(&self.root) else {
@@ -2630,7 +2681,7 @@ impl RealEnv {
                 digest_of, encode, persistable_hints, write_stat_hints,
             };
             let narrowed = |path: &str| policy_excludes(&policy, path);
-            let file_ids = persistable_file_ids(&snapshot.entries, narrowed);
+            let file_ids = persistable_file_ids(&snapshot.entries, &snapshot.unread, narrowed);
             let hints = persistable_hints(snapshot.entries, narrowed);
             let Some(encoded) = encode(&workspace_id, &hints) else {
                 return Ok::<_, std::io::Error>(PersistOutcome::TooLarge);
@@ -2907,6 +2958,7 @@ impl DriverEnv for RealEnv {
             self.status.snapshot().phase,
             CapturePhase::Starting | CapturePhase::Importing
         );
+        let bounds = layer_scan_bounds(&self.status);
         #[cfg(feature = "harness")]
         let gate_wait = self
             .apply_probe
@@ -2945,7 +2997,8 @@ impl DriverEnv for RealEnv {
         // layer claims to be current).
         let fingerprint_before_seed = policy_fingerprint(&self.root);
         self.rules = Some(Arc::new(read_capture_policy(&self.root)));
-        let loaded = load_seed_hints(&self.actor, &self.workspace_id, &self.root).await;
+        let loaded =
+            load_seed_hints(&self.actor, &self.workspace_id, &self.root, &self.status).await;
         // A new files actor counts revisions from its own start.
         self.stat_hints.revision = None;
         self.stat_hints.digest = loaded.stat_hints_digest;
@@ -2991,6 +3044,7 @@ impl DriverEnv for RealEnv {
         let (fresh, initial) = FilesLayer::start_with_fingerprint(
             &self.root,
             cancel,
+            bounds,
             seed.into_scan_seed(),
             fingerprint_before_seed,
             refresh_epoch,
@@ -3243,6 +3297,7 @@ impl DriverEnv for RealEnv {
             let _ = self.actor.between_writes(forget).await;
         }
         self.set_live_files(Some(fresh.files.handle()));
+        *crate::lock(&self.status.newest_ids) = None;
         // With the folders this look recorded.
         self.names.changed(&self.actor, &self.workspace_id).await;
         let renamed = !cancel.is_cancelled()
@@ -3463,6 +3518,10 @@ impl DriverEnv for RealEnv {
         let files = layer.files.handle();
         self.persist_stat_hints(&files, true).await;
         let seen = files.stat_hints(None).await;
+        // A version change may have looked after this layer did.
+        if let Ok(Some(seen)) = &seen {
+            crate::lock(&self.status.newest_ids).get_or_insert_with(|| FileIds::in_memory(seen));
+        }
         if let Some(folders) = &*crate::lock(&self.status.folders)
             && let Ok(Some(seen)) = seen
         {
@@ -3502,7 +3561,7 @@ pub(crate) async fn reconcile_full_for_switch(
     }
     let look = match undo {
         Some(_) => None,
-        None => Some(last_look(actor, workspace_id, live_files).await),
+        None => Some(last_look(root, actor, workspace_id, status, live_files).await),
     };
     let seed = manifest_seed(root, actor, workspace_id, undo, look.as_ref())
         .await
@@ -3536,6 +3595,11 @@ pub(crate) async fn reconcile_full_for_switch(
         .reconcile(token.clone())
         .await
         .map_err(|_| SwitchReconcileError::Unavailable);
+    let observed = match &run {
+        Ok(ReconcileRun::Completed(plan)) => Observed::by(plan),
+        _ => Observed::default(),
+    };
+    let mut recorded = false;
     if undo.is_none()
         && let Ok(ReconcileRun::Completed(plan)) = &mut run
         && !plan.degraded
@@ -3560,12 +3624,14 @@ pub(crate) async fn reconcile_full_for_switch(
             Err(SwitchReconcileError::Degraded(degraded_paths))
         }
         Ok(run) => {
+            recorded = true;
             let has_ops = matches!(&run, ReconcileRun::Completed(plan) if !plan.ops.is_empty());
             let respelled = match &run {
                 ReconcileRun::Completed(plan) => plan.respelled_folders.clone(),
                 _ => Vec::new(),
             };
-            let failure = oversized_secret(&run).unwrap_or(SwitchReconcileError::ApplyFailed);
+            let oversized = oversized_secrets(&run);
+            let renamed = oversized_moves(&run);
             let context = ApplyRunContext {
                 root,
                 actor,
@@ -3598,8 +3664,28 @@ pub(crate) async fn reconcile_full_for_switch(
                 Ok(stats) => stats.deferred > 0,
                 Err(_) => true,
             };
-            if !applied || deferred {
-                Err(failure)
+            // A version change writes protected files by itself, so one whose
+            // text History could not take in stops it.
+            let kept_older = {
+                let listed = crate::lock(&status.outgrown);
+                oversized
+                    .into_iter()
+                    .find(|(path, _)| !applied || listed.contains(path))
+            };
+            let kept_older = match kept_older {
+                None if undo.is_none() => grown_secret(root, actor, workspace_id).await,
+                kept_older => kept_older,
+            };
+            if let Some((path, bytes)) = kept_older {
+                Err(SwitchReconcileError::TooLarge {
+                    path,
+                    bytes,
+                    limit: MAX_SECRET_FILE_BYTES as u64,
+                })
+            } else if !applied || deferred {
+                Err(waiting_under_old_name(actor, workspace_id, status, renamed)
+                    .await
+                    .unwrap_or(SwitchReconcileError::ApplyFailed))
             } else {
                 // A folder a person renamed gets its name in the version about
                 // to be left. One that can't be renamed now waits, and gets it
@@ -3618,28 +3704,99 @@ pub(crate) async fn reconcile_full_for_switch(
             }
         }
     };
+    // What it saw is newer than the running layer's look, which a new layer now
+    // replaces, also when it recorded none of it.
+    if undo.is_none()
+        && !matches!(result, Ok(false))
+        && let Ok(Some(seen)) = handle.stat_hints(None).await
+    {
+        let mut newest = FileIds::in_memory(&seen);
+        newest.add_observed(&observed, recorded);
+        *crate::lock(&status.newest_ids) = Some(newest);
+    }
     files.close().await;
     result
 }
 
-/// The first protected file in `run` that History cannot take in. Saving its
-/// text always fails, so a failed save names it.
-fn oversized_secret(run: &ReconcileRun) -> Option<SwitchReconcileError> {
+/// Whether the file at `path` is past the size History keeps right now.
+pub(crate) fn outgrown_on_disk(root: &Path, path: &str) -> bool {
+    std::fs::symlink_metadata(root.join(path))
+        .is_ok_and(|entry| entry.is_file() && outgrows_history(path, entry.len()))
+}
+
+/// The protected files in `run` that are too large for History to take in.
+fn oversized_secrets(run: &ReconcileRun) -> Vec<(String, u64)> {
     let ReconcileRun::Completed(plan) = run else {
-        return None;
+        return Vec::new();
     };
-    plan.ops.iter().find_map(|op| match op {
+    let oversized = plan.ops.iter().filter_map(|op| match op {
         CaptureOp::Ingest { path, size, .. }
             if *size > MAX_SECRET_FILE_BYTES as u64
                 && dohc_engine_files::policy::classify_engine_file_path(path)
                     == dohc_engine_files::policy::PathClassification::Secret =>
         {
-            Some(SwitchReconcileError::TooLarge {
-                path: path.clone(),
-                bytes: *size,
-            })
+            Some((path.clone(), *size))
         }
         _ => None,
+    });
+    oversized.collect()
+}
+
+/// The first protected file of the version about to be left that is now too
+/// large to save. A scan leaves out one past the size it reads.
+async fn grown_secret(
+    root: &Path,
+    actor: &ActorHandle,
+    workspace_id: &str,
+) -> Option<(String, u64)> {
+    let paths = actor.protected_files(workspace_id.to_owned()).await.ok()?;
+    paths.into_iter().find_map(|path| {
+        let entry = std::fs::symlink_metadata(root.join(&path)).ok()?;
+        (entry.is_file() && outgrows_history(&path, entry.len())).then_some((path, entry.len()))
+    })
+}
+
+/// The renamed files in `run` past the size History keeps, by new name.
+fn oversized_moves(run: &ReconcileRun) -> Vec<(String, u64)> {
+    let ReconcileRun::Completed(plan) = run else {
+        return Vec::new();
+    };
+    let moved = plan.ops.iter().filter_map(|op| match op {
+        CaptureOp::Ingest { path, size, .. }
+            if plan.moves.contains_key(path) && outgrows_history(path, *size) =>
+        {
+            Some((path.clone(), *size))
+        }
+        _ => None,
+    });
+    moved.collect()
+}
+
+/// The first of `renamed` that History still has under its old name only. It
+/// waits there until a person renames it back or makes it smaller.
+async fn waiting_under_old_name(
+    actor: &ActorHandle,
+    workspace_id: &str,
+    status: &DriverStatus,
+    renamed: Vec<(String, u64)>,
+) -> Option<SwitchReconcileError> {
+    let listed: Vec<(String, u64)> = {
+        let outgrown = crate::lock(&status.outgrown);
+        let listed = renamed
+            .into_iter()
+            .filter(|(path, _)| outgrown.contains(path));
+        listed.collect()
+    };
+    let paths = listed.iter().map(|(path, _)| path.clone()).collect();
+    let synced = actor.synced_files(workspace_id.to_owned(), paths).await;
+    let synced = synced.ok()?;
+    let (path, bytes) = listed
+        .into_iter()
+        .find(|(path, _)| !synced.contains(path))?;
+    Some(SwitchReconcileError::TooLarge {
+        path,
+        bytes,
+        limit: MAX_CAPTURE_BINARY_BYTES,
     })
 }
 
@@ -3754,6 +3911,7 @@ struct ApplyRunContext<'a> {
 
 struct CaptureThreadOutcome {
     unchanged_non_ownable: BTreeSet<String>,
+    outgrown: BTreeSet<String>,
     plan: ReconcilePlan,
     result: CaptureApplyResult,
     deferred_writes: DeferredWrites,
@@ -4232,6 +4390,12 @@ async fn apply_bound_run_with_handle(
             .await
         {
             for ((from, to), object_id) in moves.into_iter().zip(unrecorded) {
+                // The sink looks up a protected file by itself.
+                if dohc_engine_files::policy::classify_engine_file_path(&from)
+                    == dohc_engine_files::policy::PathClassification::Secret
+                {
+                    continue;
+                }
                 let Some(object_id) = object_id else {
                     plan.moves.remove(&to);
                     continue;
@@ -4349,6 +4513,7 @@ async fn apply_bound_run_with_handle(
                 apply_plan.ops.len(),
                 true,
             );
+            sink.outgrown_from.clone_from(&apply_plan.outgrown_from);
             let result = apply_reconcile_plan_cancellable(
                 &apply_plan,
                 &mut sink,
@@ -4366,6 +4531,15 @@ async fn apply_bound_run_with_handle(
                 });
                 drop(apply_phase);
             }
+            // The scan reads none of these. One a cloud provider took off this
+            // computer can be small.
+            sink.outgrown.extend(
+                apply_plan
+                    .retained_unread
+                    .iter()
+                    .filter(|path| outgrown_on_disk(&apply_root, path))
+                    .cloned(),
+            );
             let mut collection_release_generation = 0;
             let collections =
                 if result.failed_applies.is_empty() && !result.degraded && result.completed() {
@@ -4406,6 +4580,7 @@ async fn apply_bound_run_with_handle(
                 provenance: sink.provenance_mut().clone(),
                 rules: sink.files_policy().clone(),
                 unchanged_non_ownable: sink.unchanged_non_ownable,
+                outgrown: sink.outgrown,
             });
         });
     let applied: Option<CaptureThreadOutcome> = match apply_thread {
@@ -4418,6 +4593,7 @@ async fn apply_bound_run_with_handle(
     };
     let Some(CaptureThreadOutcome {
         unchanged_non_ownable,
+        outgrown,
         plan,
         mut result,
         mut deferred_writes,
@@ -4629,6 +4805,13 @@ async fn apply_bound_run_with_handle(
     }
     let clean = result.failed_applies.is_empty() && !result.degraded;
     status.record_secret_key(secret_key, clean);
+    {
+        let mut listed = crate::lock(&status.outgrown);
+        for path in result.applied_paths.iter().chain(&result.not_owned_paths) {
+            listed.remove(path);
+        }
+        listed.extend(outgrown);
+    }
     // One event per settled batch/reconcile pass that settled anything. The
     // domain writes are already durable here, so the announce happens even if
     // the files-layer ack below fails — the renderer must never stay stale over bookkeeping.
@@ -4640,18 +4823,21 @@ async fn apply_bound_run_with_handle(
     // retained loop above (which reports its retires via not_owned_paths).
     // Gating on applied_paths alone left the renderer permanently stale for
     // exactly those moments.
-    // An oversized file with no head to retire settles the manifest but
-    // records no moment. Keep the complete receipt for acknowledgement.
-    let mut announced = std::borrow::Cow::Borrowed(&result.not_owned_paths);
+    // An oversized file settles the manifest but records no moment, with a
+    // head or without. Keep the complete receipt for acknowledgement.
+    let mut applied = std::borrow::Cow::Borrowed(&result.applied_paths);
+    let mut not_owned = std::borrow::Cow::Borrowed(&result.not_owned_paths);
     if !unchanged_non_ownable.is_empty() {
-        announced
-            .to_mut()
-            .retain(|path| !unchanged_non_ownable.contains(path));
+        for announced in [&mut applied, &mut not_owned] {
+            announced
+                .to_mut()
+                .retain(|path| !unchanged_non_ownable.contains(path));
+        }
     }
-    if !result.applied_paths.is_empty() || !announced.is_empty() {
+    if !applied.is_empty() || !not_owned.is_empty() {
         events.emit(
             CAPTURE_MOMENT_RECORDED_EVENT,
-            moment_recorded_payload(workspace_id, &result.applied_paths, &announced),
+            moment_recorded_payload(workspace_id, &applied, &not_owned),
         );
     }
     let completed = result.completed();

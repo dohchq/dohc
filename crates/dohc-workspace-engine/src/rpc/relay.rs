@@ -411,6 +411,38 @@ fn direct_write_json(write: &dohc_engine_sync::DirectWriteReport) -> Value {
     }
 }
 
+/// The files a pull's page removed.
+fn removed_paths(page: &[dohc_engine_sync::MomentMaterializationChange]) -> Vec<String> {
+    page.iter()
+        .filter(|change| change.operation == "delete")
+        .map(|change| change.path.clone())
+        .collect()
+}
+
+/// Have capture look at the files a pull removed once the pull is done with
+/// them. Until then it leaves one that is back alone.
+fn look_again(open: &OpenWorkspace, removed: Vec<String>) {
+    if removed.is_empty() {
+        return;
+    }
+    if let Some(files) = lock(&open.capture)
+        .as_ref()
+        .and_then(|capture| capture.live_files())
+    {
+        files.notify_paths(removed);
+    }
+}
+
+/// Have capture record the files a pull was to delete, once it is given up.
+pub(super) fn keep_files_of_abandoned_pull(open: &OpenWorkspace) {
+    if let Some(files) = lock(&open.capture)
+        .as_ref()
+        .and_then(|capture| capture.live_files())
+    {
+        files.request_rescan();
+    }
+}
+
 fn relay_cursor_json(cursor: &RelayCursor) -> Value {
     json!({
         "kind": "relay",
@@ -1286,11 +1318,14 @@ impl EngineService {
     /// Run a relay step that can abandon an unfinished ordinary pull: a final
     /// claim refusal, which the step saves and then answers with, or a
     /// replication identity change. Once the pull's token is gone, the
-    /// Collections update it held back runs, whatever the step answered.
+    /// Collections update it held back runs, whatever the step answered. Under
+    /// a new identity the pull starts over and deletes its files then, so only
+    /// one that `ends` leaves them to capture.
     async fn wake_after_abandoned_pull<T>(
         &self,
         ctx: &RequestContext,
         open: &OpenWorkspace,
+        ends: bool,
         step: impl std::future::Future<Output = Result<T, WireError>>,
     ) -> Result<T, WireError> {
         let unfinished = || {
@@ -1302,6 +1337,9 @@ impl EngineService {
         let answer = step.await;
         if held && matches!(unfinished().await, Ok(false)) {
             self.collections_changed(ctx, open).await;
+            if ends {
+                keep_files_of_abandoned_pull(open);
+            }
         }
         answer
     }
@@ -1793,6 +1831,7 @@ impl EngineService {
             () = cancellation.token.cancelled() => return Err(cancellation.interruption("sync.materializePendingCursor")),
             guard = Arc::clone(&open.capture_apply_gate).lock_owned() => guard,
         };
+        let removed = removed_paths(&paths);
         // The page stops for cancellation only before it changes anything.
         Self::read_under_ctx(
             &cancellation,
@@ -1807,6 +1846,7 @@ impl EngineService {
             ),
         )
         .await?;
+        look_again(&open, removed);
         if !Arc::ptr_eq(&open, &self.open(Some(bound_handle))?) {
             return Err(workspace_unavailable());
         }
@@ -1867,6 +1907,7 @@ impl EngineService {
                 () = cancellation.token.cancelled() => return Err(cancellation.interruption("sync.commitCursor")),
                 guard = Arc::clone(&open.capture_apply_gate).lock_owned() => guard,
             };
+            let removed = removed_paths(&page_paths);
             Self::read_under_ctx(
                 &cancellation,
                 "sync.commitCursor",
@@ -1879,6 +1920,7 @@ impl EngineService {
                 ),
             )
             .await?;
+            look_again(&open, removed);
         }
         let consumed =
             self.consume_pending_cursor(bound_handle, &open.workspace_id, kind, &token)?;
@@ -2221,6 +2263,7 @@ impl EngineService {
             .wake_after_abandoned_pull(
                 ctx,
                 &open,
+                true,
                 self.relay_execute(ctx, &open, configuration, claim, "sync.claim"),
             )
             .await?;
@@ -2433,6 +2476,7 @@ impl EngineService {
             .wake_after_abandoned_pull(
                 ctx,
                 &open,
+                false,
                 self.relay_execute(ctx, &open, configuration, recover, "sync.recoverOrigin"),
             )
             .await?;

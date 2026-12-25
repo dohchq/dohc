@@ -2,7 +2,7 @@
 
 Use React, form controls, charts, and Collection queries without installing packages. dohc includes fixed versions of these modules. You can import them directly in your app.
 
-Start with the [smallest working example](#minimal-example) or find an import below.
+Start with the [smallest working example](#minimal-example) or find an import below. From a terminal, [`dohc-dev my-app --new`](../../apps/desktop/src/dev/README.md#start-a-new-app) writes a working app with its own Collection and editor types.
 
 The `dohc/*` modules are [MIT licensed](https://github.com/dohchq/dohc/blob/main/packages/app-kit/LICENSE), so you can use them in closed-source apps if you include the license notice. The icons in `dohc/icons` keep [Lucide's license](https://lucide.dev/license).
 
@@ -200,7 +200,7 @@ const rows = useMemo(() => data?.flatMap((page) => page.rows) ?? [], [data]);
 
 ## Minimal `app.publish.json`
 
-`version` is the app level: the oldest dohc features the app needs. Set it to 6, the current level. An older dohc refuses the app and asks the person to update dohc instead of failing to build it. See [app level](workspace-file-versions.md#app-level).
+`version` is the app level: the oldest dohc features the app needs. Set it to 8, the current level. An older dohc refuses the app and asks the person to update dohc instead of failing to build it. See [app level](workspace-file-versions.md#app-level).
 
 `inputs` and `packageMap` are optional. When `inputs` is omitted, dohc includes the supported source files in the app folder and leaves out `app.publish.json`, `dataset.json`, co-located Collection schemas and operations, strict Collection subfolders, top-level `changes/` and `revisions/`, `collection.yaml`, `automations.yaml`, `package.json`, `dohc.json`, `tsconfig*.json`, `*.test.*`, `*.spec.*`, dotfiles, and `node_modules`. Relative script imports without extensions (for example `./Summary` or `./date.utils`) resolve unambiguously across `.tsx`, `.ts`, `.jsx`, `.js`, and `index.*`.
 
@@ -208,7 +208,7 @@ A Collection binding can name operations directly and omit `revision` and `revis
 
 ```json
 {
-  "version": 6,
+  "version": 8,
   "entryPath": "main.tsx",
   "dataset": {
     "kind": "dataset",
@@ -218,13 +218,48 @@ A Collection binding can name operations directly and omit `revision` and `revis
 }
 ```
 
+## Field names (`fieldNames`)
+
+A generated operation takes field IDs. With `"fieldNames": true` on the binding, the app sends field names and gets them back:
+
+```json
+{
+  "version": 8,
+  "entryPath": "main.tsx",
+  "dataset": {
+    "kind": "dataset",
+    "datasetPath": "expenses/dataset.json",
+    "operations": ["listExpenses", "addExpense"],
+    "fieldNames": true
+  }
+}
+```
+
+```tsx
+type Expenses = { rows: { id: string; values: { Merchant: string; Amount: number } }[] };
+
+const largest = useDatasetQuery<Expenses>("listExpenses", {
+  sort: { field: "Amount", direction: "desc" },
+});
+const addExpense = useDatasetMutation("addExpense");
+await addExpense.mutate({ values: { Merchant: "Corner shop", Amount: 4.5 } });
+```
+
+- `filters`, `sort`, `range`, and `group` take `field` in place of `fieldId`. `groupBy` takes a name, and `values` is keyed by name.
+- It covers the operations dohc wrote. An operation you wrote gets its input, and returns its result, unchanged.
+- Write yours as `globalThis.operations.name = …`, or together in one `globalThis.operations = { … }`. If the source adds any another way, such as with a loop, a spread, or `Object.assign`, or names a variable `operations`, dohc can't tell whose code runs, and every operation of that Collection uses field IDs.
+- An app uses the names from the rules it was approved with, so it keeps working after someone renames a field. Prepare it again to use the new names.
+- A wrong name changes nothing. The Collection's owner is told which fields the operation takes. Anyone else is told only which name was wrong, or to sign in first where a row rule needs it.
+- In an app with several Collections, each binding sets its own. Personal apps cannot use it.
+- `dohc dataset types` describes `values` by field ID.
+
 ## Multi-Collection apps (`datasets`)
 
 An app can bind between 1 and 16 Collections on the same host by replacing `dataset` with a `datasets` map keyed by lowercase alias (`^[a-z][a-z0-9_-]{0,63}$`, excluding the reserved names `constructor` and `prototype`). Each alias maps to one Collection reference and cannot share a `datasetId` with another alias. Share links, Member apps, and phone apps take `datasets` too, and hear when any of their Collections changes.
 
 ```json
 {
-  "version": 6,
+  "version": 8,
   "entryPath": "main.tsx",
   "datasets": {
     "expenses": {
@@ -280,7 +315,21 @@ Collection definitions can use `formatVersion: 2` to declare tables, fields, and
 
 ## Typed rows and operations
 
-`dohc dataset types` writes TypeScript declarations for a Collection's approved revision to `.dohc/types/<name>-<datasetId>.d.ts` at the workspace root and returns the exact `path`. `<name>` comes from the Collection's folder, for example `.dohc/types/expenses-11111111-1111-4111-8111-111111111101.d.ts` for `expenses/dataset.json`.
+With [`dohc-dev`](../../apps/desktop/src/dev/README.md#types-in-your-editor), the hooks know your Collections' operations by themselves. `useDatasetQuery("listExpenses")` returns that operation's rows, and a wrong operation name, field or value is a type error. Leave out the hooks' type arguments to get this. A call with its own, such as `useDatasetQuery<Row[]>("listExpenses")`, takes any operation and input and returns what you named. `DatasetInput<"name">` and `DatasetOutput<"name">` from `dohc/app` are the same types by name, with the alias second in an app with several Collections:
+
+```tsx
+import { useDatasetPages, type DatasetOutput } from "dohc/app";
+
+type Expense = DatasetOutput<"listExpenses">["rows"][number];
+const { data } = useDatasetPages("listExpenses", { sort: { field: "Amount", direction: "desc" } });
+```
+
+- They cover the operations dohc wrote, by field name with `fieldNames` and by field ID without it. An operation of your own takes and returns `unknown` until it has a [contract](#typed-actions).
+- A `groupBy` read returns groups instead of rows, so name its type yourself: `useDatasetQuery<Groups>("listExpenses", { groupBy: "Category", limit: 8 })`.
+- A name or alias your code only has when it runs, such as a `string`, isn't checked, and `data` is `unknown`. A query that leaves out an input its operation needs isn't caught either.
+- `useApp()`'s `invoke` and `read` aren't typed this way.
+
+Without dohc-dev, `dohc dataset types` writes TypeScript declarations for a Collection's approved revision to `.dohc/types/<name>-<datasetId>.d.ts` at the workspace root and returns the exact `path`. `<name>` comes from the Collection's folder, for example `.dohc/types/expenses-11111111-1111-4111-8111-111111111101.d.ts` for `expenses/dataset.json`.
 
 ```bash
 dohc dataset types '{"workspaceId":"<workspaceId>","datasetPath":"expenses/dataset.json"}'
@@ -330,7 +379,8 @@ An `action` can declare a `contract` in `dataset.json`: the input it takes and t
   "readOnly": false,
   "contract": {
     "input": { "object": { "id": "string", "status": { "enum": ["open", "done"] }, "note": { "nullable": "string" } }, "optional": ["note"] },
-    "output": { "object": { "status": { "enum": ["open", "done"] } } }
+    "output": { "object": { "status": { "enum": ["open", "done"] } } },
+    "checked": true
   }
 }
 ```
@@ -343,7 +393,9 @@ import type { Input, Output } from "../.dohc/types/tasks-11111111-1111-4111-8111
 const setStatus = useDatasetMutation<Input<"setStatus">, Output<"setStatus">>("setStatus");
 ```
 
-dohc does not check values against a contract. Check input in `operations.js` and refuse what it can't take. When an owner reviews a change, an app built on an action is marked **Needs update** if the action stops accepting input it took before or can return output the app doesn't expect. A change to a contract alone keeps the app's approval. Type the results of actions without a contract with `Row`, `fields`, or your own types.
+With `"checked": true`, dohc holds every caller to the contract. It refuses input that doesn't fit before the action runs, including a key the contract doesn't name. It refuses a result that doesn't fit before anything is saved, though a result may hold more than the contract names. The owner and their agent read what was wrong and what the action takes. Everyone else hears only that the action can't take that input, or that it did not work. Undo is held to it too, so the contract of an action that `reversedBy` names must still take every `undo` value saved before. Without `checked`, a contract only gives types, so check input in the action's own code and refuse what it can't take.
+
+When an owner reviews a change, an app built on an action is marked **Needs update** if the action stops accepting input it took before or can return output the app doesn't expect. A change to a contract alone keeps the app's approval. Type the results of actions without a contract with `Row`, `fields`, or your own types.
 
 ## Staging an app and its Collections together
 

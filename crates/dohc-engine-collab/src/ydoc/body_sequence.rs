@@ -11,7 +11,7 @@ use yrs::types::text::TextItem;
 
 const TOP: &str = "doc";
 pub(crate) const BOUNDARY: &str = "block";
-const PARAGRAPH: &str = "paragraph";
+pub(super) const PARAGRAPH: &str = "paragraph";
 pub(super) const MAX_PATH_ENTRIES: usize = 64;
 const MAX_ID_BYTES: usize = 32;
 const MAX_COLUMN_WIDTHS: usize = 1000;

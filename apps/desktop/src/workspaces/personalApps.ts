@@ -11,7 +11,7 @@ import {
   type AppDatasetReference,
   type DatasetDescription,
 } from "@dohc/security-contract/dataset";
-import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
+import { describeDatasetFiles } from "@dohc/security-contract/dataset-artifacts";
 import { isShareablePath } from "@dohc/security-contract/share-selector";
 import { pathCollisionKey } from "@dohc/workspace-contracts/path-floor";
 import { isSharedWithMePath } from "@dohc/workspace-core";
@@ -29,7 +29,7 @@ import {
 import type { ClosedAppBuild, ClosedAppBuildRequest } from "./closedAppCompiler";
 import type { LocalAppLaunchBackend, LocalAppLaunchHost } from "./localAppLaunch";
 import { datasetTypes, DATASET_TYPES_FOLDER } from "./datasetTypes";
-import type { AppApprover } from "./appApproval";
+import type { AppApprover, AppWaits } from "./appApproval";
 import {
   createLocalAppStore,
   type LocalAppKind,
@@ -101,7 +101,11 @@ async function walk(folder: string, under: string | undefined) {
   const visit = async (relative: string) => {
     const entries = await readdir(join(folder, ...relative.split("/").filter(Boolean)), {
       withFileTypes: true,
-    }).catch(() => []);
+    }).catch((error: NodeJS.ErrnoException) => {
+      // An app's folder that can't be read is not an app without files.
+      if (relative === under && error.code !== "ENOENT") throw error;
+      return [];
+    });
     for (const entry of entries) {
       if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
       const path = relative ? `${relative}/${entry.name}` : entry.name;
@@ -236,6 +240,8 @@ export async function readCollectionRules(
     versionId: string;
     datasetPath: string;
     revision: number;
+    /** The rules the files are expected to hold. */
+    revisionSha256: string | undefined;
     signal: AbortSignal;
     readable(path: string): boolean;
     missing(): Error;
@@ -267,19 +273,14 @@ export async function readCollectionRules(
   const definition = parseDatasetDefinition(JSON.parse(descriptor!), {
     descriptorPath: options.datasetPath,
   });
-  const [schemaSql, operationSource] = await read([
-    definition.schemaPath,
-    definition.operationsPath,
-  ]);
+  const [source, operations] = await read([definition.schemaPath, definition.operationsPath]);
+  const schemaSql = source!;
   return {
-    revision: describeDatasetRevision({
-      definition,
-      revision: options.revision,
-      schemaSql: schemaSql!,
-      operationSource: operationSource!,
-    }),
-    schemaSql: schemaSql!,
-    operationSource: operationSource!,
+    ...describeDatasetFiles(
+      { definition, revision: options.revision, schemaSql, operationSource: operations! },
+      options.revisionSha256,
+    ),
+    schemaSql,
   };
 }
 
@@ -309,6 +310,11 @@ export function memberDatasetCapability(
   if (("linkReads" in reference && reference.linkReads?.length) || reference.createFields?.length)
     throw new Error(
       `Personal apps cannot use linkReads or createFields. Remove them from ${description.name}'s entry in app.publish.json.`,
+    );
+  // What a member sees of a Collection doesn't say whose code an action runs.
+  if (reference.fieldNames)
+    throw new Error(
+      `Personal apps cannot use fieldNames. Remove it from ${description.name}'s entry in app.publish.json, and use field IDs.`,
     );
   if (
     reference.revision !== undefined &&
@@ -540,6 +546,7 @@ export function createPersonalApps(options: {
     approval: store.approval,
     checkApproval: store.checkApproval,
     has: (publicationId: string) => store.has(publicationId),
+    heldApp: (publicationId: string) => store.heldRow(publicationId)?.candidate,
     list: (appRoot: string) =>
       store.list(appRoot).map((row) => ({
         ...ofKind(row.kind).describe(row),
@@ -612,6 +619,7 @@ export function createPersonalAppPublication<
     operation: Operation,
     input: { submitId: string; files: OfferedFile[] },
   ): ReturnType<typeof sendShareProposal>;
+  waits?(workspaceId: string, appRoot: string, asks: AppWaits | null): Promise<void>;
   verify?(): Pick<VerifyLocalAppFrontendDeps, "compileDataset" | "datasetRuntime" | "runBrowser">;
 }) {
   const folderOf = (workspace: Workspace) =>
@@ -650,13 +658,14 @@ export function createPersonalAppPublication<
     if (input.publicationId !== undefined || input.versionId !== "main") return byAppRoot();
     const { signal } = operation;
     const bindings = new Map<string, Awaited<ReturnType<typeof describe>>>();
-    const artifacts = (datasetPath: string, revision: number) =>
+    const artifacts = (datasetPath: string, approved: DatasetDescription) =>
       deps.withAdapter(workspace, (adapter) =>
         readCollectionRules(adapter, {
           workspaceId: workspace.workspaceId,
           versionId: "main",
           datasetPath,
-          revision,
+          revision: approved.revision,
+          revisionSha256: approved.revisionSha256,
           signal,
           readable: (path) => isShareablePath(path) && !isSharedWithMePath(path),
           missing: () => new Error("Collection rules are unavailable here."),
@@ -694,7 +703,7 @@ export function createPersonalAppPublication<
           throw new CollectionRulesUnavailableError(
             `${description.name}'s rules aren't available to people it's shared with, so dohc can't check this app on an empty copy. Prepare it, then approve it, or say that it waits for the person in Your apps on that canvas.`,
           );
-        const read = await artifacts(datasetPath, description.revision).catch(() => {
+        const read = await artifacts(datasetPath, description).catch(() => {
           signal.throwIfAborted();
           return null;
         });
@@ -723,6 +732,7 @@ export function createPersonalAppPublication<
       return memberDatasetCapability(reference, datasetId, description, edits, alias);
     },
     appSource,
+    ...(deps.waits ? { waits: deps.waits } : {}),
     ...(deps.verify ? { verifyFrontend } : {}),
     launchLocalDataset: async (workspace, publicationId, signal) =>
       (await deps.hostFor(workspace, signal)).launcher.launch(publicationId, signal),
@@ -750,8 +760,9 @@ export function createPersonalAppPublication<
     if (reviewing && (await deps.hostFor(workspace, signal)).apps.approval(appRoot).revision)
       return;
     const { apps } = await openPersonalAppFolder(folderOf(workspace), []);
-    if (!apps.some((app) => app.appRoot === appRoot))
-      throw new Error("Set appRoot to the app's folder name, exactly as personalFolder lists it.");
+    if (apps.some((app) => app.appRoot === appRoot)) return;
+    await deps.waits?.(workspace.workspaceId, appRoot, null);
+    throw new Error("Set appRoot to the app's folder name, exactly as personalFolder lists it.");
   };
   // Every refusal comes before anything leaves this computer.
   const offer = async (

@@ -621,6 +621,27 @@ impl EngineService {
                 .await
                 .unwrap_or_default(),
         );
+        let outgrown = lock(&open.capture)
+            .as_ref()
+            .map(|driver| driver.status().outgrown())
+            .unwrap_or_default();
+        let outgrown = if outgrown.is_empty() {
+            outgrown
+        } else {
+            let synced = open
+                .actor
+                .synced_files(open.workspace_id.clone(), outgrown)
+                .await
+                .map_err(map_runtime)?;
+            // Capture need not record a file that shrank or went away since.
+            let root = open.root.clone();
+            tokio::task::spawn_blocking(move || {
+                let still = |path: &String| capture_driver::outgrown_on_disk(&root, path);
+                synced.into_iter().filter(still).collect()
+            })
+            .await
+            .unwrap_or_default()
+        };
         let guard = lock(&open.capture);
         Ok(match guard.as_ref() {
             Some(driver) => {
@@ -638,6 +659,7 @@ impl EngineService {
                     "mergeRemovals": merge_removals,
                     "heldFiles": held_files,
                     "outsideChanges": outside_changes,
+                    "outgrownFiles": outgrown,
                     "deferredWrites": driver.status().deferred_writes(),
                     "recoveryUnavailable": recovery_unavailable,
                     "retainedCopies": retained_copies,
@@ -662,6 +684,7 @@ impl EngineService {
                 "mergeRemovals": merge_removals,
                 "heldFiles": held_files,
                 "outsideChanges": outside_changes,
+                "outgrownFiles": outgrown,
                 "deferredWrites": [],
                 "recoveryUnavailable": recovery_unavailable,
                 "retainedCopies": retained_copies,

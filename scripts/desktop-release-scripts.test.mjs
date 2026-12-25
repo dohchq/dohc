@@ -543,6 +543,12 @@ test("the source map upload refuses an archive that does not match its pin befor
     uploadSourceMaps({ ...SOURCE_MAP_ENV, POSTHOG_CLI_PROJECT_ID: "" }, { download, spawn }),
     /POSTHOG_CLI_PROJECT_ID is empty/,
   );
+  // A build that did not see the key wrote no source maps for the renderer.
+  await rm(join(directories[1], "assets/index-Cd34.js.map"));
+  await assert.rejects(
+    uploadSourceMaps(SOURCE_MAP_ENV, { archive: cli.archive, download, spawn, directories }),
+    (error) => error.message.startsWith(`${directories[1]} has no source maps.`),
+  );
 });
 
 // Writes the update manifest fields the verifier reads, as electron-builder lays them out.

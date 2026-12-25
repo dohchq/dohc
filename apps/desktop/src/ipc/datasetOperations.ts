@@ -1,6 +1,6 @@
 import { z } from "zod";
 import {
-  DATASET_CAPABILITIES,
+  DESKTOP_DATASET_CAPABILITIES,
   DesktopDatasetRequest,
   DesktopDatasetResult,
 } from "@dohc/cli/dataset";
@@ -19,7 +19,7 @@ const OfflineWritesAccount = z.string().max(200).nullable();
 
 export const datasetOperations = {
   dataset: {
-    capabilityIdsByAction: DATASET_CAPABILITIES,
+    capabilityIdsByAction: DESKTOP_DATASET_CAPABILITIES,
     channel: "desktop:dataset",
     payload: DesktopDatasetRequest,
     result: DesktopDatasetResult,

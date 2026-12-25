@@ -188,6 +188,7 @@ import * as shareRemovalStorage from "./storage/shareRemoval";
 import { canvasShareOf, canvasShareRecipient, namedShareRecipient } from "./storage/canvasShares";
 import { sharedCollections } from "./storage/sharedCollections";
 import { threadShown } from "./storage/sharedComments";
+import { ownerOnlyThreads } from "./storage/ownerOnlyThreads";
 import * as sharesStorage from "./storage/shares";
 import * as discussionStorage from "./storage/discussion";
 import * as handoffStorage from "./storage/handoff";
@@ -2252,6 +2253,10 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     return sharedCollections(this, shareId);
   }
 
+  ownerOnlyThreads(workspaceId: string, objectId: string) {
+    return this.readShareTx(() => ownerOnlyThreads(this, workspaceId, objectId));
+  }
+
   threadShown(shareId: string, grantId: string) {
     return threadShown(this, shareId, grantId);
   }
@@ -2360,6 +2365,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     workspaceId: string;
     versionId: string;
     path: string;
+    orRefused?: true;
   }): string | undefined {
     return objectIndexStorage.objectIdAtPathInVersion(this, input);
   }
@@ -2373,6 +2379,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     objectId: string;
     versionId: string;
     blobSha256?: string;
+    orRefused?: true;
   }): ObjectMomentRow | null {
     return objectIndexStorage.objectMoment(this, input);
   }
@@ -2669,12 +2676,8 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     return readCanvasListFolders(this.db, workspaceId);
   }
 
-  currentFileRelaySeq(input: {
-    workspaceId: string;
-    versionId: string;
-    path: string;
-  }): number | null {
-    return currentFilesStorage.currentFileRelaySeq(this, input);
+  refusedChange(relaySeq: number): boolean {
+    return currentFilesStorage.refusedChange(this, relaySeq);
   }
 
   isCurrentFileState(input: {

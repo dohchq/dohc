@@ -145,9 +145,15 @@ export async function runBounded(tasks, execute, concurrency = 2, more, availabi
   if (pending.length) throw new Error("Verification tasks never became ready.");
 }
 
+// The packages whose test files can share workers, and the variable that gives each file its own.
+const ISOLATE_ALL = {
+  "@dohc/desktop": "DOHC_DESKTOP_TEST_ISOLATION",
+  "@dohc/sync-relay": "DOHC_RELAY_TEST_ISOLATION",
+};
+
 // `stop` is the caller's cancellation scope: its stop interrupts these commands, and their first confirmed failure stops it.
 // `repositoryTests` is the repository lane's script: every repository test, or "test:repo:tree" for the ones that read the source tree.
-// `full` runs each desktop unit test file in a worker of its own, so a test that passes only after another file in a shared worker fails.
+// `full` runs each desktop unit and relay test file in a worker of its own, so a test that passes only after another file in a shared worker fails.
 // `onlyPackage` runs one package's steps as a full run does, without the repository lane. The desktop release tests the desktop package this way.
 export async function testWorkspace({
   prepared = false,
@@ -440,8 +446,8 @@ export async function testWorkspace({
           scheduled,
           async (task) => {
             const stepEnv =
-              full && task.name === "@dohc/desktop"
-                ? { DOHC_DESKTOP_TEST_ISOLATION: "all" }
+              full && Object.hasOwn(ISOLATE_ALL, task.name)
+                ? { [ISOLATE_ALL[task.name]]: "all" }
                 : undefined;
             try {
               await command(task.name, task.args, { stepEnv });

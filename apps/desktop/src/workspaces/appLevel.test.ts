@@ -16,6 +16,10 @@ const kitExportsAtLevel: Record<number, string> = {
   5: "7b7710446aec714b8b101d4a7319c953bdda4791bc74b7e5e34354201f096652",
   // Level 6 adds playEffect, and what marks a change or refusal in the kit's hooks and controls.
   6: "946c669d43e127f90d2a2221af9140b49c38a8b411df7a73ed4604395bcfaa18",
+  // Level 7 adds the fieldNames key on a Collection binding; the exports are the same.
+  7: "946c669d43e127f90d2a2221af9140b49c38a8b411df7a73ed4604395bcfaa18",
+  // Level 8 adds checked contracts on a Collection's actions; the exports are the same.
+  8: "946c669d43e127f90d2a2221af9140b49c38a8b411df7a73ed4604395bcfaa18",
 };
 
 it("raises the app level when the app kit's exports change", async () => {

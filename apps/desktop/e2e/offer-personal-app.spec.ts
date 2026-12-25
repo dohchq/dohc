@@ -124,7 +124,13 @@ test("@canvas-cutover-shares a recipient allows and opens an app they built, the
         });
 
         await test.step("The person allows it in Your apps, and it opens on the shared list", async () => {
-          await openList();
+          // The notice names the app and opens the list.
+          const waits = page
+            .getByTestId("workspace-shell-notice")
+            .filter({ hasText: "Stock board waits for you" });
+          await expect(waits).toContainText("It asks to use Stock.");
+          await shots("1-notice");
+          await waits.getByRole("button", { name: "Your apps" }).click();
           await expect(list.getByRole("listitem")).toHaveCount(2);
           await expect(row).toContainText("Waits for you");
           await expect(row.getByRole("button", { name: "Open", exact: true })).toHaveCount(0);

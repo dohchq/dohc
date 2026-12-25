@@ -135,8 +135,8 @@ dohc dataset history '{"workspaceId":"WORKSPACE_ID","datasetPath":"fundraiser/da
 dohc dataset permissions '{"workspaceId":"WORKSPACE_ID","datasetPath":"fundraiser/dataset.json"}'
 ```
 
-A wrong operation name changes nothing and answers with the ones the Collection has. So does a wrong field or value where dohc made every operation.
-An action you wrote gets `input` unchanged, so it decides what a wrong value does. In a Collection with one, every operation takes field IDs.
+A wrong operation name changes nothing and answers with the ones the Collection has. So does a wrong field or value where dohc wrote the operation.
+An operation you wrote gets `input` unchanged, so it decides what a wrong value does, unless its [contract is checked](../reference/app-kit.md#typed-actions).
 Add `expectedDatasetId` to refuse a call when another Collection now has that path. Add it to every retry.
 Use `dohc dataset invoke` with the operation's ID and approved revision when a script must stop if the rules change.
 Generate a fresh retry key for each intended change. Keep the same key and exact input after a lost response.
@@ -144,6 +144,17 @@ Changed input under the same key refuses. Revoked access cannot be recovered thr
 History shows saved record operations and field or rule revisions to the owner.
 For eligible reversible edits under the current approved rules, it also shows previous values for the operation's declared fields.
 Other input and result fields remain excluded. Choose **Undo edit** to restore the shown values if the record has not changed.
+
+To act when records change, let a script or an agent wait for them instead of reading them again and again:
+
+```sh
+dohc dataset watch '{"workspaceId":"WORKSPACE_ID","datasetPath":"fundraiser/dataset.json"}'
+```
+
+It prints one line of JSON for each batch of changes until you stop it. Each change names its operation, and who made it and which tables it changed when History knows. A Collection on the workspace's server does not say which tables.
+Add `--once` to end at the first changes. Pass the last `afterRevision` it printed to continue from there without missing a change.
+An agent connected through MCP waits with `dohc_dataset` and the action `watch`, up to 25 seconds a call.
+For work that should run whether or not an agent is waiting, use an [automation](../../skills/dohc/references/automations.md).
 
 Manage explicit data grants through **Access** or `dataset setGrant` and `dataset removeGrant`.
 Source-folder access alone does not grant Collection access. An app binding and a data grant are separate permissions.
@@ -256,6 +267,9 @@ globalThis.operations = {
 ```
 
 Declare those tables and operations in the dataset descriptor and schema.
+Write code only for actions and for reads, creates, edits, and deletes that need their own rules. When the descriptor declares one that the source leaves out, dohc adds its generated code as you prepare the source, and the source you approve includes it. Its table needs the column `"_record_version" INTEGER NOT NULL DEFAULT 1`.
+An operation you write always runs instead of dohc's. Name each one in the object you set `globalThis.operations` to, as above. When a spread or a loop hides names, dohc takes every operation your code mentions for yours and adds nothing for it. Calling one you left out then fails.
+An action that changes a row a generated edit or delete can change too adds 1 to `_record_version`. An edit based on the older row is then refused instead of overwriting the change.
 `ctx.db.query` returns rows; `ctx.db.execute` returns `{ changes }`.
 Operations read and write only their own Collection's tables. They cannot attach databases, run `PRAGMA`, change the schema, or call `load_extension`, `readfile`, `writefile`, `edit`, or `fts3_tokenizer`. `ctx.db.query` only reads.
 Name rows by the table's primary key, not `rowid`, unless that key is an `INTEGER PRIMARY KEY` that aliases `rowid`. Read affected rows from `execute`'s `{ changes }`, not `changes()`, `total_changes()`, or `last_insert_rowid()`.
@@ -276,7 +290,7 @@ It is not the owner: an operation that allows only the owner refuses it.
 An action can name its reverse with `"reversedBy": "<action name>"` in the dataset descriptor.
 It then returns `{ undo }`, at most 16 KB: the input its reverse takes.
 The host refuses to commit a result without it, and an automation run's Undo runs the reverse with that input.
-An action can also declare a `contract`, the input it takes and the result it returns, so apps get exact types. See [typed actions](../reference/app-kit.md#typed-actions).
+An action can also declare a `contract`, the input it takes and the result it returns, so apps get exact types. With `"checked": true` in it, the host refuses input and results that don't fit. See [typed actions](../reference/app-kit.md#typed-actions).
 `ctx.requestId` identifies the request. It and the operation context stay stable during host retries.
 A generated Collection names each new record by `ctx.requestId`, so with no sort, records list in the order they were added.
 If the clock steps back while the host restarts, a newer record can list before an older one.
@@ -315,7 +329,7 @@ They cannot send emails or payments. See [runtime limits and isolation](../../pa
 ## Connect a custom app
 
 Put `app.publish.json` in the app folder. Declare the frontend entry, source inputs, and a `dataset` binding.
-Include `"version": 6`, the current app level. See [app level](../reference/workspace-file-versions.md#app-level) for what it means.
+Include `"version": 8`, the current app level. See [app level](../reference/workspace-file-versions.md#app-level) for what it means.
 Write entryPath, inputs, and packageMap paths relative to the app folder. Start a path with `../` to include a file beside it.
 After moving or renaming a dataset folder, update its path in commands and app manifests.
 An old path reports a broken reference. dohc does not rewrite app source when files move.
@@ -326,6 +340,7 @@ Published apps keep their approved grants and do not need their audience to read
 
 The binding names the workspace-relative `datasetPath` ending in `dataset.json`, the approved `revision` and `revisionSha256`, and permitted `operationIds`.
 Use the [fundraiser declaration](../../examples/fundraiser/app.publish.json) as an example.
+Add `"fieldNames": true` to let the app use [field names in place of field IDs](../reference/app-kit.md#field-names-fieldnames).
 No private app database path or backend capability is declared.
 Then [approve and open the app](#approve-and-open-the-local-app).
 

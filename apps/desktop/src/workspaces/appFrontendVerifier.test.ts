@@ -14,6 +14,8 @@ import {
   createDryRunAppHost,
   verifyLocalAppFrontend,
 } from "./appFrontendVerifier";
+import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
+import { generateDatasetSources } from "./datasetGenerator";
 import { prepareLocalAppPublication } from "./ownerAppPublication";
 import { compileClosedApp } from "./closedAppCompiler";
 
@@ -184,14 +186,14 @@ function makeMemoryAdapter(
   } as unknown as VersionedLiveAdapter;
 }
 
-async function exchangeLaunchProof(url: string) {
+async function exchangeLaunchProof(url: string, observed = true) {
   const parsed = new URL(url);
   const origin = parsed.origin;
   const handoff = parsed.hash.slice(1);
   const boot = await fetch(`${origin}/bootstrap`);
   expect(boot.status).toBe(200);
   const bootHtml = await boot.text();
-  expect(bootHtml.includes("__dohcVerifyObserve")).toBe(true);
+  expect(bootHtml.includes("__dohcVerifyObserve")).toBe(observed);
   const sessionRes = await fetch(`${origin}/session`, {
     method: "POST",
     headers: { "content-type": "application/json", origin },
@@ -555,16 +557,16 @@ describe("createDryRunAppHost", () => {
     operationSource: WORKSHOP_BACKEND,
     active: true,
   };
-  const prepare = (signal: AbortSignal) =>
+  const prepare = (signal: AbortSignal, sources = files, revision = WORKSHOP_REVISION) =>
     prepareLocalAppPublication(
       { workspaceId: "ws-1", appRoot: "apps/booking", versionId: "main" },
       {
         deferredWrites: [],
-        adapter: makeMemoryAdapter(files),
+        adapter: makeMemoryAdapter(sources),
         signal,
         assertCurrent: () => {},
         compile: (req) => compileClosedApp(req),
-        resolveDatasetRevision: async () => WORKSHOP_REVISION,
+        resolveDatasetRevision: async () => revision,
       },
     );
 
@@ -591,5 +593,155 @@ describe("createDryRunAppHost", () => {
       /changed since this app was built/,
     );
     expect(compileDataset).not.toHaveBeenCalled();
+  });
+
+  it("checks an app that names fields with those names, and says which one is wrong", async () => {
+    const { signal } = new AbortController();
+    const [book, list] = WORKSHOP_DEF.operations;
+    const { definition, files: generated } = generateDatasetSources({
+      ...WORKSHOP_DEF,
+      operations: [
+        { ...book!, name: "addBooking", kind: "create", fieldIds: list!.fieldIds.slice(1) },
+        list!,
+      ],
+    });
+    const schemaSql = generated[definition.schemaPath]!;
+    const operationSource = generated[definition.operationsPath]!;
+    const revision = describeDatasetRevision({
+      definition,
+      revision: 1,
+      schemaSql,
+      operationSource,
+    });
+    const { candidate, files: built } = await prepare(
+      signal,
+      {
+        ...files,
+        "apps/booking/app.publish.json": JSON.stringify({
+          version: 6,
+          entryPath: "index.html",
+          inputs: ["index.html", "app.js"],
+          packageMap: {},
+          datasets: {
+            workshop: {
+              kind: "dataset",
+              datasetPath: "workshop/dataset.json",
+              operations: ["addBooking", "listBookings"],
+              fieldNames: true,
+            },
+          },
+        }),
+      },
+      revision,
+    );
+    const setup = {
+      candidate,
+      files: built,
+      resolvedDatasets: new Map([
+        [definition.datasetId, { revision, schemaSql, operationSource, active: true }],
+      ]),
+      datasetRuntime: {},
+      compileDataset: (source: string, path: string) => compileDatasetOperations(source, path),
+      signal,
+      assertCurrent: () => {},
+      collectHints: true,
+    };
+    const dry = await createDryRunAppHost({
+      ...setup,
+      seed: [
+        { kind: "invoke", operation: "addBooking", input: { values: { Name: "Ada", Seats: 2 } } },
+      ],
+    });
+    try {
+      expect(dry.seedDiagnostics).toEqual([]);
+      const { backend } = await exchangeLaunchProof(
+        await dry.host.launch(dry.publicationId, signal),
+        false,
+      );
+      const invoke = async (operation: string, input: object) =>
+        (
+          await backend({
+            id: operation,
+            op: "backend.invoke",
+            operation,
+            idempotencyKey: operation,
+            input,
+          })
+        ).json();
+      expect(await invoke("listBookings", { groupBy: "Name", limit: 8 })).toMatchObject({
+        result: { groupBy: "Name", groups: ["Ada"] },
+      });
+      expect(await invoke("listBookings", {})).toMatchObject({
+        result: { rows: [{ values: { Name: "Ada", Seats: 2 } }] },
+      });
+      const message = expect.stringMatching(/^addBooking has no field "Seat"\. .*Seats \(number/);
+      expect(await invoke("addBooking", { values: { Name: "Bo", Seat: 1 } })).toEqual({
+        code: "unknown_field",
+        message,
+      });
+      expect(dry.consumeBackendHint("backend.invoke", "addBooking")).toMatchObject({
+        detail: message,
+      });
+    } finally {
+      await dry.close();
+    }
+    // Someone the app is shared with learns only which name was wrong, as they do in the app.
+    await expect(
+      createDryRunAppHost({
+        ...setup,
+        datasetCaller: () => ({ access: "edit", helper: false }),
+        seed: [{ kind: "invoke", operation: "addBooking", input: { values: { Seat: 1 } } }],
+      }),
+    ).rejects.toThrow(/^Seed step 1: addBooking has no field "Seat"\.$/);
+  });
+
+  it("holds an action to its checked contract, and saves nothing it refuses", async () => {
+    const { signal } = new AbortController();
+    const [book, list] = WORKSHOP_DEF.operations;
+    const revision = describeDatasetRevision({
+      definition: {
+        ...WORKSHOP_DEF,
+        operations: [
+          {
+            ...book!,
+            contract: {
+              input: { object: { seats: "number" } },
+              output: { object: { bookingId: "string" } },
+              checked: true,
+            },
+          },
+          list!,
+        ],
+      },
+      revision: 1,
+      schemaSql: WORKSHOP_SCHEMA,
+      operationSource: WORKSHOP_BACKEND,
+    });
+    const { candidate, files: built } = await prepare(
+      signal,
+      {
+        ...files,
+        "apps/booking/app.publish.json": files["apps/booking/app.publish.json"]!.replace(
+          WORKSHOP_REVISION.revisionSha256,
+          revision.revisionSha256,
+        ),
+      },
+      revision,
+    );
+    const seeded = (input: object) =>
+      createDryRunAppHost({
+        candidate,
+        files: built,
+        resolvedDatasets: new Map([[revision.datasetId, { ...approved, revision }]]),
+        datasetRuntime: {},
+        compileDataset: (source, path) => compileDatasetOperations(source, path),
+        signal,
+        assertCurrent: () => {},
+        seed: [{ kind: "invoke", operation: "bookSeat", input }],
+      });
+    await expect(seeded({ seat: 1 })).rejects.toThrow(
+      'Seed step 1: It has no "seat". bookSeat takes { "seats": number; }.',
+    );
+    await expect(seeded({ seats: 1 })).rejects.toThrow('"bookingId" is missing.');
   });
 });

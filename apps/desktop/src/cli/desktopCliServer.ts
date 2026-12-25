@@ -310,7 +310,7 @@ interface DesktopCliServerDependencies<State> {
   // call was admitted to.
   dataset?(
     operation: WorkspaceAuthorityOperation<RegistryEntry, State>,
-    request: import("@dohc/cli/dataset").CliDatasetRequest,
+    request: import("@dohc/cli/dataset").AnsweredDatasetRequest,
     agent: LocalDatasetAgent | null,
   ): Promise<import("@dohc/cli/dataset").DatasetResult>;
   // `author` is the agent a removal is, or undefined for the person.
@@ -442,6 +442,7 @@ interface DesktopCliServerDependencies<State> {
   // The signed-in person's Notices rows that open in one workspace.
   notices(workspaceId: string): Promise<AgentNotice[]>;
   agentCommented?: CliServerOptions["agentCommented"];
+  ownerOnlyThreads?: CliServerOptions["ownerOnlyThreads"];
   /** Whether an agent run is active in any workspace (main.ts). */
   anyAgentRun(): boolean;
   /** Whether a Room run or an automation-chained run is active in any workspace (main.ts). */
@@ -829,7 +830,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       ...(dependencies.dataset
         ? {
             dataset: (
-              request: import("@dohc/cli/dataset").CliDatasetRequest,
+              request: import("@dohc/cli/dataset").AnsweredDatasetRequest,
               agent: LocalDatasetAgent | null,
             ) =>
               withAttachment(async (operation) => {
@@ -1661,6 +1662,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       readWorkspaceStatus,
       notices: dependencies.notices,
       ...(dependencies.agentCommented ? { agentCommented: dependencies.agentCommented } : {}),
+      ownerOnlyThreads: dependencies.ownerOnlyThreads,
       anyAgentRun: dependencies.anyAgentRun,
       anyRoomOrAutomationRun: dependencies.anyRoomOrAutomationRun,
       anyPrivateQuestion: dependencies.anyPrivateQuestion,

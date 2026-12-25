@@ -644,9 +644,9 @@ const changes: Array<[string, Change]> = [
     },
   ],
   [
-    "the chat's file moves to a hidden path",
-    (f) =>
-      void f.append(
+    "an earlier server let the chat's file move to a hidden path",
+    (f) => {
+      f.append(
         "w-owner",
         [
           moment("docs/.env.local", "plan", {
@@ -657,7 +657,10 @@ const changes: Array<[string, Change]> = [
           }),
         ],
         "owner",
-      ),
+      );
+      f.storage.db.exec(`DELETE FROM sync_relay_refused_changes;
+        UPDATE sync_relay_object_paths SET path = NULL WHERE object_id = 'plan'`);
+    },
   ],
 ];
 const stages: Stage[] = ["provider token and connection", "name lookup", "session check"];

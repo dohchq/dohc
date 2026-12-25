@@ -685,7 +685,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     "dohc_call",
     {
       description:
-        "Read or change a Data Collection's records in the owning workspace, by running one of its approved operations by name. Address it with datasetPath, its dataset.json path relative to the MCP server folder, such as tasks/dataset.json. Use the names of its operations and fields, not their IDs. If you don't know them, call it with your best guess: where dohc made every operation, a wrong operation, field, or value changes nothing and answers with what the Collection takes. Where someone wrote the code for any of them, your input reaches it unchanged, so fields go by ID and a guess may save. Read that code first. Edits and deletes need the record's id, and its version as expectedVersion, from a read. Each change needs a new idempotencyKey. An answer with replayed: true means an earlier call with that key saved it, and this one changed nothing. For many records at once, use dohc_dataset action invokeMany.",
+        "Read or change a Data Collection's records in the owning workspace, by running one of its approved operations by name. Address it with datasetPath, its dataset.json path relative to the MCP server folder, such as tasks/dataset.json. Use the names of its operations and fields, not their IDs. If you don't know them, call it with your best guess: a wrong operation name changes nothing and answers with the ones the Collection has, and so does a wrong field or value where dohc wrote the operation. An operation someone wrote gets your input unchanged and a guess may save, so read its code first. Edits and deletes need the record's id, and its version as expectedVersion, from a read. Each change needs a new idempotencyKey. An answer with replayed: true means an earlier call with that key saved it, and this one changed nothing. For many records at once, use dohc_dataset action invokeMany.",
       inputSchema: CALL_INPUT,
       annotations: CHANGE_SERVER,
     },
@@ -1354,7 +1354,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     "dohc_list_file_chats",
     {
       description:
-        "List the dohc Chats linked to a workspace file, which the person reads beside the file as Comments. Chats follow the file's stable dohc identity across renames. Each has `quote`, the passage it is on, when it is on one, and `resolved`, true while a ✅ is on its latest message. Requires the workspace engine.",
+        "List the dohc Chats linked to a workspace file, which the person reads beside the file as Comments. Chats follow the file's stable dohc identity across renames. Each has `quote`, the passage it is on, when it is on one, and `resolved`, true while a ✅ is on its latest message. `ownerOnly` is true when the file is shared and nobody but its owner can read that chat. Requires the workspace engine.",
       inputSchema: {
         path: z.string().min(1).max(4096),
       },
@@ -1447,7 +1447,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     "dohc_read_chat",
     {
       description:
-        "Read one dohc Chat thread, or one group's stream. With `threadId`: its messages (with author kind, display name, and the product, version, and model an agent reported, in `authorReported`), whether agent replies are paused and the latest run outcome, and a read-only text projection. With `group` (a name, #slug, or id): its posts and conversation messages in one order, oldest first, a page at a time from the newest end. Each post says how many replies it has, who replied, and the latest agent reply. A message an agent reported work with has `work`, and a post whose thread has such a report has its Work card in `post.work`. Pass `nextBefore` back as `before` for the older page; `limit` is 50 by default, at most 100. Messages name the agents still asked to answer them in `agentRequests`.",
+        "Read one dohc Chat thread, or one group's stream. With `threadId`: its messages (with author kind, display name, and the product, version, and model an agent reported, in `authorReported`), whether agent replies are paused and the latest run outcome, and a read-only text projection. `ownerOnly` is true when it is on a shared file and nobody but the file's owner can read it. With `group` (a name, #slug, or id): its posts and conversation messages in one order, oldest first, a page at a time from the newest end. Each post says how many replies it has, who replied, and the latest agent reply. A message an agent reported work with has `work`, and a post whose thread has such a report has its Work card in `post.work`. Pass `nextBefore` back as `before` for the older page; `limit` is 50 by default, at most 100. Messages name the agents still asked to answer them in `agentRequests`.",
       inputSchema: {
         threadId: z.string().min(1).max(200).optional(),
         group: z.string().min(1).max(500).optional(),

@@ -2906,7 +2906,7 @@ export async function dataset(
     ctx,
     "dataset",
     { request: parsed.data },
-    parsed.data.action === "upload" ? signal : undefined,
+    parsed.data.action === "upload" || parsed.data.action === "watch" ? signal : undefined,
   );
 }
 

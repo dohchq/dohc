@@ -77,10 +77,7 @@ async function read(
     throw new Error("This computer has no copy of its records. Open it in dohc first.");
   if (kept.archived) throw new Error("It is archived.");
   // That copy keeps the approved operations only as dohc compiled them.
-  const { revision, revisionSha256 } = kept.revision;
-  const files = folders.find(
-    (at) => at.describe(revision)?.revisionSha256 === revisionSha256,
-  )?.read;
+  const files = folders.map((at) => at.approved(kept.revision)).find((rules) => rules !== null);
   if (!files) throw new Error("Its files have changes nobody approved yet.");
   const { bytes, savedAtMs } = await kept.records(new AbortController().signal);
   return { start: { revision: kept.revision, ...files, records: bytes }, savedAtMs };

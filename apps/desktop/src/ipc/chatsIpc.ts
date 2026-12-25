@@ -22,6 +22,7 @@ import {
   SendChatMessageResult,
   ResolveChatDecisionResult,
   ListChatThreadDecisionsResult,
+  ListOpenQuestionsResult,
   ListChatThreadAttachmentsResult,
   ListChatChannelsResult,
   ListChatUnreadResult,
@@ -241,6 +242,7 @@ export function registerChatsIpcHandlers<
   roomPostDelivery?(workspaceId: string, messageId: string): RoomPostDelivery | undefined;
   // How many times where those posts stand has changed, which no thread revision counts.
   roomDeliveryChanges?(workspaceId: string): number;
+  ownerOnlyThreads?(workspaceId: string, objectId: string): Promise<ReadonlySet<string> | null>;
   currentCredentials(): CloudCredentials | null;
   currentCredentialGeneration(): number;
   chatRelayIdentityFor(
@@ -496,6 +498,13 @@ export function registerChatsIpcHandlers<
         ),
       };
     });
+
+  const listOwnerOnlyComments: ChatHandler<"listOwnerOnlyComments"> = async (input) => {
+    const scope = await requireChatScope(input.workspaceId);
+    const objectId = await chatFileObjectId(scope, input.path);
+    const only = objectId && (await dependencies.ownerOnlyThreads?.(input.workspaceId, objectId));
+    return { threadIds: only ? [...only] : null };
+  };
 
   const chatFileMentionsPage: ChatHandler<"chatFileMentionsPage"> = async (
     { workspaceId, ...input },
@@ -786,6 +795,19 @@ export function registerChatsIpcHandlers<
     const { workspace, store } = await requireChatScope(input.workspaceId);
     const decisions = await store.listThreadDecisions(workspace.workspaceId, input.threadId);
     return ListChatThreadDecisionsResult.parse({ decisions: decisions.map(chatDecisionForIpc) });
+  };
+
+  const listOpenQuestions: ChatHandler<"listOpenQuestions"> = async (input) => {
+    const { kind, workspace, store } = await requireChatScope(input.workspaceId);
+    // Another person's relay vouches for the authors in what they shared, and
+    // an empty list would claim nothing waits there.
+    if (kind === "share") throw new Error("Open questions are listed only in your own workspaces.");
+    return ListOpenQuestionsResult.parse(
+      await store.listOpenQuestions({
+        workspaceId: workspace.workspaceId,
+        ownerUserId: (workspace.remote ?? workspace.pausedRemote)?.ownerUserId ?? null,
+      }),
+    );
   };
 
   const listChatThreadAttachments: ChatHandler<"listChatThreadAttachments"> = async (input) => {
@@ -1625,12 +1647,14 @@ export function registerChatsIpcHandlers<
     {
       listFileChats,
       listFileComments,
+      listOwnerOnlyComments,
       listChatBookmarks,
       saveChatBookmark,
       archiveChatBookmark,
       createFileChat,
       getChatThreadRevision,
       listChatThreadDecisions,
+      listOpenQuestions,
       listChatThreadAttachments,
       listChatChannels,
       listChatUnread,

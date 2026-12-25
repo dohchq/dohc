@@ -71,9 +71,9 @@ mod work_references;
 mod ydoc;
 
 pub use capture::{
-    CAPTURE_NEW_FILE_LIVE, CAPTURE_RETIRE_WAITS_FOR_SESSION, CAPTURE_WAITS_FOR_SWITCH,
-    CAPTURE_WRITE_WAITS_FOR_SESSION, CaptureBatchReads, CapturePassSettlement,
-    CapturePlacementPath, CaptureReader, MAX_CAPTURE_INGEST_BATCH_BYTES,
+    CAPTURE_NEW_FILE_LIVE, CAPTURE_RETIRE_WAITS_FOR_SESSION, CAPTURE_WAITS_FOR_PULL,
+    CAPTURE_WAITS_FOR_SWITCH, CAPTURE_WRITE_WAITS_FOR_SESSION, CaptureBatchReads,
+    CapturePassSettlement, CapturePlacementPath, CaptureReader, MAX_CAPTURE_INGEST_BATCH_BYTES,
     MAX_CAPTURE_INGEST_BATCH_OPS, WorkspaceRootGuard,
 };
 pub use collections::{CollectionCommitListener, CollectionReconciliation};
@@ -93,7 +93,7 @@ pub use versioned::{
     BinaryWriteExecutionResult, MergeExecutionResult, PathClearSince, RollbackExecutionResult,
     TextWriteExecutionResult, WriteConditions,
 };
-pub use versions::{ActiveVersionSwitch, HistoryPageRead};
+pub use versions::{ActiveVersionSwitch, FileHead, HistoryPageRead};
 pub use ydoc::{
     ArtifactAssetDescriptor, YdocAppend, YdocCloseMaterialization, YdocCloseSessionOutcome,
     YdocOpenProbe, YdocOpenState, YdocPutSceneAsset, YdocResyncState, YdocSeedMaterialization,
@@ -258,6 +258,7 @@ pub struct WorkspaceActor {
     pub(crate) link_resolvers: Arc<std::sync::Mutex<crate::links::cache::Cache>>,
     /// Held by the one search index build that may run at a time.
     search_build: Arc<tokio::sync::Mutex<()>>,
+    stayed_files: Arc<std::sync::Mutex<versions::StayedFiles>>,
     checkpoint_cycle: CheckpointCycle,
 }
 
@@ -535,6 +536,7 @@ impl WorkspaceActor {
                     pulls: relay::PullPermit::default(),
                     link_resolvers: Arc::default(),
                     search_build: Arc::default(),
+                    stayed_files: Arc::default(),
                     checkpoint_cycle,
                 };
                 #[cfg(unix)]
@@ -579,6 +581,7 @@ impl WorkspaceActor {
             pulls: self.pulls.clone(),
             link_resolvers: Arc::clone(&self.link_resolvers),
             search_build: Arc::clone(&self.search_build),
+            stayed_files: Arc::clone(&self.stayed_files),
             checkpoint_cycle: Arc::clone(&self.checkpoint_cycle),
         }
     }
@@ -720,6 +723,7 @@ pub struct ActorHandle {
     pub(crate) link_resolvers: Arc<std::sync::Mutex<crate::links::cache::Cache>>,
     /// Held by the one search index build that may run at a time.
     search_build: Arc<tokio::sync::Mutex<()>>,
+    stayed_files: Arc<std::sync::Mutex<versions::StayedFiles>>,
     checkpoint_cycle: CheckpointCycle,
 }
 
@@ -1903,6 +1907,7 @@ pub(crate) mod test_support {
             pulls: relay::PullPermit::default(),
             link_resolvers: Arc::default(),
             search_build: Arc::default(),
+            stayed_files: Arc::default(),
             link_rewrites: Arc::default(),
             checkpoint_cycle: Arc::new(|| CheckpointWait::Finished),
         };

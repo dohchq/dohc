@@ -1,3 +1,4 @@
+import { z } from "zod";
 import {
   ListFileChatsPayload,
   ListFileChatsResponse,
@@ -14,6 +15,8 @@ import {
   GetChatThreadRevisionResult,
   ListChatThreadDecisionsPayload,
   ListChatThreadDecisionsResult,
+  ListOpenQuestionsPayload,
+  ListOpenQuestionsResult,
   ListChatThreadAttachmentsPayload,
   ListChatThreadAttachmentsResult,
   ListChatChannelsPayload,
@@ -80,6 +83,16 @@ const listedChatOperations = {
     payload: ListFileChatsPayload,
     result: ListFileCommentsResponse,
   },
+  listOwnerOnlyComments: {
+    capabilityId: "file.chats.list",
+    channel: "desktop:list-owner-only-comments",
+    reads: true,
+    scope: "workspace",
+    guard: "active-workspace",
+    inactiveMessage: "This workspace is no longer active.",
+    payload: ListFileChatsPayload,
+    result: z.object({ threadIds: z.array(z.string()).nullable() }),
+  },
   listChatBookmarks: {
     capabilityId: "chat.bookmarks.list",
     channel: "desktop:list-chat-bookmarks",
@@ -136,6 +149,16 @@ const listedChatOperations = {
     inactiveMessage: "This workspace is no longer active.",
     payload: ListChatThreadDecisionsPayload,
     result: ListChatThreadDecisionsResult,
+  },
+  listOpenQuestions: {
+    capabilityId: "chat.questions.list",
+    channel: "desktop:list-open-questions",
+    reads: true,
+    scope: "workspace",
+    guard: "active-workspace",
+    inactiveMessage: "This workspace is no longer active.",
+    payload: ListOpenQuestionsPayload,
+    result: ListOpenQuestionsResult,
   },
   listChatThreadAttachments: {
     capabilityId: "chat.attachments.list",

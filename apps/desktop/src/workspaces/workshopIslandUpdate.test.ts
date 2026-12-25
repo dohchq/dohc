@@ -7,6 +7,10 @@ import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseDatasetDefinition } from "@dohc/security-contract/dataset";
 import {
+  describeDatasetRevision,
+  operationSourceToApprove,
+} from "@dohc/security-contract/dataset-artifacts";
+import {
   authorizeMigration,
   verifyDatasetSchema,
 } from "../../../../packages/app-backend-runtime/src/migration";
@@ -76,6 +80,19 @@ function operations(db: DatabaseSync, source: string) {
 }
 
 describe("upgrading a shipped island's Collection", () => {
+  it("knows the last release by the rules dohc approves for its files", async () => {
+    const files = await islandFiles(EXAMPLE_ROOT);
+    const definition = parseDatasetDefinition(JSON.parse(text(files.get("dataset.json")!)), {
+      descriptorPath: "workshop-island/dataset.json",
+    });
+    const schemaSql = text(files.get("schema.sql")!);
+    const own = { definition, schemaSql, operationSource: text(files.get("operations.js")!) };
+    const operationSource = operationSourceToApprove(own, null);
+    expect(collectionKey(describeDatasetRevision({ ...own, operationSource, revision: 1 }))).toBe(
+      releases().at(-1)!.collection,
+    );
+  });
+
   it("keeps release 3's progress, matches this build's schema, and still runs release 3's code", async () => {
     const all = releases();
     const head = await islandFiles(EXAMPLE_ROOT);

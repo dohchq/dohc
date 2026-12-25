@@ -1,6 +1,6 @@
 import { isCanvasLayoutPath } from "../canvasPaths";
 import { readsAsLayout, type BlobSource } from "../sharedLayout";
-import { objectMomentFromMomentPayload } from "./currentFiles";
+import { notRefusedSql, objectMomentFromMomentPayload, refusedChange } from "./currentFiles";
 import { reusePreparedStatements } from "./preparedStatements";
 import type { SqliteDb } from "./types";
 
@@ -31,6 +31,7 @@ function recordLayout(
     blobSha256: unknown;
     objectId: unknown;
   },
+  byText = false,
 ) {
   if (
     typeof file.path !== "string" ||
@@ -38,30 +39,32 @@ function recordLayout(
     typeof file.objectId !== "string"
   )
     return;
-  if (
-    !isCanvasLayoutPath(file.path) &&
-    !(wasLayout(db, workspaceId, file.objectId) && storedLayout(db, workspaceId, file.blobSha256))
-  )
-    return;
+  const inPlace = isCanvasLayoutPath(file.path);
+  if (!inPlace && !wasLayout(db, workspaceId, file.objectId)) return;
+  if ((byText || !inPlace) && !storedLayout(db, workspaceId, file.blobSha256)) return;
   db.prepare(
     "INSERT OR IGNORE INTO sync_relay_layout_revisions (workspace_id, blob_sha256, object_id) VALUES (?,?,?)",
   ).run(workspaceId, file.blobSha256, file.objectId);
 }
 
-/** Records a change's own revision and the earlier side it names, which may have no revision of its own. */
+/**
+ * Records a change's own revision and the earlier side it names, which may have no revision of its own.
+ * A refused change put nothing in the layout's place, so there only the text tells a layout from a page.
+ */
 export function recordMomentLayouts(
   db: SqliteDb,
   workspaceId: string,
   after: Parameters<typeof recordLayout>[2],
-  payloadJson: string,
+  { payloadJson, relaySeq }: { payloadJson: string; relaySeq: number },
 ) {
   const payload = JSON.parse(payloadJson);
-  recordLayout(db, workspaceId, {
+  const byText = refusedChange({ db }, relaySeq);
+  const before = {
     path: payload.payloadBeforePath,
     blobSha256: payload.payloadBeforeBlobSha256,
     objectId: payload.beforeObjectId ?? payload.objectId,
-  });
-  recordLayout(db, workspaceId, after);
+  };
+  for (const side of [before, after]) recordLayout(db, workspaceId, side, byText);
 }
 
 export function recordLayoutSnapshots(db: SqliteDb, workspaceId: string, payloadJson: string) {
@@ -106,8 +109,8 @@ function once(db: SqliteDb, migration: string, run: () => void) {
 
 function recordLayoutPaths(db: SqliteDb) {
   for (const row of db
-    .prepare(`SELECT workspace_id, path, blob_sha256, object_id FROM sync_relay_object_moments
-      WHERE path IS NOT NULL AND blob_sha256 IS NOT NULL`)
+    .prepare(`SELECT workspace_id, path, blob_sha256, object_id FROM sync_relay_object_moments m
+      WHERE path IS NOT NULL AND blob_sha256 IS NOT NULL AND ${notRefusedSql("m")}`)
     .iterate()) {
     recordLayout(db, String(row.workspace_id), {
       path: row.path,
@@ -125,14 +128,17 @@ function recordLayoutPaths(db: SqliteDb) {
 // Records what appending each row records now, in the same order.
 function replayLog(db: SqliteDb) {
   for (const row of db
-    .prepare(`SELECT workspace_id, op_kind, payload_json FROM sync_relay_log
+    .prepare(`SELECT workspace_id, op_kind, payload_json, relay_seq FROM sync_relay_log
       WHERE op_kind IN ('moment.append', 'version.create') ORDER BY relay_seq`)
     .iterate()) {
     const workspaceId = String(row.workspace_id);
     const payloadJson = String(row.payload_json);
     const moment =
       row.op_kind === "moment.append" ? objectMomentFromMomentPayload(payloadJson) : null;
-    if (moment) recordMomentLayouts(db, workspaceId, moment, payloadJson);
+    if (moment) {
+      const relaySeq = Number(row.relay_seq);
+      recordMomentLayouts(db, workspaceId, moment, { payloadJson, relaySeq });
+    }
     if (row.op_kind === "version.create") recordLayoutSnapshots(db, workspaceId, payloadJson);
   }
 }

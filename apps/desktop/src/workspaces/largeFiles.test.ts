@@ -18,8 +18,7 @@ function setup(answer = true) {
       state.paths.push(input.path);
     },
   );
-  const capture = vi.fn(async () => {});
-  const large = createLargeFiles({ read: async () => state, track, capture, ask });
+  const large = createLargeFiles({ read: async () => state, track, ask });
   return { ask, track, large };
 }
 
@@ -54,4 +53,13 @@ it("refuses a file over the limit without asking", async () => {
     "text files up to 10 MB",
   );
   expect(ask).not.toHaveBeenCalled();
+});
+
+it("places a synced file that grew too large as it is, without tracking it", async () => {
+  const { track, large } = setup();
+  track.mockRejectedValue(new Error("large-file-replaces-synced"));
+  await expect(large.keep(home, film, "window")).resolves.toBeUndefined();
+  expect(track).toHaveBeenCalledTimes(1);
+  track.mockRejectedValue(new Error("large-file-unreadable"));
+  await expect(large.keep(home, film, "window")).rejects.toThrow("large-file-unreadable");
 });

@@ -253,12 +253,17 @@ export function createNamedDesktopLiveCapture(options: {
             websocketUrl: url.href,
           };
         },
-        openSocket: (url, protocols) =>
-          new NodeWebSocket(url, protocols, {
+        openSocket: (url, protocols) => {
+          const socket = new NodeWebSocket(url, protocols, {
             headers: { authorization: `Bearer ${credentials.token}` },
             perMessageDeflate: false,
             maxPayload: first.limits.provider.frames.receive.maxFrameBytes,
-          }) as unknown as WebSocket,
+          });
+          // The transport stops listening before it closes. A socket closed while it connects then
+          // still reports an error, which Node throws unless something listens.
+          socket.on("error", () => undefined);
+          return socket as unknown as WebSocket;
+        },
       });
       const session = transport.select(first.selection);
       let active = false,

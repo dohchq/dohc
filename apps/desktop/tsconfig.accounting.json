@@ -18,7 +18,7 @@
     }
   },
   "include": [
-    "../../packages/app-kit/src/css.d.ts",
+    "../../packages/app-kit/src/globals.d.ts",
     "../../examples/accounting/*.ts",
     "../../examples/accounting/*.tsx"
   ]

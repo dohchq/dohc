@@ -218,6 +218,7 @@ export function createLocalDatasetApps(options: {
         caller: { kind: "owner", userId: options.ownerId },
         principalKey: `${options.ownerId}:app-preview:${context.publicationId}`,
         appId: context.publicationId,
+        ...(cap.fieldNames ? { fieldNames: true } : {}),
         authorityToken: `preview:${context.publicationId}:${context.authorityRevision}`,
         operationCeiling: {
           readOnlyOnly: true,

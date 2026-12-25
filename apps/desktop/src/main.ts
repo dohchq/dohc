@@ -307,6 +307,7 @@ import { readWorkspaceEnginePolicy } from "./workspaces/workspaceEnginePolicyFil
 import { createWorkspaceEngineIpc } from "./ipc/workspaceEngineIpc";
 import { collectionAutomationAuthor } from "./ipc/engineHistoryIpc";
 import { createSettingsIpc } from "./ipc/settingsIpc";
+import { ownerOnlyThreadsReader, sentEverything } from "./workspaces/ownerOnlyThreads";
 import { createChatScopeCapability } from "./ipc/chatScope";
 import { registerChatsIpcHandlers } from "./ipc/chatsIpc";
 import { protectedCopyHandlers, workspaceVersionHandlers } from "./ipc/workspaceVersionsIpc";
@@ -688,7 +689,7 @@ import {
   syncedLiveReloadRoster,
 } from "./workspaces/liveReloadPolicy";
 import { captureLiveBuild } from "./workspaces/liveBuildCapture";
-import { checkKeptRules } from "./workspaces/appApproval";
+import { checkKeptRules, type AppWaits } from "./workspaces/appApproval";
 import {
   CollectionAutomations,
   type CollectionAutomationsOptions,
@@ -839,6 +840,7 @@ import {
 import { createChatWrites } from "./workspaces/chatWrites";
 import { localPersonOwnsWorkspace } from "./workspaces/localPersonOwns";
 import { createNoticeStore, type NoticeSession, type NoticeStore } from "./notices/noticeStore";
+import { createSharedAppWaits } from "./notices/sharedAppWaits";
 import { createWorkspaceRefusalNotices } from "./notices/workspaceRefusalNotices";
 import { noticeReachFor } from "./notices/noticeReach";
 import { agentNotices } from "./notices/agentNotices";
@@ -851,6 +853,7 @@ import {
 } from "./workspaces/cloudCredentialStore";
 import { createCloudSessionEnd } from "./workspaces/cloudSessionEnd";
 import { createCanvasThreads } from "./agentThreads/canvasThreads";
+import { createThreadWaits } from "./agentThreads/threadWaits";
 import { createAgentThreads, forwardProblemWords } from "./agentThreads/agentThreads";
 import { cliForThread } from "./agentThreads/forwardedText";
 import { createForwardLedger } from "./agentThreads/forwardLedger";
@@ -889,6 +892,7 @@ import { CredentialSessionCache } from "./workspaces/credentialSessionCache";
 import { WindowAccount } from "./workspaces/windowAccount";
 import { createRelaySyncEngine } from "./workspaces/relaySyncEngine";
 import { signalChatWrite, subscribeChatWrites } from "./workspaces/chatWriteSignals";
+import { signalCollectionChange } from "./workspaces/collectionChangeSignals";
 import {
   createLinkedRoomReader,
   pullLinkedRoom,
@@ -1498,6 +1502,7 @@ function notifyCollectionAutomationsChanged(workspaceId: string): void {
 // A change to a Collection's fields or rules applied: the windows on that
 // workspace read that Collection again where they show it.
 function notifyCollectionRulesChanged(workspaceId: string, datasetId: string): void {
+  signalCollectionChange(workspaceId, datasetId);
   windowEmit.collectionRulesChanged({ workspaceId, datasetId });
   phoneAppSender?.datasetsChanged(workspaceId);
 }
@@ -1513,6 +1518,7 @@ function notifyCollectionRecordsChanged(workspaceId: string, datasetId: string):
   setTimeout(() => {
     recordsChangedSoon.delete(key);
     windowEmit.collectionRecordsChanged({ workspaceId, datasetId });
+    signalCollectionChange(workspaceId, datasetId);
   }, RECORDS_CHANGED_MS);
 }
 
@@ -1527,6 +1533,7 @@ function notifyCollectionCopyChanged(
   windowEmit.collectionCopyChanged(
     datasetId === undefined ? { workspaceId } : { workspaceId, datasetId },
   );
+  if (datasetId !== undefined) signalCollectionChange(workspaceId, datasetId);
   if (datasetId !== undefined && revision !== undefined) {
     activeDatasetHostsByWorkspace
       .get(workspaceId)
@@ -1672,8 +1679,13 @@ function notifyRenderer(scope?: WorkspaceActivityScope): void {
 }
 
 function sendRendererActivity(scope?: WorkspaceActivityScope): void {
-  if ((scope?.paths ?? scope?.namedPaths)?.some((path) => path.endsWith("/canvas.dohc.json")))
-    cachedAgentThreads?.canvasLinksChanged();
+  const canvasNamed = (scope?.paths ?? scope?.namedPaths)?.some((path) =>
+    path.endsWith("/canvas.dohc.json"),
+  );
+  if (canvasNamed) cachedAgentThreads?.canvasLinksChanged();
+  // Activity that names no paths, as after a large pull, may have brought a canvas back.
+  if (canvasNamed || !scope || (!scope.paths && activityAffectsFiles(scope)))
+    void cachedThreadWaits?.resume();
   broadcastWorkspaceActivity({
     windows: BrowserWindow.getAllWindows(),
     activeWorkspaceIdOf: (webContentsId) => {
@@ -1709,6 +1721,8 @@ function notifyCloudSessionChangedWithKey(
     settled: !ownerDatasetCopies.sessionChanging(),
     account: windowAccount.tell(),
   });
+  // Another account can own other homes.
+  if (phase === "ready") void cachedThreadWaits?.look();
 }
 // One session change, from its "changing" broadcast to its own "ready". Until
 // that ready, no Collection opens signed out, so a page or agent never reads
@@ -2018,25 +2032,54 @@ function agentThreadLinesOf(workspaceId: string): AgentThreadLinesEvent {
   };
 }
 
+// The title of a canvas on this computer that is still there, settled or not.
+async function canvasTitleOf(scope: {
+  workspaceId: string;
+  canvasId: string;
+}): Promise<string | null> {
+  const workspace = findWorkspace(scope.workspaceId);
+  if (!workspace || shareViewIsPresent(workspace.shareView)) return null;
+  try {
+    const record = await readCanvasLayout(workspace.rootPath, "canvas-" + scope.canvasId);
+    return record && !record.layout.deleted ? record.layout.title : null;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+}
+let cachedThreadWaits: ReturnType<typeof createThreadWaits> | undefined;
+function threadWaits() {
+  return (cachedThreadWaits ??= createThreadWaits({
+    t3: t3Code(),
+    links: () => canvasThreads().links(),
+    async owns(workspaceId) {
+      if (await localPersonOwns(workspaceId)) return true;
+      // Signed out, dohc can't tell whose a synced home is.
+      const workspace = findWorkspace(workspaceId);
+      const synced = workspace && !shareViewIsPresent(workspace.shareView);
+      return synced && cachedCredentials === null ? null : false;
+    },
+    canvasTitle: canvasTitleOf,
+    rooms: (workspaceId) => agentThreads().waits(workspaceId),
+    roomThreads: () => agentThreads().roomThreads(),
+    notices: noticeStore(),
+    changed: (event) => windowEmit.waitingAgentQuestions(event),
+    onError: (error) => console.error("[desktop] threads that wait on you:", error),
+  }));
+}
 let cachedCanvasThreads: ReturnType<typeof createCanvasThreads> | undefined;
 function canvasThreads() {
   return (cachedCanvasThreads ??= createCanvasThreads({
     file: join(stateDir(), "canvas-threads.json"),
     connection: t3Code(),
     owns: localPersonOwns,
-    async canvasExists({ workspaceId, canvasId }) {
-      const workspace = findWorkspace(workspaceId);
-      if (!workspace || workspace.shareView) return false;
-      try {
-        const record = await readCanvasLayout(workspace.rootPath, "canvas-" + canvasId);
-        return !!record && !record.layout.deleted;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
-        throw error;
-      }
-    },
+    canvasExists: async (scope) => (await canvasTitleOf(scope)) !== null,
     open: (url) => shell.openExternal(url),
-    changed: () => agentThreads().canvasLinksChanged(),
+    changed: () => {
+      agentThreads().canvasLinksChanged();
+      void threadWaits().look();
+    },
+    answered: (requestId, status) => threadWaits().answered(requestId, status),
   }));
 }
 function agentThreads(): ReturnType<typeof createAgentThreads> {
@@ -2077,7 +2120,10 @@ function agentThreads(): ReturnType<typeof createAgentThreads> {
     roomHome,
     relistRoom,
     waitRoom: (workspaceId) => roomRosters.waitRoom(workspaceId),
-    onLines: (workspaceId) => windowEmit.agentThreadLines(agentThreadLinesOf(workspaceId)),
+    onLines: (workspaceId) => {
+      windowEmit.agentThreadLines(agentThreadLinesOf(workspaceId));
+      threadWaits().roomChanged(workspaceId);
+    },
     onError: (error) => console.error("[desktop] agent threads:", error),
     readSettings: async () => (await readCachedUserSettingsFile(stateDir())).settings,
     workspace: (workspaceId) => {
@@ -2738,12 +2784,22 @@ function rosterContext(workspaceId: string): unknown {
 const roomRosters = roomWiring(() => shareRosters, signalChatWrite);
 // Each open workspace's copy of the grants its owner gave, for the automation
 // reach check.
+const sharedAppWaits = createSharedAppWaits({
+  store: noticeStore,
+  shares: (workspaceId) => shareRosters.observation(workspaceId).listing,
+  refresh: (workspaceId) => shareRosters.sharesNow(workspaceId),
+  canvasTitle: async (workspaceId, folder) => {
+    const root = findWorkspace(workspaceId)?.rootPath;
+    return (root && (await readCanvasLayout(root, folder))?.layout.title) || folder;
+  },
+});
 const shareRosters = createShareRosters({
   findWorkspace,
   context: rosterContext,
   saveRoster: setWorkspaceShareRoster,
   markRosterPulled: markWorkspaceShareRosterPulled,
   listRoster: async (workspace) => {
+    sharedAppWaits.listingShares(workspace.workspaceId);
     let credentials: CloudSessionCredentials;
     try {
       ({ credentials } = await remoteForWorkspace(workspace, { allowPaused: true }));
@@ -2782,12 +2838,14 @@ const shareRosters = createShareRosters({
   syncHistory: (workspace) => readSyncHistory(workspace.rootPath),
   logError: (workspaceId, error) =>
     console.warn(`[desktop] share roster refresh failed for ${workspaceId}:`, error),
+  onChanged: (workspaceId) => notifyRenderer({ workspaceId, chatChanged: true, paths: [] }),
   // The renderer re-reads what each Group's messages may link, which the
   // roster decides. A Room run stops once its canvas is shared, or once
   // dohc can't tell.
   onListed: (workspaceId) => {
     collectionAutomationsOf(workspaceId)?.rosterChanged();
     roomSharingChanged(workspaceId);
+    void sharedAppWaits.sharesListed(workspaceId);
   },
   // Agents' watches and threads read again what a Room held back.
   onRoomListed: roomRosters.onRoomListed,
@@ -2800,6 +2858,16 @@ const shareRosters = createShareRosters({
         console.warn(`[desktop] stopping a Room run in ${workspaceId} failed:`, error);
       });
   },
+});
+
+const ownerOnlyThreads = ownerOnlyThreadsReader(async (workspaceId, path) => {
+  const workspace = findWorkspace(workspaceId);
+  const sync = withWorkspaceActivityState(workspaceId, ({ state }) =>
+    state.activity.entry?.engine?.snapshot(),
+  );
+  if (!workspace?.remote || workspace.shareView || !sentEverything(sync)) return null;
+  const { credentials } = await remoteForWorkspace(workspace);
+  return relayShareJsonWithCredentials(credentials, path, { signal: AbortSignal.timeout(3_000) });
 });
 
 const historyLabelWindows = new Map<WebContents, ReturnType<typeof createHistoryLabels>>();
@@ -3304,6 +3372,7 @@ const removePhysicalWorkspace = createPhysicalWorkspaceRemoval({
     // was undone alike. Forwarding lets the workspace go and files nothing after.
     cachedAgentThreads?.unwatch(workspaceId);
     cachedAgentThreads?.canvasLinksChanged();
+    void cachedThreadWaits?.look();
     forwardProblems.delete(workspaceId);
     chatDispatchNotices.clear(workspaceId, "forward-stuck");
     privateCopyReviews.forget(workspaceId);
@@ -4006,7 +4075,7 @@ function engineForWorkspace(
       void chatWakes.pulled({ applied, recovered });
       void noticeStore().sync();
       if (recovered) receivedShareAcquisition.relayAnswered();
-      if (recovered && !uploadRefused) void resumeShareMoves(workspace);
+      if (!uploadRefused) void workspaceShareMoves?.synced(workspace.workspaceId, recovered);
       refreshShareLabels();
       automationHosts.relayAnswered(workspace.workspaceId);
       collectionAutomationsOf(workspace.workspaceId)?.relayAnswered();
@@ -5151,7 +5220,8 @@ async function syncWorkspaceForDispatch(
             ) {
               throw new Error("This workspace was closed. Open it again.");
             }
-            activity.queueCloudSync(workspaceId);
+            ownerLive.retryOwnerDelivery(workspaceId);
+            activity.queueCloudPull(workspaceId);
             return activity.engineCaptureFor(workspaceId, workspace.rootPath) !== null;
           }
           const { capture } = captureForWorkspace(
@@ -5750,7 +5820,7 @@ function resumeLinkRewrites(
         ),
     },
   })
-    .then(() => resumeShareMoves(workspace))
+    .then(() => workspaceShareMoves?.resume(workspace.workspaceId))
     .catch((error) => console.warn("[desktop] link rewrite recovery:", error));
 }
 
@@ -8791,7 +8861,7 @@ const chatWrites = createChatWrites({
   scanChatDispatch: (workspaceId) => chatDispatchService.scanWorkspace(workspaceId),
   betweenDispatchScans: (workspaceId, write) =>
     chatDispatchService.betweenScans(workspaceId, write),
-  notifyRenderer: (workspaceId) => notifyRenderer({ workspaceId, chatChanged: true }),
+  notifyRenderer: (workspaceId) => notifyRenderer({ workspaceId, chatChanged: true, paths: [] }),
   agentPosted: (workspaceId, threadId, messageId) => {
     // The run at work there already shows, and its own end says how it went.
     const run = withWorkspaceAttachment({ workspaceId }, (lease) =>
@@ -8814,7 +8884,9 @@ const chatWrites = createChatWrites({
 
 type PhoneAppWorkspace = DesktopWorkspaceOperation["workspace"];
 let phoneAppSender: ReturnType<typeof createPhoneAppSender<PhoneAppWorkspace>> | null = null;
-let workspaceShareMoves: ReturnType<typeof createWorkspaceShareMoves> | undefined;
+let workspaceShareMoves:
+  | ReturnType<typeof createWorkspaceShareMoves<DesktopWorkspaceOperation>>
+  | undefined;
 const recordShareMove: RecordShareMove = async (workspace, from, to) => {
   const entry = findWorkspace(workspace.workspaceId);
   if (!(entry?.remote || entry?.pausedRemote) || shareViewIsPresent(entry.shareView)) return;
@@ -8847,11 +8919,6 @@ const recordShareMove: RecordShareMove = async (workspace, from, to) => {
   for (const folder of new Set(linked))
     if (await holdsApp(folder)) return workspaceShareMoves?.record(workspace, from, to);
 };
-function resumeShareMoves(workspace: EngineWorkspace): Promise<void> | undefined {
-  const entry = findWorkspace(workspace.workspaceId);
-  if (entry?.remote && !shareViewIsPresent(entry.shareView))
-    return workspaceShareMoves?.resume(workspace).catch(() => undefined);
-}
 const shareCopyReader = createShareCopyReader<RegistryEntry>({
   remoteForWorkspace,
   currentCredentialGeneration: () => credentialCacheGeneration,
@@ -9129,6 +9196,7 @@ const cliOptions = (doors: AgentDoors): CliOptions => ({
   },
   notices: async (workspaceId) =>
     agentNotices((await noticeStore().list()).notices, workspaceSummaries(), workspaceId),
+  ownerOnlyThreads,
   agentCommented: (comment) =>
     noticeStore().postNotice(
       agentCommentNotice({
@@ -9786,6 +9854,7 @@ const desktopEngine = createDesktopEngine({
     // A window's reads that came before this open, such as its settings, read again.
     notifyRenderer({ workspaceId });
     agentThreads().watch(workspaceId);
+    void threadWaits().resume();
     if (workspace)
       void withWorkspaceAttachment({ workspaceId }, (lease) =>
         recoverOutageTyping(canonicalWorkspaceFor(lease)),
@@ -10697,6 +10766,7 @@ const appLifecycle = createAppLifecycle<BrowserWindow, WorkspaceSummary, Desktop
       stopNoticeRefusals: () => noticeStore().stopWorkspaceRefusals(),
       stopAutomationWakes: async () => {
         cachedAgentThreads?.stop();
+        cachedThreadWaits?.stop();
         await Promise.all([
           automationWakeConsumer.stop(),
           chatWakes.stop(),
@@ -11749,7 +11819,6 @@ function registerIpcHandlers(): AgentDoors {
         signal?.throwIfAborted();
         return await adapter.trackLargeFile(input);
       }),
-    capture: captureNow,
     ask: async (sender) => {
       const { response } = await showMessageBox(
         {
@@ -11828,9 +11897,8 @@ function registerIpcHandlers(): AgentDoors {
   });
   registerOperations(operationBoundary, workspaceFileOperations, workspaceFilesIpc);
   registerOperations(operationBoundary, canvasFileMoveOperations, {
-    checkCanvasFileMoves: async (input, { operation }) => ({
-      stays: await canvasFileMoves.check(operation!.workspace, input),
-    }),
+    checkCanvasFileMoves: (input, { operation }) =>
+      canvasFileMoves.check(operation!.workspace, input),
     moveCanvasFile: (input, { event }) => canvasFileMoves.move(event, input),
     stopCanvasFileMove: async ({ moveId }) => canvasFileMoves.stop(moveId),
     answerEditorDrafts: async (input, { event }) => editorDraftAsks.answer(event.sender.id, input),
@@ -12310,6 +12378,7 @@ function registerIpcHandlers(): AgentDoors {
 
   let installedAppCompiler: ReturnType<typeof createInstalledAppCompiler> | undefined;
   const ownerPublicationDependencies = {
+    waits: sharedAppWaits,
     registerHandler: handleIpc,
     assertTrustedSender,
     withRendererWorkspaceOperation,
@@ -13091,6 +13160,12 @@ function registerIpcHandlers(): AgentDoors {
       },
     };
   };
+  const waits = (workspaceId: string, appRoot: string, asks: AppWaits | null) =>
+    noticeStore()
+      .setAppWaits(workspaceId, appRoot, asks)
+      // An open access card shows what the app asks for now.
+      .then((changed) => void (changed && asks && windowEmit.localAppsChanged({ workspaceId })))
+      .catch((error) => console.warn("[desktop] app waits notice:", error));
   const localPublication = createLocalOwnerAppPublicationHandler<
     DesktopRendererWorkspaceOperation["workspace"],
     {
@@ -13101,6 +13176,7 @@ function registerIpcHandlers(): AgentDoors {
     }
   >({
     ...ownerPublicationDependencies,
+    waits,
     islandUpdate,
     datasetForWorkspace: localDatasetHostFor,
     approvedArtifacts: async (workspace, datasetId, signal) =>
@@ -13220,6 +13296,7 @@ function registerIpcHandlers(): AgentDoors {
       await warmCredentialCache();
       return sharedViewOf(workspace.workspaceId)?.writer === "other";
     },
+    waits,
     hostFor: personalAppsFor,
     data: datasetDependencies.namedDataForWorkspace,
     withAdapter: ownerPublicationDependencies.withAdapter,
@@ -13784,59 +13861,54 @@ function registerIpcHandlers(): AgentDoors {
     if (!result) throw new Error("Prepare the app in this Room run before opening it.");
     return result;
   };
-  workspaceShareMoves = createWorkspaceShareMoves(
-    (target, move) =>
-      withPhysicalWorkspaceOperation(target.workspaceId, async (operation) => {
-        const { workspace } = operation;
-        if (
-          workspace.attachmentId !== target.attachmentId ||
-          workspace.rootPath !== target.rootPath
-        )
-          throw new Error("The workspace for this shared app move changed.");
-        const changed = await cliOwnerPublication.follow(
-          { key: `share-move:${workspace.workspaceId}`, operation },
-          workspace.workspaceId,
-          move,
-          {
-            assertCurrent: operation.assertCurrent,
-            sync: async () => {
-              const { deferredWrites } = await ownerPublicationDependencies.flushCapture(workspace);
-              if (
-                deferredWrites.some((path) =>
-                  [move.from, ...(move.via ?? []), move.to].some((root) =>
-                    withinShareMove(path, root),
-                  ),
-                )
+  workspaceShareMoves = createWorkspaceShareMoves<DesktopWorkspaceOperation>(
+    withPhysicalWorkspaceOperation,
+    async (operation, move) => {
+      const { workspace } = operation;
+      const changed = await cliOwnerPublication.follow(
+        { key: `share-move:${workspace.workspaceId}`, operation },
+        workspace.workspaceId,
+        move,
+        {
+          assertCurrent: operation.assertCurrent,
+          sync: async () => {
+            const { deferredWrites } = await ownerPublicationDependencies.flushCapture(workspace);
+            if (
+              deferredWrites.some((path) =>
+                [move.from, ...(move.via ?? []), move.to].some((root) =>
+                  withinShareMove(path, root),
+                ),
               )
-                throw new Error("The moved files are waiting to be saved.");
-              operation.assertCurrent();
-              await activity.drainRecorded(workspace.workspaceId);
-            },
-            refresh: async (links, credentials, signal) => {
-              if (!links.length) return;
-              shareRosters.sharesChanged(workspace.workspaceId);
-              invalidateHistoryLabels(workspace.workspaceId);
-              windowEmit.localAppsChanged({ workspaceId: workspace.workspaceId });
-              await refreshOwnerShareLabels({
-                workspaceId: workspace.workspaceId,
-                list: async () => ({
-                  granted: links.map((link) => ({ ...link, workspaceId: workspace.workspaceId })),
-                }),
-                labels: (selector) =>
-                  labelsForOwnerShare(workspace, credentials, selector, { refresh: true }),
-                update: (shareId, labels) =>
-                  relayShareJsonWithCredentials(
-                    credentials,
-                    `/sync/shares/${encodeURIComponent(shareId)}`,
-                    { method: "PUT", body: JSON.stringify(labels), signal },
-                  ),
-                changed: () => shareRosters.sharesChanged(workspace.workspaceId),
-              });
-            },
+            )
+              throw new Error("The moved files are waiting to be saved.");
+            operation.assertCurrent();
+            await activity.drainRecorded(workspace.workspaceId);
           },
-        );
-        if (changed) windowEmit.localAppsChanged({ workspaceId: workspace.workspaceId });
-      }),
+          refresh: async (links, credentials, signal) => {
+            if (!links.length) return;
+            shareRosters.sharesChanged(workspace.workspaceId);
+            invalidateHistoryLabels(workspace.workspaceId);
+            windowEmit.localAppsChanged({ workspaceId: workspace.workspaceId });
+            await refreshOwnerShareLabels({
+              workspaceId: workspace.workspaceId,
+              list: async () => ({
+                granted: links.map((link) => ({ ...link, workspaceId: workspace.workspaceId })),
+              }),
+              labels: (selector) =>
+                labelsForOwnerShare(workspace, credentials, selector, { refresh: true }),
+              update: (shareId, labels) =>
+                relayShareJsonWithCredentials(
+                  credentials,
+                  `/sync/shares/${encodeURIComponent(shareId)}`,
+                  { method: "PUT", body: JSON.stringify(labels), signal },
+                ),
+              changed: () => shareRosters.sharesChanged(workspace.workspaceId),
+            });
+          },
+        },
+      );
+      if (changed) windowEmit.localAppsChanged({ workspaceId: workspace.workspaceId });
+    },
     async ({ workspaceId }, failure) => {
       if (failure) console.warn("[desktop] shared app move:", failure.error);
       await noticeStore()
@@ -13845,6 +13917,7 @@ function registerIpcHandlers(): AgentDoors {
           console.warn("[desktop] shared app move notice:", error);
         });
     },
+    (workspaceId) => activity.queueCloudPull(workspaceId),
   );
   const sendsToPhones = async () =>
     (await readCachedUserSettingsFile(stateDir())).settings.apps.sendToPhones;
@@ -14804,6 +14877,7 @@ function registerIpcHandlers(): AgentDoors {
     roomHome,
     roomPostDelivery: (workspaceId, messageId) => linkedRoomSync.delivery(workspaceId, messageId),
     roomDeliveryChanges: (workspaceId) => linkedRoomSync.deliveryChanges(workspaceId),
+    ownerOnlyThreads,
     currentCredentialGeneration: () => credentialCacheGeneration,
     syncWorkspaceSharedChannels,
     syncSharedChannelsForChatTarget,
@@ -15063,6 +15137,7 @@ function registerIpcHandlers(): AgentDoors {
   registerOperations(operationBoundary, agentThreadOperations, {
     ...canvasThreads().handlers,
     readAgentThreadLines: ({ workspaceId }) => agentThreadLinesOf(workspaceId),
+    readWaitingAgentQuestions: ({ workspaceId }) => threadWaits().read(workspaceId),
     // An agent that is off still has its thread, and its page opens it.
     openAgentThread: async ({ workspaceId, agentId }) => {
       const agent = await agentWithThreadFor(workspaceId, agentId);
@@ -15078,6 +15153,7 @@ function registerIpcHandlers(): AgentDoors {
       );
       // The thread goes on, or someone answered first: the line is looked at again now.
       agentThreads().look(workspaceId);
+      threadWaits().answered(requestId, status);
       return { status };
     },
     readT3CodeConnection: t3CodeConnectionState,
@@ -15098,6 +15174,7 @@ function registerIpcHandlers(): AgentDoors {
       } finally {
         if (allowingT3Code === allowing) allowingT3Code = null;
       }
+      void threadWaits().look();
       return t3CodeConnectionState();
     },
     cancelAllowDohcInT3Code: () => {
@@ -15285,10 +15362,7 @@ function registerIpcHandlers(): AgentDoors {
       }),
       retryAutomationNotice: (input) =>
         retryFromFailureNotice({ notices: noticeStore(), retry: retryAutomationFromNotice }, input),
-      retryShareMove: async ({ workspaceId }) => {
-        const workspace = findWorkspace(workspaceId);
-        if (workspace) await resumeShareMoves(workspace);
-      },
+      retryShareMove: async (input) => workspaceShareMoves?.retry(input),
       takeWorkspacePathOpenFailures: (_input, { event }) => openPathFailures.take(event.sender),
       retryWorkspacePathOpen: (input, { event }) =>
         openPathFailures.retry(input.attemptId, event.sender),

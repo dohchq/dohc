@@ -20,6 +20,7 @@ import { MessageRow } from "../conversation/MessageRow";
 import { fileCommentRows } from "../conversation/outboxMessages";
 import { localAuthor, localMessage } from "../conversation/serverMessages";
 import { useConversationWrites, useLocalActions, useOutboxState } from "../conversation/useOutbox";
+import { useVisible } from "../conversation/useVisible";
 import { SheetModal } from "../home/FileNameSheet";
 import { ActionPill } from "../notices/ActionPill";
 import { views } from "../server/workspaceData";
@@ -95,6 +96,17 @@ export function FileCommentsSheet(props: {
     prevSaved.current = savedKey;
   }, [open, savedKey, data, path]);
 
+  // No feed reports a share made elsewhere, so it asks when shown or back in front, and every 30 seconds.
+  const visible = useVisible() && open;
+  useEffect(() => {
+    if (!visible || !data || !view) return;
+    data.invalidate(view);
+    const timer = setInterval(retry, 30_000);
+    return () => clearInterval(timer);
+  }, [visible, data, view, retry]);
+  const sure = !state.fromCache && !state.stale && !state.problem;
+  const mark = (thread: { ownerOnly?: boolean }) =>
+    sure && thread.ownerOnly ? ` · ${documentWords.commentOwnerOnly}` : "";
   const sendState = fileCommentSendState({
     enabled: data !== null,
     objectId,
@@ -159,7 +171,7 @@ export function FileCommentsSheet(props: {
                   android_ripple={ripple(theme)}
                   style={({ pressed }) => [styles.row, pressFill(theme, pressed)]}
                   accessibilityRole="button"
-                  accessibilityLabel={thread.title || documentWords.commentThread}
+                  accessibilityLabel={(thread.title || documentWords.commentThread) + mark(thread)}
                 >
                   <MessageSquare size={18} color={theme.ink} strokeWidth={1.9} />
                   <View style={styles.rowText}>
@@ -168,6 +180,7 @@ export function FileCommentsSheet(props: {
                     </Text>
                     <Text style={[styles.meta, { color: theme.subtle }]}>
                       {relativeTime(thread.updatedAtMs)}
+                      {mark(thread)}
                     </Text>
                   </View>
                   <ChevronRight size={16} color={theme.subtle} strokeWidth={2} />

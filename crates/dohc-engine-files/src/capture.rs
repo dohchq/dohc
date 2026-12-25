@@ -62,7 +62,8 @@ pub enum IngestOutcome {
     /// stays clean. The manifest drops any entry it had for the path, so every
     /// later scan offers it again, even with bytes an earlier file there had.
     /// The capture driver asks for that scan once a session releases its
-    /// lease.
+    /// lease. The copy of a file a pull took out of History waits the same
+    /// way, until the pull is done.
     Deferred,
     /// An outside write waits for the document session. Keep the prior
     /// manifest entry so release retries it as a change to the recorded head.
@@ -75,6 +76,10 @@ pub enum IngestOutcome {
     /// The bytes were durably observed but could not be recorded. A separate
     /// hold protects them; acknowledging this identity must not claim capture.
     Held { size: u64, sha256: String },
+    /// The store holds a move to this path, and the file could not be read
+    /// there. The manifest follows it with no hash, and the run fails, so
+    /// another scan finds what became of it before anything relies on this one.
+    MovedUnread { size: u64 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -161,13 +166,15 @@ pub trait CaptureSink {
 }
 
 /// A file capture last saw at `from` that the disk now shows at `to`, with
-/// the same bytes.
+/// the same bytes, or past the size History keeps whatever its bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MovePair {
     pub from: String,
     pub to: String,
     pub size: u64,
-    /// The bytes capture last saw at `from` and the scan found at `to`.
+    /// The bytes the scan found at `to`, which capture last saw at `from`
+    /// unless the pair is [`Self::outgrown`]. Empty for a file past the size
+    /// the scan reads.
     pub sha256: String,
     /// The media type of `to`.
     pub media_type: String,
@@ -177,10 +184,20 @@ pub struct MovePair {
 }
 
 impl MovePair {
+    /// Whether the file is past the size History keeps, so what moves is the
+    /// older version History has.
+    pub fn outgrown(&self) -> bool {
+        crate::bounds::outgrows_history(&self.to, self.size)
+    }
+
     /// Whether `file`, opened at `to`, is still the file the scan found
     /// there, unchanged: the same identity, size and mtime, and no other
-    /// name.
+    /// name. For an [`Self::outgrown`] one the identity is enough, because
+    /// none of its bytes are recorded.
     pub fn still_names(&self, file: &std::fs::File) -> bool {
+        if self.outgrown() {
+            return FileIdentity::of_file(file) == Some(self.file_identity);
+        }
         file.metadata().is_ok_and(|metadata| {
             metadata.len() == self.size && crate::hash::mtime_ms(&metadata) == self.mtime_ms
         }) && FileIdentity::of_file(file) == Some(self.file_identity)
@@ -603,6 +620,7 @@ enum Applied {
     DeferredWrite,
     DeferredRetire,
     Held { size: u64, sha256: String },
+    MovedUnread { size: u64 },
 }
 
 impl From<RetireOutcome> for Applied {
@@ -623,6 +641,7 @@ impl From<IngestOutcome> for Applied {
             IngestOutcome::WriteDeferred => Self::DeferredWrite,
             IngestOutcome::RetireDeferred => Self::DeferredRetire,
             IngestOutcome::Held { size, sha256 } => Self::Held { size, sha256 },
+            IngestOutcome::MovedUnread { size } => Self::MovedUnread { size },
         }
     }
 }
@@ -661,6 +680,11 @@ impl Receipt {
                     size,
                     sha256,
                 });
+            }
+            Ok(Applied::MovedUnread { size }) => {
+                self.failed_applies.push(op.path().to_owned());
+                let sha256 = String::new();
+                self.fold(op, Ok(Applied::Ingested { size, sha256 }));
             }
             Ok(Applied::Retired) => self.applied_paths.push(op.path().to_owned()),
             Ok(Applied::NotOwned) => self.not_owned_paths.push(op.path().to_owned()),

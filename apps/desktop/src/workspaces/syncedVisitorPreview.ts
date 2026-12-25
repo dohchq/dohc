@@ -5,7 +5,7 @@ import {
   type AppBackendRuntimeOptions,
   type JsonValue,
 } from "@dohc/app-backend-runtime";
-import { missingUndo } from "@dohc/app-backend-runtime/dataset-host";
+import { refusedDatasetResult } from "@dohc/app-backend-runtime/dataset-host";
 import { orderedRequestIds } from "@dohc/app-backend-runtime/supervisor";
 import {
   APP_BACKEND_OPERATION_FILES,
@@ -23,12 +23,15 @@ import {
 } from "@dohc/security-contract/dataset-attempts";
 import type { AppDatasetCapability } from "@dohc/security-contract/app-publication";
 import type { DatasetRevision } from "@dohc/security-contract/dataset";
+import { contractRefusal } from "@dohc/security-contract/dataset-contract";
+import { dohcDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import {
   LocalAppConflictError,
   LocalAppUnavailableError,
   type AppPreviewVisitor,
   type LocalAppAction,
 } from "./localAppLaunch";
+import { runWithFieldNames } from "./appFieldNames";
 import { selectDatasetCapability } from "./localDatasetApps";
 
 export interface SyncedVisitorPreviewSeed {
@@ -43,6 +46,8 @@ export interface SyncedVisitorPreviewSource {
     datasetId: string;
     revision: number;
     revisionSha256: string;
+    /** Whether the app names fields. */
+    fieldNames?: true;
     signal: AbortSignal;
   }): Promise<SyncedVisitorPreviewSeed | null>;
 }
@@ -52,8 +57,8 @@ const MAX_PREVIEW_DATABASE_BYTES = 16 * 1024 * 1024;
 const MAX_PREVIEW_FILES_PER_DATASET = APP_BACKEND_OPERATION_FILES;
 const MAX_PREVIEW_FILE_BYTES_PER_DATASET = 16 * 1024 * 1024;
 const PREVIEW_FILE_ID = /^prev_[A-Za-z0-9_-]{16,128}$/;
-const PREVIEW_UNAVAILABLE =
-  "Visitor preview needs this Collection's local copy to finish syncing. Try again in a moment.";
+export const PREVIEW_UNAVAILABLE =
+  "This preview needs this Collection's local copy to finish syncing. Try again in a moment. If the Collection's rules changed, prepare the app again.";
 
 type PreviewStoredFile = {
   file: AppBackendFile;
@@ -65,6 +70,8 @@ type PreviewStoredFile = {
 type PreviewDatasetState = {
   datasetId: string;
   revision: DatasetRevision;
+  /** The operations whose calls name fields: the ones dohc wrote, for an app that asks. */
+  named: ReadonlySet<string>;
   compiledSource: string;
   currentDb: Uint8Array;
   dbRevision: number;
@@ -198,6 +205,7 @@ export function createSyncedVisitorPreview(options: {
           datasetId: cap.datasetId,
           revision: cap.revision,
           revisionSha256: cap.revisionSha256,
+          ...(cap.fieldNames ? { fieldNames: true } : {}),
           signal: session.signal,
         });
         if (!seed) throw new LocalAppUnavailableError(PREVIEW_UNAVAILABLE);
@@ -221,6 +229,9 @@ export function createSyncedVisitorPreview(options: {
         const state: PreviewDatasetState = {
           datasetId: cap.datasetId,
           revision: seed.revision,
+          named: cap.fieldNames
+            ? dohcDatasetOperations({ ...seed, definition: seed.revision.definition })
+            : new Set(),
           compiledSource,
           currentDb: new Uint8Array(seed.snapshotBytes),
           dbRevision: 1,
@@ -261,17 +272,48 @@ export function createSyncedVisitorPreview(options: {
   const evaluate = async (
     session: PreviewSession,
     state: PreviewDatasetState,
+    cap: AppDatasetCapability,
     defined: DatasetRevision["definition"]["operations"][number],
     input: JsonValue,
     visitor: AppPreviewVisitor,
     signal: AbortSignal,
     files: AppBackendFile[] = [],
   ) => {
+    const run = async (input: JsonValue) => ({
+      result: await evaluateNow(session, state, defined, input, visitor, signal, files),
+    });
+    if (!state.named.has(defined.name)) return (await run(input)).result;
+    return (
+      await runWithFieldNames(
+        {
+          definition: state.revision.definition,
+          binding: cap,
+          operationId: defined.operationId,
+          input,
+          caller: linkCaller(visitor),
+        },
+        run,
+      )
+    ).result;
+  };
+
+  const evaluateNow = async (
+    session: PreviewSession,
+    state: PreviewDatasetState,
+    defined: DatasetRevision["definition"]["operations"][number],
+    input: JsonValue,
+    visitor: AppPreviewVisitor,
+    signal: AbortSignal,
+    files: AppBackendFile[],
+  ) => {
+    const caller = linkCaller(visitor);
+    const refusedInput = contractRefusal(defined, "input", input, caller.kind);
+    if (refusedInput) throw new AppBackendRuntimeError(refusedInput);
     const evaluated = await evaluateAppOperation(
       {
         source: state.compiledSource,
         operation: defined.name,
-        caller: linkCaller(visitor),
+        caller,
         input,
         nowMs: Date.now(),
         requestId: nextRequestId(),
@@ -283,8 +325,8 @@ export function createSyncedVisitorPreview(options: {
       },
       options.runtime,
     );
-    const undoRefusal = defined.reversedBy !== undefined && missingUndo(defined, evaluated.result);
-    if (undoRefusal) throw new AppBackendRuntimeError(undoRefusal);
+    const refusal = refusedDatasetResult(defined, evaluated.result, caller);
+    if (refusal) throw new AppBackendRuntimeError(refusal);
     if (!defined.readOnly && evaluated.changed && !session.signal.aborted) {
       state.currentDb = evaluated.database;
       state.dbRevision += 1;
@@ -498,6 +540,7 @@ export function createSyncedVisitorPreview(options: {
           const result = await evaluate(
             session,
             state,
+            cap,
             defined,
             input.input,
             visitor,
@@ -538,6 +581,7 @@ export function createSyncedVisitorPreview(options: {
         const result = await evaluate(
           session,
           state,
+          cap,
           defined,
           input.input,
           visitor,
@@ -584,7 +628,7 @@ export function createSyncedVisitorPreview(options: {
       const result = await enqueue(state, async () => {
         activeSignal.throwIfAborted();
         options.assertCurrent();
-        return evaluate(session, state, defined, input.input, visitor, activeSignal);
+        return evaluate(session, state, cap, defined, input.input, visitor, activeSignal);
       });
       activeSignal.throwIfAborted();
       options.assertCurrent();

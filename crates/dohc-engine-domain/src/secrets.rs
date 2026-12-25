@@ -727,14 +727,16 @@ impl<'a> SecretFileStore<'a> {
         text: &[u8],
     ) -> Result<bool, DomainError> {
         let sha256 = dohc_engine_storage::hex_sha256(text);
-        self.secret_sha256_recorded(workspace_id, path, text.len(), &sha256)
+        self.secret_sha256_recorded(workspace_id, None, path, text.len(), &sha256)
     }
 
     /// [`Self::secret_text_recorded`] for a caller that holds only the text's
-    /// length and SHA-256, as a scan of the folder does.
+    /// length and SHA-256, as a scan of the folder does. With `version_id`,
+    /// only that version's History counts.
     pub fn secret_sha256_recorded(
         &self,
         workspace_id: &str,
+        version_id: Option<&str>,
         path: &str,
         byte_length: usize,
         sha256: &str,
@@ -751,13 +753,14 @@ impl<'a> SecretFileStore<'a> {
                     "SELECT m.after_iv_base64, m.after_auth_tag_base64, m.after_ciphertext_base64 \
                      FROM secret_moments m \
                      WHERE m.workspace_id = ?1 AND m.path = ?2 AND m.after_present = 1 \
-                       AND m.after_byte_length = ?3 AND NOT ",
+                       AND m.after_byte_length = ?3 AND m.version_id = ifnull(?4, m.version_id) \
+                       AND NOT ",
                     lost_synced_change!(),
                     " ORDER BY m.moment_order DESC",
                 ))
                 .map_err(DomainError::sql_corrupt)?;
             let mut rows = statement
-                .query(params![workspace_id, path, byte_length as i64])
+                .query(params![workspace_id, path, byte_length as i64, version_id])
                 .map_err(DomainError::sql_corrupt)?;
             while let Some(row) = rows.next().map_err(DomainError::sql_corrupt)? {
                 let iv: Option<String> = row.get(0).map_err(DomainError::sql_corrupt)?;
@@ -1899,7 +1902,9 @@ pub fn has_secret_state(store: &mut EngineStore, workspace_id: &str) -> Result<b
     })
 }
 
-fn secret_tip_capture_owned(
+/// Whether capture recorded the encrypted tip at `path`. `None` when there is
+/// no tip.
+pub fn secret_tip_capture_owned(
     conn: &Connection,
     workspace_id: &str,
     version_id: &str,

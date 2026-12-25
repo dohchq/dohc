@@ -126,6 +126,20 @@ pub struct Marker {
     pub base_relay_confirmed_absent: bool,
 }
 
+impl Marker {
+    /// This lineage's place in the relay's order, when it has one. An earlier
+    /// version brought an answer back without saying where it began. It comes
+    /// first, as `reinstall_lineage_in_tx` now records.
+    pub fn place(&self) -> Option<i64> {
+        self.base_relay_seq.or_else(|| {
+            (self.lineage_parent_claim_id.is_some()
+                && self.base_origin_id.is_none()
+                && !self.base_relay_confirmed_absent)
+                .then_some(0)
+        })
+    }
+}
+
 /// A reconstructed durable doc plus the lineage metadata it was rebuilt from.
 #[derive(Debug)]
 pub struct PersistedDoc {
@@ -1702,7 +1716,21 @@ fn claim_base_with_coordinate_in_tx(
                         let Some(coordinate) = coordinate else {
                             return Err(CollabError::BaseStateDiverged);
                         };
-                        let local_relay_seq = match marker.base_relay_seq {
+                        if is_ordered_by_base_in(tx, key, &marker, &incoming_claim_id)? {
+                            record_base_coordinate_in_tx(
+                                tx,
+                                BaseCoordinateRecord {
+                                    key,
+                                    lineage_claim_id: &stored,
+                                    origin_id: &coordinate.origin_id,
+                                    origin_seq: coordinate.origin_seq,
+                                    relay_seq: Some(coordinate.relay_seq),
+                                    now_ms,
+                                },
+                            )?;
+                            return Ok(ClaimOutcome::Resumed);
+                        }
+                        let local_relay_seq = match marker.place() {
                             Some(relay_seq) => relay_seq,
                             None if marker.base_relay_confirmed_absent => {
                                 replace_base_snapshot(
@@ -1801,8 +1829,72 @@ fn claim_base_with_coordinate_in_tx(
     })()
 }
 
+/// Whether the base `claim_id` orders `marker`'s exact lineage: its own base,
+/// one its answers were given over, or the one at the coordinate it holds. Every
+/// device that opens the same file writes that same base.
+pub fn is_ordered_by_base_in(
+    conn: &Connection,
+    key: &DocKey,
+    marker: &Marker,
+    claim_id: &str,
+) -> Result<bool, CollabError> {
+    if marker.lineage_claim_status != LineageClaimStatus::Exact {
+        return Ok(false);
+    }
+    if marker.lineage_claim_id.as_deref() == Some(claim_id) {
+        return Ok(true);
+    }
+    let Some(parent) = &marker.lineage_parent_claim_id else {
+        return Ok(false);
+    };
+    let answered: bool = conn
+        .query_row(
+            "WITH RECURSIVE answered(claim) AS (SELECT ?4 UNION \
+               SELECT l.parent_claim_id FROM answered JOIN ydoc_inactive_lineages l \
+                 ON l.workspace_id=?1 AND l.version_id=?2 AND l.object_id=?3 \
+                AND l.lineage_claim_id=answered.claim \
+              WHERE l.parent_claim_id IS NOT NULL) \
+             SELECT EXISTS(SELECT 1 FROM answered WHERE claim=?5)",
+            rusqlite::params![
+                key.workspace_id,
+                key.version_id,
+                key.object_id,
+                parent,
+                claim_id
+            ],
+            |row| row.get(0),
+        )
+        .map_err(map_sql)?;
+    if answered {
+        return Ok(true);
+    }
+    let (Some(origin_id), Some(origin_seq)) = (&marker.base_origin_id, marker.base_origin_seq)
+    else {
+        return Ok(false);
+    };
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM replication_log \
+         WHERE workspace_id=?1 AND origin_id=?4 AND origin_seq=?5 AND op_kind='ydoc.update' \
+           AND json_extract(payload_json,'$.versionId')=?2 \
+           AND json_extract(payload_json,'$.objectId')=?3 \
+           AND json_extract(payload_json,'$.isBaseState')=1 \
+           AND json_extract(payload_json,'$.lineageClaimId')=?6)",
+        rusqlite::params![
+            key.workspace_id,
+            key.version_id,
+            key.object_id,
+            origin_id,
+            origin_seq,
+            claim_id
+        ],
+        |row| row.get(0),
+    )
+    .map_err(map_sql)
+}
+
 /// Persist an exact base origin and, when supplied, its authenticated relay
-/// position. The claim id must still be active in this transaction.
+/// position, unless the lineage already has an earlier one. The claim id must
+/// still be active in this transaction.
 pub fn record_base_coordinate_in_tx(
     tx: &Transaction<'_>,
     record: BaseCoordinateRecord<'_>,
@@ -1832,10 +1924,11 @@ pub fn record_base_coordinate_in_tx(
             observed: marker.lineage_claim_id,
         });
     }
-    let replace = marker.base_origin_id.is_none()
-        || marker.base_origin_seq.is_none()
-        || matches!((relay_seq, marker.base_relay_seq), (Some(new), Some(old)) if new < old)
-        || matches!((relay_seq, marker.base_relay_seq), (Some(_), None));
+    let replace = match (relay_seq, marker.place()) {
+        (Some(new), Some(old)) => new < old,
+        (Some(_), None) => true,
+        (None, _) => marker.base_origin_id.is_none() || marker.base_origin_seq.is_none(),
+    };
     if replace {
         tx.execute(
             "UPDATE ydoc_docs SET base_origin_id=?4,base_origin_seq=?5, \

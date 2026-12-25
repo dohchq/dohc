@@ -1,21 +1,113 @@
 //! Which files a reconcile found moved: a file capture tracked that is gone
 //! from one path, and the same file, with the same bytes, added at another.
 //!
+//! A file past the size History keeps counts whatever its bytes, because only
+//! the older version History has moves with it.
+//!
 //! A pair is a hint, as an identity is. The sink records a move only after
 //! it looks again, and otherwise applies both paths as an add and a delete.
 
+use crate::bounds::outgrows_history;
 use crate::diff::{ScanDiff, ScanManifest};
 use crate::floor::path_collision_key;
 use crate::identity::FileIdentity;
+use crate::media::media_type_for_path;
 use crate::policy::{PathClassification, classify_engine_file_path};
 use crate::reconcile::is_access_marker;
 use crate::scan::{FileEntry, ScanListing};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
+
+/// Give each of `files` past the size History keeps its identity, which a scan
+/// has none for when the file was written or renamed while it read it. One that
+/// has left its path by now is the file `manifest` knows there, unless that one
+/// has another path here.
+pub(crate) fn identify_outgrown(root: &Path, manifest: &ScanManifest, files: &mut [FileEntry]) {
+    let unknown =
+        |file: &FileEntry| file.file_identity.is_none() && outgrows_history(&file.path, file.size);
+    if !files.iter().any(unknown) {
+        return;
+    }
+    let identity = FileIdentity::below(root);
+    for file in files.iter_mut().filter(|file| unknown(file)) {
+        file.file_identity = identity(&file.path);
+    }
+    let named: HashSet<_> = files.iter().filter_map(|file| file.file_identity).collect();
+    for file in files
+        .iter_mut()
+        .filter(|file| unknown(file) && file.mtime_ms == 0)
+    {
+        file.file_identity = manifest
+            .get(&file.path)
+            .and_then(|entry| entry.file_identity)
+            .filter(|known| !named.contains(known));
+    }
+}
+
+/// Add each new file past the size History keeps that is a tracked file gone
+/// from its path. The scan lists one past its own size limit, or one History
+/// already left out, apart from the added files. Those join them here, with no
+/// hash.
+pub(crate) fn find_outgrown(
+    root: &Path,
+    manifest: &ScanManifest,
+    listing: &ScanListing,
+    diff: &mut ScanDiff,
+) {
+    let gone: HashSet<FileIdentity> = diff
+        .removed
+        .iter()
+        .filter_map(|path| manifest.get(path)?.file_identity)
+        .collect();
+    if gone.is_empty() {
+        return;
+    }
+    let identity = FileIdentity::below(root);
+    let left_out = listing.skipped.iter().filter_map(|skipped| {
+        let path = &skipped.path;
+        if manifest.get(path).is_some() || !outgrows_history(path, skipped.size) {
+            return None;
+        }
+        let file_identity = identity(path);
+        gone.contains(&file_identity?).then(|| FileEntry {
+            path: path.clone(),
+            size: skipped.size,
+            mtime_ms: 0,
+            sha256: String::new(),
+            media_type: media_type_for_path(path),
+            file_identity,
+        })
+    });
+    diff.added.extend(left_out);
+}
+
+/// The files past the size History keeps that are gone and in none of `moves`.
+/// `grown` names those the manifest has a smaller size for; without it, any
+/// file may be one. A scan can miss where a file went that was renamed while
+/// it ran.
+pub(crate) fn lost_outgrown(
+    manifest: &ScanManifest,
+    grown: Option<&BTreeSet<String>>,
+    diff: &ScanDiff,
+    moves: &BTreeMap<String, String>,
+) -> BTreeSet<String> {
+    let moved: HashSet<&String> = moves.values().collect();
+    let outgrown = |path: &String| {
+        manifest.get(path).is_some_and(|entry| {
+            grown.is_none_or(|grown| grown.contains(path)) || outgrows_history(path, entry.size)
+        })
+    };
+    diff.removed
+        .iter()
+        .filter(|path| outgrown(path) && !moved.contains(path))
+        .cloned()
+        .collect()
+}
 
 /// The moves in a diff, by new path. Each old path is a confirmed removal
 /// the manifest has an identity and an mtime for, and each new path an
 /// added file the scan read the same identity, size, mtime and hash for.
+/// A new path past the size History keeps needs the same identity only.
 /// Neither may share its identity with another added or removed path, or
 /// its folded spelling with any other path capture tracks or plans. Both
 /// sit under the same folders with access rules.
@@ -53,14 +145,17 @@ pub(crate) fn pair_moves(
         )
         .filter(|(from, to)| {
             manifest.get(from).is_some_and(|entry| {
+                if outgrows_history(&to.path, to.size) {
+                    return pairable_outgrown(from, &to.path);
+                }
                 entry.mtime_ms > 0
                     && entry.mtime_ms == to.mtime_ms
                     && entry.size == to.size
                     && entry.sha256 == to.sha256
-            }) && pairable(from)
-                && pairable(&to.path)
-                && !backup_name(&to.path)
-                && path_collision_key(from) != path_collision_key(&to.path)
+                    && pairable(from)
+                    && pairable(&to.path)
+                    && !backup_name(&to.path)
+            }) && path_collision_key(from) != path_collision_key(&to.path)
         })
         .collect();
     if candidates.is_empty() {
@@ -108,6 +203,17 @@ pub(crate) fn pair_moves(
 /// its folder.
 fn pairable(path: &str) -> bool {
     classify_engine_file_path(path) == PathClassification::Tracked && !is_access_marker(path)
+}
+
+/// Two paths a file past the size History keeps can move between: both plain
+/// or both protected. The older version goes along even to a backup's name,
+/// since nothing else would keep it on the person's other devices.
+fn pairable_outgrown(from: &str, to: &str) -> bool {
+    let kind = classify_engine_file_path(from);
+    kind != PathClassification::Ignored
+        && kind == classify_engine_file_path(to)
+        && !is_access_marker(from)
+        && !is_access_marker(to)
 }
 
 /// A name an editor or a backup gives a file it keeps beside the one it

@@ -10,6 +10,7 @@ import { createDatasetFixtureCompiler } from "../testing/datasetFixtureCompiler"
 import { unguardedCollections } from "../testing/collectionsHolder";
 import { AppBackendRuntimeError } from "@dohc/app-backend-runtime";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
+import { completeDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import { datasetResponseAction, readDatasetResponse } from "../ipc/readDatasetResponse";
 import { markDatasetServerNotFound } from "../ipc/errorWords";
 import { compileClosedApp } from "./closedAppCompiler";
@@ -360,6 +361,32 @@ it("previews a non-Main version's app through the owner's reads, never approving
     );
   expect(f.trips).toEqual(["invoke"]);
   expect(await f.names()).toEqual(["Alex"]);
+
+  // The owner's own request names no fields, so an app that does waits for the copy on this computer.
+  manifest.dataset.fieldNames = true;
+  f.files.set("app/app.publish.json", JSON.stringify(manifest));
+  const named = await f.host.apps.activate(
+    await f.prepareApp("named"),
+    new AbortController().signal,
+    { window: true },
+  );
+  await expect(
+    f.host.apps.request(named.publicationId, "invoke", {
+      authorityRevision: named.authorityRevision,
+      operation: "read",
+      idempotencyKey: "read-named",
+      input: {},
+    }),
+  ).rejects.toBeInstanceOf(LocalAppUnavailableError);
+  // Only code of the Collection's own opens a file, and it gets its input as sent, so the server reads it.
+  await expect(
+    f.host.apps.readBrowserFile(named.publicationId, {
+      authorityRevision: named.authorityRevision,
+      operation: "read",
+      input: {},
+      fileId: "receipt-of-a-named-app",
+    }),
+  ).rejects.toThrow("This action does not grant access to the file.");
 }, 60_000);
 
 it("sends an app's upload to the server as its bytes, and refuses bytes that differ from its length", async () => {
@@ -786,11 +813,40 @@ it("runs synced Visitor Preview completely locally in memory with zero relay tra
         readOnly: false,
         fieldIds: [id(24), id(25)],
       },
+      {
+        operationId: id(31),
+        name: "find",
+        label: "Find orders",
+        kind: "read",
+        tableId: id(22),
+        access: "link",
+        readOnly: true,
+        fieldIds: [id(24), id(25)],
+      },
+      {
+        operationId: id(32),
+        name: "tally",
+        label: "Count orders",
+        kind: "action",
+        tableId: id(22),
+        access: "link",
+        readOnly: true,
+        fieldIds: [],
+        contract: {
+          input: { object: { item: "string" } },
+          output: { object: { count: "number" } },
+          checked: true,
+        },
+      },
     ],
   };
   const previewSchemaSql =
-    "CREATE TABLE orders(id INTEGER PRIMARY KEY,item TEXT NOT NULL,who TEXT NOT NULL);";
-  const previewOpSource = `globalThis.operations={
+    'CREATE TABLE orders(id INTEGER PRIMARY KEY,item TEXT NOT NULL,who TEXT NOT NULL,"_record_version" INTEGER NOT NULL DEFAULT 1);';
+  // dohc writes `find`.
+  const previewOpSource = completeDatasetOperations({
+    definition: previewDefinition,
+    schemaSql: previewSchemaSql,
+    operationSource: `globalThis.operations={
     place(ctx,input){
       const who = ctx.caller.appUserId || 'anon';
       ctx.db.execute('INSERT INTO orders(item,who) VALUES(?,?)',[input.item,who]);
@@ -803,6 +859,9 @@ it("runs synced Visitor Preview completely locally in memory with zero relay tra
     allOrders(ctx){
       return ctx.db.query('SELECT item,who FROM orders ORDER BY id');
     },
+    tally(ctx,input){
+      return { count: input.item };
+    },
     readReceipt(ctx,input){
       return input.wrap ? { wrapped: input.fileId } : { fileId: input.fileId };
     },
@@ -812,7 +871,8 @@ it("runs synced Visitor Preview completely locally in memory with zero relay tra
       ctx.db.execute('INSERT INTO orders(item,who) VALUES(?,?)',[file.fileId,who]);
       return { fileId: file.fileId };
     }
-  };`;
+  };`,
+  });
   const previewRevision = describeDatasetRevision({
     definition: previewDefinition,
     revision: 1,
@@ -847,7 +907,16 @@ it("runs synced Visitor Preview completely locally in memory with zero relay tra
           orders: {
             kind: "dataset",
             datasetPath: "orders/dataset.json",
-            operations: ["place", "mine", "allOrders", "readReceipt", "attachReceipt"],
+            operations: [
+              "place",
+              "mine",
+              "allOrders",
+              "readReceipt",
+              "attachReceipt",
+              "find",
+              "tally",
+            ],
+            fieldNames: true,
           },
         },
         external: {
@@ -916,6 +985,27 @@ it("runs synced Visitor Preview completely locally in memory with zero relay tra
     user: { appUserId: "preview-b", email: "visitor-b@example.com" },
   };
 
+  // The app names fields. The server reads them for the operations dohc wrote, and tells its owner what they take.
+  const find = (field: string, visitor?: typeof visitorA) =>
+    host.apps.request(
+      published.publicationId,
+      "query",
+      {
+        authorityRevision: published.authorityRevision,
+        operation: "find",
+        idempotencyKey: "find",
+        input: { filters: [{ field, value: "Seeded Mug" }] },
+        dataset: "orders",
+      },
+      undefined,
+      false,
+      visitor,
+    );
+  expect(await find("Item")).toMatchObject({ result: { rows: [], nextCursor: null } });
+  await expect(find("Price")).rejects.toMatchObject({
+    refusal: { message: expect.stringContaining("Fields: Item (text), Who (text)") },
+  });
+
   // Fails closed without touching the server while the local copy isn't ready yet.
   f.trips.length = 0;
   await expect(
@@ -971,6 +1061,38 @@ it("runs synced Visitor Preview completely locally in memory with zero relay tra
       visitorA,
     ),
   ).toMatchObject({ result: [{ item: "Seeded Mug", who: "preview-a" }] });
+  expect(await find("Item", visitorA)).toMatchObject({
+    result: { rows: [{ values: { Item: "Seeded Mug", Who: "preview-a" } }] },
+  });
+  // A visitor learns only which name was wrong.
+  await expect(find("Price", visitorA)).rejects.toMatchObject({
+    refusal: { message: 'find has no field "Price".' },
+  });
+  // Nor what a checked contract holds.
+  const tally = (input: object) =>
+    host.apps.request(
+      published.publicationId,
+      "query",
+      {
+        authorityRevision: published.authorityRevision,
+        operation: "tally",
+        idempotencyKey: "tally",
+        input,
+        dataset: "orders",
+      },
+      undefined,
+      false,
+      visitorA,
+    );
+  await expect(tally({ thing: "Mug" })).rejects.toMatchObject({
+    refusal: { code: "invalid_input", message: "Count orders can't take that input." },
+  });
+  await expect(tally({ item: "Mug" })).rejects.toMatchObject({
+    refusal: {
+      code: "invalid_result",
+      message: "Count orders did not work. Tell the app's owner.",
+    },
+  });
 
   await host.apps.request(
     published.publicationId,

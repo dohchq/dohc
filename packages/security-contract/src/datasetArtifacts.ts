@@ -5,18 +5,25 @@ import {
   parseDatasetDefinition,
   parseDatasetRevision,
   type DatasetDefinition,
+  type DatasetOperation,
   type DatasetRevision,
 } from "./dataset";
-import { hasGeneratedDatasetOperations } from "./datasetOperations";
+import {
+  DATASET_ARTIFACT_BYTES,
+  brokenDatasetOperations,
+  completeDatasetOperations,
+  generateDatasetOperations,
+  hasGeneratedDatasetOperations,
+  unfilledCreateField,
+} from "./datasetOperations";
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
-const ARTIFACT_BYTES = 256 * 1024;
 
 function source(value: unknown): string {
   if (
     typeof value !== "string" ||
     !value.length ||
-    Buffer.byteLength(value) > ARTIFACT_BYTES ||
+    Buffer.byteLength(value) > DATASET_ARTIFACT_BYTES ||
     value.includes("\0")
   ) {
     throw new Error("Invalid dataset source artifact.");
@@ -65,6 +72,73 @@ export function describeDatasetRevision(input: {
   });
   revision.revisionSha256 = hash(datasetRevisionDigestContent(revision));
   return revision;
+}
+
+/**
+ * The operation source to ask approval for, given a Collection's files and the rules approved before.
+ * A file that still holds those rules stays as it is, so an update to dohc or a new name changes none.
+ */
+export function operationSourceToApprove(
+  files: { definition: DatasetDefinition; schemaSql: string; operationSource: string },
+  approved: DatasetRevision | null,
+): string {
+  const { definition, schemaSql, operationSource } = files;
+  if (
+    approved &&
+    hash(operationSource) === approved.operationsSha256 &&
+    hash(schemaSql) === approved.schemaSha256 &&
+    // The same definition can list its parts in another order.
+    (hash(datasetDefinitionDigestContent(definition)) === approved.definitionSha256 ||
+      generateDatasetOperations(definition) === generateDatasetOperations(approved.definition))
+  )
+    return operationSource;
+  // One that never worked doesn't hold up another change.
+  const before = (operation: DatasetOperation) =>
+    approved?.definition.operations.find(
+      ({ operationId }) => operationId === operation.operationId,
+    );
+  const { unwritten, unfilled } = brokenDatasetOperations(files);
+  const missing = unwritten.find((operation) => !before(operation));
+  const generated =
+    approved?.operationsSha256 ===
+    hash(generateDatasetOperations(approved?.definition ?? definition));
+  const short = unfilled.find(({ operation }) => {
+    const earlier = generated ? before(operation) : undefined;
+    return !(earlier && unfilledCreateField(approved!.definition, earlier));
+  });
+  if (short)
+    throw new Error(
+      `dohc can't write ${short.operation.name}, because it leaves out ${short.field.name}, which every record needs. Add that field to its fieldIds, or write its code in ${definition.operationsPath}.`,
+    );
+  if (missing) {
+    const { sqlName } = definition.tables.find(({ tableId }) => tableId === missing.tableId)!;
+    throw new Error(
+      `${definition.operationsPath} has no code for ${missing.name}. Write it, or add this column to ${sqlName} in ${definition.schemaPath} and dohc writes it: "_record_version" INTEGER NOT NULL DEFAULT 1.`,
+    );
+  }
+  return completeDatasetOperations(files);
+}
+
+/**
+ * The revision a Collection's files describe, and the operation source it holds: the files as they are
+ * when that is the revision `revisionSha256` names, and otherwise with the code dohc adds.
+ */
+export function describeDatasetFiles(
+  files: Parameters<typeof describeDatasetRevision>[0],
+  revisionSha256: string | undefined,
+): { revision: DatasetRevision; operationSource: string } {
+  const describe = (operationSource: string) => ({
+    revision: describeDatasetRevision({ ...files, operationSource }),
+    operationSource,
+  });
+  if (revisionSha256 !== undefined)
+    try {
+      const asTheyAre = describe(files.operationSource);
+      if (asTheyAre.revision.revisionSha256 === revisionSha256) return asTheyAre;
+    } catch {
+      // Nobody could approve them as they are, such as an empty source.
+    }
+  return describe(completeDatasetOperations(files));
 }
 
 /**

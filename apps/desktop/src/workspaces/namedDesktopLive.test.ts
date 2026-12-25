@@ -199,6 +199,27 @@ it("reports only host acknowledgement as saved and never settles a local file", 
   expect(f.preserveDraft).not.toHaveBeenCalled();
 });
 
+// `ws` reports an error when a socket closes before it has connected, and Node throws one that nobody
+// listens for. The transport stops listening before it closes.
+it("closes a connection that is still opening without an uncaught error", async () => {
+  const { capture } = fixture();
+  const provider = await capture.openYDocSession({
+    path: "docs/a.md",
+    contentKind: "richdoc",
+    onRemoteUpdate: vi.fn(),
+  });
+  const { openSocket } = transport.factory.mock.calls[0]![0] as {
+    openSocket: (url: string, protocols: string[]) => WebSocket;
+  };
+  const uncaught = vi.fn();
+  process.once("uncaughtException", uncaught);
+  openSocket("wss://127.0.0.1:9/sync/live/desktop", ["dohc-live-v1"]).close();
+  await new Promise((resolve) => setImmediate(resolve));
+  process.off("uncaughtException", uncaught);
+  expect(uncaught).not.toHaveBeenCalled();
+  await provider.close();
+});
+
 it("answers an agent's edit once the host holds it, and says so when live editing stops first", async () => {
   const f = fixture();
   const provider = await f.capture.openYDocSession({

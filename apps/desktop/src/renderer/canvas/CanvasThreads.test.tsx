@@ -42,7 +42,12 @@ const main: CanvasThreadView = {
   finishedAtMs: { main: [], child: [] },
 };
 const views: { main: CanvasThreadView; child: CanvasThreadView } = { main, child: main };
+let tellWaits = (_event: { workspaceId: string }) => {};
 const bridgeMock = {
+  onWaitingAgentQuestions: (listener: typeof tellWaits) => {
+    tellWaits = listener;
+    return () => {};
+  },
   readCanvasThread: vi.fn(async ({ childId }: { childId?: string }) =>
     childId ? views.child : views.main,
   ),
@@ -152,6 +157,18 @@ const heard = () => {
   vi.mocked(playSound).mockClear();
   return calls;
 };
+
+it("reads the thread again when a question in this home is asked or answered elsewhere", async () => {
+  views.main = { ...main, waiting: true, questionId: "q-1" };
+  thread();
+  await screen.findByRole("button", { name: "Answer question" });
+  views.main = main;
+  act(() => tellWaits({ workspaceId: "another" }));
+  await act(async () => undefined);
+  expect(bridgeMock.readCanvasThread).toHaveBeenCalledOnce();
+  act(() => tellWaits({ workspaceId: "home" }));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Answer question" })).toBeNull());
+});
 
 it("sounds every finish of the linked thread and the child shown, however short its run was", async () => {
   const start = Date.now() + 1_000;

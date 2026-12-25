@@ -196,21 +196,34 @@ export const staysBehind = ({ canvases, automations, leftOut }: CopySource): str
 /** A folder's files now: those that travel, and the others on its disk. */
 interface Side {
   heads: Heads;
+  /** The older versions History has of files that are too large to travel now. */
+  grown: Heads;
   apart: readonly string[];
   isApart(path: string): boolean;
 }
 
 async function sideOf({ engine, workspaceId, rootPath }: OpenFolder): Promise<Side> {
   await indexFolder(engine, undefined, rootPath);
-  const heads = await headsOf(engine, workspaceId, MAIN);
   const source = await readCopySource(rootPath, { leave: new Set() });
+  // History keeps the version from before a file grew too large. What is on
+  // the disk now can't travel, so neither does that older version.
+  const tooLarge = new Set<string>();
+  const files = source.files.map((file) => file.path);
+  await inLanes(files, async (path) => {
+    const now = await lstat(join(rootPath, path)).catch(() => null);
+    if (now && now.size > MAX_VERSIONED_BINARY_FILE_BYTES) tooLarge.add(path.normalize("NFC"));
+  });
+  const heads = new Map<string, Head>();
+  const grown = new Map<string, Head>();
+  for (const [path, head] of await headsOf(engine, workspaceId, MAIN))
+    (tooLarge.has(path.normalize("NFC")) ? grown : heads).set(path, head);
   // Some disks spell a name's accents another way than History does.
   const held = new Set([...heads.keys()].map((path) => path.normalize("NFC")));
-  const apart = [...source.files.map((file) => file.path), ...staysBehind(source)]
+  const apart = [...files, ...staysBehind(source)]
     .filter((path) => !held.has(path.normalize("NFC")))
     .sort();
   const keys = new Set(apart.map(pathCollisionKey));
-  return { heads, apart, isApart: (path) => keys.has(pathCollisionKey(path)) };
+  return { heads, grown, apart, isApart: (path) => keys.has(pathCollisionKey(path)) };
 }
 
 /** What is on a folder's disk now. It reads the same again until someone changes a file. */
@@ -384,12 +397,21 @@ export async function startBase({
 
 const baseOf = (copy: OpenCopy) => headsOf(copy.engine, copy.workspaceId, copy.baseVersionId);
 
+// The older versions of files that grew too large and have a new name. One at
+// its own name is known by that, and must not stand in for another file.
+const renamedGrown = (side: Side, base: Heads) =>
+  [...side.grown].flatMap(([path, head]) => (same(base.get(path), head) ? [] : [head]));
+
 // What the workspace did since the copy last took it in.
 async function behind(copy: OpenCopy, workspace: OpenFolder) {
   const [theirs, mine] = await Promise.all([sideOf(workspace), sideOf(copy)]);
   const base = await baseOf(copy);
   const steps = inWriteOrder(stepsBetween(base, inBaseIdentities(theirs.heads, base, mine.heads)));
-  const outgrown = (step: CopyStep) => step.change === "deleted" && theirs.isApart(step.path);
+  // One that also has a new name there is known by its older version.
+  const outgrown = (step: CopyStep) =>
+    step.change === "deleted" &&
+    (theirs.isApart(step.path) ||
+      renamedGrown(theirs, base).some((head) => same(head, step.before)));
   return {
     mine: mine.heads,
     steps: steps.filter((step) => !outgrown(step)),
@@ -517,9 +539,28 @@ function inBaseIdentities(theirs: Heads, base: Heads, mine: Heads): Heads {
 }
 
 /** Everything the copy did since it last caught up, whether or not a merge can take it. */
-export async function workIn(copy: OpenCopy): Promise<{ steps: CopyStep[]; mine: Side }> {
+export async function workIn(
+  copy: OpenCopy,
+): Promise<{ steps: CopyStep[]; mine: Side; stillHas(path: string): boolean }> {
   const mine = await sideOf(copy);
-  return { steps: stepsBetween(await baseOf(copy), mine.heads), mine };
+  const base = await baseOf(copy);
+  const grown = new Set([...mine.grown.values()].map((head) => head.objectId));
+  const known = new Set([...base.values()].map((head) => head.objectId));
+  const renamed = [...mine.grown].flatMap(([path, head]) =>
+    base.has(path) || known.has(head.objectId) ? [] : [head],
+  );
+  return {
+    steps: stepsBetween(base, mine.heads),
+    mine,
+    // In a form a merge can't take, maybe under a new name. A file the copy took
+    // in later has another id in its base, so its content tells it too, but only
+    // at a new path: one at a path the base has is that file, whatever it held.
+    stillHas: (path) => {
+      const was = base.get(path);
+      if (mine.isApart(path) || !was) return mine.isApart(path);
+      return grown.has(was.objectId) || renamed.some((head) => same(head, was));
+    },
+  };
 }
 
 const leaves = (step: CopyStep) =>
@@ -530,7 +571,7 @@ export async function changesIn(
   copy: OpenCopy,
   workspace: OpenFolder,
 ): Promise<{ steps: CopyStep[]; notMerged: string[] }> {
-  const { steps: all, mine } = await workIn(copy);
+  const { steps: all, mine, stillHas } = await workIn(copy);
   const theirs = await sideOf(workspace);
   const { rootPath } = workspace;
   const tracked = historyPathAdmission(await readWorkspaceEnginePolicy(rootPath));
@@ -540,7 +581,7 @@ export async function changesIn(
   const held = byName(theirs.heads.keys());
   // The files that have to go first, or null for a change that can't be merged.
   const needs = async (step: CopyStep) => {
-    if (step.change === "deleted" && mine.isApart(step.path)) return null;
+    if (step.change === "deleted" && stillHas(step.path)) return null;
     if (step.change !== "added" && theirs.isApart(step.change === "moved" ? step.from : step.path))
       return null;
     if (step.change === "deleted") return [];

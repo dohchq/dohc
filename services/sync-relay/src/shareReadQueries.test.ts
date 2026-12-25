@@ -25,6 +25,7 @@ function page(
     Parameters<typeof createShareReadQueries>[0],
     | "fetchLogPage"
     | "hasRefusedSettlement"
+    | "refusedChange"
     | "isCurrentFileState"
     | "readShareTx"
     | "movedLayout"
@@ -37,6 +38,7 @@ function page(
     movedLayout: () => false,
     readShareTx: (read) => read(),
     hasRefusedSettlement: () => false,
+    refusedChange: () => false,
     isCurrentFileState: () => true,
     fetchLogPage: () => ({
       rows: [
@@ -178,6 +180,7 @@ it("serves only relay-admitted settlement authors, keeps owner bytes, and advanc
   ];
   const storage = {
     largeFiles: { holds: () => false, asApplied: <Row>(row: Row) => row },
+    refusedChange: () => false,
     isCurrentFileState: () => true,
     movedLayout: () => false,
     readShareTx: <T>(read: () => T) => read(),
@@ -270,6 +273,7 @@ it("converts admitted automation to the ordinary moment format only for authenti
     movedLayout: () => false,
     readShareTx: <T>(read: () => T) => read(),
     fetchLogPage: () => ({ rows: [row], nextCursor: 1, hasMore: false }),
+    refusedChange: () => false,
     isCurrentFileState: () => true,
   };
   const queries = createShareReadQueries(

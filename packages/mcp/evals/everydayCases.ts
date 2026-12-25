@@ -20,7 +20,11 @@ import {
   type DatasetDefinition,
 } from "@dohc/security-contract/dataset";
 import { resolveNamedDatasetCall } from "@dohc/security-contract/dataset-call";
-import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
+import {
+  completeDatasetOperations,
+  dohcDatasetOperations,
+  generateDatasetOperations,
+} from "@dohc/security-contract/dataset-operations";
 import type { Check, EvalCase, RunRecord } from "./case";
 import {
   checkEvalScriptSyntax,
@@ -1426,8 +1430,14 @@ export const EVERYDAY_CASES: readonly EvalCase[] = [
             }),
       });
       const opById = new Map((def?.operations ?? []).map((op) => [op.operationId, op]));
-      const generated =
-        def !== undefined && run.files[def.operationsPath] === generateDatasetOperations(def);
+      const files = def && {
+        definition: def,
+        schemaSql: run.files[def.schemaPath] ?? "",
+        operationSource: run.files[def.operationsPath] ?? "",
+      };
+      const byDohc = files
+        ? dohcDatasetOperations({ ...files, operationSource: completeDatasetOperations(files) })
+        : new Set<string>();
       const writeInvokes = run.calls
         .filter((c) => c.ok)
         .map((c): Record<string, unknown> | undefined => {
@@ -1437,7 +1447,7 @@ export const EVERYDAY_CASES: readonly EvalCase[] = [
           const call = resolveNamedDatasetCall(
             def,
             { operation: String(c.args.operation), input: (c.args.input ?? {}) as JsonValue },
-            { generated },
+            { generated: byDohc.has(String(c.args.operation)) },
           );
           return "refused" in call ? undefined : { action: "invoke", ...call };
         })

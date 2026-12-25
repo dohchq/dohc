@@ -13,6 +13,7 @@ import { rowToLogRow, rowToObjectMomentRow } from "./rows";
 import { asRecord } from "@dohc/workspace-core";
 import type { ChatMessage } from "@dohc/workspace-contracts/engine";
 import { isOwnerLogOrigin } from "../relayLogInputs";
+import { notRefusedSql } from "./currentFiles";
 import { firstDeletedInThread, messageDeleted } from "./messageDeletes";
 import { agentIdForChannelWireId } from "@dohc/security-contract/chat-wire-ids";
 
@@ -513,12 +514,18 @@ export function objectLastKnownPath(
   return typeof row?.path === "string" ? row.path : undefined;
 }
 
+const IS_CURRENT_FILE_SQL = `AND m.relay_seq = (
+             SELECT f.state_relay_seq FROM sync_relay_current_files f
+             WHERE f.workspace_id = m.workspace_id AND f.version_id = m.version_id AND f.path = m.path
+           )`;
+
 export function objectIdAtPathInVersion(
   storage: StorageContext,
   input: {
     workspaceId: string;
     versionId: string;
     path: string;
+    orRefused?: true;
   },
 ): string | undefined {
   if (!input.path || !input.versionId) return undefined;
@@ -526,6 +533,7 @@ export function objectIdAtPathInVersion(
   // moment that moved the object away leaves a newer row naming another
   // path, so that object no longer answers here — which is what makes this
   // "who is at this path now, in this version" rather than "who was ever".
+  // A file that another one replaced has no newer row, so the current file decides.
   const row = storage.db
     .prepare(
       `SELECT m.object_id
@@ -537,7 +545,9 @@ export function objectIdAtPathInVersion(
              WHERE latest.workspace_id = m.workspace_id
                AND latest.object_id = m.object_id
                AND latest.version_id = m.version_id
+               ${input.orRefused ? "" : `AND ${notRefusedSql("latest")}`}
            )
+           ${input.orRefused ? "" : IS_CURRENT_FILE_SQL}
          ORDER BY m.relay_seq DESC
          LIMIT 1`,
     )
@@ -552,6 +562,7 @@ export function objectMoment(
     objectId: string;
     versionId: string;
     blobSha256?: string;
+    orRefused?: true;
   },
 ): ObjectMomentRow | null {
   if (!input.objectId || !input.versionId) return null;
@@ -561,8 +572,9 @@ export function objectMoment(
   const row = storage.db
     .prepare(
       `SELECT moment_id, version_id, path, blob_sha256, content_kind, byte_length, recorded_at_ms
-         FROM sync_relay_object_moments
+         FROM sync_relay_object_moments m
          WHERE workspace_id = ? AND object_id = ? AND version_id = ?
+           ${input.orRefused ? "" : `AND ${notRefusedSql("m")}`}
            ${input.blobSha256 === undefined ? "" : "AND blob_sha256 = ?"}
          ORDER BY relay_seq DESC LIMIT 1`,
     )

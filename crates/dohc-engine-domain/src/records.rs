@@ -486,6 +486,9 @@ pub enum CaptureMoveRefusal {
     NotActiveVersion,
     /// A path is not a tracked plain file, or is a folder's access rules.
     NotTrackable,
+    /// The new name is for text, and a person had dohc keep the file at a size
+    /// only other files have.
+    TextName,
     /// History has no file at the old path.
     NoHead,
     /// History does not count the moved file's head as on disk.

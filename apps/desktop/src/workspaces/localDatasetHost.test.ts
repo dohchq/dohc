@@ -450,6 +450,42 @@ describe("local dataset owner adapter", () => {
     ).toEqual([".dohc-worker-lock.sqlite", ".dohc-worker-session.json"]);
   });
 
+  it("runs its own code for declared operations the source leaves out, next to custom ones", async () => {
+    const { host } = await open(),
+      fixture = sources({
+        ...definition,
+        operations: [
+          ...definition.operations,
+          { ...definition.operations[1]!, operationId: id(7), name: "shout", kind: "action" },
+        ],
+      });
+    fixture.files.set(
+      definition.schemaPath,
+      `CREATE TABLE items(id TEXT PRIMARY KEY NOT NULL,name TEXT NOT NULL,"_record_version" INTEGER NOT NULL DEFAULT 1);`,
+    );
+    fixture.files.set(
+      definition.operationsPath,
+      `const text = (value: unknown): string => String(value).toUpperCase();
+globalThis.operations = {
+  shout(ctx: any, input: { id: string }) {
+    const [item] = ctx.db.query("SELECT name FROM items WHERE id=?", [input.id]);
+    ctx.db.execute("UPDATE items SET name=?,_record_version=_record_version+1 WHERE id=?", [text(item.name), input.id]);
+    return null;
+  },
+};`,
+    );
+    const approved = await activate(host, fixture);
+    // The added code is part of what the person approved.
+    expect(host.approvedArtifacts(id(1)).operationSource).toContain("// dohc wrote this part");
+    const added = await host.action(
+      call(approved, id(6), "add", { values: { [id(4)]: "Camera" } }),
+    );
+    await host.action(call(approved, id(7), "shout", { id: (added.result as { id: string }).id }));
+    expect((await host.query(call(approved, id(5)))).result).toMatchObject({
+      rows: [{ version: 2, values: { [id(4)]: "CAMERA" } }],
+    });
+  });
+
   it("writes as an automation only through a context the host made, names it, and wakes the executor", async () => {
     const wakes: boolean[] = [];
     const { host } = await open({

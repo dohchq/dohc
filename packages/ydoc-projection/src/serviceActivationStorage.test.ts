@@ -1,3 +1,4 @@
+import { seedCurrentFiles } from "../../../services/sync-relay/src/testing/seedCurrentFiles.js";
 import { ServiceActivationDriver } from "../../../services/sync-relay/src/serviceActivationDriver.js";
 
 import { OwnerCommittedDelivery } from "../../../services/sync-relay/src/ownerCommittedDelivery.js";
@@ -208,6 +209,7 @@ function fixture(clientID?: number, lineageEpoch?: string) {
     )
     .run(JSON.stringify({ paths: ["docs"], versionId: null }));
   raw.exec("COMMIT");
+  seedCurrentFiles(path);
   storage.provisionLiveHostControl({ ...host, updatedAtMs: 1, guard() {} });
   const prepare = (readBounds = bounds, validate = validateActivation) =>
     store.prepare({ capture, host, registeredAtMs: 3, guard() {}, validate, bounds: readBounds });
@@ -1858,7 +1860,7 @@ it("resumes from the owner's save after a Stop when the host's last save lands a
         .get()!.blob_sha256;
     f.raw
       .prepare(
-        "INSERT INTO sync_relay_current_files(workspace_id,version_id,path,blob_sha256,content_kind,state_relay_seq) VALUES ('workspace','main','docs/a.md',?,'text',1)",
+        "INSERT OR REPLACE INTO sync_relay_current_files(workspace_id,version_id,path,blob_sha256,content_kind,state_relay_seq) VALUES ('workspace','main','docs/a.md',?,'text',1)",
       )
       .run(hash(markdownOf(f, f.capture.baselineBytes)));
     const momentId = `moment-ydoc-${hash(state)}`;

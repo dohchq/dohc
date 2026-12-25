@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::convert::Infallible;
 use yrs::branch::{Branch, BranchID};
 use yrs::types::text::{Diff, TextDiffChunk, TextItem, YChange};
-use yrs::types::Attrs;
+use yrs::types::{Attrs, Delta};
 use yrs::updates::decoder::Decode;
 use yrs::{
     Any, ClientID, Doc, Map, OffsetKind, Options, Out, ReadTxn, StateVector, Text, Transact,
@@ -329,6 +329,61 @@ fn removing_the_letter_before_an_element_keeps_the_formatting_items_around_it() 
             ],
         );
     }
+}
+
+/// Letters written where one change deletes others take the marks they are given
+/// and no more, whatever marks begin, end or are cleaned up around them.
+#[test]
+fn letters_written_where_others_are_deleted_take_only_their_own_marks() {
+    let marks = |bold_one: bool| if bold_one { bold() } else { Attrs::new() };
+    let mut wrong = Vec::new();
+    for pattern in 0..16_u32 {
+        for (start, end) in (0..4).flat_map(|start| (start + 1..=4).map(move |end| (start, end))) {
+            for written in [false, true] {
+                let doc = engine_doc();
+                let body = doc.get_or_insert_text(ROOT);
+                let had: Vec<(char, bool)> = "abcd"
+                    .chars()
+                    .zip((0..4).map(|at| pattern >> at & 1 == 1))
+                    .collect();
+                for (at, (letter, bold)) in (0..).zip(&had) {
+                    let letter = letter.to_string();
+                    body.insert_with_attributes(&mut doc.transact_mut(), at, &letter, marks(*bold));
+                }
+                body.apply_delta(
+                    &mut doc.transact_mut(),
+                    [
+                        Delta::Retain(start, None),
+                        Delta::Deleted(end - start),
+                        Delta::Inserted("X".to_owned(), Some(Box::new(marks(written)))),
+                    ],
+                );
+                let mut wanted = had.clone();
+                wanted.splice(start as usize..end as usize, [('X', written)]);
+                let mut read = Vec::new();
+                body.try_visit_diff(&doc.transact(), |chunk| {
+                    if let TextDiffChunk::Text {
+                        text, attributes, ..
+                    } = chunk
+                    {
+                        let bold = attributes.contains_key("bold");
+                        read.extend(text.chars().map(|letter| (letter, bold)));
+                    }
+                    Ok::<_, Infallible>(())
+                })
+                .unwrap();
+                if read != wanted {
+                    wrong.push(format!("{had:?} {start}..{end} X {written}: {read:?}"));
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong, first {}",
+        wrong.len(),
+        wrong[0]
+    );
 }
 
 #[test]

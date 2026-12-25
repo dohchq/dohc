@@ -2,6 +2,7 @@ import { MAX_VERSIONED_BINARY_FILE_BYTES } from "@dohc/workspace-contracts/engin
 import { relayError } from "../errors";
 import { assertContentQuota } from "./accountPlans";
 import type { StorageContext } from "./context";
+import { notRefusedSql } from "./currentFiles";
 import {
   fileLayoutBytes,
   hasLargeFileTables,
@@ -63,11 +64,6 @@ export interface LargeFiles {
   holds(workspaceId: string, sha256: string): boolean;
   /** Whether any file of this home is stored here in parts. */
   holdsAny(workspaceId: string): boolean;
-  /**
-   * Whether the change at `relaySeq` was outdated when it came, and it is
-   * about a large file. It changed no current file.
-   */
-  outdated(relaySeq: number): boolean;
   /**
    * The file that the operation at `relaySeq` replaced here, when that is not
    * the one it says it starts from.
@@ -142,8 +138,7 @@ export function createLargeFiles(storage: StorageContext, accepted: boolean): La
           AND s.relay_seq=?4 AND s.path=?5
           AND NOT EXISTS (SELECT 1 FROM sync_relay_object_moments m
             WHERE m.workspace_id=?1 AND m.version_id=?2 AND m.object_id=?3
-              AND (NOT EXISTS (
-                  SELECT 1 FROM sync_relay_large_file_outdated_ops o WHERE o.relay_seq=m.relay_seq)
+              AND (${notRefusedSql("m")}
                 OR EXISTS (SELECT 1 FROM sync_relay_log l WHERE l.relay_seq=m.relay_seq
                   AND json_extract(l.payload_json,'$.operation')='delete')))`)
     : null;
@@ -269,14 +264,6 @@ export function createLargeFiles(storage: StorageContext, accepted: boolean): La
     holdsAny(workspaceId) {
       return anyLayout?.get(workspaceId) !== undefined;
     },
-    outdated(relaySeq) {
-      return (
-        present &&
-        db
-          .prepare("SELECT 1 FROM sync_relay_large_file_outdated_ops WHERE relay_seq=?")
-          .get(relaySeq) !== undefined
-      );
-    },
     replaced(relaySeq) {
       const row =
         present &&
@@ -372,21 +359,18 @@ export function recordNamedLargeFilesInTransaction(
 
 /** What an operation did about files that were ever large, when that is not what it says. */
 export type LargeFileChange =
-  | "outdated"
   /** The file it replaced. */
   | { path: string; sha256: string }
   /** Which of its `forkSnapshots` the version did not take. */
   | { leftOut: number[] };
 
-/** Keeps what `asApplied`, `takenSnapshots` or `outdated` answers. */
+/** Keeps what `asApplied` or `takenSnapshots` answers. */
 export function recordLargeFileChangeInTransaction(
   db: SqliteDb,
   relaySeq: number,
   did: LargeFileChange,
 ): void {
-  if (did === "outdated")
-    db.prepare("INSERT INTO sync_relay_large_file_outdated_ops(relay_seq) VALUES(?)").run(relaySeq);
-  else if ("leftOut" in did) {
+  if ("leftOut" in did) {
     const leaveOut = db.prepare(
       "INSERT INTO sync_relay_large_file_left_out_snapshots(relay_seq,ordinal) VALUES(?,?)",
     );
@@ -397,38 +381,6 @@ export function recordLargeFileChangeInTransaction(
       did.path,
       did.sha256,
     );
-}
-
-/**
- * Keeps what `outdated` answers, once the current files have taken in this
- * `moment.append`. Later operations can change them, so it can't be asked then.
- */
-export function recordOutdatedLargeFileOpInTransaction(
-  { db, largeFiles }: Pick<StorageContext, "db" | "largeFiles">,
-  workspaceId: string,
-  payloadJson: string,
-  relaySeq: number,
-): void {
-  if (!largeFiles.present) return;
-  const op = JSON.parse(payloadJson) as Record<string, unknown>;
-  const isLarge = (sha256: unknown) =>
-    typeof sha256 === "string" && largeFiles.holds(workspaceId, sha256);
-  const current = db.prepare(`SELECT blob_sha256 FROM sync_relay_current_files
-    WHERE workspace_id=? AND version_id=? AND path=? AND state_relay_seq<>?`);
-  const stayed = (path: unknown) =>
-    typeof path === "string" && typeof op.versionId === "string"
-      ? current.get(workspaceId, op.versionId, path, relaySeq)?.blob_sha256
-      : undefined;
-  const { payloadBeforePath: from, payloadAfterPath: to } = op;
-  const involved = [
-    op.payloadBeforeBlobSha256,
-    op.payloadAfterBlobSha256,
-    stayed(from),
-    stayed(to),
-  ].some(isLarge);
-  // One that took effect left nothing where it deleted, moved from or wrote.
-  if (involved && [from, to].some((path) => stayed(path) !== undefined))
-    db.prepare("INSERT INTO sync_relay_large_file_outdated_ops(relay_seq) VALUES(?)").run(relaySeq);
 }
 
 /** Not charged to the account: at most 1,000 short rows, gone within a day. */

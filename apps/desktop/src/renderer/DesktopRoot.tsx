@@ -782,6 +782,7 @@ export function DesktopRoot() {
                 workspaces={workspaces}
                 refreshWorkspaceRegistry={refreshWorkspaceRegistry}
                 onSwitchWorkspace={openWorkspace}
+                sentNotices={sentNotices.notices}
                 activation={
                   activeActivation && activeActivation.target !== "first-canvas"
                     ? { id: activeActivation.id, target: activeActivation.target }

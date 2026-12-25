@@ -67,7 +67,8 @@ const showing = (elements: Set<Element> | undefined) =>
   document.visibilityState === "visible" &&
   windowFocused() &&
   [...(elements ?? [])].some(
-    (element) => element.isConnected && (element.checkVisibility?.() ?? true),
+    (element) =>
+      element.isConnected && (element.checkVisibility?.({ visibilityProperty: true }) ?? true),
   );
 
 // Whether a visible element in a visible, focused window shows the message now.

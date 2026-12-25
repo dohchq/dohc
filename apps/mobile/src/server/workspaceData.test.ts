@@ -304,6 +304,87 @@ describe("the change feed", () => {
     );
   });
 
+  it("puts a file's open comments in doubt at once when a chat or the file changes, until a newer answer", async () => {
+    const server = testServer();
+    const mine = { id: "mine", title: "", updatedAtMs: 1, ownerOnly: true };
+    const chats = (cursor: string, ...threads: object[]) =>
+      ops({ ok: true, fileObjectId: "object-a", threads }, cursor);
+    const asks: ReturnType<typeof deferred<Answer>>[] = [];
+    server.on("POST", "/sync/ws-a/ops/fileChats", () => {
+      asks.push(deferred<Answer>());
+      return asks.at(-1)!.promise;
+    });
+    const feeds = [2, 3, 4].map(() => deferred<Answer>());
+    feeds.forEach((each, n) =>
+      server.on("GET", feedPath("ws-a", `0.${n + 2}.0`), () => each.promise),
+    );
+    server.on("GET", feedPath("ws-a", "0.5.0"), held);
+    const { data } = open(server, "ws-a");
+    const view = views.fileChats("a.md");
+    // What a screen says of it each time it hears of a change.
+    const said: string[] = [];
+    const say = () => {
+      const { value, stale, problem } = data.state(view);
+      const now = value && !stale && !problem && value.threads[0]?.ownerOnly ? "only" : "none";
+      if (now !== said.at(-1)) said.push(now);
+    };
+    data.subscribe(view, say);
+    await vi.waitFor(() => expect(asks).toHaveLength(1));
+    asks[0]!.resolve(chats("0.2.0", mine));
+    await vi.waitFor(() => expect(said).toEqual(["none", "only"]));
+
+    // The file moved. Nothing says it's still so until the read that follows answers.
+    feeds[0]!.resolve(feed({ cursor: "0.3.0", changed: { files: ["object-a"] } }));
+    await vi.waitFor(() => expect(asks).toHaveLength(2));
+    expect(said.at(-1)).toBe("none");
+    asks[1]!.resolve(chats("0.3.0", mine));
+    await vi.waitFor(() => expect(said.at(-1)).toBe("only"));
+
+    // A change while a regular read is on its way: that read's older answer doesn't count.
+    data.retry(view);
+    await vi.waitFor(() => expect(asks).toHaveLength(3));
+    expect(said.at(-1)).toBe("only");
+    feeds[1]!.resolve(feed({ cursor: "0.4.0", changed: { chats: ["other"] } }));
+    await vi.waitFor(() => expect(said.at(-1)).toBe("none"));
+    const before = said.length;
+    asks[2]!.resolve(chats("0.3.0", mine));
+    await vi.waitFor(() => expect(asks).toHaveLength(4));
+    asks[3]!.resolve(chats("0.4.0"));
+    await vi.waitFor(() => expect(data.state(view).value?.threads).toEqual([]));
+    expect(said).toHaveLength(before);
+  });
+
+  it("puts a file's open comments in doubt at once when a new file list shows a move before the feed does", async () => {
+    const server = testServer();
+    server.on(
+      "POST",
+      "/sync/ws-a/ops/listFiles",
+      ops(files(["a.md", "object-a"]), "0.2.0"),
+      ops(files(["Team/a.md", "object-a"]), "0.3.0"),
+    );
+    const later = deferred<Answer>();
+    const mine = { id: "mine", title: "", updatedAtMs: 1, ownerOnly: true };
+    let asked = 0;
+    server.on("POST", "/sync/ws-a/ops/fileChats", () =>
+      (asked += 1) === 1
+        ? ops({ ok: true, fileObjectId: "object-a", threads: [mine] }, "0.2.0")
+        : later.promise,
+    );
+    server.on("GET", feedPath("ws-a", "0.2.0"), held);
+    const { data } = open(server, "ws-a");
+    const view = views.fileChats("a.md");
+    data.subscribe(views.files, () => {});
+    data.subscribe(view, () => {});
+    await vi.waitFor(() => expect(data.state(view).value).not.toBeNull());
+    await vi.waitFor(() => expect(data.state(views.files).value).not.toBeNull());
+
+    expect(data.state(view).stale).toBeFalsy();
+
+    data.retry(views.files);
+    await vi.waitFor(() => expect(asked).toBe(2));
+    expect(data.state(view).stale).toBe(true);
+  });
+
   it("reads every open view again on replace, and drops the rest", async () => {
     const server = testServer();
     const cache = createReadCache();

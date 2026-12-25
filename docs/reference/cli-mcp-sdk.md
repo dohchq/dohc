@@ -147,7 +147,7 @@ Returns `{ ok: true, recordPath } | { ok: false, reason }`.
 
 ### `dohc_call`
 
-Read or change a Data Collection's records in the owning workspace, by running one of its approved operations by name. Address it with datasetPath, its dataset.json path relative to the MCP server folder, such as tasks/dataset.json. Use the names of its operations and fields, not their IDs. If you don't know them, call it with your best guess: where dohc made every operation, a wrong operation, field, or value changes nothing and answers with what the Collection takes. Where someone wrote the code for any of them, your input reaches it unchanged, so fields go by ID and a guess may save. Read that code first. Edits and deletes need the record's id, and its version as expectedVersion, from a read. Each change needs a new idempotencyKey. An answer with replayed: true means an earlier call with that key saved it, and this one changed nothing. For many records at once, use dohc_dataset action invokeMany.
+Read or change a Data Collection's records in the owning workspace, by running one of its approved operations by name. Address it with datasetPath, its dataset.json path relative to the MCP server folder, such as tasks/dataset.json. Use the names of its operations and fields, not their IDs. If you don't know them, call it with your best guess: a wrong operation name changes nothing and answers with the ones the Collection has, and so does a wrong field or value where dohc wrote the operation. An operation someone wrote gets your input unchanged and a guess may save, so read its code first. Edits and deletes need the record's id, and its version as expectedVersion, from a read. Each change needs a new idempotencyKey. An answer with replayed: true means an earlier call with that key saved it, and this one changed nothing. For many records at once, use dohc_dataset action invokeMany.
 
 Changes the workspace, so a shared view does not offer it.
 
@@ -650,14 +650,14 @@ Returns `{ ok: true, group: { id, name, slug, kind, purpose? } }`.
 
 ### `dohc_read_chat`
 
-Read one dohc Chat thread, or one group's stream. With `threadId`: its messages (with author kind, display name, and the product, version, and model an agent reported, in `authorReported`), whether agent replies are paused and the latest run outcome, and a read-only text projection. With `group` (a name, #slug, or id): its posts and conversation messages in one order, oldest first, a page at a time from the newest end. Each post says how many replies it has, who replied, and the latest agent reply. A message an agent reported work with has `work`, and a post whose thread has such a report has its Work card in `post.work`. Pass `nextBefore` back as `before` for the older page; `limit` is 50 by default, at most 100. Messages name the agents still asked to answer them in `agentRequests`.
+Read one dohc Chat thread, or one group's stream. With `threadId`: its messages (with author kind, display name, and the product, version, and model an agent reported, in `authorReported`), whether agent replies are paused and the latest run outcome, and a read-only text projection. `ownerOnly` is true when it is on a shared file and nobody but the file's owner can read it. With `group` (a name, #slug, or id): its posts and conversation messages in one order, oldest first, a page at a time from the newest end. Each post says how many replies it has, who replied, and the latest agent reply. A message an agent reported work with has `work`, and a post whose thread has such a report has its Work card in `post.work`. Pass `nextBefore` back as `before` for the older page; `limit` is 50 by default, at most 100. Messages name the agents still asked to answer them in `agentRequests`.
 
 - `threadId`: `string`
 - `group`: `string`
 - `before`: `{ createdAtMs: integer, lane: "posts" | "chat", id: string }`
 - `limit`: `integer`
 
-Returns `{ ok: true, thread: { id, title, createdAtMs, updatedAtMs, linkedPathHint? }, dispatch: { paused, lastRun }, messages: { id, threadId, authorKind, authorDisplayName, authorOwnerDisplayName?, authorUserId?, body, createdAtMs, parentMessageId?, attachments, needsDecision, decisionState?, options?, optionDetails?, chosenOption?, resolvedByMessageId?, reactions?, agentRequests?, authorReported?, work?, deletedAtMs? }[], projection: { path, readOnly: true, text } } | { ok: true, stream: { group, items, nextBefore, readPosition } } | { ok: false, reason }`.
+Returns `{ ok: true, thread: { id, title, createdAtMs, updatedAtMs, linkedPathHint?, ownerOnly?: true }, dispatch: { paused, lastRun }, messages: { id, threadId, authorKind, authorDisplayName, authorOwnerDisplayName?, authorUserId?, body, createdAtMs, parentMessageId?, attachments, needsDecision, decisionState?, options?, optionDetails?, chosenOption?, resolvedByMessageId?, reactions?, agentRequests?, authorReported?, work?, deletedAtMs? }[], projection: { path, readOnly: true, text } } | { ok: true, stream: { group, items, nextBefore, readPosition } } | { ok: false, reason }`.
 
 ### `dohc_start_group_chat`
 
@@ -722,11 +722,11 @@ Returns `{ ok: true, threadId, messageId, deleted: true }`.
 
 ### `dohc_list_file_chats`
 
-List the dohc Chats linked to a workspace file, which the person reads beside the file as Comments. Chats follow the file's stable dohc identity across renames. Each has `quote`, the passage it is on, when it is on one, and `resolved`, true while a ✅ is on its latest message. Requires the workspace engine.
+List the dohc Chats linked to a workspace file, which the person reads beside the file as Comments. Chats follow the file's stable dohc identity across renames. Each has `quote`, the passage it is on, when it is on one, and `resolved`, true while a ✅ is on its latest message. `ownerOnly` is true when the file is shared and nobody but its owner can read that chat. Requires the workspace engine.
 
 - `path`: `string`. Required.
 
-Returns `{ ok: true, path, fileObjectId, threads: { id, title, createdAtMs, updatedAtMs, linkedPathHint?, quote?, resolved }[] } | { ok: false, reason }`.
+Returns `{ ok: true, path, fileObjectId, threads: { id, title, createdAtMs, updatedAtMs, linkedPathHint?, ownerOnly?: true, quote?, resolved }[] } | { ok: false, reason }`.
 
 ### `dohc_start_file_chat`
 
@@ -2387,9 +2387,9 @@ dohc document chats <path> [options]
 
 List chats linked to a workspace file.
 
-Chats follow the file across renames. Use chat show --peek with a thread ID to read it without marking it read.
+Chats follow the file across renames. ownerOnly is true on a chat that nobody else the file is shared with can read. Use chat show --peek with a thread ID to read it without marking it read.
 
-With `--json`, prints `{ schemaVersion, ok: true, path, fileObjectId, threads: { id, title, createdAtMs, updatedAtMs, linkedPathHint?, quote?, resolved }[] }` or `{ schemaVersion, ok: false, reason }`.
+With `--json`, prints `{ schemaVersion, ok: true, path, fileObjectId, threads: { id, title, createdAtMs, updatedAtMs, linkedPathHint?, ownerOnly?: true, quote?, resolved }[] }` or `{ schemaVersion, ok: false, reason }`.
 
 #### `dohc document comment`
 
@@ -2685,7 +2685,7 @@ Show a thread or message and mark the thread read, or show a group's posts and c
 - `--before <position>`: For a group, show the page older than this position, as printed after older:.
 - `--limit <count>`: For a group, show at most this many items. The default is 50, the most 100.
 
-With `--json`, prints `{ schemaVersion, thread: { id, title, group, commentCount, openDecisionCount }, dispatch: { paused, lastRun }, messages: { id, author, body, createdAtMs, parentMessageId?, decisionState?, decisionOptions?, decisionOptionDetails?, decisionChosenOption?, attachments, runId?, agentRequests?, authorReported?, work? }[] }` or `{ schemaVersion, stream: { group, items, nextBefore, readPosition } }`.
+With `--json`, prints `{ schemaVersion, thread: { id, title, group, commentCount, openDecisionCount, ownerOnly?: true }, dispatch: { paused, lastRun }, messages: { id, author, body, createdAtMs, parentMessageId?, decisionState?, decisionOptions?, decisionOptionDetails?, decisionChosenOption?, attachments, runId?, agentRequests?, authorReported?, work? }[] }` or `{ schemaVersion, stream: { group, items, nextBefore, readPosition } }`.
 
 #### `dohc chat post`
 
@@ -2919,6 +2919,22 @@ Reads from the Collection's authority: when place.kind is server, headRevision i
 - `tables`: `boolean`
 
 Returns `{ kind: "history", datasetId, name?, lineage?, olderRecordedAtMs?, archived?, headRevision, entries: { revision, operation, callerReference, recordedAtMs, approvedRevisionHash, changesetBytes, attachmentCount, tableIds?, undo?, automation?, approvalAgent?, actor?, by?, schema? }[], nextBeforeRevision, place?: { kind: "here" } | { kind: "server", host } }`.
+
+#### `dohc dataset watch`
+
+Wait for a Collection's records or rules to change. Repeat until interrupted.
+
+Set `afterRevision` to `afterRevision` from `watch`. Prints one line of JSON for each batch of changes, oldest first. Each change has its revision, operation and time, and its author and the tables it changed when History knows them. Read the records with call or sql. Pass afterRevision to start with the changes since that revision, such as headRevision from history. A change to rules, or one on the workspace's server, can take up to 25 seconds to show.
+
+- `--once`: Return after the first changes. With timeoutMs, up to 25000, return when the time runs out too.
+
+- `workspaceId`: `string`. Required.
+- `datasetPath`: `string`. Required.
+- `expectedDatasetId`: `UUID`
+- `afterRevision`: `integer`
+- `timeoutMs`: `integer`
+
+Returns `{ kind: "changes", datasetId, changes: { revision, operation, recordedAtMs, tableIds?, automation?, actor? }[], afterRevision }`.
 
 #### `dohc dataset historyRevision`
 
@@ -3368,7 +3384,7 @@ Returns `{ kind: "approval", revisionSha256, approvedBy: { role, name, former, a
 
 Run an approved operation by its name, with fields by their names.
 
-For example: {"workspaceId":"...","datasetPath":"tasks/dataset.json","operation":"createTask","input":{"values":{"Title":"Ship it"}},"idempotencyKey":"<new key>"}. It runs under the rules approved when it runs, so it needs no describe first. A wrong operation name changes nothing and answers with the ones there are. So does a wrong field or value, where dohc made every operation. Where someone wrote the code for any operation, input and answer stay as they are, so fields go by ID and a guess may save. Read that code first. Each change needs a new idempotencyKey. When no answer comes, send the same call with the same key and expectedDatasetId, and it saves once. replayed: true means an earlier call with this key saved it, and this one changed nothing. expectedDatasetId refuses the call when another Collection now has this path.
+For example: {"workspaceId":"...","datasetPath":"tasks/dataset.json","operation":"createTask","input":{"values":{"Title":"Ship it"}},"idempotencyKey":"<new key>"}. It runs under the rules approved when it runs, so it needs no describe first. A wrong operation name changes nothing and answers with the ones there are. So does a wrong field or value, where dohc wrote the operation. An operation someone wrote gets input as it is, and a guess may save, so read its code first. Each change needs a new idempotencyKey. When no answer comes, send the same call with the same key and expectedDatasetId, and it saves once. replayed: true means an earlier call with this key saved it, and this one changed nothing. expectedDatasetId refuses the call when another Collection now has this path.
 
 - `workspaceId`: `string`. Required.
 - `datasetPath`: `string`. Required.
@@ -3539,7 +3555,7 @@ Pass optional appRoot to filter to one app folder.
 - `workspaceId`: `string`. Required.
 - `appRoot`: `string`
 
-Returns `{ kind: "stagedListed", stages: { stageId, appRoot, reviewDigest, createdAtMs, sourceRevision, sourcePaths, likelySecrets, collections, capabilities, external?, workSummary?: true, agent?: true, signIn?: true, change?, approvalRevision?, externalNetwork: true }[] }`.
+Returns `{ kind: "stagedListed", stages: { stageId, appRoot, reviewDigest, createdAtMs, sourceRevision, sourcePaths, likelySecrets, collections, capabilities, external?, workSummary?: true, agent?: true, signIn?: true, change?, approvalRevision?, externalNetwork: true }[], incomplete?: true }`.
 
 #### `dohc app approveStaged`
 

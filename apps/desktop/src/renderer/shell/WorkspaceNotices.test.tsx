@@ -1,5 +1,14 @@
 // @vitest-environment jsdom
-import { act, cleanup, configure, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  configure,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -279,6 +288,7 @@ function Canvas({ onHandle, ...rest }: OwnerProps & { workspace: WorkspaceSummar
     statusReads: STATUS_READS,
     refreshWorkspaceRegistry: async () => [],
     onOpenTarget: async () => null,
+    onOpenAppAccess: () => {},
     ...rest,
   });
   onHandle?.(notices.handle);
@@ -290,7 +300,51 @@ async function openNotices(user: ReturnType<typeof userEvent.setup>): Promise<HT
   return screen.findByTestId("notice-center");
 }
 
+const NO_SENT_NOTICES: SentNotices = {
+  account: null,
+  notices: [],
+  settled: true,
+  listFailure: null,
+  relist: () => {},
+  toast: null,
+  hideToast: () => {},
+  read: async () => {},
+  dismiss: async () => {},
+};
+
 describe("WorkspaceNotices", () => {
+  it("shows an app that waits only in its own home, across a switch", async () => {
+    const notices = [
+      {
+        store: "local",
+        noticeId: "app-waits:1",
+        kind: "app-waits",
+        workspaceId: HOME_A.workspaceId,
+        title: "board waits for you",
+        body: "It asks to use Stock.",
+        target: { path: "board" },
+        readAtMs: null,
+      },
+    ] as NoticeRow[];
+    const sentNotices = { ...NO_SENT_NOTICES, notices };
+    const onOpenAppAccess = vi.fn();
+    const view = render(<Owner sentNotices={sentNotices} onOpenAppAccess={onOpenAppAccess} />);
+    const toast = await screen.findByTestId("workspace-shell-notice");
+    expect(toast.textContent).toContain("board waits for you");
+    // The general list shows it nowhere, here or in another home.
+    expect(screen.getByTestId("notice-center-toggle").getAttribute("aria-label")).toBe(
+      "Notices, 1 unread",
+    );
+    // Nothing failed, so there is nothing to report.
+    expect(within(toast).queryByRole("button", { name: "Details" })).toBeNull();
+    fireEvent.click(within(toast).getByRole("button", { name: "App access" }));
+    expect(onOpenAppAccess).toHaveBeenCalledExactlyOnceWith("board", undefined);
+    view.rerender(<Owner sentNotices={sentNotices} workspace={HOME_B} />);
+    await waitFor(() => expect(screen.queryByText(/It asks to use Stock/)).toBeNull());
+    // Home B has nothing to say, so it shows no Notices at all.
+    expect(screen.queryByTestId("notice-center-toggle")).toBeNull();
+  });
+
   it("shows the home's set-aside edits in Notices with nothing else to report", async () => {
     const user = userEvent.setup();
     answers.listLiveDraftRecovery = async ({ workspaceId }) =>

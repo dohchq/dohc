@@ -5,6 +5,7 @@
 # silently reopen interop divergence):
 #   yjs 13.6.30  (pnpm-lock.yaml)  <->  yrs 0.27.3 (below)
 [package]
+autotests = false
 license.workspace = true
 name = "dohc-yrs-interop"
 version.workspace = true
@@ -24,3 +25,7 @@ base64 = "0.23"
 # Supersedes this crate's former crate-local `unsafe_code = "forbid"`.
 [lints]
 workspace = true
+
+[[test]]
+name = "integration"
+path = "tests/integration.rs"

@@ -435,14 +435,38 @@ async fn a_large_file_in_another_version_keeps_its_name_on_disk() {
     assert_eq!(here.disk(FILM), Some(FILM.as_bytes().to_vec()));
 }
 
+/// A home that pulled the other device's file after the film was deleted, which
+/// dohc had not seen. dohc can look first, and then the film rightly stays
+/// deleted. That is another story, so this starts over.
+async fn pulled_before_dohc_saw_the_film_go(bytes: Option<&[u8]>) -> Home {
+    for _ in 0..5 {
+        let relay = FakeRelay::start(RelayState::default());
+        let here = film_and_their_files(&relay, &[FILM]).await;
+        if let Some(bytes) = bytes {
+            save(&here, FILM, bytes).await;
+        }
+        std::fs::remove_file(here.root().join(FILM)).unwrap();
+        pull(&here).await;
+        let saw_it_go: bool = crate::capture_after_switch::store(&here)
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM moments WHERE operation='delete')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        if !saw_it_go {
+            return here;
+        }
+        here.close().await;
+    }
+    panic!("dohc saw the film go before each pull");
+}
+
 /// The film was deleted, and dohc has not looked yet. History's copy comes
 /// back beside the other device's file.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_large_file_missing_from_disk_keeps_its_history() {
-    let relay = FakeRelay::start(RelayState::default());
-    let mut here = film_and_their_files(&relay, &[FILM]).await;
-    std::fs::remove_file(here.root().join(FILM)).unwrap();
-    pull(&here).await;
+    let mut here = pulled_before_dohc_saw_the_film_go(None).await;
     here.close().await;
     here.reopen().await;
     assert_eq!(here.disk(FILM), Some(FILM.as_bytes().to_vec()));
@@ -469,11 +493,7 @@ async fn a_large_file_that_moves_twice_ends_at_its_last_name() {
 /// that the film is gone. Bringing the film back leaves that file alone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_missing_large_file_does_not_take_the_same_bytes_with_it() {
-    let relay = FakeRelay::start(RelayState::default());
-    let mut here = film_and_their_files(&relay, &[FILM]).await;
-    save(&here, FILM, FILM.as_bytes()).await;
-    std::fs::remove_file(here.root().join(FILM)).unwrap();
-    pull(&here).await;
+    let mut here = pulled_before_dohc_saw_the_film_go(Some(FILM.as_bytes())).await;
     here.close().await;
     here.reopen().await;
     assert_eq!(here.listing(), [BESIDE, FILM]);

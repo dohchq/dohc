@@ -8,6 +8,7 @@ import {
   readdir,
   realpath,
   rm,
+  symlink,
   utimes,
   writeFile,
 } from "node:fs/promises";
@@ -17,10 +18,12 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { initializeAppDatabase } from "@dohc/app-backend-runtime";
+import { parseDatasetDefinition } from "@dohc/security-contract/dataset";
+import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { TYPES_CONFIG, writeAppTypes } from "./appTypes";
 import { describeDevEvent, DevUsageError, parseDevArgs, runDevCommand } from "./devCommand";
 import { openedLocalState } from "../testing/preparedLocalState";
-import { namedCollections } from "../workspaces/copyWorkspaceCollections";
 import { takeRecords } from "../workspaces/privateCopyRecords";
 import { removeLeftStores, type DevEvent } from "./devRunner";
 
@@ -121,6 +124,81 @@ it("fails a check whose operation fails, and says what the code threw", async ()
     'listExpenses failed: This app has no operation "listExpenses". Its operations: expenses.addExpense, expenses.deleteExpense, expenses.listExpenses, workouts.deleteWorkout, workouts.logWorkout, workouts.listWorkouts.',
   ]);
 }, 60_000);
+
+it("writes a new app that passes its own check, and never over files", async () => {
+  await mkdir(join(root, "tasks/.git"), { recursive: true });
+  const calls = [
+    'addTask={"values":{"Title":"Tea"}}',
+    "listTasks",
+    'addTask={"values":{"Name":"Tea"}}',
+  ].flatMap((call) => ["--call", call]);
+  const made = start("tasks", "--new", "--check", "--json", ...calls);
+  expect(await made.done).toBe(1);
+  expect(made.lines.map((line) => JSON.parse(line) as DevEvent)).toMatchObject([
+    { event: "created", folder: join(root, "tasks") },
+    { event: "call", operation: "addTask", ok: true },
+    {
+      event: "call",
+      operation: "listTasks",
+      ok: true,
+      result: { rows: [{ values: { Title: "Tea", Done: false } }] },
+    },
+    { event: "call", operation: "addTask", ok: false },
+    { event: "checked", ok: false },
+  ]);
+
+  const page = join(root, "tasks/src/App.tsx");
+  await writeFile(page, "mine");
+  const again = start("tasks", "--new");
+  expect(await again.done).toBe(2);
+  expect(again.errors[0]).toBe("--new needs a new or empty folder, and tasks is neither.");
+  expect(await readFile(page, "utf8")).toBe("mine");
+}, 60_000);
+
+it("makes nothing for a new app it could not build", async () => {
+  await symlink(temporary, join(root, "link"), "junction");
+  const before = await readdir(root);
+  for (const refused of [
+    ["tasks (1)"],
+    ["tasks.env"],
+    ["a".repeat(129)],
+    ["link"],
+    ["tasks", "--root", "personal-control-tower"],
+    // Its folder fits in a path. Its files would not.
+    [`${`${"a".repeat(252)}/`.repeat(4)}tasks`, "--root", "."],
+  ])
+    expect([refused[0], await start(...refused, "--new", "--check").done]).toEqual([refused[0], 2]);
+  expect(await readdir(root)).toEqual(before);
+  expect(await readdir(temporary)).toEqual([]);
+});
+
+it("tells a new app's reader how to run it where it is", async () => {
+  const readme = async (...argv: string[]) => {
+    expect(await start(...argv, "--new", "--check").done).toBe(0);
+    return readFile(join(root, argv[0]!, "README.md"), "utf8");
+  };
+  expect(await readme("tasks")).toContain("\ndohc-dev\n");
+  const nested = await readme("apps/tasks", "--root", ".");
+  expect(nested).toContain("\ndohc-dev --root ../..\n");
+  expect(nested).toContain("Its paths start at `../..`");
+}, 60_000);
+
+it("writes editor types only for a tsconfig.json that extends them", async () => {
+  const types = { dohc: root, react: root, "react-dom": root };
+  const written = async (text: string) => {
+    await writeFile(join(app, "tsconfig.json"), text);
+    await writeAppTypes(app, types);
+    return (await readdir(app)).includes(".dohc");
+  };
+  expect(await written(`{\n  // "extends": "${TYPES_CONFIG}"\n}`)).toBe(false);
+  // As `tsc --init` writes it, a comma can come before many comments, and a comment can hold a bracket.
+  const off = `  // "lib": ["ESNext"], /* Off. */ ${"/".repeat(50)}\n`.repeat(20);
+  expect(
+    await written(
+      `{ "compilerOptions": { "strict": true,\n${off} },\n${off} "include": ["//"], // [src]\n "extends": ["${TYPES_CONFIG}"], }`,
+    ),
+  ).toBe(true);
+});
 
 it("rebuilds on save at the same link, and starts over only when the tables change", async () => {
   const dev = start("personal-control-tower", "--json", "--call", TEA);
@@ -297,12 +375,17 @@ async function copyWithExpenses(...merchants: string[]) {
   await writeFile(join(root, ".dohc", "manifest.json"), "{}");
   const folder = "personal-control-tower/expenses";
   const paths = ["dataset.json", "schema.sql", "operations.js"].map((name) => `${folder}/${name}`);
-  const [expenses] = await namedCollections(root, paths);
-  const { schemaSql } = expenses!.read!;
+  const [descriptor, schemaSql, operationSource] = await Promise.all(
+    paths.map((path) => readFile(join(root, path), "utf8")),
+  );
+  const revision = describeDatasetRevision({
+    definition: parseDatasetDefinition(JSON.parse(descriptor!), { descriptorPath: paths[0]! }),
+    ...{ revision: 3, schemaSql: schemaSql!, operationSource: operationSource! },
+  });
   const file = join(root, "seed.sqlite");
   await writeFile(
     file,
-    await initializeAppDatabase({ schemaSql, tables: ["expenses"], journaled: true }),
+    await initializeAppDatabase({ schemaSql: schemaSql!, tables: ["expenses"], journaled: true }),
   );
   const database = new DatabaseSync(file);
   const add = database.prepare("INSERT INTO expenses VALUES (?, '2026-01-02', ?, 'Food', 4, NULL)");
@@ -320,7 +403,7 @@ async function copyWithExpenses(...merchants: string[]) {
         local: null,
         synced: true,
         server: async () => ({
-          ...{ revision: expenses!.describe(3)!, savedAtMs: 1, archived: false, unsent: 0 },
+          ...{ revision, savedAtMs: 1, archived: false, unsent: 0 },
           records: async () => ({ bytes, savedAtMs: Date.UTC(2026, 0, 3) }),
         }),
       }),

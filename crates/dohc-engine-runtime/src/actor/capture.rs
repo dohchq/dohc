@@ -9,12 +9,14 @@ use super::versioned::{
     with_local_file_batch_cache_evict, with_local_file_mutation_cache_evict,
     with_local_file_mutation_cache_reset,
 };
-use super::versions::{ensure_mutation_version_on_store, has_head, load_projection_secret_key};
+use super::versions::{
+    FileHead, ensure_mutation_version_on_store, file_head, has_head, load_projection_secret_key,
+};
 use crate::error::RuntimeError;
 use crate::search::index::update_file_search_index_for_capture;
 use crate::search::{SearchPolicySnapshot, delete_file_search_index, upsert_file_search_index};
 use dohc_engine_collab::{DocKey, LeaseRegistry};
-use dohc_engine_crypto::SecretDataKey;
+use dohc_engine_crypto::{SecretDataKey, SecretPlaintext};
 use dohc_engine_domain::{
     CaptureIngest, CaptureIngestBatchContext, CaptureIngestBinary, CaptureIngestBinaryResult,
     CaptureManifestSeedEntry, CaptureRetire, CaptureRetireResult, CaptureSecret,
@@ -1040,6 +1042,130 @@ impl ActorHandle {
         })
     }
 
+    /// The file History has at `path` in `version_id`. A protected file gives
+    /// only its origin, and only when that is capture. Blocks the caller.
+    pub fn file_head_blocking(
+        &self,
+        workspace_id: String,
+        version_id: String,
+        path: String,
+        secret: bool,
+    ) -> Result<Option<FileHead>, RuntimeError> {
+        self.run_blocking(move |store, _| {
+            if secret {
+                let captured = store.read_with(|conn| {
+                    dohc_engine_domain::secret_tip_capture_owned(
+                        conn,
+                        &workspace_id,
+                        &version_id,
+                        &path,
+                    )
+                })?;
+                return Ok(captured.map(|captured| FileHead {
+                    origin: if captured {
+                        dohc_engine_domain::store::CAPTURE_ORIGIN.to_owned()
+                    } else {
+                        String::new()
+                    },
+                    ..FileHead::default()
+                }));
+            }
+            file_head(store, &workspace_id, &version_id, &path)
+        })
+    }
+
+    /// Count `head` at `path` as on this disk, because capture followed the
+    /// file there past the size History keeps. Does nothing where
+    /// [`dohc_engine_domain::record_head_observed_in_tx`] refuses. Blocks the
+    /// caller.
+    pub fn mark_head_on_disk_blocking(
+        &self,
+        workspace_id: String,
+        version_id: String,
+        path: String,
+        head: FileHead,
+        now_ms: i64,
+    ) -> Result<(), RuntimeError> {
+        self.run_blocking(move |store, _| {
+            let outcome = store.write_with(&dohc_engine_storage::NoFaults, |tx| {
+                dohc_engine_domain::record_head_observed_in_tx(
+                    tx,
+                    &workspace_id,
+                    &version_id,
+                    &path,
+                    &head.sha256,
+                    now_ms,
+                )
+            })?;
+            match outcome {
+                TxnOutcome::Crashed { .. } => Err(RuntimeError::OperationCrashed),
+                TxnOutcome::Committed(_) => Ok(()),
+            }
+        })
+    }
+
+    /// What History has of the protected file at `path`. Blocks the caller.
+    pub fn secret_file_blocking(
+        &self,
+        workspace_id: String,
+        version_id: String,
+        path: String,
+        key: SecretDataKey,
+    ) -> Result<Option<SecretPlaintext>, RuntimeError> {
+        self.run_blocking(move |store, _| {
+            SecretFileStore::new(store, &key)
+                .materialize_secret_file(&workspace_id, &version_id, &path)
+                .map_err(RuntimeError::from)
+        })
+    }
+
+    /// Those of `paths` that History has a file at in the active version,
+    /// except the large files a person had dohc keep.
+    pub async fn synced_files(
+        &self,
+        workspace_id: String,
+        paths: Vec<String>,
+    ) -> Result<Vec<String>, RuntimeError> {
+        self.run(move |store, _| {
+            let version_id = match VersionedTextStore::new(store).get_active_version(&workspace_id)
+            {
+                Ok(version) => version.version_id,
+                Err(DomainError::WorkspaceNotFound) => return Ok(Vec::new()),
+                Err(error) => return Err(error.into()),
+            };
+            let mut synced = Vec::new();
+            for path in paths {
+                if !has_head(store, &workspace_id, &version_id, &path, false)?
+                    && !has_head(store, &workspace_id, &version_id, &path, true)?
+                {
+                    continue;
+                }
+                let large = store.read_with(|conn| {
+                    dohc_engine_domain::captures_large_file(conn, &workspace_id, &version_id, &path)
+                })?;
+                if !large {
+                    synced.push(path);
+                }
+            }
+            Ok(synced)
+        })
+        .await
+    }
+
+    /// The protected files History has in the active version.
+    pub async fn protected_files(&self, workspace_id: String) -> Result<Vec<String>, RuntimeError> {
+        self.run(move |store, _| {
+            let version = VersionedTextStore::new(store).get_active_version(&workspace_id)?;
+            let files = dohc_engine_domain::list_secret_files_keyless(
+                store,
+                &workspace_id,
+                &version.version_id,
+            )?;
+            Ok(files.into_iter().map(|file| file.path).collect())
+        })
+        .await
+    }
+
     /// [`Self::has_file_blocking`] for a caller on a runtime.
     pub async fn has_file(
         &self,
@@ -1397,6 +1523,7 @@ fn missed_edits_on_store(
             };
             SecretFileStore::new(store, key).secret_sha256_recorded(
                 workspace_id,
+                None,
                 &file.path,
                 usize::try_from(file.size).unwrap_or(usize::MAX),
                 &file.sha256,
@@ -1822,6 +1949,13 @@ fn capture_ingest_in_tx(
         ensure_no_pending_switch_placement(
             tx,
             &input.workspace_id,
+            &input.path,
+            input.text.as_bytes(),
+        )?;
+        ensure_no_pending_pulled_removal(
+            tx,
+            &input.workspace_id,
+            &input.version_id,
             &input.path,
             input.text.as_bytes(),
         )?;
@@ -2328,6 +2462,13 @@ fn capture_ingest_binary_on_store(
         let mut admitted = false;
         if hold.is_none() {
             ensure_no_pending_switch_placement(tx, &input.workspace_id, &input.path, &input.bytes)?;
+            ensure_no_pending_pulled_removal(
+                tx,
+                &input.workspace_id,
+                &input.version_id,
+                &input.path,
+                &input.bytes,
+            )?;
             ensure_no_pending_undo_placement(tx, &input.workspace_id, &input.path)?;
         }
         let mut result = capture_ingest_binary_with_admission_in_tx(
@@ -2531,6 +2672,11 @@ fn ensure_no_pending_head_placement(
 /// Replay lands the switch's write, and capture sees the path again then.
 pub const CAPTURE_WAITS_FOR_SWITCH: &str = "capture-waits-for-switch";
 
+/// The capture refusal while a pull took a file out of History and has yet to
+/// delete the copy on disk. A file that is still there once the pull is done
+/// is a new one.
+pub const CAPTURE_WAITS_FOR_PULL: &str = "capture-waits-for-pull";
+
 /// Whether `disk` is exactly what a pending write or delete of the active
 /// version's switch expects to replace at `path`. Capturing those bytes would
 /// record the previous version's file in the active one. Other bytes are an
@@ -2601,6 +2747,86 @@ fn ensure_no_pending_switch_placement(
                 reason: CAPTURE_WAITS_FOR_SWITCH,
             },
         ));
+    }
+    Ok(())
+}
+
+fn waits_for_pull() -> RuntimeError {
+    RuntimeError::Sync(dohc_engine_sync::SyncError::RetryableState {
+        reason: CAPTURE_WAITS_FOR_PULL,
+    })
+}
+
+/// Where History may hold the file capture found at `path`, as a version and a
+/// path, when it is a copy a pull has yet to delete. The disk can spell its
+/// folder otherwise than History did.
+fn pulled_removals_at(
+    conn: &Connection,
+    workspace: &str,
+    version: &str,
+    path: &str,
+) -> Result<Vec<(String, String)>, StorageError> {
+    use dohc_engine_storage::pulled_removals;
+    if !pulled_removals::any_in(conn, workspace)? {
+        return Ok(Vec::new());
+    }
+    pulled_removals::waiting_in(conn, workspace, version, path, &path_collision_key(path))
+}
+
+/// Refuse the file at `path` while it is the copy a pull has yet to delete:
+/// the pull took it out of History, and `disk` is content History has for it.
+/// Other bytes are an edit, and capture records them.
+fn ensure_no_pending_pulled_removal(
+    conn: &Connection,
+    workspace: &str,
+    version: &str,
+    path: &str,
+    disk: &[u8],
+) -> Result<(), RuntimeError> {
+    let removed = pulled_removals_at(conn, workspace, version, path)?;
+    if removed.is_empty() {
+        return Ok(());
+    }
+    let sha256 = dohc_engine_storage::hex_sha256(disk);
+    for (version, path) in removed {
+        if dohc_engine_storage::pulled_removals::history_holds_in(
+            conn, workspace, &version, &path, &sha256,
+        )? {
+            return Err(waits_for_pull());
+        }
+    }
+    Ok(())
+}
+
+/// [`ensure_no_pending_pulled_removal`] for a protected file, which only `key`
+/// can compare.
+fn ensure_no_pending_pulled_secret_removal(
+    store: &mut EngineStore,
+    key: &SecretDataKey,
+    input: &CaptureSecret,
+) -> Result<(), RuntimeError> {
+    let removed = store.read_with(|conn| {
+        pulled_removals_at(conn, &input.workspace_id, &input.version_id, &input.path)
+    })?;
+    if removed.is_empty() {
+        return Ok(());
+    }
+    let text = input.text.as_bytes();
+    let sha256 = dohc_engine_storage::hex_sha256(text);
+    let secrets = SecretFileStore::new(store, key);
+    for (version, path) in removed {
+        // A plain file's name can share its key with a protected one's.
+        if classify_engine_file_path(&path) == PathClassification::Secret
+            && secrets.secret_sha256_recorded(
+                &input.workspace_id,
+                Some(&version),
+                &path,
+                text.len(),
+                &sha256,
+            )?
+        {
+            return Err(waits_for_pull());
+        }
     }
     Ok(())
 }
@@ -2678,8 +2904,8 @@ fn capture_secret_on_store(
     if token.is_cancelled() {
         return Err(RuntimeError::Cancelled);
     }
-    // The actor's writer runs the switch too, so no switch job can appear
-    // between this read and the capture's write.
+    // The actor's writer runs the switch and the pull too, so neither can
+    // change the path between this read and the capture's write.
     store.read_with(|conn| {
         ensure_no_pending_switch_placement(
             conn,
@@ -2688,6 +2914,7 @@ fn capture_secret_on_store(
             input.text.as_bytes(),
         )
     })?;
+    ensure_no_pending_pulled_secret_removal(store, key, input)?;
     SecretFileStore::new(store, key)
         .capture_secret_with(input, faults, |tx, result| {
             journal_secret_put_outbound_in_tx(tx, result)

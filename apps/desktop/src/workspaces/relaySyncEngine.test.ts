@@ -15,6 +15,7 @@ import { RelayBusyError, RelayLimitReachedError } from "./engineRelayClient";
 import { createRelaySyncEngine, type RelaySyncOperations } from "./relaySyncEngine";
 import { createRelayLogWait, type RelayLogChange } from "./relayLogWait";
 import { assertServerKeepsWorkspace, probeRelayWorkspace } from "./relayWorkspaceProbe";
+import { sentEverything } from "./ownerOnlyThreads";
 import type { WorkspaceEngineCapture } from "./workspaceEngineCapture";
 import { join } from "node:path";
 import type { RosterAnswer } from "@dohc/automation-executor/roster-listing";
@@ -238,6 +239,53 @@ describe("relaySyncEngine", () => {
     // A pass with no conflict to look at does not list them.
     expect(local.combineCanvasLayouts).toHaveBeenCalledTimes(1);
     sync.stop();
+  });
+
+  // "Only you" on a comment asks the server only once nothing waits to be sent.
+  it("doesn't know that everything was sent until a launch's first pass sent what was left", async () => {
+    const left = Promise.withResolvers<void>();
+    const answer = { originsPushed: [], ownerAdmissionPending: [], sharingDeclined: [] };
+    pushMock.mockImplementationOnce(async () => {
+      await left.promise;
+      return { pushed: 1, hasMore: false, ...answer };
+    });
+    const reports: boolean[] = [];
+    const sync = engine({
+      capture: capture(),
+      onChange: () => reports.push(sentEverything(sync.snapshot())),
+    });
+    expect(sentEverything(undefined)).toBe(false);
+    expect(sentEverything(sync.snapshot())).toBe(false);
+    const started = sync.start();
+    await vi.waitFor(() => expect(pushMock).toHaveBeenCalledOnce());
+    expect(sync.snapshot().pendingChangeCount).toBe(0);
+    expect(sentEverything(sync.snapshot())).toBe(false);
+    left.resolve();
+    await started;
+    // The window is told, so it asks then.
+    expect(reports.at(-1)).toBe(true);
+    await sync.stop();
+  });
+
+  it("counts a local change until the server has it, and reports that it does", async () => {
+    const reports: number[] = [];
+    const sync = engine({
+      capture: capture(),
+      onChange: () => reports.push(sync.snapshot().pendingChangeCount),
+    });
+    await sync.start();
+    const pushes = pushMock.mock.calls.length;
+    reports.length = 0;
+    sync.queueSync();
+    expect(reports).toEqual([1]);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(pushMock.mock.calls.length).toBeGreaterThan(pushes);
+    expect(reports.at(-1)).toBe(0);
+    pushMock.mockRejectedValueOnce(new RelayUnreachableError("offline"));
+    sync.queueSync();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(reports.at(-1)).toBeGreaterThan(0);
+    await sync.stop();
   });
 
   it("opens documents and writes while a push waits on the relay, and pulls between drain passes", async () => {

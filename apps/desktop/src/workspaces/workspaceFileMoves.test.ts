@@ -275,6 +275,78 @@ describe("agent moves and deletes", () => {
   });
 });
 
+describe("a file that grew too large to sync", () => {
+  const outgrow = async (f: Awaited<ReturnType<typeof fixture>>) => {
+    await write(f.rootPath, "grown.txt", "short\n");
+    await write(f.rootPath, "other.txt", "other\n");
+    const seen = await f.start();
+    await write(f.rootPath, "grown.txt", Buffer.alloc(11 * 1024 * 1024, "a"));
+    return seen;
+  };
+
+  it("leaves History when it is deleted", async () => {
+    const f = await fixture();
+    const seen = await outgrow(f);
+    try {
+      expect(await f.remove("grown.txt")).toMatchObject({ trashed: true });
+      expect(await f.added(seen)).toEqual([
+        { operation: "delete", path: "grown.txt", agentId: named.agentId },
+      ]);
+    } finally {
+      await f.engine().stop();
+    }
+  });
+
+  it("leaves History when a person deletes it, alone or with its folder", async () => {
+    const f = await fixture();
+    await write(f.rootPath, "docs/grown.txt", "short\n");
+    const seen = await outgrow(f);
+    await write(f.rootPath, "docs/grown.txt", Buffer.alloc(11 * 1024 * 1024, "a"));
+    try {
+      await f.removeByHand("grown.txt");
+      await f.removeByHand("docs");
+      expect(await f.added(seen)).toEqual([
+        { operation: "delete", path: "docs/grown.txt", agentId: undefined },
+        { operation: "delete", path: "grown.txt", agentId: undefined },
+      ]);
+    } finally {
+      await f.engine().stop();
+    }
+  });
+
+  it.each([
+    ["grown.txt", "moved.txt", "grown.txt", "moved.txt"],
+    ["docs", "notes", "docs/grown.txt", "notes/grown.txt"],
+  ])("takes its older version along when %s moves", async (from, to, before, after) => {
+    const f = await fixture();
+    await write(f.rootPath, before, "short\n");
+    await f.start();
+    await write(f.rootPath, before, Buffer.alloc(11 * 1024 * 1024, "a"));
+    try {
+      const object = await f.engine().fileObjectIdForPath(before);
+      expect(object).toBeTruthy();
+      await f.move(from, to);
+      expect(await f.engine().fileObjectIdForPath(after)).toBe(object);
+      expect(await f.engine().fileObjectIdForPath(before)).toBeNull();
+    } finally {
+      await f.engine().stop();
+    }
+  });
+
+  it("leaves History when another file replaces it", async () => {
+    const f = await fixture();
+    await outgrow(f);
+    try {
+      const moved = await f.engine().fileObjectIdForPath("other.txt");
+      await f.move("other.txt", "grown.txt", named, true);
+      expect(await readFile(join(f.rootPath, "grown.txt"), "utf8")).toBe("other\n");
+      expect(await f.engine().fileObjectIdForPath("grown.txt")).toBe(moved);
+    } finally {
+      await f.engine().stop();
+    }
+  });
+});
+
 describe("a person's folder rename that changes only its case", () => {
   it("records each file at its new name and keeps its identity", async () => {
     const f = await fixture();
@@ -437,6 +509,12 @@ describe("agent move and delete admission", () => {
     expect(await f.remove(folder)).toMatchObject({
       ok: false,
       reason: expect.stringContaining("History cannot record"),
+    });
+    // It names the path that can't be kept, not the file that could.
+    await write(f.rootPath, "notes/plan.md", "plan");
+    expect(await f.move("notes/plan.md", "notes/plan.env")).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining("History cannot record notes/plan.env."),
     });
     expect(f.recorded.recordDisk).not.toHaveBeenCalled();
     expect(await readFile(join(f.rootPath, path), "utf8")).toBe("x");

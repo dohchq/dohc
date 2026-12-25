@@ -33,6 +33,7 @@ import {
   chatThreadCreate,
   claimWorkspace,
   closeTestStorages,
+  createShare,
   inspect,
   json,
   jsonBody,
@@ -1050,6 +1051,56 @@ describe("a personal agent's tools", () => {
     }
     const posted = await ok(await post(f, agent, { threadId: "t" }));
     expect(posted.message).toMatchObject({ threadId: "t", filePath: "docs/page.md" });
+  });
+
+  it("say which messages on a shared file nobody but their owner reads", async () => {
+    const f = await fixture();
+    const agent = await signIn(f, { reach: [{ workspaceId: WS_A, level: "view" }] });
+    await putBlob(f.h, OWNER, WS_A, "a page");
+    const page = (path: string, beforePath?: string) =>
+      moment(path, "a page", {
+        objectId: "page",
+        versionId: "main",
+        ...(beforePath ? { operation: "rename", beforePath, beforeContent: "a page" } : {}),
+      });
+    const thread = (threadId: string) => [
+      logOp("chat.thread.create", {
+        threadId,
+        title: "",
+        createdAtMs: 1,
+        linkedAtMs: 1,
+        linkedObjectId: "page",
+      }),
+      logOp(
+        "chat.message.append",
+        chatMessageAppend(`${threadId}-1`, threadId, "hi", { authorUserId: OWNER }).payload,
+      ),
+    ];
+    let originSeq = 0;
+    const append = (...ops: ReturnType<typeof logOp>[]) =>
+      appendLog(
+        f.h,
+        OWNER,
+        WS_A,
+        ops.map((each) => ({ ...each, originSeq: originSeq++ })),
+        { originId: "comments-computer" },
+      );
+    const marks = async (target: Record<string, string>) => {
+      const read = await ok(await tool(f, agent, "discussion", { workspaceId: WS_A, ...target }));
+      const messages = read.messages as { threadId: string; ownerOnly?: true }[];
+      return Object.fromEntries(messages.map((each) => [each.threadId, each.ownerOnly]));
+    };
+    await append(page("private/page.md"), ...thread("before"));
+    expect(await marks({ filePath: "private/page.md" })).toEqual({ before: undefined });
+    await createShare(f.h, OWNER, WS_A, {
+      recipientEmail: "eve@example.test",
+      paths: ["docs"],
+      access: "view",
+    });
+    await append(page("docs/page.md", "private/page.md"), ...thread("after"));
+    expect(await marks({ filePath: "docs/page.md" })).toEqual({ before: true, after: undefined });
+    expect(await marks({ threadId: "before" })).toEqual({ before: true });
+    expect(await marks({ threadId: "after" })).toEqual({ after: undefined });
   });
 
   it("serve only a personal agent's token at its address, with the relay exchange key, by POST", async () => {
