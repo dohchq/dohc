@@ -11,6 +11,7 @@ import { homedir, userInfo } from "node:os";
 import { posix, win32 } from "node:path";
 import { parse } from "smol-toml";
 import { CODEX_RUN_NAME } from "./codexTool";
+import type { RunCopies } from "../workspaces/privateCopies";
 import { runsDohcMcp } from "./ownerDohcServers";
 
 type Table = Record<string, unknown>;
@@ -441,6 +442,18 @@ function writableRootEntries(
   return [...kept.values()].map((real) => `${tomlKey(real)}='write'`);
 }
 
+// A Windows command line has room for this many, and few people keep more. With
+// more, a run gets none, so no copy goes unprotected.
+export const CODEX_COPIES = 40;
+
+// Codex can't refuse a pattern on every system, so each copy that is there gets
+// its own rule. A run can still write in the .dohc of a copy it makes, which
+// can only damage that copy: a merge writes what a person saw, by its hash.
+function copiesEntry({ folder, copies }: RunCopies): string {
+  const rules = copies.map((name) => `,${tomlKey(`${name}/.dohc`)}='read'`);
+  return `${tomlKey(folder)}={'.'='write'${rules.join("")}}`;
+}
+
 // The --config entries a dohc Codex run adds over the person's config, which
 // it leaves unchanged, and the features a read-only run turns off.
 // - A read-only run turns off each MCP server the person's config names, web
@@ -479,6 +492,7 @@ export function codexRunConfig(input: {
   home?: string;
   // The run starts behind cmd.exe, as an npm-installed Codex does on Windows.
   behindCmd?: boolean;
+  copies?: RunCopies;
 }): string[] {
   const read = input.readConfig ?? ((path: string) => readFileSync(path, "utf8"));
   const roots = {
@@ -499,7 +513,7 @@ export function codexRunConfig(input: {
       }),
     listFolder: input.listFolder ?? ((path: string) => readdirSync(path)),
   };
-  const { files, profile: own } = input;
+  const { files, profile: own, copies } = input;
   const path = input.platform === "win32" ? win32 : posix;
   const config =
     !files || own === undefined
@@ -528,7 +542,10 @@ export function codexRunConfig(input: {
     "':workspace_roots'={'.dohc'='read'}",
     ...(tables && workspaceWrite(tables, "exclude_tmpdir_env_var") ? ["':tmpdir'='read'"] : []),
     ...(tables && workspaceWrite(tables, "exclude_slash_tmp") ? ["':slash_tmp'='read'"] : []),
-    ...(tables && !input.readOnly ? writableRootEntries(tables, roots) : []),
+    ...(tables && !input.readOnly ? writableRootEntries(tables, roots) : []).filter(
+      (entry) => !copies || !entry.startsWith(`${tomlKey(copies.folder)}=`),
+    ),
+    ...(copies ? [copiesEntry(copies)] : []),
   ];
   const network =
     tables && workspaceWrite(tables, "network_access") ? ",network={enabled=true}" : "";

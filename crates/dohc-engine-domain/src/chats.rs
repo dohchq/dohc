@@ -30,6 +30,7 @@
 mod deleted;
 mod dispatch;
 mod late;
+mod open_questions;
 mod pending_replay;
 mod reactions;
 mod receipts;
@@ -45,6 +46,7 @@ pub use late::{
     ArrivedMessage, LateMessageIds, PageMark, PageReads, PageRecord, apply_account_thread_read,
     record_late_message,
 };
+pub use open_questions::{OPEN_QUESTIONS_MAX, OpenQuestion, OpenQuestions};
 pub use pending_replay::{
     replay_pending_chat_coordinates_for_change, replay_ready_pending_chat_coordinates,
 };

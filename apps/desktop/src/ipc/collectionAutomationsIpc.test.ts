@@ -342,6 +342,16 @@ describe("checking what a share would pause", () => {
     });
   });
 
+  it("first sends what sync recorded, at View too: the share brings comments by where the server has its files", async () => {
+    const f = fixture({});
+    await f.call(CHANNELS.automationShareImpact, {
+      paths: ["Trip"],
+      access: "view",
+      recipientEmail: "ana@dohc.test",
+    });
+    expect(f.pushRecorded).toHaveBeenCalledOnce();
+  });
+
   it("checks an Edit share's automations against a listing made for it, and says when there is none", async () => {
     const edit = (roster?: ReachRoster) =>
       fixture({ roster }).call(CHANNELS.automationShareImpact, {

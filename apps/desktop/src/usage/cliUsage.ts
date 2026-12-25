@@ -62,6 +62,7 @@ const DATASET_WRITE_ACTIONS: Readonly<Record<CliDatasetRequest["action"], boolea
   describe: false,
   types: true,
   history: false,
+  watch: false,
   historyRevision: false,
   prepareHistoryRestore: true,
   lifecycle: false,

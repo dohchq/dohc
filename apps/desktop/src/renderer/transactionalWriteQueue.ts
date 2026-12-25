@@ -5,9 +5,12 @@ import type { CollectionRecord, CollectionValue } from "@dohc/workspace-contract
 import { isCollectionRulesReplaced } from "../ipc/errorWords";
 import {
   MAX_OFFLINE_WRITES_PER_TABLE,
+  type OfflineCollectionWritesChange,
   type OfflineCollectionWritesRead,
+  type OfflineCollectionWritesSaved,
   type PersistedOfflineWrite,
 } from "../ipc/offlineCollectionWritesContract";
+import { accountReports, keepTyped, type ListReports } from "./accountNotices";
 import {
   closeCollectionChangeShellsForTests,
   collectionChangeShell,
@@ -15,6 +18,19 @@ import {
   onCollectionChangesResumed,
   type CollectionChangeReports,
 } from "./collectionChangeShells";
+import { accountIsOpen, holdAccountWork, listAccount } from "./listAccount";
+import {
+  letGoElsewhere,
+  queues,
+  renewTableFiles,
+  resetTableFilesForTests,
+  settle,
+  settledKeys,
+  tableFile,
+  tableFiles,
+  tellTableChanges,
+  type TableFile,
+} from "./tableFile";
 import {
   cannotTake,
   emptyValue,
@@ -35,8 +51,10 @@ export type Typed = { value: AppBackendJson; under: TransactionalField };
 
 /** One change the person made to a Data Collection, from when they made it until its host confirms or refuses it. */
 export interface QueuedWrite {
-  /** Rises with each change. The table knows a cell's saved edits by it. */
+  /** Rises with each change this queue takes. The table knows a cell's saved edits by it. */
   readonly id: number;
+  /** Rises with each change the person makes, over every start of dohc, so a restored change keeps its place. */
+  order: number;
   readonly kind: "edit" | "create" | "delete";
   /** The record changed. A new record has none yet. */
   readonly record: { readonly id: string | number; readonly key: string } | null;
@@ -58,10 +76,16 @@ export interface QueuedWrite {
   readonly label: string;
   readonly undo: boolean;
   state: "queued" | "sending" | "unconfirmed";
-  /** True while this write belongs to the owner's durable offline queue until confirmed, dropped, or discarded. */
+  /** Made or held while its server was out of reach and never sent since, so it goes by itself once the server answers. */
   offlineQueued?: boolean;
-  /** A send ended with no answer, so the change may have run, whatever a later try answers. */
+  /** A send ended with no answer, or dohc closed before one came, so the change may have run, whatever a later try answers. */
   doubted?: boolean;
+  /** Read from this computer's file after a restart, so no form holds what it gave. */
+  restored?: true;
+  /** The server answered that it still has the epoch the change was made under, so it may go. */
+  checked?: boolean;
+  /** Its account's session had run out, so main says whether another window let go of it before it is saved or sent. */
+  waited?: boolean;
   /** The request as first sent. Try again sends it unchanged. */
   request?: TransactionalInvoke;
 }
@@ -81,18 +105,19 @@ export interface WriteQueueRules {
   offline: boolean;
   /** True when the owner's synced Collection may hold unsent writes while offline and replay them on reconnect. */
   allowOfflineQueue?: boolean;
-  /** True when the owner's copy is currently signed out (keeps already-queued writes waiting instead of dropping them). */
+  /** True when the owner's copy is currently signed out (keeps already-queued writes waiting instead of dropping them). `copyOf`: whose it is. */
   signedOut?: boolean;
+  copyOf?: string;
   /** True when the owner's copy failed to catch up (keeps already-queued writes waiting instead of dropping them). */
   updateFailed?: boolean;
   /** Host name shown in offline waiting copy. */
   offlineHost?: string;
-  /** Durably saves offline-queued writes to the owner's copy folder. */
-  persistOfflineWrites?(writes: readonly PersistedOfflineWrite[]): Promise<void> | void;
-  /** Verifies server reachability and hostEpoch before replaying offline-queued writes. */
-  verifyOfflineReplay?(): Promise<
-    Pick<OfflineCollectionWritesRead, "hostEpochMismatch" | "serverOnline">
-  >;
+  /** The Collection is on a server, so its changes belong to the account signed in there. */
+  onServer?: boolean;
+  /** Keeps and forgets changes in this computer's file for the Collection. */
+  saveChanges?(change: OfflineCollectionWritesChange): Promise<OfflineCollectionWritesSaved>;
+  /** Asks the server, now, whether it still has the epoch each change was made under. */
+  checkChanges?(keys: string[]): Promise<Omit<OfflineCollectionWritesRead, "writes">>;
   invoke(request: TransactionalInvoke, signal: AbortSignal): Promise<{ result: AppBackendJson }>;
 }
 
@@ -110,8 +135,9 @@ export interface WriteQueueHost
    * A change that will not be sent again. True when the page's form shows
    * what it held and why, so nothing else does. `refused`: the Collection
    * answered no, so a page may open a new record's form again for it.
+   * `listed`: the queue lists it, so no form may take it.
    */
-  dropped(write: QueuedWrite, reason: string, refused: boolean): boolean;
+  dropped(write: QueuedWrite, reason: string, refused: boolean, listed: boolean): boolean;
   /**
    * The answer to a change this page made was no, for a reason of the change's own. Never for one
    * that found no connection or may have saved. `fields` leaves out what the person has replaced since.
@@ -197,18 +223,28 @@ export const NOT_CONFIRMED = "dohc could not confirm this change.";
 const REFUSED = "The Collection refused this change.";
 const NOT_SAVED = "dohc has not saved this change yet.";
 let queuesMade = 0;
+// Over every queue, so two of one account can become one.
+let nextId = 1;
+/** The canvas widget each change was made in, whichever queue has the change now. */
+const widgets = new WeakMap<QueuedWrite, SeenWidget>();
+const isOnServer = (host: WriteQueueRules): boolean =>
+  host.onServer === true || host.allowOfflineQueue === true;
 const WAITING_BEHIND = "Waiting for an earlier change to this record";
 const WAITING_OFFLINE = "Waiting to sync when back online";
 const waitingOffline = (host?: string) =>
   host ? `Waiting to sync when ${host} is reachable` : WAITING_OFFLINE;
 const WAITING_SIGN_IN = "Waiting for you to sign in to sync";
+const WAITING_EXPIRED = "Sign in again to save this";
 const WAITING_UPDATE = "Waiting for dohc to update this Collection's copy";
 const HOST_EPOCH_RESET =
-  "The Collection's server copy was reset while you were offline. Check the records before saving again.";
+  "This Collection's server may have been reset since you made this change. Check the records before saving again.";
 /** What an offline copy says of a change it did not send. dohc keeps no change to send later. */
 const OFFLINE =
   "dohc did not save this change. This Collection is read-only until it is back online.";
 const WAITING_READ = "Waiting for dohc to read this record again";
+const needsPerson = (waits?: string): boolean =>
+  waits === WAITING_BEHIND || waits === WAITING_READ || waits === WAITING_EXPIRED;
+const WAITING_MOVED = "Waiting for dohc to read this Collection from your server";
 export const RULES_DISALLOW =
   "The Collection's rules no longer allow this change, so dohc did not save it.";
 const FIELD_CHANGED =
@@ -278,6 +314,9 @@ function reminderWords(tableName: string, items: readonly WriteAttention[]): str
 /** `uncertain`: the change was sent and the host did not answer that it ran nothing, so it may have saved. */
 type Held = {
   id: number;
+  order: number;
+  /** The change the value is from, when this computer's file may keep it. */
+  key?: string;
   recordId: string | number;
   name: string;
   fieldName: string;
@@ -286,6 +325,8 @@ type Held = {
   uncertain?: true;
   /** The Collection refused the change, so its cell shows the stored value. */
   refused?: true;
+  /** The page that gave it as every list closed for another account. */
+  closing?: WriteQueuePage;
   /** Only another change to the record stood in the way, so the value can go again. */
   conflict?: true;
   /** The row in Notices that says so. */
@@ -296,6 +337,7 @@ type Held = {
 };
 type Deletion = {
   id: number;
+  key: string;
   recordKey: string;
   recordId: string | number;
   name: string;
@@ -310,26 +352,39 @@ type Settled = {
   status: TableCellStatus;
   refusal?: { of: TableCellStatus; status: TableCellStatus };
 };
-/** One of the queue's own confirmed changes to a record: the version it was sent with, and the version its receipt gave. */
-type Step = { sent: number; version: number; seq: number };
+/** One of the queue's own confirmed changes to a record: the version it was sent with, the version its receipt gave, and when the person made it. */
+type Step = { sent: number; version: number; seq: number; order: number };
+type Steps = ReadonlyMap<number, Pick<Step, "version" | "order">>;
 /**
  * What the queue knows of a record's version: the latest one, and each step its own confirmed changes took to
  * it, from the version a change was sent with to the version that change left.
  */
-type Known = { version: number; seq: number; steps: Map<number, number> };
-/** The version `steps` lead to from `version`: the record as the queue's own changes left it, and no further. */
-function after(steps: ReadonlyMap<number, number> | undefined, version: number): number {
+type Known = { version: number; seq: number; steps: Steps };
+/**
+ * The version `steps` lead to from `version`: the record as the queue's own changes left it, and no further.
+ * For a change made at `order`, only by changes made before it. One read late from this computer's file can
+ * be older than a change that went, and must not save over it.
+ */
+function after(steps: Steps | undefined, version: number, order = Infinity): number {
   for (
     let next = steps?.get(version);
-    next !== undefined && next > version;
+    next && next.version > version && next.order < order;
     next = steps!.get(version)
   )
-    version = next;
+    version = next.version;
   return version;
 }
 type Shown = { signature: string; status: TableCellStatus };
 /** The one request in flight: a change, or a read of one record for its version. */
-type Flight = { abort: AbortController; revisionSha256: string; write?: QueuedWrite };
+type Flight = {
+  abort: AbortController;
+  revisionSha256: string;
+  write?: QueuedWrite;
+  /** The request left for the host. Until then the change waits for its save, and nothing ran. */
+  handed: boolean;
+  /** Which session of the account it was handed over in. */
+  session?: number;
+};
 /** A record whose version no receipt reported. `lookup`: a page's read left it out, so the queue reads it by its key. `stuck`: that read can't run, or failed. */
 type Unknown = { seq: number; lookup: boolean; stuck: boolean };
 type Page = {
@@ -394,22 +449,21 @@ export class WriteQueue {
   private readonly writes: QueuedWrite[] = [];
   private flight: Flight | null = null;
   /** The rules changes are checked against and sent under: those of the newest revision a page has given. They stay once every page has closed. */
-  private rules: WriteQueueRules | null = null;
+  rules: (WriteQueueRules & Partial<Pick<WriteQueueHost, "onSettled">>) | null = null;
   /** The page that gave them, which may always give them again. */
   private rulesFrom: Page | null = null;
   /** The page that made each change, which hears first what became of it. */
   private readonly madeBy = new WeakMap<QueuedWrite, WriteQueuePage>();
-  private readonly widgets = new WeakMap<QueuedWrite, SeenWidget>();
   /** The table's row in Notices for the changes that need the person, as its words and whether it offers Try again. Null while Notices holds none. */
   private reminded: string | null = null;
   /** The shell whose Notices hold that row and the rows below. A shell that opens later starts with none. */
   private filedIn: CollectionChangeReports | undefined;
+  private filed: ListReports | undefined;
   /** The changes dohc could not confirm that have a row of their own there, which the table's row leaves out. */
   private ownRows = new WeakSet<QueuedWrite>();
   /** The records with a row there for a read that failed or can't run, by key. */
   private readonly unreadRows = new Set<string>();
   private readonly pages = new Set<Page>();
-  private nextId = 1;
   private readonly made = ++queuesMade;
   /** Rises with each outcome. A read that starts at or after an outcome's number shows it. */
   private seq = 0;
@@ -425,6 +479,7 @@ export class WriteQueue {
   /** New records dohc did not save, kept the same way. */
   private readonly records: Array<{
     id: number;
+    key: string;
     values: Readonly<Record<string, Typed>>;
     reason: string;
     uncertain?: true;
@@ -438,18 +493,30 @@ export class WriteQueue {
   private readonly retiredListeners = new Set<(id: number) => void>();
   private changes = 0;
   private offlineHeld = false;
-  private persistenceReady = false;
-  private epochVerified = false;
-  private verifyingEpoch: Promise<void> | null = null;
-  private hadPersistedEntries = false;
-  private readonly retiredKeys = new Set<string>();
-  private readonly persistedKeys = new Set<string>();
-  private lastPersistedJson: string | null = null;
-  private readonly persistInFlight = new Set<number>();
-  private persistSeq = 0;
-  private persistFailed = false;
+  /** The Collection moved to a server since its page read it, so its changes wait for the page to read it there. */
+  private moved = false;
+  /** A page read the Collection on its server. A page that still shows it as only on this computer is behind. */
+  private server = false;
+  /** Main had no session of the account for a change, so nothing goes until the window hears more of it. */
+  private turnedAway = false;
+  /** Rises each time main says the account has a session. */
+  private sessions = 0;
+  private checking: object | null = null;
+  private lastOrder = 0;
+  /** Handed-back changes this computer keeps until the person lets go of what they gave. */
+  private readonly kept = new Map<string, PersistedOfflineWrite>();
+  /** The changes in this computer's file are here too. */
+  private fileRead = false;
 
-  constructor(private readonly scope: string) {}
+  /**
+   * `account`: whose changes these are. Nobody's become the next account's to sign in, and that is all that ever
+   * changes it. `copy`: a view of the file while its account is signed out, which only lets go of changes.
+   */
+  constructor(
+    readonly scope: string,
+    public account: string | null = listAccount().account,
+    readonly copy = false,
+  ) {}
 
   readonly subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -475,7 +542,6 @@ export class WriteQueue {
   delivery(workspaceId: string): TableDelivery {
     if (this.rules?.workspaceId !== workspaceId) return null;
     if (
-      this.persistFailed ||
       this.held.size ||
       this.records.length ||
       this.deletions.length ||
@@ -483,7 +549,7 @@ export class WriteQueue {
     )
       return "attention";
     if (this.waits.size || this.offlineQueuedCount()) return "waiting";
-    return this.writes.length || this.persistInFlight.size ? "pending" : null;
+    return this.writes.length ? "pending" : null;
   }
 
   showChanges(workspaceId: string): void {
@@ -491,7 +557,7 @@ export class WriteQueue {
   }
   /** The id the next change gets. */
   get nextWrite(): number {
-    return this.nextId;
+    return nextId;
   }
   find(id: number): QueuedWrite | undefined {
     return this.writes.find((write) => write.id === id);
@@ -528,7 +594,7 @@ export class WriteQueue {
         },
       },
       acknowledged: (record, field) => {
-        let lowest = this.nextId;
+        let lowest = nextId;
         for (const write of this.writes)
           if (write.record?.key === record.id && Object.hasOwn(write.values, field))
             lowest = Math.min(lowest, write.id);
@@ -537,23 +603,34 @@ export class WriteQueue {
         return lowest - 1;
       },
       sync: (host) => {
-        const was = this.rules;
+        const was = this.rules,
+          onServer = isOnServer(host),
+          found = onServer && !this.server;
         page.host = host;
+        if (found) this.server = true;
         // Another page's rules replace the queue's only when they are newer, or as new once the page that gave the queue's has closed.
-        const givenByOpenPage = this.rulesFrom !== null && this.pages.has(this.rulesFrom);
+        // Of two as new, the ones read on the Collection's server are the later.
+        const givenByOpenPage = this.rulesFrom !== null && this.pages.has(this.rulesFrom),
+          behind = this.server && !onServer;
         if (
           was &&
-          this.rulesFrom !== page &&
-          (host.revision < was.revision || (host.revision === was.revision && givenByOpenPage))
+          (host.revision < was.revision ||
+            (host.revision === was.revision &&
+              (behind || (this.rulesFrom !== page && givenByOpenPage && !found))))
         )
           return;
         this.rules = host;
         this.rulesFrom = page;
-        if (host.offline) this.epochVerified = false;
+        if (host.offline) this.uncheck();
         if (was && was.offline && !host.offline) this.offlineHeld = false;
+        const arrived = this.moved && host.onServer === true;
+        if (arrived) this.moved = false;
         if (
           was &&
-          (was.offline !== host.offline ||
+          (arrived ||
+            found ||
+            !was.saveChanges !== !host.saveChanges ||
+            was.offline !== host.offline ||
             was.allowOfflineQueue !== host.allowOfflineQueue ||
             was.signedOut !== host.signedOut ||
             was.updateFailed !== host.updateFailed ||
@@ -565,6 +642,7 @@ export class WriteQueue {
       },
       open: () => {
         this.pages.add(page);
+        this.turnedAway = false;
         // A page that opens reads its records afresh.
         page.seen = this.seq;
         this.retain();
@@ -583,6 +661,7 @@ export class WriteQueue {
           this.changed();
           // What waited for this page's read goes on without it.
           this.pump();
+          if (this.copy) this.park();
         };
       },
       cell: (row, fieldId, openedOn) => {
@@ -610,7 +689,7 @@ export class WriteQueue {
         const steps = new Map(
           (page.steps.get(recordKey) ?? [])
             .filter((step) => step.seq <= token)
-            .map((step) => [step.sent, step.version]),
+            .map((step) => [step.sent, step]),
         );
         return { values, version: after(steps, shown) };
       },
@@ -688,7 +767,8 @@ export class WriteQueue {
       : null;
     const queuedOffline = this.isHeldOffline();
     const write: QueuedWrite = {
-      id: this.nextId++,
+      id: nextId++,
+      order: this.nextOrder(),
       kind: change.kind,
       record,
       name: change.name,
@@ -702,12 +782,13 @@ export class WriteQueue {
       state: "queued",
       ...(queuedOffline ? { offlineQueued: true } : {}),
     };
+    if (this.expired) write.waited = true;
     if (from) this.madeBy.set(write, from);
     const widget = [...this.pages].find((page) => page.view === from)?.host?.widget;
-    if (widget) this.widgets.set(write, widget);
-    if (queuedOffline && this.serializeOfflineWrites().length >= MAX_OFFLINE_WRITES_PER_TABLE) {
-      const actual = this.serializeOfflineWrites().length + 1;
-      const reason = `Offline queue limit exceeded: maximum ${MAX_OFFLINE_WRITES_PER_TABLE} queued changes per table (got ${actual}).`;
+    if (widget) widgets.set(write, widget);
+    const waiting = queuedOffline ? this.wanted().size : 0;
+    if (waiting >= MAX_OFFLINE_WRITES_PER_TABLE) {
+      const reason = `Offline queue limit exceeded: maximum ${MAX_OFFLINE_WRITES_PER_TABLE} queued changes per table (got ${waiting + 1}).`;
       this.drop(write, reason, { refused: true, denied: true });
       this.reports()?.onError(reason, new Error(reason), null);
       this.retain();
@@ -727,7 +808,7 @@ export class WriteQueue {
   }
   /** A change that saves nothing, such as a value the cell already has. */
   skip(): number {
-    return this.nextId++;
+    return nextId++;
   }
   /**
    * Keeps a value dohc will not send, with why, on its cell. `conflict`:
@@ -744,13 +825,26 @@ export class WriteQueue {
       conflict = false,
       seen,
       base,
-    }: { name?: string; conflict?: boolean; seen?: AppBackendJson; base?: number } = {},
+      from,
+    }: {
+      name?: string;
+      conflict?: boolean;
+      seen?: AppBackendJson;
+      base?: number;
+      from?: WriteQueuePage;
+    } = {},
   ): number {
-    const id = this.nextId++,
-      key = JSON.stringify(row.id);
+    const id = nextId++,
+      key = JSON.stringify(row.id),
+      closing = listAccount().phase === "closing" ? from : undefined,
+      before = this.held.get(key)?.get(field.fieldId);
+    // Two places closed on one cell. The later text stays on it.
+    if (closing && before?.closing && before.closing !== closing) this.keepReplaced(before);
     this.release(key, field.fieldId);
     put(this.held, key, field.fieldId, {
       id,
+      closing,
+      order: this.nextOrder(),
       recordId: row.id,
       name,
       fieldName: field.name,
@@ -791,6 +885,9 @@ export class WriteQueue {
     const write = this.find(id);
     if (!write || write.state !== "unconfirmed" || this.rules?.offline) return;
     write.state = "queued";
+    write.checked = false;
+    // An earlier answer found the server out of reach. The person asks for a new one.
+    this.offlineHeld = false;
     this.changed();
     this.pump();
   }
@@ -802,9 +899,13 @@ export class WriteQueue {
   discard(id: number): void {
     const write = this.find(id);
     if (!write || write.state !== "unconfirmed") return;
-    this.outcome();
-    if (write.record) this.forget(write.record.key);
-    this.drop(write, DISCARDED);
+    // A signed-out copy reads no record again, and holds nothing of the account's for whoever signs in next.
+    if (this.copy) this.remove(write);
+    else {
+      this.outcome();
+      this.forget(write);
+      this.drop(write, DISCARDED);
+    }
     this.changed();
     this.pump();
   }
@@ -812,133 +913,260 @@ export class WriteQueue {
   discardQueued(id: number): void {
     const write = this.find(id);
     if (!write || write.state !== "queued" || write.request) return;
+    this.remove(write);
+    this.changed();
+  }
+  /** Takes a change out with no word to the person: they let go of it, or another window did. A panel that waits for it closes. */
+  private remove(write: QueuedWrite): void {
     const at = this.writes.indexOf(write);
     if (at >= 0) this.writes.splice(at, 1);
-    this.retiredKeys.add(write.key);
+    settle(write.key);
     this.retire(write.id);
     this.reports()?.onSettled?.(this.identity(write));
+    for (const page of this.pages) page.host?.unconfirmed(write);
+  }
+  private nextOrder(): number {
+    return (this.lastOrder = Math.max(Date.now() * 1000, this.lastOrder + 1));
+  }
+  /** The server went out of reach, so what it answered before, or answers late, says nothing of it when it is back. */
+  private uncheck(): void {
+    this.checking = null;
+    for (const write of this.writes) write.checked = false;
+  }
+  /** A value on a cell that a newer one took the place of, where the person can still copy it. */
+  private keepReplaced({ fieldName, name, value, notice }: Held): void {
+    if (notice !== undefined) this.reports()?.onSettled?.(notice);
+    if (!this.rules) return;
+    const { workspaceId, tableName } = this.rules;
+    keepTyped(this.account, {
+      workspaceId,
+      collection: tableName,
+      words: `dohc kept a newer value for ${fieldName} of ${name} in ${tableName}.`,
+      values: { [fieldName]: value as CollectionValue },
+    });
+  }
+  /** Its account's lists are not the ones open, so nothing here shows, saves or asks the server anything. */
+  get parked(): boolean {
+    return !this.copy && !accountIsOpen(this.account);
+  }
+  /** Whose file its changes are in. A signed-out copy hears that with what the file held. */
+  get owner(): string | null {
+    return this.copy ? (this.rules?.copyOf ?? "") : this.account;
+  }
+  private get file(): TableFile {
+    return tableFile(this.scope, this.owner);
+  }
+  private get onServer(): boolean {
+    return this.moved || this.server || (!!this.rules && isOnServer(this.rules));
+  }
+  private get expired(): boolean {
+    return this.onServer && (listAccount().expired || this.turnedAway);
+  }
+  /** Nothing goes now. A list only on this computer needs no account, so what was entered in it always finishes. */
+  get waitsForAccount(): boolean {
+    const { phase, changing } = listAccount();
+    if (phase === "closing") return true;
+    return this.onServer && (this.parked || changing || this.expired);
+  }
+  /** Its account's lists closed. A late answer still comes here. */
+  park(): void {
+    this.takeBackUnhanded();
+    this.checking = null;
+    this.fileRead = false;
+    this.reminded = null;
+    this.filedIn = this.filed = undefined;
+    this.unreadRows.clear();
     this.changed();
   }
-  private toQueuedWrite(entry: PersistedOfflineWrite): QueuedWrite {
-    const restoredRequest = entry.sentRequest;
-    const uncertain = entry.uncertain === true || restoredRequest !== undefined;
-    return {
-      id: this.nextId++,
-      kind: entry.kind,
-      record: entry.record,
-      name: entry.name,
-      operationId: entry.operationId,
-      values: entry.values,
-      baseVersion: entry.baseVersion,
-      ...(entry.sent !== undefined ? { sent: entry.sent } : {}),
-      key: entry.key,
-      label: entry.label,
-      undo: entry.undo,
-      state: uncertain ? "unconfirmed" : "queued",
-      offlineQueued: true,
-      ...(uncertain ? { doubted: true } : {}),
-      ...(restoredRequest ? { request: restoredRequest } : {}),
-    };
-  }
-  private rejectOfflineForEpochReset(): void {
-    const queued = this.writes.filter((write) => write.offlineQueued);
-    if (queued.length === 0) return;
-    this.outcome();
-    for (const write of queued) {
-      const ranNothing = !write.doubted && !write.request;
-      this.drop(write, HOST_EPOCH_RESET, { refused: true, ranNothing });
-    }
-    this.lastPersistedJson = null;
-    this.changed();
-  }
-  /** Clears in-memory offline-queued writes on cloud session changes so another account never sees them. */
-  clearOfflineSessionState(): void {
-    const offline = this.writes.filter((write) => write.offlineQueued);
-    if (
-      offline.length === 0 &&
-      !this.persistenceReady &&
-      this.persistedKeys.size === 0 &&
-      !this.hadPersistedEntries &&
-      !this.persistFailed
-    )
-      return;
-    if (this.flight?.write?.offlineQueued) {
-      this.flight.abort.abort();
-      this.flight = null;
-    }
-    for (const write of offline) {
-      const at = this.writes.indexOf(write);
-      if (at >= 0) this.writes.splice(at, 1);
-      this.retire(write.id);
-      this.reports()?.onSettled?.(this.identity(write));
-    }
-    this.persistSeq++;
-    this.persistInFlight.clear();
-    this.persistFailed = false;
-    this.offlineHeld = false;
-    this.persistenceReady = false;
-    this.epochVerified = false;
-    this.verifyingEpoch = null;
-    this.hadPersistedEntries = false;
-    this.retiredKeys.clear();
-    this.persistedKeys.clear();
-    this.lastPersistedJson = null;
-    this.changed();
-  }
-  /** Restores durably saved offline writes from the owner's copy folder without duplicating active or finished ones. */
-  hydrateOfflineWrites(
-    entries: readonly PersistedOfflineWrite[],
-    options?: { hostEpochMismatch?: boolean },
-  ): void {
-    this.persistenceReady = true;
-    const seen = new Set(this.writes.map((write) => write.key));
-    const fresh = entries.filter(
-      (entry) => !seen.has(entry.key) && !this.retiredKeys.has(entry.key),
+  /**
+   * What this computer's file holds is the file's alone while the account is away: signing in as another may delete
+   * it, as main told the person. A change the file has only an older form of stays here if it may have run.
+   */
+  private leaveToFile(): void {
+    const wanted = this.wanted();
+    const left = new Set(
+      [...wanted].flatMap(([key, entry]) => {
+        const { saved } = this.file.get(key) ?? {},
+          write = this.writes.find((candidate) => candidate.key === key);
+        if (saved === undefined || (write && this.flight?.write === write)) return [];
+        const same = saved === JSON.stringify(entry);
+        return same || (write && !write.doubted && !write.request) ? [key] : [];
+      }),
     );
-    if (entries.length > 0) this.hadPersistedEntries = true;
-    if (options?.hostEpochMismatch) {
-      if (fresh.length > 0) {
-        this.outcome();
-        for (const entry of fresh) {
-          this.retiredKeys.add(entry.key);
-          const ranNothing = !entry.uncertain && !entry.sentRequest;
-          this.drop(this.toQueuedWrite(entry), HOST_EPOCH_RESET, { refused: true, ranNothing });
-        }
-        this.retain();
-      }
-      this.rejectOfflineForEpochReset();
-      this.lastPersistedJson = null;
-      this.changed();
-      return;
+    if (left.size === 0) return;
+    for (const write of this.writes.filter(({ key }) => left.has(key))) {
+      this.writes.splice(this.writes.indexOf(write), 1);
+      this.retire(write.id);
     }
-    if (fresh.length > 0) {
-      const restored = fresh.map((entry) => {
-        this.persistedKeys.add(entry.key);
-        return this.toQueuedWrite(entry);
-      });
-      const firstUnsent = this.writes.findIndex(
-        (write) => write.state === "queued" && !write.request,
-      );
-      if (firstUnsent < 0) this.writes.push(...restored);
-      else this.writes.splice(firstUnsent, 0, ...restored);
-      if (this.writes.length === restored.length) {
-        this.lastPersistedJson = JSON.stringify(this.serializeOfflineWrites());
-      }
-      this.retain();
-      if (this.rules) {
-        this.rulesChanged();
-      } else {
-        this.changed();
-        this.pump();
-      }
-      return;
-    }
-    this.syncPersistence();
+    for (const [record, fields] of this.held)
+      for (const [field, { key }] of fields)
+        if (key !== undefined && left.has(key)) take(this.held, record, field);
+    for (let at = this.records.length - 1; at >= 0; at--)
+      if (left.has(this.records[at]!.key)) this.records.splice(at, 1);
+    this.deletions = this.deletions.filter(({ key }) => !left.has(key));
+    for (const key of left) this.kept.delete(key);
   }
-  /** The number of unsent changes currently waiting to sync when back online. */
+  /** Its account's lists may open again, so what is still here shows, is saved afresh, and goes on. */
+  resumeAccount(): void {
+    if (this.copy) return this.changed();
+    // A list on this computer finishes what was entered in it, whoever is here.
+    if (this.parked) return this.pump();
+    this.sessions++;
+    this.turnedAway = this.offlineHeld = false;
+    this.changed();
+    this.remind(true);
+    this.pump();
+  }
+  /** Something about the account changed while its lists stayed open. */
+  accountChanged(): void {
+    if (this.copy) return this.changed();
+    if (!listAccount().expired) {
+      this.sessions++;
+      this.turnedAway = this.offlineHeld = false;
+    }
+    if (this.expired) this.sessionOut();
+    this.changed();
+    this.pump();
+  }
+  /** What main said of a change before says nothing of it once the account is back, as another window can let go of it meanwhile. */
+  private sessionOut(): void {
+    this.takeBackUnhanded();
+    this.uncheck();
+    for (const write of this.writes) write.waited ||= write.state === "queued";
+  }
+  /**
+   * Its account can have a second queue of the table: the one someone typed in before the account signed in. They
+   * become one once neither has a request out.
+   */
+  private joinOthers(): void {
+    if (this.copy || this.parked) return;
+    const [queue, ...others] = desksOf(this.scope);
+    if (!queue || others.length === 0 || [queue, ...others].some((held) => held.flight)) return;
+    for (const other of others) queue.join(other);
+  }
+  private join(other: WriteQueue): void {
+    this.writes.push(...other.writes);
+    this.writes.sort((a, b) => a.order - b.order);
+    this.records.push(...other.records);
+    this.deletions.push(...other.deletions);
+    for (const [key, entry] of other.kept) this.kept.set(key, entry);
+    this.lastOrder = Math.max(this.lastOrder, other.lastOrder);
+    this.moved ||= other.moved;
+    this.server ||= other.server;
+    this.rules ??= other.rules;
+    this.seq++;
+    for (const [key, { version, steps }] of other.versions) {
+      const mine = this.versions.get(key);
+      this.versions.set(key, {
+        version: Math.max(version, mine?.version ?? 0),
+        seq: this.seq,
+        steps: new Map([...(mine?.steps ?? []), ...steps]),
+      });
+    }
+    for (const [record, fields] of other.saved)
+      for (const [field, cell] of fields)
+        put(this.saved, record, field, { ...cell, seq: this.seq });
+    for (const key of other.unknown.keys())
+      this.unknown.set(key, { seq: this.seq, lookup: false, stuck: false });
+    const both = [...this.held, ...other.held];
+    this.held.clear();
+    // A cell keeps the newest of what was typed there.
+    for (const [record, fields] of both)
+      for (const [field, held] of fields) {
+        const there = this.held.get(record)?.get(field),
+          replaced = !there ? null : there.order > held.order ? held : there;
+        if (replaced !== held) put(this.held, record, field, held);
+        if (replaced) this.keepReplaced(replaced);
+      }
+    for (const [record, fields] of this.held)
+      for (const [field, held] of fields)
+        if (
+          this.writes.some(
+            (write) =>
+              write.order > held.order &&
+              write.record?.key === record &&
+              Object.hasOwn(write.values, field),
+          )
+        ) {
+          take(this.held, record, field);
+          this.keepReplaced(held);
+        }
+    queues.delete(other);
+    other.writes.length = other.records.length = 0;
+    other.deletions = [];
+    for (const taken of [other.held, other.kept, other.unknown]) taken.clear();
+    this.changed();
+    this.pump();
+  }
+  private holdsNothing(): boolean {
+    return (
+      this.flight === null &&
+      this.writes.length === 0 &&
+      this.held.size === 0 &&
+      this.records.length === 0 &&
+      this.deletions.length === 0
+    );
+  }
+  /** Whether this window knows more of the table's changes than their file does. */
+  get knowsFile(): boolean {
+    return this.fileRead;
+  }
+  /** Takes in the changes this computer kept, in the order they were made, before those made since dohc started. */
+  hydrateOfflineWrites(entries: readonly PersistedOfflineWrite[]): void {
+    this.fileRead = true;
+    this.file.read(new Set(entries.map((entry) => entry.key)));
+    const known = new Set([...this.writes.map((write) => write.key), ...this.kept.keys()]);
+    const fresh = entries
+      .filter((entry) => !known.has(entry.key) && !settledKeys.has(entry.key))
+      .sort((a, b) => a.order - b.order || (a.key < b.key ? -1 : 1));
+    if (fresh.length === 0) return this.changed();
+    this.lastOrder = Math.max(this.lastOrder, fresh.at(-1)!.order);
+    const firstUnsent = this.writes.findIndex(
+      (write) => write.state === "queued" && !write.request,
+    );
+    const restored = fresh.map((entry): QueuedWrite => {
+      const uncertain = entry.uncertain === true || entry.sentRequest !== undefined;
+      return {
+        id: nextId++,
+        order: entry.order,
+        kind: entry.kind,
+        record: entry.record,
+        name: entry.name,
+        operationId: entry.operationId,
+        values: entry.values,
+        baseVersion: entry.baseVersion,
+        ...(entry.sent !== undefined ? { sent: entry.sent } : {}),
+        key: entry.key,
+        label: entry.label,
+        undo: entry.undo,
+        restored: true,
+        ...(uncertain
+          ? { state: "unconfirmed", doubted: true }
+          : { state: "queued", offlineQueued: true }),
+        ...(entry.sentRequest ? { request: entry.sentRequest } : {}),
+      };
+    });
+    for (const write of restored) this.file.readEntry(this.entryOf(write));
+    // A clock set back gives a new change a number under the kept ones, and it still came after them.
+    for (const write of this.writes)
+      if (write.order <= fresh.at(-1)!.order && !write.request) write.order = this.nextOrder();
+    this.writes.splice(firstUnsent < 0 ? this.writes.length : firstUnsent, 0, ...restored);
+    this.retain();
+    if (this.rules) this.rulesChanged();
+    else this.changed();
+  }
+  /** The number of unsent changes that go by themselves when back online. */
   offlineQueuedCount(): number {
     if (!this.isHeldOffline()) return 0;
-    return this.writes.filter((write) => write.state === "queued" && !write.request).length;
+    return this.writes.filter(
+      (write) =>
+        write.state === "queued" && !write.request && !needsPerson(this.waits.get(write.id)),
+    ).length;
+  }
+  /** How many of the changes here won't go by themselves once the server answers. */
+  needPersonCount(): number {
+    return this.attention().filter((item) => item.kind !== "waiting" || needsPerson(item.reason))
+      .length;
   }
   /** The changes that need the person: those dohc could not confirm, those that wait, the values and new records it did not save, and the deletions that did not happen. */
   attention(): WriteAttention[] {
@@ -952,7 +1180,7 @@ export class WriteQueue {
           kind: "waiting",
           write,
           reason,
-          ...(heldOffline && write.state === "queued" && !write.request
+          ...((heldOffline || this.expired) && write.state === "queued" && !write.request
             ? { discardable: true as const }
             : {}),
         });
@@ -970,63 +1198,51 @@ export class WriteQueue {
           reason: held.reason,
           ...(held.uncertain ? { uncertain: true as const } : {}),
         });
-    for (const record of this.records) waiting.push({ kind: "record", ...record });
+    for (const { key: _, ...record } of this.records) waiting.push({ kind: "record", ...record });
     for (const { id, recordId, name, reason } of this.deletions)
       waiting.push({ kind: "deletion", id, recordId, name, reason });
     return waiting;
   }
-  /** What quitting now would lose. A deletion that did not happen loses nothing. */
-  atRisk() {
+  /** What quitting now would lose. `safe`: this computer keeps the change, so quitting waits a little for its answer and then goes. */
+  atRisk(): TableRisk[] {
     const rules = this.rules,
-      sends = !!rules && !rules.offline && collectionChangesAdmitted(rules.workspaceId);
-    const risk = (id: number, what: string, reason: string, settling = false, kept = true) => ({
+      sends =
+        !!rules &&
+        !rules.offline &&
+        !this.waitsForAccount &&
+        collectionChangesAdmitted(rules.workspaceId),
+      list = rules?.tableName ?? "a Data Collection",
+      wanted = this.wanted();
+    const onDisk = (key: string | undefined) => {
+      const entry = key === undefined ? undefined : wanted.get(key);
+      return !!entry && this.file.get(key!)?.saved === JSON.stringify(entry);
+    };
+    const risk = (
+      id: number,
+      what: string,
+      reason: string,
+      { settling = false, discardable = true, safe = false } = {},
+    ) => ({
       key: `tx:${this.made}:${id}`,
-      label: `${what} in ${rules?.tableName ?? "a Data Collection"}`,
+      label: `${what} in ${list}`,
       reason,
       settling,
-      ...(kept ? { discard: () => this.letGo(id) } : {}),
+      ...(safe ? { safe: true as const } : {}),
+      // The file takes requests only for the open workspace, so one let go of elsewhere would come back after a restart.
+      ...(discardable && (!rules?.saveChanges || collectionChangesAdmitted(rules.workspaceId))
+        ? { discard: () => this.letGo(id) }
+        : {}),
     });
-    const flushing: Array<{
-      key: string;
-      label: string;
-      reason: string;
-      settling: boolean;
-      discard?: () => void;
-    }> =
-      this.persistInFlight.size > 0
-        ? [
-            {
-              key: `tx:${this.made}:persist`,
-              label: `Queued offline changes in ${rules?.tableName ?? "a Data Collection"}`,
-              reason: "dohc is still saving queued offline changes to this device.",
-              settling: true,
-            },
-          ]
-        : this.persistFailed && this.hasPendingPersistenceRemoval()
-          ? [
-              {
-                key: `tx:${this.made}:persist-removal`,
-                label: `Removed offline changes in ${rules?.tableName ?? "a Data Collection"}`,
-                reason:
-                  "dohc could not update the saved offline changes on this device. Retry before closing so removed changes are not restored.",
-                settling: false,
-              },
-            ]
-          : [];
     return [
-      ...flushing,
       ...this.writes.flatMap((write) => {
-        const persisted =
-          write.offlineQueued === true &&
-          write.state === "queued" &&
-          !write.request &&
-          !write.doubted &&
-          rules?.allowOfflineQueue &&
-          rules.persistOfflineWrites &&
-          this.persistedKeys.has(write.key) &&
-          this.persistInFlight.size === 0;
-        if (persisted) return [];
-        if (write.kind === "delete" && !write.offlineQueued) return [];
+        const safe = onDisk(write.key),
+          waits = this.waits.get(write.id),
+          settling =
+            write.state !== "unconfirmed" &&
+            ((sends && !waits) || (this.flight?.handed === true && this.flight.write === write));
+        if (safe && !settling) return [];
+        // A list that never leaves this computer has no file for its changes, and a lost deletion there loses nothing.
+        if (write.kind === "delete" && !this.onServer) return [];
         const what =
           write.kind === "delete"
             ? `Deletion of ${recordOf(write)}`
@@ -1035,21 +1251,36 @@ export class WriteQueue {
                   .map((typed) => typed.under.name)
                   .join(", ")} of ${recordOf(write)}`
               : "New record";
-        const waits = this.waits.get(write.id);
         if (write.state === "unconfirmed") return [risk(write.id, what, NOT_CONFIRMED)];
-        if (write.offlineQueued && rules?.allowOfflineQueue) {
-          const saving = this.persistInFlight.size > 0;
-          return [risk(write.id, what, waits ?? NOT_SAVED, saving, !saving)];
-        }
-        return [risk(write.id, what, waits ?? NOT_SAVED, sends && !waits, false)];
+        return [
+          risk(write.id, what, waits ?? NOT_SAVED, {
+            settling,
+            safe,
+            // One with a request may have run, and waits for its answer. Its page offers no Discard either.
+            discardable:
+              write.offlineQueued === true &&
+              write.state === "queued" &&
+              !write.request &&
+              !settling,
+          }),
+        ];
       }),
       ...[...this.held.values()].flatMap((cells) =>
-        [...cells.values()].map((held) =>
-          risk(held.id, `${held.fieldName} of ${held.name}`, held.reason),
+        [...cells.values()].flatMap((held) =>
+          onDisk(held.key) ? [] : [risk(held.id, `${held.fieldName} of ${held.name}`, held.reason)],
         ),
       ),
-      ...this.records.map((record) => risk(record.id, "New record", record.reason)),
+      ...this.records.flatMap((record) =>
+        onDisk(record.key) ? [] : [risk(record.id, "New record", record.reason)],
+      ),
     ];
+  }
+  /** The same for quitting while its account is away: which changes, and whether an answer may still come. */
+  parkedWork(): { key: string; settling: boolean }[] {
+    return this.atRisk().map(({ key, settling }) => ({
+      key,
+      settling: this.file.busy || settling,
+    }));
   }
   private letGo(id: number): void {
     this.discard(id);
@@ -1063,96 +1294,90 @@ export class WriteQueue {
       this.rules && (this.rules.offline || this.offlineHeld) && this.rules.allowOfflineQueue,
     );
   }
-  private persistenceErrorIdentity(): string {
-    return `collection-offline-save:${this.scope}`;
+  /**
+   * A change as this computer keeps it. `uncertain`, except for one that goes by itself: dohc can close
+   * between a request and its answer, and a disk that hangs would leave the entry from before the request.
+   */
+  private entryOf(write: QueuedWrite): PersistedOfflineWrite {
+    const byItself = write.offlineQueued && !write.doubted && !write.request;
+    const steps = write.record ? this.versions.get(write.record.key)?.steps : undefined;
+    return {
+      key: write.key,
+      order: write.order,
+      kind: write.kind,
+      record: write.record,
+      ...(write.name !== undefined ? { name: write.name.slice(0, 1050) } : {}),
+      operationId: write.operationId,
+      values: write.values,
+      baseVersion: write.sent ?? after(steps, write.read ?? write.baseVersion, write.order),
+      ...(write.sent !== undefined ? { sent: write.sent } : {}),
+      ...(byItself ? {} : { uncertain: true as const }),
+      ...(write.request ? { sentRequest: write.request } : {}),
+      label: write.label.slice(0, 200),
+      undo: write.undo,
+    };
   }
-  private serializeOfflineWrites(): PersistedOfflineWrite[] {
-    return this.writes
-      .filter((write) => write.offlineQueued === true)
-      .map((write) => ({
-        key: write.key,
-        kind: write.kind,
-        record: write.record,
-        ...(write.name !== undefined ? { name: write.name.slice(0, 1050) } : {}),
-        operationId: write.operationId,
-        values: write.values,
-        baseVersion: write.sent ?? write.read ?? write.baseVersion,
-        ...(write.sent !== undefined ? { sent: write.sent } : {}),
-        ...(write.state === "unconfirmed" || write.doubted || write.state === "sending"
-          ? { uncertain: true as const }
-          : {}),
-        ...(write.request ? { sentRequest: write.request } : {}),
-        label: write.label,
-        undo: write.undo,
-      }));
-  }
-  private hasPendingPersistenceRemoval(): boolean {
-    if (!this.hadPersistedEntries && this.persistedKeys.size === 0) return false;
-    const currentKeys = new Set(this.serializeOfflineWrites().map((entry) => entry.key));
-    if (this.hadPersistedEntries && currentKeys.size === 0) return true;
-    for (const key of this.persistedKeys) {
-      if (!currentKeys.has(key)) return true;
+  /** Every change this computer should keep now: those not confirmed, and those handed back that the person still sees. */
+  wanted(): Map<string, PersistedOfflineWrite> {
+    const wanted = new Map(this.writes.map((write) => [write.key, this.entryOf(write)]));
+    if (this.kept.size === 0) return wanted;
+    const fields = new Map<string, Set<string>>();
+    for (const cells of this.held.values())
+      for (const [fieldId, { key }] of cells)
+        if (key !== undefined) fields.set(key, (fields.get(key) ?? new Set()).add(fieldId));
+    const whole = new Set([...this.records, ...this.deletions].map((entry) => entry.key));
+    for (const [key, entry] of this.kept) {
+      const shown = fields.get(key);
+      if (whole.has(key)) wanted.set(key, entry);
+      else if (shown)
+        wanted.set(key, {
+          ...entry,
+          values: Object.fromEntries(
+            Object.entries(entry.values).filter(([fieldId]) => shown.has(fieldId)),
+          ),
+        });
     }
-    return false;
+    return wanted;
   }
-  private retryPersistence(): void {
-    this.lastPersistedJson = null;
-    this.persistFailed = false;
-    this.syncPersistence();
-    for (const listener of [...anyChange]) listener();
+  /** One handed back is settled once the person cleared all of it. */
+  private settleCleared(): void {
+    if (this.kept.size === 0) return;
+    const cells = [...this.held.values()].flatMap((fields) => [...fields.values()]),
+      here = new Set([...cells, ...this.records, ...this.deletions].map(({ key }) => key));
+    for (const key of this.kept.keys()) if (!here.has(key) && this.kept.delete(key)) settle(key);
   }
-  private syncPersistence(): void {
-    const rules = this.rules;
-    if (!rules?.allowOfflineQueue || !rules.persistOfflineWrites || !this.persistenceReady) return;
-    const entries = this.serializeOfflineWrites();
-    if (entries.length === 0 && !this.hadPersistedEntries && this.persistedKeys.size === 0) return;
-    if (rules.signedOut && entries.some((entry) => !this.persistedKeys.has(entry.key))) return;
-    const json = JSON.stringify(entries);
-    if (json === this.lastPersistedJson) return;
-    this.lastPersistedJson = json;
-    if (entries.length > 0) this.hadPersistedEntries = true;
-    const seq = ++this.persistSeq;
-    const keys = entries.map((entry) => entry.key);
-    this.persistInFlight.add(seq);
-    let saving: Promise<void>;
-    try {
-      saving = Promise.resolve(rules.persistOfflineWrites(entries));
-    } catch (error) {
-      saving = Promise.reject(error);
+  /** The ones to save now. */
+  toSave(): Map<string, PersistedOfflineWrite> {
+    const rules = this.rules!,
+      wanted = this.wanted();
+    // Nothing keeps one again that another window let go of, or may have while the session was out.
+    for (const write of this.writes)
+      if (settledKeys.has(write.key) || (write.waited && this.unchecked(write, rules)))
+        wanted.delete(write.key);
+    return wanted;
+  }
+  /** Takes out what another list or window settled or discarded. Nothing sends it again, and its record is read again. */
+  dropSettled(): void {
+    for (const key of this.kept.keys()) if (settledKeys.has(key)) this.kept.delete(key);
+    // For one already with the host, its answer says how it ended.
+    const gone = this.writes.filter(
+      (write) =>
+        settledKeys.has(write.key) && !(this.flight?.handed && this.flight.write === write),
+    );
+    if (gone.length === 0) return;
+    this.outcome();
+    for (const write of gone) {
+      if (this.flight?.write === write) this.flight = null;
+      this.forget(write);
+      this.remove(write);
     }
-    saving
-      .then(
-        () => {
-          if (this.persistSeq === seq) {
-            this.persistFailed = false;
-            this.persistedKeys.clear();
-            for (const key of keys) this.persistedKeys.add(key);
-            if (keys.length === 0) this.hadPersistedEntries = false;
-            this.reports()?.onSettled?.(this.persistenceErrorIdentity());
-          }
-        },
-        (error: unknown) => {
-          if (this.persistSeq === seq) {
-            this.persistFailed = true;
-            this.lastPersistedJson = null;
-            const message =
-              error instanceof Error && error.message
-                ? error.message
-                : "dohc could not save queued offline changes on this device.";
-            this.reports()?.onError(
-              message,
-              error,
-              () => this.retryPersistence(),
-              this.persistenceErrorIdentity(),
-            );
-          }
-        },
-      )
-      .finally(() => {
-        this.persistInFlight.delete(seq);
-        this.pruneIfEmpty();
-        for (const listener of [...anyChange]) listener();
-      });
+    this.changed();
+    this.pump();
+  }
+  /** A request about the file ended. */
+  fileAnswered(): void {
+    if (this.parked) this.leaveToFile();
+    this.pruneIfEmpty();
   }
 
   /**
@@ -1163,7 +1388,7 @@ export class WriteQueue {
    */
   resume(workspaceId: string): void {
     if (this.rules?.workspaceId !== workspaceId) return;
-    if (this.persistFailed) this.syncPersistence();
+    if (this.parked) return this.pump();
     this.remind(true);
     this.pump();
   }
@@ -1233,8 +1458,13 @@ export class WriteQueue {
   rulesChanged(): void {
     const rules = this.rules;
     if (!rules) return;
+    const waiting = this.flight;
+    if (waiting?.write && !waiting.handed && waiting.revisionSha256 !== rules.revisionSha256)
+      this.unsend(waiting, waiting.write);
     const stale = this.writes.filter(
       (write) =>
+        // A signed-out copy only shows what the file has, so its account's own list hands it back.
+        !this.copy &&
         write.request &&
         (write.request.revision !== rules.revision ||
           write.request.revisionSha256 !== rules.revisionSha256),
@@ -1251,8 +1481,9 @@ export class WriteQueue {
       this.outcome();
       for (const write of stale) {
         // The change may have landed, so its record's version is unknown until a read.
-        if (write.record) this.forget(write.record.key);
-        this.drop(write, RULES_CHANGED);
+        this.forget(write);
+        write.doubted = true;
+        this.drop(write, RULES_CHANGED, { keep: true });
       }
       this.reports()?.onError(
         "The Collection's rules changed. Check the records before making another change.",
@@ -1266,19 +1497,21 @@ export class WriteQueue {
     this.pump();
   }
 
-  /** The open shell of the queue's workspace. One that opened since the queue last looked holds none of the queue's rows. */
-  private shell(): CollectionChangeReports | undefined {
+  /** The open shell of the queue's workspace, while its account's lists are open. One that opened since the queue last looked holds none of the queue's rows. */
+  private shell(): ListReports | undefined {
+    if (this.copy || this.parked) return undefined;
     const shell = this.rules ? collectionChangeShell(this.rules.workspaceId) : undefined;
     if (shell !== this.filedIn) {
       this.filedIn = shell;
+      this.filed = shell && accountReports(this, () => shell);
       this.reminded = null;
       this.ownRows = new WeakSet();
       this.unreadRows.clear();
     }
-    return shell;
+    return this.filed;
   }
   /** Where an outcome is reported: an open page, or with none open the shell of the queue's workspace while that is open. */
-  private reports(): Pick<CollectionChangeReports, "onError" | "onSettled"> | undefined {
+  reports(): Pick<CollectionChangeReports, "onError" | "onSettled"> | undefined {
     const shell = this.shell();
     for (const page of this.pages) if (page.host) return page.host;
     return shell;
@@ -1286,59 +1519,22 @@ export class WriteQueue {
 
   private pump(): void {
     const rules = this.rules;
+    if (this.waitsForAccount) return;
     // Until main has admitted this workspace's session, it refuses the workspace's changes, so they wait unsent.
     if (rules?.offline || this.offlineHeld) {
-      if (rules?.allowOfflineQueue) return;
+      if (rules?.allowOfflineQueue) return this.holdUnsent();
       return this.refuseUnsent(OFFLINE);
     }
-    if (
-      !rules ||
-      this.flight ||
-      this.verifyingEpoch ||
-      !collectionChangesAdmitted(rules.workspaceId)
-    )
-      return;
-    const needsEpochCheck =
-      !this.epochVerified &&
-      rules.verifyOfflineReplay !== undefined &&
-      this.writes.some((write) => write.offlineQueued && write.state === "queued");
-    if (needsEpochCheck) {
-      const verify = rules.verifyOfflineReplay!;
-      const run = Promise.resolve()
-        .then(() => verify())
-        .then(
-          (result) => {
-            if (this.verifyingEpoch !== run) return;
-            this.verifyingEpoch = null;
-            if (result.hostEpochMismatch) {
-              this.rejectOfflineForEpochReset();
-              return;
-            }
-            if (!result.serverOnline) {
-              this.offlineHeld = true;
-              this.changed();
-              return;
-            }
-            this.epochVerified = true;
-            this.pump();
-          },
-          () => {
-            if (this.verifyingEpoch !== run) return;
-            this.verifyingEpoch = null;
-            this.offlineHeld = true;
-            this.changed();
-          },
-        );
-      this.verifyingEpoch = run;
-      return;
-    }
+    if (!rules || this.moved || !collectionChangesAdmitted(rules.workspaceId)) return;
+    this.check(rules);
+    if (this.flight) return;
     let waitsForRead = false,
       stuck = false;
     const blocked = new Set<string>();
     for (const write of [...this.writes]) {
       const key = write.record?.key;
       if (key !== undefined && blocked.has(key)) continue;
-      if (write.state === "unconfirmed") {
+      if (write.state === "unconfirmed" || this.needsCheck(write, rules)) {
         if (key !== undefined) blocked.add(key);
         continue;
       }
@@ -1371,6 +1567,65 @@ export class WriteQueue {
         page.readAsked = true;
         page.host?.read();
       }
+  }
+
+  /** Whether the change waits for the server's epoch: it was made while the server was out of reach, or may have run. */
+  private needsCheck(write: QueuedWrite, rules: WriteQueueRules): boolean {
+    return write.state === "queued" && this.unchecked(write, rules);
+  }
+  private unchecked(write: QueuedWrite, rules: WriteQueueRules): boolean {
+    return (
+      !!rules.checkChanges &&
+      !write.checked &&
+      (write.offlineQueued === true || write.doubted === true || write.waited === true)
+    );
+  }
+  /**
+   * Asks the server once for every change that waits for its epoch. A server
+   * restored from a recovery file has another one and no receipts, so a
+   * change from before that goes back to the person. The other changes go on.
+   */
+  private check(rules: WriteQueueRules): void {
+    if (this.checking) return;
+    const waiting = this.writes.filter((write) => this.needsCheck(write, rules));
+    if (waiting.length === 0) return;
+    const asked = (this.checking = {});
+    const answered = (answer: Omit<OfflineCollectionWritesRead, "writes"> | null) => {
+      if (this.checking !== asked) return;
+      this.checking = null;
+      if (this.waitsForAccount) return;
+      if (answer) letGoElsewhere(answer.gone);
+      const still = waiting.filter(
+        (write) => this.writes.includes(write) && this.needsCheck(write, rules),
+      );
+      if (!answer?.serverOnline) {
+        // An answer from before says nothing of the server that comes back.
+        this.uncheck();
+        for (const write of still)
+          if (write.doubted || !rules.allowOfflineQueue)
+            this.cannotConfirm(write, new Error(NOT_CONFIRMED));
+          else this.offlineHeld = true;
+      } else {
+        // Main names no epoch for a change it was never asked to keep, which no server can have run either.
+        const other = new Set(answer.otherEpoch.filter((key) => this.file.get(key)));
+        if (still.some((write) => other.has(write.key))) this.outcome();
+        for (const write of still)
+          if (other.has(write.key)) {
+            this.forget(write);
+            this.drop(write, HOST_EPOCH_RESET, {
+              refused: true,
+              ranNothing: !write.doubted,
+              keep: true,
+            });
+          } else write.checked = true;
+      }
+      if (answer) for (const write of still) write.waited = false;
+      this.changed();
+      this.pump();
+    };
+    Promise.resolve()
+      .then(() => rules.checkChanges!(waiting.map((write) => write.key)))
+      .then(answered, () => answered(null));
   }
 
   /** Why the rules now refuse a change made under earlier ones, or null. */
@@ -1415,7 +1670,11 @@ export class WriteQueue {
       // with that version, and the Collection refuses it over a value the person did not see. A change that waited
       // for a read, after a receipt that gave no version, starts from the version that read gave it.
       const expectedVersion = write.record
-        ? after(this.versions.get(write.record.key)?.steps, write.read ?? write.baseVersion)
+        ? after(
+            this.versions.get(write.record.key)?.steps,
+            write.read ?? write.baseVersion,
+            write.order,
+          )
         : 0;
       write.sent = expectedVersion;
       const input: AppBackendJson =
@@ -1439,13 +1698,42 @@ export class WriteQueue {
       write,
       abort: new AbortController(),
       revisionSha256: write.request.revisionSha256,
+      handed: false,
     };
     this.flight = flight;
+    // One that may have run is saved once more though nothing in it changed, since main answers whether another window let go of it.
+    if (write.doubted) delete this.file.get(write.key)?.saved;
     this.changed();
+    // The change goes once this computer keeps it with its request, so whatever ends dohc next, the person sees it again.
+    const saving = rules.saveChanges && this.file.saving(write.key);
+    if (saving) void saving.then(() => this.hand(flight, write));
+    else this.hand(flight, write);
+    return true;
+  }
+  /** Hands the request over, unless something changed while its save ran: then the change waits again, and nothing ran. */
+  private hand(flight: Flight, write: QueuedWrite): void {
+    if (this.flight !== flight || flight.handed) return;
+    const rules = this.rules!,
+      request = write.request!;
+    if (
+      rules.offline ||
+      this.offlineHeld ||
+      this.waitsForAccount ||
+      this.unchecked(write, rules) ||
+      request.revision !== rules.revision ||
+      request.revisionSha256 !== rules.revisionSha256 ||
+      !collectionChangesAdmitted(rules.workspaceId)
+    ) {
+      this.unsend(flight, write);
+      this.rulesChanged();
+      return;
+    }
+    flight.handed = true;
+    flight.session = this.sessions;
     let answer: Promise<{ result: AppBackendJson }>;
     try {
-      madeIn(write.request, this.widgets.get(write) ?? null);
-      answer = rules.invoke(write.request, flight.abort.signal);
+      madeIn(request, widgets.get(write) ?? null);
+      answer = rules.invoke(request, flight.abort.signal);
     } catch (cause) {
       answer = Promise.reject(cause);
     }
@@ -1453,7 +1741,15 @@ export class WriteQueue {
       (response) => this.confirm(flight, write, response.result),
       (cause) => this.fail(flight, write, cause),
     );
-    return true;
+  }
+  /** Takes back a request the host did not run. One an earlier try may have run stays as it was sent. */
+  private unsend(flight: Flight, write: QueuedWrite): void {
+    if (this.flight === flight) this.flight = null;
+    write.state = "queued";
+    write.checked = false;
+    if (write.doubted) return;
+    write.request = undefined;
+    write.sent = undefined;
   }
 
   /**
@@ -1469,7 +1765,11 @@ export class WriteQueue {
     const found = this.keyRead(rules);
     if (!found) return false;
     const { read, key } = found;
-    const flight: Flight = { abort: new AbortController(), revisionSha256: rules.revisionSha256 };
+    const flight: Flight = {
+      abort: new AbortController(),
+      revisionSha256: rules.revisionSha256,
+      handed: true,
+    };
     this.flight = flight;
     const request: TransactionalInvoke = {
       workspaceId: rules.workspaceId,
@@ -1568,10 +1868,11 @@ export class WriteQueue {
     }
   }
 
-  /** The record's version is not known until a read returns it. */
-  private forget(recordKey: string): void {
-    this.versions.delete(recordKey);
-    this.unknown.set(recordKey, { seq: this.seq, lookup: false, stuck: false });
+  /** The change may have moved its record's version, which is not known until a read returns it. */
+  private forget({ record }: QueuedWrite): void {
+    if (!record) return;
+    this.versions.delete(record.key);
+    this.unknown.set(record.key, { seq: this.seq, lookup: false, stuck: false });
   }
 
   private confirm(flight: Flight, write: QueuedWrite, receipt: AppBackendJson): void {
@@ -1581,16 +1882,16 @@ export class WriteQueue {
     const rules = this.rules!;
     const at = this.writes.indexOf(write);
     if (at >= 0) this.writes.splice(at, 1);
-    this.retiredKeys.add(write.key);
+    settle(write.key);
     this.outcome();
     if (write.record) {
       const version = receiptVersion(write, receipt);
       if (version !== null) {
         // The receipt's version follows the one the change was sent with, and joins the steps that led there.
         const steps = new Map(this.versions.get(write.record.key)?.steps);
-        if (write.sent !== undefined) steps.set(write.sent, version);
+        if (write.sent !== undefined) steps.set(write.sent, { version, order: write.order });
         this.versions.set(write.record.key, { version, seq: this.seq, steps });
-      } else if (write.kind === "edit") this.forget(write.record.key);
+      } else if (write.kind === "edit") this.forget(write);
       else this.versions.delete(write.record.key);
       // A deleted record has no later version for a page's copy of it to move to.
       if (write.kind === "delete")
@@ -1610,12 +1911,11 @@ export class WriteQueue {
         for (const page of this.pages)
           page.steps.set(write.record.key, [
             ...(page.steps.get(write.record.key) ?? []),
-            { sent: write.sent, version, seq: this.seq },
+            { sent: write.sent, version, seq: this.seq, order: write.order },
           ]);
     }
     // An open page shows its table's change. With none open, a notice in the workspace's open shell says the change saved, and in which Collection.
-    if (this.pages.size === 0)
-      collectionChangeShell(rules.workspaceId)?.onNotice?.(`${write.label} in ${rules.tableName}`);
+    if (this.pages.size === 0) this.shell()?.onNotice?.(`${write.label} in ${rules.tableName}`);
     else for (const page of this.pages) page.host?.confirmed(write, receipt);
     // The row an earlier failure of this change left in Notices goes.
     this.reports()?.onSettled?.(this.identity(write));
@@ -1623,19 +1923,67 @@ export class WriteQueue {
     this.pump();
   }
 
+  /** With no answer about it, a change that main was never asked to keep is saved: no other window can have let go of it. */
+  private keepNow(write: QueuedWrite): boolean {
+    if (!write.waited || this.waitsForAccount || this.file.get(write.key)) return false;
+    write.waited = false;
+    return true;
+  }
+  /** Every change not sent yet goes by itself once the server answers. One that may have run goes back to the person. */
+  private holdUnsent(): void {
+    let held = false;
+    this.takeBackUnhanded();
+    for (const write of [...this.writes]) {
+      if (write.state !== "queued") continue;
+      if (write.doubted) {
+        held = true;
+        this.cannotConfirm(write, new Error(NOT_CONFIRMED));
+        continue;
+      }
+      if (this.keepNow(write)) held = true;
+      if (write.request || write.offlineQueued) continue;
+      write.offlineQueued = held = true;
+      for (const page of this.pages) page.host?.queuedOffline?.(write);
+    }
+    if (held) this.changed();
+  }
   private holdAllUnsentOffline(): void {
     this.offlineHeld = true;
-    this.epochVerified = false;
-    for (const candidate of this.writes) {
-      if (candidate.state !== "queued" || candidate.request) continue;
-      candidate.offlineQueued = true;
-      for (const page of this.pages) page.host?.queuedOffline?.(candidate);
-    }
+    this.uncheck();
+    this.holdUnsent();
     for (const page of this.pages) page.host?.describe();
+  }
+  private cannotConfirm(write: QueuedWrite, cause: unknown): void {
+    const open = this.pages.size > 0,
+      reports = this.reports();
+    write.state = "unconfirmed";
+    write.doubted = true;
+    this.keepNow(write);
+    if (reports) this.ownRows.add(write);
+    for (const page of this.pages) page.host?.unconfirmed(write);
+    // Try again sends the change only while it still waits, so a row left in Notices can't send it twice.
+    reports?.onError(
+      open
+        ? NOT_CONFIRMED
+        : `dohc could not confirm the change to ${this.rules!.tableName}. Open it to check its records.`,
+      cause,
+      () => this.retry(write.id),
+      this.identity(write),
+    );
   }
   private fail(flight: Flight, write: QueuedWrite, cause: unknown): void {
     if (this.flight !== flight) return;
     this.flight = null;
+    // The file may go before its account is back, so what came of it stays here.
+    if (this.parked) delete this.file.get(write.key)?.saved;
+    if (settledKeys.has(write.key)) {
+      // The person let go of it in another list while it was out.
+      this.outcome();
+      this.forget(write);
+      this.remove(write);
+      this.changed();
+      return this.pump();
+    }
     // With no page open, a failure still reaches the toast and Notices of the workspace's open shell, and names the Collection.
     // With no shell open either, the change stays as it ended, and Notices says so when the shell opens.
     const rules = this.rules!,
@@ -1647,13 +1995,32 @@ export class WriteQueue {
       "code" in cause &&
       cause.code === "operation_refused";
     const code = refused ? refusalCode(cause) : undefined,
-      offline = code === "offline";
-    if (offline && !write.doubted) {
+      // Main says of its own answers that it sent nothing. The Collection's rules can use the same codes.
+      turnedAway = refused && "nothingSent" in cause && cause.nothingSent === true ? code : null,
+      offline = turnedAway === "offline";
+    if (turnedAway === "let_go") {
+      // Another window let go of it, and nothing ran.
+      letGoElsewhere([write.key]);
+    } else if (turnedAway === "moved") {
+      // The Collection moved to a server since its page read it, and nothing ran. The page reads it there, and the change goes once this computer keeps it.
+      this.unsend(flight, write);
+      if (write.doubted) write.state = "unconfirmed";
+      this.moved = true;
+      for (const page of this.pages) page.host?.describe();
+      // With no page open, only the person can have one read it.
+      if (!open) this.remind(true);
+    } else if (turnedAway === "other_account") {
+      // Main had no session of this change's account, and nothing ran. When it has said since that there is one, the change goes on.
+      this.unsend(flight, write);
+      this.turnedAway = flight.session === this.sessions;
+      this.sessionOut();
+    } else if (turnedAway === "let_go_full") {
+      // Main can't say whether another window let go of it until dohc restarts, and an earlier try may have run.
+      this.cannotConfirm(write, cause);
+    } else if (offline && !write.doubted) {
       if (rules.allowOfflineQueue) {
         // The connection never opened, so the server ran nothing. Keep this write and all later unsent ones queued until reconnect.
-        write.request = undefined;
-        write.sent = undefined;
-        write.state = "queued";
+        this.unsend(flight, write);
         this.holdAllUnsentOffline();
       } else {
         // This computer refused the change, as the Collection's server is out of reach: nothing ran, and the changes after it would meet the same.
@@ -1685,8 +2052,12 @@ export class WriteQueue {
       // The host ran nothing this time: the request names rules it has replaced, so the same request can never save.
       // The host checks the rules before it looks for the request's receipt, so an earlier try with no answer may still have run.
       this.outcome();
-      if (write.record) this.forget(write.record.key);
-      this.drop(write, RULES_CHANGED, { ranNothing: !write.doubted, denied: !write.doubted });
+      this.forget(write);
+      this.drop(write, RULES_CHANGED, {
+        ranNothing: !write.doubted,
+        keep: true,
+        denied: !write.doubted,
+      });
       reports?.onError(
         open
           ? "The Collection's rules changed. Check the records before making another change."
@@ -1698,32 +2069,17 @@ export class WriteQueue {
       );
       for (const page of this.pages) page.host?.describe();
     } else {
-      write.state = "unconfirmed";
-      write.doubted = true;
+      // The refused connection's words say the change didn't save, which only this try proves.
+      this.cannotConfirm(write, offline ? new Error(NOT_CONFIRMED) : cause);
       // A try of this change before the refused one may have run, so it keeps its Try again; the changes after it wait or are refused.
       if (offline) {
-        if (rules.allowOfflineQueue) {
-          this.holdAllUnsentOffline();
-        } else {
+        if (rules.allowOfflineQueue) this.holdAllUnsentOffline();
+        else
           this.refuseUnsent(
             cause instanceof Error && cause.message ? cause.message : OFFLINE,
             false,
           );
-        }
       }
-      if (reports) this.ownRows.add(write);
-      for (const page of this.pages) page.host?.unconfirmed(write);
-      const words = open
-        ? NOT_CONFIRMED
-        : `dohc could not confirm the change to ${rules.tableName}. Open it to check its records.`;
-      // Try again sends the change only while it still waits, so a row left in Notices can't send it twice.
-      // The refused connection's words say the change didn't save, which only this try proves.
-      reports?.onError(
-        words,
-        offline ? new Error(words) : cause,
-        () => this.retry(write.id),
-        this.identity(write),
-      );
     }
     this.changed();
     this.pump();
@@ -1732,11 +2088,12 @@ export class WriteQueue {
   /**
    * A record's version as a read gave it, after a receipt that gave none. The changes that waited for that read
    * start from it, whatever version their pages showed: nothing else says what the record's version is. A change
-   * made after the read starts from what its own page showed, as any change does.
+   * made after the read starts from what its own page showed, as any change does. So does one this computer kept
+   * since before dohc started: the record may show a newer change by now, which it must not save over.
    */
   private read(row: TransactionalRow, seq: number): Known {
     const key = JSON.stringify(row.id);
-    for (const write of this.writes.filter((each) => each.record?.key === key)) {
+    for (const write of this.writes.filter((each) => each.record?.key === key && !each.restored)) {
       // The version may already hold a value its person has not seen, which it must not replace.
       const unseen = Object.entries(write.seen ?? {}).some(
         ([fieldId, seen]) =>
@@ -1775,7 +2132,7 @@ export class WriteQueue {
       write = this.writes.findLast(
         (each) => each.record?.key === recordKey && Object.hasOwn(each.values, fieldId),
       );
-    if (write && write.id > (held?.id ?? 0))
+    if (write && write.order > (held?.order ?? 0))
       return { seen: write.seen?.[fieldId], base: write.read ?? write.baseVersion };
     // A refused value stands beside the stored one, which the cell shows.
     return held && !held.refused ? held : null;
@@ -1801,17 +2158,27 @@ export class WriteQueue {
     );
   }
 
+  /** Takes back a request still being saved, which has not gone. */
+  takeBackUnhanded(): void {
+    const out = this.flight;
+    if (out?.write && !out.handed) this.unsend(out, out.write);
+  }
   /**
    * Drops every change not yet sent, as an offline copy sends nothing and dohc keeps nothing to send later.
-   * A change sent before, waiting to go again, may have run, so it keeps its Try again.
+   * A change that may have run goes back to the person, with its Try again.
    */
   private refuseUnsent(reason: string, report = true): void {
+    this.takeBackUnhanded();
     const unsent = this.writes.filter((write) => write.state === "queued");
     if (unsent.length === 0) return;
+    let dropped = false;
     for (const write of unsent)
-      if (write.request) write.state = "unconfirmed";
-      else this.drop(write, reason, { refused: true });
-    if (report && this.rules)
+      if (write.doubted || write.request) this.cannotConfirm(write, new Error(NOT_CONFIRMED));
+      else {
+        dropped = true;
+        this.drop(write, reason, { refused: true });
+      }
+    if (dropped && report && this.rules)
       this.reports()?.onError(
         this.pages.size > 0 ? reason : `${this.rules.tableName}: ${reason}`,
         new Error(reason),
@@ -1822,7 +2189,7 @@ export class WriteQueue {
 
   /** Drops a change that was never sent, and says so when no page is open to show why. */
   private dropUnsent(write: QueuedWrite, reason: string, rules: WriteQueueRules): void {
-    this.drop(write, reason, { denied: true });
+    this.drop(write, reason, { ranNothing: !write.doubted, keep: true, denied: !write.doubted });
     if (this.pages.size === 0)
       this.reports()?.onError(
         `dohc did not save a change to ${rules.tableName}. Open it to check its records.`,
@@ -1831,13 +2198,13 @@ export class WriteQueue {
       );
   }
 
-  /** Whether a change to the cell made after `id`, sent or kept, took its place. */
-  private replaced(id: number, key: string, fieldId: string): boolean {
+  /** Whether a change to the cell made after `order`, sent or kept, took its place. */
+  private replaced(order: number, key: string, fieldId: string): boolean {
     return (
-      (this.held.get(key)?.get(fieldId)?.id ?? 0) > id ||
+      (this.held.get(key)?.get(fieldId)?.order ?? 0) > order ||
       this.writes.some(
         (later) =>
-          later.id > id && later.record?.key === key && Object.hasOwn(later.values, fieldId),
+          later.order > order && later.record?.key === key && Object.hasOwn(later.values, fieldId),
       )
     );
   }
@@ -1846,7 +2213,9 @@ export class WriteQueue {
    * Takes a change out for good. What the person gave stays for them: in a
    * page's form that shows why, on its cells, or, for a new record or a
    * deletion, in the page's list. `ranNothing`: the host answered that it
-   * did not run the change. `conflict`: another change to the record came first.
+   * did not run the change. `keep`: neither the rules nor the person turned
+   * it down, so this computer keeps it until the person lets go of it.
+   * `conflict`: another change to the record came first.
    * `denied`: see the host's own.
    */
   private drop(
@@ -1855,13 +2224,25 @@ export class WriteQueue {
     {
       refused = false,
       ranNothing = refused,
+      keep = false,
       conflict,
       denied = false,
-    }: { refused?: boolean; ranNothing?: boolean; conflict?: number; denied?: boolean } = {},
+    }: {
+      refused?: boolean;
+      ranNothing?: boolean;
+      keep?: boolean;
+      conflict?: number;
+      denied?: boolean;
+    } = {},
   ): void {
+    // Kept, it never goes by itself again: the person was told that it did not save.
+    const entry =
+        keep && this.rules?.saveChanges ? this.entryOf({ ...write, doubted: true }) : null,
+      listed = entry !== null || write.restored === true,
+      doubted = !ranNothing && write.doubted === true;
     const at = this.writes.indexOf(write);
     if (at >= 0) this.writes.splice(at, 1);
-    this.retiredKeys.add(write.key);
+    if (!entry) settle(write.key);
     this.retire(write.id);
     // Its Try again in Notices has nothing left to send.
     this.reports()?.onSettled?.(this.identity(write));
@@ -1870,24 +2251,26 @@ export class WriteQueue {
       maker = from && [...this.pages].find((page) => page.view === from);
     const given = Object.keys(write.values);
     const latest = given.filter(
-      (fieldId) => !write.record || !this.replaced(write.id, write.record.key, fieldId),
+      (fieldId) => !write.record || !this.replaced(write.order, write.record.key, fieldId),
     );
     if (denied && (latest.length || !given.length)) maker?.host?.denied?.(write, latest);
     if (
       maker
-        ? maker.host?.dropped(write, reason, refused)
-        : [...this.pages].some((page) => page.host?.dropped(write, reason, refused))
+        ? maker.host?.dropped(write, reason, refused, listed)
+        : [...this.pages].some((page) => page.host?.dropped(write, reason, refused, listed))
     )
-      return;
+      return settle(write.key);
+    if (entry) this.kept.set(write.key, entry);
     if (write.kind === "delete") {
       // A deletion leaves no value behind, so one that did not happen stays for the person: one never sent, or one the host did not run.
       // One that may have happened does not stay, and neither does one whose record is gone, as the person asked.
       const { key, id } = write.record!;
-      if ((ranNothing || !write.request) && reason !== RECORD_GONE)
+      if (!doubted && reason !== RECORD_GONE)
         this.deletions = [
           ...this.deletions.filter((kept) => kept.recordKey !== key),
           {
             id: write.id,
+            key: write.key,
             recordKey: key,
             recordId: id,
             name: recordOf(write),
@@ -1899,21 +2282,23 @@ export class WriteQueue {
     const fields = Object.entries(write.values);
     if (fields.length === 0) return;
     // A change that was sent may have saved, unless the host answered that it ran nothing.
-    const doubt = write.request && !ranNothing ? { uncertain: true as const } : {};
+    const doubt = doubted ? { uncertain: true as const } : {};
     if (!write.record) {
-      this.records.push({ id: write.id, values: write.values, reason, ...doubt });
+      this.records.push({ id: write.id, key: write.key, values: write.values, reason, ...doubt });
       return;
     }
     const { key, id } = write.record;
     for (const [fieldId, typed] of fields) {
       // A later change to the cell, or a later value kept on it, replaced this one.
-      if (this.replaced(write.id, key, fieldId)) continue;
+      if (this.replaced(write.order, key, fieldId)) continue;
       const fieldName =
         this.rules?.fields.find((field) => field.fieldId === fieldId)?.name ?? typed.under.name;
       const seen = write.seen?.[fieldId];
       this.release(key, fieldId);
       put(this.held, key, fieldId, {
         id: write.id,
+        order: write.order,
+        key: write.key,
         recordId: id,
         name: recordOf(write),
         fieldName,
@@ -1936,6 +2321,9 @@ export class WriteQueue {
 
   /** Works out each cell's status again, keeps the object of each one that did not change, and tells the listeners. */
   private changed(): void {
+    this.joinOthers();
+    this.settleCleared();
+    if (this.parked) this.leaveToFile();
     const next: CellMap<Shown> = new Map();
     const show = (
       record: string,
@@ -1985,14 +2373,18 @@ export class WriteQueue {
             ? WAITING_BEHIND
             : record !== undefined && this.unknown.get(record)?.stuck
               ? WAITING_READ
-              : heldOffline && write.state === "queued" && !write.request
-                ? offlineReason
-                : undefined;
+              : this.expired && write.state === "queued"
+                ? WAITING_EXPIRED
+                : this.moved && write.state === "queued"
+                  ? WAITING_MOVED
+                  : heldOffline && write.state === "queued" && !write.request
+                    ? offlineReason
+                    : undefined;
       if (typeof reason === "string") waits.set(write.id, reason);
       if (record === undefined) continue;
       for (const [field, typed] of Object.entries(write.values)) {
         // A value kept on the cell since shows over a change that was already on its way.
-        if ((this.held.get(record)?.get(field)?.id ?? 0) > write.id) continue;
+        if ((this.held.get(record)?.get(field)?.order ?? 0) > write.order) continue;
         const seen = write.seen?.[field],
           value = {
             value: typed.value as CollectionValue,
@@ -2037,110 +2429,119 @@ export class WriteQueue {
       reports?.onSettled?.(this.recordRow(key));
     }
     this.remind();
-    this.syncPersistence();
+    if (this.rules?.saveChanges) this.file.sync();
     for (const listener of [...this.listeners]) listener();
-    // A queue with no page open and nothing left to keep goes once any pending disk flush finishes.
     this.pruneIfEmpty();
-    for (const listener of [...anyChange]) listener();
+    tellTableChanges();
   }
 
+  /** With no page open and nothing left to keep it goes, and so does a signed-out copy. Its file does what is left. */
   private pruneIfEmpty(): void {
-    if (
-      this.pages.size === 0 &&
-      this.flight === null &&
-      this.persistInFlight.size === 0 &&
-      !this.persistFailed &&
-      !this.hasPendingPersistenceRemoval() &&
-      this.writes.length === 0 &&
-      this.held.size === 0 &&
-      this.records.length === 0 &&
-      this.deletions.length === 0 &&
-      queues.get(this.scope) === this
-    )
-      queues.delete(this.scope);
+    if (this.pages.size > 0 || !(this.copy || this.holdsNothing())) return;
+    const { file } = this;
+    queues.delete(this);
+    file.prune();
   }
 
   /** Stays in the list while a page is open or it holds anything. */
   private retain(): void {
-    if (!queues.has(this.scope)) queues.set(this.scope, this);
+    queues.add(this);
   }
 }
 
-// The one queue of each table with a page open or changes to keep, by workspace, Collection and table.
-const queues = new Map<string, WriteQueue>();
+const openQueues = () => [...queues].filter((queue) => !queue.parked);
+const desksOf = (scope: string) =>
+  openQueues().filter((queue) => queue.scope === scope && !queue.copy);
 /**
- * A table's queue: the one its other pages share, or a new one. A render
- * that never commits leaves an empty queue here until a page of its table
- * opens and closes.
+ * A table's queue for the account whose lists are open: the one its other pages share, or a new one. A render
+ * that never commits leaves an empty queue here until a page of its table opens and closes.
  */
 export function writeQueueFor(scope: string): WriteQueue {
-  let queue = queues.get(scope);
-  if (!queue) queues.set(scope, (queue = new WriteQueue(scope)));
+  const [queue = new WriteQueue(scope)] = desksOf(scope);
+  queues.add(queue);
   return queue;
 }
-const anyChange = new Set<() => void>();
-export function subscribeToTableChanges(listener: () => void): () => void {
-  anyChange.add(listener);
-  return () => anyChange.delete(listener);
+/** False while the account has two queues of the table that can't become one yet. No page of it opens until then. */
+export const tableReady = (scope: string): boolean => desksOf(scope).length < 2;
+export { subscribeToTableChanges } from "./tableFile";
+export interface TableRisk {
+  key: string;
+  label: string;
+  reason: string;
+  /** Its answer may come in a moment, so quitting waits a little for it. */
+  settling: boolean;
+  safe?: true;
+  discard?: () => void;
 }
 export type TableDelivery = "attention" | "waiting" | "pending" | null;
 export function tableDelivery(workspaceId: string): TableDelivery {
   let result: TableDelivery = null;
-  for (const queue of queues.values()) {
-    const state = queue.delivery(workspaceId);
+  for (const each of [...tableFiles(), ...openQueues()]) {
+    const state = each.delivery(workspaceId);
     if (state === "attention") return state;
     if (state === "waiting" || !result) result = state;
   }
   return result;
 }
+/** Whether this window knows more of the table's changes than their file does. */
+export function holdsTable(workspaceId: string, datasetId: string, tableId: string): boolean {
+  return desksOf(JSON.stringify([workspaceId, datasetId, tableId])).some(
+    (queue) => queue.knowsFile,
+  );
+}
 export function showTableChanges(workspaceId: string): void {
-  for (const queue of queues.values()) queue.showChanges(workspaceId);
+  for (const queue of openQueues()) queue.showChanges(workspaceId);
 }
 export function tableChangesAtRisk() {
-  return [...queues.values()].flatMap((queue) => queue.atRisk());
+  return [...tableFiles(), ...openQueues()].flatMap((each) => each.atRisk());
 }
-// Tracks the most recently observed signed-in cloud session key so same-account
-// sign-out / token rotation preserves unpersisted in-memory offline writes, while
-// signing in as another account (or signing in after starting signed out) clears them.
-let lastSignedInSessionKey: string | null = null;
-let sessionChangeObserved = false;
-/**
- * Seeds the initial signed-in session key from cloudStatus at startup. Ignored
- * once any live cloud session broadcast has arrived.
- */
-export function seedOfflineWriteSessionKey(sessionKey: string | null): void {
-  if (sessionChangeObserved || lastSignedInSessionKey !== null || sessionKey === null) return;
-  lastSignedInSessionKey = sessionKey;
+/** Waits, at most `ms`, until the changes of every workspace but `except` are on this computer, while main still takes their saves. */
+export async function settleTableSaves(except: string, ms: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    Promise.all(tableFiles().map((file) => file.settled(except))),
+    new Promise((resolve) => (timer = setTimeout(resolve, ms))),
+  ]);
+  clearTimeout(timer);
 }
-/**
- * Updates offline queue session isolation on cloud session broadcasts.
- * Signing out (`sessionKey === null`) keeps in-memory offline writes (including
- * any that failed to save to disk) so signing back in as the same account never
- * loses them; signing in under a different session key clears all offline queues.
- */
-export function handleOfflineWriteSessionChange(sessionKey: string | null): void {
-  sessionChangeObserved = true;
-  if (sessionKey === null) return;
-  if (lastSignedInSessionKey === sessionKey) return;
-  lastSignedInSessionKey = sessionKey;
-  clearOfflineWriteQueues();
-}
-/** Clears offline-queued state across all queues when the signed-in account changes. */
-export function clearOfflineWriteQueues(): void {
-  for (const queue of [...queues.values()]) queue.clearOfflineSessionState();
-}
+holdAccountWork({
+  park(account) {
+    for (const queue of queues) if (queue.account === account) queue.park();
+    // Their notices go with the account's own. What still holds is said again once lists open.
+    for (const file of tableFiles()) file.quiet();
+  },
+  claim(account) {
+    for (const queue of queues) if (!queue.copy) queue.account ??= account;
+  },
+  opened() {
+    renewTableFiles(true);
+    for (const queue of [...queues]) queue.resumeAccount();
+  },
+  changed(now, before) {
+    const open = openQueues();
+    // Another relay address has a file of its own, so what waits for its save waits for one there.
+    if (now.relay !== before.relay) {
+      for (const queue of open) queue.takeBackUnhanded();
+      renewTableFiles(false);
+    }
+    for (const queue of open) queue.accountChanged();
+    for (const file of tableFiles()) file.accountChanged();
+  },
+  parked: () =>
+    [...tableFiles(), ...[...queues].filter((queue) => queue.parked)].flatMap((each) =>
+      each.parkedWork(),
+    ),
+});
 /** Whether a table has a queue, for tests of when one goes. */
 export function hasWriteQueueForTests(scope: string): boolean {
-  return queues.has(scope);
+  return [...queues].some((queue) => queue.scope === scope);
 }
 // Main takes a workspace's requests again: its tables' queues say what needs the person, and send what waited.
 onCollectionChangesResumed((workspaceId) => {
-  for (const queue of [...queues.values()]) queue.resume(workspaceId);
+  for (const each of [...tableFiles(), ...queues]) each.resume(workspaceId);
 });
 /** Tests start without changes an earlier test's page kept, and with no shell open. */
 export function resetWriteQueuesForTests(): void {
-  queues.clear();
-  lastSignedInSessionKey = null;
-  sessionChangeObserved = false;
+  resetTableFilesForTests();
   closeCollectionChangeShellsForTests();
 }

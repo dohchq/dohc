@@ -3,6 +3,8 @@ import "../../testing/legendListMock";
 import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import type { NoticeRow } from "../../ipc/bridgeContract";
+import type { SentNotices } from "../shell/useSentNotices";
 import type { Editor } from "@tiptap/core";
 import * as Y from "yjs";
 import { markdownToYDoc } from "@dohc/ydoc-projection";
@@ -181,11 +183,14 @@ function TestDesk(props: {
   runtime: CanvasRuntimeHandle;
   openCanvasSettings: () => void;
   openAgentSettings?: (agentId?: string) => void;
+  showAppAccess?: (appRoot: string, versionId?: string) => void;
+  showPublish?: (appRoot: string) => void;
   closeSheets?: () => void;
   openChat?: (target: { channelId?: string | null; threadId?: string; messageId?: string }) => void;
   openSearch?: () => void;
   closeTop?: () => boolean;
   openCanvasNumber?: (number: number) => void;
+  openThreadWidget?: (target: { canvas: string; link: string }) => string | null;
   children?: ReactNode;
 }) {
   const { runtime, openCanvasSettings, closeSheets, openChat } = props;
@@ -199,6 +204,8 @@ function TestDesk(props: {
       refreshFiles: vi.fn(),
       openCanvasSettings,
       openAgentSettings: (agentId) => desk.current.openAgentSettings?.(agentId),
+      showAppAccess: (...app) => desk.current.showAppAccess?.(...app),
+      showPublish: (appRoot) => desk.current.showPublish?.(appRoot),
       openCanvasHistory: vi.fn(),
       placeFileOnCanvas: vi.fn(),
       importFiles: vi.fn(),
@@ -207,6 +214,7 @@ function TestDesk(props: {
       openCanvasNumber: (number) => desk.current.openCanvasNumber?.(number),
       closeSheets,
       openChat,
+      openThreadWidget: (target) => desk.current.openThreadWidget?.(target) ?? null,
     });
     return () => registerDesk(null);
   }, [registerDesk, openCanvasSettings, closeSheets, openChat]);
@@ -264,6 +272,9 @@ function renderHost(
     onSwitchWorkspace?: (workspace: WorkspaceSummary, target?: unknown) => void;
     closeSheets?: () => void;
     openAgentSettings?: (agentId?: string) => void;
+    showAppAccess?: (appRoot: string, versionId?: string) => void;
+    showPublish?: (appRoot: string) => void;
+    sentNotices?: SentNotices;
     openChat?: (target: {
       channelId?: string | null;
       threadId?: string;
@@ -272,6 +283,7 @@ function renderHost(
     openSearch?: () => void;
     closeTop?: () => boolean;
     openCanvasNumber?: (number: number) => void;
+    openThreadWidget?: (target: { canvas: string; link: string }) => string | null;
     desk?: ReactNode;
     onRuntime?: (runtime: CanvasRuntimeHandle) => void;
   },
@@ -296,6 +308,7 @@ function renderHost(
         ]}
         settings={{ settings: DEFAULT_USER_SETTINGS, source: "default" }}
         accountDeletion={accountDeletion}
+        sentNotices={options?.sentNotices}
         refreshWorkspaceRegistry={async () => [WORKSPACE]}
         onSwitchWorkspace={options?.onSwitchWorkspace}
         ready={options?.ready ?? true}
@@ -310,10 +323,13 @@ function renderHost(
               openCanvasSettings={openCanvasSettings}
               closeSheets={options?.closeSheets}
               openAgentSettings={options?.openAgentSettings}
+              showAppAccess={options?.showAppAccess}
+              showPublish={options?.showPublish}
               openChat={options?.openChat}
               openSearch={options?.openSearch}
               closeTop={options?.closeTop}
               openCanvasNumber={options?.openCanvasNumber}
+              openThreadWidget={options?.openThreadWidget}
             >
               {options?.desk}
             </TestDesk>
@@ -369,7 +385,10 @@ function pageBridge(text: string) {
 // until the canvas decides.
 type CanvasOpens =
   | { surface: string; shows?: string; query?: string }
-  | { desk: "openChat" | "openAgentSettings" | "openCanvasSettings"; with: unknown };
+  | {
+      desk: "openChat" | "openAgentSettings" | "openCanvasSettings" | "openThreadWidget";
+      with: unknown;
+    };
 const CANVAS_TARGETS: {
   [K in NoticeTarget["to"]]: {
     target: Extract<NoticeTarget, { to: K }>;
@@ -395,6 +414,10 @@ const CANVAS_TARGETS: {
   "chat-channel": {
     target: { to: "chat-channel", channel: "chan-1" },
     opens: { desk: "openChat", with: { channelId: "chan-1" } },
+  },
+  "thread-widget": {
+    target: { to: "thread-widget", canvas: "canvas-1", link: "link-1" },
+    opens: { desk: "openThreadWidget", with: expect.objectContaining({ link: "link-1" }) },
   },
   collection: {
     target: { to: "collection", path: "tasks" },
@@ -1226,7 +1249,12 @@ describe("CanvasRuntimeHost", () => {
           ],
         })),
       });
-      const desk = { openChat: vi.fn(), openAgentSettings: vi.fn(), openCanvasSettings: vi.fn() };
+      const desk = {
+        openChat: vi.fn(),
+        openAgentSettings: vi.fn(),
+        openCanvasSettings: vi.fn(),
+        openThreadWidget: vi.fn(() => null),
+      };
       let runtime: CanvasRuntimeHandle | null = null;
       renderHost(desk.openCanvasSettings, { ...desk, onRuntime: (next) => (runtime = next) });
       // The status has loaded, so a too-large document's Notice can open.
@@ -1247,6 +1275,95 @@ describe("CanvasRuntimeHost", () => {
       else expect(screen.queryByText(/dohc cannot open/)).toBeNull();
     },
   );
+
+  it("says why a thread's Notice can't open its canvas", async () => {
+    setupBridge();
+    let runtime: CanvasRuntimeHandle | null = null;
+    renderHost(vi.fn(), {
+      openThreadWidget: () => "The canvas is gone.",
+      onRuntime: (next) => (runtime = next),
+    });
+    act(() => runtime!.openNoticeTarget({ to: "thread-widget", canvas: "gone", link: "link-1" }));
+    expect(await screen.findByText("The canvas is gone.")).toBeTruthy();
+  });
+
+  it("opens Main's App access for an app that waits", async () => {
+    setupBridge();
+    const showAppAccess = vi.fn();
+    const wait = {
+      store: "local",
+      noticeId: "app-waits:1",
+      kind: "app-waits",
+      workspaceId: WORKSPACE.workspaceId,
+      title: "board waits for you",
+      body: "It asks to use Stock.",
+      target: { path: "apps/board" },
+      readAtMs: null,
+    } as NoticeRow;
+    renderHost(vi.fn(), {
+      showAppAccess,
+      sentNotices: { notices: [wait], settled: true } as unknown as SentNotices,
+    });
+    fireEvent.click(await screen.findByTestId("notice-center-toggle"));
+    const center = await screen.findByTestId("notice-center");
+    fireEvent.click(await within(center).findByRole("button", { name: "App access" }));
+    expect(showAppAccess).toHaveBeenCalledExactlyOnceWith("apps/board", "main");
+  });
+
+  it("opens Publish app, or a person's apps in Share, for a shared app that waits", async () => {
+    const status = { connected: true, sessionKey: "me", settled: true, workspaceSynced: true };
+    const cloudStatus = vi.fn(async (): Promise<unknown> => status);
+    const session = new Set<(event: object) => void>();
+    const onCloudSessionChanged = vi.fn((listener: (event: object) => void) => {
+      session.add(listener);
+      return () => session.delete(listener);
+    });
+    setupBridge({ cloudStatus, onCloudSessionChanged });
+    const showPublish = vi.fn();
+    const canvas = "11111111-2222-4333-8444-555555555555";
+    const wait = (share: string, sharedApp: NoticeRow["sharedApp"]) =>
+      ({
+        store: "local",
+        noticeId: `app-waits:${share}`,
+        kind: "app-waits",
+        workspaceId: WORKSPACE.workspaceId,
+        title: "board waits for you",
+        body: share,
+        target: { path: "apps/board", share },
+        sharedApp,
+        readAtMs: 1,
+      }) as NoticeRow;
+    const notices = [
+      wait("link", { account: "me", grantId: null, live: null }),
+      wait("g", { account: "me", grantId: "g", live: null, reference: "r", canvas }),
+    ];
+    renderHost(vi.fn(), {
+      showPublish,
+      sentNotices: { notices, settled: true } as unknown as SentNotices,
+    });
+    fireEvent.click(await screen.findByTestId("notice-center-toggle"));
+    const center = await screen.findByTestId("notice-center");
+    fireEvent.click(await within(center).findByRole("button", { name: "Publish app" }));
+    expect(showPublish).toHaveBeenCalledExactlyOnceWith("apps/board");
+    fireEvent.click(await screen.findByTestId("notice-center-toggle"));
+    fireEvent.click(
+      await within(await screen.findByTestId("notice-center")).findByRole("button", {
+        name: "Manage apps",
+      }),
+    );
+    expect(await screen.findByTestId("share-dialog")).toBeTruthy();
+    fireEvent.click(
+      within(screen.getByTestId("share-dialog")).getByRole("button", { name: "Close" }),
+    );
+    fireEvent.click(await screen.findByTestId("notice-center-toggle"));
+    expect(await screen.findAllByText("board waits for you")).toHaveLength(2);
+    // Another account signs in. Its list and status haven't loaded, so the window still holds the old rows.
+    cloudStatus.mockReturnValue(new Promise(() => {}));
+    act(() =>
+      session.forEach((tell) => tell({ sessionKey: "other", phase: "changing", settled: false })),
+    );
+    expect(screen.queryByText("board waits for you")).toBeNull();
+  });
 
   // A Notice from another workspace, such as a mention, names the message but
   // not its Room; a work link to a file's conversation names no Room either.
@@ -1999,7 +2116,9 @@ describe("CanvasRuntimeHost", () => {
       files: [before, after].map((p) => ({
         path: p,
         kind: "file",
-        listChangesWaiting: p === path,
+        ...(p === path
+          ? { listChangesWaiting: { datasetId: "list", tableId: "stock", attention: false } }
+          : {}),
       })),
     });
     let refuse: ((reason: Error) => void) | undefined;
@@ -2034,7 +2153,13 @@ describe("CanvasRuntimeHost", () => {
     const { emitActivity } = setupBridge({
       listWorkspaceFiles: async () => ({
         files: queued
-          ? [{ path: "Stock/dataset.json", kind: "file", listChangesWaiting: true }]
+          ? [
+              {
+                path: "Stock/dataset.json",
+                kind: "file",
+                listChangesWaiting: { datasetId: "list", tableId: "stock", attention: false },
+              },
+            ]
           : [],
       }),
     });
@@ -2089,7 +2214,15 @@ describe("CanvasRuntimeHost", () => {
         return () => listeners.delete(listener);
       },
       listWorkspaceFiles: async () => ({
-        files: [{ path: "Stock/dataset.json", kind: "file", listChangesWaiting: queued }],
+        files: [
+          {
+            path: "Stock/dataset.json",
+            kind: "file",
+            ...(queued
+              ? { listChangesWaiting: { datasetId: "list", tableId: "stock", attention: false } }
+              : {}),
+          },
+        ],
       }),
     });
     renderHost();
@@ -2102,6 +2235,55 @@ describe("CanvasRuntimeHost", () => {
     act(() => listeners.forEach((listener) => listener({ phase: "ready" })));
     await waitFor(() => expect(mark.querySelector('[data-dot="synced"]')).toBeTruthy());
   });
+
+  it("says a list has changes to check when this computer kept one no server confirmed, and opens it", async () => {
+    setupBridge({
+      listWorkspaceFiles: async () => ({
+        files: [
+          {
+            path: "Stock/dataset.json",
+            kind: "file",
+            listChangesWaiting: { datasetId: "list", tableId: "stock", attention: true },
+          },
+        ],
+      }),
+    });
+    // Sync off for the home's files says nothing of a list that is on a server.
+    renderHost(vi.fn(), { workspace: { ...WORKSPACE, sync: "paused" } });
+    const mark = within(await screen.findByTestId("sync-status"));
+    fireEvent.click(await mark.findByRole("button", { name: "Check list changes" }));
+    expect((await screen.findByTestId("canvas-file-modal")).textContent).toContain(
+      "Stock/dataset.json",
+    );
+  });
+
+  it.each([
+    [true, "Check list changes"],
+    [false, "List changes waiting"],
+  ])(
+    "opens a list on a server from a home that has none (needs the person: %s)",
+    async (attention, label) => {
+      setupBridge({
+        cloudStatus: async () => ({ connected: true, settled: true, workspaceSynced: false }),
+        listWorkspaceFiles: async () => ({
+          files: [
+            {
+              path: "Stock/dataset.json",
+              kind: "file",
+              listChangesWaiting: { datasetId: "list", tableId: "stock", attention },
+            },
+          ],
+        }),
+      });
+      const { sync: _, ...unsynced } = WORKSPACE as typeof WORKSPACE & { sync?: string };
+      renderHost(vi.fn(), { workspace: unsynced as typeof WORKSPACE });
+      const mark = within(await screen.findByTestId("sync-status"));
+      fireEvent.click(await mark.findByRole("button", { name: label }));
+      expect((await screen.findByTestId("canvas-file-modal")).textContent).toContain(
+        "Stock/dataset.json",
+      );
+    },
+  );
 
   it("keeps the conflict announcement stable across later sync passes", async () => {
     setupBridge({

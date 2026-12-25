@@ -1,4 +1,4 @@
-import { PrivateCopyChange, PrivateCopyMergeResult } from "@dohc/workspace-contracts/private-copy";
+import { PrivateCopyChange, PrivateCopyMergeAnswer } from "@dohc/workspace-contracts/private-copy";
 import { z } from "zod";
 import type { OperationTable } from "./operationTable";
 
@@ -112,6 +112,6 @@ export const privateCopyReviewOperations = {
     capabilityId: "device.private.copy.review.settle",
     channel: "desktop:settle-private-copy-review",
     payload: SettlePrivateCopyReviewPayload,
-    result: PrivateCopyMergeResult,
+    result: PrivateCopyMergeAnswer,
   },
 } satisfies OperationTable;

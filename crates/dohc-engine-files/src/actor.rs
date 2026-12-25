@@ -74,8 +74,8 @@ pub struct FilesStats {
     pub generation: ScanGeneration,
     pub dirty: bool,
     pub tracked: usize,
-    /// Peak observed hash concurrency — a test asserts this never exceeds the
-    /// configured pool size (the bound proof).
+    /// Peak observed hash concurrency, a larger first scan included — a test
+    /// asserts this never exceeds the configured pool size (the bound proof).
     pub max_hash_concurrency: usize,
     pub hashed: usize,
     /// Paths parked by the degraded-rescan quarantine. NON-EMPTY means the

@@ -187,6 +187,7 @@ import * as personalAgentChatStorage from "./storage/personalAgentChat";
 import * as shareRemovalStorage from "./storage/shareRemoval";
 import { canvasShareOf, canvasShareRecipient, namedShareRecipient } from "./storage/canvasShares";
 import { sharedCollections } from "./storage/sharedCollections";
+import { threadShown } from "./storage/sharedComments";
 import * as sharesStorage from "./storage/shares";
 import * as discussionStorage from "./storage/discussion";
 import * as handoffStorage from "./storage/handoff";
@@ -2249,6 +2250,10 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
 
   sharedCollections(shareId: string) {
     return sharedCollections(this, shareId);
+  }
+
+  threadShown(shareId: string, grantId: string) {
+    return threadShown(this, shareId, grantId);
   }
 
   namedShareRecipient(shareId: string) {

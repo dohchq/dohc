@@ -100,6 +100,7 @@ const COMPARED_TABLES: &[&str] = &[
     "file_objects",
     "capture_file_holds",
     "held_outside_changes",
+    "pulled_removals",
     "capture_first_imports",
     "work_references",
     "work_reference_outbox",

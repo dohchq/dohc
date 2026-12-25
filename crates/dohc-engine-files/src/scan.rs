@@ -26,6 +26,7 @@ use crate::search_policy::{
     PathFloor, SearchPolicySnapshot, classify_engine_file_path, read_engine_search_policy,
 };
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -140,10 +141,12 @@ pub enum ScanOutcome {
 }
 
 /// Owns the fixed hash-worker pool and the resource bounds. One scanner per
-/// workspace actor (pool created once, reused, bounded).
+/// workspace actor (pool created once, reused, bounded). A first scan may use a
+/// larger pool, dropped when that scan ends.
 pub struct Scanner {
     bounds: ScanBounds,
     pool: HashPool,
+    scanned: Cell<bool>,
     io_faults: Option<Arc<dyn ScanIoFaultInjector>>,
     paths: Option<Vec<String>>,
 }
@@ -159,6 +162,7 @@ impl Scanner {
         Ok(Scanner {
             bounds,
             pool,
+            scanned: Cell::new(false),
             io_faults: None,
             paths: None,
         })
@@ -200,6 +204,26 @@ impl Scanner {
     /// The hash pool (exposed so a bound test can read the concurrency gauge).
     pub fn pool(&self) -> &HashPool {
         &self.pool
+    }
+
+    /// The larger pool for this scanner's first scan, when that scan has the
+    /// files for it. `None` uses the ordinary pool, also when the threads can't
+    /// start.
+    fn first_scan_pool(&self, files: usize) -> Option<HashPool> {
+        if self.scanned.replace(true) {
+            return None;
+        }
+        let workers = self.bounds.first_scan_hash_workers?.get().min(files);
+        if workers <= self.pool.workers() {
+            return None;
+        }
+        HashPool::with_gauge(
+            workers,
+            self.bounds.read_buffer_bytes(),
+            self.bounds.max_file_bytes,
+            Arc::clone(self.pool.gauge()),
+        )
+        .ok()
     }
 
     /// Scan `root` into a normalized listing, hashing every tracked file.
@@ -354,15 +378,13 @@ impl Scanner {
                     .map(|err| err.kind())
             }) as PostHashProbe
         });
-        let outcomes = match self.pool.hash_batched_with_post_stat(
-            &inputs,
-            &post_hash,
-            post_hash_probe,
-            token,
-        )? {
-            HashRun::Cancelled => return Ok((ScanOutcome::Cancelled, false)),
-            HashRun::Completed { outcomes } => outcomes,
-        };
+        let first_scan_pool = self.first_scan_pool(inputs.len());
+        let pool = first_scan_pool.as_ref().unwrap_or(&self.pool);
+        let outcomes =
+            match pool.hash_batched_with_post_stat(&inputs, &post_hash, post_hash_probe, token)? {
+                HashRun::Cancelled => return Ok((ScanOutcome::Cancelled, false)),
+                HashRun::Completed { outcomes } => outcomes,
+            };
 
         let Enumerated {
             files: candidate_files,

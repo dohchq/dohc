@@ -497,6 +497,7 @@
     "dataset sql": "dataset.sql.read",
     "dataset trace": "dataset.trace.read",
     "dataset history": "dataset.history.list",
+    "dataset watch": "dataset.history.list",
     "dataset historyRevision": "dataset.history.revision",
     "dataset prepareHistoryRestore": "dataset.history.restore.prepare",
     "dataset permissions": "dataset.permissions.read",

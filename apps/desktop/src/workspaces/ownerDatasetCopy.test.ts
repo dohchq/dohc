@@ -6,6 +6,7 @@ import { fixture, limits } from "../../../../services/sync-relay/src/datasetTest
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import { parseDatasetDescription, type DatasetDefinition } from "@dohc/security-contract/dataset";
 import type { DatasetReplicaSource } from "@dohc/app-backend-runtime/replica";
+import { NothingSent } from "../ipc/changeAccount";
 import type { OwnerDatasetData } from "./remoteDataset";
 import { createOwnerDatasetCopy } from "./ownerDatasetCopy";
 import { DatasetCopyOfflineError, DatasetCopyRefusedError } from "./remoteDatasetReplica";
@@ -259,8 +260,11 @@ it("persists real owner reads across restart, catches up, refuses offline writes
     });
     await expect(
       copy.data(remote, source, signal).invoke({ ...read, operationId: id(5) }),
-    ).rejects.toThrow(
-      "dohc did not save this change. This Collection is read-only until relay is reachable.",
+    ).rejects.toSatisfy(
+      (error) =>
+        error instanceof NothingSent &&
+        error.message ===
+          "dohc did not save this change. This Collection is read-only until relay is reachable.",
     );
     expect(sent).toHaveBeenCalledOnce();
     offline = false;
@@ -369,8 +373,9 @@ it("persists real owner reads across restart, catches up, refuses offline writes
       baseVersion: 1,
       label: "Saved the edit",
       undo: false,
+      order: 1,
     };
-    await copy.saveOfflineWrites(id(2), [unsent], signal);
+    await copy.saveOfflineWrites(id(2), { put: [unsent], remove: [] });
     denied = true;
     found = changed();
     await copy.data(remote, source, signal).invoke(read);
@@ -381,7 +386,7 @@ it("persists real owner reads across restart, catches up, refuses offline writes
         .data(remote, source, signal)
         .invoke({ ...pinned, operationId: id(5), input: { name: "No" }, idempotencyKey: "no" }),
     ).rejects.toThrow("read-only until dohc can update its copy on this device");
-    expect((await copy.readOfflineWrites(id(2), signal)).writes).toEqual([unsent]);
+    expect(await copy.readOfflineWrites(id(2), signal)).toMatchObject([unsent]);
     await copy.close();
     copy = await createOwnerDatasetCopy({ ...options, slowMs: 100 });
     found = changed();
@@ -396,10 +401,7 @@ it("persists real owner reads across restart, catches up, refuses offline writes
       await copy.data(remote, source, signal).invoke(read);
       await found;
       expect(await copy.data(remote, source, signal).invoke(read)).toMatchObject(kept);
-      expect(await copy.readOfflineWrites(id(2), signal)).toMatchObject({
-        writes: [unsent],
-        serverOnline: false,
-      });
+      expect(await copy.readOfflineWrites(id(2), signal)).toMatchObject([unsent]);
       // The network drops before that answer, so the page hears it is offline, not refused.
       denied = false;
       offline = true;
@@ -418,10 +420,7 @@ it("persists real owner reads across restart, catches up, refuses offline writes
     found = changed();
     await copy.data(remote, source, signal).invoke(read);
     await found;
-    expect(await copy.readOfflineWrites(id(2), signal)).toMatchObject({
-      writes: [unsent],
-      serverOnline: true,
-    });
+    expect(await copy.readOfflineWrites(id(2), signal)).toMatchObject([unsent]);
     expect(await copy.data(remote, source, signal).invoke(read)).toMatchObject({
       result: kept.result,
       copy: { offline: false },
@@ -637,10 +636,11 @@ it.each(["status", "closing"])(
           (error) => ({ error }),
         );
       await started;
-      await copy.saveOfflineWrites(
-        "items",
-        [
+      await copy.saveOfflineWrites("items", {
+        remove: [],
+        put: [
           {
+            order: 1,
             key: "66666666-6666-4666-8666-666666666666",
             kind: "edit",
             record: { id: 1, key: "1" },
@@ -651,8 +651,7 @@ it.each(["status", "closing"])(
             undo: false,
           },
         ],
-        signal,
-      );
+      });
       host.archiveDataset(actor, scope);
       const preview = host.deletePreview(actor, scope),
         deletion = {

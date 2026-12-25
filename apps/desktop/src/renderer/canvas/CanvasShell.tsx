@@ -131,6 +131,7 @@ import {
   type QuickSection,
   palette,
 } from "./CanvasFooter";
+import { NeedsYou, useNeedsYouStore } from "./needsYou/NeedsYou";
 import { AgentLightsContext } from "./AgentLight";
 import { useSparks } from "./widgetSpark";
 import type { AgentLights } from "./agentLights";
@@ -1948,6 +1949,18 @@ function Desk({
     if (roomReveal.canvas === id && card) stage.current?.reveal(card.bounds);
   }, [roomReveal, id, current]);
 
+  // A thread widget opened from elsewhere comes into view once its canvas has read its threads.
+  const [threadReveal, setThreadReveal] = useState<{ canvas: string; link: string } | null>(null);
+  useLayoutEffect(() => {
+    const reading = threads.pending || (localThreads === undefined && !threads.error);
+    if (!threadReveal || (threadReveal.canvas === id && reading)) return;
+    setThreadReveal(null);
+    const link = localThreads?.find((each) => each.id === threadReveal.link);
+    if (threadReveal.canvas !== id || !link) return;
+    setActive("thread:" + link.id);
+    stage.current?.reveal(link.bounds);
+  }, [threadReveal, id, localThreads, threads.pending, threads.error]);
+
   // Only `reopen` takes a canvas out of Settled. Looking at one, or editing it, leaves it there.
   function select(canvas: string) {
     if (!live.current) return;
@@ -2570,6 +2583,29 @@ function Desk({
     [allRecords],
   );
   const ctx = current && context(current);
+  const needsYouStore = useNeedsYouStore(workspaceId, report);
+  const needsYou = (
+    <NeedsYou
+      store={needsYouStore}
+      behind={list}
+      home={{
+        workspaceId,
+        report,
+        notice,
+        canvasOf(place) {
+          const layout = records.find((record) =>
+            "canvasId" in place
+              ? record.layout.id === place.canvasId
+              : record.channel.id === place.channelId,
+          )?.layout;
+          return layout ? { id: layout.id, title: layout.title } : null;
+        },
+        openChat: openChatTarget,
+        openWidget: ({ canvasId, linkId }) => openThreadWidget({ canvas: canvasId, link: linkId }),
+        openPath: (file) => runtime.openHomeFile(file),
+      }}
+    />
+  );
   const path = ctx && inkPath(ctx.folder);
   const hasInk = !!path && filePaths.has(path);
   // Points an unavailable widget at the source chosen in its place, such as
@@ -2623,6 +2659,15 @@ function Desk({
   function backToSettings() {
     deskCallbackRef.current.closeSync?.();
     setSettingsPage(null);
+  }
+  function openThreadWidget(target: { canvas: string; link: string }) {
+    if (!records.some((record) => record.layout.id === target.canvas))
+      return unavailableIds.includes(target.canvas)
+        ? "dohc can't read this thread's canvas right now."
+        : "This thread's canvas is no longer on this computer.";
+    select(target.canvas);
+    setThreadReveal({ canvas: target.canvas, link: target.link });
+    return null;
   }
   function openChatTarget(target: {
     channelId?: string | null;
@@ -2964,8 +3009,11 @@ function Desk({
     show,
     openSettingsSection,
     openAgentSettings,
+    showAppAccess,
+    showPublish,
     close,
     openChatTarget,
+    openThreadWidget,
     retryDeletion,
     replacementFor,
     closeSync: runtime.syncSettings?.close,
@@ -2985,6 +3033,8 @@ function Desk({
       refreshFiles: () => deskCallbackRef.current.refresh(),
       openCanvasSettings: (page) => deskCallbackRef.current.openSettingsSection(page),
       openAgentSettings: (agentId) => deskCallbackRef.current.openAgentSettings(agentId),
+      showAppAccess: (...app) => deskCallbackRef.current.showAppAccess(...app),
+      showPublish: (appRoot) => deskCallbackRef.current.showPublish(appRoot),
       openCanvasHistory: () => deskCallbackRef.current.show("history"),
       placeFileOnCanvas: (path) => deskCallbackRef.current.ctx?.open({ kind: "file", path }),
       importFiles: () => {
@@ -3002,6 +3052,7 @@ function Desk({
         deskCallbackRef.current.close();
       },
       openChat: (target) => deskCallbackRef.current.openChatTarget(target),
+      openThreadWidget: (target) => deskCallbackRef.current.openThreadWidget(target),
     });
     return () => registerDesk(null);
   }, [registerDesk, openHomeFiles, files, folders, canvasTitles, current]);
@@ -3242,6 +3293,7 @@ function Desk({
         </span>
         <div className="cv-tools">
           {runtime.statusBar}
+          {!(ctx && id) && needsYou}
           {!id && (
             <button
               className="cv-icon"
@@ -3300,6 +3352,7 @@ function Desk({
           expanded={!!expanded}
           focusMode={focusMode}
           toggleFocus={() => setFocusMode((v) => !v)}
+          needsYou={needsYou}
           tabs={tabs}
           moveCanvas={moveCanvas}
           picker={

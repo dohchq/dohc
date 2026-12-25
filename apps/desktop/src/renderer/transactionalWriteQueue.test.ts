@@ -4,6 +4,10 @@ import type { DatasetOperation } from "@dohc/security-contract/dataset";
 import { deferred, type Deferred } from "../testing/deferred";
 import type { TransactionalField } from "./transactionalCollectionModel";
 import type { TransactionalInvoke } from "./TransactionalCollectionPage";
+import type {
+  OfflineCollectionWritesChange,
+  PersistedOfflineWrite,
+} from "../ipc/offlineCollectionWritesContract";
 import { admitCollectionChanges, openCollectionChangeShell } from "./collectionChangeShells";
 import {
   NOT_CONFIRMED,
@@ -73,8 +77,9 @@ type Rules = Partial<
     | "signedOut"
     | "updateFailed"
     | "offlineHost"
-    | "persistOfflineWrites"
-    | "verifyOfflineReplay"
+    | "saveChanges"
+    | "checkChanges"
+    | "onServer"
   >
 >;
 function host(overrides: Rules = {}) {
@@ -111,6 +116,17 @@ function host(overrides: Rules = {}) {
       .map((call) => call.request.input);
   return { ...given, calls, inputs };
 }
+/** This computer's file, which tells `changed` what it holds after each save. */
+function keptBy(changed: (entries: readonly PersistedOfflineWrite[]) => void = () => undefined) {
+  const file = new Map<string, PersistedOfflineWrite>();
+  return async ({ put, remove }: OfflineCollectionWritesChange) => {
+    for (const entry of put) file.set(entry.key, entry);
+    for (const key of remove) file.delete(key);
+    changed([...file.values()]);
+    return { notKept: [], gone: [] };
+  };
+}
+const sameEpoch = async () => ({ serverOnline: true, otherEpoch: [], gone: [] });
 const shellReports = () => ({ onError: vi.fn(), onSettled: vi.fn(), onNotice: vi.fn() });
 function mountShell(workspaceId = "workspace") {
   const reports = shellReports(),
@@ -160,6 +176,7 @@ describe("the order changes go in", () => {
       Object.assign(new Error(words), {
         code: "operation_refused",
         refusal: { code: "offline", message: words },
+        nothingSent: true,
       }),
     );
     await vi.waitFor(() => expect(queue.size).toBe(0));
@@ -173,6 +190,62 @@ describe("the order changes go in", () => {
     expect(rules.onError).toHaveBeenCalledOnce();
     expect(rules.onError).toHaveBeenCalledWith(words, expect.any(Error), null);
     // Nobody said no to these: there was no connection.
+    expect(rules.denied).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["was never sent before", false],
+    ["may have run", true],
+  ])("tells the page of a no from changed rules only for a change that %s", async (_, lost) => {
+    const rules = host(),
+      { queue, page } = open(rules);
+    const id = queue.enqueue(edit(row(1, 2), name, "Alicia"), page);
+    if (lost) {
+      rules.calls[0]!.answer.reject(new Error("Lost reply"));
+      await vi.waitFor(() => expect(state(page, 1, name)).toBe("unconfirmed"));
+      queue.retry(id);
+    }
+    rules.calls
+      .at(-1)!
+      .answer.reject(
+        new Error(
+          "DatasetHostError [conflict]: The Collection's rules changed. Its owner must approve this access again.",
+        ),
+      );
+    await vi.waitFor(() => expect(rules.dropped).toHaveBeenCalled());
+    expect(rules.denied).toHaveBeenCalledTimes(lost ? 0 : 1);
+  });
+
+  it("tells the page of no refusal when the record of a change that may have run is gone", async () => {
+    const rules = host(),
+      { queue, page } = open(rules);
+    const newer = queue.enqueue(edit(row(1, 2), name, "Newer"), page);
+    rules.calls[0]!.answer.reject(new Error("Lost reply"));
+    await vi.waitFor(() => expect(state(page, 1, name)).toBe("unconfirmed"));
+    // An older change to the record comes back from this computer's file, and the person lets it go.
+    queue.hydrateOfflineWrites([
+      {
+        kind: "edit",
+        record: { id: 1, key: "1" },
+        operationId: "edit",
+        values: { amount: { value: 4, under: amount } },
+        baseVersion: 1,
+        key: "00000000-0000-4000-8000-000000000001",
+        label: "Saved the edit",
+        undo: false,
+        order: 1,
+        uncertain: true,
+      },
+    ]);
+    for (const item of queue.attention())
+      if (item.kind === "unconfirmed" && item.write.id !== newer) queue.discard(item.write.id);
+    queue.retry(newer);
+    page.readShown(page.readStarted(), []);
+    await vi.waitFor(() => expect(rules.calls).toHaveLength(2));
+    expect(rules.calls[1]!.request.operationId).toBe("read");
+    rules.calls[1]!.answer.resolve({ result: { rows: [], nextCursor: null } });
+    await vi.waitFor(() => expect(queue.size).toBe(0));
+    expect(rules.dropped).toHaveBeenCalled();
     expect(rules.denied).not.toHaveBeenCalled();
   });
 
@@ -190,6 +263,7 @@ describe("the order changes go in", () => {
       Object.assign(new Error(words), {
         code: "operation_refused",
         refusal: { code: "offline", message: words },
+        nothingSent: true,
       }),
     );
     await vi.waitFor(() => expect(state(page, 1, name)).toBe("unconfirmed"));
@@ -326,7 +400,9 @@ describe("while the window shows another workspace", () => {
     expect(back.onError).not.toHaveBeenCalled();
     rules.calls[1]!.answer.resolve({ result: { id: 2, version: 5 } });
     await vi.waitFor(() =>
-      expect(back.onNotice).toHaveBeenCalledExactlyOnceWith("Saved the edit in People"),
+      expect(back.onNotice.mock.calls.map(([words]) => words)).toEqual([
+        "Saved the edit in People",
+      ]),
     );
     expect(other.onNotice).not.toHaveBeenCalled();
   });
@@ -379,7 +455,9 @@ describe("what quitting would lose", () => {
       reason: NOT_CONFIRMED,
       settling: false,
     });
-    risk!.discard!();
+    // No other window can have the change of a list that keeps no file, so any workspace can be the open one.
+    shell.close();
+    queue.atRisk()[0]!.discard!();
     expect(queue.atRisk()).toEqual([]);
     expect(state(page, 1, name)).toBeUndefined();
     expect(rules.calls).toHaveLength(1);
@@ -393,9 +471,9 @@ describe("owner offline write queue", () => {
       offline: true,
       allowOfflineQueue: true,
       offlineHost: "relay.test",
-      persistOfflineWrites: (entries) => {
+      saveChanges: keptBy((entries) => {
         saved.push(entries.map((entry) => ({ key: entry.key, values: entry.values })));
-      },
+      }),
     });
     const { queue, page } = open(rules);
     queue.hydrateOfflineWrites([]);
@@ -421,11 +499,11 @@ describe("owner offline write queue", () => {
       value: 42,
       reason: "Waiting to sync when relay.test is reachable",
     });
-    expect(saved.at(-1)).toHaveLength(2);
+    await vi.waitFor(() => expect(saved.at(-1)).toHaveLength(2));
 
     // Reconnect: sends in strict FIFO order and chains version 7 -> 8 -> 9.
     page.sync({ ...rules, offline: false });
-    expect(rules.calls).toHaveLength(1);
+    await vi.waitFor(() => expect(rules.calls).toHaveLength(1));
     expect(rules.calls[0]!.request.input).toEqual({
       id: 1,
       expectedVersion: 7,
@@ -440,7 +518,7 @@ describe("owner offline write queue", () => {
     });
     rules.calls[1]!.answer.resolve({ result: { id: 1, version: 9 } });
     await vi.waitFor(() => expect(queue.size).toBe(0));
-    expect(saved.at(-1)).toEqual([]);
+    await vi.waitFor(() => expect(saved.at(-1)).toEqual([]));
     await vi.waitFor(() => expect(tableDelivery("workspace")).toBeNull());
   });
 
@@ -478,18 +556,16 @@ describe("owner offline write queue", () => {
   });
 
   it("preserves sent requests and uncertainty across restarts and marks migrated creates uncertain instead of rebuilding", async () => {
-    const snapshots: Array<
-      readonly import("../ipc/offlineCollectionWritesContract").PersistedOfflineWrite[]
-    > = [];
+    const snapshots: Array<readonly PersistedOfflineWrite[]> = [];
     const rulesV1 = host({
       offline: true,
       allowOfflineQueue: true,
       revision: 1,
       revisionSha256: "sha-v1",
-      persistOfflineWrites: (entries) => {
+      saveChanges: keptBy((entries) => {
         snapshots.push(entries);
-      },
-      verifyOfflineReplay: async () => ({ hostEpochMismatch: false, serverOnline: true }),
+      }),
+      checkChanges: sameEpoch,
     });
     const queue1 = writeQueueFor("uncertain-create-scope");
     const page1 = queue1.page();
@@ -513,8 +589,8 @@ describe("owner offline write queue", () => {
     rulesV1.calls[0]!.answer.reject(new Error("Connection reset"));
     await vi.waitFor(() => expect(queue1.attention()[0]?.kind).toBe("unconfirmed"));
 
-    // Unconfirmed write is still reported atRisk even though persisted, and disk snapshot carries sentRequest + uncertain.
-    expect(queue1.atRisk().length).toBeGreaterThan(0);
+    // Closing loses nothing once the disk holds the change with its request and its doubt.
+    await vi.waitFor(() => expect(queue1.atRisk()).toEqual([]));
     const persisted = snapshots.at(-1)!;
     expect(persisted).toHaveLength(1);
     expect(persisted[0]!.uncertain).toBe(true);
@@ -529,8 +605,8 @@ describe("owner offline write queue", () => {
       allowOfflineQueue: true,
       revision: 1,
       revisionSha256: "sha-v1",
-      persistOfflineWrites: () => {},
-      verifyOfflineReplay: async () => ({ hostEpochMismatch: false, serverOnline: true }),
+      saveChanges: keptBy(),
+      checkChanges: sameEpoch,
     });
     const queue2 = writeQueueFor("uncertain-create-same");
     const page2 = queue2.page();
@@ -554,8 +630,8 @@ describe("owner offline write queue", () => {
       allowOfflineQueue: true,
       revision: 2,
       revisionSha256: "sha-v2",
-      persistOfflineWrites: () => {},
-      verifyOfflineReplay: async () => ({ hostEpochMismatch: false, serverOnline: true }),
+      saveChanges: keptBy(),
+      checkChanges: sameEpoch,
     });
     const queue3 = writeQueueFor("uncertain-create-migrated");
     const page3 = queue3.page();

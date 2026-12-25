@@ -164,7 +164,15 @@ it("finds only a queued list bound to this home, server and current or signed-ou
   await save("wrong", [edit]);
   expect(await check()).toBeUndefined();
   await save(binding, [edit]);
-  expect(await check()).toBe(path);
+  const found = { path, datasetId: input.datasetId, tableId: "stock", uncertain: false };
+  expect(await check()).toEqual(found);
+  // One the person has to settle comes first, so its list is the one that opens.
+  await save(binding, [
+    edit,
+    { ...edit, key: "22222222-2222-4222-8222-222222222222", uncertain: true },
+  ]);
+  expect(await check()).toEqual({ ...found, uncertain: true });
+  await save(binding, [edit]);
   const next = { ...input, datasetId: "00000000-0000-4000-8000-000000000002" };
   await registry.get(next);
   const second = mocks.open.mock.calls[1]![0];
@@ -181,8 +189,13 @@ it("finds only a queued list bound to this home, server and current or signed-ou
     { mode: 0o600 },
   );
   const both = new Map(paths).set(next.datasetId, "Orders/dataset.json");
-  expect(await registry.firstWaitingList(input, ownerKey, origin, both, (p) => p !== path)).toBe(
-    "Orders/dataset.json",
+  expect(await registry.firstWaitingList(input, ownerKey, origin, both, (p) => p !== path)).toEqual(
+    {
+      path: "Orders/dataset.json",
+      datasetId: next.datasetId,
+      tableId: "orders",
+      uncertain: false,
+    },
   );
   expect(
     await registry.firstWaitingList(input, ownerKey, origin, both, () => false),
@@ -196,7 +209,7 @@ it("finds only a queued list bound to this home, server and current or signed-ou
     await registry.firstWaitingList(input, ownerKey, origin, new Map([[input.datasetId, null]])),
   ).toBeUndefined();
   await registry.credentialsChanged(null);
-  expect(await check()).toBe(path);
+  expect(await check()).toEqual(found);
   await save(binding, []);
   expect(await check()).toBeUndefined();
   await save(binding, [edit]);

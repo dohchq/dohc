@@ -526,6 +526,7 @@ describe("file-chat share filter", () => {
     paths: ["docs"],
     versionId: null,
     access,
+    threadShown: () => true,
   });
   const threadCreate = (overrides: Record<string, unknown> = {}) =>
     JSON.stringify({

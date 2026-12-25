@@ -1200,6 +1200,16 @@ fn may_publish_early_import(status: &DriverStatus) -> bool {
     status.snapshot().phase == CapturePhase::Starting
 }
 
+/// Only the look the home's open waits for reads more files at once. A layer
+/// rebuilt in an open home scans beside the person's own work.
+fn layer_scan_bounds(status: &DriverStatus) -> ScanBounds {
+    if status.snapshot().phase == CapturePhase::Starting {
+        ScanBounds::for_opening_look()
+    } else {
+        ScanBounds::default()
+    }
+}
+
 #[cfg(test)]
 mod startup_contract_tests;
 
@@ -1591,9 +1601,11 @@ impl FilesLayer {
     /// the layer holding the older fingerprint and the next tick restarts —
     /// recording the newer one would swallow the edit (the seed would
     /// reflect old policy while the layer claimed to be current).
+    #[allow(clippy::too_many_arguments)]
     async fn start_with_fingerprint(
         root: &Path,
         cancel: &CancellationToken,
+        bounds: ScanBounds,
         seed: Option<(ScanManifest, ScanGeneration)>,
         policy_fingerprint: Option<u64>,
         refresh_epoch: u64,
@@ -1601,9 +1613,7 @@ impl FilesLayer {
         observation: &Arc<crate::file_observation::FileObservation>,
     ) -> Result<(FilesLayer, RootBoundRun), FilesError> {
         let captured_root = bind_capture_root(root)?;
-        let files =
-            FilesActor::spawn_async_with_manifest(root.to_path_buf(), ScanBounds::default(), seed)
-                .await?;
+        let files = FilesActor::spawn_async_with_manifest(root.to_path_buf(), bounds, seed).await?;
         // Before the watcher's initial scan, so the scan's count is readable.
         scan.set(files.gauge());
         let handle = files.handle();
@@ -2907,6 +2917,7 @@ impl DriverEnv for RealEnv {
             self.status.snapshot().phase,
             CapturePhase::Starting | CapturePhase::Importing
         );
+        let bounds = layer_scan_bounds(&self.status);
         #[cfg(feature = "harness")]
         let gate_wait = self
             .apply_probe
@@ -2991,6 +3002,7 @@ impl DriverEnv for RealEnv {
         let (fresh, initial) = FilesLayer::start_with_fingerprint(
             &self.root,
             cancel,
+            bounds,
             seed.into_scan_seed(),
             fingerprint_before_seed,
             refresh_epoch,

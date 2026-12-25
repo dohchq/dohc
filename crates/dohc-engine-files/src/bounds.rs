@@ -50,11 +50,16 @@ pub struct ScanBounds {
     /// is hashed; a larger file follows [`ScanBounds::over_cap`].
     pub max_file_bytes: u64,
     /// The streaming read buffer size, in bytes. One buffer per hash worker;
-    /// total hashing memory is bounded by `read_buffer_bytes * hash_workers`.
+    /// total hashing memory is bounded by `read_buffer_bytes` times the sum of
+    /// `hash_workers` and `first_scan_hash_workers`.
     pub read_buffer_bytes: NonZeroUsize,
     /// The fixed size of the hash-worker pool. In-flight hashes never exceed
-    /// this — the pool is created once and reused, never spawned per file.
+    /// this, except in a first scan with `first_scan_hash_workers` — the pool is
+    /// created once and reused, never spawned per file.
     pub hash_workers: NonZeroUsize,
+    /// A larger pool for the scanner's first scan only, which ends with that
+    /// scan. `None` uses `hash_workers` for every scan.
+    pub first_scan_hash_workers: Option<NonZeroUsize>,
     /// Cap on the number of diff entries (added + changed + removed) held in
     /// memory. Exceeding it is [`crate::FilesError::DiffTooLarge`].
     pub max_diff_entries: usize,
@@ -76,6 +81,7 @@ impl Default for ScanBounds {
             // Infallible: 64 * 1024 is non-zero.
             read_buffer_bytes: NonZeroUsize::new(64 * 1024).unwrap_or(NonZeroUsize::MIN),
             hash_workers: NonZeroUsize::new(8).unwrap_or(NonZeroUsize::MIN),
+            first_scan_hash_workers: None,
             max_diff_entries: 200_000,
             over_cap: OverCapPolicy::Skip,
         }
@@ -83,6 +89,17 @@ impl Default for ScanBounds {
 }
 
 impl ScanBounds {
+    /// [`ScanBounds::default`] with 32 hash workers for the first scan, for the
+    /// look that opens a home. Windows makes the first open of a file wait
+    /// several milliseconds without using the processor, so opening more at
+    /// once ends sooner.
+    pub fn for_opening_look() -> Self {
+        ScanBounds {
+            first_scan_hash_workers: NonZeroUsize::new(32),
+            ..ScanBounds::default()
+        }
+    }
+
     /// A builder seeded from [`ScanBounds::default`].
     pub fn builder() -> ScanBoundsBuilder {
         ScanBoundsBuilder {

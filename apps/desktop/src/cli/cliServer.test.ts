@@ -4017,6 +4017,32 @@ describe("CLI socket server", () => {
     );
   });
 
+  it("holds a run's private copy commands to its own workspace, whatever folder it names", async () => {
+    const merge = vi.fn(async () => ({ ok: false, code: "not-found", reason: "No copy." }));
+    Object.assign(serverOptions, { privateCopies: { merge } });
+    holdRun("person-run", "default");
+    const request = {
+      token,
+      protocolVersion: CLI_PROTOCOL_VERSION,
+      verb: "privateCopyMerge",
+      args: { cwd: tempRoot, actor: "agent", name: "work" },
+    };
+    const caller = { cwd: tempRoot, workspaceId: null };
+    expect(await rawRequest({ ...request, runSecret: RUN_SECRET })).toMatchObject({ ok: true });
+    expect(merge).toHaveBeenLastCalledWith(
+      { name: "work" },
+      { ...caller, runIn: WORKSPACE_ID },
+      expect.anything(),
+    );
+    // A person's own terminal sends no run secret, and speaks for the folder it's in.
+    expect(await rawRequest(request)).toMatchObject({ ok: true });
+    expect(merge).toHaveBeenLastCalledWith(
+      { name: "work" },
+      { ...caller, runIn: undefined },
+      expect.anything(),
+    );
+  });
+
   it("runs undoAgentRun on an owner workspace as an agent undo and refuses human actor, active runs, runId, and read-only workspaces", async () => {
     const agentRunUndo = vi.fn(
       async (agentRunId: string, _planToken: string, _origin: unknown) => ({

@@ -11,6 +11,7 @@ import type { Event, JsonValue, Request, Response } from "../protocol";
 import type { EngineTransport } from "../ydoc/ydocLiveAdapter";
 import { asObject, optionalString } from "./json";
 import type { ChatReportedAgent } from "@dohc/workspace-contracts/engine";
+import { OPEN_QUESTIONS_MAX } from "@dohc/workspace-contracts/open-questions";
 import {
   isChatWorkStatus,
   isWorkUrl,
@@ -45,6 +46,8 @@ import {
 const INBAND_CONTENT_CAP_BYTES = 48 * 1024;
 const MAX_PAGE_LIMIT = 500;
 const DEFAULT_PAGE_LIMIT = 200;
+// The longest ID the desktop opens a thread or message by, as the engine counts it.
+const DESKTOP_ID_MAX = 200;
 
 interface WorkspaceState {
   channels: Map<string, ChatChannel & { wireId: string | null }>;
@@ -1080,6 +1083,8 @@ function allowedKeys(method: string): readonly string[] {
         "nowMs",
         "stageReceipt",
       ];
+    case CHATS_METHOD.decisionsListOpen:
+      return ["ownerUserId"];
     case CHATS_METHOD.decisionsListForThread:
     case CHATS_METHOD.reactionsList:
     case CHATS_METHOD.attachmentsListForThread:
@@ -1333,6 +1338,8 @@ export class ChatsLoopbackEngine implements EngineTransport {
         );
       case CHATS_METHOD.decisionsListForThread:
         return this.decisionsList(state, workspace, params);
+      case CHATS_METHOD.decisionsListOpen:
+        return this.openQuestions(state, params);
       case CHATS_METHOD.reactionSet:
         return this.replay(request, workspace, params, true, () => this.reactionSet(state, params));
       case CHATS_METHOD.reactionsList:
@@ -2459,6 +2466,45 @@ export class ChatsLoopbackEngine implements EngineTransport {
       );
     const result = page(rows, params, `${workspace}\0decisions\0${threadId}`);
     return jsonResult({ decisions: result.values, nextCursor: result.nextCursor });
+  }
+
+  // The loopback knows no hidden files or joined Groups. The engine's own tests
+  // cover leaving those out.
+  private openQuestions(state: WorkspaceState, params: ChatsJsonObject): JsonValue {
+    const owner = params.ownerUserId === null ? undefined : optionalString(params, "ownerUserId");
+    const asked = [...state.decisions.values()]
+      .flatMap((decision) => {
+        const message = state.messages.get(decision.messageId);
+        const channelId = state.threads.get(decision.threadId)?.channelId;
+        const own =
+          decision.state === "open" &&
+          (!channelId || state.channels.get(channelId)?.kind !== "dm") &&
+          message?.threadId === decision.threadId &&
+          message.author.kind === "agent" &&
+          (message.authorUserId === undefined || message.authorUserId === owner);
+        return own ? [message] : [];
+      })
+      .sort(
+        (left, right) => right.createdAtMs - left.createdAtMs || compareText(right.id, left.id),
+      );
+    const openable = asked.filter((message) =>
+      [message.id, message.threadId, state.threads.get(message.threadId)?.channelId ?? ""].every(
+        (id) => id.length <= DESKTOP_ID_MAX,
+      ),
+    );
+    return jsonResult({
+      questions: openable.slice(0, OPEN_QUESTIONS_MAX).map((message) => {
+        const thread = state.threads.get(message.threadId);
+        return {
+          threadId: message.threadId,
+          messageId: message.id,
+          askedAtMs: message.createdAtMs,
+          channelId: thread?.channelId ?? null,
+          lane: thread?.lane ?? "posts",
+        };
+      }),
+      truncated: openable.length < asked.length || openable.length > OPEN_QUESTIONS_MAX,
+    });
   }
 
   private reactionSet(state: WorkspaceState, params: ChatsJsonObject): JsonValue {

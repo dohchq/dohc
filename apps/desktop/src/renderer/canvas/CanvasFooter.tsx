@@ -186,6 +186,7 @@ export function CanvasFooter({
   expanded,
   focusMode,
   toggleFocus,
+  needsYou,
 }: {
   focusMode: boolean;
   toggleFocus: () => void;
@@ -193,6 +194,8 @@ export function CanvasFooter({
   id: string;
   expanded: boolean;
   picker: ReactNode;
+  /** What waits for the person's answer in this home, beside the tabs. */
+  needsYou?: ReactNode;
   createLabel: string;
   tabs: {
     id: string;
@@ -397,6 +400,8 @@ export function CanvasFooter({
   return (
     <footer className="cv-footer">
       {renderStrip()}
+      {/* Outside the tabs, so it comes and goes without moving one from under the pointer. */}
+      <div className="cv-needs-place">{needsYou}</div>
       <div className="cv-actions">
         <nav className="cv-dock" aria-label="Canvas tools">
           <div className="cv-zoom">

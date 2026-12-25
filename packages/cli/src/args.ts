@@ -109,7 +109,8 @@ type ExportScope =
   | { kind: "thread"; thread: string };
 
 type JsonRequestCommand =
-  | { verb: "dataset"; request: CliDatasetRequest }
+  // `once` is for `dataset watch`, which otherwise repeats.
+  | { verb: "dataset"; request: CliDatasetRequest; once?: boolean }
   | { verb: "appPublication"; request: OwnerAppPublicationRequest }
   | { verb: "ownerAppResponses"; request: OwnerAppResponsesRequest }
   | { verb: "browser"; request: BrowserRequest };
@@ -2079,6 +2080,7 @@ const ACCOUNT_VERBS = {
 
 interface JsonVerbHelp {
   summary: string;
+  flags?: readonly CliFlag[];
   notes?: readonly string[];
   required?: readonly string[];
   take?: readonly CliFieldSource[];
@@ -2126,11 +2128,14 @@ function jsonVerb<Verb extends JsonRequestCommand["verb"]>(
   verb: Verb,
   request: () => ActionRequest,
   help: JsonVerbHelp,
-  build: (value: object) => Extract<JsonRequestCommand, { verb: Verb }>,
+  build: (value: object, flags: VerbInput["flags"]) => Extract<JsonRequestCommand, { verb: Verb }>,
 ): CliVerbSpec {
   const label = `${command} ${name}`;
   const invalid = `invalid ${label} arguments; run dohc ${label} --help`;
-  const parseJson = (json: string): Extract<JsonRequestCommand, { verb: Verb }> => {
+  const parseJson = (
+    json: string,
+    flags: VerbInput["flags"],
+  ): Extract<JsonRequestCommand, { verb: Verb }> => {
     let value: unknown;
     try {
       value = JSON.parse(json);
@@ -2148,8 +2153,9 @@ function jsonVerb<Verb extends JsonRequestCommand["verb"]>(
     const missing = help.required?.find((field) => !(field in value));
     if (missing) fail(`${label} requires ${missing}`);
     try {
-      return build({ ...value, action });
+      return build({ ...value, action }, flags);
     } catch (error) {
+      if (error instanceof DohcCliError) throw error;
       const detail = formatJsonVerbError(error, help);
       fail(detail ? `invalid ${label} arguments: ${detail}; run dohc ${label} --help` : invalid);
     }
@@ -2163,12 +2169,13 @@ function jsonVerb<Verb extends JsonRequestCommand["verb"]>(
     get fields() {
       return request().options.find(({ shape }) => shape.action.value === action)?.shape;
     },
-    parse: ({ operands }) => {
+    parse: ({ operands, flags }) => {
       const [json, ...extra] = operands;
       if (!json) fail(`${label} requires one JSON object; run dohc ${label} --help`);
       noExtraArgs(extra, label);
-      if (json === "-") return { verb, stdinJson: parseJson } as StdinJsonCommand;
-      return parseJson(json);
+      if (json === "-")
+        return { verb, stdinJson: (raw: string) => parseJson(raw, flags) } as StdinJsonCommand;
+      return parseJson(json, flags);
     },
   };
 }
@@ -2217,6 +2224,21 @@ const DATASET_HELP: Record<CliDatasetRequest["action"], JsonVerbHelp> = {
     summary: "List saved operations, with values to undo edits.",
     notes: [
       "Reads from the Collection's authority: when place.kind is server, headRevision is the server's current head revision.",
+    ],
+  },
+  watch: {
+    summary: "Wait for a Collection's records or rules to change. Repeat until interrupted.",
+    flags: [
+      {
+        name: "--once",
+        text: "Return after the first changes. With timeoutMs, up to 25000, return when the time runs out too.",
+      },
+    ],
+    take: [{ field: "afterRevision", from: "watch", path: "afterRevision" }],
+    notes: [
+      "Prints one line of JSON for each batch of changes, oldest first. Each change has its revision, operation and time, and its author and the tables it changed when History knows them. Read the records with call or sql.",
+      "Pass afterRevision to start with the changes since that revision, such as headRevision from history.",
+      "A change to rules, or one on the workspace's server, can take up to 25 seconds to show.",
     ],
   },
   historyRevision: { summary: "Show the saved source of one past revision." },
@@ -2425,7 +2447,7 @@ const APP_HELP: Record<OwnerAppPublicationRequest["action"], JsonVerbHelp> = {
       "Verify a candidate or a local app in dohc's sandbox against an empty ephemeral Collection.",
     notes: [
       "Pass exactly one of appRoot (compile candidate without preparing an approval) or publicationId (verify an active local publication's pinned bundle).",
-      "For a Personal app, from personalFolder in a canvas shared with you, add personal: true. A canvas share keeps its lists' rules with the owner, so for an app that uses a shared list verifyFrontend answers collection_rules_unavailable; go on to prepareLocal and approve.",
+      "For a Personal app, from personalFolder in a canvas shared with you, add personal: true. A canvas share keeps its lists' rules with the owner, so for an app that uses a shared list verifyFrontend answers collection_rules_unavailable; go on to prepareLocal, then approve an update within its access, or say that it waits for the person in Your apps on that canvas.",
       "Runs in an isolated offline sandbox against a fresh empty ephemeral database; live Collection records and workspace files are never read or mutated.",
       "Optional expectStartupBackend checks calls fired on load. Optional steps run waitFor (selector, optional textIncludes), fill (selector, value), and click (selector, optional expectBackend matched against calls triggered by that click).",
       "dohc_test_app only checks folder detection; verifyFrontend compiles and executes the app under dohc's real CSP and dohc-app-channel broker.",
@@ -2446,9 +2468,10 @@ const APP_HELP: Record<OwnerAppPublicationRequest["action"], JsonVerbHelp> = {
   personalFolder: {
     summary: "Show your Personal app folder for a canvas shared with you, and the apps in it.",
     notes: [
-      "Each subfolder is one Personal app. It stays on this computer and never syncs to the workspace.",
+      "Each subfolder is one Personal app. It stays on this computer and never syncs to the workspace. missing marks an approved app whose folder is gone; the person can stop it in Your apps.",
       "A canvas shared with you by name qualifies until the share ends. A copy opened from a share link doesn't.",
-      "Run prepareLocal, listLocal, and checkLocal with appRoot set to the subfolder's name, and verifyFrontend with that appRoot and personal: true. launchLocal and withdraw take the publicationId that listLocal shows.",
+      "Run prepareLocal, listLocal, and checkLocal with appRoot set to the subfolder's name, and verifyFrontend with that appRoot and personal: true. launchLocal and withdraw take the publicationId that listLocal shows, and reviewReactivation takes one from its history.",
+      "approve opens an app that asks for nothing, and an update within the access its person gave. Anything else, and a list's changed rules, waits for the person in dohc: Your apps on that canvas, then App access.",
       'On a canvas shared with you, name a list by its datasetId, from links work and dataset describe: { "dataset": { "kind": "dataset", "datasetId": "<id>", "operations": ["listTrips"] } }.',
       "Set open to true to show the folder in your file manager.",
     ],
@@ -2644,15 +2667,21 @@ const DATASET_VERBS: Record<string, CliVerbSpec> = Object.fromEntries(
       "dataset",
       () => (action === "call" ? { options: [DatasetCallRequest] } : DatasetRequest),
       DATASET_HELP[action],
-      (value) => ({
-        verb: "dataset",
-        request: (action === "call"
-          ? DatasetCallRequest
-          : "datasetId" in value
-            ? ReceivedListRequest
-            : DatasetRequest
-        ).parse(value),
-      }),
+      (value, flags) => {
+        const once = flags.has("--once");
+        if (action === "watch" && !once && "timeoutMs" in value)
+          fail("dataset watch takes timeoutMs only with --once");
+        return {
+          verb: "dataset",
+          request: (action === "call"
+            ? DatasetCallRequest
+            : "datasetId" in value
+              ? ReceivedListRequest
+              : DatasetRequest
+          ).parse(value),
+          ...(action === "watch" && { once }),
+        };
+      },
     ),
   ]),
 );
@@ -3876,6 +3905,15 @@ function seeHelp(name: string, candidates: readonly string[]): string {
   return meant ? `did you mean '${meant}'? Run` : "run";
 }
 
+/** Whether these arguments run a watch, which ends quietly on Ctrl+C. */
+export function isWatchCommand(argv: readonly string[]): boolean {
+  try {
+    return stripGlobalFlags(argv).tokens[1] === "watch";
+  } catch {
+    return false;
+  }
+}
+
 export function parseCliArguments(
   argv: readonly string[],
   env: Readonly<Record<string, string | undefined>> = process.env,
@@ -3909,9 +3947,15 @@ export function parseCliArguments(
     global.actorFlag ||
     global.agentId !== undefined ||
     (commandName === "chat" && (verbName === "watch" || env.DOHC_CHAT_ACTOR === "agent"));
-  const body = verb.parse({ ...readVerbInput(`${commandName} ${verbName}`, verb, tokens), env });
-  // A watch that keeps running takes its secret from the environment.
-  if (global.agentSecret !== undefined && body.verb === "watch" && !body.once)
+  const input = readVerbInput(`${commandName} ${verbName}`, verb, tokens);
+  const body = verb.parse({ ...input, env });
+  // A watch that keeps running takes its secret from the environment. A Collection's runs until the
+  // first change even once.
+  if (
+    global.agentSecret !== undefined &&
+    verbName === "watch" &&
+    (commandName === "dataset" || !input.flags.has("--once"))
+  )
     fail("A watch keeps running, so set DOHC_AGENT_SECRET instead of --agent-secret");
   return {
     actor: agent ? "agent" : "human",

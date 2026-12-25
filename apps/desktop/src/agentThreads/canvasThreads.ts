@@ -6,7 +6,7 @@ import { movedBack, sameBounds } from "../canvasPlacement";
 import { CanvasThreadLink, type canvasThreadOperations } from "../ipc/bridgeContract";
 import { actionRefusedError } from "../ipc/errorWords";
 import type { OperationHandlers } from "../ipc/operationTable";
-import { T3CodeError } from "./t3Code";
+import { T3CodeError, type T3CodeAnswered } from "./t3Code";
 import type { T3CodeConnection } from "./t3CodeConnection";
 import { createThreadWork } from "./threadWork";
 
@@ -59,6 +59,8 @@ export function createCanvasThreads(deps: {
   canvasExists(scope: Scope): Promise<boolean>;
   open(url: string): Promise<void>;
   changed(): void;
+  /** The person sent an answer to a question, and T3 Code said what became of it. */
+  answered?(requestId: string, status: T3CodeAnswered): void;
 }) {
   const t3 = deps.connection;
   const threadWork = createThreadWork(t3);
@@ -113,7 +115,11 @@ export function createCanvasThreads(deps: {
     // A child id is a selection, never authority to read an unrelated thread.
     const { thread } = await t3.conversation(link.threadId, op.signal);
     const page = await t3.children(thread.projectId, link.threadId, op.signal);
-    if (!page.children.some((c) => c.id === target.childId))
+    // T3 Code's page may be too short for it, though its question reached the person.
+    const mine =
+      page.children.some((c) => c.id === target.childId) ||
+      (page.more && (await t3.look(target.childId, op.signal)).subagentOf === link.threadId);
+    if (!mine)
       throw actionRefusedError("This child thread is no longer listed. Return to the main thread.");
     await current(target, op);
     return target.childId;
@@ -296,11 +302,15 @@ export function createCanvasThreads(deps: {
     },
     async answerCanvasThreadQuestion(target, { operation }) {
       const id = await question(target, operation);
-      return { status: id ? await t3.answer(id, target.requestId, target.answers) : "closed" };
+      const status = id ? await t3.answer(id, target.requestId, target.answers) : "closed";
+      if (id) deps.answered?.(target.requestId, status);
+      return { status };
     },
   };
   return {
     handlers,
+    /** Every link on this computer, oldest first. */
+    links: load,
     async hasLinks() {
       const rows = await load();
       for (const { row, until } of removed.values()) if (until > Date.now()) rows.push(row);

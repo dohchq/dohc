@@ -19,6 +19,7 @@ import { OpenExternallyLink } from "../fileInspectorUi";
 import { ShellErrorReporter } from "../shell/useShellError";
 import { addSelectOption } from "./schemaAuthoring";
 import { settleSharedMoves } from "../canvas/unsentSharedMoves";
+import { settleTableSaves } from "../transactionalWriteQueue";
 import { rewriteCollectionSchema } from "./schemaWrite";
 
 // The global host keeps accepted edits alive when navigation unmounts a page.
@@ -32,6 +33,7 @@ const FRONTMATTER_FIELD = "frontmatter";
 export const FILE_LOCKED_REPORT_MS = 15_000;
 
 export const COLLECTION_WRITE_STALL_MS = 20_000;
+const TABLE_SAVES_MS = 2_000;
 
 export const RECORD_ADMISSION_WAIT_MS = 45_000;
 
@@ -651,13 +653,14 @@ function retainFailure(
  * to copy. The list outlives the workspace's shell, so the entry is there
  * when the window shows another workspace. It has no retry, since no file
  * exists to write to: the person copies the values, then discards it.
+ * Answers the entry's id.
  */
 export function retainUnsavedCollectionRecord(
   workspaceId: string,
   collectionPath: string,
   values: Readonly<Record<string, CollectionValue>>,
   message: string,
-): void {
+): number {
   nextWriteId += 1;
   failures = [
     ...failures,
@@ -678,6 +681,7 @@ export function retainUnsavedCollectionRecord(
     },
   ];
   notify();
+  return nextWriteId;
 }
 
 /**
@@ -943,10 +947,10 @@ export function retryCollectionFieldWrite(id: number): void {
   );
 }
 
-/** The user's explicit decision to drop a retained failure's value. */
-export function discardCollectionFieldWrite(id: number): void {
+/** The user's explicit decision to drop a retained failure's value. False when it was gone already. */
+export function discardCollectionFieldWrite(id: number): boolean {
   const discarded = failures.find((entry) => entry.id === id);
-  if (!discarded) return;
+  if (!discarded) return false;
   failures = failures.filter((entry) => entry.id !== id);
   discarded.onDiscarded?.();
   const key = keyFor(discarded.workspaceId, discarded.collectionPath);
@@ -958,6 +962,7 @@ export function discardCollectionFieldWrite(id: number): void {
     statuses.set(key, { ...current, error: remaining?.message ?? null });
   }
   notify();
+  return true;
 }
 
 /** True while an accepted cell edit has not reached its record's document. */
@@ -1027,7 +1032,11 @@ function unsavedValueText(value: unknown): string {
 // Opening another workspace revokes the session its queued document edits and moved
 // widgets still need.
 export async function settlePreviousWorkspace(workspaceId: string, cancelled: () => boolean) {
-  await settleSharedMoves(COLLECTION_WRITE_STALL_MS);
+  // A change to a table that has not reached this computer's file by then stays in this window, and is saved once its workspace opens again.
+  await Promise.all([
+    settleSharedMoves(COLLECTION_WRITE_STALL_MS),
+    settleTableSaves(workspaceId, TABLE_SAVES_MS),
+  ]);
   const settled = await settleCollectionFieldWrites(workspaceId, {
     stallMs: COLLECTION_WRITE_STALL_MS,
   });

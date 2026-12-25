@@ -14,7 +14,7 @@ import {
   type ApprovalAgent,
 } from "@dohc/security-contract/approval-provenance";
 import type { AppAccessChange } from "@dohc/cli/app-publication";
-import type { AppApprover } from "./appApproval";
+import { grantRefusal, type AppApprover } from "./appApproval";
 import {
   isDatasetColumnField,
   parseDatasetDefinition,
@@ -379,6 +379,7 @@ async function readProposalIn(
   workspaceId: string,
   root: string,
   rawStageId: string,
+  unread = () => {},
 ): Promise<StoredStageProposal | null> {
   try {
     const stageId = normalizeStageId(rawStageId);
@@ -412,10 +413,15 @@ async function readProposalIn(
     )
       return null;
     return parsed;
-  } catch {
+  } catch (error) {
+    if (isUnread(error)) unread();
     return null;
   }
 }
+
+/** The disk refused the read. A review that is missing or damaged is none that anyone can approve. */
+const isUnread = (error: unknown) =>
+  !["ENOENT", undefined].includes((error as NodeJS.ErrnoException).code);
 
 const readStagedFile = async (path: string, message: string): Promise<Buffer> => {
   try {
@@ -633,18 +639,19 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
     ...(await deps.compareApp?.(proposal.app.candidate, staged)),
   });
 
-  async function listProposalsIn(root: string): Promise<StoredStageProposal[]> {
+  async function listProposalsIn(root: string, unread = () => {}): Promise<StoredStageProposal[]> {
     deps.assertCurrent();
     let entries: string[];
     try {
       entries = await readdir(root);
-    } catch {
+    } catch (error) {
+      if (isUnread(error)) unread();
       return [];
     }
     const found: StoredStageProposal[] = [];
     for (const name of entries) {
       if (!UUID_RE.test(name)) continue;
-      const proposal = await readProposalIn(deps.workspaceId, root, name);
+      const proposal = await readProposalIn(deps.workspaceId, root, name, unread);
       if (proposal) found.push(proposal);
     }
     found.sort((a, b) => b.createdAtMs - a.createdAtMs || a.stageId.localeCompare(b.stageId));
@@ -652,14 +659,16 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
   }
 
   return {
-    async list(appRoot?: string): Promise<StagedAppSummary[]> {
+    /** `unread` says that a review may be missing from the answer. */
+    async list(appRoot?: string, unread = () => {}): Promise<StagedAppSummary[]> {
       deps.assertCurrent();
       const found = await readOwnedLocalStateFolder(
         deps.workspaceRoot,
         "staged-apps",
         async (dir) => {
+          if (dir === "unusable") unread();
           if (dir === null || dir === "unusable") return [];
-          const proposals = await listProposalsIn(dir);
+          const proposals = await listProposalsIn(dir, unread);
           return Promise.all(
             proposals
               .filter((proposal) => appRoot === undefined || proposal.appRoot === appRoot)
@@ -1185,7 +1194,7 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
           proposal.app.candidate,
           input.fromWindow === true,
         );
-        if (refused) throw new Error(refused.reason);
+        if (refused) throw grantRefusal(refused, proposal.app.candidate);
         const by = await deps.admitApp(proposal.app.candidate, verifiedCollections);
         deps.assertCurrent();
         input.signal.throwIfAborted();

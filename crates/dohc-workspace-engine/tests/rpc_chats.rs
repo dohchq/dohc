@@ -2259,3 +2259,86 @@ async fn passive_store_pulls_chat_rows_but_refuses_local_actor_key_admission() {
         Ok::<_,rusqlite::Error>(())
     }).unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn open_questions_come_from_the_named_owner_and_this_workspace_alone() {
+    let first = ScratchDir::new().expect("first scratch");
+    let second = ScratchDir::new().expect("second scratch");
+    let transport = InProcessTransport::new(Arc::new(EngineService::new()));
+    let handle = open_workspace(&transport, &first, 1, "rpc-questions").await;
+    let other = open_workspace(&transport, &second, 2, "rpc-questions-other").await;
+    let mut id = 10;
+    call(
+        &transport,
+        &handle,
+        &mut id,
+        "chats.channels.create",
+        json!({ "channelId": "channel", "name": "General", "kind": "channel", "nowMs": 10 }),
+    )
+    .await;
+    for (message, account, now) in [
+        ("local", None, 20),
+        ("owner", Some("owner"), 30),
+        ("recipient", Some("recipient"), 40),
+    ] {
+        let mut params = json!({
+            "channelId": "channel",
+            "threadId": format!("thread-{message}"),
+            "messageId": message,
+            "authorKind": "agent",
+            "authorDisplayName": "Nova",
+            "body": "Ship it?",
+            "needsDecision": true,
+            "nowMs": now,
+        });
+        if let Some(account) = account {
+            params["authorUserId"] = json!(account);
+        }
+        call(&transport, &handle, &mut id, "chats.threads.start", params).await;
+    }
+    let listed = |message: &str, now: i64| {
+        json!({
+            "threadId": format!("thread-{message}"),
+            "messageId": message,
+            "askedAtMs": now,
+            "channelId": "channel",
+            "lane": "posts",
+        })
+    };
+    let method = "chats.decisions.listOpen";
+    for (owner, questions) in [
+        (
+            json!("owner"),
+            json!([listed("owner", 30), listed("local", 20)]),
+        ),
+        (Value::Null, json!([listed("local", 20)])),
+    ] {
+        let found = call(
+            &transport,
+            &handle,
+            &mut id,
+            method,
+            json!({ "ownerUserId": owner }),
+        )
+        .await;
+        assert_eq!(found, json!({ "questions": questions, "truncated": false }));
+    }
+    let elsewhere = call(
+        &transport,
+        &other,
+        &mut id,
+        method,
+        json!({ "ownerUserId": "owner" }),
+    )
+    .await;
+    assert_eq!(elsewhere, json!({ "questions": [], "truncated": false }));
+    let spoofed = call_error(
+        &transport,
+        &other,
+        &mut id,
+        method,
+        json!({ "ownerUserId": "owner", "workspaceId": "rpc-questions" }),
+    )
+    .await;
+    assert_eq!(spoofed.code, ErrorCode::InvalidParams);
+}

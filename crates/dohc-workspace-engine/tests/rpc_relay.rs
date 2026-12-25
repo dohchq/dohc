@@ -8,6 +8,8 @@ mod folder_case;
 mod large_files;
 #[path = "rpc_relay/offline_typing.rs"]
 mod offline_typing;
+#[path = "rpc_relay/pulled_removals.rs"]
+mod pulled_removals;
 #[path = "rpc_relay/rebuild.rs"]
 mod rebuild;
 #[path = "rpc_relay/scene_images.rs"]

@@ -1,4 +1,4 @@
-import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { initializeAppDatabase } from "@dohc/app-backend-runtime";
@@ -164,6 +164,22 @@ it("switches to new records whole, also while something reads the old ones", asy
   expect((await readdir(folder(datasetId))).sort()).toEqual(
     [...own, basename(last), "rules.json"].sort(),
   );
+});
+
+it("never follows a link out of the copy", async () => {
+  const shop = await store("shop", root);
+  const paths = await put(orders.files);
+  const { revision, schemaSql, operationSource } = orders;
+  const records = await emptyDatabase(orders);
+  await shop.host.startWithRecords({ revision, schemaSql, operationSource, records });
+  const elsewhere = join(scratch, "elsewhere");
+  for (const made of [elsewhere, folder()]) await mkdir(made, { mode: 0o700 });
+  await symlink(elsewhere, folder(datasetId), "junction");
+  expect(await take(paths, { local: shop.host })).toMatchObject({
+    records: [],
+    recordsLeftOut: [{ name: "Orders", reason: expect.stringContaining("records") }],
+  });
+  expect(await readdir(elsewhere)).toEqual([]);
 });
 
 it("says why records didn't come, and keeps the ones the copy has", async () => {

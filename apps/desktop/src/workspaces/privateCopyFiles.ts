@@ -17,6 +17,7 @@ import { isFolderMarkerPath } from "@dohc/security-contract/access-rules";
 import {
   MAX_VERSIONED_BINARY_FILE_BYTES,
   type MomentWriteAuthor,
+  VersionedTextStoreError,
 } from "@dohc/workspace-contracts/engine";
 import { pathCollisionKey } from "@dohc/workspace-contracts/path-floor";
 import { validateUserMaterializePath } from "@dohc/workspace-contracts/workspace-paths";
@@ -600,7 +601,8 @@ export async function settleConflict(
 export class ApprovedFilesChangedError extends Error {
   override name = "ApprovedFilesChangedError";
   constructor(readonly paths: string[]) {
-    super("The workspace changed after dohc asked, so nothing was merged.");
+    const more = paths.length > 1 ? ` and ${paths.length - 1} more` : "";
+    super(`${paths[0]}${more} changed after dohc asked.`);
   }
 }
 
@@ -661,8 +663,10 @@ export async function writeApprovedFiles(
 
   const at = { workspaceId, versionId, author, metadata: { ...quiet, summary, correlationId } };
   const done: CopyStep[] = [];
+  let writing = "";
   try {
     for (const step of steps) {
+      writing = step.path;
       if (step.change === "deleted") {
         const { path, before } = step;
         await engine.deleteTextFile({ ...at, path, expectedSha256: before.sha256 });
@@ -693,7 +697,11 @@ export async function writeApprovedFiles(
       done.push(step);
     }
   } catch (error) {
-    throw new MergeStoppedError(done, error);
+    const changed =
+      error instanceof VersionedTextStoreError &&
+      ["write-precondition-failed", "target-path-exists"].includes(error.code);
+    const cause = changed ? new ApprovedFilesChangedError([writing]) : error;
+    throw done.length > 0 ? new MergeStoppedError(done, cause) : cause;
   }
 }
 
@@ -722,7 +730,7 @@ async function moveFile(
       createHash("sha256")
         .update(await readFile(source))
         .digest("hex") === before.sha256;
-    if (!approved) throw new Error(`${from} changed after you approved the merge.`);
+    if (!approved) throw new ApprovedFilesChangedError([from]);
     const outcome = await moveFileUnderHold.call(engine, { holdId, fromPath: from, toPath: path });
     if (!outcome.moved) {
       // A Mac says a file's own name in other capitals is taken, and some disks

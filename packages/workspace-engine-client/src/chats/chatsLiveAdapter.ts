@@ -18,6 +18,7 @@ import type {
   ChatThreadLane,
 } from "@dohc/workspace-contracts/engine";
 import type { ChatWorkReport } from "@dohc/workspace-contracts/chat-work";
+import type { HomeOpenQuestions } from "@dohc/workspace-contracts/open-questions";
 import {
   CHATS_METHOD,
   decodeChatsResult,
@@ -558,6 +559,22 @@ export class ChatsLiveAdapter {
       cursor = page.nextCursor ?? undefined;
     } while (cursor !== undefined);
     return rows;
+  }
+
+  // The open questions the owner's own agents asked in the owner's home.
+  // `ownerUserId` comes from the workspace's registry entry, never from a caller.
+  async listOpenQuestions(input: {
+    workspaceId: string;
+    ownerUserId: string | null;
+  }): Promise<HomeOpenQuestions> {
+    this.assertWorkspace(input.workspaceId);
+    const { questions, truncated } = await this.request(CHATS_METHOD.decisionsListOpen, {
+      ownerUserId: input.ownerUserId,
+    });
+    return {
+      questions: questions.map((question) => ({ workspaceId: input.workspaceId, ...question })),
+      truncated,
+    };
   }
 
   async listThreadAttachments(workspaceId: string, threadId: string): Promise<ChatAttachment[]> {
