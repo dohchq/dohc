@@ -10,6 +10,7 @@ import type { AppPublicationCandidate } from "@dohc/security-contract/app-public
 import type { ApprovalAgent } from "@dohc/security-contract/approval-provenance";
 import type { AppDatasetCapability, DatasetRevision } from "@dohc/security-contract/dataset";
 import { displayAppDatasetCapability } from "@dohc/security-contract/dataset-authorization";
+import type { SharedAppWait } from "../ipc/bridgeContract";
 
 /** Who approves an app, as main knows it. Never built from what a caller says about itself. */
 export interface AppApprover {
@@ -42,7 +43,7 @@ export const asksFor = (parts: readonly string[]) => {
 };
 
 /** What an app waits for: words for its notice, and a digest that also tells apart requests that read the same. */
-export type AppWaits = { words: string; request: string };
+export type AppWaits = { words: string; request: string; sharedApp?: SharedAppWait };
 
 /** A refusal that waits for a person, with what it compared. */
 export class AppWaitsError extends Error {
@@ -129,20 +130,23 @@ export function sharedAccessRefusal(
   live: AppPublicationCandidate | null,
   ended: boolean,
   rules?: KeptRules,
-): string | null {
+): Error | null {
   const share =
     audience === "canvas"
       ? "Only a person can include it, in dohc: open the canvas, choose Share, then Manage apps in that person’s menu."
       : "Only a person can publish it, in dohc: open the app’s widget menu and choose Publish app.";
-  if (ended) return `This app was unpublished from this link. ${share}`;
   const added = addedAppAccess(
     live ?? { capabilities: [] },
     next,
     (held, cap) => rules?.kept.has(keptRule(held, cap)) === true,
   );
+  const waits = (why: string, asks: string[]) => new AppWaitsError(`${why}. ${share}`, next, asks);
+  if (ended)
+    return waits("This app was unpublished from this link", ["be published again", ...added]);
   if (!added.length) return null;
-  if (rules?.unread.length) return `${unreadRules(rules.unread)} Try again. ${share}`;
-  return `This app asks to ${asksFor(added)}, ${live ? "which the version people have now can't" : "and no one has shared that yet"}. ${share}`;
+  if (rules?.unread.length) return new Error(`${unreadRules(rules.unread)} Try again. ${share}`);
+  const than = live ? "which the version people have now can't" : "and no one has shared that yet";
+  return waits(`This app asks to ${asksFor(added)}, ${than}`, added);
 }
 
 /** What another build of an app adds to the access it holds and drops from it, for the person who decides. */

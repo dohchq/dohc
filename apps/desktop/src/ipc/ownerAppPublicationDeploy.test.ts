@@ -14,6 +14,8 @@ import { APP_PUBLICATION_LIMITS } from "../workspaces/ownerAppPublication";
 import { keptRule, type KeptRules } from "../workspaces/appApproval";
 import { compileClosedApp } from "../workspaces/closedAppCompiler";
 import { localOwnerCliCaller } from "./localOwnerAppPublication";
+import type { SharedAppWaits } from "../notices/sharedAppWaits";
+import type { SharedAppWait } from "./bridgeContract";
 import { createOwnerAppPublicationHandler } from "./ownerAppPublicationIpc";
 import { OwnerAppPublicationResult } from "./ownerAppPublicationContract";
 
@@ -242,6 +244,10 @@ function fakeRelay() {
         capability: body.capability,
       };
     }
+    if (action === "withdraw") {
+      row.active = false;
+      return { ...row, authorityRevision: ++row.authorityRevision, owner: owner(row) };
+    }
     if (action === "reactivate") {
       row.authorityRevision++;
       activate(row);
@@ -288,8 +294,21 @@ function harness(
       _next: AppPublicationCandidate,
     ): Promise<KeptRules> => ({ kept: new Set(), unread: [] }),
   );
+  /** The apps that wait here, as the notice store keeps them. */
+  const waiting = new Map<string, { says: string; at: SharedAppWait }>();
+  const waits: Pick<SharedAppWaits, "ask" | "settle"> = {
+    async ask(_workspaceId, { appRoot, waits: { words } }, { grantId, live, reference }) {
+      waiting.set(appRoot, { says: words, at: { grantId, live, reference } });
+    },
+    async settle(_workspaceId, settled) {
+      for (const [appRoot, { at }] of waiting)
+        if (await settled(appRoot, { ...at, ...(at.reference ? { canvas: "c" } : {}) }))
+          waiting.delete(appRoot);
+    },
+  };
   const create = (fromWindow?: true) =>
     createOwnerAppPublicationHandler({
+      waits,
       callerKey: localOwnerCliCaller,
       ...(fromWindow ? { fromWindow } : { keptRules }),
       inRoom: () => options.room === true,
@@ -369,6 +388,8 @@ function harness(
     verify,
     keptRules,
     call,
+    click,
+    waiting,
     deploy,
     confirm,
     share,
@@ -543,6 +564,109 @@ describe("deploy", () => {
     expect(
       h.server.bodies.findLast(({ path }) => path.endsWith("/collection-approval"))?.body,
     ).toHaveProperty("requireActiveBindingsFrom");
+  });
+
+  const says = "It asks to use more of app/responses.";
+  const listed = { action: "list", appRoot: "app" };
+
+  it("waits for a person once an agent can't publish, until they publish it here", async () => {
+    const h = harness();
+    useCollection(h);
+    await expect(h.deploy()).rejects.toThrow(ONLY_A_PERSON);
+    const first = { says, at: { grantId: null, live: null, reference: undefined } };
+    expect(h.waiting.get("app")).toEqual(first);
+    // Opening Publish app settles nothing by itself.
+    await h.click(listed);
+    expect(h.waiting.get("app")).toEqual(first);
+    const { publicationId } = await h.share();
+    expect(h.waiting.size).toBe(0);
+
+    h.source.set(
+      "app/app.publish.json",
+      manifest({ collection: { ...collection, allowedFields: ["name", "note"] } }),
+    );
+    h.source.set(
+      "app/responses/collection.yaml",
+      Buffer.from("fields:\n  name:\n    type: text\n  note:\n    type: text\n"),
+    );
+    await expect(h.deploy()).rejects.toThrow(ONLY_A_PERSON);
+    expect(h.waiting.get("app")?.at).toMatchObject({ grantId: "g1", live: publicationId });
+    // The agent takes back what it asked for, so nothing waits.
+    useCollection(h);
+    expect(await h.deploy()).toMatchObject({ unchanged: true });
+    expect(h.waiting.size).toBe(0);
+  });
+
+  it("stops waiting once Publish app's list shows a version from elsewhere, or none", async () => {
+    const h = harness();
+    const first = await h.publishFirst();
+    useCollection(h);
+    const ask = async () => {
+      await expect(h.deploy()).rejects.toThrow(ONLY_A_PERSON);
+      await h.click(listed);
+      await h.click({ action: "list", appRoot: "other" });
+      expect(h.waiting.size).toBe(1);
+    };
+    await ask();
+    const live = h.server.publications.get(first.publicationId)!;
+    const elsewhere = { ...live, publicationId: "e".repeat(64), createdAtMs: 99 };
+    // Another link's version says nothing about this one.
+    h.server.publications.set(elsewhere.publicationId, { ...elsewhere, grantId: "g2" });
+    await h.click(listed);
+    expect(h.waiting.size).toBe(1);
+    live.active = false;
+    h.server.publications.set(elsewhere.publicationId, elsewhere);
+    await h.click(listed);
+    expect(h.waiting.size).toBe(0);
+
+    await ask();
+    elsewhere.active = false;
+    await h.click(listed);
+    expect(h.waiting.size).toBe(0);
+  });
+
+  it("stops waiting once the person unpublishes the app, and says so when an agent asks again", async () => {
+    const h = harness();
+    const { publicationId, authorityRevision } = await h.publishFirst();
+    useCollection(h);
+    await expect(h.deploy()).rejects.toThrow(ONLY_A_PERSON);
+    await h.click({
+      action: "withdraw",
+      publicationId,
+      expectedAuthorityRevision: authorityRevision,
+    });
+    expect(h.waiting.size).toBe(0);
+    await expect(approveDirectly(h)).rejects.toThrow("This app was unpublished from this link.");
+    expect(h.waiting.get("app")).toEqual({
+      says: "It asks to be published again and use more of app/responses.",
+      at: { grantId: "g1", live: null, reference: undefined },
+    });
+    await h.share();
+    expect(h.waiting.size).toBe(0);
+  });
+
+  it("stops waiting once the app is gone", async () => {
+    const h = harness();
+    useCollection(h);
+    await expect(h.deploy()).rejects.toThrow(ONLY_A_PERSON);
+    h.source.clear();
+    await h.click(listed);
+    expect(h.waiting.size).toBe(0);
+  });
+
+  it("keeps no request that doesn't wait for a person, or comes from a Room", async () => {
+    const h = harness();
+    await h.publishFirst();
+    useCollection(h);
+    h.keptRules.mockResolvedValue({ kept: new Set(), unread: ["Guests"] });
+    await expect(h.deploy()).rejects.toThrow("Try again.");
+    h.verify.mockResolvedValueOnce({ ...verified, ok: false });
+    await expect(h.deploy()).rejects.toThrow("failed verifyFrontend");
+    expect(h.waiting.size).toBe(0);
+    const room = harness({ room: true, server: h.server });
+    useCollection(room);
+    await expect(room.deploy()).rejects.toThrow(ONLY_A_PERSON);
+    expect(room.waiting.size).toBe(0);
   });
 
   it("doesn't bring back Collection access its owner ended, though the app is unchanged", async () => {

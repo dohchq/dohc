@@ -101,7 +101,7 @@ it("shows one toast and row for an app that waits, and opens its place", async (
     action: { label: "App access" },
   });
   act(() => view.result.current.runShellErrorAction(error!.id));
-  expect(open).toHaveBeenCalledExactlyOnceWith("board");
+  expect(open).toHaveBeenCalledExactlyOnceWith("board", undefined);
   // Opening it leaves the row. Main takes it away once nothing waits.
   expect(seen(view)).toEqual([["board waits for you", "It asks to use Stock.", false]]);
   rows = [];
@@ -123,6 +123,31 @@ it("shows a request it told of before a restart without another toast, and a new
   await waitFor(() =>
     expect(seen(view)).toEqual([["board waits for you", "It asks to use Prices.", true]]),
   );
+});
+
+it("keeps a row for each place an app waits, and opens that one", async () => {
+  const link = { grantId: "g1", live: null };
+  const ana = { grantId: "g2", live: null, reference: "r", canvas: "c" };
+  const at = (share: string, sharedApp: NoticeRow["sharedApp"]) =>
+    row("board", share, { target: { path: "board", share }, sharedApp });
+  rows = [row("board", "itself"), at("link", link), at("g2", ana)];
+  const view = start();
+  await waitFor(() => expect(seen(view)).toHaveLength(3));
+  const { shellErrors } = view.result.current;
+  expect(shellErrors.map(({ message, action }) => [message, action?.label])).toEqual([
+    ["itself", "App access"],
+    ["link", "Publish app"],
+    ["g2", "Manage apps"],
+  ]);
+  for (const { id } of shellErrors) act(() => view.result.current.runShellErrorAction(id));
+  expect(open.mock.calls).toEqual([
+    ["board", undefined],
+    ["board", link],
+    ["board", ana],
+  ]);
+  rows = rows.slice(0, 2);
+  await changed();
+  await waitFor(() => expect(seen(view)).toHaveLength(2));
 });
 
 it("shows only this workspace's apps, and nothing else in the list", async () => {

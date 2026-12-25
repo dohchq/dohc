@@ -15,6 +15,8 @@ import {
   createOwnerAppPublicationHandler,
   registerOwnerAppPublicationIpc,
 } from "./ownerAppPublicationIpc";
+import type { SharedAppWaits } from "../notices/sharedAppWaits";
+import type { SharedAppWait } from "./bridgeContract";
 import { OwnerAppPublicationResult } from "./ownerAppPublicationContract";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import type { DatasetDefinition } from "@dohc/security-contract/dataset";
@@ -135,7 +137,20 @@ function harness() {
   );
   let handler!: (event: { sender: { id: number } }, payload: unknown) => unknown;
   const sharesChanged = vi.fn<(workspaceId: string) => void>();
+  /** The apps that wait here, as the notice store keeps them. */
+  const waiting = new Map<string, { says: string; at: SharedAppWait }>();
+  const waits: Pick<SharedAppWaits, "ask" | "settle"> = {
+    async ask(_workspaceId, { appRoot, waits: { words } }, { grantId, live, reference }) {
+      waiting.set(appRoot, { says: words, at: { grantId, live, reference } });
+    },
+    async settle(_workspaceId, settled) {
+      for (const [appRoot, { at }] of waiting)
+        if (await settled(appRoot, { ...at, ...(at.reference ? { canvas: "c" } : {}) }))
+          waiting.delete(appRoot);
+    },
+  };
   const shared = {
+    waits,
     sharesChanged,
     remoteForWorkspace: remote,
     currentCredentialGeneration: () => credentialGeneration,
@@ -198,6 +213,7 @@ function harness() {
     upload,
     relay,
     sharesChanged,
+    waiting,
     invoke,
     cli,
     prepare,
@@ -463,9 +479,12 @@ it("lets an agent update what a canvas recipient has, and leaves the first inclu
     `This app asks to use Responses, and no one has shared that yet. ${refusal}`,
   );
   expect(h.upload).not.toHaveBeenCalled();
+  const at = { grantId: "g", live: null, reference: canvas.reference };
+  expect([...h.waiting]).toEqual([["app", { says: "It asks to use Responses.", at }]]);
 
   const first = await include(h.invoke, null);
   if (first.kind !== "published") throw Error("Expected a publication");
+  expect(h.waiting.size).toBe(0);
   const relay = h.relay.getMockImplementation()!;
   const sent = h.relay.mock.calls.findLast(([, path]) => path.endsWith("/app-publications"))!;
   const { candidate } = JSON.parse(String(sent[2]!.body));
@@ -477,9 +496,39 @@ it("lets an agent update what a canvas recipient has, and leaves the first inclu
   h.source.set("app/index.js", Buffer.from("document.body.textContent='later';"));
   await expect(include(agent, first.publicationId)).resolves.toMatchObject({ kind: "published" });
   using([id(5), id(6)]);
-  await expect(include(agent, first.publicationId)).rejects.toThrow(
-    `which the version people have now can't. ${refusal}`,
-  );
+  const ask = async () => {
+    await expect(include(agent, first.publicationId)).rejects.toThrow(
+      `which the version people have now can't. ${refusal}`,
+    );
+    expect(h.waiting.get("app")?.at).toEqual({ ...at, live: first.publicationId });
+  };
+  /** Opens Manage apps for a person who has these apps. */
+  const manage = async (canvasGrantId: string, publicationIds: string[]) => {
+    h.relay.mockResolvedValueOnce({
+      generation: 7,
+      apps: publicationIds.map((publicationId) => ({
+        reference: canvas.reference,
+        publicationId,
+        authorityRevision: 1,
+      })),
+    });
+    await h.invoke({ action: "list", workspaceId: "w", canvasGrantId });
+    return h.waiting.size;
+  };
+  await ask();
+  expect(await manage("g", [first.publicationId])).toBe(1);
+  expect(await manage("other", [])).toBe(1);
+  expect(await manage("g", ["f".repeat(64)])).toBe(0);
+  await ask();
+  expect(await manage("g", [])).toBe(0);
+  await ask();
+  await h.invoke({
+    action: "withdraw",
+    workspaceId: "w",
+    publicationId: first.publicationId,
+    expectedAuthorityRevision: 1,
+  });
+  expect(h.waiting.size).toBe(0);
 });
 
 describe("owner app publication", () => {

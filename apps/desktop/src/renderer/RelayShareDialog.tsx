@@ -58,7 +58,8 @@ export type RelayShareTarget =
       paths: [string, ...string[]];
       label?: string;
       // Sharing a canvas folder: `label` is its title. The sheet reads its Room live.
-      canvas?: { id: string };
+      // `appsFor` opens Manage apps for the person with that grant.
+      canvas?: { id: string; appsFor?: string | null };
     }
   | { kind: "version"; versionId: string; versionName?: string };
 
@@ -314,7 +315,7 @@ export function RelayShareDialog(props: {
   const canvas = props.target.kind === "paths" ? props.target.canvas : undefined;
   const canvasLists = useCanvasShareLists(props.workspaceId, held ? null : (canvas?.id ?? null));
   const [invitedRevision, setInvitedRevision] = useState(0);
-  const [appsGrantId, setAppsGrantId] = useState<string | null>(null);
+  const [appsGrantId, setAppsGrantId] = useState(canvas?.appsFor ?? null);
   const scopeNow = useRef(scope);
   scopeNow.current = scope;
   const [removedHere, setRemovedHere] = useState<GrantsOfScope>({ scope, grantIds: [] });

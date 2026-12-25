@@ -338,7 +338,7 @@ describe("WorkspaceNotices", () => {
     // Nothing failed, so there is nothing to report.
     expect(within(toast).queryByRole("button", { name: "Details" })).toBeNull();
     fireEvent.click(within(toast).getByRole("button", { name: "App access" }));
-    expect(onOpenAppAccess).toHaveBeenCalledExactlyOnceWith("board");
+    expect(onOpenAppAccess).toHaveBeenCalledExactlyOnceWith("board", undefined);
     view.rerender(<Owner sentNotices={sentNotices} workspace={HOME_B} />);
     await waitFor(() => expect(screen.queryByText(/It asks to use Stock/)).toBeNull());
     // Home B has nothing to say, so it shows no Notices at all.

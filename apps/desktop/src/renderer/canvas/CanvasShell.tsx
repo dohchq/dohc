@@ -2965,6 +2965,7 @@ function Desk({
     openSettingsSection,
     openAgentSettings,
     showAppAccess,
+    showPublish,
     close,
     openChatTarget,
     retryDeletion,
@@ -2987,6 +2988,7 @@ function Desk({
       openCanvasSettings: (page) => deskCallbackRef.current.openSettingsSection(page),
       openAgentSettings: (agentId) => deskCallbackRef.current.openAgentSettings(agentId),
       showAppAccess: (...app) => deskCallbackRef.current.showAppAccess(...app),
+      showPublish: (appRoot) => deskCallbackRef.current.showPublish(appRoot),
       openCanvasHistory: () => deskCallbackRef.current.show("history"),
       placeFileOnCanvas: (path) => deskCallbackRef.current.ctx?.open({ kind: "file", path }),
       importFiles: () => {

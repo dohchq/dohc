@@ -12,9 +12,9 @@ export function useAppWaitNotices(input: {
   workspaceId: string;
   /** The window's list, from useSentNotices. */
   notices: readonly NoticeRow[] | undefined;
-  /** Where a person allows what the app asks for, and what opens it there. */
+  /** Where a person allows what the app asks for, and what opens it there. A shared app has its own place. */
   place: "App access" | "Your apps";
-  open: (appRoot: string) => void;
+  open: (appRoot: string, sharedApp: NoticeRow["sharedApp"]) => void;
   report: ReturnType<typeof useShellError>["reportShellFailure"];
   clear: ReturnType<typeof useShellError>["clearIdentity"];
 }) {
@@ -23,15 +23,18 @@ export function useAppWaitNotices(input: {
   const shown = useRef(new Map<string, string>());
   useEffect(() => {
     const here = notices?.filter(waitsIn(workspaceId));
-    const waits = new Map(here?.map((row) => [`${APP_WAITS_KIND}:${row.target?.path}`, row]));
+    const waits = new Map(
+      here?.map((row) => [`${APP_WAITS_KIND}:${row.target?.path}:${row.target?.share}`, row]),
+    );
     for (const identity of shown.current.keys()) {
       if (waits.has(identity)) continue;
       shown.current.delete(identity);
       clear(identity);
     }
-    for (const [identity, { noticeId, title, body, target, readAtMs }] of waits) {
+    for (const [identity, { noticeId, title, body, target, sharedApp, readAtMs }] of waits) {
       if (shown.current.get(identity) === noticeId) continue;
       shown.current.set(identity, noticeId);
+      const label = !sharedApp ? place : sharedApp.canvas ? "Manage apps" : "Publish app";
       const mark = (mark: MarkNoticesPayload["mark"]) =>
         bridge().markNotices({ account: null, mark, notices: [{ store: "local", noticeId }] });
       const tell = (quiet: boolean) =>
@@ -42,7 +45,7 @@ export function useAppWaitNotices(input: {
           message: body,
           identity,
           quiet,
-          action: { label: place, reads: true, run: () => open(target?.path ?? "") },
+          action: { label, reads: true, run: () => open(target?.path ?? "", sharedApp) },
           // A later answer may be about a row that was settled, replaced or left behind.
           onDismiss: () =>
             void mark("dismissed").catch(() => {

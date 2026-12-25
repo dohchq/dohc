@@ -458,7 +458,14 @@ An app refused on this computer, or a Personal app, leaves one row in that
 workspace's Notices with what the comparison found. The row approves nothing, and
 agents can't read it. If an agent takes the request back, the row stays until the
 person opens the app's access card, which then finds that nothing waits. A refused
-earlier version leaves none, and neither do links and canvas recipients yet.
+earlier version leaves none.
+
+An app that an agent can't publish on a link or include for a person on a canvas
+leaves such a row too: one for the app's links and one for each person. It goes when
+a person publishes, includes, unpublishes or removes the app here, or when Publish
+app or Manage apps reads the server's list and finds that people have another version
+or none. The person's address comes from the shares this computer has saved. If those
+don't hold the share yet, there is no row, and only the agent's refusal says it.
 
 A person can ask a private Room to build and open a new local app. Only the
 authenticated run on Main in the owning home can open it, and only with no

@@ -1405,6 +1405,17 @@ describe("people and links on one surface", () => {
     await choosePersonOption(user, ben, "Manage apps…");
     expect(within(ben).getByRole("region", { name: /^Apps for / })).toBeTruthy();
     expect(within(ana).queryByRole("region", { name: /^Apps for / })).toBeNull();
+    cleanup();
+    // A Notice opens one person's apps at once.
+    render(
+      <RelayShareDialog
+        workspaceId="ws-1"
+        target={{ kind: "paths", paths, canvas: { id, appsFor: "ben" } }}
+        onClose={() => {}}
+      />,
+    );
+    const asked = await screen.findByTestId("share-invited-ben");
+    expect(within(asked).getByRole("region", { name: /^Apps for / })).toBeTruthy();
   });
 
   it("shows the share a person already has when inviting them again is refused", async () => {

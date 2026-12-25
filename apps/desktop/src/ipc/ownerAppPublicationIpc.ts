@@ -52,7 +52,15 @@ import {
   resolveRemoteDatasetRevision,
 } from "../workspaces/remoteDataset";
 import { hasGeneratedDatasetSources } from "../workspaces/datasetFieldMigration";
-import { sharedAccessRefusal, type KeptRules } from "../workspaces/appApproval";
+import {
+  AppWaitsError,
+  grantRefusal,
+  sharedAccessRefusal,
+  type KeptRules,
+} from "../workspaces/appApproval";
+import type { SettledApps } from "../notices/noticeStore";
+import type { SharedAppWaits } from "../notices/sharedAppWaits";
+import type { SharedAppWait } from "./bridgeContract";
 
 /**
  * The relay's own refusal of the publication list: a 404 with its not_found body. A 403, or a 404 from something in
@@ -206,6 +214,7 @@ export function createOwnerAppPublicationHandler<
     binding: AppDatasetRevisionLookup,
     signal: AbortSignal,
   ): Promise<{ revision: DatasetRevision; schemaSql: string }>;
+  waits?: Pick<SharedAppWaits, "ask" | "settle">;
   /** Which lists changed rules without giving the app more reach, as `checkKeptRules` answers. */
   keptRules?(
     workspace: Workspace,
@@ -288,6 +297,16 @@ export function createOwnerAppPublicationHandler<
     const request = OwnerAppPublicationRequest.parse(raw);
     const callerKey = dependencies.callerKey(caller);
     const room = dependencies.inRoom?.(caller) === true;
+    /** Where this request shares its app, and which waiting apps its answer settles. */
+    let at: (SharedAppWait & { appRoot: string }) | undefined;
+    let settled: SettledApps | undefined;
+    const sharing = ({ appRoot, grantId, canvas }: PrepareRequest, live?: string | null) => {
+      at = { appRoot, grantId: grantId ?? null, live: live ?? null, reference: canvas?.reference };
+    };
+    const isShared: SettledApps = (appRoot, wait) =>
+      appRoot === at?.appRoot &&
+      wait.reference === at.reference &&
+      (wait.grantId ?? at.grantId) === at.grantId;
     // deploy and rollback run the other actions through this, in the same operation.
     const run = async (
       operation: Operation,
@@ -602,7 +621,7 @@ export function createOwnerAppPublicationHandler<
         session.assertCurrent();
         operation.signal.throwIfAborted();
         const refusal = sharedAccessRefusal(audience, next, live, ended, kept ?? undefined);
-        if (refusal) throw new Error(refusal);
+        if (refusal) throw refusal;
       };
       clearExpired();
       if (input.action === "createLink") {
@@ -680,8 +699,9 @@ export function createOwnerAppPublicationHandler<
         const candidate = prepared.candidate;
         // A moved app the owner already shared republishes as the window approved it.
         const fromWindow = dependencies.fromWindow === true || inherited !== undefined;
+        sharing(selection, expectedCurrentPublicationId);
         const refused = appGrantRefusal("share", candidate, fromWindow);
-        if (refused) throw new Error(refused.reason);
+        if (refused) throw grantRefusal(refused, candidate);
         const capabilities = await Promise.all(
           candidate.capabilities.map(async (capability) => {
             if (capability.kind !== "dataset") return capability;
@@ -920,6 +940,30 @@ export function createOwnerAppPublicationHandler<
             "dohc could not read the server's app publications. dohc or the server needs an update.",
           );
         const result = parsed.data;
+        // What people have changed since the agent asked, or the app is gone.
+        settled = async (under, { grantId, live, reference }) =>
+          (result.kind === "canvasApps"
+            ? grantId === input.canvasGrantId &&
+              live !==
+                (result.apps.find((app) => app.reference === reference)?.publicationId ?? null)
+            : result.kind === "listed" &&
+              reference === undefined &&
+              result.publications.some(
+                (row) =>
+                  !row.manifestUnavailable &&
+                  row.appRoot === under &&
+                  row.grantId === (grantId ?? row.grantId) &&
+                  (row.active && row.linkCurrent) === (row.publicationId !== live),
+              )) ||
+          (
+            await dependencies.withAdapter(operation.workspace, (adapter) =>
+              adapter.listTextFileMetadata({
+                workspaceId: input.workspaceId,
+                versionId: "main",
+                under,
+              }),
+            )
+          )?.length === 0;
         if (result.kind === "canvasApps") return result;
         if (
           result.kind !== "listed" ||
@@ -957,6 +1001,7 @@ export function createOwnerAppPublicationHandler<
           row.active !== false
         )
           throw new Error("dohc could not confirm that this publication ended.");
+        settled = (_appRoot, { live }) => live === input.publicationId;
         return OwnerAppPublicationResult.parse({
           kind: "withdrawn",
           publicationId: row.publicationId,
@@ -1211,7 +1256,7 @@ export function createOwnerAppPublicationHandler<
         try {
           // Outside services with a workspace secret need the owner's window, whichever lane calls.
           const refused = appGrantRefusal("share", entry.prepared.candidate, false);
-          if (refused) throw new Error(refused.reason);
+          if (refused) throw grantRefusal(refused, entry.prepared.candidate);
           // A first publication has no live link yet, so the workspace-audience preparation's
           // expectedCurrentPublicationId tracks a workspace publication and never a link's current.
           if (firstPublishPreview) entry.expectedCurrentPublicationId = null;
@@ -1343,6 +1388,7 @@ export function createOwnerAppPublicationHandler<
             JSON.stringify(next) === JSON.stringify(live)
           ) {
             entry.clear();
+            settled = isShared;
             return OwnerAppPublicationResult.parse({
               kind: "deployed",
               first: false,
@@ -1435,6 +1481,8 @@ export function createOwnerAppPublicationHandler<
             !sameMovedApp(inherited.candidate, candidate))
         )
           return { kind: "cancelled" };
+        sharing(entry.input, entry.expectedCurrentPublicationId);
+        settled = isShared;
         const address = (publicationId: unknown, authorityRevision: unknown) =>
           OwnerAppPublicationResult.parse({
             kind: "published",
@@ -1834,9 +1882,18 @@ export function createOwnerAppPublicationHandler<
         if (preparing.get(callerKey) === preparation) preparing.delete(callerKey);
       }
     };
-    return dependencies.withWorkspaceOperation(caller, request.workspaceId, (operation) =>
-      run(operation, request),
-    );
+    return dependencies.withWorkspaceOperation(caller, request.workspaceId, async (operation) => {
+      try {
+        const result = await run(operation, request);
+        if (settled) await dependencies.waits?.settle(request.workspaceId, settled);
+        return result;
+      } catch (error) {
+        // A Room's app waits on its canvas.
+        if (at && !room && error instanceof AppWaitsError)
+          await dependencies.waits?.ask(request.workspaceId, error, at);
+        throw error;
+      }
+    });
   };
   const follow = async (
     caller: Caller,
