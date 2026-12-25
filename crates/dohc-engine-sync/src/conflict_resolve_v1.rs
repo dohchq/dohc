@@ -1693,6 +1693,21 @@ pub(crate) fn apply_imported_conflict_resolve_v1_in_tx(
             } else {
                 close_imported_conflict(tx, payload, mirrored)?;
             }
+            // Other questions about these files show them as the whole answer
+            // leaves them.
+            let changed: std::collections::BTreeSet<_> = validated
+                .shadows
+                .iter()
+                .filter_map(|shadow| shadow["objectId"].as_str())
+                .collect();
+            for object_id in changed {
+                crate::moment_apply::large_files::show_file_here_in_tx(
+                    tx,
+                    &payload.workspace_id,
+                    &payload.target_version_id,
+                    object_id,
+                )?;
+            }
         }
         ImportedHeadDisposition::ReviewedSide => {
             let (shadow, preceding) = validated

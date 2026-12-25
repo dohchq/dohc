@@ -84,6 +84,8 @@ pub(crate) struct ConflictEffectOwner {
 /// How a moment applies. An ordinary one decides released-lineage
 /// protection on the tails it carries. A conflict parent's shadow never
 /// holds for a released lineage, so it carries none.
+/// It can also be one of several steps, such as a delete before a write, so
+/// open questions follow the file only once its parent has applied them all.
 #[derive(Clone, Copy)]
 enum MomentApplyMode<'a> {
     Ordinary(&'a ReleasedTails, NoteCheck<'a>),
@@ -1323,15 +1325,15 @@ fn apply_moment_append(
                 &payload.version_id,
                 &payload.object_id,
             )?;
-            large_files::show_file_here_in_tx(
-                tx,
-                &envelope.workspace_id,
-                &payload.version_id,
-                &payload.object_id,
-            )?;
-            // Another deletion is what this one leaves, so nobody has to choose
-            // between them. An answer that moves a file only deletes it for now.
             if mode.ordinary() {
+                large_files::show_file_here_in_tx(
+                    tx,
+                    &envelope.workspace_id,
+                    &payload.version_id,
+                    &payload.object_id,
+                )?;
+                // Another deletion is what this one leaves, so nobody has to
+                // choose between them.
                 crate::conflict_review::close_settled_questions_in_tx(
                     tx,
                     &envelope.workspace_id,
@@ -1403,13 +1405,13 @@ fn apply_moment_append(
                 .unwrap_or(require_binary_blob(tx, &payload.payload_after_blob_sha256)?),
         };
         upsert_snapshot(tx, &envelope.workspace_id, payload, after_kind, byte_length)?;
-        large_files::show_file_here_in_tx(
-            tx,
-            &envelope.workspace_id,
-            &payload.version_id,
-            &payload.object_id,
-        )?;
         if mode.ordinary() {
+            large_files::show_file_here_in_tx(
+                tx,
+                &envelope.workspace_id,
+                &payload.version_id,
+                &payload.object_id,
+            )?;
             show_this_name_in_tx(
                 tx,
                 &envelope.workspace_id,
@@ -1775,12 +1777,14 @@ fn apply_moment_append(
             },
         )?;
     }
-    large_files::show_file_here_in_tx(
-        tx,
-        &envelope.workspace_id,
-        &payload.version_id,
-        &payload.object_id,
-    )?;
+    if mode.ordinary() {
+        large_files::show_file_here_in_tx(
+            tx,
+            &envelope.workspace_id,
+            &payload.version_id,
+            &payload.object_id,
+        )?;
+    }
     Ok(MomentApplyResult {
         conflicts_opened: opened,
         materialization_changes: Vec::new(),

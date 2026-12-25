@@ -856,38 +856,52 @@ fn a_rename_before_the_answer_about_two_edits() {
     }
 }
 
-/// A keeps B's edit under its first name, which moves the file on the third
-/// device. The question there about a deletion from elsewhere stays.
+/// The third device is asked about B's edit and about a deletion from
+/// elsewhere. A knows of one of them, and its answer leaves the other question,
+/// also when only the third device knows that the file was once large.
 #[test]
-fn an_answer_that_moves_a_file_leaves_the_question_about_its_deletion() {
-    for kind in [Kind::Text, Kind::Pdf] {
-        let mut d = devices(kind);
-        let mut elsewhere = d.copy();
-        d.renames(A, "order", "left", 100);
-        d.edits(B, "order", "Print 36.", "b-edit", 100);
-        d.sends(A);
-        d.pulls(C, &NoLiveLeases);
-        d.sends(B);
-        d.pulls(A, &NoLiveLeases);
-        elsewhere.deletes(B, "order", "gone", 100);
-        elsewhere.sends(B);
-        let mut deletion = elsewhere.relay.pop().expect("the deletion");
-        deletion.origin_id = "device-d".into();
-        deletion.origin_seq = 0;
-        d.relay.push(deletion);
-        d.pulls(C, &NoLiveLeases);
-        assert_eq!(d.open()[C], 2, "{kind:?}: C is asked about both");
-        let [_, kept] = d.sides(A);
-        d.answers(A, ApplyIncoming, "answer");
-        d.sends(A);
-        d.pulls(C, &NoLiveLeases);
-        let here = files(&d.stores[C]);
-        assert_eq!((&here[0].0, &here[0].2), (&kept.0, &kept.1), "{kind:?}");
-        assert_eq!(
-            d.open()[C],
-            1,
-            "{kind:?}: C is still asked about the deletion"
-        );
+fn an_answer_leaves_the_question_about_something_else() {
+    for (kind, once_large) in [(Kind::Text, false), (Kind::Pdf, false), (Kind::Pdf, true)] {
+        for deletes in [false, true] {
+            let case = format!("{kind:?}, once large {once_large}, deletes {deletes}");
+            let mut d = devices(kind);
+            let mut elsewhere = d.copy();
+            elsewhere.deletes(B, "order", "gone", 100);
+            elsewhere.sends(B);
+            let mut deletion = elsewhere.relay.pop().expect("the deletion");
+            deletion.origin_id = "device-d".into();
+            deletion.origin_seq = 0;
+            d.renames(A, "order", "left", 100);
+            d.sends(A);
+            d.edits(B, "order", "Print 36.", "b-edit", 100);
+            d.pulls(C, &NoLiveLeases);
+            if deletes {
+                d.relay.push(deletion);
+                d.pulls(A, &NoLiveLeases);
+                d.sends(B);
+            } else {
+                d.sends(B);
+                d.pulls(A, &NoLiveLeases);
+                d.relay.push(deletion);
+            }
+            d.pulls(C, &NoLiveLeases);
+            assert_eq!(d.open()[C], 2, "{case}: C is asked about both");
+            if once_large {
+                d.stores[C].enable_large_files(150).expect("large files");
+                d.stores[C]
+                    .write_with(&NoFaults, |tx| {
+                        dohc_engine_storage::track_large_file(tx, "ws", FILE)
+                    })
+                    .expect("a file that was large here");
+            }
+            d.answers(A, ApplyIncoming, "answer");
+            d.sends(A);
+            d.pulls(C, &NoLiveLeases);
+            let [there, here] = [A, C].map(|who| files(&d.stores[who]));
+            assert_eq!(here.len(), usize::from(!deletes), "{case}");
+            assert_eq!(here, there, "{case}");
+            assert_eq!(d.open()[C], 1, "{case}: C is still asked the other");
+        }
     }
 }
 
