@@ -342,16 +342,19 @@ Share-web forwards only recognized account cookies and its trusted relay exchang
   Messages appear in descending relay sequence order. The limit defaults to 100 and cannot exceed 100.
   Save the first page's `nextCursor` to follow new messages.
   Pass `before=<olderCursor>` to read older pages. Stop when `olderCursor` is null.
-  Each page scans at most 2,000 workspace log rows and resolves earliest thread bindings once in SQL.
+  Each page scans at most 2,000 chat rows (messages, deleted messages and deletes) or 4 MiB of them, skips other log rows,
+  and resolves earliest thread bindings once in SQL.
   The relay applies the share filter before returning messages.
   Each message names its thread's `lane`, `posts` or `chat`, and `parentMessageId`, the chat message a reply answers, or null.
-  Empty pages can advance through other channels. Follow and older cursors include those scanned rows.
+  Empty pages can advance through other channels. The older cursor is the last chat row the page reached.
+  The first page's `nextCursor` is the end of the workspace log, even when the workspace has no messages.
   Older-page watermarks must not replace the saved following cursor.
 - `GET /api/named-chat/messages?shareId=<id>&channelWireId=<wire-id>&since=<nextCursor>&hold=30000&limit=50` follows new messages.
   The response is `{shareId, channelWireId, messages, deleted, nextCursor, hasMore}`.
   `deleted` lists `{messageId, threadId, deletedAtMs, relaySeq}` for each message deleted in the pages the read scanned.
   A delete names the message, not its place in the log, so a follow that has passed the message still hears of it.
   Messages appear in ascending relay sequence order. Save each returned cursor, including on empty pages.
+  A follow page scans at most 2,000 log rows of any kind, so file changes and new Groups move its cursor too.
   If `hasMore` is true, read the next page immediately.
   Hold defaults to zero and accepts integer milliseconds from zero through 30,000.
   A caught-up read waits for workspace log activity or the timeout.

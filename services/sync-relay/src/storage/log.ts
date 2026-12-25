@@ -818,6 +818,9 @@ export function hasRefusedSettlement(
 
 export const CHAT_HISTORY_SCAN_WINDOW = 2_000;
 export const CHAT_HISTORY_SCAN_BYTES = 4 * 1024 * 1024;
+// The rows a chat page keeps. idx_sync_relay_log_chat_messages holds the same kinds.
+const CHAT_PAGE_KINDS =
+  "op_kind IN ('chat.message.append', 'chat.message.tombstone', 'chat.message.delete')";
 
 export interface ChatPageInput {
   workspaceId: string;
@@ -888,6 +891,9 @@ export function fetchThreadMessages(
 
 // The messages of one scan window whose thread's first create matches `place`,
 // with deleted messages and the deletes an open follow learns them from.
+// An older window holds only chat rows. A newer one holds every row, because a
+// browser reads its Group list again when its follow moves, and a new Group has
+// no message yet.
 function fetchPlacedMessages(
   storage: StorageContext,
   input: ChatPageInput,
@@ -895,9 +901,12 @@ function fetchPlacedMessages(
   authorUserId?: string,
 ): FetchLogPageResult & { latestCursor: number } {
   const older = input.direction === "older";
+  // The first page's reader follows from the end of the log, not from the newest chat row.
+  const head = older && input.cursor === null ? storage.shareLogHead(input.workspaceId) : null;
   const coordinates = storage.db
     .prepare(`SELECT relay_seq, octet_length(payload_json) AS payload_bytes FROM sync_relay_log
-    WHERE workspace_id = ? ${input.cursor === null ? "" : `AND relay_seq ${older ? "<" : ">"} ?`}
+    WHERE workspace_id = ? ${older ? `AND ${CHAT_PAGE_KINDS}` : ""}
+      ${input.cursor === null ? "" : `AND relay_seq ${older ? "<" : ">"} ?`}
     ORDER BY relay_seq ${older ? "DESC" : "ASC"} LIMIT ?`)
     .iterate(
       input.workspaceId,
@@ -924,7 +933,7 @@ function fetchPlacedMessages(
     return {
       rows: [],
       nextCursor: input.cursor ?? 0,
-      latestCursor: input.cursor ?? 0,
+      latestCursor: head ?? input.cursor ?? 0,
       hasMore: false,
     };
   const first = window[0]!,
@@ -933,7 +942,7 @@ function fetchPlacedMessages(
     .prepare(`WITH window_messages AS MATERIALIZED (
       SELECT m.* FROM sync_relay_log m
       WHERE m.workspace_id = ? AND m.relay_seq BETWEEN ? AND ?
-        AND m.op_kind IN ('chat.message.append', 'chat.message.tombstone', 'chat.message.delete')
+        AND m.${CHAT_PAGE_KINDS}
         AND json_valid(m.payload_json)
         ${authorUserId === undefined ? "" : "AND json_extract(m.payload_json, '$.authorUserId') = ?"}
     ), window_threads AS MATERIALIZED (
@@ -964,7 +973,7 @@ function fetchPlacedMessages(
   return {
     rows,
     nextCursor: truncated ? rows[rows.length - 1]!.relaySeq : edge,
-    latestCursor: Math.max(first, edge),
+    latestCursor: head ?? Math.max(first, edge),
     hasMore: truncated || byteLimited || window.length === CHAT_HISTORY_SCAN_WINDOW,
   };
 }

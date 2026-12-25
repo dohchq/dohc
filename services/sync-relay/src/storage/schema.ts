@@ -1449,6 +1449,9 @@ export function initializeSyncRelaySchema(db: SqliteDb): void {
       CREATE INDEX IF NOT EXISTS idx_sync_relay_log_channel_creates
         ON sync_relay_log(workspace_id, relay_seq)
         WHERE op_kind = 'chat.channel.create';
+      CREATE INDEX IF NOT EXISTS idx_sync_relay_log_chat_messages
+        ON sync_relay_log(workspace_id, relay_seq)
+        WHERE op_kind IN ('chat.message.append', 'chat.message.tombstone', 'chat.message.delete');
 
       CREATE TABLE IF NOT EXISTS sync_relay_browser_chat_bindings (
         workspace_id TEXT NOT NULL,
