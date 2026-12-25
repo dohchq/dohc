@@ -715,11 +715,12 @@ fn apply_deferred_base(
             )?;
             return Ok(None);
         }
-        if let Some(unadmitted) =
-            queued_base_order_in_tx(tx, &key.workspace_id, &origin_id, origin_seq)?
-        {
-            order_unadmitted_base_last_in_tx(tx, &key, &unadmitted, recorded_at_ms)?;
-        }
+        let unsent = match queued_base_order_in_tx(tx, &key.workspace_id, &origin_id, origin_seq)? {
+            Some(unadmitted) => {
+                order_unadmitted_base_last_in_tx(tx, &key, &unadmitted, recorded_at_ms)?
+            }
+            None => false,
+        };
         let claim = claim_relay_base_in_tx(
             tx,
             &RelayBase {
@@ -729,6 +730,7 @@ fn apply_deferred_base(
                 origin_id: &origin_id,
                 origin_seq,
                 relay_seq,
+                unsent,
                 recorded_at_ms,
                 search_policy,
                 check,
@@ -926,6 +928,8 @@ struct RelayBase<'a> {
     origin_id: &'a str,
     origin_seq: i64,
     relay_seq: i64,
+    /// Whether the base that orders the active lineage is still to be sent.
+    unsent: bool,
     recorded_at_ms: i64,
     search_policy: Option<&'a SearchPolicySnapshot>,
     check: NoteCheck<'a>,
@@ -1045,19 +1049,21 @@ impl<'a> NoteCheck<'a> {
     }
 }
 
-/// Whether a base at `relay_seq` comes before the lineage `marker` holds. A
-/// lineage that still waits for its position is not compared.
-fn comes_before(marker: &dohc_engine_collab::Marker, relay_seq: i64) -> bool {
+/// Whether `base` comes before the lineage `marker` holds, and the other
+/// devices get the base that orders that lineage. They can't take up an answer
+/// to a base the relay will never have.
+fn comes_before(base: &RelayBase<'_>, marker: &dohc_engine_collab::Marker) -> bool {
     marker.lineage_claim_status == dohc_engine_collab::LineageClaimStatus::Exact
         && marker
             .base_relay_seq
-            .map_or(marker.base_relay_confirmed_absent, |held| relay_seq < held)
+            .map_or(base.unsent, |held| base.relay_seq < held)
 }
 
-/// Whether `marker`'s lineage began with an answer that left the note as `base`
+/// Keep `marker`'s lineage when it began with an answer that left the note as `base`
 /// has it. Other devices replace that base with the answer's lineage
-/// (`same_text_note`), so this one keeps it too.
-fn answer_reads_as_base_in_tx(
+/// (`same_text_note`), so this one keeps it too, and archives the base as they
+/// do. Someone may still type on it before the answer reaches them.
+fn keep_answer_over_same_text_in_tx(
     tx: &rusqlite::Transaction<'_>,
     key: &DocKey,
     marker: &dohc_engine_collab::Marker,
@@ -1066,7 +1072,8 @@ fn answer_reads_as_base_in_tx(
     let (Some(_), Some(claim)) = (&marker.lineage_parent_claim_id, &marker.lineage_claim_id) else {
         return Ok(false);
     };
-    if marker.content_kind.as_str() != base.payload.content_kind {
+    let replaced = &base.payload.lineage_claim_id;
+    if marker.content_kind.as_str() != base.payload.content_kind || claim == replaced {
         return Ok(false);
     }
     let Some(bytes) = get_binary_blob(tx, claim).map_err(SyncError::Storage)? else {
@@ -1078,9 +1085,43 @@ fn answer_reads_as_base_in_tx(
         .incoming
         .doc()
         .map_err(|error| map_base_error(error, base.base_invalid))?;
+    let vector = incoming.encode_state_vector();
     let answered = project_ydoc_with_store(tx, key, &answered, marker.content_kind)?;
     let incoming = project_ydoc_with_store(tx, key, incoming, marker.content_kind)?;
-    Ok(answered.content == incoming.content)
+    if answered.content != incoming.content {
+        return Ok(false);
+    }
+    let state = dohc_engine_storage::put_binary_blob(tx, base.incoming.bytes())
+        .map_err(SyncError::Storage)?;
+    let vector = dohc_engine_storage::put_binary_blob(tx, &vector).map_err(SyncError::Storage)?;
+    tx.execute(
+        "INSERT OR IGNORE INTO ydoc_inactive_lineages (workspace_id,version_id,object_id, \
+         lineage_claim_id,disposition,content_kind,path,full_state_blob_sha256, \
+         state_vector_blob_sha256,last_surfaced_state_vector_blob_sha256, \
+         last_surfaced_projection_sha256,recorded_at_ms,updated_at_ms) \
+         VALUES (?1,?2,?3,?4,'superseded-predecessor',?5,?6,?7,?8,?8,?9,?10,?10)",
+        params![
+            key.workspace_id,
+            key.version_id,
+            key.object_id,
+            replaced,
+            base.payload.content_kind,
+            base.payload.path,
+            state,
+            vector,
+            hex_sha256(incoming.content.as_bytes()),
+            base.recorded_at_ms,
+        ],
+    )
+    .map_err(SyncError::persist)?;
+    place_active_lineage_in_tx(
+        tx,
+        key,
+        marker,
+        (base.origin_id, base.origin_seq, base.relay_seq),
+        base.recorded_at_ms,
+    )?;
+    Ok(true)
 }
 
 /// Claim a relay base's lineage in the order both routes share. Local edits
@@ -1105,21 +1146,15 @@ fn claim_relay_base_in_tx(
         check,
         claim_failed,
         base_invalid,
+        ..
     } = base;
     let marker_before =
         dohc_engine_collab::read_marker_in(tx, key).map_err(map_collab_hard_error)?;
     if let Some(answer) = marker_before
         .as_ref()
-        .filter(|marker| comes_before(marker, relay_seq))
-        && answer_reads_as_base_in_tx(tx, key, answer, base)?
+        .filter(|marker| comes_before(base, marker))
+        && keep_answer_over_same_text_in_tx(tx, key, answer, base)?
     {
-        place_active_lineage_in_tx(
-            tx,
-            key,
-            answer,
-            (origin_id, origin_seq, relay_seq),
-            recorded_at_ms,
-        )?;
         return Ok(RelayBaseClaim::AlreadyWon(answer.clone()));
     }
     let last_settled_sha: Option<String> = tx
@@ -4695,13 +4730,13 @@ pub(crate) type UnadmittedBases = std::collections::HashMap<DocKey, UnadmittedBa
 /// document, when that base is still `unadmitted` and has no relay position.
 /// The relay admits it only after the arriving base. Call this only in the
 /// transaction that claims the arriving base, so the absence lasts only when
-/// that base installs.
+/// that base installs. Returns whether the active base is still to be sent.
 fn order_unadmitted_base_last_in_tx(
     tx: &rusqlite::Transaction<'_>,
     key: &DocKey,
     unadmitted: &UnadmittedBase,
     now_ms: i64,
-) -> Result<(), SyncError> {
+) -> Result<bool, SyncError> {
     let waiting = dohc_engine_collab::read_marker_in(tx, key)
         .map_err(map_collab_hard_error)?
         .is_some_and(|marker| {
@@ -4719,7 +4754,7 @@ fn order_unadmitted_base_last_in_tx(
             now_ms,
         )?;
     }
-    Ok(())
+    Ok(waiting)
 }
 
 const QUEUED_BASE_ORDER_KIND: &str = "sync-ydoc-base-order";
@@ -9129,9 +9164,12 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
                 ],
             )
             .map_err(SyncError::persist)?;
-            if let Some(unadmitted) = unadmitted {
-                order_unadmitted_base_last_in_tx(tx, &claim_key, unadmitted, op.recorded_at_ms)?;
-            }
+            let unsent = match unadmitted {
+                Some(unadmitted) => {
+                    order_unadmitted_base_last_in_tx(tx, &claim_key, unadmitted, op.recorded_at_ms)?
+                }
+                None => false,
+            };
             let claim = claim_relay_base_in_tx(
                 tx,
                 &RelayBase {
@@ -9141,6 +9179,7 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
                     origin_id: &op.origin_id,
                     origin_seq: op.origin_seq,
                     relay_seq,
+                    unsent,
                     recorded_at_ms: op.recorded_at_ms,
                     search_policy: search_policy.as_ref(),
                     check,

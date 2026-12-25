@@ -520,6 +520,7 @@ fn an_answer_keeps_where_a_third_computer_parted() {
 /// `who` applies one operation outside a pull, ahead of or after what its
 /// machine sent next to it.
 fn applies(d: &mut Devices, who: usize, op: &ReplicationEnvelope) {
+    d.downloads(who, std::slice::from_ref(op));
     let (store, mut cache) = (&mut d.stores[who], WriterDocCache::new());
     store
         .write_with(&NoFaults, |tx| {
@@ -1062,6 +1063,56 @@ fn an_answer_over_a_history_the_relay_does_not_have() {
     assert!(arrived, "another file waits for the note");
 }
 
+/// `who`'s newest entry is its first history of the note. The relay never gets
+/// it, and does not know the machine that `who` has it from.
+fn unknown_to_the_relay(d: &mut Devices, who: usize) {
+    d.stores[who]
+        .write_with(&NoFaults, |tx| {
+            for sql in [
+                "UPDATE replication_log SET origin_id='device-old',origin_seq=0,imported=1 \
+                 WHERE origin_id=?1 AND op_kind='ydoc.update'",
+                "UPDATE ydoc_docs SET base_origin_id='device-old',base_origin_seq=0 \
+                 WHERE base_origin_id=?1",
+                "UPDATE ydoc_base_relay_candidates SET origin_id='device-old',origin_seq=0 \
+                 WHERE origin_id=?1",
+            ] {
+                tx.execute(sql, [ORIGINS[who]])
+                    .map_err(SyncError::persist)?;
+            }
+            Ok::<_, SyncError>(())
+        })
+        .expect("a history from a machine the relay does not know");
+}
+
+/// The relay does not have the first history A answered over, and the one it has
+/// reads as the answer. B can't take the answer up without that first history,
+/// so both keep the one the relay has.
+#[test]
+fn an_answer_with_the_text_of_the_only_history_the_relay_has() {
+    let mut d = before_history(Kind::Note);
+    d.edits(A, "order", "Print 30.", "a-edit", 100);
+    d.edits(B, "order", "Print 36.", "b-edit", 100);
+    sync(&mut d);
+    opens(&mut d, A);
+    opens(&mut d, B);
+    unknown_to_the_relay(&mut d, A);
+    d.sends(B);
+    let theirs = history_of(&d, B);
+    let [ask] = shown(&mut d, A).try_into().ok().expect("one question");
+    answers(&mut d, A, &ask, ApplyIncoming, "answer").expect("A's answer");
+    sync(&mut d);
+    assert_eq!(
+        [A, B].map(|who| history_of(&d, who)),
+        [theirs.clone(), theirs]
+    );
+    let kept = file(&d, A);
+    d.b_types("order", "More. ");
+    sync(&mut d);
+    assert_ne!(file(&d, A), kept);
+    assert_eq!(file(&d, A), file(&d, B));
+    assert_eq!(d.open(), [0; 3]);
+}
+
 /// An earlier version of dohc brought a deleted note back without its place in
 /// the relay's order. Another history of the note then arrives.
 #[test]
@@ -1142,6 +1193,46 @@ fn an_answer_with_the_text_of_an_earlier_history() {
             assert_ne!(file(&d, A), kept, "{case}");
             assert_eq!(file(&d, A), file(&d, B), "{case}");
             assert_eq!(d.open(), [0; 3], "{case}");
+        }
+    }
+}
+
+/// The other computer typed on its own history after sending it and before the
+/// answer came. The one that answered keeps that typing in a copy, as it does
+/// for any history an answer replaced, and the other one is asked.
+#[test]
+fn typing_on_an_earlier_history_with_the_text_of_an_answer() {
+    for (who, other) in [(A, B), (B, A)] {
+        for heard_before_sending in [false, true] {
+            let case = format!(
+                "{} answers, heard before sending: {heard_before_sending}",
+                ORIGINS[who]
+            );
+            let mut d = before_history(Kind::Note);
+            d.edits(A, "order", "Print 30.", "a-edit", 100);
+            d.edits(B, "order", "Print 36.", "b-edit", 100);
+            sync(&mut d);
+            opens(&mut d, A);
+            opens(&mut d, B);
+            d.sends(other);
+            d.types(other, "order", "More. ");
+            let [ask] = shown(&mut d, who).try_into().ok().expect("one question");
+            let (path, taken) = ask.sides[1].clone().expect("the other version");
+            answers(&mut d, who, &ask, ApplyIncoming, "answer").expect("the answer");
+            if heard_before_sending {
+                d.pulls(who, &NoLiveLeases);
+            }
+            sync(&mut d);
+            let text = if other == A { "Print 30." } else { "Print 36." };
+            assert_eq!(taken, hex_sha256(text.as_bytes()), "{case}");
+            let typed = hex_sha256(format!("More. {text}").as_bytes());
+            for one in [A, B] {
+                let copies = files(&d.stores[one]).into_iter();
+                let copies = copies.filter(|copy| copy.1 != FILE && copy.2 == typed);
+                assert_eq!(copies.count(), 1, "{case}: the copy on {}", ORIGINS[one]);
+            }
+            settles_on(&mut d, &Some((path, typed)), 4, &case);
+            assert_eq!(history_of(&d, A), history_of(&d, B), "{case}");
         }
     }
 }

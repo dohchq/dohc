@@ -3372,7 +3372,7 @@ fn same_text_note(
         return Ok(None);
     }
     // An answer's history replaces a plain one, as the device that gave the
-    // answer decides too (`answer_reads_as_base_in_tx`).
+    // answer decides too (`keep_answer_over_same_text_in_tx`).
     let plain = marker.lineage_parent_claim_id.is_none();
     // Two answers to the same history were given apart. Otherwise the other
     // machine answered later when it had this version in front of it.
