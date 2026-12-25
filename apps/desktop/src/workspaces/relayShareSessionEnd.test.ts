@@ -83,11 +83,16 @@ const webhookStep = {
 } as unknown as Parameters<AutomationHttpWebhookExecutor["execute"]>[0];
 
 describe("a relay that ended the session", () => {
-  it("ends the session once when all three requests of a share listing get a 401", async () => {
+  it("ends the session once when a share listing's links and folders both get a 401", async () => {
     const relay = await relayAnswering401();
     const session = signedIn(relay.origin);
     const sent: Promise<unknown>[] = [];
     const answer = await listRosterGrants("w", (path) => {
+      if (path.startsWith("/sync/shares?"))
+        return Promise.resolve({
+          status: 200,
+          body: { granterUserId: "u-owner", granterEmail: "owner@dohc.test", granted: [] },
+        });
       const response = session.relay
         .response(session.credentials, path, { method: "GET" })
         .then(rosterResponse);
@@ -97,10 +102,10 @@ describe("a relay that ended the session", () => {
     expect(answer).toEqual({
       kind: "unanswered",
       next: "Sign in again, then try again.",
-      partial: false,
+      partial: true,
     });
     await Promise.all(sent);
-    expect(relay.asked).toHaveLength(3);
+    expect(relay.asked).toHaveLength(2);
     expect(session.cache.snapshot().credentials).toBeNull();
     // The generation moves on each time the session is cleared.
     expect(session.currentGeneration()).toBe(session.generation + 1);
