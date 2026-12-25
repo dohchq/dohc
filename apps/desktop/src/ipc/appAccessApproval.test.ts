@@ -1,7 +1,7 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { chmod, mkdtemp, readdir, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { OwnerAppPublicationResult } from "@dohc/cli/app-publication";
 import type { AppDatasetCapability, DatasetDefinition } from "@dohc/security-contract/dataset";
@@ -1321,4 +1321,49 @@ describe("an app that waits for a person", () => {
     await h.check();
     expect(h.waiting.size).toBe(1);
   });
+
+  it("stays when a harmless staged review's list changes its rules under the same source", async () => {
+    const h = await home();
+    h.save([LIST]);
+    await h.open(h.person);
+    const approved = h.files.get("costs/dataset.json")!;
+    const stage = await stageRename(h);
+    h.files.set("costs/dataset.json", approved);
+    await h.changeCode();
+    await expect(h.open(h.scout)).rejects.toThrow("use the changed rules of Trip costs");
+    const checked = await h.check();
+    expect(checked.staged!.sourceRevision).toBe(checked.source!.sourceRevision);
+    expect(checked.collectionsChanged).toBe(true);
+    expect(checked.staged!.stageId).toBe(stage.stageId);
+    expect(h.waiting.get("app")).toBe("It asks to use the changed rules of Trip costs.");
+  });
+
+  it.each(["staged-apps", "stage", "proposal.json"])(
+    "stays while a staged review's %s can't be read, and lists what it listed before",
+    async (part) => {
+      const h = await stagedWider();
+      const all = await readdir(h.operation.workspace.rootPath, { recursive: true });
+      const proposal = all.find(
+        (path) => path.includes(h.stage.stageId) && path.endsWith("proposal.json"),
+      )!;
+      const file = join(h.operation.workspace.rootPath, proposal);
+      const locked =
+        part === "proposal.json" ? file : part === "stage" ? dirname(file) : dirname(dirname(file));
+      await chmod(locked, 0o000);
+      try {
+        h.save([LIST]);
+        await h.open(h.scout);
+        expect((await h.check()).staged).toBeUndefined();
+        expect(
+          await h.scout.call({ action: "listStaged", workspaceId: "w", appRoot: "app" }),
+        ).toMatchObject({ kind: "stagedListed", stages: [] });
+        expect(h.waiting.size).toBe(1);
+      } finally {
+        await chmod(locked, 0o700);
+      }
+      await h.scout.call({ action: "discardStaged", workspaceId: "w", stageId: h.stage.stageId });
+      await h.check();
+      expect(h.waiting.size).toBe(0);
+    },
+  );
 });

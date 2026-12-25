@@ -394,11 +394,12 @@ export function createLocalOwnerAppPublicationHandler<
       }
     };
     // Staged reviews live under the workspace's root, on Main, and never for Personal apps.
-    const stagesOf = async (appRoot: string, rules: ListRules) => {
-      if (deps.appSource || !operation.workspace.rootPath) return [];
+    type Listed = { stages: readonly StagedAppSummary[]; incomplete?: true | undefined };
+    const stagesOf = async (appRoot: string, rules: ListRules): Promise<Listed> => {
+      if (deps.appSource || !operation.workspace.rootPath) return { stages: [] };
       const list = { action: "listStaged", workspaceId, appRoot } as const;
       const listed = await handle(list, callerKey, operation, null, false, undefined, rules);
-      return listed?.kind === "stagedListed" ? listed.stages : [];
+      return listed?.kind === "stagedListed" ? listed : { stages: [] };
     };
     const door = deps.appSource ? "member" : "approve";
     // Whether an agent still can't approve what an app asks for, in its source or a staged review. One that couldn't
@@ -413,10 +414,14 @@ export function createLocalOwnerAppPublicationHandler<
         ? change.adds.length > 0
         : approvalRevision !== 0 || app.capabilities.length > 0 || !!app.signIn);
     // The source needs no one, so the notice goes unless a staged review does.
-    const settleSource = async (appRoot: string, found?: readonly StagedAppSummary[]) => {
+    const settleSource = async (appRoot: string, found?: Listed) => {
       const rules = boundedListRules(openRules, operation.signal);
-      const stages = found ?? (await stagesOf(appRoot, rules).catch(() => null));
-      if (stages?.every((stage) => !needsPerson(stage, stage)))
+      const listed = found ?? (await stagesOf(appRoot, rules).catch(() => null));
+      if (
+        listed &&
+        !listed.incomplete &&
+        listed.stages.every((stage) => !needsPerson(stage, stage))
+      )
         await settled({ appRoot, versionId: "main" });
     };
     // Whether the app's paths lead to other lists than its approval names, as after one list replaced another.
@@ -613,9 +618,14 @@ export function createLocalOwnerAppPublicationHandler<
         )
           throw new Error("Choose an app in your workspace.");
         const staged = await openStaged(false);
-        const stages = await staged.list(input.appRoot);
+        let incomplete = false;
+        const stages = await staged.list(input.appRoot, () => (incomplete = true));
         current();
-        return OwnerAppPublicationResult.parse({ kind: "stagedListed", stages });
+        return OwnerAppPublicationResult.parse({
+          kind: "stagedListed",
+          stages,
+          ...(incomplete ? { incomplete } : {}),
+        });
       }
       if (input.action === "discardStaged") {
         const staged = await openStaged(false);
@@ -825,8 +835,8 @@ export function createLocalOwnerAppPublicationHandler<
                 ),
               )
             : null;
-      const stages = versionId === "main" ? await stagesOf(appRoot, shared) : [];
-      const staged = stages[0];
+      const listed = versionId === "main" ? await stagesOf(appRoot, shared) : { stages: [] };
+      const staged = listed.stages[0];
       // A source that can't be read is part of the answer; an ended or stale operation still throws.
       let source: { sourceRevision: string; sourcePaths: string[] } | null = null;
       let sourceError: string | null = null;
@@ -885,10 +895,11 @@ export function createLocalOwnerAppPublicationHandler<
               )
               .catch(() => null);
         const unlike = collectionsChanged || collectionsUnchecked;
-        const asApproved = localReview(approval, source) === "approved" && !unlike;
+        const asApproved = localReview(approval, source) === "approved";
         // The staged review was made from this source, so its comparison answers for both.
         const asStaged = !!source && staged?.sourceRevision === source.sourceRevision;
-        if (files?.length === 0 || asApproved || asStaged) await settleSource(appRoot, stages);
+        if (files?.length === 0 || (!unlike && (asApproved || asStaged)))
+          await settleSource(appRoot, listed);
       }
       return OwnerAppPublicationResult.parse({
         kind: "localChecked",
