@@ -426,7 +426,7 @@ export default function WorkspaceApp({ target }: { target: WorkspaceTarget | nul
     ) : null;
   return (
     <KeptListsContext.Provider value={keptLists}>
-      <div className="workspace-page" ref={page}>
+      <div className="workspace-lock" ref={page}>
         <MemberEntry
           target={target}
           onUnsent={keep}

@@ -415,3 +415,58 @@ test("a list change the server hasn't confirmed stays while the page is open, an
     await home.close();
   }
 });
+
+test("notices sit at the window's corner on a canvas, and beside the side panel in Files", async ({
+  browser,
+}, testInfo) => {
+  const home = await openHome(browser, testInfo);
+  const { viewer, newPage, signIn, shoot } = home;
+  const owner = `${viewer}/s/workspace/owner/${workspaceId}`;
+  try {
+    const page = await newPage();
+    const wide = { width: 1280, height: 800 },
+      phone = { width: 390, height: 780 };
+    const notice = page.locator(".toast-slot .edit-notice");
+    /** How far the notice is from the window's right and bottom edges. */
+    const gaps = async (size: typeof wide) => {
+      const { x, y, width, height } = (await notice.boundingBox())!;
+      return [Math.round(size.width - x - width), Math.round(size.height - y - height)];
+    };
+    await page.goto(`${owner}?canvas=${TRIP}`);
+    await signIn(page, "ana@example.test");
+    const live = "**/api/live/owner-open";
+    await page.route(live, (route) =>
+      route.fulfill({ status: 409, json: { ok: false, code: "live_paused_by_owner" } }),
+    );
+    const plan = page.getByRole("region", { name: "Lisbon plan" });
+    await expect(plan.getByText("Land at 10:40")).toBeVisible();
+    await page.getByRole("button", { name: "Edit Lisbon plan" }).click();
+    await expect(notice).toContainText("Lisbon plan");
+    await shoot(page, "notice-canvas-wide");
+    expect.soft(await gaps(wide)).toEqual([16, 16]);
+    await page.setViewportSize(phone);
+    await shoot(page, "notice-canvas-phone");
+    expect.soft(await gaps(phone)).toEqual([8, 8]);
+
+    await page.unroute(live);
+    await page.setViewportSize(wide);
+    await page.goto(`${owner}?file=${encodeURIComponent("trip/Gone.md")}`);
+    await expect(notice).toContainText("dohc could not find");
+    await shoot(page, "notice-files-wide");
+    expect.soft(await gaps(wide)).toEqual([360, 16]);
+    // The files, the page and the side panel share the window's full height.
+    const files = page.locator("#workspace-files"),
+      content = page.locator(".workspace-page > .page");
+    const left = (await files.boundingBox())!,
+      middle = (await content.boundingBox())!;
+    expect.soft(middle.x).toBeGreaterThanOrEqual(left.x + left.width);
+    expect.soft([left.y, left.height, middle.y, middle.height]).toEqual([0, 800, 0, 800]);
+    await page.setViewportSize(phone);
+    await shoot(page, "notice-files-phone");
+    expect.soft((await gaps(phone))[0]).toBe(8);
+    expect.soft((await gaps(phone))[1]).toBeGreaterThanOrEqual(56);
+    expect.soft((await page.getByRole("tablist").last().boundingBox())!.y).toBeGreaterThan(700);
+  } finally {
+    await home.close();
+  }
+});
