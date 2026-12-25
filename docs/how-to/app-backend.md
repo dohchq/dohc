@@ -340,7 +340,7 @@ It works on an action that changes records, has `"access": "owner"` and has no `
 When an agent or a command calls the action, dohc runs it without saving anything. A call that the action refuses ends there.
 For one that would save, dohc shows a notice in its window. Choose **Review** to see the input, then **Run** or **Don’t run**.
 The caller gets `refused` with the code `needs_approval`. It sends the same call again with the same `idempotencyKey` to hear the answer: the saved result, or the code `declined`.
-Calls wait until dohc quits. Sent again after that, they ask again.
+Calls wait until dohc quits or the Collection's rules change. Sent again after that, they ask again.
 
 Running the action yourself in dohc's window counts as your yes. An app, an automation, a phone or `invokeMany` can't run it.
 Only a person can change that Collection's rules or delete it, in dohc's window. An agent asks for a rules change with `askToApply`.

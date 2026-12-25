@@ -13093,17 +13093,17 @@ function registerIpcHandlers(): AgentDoors {
     },
     withWorkspaceOperation: inAdmittedOperation,
     callerKey: (caller) => caller.key,
-    askPerson: (held) =>
-      actionApprovals.ask({
-        ...held.request,
-        datasetId: held.datasetId,
-        collection: held.collection,
-        action: held.action,
-        askedBy:
-          held.agent &&
-          (cachedAgents.find(({ id }) => id === held.agent?.agentId)?.name ?? "An agent"),
-        run: () => runApproved(held),
-      }),
+    approvals: {
+      ...actionApprovals,
+      ask: (held) =>
+        actionApprovals.ask({
+          ...held,
+          askedBy:
+            held.agent &&
+            (cachedAgents.find(({ id }) => id === held.agent?.agentId)?.name ?? "An agent"),
+          run: () => runApproved(held),
+        }),
+    },
     exportArchive: async (workspace, input, signal, authorize) => {
       if (!input.savePath) throw new Error("Choose an absolute recovery export path.");
       return exportDatasetArchive(
@@ -13119,7 +13119,7 @@ function registerIpcHandlers(): AgentDoors {
   async function runApproved(held: HeldDatasetCall): Promise<AppOperationRefusal | null> {
     const { workspaceId } = held.request;
     const answer = await withPhysicalWorkspaceOperation(workspaceId, (operation) =>
-      cliDataset({ key: workspaceId, operation }, held.request, held.agent, true),
+      cliDataset({ key: workspaceId, operation }, held.request, held.agent, held.rulesSha256),
     );
     return answer.kind === "refused" ? answer : null;
   }

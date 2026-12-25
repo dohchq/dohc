@@ -1284,7 +1284,8 @@ have no way to carry a yes, so the host refuses them.
 The yes is the `approved` field of one invocation, never part of a request an
 app, command or agent sends. The desktop's main process sets it in two cases: a
 person ran the action in dohc's window, or they chose **Run** for a call that
-waits there. Waiting calls live in memory. Only operations of the window can list
+waits there. That yes covers one call by one agent, under the rules approved when
+dohc asked. Waiting calls live in memory. Only operations of the window can list
 and answer them, so an agent can't answer its own. The server takes the field only
 from the owner signed in on a desktop, and trusts that desktop to have asked.
 

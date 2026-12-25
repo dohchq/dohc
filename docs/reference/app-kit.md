@@ -397,7 +397,7 @@ With `"checked": true`, dohc holds every caller to the contract. It refuses inpu
 
 An app can't run an action with `"needsApproval": true`. It is refused with the code `needs_approval`. See [Ask a person before an action runs](../how-to/app-backend.md#ask-a-person-before-an-action-runs).
 
-When an owner reviews a change, an app built on an action is marked **Needs update** if the action stops accepting input it took before or can return output the app doesn't expect. A change to a contract alone keeps the app's approval. Type the results of actions without a contract with `Row`, `fields`, or your own types.
+When an owner reviews a change, an app built on an action is marked **Needs update** if the action stops accepting input it took before, can return output the app doesn't expect, or starts to need a person's yes. A change to a contract alone keeps the app's approval. Type the results of actions without a contract with `Row`, `fields`, or your own types.
 
 ## Staging an app and its Collections together
 

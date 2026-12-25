@@ -5,9 +5,10 @@ function setup() {
   const changed = vi.fn();
   const show = vi.fn(async (_workspaceId: string) => {});
   const run = vi.fn<AskedAction["run"]>(async () => null);
-  const asked = (idempotencyKey: string, input = { days: 30 }): AskedAction => ({
+  const asked = (idempotencyKey: string, more: Partial<AskedAction> = {}): AskedAction => ({
     ...{ workspaceId: "home", action: "Clear old orders", collection: "Orders", askedBy: "Codex" },
-    ...{ datasetId: "orders", operationId: "clear", input, idempotencyKey, run },
+    ...{ datasetId: "orders", operationId: "clear", input: { days: 30 }, idempotencyKey, run },
+    ...{ agentId: "codex", rulesSha256: "first", ...more },
   });
   const approvals = createActionApprovals({ changed, show });
   const answer = async (decision: "run" | "decline") =>
@@ -29,7 +30,7 @@ it("asks once for one call, however often it is sent, and runs it only on a yes"
   expect(show).toHaveBeenCalledOnce();
   expect(run).not.toHaveBeenCalled();
   // The same key with another input is another question.
-  await approvals.ask(asked("a", { days: 1 }));
+  await approvals.ask(asked("a", { input: { days: 1 } }));
   expect(approvals.list("home")).toHaveLength(2);
   expect(approvals.list("elsewhere")).toEqual([]);
 
@@ -38,17 +39,56 @@ it("asks once for one call, however often it is sent, and runs it only on a yes"
   expect(approvals.list("home")).toMatchObject([{ input: '{\n  "days": 1\n}' }]);
 });
 
+it("asks again under other rules or for another agent, so a yes only covers what the person saw", async () => {
+  const { approvals, asked, answer, show, run } = setup();
+  await approvals.ask(asked("a"));
+  const [first] = approvals.list("home");
+  const changed = vi.fn(async () => null);
+  await approvals.ask(asked("a", { rulesSha256: "second", run: changed }));
+  const [second, ...others] = approvals.list("home");
+  expect([second!.requestId === first!.requestId, others]).toEqual([false, []]);
+  expect(show).toHaveBeenCalledTimes(2);
+  await approvals.ask(asked("a", { rulesSha256: "second", agentId: null, askedBy: null }));
+  expect(approvals.list("home").map(({ askedBy }) => askedBy)).toEqual(["Codex", null]);
+  await answer("run");
+  expect([changed, run].map(({ mock }) => mock.calls.length)).toEqual([1, 0]);
+});
+
 it("tells the caller a person declined, and says why an approved action did not run", async () => {
   const { approvals, asked, answer, run } = setup();
   await approvals.ask(asked("a"));
+  expect(approvals.declined(asked("a"))).toBeNull();
   await answer("decline");
   expect(run).not.toHaveBeenCalled();
+  expect(approvals.declined(asked("a"))).toMatchObject({ code: "declined" });
   expect(await approvals.ask(asked("a"))).toMatchObject({ code: "declined" });
   expect(approvals.list("home")).toEqual([]);
 
   await approvals.ask(asked("b"));
   run.mockResolvedValueOnce({ code: "none", message: "No orders are that old." });
   expect(await answer("run")).toEqual({ refused: "No orders are that old." });
+});
+
+it("never calls a run that may have saved declined, and closes the question once it has saved", async () => {
+  const { approvals, asked, answer, run } = setup();
+  const lost = async () => {
+    run.mockRejectedValueOnce(new Error("The server did not answer"));
+    await expect(answer("run")).rejects.toThrow(
+      "The server did not answer. The action may have run anyway.",
+    );
+  };
+  await approvals.ask(asked("a"));
+  await lost();
+  await answer("decline");
+  expect(approvals.declined(asked("a"))).toBeNull();
+
+  await approvals.ask(asked("b"));
+  await lost();
+  approvals.saved(asked("b"));
+  expect(approvals.list("home")).toEqual([]);
+  // One already on its way when it saved doesn't ask about it again.
+  expect((await approvals.ask(asked("b"))).message).toContain("just ran");
+  expect(approvals.list("home")).toEqual([]);
 });
 
 it("keeps the question when the run fails, and drops it when no window can show it", async () => {

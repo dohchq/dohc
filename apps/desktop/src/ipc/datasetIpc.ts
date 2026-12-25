@@ -29,12 +29,12 @@ import {
   localDatasetStoreExists,
   type LocalDatasetAgent,
   type LocalDatasetHost,
-  type LocalDatasetInvocation,
 } from "../workspaces/localDatasetHost";
 import {
   assertRulesOpenToCommands,
-  NEEDS_APPROVAL,
+  type AskedAction,
   needsPerson,
+  type SentAction,
 } from "../workspaces/actionApprovals";
 import {
   discoverDatasetBoundApps,
@@ -53,7 +53,11 @@ import {
   datasetOwnerOnlyError,
   FieldReviewRequiredError,
 } from "./errorWords";
-import { isAppBackendRuntimeError, type AppOperationRefusal } from "@dohc/app-backend-runtime";
+import {
+  AppBackendRuntimeError,
+  isAppBackendRuntimeError,
+  type AppOperationRefusal,
+} from "@dohc/app-backend-runtime";
 import { datasetRevisionsCompatibleWithSources } from "@dohc/app-backend-runtime/dataset-host";
 import {
   failedBeforeServer,
@@ -161,11 +165,8 @@ function parseRequest(raw: unknown): DesktopDatasetRequest & { account?: string 
 }
 
 /** A call that waits for a person's yes, as `cliDataset` takes it again once they said it. */
-export interface HeldDatasetCall {
-  collection: string;
-  action: string;
+export interface HeldDatasetCall extends Omit<AskedAction, "askedBy" | "run"> {
   request: Extract<DesktopDatasetRequest, { action: "invoke"; datasetPath: string }>;
-  datasetId: string;
   agent: LocalDatasetAgent | null;
 }
 
@@ -241,10 +242,14 @@ export function createDatasetHandler<
   /** Names Collection History's people and agents for the desktop. The owner CLI keeps raw actors. */
   historyPeople?(caller: Caller, workspace: W): Omit<CollectionHistoryNames, "app">;
   /**
-   * Asks a person about an action that needs their yes, and says what to tell the caller meanwhile.
+   * Where a command's or an agent's call waits for a person, when its action needs their yes.
    * Absent for dohc's window, where the person who pressed Run is the caller.
    */
-  askPerson?(call: HeldDatasetCall): Promise<AppOperationRefusal>;
+  approvals?: {
+    declined(call: SentAction): AppOperationRefusal | null;
+    saved(call: SentAction): void;
+    ask(call: HeldDatasetCall): Promise<AppOperationRefusal>;
+  };
   /** What a later request's caller must match, for Cancel and a prepared change: the caller itself by default. */
   callerKey?(caller: Caller): unknown;
 }) {
@@ -284,14 +289,14 @@ export function createDatasetHandler<
   /**
    * `agent` is set only by the owner CLI, from the actor main derived for the
    * call, never from the request, so the agent's local invocation names it
-   * and carries its run's chain on. `approved` is set only by main, for a call
-   * a person said yes to.
+   * and carries its run's chain on. `approvedUnder` is set only by main, for a
+   * call a person said yes to: the rules they were asked under.
    */
   return async (
     caller: Caller,
     raw: unknown,
     agent: LocalDatasetAgent | null = null,
-    approved = false,
+    approvedUnder: string | null = null,
   ) => {
     const { account, ...request } = parseRequest(raw);
     const key = dependencies.callerKey ? dependencies.callerKey(caller) : caller;
@@ -1093,7 +1098,7 @@ export function createDatasetHandler<
             // The CLI shares one review list between the Owner and agents.
             if (agent && (pending.review.candidate.restore || pending.recovery))
               throw new Error("Only the Owner can undo a Collection change.");
-            if (dependencies.askPerson)
+            if (dependencies.approvals)
               assertRulesOpenToCommands(pending.review.previousRevision.definition);
             const result = await onMainLocked(async () => {
               if (migrations.get(input.preparationId) !== pending)
@@ -1286,7 +1291,7 @@ export function createDatasetHandler<
             if (!data.deleteDataset)
               throw new Error("Collection deletion is unavailable. Update dohc and try again.");
             // Its records go with it, and so does the wait for a person.
-            if (dependencies.askPerson)
+            if (dependencies.approvals)
               assertRulesOpenToCommands(
                 (await data.approvedArtifacts(input.datasetId)).revision.definition,
               );
@@ -1940,62 +1945,61 @@ export function createDatasetHandler<
             return { kind: "change-asked" as const, path, changeSha256: proposal.changeSha256 };
           }
           // A call always goes without a yes first. The action refuses one that would not save, so a
-          // person only answers for one that would, and a server from before approvals is never sent it.
-          const invoke = async (call: LocalDatasetInvocation) => {
+          // person only answers for one that would, and a saved result needs no answer.
+          const invoke = async (call: Parameters<typeof data.invoke>[0]) => {
+            const { datasetId, revision, revisionSha256, operationId, idempotencyKey } = call;
+            const { workspaceId } = request;
+            const { approvals } = dependencies;
+            const sent: SentAction = {
+              ...{ workspaceId, datasetId, operationId, input: call.input, idempotencyKey },
+              agentId: agent?.agentId ?? null,
+            };
+            const declined = approvedUnder === null && approvals?.declined(sent);
+            if (declined) throw new AppBackendRuntimeError(declined);
             const invocation = { ...call, ...(agent === null ? {} : { agent }) };
             try {
-              return await data.invoke(invocation);
+              const saved = await data.invoke(invocation);
+              approvals?.saved(sent);
+              return saved;
             } catch (error) {
-              if (!needsPerson(error) || (dependencies.askPerson && !approved)) throw error;
-              return data.invoke({ ...invocation, approved: true });
+              if (!needsPerson(error)) throw error;
+              const { revision: rules } = await data.approvedRules(datasetId, { current: true });
+              current();
+              const action = rules.definition.operations.find(
+                (operation) => operation.operationId === operationId,
+              );
+              // An action's own refusal can use the same code.
+              if (!action?.needsApproval) throw error;
+              if (!approvals || approvedUnder === rules.revisionSha256)
+                return data.invoke({ ...invocation, approved: true });
+              const collection = rules.definition.name;
+              if (approvedUnder !== null)
+                throw new AppBackendRuntimeError({
+                  code: "rules_changed",
+                  message: `The rules of ${collection} changed after dohc asked, so nothing was saved. dohc asks again when the same call is sent again.`,
+                });
+              if (!("datasetPath" in request)) throw error;
+              const { datasetPath } = request;
+              throw new AppBackendRuntimeError(
+                await approvals.ask({
+                  ...sent,
+                  collection,
+                  action: action.label,
+                  rulesSha256: rules.revisionSha256,
+                  agent,
+                  request: {
+                    ...{ action: "invoke", workspaceId, datasetPath, expectedDatasetId: datasetId },
+                    ...{ revision, revisionSha256, operationId, input: call.input, idempotencyKey },
+                  },
+                }),
+              );
             }
           };
-          /** What to tell a caller about a refusal: for a call that needs a yes, that dohc asked. */
-          const asked = async (
-            refusal: AppOperationRefusal,
-            { signal: _, ...call }: LocalDatasetInvocation,
-          ): Promise<AppOperationRefusal> => {
-            if (
-              refusal.code !== NEEDS_APPROVAL ||
-              !dependencies.askPerson ||
-              approved ||
-              !("datasetPath" in request)
-            )
-              return refusal;
-            const { name, operations } = await data.describe(call.datasetId);
-            current();
-            const { datasetId, ...rest } = call;
-            return dependencies.askPerson({
-              collection: name,
-              action:
-                operations.find(({ operationId }) => operationId === call.operationId)?.label ??
-                call.operationId,
-              request: {
-                ...rest,
-                action: "invoke",
-                workspaceId: request.workspaceId,
-                datasetPath: request.datasetPath,
-                expectedDatasetId: datasetId,
-              },
-              datasetId,
-              agent,
-            });
-          };
           if (input.action === "invoke") {
-            const { datasetId, revision, revisionSha256, operationId, idempotencyKey } = input;
-            const call: LocalDatasetInvocation = {
-              datasetId,
-              revision,
-              revisionSha256,
-              operationId,
-              input: input.input,
-              idempotencyKey,
-              signal: invokeSignal,
-            };
             try {
               invokeSignal.throwIfAborted();
               assertTheirs();
-              const { place, ...invoked } = await invoke(call);
+              const { place, ...invoked } = await invoke({ ...input, signal: invokeSignal });
               current();
               return {
                 kind: "invoked" as const,
@@ -2005,7 +2009,7 @@ export function createDatasetHandler<
             } catch (error) {
               current();
               const refusal = refusalOf(error);
-              if (refusal) return { kind: "refused" as const, ...(await asked(refusal, call)) };
+              if (refusal) return { kind: "refused" as const, ...refusal };
               throw error;
             }
           }
@@ -2054,17 +2058,16 @@ export function createDatasetHandler<
                 code: "idempotency_key_required",
                 message: `${input.operation} changes records, so send expectedDatasetId "${input.datasetId}" and an idempotencyKey you have never used, such as a short name and random characters. If no answer comes, send the same call with both again and it saves once.`,
               };
-            const invocation: LocalDatasetInvocation = {
-              datasetId: input.datasetId,
-              operationId: call.operationId,
-              revision: revision.revision,
-              revisionSha256: revision.revisionSha256,
-              input: call.input,
-              idempotencyKey,
-              signal: operation.signal,
-            };
             try {
-              const { place, ...answer } = await invoke(invocation);
+              const { place, ...answer } = await invoke({
+                datasetId: input.datasetId,
+                operationId: call.operationId,
+                revision: revision.revision,
+                revisionSha256: revision.revisionSha256,
+                input: call.input,
+                idempotencyKey,
+                signal: operation.signal,
+              });
               current();
               const invoked = DatasetInvocationResult.parse(answer);
               // The change is saved by now, so an answer that can't carry the names keeps the ids.
@@ -2080,10 +2083,7 @@ export function createDatasetHandler<
             } catch (error) {
               current();
               if (isAppBackendRuntimeError(error))
-                return {
-                  kind: "refused" as const,
-                  ...(await asked(call.refusal(error.refusal), invocation)),
-                };
+                return { kind: "refused" as const, ...call.refusal(error.refusal) };
               throw call.readOnly ? error : unfinished(error);
             }
           }

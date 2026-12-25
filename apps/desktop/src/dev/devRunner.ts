@@ -373,8 +373,11 @@ function createDevApp(options: DevAppOptions) {
             signal,
           )
           .catch((error: unknown) => {
+            const { datasetId, operationId } = target.asOwner;
+            const { definition } = store.approvedArtifacts(datasetId).revision;
+            const action = definition.operations.find((op) => op.operationId === operationId);
+            if (!needsPerson(error) || !action?.needsApproval) throw error;
             // Whoever passed --call is the person who would say yes in dohc's window.
-            if (!needsPerson(error)) throw error;
             return store.invoke({ ...target.asOwner, ...call, approved: true, signal });
           })) as { result: unknown };
         report({ event: "call", operation: name, ok: true, result });

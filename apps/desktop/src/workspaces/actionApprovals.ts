@@ -13,25 +13,37 @@ import type { LocalDatasetInvocation } from "./localDatasetHost";
 // so an agent that asks can't approve its own call. They last until dohc quits:
 // the same call sent again asks again.
 
-/** The most calls that wait in one workspace, and the most declined ones dohc remembers. */
+/** The most calls that wait in one workspace, and the most answered ones dohc remembers. */
 const WAITING = 50;
-const DECLINED = 200;
+const FINISHED = 200;
 
-/** How a host refuses a call that would save but needs a person's yes. */
-export const NEEDS_APPROVAL = "needs_approval";
+/** How a host refuses a call that would save but needs a person's yes. An action's own refusal can use the same code. */
+const NEEDS_APPROVAL = "needs_approval";
 export const needsPerson = (error: unknown): boolean =>
   isAppBackendRuntimeError(error) && error.refusal.code === NEEDS_APPROVAL;
 
-export interface AskedAction extends Pick<
+/** The same call sent again, by the same agent, is the same request. */
+export interface SentAction extends Pick<
   LocalDatasetInvocation,
   "datasetId" | "operationId" | "input" | "idempotencyKey"
 > {
   workspaceId: string;
+  /** Null for the command line. */
+  agentId: string | null;
+}
+const callOf = (sent: SentAction) => {
+  const { workspaceId, agentId, datasetId, operationId, idempotencyKey, input } = sent;
+  return JSON.stringify([workspaceId, agentId, datasetId, operationId, idempotencyKey, input]);
+};
+
+export interface AskedAction extends SentAction {
   action: string;
   collection: string;
+  /** The rules the person answers under. A yes never carries over to others. */
+  rulesSha256: string;
   askedBy: string | null;
   /**
-   * Runs the call with the person's yes, and says why the action refused it, if it did.
+   * Runs the call with the person's yes, and says why it was refused, if it was.
    * When it throws, the call may have saved. Its key never saves twice, so it can run again.
    */
   run(): Promise<AppOperationRefusal | null>;
@@ -40,12 +52,10 @@ export interface AskedAction extends Pick<
 interface Request extends AskedAction {
   requestId: string;
   askedAtMs: number;
-  state: "waiting" | "running" | "declined";
+  state: "waiting" | "running" | "declined" | "saved";
+  /** A run ended without an answer, so the call may have saved. */
+  unsure?: true;
 }
-
-/** The same call sent again is the same request. */
-const callOf = ({ workspaceId, datasetId, operationId, idempotencyKey, input }: AskedAction) =>
-  JSON.stringify([workspaceId, datasetId, operationId, idempotencyKey, input]);
 
 export function createActionApprovals(dependencies: {
   /** The calls that wait in this workspace changed. */
@@ -55,41 +65,69 @@ export function createActionApprovals(dependencies: {
 }) {
   // Oldest first.
   const requests = new Map<string, Request>();
+  const isOpen = ({ state }: Request) => state === "waiting" || state === "running";
   const open = (workspaceId: string) =>
     [...requests.values()].filter(
-      (request) => request.workspaceId === workspaceId && request.state !== "declined",
+      (request) => request.workspaceId === workspaceId && isOpen(request),
     );
+  const finish = (request: Request, state: "declined" | "saved") => {
+    request.state = state;
+    const finished = [...requests].filter(([, request]) => !isOpen(request));
+    for (const [oldest] of finished.slice(0, -FINISHED)) requests.delete(oldest);
+    dependencies.changed(request.workspaceId);
+  };
+  const declined = (sent: SentAction): AppOperationRefusal | null => {
+    const known = requests.get(callOf(sent));
+    if (known?.state !== "declined") return null;
+    return {
+      code: "declined",
+      message: `A person declined "${known.action}", so nothing was saved.`,
+    };
+  };
 
   return {
-    /** Asks a person, or tells what came of asking. The answer for the caller either way. */
+    /** What to tell the caller of a call a person declined, or null for any other. */
+    declined,
+
+    /** The call has a saved result, so there is nothing left to answer. */
+    saved(sent: SentAction): void {
+      const known = requests.get(callOf(sent));
+      if (known && isOpen(known)) finish(known, "saved");
+    },
+
+    /** Asks a person, unless this same call already waits. The answer for the caller either way. */
     async ask(asked: AskedAction): Promise<AppOperationRefusal> {
+      const no = declined(asked);
+      if (no) return no;
       const call = callOf(asked);
       const { workspaceId, action } = asked;
       const known = requests.get(call);
-      if (known?.state === "declined")
+      if (known?.state === "saved") {
+        // Someone ran it while this one was on its way.
+        requests.delete(call);
         return {
-          code: "declined",
-          message: `A person declined "${action}", so nothing was saved.`,
+          code: NEEDS_APPROVAL,
+          message: `"${action}" just ran with a person's yes. Send this same call again with the same idempotencyKey to hear the answer.`,
         };
-      if (known)
-        // The rules can have changed since, and only the newest call runs under them.
-        known.run = asked.run;
-      else {
+      }
+      if (known?.state !== "running" && known?.rulesSha256 !== asked.rulesSha256) {
+        requests.delete(call);
         if (open(workspaceId).length >= WAITING)
           throw new Error(
             `${WAITING} actions already wait for a person in this workspace, the most dohc holds. Answer one in dohc, then try again.`,
           );
-        requests.set(call, {
+        const request: Request = {
           ...asked,
           requestId: randomUUID(),
           askedAtMs: Date.now(),
           state: "waiting",
-        });
+        };
+        requests.set(call, request);
         dependencies.changed(workspaceId);
         try {
           await dependencies.show(workspaceId);
         } catch (cause) {
-          requests.delete(call);
+          if (requests.get(call) === request) requests.delete(call);
           dependencies.changed(workspaceId);
           throw new Error(
             `dohc could not open a window to ask a person about "${action}", so nothing was saved. Open this workspace in dohc, then try again.`,
@@ -122,26 +160,36 @@ export function createActionApprovals(dependencies: {
         [...requests].find(
           ([, request]) => request.requestId === requestId && request.workspaceId === workspaceId,
         ) ?? [];
-      if (!call || !request || request.state === "declined")
+      if (!call || !request || !isOpen(request))
         throw new Error("This action isn't waiting for an answer any more.");
       if (request.state === "running") throw new Error("dohc is already running this action.");
-      if (decision === "decline") {
-        request.state = "declined";
-        const declined = [...requests].filter(([, { state }]) => state === "declined");
-        for (const [oldest] of declined.slice(0, -DECLINED)) requests.delete(oldest);
+      const forget = () => {
+        requests.delete(call);
         dependencies.changed(workspaceId);
+      };
+      if (decision === "decline") {
+        // The call may have saved, so only sending it again can tell. It asks again if it has not.
+        if (request.unsure) forget();
+        else finish(request, "declined");
         return { refused: null };
       }
       request.state = "running";
       try {
         const refusal = await request.run();
-        // The saved result, or the action itself, answers the same call from now on.
-        requests.delete(call);
-        dependencies.changed(workspaceId);
+        // The saved result answers the same call from now on, or the action itself.
+        if (refusal) forget();
+        else finish(request, "saved");
         return { refused: refusal?.message ?? null };
-      } catch (error) {
+      } catch (cause) {
+        // The same call, sent meanwhile, heard the saved result.
+        if (requests.get(call)?.state === "saved") return { refused: null };
         request.state = "waiting";
-        throw error;
+        request.unsure = true;
+        const problem = cause instanceof Error ? cause.message : "dohc heard no answer";
+        throw new Error(
+          `${problem.replace(/\.?$/, ".")} The action may have run anyway. You can press Run again, because it never saves twice.`,
+          { cause },
+        );
       }
     },
 
