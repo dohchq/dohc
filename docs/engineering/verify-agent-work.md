@@ -40,7 +40,7 @@ Artifacts, logs, and Playwright traces land in `.agent-artifacts/verification/<r
 
 Run `pnpm qa:prepare` first, then `pnpm test:together` (supports `TOGETHER_MINUTES`, `TOGETHER_PEOPLE`, `TOGETHER_SEED`).
 
-[`knownFaults.ts`](../../apps/desktop/e2e/together/knownFaults.ts) tracks expected failures: remove a fixed fault in the same PR; only add an entry with a linked issue. PR checks run these plus `pnpm --filter @dohc/share-web test:e2e` in the `editing together` cloud job (`pnpm verify:pr` skips them; failures write `test-results/together-report.json`).
+[`knownFaults.ts`](../../apps/desktop/e2e/together/knownFaults.ts) tracks expected failures: remove a fixed fault in the same PR; only add an entry with a linked issue. PR checks run these plus `pnpm --filter @dohc/share-web test:e2e` one after the other in the `editing together and share page` cloud job (`pnpm verify:pr` skips them; failures write `test-results/together-report.json`).
 
 ## Hand someone a fixed preview
 
@@ -55,7 +55,7 @@ A merge requires every selected job to pass on a commit covering the change. See
 
 - Reuse a passing run after a rebase if unchanged; rerun only what new edits affect.
 - Check platform-specific behavior on that platform. Windows screenshot differences do not block merge (note them for follow-up).
-- **Cloud PR checks** ([pr-checks.yml](../../.github/workflows/pr-checks.yml)) run on ready repo PRs (not drafts or forks) and replace local `pnpm verify:pr`. Android, Windows package, and `editing together` run in the cloud only. iOS UI tests are advisory. If a confinement job fails, use **Re-run all jobs**, not **Re-run failed jobs**. Timing targets/limits: 300 s / 400 s JS, 600 s / 700 s Rust; receipt `timing` is `within budget`, `over target` (passes with warning), `over budget` (fails), or `unmeasured` (>30 s runner wait).
+- **Cloud PR checks** ([pr-checks.yml](../../.github/workflows/pr-checks.yml)) run on ready repo PRs (not drafts or forks) and replace local `pnpm verify:pr`. Android, Windows package, and `editing together and share page` run in the cloud only. iOS UI tests are advisory. If a confinement job fails, use **Re-run all jobs**, not **Re-run failed jobs**. Timing targets/limits: 300 s / 400 s JS, 600 s / 700 s Rust; receipt `timing` is `within budget`, `over target` (passes with warning), `over budget` (fails), or `unmeasured` (>30 s runner wait).
 
 ### Run the gates locally
 
