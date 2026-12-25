@@ -303,6 +303,37 @@ describe("what an agent thread is doing with a forwarded message", () => {
     states.stop();
   });
 
+  it("keeps asking about a thread whose own work is over while other work there may hide a private box", async () => {
+    const reminder = { state: "sent" as const, runId: "run-1", atMs: 3_000 };
+    const { states, tool, atWork } = setup({}, [{ ...forwarded(), reminder }]);
+    tool(thread([run("run-2", "working"), run("run-1", "ended")], { mayHideBox: true }));
+    atWork.set("t3-1", true);
+    for (let look = 0; look < 2; look++) {
+      await states.check();
+      expect(await states.followed()).toMatchObject([{ heard: false }]);
+      expect(line(states)).toBeNull();
+    }
+    atWork.set("t3-1", false);
+    await states.check();
+    expect(line(states)).toMatchObject({ state: "silent" });
+    expect(await states.followed()).toEqual([]);
+    states.stop();
+  });
+
+  it("asks T3 Code's list once a look for a thread that several chats forward to", async () => {
+    const { states, tool, atWork, activity } = setup();
+    for (const chatThreadId of ["thread-a", "thread-b", "thread-c"])
+      states.forwarded(forwarded({ chatThreadId }));
+    tool(thread([run("run-1", "working")], { mayHideBox: true }));
+    atWork.set("t3-1", true);
+    await states.check();
+    activity.mockClear();
+    await states.check();
+    expect(activity).toHaveBeenCalledTimes(1);
+    expect((await states.followed())!.map((row) => row.heard)).toEqual([false, false, false]);
+    states.stop();
+  });
+
   it("hasn't heard about a thread again until a retry has succeeded, or since a newer message", async () => {
     const { states, tool, read, changes } = setup();
     states.forwarded(forwarded());

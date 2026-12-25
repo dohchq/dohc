@@ -546,6 +546,8 @@ export function createThreadWaits(deps: {
       return unknown.size ? POLL_MS_AFTER_FAILURE : null;
     }
     if (went) await settle(null);
+    // Something may be missing until T3 Code answers, which can take long.
+    else if (links.some((link) => !heard.has(link.id))) await publishAll();
     await listedNotices();
     if (stopped || change !== changes) return null;
     let whole = false;
@@ -606,10 +608,7 @@ export function createThreadWaits(deps: {
     changes += 1;
     // What T3 Code is still asked for the links as they were tells nothing now.
     reading.abort();
-    const looking = run();
-    // Something may be missing until T3 Code answers, which can take long.
-    publishAll().catch((error: unknown) => deps.onError?.(error));
-    return looking;
+    return run();
   }
   /** Looks if other links count now, as when a home opens or a canvas comes back. Costs T3 Code nothing otherwise. */
   async function resume(): Promise<void> {

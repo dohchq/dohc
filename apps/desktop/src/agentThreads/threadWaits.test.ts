@@ -1303,6 +1303,7 @@ it("says at once that something may be missing after an answer or a new link, th
   ]) {
     let go = () => {};
     const held = new Promise<void>((resolve) => (go = resolve));
+    cleanups.push(() => go());
     t3.tools.t3_thread_list = async (args) => {
       await held;
       return list(args);
@@ -1313,6 +1314,27 @@ it("says at once that something may be missing after an answer or a new link, th
     t3.tools.t3_thread_list = list;
     await vi.waitFor(() => expect(app.events.at(-1)).toMatchObject({ complete: true }));
   }
+});
+
+it("says at once that something may be missing for a home's first link, though no window read that home", async () => {
+  const { t3, put, canvas, start } = await setup();
+  put("a");
+  const app = start();
+  await app.waits.look();
+  app.waits.roomChanged("home");
+  await vi.waitFor(() => expect(app.events.at(-1)).toMatchObject({ waiting: [], complete: true }));
+  let go = () => {};
+  const held = new Promise<void>((resolve) => (go = resolve));
+  cleanups.push(() => go());
+  const list = t3.tools.t3_thread_list!;
+  t3.tools.t3_thread_list = async (args) => {
+    await held;
+    return list(args);
+  };
+  await app.link(canvas("Launch"), "a");
+  await vi.waitFor(() => expect(app.events.at(-1)).toMatchObject({ complete: false }));
+  go();
+  await vi.waitFor(() => expect(app.events.at(-1)).toMatchObject({ complete: true }));
 });
 
 it("looks by itself, less often after a failure, and gives up on a T3 Code that never answers", async () => {

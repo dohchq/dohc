@@ -340,11 +340,12 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
    * The thread, with the private box dohc saw there while T3 Code doesn't say
    * that it is over, and whether dohc knows what waits there. The newest
    * activity can leave out a box, which nothing else in the thread's own state
-   * tells of.
+   * tells of. `lists` holds what the list said in this look, by thread.
    */
   async function withBox(
     row: ForwardRow,
     thread: T3CodeThreadState,
+    lists: Map<string, Promise<boolean | null>>,
   ): Promise<{ thread: T3CodeThreadState; sure: boolean }> {
     const key = keyOf(row);
     if (!thread.mayHideBox) cleared.add(key);
@@ -352,7 +353,9 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
     const seen = box && box.runId === thread.activeRunId ? box : null;
     if (!thread.mayHideBox || thread.waitingOnPerson || (!seen && cleared.has(key)))
       return { thread, sure: true };
-    const waiting = await listedWaiting(row.toolThreadId);
+    let listed = lists.get(row.toolThreadId);
+    if (!listed) lists.set(row.toolThreadId, (listed = listedWaiting(row.toolThreadId)));
+    const waiting = await listed;
     if (waiting === false) {
       if (isCurrent(row)) cleared.add(key);
       return { thread, sure: true };
@@ -369,8 +372,11 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
     };
   }
 
-  /** Sets a row's line from what its thread is doing, and reminds the thread when its work ended in silence. */
-  async function follow(row: ForwardRow, thread: T3CodeThreadState): Promise<void> {
+  /**
+   * Sets a row's line from what its thread is doing, and reminds the thread
+   * when its work ended in silence. `sure` is whether dohc knows what waits there.
+   */
+  async function follow(row: ForwardRow, thread: T3CodeThreadState, sure: boolean): Promise<void> {
     const { reminder } = row;
     const key = keyOf(row);
     const { questionId } = thread;
@@ -394,11 +400,12 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
     const waiting = thread.waitingOnPerson
       ? { on: true, questionId: thread.questionId }
       : { on: false, questionId: null };
-    // A question can outlive the work that asked it.
-    const quiet = (sentAtMs: number, toolMs: number) =>
-      thread.waitingOnPerson
-        ? show(row, "waiting-in-tool", sentAtMs, nowMs(), waiting)
-        : show(row, "silent", sentAtMs, toolMs);
+    // A question can outlive the work that asked it. dohc stops asking about a
+    // silent row, so the row isn't one while something may wait there.
+    const quiet = (sentAtMs: number, toolMs: number) => {
+      if (thread.waitingOnPerson) show(row, "waiting-in-tool", sentAtMs, nowMs(), waiting);
+      else if (sure) show(row, "silent", sentAtMs, toolMs);
+    };
     if (reminder.state === "recorded") {
       // dohc stopped between recording the reminder and learning whether the
       // tool took it. None follows it. The line goes by the work the thread
@@ -474,6 +481,7 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
     let anyFailed = false;
     answeredThisLook.clear();
     const threads = new Map<string, Promise<Answer<T3CodeThreadState>>>();
+    const lists = new Map<string, Promise<boolean | null>>();
     const changed = new Set<string>();
     for (const first of [...rows.values()]) {
       if (stopped) return false;
@@ -495,9 +503,9 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
             threads.set(first.toolThreadId, thread);
           }
           const state = await status(first, thread);
-          const known = isCurrent(first) ? await withBox(first, state) : null;
+          const known = isCurrent(first) ? await withBox(first, state, lists) : null;
           if (known && isCurrent(first)) {
-            await follow(first, known.thread);
+            await follow(first, known.thread, known.sure);
             // A reminder puts another row in place for the same message.
             const { messageId, toolThreadId } = rows.get(key) ?? {};
             if (messageId === first.messageId && toolThreadId === first.toolThreadId) {
