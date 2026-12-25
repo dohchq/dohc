@@ -137,6 +137,16 @@ test("Blacksmith keeps drafts and forks out", () => {
     }
 });
 
+test("every JavaScript worker but the last, which only lints, installs the Rust toolchain", () => {
+  const job = load(workflow).jobs["javascript-workers"];
+  assert.deepEqual(
+    job.strategy.matrix.shard,
+    Array.from({ length: JS_SHARDS }, (_, index) => index),
+  );
+  const toolchain = job.steps.find((step) => step.name === "Rust toolchain");
+  assert.equal(toolchain.if, `matrix.shard != ${JS_SHARDS - 1}`);
+});
+
 test("the final CI check rejects failed, cancelled, missing, and unexpectedly skipped gates", (t) => {
   const job = load(workflow).jobs.verification;
   assert.deepEqual(job.needs, [

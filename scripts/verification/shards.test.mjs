@@ -82,11 +82,9 @@ test("package typechecks and native proofs stay complete when changed files sele
     ["opens an agent-written file in two Chromium Edit shares with the desktop offline"],
   );
   const shards = partitionJavascript(javascriptGroups(tasks));
-  const lintShard = shards.find((shard) =>
-    shard.some((group) => group.id === "repository:pnpm lint"),
-  );
+  // The PR checks give this worker no Rust toolchain, so it runs nothing but lint.
   assert.deepEqual(
-    lintShard.map((group) => group.id),
+    shards[JS_SHARDS - 1].map((group) => group.id),
     ["repository:pnpm lint"],
   );
   for (const task of split) assert.equal(task.id, `self-host-native:${task.name}`);
