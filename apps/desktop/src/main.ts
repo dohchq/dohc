@@ -226,6 +226,8 @@ import { createInstalledDatasetCompiler } from "./workspaces/installedDatasetCom
 import {
   createDatasetAuthorityRouter,
   createRemoteDatasetData,
+  onServer,
+  reachingServer,
   resolveRemoteDatasetArtifacts,
   type OwnerDatasetData,
   type RemoteDatasetData,
@@ -244,7 +246,11 @@ import {
   NoCollectionCopyError,
   datasetCopyOwnerKey,
 } from "./workspaces/ownerDatasetCopyRegistry";
-import { createUnpersistedOfflineWritesTracker } from "./workspaces/offlineCollectionWrites";
+import {
+  createUnpersistedOfflineWritesTracker,
+  letGoOf,
+  listChangeArrived,
+} from "./workspaces/offlineCollectionWrites";
 import {
   collectionsServer,
   createServerHomeData,
@@ -882,6 +888,7 @@ import { pushRecordedFirst } from "./ipc/ownerRelayShareHandler";
 import { requireCredentials } from "./workspaces/credentialScopedOperation";
 import { createExactMountOperationRunner } from "./workspaces/exactMountOperation";
 import { CredentialSessionCache } from "./workspaces/credentialSessionCache";
+import { WindowAccount } from "./workspaces/windowAccount";
 import { createRelaySyncEngine } from "./workspaces/relaySyncEngine";
 import { signalChatWrite, subscribeChatWrites } from "./workspaces/chatWriteSignals";
 import {
@@ -1702,12 +1709,13 @@ function notifyCloudSessionChangedWithKey(
     sessionKey,
     phase,
     settled: !ownerDatasetCopies.sessionChanging(),
+    account: windowAccount.tell(),
   });
 }
 // One session change, from its "changing" broadcast to its own "ready". Until
 // that ready, no Collection opens signed out, so a page or agent never reads
 // the last account's copy while another signs in. A ready from another session
-// event lifts nothing. `sessionKey`: the incoming session's, when known.
+// event lifts nothing. `sessionKey`: the incoming session's, which only a sign-in has.
 function cloudSessionChange(sessionKey?: () => string | null): {
   notifySessionChanging(): void;
   notifyCloudSessionChanged(): void;
@@ -1716,11 +1724,14 @@ function cloudSessionChange(sessionKey?: () => string | null): {
   return {
     notifySessionChanging: () => {
       end ??= ownerDatasetCopies.sessionChange();
-      if (sessionKey) notifyCloudSessionChangedWithKey(sessionKey(), "changing");
-      else notifyCloudSessionChanged("changing");
+      if (sessionKey) {
+        windowAccount.signInStarted();
+        notifyCloudSessionChangedWithKey(sessionKey(), "changing");
+      } else notifyCloudSessionChanged("changing");
     },
     notifyCloudSessionChanged: () => {
       end?.();
+      if (!ownerDatasetCopies.sessionChanging()) windowAccount.settled();
       notifyCloudSessionChanged("ready");
     },
   };
@@ -1799,7 +1810,15 @@ const ownerDatasetCopies = createOwnerDatasetCopyRegistry({
   record: join(stateDir(), "dataset-copy-removals.json"),
   workspaces: () => listWorkspaces().map((workspace) => workspace.rootPath),
   onLeftover: () => windowEmit.collectionCopiesLeftChanged(),
+  onListChangesSetAside: (path) =>
+    void showMessageBox({
+      type: "warning",
+      message: "dohc couldn’t read some list changes saved on this computer",
+      detail: `They may not have reached their server. The file is kept at:\n${path}`,
+      buttons: ["OK"],
+    }),
 });
+const LIST_CHANGES_CLOSED = "dohc can't open this list's saved changes on this computer.";
 const unpersistedOfflineWrites = createUnpersistedOfflineWritesTracker();
 const watchedOfflineWriteSenders = new Set<number>();
 const namedDatasetPages = createNamedDatasetCacheRegistry({
@@ -2178,8 +2197,22 @@ const credentialSessionCache = new CredentialSessionCache<CloudSessionCredential
     if (snapshot.credentials) void noticeStore().sync();
     if (snapshot.credentials) resumeAutomationSessionWaits();
     if (settled && snapshot.credentials) retryStopAndRestoreReleases?.();
+    if (settled) {
+      windowAccount.held(windowAccountOf(snapshot.credentials));
+      // The windows opened as nobody's, and only now this computer could read its saved sign-in.
+      if (snapshot.credentials && windowAccount.untold && !ownerDatasetCopies.sessionChanging())
+        notifyCloudSessionChanged("ready");
+    }
   },
 );
+const windowAccount = new WindowAccount();
+const windowAccountOf = (credentials: CloudSessionCredentials | null) =>
+  credentials && {
+    key: datasetCopyOwnerKey(credentials),
+    relay: credentials.relayUrl ? new URL(credentials.relayUrl).origin : null,
+  };
+/** The account a change can be sent as now: none while its session ran out or another signs in. */
+const signedInAccount = () => windowAccountOf(cachedCredentials)?.key ?? null;
 async function refreshCredentialCache(): Promise<void> {
   let refreshed = false;
   try {
@@ -2219,6 +2252,10 @@ async function invalidateSessionAndDirectCache(expected: {
     }
     throw error;
   }
+}
+function signOutCachedCredentials(): void {
+  clearCachedCredentials();
+  windowAccount.signedOut();
 }
 function endSessionForServer(): void {
   clearCachedCredentials();
@@ -8128,7 +8165,7 @@ async function signedOutHome(
           runtime: datasetCopyRuntime(),
         }),
       );
-      return copy.data(server, server, signal);
+      return onServer(copy.data(server, server, signal), new URL(origin).host);
     },
   });
 }
@@ -8240,7 +8277,10 @@ async function ownerCopyData(
   signal: AbortSignal,
 ): Promise<OwnerDatasetData> {
   const opened = await openOwnerCopy(workspace, remote, origin, datasetId, signal);
-  return opened ? opened.copy.data(data, opened.source, signal) : data;
+  return onServer(
+    opened ? opened.copy.data(data, opened.source, signal) : data,
+    new URL(origin).host,
+  );
 }
 // A syncing workspace's Collections, on its server, as this computer's
 // signed-in owner uses them. Paused sync keeps them there.
@@ -8248,9 +8288,9 @@ async function serverHomeFor(
   workspace: RegistryEntry,
   signal: AbortSignal,
 ): Promise<ServerCollectionsSession> {
-  const { credentials, credentialGeneration } = await remoteForWorkspace(workspace, {
-    allowPaused: true,
-  });
+  const { credentials, credentialGeneration } = await reachingServer(() =>
+    remoteForWorkspace(workspace, { allowPaused: true }),
+  );
   signal.throwIfAborted();
   if (!credentials.relayUrl) throw new Error("Sign in to the server this workspace uses.");
   const origin = new URL(credentials.relayUrl).origin,
@@ -8274,12 +8314,13 @@ async function serverHomeFor(
       return createServerHomeData({
         host: new URL(origin).host,
         list: (page) => server.list(page),
-        copy: async (datasetId) => {
-          await withWorkspaceAttachment(workspace, (lease) =>
-            lease.state.collectionsSendUp.sent(datasetId, signal),
-          );
-          return ownerCopyData(workspace, session, origin, datasetId, server, signal);
-        },
+        copy: (datasetId) =>
+          reachingServer(async () => {
+            await withWorkspaceAttachment(workspace, (lease) =>
+              lease.state.collectionsSendUp.sent(datasetId, signal),
+            );
+            return ownerCopyData(workspace, session, origin, datasetId, server, signal);
+          }),
         saved: savedCollectionsList(workspace, origin, datasetCopyOwnerKey(credentials), signal),
         changed: () => notifyCollectionCopyChanged(workspace.workspaceId),
       });
@@ -8852,10 +8893,8 @@ const serverAccountDeletion = createServerAccountDeletion({
   credentials: loadAndCacheCurrentCredentials,
   workspaces: listWorkspaces,
   disconnect: async (deleted) => {
-    if (
-      cachedCredentials?.serverUrl !== deleted.serverUrl ||
-      cachedCredentials.userId !== deleted.userId
-    ) {
+    // Also while its session has run out: the windows still show that account's work.
+    if (!windowAccount.is(datasetCopyOwnerKey(deleted))) {
       try {
         await cloudLogin().invalidateAccount(deleted);
       } finally {
@@ -8864,7 +8903,7 @@ const serverAccountDeletion = createServerAccountDeletion({
       return;
     }
     await runCloudLogoutTransition({
-      clearCachedCredentials: () => clearCachedCredentials(),
+      clearCachedCredentials: signOutCachedCredentials,
       logout: () => cloudLogin().invalidateAccount(deleted),
       clearAccountCaches: () => settleDirectCache(),
       stopEngines: () => activity.stopEngines(),
@@ -11745,13 +11784,18 @@ function registerIpcHandlers(): AgentDoors {
     exactRendererWorkspaceReferences,
     workspaceFileListings,
     waitingList: async ({ workspace, signal }, visible) => {
-      const remote = collectionsServer(workspace);
-      if (!remote) return;
       await warmCredentialCache();
+      const remote = collectionsServer(workspace);
       const generation = credentialCacheGeneration;
-      if (cachedCredentials && !workspaceRemoteMatchesCredentials(remote, cachedCredentials))
+      if (
+        remote &&
+        cachedCredentials &&
+        !workspaceRemoteMatchesCredentials(remote, cachedCredentials)
+      )
         return;
-      const key = datasetCopyOwnerKey({ serverUrl: remote.serverUrl, userId: remote.ownerUserId });
+      const owner = offlineWritesOwner(workspace);
+      if (!owner) return;
+      const key = datasetCopyOwnerKey(owner);
       const origin = cachedCredentials?.relayUrl
         ? new URL(cachedCredentials.relayUrl).origin
         : await ownerDatasetCopies.signedOutOrigin(key);
@@ -11761,8 +11805,8 @@ function registerIpcHandlers(): AgentDoors {
       );
       if (!paths) return;
       const show = (path: string) => !isSharedWithMePath(path) && visible(path);
-      const path = await ownerDatasetCopies.firstWaitingList(workspace, key, origin, paths, show);
-      if (generation === credentialCacheGeneration) return path;
+      const list = await ownerDatasetCopies.firstWaitingList(workspace, key, origin, paths, show);
+      if (generation === credentialCacheGeneration) return list;
     },
     canUseCachedFileListing: (workspace) =>
       canUseCachedFileListing(workspace.workspaceId, workspace.attachmentId),
@@ -11994,12 +12038,14 @@ function registerIpcHandlers(): AgentDoors {
     assertTrustedSender,
     cloudLogin,
     clearCachedCredentials,
+    signOutCachedCredentials,
     endSession: (session) => void cloudSessionEnd.end(session),
     clearAccountCaches: () => settleDirectCache(),
     refreshCredentialCache,
     warmCredentialCache,
     currentCredentials: () => cachedCredentials,
     sessionChanging: () => ownerDatasetCopies.sessionChanging(),
+    windowAccount: () => windowAccount.tell(),
     localInstallationId,
     loadAndCacheCurrentCredentials,
     closeAllRelayTransportWorkspaces,
@@ -12096,33 +12142,38 @@ function registerIpcHandlers(): AgentDoors {
     },
     confirmAccountSwitch: async (credentials, event) => {
       const nextOwnerKey = datasetCopyOwnerKey(credentials);
-      const pendingKeys =
-        await ownerDatasetCopies.pendingOfflineWriteKeysForOtherAccount(nextOwnerKey);
-      const copies = await ownerDatasetCopies.copiesSignInRemoves(nextOwnerKey);
-      // Read last, so a save that failed while dohc looked still counts.
-      for (const key of unpersistedOfflineWrites.pendingKeysForOtherAccount(nextOwnerKey)) {
-        pendingKeys.add(key);
+      // Another change can arrive while the question is open, so ask again until the answer covers them all.
+      let asked: Set<string> | null = null;
+      for (;;) {
+        // Read before and after the disk, so a save that ends or fails meanwhile still counts.
+        const heard = unpersistedOfflineWrites.pendingKeysForOtherAccount(nextOwnerKey);
+        const { keys, unreadable } =
+          await ownerDatasetCopies.pendingOfflineWritesForOtherAccount(nextOwnerKey);
+        const copies = await ownerDatasetCopies.copiesSignInRemoves(nextOwnerKey);
+        for (const key of [
+          ...heard,
+          ...unpersistedOfflineWrites.pendingKeysForOtherAccount(nextOwnerKey),
+        ])
+          keys.add(key);
+        const answered = asked;
+        if (answered && [...keys].every((key) => answered.has(key))) return true;
+        const warning = accountSwitchWarning({ ...copies, unsaved: keys.size, unreadable });
+        if (!warning) return true;
+        const { response } = await showMessageBox(
+          {
+            type: "warning",
+            buttons: ["Cancel", warning.confirm],
+            defaultId: 0,
+            cancelId: 0,
+            title: warning.title,
+            message: warning.title,
+            detail: warning.detail,
+          },
+          BrowserWindow.fromWebContents(event.sender),
+        );
+        if (response !== 1) return false;
+        asked = keys;
       }
-      const warning = accountSwitchWarning({
-        ...copies,
-        queued: pendingKeys.size,
-      });
-      if (!warning) return true;
-      const owner = BrowserWindow.fromWebContents(event.sender);
-      const options = {
-        type: "warning" as const,
-        buttons: ["Cancel", warning.confirm],
-        defaultId: 0,
-        cancelId: 0,
-        noLink: true,
-        title: warning.title,
-        message: warning.title,
-        detail: warning.detail,
-      };
-      const answer = owner
-        ? await dialog.showMessageBox(owner, options)
-        : await dialog.showMessageBox(options);
-      return answer.response === 1;
     },
     confirmNewWorkspaceFolder,
     readdir,
@@ -12413,7 +12464,7 @@ function registerIpcHandlers(): AgentDoors {
       signal: AbortSignal,
     ) => {
       await warmCredentialCache();
-      const credentials = requireCredentials(cachedCredentials),
+      const credentials = await reachingServer(async () => requireCredentials(cachedCredentials)),
         credentialGeneration = credentialCacheGeneration;
       signal.throwIfAborted();
       const marker = workspace.shareView as {
@@ -12485,14 +12536,19 @@ function registerIpcHandlers(): AgentDoors {
           return finishedTransferOf(workspace, local, datasetId, signal, read);
         },
         marker: (datasetId) => local.transferStatus(datasetId),
-        remote: async (targetOrigin, datasetId) => {
-          const { data, ...remote } = await movedCollectionOf(workspace, targetOrigin, signal, () =>
-            signal.throwIfAborted(),
-          );
-          return ownerCopyData(workspace, remote, targetOrigin, datasetId, data, signal);
-        },
+        remote: (targetOrigin, datasetId) =>
+          reachingServer(async () => {
+            const { data, ...remote } = await movedCollectionOf(
+              workspace,
+              targetOrigin,
+              signal,
+              () => signal.throwIfAborted(),
+            );
+            return ownerCopyData(workspace, remote, targetOrigin, datasetId, data, signal);
+          }),
       });
     },
+    signedInAccount,
     flushSourceCapture: async (
       workspace: DesktopRendererWorkspaceOperation["workspace"],
       signal: AbortSignal,
@@ -12750,24 +12806,45 @@ function registerIpcHandlers(): AgentDoors {
       },
     );
   });
+  // The account whose changes to a list are kept here: the home's own, or the signed-in one for a list that moved
+  // to its server before the home had one.
+  const offlineWritesOwner = (workspace: RegistryEntry) => {
+    const remote = collectionsServer(workspace);
+    if (remote) return { serverUrl: remote.serverUrl, userId: remote.ownerUserId };
+    return cachedCredentials;
+  };
+  // The kept copy that holds a list's saved changes, found as opening the list finds it. Signed in, `source` asks its server.
   const openCopyForOfflineWrites = async (
     workspace: RegistryEntry,
     datasetId: string,
     signal: AbortSignal,
   ) => {
-    const remote = collectionsServer(workspace);
-    if (!remote) return null;
     await warmCredentialCache();
+    const remote = collectionsServer(workspace);
     if (cachedCredentials) {
+      if (!remote) {
+        const local = await localDatasetHostFor(workspace, signal);
+        const moved = await finishedTransferOf(workspace, local, datasetId, signal, movedTransfer);
+        if (!moved) return null;
+        const session = await sessionForMoved(workspace);
+        const { relayUrl } = session.credentials;
+        if (!relayUrl || new URL(relayUrl).origin !== moved.targetOrigin) return null;
+        const opened = await openOwnerCopy(
+          workspace,
+          session,
+          moved.targetOrigin,
+          datasetId,
+          signal,
+        );
+        return opened && { ...opened, signedOut: false, ownerKey: null };
+      }
       const session = await remoteForWorkspace(workspace, { allowPaused: true }).catch(() => null);
-      if (!session) return null;
-      return openSignedInCopy(workspace, datasetId, session.credentials, signal)
-        .then((copy) => copy && { copy, signedOut: false })
-        .catch((error: unknown) => {
-          if (error instanceof LocalStateUnavailableError) return null;
-          throw error;
-        });
+      if (!session?.credentials.relayUrl) return null;
+      const origin = new URL(session.credentials.relayUrl).origin;
+      const opened = await openOwnerCopy(workspace, session, origin, datasetId, signal);
+      return opened && { ...opened, signedOut: false, ownerKey: null };
     }
+    if (!remote) return null;
     const ownerKey = datasetCopyOwnerKey({
       serverUrl: remote.serverUrl,
       userId: remote.ownerUserId,
@@ -12788,7 +12865,7 @@ function registerIpcHandlers(): AgentDoors {
         runtime: datasetCopyRuntime(),
       }),
     )
-      .then((copy) => ({ copy, signedOut: true }))
+      .then((copy) => ({ copy, source: null, signedOut: true, ownerKey }))
       .catch(() => null);
   };
   registerOperations(operationBoundary, datasetOperations, {
@@ -12821,27 +12898,60 @@ function registerIpcHandlers(): AgentDoors {
       }
       return { kept };
     },
-    readOfflineCollectionWrites: async ({ datasetId, tableId, verifyServer }, { operation }) => {
-      const opened = await openCopyForOfflineWrites(
-        operation.workspace,
-        datasetId,
-        operation.signal,
-      );
+    readOfflineCollectionWrites: async (
+      { datasetId, tableId, account, verifyKeys },
+      { operation },
+    ) => {
+      const { workspace, signal } = operation;
+      const opened = await openCopyForOfflineWrites(workspace, datasetId, signal);
       operation.assertCurrent();
-      if (!opened) return { writes: [], hostEpochMismatch: false, serverOnline: false };
-      return opened.copy.readOfflineWrites(tableId, operation.signal, { verifyServer });
+      // Signed out, the page's account may be the one whose session ran out. It sees the copy, as nobody does.
+      if (signedInAccount() !== (opened?.signedOut ? null : account))
+        throw new Error("Your server session changed. Try again.");
+      const none = { writes: [], serverOnline: false, otherEpoch: [], gone: [] };
+      if (!opened) {
+        // Not "nothing is saved": the changes may be there, and saying so would lose them.
+        if (!verifyKeys) throw new Error(LIST_CHANGES_CLOSED);
+        return none;
+      }
+      // The question is about the server alone, so it never waits for the disk.
+      if (verifyKeys)
+        return opened.source
+          ? {
+              ...none,
+              ...(await opened.copy.verifyOfflineWrites(verifyKeys, opened.source, signal)),
+            }
+          : none;
+      const copyToken = opened.signedOut ? windowAccount.copyToken() : null;
+      return {
+        ...none,
+        writes: await opened.copy.readOfflineWrites(tableId, signal),
+        ...(copyToken && opened.ownerKey ? { copyToken, copyOf: opened.ownerKey } : {}),
+      };
     },
-    saveOfflineCollectionWrites: async ({ datasetId, tableId, writes }, { event, operation }) => {
-      const remote = collectionsServer(operation.workspace);
-      const ownerKey = remote
-        ? datasetCopyOwnerKey({ serverUrl: remote.serverUrl, userId: remote.ownerUserId })
-        : cachedCredentials
-          ? datasetCopyOwnerKey(cachedCredentials)
-          : null;
+    letGoOfListChanges: ({ keys }) => letGoOf(keys),
+    saveOfflineCollectionWrites: async (
+      { datasetId, tableId, account, copyToken, change },
+      { event, operation },
+    ) => {
+      const { workspace, signal } = operation;
+      const owner = offlineWritesOwner(workspace);
+      const save = {
+        account,
+        copyToken,
+        removes: change.put.length === 0,
+        owner: owner && datasetCopyOwnerKey(owner),
+      };
+      // Before this counts a change, and again once the copy is open.
+      const assertTheirs = () => {
+        if (!windowAccount.takesSave(save, signedInAccount()))
+          throw new Error("These changes were made in another account.");
+      };
+      assertTheirs();
+      const arrival = listChangeArrived();
       const senderId = event.sender.id;
-      const scope = `${operation.workspace.workspaceId}\0${datasetId}\0${tableId}`;
-      let saveToken: number | null = null;
-      if (ownerKey !== null) {
+      // Counted before anything can wait, so an account switch never misses a change dohc has heard of.
+      if (owner) {
         if (!watchedOfflineWriteSenders.has(senderId)) {
           watchedOfflineWriteSenders.add(senderId);
           event.sender.once("destroyed", () => {
@@ -12849,41 +12959,26 @@ function registerIpcHandlers(): AgentDoors {
             unpersistedOfflineWrites.clearSender(senderId);
           });
         }
-        saveToken = unpersistedOfflineWrites.beginSave(
+        unpersistedOfflineWrites.note(
           senderId,
-          scope,
-          ownerKey,
-          writes.map((write) => write.key),
+          datasetCopyOwnerKey(owner),
+          change.put.map(({ key }) => key),
         );
       }
-      try {
-        const opened = await openCopyForOfflineWrites(
-          operation.workspace,
-          datasetId,
-          operation.signal,
-        );
-        operation.assertCurrent();
-        if (!opened) {
-          if (writes.length === 0) {
-            if (saveToken !== null) {
-              unpersistedOfflineWrites.saveSucceeded(senderId, scope, saveToken);
-            }
-            return;
-          }
-          throw new Error("Could not save offline Collection changes on this device.");
-        }
-        await opened.copy.saveOfflineWrites(tableId, writes, operation.signal, {
-          allowSubsetOnly: opened.signedOut,
-        });
-        if (saveToken !== null) {
-          unpersistedOfflineWrites.saveSucceeded(senderId, scope, saveToken);
-        }
-      } catch (error) {
-        if (saveToken !== null) {
-          unpersistedOfflineWrites.saveFailed(senderId, scope, saveToken);
-        }
-        throw error;
-      }
+      const opened = await openCopyForOfflineWrites(workspace, datasetId, signal);
+      operation.assertCurrent();
+      if (!opened) throw new Error(LIST_CHANGES_CLOSED);
+      assertTheirs();
+      const saved = await opened.copy.saveOfflineWrites(tableId, change, {
+        removeOnly: opened.signedOut,
+        arrival,
+      });
+      const notKept = new Set(saved.notKept.map(({ key }) => key));
+      unpersistedOfflineWrites.settled(senderId, [
+        ...change.remove,
+        ...change.put.map(({ key }) => key).filter((key) => !notKept.has(key)),
+      ]);
+      return saved;
     },
   });
   const cliDataset = createDatasetHandler<

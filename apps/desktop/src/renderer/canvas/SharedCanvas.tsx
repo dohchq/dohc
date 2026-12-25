@@ -46,6 +46,7 @@ import { CanvasFileIcon } from "./CanvasArtwork";
 import { backgroundPictureUrl, CanvasBackground } from "./CanvasBackground";
 import { CanvasFile, type FileContext } from "./CanvasFile";
 import { CanvasStage, type CanvasStageHandle } from "./CanvasStage";
+import { AccountGate } from "../AccountGate";
 import { CanvasZoom } from "./CanvasZoom";
 import { useCanvasListChanges, type CanvasListChangeReports } from "./canvasListChanges";
 import { sourceName } from "./canvasReport";
@@ -389,26 +390,28 @@ export function SharedCanvas(props: Props) {
       const list = lists.get(id);
       if (list)
         return (
-          <Suspense fallback={<p role="status">Opening list…</p>}>
-            <LazySharedCanvasList
-              workspaceId={workspaceId}
-              placementId={id}
-              datasetId={list.datasetId}
-              tableId={list.tableId}
-              view={list.view}
-              writable={writable}
-              compact={expanded !== id && bounds.width < 520}
-              revision={listRevision}
-              since={listSince}
-              looked={looked}
-              grant={listGrants.get(list.datasetId)}
-              follows={signedIn && !accessEnded}
-              report={report}
-              onTitle={(title) =>
-                setTitles((old) => (old[id] === title ? old : { ...old, [id]: title }))
-              }
-            />
-          </Suspense>
+          <AccountGate pending={<p role="status">Opening list…</p>}>
+            <Suspense fallback={<p role="status">Opening list…</p>}>
+              <LazySharedCanvasList
+                workspaceId={workspaceId}
+                placementId={id}
+                datasetId={list.datasetId}
+                tableId={list.tableId}
+                view={list.view}
+                writable={writable}
+                compact={expanded !== id && bounds.width < 520}
+                revision={listRevision}
+                since={listSince}
+                looked={looked}
+                grant={listGrants.get(list.datasetId)}
+                follows={signedIn && !accessEnded}
+                report={report}
+                onTitle={(title) =>
+                  setTitles((old) => (old[id] === title ? old : { ...old, [id]: title }))
+                }
+              />
+            </Suspense>
+          </AccountGate>
         );
       const reference = apps.get(id);
       if (reference && !accessEnded)

@@ -1369,7 +1369,7 @@ export function CollectionPage({
   const saveLeftCell = useCallback(
     (draft: TableAbandonedDraft) => {
       const record = knownRecords.current.get(draft.recordId);
-      if (record) saveLeftText(record, draft.field, draft.text, draft.value);
+      if (record && !draft.picker) saveLeftText(record, draft.field, draft.text, draft.value);
     },
     [saveLeftText],
   );
@@ -1909,9 +1909,9 @@ export function CollectionPage({
               visibleFields={null}
               omitFields={nameField ? [nameField.name] : undefined}
               onCellChange={readOnly ? undefined : enqueueCellChange}
-              onDraftAbandoned={(draft) =>
-                saveLeftText(record, draft.field, draft.text, draft.value)
-              }
+              onDraftAbandoned={(draft) => {
+                if (!draft.picker) saveLeftText(record, draft.field, draft.text, draft.value);
+              }}
               editingDisabled={readOnly || writesPaused}
               cellStatuses={cells}
               acknowledgedWriteId={acknowledgedWriteId}

@@ -51,6 +51,15 @@ const status: SyncStatusResult = {
   liveSessionsGeneration: 0,
 };
 
+it("says whose work the windows show, and that signing out leaves them nobody's", async () => {
+  const h = await harness();
+  await expect(h.invoke(CHANNELS.cloudStatus, {})).resolves.toMatchObject({
+    account: { account: "ana", expired: false },
+  });
+  await h.invoke(CHANNELS.cloudLogout, undefined);
+  expect(h.steps[0]).toBe("sign out");
+});
+
 it("binds workspace cloud status before reading workspace secrets", async () => {
   const h = await harness();
   h.registry.set("other", {
@@ -314,6 +323,10 @@ async function harness() {
       steps.push("clear");
       cache.clear();
     },
+    signOutCachedCredentials: () => {
+      steps.push("sign out");
+      cache.clear();
+    },
     endSession,
     refreshCredentialCache: async () => {
       steps.push("refresh");
@@ -324,6 +337,7 @@ async function harness() {
     },
     currentCredentials: () => cache.snapshot().credentials,
     sessionChanging: () => false,
+    windowAccount: () => ({ account: "ana", expired: false, relay: null, changes: 1, answer: 1 }),
     loadAndCacheCurrentCredentials: async () => {
       const loaded = await cache.adoptCurrent(login.credentials);
       if (!loaded.current) throw new Error("Your server session changed. Try again.");
@@ -496,7 +510,7 @@ describe("registered cloud handlers", () => {
     await h.invoke(CHANNELS.cloudLogout);
     expect(h.endSession).toHaveBeenCalledExactlyOnceWith(credentials);
     // The cached credentials go first, which starts the chat runners' withdrawal the ending waits for.
-    expect(h.steps.slice(0, 3)).toEqual(["clear", "logout", "end-session"]);
+    expect(h.steps.slice(0, 3)).toEqual(["sign out", "logout", "end-session"]);
 
     h.endSession.mockClear();
     h.login.logout.mockRejectedValueOnce(new Error("disk full"));
@@ -556,6 +570,7 @@ describe("registered cloud handlers", () => {
     h.login.status.mockResolvedValue({ ...credentials, connected: true });
     await expect(h.invoke(CHANNELS.cloudStatus, { workspaceId: "existing" })).resolves.toEqual({
       ownPresentation: ownActorPresentation("device", credentials),
+      account: { account: "ana", expired: false, relay: null, changes: 1, answer: 1 },
       connected: true,
       email: credentials.email,
       serverUrl: credentials.serverUrl,

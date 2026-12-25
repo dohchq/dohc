@@ -828,10 +828,19 @@ export function isReceivedListRequest(
  * The desktop window's requests, which carry a file's bytes rather than base64.
  * A received share holds no dataset.json for a list its owner granted, so its
  * window reads and uses that list by id. Main refuses these anywhere else.
+ * `account` is whose change it is, or null while nobody was signed in. Main refuses a change to a list on a
+ * server as `other_account`, unsent, unless that account is signed in.
+ * `onlyHere`: the window takes the Collection for one on this computer alone, and keeps no copy of the change.
+ * Once the Collection is on a server, main refuses it as `moved` before it is sent.
  */
+const madeBy = {
+  account: z.string().max(200).nullable().optional(),
+  onlyHere: z.literal(true).optional(),
+};
 export const DesktopDatasetRequest = z.union([
   z.discriminatedUnion("action", [
-    datasetAction({ ...uploadFields, bytes: rawBytes }),
+    datasetAction({ ...uploadFields, bytes: rawBytes, ...madeBy }),
+    datasetAction({ ...DATASET_RULE_OPTIONS.invokeMany.shape, ...madeBy }),
     // Only a window can account for its unsaved editors before asking for the shortcut.
     datasetAction({
       ...DATASET_RULE_OPTIONS.prepareSchemaChange.shape,
@@ -841,6 +850,7 @@ export const DesktopDatasetRequest = z.union([
       ...DATASET_RULE_OPTIONS.approveMigration.shape,
       onlyIfUnused: z.literal(true).optional(),
     }),
+    datasetAction({ ...DATASET_RULE_OPTIONS.invoke.shape, ...madeBy }),
     historyRestoreRequest.extend({
       undoRemoval: identity.optional(),
       reviewRemovedField: z.literal(true).optional(),
@@ -852,17 +862,24 @@ export const DesktopDatasetRequest = z.union([
         (typeof DATASET_REQUEST_OPTIONS)[number],
         | typeof historyRestoreRequest
         | typeof uploadRequest
+        | typeof DATASET_RULE_OPTIONS.invoke
+        | typeof DATASET_RULE_OPTIONS.invokeMany
         | typeof DATASET_RULE_OPTIONS.prepareSchemaChange
         | typeof DATASET_RULE_OPTIONS.approveMigration
       > =>
         option !== historyRestoreRequest &&
         option !== uploadRequest &&
+        option !== DATASET_RULE_OPTIONS.invoke &&
+        option !== DATASET_RULE_OPTIONS.invokeMany &&
         option !== DATASET_RULE_OPTIONS.prepareSchemaChange &&
         option !== DATASET_RULE_OPTIONS.approveMigration,
     ),
   ]),
   DatasetCallRequest,
-  ReceivedListRequest,
+  z.discriminatedUnion("action", [
+    ReceivedListRequest.options[0],
+    ReceivedListRequest.options[1].extend({ account: madeBy.account }),
+  ]),
 ]);
 export type DesktopDatasetRequest = z.infer<typeof DesktopDatasetRequest>;
 const preparationWarnings = z.array(z.string().min(1).max(512)).max(64).optional();
@@ -1160,6 +1177,20 @@ const migrationResult = DatasetMigrationPreparation.extend({
 });
 // Only the desktop window can request the unused-field check.
 const cliMigrationResult = migrationResult.omit({ unusedField: true });
+const descriptionResult = z
+  .object({
+    kind: z.literal("description"),
+    dataset: description,
+    copy: DatasetCopyStatus.optional(),
+  })
+  .strict();
+const refusedResult = z
+  .object({
+    kind: z.literal("refused"),
+    code: z.string().regex(/^[a-z][a-z0-9_]{0,63}$/),
+    message: z.string().max(1024),
+  })
+  .strict();
 export const DatasetResult = z.discriminatedUnion("kind", [
   DatasetApproval.extend({ kind: z.literal("approval") }).strict(),
   z.object({ kind: z.literal("invoke-cancel-requested"), outcome: z.literal("unknown") }).strict(),
@@ -1223,13 +1254,7 @@ export const DatasetResult = z.discriminatedUnion("kind", [
     })
     .strict(),
   DatasetTracePage.extend({ kind: z.literal("trace") }),
-  z
-    .object({
-      kind: z.literal("description"),
-      dataset: description,
-      copy: DatasetCopyStatus.optional(),
-    })
-    .strict(),
+  descriptionResult,
   DatasetPermissionsPage.extend({
     kind: z.literal("permissions"),
     place: DatasetPlace.optional(),
@@ -1258,13 +1283,7 @@ export const DatasetResult = z.discriminatedUnion("kind", [
     kind: z.literal("invoked-many"),
     place: DatasetPlace.optional(),
   }).strict(),
-  z
-    .object({
-      kind: z.literal("refused"),
-      code: z.string().regex(/^[a-z][a-z0-9_]{0,63}$/),
-      message: z.string().max(1024),
-    })
-    .strict(),
+  refusedResult,
   z.object({ kind: z.literal("uploaded"), file, replayed: z.boolean() }).strict(),
   fileResult,
   z.object({ kind: z.literal("discarded") }).strict(),
@@ -1281,17 +1300,27 @@ export const DatasetResult = z.discriminatedUnion("kind", [
     .strict(),
 ]);
 export type DatasetResult = z.infer<typeof DatasetResult>;
-/** The desktop window receives raw file bytes and can request field-removal checks. */
+/** The desktop window receives raw file bytes and where a Collection is, and can request field-removal checks. */
 export const DesktopDatasetResult = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("file"), file, bytes: rawBytes }).strict(),
+  descriptionResult.extend({ place: DatasetPlace.optional() }).strict(),
   migrationResult,
+  // `nothingSent`: dohc turned the request away itself. A Collection's rules can refuse with any code.
+  refusedResult.extend({ nothingSent: z.literal(true).optional() }).strict(),
   ...DatasetResult.options.filter(
     (
       option,
     ): option is Exclude<
       (typeof DatasetResult.options)[number],
-      typeof fileResult | typeof cliMigrationResult
-    > => option !== fileResult && option !== cliMigrationResult,
+      | typeof fileResult
+      | typeof descriptionResult
+      | typeof cliMigrationResult
+      | typeof refusedResult
+    > =>
+      option !== fileResult &&
+      option !== descriptionResult &&
+      option !== cliMigrationResult &&
+      option !== refusedResult,
   ),
 ]);
 export type DesktopDatasetResult = z.infer<typeof DesktopDatasetResult>;
@@ -1308,6 +1337,15 @@ export async function runDesktopDataset(
   const result = await run(request);
   if (result.kind === "file" && result.bytes.byteLength > DATASET_CLI_FILE_BYTES)
     throw new AppBackendLimitError(cliFileLimit(result.bytes.byteLength));
+  if (result.kind === "description") {
+    // Only the window reads where the Collection is. This answer stays as earlier versions read it.
+    const { place: _, ...described } = result;
+    return DatasetResult.parse(described);
+  }
+  if (result.kind === "refused") {
+    const { nothingSent: _, ...refusal } = result;
+    return DatasetResult.parse(refusal);
+  }
   return DatasetResult.parse(
     result.kind === "file"
       ? {

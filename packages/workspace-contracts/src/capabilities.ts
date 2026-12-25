@@ -781,6 +781,9 @@ const LISTED_CAPABILITIES = {
   "dataset.holder.keep": capability(
     "Keep a workspace's Collections on this computer, after confirming when another computer may have them.",
   ),
+  "dataset.offline.writes.settle": capability(
+    "Stop this computer from sending list changes that a window settled or discarded.",
+  ),
   "dataset.offline.writes.read": capability(
     "Read queued offline changes saved for an owner's Collection on this computer.",
   ),

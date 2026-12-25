@@ -1,3 +1,4 @@
+import { LET_GO, NothingSent } from "../ipc/changeAccount";
 import { describe, expect, it, vi } from "vitest";
 import { AppBackendRuntimeError } from "@dohc/app-backend-runtime";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
@@ -5,8 +6,11 @@ import { datasetColumnFields, type DatasetDefinition } from "@dohc/security-cont
 import {
   createRemoteDatasetData,
   createDatasetAuthorityRouter,
+  onServer,
   resolveRemoteDatasetRevision,
+  routeEachDataset,
 } from "./remoteDataset";
+import { letGoOf } from "./offlineCollectionWrites";
 import type { OwnerDatasetData } from "./remoteDataset";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -151,6 +155,20 @@ describe("remote Collection authority", () => {
     });
     await f.data.invoke({ ...invocation, datasetId: id(1) });
     expect(JSON.parse(String(f.relay.mock.calls.at(-1)![2].body))).not.toHaveProperty("agent");
+  });
+
+  it("sends no change that a window let go of while its Collection's copy opened", async () => {
+    const f = fixture(),
+      discarded = { ...invocation, idempotencyKey: crypto.randomUUID() };
+    const home = routeEachDataset(async () => {
+      letGoOf([discarded.idempotencyKey]);
+      return f.data;
+    }, f.data.list);
+    await expect(home.invoke(discarded)).rejects.toEqual(new NothingSent(LET_GO));
+    await expect(home.invoke(discarded)).rejects.toBeInstanceOf(NothingSent);
+    expect(f.relay).not.toHaveBeenCalled();
+    await home.invoke(invocation);
+    expect(f.relay).toHaveBeenCalledOnce();
   });
   const batch = {
     datasetId: id(1),
@@ -348,6 +366,24 @@ describe("remote Collection authority", () => {
       }),
     ).rejects.toThrow(/rules changed/);
   });
+});
+
+it("tells a page the Collection is on a server, and refuses a change the page would have kept nowhere", async () => {
+  const f = fixture();
+  const data = onServer(f.data, "relay.example");
+  expect(await data.inspect!(id(1))).toMatchObject({
+    dataset: { datasetId: id(1) },
+    place: { kind: "server", host: "relay.example" },
+  });
+  const invokes = () => f.relay.mock.calls.filter(([, path]) => path.endsWith("/invoke"));
+  const refused = await data
+    .invoke({ ...invocation, signal: f.controller.signal, onlyHere: true })
+    .catch((error: unknown) => error);
+  expect(refused).toMatchObject({ code: "operation_refused", refusal: { code: "moved" } });
+  expect(refused).toBeInstanceOf(NothingSent);
+  expect(invokes()).toHaveLength(0);
+  await data.invoke({ ...invocation, signal: f.controller.signal });
+  expect(invokes()).toHaveLength(1);
 });
 
 it("checks the deletion review scope, token, acknowledgment and returned identity", async () => {
