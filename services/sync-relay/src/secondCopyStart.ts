@@ -363,7 +363,7 @@ export class RelaySecondCopy {
 
   /** Resolves once the second copy has everything that was committed so far. */
   async saved(): Promise<void> {
-    // A commit that didn't raise the relay's commit number was not noticed yet.
+    // What another program changed since the relay's last commit was not noticed yet.
     if (!this.#log.stopped.aborted) this.#look(0);
     return this.#log.saved();
   }
