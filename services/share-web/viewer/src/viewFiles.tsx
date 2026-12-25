@@ -335,7 +335,7 @@ export async function loadLog(
   currentOnly = false,
   /** Makes the read that waits. Pass `api` to hear at once that the server is busy. */
   firstRead = apiWithThrottleRetry,
-): Promise<LoadedLog> {
+): Promise<LoadedLog & { hasMore: boolean }> {
   let cursor = initialCursor;
   let pageNumber = 0;
   let foldEpochLogFloor: number | undefined;
@@ -392,12 +392,13 @@ export async function loadLog(
     if ((page.ops as RelayOp[]).some((op) => op.opKind === "files.reset"))
       throw new EpochFloorChangedError();
     foldLogOps(fileAccumulator, page.ops as RelayOp[]);
-    // Stopping at the page limit keeps what was read, so the next call goes on from there.
+    // With `hasMore`, the page limit was reached and the next call goes on from there.
     if (page.hasMore !== true || pageNumber === maxPages) {
       return {
         fileAccumulator,
         nextCursor: page.nextCursor,
         epochLogFloor: foldEpochLogFloor,
+        hasMore: page.hasMore,
       };
     }
     cursor = page.nextCursor;

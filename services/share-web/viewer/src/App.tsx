@@ -57,6 +57,7 @@ import {
   withBoundedRetry,
   withoutCanvasFolder,
   type LoadedCurrentState,
+  type LoadedLog,
 } from "./viewFiles";
 
 type LinkEditor = typeof import("./LinkDocumentEditor").LinkDocumentEditor;
@@ -664,6 +665,8 @@ export function App() {
       let retryDelayMs = RETRY_INITIAL_MS;
       let holdMs = VIEW_LOG_HOLD_MS;
       let reload = false;
+      // What was read of a long catch-up. A file can be missing halfway, so the list waits for the end.
+      let halfway: { shown: ReadyState; log: LoadedLog } | null = null;
       for (;;) {
         if (!current) return;
         // Everyone on a link shares a few waiting reads, so a hidden tab starts none.
@@ -691,6 +694,7 @@ export function App() {
           }
           continue;
         }
+        const start = halfway?.shown === previous ? halfway.log : previous;
         const expectedVersion = operationVersion;
         const requestController = new AbortController();
         followerController = requestController;
@@ -699,11 +703,11 @@ export function App() {
         try {
           const log = await loadLog(
             readySession,
-            previous.nextCursor,
-            new Map(previous.fileAccumulator),
+            start.nextCursor,
+            new Map(start.fileAccumulator),
             MAX_LOG_PAGES,
             requestController.signal,
-            previous.epochLogFloor,
+            start.epochLogFloor,
             holdMs,
             previous.meta.access !== "edit",
             // This loop tries again itself, so a tab hidden meanwhile stops asking.
@@ -712,9 +716,10 @@ export function App() {
           readingLog = false;
           const accessVersionAtStart = accessVersionRef.current;
           const meta = await loadMeta(readySession, requestController.signal);
-          if (commit(previous, { ...log, meta }, expectedVersion, accessVersionAtStart) === null) {
-            continue;
-          }
+          const loaded = { ...(log.hasMore ? previous : log), meta };
+          const shown = commit(previous, loaded, expectedVersion, accessVersionAtStart);
+          if (shown === null) continue;
+          halfway = log.hasMore ? { shown, log } : null;
           retryDelayMs = RETRY_INITIAL_MS;
           const remainingMs = holdMs - (Date.now() - requestStartedAtMs);
           holdMs = VIEW_LOG_HOLD_MS;

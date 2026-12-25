@@ -1073,7 +1073,7 @@ describe("App", () => {
       expect(container.textContent).toContain("Fly on Saturday.");
     });
 
-    it("gets through more changes than one catch-up reads", async () => {
+    it("shows a catch-up longer than one read can hold once it has all of it", async () => {
       const link = timedLink();
       await renderApp();
       show("hidden");
@@ -1084,14 +1084,27 @@ describe("App", () => {
       link.instead = (path) => {
         const next = Number(/log\?since=(\d+)/u.exec(path)?.[1] ?? link.cursor) + 500;
         if (next > link.cursor) return undefined;
-        const payload = { objectId: edited.objectId, file: edited };
-        const last = { relaySeq: next, opKind: "file.current" as const, payload };
-        return next === link.cursor ? logOpsPage([last], next) : logOpsPage([], next, true);
+        const full = next === 7 + 200 * 500;
+        // The file is gone in the last change of the first 200 pages, and back in the next page.
+        const payload = { objectId: edited.objectId, file: full ? null : edited };
+        const change = { relaySeq: next, opKind: "file.current" as const, payload };
+        if (full) {
+          vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+          link.access = "view";
+        }
+        const last = next === link.cursor;
+        return logOpsPage(full || last ? [change] : [], next, !last);
       };
+      const reads = () => link.sent.flatMap((path) => /log\?since=(\d+)/u.exec(path)?.[1] ?? []);
+      show("visible");
+      await settle(() => access() === "View only");
+      await pass(HOLD_MS);
+      expect(container.textContent).toContain("Fly on Friday.");
+      expect(reads()).toHaveLength(200);
+
       show("visible");
       await settle(() => container.textContent.includes("Fly on Saturday."));
-      const reads = link.sent.flatMap((path) => /log\?since=(\d+)/u.exec(path)?.[1] ?? []);
-      expect(new Set(reads).size).toBe(reads.length);
+      expect(new Set(reads()).size).toBe(reads().length);
     });
 
     it("sends no more waiting reads after the server was busy", async () => {

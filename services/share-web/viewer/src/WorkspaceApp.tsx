@@ -889,6 +889,11 @@ function useMemberFiles(
             // A rule changed since the files were read, so the log's cursor may skip files that just became visible.
             // A file at a new path has no level yet. Either way the current files say.
             stale ||= meta.reach !== files.meta.reach;
+            // A file can be missing halfway through a long catch-up, so the list waits for the end.
+            if (log.hasMore && !stale) {
+              files = { ...files, ...log };
+              continue;
+            }
             if (stale || next.files.some((file) => !files.levels.has(file.path))) {
               reload = true;
               continue;
