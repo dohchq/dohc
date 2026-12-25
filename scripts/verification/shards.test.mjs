@@ -22,6 +22,11 @@ import {
   RUST_TEST_PROOFS,
 } from "./cloud-rust.mjs";
 
+// Planning opens Vitest over every proof, so the tests that only read this plan share one.
+let documentationTasks;
+const documentationPlan = () =>
+  (documentationTasks ??= javascriptTasks({ changed: ["docs/guide.md"], proofs: true }));
+
 test("shards cover every task once, including uneven and small workloads", () => {
   for (const count of [1, 3, 8])
     for (const size of [1, 3, 31]) {
@@ -64,7 +69,7 @@ test("package typechecks and native proofs stay complete when changed files sele
   const packages = readWorkspacePackages(process.cwd()).filter(
     (pkg) => pkg.manifest.scripts?.typecheck,
   );
-  const tasks = await javascriptTasks({ changed: ["docs/guide.md"], proofs: true });
+  const tasks = await documentationPlan();
   // The long proof runs one task per test. Every other native file runs as one task.
   const native = Map.groupBy(
     tasks.filter((task) => task.kind === "self-host-native"),
@@ -117,7 +122,7 @@ test("package typechecks and native proofs stay complete when changed files sele
 });
 
 test("a desktop proof whose tests sit in several spec files runs one task per file", async () => {
-  const tasks = await javascriptTasks({ changed: ["docs/guide.md"], proofs: true });
+  const tasks = await documentationPlan();
   const desktop = tasks.filter((task) => task.kind === "desktop");
   // The share proofs sit in several files; one of them alone takes over two minutes.
   const shares = desktopProofFiles("@canvas-cutover-shares");
