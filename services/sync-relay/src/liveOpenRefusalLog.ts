@@ -1,4 +1,5 @@
 import { serverLogLine } from "./serverLogWords";
+import { LiveTicketsRetained } from "./storage/liveDocumentAuthority";
 
 const FIXED_LIVE_HOST_SENTENCES: ReadonlySet<string> = new Set([
   "Service document activation is incomplete.",
@@ -15,12 +16,14 @@ const FIXED_LIVE_HOST_SENTENCES: ReadonlySet<string> = new Set([
   "Named frame sync is not configured on this service host.",
 ]);
 
-/** A ticket that could not be minted. It keeps the server log's words for its cause and nothing else of it. */
+/** A ticket that could not be minted. It keeps the server log's words for its cause, and whether the ticket limit was it. */
 export class LiveTicketFailure extends Error {
   readonly words: string;
+  readonly ticketsRetained: boolean;
   constructor(cause: unknown) {
     super("Live-ticket operation failed.");
     this.words = liveOpenFailureWords(cause);
+    this.ticketsRetained = cause instanceof LiveTicketsRetained;
   }
 }
 
