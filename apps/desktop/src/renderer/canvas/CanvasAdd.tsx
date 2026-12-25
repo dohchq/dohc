@@ -516,21 +516,27 @@ export function CanvasAdd({
   const [lastContent, keepContent] = useState<{
     session: WorkspaceSession;
     found: NonNullable<typeof content.value>;
+    failed: boolean;
   }>();
-  if (content.value) {
-    if (lastContent?.found !== content.value) keepContent({ session, found: content.value });
-  } else if (lastContent && (!phrase || content.error)) keepContent(undefined);
+  if (content.value && content.value !== lastContent?.found) {
+    keepContent({ session, found: content.value, failed: false });
+  } else if (lastContent && (!phrase || lastContent.session !== session)) {
+    keepContent(undefined);
+  } else if (lastContent && content.error && !lastContent.failed) {
+    // A retry clears the error but not the matches from before it.
+    keepContent({ ...lastContent, failed: true });
+  }
   const searchingText = !!phrase && phrase.length <= 1000 && !content.value && !content.error;
   // Until the new words are searched, the last matches that also hold them stay.
   const matched = useMemo(() => {
-    if (!searchingText || lastContent?.session !== session) return content.value;
+    if (!searchingText || !lastContent || lastContent.failed) return content.value;
     const text = phrase.toLowerCase();
     const { files, lines } = lastContent.found;
     return {
       files: new Map([...files].filter(([, line]) => line.toLowerCase().includes(text))),
       lines,
     };
-  }, [content.value, lastContent, phrase, searchingText, session]);
+  }, [content.value, lastContent, phrase, searchingText]);
   // Table records live outside the search index, so each table answers for its own.
   const canFindRecords =
     !!phrase && phrase.length <= MOST_RECORD_SEARCH && !tables.error && !!tables.value?.length;

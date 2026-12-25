@@ -1234,8 +1234,14 @@ it("keeps text matches that still hold the longer words, but not for Enter", asy
   last.type("intro s");
   await last.answer(6, {});
   gone();
-  // A click opens the one on screen, at its own line.
+  // So does a failed refresh of the same words, even while it is tried again.
   await find(7);
+  api.searchWorkspace.mockRejectedValueOnce(new Error("offline"));
+  api.onWorkspaceActivity.mock.calls.at(-1)![0]({ workspaceId: "home", paths: ["a.md"] });
+  fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+  gone();
+  // A click opens the one on screen, at its own line.
+  await find(10);
   last.type("intro s");
   fireEvent.click(screen.getByText("Paint the Intro sign"));
   expect(screen.getByText("Viewing a.md at 3")).toBeTruthy();
