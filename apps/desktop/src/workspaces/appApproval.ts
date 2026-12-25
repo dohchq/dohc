@@ -4,7 +4,7 @@ import {
   hasGeneratedDatasetSources,
 } from "@dohc/app-backend-runtime/dataset-host";
 import { addedAppAccess } from "@dohc/security-contract/app-access";
-import { carriesAppGrant } from "@dohc/security-contract/app-grants";
+import { appGrantRefusal, carriesAppGrant } from "@dohc/security-contract/app-grants";
 import type { AppPublicationCandidate } from "@dohc/security-contract/app-publication";
 import type { ApprovalAgent } from "@dohc/security-contract/approval-provenance";
 import type { AppDatasetCapability, DatasetRevision } from "@dohc/security-contract/dataset";
@@ -40,6 +40,38 @@ export const asksFor = (parts: readonly string[]) => {
   return shown.length < 2 ? shown.join("") : `${shown.slice(0, -1).join(", ")} and ${shown.at(-1)}`;
 };
 
+/** A refusal that waits for a person. `waits` says in a notice what the refusal compared. */
+export class AppWaitsError extends Error {
+  readonly waits: string;
+  constructor(
+    message: string,
+    readonly appRoot: string,
+    asks: readonly string[],
+  ) {
+    super(message);
+    this.waits = asks.length ? `It asks to ${asksFor(asks)}.` : "Its approval was removed.";
+  }
+}
+
+/** Refuses a grant this caller may not give. One only the window gives waits for a person, as what it adds to `held`. */
+export function assertMayGrant(
+  door: "approve" | "member",
+  candidate: AppPublicationCandidate,
+  fromWindow: boolean,
+  held: AppPublicationCandidate | null,
+): void {
+  const refused = appGrantRefusal(door, candidate, fromWindow);
+  if (!refused) return;
+  if (refused.rule !== "window" || candidate.versionId !== "main") throw new Error(refused.reason);
+  const { capabilities } = candidate;
+  const added = addedAppAccess(held ?? { capabilities: [] }, candidate);
+  throw new AppWaitsError(
+    refused.reason,
+    candidate.appRoot,
+    added.length ? added : addedAppAccess({ capabilities }, candidate),
+  );
+}
+
 /**
  * Refuses an approval that would give an app more than Main's active approval does, unless a person gave it in
  * dohc's window or a Room opens a new app on the lists it made. `reach` says how a person gets to App access.
@@ -64,9 +96,13 @@ export function assertMayApprove(
       throw new Error("Place this app on the canvas. Its owner can allow access there.");
     return;
   }
+  const waits = candidate.versionId === "main" && !by.restoring;
+  const refusal = (message: string, asks: readonly string[]) =>
+    waits ? new AppWaitsError(message, candidate.appRoot, asks) : new Error(message);
   if (!approval.active && approval.revision > 0)
-    throw new Error(
+    throw refusal(
       `This app's approval was removed. Only a person can approve it again, in dohc: ${reach} and choose App access.`,
+      addedAppAccess({ capabilities: [] }, candidate),
     );
   const added = addedAppAccess(
     approval.active ?? { capabilities: [] },
@@ -80,8 +116,9 @@ export function assertMayApprove(
       : by.restoring
         ? `A person must restore it in dohc: ${reach}, choose App access, then choose Review beside that version under Earlier versions.`
         : `It is waiting for a person to approve it in dohc: ${reach} and choose App access.`;
-  throw new Error(
+  throw refusal(
     `This app asks to ${asksFor(added)}, which ${approval.active ? "its approval doesn't allow" : "no one has approved yet"}. ${next}`,
+    added,
   );
 }
 

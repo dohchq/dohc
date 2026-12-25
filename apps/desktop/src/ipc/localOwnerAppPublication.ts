@@ -22,7 +22,7 @@ import {
   resolveAppDatasetCapability,
 } from "@dohc/security-contract/dataset-authorization";
 import { parseAppPublicationCandidate } from "@dohc/security-contract/app-publication";
-import { appGrantRefusal, carriesAppGrant } from "@dohc/security-contract/app-grants";
+import { carriesAppGrant } from "@dohc/security-contract/app-grants";
 import {
   APP_PUBLICATION_LIMITS,
   prepareLocalAppPublication,
@@ -36,6 +36,8 @@ import {
   readApprovedLists,
   readGrantedLists,
   APPROVED_LISTS_WAIT_MS,
+  AppWaitsError,
+  assertMayGrant,
   unreadRules,
   type AppApprover,
   type ListRules,
@@ -156,7 +158,7 @@ export function createLocalOwnerAppPublicationHandler<
         LocalDatasetHost["apps"],
         "activate" | "approval" | "checkApproval" | "has" | "list" | "withdraw"
       > &
-        Partial<Pick<LocalDatasetHost["apps"], "history" | "readHistory">>;
+        Partial<Pick<LocalDatasetHost["apps"], "heldApp" | "history" | "readHistory">>;
     } & Partial<Omit<LocalDatasetHost, "apps">>
   >;
   /** The Collection's approved rules, from wherever the workspace keeps its Collections. */
@@ -175,6 +177,8 @@ export function createLocalOwnerAppPublicationHandler<
     alias: string | undefined,
     signal: AbortSignal,
   ): Promise<AppDatasetCapability>;
+  /** Keeps what an app waits for a person to allow, in words, or null once it waits no more. It never fails. */
+  waits?(workspaceId: string, appRoot: string, words: string | null): Promise<void>;
   /** Reads the app's files from somewhere other than the workspace, as a Personal app's folder. */
   appSource?(workspace: Workspace, adapter: VersionedLiveAdapter): SourceAdapter;
   /** Optional migration authority for workspaces whose Collections live on a server or locally. */
@@ -314,6 +318,11 @@ export function createLocalOwnerAppPublicationHandler<
     const appSource = (adapter: VersionedLiveAdapter): SourceAdapter =>
       deps.appSource?.(operation.workspace, adapter) ?? adapter;
     const workspaceId = operation.workspace.workspaceId;
+    const waiting = input.action === "prepareLocal" && "waiting" in input;
+    const settled = (candidate: Candidate) =>
+      candidate.versionId === "main"
+        ? deps.waits?.(workspaceId, candidate.appRoot, null)
+        : undefined;
     type Apps = Awaited<ReturnType<typeof deps.datasetForWorkspace>>["apps"];
     type Candidate = Parameters<Apps["checkApproval"]>[0];
     const openRules = async (signal: AbortSignal) => {
@@ -550,8 +559,11 @@ export function createLocalOwnerAppPublicationHandler<
               (rules ??= boundedListRules(openRules, operation.signal)),
               staged,
             ),
-          activateApp: (prepared, signal, by) =>
-            local.apps.activate(prepared, signal, by, reviewed),
+          activateApp: async (prepared, signal, by) => {
+            const approved = await local.apps.activate(prepared, signal, by, reviewed);
+            await settled(prepared.candidate);
+            return approved;
+          },
           withExclusiveDatasets: local.withExclusiveDatasets
             ? (datasetIds, signal, work) =>
                 local.withExclusiveDatasets!(datasetIds, signal, (exclusive) =>
@@ -636,10 +648,12 @@ export function createLocalOwnerAppPublicationHandler<
       current();
       // Other IDs belong to the sync service. A local app has no access to revoke apart from its approval.
       if (!local.apps.has(input.publicationId)) return null;
+      const held = local.apps.heldApp?.(input.publicationId);
       const result = await local.apps.withdraw(
         input.publicationId,
         input.expectedAuthorityRevision,
       );
+      if (held) await settled(held);
       current();
       return OwnerAppPublicationResult.parse(
         input.action === "revokeCollection" && result.kind === "withdrawn"
@@ -731,6 +745,7 @@ export function createLocalOwnerAppPublicationHandler<
         pins.set(result.publicationId, result.authorityRevision);
         direct.set(operation.signal, pins);
       }
+      await settled(candidate);
       current();
       return OwnerAppPublicationResult.parse({
         kind: "published",
@@ -864,10 +879,16 @@ export function createLocalOwnerAppPublicationHandler<
     if (opening && (!fromWindow || versionId !== "main" || deps.appSource))
       throw new Error("Open this app on Main in the owning home.");
     // A widget may still be inspecting the same page when the person clicks Open.
-    const preparingKey = opening === "inspect" ? Symbol() : callerKey;
+    const preparingKey =
+      opening === "inspect"
+        ? Symbol()
+        : waiting
+          ? JSON.stringify([workspaceId, appRoot])
+          : callerKey;
     if (preparing.has(preparingKey))
       throw new Error("This caller is already preparing an app. Wait for it to finish.");
-    if (opening !== "inspect") pruneCallerPending(callerKey, workspaceId, appRoot, versionId);
+    if (opening !== "inspect" && !waiting)
+      pruneCallerPending(callerKey, workspaceId, appRoot, versionId);
     if (pending.size + preparing.size >= 8)
       throw new Error("Too many apps await approval. Cancel another preparation and try again.");
     preparing.add(preparingKey);
@@ -963,6 +984,7 @@ export function createLocalOwnerAppPublicationHandler<
       // live on Main under the workspace's root, and never for Personal apps.
       const stageable =
         !opening &&
+        !waiting &&
         !room &&
         !storedHistory &&
         versionId === "main" &&
@@ -1034,8 +1056,22 @@ export function createLocalOwnerAppPublicationHandler<
       if (!prepared)
         throw new Error("dohc could not capture this app. Restart dohc and try again.");
       const candidate = prepared.candidate;
-      const refused = appGrantRefusal(deps.appSource ? "member" : "approve", candidate, fromWindow);
-      if (refused) throw new Error(refused.reason);
+      const apps = async () =>
+        (await deps.datasetForWorkspace(operation.workspace, operation.signal)).apps;
+      const held = carriesAppGrant(candidate)
+        ? await apps().then(
+            (found) => found.approval(candidate.appRoot).active,
+            () => null,
+          )
+        : null;
+      if (!waiting || held?.sourceRevision !== candidate.sourceRevision)
+        assertMayGrant(deps.appSource ? "member" : "approve", candidate, fromWindow, held);
+      if (waiting) {
+        const found = await apps();
+        found.checkApproval(candidate, await approver(found, candidate));
+        await settled(candidate);
+        return { kind: "cancelled" };
+      }
       if (
         room &&
         (candidate.versionId !== "main" ||
@@ -1138,7 +1174,33 @@ export function createLocalOwnerAppPublicationHandler<
       preparing.delete(preparingKey);
     }
   };
-  return Object.assign(handle, {
+  /** Every refusal that waits for a person leaves its notice here. A look at a waiting app is never the window's. */
+  const answer: typeof handle = async (input, callerKey, operation, by, fromWindow, ...rest) => {
+    const { workspaceId } = operation.workspace;
+    const waiting = input.action === "prepareLocal" && "waiting" in input;
+    try {
+      if (waiting) {
+        const files = await deps.withAdapter(operation.workspace, (adapter) =>
+          (deps.appSource?.(operation.workspace, adapter) ?? adapter).listTextFileMetadata({
+            workspaceId,
+            versionId: "main",
+            under: input.appRoot,
+          }),
+        );
+        if (files?.length === 0) {
+          await deps.waits?.(workspaceId, input.appRoot, null);
+          return { kind: "cancelled" };
+        }
+      }
+      return await handle(input, callerKey, operation, by, fromWindow && !waiting, ...rest);
+    } catch (error) {
+      if (!(error instanceof AppWaitsError)) throw error;
+      await deps.waits?.(workspaceId, error.appRoot, error.waits);
+      if (waiting) return { kind: "cancelled" };
+      throw error;
+    }
+  };
+  return Object.assign(answer, {
     hasReview(workspaceId: string) {
       return preparing.size > 0 || [...pending.values()].some((p) => p.workspaceId === workspaceId);
     },

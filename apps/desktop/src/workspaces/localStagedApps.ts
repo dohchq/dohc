@@ -14,7 +14,7 @@ import {
   type ApprovalAgent,
 } from "@dohc/security-contract/approval-provenance";
 import type { AppAccessChange } from "@dohc/cli/app-publication";
-import type { AppApprover } from "./appApproval";
+import { assertMayGrant, type AppApprover } from "./appApproval";
 import {
   isDatasetColumnField,
   parseDatasetDefinition,
@@ -1180,12 +1180,7 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
           stageId,
           input.reviewDigest,
         );
-        const refused = appGrantRefusal(
-          "approve",
-          proposal.app.candidate,
-          input.fromWindow === true,
-        );
-        if (refused) throw new Error(refused.reason);
+        assertMayGrant("approve", proposal.app.candidate, input.fromWindow === true, null);
         const by = await deps.admitApp(proposal.app.candidate, verifiedCollections);
         deps.assertCurrent();
         input.signal.throwIfAborted();

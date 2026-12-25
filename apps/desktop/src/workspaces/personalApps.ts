@@ -540,6 +540,7 @@ export function createPersonalApps(options: {
     approval: store.approval,
     checkApproval: store.checkApproval,
     has: (publicationId: string) => store.has(publicationId),
+    heldApp: (publicationId: string) => store.heldRow(publicationId)?.candidate,
     list: (appRoot: string) =>
       store.list(appRoot).map((row) => ({
         ...ofKind(row.kind).describe(row),
@@ -612,6 +613,7 @@ export function createPersonalAppPublication<
     operation: Operation,
     input: { submitId: string; files: OfferedFile[] },
   ): ReturnType<typeof sendShareProposal>;
+  waits?(workspaceId: string, appRoot: string, words: string | null): Promise<void>;
   verify?(): Pick<VerifyLocalAppFrontendDeps, "compileDataset" | "datasetRuntime" | "runBrowser">;
 }) {
   const folderOf = (workspace: Workspace) =>
@@ -723,6 +725,7 @@ export function createPersonalAppPublication<
       return memberDatasetCapability(reference, datasetId, description, edits, alias);
     },
     appSource,
+    ...(deps.waits ? { waits: deps.waits } : {}),
     ...(deps.verify ? { verifyFrontend } : {}),
     launchLocalDataset: async (workspace, publicationId, signal) =>
       (await deps.hostFor(workspace, signal)).launcher.launch(publicationId, signal),
@@ -841,7 +844,8 @@ export function createPersonalAppPublication<
       if (input.open) await deps.openFolder(folder.path);
       return folder;
     }
-    if ("appRoot" in input && input.appRoot !== undefined)
+    // A waiting app's folder may be gone, which ends the wait.
+    if ("appRoot" in input && input.appRoot !== undefined && !("waiting" in input))
       await assertAppRoot(operation, input.appRoot, /^(?:list|check)Local$/.test(input.action));
     const result = await handler(input, callerKey, operation, agent, fromWindow);
     // An offer may ask for it: the owner can publish the app on a link.

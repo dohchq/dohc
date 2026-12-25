@@ -239,6 +239,8 @@ export function createLocalApps({
     /** Throws when `by` may not give the app what it asks for. */
     checkApproval: store.checkApproval,
     has: (publicationId: string) => store.has(publicationId),
+    /** What an approved app holds, by its approval. */
+    heldApp: (publicationId: string) => store.heldRow(publicationId)?.candidate,
     history: (appRoot: string, versionId: string) =>
       versionId === "main" ? store.history(appRoot) : [],
     readHistory: (publicationId: string) => store.readHistory(publicationId),
@@ -332,6 +334,7 @@ export function routeLocalApps(main: LocalApps, preview: LocalApps): LocalApps {
         check,
       ),
     has: (id) => main.has(id) || preview.has(id),
+    heldApp: (id) => of(id).heldApp(id),
     history: (appRoot, versionId) => main.history(appRoot, versionId),
     readHistory: (id) => main.readHistory(id),
     verificationPublication: (id) => of(id).verificationPublication(id),

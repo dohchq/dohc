@@ -13094,6 +13094,15 @@ function registerIpcHandlers(): AgentDoors {
       },
     };
   };
+  const waits = async (workspaceId: string, appRoot: string, words: string | null) => {
+    try {
+      // An open access card shows what the app asks for now.
+      if ((await noticeStore().setAppWaits(workspaceId, appRoot, words)) && words)
+        windowEmit.localAppsChanged({ workspaceId });
+    } catch (error) {
+      console.warn("[desktop] app waits notice:", error);
+    }
+  };
   const localPublication = createLocalOwnerAppPublicationHandler<
     DesktopRendererWorkspaceOperation["workspace"],
     {
@@ -13104,6 +13113,7 @@ function registerIpcHandlers(): AgentDoors {
     }
   >({
     ...ownerPublicationDependencies,
+    waits,
     islandUpdate,
     datasetForWorkspace: localDatasetHostFor,
     approvedArtifacts: async (workspace, datasetId, signal) =>
@@ -13223,6 +13233,7 @@ function registerIpcHandlers(): AgentDoors {
       await warmCredentialCache();
       return sharedViewOf(workspace.workspaceId)?.writer === "other";
     },
+    waits,
     hostFor: personalAppsFor,
     data: datasetDependencies.namedDataForWorkspace,
     withAdapter: ownerPublicationDependencies.withAdapter,

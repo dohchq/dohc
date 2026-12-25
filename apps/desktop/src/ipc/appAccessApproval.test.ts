@@ -11,7 +11,7 @@ import { unguardedCollections } from "../testing/collectionsHolder";
 import { createDatasetFixtureCompiler } from "../testing/datasetFixtureCompiler";
 import { openedLocalState } from "../testing/preparedLocalState";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
-import { APPROVED_LISTS_WAIT_MS, type AppApprover } from "../workspaces/appApproval";
+import { APPROVED_LISTS_WAIT_MS, AppWaitsError, type AppApprover } from "../workspaces/appApproval";
 import { compileClosedApp } from "../workspaces/closedAppCompiler";
 import { generateDatasetSources } from "../workspaces/datasetGenerator";
 import { generateDatasetSchemaChange } from "../workspaces/datasetSchemaChanges";
@@ -127,6 +127,10 @@ async function home() {
     signal: new AbortController().signal,
     assertCurrent() {},
   };
+  /** What each app waits for, as its notice says it. */
+  const waiting = new Map<string, string>();
+  const builds: string[] = [];
+  const building = { wait: undefined as Promise<void> | undefined };
   const rules = { hang: false, saved: "reads" as "reads" | "hangs" | "fails" };
   const handler = createLocalOwnerAppPublicationHandler({
     datasetForWorkspace: async () => host,
@@ -143,7 +147,15 @@ async function home() {
     }),
     flushCapture: async () => ({ deferredWrites: [] }),
     withAdapter: async (_workspace, work) => work(adapter()),
-    compile: compileClosedApp,
+    compile: async (build) => {
+      builds.push(build.entryPath);
+      await building.wait;
+      return compileClosedApp(build);
+    },
+    waits: async (_workspaceId, appRoot, words) => {
+      if (words === null) waiting.delete(appRoot);
+      else waiting.set(appRoot, words);
+    },
   });
   let edits = 0;
   /** Saves the app's source, asking for these actions of each list. Null asks for no data. */
@@ -258,6 +270,12 @@ async function home() {
   return {
     host,
     rules,
+    waiting,
+    builds,
+    building,
+    /** The window asks whether a waiting app still asks for more, as after its source changed. */
+    recheck: () =>
+      person.call({ action: "prepareLocal", workspaceId: "w", appRoot: "app", waiting: true }),
     handler,
     operation,
     files,
@@ -1003,5 +1021,148 @@ describe("a review a person approves in the window", () => {
     await expect(h.person.approve(prepared)).rejects.toThrow(
       "The rules of Trip costs changed since you opened this review",
     );
+  });
+});
+
+describe("an app that waits for a person", () => {
+  it("says what the refusal compared, and stops once the person or an update within the access settles it", async () => {
+    const h = await home();
+    h.save([LIST]);
+    const refusal = await h.open(h.scout).catch((error: Error) => error.message);
+    expect(refusal).toBe(
+      "This app asks to use Trip costs, which no one has approved yet. It is waiting for a person to approve it in dohc: open the app and choose App access.",
+    );
+    expect([...h.waiting]).toEqual([["app", "It asks to use Trip costs."]]);
+    await h.open(h.person);
+    expect(h.waiting.size).toBe(0);
+
+    h.save([LIST, LIST_ALL, ADD]);
+    await expect(h.open(h.scout)).rejects.toThrow('run "listAll"');
+    expect(h.waiting.get("app")).toBe(
+      'It asks to run "listAll" in Trip costs and run "addCost" in Trip costs.',
+    );
+    h.save([LIST]);
+    await h.open(h.scout);
+    expect(h.waiting.size).toBe(0);
+  });
+
+  it("names at most three things and a count", async () => {
+    expect(new AppWaitsError("", "app", ["use A", "use B", "use C", "use D", "use E"]).waits).toBe(
+      "It asks to use A, use B, use C and 2 more.",
+    );
+  });
+
+  it("stops when the person removes the approval, and says so if an agent asks again", async () => {
+    const h = await home();
+    h.save([LIST]);
+    await h.open(h.person);
+    h.save([LIST, LIST_ALL]);
+    await expect(h.open(h.scout)).rejects.toThrow();
+    const { publicationId, authorityRevision } = (await h.active())!;
+    await h.person.call({
+      action: "withdraw",
+      workspaceId: "w",
+      publicationId,
+      expectedAuthorityRevision: authorityRevision,
+    });
+    expect(h.waiting.size).toBe(0);
+    h.save(null);
+    await expect(h.open(h.scout)).rejects.toThrow("approval was removed");
+    expect(h.waiting.get("app")).toBe("Its approval was removed.");
+  });
+
+  it("makes none for a build that fails, rules that can't be read, another version or an earlier one", async () => {
+    const h = await home();
+    h.save([LIST]);
+    h.files.set("app/index.js", "const broken = ;");
+    await expect(h.scout.prepare()).rejects.toThrow();
+    h.save([LIST, LIST_ALL]);
+    await h.open(h.person);
+    h.save([LIST]);
+    await h.open(h.person);
+    const [wide] = (await h.check()).history!;
+    const earlier = await h.scout.call({
+      action: "reviewReactivation",
+      workspaceId: "w",
+      publicationId: wide!.publicationId,
+    });
+    if (earlier?.kind !== "prepared") throw new Error("Expected preparation.");
+    await expect(h.scout.approve(earlier)).rejects.toThrow("A person must restore it");
+    h.save([LIST, LIST_ALL]);
+    await expect(h.open(h.scout, { versionId: "draft" })).rejects.toThrow("Merge this version");
+    await h.changeCode();
+    h.rules.saved = "fails";
+    await expect(h.open(h.scout)).rejects.toThrow("couldn't read the rules");
+    expect(h.waiting.size).toBe(0);
+  });
+
+  it("waits for a grant only the window gives, and names it", async () => {
+    const h = await home();
+    h.save([LIST]);
+    await h.open(h.person);
+    h.save([LIST], { workSummary: true });
+    await expect(h.scout.prepare()).rejects.toThrow(
+      "This app reads the daily work summary. Approve it in the dohc window: open the app and choose App access.",
+    );
+    expect(h.waiting.get("app")).toBe("It asks to read the daily work summary.");
+    // It stays while the source asks for it, and an update to an app that has it names it again.
+    await h.recheck();
+    expect(h.waiting.size).toBe(1);
+    await h.open(h.person);
+    expect(h.waiting.size).toBe(0);
+    h.save([LIST], { workSummary: true });
+    await expect(h.scout.prepare()).rejects.toThrow("Approve it in the dohc window");
+    expect(h.waiting.get("app")).toBe("It asks to read the daily work summary.");
+  });
+
+  it("covers a staged review, until the person approves it", async () => {
+    const h = await home();
+    h.save([LIST]);
+    const stage = await stageRename(h);
+    await expect(approveStage(h.scout, stage)).rejects.toThrow("no one has approved yet");
+    expect(h.waiting.get("app")).toBe("It asks to use All costs.");
+    await approveStage(h.person, stage);
+    expect(h.waiting.size).toBe(0);
+  });
+
+  it("follows the source: another request replaces it, one that asks for nothing more or a removed app ends it", async () => {
+    const h = await home();
+    h.save([LIST]);
+    await h.open(h.person);
+    const { publicationId } = (await h.active())!;
+    h.save([LIST, LIST_ALL]);
+    await expect(h.open(h.scout)).rejects.toThrow();
+    h.save([LIST, ADD]);
+    await h.recheck();
+    expect(h.waiting.get("app")).toBe('It asks to run "addCost" in Trip costs.');
+    h.files.set("app/index.js", "const broken = ;");
+    await expect(h.recheck()).rejects.toThrow();
+    expect(h.waiting.size).toBe(1);
+    h.save([LIST]);
+    await h.recheck();
+    expect(h.waiting.size).toBe(0);
+    // Looking approves nothing.
+    expect((await h.active())!.publicationId).toBe(publicationId);
+
+    h.save([LIST, LIST_ALL]);
+    await expect(h.open(h.scout)).rejects.toThrow();
+    for (const path of [...h.files.keys()]) if (path.startsWith("app/")) h.files.delete(path);
+    await h.recheck();
+    expect(h.waiting.size).toBe(0);
+  });
+
+  it("looks once at a time, and leaves the person's open review alone", async () => {
+    const h = await home();
+    h.save([LIST]);
+    const review = await h.person.prepare();
+    const gate = Promise.withResolvers<void>();
+    h.building.wait = gate.promise;
+    h.builds.length = 0;
+    const first = h.recheck();
+    await expect(h.recheck()).rejects.toThrow("already preparing");
+    gate.resolve();
+    await first;
+    expect(h.builds).toHaveLength(1);
+    expect(await h.person.approve(review)).toMatchObject({ kind: "published" });
   });
 });

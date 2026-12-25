@@ -771,3 +771,71 @@ describe("the relay hands an agent wake to one owner computer", () => {
     expect(await laptop.store.pendingAutomationWakes()).toEqual([]);
   });
 });
+
+describe("an app that waits for a person", () => {
+  const opened = async (directory: string) => {
+    const changed = vi.fn();
+    const store = createNoticeStore({
+      directory,
+      session: async () => null,
+      installId: () => "install-laptop",
+      onChanged: changed,
+    });
+    return { store, changed, rows: async () => (await store.list()).notices };
+  };
+
+  it("keeps one row for each app and workspace, new only when it asks for something else", async () => {
+    const directory = await createTestScratch("app-waits-");
+    const { store, changed, rows } = await opened(directory);
+    expect(await store.setAppWaits("w", "apps/board", "It asks to use Stock.")).toBe(true);
+    const [first] = await rows();
+    expect(first).toMatchObject({
+      store: "local",
+      kind: "app-waits",
+      workspaceId: "w",
+      title: "board waits for you",
+      body: "It asks to use Stock.",
+      target: { path: "apps/board" },
+      readAtMs: null,
+    });
+    for (let i = 0; i < 10; i++)
+      expect(await store.setAppWaits("w", "apps/board", "It asks to use Stock.")).toBe(false);
+    expect(await rows()).toEqual([first]);
+    expect(changed).toHaveBeenCalledOnce();
+    await store.setAppWaits("w", "apps/other", "It asks to use Stock.");
+    await store.setAppWaits("v", "apps/board", "It asks to use Stock.");
+    expect(await rows()).toHaveLength(3);
+    await store.setAppWaits("w", "apps/board", "It asks to use Prices.");
+    const next = (await rows()).find(
+      (row) => row.workspaceId === "w" && row.target?.path === "apps/board",
+    )!;
+    expect(next).toMatchObject({ body: "It asks to use Prices.", readAtMs: null });
+    expect(next.noticeId).not.toBe(first!.noticeId);
+    await store.setAppWaits("w", "apps/board", null);
+    expect(await rows()).toHaveLength(2);
+  });
+
+  it("survives a restart as it was, and a dismissed request stays dismissed until it is settled", async () => {
+    const directory = await createTestScratch("app-waits-");
+    const before = await opened(directory);
+    await before.store.setAppWaits("w", "board", "It asks to use Stock.");
+    const [row] = await before.rows();
+    await before.store.mark([row!], "read", null);
+    const { store, rows } = await opened(directory);
+    expect(await rows()).toEqual([{ ...row, readAtMs: expect.any(Number) }]);
+    await store.mark([row!], "dismissed", null);
+    await store.setAppWaits("w", "board", "It asks to use Stock.");
+    expect(await rows()).toEqual([]);
+    await store.setAppWaits("w", "board", null);
+    await store.setAppWaits("w", "board", "It asks to use Stock.");
+    expect(await rows()).toHaveLength(1);
+  });
+
+  it("holds names of any length", async () => {
+    const { store, rows } = await opened(await createTestScratch("app-waits-"));
+    await store.setAppWaits("w", `apps/${"n".repeat(300)}`, `It asks to use ${"L".repeat(900)}.`);
+    const [row] = await rows();
+    expect(row!.title.length).toBeLessThanOrEqual(120);
+    expect(row!.body.length).toBeLessThanOrEqual(500);
+  });
+});

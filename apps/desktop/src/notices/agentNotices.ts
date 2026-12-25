@@ -1,3 +1,4 @@
+import { APP_WAITS_KIND } from "../ipc/bridgeConstants";
 import type { NoticeRow, WorkspaceSummary } from "../ipc/bridgeContract";
 import {
   ACCESS_ENDED_NOTE,
@@ -37,6 +38,7 @@ export function agentNotices(
 ): AgentNotice[] {
   return notices
     .flatMap((notice): AgentNotice[] => {
+      if (notice.kind === APP_WAITS_KIND) return [];
       const place = sentNoticePlace(notice, workspaces, workspaceId);
       if (place.kind === "access-ended") {
         return notice.workspaceId === workspaceId

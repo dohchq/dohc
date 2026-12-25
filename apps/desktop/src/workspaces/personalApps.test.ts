@@ -310,6 +310,7 @@ async function memberWorkspace() {
     state: "open",
   }));
   const account = { other: false };
+  const waiting = new Map<string, string>();
   const personal = createPersonalAppPublication<typeof workspace, typeof operation>({
     stateDir: () => directory,
     receivedByAnotherAccount: async () => account.other,
@@ -319,6 +320,10 @@ async function memberWorkspace() {
     compile: (request) => compileClosedApp(request),
     openFolder,
     propose,
+    waits: async (_workspaceId, appRoot, words) => {
+      if (words === null) waiting.delete(appRoot);
+      else waiting.set(appRoot, words);
+    },
     verify: () => ({ compileDataset, datasetRuntime: {}, runBrowser }),
   });
   const doorway = {
@@ -454,6 +459,7 @@ async function memberWorkspace() {
     runBrowser,
     apps,
     synced,
+    waiting,
     invoke,
     writeApp,
     approve,
@@ -1210,3 +1216,40 @@ it("takes an offer only from a person the canvas is shared with by name at Edit"
   }
   expect(m.propose).not.toHaveBeenCalled();
 });
+
+it("says when a Personal app waits, until the person allows it, its source asks for less or its folder goes", async () => {
+  const m = await tripApp();
+  const recheck = () =>
+    m.invoke({ action: "prepareLocal", appRoot: "trip", waiting: true }, "window");
+  await m.save(["read"]);
+  await expect(m.approve("trip", "agent")).rejects.toThrow(APP_ACCESS);
+  expect([...m.waiting]).toEqual([["trip", "It asks to use Trips."]]);
+  await m.approve("trip");
+  expect(m.waiting.size).toBe(0);
+
+  await m.save(["read", "edit"]);
+  await expect(m.approve("trip", "agent")).rejects.toThrow(APP_ACCESS);
+  expect(m.waiting.get("trip")).toBe('It asks to run "edit" in Trips.');
+  await m.save(["read"]);
+  await recheck();
+  expect(m.waiting.size).toBe(0);
+
+  await m.save(["read", "edit"]);
+  await expect(m.approve("trip", "agent")).rejects.toThrow(APP_ACCESS);
+  await rm(join(m.directory, "personal-apps", "local", "trip"), { recursive: true });
+  await recheck();
+  expect(m.waiting.size).toBe(0);
+
+  await m.save(["read", "edit"]);
+  await expect(m.approve("trip", "agent")).rejects.toThrow(APP_ACCESS);
+  const { approval } = await m.check();
+  await m.invoke(
+    {
+      action: "withdraw",
+      publicationId: approval!.publicationId,
+      expectedAuthorityRevision: approval!.authorityRevision,
+    },
+    "window",
+  );
+  expect(m.waiting.size).toBe(0);
+}, 60_000);
