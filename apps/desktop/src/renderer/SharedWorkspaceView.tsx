@@ -1235,7 +1235,6 @@ function View(props: SharedWorkspaceViewProps) {
               ) : null}
               {live && !otherAccount && !accountUnverified && view.personalApps ? (
                 <YourApps
-                  session={session}
                   workspaceId={workspaceId}
                   owner={canSendChanges && view.canOfferApps ? granter : null}
                   disabled={!ready}

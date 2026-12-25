@@ -533,7 +533,8 @@ function PublicationDialog(
   // Links and publications need this workspace synced; approval for this device does not. A failed check counts as
   // synced for link loaders so they report their own errors, while external-call cards distinguish pending/failed host checks.
   const [cloudHost, setCloudHost] = useState<"pending" | "local" | "paused" | "server" | "failed">(
-    "pending",
+    // A Personal app runs only here, so nothing about it waits for a server.
+    props.personal ? "local" : "pending",
   );
   const [cloudHostReload, setCloudHostReload] = useState(0);
   const synced = cloudHost === "pending" ? null : cloudHost !== "local" && cloudHost !== "paused";
@@ -787,6 +788,7 @@ function PublicationDialog(
   }, [api, props.workspaceId, props.appRoot, publishes, publicationsReload, linksSignedOut]);
 
   useEffect(() => {
+    if (props.personal) return;
     let current = true;
     setCloudHost("pending");
     void (async () => {
@@ -800,7 +802,7 @@ function PublicationDialog(
     return () => {
       current = false;
     };
-  }, [api, props.workspaceId, cloudHostReload]);
+  }, [api, props.workspaceId, props.personal, cloudHostReload]);
 
   const [phones, setPhones] = useState<Phones>(null);
   const [phonesReload, setPhonesReload] = useState(0);
@@ -899,7 +901,7 @@ function PublicationDialog(
   const unchecked = review?.collectionsUnchecked === true;
   // Only a first review stages the island, which creates its Collections. A changed source prepares like any app, so an
   // island that now calls outside services can still be approved here.
-  const stageIsland = props.appRoot === ISLAND_APP_ROOT && main && !approval;
+  const stageIsland = props.appRoot === ISLAND_APP_ROOT && publishes && !approval;
   const needsCandidate = !!review && !staged && (!approval || changed);
 
   // A first review or changed source shows the exact candidate, so approval binds what the person read.

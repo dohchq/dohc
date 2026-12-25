@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { connectDesktopMcp } from "@dohc/mcp/capability-exposure-fixture";
 import { withReceivedCanvas } from "./helpers/receivedCanvas";
@@ -297,16 +297,27 @@ test("@canvas-cutover-shares a recipient allows and opens an app they built, the
         await expect(row).toContainText("Ready to open");
         await expect(list.getByRole("button", { name: "Offer to owner" })).toHaveCount(0);
 
+        // An app whose folder is gone stays in the list, so the person can still stop it.
+        await page.keyboard.press("Escape");
+        await rename(join(apps, "Stock board"), join(apps, "Moved"));
+        await openList();
+        await expect(row).toContainText("Folder missing");
+        await shots("9-folder-missing");
+        await page.keyboard.press("Escape");
+        await rename(join(apps, "Moved"), join(apps, "Stock board"));
+        await openList();
+        await expect(row).toContainText("Ready to open");
+
         // The person stops their app, and only they can start it again.
         await row.getByRole("button", { name: "App access" }).click();
         await card.getByRole("button", { name: "Remove approval" }).click();
         await expect(card.getByTestId("app-publication-approve")).toBeEnabled({ timeout: 30_000 });
         await expect(card).not.toContainText(/share link|publish/i);
-        await shots("9-stopped-access");
+        await shots("10-stopped-access");
         await card.getByRole("button", { name: "Close" }).click();
         await expect(row).toContainText("Stopped");
         await expect(row.getByRole("button", { name: "Open", exact: true })).toHaveCount(0);
-        await shots("10-stopped");
+        await shots("11-stopped");
         await page.keyboard.press("Escape");
         const stopped = await approveAsAgent();
         expect(JSON.stringify(stopped.content)).toContain(

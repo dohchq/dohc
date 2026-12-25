@@ -7,7 +7,7 @@ import type {
   OwnerAppPublicationResult,
 } from "../ipc/ownerAppPublicationContract";
 import { YourApps } from "./YourApps";
-import { useWorkspaceSession, WorkspaceSessionProvider } from "./workspace/workspaceSession";
+import { WorkspaceSessionProvider } from "./workspace/workspaceSession";
 
 type Checked = Extract<OwnerAppPublicationResult, { kind: "localChecked" }>;
 const SOURCE = "b".repeat(64);
@@ -45,11 +45,18 @@ const checked = (appRoot: string, state: string): Checked => {
   return {
     kind: "localChecked",
     appRoot,
-    review: !approval ? "unapproved" : state === "changed" ? "changed" : "approved",
+    review: !approval
+      ? "unapproved"
+      : state === "gone"
+        ? "unchecked"
+        : state === "changed"
+          ? "changed"
+          : "approved",
     approval,
     ended: state === "stopped" ? [row] : [],
     source: { sourceRevision: SOURCE, sourcePaths: [`${appRoot}/main.ts`] },
-    ...(state === "rules" ? { collectionsChanged: true, collectionsUnchecked: true } : {}),
+    ...(state === "rules" ? { collectionsChanged: true } : {}),
+    ...(state === "rules" || state === "unchecked" ? { collectionsUnchecked: true } : {}),
   };
 };
 
@@ -62,7 +69,10 @@ const answer = async (request: OwnerAppPublicationRequest): Promise<unknown> => 
       return {
         kind: "personalFolder",
         path: "/apps",
-        apps: Object.keys(apps).map((appRoot) => ({ appRoot })),
+        apps: Object.entries(apps).map(([appRoot, state]) => ({
+          appRoot,
+          ...(state === "gone" ? { missing: true } : {}),
+        })),
       };
     case "checkLocal":
       if (apps[request.appRoot] === "unreadable") throw new Error("The folder is locked.");
@@ -117,7 +127,6 @@ const actions = (action: string) =>
 function Shown({ owner }: { owner: string | null }) {
   return (
     <YourApps
-      session={useWorkspaceSession()}
       workspaceId="ws"
       owner={owner}
       disabled={false}
@@ -158,7 +167,15 @@ afterEach(async () => {
 });
 
 it("shows which apps open, which wait and why, with each one's next step", async () => {
-  apps = { board: "ready", costs: "new", map: "changed", rules: "rules", old: "stopped" };
+  apps = {
+    board: "ready",
+    costs: "new",
+    map: "changed",
+    rules: "rules",
+    old: "stopped",
+    far: "unchecked",
+    lost: "gone",
+  };
   show();
   expect(api.publishOwnerApp).not.toHaveBeenCalled();
   await openList();
@@ -173,8 +190,13 @@ it("shows which apps open, which wait and why, with each one's next step", async
   }
   await row("old").findByText("Stopped");
   expect(buttons("old")).toEqual(["Offer to owner", "App access"]);
+  // What dohc couldn't check never reads as ready. An app without its folder has no files to offer.
+  await row("far").findByText("Couldn’t check");
+  expect(buttons("far")).toEqual(["Offer to owner", "App access", "Open"]);
+  await row("lost").findByText("Folder missing");
+  expect(buttons("lost")).toEqual(["App access", "Open"]);
   const next = [...document.querySelectorAll("[data-next]")].map((button) => button.textContent);
-  expect(next).toEqual(["Open", "App access", "App access", "App access", "App access"]);
+  expect(next).toEqual(["Open", ...Array<string>(6).fill("App access")]);
   cleanup();
   // Below Edit there is nothing to offer, and the person's own apps stay theirs.
   show(null);
@@ -199,12 +221,17 @@ it("opens an app in the browser, and reports one that doesn't open", async () =>
     expect(reportError).toHaveBeenCalledWith(
       "dohc could not open board.",
       failure,
-      null,
+      expect.any(Function),
       undefined,
-      "your-apps",
+      "your-app-open:board",
     ),
   );
   expect(api.openExternalUrl).toHaveBeenCalledOnce();
+  // Try again in Notices opens it, also once the list is closed.
+  await user.keyboard("{Escape}");
+  api.publishOwnerApp.mockImplementation(answer);
+  act(() => reportError.mock.lastCall![2]());
+  await waitFor(() => expect(api.openExternalUrl).toHaveBeenCalledTimes(2));
 });
 
 it.each(["new", "stopped"])(
@@ -300,11 +327,43 @@ it("says there are none yet, and lets a failed list or check be read again", asy
     expect.any(Error),
     expect.any(Function),
     undefined,
-    "your-apps",
+    "your-app:board",
   );
   apps.board = "ready";
   await user.click(within(retry).getByRole("button", { name: "Try again" }));
   await row("board").findByText("Ready to open");
+});
+
+it("opens the list and reads again from Notices once it is closed, with a notice for each app", async () => {
+  api.publishOwnerApp.mockRejectedValueOnce(new Error("The folder is locked."));
+  show();
+  await openList();
+  await screen.findByTestId("your-apps-retry");
+  await user.keyboard("{Escape}");
+  apps = { board: "unreadable", costs: "unreadable" };
+  act(() => reportError.mock.lastCall![2]());
+  await screen.findByTestId("your-app-board");
+  await row("board").findByTestId("your-app-retry");
+  await row("costs").findByTestId("your-app-retry");
+  const rows = reportError.mock.calls.slice(1);
+  expect(rows.map((call) => call[4]).sort()).toEqual(["your-app:board", "your-app:costs"]);
+  await user.keyboard("{Escape}");
+  apps = { board: "ready", costs: "ready" };
+  act(() => rows[0]![2]());
+  await screen.findByTestId("your-app-board");
+  await row("board").findByText("Ready to open");
+  await row("costs").findByText("Ready to open");
+});
+
+it("approves an app in a folder named as the built-in island, and asks no server about it", async () => {
+  apps = { "workshop-island": "new" };
+  show();
+  await openList();
+  await user.click(await row("workshop-island").findByRole("button", { name: "App access" }));
+  const approve = await screen.findByRole("button", { name: "Approve and open" });
+  await waitFor(() => expect((approve as HTMLButtonElement).disabled).toBe(false));
+  expect(actions("stage")).toEqual([]);
+  expect(api.cloudStatus).not.toHaveBeenCalled();
 });
 
 it("drops an answer that comes after the workspace closed", async () => {

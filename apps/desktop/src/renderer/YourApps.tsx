@@ -1,5 +1,5 @@
 import { CircleCheck, CircleDashed, TriangleAlert, X } from "lucide-react";
-import { useEffect, useRef, useState, type ComponentProps } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { bridge } from "./bridge";
 import { LazyOwnerAppReviewDialog } from "./canvas/lazyModals";
 import { dialogPanel, Overlay, PortalOverlays } from "./Overlay";
@@ -8,16 +8,14 @@ import { GhostButton, IconButton, RetryRow, SecondaryButton } from "./ui/control
 import { useFocusSurface } from "./ui/focusReturn";
 import { PendingState } from "./ui/PendingState";
 import { useWorkspaceQuery } from "./workspace/useWorkspaceQuery";
-import type { WorkspaceSession } from "./workspace/workspaceSession";
+import { useWorkspaceSession } from "./workspace/workspaceSession";
 
 type Shell = ReturnType<typeof useShellError>;
-// One notice for all offers: what happened last replaces what it says. One more for what couldn't be read or opened.
+// One notice for all offers: what happened last replaces what it says.
 const NOTICE = "offer-app";
-const FAILED = "your-apps";
 
 /** The apps this person built on a canvas shared with them: opens one, shows its access, or offers it to the owner. */
 export function YourApps(props: {
-  session: WorkspaceSession;
   workspaceId: string;
   /** Who an app can be offered to, or null while this person can't offer one. */
   owner: string | null;
@@ -27,8 +25,14 @@ export function YourApps(props: {
   showSuccess: Shell["showSuccessNotice"];
   reportError: Shell["reportShellError"];
 }) {
-  const { session, workspaceId, owner, onChanged, showSuccess, reportError } = props;
+  const { workspaceId, owner, onChanged, showSuccess, reportError } = props;
   const [open, setOpen] = useState(false);
+  // Each time it opens, and Try again in Notices, reads the list and every app in it anew.
+  const [reads, setReads] = useState(0);
+  const show = useCallback(() => {
+    setOpen(true);
+    setReads((count) => count + 1);
+  }, []);
   const [access, setAccess] = useState<string | null>(null);
   const [offering, setOffering] = useState(false);
   const [opening, setOpening] = useState<string | null>(null);
@@ -41,8 +45,8 @@ export function YourApps(props: {
   }, []);
   // Kept until an offer is confirmed, so trying again can't send the same app twice.
   const operationIds = useRef(new Map<string, string>());
-  const found = useWorkspaceQuery(session, {
-    key: JSON.stringify(["personal-apps", open]),
+  const found = useWorkspaceQuery(useWorkspaceSession(), {
+    key: JSON.stringify(["personal-apps", open, reads]),
     manual: !open,
     load: async () => {
       const result = await bridge().publishOwnerApp({ action: "personalFolder", workspaceId });
@@ -50,11 +54,11 @@ export function YourApps(props: {
       return result.apps;
     },
   });
-  const { error: listError, retry: listAgain } = found;
+  const { error: listError } = found;
   useEffect(() => {
     if (listError)
-      reportError("dohc could not list your apps.", listError, listAgain, undefined, FAILED);
-  }, [listError, listAgain, reportError]);
+      reportError("dohc could not list your apps.", listError, show, undefined, "your-apps");
+  }, [listError, show, reportError]);
   const takeBack = async (appRoot: string, proposalId: string) => {
     try {
       await bridge().withdrawShareChanges({ workspaceId, proposalId });
@@ -111,7 +115,13 @@ export function YourApps(props: {
       await openLocalApp(bridge(), workspaceId, publicationId, () => mounted.current);
     } catch (error) {
       if (mounted.current)
-        reportError(`dohc could not open ${appRoot}.`, error, null, undefined, FAILED);
+        reportError(
+          `dohc could not open ${appRoot}.`,
+          error,
+          () => void launch(appRoot, publicationId),
+          undefined,
+          `your-app-open:${appRoot}`,
+        );
     } finally {
       if (mounted.current) setOpening(null);
     }
@@ -123,7 +133,7 @@ export function YourApps(props: {
         aria-haspopup="dialog"
         aria-busy={offering}
         disabled={props.disabled}
-        onClick={() => setOpen(true)}
+        onClick={show}
       >
         {offering ? "Offering…" : "Your apps"}
       </SecondaryButton>
@@ -146,19 +156,22 @@ export function YourApps(props: {
               </IconButton>
             </header>
             {listError ? (
-              <RetryRow testId="your-apps-retry" onRetry={() => void listAgain()} />
+              <RetryRow testId="your-apps-retry" onRetry={show} />
             ) : !found.value ? (
               <PendingState label="Looking for your apps…" />
             ) : found.value.length ? (
               <ul className="m-0 list-none divide-y divide-line rounded-lg border border-line bg-bg p-0">
-                {found.value.map(({ appRoot }) => (
+                {found.value.map(({ appRoot, missing }) => (
                   <AppRow
                     key={appRoot}
-                    {...{ session, workspaceId, appRoot, reportError }}
+                    {...{ workspaceId, appRoot, missing, reportError }}
+                    onReadAgain={show}
                     opening={opening === appRoot}
                     onOpen={(publicationId) => void launch(appRoot, publicationId)}
                     onAccess={() => setAccess(appRoot)}
-                    onOffer={owner !== null && !offering ? () => void offer(appRoot) : null}
+                    onOffer={
+                      owner !== null && !offering && !missing ? () => void offer(appRoot) : null
+                    }
                   />
                 ))}
               </ul>
@@ -185,31 +198,20 @@ export function YourApps(props: {
   );
 }
 
-/** One of a row's buttons. The app's next step has a border. It stays one element, so focus returns to it. */
-const RowAction = ({
-  next,
-  ...rest
-}: ComponentProps<typeof SecondaryButton> & { next: boolean }) => (
-  <SecondaryButton
-    {...rest}
-    size="row"
-    className={next ? "" : "border-transparent!"}
-    data-next={next || undefined}
-  />
-);
-
 function AppRow(props: {
-  session: WorkspaceSession;
   workspaceId: string;
   appRoot: string;
+  missing: true | undefined;
   opening: boolean;
   onOpen: (publicationId: string) => void;
   onAccess: () => void;
   onOffer: (() => void) | null;
+  /** Shows the list and reads it again, also once it is closed and this row is gone. */
+  onReadAgain: () => void;
   reportError: Shell["reportShellError"];
 }) {
-  const { workspaceId, appRoot, reportError } = props;
-  const check = useWorkspaceQuery(props.session, {
+  const { workspaceId, appRoot, reportError, onReadAgain } = props;
+  const check = useWorkspaceQuery(useWorkspaceSession(), {
     key: JSON.stringify(["personal-app", appRoot]),
     load: async () => {
       const result = await bridge().publishOwnerApp({ action: "checkLocal", workspaceId, appRoot });
@@ -219,8 +221,15 @@ function AppRow(props: {
   });
   const { value, error, retry } = check;
   useEffect(() => {
-    if (error) reportError(`dohc could not check ${appRoot}.`, error, retry, undefined, FAILED);
-  }, [error, retry, reportError, appRoot]);
+    if (error)
+      reportError(
+        `dohc could not check ${appRoot}.`,
+        error,
+        onReadAgain,
+        undefined,
+        `your-app:${appRoot}`,
+      );
+  }, [error, onReadAgain, reportError, appRoot]);
   useEffect(
     () =>
       bridge().onLocalAppsChanged((event) => {
@@ -233,11 +242,16 @@ function AppRow(props: {
   useFocusSurface(row, () => row.current?.querySelector<HTMLElement>("[data-next]"));
   const approval = value?.approval;
   const changed = value?.review === "changed" || value?.collectionsChanged === true;
-  const ready = !!approval?.active && !changed;
+  const unsure = value?.review === "unchecked" || value?.collectionsUnchecked === true;
+  const ready = !!approval?.active && !changed && !unsure;
   const [Icon, tone, words] = ready
     ? ([CircleCheck, "text-success", "Ready to open"] as const)
     : approval
-      ? ([TriangleAlert, "text-warning", "Changes wait for you"] as const)
+      ? ([
+          TriangleAlert,
+          "text-warning",
+          changed ? "Changes wait for you" : props.missing ? "Folder missing" : "Couldn’t check",
+        ] as const)
       : value?.ended.length
         ? ([CircleDashed, "text-muted", "Stopped"] as const)
         : ([TriangleAlert, "text-warning", "Waits for you"] as const);
@@ -272,18 +286,26 @@ function AppRow(props: {
         <RetryRow testId="your-app-retry" onRetry={() => void retry()} />
       ) : value ? (
         <>
-          <RowAction next={!ready} onClick={props.onAccess}>
+          {/* The next step has a border. Each button stays one element, so focus returns to it. */}
+          <SecondaryButton
+            size="row"
+            className={ready ? "border-transparent!" : ""}
+            data-next={!ready || undefined}
+            onClick={props.onAccess}
+          >
             App access
-          </RowAction>
+          </SecondaryButton>
           {approval?.active ? (
-            <RowAction
-              next={ready}
+            <SecondaryButton
+              size="row"
+              className={ready ? "" : "border-transparent!"}
+              data-next={ready || undefined}
               title="Open in your browser"
               aria-busy={props.opening}
               onClick={() => props.onOpen(approval.publicationId)}
             >
               {props.opening ? "Opening…" : "Open"}
-            </RowAction>
+            </SecondaryButton>
           ) : null}
         </>
       ) : null}

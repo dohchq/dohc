@@ -1,4 +1,13 @@
-import { mkdir, mkdtemp, readFile, rm, symlink, truncate, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rename,
+  rm,
+  symlink,
+  truncate,
+  writeFile,
+} from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, expect, it, vi } from "vitest";
@@ -608,6 +617,67 @@ it("leaves a list's changed rules to the person, who sees them wait without a ne
   });
   expect(after.publicationId).not.toBe(before.publicationId);
   expect((await m.check()).collectionsChanged).toBeUndefined();
+}, 60_000);
+
+it("names a Personal app only by its folder's own name, so a removed approval can't be got round", async () => {
+  const m = await tripApp();
+  const folder = await m.writeApp("trip", { datasetId: id(1), operations: ["read"] });
+  await mkdir(join(folder, "trip", "sub"));
+  const page = "<!doctype html><p>Hi</p>";
+  await writeFile(join(folder, "trip", "sub", "index.html"), page);
+  await symlink(join(folder, "trip", "sub"), join(folder, "linked"), "junction");
+  const { publicationId } = await m.approve("trip");
+  await m.invoke({ action: "withdraw", publicationId, expectedAuthorityRevision: 1 });
+  await rm(join(folder, "trip", "app.publish.json"));
+  await writeFile(join(folder, "trip", "index.html"), page);
+  for (const appRoot of ["TRIP", "trip/sub", "linked"])
+    for (const door of ["terminal", "window"] as const)
+      for (const request of [
+        { action: "prepareLocal", appRoot },
+        { action: "listLocal", appRoot },
+        { action: "checkLocal", appRoot },
+        { action: "verifyFrontend", appRoot, personal: true },
+      ])
+        await expect(m.invoke(request, door), `${request.action} ${appRoot}`).rejects.toThrow(
+          "Set appRoot to the app's folder name, exactly as personalFolder lists it.",
+        );
+  await expect(m.approve("trip", "terminal")).rejects.toThrow("approval was removed");
+}, 60_000);
+
+it("still lists an approved Personal app whose folder is gone, until the person stops it", async () => {
+  const m = await tripApp();
+  const folder = await m.writeApp("trip", { datasetId: id(1), operations: ["read"] });
+  const { publicationId } = await m.approve("trip");
+  await rename(join(folder, "trip"), join(folder, "voyage"));
+  const listed = async () => {
+    const found = await m.invoke({ action: "personalFolder" });
+    return found.kind === "personalFolder" && found.apps;
+  };
+  expect(await listed()).toEqual([{ appRoot: "trip", missing: true }, { appRoot: "voyage" }]);
+  const { approval, ...checked } = await m.check();
+  expect(approval).toMatchObject({ publicationId, active: true });
+  expect(checked).toMatchObject({ review: "unchecked", sourceError: expect.any(String) });
+  await expect(m.invoke({ action: "prepareLocal", appRoot: "trip" })).rejects.toThrow(
+    "exactly as personalFolder lists it",
+  );
+  await m.invoke({ action: "withdraw", publicationId, expectedAuthorityRevision: 1 }, "window");
+  expect(await listed()).toEqual([{ appRoot: "voyage" }]);
+  // The card is still open on it.
+  expect((await m.check()).approval).toBeNull();
+}, 60_000);
+
+it("refuses visitor sign-in for a Personal app, which has no link, and still offers one that asks for it", async () => {
+  const m = await sharedCanvas();
+  const manifest = join(m.folder, "trip", "app.publish.json");
+  await writeFile(
+    manifest,
+    JSON.stringify({ ...JSON.parse(await readFile(manifest, "utf8")), signIn: true }),
+  );
+  for (const door of ["agent", "window"] as const)
+    await expect(m.approve("trip", door)).rejects.toThrow(
+      'Visitor sign-in works only on a published link, and a Personal app has none. Remove "signIn" from its app.publish.json.',
+    );
+  await expect(m.offer()).resolves.toMatchObject({ kind: "offered" });
 }, 60_000);
 
 it("refuses a Personal app that calls outside services or messages an agent, in the window too", async () => {
