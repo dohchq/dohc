@@ -333,11 +333,11 @@ test("a question on a settled canvas posts one Notice that opens its widget", as
     };
     asks = true;
     const said = 'A T3 Code thread on "Canvas" is waiting for your answer';
-    const toast = page.getByTestId("sent-notice-toast").filter({ hasText: said });
-    await expect(toast).toBeVisible({ timeout: 30_000 });
-    // A pointer over a toast keeps it from fading while both themes are shot.
-    await toast.hover();
-    await shoot("waiting-toast");
+    // The count beside the tabs tells of it, so no toast does.
+    await expect(page.getByTestId("needs-you-count")).toHaveAccessibleName("1 question needs you", {
+      timeout: 30_000,
+    });
+    await expect(page.getByTestId("sent-notice-toast")).toHaveCount(0);
     await page.getByTestId("notice-center-toggle").click();
     const row = page
       .getByRole("dialog", { name: "Notices", exact: true })

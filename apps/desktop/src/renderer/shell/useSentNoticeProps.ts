@@ -29,6 +29,7 @@ import {
   ACCESS_ENDED_NOTE,
   AUTOMATION_NOTICE_KINDS,
   CHATS_INVITATION_NOTE,
+  isWaitingNotice,
   opensControls,
   sentNoticeTarget,
   targetLookupFailedNote,
@@ -277,13 +278,20 @@ export function useSentNoticeProps(input: {
   const viewShareId = here?.shareView?.shareId;
   const seenMessage = useCallback(
     (notice: NoticeRow): boolean => {
-      if (notice.kind === "agent-run" && notice.target?.run === undefined)
+      if (
+        notice.kind === "agent-run" &&
+        notice.target?.run === undefined &&
+        notice.target?.message === undefined
+      )
         return (
           notice.workspaceId === workspaceId &&
           notice.target?.thread !== undefined &&
           chatOnScreen(agentLinesScreenKey(notice.target.thread))
         );
-      const message = notice.kind === "chat-message" ? notice.target?.message : undefined;
+      const message =
+        notice.kind === "chat-message" || notice.kind === "agent-run"
+          ? notice.target?.message
+          : undefined;
       const placed =
         notice.workspaceId === null
           ? notice.recipientShareId !== null && notice.recipientShareId === viewShareId
@@ -293,6 +301,9 @@ export function useSentNoticeProps(input: {
     [viewShareId, workspaceId],
   );
   const toastNotice = sentNotices?.toast;
+  // The count beside the canvas tabs tells of a question in this home, so no toast covers the list.
+  const counted =
+    toastNotice != null && toastNotice.workspaceId === workspaceId && isWaitingNotice(toastNotice);
   useEffect(() => {
     if (!readNotices || !hideToast) return;
     const readSeen = () => {
@@ -304,24 +315,25 @@ export function useSentNoticeProps(input: {
             seenMessage(notice),
         )
         .map(sentNoticeRef);
-      if (toastNotice && seenMessage(toastNotice)) hideToast(toastNotice);
+      if (toastNotice && (counted || seenMessage(toastNotice))) hideToast(toastNotice);
       if (refs.length === 0) return;
       for (const ref of refs) askedRead.current.add(`${ref.store}:${ref.noticeId}`);
       readNotices(refs).catch(() => undefined);
     };
     readSeen();
     return watchChatsOnScreen(readSeen);
-  }, [hideToast, readNotices, seenMessage, sentNotices?.notices, toastNotice]);
+  }, [counted, hideToast, readNotices, seenMessage, sentNotices?.notices, toastNotice]);
   const toast = useMemo(
     () =>
       sentNotices?.toast &&
+      !counted &&
       sentNotices.toast !== seenRun?.notice &&
       !seenMessage(sentNotices.toast) &&
       (!isRefusalNoticeKind(sentNotices.toast.kind) ||
         sentNotices.toast.workspaceId !== workspaceId)
         ? describe(sentNotices.toast)
         : null,
-    [describe, seenMessage, seenRun, sentNotices?.toast, workspaceId],
+    [counted, describe, seenMessage, seenRun, sentNotices?.toast, workspaceId],
   );
 
   const listFailure = sentNotices?.listFailure ?? null;

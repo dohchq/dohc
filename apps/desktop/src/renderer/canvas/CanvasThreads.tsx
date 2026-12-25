@@ -304,6 +304,14 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
     window.addEventListener("focus", refresh);
     return () => window.removeEventListener("focus", refresh);
   }, [retry]);
+  // A question asked or answered, here or elsewhere, shows at once.
+  useEffect(
+    () =>
+      bridge().onWaitingAgentQuestions((event) => {
+        if (event.workspaceId === workspaceId) void retry();
+      }),
+    [workspaceId, retry],
+  );
   async function open() {
     const token = opens.next();
     try {

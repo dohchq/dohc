@@ -1,0 +1,127 @@
+import { expect, it, vi } from "vitest";
+import { createNeedsYouDrafts } from "./needsYouDrafts";
+
+function memory() {
+  const items = new Map<string, string>();
+  return {
+    items,
+    getItem: (key: string) => items.get(key) ?? null,
+    setItem: (key: string, value: string) => void items.set(key, value),
+    removeItem: (key: string) => void items.delete(key),
+  };
+}
+const open = (storage: ReturnType<typeof memory>, onUnsaved = vi.fn()) =>
+  createNeedsYouDrafts({ storageKey: "drafts", storage: () => storage, onUnsaved });
+
+it("keeps an answer begun through a restart, until it's cleared", () => {
+  const storage = memory();
+  const drafts = open(storage);
+  drafts.setChat("a", { text: "Ship it on Fri" });
+  drafts.setThread("b", () => new Map([[0, { picked: [1], own: true, text: "Both" }]]));
+  const again = open(storage);
+  expect(again.chat("a")).toEqual({ text: "Ship it on Fri" });
+  expect(again.thread("b").get(0)).toEqual({ picked: [1], own: true, text: "Both" });
+  expect(again.written("a") && again.written("b")).toBe(true);
+  again.clear("a");
+  again.clear("b");
+  expect(storage.items.size).toBe(0);
+});
+
+it("never writes over what another window saved while it had the home", () => {
+  const storage = memory();
+  const first = open(storage);
+  first.setChat("a", { text: "one" });
+  const second = open(storage);
+  second.setChat("a", { text: "one more" });
+  second.setThread("b", () => new Map([[0, { picked: [], own: true, text: "two" }]]));
+  // The home is back in the first window.
+  const told = vi.fn();
+  first.subscribe(told);
+  first.refresh();
+  expect(told).toHaveBeenCalledTimes(1);
+  expect(first.chat("a").text).toBe("one more");
+  // A change made before it looked again keeps the newer words too.
+  second.setChat("c", { text: "three" });
+  first.setChat("d", { text: "four" });
+  const after = open(storage);
+  expect(["a", "c", "d"].map((id) => after.chat(id).text)).toEqual(["one more", "three", "four"]);
+  expect(after.thread("b").get(0)?.text).toBe("two");
+  second.clear("d");
+  first.refresh();
+  expect(first.written("d")).toBe(false);
+});
+
+it("counts the person's words as written, not a mark or spaces", () => {
+  const drafts = open(memory());
+  drafts.setChat("a", { option: "Yes", text: " " });
+  drafts.setThread("b", () => new Map([[0, { picked: [0], own: false, text: "" }]]));
+  expect(drafts.written("a") || drafts.written("b")).toBe(false);
+});
+
+it("drops drafts of questions that stopped waiting, one source at a time", () => {
+  const drafts = open(memory());
+  drafts.setChat("a", { text: "one" });
+  drafts.setChat("b", { text: "two" });
+  drafts.setThread("c", () => new Map([[0, { picked: [], own: true, text: "three" }]]));
+  drafts.keepOnly("chats", (id) => id === "b");
+  expect([drafts.written("a"), drafts.written("b"), drafts.written("c")]).toEqual([
+    false,
+    true,
+    true,
+  ]);
+});
+
+it("holds drafts and says so once when this computer can't save them", () => {
+  const storage = memory();
+  storage.setItem = () => {
+    throw new Error("Storage is full.");
+  };
+  const onUnsaved = vi.fn();
+  const drafts = open(storage, onUnsaved);
+  drafts.setChat("a", { text: "o" });
+  drafts.setChat("a", { text: "on" });
+  expect(drafts.chat("a").text).toBe("on");
+  expect(onUnsaved).toHaveBeenCalledTimes(1);
+});
+
+it("keeps what another window saved after this one couldn't save", () => {
+  const storage = memory();
+  const save = storage.setItem;
+  const first = open(storage);
+  first.setChat("sent", { text: "old" });
+  storage.setItem = () => {
+    throw new Error("Storage is full.");
+  };
+  first.setChat("a", { text: "mine" });
+  first.clear("sent");
+  storage.setItem = save;
+  const second = open(storage);
+  second.setChat("b", { text: "theirs" });
+  first.refresh();
+  expect(first.chat("b").text).toBe("theirs");
+  expect(first.chat("a").text).toBe("mine");
+  first.setChat("c", { text: "more" });
+  const after = open(storage);
+  expect(["a", "b", "c", "sent"].map((id) => after.chat(id).text)).toEqual([
+    "mine",
+    "theirs",
+    "more",
+    "",
+  ]);
+  // Saved again, so the other window's newer words count from here on.
+  second.setChat("a", { text: "newer" });
+  first.refresh();
+  expect(first.chat("a").text).toBe("newer");
+});
+
+it("starts empty when what was saved can't be read", () => {
+  const storage = memory();
+  storage.items.set("drafts", '{"chats":[["a",{"text":3}]]}');
+  expect(open(storage).chat("a").text).toBe("");
+});
+
+it("counts no words as unsent once their reply saved", () => {
+  const drafts = open(memory());
+  drafts.setChat("a", { text: "Fair", posted: { messageId: "reply", body: "Fair" } });
+  expect(drafts.written("a")).toBe(false);
+});

@@ -97,6 +97,13 @@ export const THREAD_WIDGET_NOTICE_PREFIX = "thread-widget-waiting:";
 export const isThreadWidgetNotice = (notice: Pick<NoticeRow, "store" | "noticeId">) =>
   notice.store === "local" && notice.noticeId.startsWith(THREAD_WIDGET_NOTICE_PREFIX);
 
+// Main posts these when the thread behind a Room's agent waits on the person.
+export const AGENT_WAITING_NOTICE_PREFIX = "agent-waiting:";
+// A question the home's Needs you list holds too, beside the canvas tabs.
+export const isWaitingNotice = (notice: Pick<NoticeRow, "store" | "noticeId">) =>
+  isThreadWidgetNotice(notice) ||
+  (notice.store === "local" && notice.noticeId.startsWith(AGENT_WAITING_NOTICE_PREFIX));
+
 // The places a sent notice can open. An agent's list carries all but a
 // settings page and a thread widget.
 export type SentNoticeTarget = Extract<

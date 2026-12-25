@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react"
 import { isSingleEmoji } from "@dohc/workspace-contracts/names";
 import { EMOJI_DATA } from "./editor/emojiData";
 import { modalFocusableElements, switchModalRegion, trapModalTabKey } from "./modalFocus";
-import { announceOverlayOpen } from "./overlayStack";
+import { announceOverlayClose, announceOverlayOpen } from "./overlayStack";
 import { useFocusReturn } from "./ui/focusReturn";
 import { isComposingKey } from "./ui/keys";
 
@@ -165,6 +165,8 @@ export function IconPicker(props: {
       document.removeEventListener("keydown", onKeyDown);
     };
   }, [onClose]);
+
+  useEffect(() => announceOverlayClose, []);
 
   const iconChoices = useMemo(() => searchIconChoices(emojiInput), [emojiInput]);
   const choose = (next: string) => {
