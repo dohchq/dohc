@@ -7,7 +7,7 @@ import type { PresenceTransport } from "./collab/presenceChannel";
 
 const excalidraw = vi.hoisted(() => {
   let rendering = false;
-  const view = { elements: [] as unknown[] };
+  const view = { elements: [] as unknown[], newElement: null as unknown };
   const updateScene = vi.fn((scene: { elements?: readonly unknown[] }) => {
     if (rendering) {
       throw new Error("The Excalidraw API was used during child render.");
@@ -19,7 +19,12 @@ const excalidraw = vi.hoisted(() => {
     addFiles: vi.fn(),
     getSceneElements: () => view.elements,
     getSceneElementsIncludingDeleted: () => view.elements,
-    getAppState: () => ({ isLoading: false, width: 800, height: 600 }),
+    getAppState: () => ({
+      isLoading: false,
+      width: 800,
+      height: 600,
+      newElement: view.newElement,
+    }),
     onChange: () => () => {},
     setViewport: vi.fn(),
   };
@@ -164,6 +169,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   excalidraw.updateScene.mockReset();
   excalidraw.view.elements = [];
+  excalidraw.view.newElement = null;
   excalidraw.props = null;
 });
 
@@ -388,6 +394,29 @@ it("keeps a stroke the document lacks and drops what someone else deleted", asyn
   expect(shown()).toEqual([stroke(5)]);
   draw(6, "up");
   expect(drawn()).toBe(6);
+});
+
+it("goes on with the same stroke when someone else's edit arrives just after a write", async () => {
+  const { doc, drawn, stroke } = await drawingCanvas();
+  // Excalidraw adds each point to the stroke it began with, wherever the canvas shows it.
+  const live = stroke(1);
+  excalidraw.view.newElement = live;
+  excalidraw.view.elements = [live];
+  const report = (cursorButton: "down" | "up") =>
+    act(() =>
+      (excalidraw.props?.onChange as Change)(excalidraw.view.elements, { cursorButton }, {}),
+    );
+  report("down");
+  flushAnimationFrame();
+  Object.assign(live, stroke(2));
+  report("down");
+  act(() => vi.advanceTimersByTime(500));
+  expect(drawn()).toBe(2);
+  act(() => insertElementRevision(doc, rectangle(1, 10, 20)));
+  Object.assign(live, stroke(3));
+  report("up");
+  flushAnimationFrame();
+  expect(drawn()).toBe(3);
 });
 
 it("writes the rest of a stroke when the sketch closes", async () => {

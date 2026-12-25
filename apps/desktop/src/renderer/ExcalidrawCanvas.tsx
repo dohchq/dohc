@@ -349,16 +349,22 @@ export default function ExcalidrawCanvas(props: ExcalidrawCanvasProps) {
           ? readyApi.getSceneElementsIncludingDeleted().map((e) => [e.id, e])
           : [],
       );
+      const { newElement, multiElement } = readyApi.getAppState();
+      const drawing = (newElement ?? multiElement)?.id;
       // An element's connections depend on what else has arrived, so each update restores the whole scene.
       const elements = restoreUpdate(scene.elements as unknown as DrawnElement[], {
         restoreElements,
       }).map((element) => {
         const edit = edited.get(element.id);
         edited.delete(element.id);
-        // An equal one is no edit, and the canvas's copy may lack a connection to what just arrived.
-        return edit && revisionDominates(edit, element.version, element.versionNonce)
-          ? edit
-          : element;
+        if (!edit) return element;
+        // Excalidraw adds the next points to its own copy of what is being drawn, so an equal one must not replace it.
+        // Any other equal copy is no edit, and may lack a connection to what just arrived.
+        const keep =
+          element.id === drawing
+            ? !revisionDominates(element, edit.version, edit.versionNonce)
+            : revisionDominates(edit, element.version, element.versionNonce);
+        return keep ? edit : element;
       });
       // What the document lacks now and lacked before is still to be written. The rest, someone else deleted.
       for (const edit of edited.values()) if (!known.has(edit.id)) elements.push(edit);
