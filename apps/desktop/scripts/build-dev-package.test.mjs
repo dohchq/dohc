@@ -32,7 +32,7 @@ async function install(name, from, modules, copied = new Set()) {
     await install(child, source, modules, copied);
 }
 
-test("the package runs an app outside this repository", async (t) => {
+test("the package makes and runs an app outside this repository", async (t) => {
   const root = await mkdtemp(join(await realpath(tmpdir()), "dohc-dev-package-"));
   t.after(() => rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const built = join(root, "built"),
@@ -53,7 +53,14 @@ test("the package runs an app outside this repository", async (t) => {
   for (const notice of ["react", "@dohc-app-kit", "@dohc-workspace-contracts", "pathFoldData"])
     assert.ok(files.includes(`licenses/${notice}.txt`), `${notice} has no notice`);
   for (const name of Object.keys(dependencies))
-    await install(name, join(repoRoot, "packages/app-backend-runtime"), modules);
+    await install(
+      name,
+      join(
+        repoRoot,
+        name.startsWith("@types/") ? "packages/app-kit" : "packages/app-backend-runtime",
+      ),
+      modules,
+    );
 
   const app = join(root, "work/personal-control-tower");
   await cp(join(repoRoot, "examples/personal-control-tower"), app, { recursive: true });
@@ -81,6 +88,27 @@ test("the package runs an app outside this repository", async (t) => {
   await assert.rejects(run(process.execPath, [bin, "--chekc"], { cwd: app }), (error) => {
     assert.equal(error.code, 2);
     assert.match(error.stderr, /^Unknown option '--chekc'\.$/m);
+    return true;
+  });
+
+  // A new app's editor knows React, the app kit and an operation's context from the package alone.
+  const made = join(root, "work/tasks");
+  await run(process.execPath, [bin, "tasks", "--new", "--check"], { cwd: join(root, "work") });
+  const kit = createRequire(join(repoRoot, "packages/app-kit/package.json"));
+  const tsc = join(dirname(kit.resolve("typescript/package.json")), "bin/tsc");
+  const typecheck = () => run(process.execPath, [tsc, "-p", made]);
+  await typecheck();
+  for (const [file, from, to] of [
+    ["backend.ts", "ctx.db.execute", "ctx.db.exec"],
+    ["src/App.tsx", "disabled={add.pending}", "disabled={add.waiting}"],
+  ]) {
+    const text = await readFile(join(made, file), "utf8");
+    assert.ok(text.includes(from));
+    await writeFile(join(made, file), text.replace(from, to));
+  }
+  await assert.rejects(typecheck(), ({ stdout }) => {
+    assert.match(stdout, /backend\.ts.* Property 'exec' does not exist/);
+    assert.match(stdout, /App\.tsx.* Property 'waiting' does not exist/);
     return true;
   });
 });

@@ -2,7 +2,7 @@
 
 Use React, form controls, charts, and Collection queries without installing packages. dohc includes fixed versions of these modules. You can import them directly in your app.
 
-Start with the [smallest working example](#minimal-example) or find an import below.
+Start with the [smallest working example](#minimal-example) or find an import below. From a terminal, [`dohc-dev my-app --new`](../../apps/desktop/src/dev/README.md#start-a-new-app) writes a working app with its own Collection and editor types.
 
 The `dohc/*` modules are [MIT licensed](https://github.com/dohchq/dohc/blob/main/packages/app-kit/LICENSE), so you can use them in closed-source apps if you include the license notice. The icons in `dohc/icons` keep [Lucide's license](https://lucide.dev/license).
 

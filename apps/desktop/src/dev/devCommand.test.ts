@@ -123,6 +123,36 @@ it("fails a check whose operation fails, and says what the code threw", async ()
   ]);
 }, 60_000);
 
+it("writes a new app that passes its own check, and never over files", async () => {
+  await mkdir(join(root, "tasks/.git"), { recursive: true });
+  const calls = [
+    'addTask={"values":{"Title":"Tea"}}',
+    "listTasks",
+    'addTask={"values":{"Name":"Tea"}}',
+  ].flatMap((call) => ["--call", call]);
+  const made = start("tasks", "--new", "--check", "--json", ...calls);
+  expect(await made.done).toBe(1);
+  expect(made.lines.map((line) => JSON.parse(line) as DevEvent)).toMatchObject([
+    { event: "created", folder: join(root, "tasks") },
+    { event: "call", operation: "addTask", ok: true },
+    {
+      event: "call",
+      operation: "listTasks",
+      ok: true,
+      result: { rows: [{ values: { Title: "Tea", Done: false } }] },
+    },
+    { event: "call", operation: "addTask", ok: false },
+    { event: "checked", ok: false },
+  ]);
+
+  const page = join(root, "tasks/src/App.tsx");
+  await writeFile(page, "mine");
+  const again = start("tasks", "--new");
+  expect(await again.done).toBe(2);
+  expect(again.errors[0]).toBe("--new needs a new or empty folder, and tasks is neither.");
+  expect(await readFile(page, "utf8")).toBe("mine");
+}, 60_000);
+
 it("rebuilds on save at the same link, and starts over only when the tables change", async () => {
   const dev = start("personal-control-tower", "--json", "--call", TEA);
   const { url } = await dev.next("ready");

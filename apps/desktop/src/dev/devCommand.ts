@@ -1,7 +1,9 @@
-import { realpath, stat } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { mkdir, readdir, realpath, stat } from "node:fs/promises";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
+import { isShareablePath } from "@dohc/security-contract/share-selector";
 import { isInside } from "../security/pathContainment";
+import { writeAppTypes, type KitTypes } from "./appTypes";
 import {
   checkApp,
   DEV_DEFAULT_PORT,
@@ -11,6 +13,7 @@ import {
   type DevEvent,
   type DevRecords,
 } from "./devRunner";
+import { writeNewApp } from "./newApp";
 
 export const DEV_HELP = `Usage: dohc-dev [app folder] [options]
 
@@ -20,6 +23,8 @@ open page reloads.
 
 The app folder needs an app.publish.json. Without a folder, dohc-dev uses this one.
 
+  --new                  First write a small working app into the folder, which
+                         must be new or empty.
   --root <folder>        The workspace folder that paths in app.publish.json start
                          at. Default: the workspace around the app folder, or
                          the folder that holds it.
@@ -56,6 +61,7 @@ export function parseDevArgs(argv: readonly string[]) {
         root: { type: "string" },
         call: { type: "string", multiple: true },
         check: { type: "boolean" },
+        new: { type: "boolean" },
         port: { type: "string" },
         "allow-network": { type: "boolean" },
         migration: { type: "string", multiple: true },
@@ -71,6 +77,8 @@ export function parseDevArgs(argv: readonly string[]) {
   const { values, positionals } = parsed;
   if (positionals.length > 1)
     throw new DevUsageError(`Choose one app folder, not ${positionals.length}.`);
+  if (values.new && !positionals.length)
+    throw new DevUsageError("--new needs the new app's folder, for example dohc-dev my-app --new.");
   const port = values.port === undefined ? undefined : Number(values.port);
   if (port !== undefined && !(Number.isInteger(port) && port >= 1024 && port <= 65_535))
     throw new DevUsageError(`--port needs a number from 1024 to 65535, not "${values.port}".`);
@@ -107,6 +115,7 @@ export function parseDevArgs(argv: readonly string[]) {
     port,
     calls,
     check: values.check === true,
+    create: values.new === true,
     allowNetwork: values["allow-network"] === true,
     migrations: Object.fromEntries(migrations),
     empty: values.empty === true,
@@ -126,6 +135,8 @@ const from = (records: readonly DevRecords[]) =>
 
 export function describeDevEvent(event: DevEvent): string {
   switch (event.event) {
+    case "created":
+      return plain(`Wrote a new app to ${event.folder}. Start with src/App.tsx.`);
     case "ready":
       return plain(
         `Built in ${seconds(event.ms)}. Operations: ${listed(event.operations)}.${event.records.length ? `\nRecords from this private copy: ${from(event.records)}.` : ""}\n\n  ${event.url}\n\nSave a file to rebuild. Press Ctrl+C to stop.`,
@@ -197,6 +208,20 @@ async function devFolders(cwd: string, args: { folder: string; root?: string }) 
   return { folder, root, workspace };
 }
 
+/** Makes the folder for a new app. Files that are there already stay as they are. */
+async function newFolder(cwd: string, name: string): Promise<void> {
+  const path = resolve(cwd, name);
+  const present = await readdir(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return [];
+    if (error.code === "ENOTDIR") return [name];
+    throw error;
+  });
+  // `git init` may come first.
+  if (present.some((entry) => entry !== ".git"))
+    throw new DevUsageError(`--new needs a new or empty folder, and ${name} is neither.`);
+  await mkdir(path, { recursive: true });
+}
+
 /** Runs the command and returns its exit code. */
 export async function runDevCommand(
   argv: readonly string[],
@@ -205,6 +230,8 @@ export async function runDevCommand(
     print(line: string): void;
     printError(line: string): void;
     runtime?: { child: string; persistentChild: string };
+    /** Where the installed package has the declarations an app's editor reads. */
+    types?: KitTypes;
     signal: AbortSignal;
   },
 ): Promise<number> {
@@ -219,15 +246,35 @@ export async function runDevCommand(
       io.print(DEV_HELP);
       return 0;
     }
+    const report = (event: DevEvent) =>
+      io.print(args.json ? JSON.stringify(event) : describeDevEvent(event));
+    if (args.create) await newFolder(io.cwd, args.folder);
+    const folders = await devFolders(io.cwd, args);
+    const { folder } = folders;
+    if (args.create) {
+      const appRoot = relative(folders.root, folder).split(sep).join("/");
+      if (!isShareablePath(`${appRoot}/app.publish.json`))
+        throw new DevUsageError(
+          `dohc can't keep an app at ${appRoot}. Choose another folder name.`,
+        );
+      await writeNewApp(folder, appRoot);
+      report({ event: "created", folder });
+    }
+    if (io.types)
+      await writeAppTypes(folder, io.types).catch((error: unknown) =>
+        report({
+          event: "warning",
+          message: `Could not write the app's types: ${error instanceof Error ? error.message : String(error)}`,
+        }),
+      );
     const options = {
-      ...(await devFolders(io.cwd, args)),
+      ...folders,
       calls: args.calls,
       allowNetwork: args.allowNetwork,
       migrations: args.migrations,
       empty: args.empty,
       runtime: io.runtime,
-      report: (event: DevEvent) =>
-        io.print(args.json ? JSON.stringify(event) : describeDevEvent(event)),
+      report,
       signal: io.signal,
     };
     await removeLeftStores();
