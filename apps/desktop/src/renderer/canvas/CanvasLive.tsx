@@ -1,4 +1,13 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent,
+} from "react";
 import { createPortal } from "react-dom";
 import type { AppDatasetCapability } from "@dohc/security-contract/dataset";
 import { Clock, RefreshCw } from "lucide-react";
@@ -8,6 +17,7 @@ import { AppInspectionError, readAppInspectionError } from "../../ipc/errorWords
 import { bridge } from "../bridge";
 import { pendingEditorDraftPaths } from "../pendingEditorDrafts";
 import { retainedOrphanedDraftPaths } from "../orphanedDrafts";
+import { refuseWidget } from "../reducedMotion";
 import { PrimaryButton, SecondaryButton } from "../ui/controls";
 import { useRequestSequence } from "../useRequestSequence";
 import { basenameOf } from "../path";
@@ -201,12 +211,18 @@ function OpenApp({
   }, [appEdits, appRoot, retry]);
   const value = !error && inspection?.kind === "openingAccess" ? inspection : null;
   const repair = !error && inspection?.kind === "missingDoctype" ? inspection : null;
-  const edit = async (text: string, expectedContentHash: string, undo?: string) => {
+  const edit = async (
+    text: string,
+    expectedContentHash: string,
+    card: Element | null,
+    undo?: string,
+  ) => {
     if (!appEdits?.live.current || appEdits.pending.has(appRoot)) return;
     if (
       pendingEditorDraftPaths(workspaceId).includes(relativePath) ||
       retainedOrphanedDraftPaths(workspaceId).includes(relativePath)
     ) {
+      refuseWidget(card);
       ctx.report("Save or recover your edits to " + relativePath + " first.", null);
       return;
     }
@@ -222,11 +238,12 @@ function OpenApp({
       });
       if (!appEdits.live.current) return;
       if (saved.status !== "written") {
+        refuseWidget(card);
         ctx.report("The page changed. Check " + relativePath + " before trying again.", null);
       } else if (undo !== undefined) {
         ctx.notice(
           "Added the first line to " + relativePath + ".",
-          () => void edit(undo, saved.contentHash),
+          () => void edit(undo, saved.contentHash, card),
         );
       } else {
         ctx.notice("Removed the added line from " + relativePath + ".");
@@ -238,12 +255,12 @@ function OpenApp({
       if (appEdits.live.current) for (const update of appEdits.listeners) update(appRoot);
     }
   };
-  const addDoctype = () => {
+  const addDoctype = (event: MouseEvent<HTMLButtonElement>) => {
     if (!repair || busy) return;
     const { text, contentHash } = repair;
     const newline = text.match(/\r\n?|\n/)?.[0] ?? "\n";
     const fixed = text.replace(/^\uFEFF?/, (bom) => bom + "<!doctype html>" + newline);
-    void edit(fixed, contentHash, text);
+    void edit(fixed, contentHash, event.currentTarget.closest(".cv-card"), text);
   };
   const open = async () => {
     if (!value || busy) return;

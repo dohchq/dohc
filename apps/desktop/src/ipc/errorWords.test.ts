@@ -2,9 +2,12 @@ import { CollectionsRefusalError } from "../workspaces/collectionsHolder";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
+  actionRefusedError,
   collectionsRefusalError,
   ERROR_WORDS,
   ipcWireError,
+  isActionRefused,
+  isUnanswered,
   readCollectionsRefusal,
   readError,
   withErrorWords,
@@ -29,6 +32,13 @@ describe("error words", () => {
     expect(engineCodes.length).toBeGreaterThan(30);
     const refusals = ERROR_WORDS.DaemonRefusalError!;
     expect(engineCodes.filter((code) => !Object.hasOwn(refusals, code))).toEqual([]);
+  });
+
+  it("tells a refused action from one that failed after crossing IPC", () => {
+    const refused = acrossIpc(actionRefusedError("You need Edit access."));
+    expect(isActionRefused(refused)).toBe(true);
+    expect(readError(refused).words).toBe("You need Edit access.");
+    expect(isActionRefused(acrossIpc(new Error("You need Edit access.")))).toBe(false);
   });
 
   it("carries a refusal to use the Collections here across IPC, with its kind, its words and the computer that keeps them", () => {
@@ -102,3 +112,22 @@ describe("error words", () => {
     ).toBeNull();
   });
 });
+
+it.each<[string, Error, boolean]>([
+  ["an engine that is not running", new Error("The workspace engine is not running."), true],
+  ["a lost connection", new TypeError("fetch failed"), true],
+  ["a server fault", new Error("Moving a widget failed (503)."), true],
+  ["a relay that went quiet", named("RelayUnreachableError", "No answer."), true],
+  ["an automation's computer", Object.assign(new Error("Busy."), { code: "engine" }), true],
+  ["a file name that sounds like one", new Error("network.md could not be saved."), false],
+  ["a large file they left out", named("LargeFileDeclinedError", "a.mov was not added."), true],
+  ["a full disk", Object.assign(new Error("no space left"), { code: "ENOSPC" }), false],
+  ["a rule", actionRefusedError("You cannot move this."), false],
+])("tells no answer from a no: %s", (_, error, unanswered) => {
+  expect(isUnanswered(error)).toBe(unanswered);
+  expect(isUnanswered(acrossIpc(error))).toBe(unanswered);
+});
+
+function named(name: string, message: string): Error {
+  return Object.assign(new Error(message), { name });
+}

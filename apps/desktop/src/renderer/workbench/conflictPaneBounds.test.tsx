@@ -50,6 +50,7 @@ function conflict(overrides: Partial<WorkspaceVersionConflict> = {}): WorkspaceV
   return {
     conflictId: "c-1",
     path: "notes.md",
+    incomingPath: null,
     sourceVersionId: "v-1",
     targetVersionId: "main",
     origin: "merge",
@@ -58,6 +59,7 @@ function conflict(overrides: Partial<WorkspaceVersionConflict> = {}): WorkspaceV
     incomingText: "feature side\n",
     baseText: null,
     waitingVersion: null,
+    review: null,
     ...overrides,
   };
 }

@@ -45,6 +45,9 @@ function conflictLines(
   return [
     ...page.conflicts.flatMap((conflict) => [
       `${conflict.conflictId} · ${conflict.origin} · ${lineSafe(conflict.path)}${conflict.contentKind === "binary" ? " · binary" : ""}`,
+      ...(conflict.incomingPath
+        ? [`  The incoming side is at ${lineSafe(conflict.incomingPath)}`]
+        : []),
       ...(conflict.waiting
         ? [
             "  A newer version from another computer is waiting. It comes in after you resolve this conflict.",

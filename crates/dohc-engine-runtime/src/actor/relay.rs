@@ -26,8 +26,11 @@ use tokio_util::sync::CancellationToken;
 mod relay_file_downloads;
 #[path = "relay_file_upload.rs"]
 mod relay_file_upload;
+#[path = "relay_share_files.rs"]
+mod relay_share_files;
 use relay_file_downloads::FileDownloads;
 use relay_file_upload::FileUploads;
+use relay_share_files::ShareFiles;
 
 // A build watches folders as well as individual files. Include a change
 // replacing an ancestor, and aliases on a case-insensitive disk.
@@ -425,6 +428,8 @@ pub(super) struct PullPermit {
     stop: Arc<Mutex<CancellationToken>>,
     /// The file on its way out. A push holds no permit.
     uploads: FileUploads,
+    /// The files of a received share's page. Its pull holds no permit.
+    share_files: ShareFiles,
     /// What the fetches of one page have read so far.
     whole_files: dohc_engine_sync::WholeFiles,
     /// Woken each time a pull finds the permit held.
@@ -1055,7 +1060,8 @@ mod deferred_relay_tests {
 pub enum RelayOperationOutcome {
     Sync(SyncPassOutcome),
     PullFetched(Arc<dohc_engine_sync::PreparedOrdinaryPull>),
-    /// The fetch stopped partway through its large files. The next goes on.
+    /// The fetch, or the pull of a received share, stopped partway through its
+    /// large files. The next goes on.
     FilesArriving,
     /// The push sent nothing yet, because its first change waits for a file
     /// that is on its way. The next push goes on.
@@ -1556,7 +1562,10 @@ impl ActorHandle {
     {
         let transport = DeferredRelayTransport {
             native_settlements: relay.native_settlements,
-            continuation: dohc_engine_sync::PullContinuation::after(&self.pulls.whole_files),
+            continuation: dohc_engine_sync::PullContinuation::after(
+                &self.pulls.whole_files,
+                self.pulls.share_files.refused(),
+            ),
             ..DeferredRelayTransport::default()
         };
         let mut pull = match &operation {
@@ -1695,6 +1704,20 @@ impl ActorHandle {
                             };
                             transport.complete(request, Ok(RelayIoResponse::DownloadBlobs(received)));
                             continue;
+                        } else if let RelayIoRequest::ShareBlobs(files) = &request {
+                            let account = relay.account.as_ref();
+                            let stop = self.pulls.stop();
+                            let received = tokio::select! {
+                                biased;
+                                () = token.cancelled() => return Err(RuntimeError::Cancelled),
+                                () = self.pulls.closed.cancelled() => return Err(RuntimeError::ActorUnavailable),
+                                received = self.pulls.share_files.receive(files, account, answer_by, &stop, &self.pulls.closed, &execute_io) => received,
+                            };
+                            let Some(received) = received else {
+                                return Ok(RelayOperationOutcome::FilesArriving);
+                            };
+                            transport.complete(request, received.map(RelayIoResponse::ShareBlobs));
+                            continue;
                         } else if !request.uploads().is_empty() {
                             let files = request.uploads();
                             let account = relay.account.as_ref();
@@ -1778,6 +1801,9 @@ impl ActorHandle {
         .await;
         if let Some(downloads) = downloads {
             downloads.fetch_ends(&answer, &transport);
+        }
+        if matches!(operation, RelayOperation::PullShareView { .. }) {
+            self.pulls.share_files.pull_ends(&answer);
         }
         if matches!(answer, Err(RuntimeError::Relay(RelayError::Unauthorized))) {
             // The app stops syncing, so no request comes to hear it. Who may not
@@ -1927,6 +1953,14 @@ async fn execute_http_request(
         })
         .await
         .map(RelayIoResponse::DownloadBlobs);
+    }
+    if let RelayIoRequest::ShareBlobs(files) = request {
+        return tokio::task::spawn_blocking(move || {
+            transport.share_files_cancellable(files, || token.is_cancelled())
+        })
+        .await
+        .map_err(|_| relay_io_aborted())?
+        .map(RelayIoResponse::ShareBlobs);
     }
     if !request.uploads().is_empty() {
         return tokio::task::spawn_blocking(move || {

@@ -16,6 +16,7 @@ import {
   RelayUnauthorizedError,
   RelayUnreachableError,
   SharedChannelPushError,
+  SharedFileArrivingError,
   ShareUnavailableError,
 } from "@dohc/workspace-contracts/relay";
 import {
@@ -493,6 +494,27 @@ describe("EngineRelayClient", () => {
       wholeWorkspace: true,
       reach,
     });
+    await sessions.closeAll();
+  });
+
+  it("waits for a large shared file, and ends a refresh it outlasts", async () => {
+    let arrivesAt = 2;
+    let pulls = 0;
+    const daemon = new MockDaemon((request) => {
+      if (request.method !== "share.view.pull") return undefined;
+      return ++pulls < arrivesAt ? { filesArriving: true } : undefined;
+    });
+    const { sessions, client } = await harness(daemon);
+    const pull = () =>
+      client.pullShareView({
+        shareId: "share-view",
+        grantedSelector: { paths: ["docs"], versionId: null, access: "view" },
+      });
+    await expect(pull()).resolves.toMatchObject({ fetched: 2, nextCursor: 13 });
+    arrivesAt = Infinity;
+    pulls = 0;
+    await expect(pull()).rejects.toThrow(SharedFileArrivingError);
+    expect(pulls).toBe(2);
     await sessions.closeAll();
   });
 

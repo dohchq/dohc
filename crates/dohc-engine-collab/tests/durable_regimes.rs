@@ -9,12 +9,13 @@ use common::*;
 use dohc_engine_collab::ContentKind;
 use dohc_engine_collab::WriterDocCache;
 use dohc_engine_collab::{
-    apply_remote_update, claim_base, close_session, ensure_marker, fresh_successor_base,
-    load_persisted, maybe_compact, read_marker, record_local_update,
-    replace_lineage_with_successor, ClaimOutcome, CloseOutcome, CollabError, DocKey,
-    LineageClaimStatus, LineageGuard, LocalAppend, MarkerCreation, Regime, RemoteUpdate,
-    SuccessorAuthor, SuccessorIdentity, SuccessorIdentityInput, SuccessorInstallOutcome,
-    SuccessorReplacement, Ydoc,
+    apply_remote_update, claim_base, claim_base_at_relay, close_session, ensure_marker,
+    fresh_successor_base, load_persisted, maybe_compact, read_marker, record_base_coordinate_in_tx,
+    record_local_update, replace_lineage_with_successor,
+    replace_reviewed_lineage_with_successor_in_tx, BaseCoordinateRecord, BaseRelayCoordinate,
+    ClaimOutcome, CloseOutcome, CollabError, DocKey, LineageClaimStatus, LineageGuard, LocalAppend,
+    MarkerCreation, Regime, RemoteUpdate, SuccessorAuthor, SuccessorIdentity,
+    SuccessorIdentityInput, SuccessorInstallOutcome, SuccessorReplacement, Ydoc,
 };
 use dohc_engine_storage::{EngineStore, NoFaults, TxnOutcome};
 use rusqlite::OptionalExtension;
@@ -1113,6 +1114,119 @@ mod crash {
             );
         }
     }
+}
+
+/// The history an answer continues may not have arrived. The note then begins
+/// with that answer, taking the answer again changes nothing, and a history
+/// that arrives later neither replaces it nor waits for good.
+#[test]
+fn a_successor_without_its_predecessor_begins_with_the_answer() {
+    for sent_at in [Some(3), None] {
+        begins_with_the_answer(sent_at);
+    }
+}
+
+fn begins_with_the_answer(sent_at: Option<i64>) {
+    let scratch = unique_dir("successor-without-predecessor");
+    let mut store = open_at(&scratch, 1_000);
+    let key = test_key();
+    seed_parents(&mut store, &key, 1_000);
+    let base = plaintext_base_and_delta().0;
+    let ClaimOutcome::Claimed { base_snapshot_sha } = committed(
+        claim_base(
+            &mut store,
+            &key,
+            ContentKind::Plaintext,
+            &base,
+            &NoFaults,
+            1_000,
+        )
+        .expect("this machine's note"),
+    ) else {
+        panic!("the first base must be claimed");
+    };
+    let here = load_persisted(&store, &key).expect("load").expect("note");
+    let vector = dohc_engine_collab::hex_sha256(&here.doc.encode_state_vector());
+    let missing = "f".repeat(64);
+    let text = "the reviewed result\n";
+    let identity = SuccessorIdentity::derive(SuccessorIdentityInput {
+        key: &key,
+        predecessor_claim_id: &missing,
+        predecessor_state_vector_sha256: &vector,
+        artifact_op_kind: "moment.append",
+        artifact_id: "moment-successor",
+        artifact_preimage_sha256: &dohc_engine_collab::hex_sha256(b"hello "),
+        content_kind: ContentKind::Plaintext,
+        result_sha256: &dohc_engine_collab::hex_sha256(text.as_bytes()),
+    });
+    let successor = fresh_successor_base(&identity, text).expect("successor");
+    let mut install = |first: bool| {
+        committed(
+            store
+                .write_with(&NoFaults, |tx| {
+                    if first {
+                        record_base_coordinate_in_tx(
+                            tx,
+                            BaseCoordinateRecord {
+                                key: &key,
+                                lineage_claim_id: &base_snapshot_sha,
+                                origin_id: "here",
+                                origin_seq: 1,
+                                relay_seq: sent_at,
+                                now_ms: 1_100,
+                            },
+                        )?;
+                    }
+                    replace_reviewed_lineage_with_successor_in_tx(
+                        tx,
+                        SuccessorReplacement {
+                            key: &key,
+                            expected_predecessor_claim_id: &missing,
+                            expected_predecessor_state_vector_sha256: &vector,
+                            path: "notes/a.txt",
+                            successor: &successor,
+                            scene_result: None,
+                            author: SuccessorAuthor {
+                                source: Some(("peer", 4)),
+                                ..SuccessorAuthor::default()
+                            },
+                            now_ms: 1_200,
+                        },
+                        Some((&base_snapshot_sha, &vector)),
+                    )
+                })
+                .expect("take the answer"),
+        )
+    };
+    assert!(matches!(
+        install(true),
+        SuccessorInstallOutcome::Installed { .. }
+    ));
+    assert!(matches!(
+        install(false),
+        SuccessorInstallOutcome::Replayed { .. }
+    ));
+    let other = Ydoc::wire();
+    other.plaintext_insert(0, "from a third machine");
+    let later = claim_base_at_relay(
+        &mut store,
+        &key,
+        ContentKind::Plaintext,
+        &other.encode_full_state(),
+        &BaseRelayCoordinate::new("third", 0, 5).expect("a position"),
+        &NoFaults,
+        1_300,
+    );
+    assert!(matches!(
+        committed(later.expect("a base that arrives later")),
+        ClaimOutcome::AlreadyWon { .. }
+    ));
+    let marker = read_marker(&store, &key).expect("read").expect("note");
+    assert_eq!(marker.lineage_claim_id, Some(successor.lineage_claim_id));
+    assert_eq!(marker.lineage_parent_claim_id, None);
+    assert_eq!(marker.lineage_epoch_tag, None);
+    assert_eq!(marker.base_origin_id.as_deref(), Some("peer"));
+    assert_eq!(marker.base_origin_seq, Some(4));
 }
 
 #[test]

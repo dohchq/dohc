@@ -24,6 +24,7 @@ import { createCaptureQueue } from "../server/captureQueue";
 import { createKeptDatabase } from "../server/keptDatabase";
 import type { Outbox } from "../server/outbox";
 import { createSampleClient } from "../server/sample";
+import { createKeptChanges } from "../collections/keptChanges";
 import type { SketchDrafts } from "../sketches/sketchDrafts";
 import { AccountContexts, type AccountStatus, type AccountStores } from "./AccountProvider";
 
@@ -141,6 +142,7 @@ const sampleStores = (
     }),
     stranded: () => Promise.resolve([]),
   }),
+  keptChanges: createKeptChanges({ store: null }),
   chooseWorkspace: nothing,
   preloadWorkspace: nothing,
   reloadWorkspaces: nothing,

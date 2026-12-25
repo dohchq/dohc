@@ -47,6 +47,7 @@ import { kindIcon } from "../KindGlyph";
 import type { AppsState } from "../apps/appStore";
 import { useCanvasSession } from "../canvas/CanvasSession";
 import { canvasNames } from "../canvas/connected/model";
+import type { KeptChange } from "../collections/keptChanges";
 import { NewDocumentCollectionSheet } from "../collections/DocumentCollectionScreens";
 import { SectionHeader } from "../chats/SectionHeader";
 import { useWorkspaces } from "../chats/Workspaces";
@@ -83,6 +84,7 @@ import {
   NO_HOME_ITEMS,
   revealedPages,
   unsentOnly,
+  withUnsent,
   type HomeItem,
   type HomeRow,
   type HomeSection,
@@ -94,6 +96,8 @@ import { SpringPressable } from "../SpringPressable";
 
 const NO_APPS: AppsState = { apps: null, unsent: [], problem: null, failures: 0, serverReads: 0 };
 const nothing = () => () => undefined;
+const NO_CHANGES: readonly KeptChange[] = [];
+const noChanges = () => NO_CHANGES;
 
 // All work in a signed-in build, in the desktop Home's order: the open workspace's apps, one row per root folder
 // (homeModel.ts); then its pages, in the folders that hold them, then its sketches, its transactional Collections, and
@@ -511,7 +515,14 @@ function Files({
 
   const filesFailed = state.problem !== null && state.problem !== covered;
   const appsFailedShown = appsState.problem !== null && appsState.problem !== covered;
-  const collectionsList = collectionsState.value ?? NO_LIST;
+  const unsentChanges = useSyncExternalStore(
+    collections?.subscribe ?? nothing,
+    collections?.unsent ?? noChanges,
+  );
+  const collectionsList = useMemo(
+    () => withUnsent(collectionsState.value ?? NO_LIST, unsentChanges),
+    [collectionsState.value, unsentChanges],
+  );
   const documentCollections = docCollectionsState.value ?? NO_LIST;
   // Each row keeps its object while it reads the same, so the list draws only the rows that changed.
   const keptItems = useRef(NO_HOME_ITEMS);

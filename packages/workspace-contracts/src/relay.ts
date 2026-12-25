@@ -300,6 +300,15 @@ export class ShareUnavailableError extends Error {
   }
 }
 
+// A refresh ended while a file too large for one is on its way. The download
+// goes on, and a refresh within ten minutes takes it from there.
+export class SharedFileArrivingError extends Error {
+  constructor() {
+    super("A large shared file is still downloading. It appears here once it has arrived.");
+    this.name = "SharedFileArrivingError";
+  }
+}
+
 // What a share view's identity call did.
 //
 // A share view replicates through its SHARE, not the owner relay lane, so it

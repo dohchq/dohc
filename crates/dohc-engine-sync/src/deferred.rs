@@ -581,6 +581,25 @@ pub fn waiting_versions(
     })
 }
 
+/// The retained ops of one kind still to apply.
+pub(crate) fn waiting_of_kind(
+    conn: &Connection,
+    workspace: &str,
+    op_kind: &str,
+) -> Result<Vec<ReplicationEnvelope>, SyncError> {
+    conn.prepare_cached(&format!(
+        "SELECT d.envelope_json FROM relay_deferred_ops d WHERE d.workspace_id=?1
+         AND json_extract(d.envelope_json,'$.opKind')=?2 AND {UNAPPLIED}"
+    ))
+    .map_err(SyncError::corrupt)?
+    .query_map(params![workspace, op_kind], |row| row.get::<_, String>(0))
+    .map_err(SyncError::corrupt)?
+    .map(|encoded| {
+        serde_json::from_str(&encoded.map_err(SyncError::corrupt)?).map_err(SyncError::corrupt)
+    })
+    .collect()
+}
+
 pub(crate) fn has_unapplied(store: &EngineStore, workspace: &str) -> Result<bool, RelayError> {
     store
         .read_with(|conn| {

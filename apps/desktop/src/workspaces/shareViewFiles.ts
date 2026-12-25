@@ -18,6 +18,7 @@ import {
 } from "@dohc/workspace-core";
 import {
   SharedFileReadOnlyError,
+  SharedFileArrivingError,
   ShareUnavailableError,
   type PullShareViewResult,
   type ShareViewRefusal,
@@ -211,6 +212,8 @@ export type ShareViewReconcileOutcome =
   | {
       kind: "refresh";
       outcome: StandaloneShareViewRefreshOutcome | RefreshSharedViewOutcome;
+      // Nobody who may read the share is signed in, so its server was not asked.
+      notAsked?: true;
     };
 
 export interface ShareViewFiles {
@@ -1029,11 +1032,13 @@ export function createShareViewFiles(dependencies: ShareViewFilesDependencies): 
 
     try {
       let outcome: StandaloneShareViewRefreshOutcome | RefreshSharedViewOutcome;
+      let notAsked = false;
       if (target.ended) {
         outcome = localOutcome("ended");
       } else {
         const relay = await dependencies.resolveRelay(target);
         if (relay === null) {
+          notAsked = true;
           outcome = localOutcome(localChanges > 0 ? "updated" : "unchanged");
         } else {
           const pull: Parameters<
@@ -1084,7 +1089,7 @@ export function createShareViewFiles(dependencies: ShareViewFilesDependencies): 
         await dependencies.markEnded(target);
         await dependencies.retireTarget(target);
       }
-      return { kind: "refresh", outcome };
+      return { kind: "refresh", outcome, ...(notAsked ? { notAsked } : {}) };
     } catch (error) {
       // The capture set the record aside, so a refresh that then fails
       // says so too.
@@ -1259,10 +1264,25 @@ export function createShareViewFiles(dependencies: ShareViewFilesDependencies): 
             }
             assertSameTarget(prepared, registered);
             assertActiveTarget(registered);
-            const reconciled = await reconcileWithOwner(lease, registered, "refresh", owner);
+            let waited: SharedFileArrivingError | undefined;
+            const refresh = async (): Promise<ShareViewReconcileOutcome> => {
+              for (;;) {
+                try {
+                  return await reconcileWithOwner(lease, registered, "refresh", owner);
+                } catch (error) {
+                  const failure = error instanceof SetAsideRefreshError ? error.failure : error;
+                  // A share is added with every file it has.
+                  if (!(failure instanceof SharedFileArrivingError)) throw error;
+                  waited = failure;
+                }
+              }
+            };
+            const reconciled = await refresh();
             if (reconciled.kind !== "refresh" || "ok" in reconciled.outcome) {
               throw new Error("Share mount refresh returned an invalid result.");
             }
+            // The person signed out, and the file never came.
+            if (waited && reconciled.notAsked) throw waited;
             if (reconciled.outcome.status === "ended") {
               throw new ShareUnavailableError();
             }

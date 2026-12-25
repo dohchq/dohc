@@ -1,5 +1,13 @@
 // @vitest-environment jsdom
-import { fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ChatMessageRecord } from "../../ipc/bridgeContract";
 import { splitComposerDraft } from "@dohc/workspace-contracts/chat-draft";
@@ -7,6 +15,7 @@ import { bridgeMock } from "../workbench/chatBridgeMock.testHarness";
 import { inMemoryChat } from "../workbench/chatThreadView.testHarness";
 import { ReactionStoreProvider } from "../workbench/reactionStore";
 import { PendingSendsProvider } from "../workbench/pendingSends";
+import { recordShakes } from "../shakes.testSupport";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { SharedRoomPanel, useSharedRoomDraft, type SharedRoom } from "./SharedRoomPanel";
 
@@ -118,6 +127,25 @@ it("lets no one at View answer a poll or question, act on a Collection change, o
     expect((add as HTMLButtonElement).disabled).toBe(true);
 });
 
+it("shows no unsent answer at View, and drops it once the question is answered", async () => {
+  chat.ask("earlier", "m1", ["Ship it", "Hold"]);
+  const first = render(panel(atComment));
+  fireEvent.click(await screen.findByRole("button", { name: /Hold/ }));
+  expect(Object.keys(localStorage)).toHaveLength(1);
+  first.unmount();
+
+  const second = render(panel(atView));
+  const hold = await screen.findByRole("button", { name: /Hold/ });
+  expect(hold.dataset.chosen).not.toBe("true");
+  expect(Object.keys(localStorage)).toHaveLength(1);
+  second.unmount();
+
+  chat.settle("earlier", "m1", "elsewhere", "Ship it");
+  render(panel(atView));
+  await screen.findByTestId("chats-lane-decision-resolved");
+  await waitFor(() => expect(localStorage).toHaveLength(0));
+});
+
 it("shows this person's own posts as waiting to send or not sent, and sends them on Try again", async () => {
   const mine = (id: string, delivery: ChatMessageRecord["delivery"]) =>
     Object.assign(chat.post("earlier", id, `Post ${id}`), { delivery });
@@ -203,6 +231,26 @@ it.each([
     expect(screen.getByRole("button", { name: "Copy answer" })).toBeTruthy();
   }
   expect(chat.calls("sendChatMessage")).toEqual([]);
+});
+
+it("shakes this person's post when the Room turns it down, and not one shown again later", async () => {
+  const mine = (id: string, delivery: ChatMessageRecord["delivery"]) =>
+    Object.assign(chat.post("earlier", id, `Post ${id}`), { delivery, authorUserId: "ben" });
+  mine("mine", "waiting");
+  mine("old", "refused");
+  vi.stubGlobal("dohcDesktop", { ...bridgeMock, ...chat.port });
+  const shaken = recordShakes();
+  const shown = render(panel(atComment));
+  await screen.findByText("Post mine");
+  expect(shaken).toEqual([]);
+  chat.change("earlier", "mine", { delivery: "withheld" });
+  act(() => chat.emit({ workspaceId: VIEW, chatChanged: true }));
+  await waitFor(() => expect(shaken).toEqual([document.querySelector('[data-message-id="mine"]')]));
+  shown.unmount();
+  const again = recordShakes();
+  render(panel(atComment));
+  await screen.findByText("Post mine");
+  expect(again).toEqual([]);
 });
 
 it("keeps the unfinished reply when Add returns to the main draft with storage full", async () => {

@@ -877,7 +877,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     "dohc_resolve_version_conflict",
     {
       description:
-        "Resolve an open conflict from dohc_list_version_conflicts. keep current or incoming keeps that side; keep combined with text replaces both. In a merge, current is Main and incoming is the version; in an update, current is the version and incoming is Main; in sync, current is this computer. A binary conflict takes no combined text. Returns the open conflicts that remain. Owner workspace only.",
+        "Resolve an open conflict from dohc_list_version_conflicts. keep current or incoming keeps that side; keep combined with text replaces both. For a sync conflict, pass review set to its review.id: the answer is then given to the sides as you read them, and is refused if they changed since. In a merge, current is Main and incoming is the version; in an update, current is the version and incoming is Main; in sync, current is this computer. A binary conflict takes no combined text. Returns the open conflicts that remain. Owner workspace only.",
       inputSchema: { conflictId: z.string().min(1).max(200), resolution: versionResolutionSchema },
       annotations: CHANGE,
     },

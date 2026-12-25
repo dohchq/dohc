@@ -1,11 +1,19 @@
 import { ArrowLeft, ArrowUp, ExternalLink, LockKeyhole, UserPlus } from "lucide-react";
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent,
+} from "react";
 import type {
   CanvasThreadLink,
   CanvasThreadView,
   T3CodeModelChoice,
 } from "../../ipc/bridgeContract";
-import { withErrorWords } from "../../ipc/errorWords";
+import { isActionRefused, withErrorWords } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
 import {
   T3CodeChoice,
@@ -14,7 +22,7 @@ import {
   type T3CodeThreadChoice,
 } from "../settings/T3CodeThread";
 import type { MenuEntry } from "../ui/Menu";
-import { animate } from "../reducedMotion";
+import { animate, refuse } from "../reducedMotion";
 import { playSound } from "../sound";
 import { textHash } from "../textHash";
 import { windowFocused, windowWasFocused } from "../windowFocus";
@@ -52,6 +60,7 @@ export function CanvasThreadPicker(
   useEffect(() => () => setBusy(false), [setBusy]);
   const [error, setError] = useState("");
   const requests = useRequestSequence([useWorkspaceSession(), canvasId]);
+  const go = useRef<HTMLButtonElement>(null);
   const last = useRef<{ key: string; id: string } | null>(null);
   async function submit() {
     if (busy || !ready) return;
@@ -79,6 +88,7 @@ export function CanvasThreadPicker(
       if (requests.isCurrent(token)) props.placed(link);
     } catch (cause) {
       if (requests.isCurrent(token)) {
+        if (isActionRefused(cause)) refuse(go.current);
         setError(
           withErrorWords(
             create
@@ -139,6 +149,7 @@ export function CanvasThreadPicker(
       {error && <p role="alert">{error}</p>}
       {ready && (
         <button
+          ref={go}
           className="cv-primary"
           disabled={busy || (create ? !projectId || !message.trim() : !picked)}
           onClick={() => void submit()}
@@ -232,6 +243,7 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
   const draft = props.drafts.get(draftKey);
   const root = useRef<HTMLDivElement>(null);
   const log = useRef<HTMLDivElement>(null);
+  const box = useRef<HTMLTextAreaElement>(null);
   const follow = useRef(true);
   useLayoutEffect(() => {
     if (log.current && follow.current) log.current.scrollTop = log.current.scrollHeight;
@@ -315,8 +327,10 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
       follow.current = true;
       void retry();
     } catch (cause) {
-      if (sends.isCurrent(token))
+      if (sends.isCurrent(token)) {
         setError(withErrorWords("Check T3 Code before retrying this message.", cause));
+        if (isActionRefused(cause)) refuse(box.current);
+      }
     } finally {
       end?.([]);
       if (sends.isCurrent(token)) setBusy(false);
@@ -373,6 +387,14 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
   }, [view, childId, busy]);
   const status = view && statusOf(view);
   const waiting = view?.children.filter((c) => c.waiting && c.id !== childId) ?? [];
+  // A question never takes the message box from someone writing in it. Their next keys would go to the
+  // canvas, where a letter can be a shortcut.
+  const inBox = () => !!box.current && box.current === document.activeElement;
+  const writing = !!draft || inBox();
+  // An empty box goes once it loses focus, which would move a button between the press and its click.
+  // The click then takes the focus the box can't keep.
+  const holdBox = (event: MouseEvent) => inBox() && event.preventDefault();
+  const leaveBox = (event: MouseEvent<HTMLElement>) => !draft && event.currentTarget.focus();
   return (
     <div
       className="cv-thread"
@@ -456,7 +478,7 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
       )}
       {child && (
         <div className="cv-thread-child">
-          <button className="cv-btn" disabled={busy} onClick={() => show()}>
+          <button className="cv-btn" disabled={busy} onMouseDown={holdBox} onClick={() => show()}>
             <ArrowLeft size={14} /> Main thread
           </button>
           <strong title={view?.title ?? child.title}>{view?.title ?? child.title}</strong>
@@ -464,27 +486,37 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
       )}
       {view && (
         <>
-          {view.waiting ? (
+          {(view.waiting || view.readOnly) && (
             <div className="cv-thread-notice">
-              {view.questionId ? (
-                <button className="cv-primary" onClick={() => answer(view.questionId ?? undefined)}>
+              {view.waiting && view.questionId ? (
+                <button
+                  className="cv-primary"
+                  onMouseDown={holdBox}
+                  onClick={(event) => {
+                    leaveBox(event);
+                    answer(view.questionId ?? undefined);
+                  }}
+                >
                   Answer question
                 </button>
               ) : (
-                <button className="cv-btn" onClick={() => void open()}>
+                <button
+                  className="cv-btn"
+                  onMouseDown={holdBox}
+                  onClick={(event) => {
+                    leaveBox(event);
+                    void open();
+                  }}
+                >
                   Open in T3 Code <ExternalLink size={14} />
                 </button>
               )}
             </div>
-          ) : view.readOnly ? (
-            <div className="cv-thread-notice">
-              <button className="cv-btn" onClick={() => void open()}>
-                Open in T3 Code <ExternalLink size={14} />
-              </button>
-            </div>
-          ) : (
+          )}
+          {!view.readOnly && (!view.waiting || writing) && (
             <div className="cv-thread-send">
               <textarea
+                ref={box}
                 rows={2}
                 aria-label={"Message " + view.title}
                 placeholder="Message…"
@@ -497,9 +529,12 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
                   else props.drafts.delete(draftKey);
                   setDraftVersion((v) => v + 1);
                 }}
+                onBlur={() => setDraftVersion((v) => v + 1)}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                     e.preventDefault();
+                    // The thread waits for an answer first, so this can't go.
+                    if (view.waiting && draft?.message.trim() && !e.repeat) refuse(box.current);
                     void send();
                   }
                 }}
@@ -507,7 +542,7 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
               <button
                 className="cv-primary"
                 aria-label="Send to thread"
-                disabled={failed || busy || !draft?.message.trim()}
+                disabled={failed || busy || view.waiting || !draft?.message.trim()}
                 onClick={() => void send()}
               >
                 <ArrowUp size={16} />

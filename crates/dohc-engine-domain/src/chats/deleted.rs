@@ -5,6 +5,7 @@
 //! and loses its mentions, attachments, poll and search row. Replies keep
 //! pointing at it.
 
+use super::late::forget_late_message;
 use super::{
     CHAT_THREAD_HEADER_MESSAGE_ID, bump_chat_conversation_revision, chat_thread_display_title,
     delete_chat_search_index_row, mark_live_bookmarks_pending, upsert_chat_search_index_row,
@@ -104,6 +105,7 @@ pub fn erase_deleted_message(
         params![workspace_id, thread_id, message_id],
     )
     .map_err(DomainError::sql_persist)?;
+    forget_late_message(tx, workspace_id, message_id)?;
     delete_chat_search_index_row(tx, workspace_id, thread_id, message_id)
         .map_err(DomainError::sql_persist)?;
     reindex_header_without(tx, workspace_id, thread_id, message_id)?;

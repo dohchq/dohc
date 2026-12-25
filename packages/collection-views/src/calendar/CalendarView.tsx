@@ -30,6 +30,7 @@ import {
   StatusMark,
   useStatusesChange,
 } from "../table/TableView";
+import { refuseDrag } from "../motion";
 import { optionColor, optionTone } from "../values";
 import "react-big-calendar/lib/css/react-big-calendar.css";
 import "react-big-calendar/lib/addons/dragAndDrop/styles.css";
@@ -120,7 +121,10 @@ const iconButtonClass =
 
 function CalendarEventPill({ event }: EventProps<CalendarRecordEvent>) {
   return (
-    <span className="flex w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[12px] text-ink transition-colors duration-75 hover:bg-hover">
+    <span
+      data-record-id={event.record.id}
+      className="flex w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[12px] text-ink transition-colors duration-75 hover:bg-hover"
+    >
       {event.dotClass ? (
         <span aria-hidden className={`size-1.5 shrink-0 rounded-full ${event.dotClass}`} />
       ) : null}
@@ -316,8 +320,15 @@ export function CalendarView({
     [setView],
   );
 
+  // A drag that was refused ends in a click, which opens nothing.
+  const dragged = useRef(false);
   const handleSelectEvent = useMemo(
-    () => (onOpenRecord ? (event: CalendarRecordEvent) => onOpenRecord(event.record) : undefined),
+    () =>
+      onOpenRecord
+        ? (event: CalendarRecordEvent) => {
+            if (!dragged.current) onOpenRecord(event.record);
+          }
+        : undefined,
     [onOpenRecord],
   );
 
@@ -461,7 +472,16 @@ export function CalendarView({
           ))}
         </div>
       </div>
-      <div className="min-h-0 flex-1">
+      <div
+        className="min-h-0 flex-1"
+        onPointerDown={(event) => {
+          dragged.current = false;
+          if (onCellChange) return;
+          refuseDrag(event, (event.target as Element).closest(".rbc-event"), () => {
+            dragged.current = true;
+          });
+        }}
+      >
         <DnDCalendar
           localizer={localizer}
           events={events}

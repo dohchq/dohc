@@ -104,6 +104,8 @@ import {
 } from "./collections/CollectionFrame";
 import { RecordPanel, type RecordPanelCommand } from "./collections/RecordPanel";
 import { useRecordPanel } from "./collections/useRecordPanel";
+import { useRefusals } from "./collections/useRefusals";
+import { refuse } from "./reducedMotion";
 import { invalidField } from "./CollectionResourceInputs";
 import {
   ResourceCell,
@@ -509,6 +511,7 @@ function UnshownChanges({
     <div
       role="group"
       aria-label="Changes dohc did not confirm"
+      data-unshown-changes=""
       className="flex flex-col gap-2 rounded-lg border border-line bg-panel p-3 text-[12px] text-muted"
     >
       {items.map((item, index) =>
@@ -695,9 +698,13 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   const nowShows = (
     { operationId, input }: { operationId: string; input: AppBackendJson },
     { result, revision, asked }: { result: AppBackendJson; revision?: number; asked?: number },
+    look?: string,
   ) => {
     if (revision !== undefined)
-      seenNow.current?.list({ operationId, input }, { result, revision, asked });
+      seenNow.current?.list(
+        { operationId, input, ...(look !== undefined && { look }) },
+        { result, revision, asked },
+      );
   };
   const offline = props.copy?.offline ?? false;
   const savedPages =
@@ -853,6 +860,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   editorRef.current = editor;
   const readingOpenKey = useRef<string | null>(null);
   const pageAnchorRef = useRef<HTMLElement | null>(null);
+  const refused = useRefusals(pageAnchorRef);
   const undoByKey = useRef((): boolean => false);
   const stopUndoKeys = useRef<(() => void) | null>(null);
   const setPageAnchor = useCallback((node: HTMLElement | null) => {
@@ -1006,7 +1014,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       const response = await invoke(asked, abort.signal);
       if (!alive.current || sequence.current !== mine || abort.signal.aborted) return;
       const loaded = parsePage(response.result, read.fieldIds);
-      nowShows(asked, response);
+      nowShows(asked, response, JSON.stringify(asked.input));
       if (replaces) {
         const grid = tableBox.current?.querySelector('[role="grid"]');
         if (grid) grid.scrollTop = 0;
@@ -1079,6 +1087,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       onSettled: props.onSettled,
       confirmed,
       dropped,
+      denied: (write, fields) => refused({ recordId: write.record?.key, fields }),
       unconfirmed,
       queuedOffline,
       read: readForQueue,
@@ -1328,7 +1337,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       const response = await invoke(asked, abort.signal);
       if (!alive.current || sequence.current !== mine || abort.signal.aborted) return;
       const loaded = parsePage(response.result, read.fieldIds);
-      nowShows(asked, response);
+      nowShows(asked, response, JSON.stringify(asked.input));
       setPage(loaded);
       setPageReadVersion((value) => value + 1);
       settle();
@@ -1762,13 +1771,15 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   const saveRow = useRef<TableNewRecord["save"]>(() => undefined);
   saveRow.current = (values, made) => {
     // The page stopped taking new records as its table closed, so what the row held is kept where the window can still show it.
-    if (!create || !table)
+    if (!create || !table) {
+      refused({});
       return keepUnsaved(
         collectionChangeShell(workspaceId)
           ? `dohc did not create a record in ${table?.name ?? "this Collection"}. ${RULES_DISALLOW}`
           : `dohc did not create this record. ${RULES_DISALLOW}`,
         values,
       );
+    }
     // The table gives a value back as soon as the create stops taking its field and the row takes typing. One can
     // still reach a save, as from an editor that was open over the row when the rules changed. It is never sent
     // and never dropped in silence: it is kept where the person can copy it, and the rest is saved.
@@ -1816,12 +1827,15 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     const unsaved = draftPanel.current?.querySelector<HTMLElement>(
       "[data-cell-editor] [data-unsaved]",
     );
-    if (unsaved) return unsaved.focus();
+    if (unsaved) {
+      refuse(unsaved);
+      return unsaved.focus();
+    }
     // A value its field can no longer take is never sent: Create record points at the first one instead.
     if (form.some((entry) => entry.changed)) {
       focusInvalid.current = true;
       setInvalid((current) => ({ ...current }));
-      return;
+      return refused({});
     }
     const problems = form.flatMap(({ field, value }) => {
       const problem = inputProblem(field, value);
@@ -1830,7 +1844,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     if (problems.length > 0) {
       focusInvalid.current = true;
       setInvalid(Object.fromEntries(problems));
-      return;
+      return refused({});
     }
     setFormRefusal(null);
     const values: Record<string, Typed> = Object.fromEntries(
@@ -2100,30 +2114,33 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       if (!now || !field) return queue.skip();
       const name = recordLabel(row, now.fields);
       const shown = view.statuses.get(recordKey, fieldId),
-        refused = shown?.state === "refused",
+        notSaved = shown?.state === "refused",
         { stored, unseen, seen, version } = view.cell(row, fieldId, openedOn),
         kept = { name, seen, base: version };
+      const hold = (value: AppBackendJson, why: string, conflict?: true) => {
+        refused({ recordId: recordKey, fields: [fieldId] });
+        return queue.hold(row, field, value, why, conflict ? { ...kept, conflict } : kept);
+      };
       // A held draft compares with the record, not with its own text.
       const current =
-        (refused && !shown.stored ? row.values[fieldId] : cellValue(shown, row.values[fieldId])) ??
+        (notSaved && !shown.stored ? row.values[fieldId] : cellValue(shown, row.values[fieldId])) ??
         null;
       // The same value saves nothing, and takes back a value dohc did not save.
       if (value !== undefined && sameValue(value, current)) {
-        if (refused) queue.dismiss(recordKey, fieldId);
+        if (notSaved) queue.dismiss(recordKey, fieldId);
         return queue.skip();
       }
       if (value !== undefined && unseen) {
         // The very value that arrived is no change.
         if (sameValue(value, stored)) return queue.skip();
-        return queue.hold(row, field, value, RECORD_CHANGED, { ...kept, conflict: true });
+        return hold(value, RECORD_CHANGED, true);
       }
       const operation = now.editOperation(fieldId);
       if (!operation || !(moved || now.editable.has(fieldId)))
-        return queue.hold(row, field, value ?? null, RULES_DISALLOW, kept);
-      if (value === undefined)
-        return queue.hold(row, field, null, `Enter a value ${field.name} can take.`, kept);
+        return hold(value ?? null, RULES_DISALLOW);
+      if (value === undefined) return hold(null, `Enter a value ${field.name} can take.`);
       const problem = inputProblem(field, value);
-      if (problem !== null) return queue.hold(row, field, value, problem, kept);
+      if (problem !== null) return hold(value, problem);
       return queue.enqueue(
         {
           kind: "edit",
@@ -2137,7 +2154,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         view,
       );
     },
-    [queue, view],
+    [queue, view, refused],
   );
   const commitCell = useCallback(
     (
@@ -2151,9 +2168,10 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       // A record that does not exist yet keeps the value, which its create sends.
       if (now && recordKey === NEW_RECORD) now.changeDraft(fieldId, value ?? null);
       else if (row) return commitTo(row, fieldId, value, openedOn);
+      else refused({ recordId: recordKey, fields: [fieldId] });
       return queue.skip();
     },
-    [queue, commitTo],
+    [queue, commitTo, refused],
   );
   const changeCell = useCallback(
     (change: CollectionCellChange) =>
@@ -3461,7 +3479,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       actions={
         <>
           {formNote}
-          <div className="flex flex-wrap justify-end gap-2">
+          <div data-form-actions="" className="flex flex-wrap justify-end gap-2">
             <SecondaryButton disabled={formDisabled} onClick={cancelDraft}>
               Cancel
             </SecondaryButton>
@@ -3946,9 +3964,9 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
                 changed={visualChanged}
                 rules={contractKey}
                 cellStatuses={view.statuses}
-                onShows={(answers) => {
+                onShows={(answers, look) => {
                   for (const { input, ...answer } of answers)
-                    nowShows({ operationId: read.operationId, input }, answer);
+                    nowShows({ operationId: read.operationId, input }, answer, look);
                 }}
                 onReadInPlace={(rows) => {
                   const shows = Number.isFinite(visualRead.current) ? visualRead.current : -1;
@@ -3993,8 +4011,10 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
                   );
                 }}
                 canMove={(fieldId) => editOperation(fieldId) !== undefined}
+                onRefused={(recordId) => refused({ recordId })}
                 onMove={(row, fieldId, value, openedOn) => {
-                  if (!disabled) commitTo(row, fieldId, value, openedOn, true);
+                  if (disabled) refused({ recordId: JSON.stringify(row.id) });
+                  else commitTo(row, fieldId, value, openedOn, true);
                 }}
               />
             </PreloadableFallback>

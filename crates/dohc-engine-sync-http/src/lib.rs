@@ -60,6 +60,8 @@ const MAX_FILE_READ_WORKERS: usize = 4;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// The slowest link a file still crosses.
 const SLOWEST_FILE_BYTES_A_SECOND: usize = 16 * 1024;
+/// How many received shares may download over one link and still all finish.
+const SHARES_ON_ONE_LINK: usize = 8;
 /// Blobs that are likely small have their own readers. One that turns out larger
 /// than `SMALL_BLOB_BYTES` waits for one of the readers above before it goes on,
 /// so no more large bodies are read together.
@@ -868,6 +870,80 @@ impl HttpRelayTransport {
         })
     }
 
+    /// Downloads the first of `requests` at once, for as long as they take over a
+    /// slow link while their bytes keep moving, and until `cancelled`.
+    pub fn share_files_cancellable(
+        &self,
+        mut requests: Vec<ShareBlobRequest>,
+        cancelled: impl Fn() -> bool + Sync,
+    ) -> Result<Vec<Result<BlobDownloadResponse, RelayError>>, RelayError> {
+        if requests.is_empty() || requests.len() > MAX_SHARE_BLOB_BATCH {
+            return Err(RelayError::InvalidResponse);
+        }
+        requests.truncate(self.next_share_blobs_width.swap(1, Ordering::Relaxed));
+        // Every share may be downloading as many as this over the same link.
+        let limit = file_limit(SHARES_ON_ONE_LINK * MAX_SHARE_BLOB_BATCH * MAX_INGEST_BLOB_BYTES);
+        let blobs = if requests.len() == 1 {
+            vec![self.get_share_file(&requests[0], limit, &cancelled)]
+        } else {
+            let cancelled = &cancelled;
+            std::thread::scope(|scope| {
+                let downloads = requests
+                    .iter()
+                    .map(|request| {
+                        scope.spawn(move || self.get_share_file(request, limit, cancelled))
+                    })
+                    .collect::<Vec<_>>();
+                downloads
+                    .into_iter()
+                    .map(|download| download.join().unwrap_or(Err(RelayError::InvalidResponse)))
+                    .collect()
+            })
+        };
+        if let Some(largest) = blobs
+            .iter()
+            .filter_map(|blob| blob.as_ref().ok())
+            .map(|blob| blob.bytes.len())
+            .max()
+        {
+            self.next_share_blobs_width.store(
+                (MAX_SHARE_BLOB_BATCH_BYTES / largest.max(1)).clamp(1, MAX_SHARE_BLOB_BATCH),
+                Ordering::Relaxed,
+            );
+        }
+        Ok(blobs)
+    }
+
+    fn get_share_file(
+        &self,
+        req: &ShareBlobRequest,
+        limit: Duration,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<BlobDownloadResponse, RelayError> {
+        if cancelled() {
+            return Err(cancelled_relay_request());
+        }
+        let url = self.share_url(
+            &req.share_id,
+            &format!("/blobs/{}", encode_segment(&req.sha256)),
+            &[],
+        )?;
+        let request = self
+            .agent
+            .get(&url)
+            .header("authorization", &self.authorization());
+        let request = request.config().timeout_global(Some(limit)).build();
+        let (bytes, _) = self.bytes_with_cancellation(
+            request.call(),
+            RequestContext::Share,
+            BLOB_BODY_READ_LIMIT_BYTES,
+            blob_body_overflow(),
+            None,
+            Some(cancelled),
+        )?;
+        Ok(BlobDownloadResponse { bytes, parts: None })
+    }
+
     fn put_file(
         &self,
         req: &BlobUploadRequest,
@@ -974,14 +1050,7 @@ impl HttpRelayTransport {
         read_limit_bytes: usize,
         overflow: RelayError,
     ) -> Result<(Vec<u8>, Option<String>), RelayError> {
-        self.bytes_with_cancellation(
-            response,
-            context,
-            read_limit_bytes,
-            overflow,
-            BodyReader::Full,
-            None,
-        )
+        self.bytes_with_cancellation(response, context, read_limit_bytes, overflow, None, None)
     }
 
     fn bytes_cancellable<C>(
@@ -1001,7 +1070,7 @@ impl HttpRelayTransport {
             context,
             read_limit_bytes,
             overflow,
-            body_reader,
+            Some(body_reader),
             Some(cancelled),
         )
     }
@@ -1012,7 +1081,7 @@ impl HttpRelayTransport {
         context: RequestContext,
         read_limit_bytes: usize,
         overflow: RelayError,
-        body_reader: BodyReader,
+        body_reader: Option<BodyReader>,
         cancelled: Option<&dyn Fn() -> bool>,
     ) -> Result<(Vec<u8>, Option<String>), RelayError> {
         let response = response.map_err(map_transport_error)?;
@@ -1059,11 +1128,13 @@ impl HttpRelayTransport {
     }
 }
 
+/// Without a `body_reader` this thread reads, and hears that it is cancelled
+/// only between two reads.
 fn read_response_body(
     response: Response<Body>,
     read_limit_bytes: u64,
     overflow: RelayError,
-    body_reader: BodyReader,
+    body_reader: Option<BodyReader>,
     cancelled: Option<&dyn Fn() -> bool>,
 ) -> Result<Vec<u8>, RelayError> {
     let mut reader = BoundedReader(
@@ -1074,10 +1145,13 @@ fn read_response_body(
             .reader(),
         read_limit_bytes,
     );
-    let Some(cancelled) = cancelled else {
+    let (Some(body_reader), Some(cancelled)) = (body_reader, cancelled) else {
         let mut bytes = Vec::new();
         let mut chunk = [0_u8; 64 * 1024];
         loop {
+            if cancelled.is_some_and(|cancelled| cancelled()) {
+                return Err(cancelled_relay_request());
+            }
             let read = std::io::Read::read(&mut reader, &mut chunk)
                 .map_err(|error| map_body_read_error(error, &overflow))?;
             if read == 0 {
@@ -1509,7 +1583,7 @@ impl RelayTransport for HttpRelayTransport {
             response,
             MAX_KEY_ENVELOPE_ACK_BYTES,
             RelayError::InvalidResponse,
-            BodyReader::Full,
+            None,
             None,
         )?;
         Ok(KeyEnvelopeResponse { etag })
@@ -1647,57 +1721,14 @@ impl RelayTransport for HttpRelayTransport {
     }
 
     fn share_blob(&self, req: ShareBlobRequest) -> Result<BlobDownloadResponse, RelayError> {
-        let url = self.share_url(
-            &req.share_id,
-            &format!("/blobs/{}", encode_segment(&req.sha256)),
-            &[],
-        )?;
-        let (bytes, _) = self.bytes(
-            self.agent
-                .get(&url)
-                .header("authorization", &self.authorization())
-                .call(),
-            RequestContext::Share,
-            BLOB_BODY_READ_LIMIT_BYTES,
-            blob_body_overflow(),
-        )?;
-        Ok(BlobDownloadResponse { bytes, parts: None })
+        self.get_share_file(&req, file_limit(MAX_INGEST_BLOB_BYTES), &|| false)
     }
 
     fn share_blobs(
         &self,
-        mut requests: Vec<ShareBlobRequest>,
+        requests: Vec<ShareBlobRequest>,
     ) -> Result<Vec<Result<BlobDownloadResponse, RelayError>>, RelayError> {
-        if requests.is_empty() || requests.len() > MAX_SHARE_BLOB_BATCH {
-            return Err(RelayError::InvalidResponse);
-        }
-        requests.truncate(self.next_share_blobs_width.swap(1, Ordering::Relaxed));
-        let blobs = if requests.len() == 1 {
-            vec![self.share_blob(requests.remove(0))]
-        } else {
-            std::thread::scope(|scope| {
-                let downloads = requests
-                    .into_iter()
-                    .map(|request| scope.spawn(move || self.share_blob(request)))
-                    .collect::<Vec<_>>();
-                downloads
-                    .into_iter()
-                    .map(|download| download.join().unwrap_or(Err(RelayError::InvalidResponse)))
-                    .collect()
-            })
-        };
-        if let Some(largest) = blobs
-            .iter()
-            .filter_map(|blob| blob.as_ref().ok())
-            .map(|blob| blob.bytes.len())
-            .max()
-        {
-            self.next_share_blobs_width.store(
-                (MAX_SHARE_BLOB_BATCH_BYTES / largest.max(1)).clamp(1, MAX_SHARE_BLOB_BATCH),
-                Ordering::Relaxed,
-            );
-        }
-        Ok(blobs)
+        self.share_files_cancellable(requests, || false)
     }
 
     fn share_blob_upload(&self, req: ShareBlobUploadRequest) -> Result<(), RelayError> {
@@ -2718,6 +2749,44 @@ mod tests {
                 }));
         });
         finished
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    fn a_shared_file_stops_at_its_next_bytes_once_cancelled() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+        let address = listener.local_addr().expect("address");
+        let cancelled = AtomicBool::new(false);
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut request = [0_u8; 4096];
+                let _ = stream.read(&mut request).expect("request");
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 1000000\r\n\r\n");
+                // Far fewer bytes than were announced, until the client is gone.
+                for sent in 0..200 {
+                    if stream.write_all(&[7; 1000]).is_err() {
+                        return;
+                    }
+                    cancelled.store(sent > 3, Ordering::SeqCst);
+                    thread::sleep(Duration::from_millis(50));
+                }
+                panic!("the download went on");
+            });
+            let transport = HttpRelayTransport::new_insecure_loopback_for_tests(
+                format!("http://{address}"),
+                "token",
+            )
+            .expect("transport");
+            let file = dohc_engine_sync::ShareBlobRequest {
+                share_id: "share".to_owned(),
+                sha256: "blob".to_owned(),
+            };
+            let received =
+                transport.share_files_cancellable(vec![file], || cancelled.load(Ordering::SeqCst));
+            assert_eq!(received, Ok(vec![Err(cancelled_relay_request())]));
+        });
     }
 
     #[test]

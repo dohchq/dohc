@@ -45,6 +45,8 @@ import { createRegistryStore } from "../workspaces/registryStore";
 import { createShareRosters } from "../automations/shareRoster";
 import type { RosterAnswer } from "@dohc/automation-executor/roster-listing";
 import { createCanvasBuildCheck } from "../workspaces/room";
+import { newCanvas } from "@dohc/workspace-contracts/canvas";
+import { isNoticeLine } from "@dohc/workspace-contracts/relay";
 import {
   APP_QUIT_EXIT_CODE,
   CHAT_DISPATCH_BUDGET_MAX,
@@ -2438,6 +2440,128 @@ describe("chatDispatchService", () => {
       await fixture.service.scanWorkspace(WORKSPACE_ID);
       expect(fixture.spawnCalls).toHaveLength(1);
       expect(await fixture.dispatch.threadDispatchPaused(WORKSPACE_ID, threadId)).toBe(true);
+    });
+  });
+
+  describe("where a notice says a group's run was", () => {
+    const canvasId = "1d6ff71d-d0a0-4c2e-8f7e-0123456789ab";
+    const folderPath = `canvas-${canvasId}`;
+    const roomName = `Canvas ${canvasId.slice(0, 12)}`;
+
+    async function groupThread(fixture: Fixture, group: { name: string; folderPath?: string }) {
+      const channel = await fixture.chat.createChannel({
+        workspaceId: WORKSPACE_ID,
+        kind: "channel",
+        type: "chat",
+        ...group,
+      });
+      const { thread } = await fixture.chat.startChannelThread({
+        authorActorKey: null,
+        workspaceId: WORKSPACE_ID,
+        channelId: channel.id,
+        lane: "chat",
+        author: { kind: "human", displayName: "Sam" },
+        authorUserId: "user_local",
+        wakeAgentIds: ["default"],
+        body: "@Nova Count the boxes",
+      });
+      const roomId = await fixture.chat.getChannelWireId({
+        workspaceId: WORKSPACE_ID,
+        channelId: channel.id,
+      });
+      return { threadId: thread.id, roomId };
+    }
+
+    async function writeCanvas(fixture: Fixture, title: string, roomId: string | null) {
+      await mkdir(join(fixture.root, folderPath), { recursive: true });
+      await writeFile(
+        join(fixture.root, folderPath, "canvas.dohc.json"),
+        JSON.stringify({ ...newCanvas("Canvas", canvasId), title, roomId }),
+      );
+    }
+
+    // Nova replies, then fails, then the thread pauses.
+    async function noticesFor(fixture: Fixture, threadId: string) {
+      const wake = (origin?: "app") =>
+        fixture.chat.sendMessage({
+          authorActorKey: null,
+          workspaceId: WORKSPACE_ID,
+          threadId,
+          author: { kind: "human", displayName: "Sam" },
+          authorUserId: "user_local",
+          wakeAgentIds: ["default"],
+          ...(origin ? { origin } : {}),
+          body: "@Nova Again",
+        });
+      const end = async (exitCode: number) => {
+        fixture.spawnCalls.at(-1)!.process.emitExit(exitCode);
+        await vi.waitFor(() => expect(fixture.service.hasLiveRun(WORKSPACE_ID)).toBe(false));
+      };
+      await activate(fixture);
+      const { run } = (await fixture.dispatch.openRuns(WORKSPACE_ID))[0]!;
+      await linkAgentReply(fixture, threadId, run.runId);
+      await end(0);
+      await wake();
+      await fixture.service.scanWorkspace(WORKSPACE_ID);
+      await end(1);
+      for (let count = 2; count < CHAT_DISPATCH_BUDGET_MAX; count += 1) {
+        const { id } = await wake();
+        await fixture.dispatch.recordTrigger({
+          workspaceId: WORKSPACE_ID,
+          triggerMessageId: id,
+          threadId,
+          agentId: "default",
+        });
+        const claim = await fixture.dispatch.claimNextPending(WORKSPACE_ID, {
+          agentId: "default",
+          command: "seed-runner",
+        });
+        await fixture.dispatch.completeRun({ runId: claim!.run.runId, exitCode: 0 });
+      }
+      await wake("app");
+      await fixture.service.scanWorkspace(WORKSPACE_ID);
+      for (const { title } of fixture.notices) expect(isNoticeLine(title, 120)).toBe(true);
+      return [
+        ...fixture.notices.map(({ title }) => title),
+        ...fixture.dispatchNotices.map(({ notice }) => notice.message),
+      ];
+    }
+    const said = (place: string) => [
+      `Nova replied in ${place}`,
+      `Nova did not reply in ${place}`,
+      `Agents ran 10 times in 10 minutes in ${place}. Choose Resume there to continue.`,
+    ];
+
+    it("names a Room's canvas as its tab does", async () => {
+      const fixture = await createFixture();
+      const { threadId, roomId } = await groupThread(fixture, { name: roomName, folderPath });
+      // A pasted title can hold a control character, which a notice refuses.
+      await writeCanvas(fixture, "Shop\u0002Stock\u007f", roomId);
+      expect(await noticesFor(fixture, threadId)).toEqual(said('"Shop Stock"'));
+    });
+
+    // A copied workspace can end a Room's name with the whole id.
+    it.each([roomName, `Canvas ${canvasId}`])(
+      "leaves the canvas's id out of %s when its title can't be read",
+      async (name) => {
+        const fixture = await createFixture();
+        const { threadId } = await groupThread(fixture, { name, folderPath });
+        expect(await noticesFor(fixture, threadId)).toEqual(said("#Canvas"));
+      },
+    );
+
+    it("keeps a group's own name, also beside a canvas it isn't the Room of", async () => {
+      const chat = await createFixture();
+      const { threadId } = await groupThread(chat, {
+        name: "Canvas 2",
+        folderPath: "canvas-2",
+      });
+      expect(await noticesFor(chat, threadId)).toEqual(said("#Canvas 2"));
+
+      const beside = await createFixture();
+      const group = await groupThread(beside, { name: "Suppliers", folderPath });
+      await writeCanvas(beside, "Stock", "another-room");
+      expect(await noticesFor(beside, group.threadId)).toEqual(said("#Suppliers"));
     });
   });
 

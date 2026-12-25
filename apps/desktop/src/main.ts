@@ -14761,6 +14761,11 @@ function registerIpcHandlers(): AgentDoors {
         .lines(workspaceId)
         .filter(({ state, uncheckedSinceMs }) => state === "working" && !uncheckedSinceMs)
         .map(({ chatThreadId }) => chatThreadId),
+    waitingThreadIds: (workspaceId) =>
+      agentThreads()
+        .lines(workspaceId)
+        .filter(({ threadWaiting, uncheckedSinceMs }) => threadWaiting && !uncheckedSinceMs)
+        .map(({ chatThreadId }) => chatThreadId),
     subscribeChatWrites,
   });
 

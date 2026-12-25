@@ -19,7 +19,7 @@ import {
 } from "react";
 import type { AppViewEvent, BrowserViewEvent } from "../../ipc/bridgeContract";
 import { hasBlockingModal } from "../modalFocus";
-import { animate } from "../reducedMotion";
+import { animate, refuse, refuseDrag } from "../reducedMotion";
 import { ErrorBoundary } from "../ErrorBoundary";
 import { PortalOverlays } from "../Overlay";
 import { CanvasVisible } from "../ui/CanvasTopLayer";
@@ -81,6 +81,8 @@ export interface CanvasStageHandle {
   moving(): boolean;
   // The selected widgets, in the canvas's own order.
   selected(): readonly string[];
+  // Shakes the title bars of widgets that could not do what was asked. False when none of them is in view.
+  refuse(ids: readonly string[]): boolean;
 }
 
 interface Props {
@@ -520,6 +522,22 @@ function CanvasStageInner(props: Props) {
     if (!next.delete(id)) next.add(id);
     setPicked(next);
   };
+  const head = (id: string) => cardElements.current.get(id)?.querySelector(".cv-head") ?? null;
+  const refuseWidgets = (ids: readonly string[]) => {
+    const stageAt = rect();
+    const heads = ids.flatMap((id) => {
+      const at = head(id)?.getBoundingClientRect();
+      const seen =
+        at &&
+        at.right > stageAt.left &&
+        at.left < stageAt.right &&
+        at.bottom > stageAt.top &&
+        at.top < stageAt.bottom;
+      return seen ? [head(id)] : [];
+    });
+    heads.forEach(refuse);
+    return heads.length > 0;
+  };
   const center = () => viewport(rect(), props.tabs).center;
   const local = ({ x, y }: Point) => {
     const r = rect();
@@ -655,6 +673,7 @@ function CanvasStageInner(props: Props) {
       shown.current = next;
       paint(next);
     },
+    refuse: refuseWidgets,
     centerOn,
     reveal(bounds, frame = bounds) {
       const { center: middle, width, height } = viewport(rect(), props.tabs);
@@ -1007,6 +1026,8 @@ function CanvasStageInner(props: Props) {
     // A selected widget's title bar and menu keep the selection, and so does adding another's.
     const kept = !!p && (adding || isSelected(p.id)) && !!target.closest(".cv-head");
     if (primary && p && target !== card && !kept) setPicked(NONE);
+    if (primary && p && (expandedId || !movable(p.id)) && target.closest(".cv-grip"))
+      refuseDrag(event, head(p.id));
     if (expandedId || (event.button !== 0 && event.button !== 1)) return;
     const grip = p && movable(p.id) ? target.closest<HTMLElement>(".cv-grip") : null;
     const edge = target.closest<HTMLElement>("[data-cv-edge]")?.dataset.cvEdge as Edge | undefined;
@@ -1198,7 +1219,11 @@ function CanvasStageInner(props: Props) {
     if (event.ctrlKey || event.metaKey) return;
     if (event.key === "Delete" || event.key === "Backspace") {
       const ids = selection().map((p) => p.id);
-      if (!ids.length || !props.onRemove) return;
+      if (!ids.length || !props.onRemove) {
+        const on = grip && target.closest<HTMLElement>(".cv-card")?.dataset.cvId;
+        if (!event.repeat) refuseWidgets(ids.length ? ids : on ? [on] : []);
+        return;
+      }
       props.onRemove(ids, "key");
       // The widget that had focus may be gone.
       stage.current?.focus({ preventScroll: true });
@@ -1320,11 +1345,27 @@ function CanvasStageInner(props: Props) {
       target.matches(".cv-grip")
     ) {
       const id = target.closest<HTMLElement>(".cv-card")?.dataset.cvId;
-      if (id && event.shiftKey && !expandedId && movable(id)) toggle(id);
+      if (id && event.shiftKey && props.onMove && !expandedId && !movable(id)) refuseWidgets([id]);
+      else if (id && event.shiftKey && !expandedId && movable(id)) toggle(id);
       else if (id) props.onExpand(id);
       event.preventDefault();
       return;
     }
+    const dir = directions[event.key];
+    const id = target.closest<HTMLElement>(".cv-card")?.dataset.cvId;
+    // A widget that fills the canvas stays where it is.
+    if (
+      expandedId &&
+      id === expandedId &&
+      (dir || event.key === "Delete" || event.key === "Backspace") &&
+      !event.repeat &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !gesture.current &&
+      !isTypingAhead() &&
+      target.matches(".cv-grip")
+    )
+      refuseWidgets([expandedId]);
     if (
       expandedId ||
       gesture.current ||
@@ -1334,9 +1375,7 @@ function CanvasStageInner(props: Props) {
       (target !== stage.current && !target.matches(".cv-grip"))
     )
       return;
-    const id = target.closest<HTMLElement>(".cv-card")?.dataset.cvId;
     const p = placements.find((item) => item.id === id);
-    const dir = directions[event.key];
     if (dir) {
       const [x, y] = dir;
       const step = event.shiftKey ? 1 : 8;
@@ -1356,7 +1395,7 @@ function CanvasStageInner(props: Props) {
       else if (!p) {
         const c = shown.current;
         change({ ...c, x: c.x - x * 48, y: c.y - y * 48 });
-      }
+      } else if (!event.repeat) refuseWidgets([p.id]);
     } else if (event.key === "+" || event.key === "=") zoomBy(1.2);
     else if (event.key === "-") zoomBy(1 / 1.2);
     else if (event.key === "0") reset();

@@ -1316,7 +1316,7 @@ export interface T3CodeThreadActivity {
   waiting: boolean | null;
   updatedAtMs: number;
 }
-const AT_WORK = ["preparing", "starting", "running"];
+const AT_WORK_OR_WAITING = ["preparing", "starting", "running", "waiting"];
 /**
  * One page of what threads are doing, newest activity first: a project's, or
  * with a null project every thread that isn't settled. No titles leave this call.
@@ -1324,8 +1324,8 @@ const AT_WORK = ["preparing", "starting", "running"];
 export async function listT3CodeThreadActivity(
   session: T3CodeSession,
   input: { cursor?: number } & (
-    | { projectId: string; atWork: boolean }
-    | { projectId: null; atWork?: undefined }
+    | { projectId: string; open: boolean }
+    | { projectId: null; open?: undefined }
   ),
   signal?: AbortSignal,
 ): Promise<{ threads: T3CodeThreadActivity[]; nextCursor: number | null }> {
@@ -1338,8 +1338,8 @@ export async function listT3CodeThreadActivity(
           ? { allProjects: true, settled: false }
           : { projectId: input.projectId }),
         includeSubagents: true,
-        limit: input.projectId === null || input.atWork ? 100 : 25,
-        ...(input.atWork ? { statuses: AT_WORK } : {}),
+        limit: input.projectId === null || input.open ? 100 : 25,
+        ...(input.open ? { statuses: AT_WORK_OR_WAITING } : {}),
         ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
       },
       signal,

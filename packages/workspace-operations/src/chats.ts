@@ -161,11 +161,13 @@ type ShowStream = Extract<CliResultByVerb["show"], { stream: unknown }>;
 
 // What marking a shown thread read needs, from the whole thread rather than
 // the displayed branch: a person's place advances by the message count, an
-// agent's to the latest message. `latest` is null for an empty thread.
+// agent's to the latest message, with what arrived up to the last message to
+// arrive. Both are null for an empty thread.
 export interface ShownThreadRead {
   threadId: string;
   messageCount: number;
   latest: { createdAtMs: number; messageId: string } | null;
+  lastArrivedMessageId: string | null;
 }
 
 export type ShowResult = ShowStream | { thread: CliShowThreadResult; read: ShownThreadRead };
@@ -923,6 +925,8 @@ export async function showChat(host: ChatsHost, args: Args<"show">): Promise<Sho
       threadId,
       messageCount: messages.length,
       latest: latest && { createdAtMs: latest.createdAtMs, messageId: latest.id },
+      // The store lists a thread in the order its messages arrived.
+      lastArrivedMessageId: messages.at(-1)?.id ?? null,
     },
   };
 }
