@@ -37,7 +37,6 @@ afterEach(async () => {
   host.remove();
   sessionStorage.clear();
   vi.doUnmock("./OwnerCanvas");
-  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -82,18 +81,12 @@ it("offers Reload when the canvas doesn't download, and keeps unsent text", asyn
   expect([...host.querySelectorAll("button")].map((button) => button.textContent)).toContain(
     "Reload",
   );
-  expect(host.querySelector(".workspace-kept")?.textContent).toContain("plan.md");
+  // Someone else may have signed in since the account was checked. A reload asks again before it shows the text.
+  expect(host.textContent).toContain("This tab keeps unsent edits.");
+  expect(host.innerHTML).not.toMatch(/plan\.md|Leave/);
+  expect(sessionStorage.getItem("dohc.draft.unsent-edits")).toContain("Leave at ten.");
   // The browser asks before a reload while the page holds text nobody else has.
   const unload = new Event("beforeunload", { cancelable: true });
   window.dispatchEvent(unload);
   expect(unload.defaultPrevented).toBe(true);
-
-  // Whoever comes back to the page may be someone else, and only a reload asks who is signed in.
-  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
-  await act(async () => document.dispatchEvent(new Event("visibilitychange")));
-  visibility.mockReturnValue("visible");
-  await act(async () => document.dispatchEvent(new Event("visibilitychange")));
-  expect(host.querySelector("h1")?.textContent).toBe("dohc could not open this canvas.");
-  expect(host.querySelector(".workspace-kept")).toBeNull();
-  expect(sessionStorage.getItem("dohc.draft.unsent-edits")).toContain("Leave at ten.");
 });
