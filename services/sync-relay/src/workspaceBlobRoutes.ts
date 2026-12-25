@@ -18,6 +18,8 @@ export type WorkspaceBlobRoute =
   | { route: "large-files"; workspaceId: string }
   | { route: "large-file"; workspaceId: string; sha256: string };
 
+const MAX_LARGE_FILES_ASKED = 50;
+
 /** Whether this caller reads a file's content in parts. */
 export function readsFileParts(request: Pick<Request, "headers">): boolean {
   return request.headers.get(FILE_PARTS_HEADER) === "1";
@@ -123,11 +125,19 @@ export function createWorkspaceBlobRoutes(
     // Without large files these addresses answer as if they didn't exist.
     if (route.route === "large-files" && !storage.largeFiles.present) throw notFound();
     if (route.route === "large-file" && !storage.largeFiles.accepted) throw notFound();
-    if (route.route === "large-files" && request.method === "GET")
+    if (route.route === "large-files" && request.method === "GET") {
+      const { largeFiles } = storage;
+      // A computer that waits for these files asks which ones were sent.
+      const objectIds = new URL(request.url).searchParams.getAll("object");
+      if (objectIds.length > MAX_LARGE_FILES_ASKED)
+        throw badRequest(`up to ${MAX_LARGE_FILES_ASKED} objects can be asked for at once`);
       return jsonResponse({
         ok: true,
-        uploads: storage.largeFiles.uploads(route.workspaceId, nowMs()),
+        uploads: largeFiles.uploads(route.workspaceId, nowMs()),
+        sent: objectIds.filter((id) => largeFiles.wasLarge(route.workspaceId, id)),
+        usage: largeFiles.usage(route.workspaceId),
       });
+    }
 
     if (route.route === "large-file" && request.method === "PUT") {
       assertSha256(route.sha256);

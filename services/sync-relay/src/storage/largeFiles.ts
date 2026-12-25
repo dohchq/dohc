@@ -1,6 +1,6 @@
 import { MAX_VERSIONED_BINARY_FILE_BYTES } from "@dohc/workspace-contracts/engine";
 import { relayError } from "../errors";
-import { assertContentQuota } from "./accountPlans";
+import { assertContentQuota, contentUsage } from "./accountPlans";
 import type { StorageContext } from "./context";
 import { notRefusedSql } from "./currentFiles";
 import {
@@ -56,6 +56,8 @@ export interface LargeFiles {
     guard?: () => void;
   }): Promise<string[]>;
   uploads(workspaceId: string, nowMs: number): LargeFileUpload[];
+  /** The storage limit an upload would reach first, and how much of it is used. */
+  usage(workspaceId: string): { usedBytes: number; limitBytes: number };
   parts(workspaceId: string, sha256: string): FileParts | null;
   part(workspaceId: string, sha256: string, ordinal: number): Uint8Array | null;
   /** The given digests stored here in parts. */
@@ -236,6 +238,7 @@ export function createLargeFiles(storage: StorageContext, accepted: boolean): La
           updatedAtMs: Number(row.updated_at_ms),
         }));
     },
+    usage: (workspaceId) => contentUsage(storage, workspaceId),
     parts(workspaceId, sha256) {
       if (!present) return null;
       return storage.readTx(() => readFileLayout(db, workspaceId, sha256));

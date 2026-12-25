@@ -185,6 +185,24 @@ async fn send_large(home: &Home, relay: &FakeRelay) -> usize {
     uploads.count()
 }
 
+/// A widget for the film, on both devices: the reference and the film's object.
+async fn widget(here: &Home, there: &Home) -> (String, String) {
+    let target = json!({"target": {"kind": "file", "path": FILM}});
+    let made = here.call("workReferences.make", target).await;
+    let reference = made["reference"].as_str().unwrap().to_owned();
+    let found = here
+        .call("workReferences.resolve", json!({"reference": reference}))
+        .await;
+    let mapping = serde_json::from_value(json!({
+        "reference": reference, "target": found["target"], "createdAtMs": found["createdAtMs"],
+    }))
+    .unwrap();
+    dohc_engine_domain::work_references::learn_work_references(&mut store(there), WS, &[mapping])
+        .unwrap();
+    let object = found["target"]["objectId"].as_str().unwrap().to_owned();
+    (reference, object)
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_large_file_syncs_both_ways_once_the_server_takes_it() {
     let relay = FakeRelay::start(RelayState::default());
@@ -202,6 +220,21 @@ async fn a_large_file_syncs_both_ways_once_the_server_takes_it() {
     pull(&there).await;
     assert_eq!(there.listing(), ["note.md"]);
     assert!(relay.state.lock().unwrap().workspace_blobs.len() < 5);
+    let (reference, object) = widget(&here, &there).await;
+    let status = async |home: &Home| {
+        let references = json!({"references": [reference, "unknown"]});
+        home.call("files.largeSync", references).await
+    };
+    let unsent = json!([{"path": FILM, "objectId": object, "byteLength": LARGE}]);
+    assert_eq!(
+        status(&here).await,
+        json!({"unsent": unsent, "missing": []})
+    );
+    let missing = json!([{"reference": reference, "objectId": object}]);
+    assert_eq!(
+        status(&there).await,
+        json!({"unsent": [], "missing": missing})
+    );
 
     relay.state.lock().unwrap().large_files = Some(HashMap::new());
     assert_eq!(send_large(&here, &relay).await, 11);
@@ -209,13 +242,22 @@ async fn a_large_file_syncs_both_ways_once_the_server_takes_it() {
     pull(&there).await;
     assert_eq!(there.listing(), [FILM, "note.md"]);
     assert!(there.disk(FILM) == Some(content(1)));
+    let settled = json!({"unsent": [], "missing": []});
+    assert_eq!(status(&here).await, settled);
+    assert_eq!(status(&there).await, settled);
 
     save(&there, FILM, &content(2)).await;
+    assert_eq!(status(&there).await["unsent"], unsent);
     assert_eq!(send_large(&there, &relay).await, 1);
     push(&there, &relay).await;
     pull(&here).await;
     assert!(here.disk(FILM) == Some(content(2)));
     assert_eq!(send_large(&here, &relay).await, 0);
+
+    // A deleted file isn't on its way.
+    std::fs::remove_file(there.root().join(FILM)).unwrap();
+    there.look().await;
+    assert_eq!(status(&there).await, settled);
 }
 
 /// The other device's file takes the name, and the large file moves beside it.

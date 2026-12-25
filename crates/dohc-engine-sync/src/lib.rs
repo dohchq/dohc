@@ -30,7 +30,7 @@ mod large_file_names;
 mod large_file_send;
 mod large_file_upload;
 pub use large_file_names::settle_file_moves;
-pub use large_file_send::LargeFile;
+pub use large_file_send::{LargeFile, UnsentLargeFile, unsent_large_files};
 pub use large_file_upload::{LargeFileRefusal, LargeFilesSent};
 mod live_audit;
 mod model;

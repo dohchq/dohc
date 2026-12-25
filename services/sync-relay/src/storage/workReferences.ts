@@ -296,6 +296,17 @@ function scope(
   };
 }
 
+/**
+ * A file on main that its owner has not sent. A file over 10 MB is sent after everything
+ * else, and only to a server that takes it, so the owner's other computers learn early
+ * which file a widget shows. Everyone else reads only files the server has.
+ */
+function unsentFile(target: WorkTarget): Scope | null {
+  return target.kind === "file" && target.versionId === "main"
+    ? { versionId: target.versionId, objectId: target.objectId, path: null, live: false }
+    : null;
+}
+
 /** Checks the app object without making its owner-only mapping readable through a share. */
 export function canvasAppSource(storage: StorageContext, workspaceId: string, reference: string) {
   const row = storage.db
@@ -447,7 +458,9 @@ export function registerWorkReferencesInTransaction(
       registered.push(mapping.reference);
       continue;
     }
-    const current = scope(storage, input.workspaceId, mapping.target, input.datasetAccess);
+    const current =
+      scope(storage, input.workspaceId, mapping.target, input.datasetAccess) ??
+      unsentFile(mapping.target);
     if (!current && input.deferMissing) continue;
     if (!current) throw notFound();
     insert(storage, input.workspaceId, mapping, input.userId, current);

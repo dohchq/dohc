@@ -17,6 +17,9 @@ use crate::search::index::update_file_search_index_for_capture;
 use crate::search::{SearchPolicySnapshot, delete_file_search_index, upsert_file_search_index};
 use dohc_engine_collab::{DocKey, LeaseRegistry};
 use dohc_engine_crypto::{SecretDataKey, SecretPlaintext};
+use dohc_engine_domain::work_references::{
+    WorkReferenceResolution, WorkTarget, WorkTargetState, resolve_work_reference,
+};
 use dohc_engine_domain::{
     CaptureIngest, CaptureIngestBatchContext, CaptureIngestBinary, CaptureIngestBinaryResult,
     CaptureManifestSeedEntry, CaptureRetire, CaptureRetireResult, CaptureSecret,
@@ -1404,6 +1407,53 @@ impl ActorHandle {
             })?;
             paths.sort_unstable();
             Ok((true, paths))
+        })
+        .await
+    }
+
+    /// The large files in the active version that other computers don't have as
+    /// they are here, and which of `references` name a file that never reached
+    /// this computer, with that file's object.
+    pub async fn large_file_sync(
+        &self,
+        workspace_id: String,
+        references: Vec<String>,
+    ) -> Result<
+        (
+            Vec<dohc_engine_sync::UnsentLargeFile>,
+            Vec<(String, String)>,
+        ),
+        RuntimeError,
+    > {
+        self.run(move |store, _| {
+            let version = VersionedTextStore::new(store).get_active_version(&workspace_id)?;
+            let unsent = store.read_with(|conn| {
+                dohc_engine_sync::unsent_large_files(conn, &workspace_id, &version.version_id)
+            })?;
+            let mut missing = Vec::new();
+            for reference in references {
+                let WorkReferenceResolution::Found {
+                    target: WorkTarget::File { object_id, .. },
+                    state: WorkTargetState::Deleted,
+                    ..
+                } = resolve_work_reference(store, &workspace_id, &reference)?
+                else {
+                    continue;
+                };
+                let was_here = store.read_with(|conn| {
+                    conn.prepare_cached(
+                        "SELECT EXISTS(SELECT 1 FROM moments WHERE workspace_id=?1 AND object_id=?2)",
+                    )
+                    .and_then(|mut select| {
+                        select.query_row([&workspace_id, &object_id], |row| row.get::<_, bool>(0))
+                    })
+                    .map_err(|error| DomainError::Storage(StorageError::corrupt_public(error)))
+                })?;
+                if !was_here {
+                    missing.push((reference, object_id));
+                }
+            }
+            Ok((unsent, missing))
         })
         .await
     }

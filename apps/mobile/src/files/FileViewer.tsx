@@ -55,6 +55,7 @@ type State =
   | { status: "loading" }
   | { status: "ready"; loaded: Loaded }
   | { status: "missing" }
+  | { status: "too-large" }
   | { status: "failed"; cause: ReturnType<typeof shownProblem> };
 
 /** Starts afresh with each opened workspace, so nothing read in the last one shows before the server answers again. */
@@ -187,6 +188,10 @@ function FileViewer() {
         if (controller.signal.aborted || !signIn.isCurrent()) return;
         if (error instanceof ServerError && error.problem === "not-found") {
           setState({ status: "missing" });
+          return;
+        }
+        if (error instanceof ServerError && error.status === 413) {
+          setState({ status: "too-large" });
           return;
         }
         // Without a cause, the workspace stopped, or a server restore deleted its pictures on their way.
@@ -332,6 +337,8 @@ function FileViewer() {
         </View>
       ) : shown.status === "missing" ? (
         <ScreenFailure text={workspaceWords.fileMissing} />
+      ) : shown.status === "too-large" ? (
+        <ScreenFailure text={documentWords.tooLargeToOpen} />
       ) : shown.status === "failed" ? (
         <ScreenFailure
           text={workspaceWords.fileReadFailed}

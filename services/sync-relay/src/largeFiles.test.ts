@@ -163,6 +163,7 @@ describe("sending", () => {
     expect((await json(await now.store())).missing).toEqual(parts.slice(1).map(sha256Hex));
     // The other computer sees it on its way until an operation names it.
     const uploads = async () => (await json(await now.call("/files"))).uploads;
+    const sent = async () => (await json(await now.call("/files?object=video&object=other"))).sent;
     expect(await uploads()).toEqual([
       {
         objectId: "video",
@@ -179,8 +180,12 @@ describe("sending", () => {
     expect(await json(await now.store())).toEqual({ ok: true, missing: [] });
     expect(await now.have([file.sha256])).toEqual([]);
     expect(await uploads()).toHaveLength(1);
+    expect(await sent()).toEqual([]);
     expect((await now.append([names(file.sha256)])).status).toBe(200);
     expect(await uploads()).toEqual([]);
+    expect(await sent()).toEqual(["video"]);
+    const tooMany = "/files?" + "object=video&".repeat(51);
+    await refused(await now.call(tooMany), 400, "bad_request");
   });
 
   it("refuses parts that don't make the file", async () => {
@@ -207,7 +212,32 @@ describe("sending", () => {
       code: "quota_exceeded",
       limit: { scope: "workspace", unit: "bytes", limit: 3 * MiB },
     });
-    expect((await json(await now.call("/files"))).uploads).toEqual([]);
+    expect(await json(await now.call("/files"))).toMatchObject({
+      uploads: [],
+      usage: { usedBytes: expect.any(Number), limitBytes: 3 * MiB },
+    });
+  });
+
+  it("names the storage limit with the least room", async () => {
+    const limits = { maxWorkspaces: null, maxPublications: null };
+    for (const [workspaceQuotaBytes, storageQuotaBytes, limitBytes] of [
+      [30 * MiB, 20 * MiB, 20 * MiB],
+      [20 * MiB, 30 * MiB, 20 * MiB],
+      [20 * MiB, null, 20 * MiB],
+    ] as const) {
+      const { h, now } = await home({
+        workspaceQuotaBytes,
+        accountLimits: { ...limits, storageQuotaBytes },
+      });
+      await putBlob(h, OWNER, HOME, parts[0]!);
+      const usage = (await json(await now.call("/files"))).usage as {
+        usedBytes: number;
+        limitBytes: number;
+      };
+      expect(usage.limitBytes).toBe(limitBytes);
+      expect(usage.usedBytes).toBeGreaterThanOrEqual(MiB);
+      expect(usage.usedBytes).toBeLessThan(2 * MiB);
+    }
   });
 
   it("never lets parts stand in for text, a secret, or an engine that can't read them", async () => {
@@ -1042,6 +1072,22 @@ describe("access", () => {
       true,
       false,
     ]);
+  });
+
+  it("tells a phone that a large file is too large, not that it is missing", async () => {
+    const { storage } = await synced();
+    const h = handler(storage, {
+      resolvePhoneCapableAccountSession: async () => ({
+        userId: OWNER,
+        sessionId: "phone",
+        expiresAtMs: Number.MAX_SAFE_INTEGER,
+        clientKind: "phone",
+      }),
+    });
+    const open = (path: string) =>
+      h(request(OWNER, `/sync/${HOME}/ops/fileBytes?path=${encodeURIComponent(path)}`));
+    await refused(await open("video.mov"), 413, "payload_too_large");
+    await refused(await open("other.mov"), 404, "not_found");
   });
 
   it("serves nobody else a large file that is also here whole", async () => {

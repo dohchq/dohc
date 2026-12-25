@@ -2,7 +2,8 @@ import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
 import { File, FolderOpen, Headphones, Video } from "lucide-react";
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
+import type { LargeFileSync, WorkspaceFileEntry } from "../../ipc/bridgeContract";
+import { largeFileNote } from "./largeFileSyncWords";
 import { revealInFileManagerLabel } from "../../workspaces/explorerMenu";
 import { bridge } from "../bridge";
 import { assetUrl } from "../editor/imageSrc";
@@ -51,8 +52,8 @@ type Props = {
   // Where a Search match that opened this file lands, until it says it has landed.
   scrollTarget?: ScrollTarget;
   onScrollConsumed?: (nonce: number) => void;
-  // The file is too large to sync.
-  staysHere?: boolean;
+  // The file is over 10 MB, and other computers don't have it yet.
+  sync?: LargeFileSync;
 };
 
 function sameMarkdownFiles(a: readonly WorkspaceFileEntry[], b: readonly WorkspaceFileEntry[]) {
@@ -196,9 +197,7 @@ export function FileWidget(props: Props) {
           ]}
         />
       )}
-      {props.staysHere && (
-        <p className="cv-stays-here">Only on this computer. Files over 10 MB don’t sync yet.</p>
-      )}
+      {props.sync && <p className="cv-file-sync">{largeFileNote(props.sync)}</p>}
       <CanvasFile {...props} />
     </>
   );

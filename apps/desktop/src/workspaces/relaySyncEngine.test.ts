@@ -255,6 +255,7 @@ describe("large files", () => {
     const sync = engine({ capture: capture() });
     await sync.start();
     expect(sync.snapshot()).toMatchObject({ syncFailure: null, lastSyncedAtMs: Date.now() });
+    expect(sync.snapshot().largeFiles).toEqual(await answer.send().catch(() => undefined));
     sync.queuePull();
     await vi.advanceTimersByTimeAsync(answer.minutes * 60_000 - 1);
     expect(pullMock).toHaveBeenCalledTimes(2);

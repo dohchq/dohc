@@ -922,3 +922,39 @@ pub(crate) fn large_files(
     }
     Ok(files)
 }
+
+/// A large file whose newest change here other computers don't have yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnsentLargeFile {
+    pub path: String,
+    pub object_id: String,
+    pub byte_length: u64,
+}
+
+/// The large files in a version that still have something to send. One that
+/// waits for an answer has nothing to send until then.
+pub fn unsent_large_files(
+    conn: &Connection,
+    workspace_id: &str,
+    version_id: &str,
+) -> Result<Vec<UnsentLargeFile>, SyncError> {
+    let mut unsent = Vec::new();
+    for file in large_files(conn, workspace_id)? {
+        if file.version_id != version_id
+            || !matches!(
+                next(conn, &file, None)?,
+                Next::Upload(_) | Next::Begin(_) | Next::Change(_)
+            )
+        {
+            continue;
+        }
+        if let Some((path, sha256)) = here(conn, &file)?.and_then(|here| here.left) {
+            unsent.push(UnsentLargeFile {
+                path,
+                object_id: file.object_id,
+                byte_length: stored_length(conn, &sha256)?.unwrap_or_default().max(0) as u64,
+            });
+        }
+    }
+    Ok(unsent)
+}

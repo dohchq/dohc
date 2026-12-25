@@ -83,6 +83,11 @@ it.skipIf(engine.missing)(
         adapter.trackLargeFile({ path: "clips/film.mp4", upgrade: true }),
       );
       await waitForCapturedContents(capture, "clips/film.mp4", first, 1);
+      const { objectId } = placed;
+      expect(await withAdapter((adapter) => adapter.largeFileSync(["unknown"]))).toEqual({
+        unsent: [{ path: "clips/film.mp4", objectId, byteLength: first.length }],
+        missing: [],
+      });
 
       await writeFile(join(rootPath, "clips/film.mp4"), edited);
       await waitForCapturedContents(capture, "clips/film.mp4", edited, 2);

@@ -70,6 +70,7 @@ import { statusStopsWorkspace, stoppedWorkspaceCall } from "./ipc/stoppedWorkspa
 import { createWorkLinkActivations, createWorkLinks } from "./workspaces/workLinks";
 import { makeAfterCapture, makeFolderReference } from "./workspaces/folderReference";
 import { createLargeFiles } from "./workspaces/largeFiles";
+import { readLargeFileSync } from "./workspaces/largeFileSync";
 import { createDescribeWorkReferencesHandler } from "./ipc/workLinksIpc";
 import { parseWorkLinkUrl } from "@dohc/workspace-contracts/work-links";
 import { workspaceHistoryPersonIsNamed } from "./ipc/recordHistoryIpc";
@@ -11525,7 +11526,7 @@ function registerIpcHandlers(): AgentDoors {
           type: "warning",
           message: "Add files over 10 MB to this workspace?",
           detail:
-            "They stay on this computer and don’t sync yet. Once you add one, older versions of dohc can’t open this workspace. This can’t be undone.",
+            "They sync if this workspace’s server takes files over 10 MB. Once you add one, older versions of dohc can’t open this workspace on any computer that has it. This can’t be undone.",
           buttons: ["Add", "Cancel"],
           defaultId: 1,
           cancelId: 1,
@@ -14388,10 +14389,27 @@ function registerIpcHandlers(): AgentDoors {
       const link = parseWorkLinkUrl(url);
       return link ? await workLinks.resolve(link, workspaceId) : null;
     },
-    listLargeFiles: async (_input, { operation }) => {
-      if (shareViewIsPresent(operation.workspace.shareView)) return { paths: [] };
-      const found = await withEngineAdapter(operation.workspace, (adapter) => adapter.largeFiles());
-      return { paths: found?.paths ?? [] };
+    listLargeFiles: async ({ references }, { operation }) => {
+      const { workspace, signal } = operation;
+      // Without sync there is no other computer for a file to be on.
+      if (shareViewIsPresent(workspace.shareView) || !workspace.remote)
+        return { files: [], missing: [] };
+      const files = await withEngineAdapter(workspace, (adapter) =>
+        adapter.largeFileSync(references),
+      );
+      const session = files && (await relayAccountSession());
+      if (!session || !workspaceRemoteMatchesCredentials(workspace.remote, session.credentials))
+        return { files: [], missing: [] };
+      return await readLargeFileSync({
+        workspaceId: workspace.workspaceId,
+        files,
+        lastSent: withWorkspaceAttachment(
+          workspace,
+          (lease) => workspaceActivity.syncSnapshot(lease.state.activity)?.largeFiles,
+        ),
+        relay: session.relay,
+        signal,
+      });
     },
     makeWorkReference: async ({ workspaceId, target }, { event, operation }) => {
       if (shareViewIsPresent(operation.workspace.shareView))
@@ -14418,7 +14436,7 @@ function registerIpcHandlers(): AgentDoors {
             return result.kind === "description" ? result.dataset : null;
           },
         });
-      // No scan takes in a file too large to sync, so placing it does.
+      // No scan takes in a file over 10 MB, so placing it does.
       if (target.kind === "file") {
         const { path } = target;
         const bytes = await noteFileBytes(operation.workspace.rootPath, path);
