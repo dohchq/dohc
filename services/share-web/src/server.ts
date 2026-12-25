@@ -106,6 +106,8 @@ import { SHARE_WEB_API_VERSIONS, mcpApiVersions, shareWebApiVersionRefusal } fro
 import { fromThisOrigin, fromThisSite } from "./fetchSite";
 
 export const LINK_SESSION_HEADER = "x-dohc-link-session";
+/** The viewer asks for the file list with the answer that opens its link. */
+const LINK_FILES_HEADER = "x-dohc-link-files";
 
 // A file directly in the viewer build's assets/ whose name ends in an
 // 8-character hash. The build names every file there `[name]-[hash]`; this
@@ -145,6 +147,11 @@ const MAX_BLOB_PROXIES_PER_GRANT = 24;
 const MAX_ACTIVITY_HOLDS_PER_SESSION = 8;
 const MAX_ACTIVITY_HOLDS_PER_GRANT = 24;
 const DEFAULT_RELAY_REQUEST_TIMEOUT_MS = 10_000;
+// The list that comes with a link's opening answer. That answer sets cookies, so it is never compressed, and it
+// waits for the list in one of the exchange places. A longer or later list is left for the page to ask for.
+const OPENING_LIST_MAX_FILES = 48;
+const OPENING_LIST_MAX_BYTES = 12 * 1024;
+const OPENING_LIST_TIMEOUT_MS = 1_000;
 // An app opened from a session gets its capability, so it needs one that outlasts the app
 // session, which starts after the handoff and the launch's relay calls, 15 s each at most.
 const LINK_REFRESH_WINDOW_MS = APP_SESSION_MS + APP_HANDOFF_MS + 30_000;
@@ -1782,6 +1789,30 @@ export function createShareWebApplication({
     }
   }
 
+  /** The files of a link just opened, or null for a list that is long, late or refused. */
+  async function openingFileList(signal: AbortSignal, capabilityToken: string) {
+    const bounded = boundedRelayRequest(
+      signal,
+      relayUrl,
+      `/sync/link/current?maxFiles=${OPENING_LIST_MAX_FILES}`,
+      { headers: { authorization: `LinkCapability ${capabilityToken}` } },
+      Math.min(relayTimeoutMs, OPENING_LIST_TIMEOUT_MS),
+    );
+    try {
+      const list = await fetchRelay(bounded.request);
+      if (list.status === 200)
+        return asRecord(
+          await readBoundedJson(list, OPENING_LIST_MAX_BYTES, bounded.request.signal),
+        );
+      await list.body?.cancel();
+    } catch {
+      // The link is open either way, and the page asks for the list itself.
+    } finally {
+      bounded.dispose();
+    }
+    return null;
+  }
+
   // A browser calls with its session's capability; an agent with its own
   // token and address, which the relay checks again on every call.
   async function callRelay(
@@ -2680,7 +2711,13 @@ export function createShareWebApplication({
           const responseHeaders = new Headers();
           responseHeaders.append("set-cookie", sessionCookie(token, session, nowMs()));
           responseHeaders.append("set-cookie", profileCookie(discriminator, profile));
-          return jsonResponse({ ok: true, session: discriminator }, { headers: responseHeaders });
+          const current = request.headers.has(LINK_FILES_HEADER)
+            ? await openingFileList(request.signal, exchanged.capabilityToken)
+            : null;
+          return jsonResponse(
+            { ok: true, session: discriminator, ...(current ? { current } : {}) },
+            { headers: responseHeaders },
+          );
         } catch {
           return refused();
         }

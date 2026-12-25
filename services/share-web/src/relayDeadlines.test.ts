@@ -47,6 +47,17 @@ let silent = true;
 let relayUrl: string;
 const relay = createServer((incoming, response) => {
   arrived++;
+  if (incoming.url === "/sync/link-exchange") {
+    response.writeHead(200, { "content-type": "application/json" }).end(
+      JSON.stringify({
+        ok: true,
+        grantId: "grant",
+        capabilityToken: "c".repeat(43),
+        capabilityExpiresAtMs: Date.now() + 2_700_000,
+      }),
+    );
+    return;
+  }
   waiting.add(response);
   response.on("close", () => waiting.delete(response));
   if (incoming.url!.endsWith("/file"))
@@ -126,6 +137,43 @@ it("ends an ordinary call at its deadline and frees its place", async () => {
   silent = false;
   await open();
   expect(arrived).toBe(2);
+});
+
+it("opens a link without its file list when the list takes over a second", async () => {
+  const web = createShareWebApplication({
+    relayUrl,
+    publicRelayUrl: "https://relay.example.test",
+    publicHosts: new Set([new URL(origin).host]),
+    fetchRelay,
+  });
+  useDeadlineClock();
+  let answered = false;
+  const opened = web
+    .handle(
+      new Request(`${origin}/api/exchange`, {
+        method: "POST",
+        body: JSON.stringify({ secret: "s".repeat(43) }),
+        headers: {
+          host: new URL(origin).host,
+          "content-type": "application/json",
+          "x-dohc-link-files": "1",
+        },
+      }),
+    )
+    .finally(() => (answered = true));
+  await settled(() => waiting.size === 1);
+  expect(waiting.size).toBe(1);
+  await cleanUpMemory();
+  await vi.advanceTimersByTimeAsync(900);
+  expect(answered).toBe(false);
+  await vi.advanceTimersByTimeAsync(100);
+  await settled(() => answered);
+  expect(answered).toBe(true);
+  const response = await opened;
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ ok: true, session: expect.any(String) });
+  await settled(() => waiting.size === 0);
+  expect(waiting.size).toBe(0);
 });
 
 /** Launches an app and answers how its page calls the server. */

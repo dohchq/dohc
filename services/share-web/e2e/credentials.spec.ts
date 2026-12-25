@@ -131,11 +131,12 @@ test("keeps the viewer bearer and authored credential probes outside page reach"
     const exchangeResponseBody = record(await exchangeResponse.json());
     const responseSession =
       typeof exchangeResponseBody?.session === "string" ? exchangeResponseBody.session : "";
-    const responseStringValues = exchangeResponseBody
-      ? Object.values(exchangeResponseBody).filter(
-          (value): value is string => typeof value === "string",
-        )
-      : [];
+    // Every text in the answer, its file list included.
+    const responseStringValues: string[] = [];
+    JSON.stringify(exchangeResponseBody, (_key, value: unknown) => {
+      if (typeof value === "string") responseStringValues.push(value);
+      return value;
+    });
     expect({
       hasAbsoluteUrl: responseStringValues.some((value) => /^https?:\/\//iu.test(value)),
       hasBearer: responseStringValues.some((value) => value === seeded.secret),
@@ -149,7 +150,7 @@ test("keeps the viewer bearer and authored credential probes outside page reach"
       hasAbsoluteUrl: false,
       hasBearer: false,
       hasRelayCapabilityShape: false,
-      keys: ["ok", "session"],
+      keys: ["current", "ok", "session"],
       ok: true,
       sessionHasExpectedShape: true,
     });
