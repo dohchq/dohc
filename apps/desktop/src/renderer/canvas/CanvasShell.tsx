@@ -139,6 +139,7 @@ import { createAgentWatch } from "./agentWatch";
 import { CanvasFileIcon } from "./CanvasArtwork";
 import { CanvasThread, CanvasThreadPicker, type ThreadDrafts } from "./CanvasThreads";
 import { CollectionFieldMarksProvider } from "../collections/collectionFieldMarks";
+import { LastRowsProvider } from "../lastRows";
 import {
   settlePreviousWorkspace,
   useCollectionWritesBlockingAdmission,
@@ -442,7 +443,12 @@ export function CanvasShell(props: Props) {
   return (
     <WorkspaceSessionProvider workspaceId={props.workspace.workspaceId}>
       <CollectionFieldMarksProvider workspaceId={props.workspace.workspaceId}>
-        <Home key={props.workspace.workspaceId} {...props} />
+        <LastRowsProvider
+          key={props.workspace.workspaceId}
+          workspaceId={props.workspace.workspaceId}
+        >
+          <Home {...props} />
+        </LastRowsProvider>
       </CollectionFieldMarksProvider>
     </WorkspaceSessionProvider>
   );

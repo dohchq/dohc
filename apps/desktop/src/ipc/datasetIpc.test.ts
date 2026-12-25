@@ -39,6 +39,7 @@ function fixture(
     | "callerKey"
     | "signedInAccount"
     | "dataForWorkspace"
+    | "collectionRulesChanged"
   > = {},
 ) {
   const abort = new AbortController();
@@ -639,6 +640,30 @@ it("keeps recovery owner-only and rejects mismatched approval scope", async () =
     }),
   ).rejects.toThrow(/original workspace/);
   expect(f.host.prepareRecovery).toHaveBeenCalledOnce();
+});
+
+it("says a Collection changed when a recovery brings back an earlier one", async () => {
+  const collectionRulesChanged = vi.fn();
+  const f = fixture(undefined, undefined, undefined, undefined, undefined, {
+    collectionRulesChanged,
+  });
+  const prepared = await f.handler("window", {
+    workspaceId: "workspace",
+    action: "prepareRecovery",
+    sourcePath: "C:/private/backup.dohc-recovery",
+  });
+  if (prepared.kind !== "recovery-prepared" || !prepared.recovery)
+    throw Error("missing preparation");
+  const { revision: _, ...claim } = prepared.recovery;
+  expect(collectionRulesChanged).not.toHaveBeenCalled();
+  f.host.claimRecovery.mockResolvedValueOnce({ targetCursor: claim.sourceCursor });
+  await f.handler("window", {
+    workspaceId: "workspace",
+    action: "claimRecovery",
+    ...claim,
+    oldHostStopped: true,
+  });
+  expect(collectionRulesChanged).toHaveBeenCalledExactlyOnceWith("workspace", datasetId);
 });
 
 it("allows owner sql and trace while refusing both on shared views", async () => {

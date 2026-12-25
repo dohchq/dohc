@@ -597,6 +597,12 @@ export function createDatasetHandler<
             if (input.sourceCursor.workspaceId !== input.workspaceId)
               throw new Error("This recovery belongs to another Collection.");
             const receipt = await host.claimRecovery(input);
+            // It can bring a Collection back as it was at an earlier revision, under the same id.
+            if (receipt.targetCursor)
+              dependencies.collectionRulesChanged?.(
+                input.workspaceId,
+                receipt.targetCursor.datasetId,
+              );
             current();
             if (!receipt.targetCursor)
               throw new Error("Recovery has not activated this Collection. Retry recovery.");
