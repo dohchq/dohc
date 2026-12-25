@@ -82,7 +82,7 @@ async fn secret_merge_replay(delete_first: bool, legacy_write: bool) {
                     metadata_correlation_id: None,
                     now_ms: 3,
                 },
-                &|_, _, _, _| Ok(Preimage::Absent),
+                &|_, _, _, _| Ok(Some(Preimage::Absent)),
                 &NoFaults,
             )
             .unwrap();
@@ -238,7 +238,7 @@ async fn secret_delete_with_live_exact_tip_keeps_main_behavior() {
                     metadata_correlation_id: None,
                     now_ms: 2,
                 },
-                &|_, _, _, _| Ok(Preimage::Absent),
+                &|_, _, _, _| Ok(Some(Preimage::Absent)),
                 &NoFaults,
             )
             .unwrap();

@@ -2786,7 +2786,10 @@ export async function twoDevices(options: {
   seed: (here: Device) => Promise<void>;
   prepare?: (thereRoot: string) => Promise<void>;
   work: (here: Device, there: Device) => Promise<void>;
+  /** Set to sync protected files too. */
+  passphrase?: string;
 }) {
+  const { passphrase } = options;
   const workspaceId = `two-devices-${randomUUID()}`;
   const relayRoot = await createTestScratch("dohc-two-devices-relay-");
   const server = await spawnSyncRelay({
@@ -2815,10 +2818,22 @@ export async function twoDevices(options: {
   try {
     const here = await device(openLiveDaemonCapture);
     await here.daemon.relay.claim();
+    if (passphrase !== undefined) {
+      await enrollWorkspaceKeyEnvelope({
+        workspaceId,
+        dataKey: await loadSecretDataKey(here.root, { createIfMissing: true }),
+        passphrase,
+        transport: here.daemon.relay,
+        installDataKey: () => Promise.reject(new Error("This device has the key.")),
+      });
+    }
     await here.daemon.chats.ensureGeneralChannel({ workspaceId });
     await options.seed(here);
     await pushUntilDrained(here.daemon.relay);
-    const there = await device(openJoinedDaemonCapture, options.prepare);
+    const there = await device(
+      (input) => openJoinedDaemonCapture({ ...input, passphrase }),
+      options.prepare,
+    );
     await options.work(here, there);
   } finally {
     await Promise.allSettled(devices.map((opened) => opened.daemon.close()));

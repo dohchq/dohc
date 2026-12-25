@@ -3311,9 +3311,23 @@ export function createWorkspaceEngineCapture(
     }
   }
   const secretKeyFileExists = () => presentOnDisk(SECRET_KEY_RELATIVE_PATH);
+  // Whether the disk has a file under this very name. A name like one Windows
+  // makes for a longer name can also reach that other file.
+  async function storedOnDisk(path: string): Promise<boolean> {
+    const folders = path.split("/");
+    const file = folders.pop()!;
+    let folder = rootPath;
+    for (const name of folders) {
+      const key = pathCollisionKey(name);
+      const stored = await folderEntriesOrNone(folder);
+      if (!stored.some((entry) => pathCollisionKey(entry) === key)) return false;
+      folder = join(folder, name);
+    }
+    return (await folderEntriesOrNone(folder)).includes(file);
+  }
   // Whether History alone can have a file at this path.
   const missesDisk = async (path: string) =>
-    nameIsImpossible(path) || (!nameFitsDisk(path) && !(await presentOnDisk(path)));
+    nameIsImpossible(path) || (!nameFitsDisk(path) && !(await storedOnDisk(path)));
 
   async function planSecretMaterialization(
     targetVersionId: string,
@@ -3723,8 +3737,9 @@ export function createWorkspaceEngineCapture(
                   path,
                   text: materialized.text,
                   protected: true,
+                  fits: true,
                 }
-              : { kind: "delete", path, protected: true },
+              : { kind: "delete", path, protected: true, fits: true },
           );
         }
       }
@@ -5903,7 +5918,9 @@ export function createWorkspaceEngineCapture(
       const secretPath = secretMoment.path;
       const secretCorrelationId = `restore-${createId()}`;
       const historyOnly = await missesDisk(secretPath);
-      const disk = await readDiskSecretState(rootPath, secretPath);
+      const disk = historyOnly
+        ? ({ kind: "absent" } as const)
+        : await readDiskSecretState(rootPath, secretPath);
       if (disk.kind === "unreadable") {
         throw new Error(`Could not read the current ${secretPath} on disk.`);
       }
@@ -5948,24 +5965,27 @@ export function createWorkspaceEngineCapture(
         versionId: activeVersionId,
         path: secretPath,
       });
-      const currentDisk = await readDiskTextState(rootPath, secretPath);
-      const alreadyCurrent = materialized.present
-        ? currentDisk.kind === "text" && currentDisk.text === materialized.text
-        : currentDisk.kind === "absent";
-      if (!alreadyCurrent && !historyOnly) {
-        await materialize(
-          [
-            materialized.present
-              ? {
-                  kind: "write",
-                  path: secretPath,
-                  text: materialized.text,
-                  protected: true,
-                }
-              : { kind: "delete", path: secretPath, protected: true },
-          ],
-          policy,
-        );
+      if (!historyOnly) {
+        const currentDisk = await readDiskTextState(rootPath, secretPath);
+        const alreadyCurrent = materialized.present
+          ? currentDisk.kind === "text" && currentDisk.text === materialized.text
+          : currentDisk.kind === "absent";
+        if (!alreadyCurrent) {
+          await materialize(
+            [
+              materialized.present
+                ? {
+                    kind: "write",
+                    path: secretPath,
+                    text: materialized.text,
+                    protected: true,
+                    fits: true,
+                  }
+                : { kind: "delete", path: secretPath, protected: true, fits: true },
+            ],
+            policy,
+          );
+        }
       }
       return {
         kind: "restored",

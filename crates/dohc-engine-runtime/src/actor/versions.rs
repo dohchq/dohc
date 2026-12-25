@@ -4,7 +4,9 @@ use super::materialization::{
     MaterializationReplayScope, SelfWriteRecorder, SupersededWrites, active_head_sha,
     end_superseded_writes, replay_pending_materializations, rollback_job_matches_active,
 };
-use super::set_aside::{Placement, SwitchLeaves, place_page_on_store, set_aside_now};
+use super::set_aside::{
+    Placement, SwitchLeaves, cancel_failed_arrivals, place_page_on_store, set_aside_now,
+};
 use super::switch_files::{
     SkippedFile, SwitchBlock, VersionSwitch, finish_active_version_on_store, is_secret_switch_job,
     switch_blocks, target_kind, unwritten_files, waiting_write_blocks,
@@ -1235,7 +1237,8 @@ fn plan_plaintext_switch(
                 }
                 continue;
             }
-            if leaves.waiting.contains(&snapshot.path) {
+            if let Some(reason) = leaves.keeps_out(root_dir, &snapshot.path) {
+                aside.push((snapshot.path.clone(), reason));
                 continue;
             }
             let held = holds.get(&snapshot.path);
@@ -1461,7 +1464,8 @@ fn plan_secret_switch(
             aside.push((stat.path.clone(), SetAsideReason::Name));
             continue;
         }
-        if leaves.waiting.contains(&stat.path) {
+        if let Some(reason) = leaves.keeps_out(root_dir, &stat.path) {
+            aside.push((stat.path.clone(), reason));
             continue;
         }
         let held = holds.get(&stat.path);
@@ -1978,7 +1982,7 @@ impl ActorHandle {
                     })
                 })
                 .collect::<Result<_, RuntimeError>>()?;
-            materialize_page_on_store(
+            let written = materialize_page_on_store(
                 store,
                 &workspace_id,
                 &root_dir,
@@ -1987,7 +1991,12 @@ impl ActorHandle {
                 self_writes.as_ref(),
                 now_ms,
                 &CancellationToken::new(),
-            )
+            );
+            if written.is_err() {
+                let paths: Vec<_> = approved.keys().map(String::as_str).collect();
+                cancel_failed_arrivals(store, &workspace_id, &active, &paths, now_ms)?;
+            }
+            written
         })
         .await
     }
@@ -2070,7 +2079,7 @@ pub(super) fn materialize_relay_page_on_store(
         token,
     )?;
     for change in arriving {
-        let path = change.path.clone();
+        let (version, path) = (change.version_id.clone(), change.path.clone());
         let arrived = materialize_page_on_store(
             store,
             workspace_id,
@@ -2084,7 +2093,10 @@ pub(super) fn materialize_relay_page_on_store(
         match arrived {
             Ok(()) => {}
             Err(RuntimeError::Cancelled) => break,
-            Err(error) => eprintln!("engine: {path} stays set aside: {error}"),
+            Err(error) => {
+                cancel_failed_arrivals(store, workspace_id, &version, &[&path], now_ms)?;
+                eprintln!("engine: {path} stays set aside: {error}");
+            }
         }
     }
     record_page_on_disk(store, workspace_id, root_dir, &done, now_ms)

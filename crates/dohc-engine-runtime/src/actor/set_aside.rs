@@ -1,16 +1,18 @@
 //! Files this computer's folder can't hold: the disk can't use their names, or
 //! `.dohc/files.toml` leaves them out. Each stays in History, set aside, so
 //! the rest of a pulled page arrives and nothing here reads as its deletion.
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use dohc_engine_domain::{
-    DomainError, FileContentKind, SetAsideFile, VersionedTextStore, file_kind_in, is_set_aside_in,
+    DomainError, FileContentKind, SetAsideFile, VersionedTextStore, is_set_aside_in,
     set_aside_files_in, set_aside_in_tx, set_aside_paths_in,
 };
 use dohc_engine_files::reconcile::is_access_marker;
 use dohc_engine_files::search_policy::read_engine_search_policy;
-use dohc_engine_files::{SetAsideReason, name_fits, name_is_impossible, set_aside_reason};
+use dohc_engine_files::{
+    SetAsideReason, has_short_name, name_fits, name_is_impossible, set_aside_reason,
+};
 use dohc_engine_storage::{
     EngineStore, MaterializationJob, MaterializationOperation, NoFaults, TxnOutcome,
     cancel_pending_jobs_for_path,
@@ -50,6 +52,10 @@ pub struct PlacedChange {
     pub placement: Option<Placement>,
 }
 
+/// How many files a pulled page may hold once files that were set aside join
+/// it. Its answer has a limit, and rules that change can free thousands.
+const PAGE_WITH_ARRIVALS: usize = 1000;
+
 /// How many files of a [`SetAsideGroup`] are named. A rule can leave out a
 /// folder of thousands.
 const NAMED_FILES: usize = 20;
@@ -67,8 +73,8 @@ pub struct SetAsideGroup {
 impl ActorHandle {
     /// Decide where each change of a pulled page goes, and set aside the files
     /// the folder can't hold. Files set aside earlier that fit now join the
-    /// page. While the files policy can't be read, only names decide, and what
-    /// is set aside stays so.
+    /// page while it has room, and later pages bring the rest. While the files
+    /// policy can't be read, only names decide, and what is set aside stays so.
     pub async fn place_pulled_page(
         &self,
         workspace_id: String,
@@ -179,8 +185,9 @@ pub(super) fn place_page_on_store(
         } else if was_aside {
             // The folder never had the file, so what a deletion would reach is
             // the person's own.
+            aside.push((change.path.clone(), reason_before(&change.path)));
             Some(Placement::SetAside)
-        } else if cfg!(windows) && dohc_engine_files::has_short_name(&change.path) {
+        } else if cfg!(windows) && has_short_name(&change.path) {
             Some(Placement::Stored)
         } else {
             None
@@ -188,30 +195,45 @@ pub(super) fn place_page_on_store(
         placed.push(PlacedChange { change, placement });
     }
     if !policy.is_degraded() {
-        for file in earlier {
-            if in_page.contains(&file.path) {
-                continue;
-            }
-            let change = MomentMaterializationChange {
+        let mut arriving: Vec<_> = earlier
+            .into_iter()
+            .filter(|file| !in_page.contains(&file.path))
+            .map(|file| MomentMaterializationChange {
                 version_id: active.clone(),
                 path: file.path,
                 operation: "write",
                 content_kind: file.content_kind.as_str(),
-            };
-            if reason(&change).is_none() {
-                placed.push(PlacedChange {
-                    change,
-                    placement: Some(Placement::Arriving),
-                });
-            }
+            })
+            .filter(|change| reason(change).is_none())
+            .collect();
+        // Each page starts at another one, so files that can't be written
+        // never keep the others waiting.
+        if !arriving.is_empty() {
+            let start = now_ms.rem_euclid(arriving.len() as i64) as usize;
+            arriving.rotate_left(start);
         }
+        arriving.truncate(PAGE_WITH_ARRIVALS.saturating_sub(placed.len()));
+        placed.extend(arriving.into_iter().map(|change| PlacedChange {
+            change,
+            placement: Some(Placement::Arriving),
+        }));
     }
     set_aside(store, workspace_id, &active, &aside, now_ms)?;
     Ok(placed)
 }
 
-/// Set each file aside that the version has, and cancel the writes queued for
-/// it. A path the version has no file at is skipped.
+/// Why a file that fits now was set aside. Only a name shaped like a short one
+/// can start to fit.
+fn reason_before(path: &str) -> SetAsideReason {
+    if has_short_name(path) {
+        SetAsideReason::Name
+    } else {
+        SetAsideReason::Rules
+    }
+}
+
+/// Set each file aside that the version has, and cancel the writes queued at
+/// its path. Those of a file that is gone since are cancelled too.
 pub(super) fn set_aside(
     store: &mut EngineStore,
     workspace_id: &str,
@@ -240,9 +262,32 @@ pub(super) fn set_aside_all_in_tx(
     now_ms: i64,
 ) -> Result<(), DomainError> {
     for (path, reason) in files {
-        if set_aside_in_tx(tx, workspace_id, version_id, path, reason.as_str())? {
-            cancel_pending_jobs_for_path(tx, workspace_id, path, now_ms)?;
+        set_aside_in_tx(tx, workspace_id, version_id, path, reason.as_str())?;
+        cancel_pending_jobs_for_path(tx, workspace_id, path, now_ms)?;
+    }
+    Ok(())
+}
+
+/// Cancel the writes that failed to bring these files, so none runs later,
+/// when a rule may leave its file out again. A file that isn't set aside keeps
+/// its write.
+pub(super) fn cancel_failed_arrivals(
+    store: &mut EngineStore,
+    workspace_id: &str,
+    version_id: &str,
+    paths: &[&str],
+    now_ms: i64,
+) -> Result<(), RuntimeError> {
+    let outcome = store.write_with(&NoFaults, |tx| {
+        for path in paths {
+            if is_set_aside_in(tx, workspace_id, version_id, path)? {
+                cancel_pending_jobs_for_path(tx, workspace_id, path, now_ms)?;
+            }
         }
+        Ok::<_, DomainError>(())
+    })?;
+    if matches!(outcome, TxnOutcome::Crashed { .. }) {
+        return Err(RuntimeError::OperationCrashed);
     }
     Ok(())
 }
@@ -286,10 +331,11 @@ pub(super) fn set_aside_impossible_names(
 /// it is cancelled and the file set aside, because retrying it would hold up
 /// everything queued behind it.
 ///
-/// A switch's write was planned with the row in view, so only its name can
-/// stop it. `replayed` says the job waited in the queue: a pulled change's
-/// write only waits there when dohc stopped before its page was placed, so it
-/// is placed now as the page would have been.
+/// A switch's write, and one that brings a file set aside, was planned with
+/// the row in view, so it runs while the file still fits. `replayed` says the
+/// job waited in the queue: a pulled change's write only waits there when dohc
+/// stopped before its page was placed, so it is placed now as the page would
+/// have been.
 pub(super) fn sets_aside_write(
     store: &mut EngineStore,
     root_dir: &Path,
@@ -303,15 +349,20 @@ pub(super) fn sets_aside_write(
     }
     let path = job.target_path.as_str();
     let impossible = name_is_impossible(path);
-    if job.job_id.starts_with("version-switch-") && !impossible {
-        return Ok(false);
-    }
     let Some(active) = active_version(store, workspace_id)? else {
         return Ok(false);
     };
     let reason = if impossible {
         SetAsideReason::Name
     } else if store.read_with(|conn| is_set_aside_in(conn, workspace_id, &active, path))? {
+        if job.job_id.starts_with("version-switch-") {
+            let policy = read_engine_search_policy(root_dir);
+            let secret = job.job_id.starts_with("version-switch-secret-mat_");
+            if !policy.is_degraded() && set_aside_reason(root_dir, path, secret, &policy).is_none()
+            {
+                return Ok(false);
+            }
+        }
         // The row keeps its reason. The next pull writes the file if it fits.
         let outcome = store.write_with(&NoFaults, |tx| {
             cancel_pending_jobs_for_path(tx, workspace_id, path, now_ms)
@@ -333,12 +384,6 @@ pub(super) fn sets_aside_write(
             None => return Ok(false),
         }
     };
-    if store
-        .read_with(|conn| file_kind_in(conn, workspace_id, &active, path))?
-        .is_none()
-    {
-        return Ok(false);
-    }
     set_aside(
         store,
         workspace_id,
@@ -353,9 +398,10 @@ pub(super) fn sets_aside_write(
 pub(super) struct SwitchLeaves {
     /// Paths the folder doesn't have the previous version's file at.
     pub(super) unheld: HashSet<String>,
-    /// The target version's files that stay set aside. One that fits arrives
-    /// with the next pull, unless the previous version already holds its path.
-    pub(super) waiting: HashSet<String>,
+    /// The target version's files that the folder still can't hold.
+    still: HashMap<String, SetAsideReason>,
+    /// Paths where anything in the folder is the person's own.
+    own: HashSet<String>,
 }
 
 impl SwitchLeaves {
@@ -378,16 +424,46 @@ impl SwitchLeaves {
         let SetAsideNow { still, fits } =
             set_aside_now(store, workspace_id, target_version_id, root_dir)?;
         let shown = target_version_id == disk_version_id;
-        let waiting = still
+        let mut own = unheld.clone();
+        own.extend(
+            fits.into_iter()
+                .map(|file| file.path)
+                .filter(|path| shown || !held(path)),
+        );
+        let still = still
             .into_iter()
-            .chain(
-                fits.into_iter()
-                    .filter(|file| shown || unheld.contains(&file.path) || !held(&file.path)),
-            )
-            .map(|file| file.path)
+            .map(|file| {
+                let reason = SetAsideReason::parse(&file.reason);
+                let reason = reason.unwrap_or_else(|| reason_before(&file.path));
+                (file.path, reason)
+            })
             .collect();
-        Ok(Self { unheld, waiting })
+        Ok(Self { unheld, still, own })
     }
+
+    /// Why the target version's file at `path` stays out of the folder, if it
+    /// does. One that fits is written, unless something of the person's stands
+    /// at its path or in the way of its folder. The next pull brings that one.
+    pub(super) fn keeps_out(&self, root_dir: &Path, path: &str) -> Option<SetAsideReason> {
+        self.still.get(path).copied().or_else(|| {
+            (self.own.contains(path) && !nothing_at(root_dir, path)).then(|| reason_before(path))
+        })
+    }
+}
+
+/// Whether the disk has nothing at `path`, and only folders above it.
+fn nothing_at(root_dir: &Path, path: &str) -> bool {
+    let target = root_dir.join(path);
+    let missing = |path: &Path| {
+        path.symlink_metadata()
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    };
+    missing(&target)
+        && target
+            .ancestors()
+            .skip(1)
+            .find(|folder| !missing(folder))
+            .is_some_and(Path::is_dir)
 }
 
 /// The version's files that are set aside.

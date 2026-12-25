@@ -3599,6 +3599,25 @@ fn reconcile_author_coverage(
     }
 }
 
+/// Leave a page that is set aside out of the folder. History has its text, so
+/// its writes end as done rather than failed, and its authors stay credited.
+fn end_writes_of_page_set_aside(
+    store: &mut EngineStore,
+    key: &DocKey,
+    path: &str,
+    now_ms: i64,
+    faults: &dyn FaultInjector,
+) -> Result<(), RuntimeError> {
+    match store.write_with(faults, |tx| {
+        dohc_engine_collab::author_coverage::supersede_in(tx, key, now_ms)?;
+        dohc_engine_storage::cancel_pending_jobs_for_path(tx, &key.workspace_id, path, now_ms)?;
+        Ok::<_, RuntimeError>(())
+    })? {
+        TxnOutcome::Committed(()) => Ok(()),
+        TxnOutcome::Crashed { .. } => Err(RuntimeError::OperationCrashed),
+    }
+}
+
 fn compensate_author_coverage(
     store: &mut EngineStore,
     key: &DocKey,
@@ -4114,7 +4133,16 @@ fn ydoc_settle_attempt_on_store(
             }
         }
     }
-    reconcile_author_coverage(store, key, now_ms, faults)?;
+    // What is at the path of a page that is set aside is the person's own, so
+    // the page is saved in History only.
+    let aside = store.read_with(|conn| {
+        dohc_engine_domain::is_set_aside_in(conn, &key.workspace_id, &key.version_id, path)
+    })?;
+    if aside {
+        end_writes_of_page_set_aside(store, key, path, now_ms, faults)?;
+    } else {
+        reconcile_author_coverage(store, key, now_ms, faults)?;
+    }
     let witness_resolver = doc_cache.reader_resolver.clone();
     let reader_resolver = if use_reader {
         doc_cache.reader_resolver.clone()
@@ -4368,14 +4396,16 @@ fn ydoc_settle_attempt_on_store(
     // probe that materialization uses. This must precede the settle transaction:
     // compensating only the marker after a rival is found would leave the new
     // head, moment, search row, and materialization job committed.
-    let bootstrap_absent = live_audit.is_some_and(|audit| {
-        head_probe.as_ref().is_some_and(|head| {
-            audit.permits_absent_bootstrap(&head.latest_moment_id, &head.blob_sha256)
+    let bootstrap_absent = !aside
+        && live_audit.is_some_and(|audit| {
+            head_probe.as_ref().is_some_and(|head| {
+                audit.permits_absent_bootstrap(&head.latest_moment_id, &head.blob_sha256)
+            })
         })
-    }) && matches!(
-        probe_projection_target(root_dir, path, ProjectionTargetKind::Plaintext),
-        ProjectionTargetState::Absent
-    );
+        && matches!(
+            probe_projection_target(root_dir, path, ProjectionTargetKind::Plaintext),
+            ProjectionTargetState::Absent
+        );
     let taken = if bootstrap_absent {
         None
     } else {
@@ -4388,6 +4418,8 @@ fn ydoc_settle_attempt_on_store(
     };
     let disk_preimage = if bootstrap_absent {
         Some(Preimage::Absent)
+    } else if aside {
+        probe_sha.clone().map(Preimage::Present)
     } else {
         ydoc_settle_disk_preimage(
             root_dir,
@@ -4443,7 +4475,7 @@ fn ydoc_settle_attempt_on_store(
             sha256: current.blob_sha256,
             // Any pending job for this head was replayed above, and a Blocked
             // replay returns Err rather than reaching here.
-            materialized: true,
+            materialized: !aside,
             collection_reconcile_required,
             projection,
         })));
@@ -4481,7 +4513,7 @@ fn ydoc_settle_attempt_on_store(
             path: current.path,
             content: inband_settled_content(current.text),
             sha256: current.blob_sha256,
-            materialized: true,
+            materialized: !aside,
             collection_reconcile_required,
             projection,
         })));
@@ -4519,8 +4551,7 @@ fn ydoc_settle_attempt_on_store(
         witness_source_sha256,
     } = projection;
     let projected_text = settled_content_override.unwrap_or(ydoc_projected_text);
-    let pending_temp = root_guard
-        .is_none()
+    let pending_temp = (root_guard.is_none() && !aside)
         .then(|| {
             let previous_moment = head_probe
                 .as_ref()
@@ -4841,20 +4872,25 @@ fn ydoc_settle_attempt_on_store(
     );
     let prepared =
         pending_temp.map_or_else(PreparedTemps::default, |temp| temp.finish(store, &job));
-    let job_outcome = materialize_one_prepared(
-        store,
-        root_dir,
-        &job,
-        &MaterializeOptions {
-            holds: None,
-            policy: DurabilityPolicy::per_os(),
-            replacer: &StdReplacer,
-            backoff: &StdBackoff,
-            now_ms,
-            faults,
-        },
-        &prepared,
-    );
+    let job_outcome = if aside {
+        end_writes_of_page_set_aside(store, key, path, now_ms, faults)?;
+        Ok(JobOutcome::Blocked)
+    } else {
+        materialize_one_prepared(
+            store,
+            root_dir,
+            &job,
+            &MaterializeOptions {
+                holds: None,
+                policy: DurabilityPolicy::per_os(),
+                replacer: &StdReplacer,
+                backoff: &StdBackoff,
+                now_ms,
+                faults,
+            },
+            &prepared,
+        )
+    };
     let job_outcome = match job_outcome {
         Ok(outcome) => outcome,
         Err(error) => {
@@ -4899,7 +4935,8 @@ fn ydoc_settle_attempt_on_store(
             // report the committed settle — but say plainly that disk did not
             // move, so no caller reports the document as saved over an
             // artifact that never changed. The retry records the suppression
-            // identity again before its replace.
+            // identity again before its replace. A page set aside has no write
+            // pending, and it is as true of it that the disk did not move.
             self_writes.retract(
                 &key.workspace_id,
                 &write.snapshot.path,

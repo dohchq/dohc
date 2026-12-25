@@ -127,9 +127,14 @@ pub struct SecretWrite {
 /// inside the change's transaction, only when the change queues a job for the
 /// active version, so a refusal leaves nothing recorded. A job for another
 /// version expects what the change itself knows, and the version switch
-/// checks the file.
-pub type SecretDiskCheck<'a> =
-    &'a dyn Fn(&Connection, &str, &str, MaterializationOperation) -> Result<Preimage, DomainError>;
+/// checks the file. None says the folder can't hold the file, so no job is
+/// queued and the file is set aside.
+pub type SecretDiskCheck<'a> = &'a dyn Fn(
+    &Connection,
+    &str,
+    &str,
+    MaterializationOperation,
+) -> Result<Option<Preimage>, DomainError>;
 
 /// Whether a secret write's plaintext must reach disk or is already there.
 #[derive(Clone, Copy)]
@@ -526,11 +531,7 @@ impl<'a> SecretFileStore<'a> {
             if tip.is_none_or(|tip| tip.as_bytes() != input.text.as_bytes()) {
                 return Err(DomainError::CaptureNotOwned);
             }
-            committed(self.store.write_with(faults, |tx| {
-                crate::end_set_aside_in_tx(tx, &ws, &input.version_id, &path)
-            })?)?;
-        }
-        if !input.claim_foreign_head {
+        } else if !input.claim_foreign_head {
             let version = input.version_id.clone();
             let path = path.clone();
             let owner_ws = ws.clone();
@@ -605,7 +606,8 @@ impl<'a> SecretFileStore<'a> {
     }
 
     /// Mark the current tip's secret materialization as complete (capture
-    /// verified the plaintext on disk). A missing tip is a no-op.
+    /// verified the plaintext on disk), and the file as no longer set aside. A
+    /// missing tip is a no-op.
     fn mark_tip_materialized(
         &mut self,
         workspace_id: &str,
@@ -616,6 +618,7 @@ impl<'a> SecretFileStore<'a> {
     ) -> Result<(), DomainError> {
         let ws = workspace_id.to_owned();
         let owner_ws = workspace_id.to_owned();
+        let owner_version = version_id.to_owned();
         let version = version_id.to_owned();
         let secret_path = path.to_owned();
         let tip = self.store.read_with(move |conn| {
@@ -644,6 +647,7 @@ impl<'a> SecretFileStore<'a> {
         let ciphertext_sha = dohc_engine_storage::hex_sha256(&ciphertext);
         let target_path = path.to_owned();
         let outcome = self.store.write_with(faults, move |tx| {
+            crate::end_set_aside_in_tx(tx, &owner_ws, &owner_version, &target_path)?;
             dohc_engine_storage::record_completed_job(
                 tx,
                 &MaterializationJobSpec {
@@ -1654,8 +1658,8 @@ where
 }
 
 /// Queue the job a protected change makes for `spec`'s file. For the active
-/// version, `check` gives what the job expects the file to hold. A job for
-/// another version keeps `spec.preimage`.
+/// version, `check` gives what the job expects the file to hold, or sets the
+/// file aside. A job for another version keeps `spec.preimage`.
 fn queue_secret_job(
     tx: &Transaction<'_>,
     check: SecretDiskCheck<'_>,
@@ -1664,7 +1668,13 @@ fn queue_secret_job(
     mut spec: MaterializationJobSpec,
 ) -> Result<(), DomainError> {
     if crate::store::version_is_active(tx, &spec.workspace_id, version_id)? {
-        spec.preimage = check(tx, version_id, &spec.target_path, operation)?;
+        let Some(preimage) = check(tx, version_id, &spec.target_path, operation)? else {
+            // Only its name keeps a protected file out.
+            let (workspace_id, path) = (&spec.workspace_id, &spec.target_path);
+            crate::set_aside_in_tx(tx, workspace_id, version_id, path, "name")?;
+            return Ok(());
+        };
+        spec.preimage = preimage;
     }
     match operation {
         MaterializationOperation::Write => enqueue_job(tx, &spec)?,

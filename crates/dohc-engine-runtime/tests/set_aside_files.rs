@@ -92,6 +92,44 @@ impl Home {
             .unwrap();
     }
 
+    /// Change the store as only another program could, with dohc closed.
+    fn edit_store(&mut self, edit: impl FnOnce(&rusqlite::Transaction<'_>)) {
+        self.supervisor.close(&self.db).unwrap();
+        EngineStore::open(&self.db, 20)
+            .unwrap()
+            .write_with(&NoFaults, |tx| {
+                edit(tx);
+                Ok::<_, dohc_engine_storage::StorageError>(())
+            })
+            .unwrap();
+        self.actor = self.supervisor.open(&self.db, 21).unwrap().actor;
+    }
+
+    /// The paths with a queued write.
+    fn queued(&mut self) -> Vec<String> {
+        let mut paths = Vec::new();
+        self.edit_store(|tx| {
+            paths = tx
+                .prepare(
+                    "SELECT target_path FROM materialization_jobs \
+                     WHERE status = 'pending' ORDER BY target_path",
+                )
+                .unwrap()
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+        });
+        paths
+    }
+
+    async fn replay(&self) {
+        self.actor
+            .materialize_replay_pending(self.scratch.path().into(), WS.into(), 22)
+            .await
+            .unwrap();
+    }
+
     /// Write a pulled page of `paths` to the folder.
     async fn page(&self, paths: &[&str]) {
         let changes: Vec<_> = paths.iter().map(|path| (*path, "write")).collect();
@@ -99,6 +137,13 @@ impl Home {
     }
 
     async fn page_of(&self, changes: &[(&str, &'static str)]) {
+        self.try_page_of(changes).await.expect("the page finishes");
+    }
+
+    async fn try_page_of(
+        &self,
+        changes: &[(&str, &'static str)],
+    ) -> Result<(), dohc_engine_runtime::RuntimeError> {
         let changes = changes
             .iter()
             .map(|(path, operation)| MomentMaterializationChange {
@@ -118,7 +163,6 @@ impl Home {
                 CancellationToken::new(),
             )
             .await
-            .expect("the page finishes");
     }
 
     /// Record that another computer deleted `path`, as applying a page does:
@@ -283,6 +327,35 @@ impl Home {
     }
 }
 
+/// Queue the write that recording a pulled live page queues for each of `paths`.
+fn queue_writes(tx: &rusqlite::Transaction<'_>, paths: &[&str]) {
+    for path in paths {
+        tx.execute(
+            "INSERT INTO materialization_jobs (job_id, target_path, content_sha256, \
+               preimage_present, preimage_sha256, target_generation, status, \
+               created_at_ms, completed_at_ms, operation, workspace_id) \
+             SELECT 'ydoc-mat_' || s.latest_moment_id, a.path, s.blob_sha256, 0, NULL, \
+               m.moment_order, 'pending', 10, NULL, 'write', a.workspace_id \
+             FROM path_aliases a \
+             JOIN snapshots s USING (workspace_id, version_id, object_id) \
+             JOIN moments m ON m.workspace_id = s.workspace_id \
+               AND m.moment_id = s.latest_moment_id \
+             WHERE a.workspace_id = ?1 AND a.path = ?2",
+            rusqlite::params![WS, path],
+        )
+        .unwrap();
+    }
+}
+
+/// Queue again what was queued before and has ended.
+fn queue_again(tx: &rusqlite::Transaction<'_>) {
+    tx.execute(
+        "UPDATE materialization_jobs SET status = 'pending', completed_at_ms = NULL",
+        [],
+    )
+    .unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_rest_of_the_page_arrives_and_the_file_is_never_deleted_or_edited() {
     let home = Home::new().await;
@@ -392,37 +465,9 @@ async fn a_queued_write_for_one_does_not_stop_the_queue() {
     home.receive("main", &bare, "ydoc").await;
     std::fs::create_dir(home.disk("renders")).unwrap();
     std::fs::write(home.disk("renders/a.md"), "mine").unwrap();
-    home.supervisor.close(&home.db).unwrap();
-    {
-        let mut store = EngineStore::open(&home.db, 20).unwrap();
-        store
-            .write_with(&NoFaults, |tx| {
-                for path in paths {
-                    tx.execute(
-                        "INSERT INTO materialization_jobs (job_id, target_path, content_sha256, \
-                           preimage_present, preimage_sha256, target_generation, status, \
-                           created_at_ms, completed_at_ms, operation, workspace_id) \
-                         SELECT 'ydoc-mat_' || s.latest_moment_id, a.path, s.blob_sha256, 0, NULL, \
-                           m.moment_order, 'pending', 10, NULL, 'write', a.workspace_id \
-                         FROM path_aliases a \
-                         JOIN snapshots s USING (workspace_id, version_id, object_id) \
-                         JOIN moments m ON m.workspace_id = s.workspace_id \
-                           AND m.moment_id = s.latest_moment_id \
-                         WHERE a.workspace_id = ?1 AND a.path = ?2",
-                        rusqlite::params![WS, path],
-                    )
-                    .map_err(dohc_engine_storage::StorageError::corrupt_public)?;
-                }
-                Ok::<_, dohc_engine_storage::StorageError>(())
-            })
-            .unwrap();
-    }
-    home.actor = home.supervisor.open(&home.db, 21).unwrap().actor;
+    home.edit_store(|tx| queue_writes(tx, &paths));
 
-    home.actor
-        .materialize_replay_pending(home.scratch.path().into(), WS.into(), 22)
-        .await
-        .unwrap();
+    home.replay().await;
 
     assert!(home.on_disk("plan.md").is_some());
     assert_eq!(home.on_disk("renders/a.md").as_deref(), Some("mine"));
@@ -512,18 +557,13 @@ async fn its_deletion_elsewhere_is_done_with_its_page() {
     home.page(&["renders/a.md"]).await;
     home.receive_deletion("renders/a.md").await;
     // A pull notes each file it takes out of History.
-    home.supervisor.close(&home.db).unwrap();
-    EngineStore::open(&home.db, 20)
-        .unwrap()
-        .write_with(&NoFaults, |tx| {
-            tx.execute(
-                "INSERT INTO pulled_removals VALUES (?1, 'main', ?2, ?2)",
-                [WS, "renders/a.md"],
-            )
-            .map_err(dohc_engine_storage::StorageError::persist_public)
-        })
+    home.edit_store(|tx| {
+        tx.execute(
+            "INSERT INTO pulled_removals VALUES (?1, 'main', ?2, ?2)",
+            [WS, "renders/a.md"],
+        )
         .unwrap();
-    home.actor = home.supervisor.open(&home.db, 21).unwrap().actor;
+    });
     let text = "renders/a.md from main";
     assert!(!home.find("renders/a.md", text).await, "the pull has it");
 
@@ -570,7 +610,7 @@ async fn rules_that_cannot_be_read_keep_it_out() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_version_change_leaves_one_that_fits_now_to_the_next_page() {
+async fn a_version_change_brings_one_that_fits_now_where_nothing_stands() {
     let home = Home::new().await;
     for path in ["renders/a.md", "renders/b.md"] {
         home.receive("main", path, "sync").await;
@@ -581,18 +621,55 @@ async fn a_version_change_leaves_one_that_fits_now_to_the_next_page() {
     std::fs::write(home.disk("renders/a.md"), "mine").unwrap();
     home.allow_everything();
 
-    home.switch("draft").await;
-    assert_eq!(home.on_disk("renders/a.md").as_deref(), Some("mine"));
-    assert_eq!(home.on_disk("renders/b.md"), None);
-    home.switch("main").await;
-    assert_eq!(home.on_disk("renders/a.md").as_deref(), Some("mine"));
+    for version in ["draft", "main"] {
+        home.switch(version).await;
+        assert_eq!(home.on_disk("renders/a.md").as_deref(), Some("mine"));
+        assert_eq!(
+            home.on_disk("renders/b.md").as_deref(),
+            Some("renders/b.md from main")
+        );
+        assert_eq!(
+            home.set_aside().await,
+            [("waiting", vec!["renders/a.md".to_owned()])]
+        );
+    }
 
     // Once one version's file is in the folder, a change brings the other's.
     std::fs::remove_file(home.disk("renders/a.md")).unwrap();
     home.page(&[]).await;
-    assert!(home.on_disk("renders/b.md").is_some());
     home.switch("draft").await;
     assert_eq!(home.set_aside().await, []);
+}
+
+/// A version made on another computer comes without a word about what is set
+/// aside here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_version_made_elsewhere_leaves_the_persons_own_file() {
+    let mut home = Home::new().await;
+    for path in ["renders/a.md", "renders/b.md"] {
+        home.receive("main", path, "sync").await;
+    }
+    home.page(&["renders/a.md", "renders/b.md"]).await;
+    home.named_version("draft").await;
+    home.edit_store(|tx| {
+        tx.execute("DELETE FROM set_aside_files WHERE version_id = 'draft'", [])
+            .unwrap();
+    });
+    std::fs::create_dir(home.disk("renders")).unwrap();
+    std::fs::write(home.disk("renders/a.md"), "mine").unwrap();
+    home.allow_everything();
+    let before = home.moments().await;
+
+    home.switch("draft").await;
+
+    assert_eq!(home.on_disk("renders/a.md").as_deref(), Some("mine"));
+    assert!(home.on_disk("renders/b.md").is_some());
+    assert_eq!(
+        home.set_aside().await,
+        [("waiting", vec!["renders/a.md".to_owned()])]
+    );
+    assert!(!home.find("renders/a.md", "mine").await);
+    assert_eq!(home.moments().await, before);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -602,4 +679,347 @@ async fn a_folder_marker_follows_no_rule() {
     home.page(&["renders/.dohc-access"]).await;
     assert!(home.on_disk("renders/.dohc-access").is_some());
     assert_eq!(home.set_aside().await, []);
+}
+
+/// The engine's own pages, as a hosted home has them, keep no copy of a file
+/// they replace.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_that_fits_now_never_replaces_the_persons_own_file() {
+    let home = Home::new().await;
+    for path in ["renders/a.md", "renders/b.md"] {
+        home.receive("main", path, "sync").await;
+    }
+    home.page(&["renders/a.md", "renders/b.md"]).await;
+    std::fs::create_dir(home.disk("renders")).unwrap();
+    std::fs::write(home.disk("renders/a.md"), "mine").unwrap();
+    home.allow_everything();
+
+    home.page(&[]).await;
+
+    assert_eq!(home.on_disk("renders/a.md").as_deref(), Some("mine"));
+    assert!(home.on_disk("renders/b.md").is_some());
+    assert_eq!(
+        home.set_aside().await,
+        [("waiting", vec!["renders/a.md".to_owned()])]
+    );
+}
+
+/// One page can bring a new file to the path and delete it again. The page
+/// waits until dohc has looked at the person's own file there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_file_there_and_gone_again_leaves_the_persons_own_file() {
+    let home = Home::new().await;
+    home.receive("main", "renders/a.md", "sync").await;
+    home.page(&["renders/a.md"]).await;
+    std::fs::create_dir(home.disk("renders")).unwrap();
+    std::fs::write(home.disk("renders/a.md"), "mine").unwrap();
+    home.allow_everything();
+
+    home.receive_deletion("renders/a.md").await;
+    home.actor
+        .versioned_text_write(
+            WriteText {
+                workspace_id: WS.into(),
+                version_id: "main".into(),
+                object_id: "another-object".into(),
+                path: "renders/a.md".into(),
+                text: "another".into(),
+                moment_id: "another".into(),
+                metadata_origin: "sync".into(),
+                metadata_summary: None,
+                metadata_correlation_id: None,
+                author_json: None,
+                now_ms: 16,
+                request_id: None,
+            },
+            Arc::new(NoFaults),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let elsewhere = ScratchDir::new().unwrap();
+    home.actor
+        .versioned_text_delete(
+            DeleteTextFile {
+                workspace_id: WS.into(),
+                version_id: "main".into(),
+                path: "renders/a.md".into(),
+                moment_id: "deleted-again".into(),
+                request_id: None,
+                metadata_origin: "sync".into(),
+                metadata_summary: None,
+                metadata_correlation_id: None,
+                author_json: None,
+                now_ms: 17,
+            },
+            elsewhere.path().into(),
+            Arc::new(()),
+            Arc::new(NoFaults),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let page = [("renders/a.md", "delete")];
+    home.try_page_of(&page).await.unwrap_err();
+    assert_eq!(home.on_disk("renders/a.md").as_deref(), Some("mine"));
+
+    assert!(home.find("renders/a.md", "mine").await);
+    home.page_of(&page).await;
+    assert_eq!(home.on_disk("renders/a.md").as_deref(), Some("mine"));
+}
+
+/// A page's answer has a limit, and one rule can hold thousands of files.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_brings_no_more_than_it_has_room_for() {
+    let home = Home::new().await;
+    let files: Vec<String> = (0..1100).map(|n| format!("renders/{n:04}.md")).collect();
+    let files: Vec<&str> = files.iter().map(String::as_str).collect();
+    for path in &files {
+        home.receive("main", path, "sync").await;
+    }
+    home.page(&files).await;
+    home.allow_everything();
+
+    let mut brought = std::collections::BTreeSet::new();
+    for now_ms in [0, 550] {
+        let placed = home
+            .actor
+            .place_pulled_page(
+                WS.into(),
+                home.scratch.path().into(),
+                vec![MomentMaterializationChange {
+                    version_id: "main".into(),
+                    path: "plan.md".into(),
+                    operation: "delete",
+                    content_kind: "text",
+                }],
+                now_ms,
+            )
+            .await
+            .unwrap();
+        assert_eq!(placed.len(), 1000);
+        brought.extend(placed.into_iter().map(|placed| placed.change.path));
+    }
+    assert!(files.iter().all(|path| brought.contains(*path)));
+}
+
+/// A write queued for a file that is gone since would fail at every start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_queued_write_for_one_that_is_gone_ends() {
+    let mut home = Home::new().await;
+    let long = long_name();
+    home.receive("main", &long, "ydoc").await;
+    home.edit_store(|tx| queue_writes(tx, &[&long]));
+    home.receive_deletion(&long).await;
+    // Moving the file away leaves the write queued.
+    home.edit_store(|tx| {
+        tx.execute(
+            "UPDATE materialization_jobs SET status = 'pending', completed_at_ms = NULL \
+             WHERE operation = 'write'",
+            [],
+        )
+        .unwrap();
+        tx.execute(
+            "DELETE FROM materialization_jobs WHERE operation = 'delete'",
+            [],
+        )
+        .unwrap();
+    });
+    assert_eq!(home.queued(), [long.clone()]);
+
+    home.page_of(&[(&long, "delete")]).await;
+    assert_eq!(home.queued(), [""; 0]);
+
+    // dohc can stop before the page is placed.
+    home.edit_store(queue_again);
+    home.replay().await;
+    assert_eq!(home.queued(), [""; 0]);
+}
+
+/// The write that failed must not run later, when a rule leaves the file out
+/// again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_that_could_not_be_written_leaves_no_write_behind() {
+    let mut home = Home::new().await;
+    home.receive("main", "renders/a.md", "sync").await;
+    home.page(&["renders/a.md"]).await;
+    home.allow_everything();
+    // A file of the person's stands where its folder goes.
+    std::fs::write(home.disk("renders"), "mine").unwrap();
+
+    home.page(&[]).await;
+    assert_eq!(home.queued(), [""; 0]);
+    // The desktop writes some files itself and asks for the rest.
+    home.actor
+        .materialize_approved_heads(
+            WS.into(),
+            home.scratch.path().into(),
+            [(
+                "renders/a.md".to_owned(),
+                dohc_engine_storage::Preimage::Absent,
+            )]
+            .into(),
+            Arc::new(()),
+            31,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(home.queued(), [""; 0]);
+
+    // dohc can stop before it cancels the write.
+    home.edit_store(queue_again);
+    std::fs::remove_file(home.disk("renders")).unwrap();
+    std::fs::write(home.disk(".dohc/files.toml"), RULES).unwrap();
+    home.replay().await;
+    assert_eq!(home.on_disk("renders/a.md"), None);
+    assert_eq!(home.queued(), [""; 0]);
+    assert_eq!(
+        home.set_aside().await,
+        [("rules", vec!["renders/a.md".to_owned()])]
+    );
+}
+
+/// A page that is set aside can still be open: another computer edits it live.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn typing_in_one_is_saved_in_history_only() {
+    use dohc_engine_collab::{ContentKind, Regime, Ydoc};
+    let mut home = Home::new().await;
+    for path in ["renders/mine.txt", "renders/none.txt"] {
+        home.receive("main", path, "sync").await;
+    }
+    home.page(&["renders/mine.txt", "renders/none.txt"]).await;
+    std::fs::create_dir(home.disk("renders")).unwrap();
+    std::fs::write(home.disk("renders/mine.txt"), "mine").unwrap();
+
+    for path in ["renders/mine.txt", "renders/none.txt"] {
+        let state = home
+            .actor
+            .ydoc_open_state(
+                WS.into(),
+                40,
+                true,
+                None,
+                "main".into(),
+                path.into(),
+                Some(ContentKind::Plaintext),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        for typed in ["one ", "two "] {
+            home.actor
+                .ydoc_record_update(
+                    state.key.clone(),
+                    path.into(),
+                    ContentKind::Plaintext,
+                    Regime::LocalOnly,
+                    Ydoc::wire().plaintext_insert(0, typed),
+                    None,
+                    None,
+                    None,
+                    false,
+                    None,
+                    None,
+                    41,
+                    Arc::new(NoFaults),
+                    CancellationToken::new(),
+                    None,
+                )
+                .await
+                .unwrap();
+            // Saving again with nothing typed since changes nothing.
+            for changes in [1, 0] {
+                let before = home.moments().await;
+                let settled = home
+                    .actor
+                    .ydoc_settle(
+                        home.scratch.path().into(),
+                        state.key.clone(),
+                        path.into(),
+                        ContentKind::Plaintext,
+                        state.lineage_claim_id.clone(),
+                        state.head_blob_sha256.clone(),
+                        "typing".into(),
+                        Arc::new(()),
+                        42,
+                        Arc::new(NoFaults),
+                        CancellationToken::new(),
+                        None,
+                        None,
+                    )
+                    .await
+                    .expect("the page is saved");
+                let dohc_engine_runtime::YdocSettleOutcome::Settled(settled) = settled else {
+                    panic!("nothing else changed the page");
+                };
+                assert!(!settled.materialized);
+                assert!(settled.content.unwrap().contains(typed));
+                assert_eq!(home.moments().await, before + changes);
+            }
+        }
+    }
+
+    assert_eq!(home.on_disk("renders/mine.txt").as_deref(), Some("mine"));
+    assert_eq!(home.on_disk("renders/none.txt"), None);
+    assert_eq!(home.queued(), [""; 0]);
+    assert_eq!(
+        home.set_aside().await,
+        [(
+            "rules",
+            vec!["renders/mine.txt".to_owned(), "renders/none.txt".to_owned()]
+        )]
+    );
+}
+
+/// A protected file whose name this disk can't hold is changed in History.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_protected_change_where_the_folder_has_no_file_is_kept() {
+    let mut home = Home::new().await;
+    let key =
+        dohc_engine_crypto::create_key_file(&home.scratch.path().join(".dohc/engine")).unwrap();
+    let path = format!("{}/.env", "p".repeat(300));
+    let write = |text: &str, moment: &str| {
+        home.actor.write_secret_file(
+            dohc_engine_domain::SecretWrite {
+                workspace_id: WS.into(),
+                version_id: "main".into(),
+                path: path.clone(),
+                text: text.into(),
+                moment_id: moment.into(),
+                metadata_origin: "api".into(),
+                metadata_summary: None,
+                metadata_correlation_id: None,
+                now_ms: 40,
+            },
+            dohc_engine_runtime::SecretWriteDisk::Queue {
+                root_dir: home.scratch.path().into(),
+            },
+            key.clone(),
+            Arc::new(NoFaults),
+            CancellationToken::new(),
+        )
+    };
+    write("KEY=one", "first").await.unwrap();
+    assert_eq!(home.set_aside().await, [("name", vec![path.clone()])]);
+    write("KEY=two", "second").await.unwrap();
+    for (undone, moment) in [("second", "back-to-one"), ("first", "back-to-none")] {
+        home.actor
+            .restore_secret_file(
+                home.scratch.path().into(),
+                WS.into(),
+                path.clone(),
+                undone.into(),
+                moment.into(),
+                "restore".into(),
+                None,
+                None,
+                41,
+                Arc::new(NoFaults),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+    }
+    assert_eq!(home.set_aside().await, []);
+    assert_eq!(home.queued(), [""; 0]);
 }

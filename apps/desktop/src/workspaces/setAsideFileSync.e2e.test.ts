@@ -102,6 +102,40 @@ describe.skipIf(engine.missing)("a file from another computer that this one can'
     );
   }
 
+  // Windows also finds "n ames" under the short name it makes for it, "NAMES~1".
+  it.skipIf(process.platform !== "win32")(
+    "restores a protected one in History, away from this computer's own file",
+    async () => {
+      await twoDevices({
+        passphrase: "set aside passphrase",
+        seed: async (here) => {
+          await write(here, "names~1/.env", "KEY=one\n");
+          await write(here, "names~1/.env", "KEY=two\n");
+          await write(here, "plan.md", "plan\n");
+        },
+        prepare: async (root) => {
+          await mkdir(join(root, "n ames"), { recursive: true });
+          await writeFile(join(root, "n ames/.env"), "KEY=mine\n");
+        },
+        work: async (here, there) => {
+          await pull(there);
+          expect(await text(there, "plan.md")).toBe("plan\n");
+          const { capture } = there.daemon;
+          const { moments } = await capture.listMoments({ limit: 100 });
+          const latest = moments.find((moment) => moment.path === "names~1/.env");
+          await capture.restoreFileToBeforeMoment(latest!.id);
+          expect(await text(there, "n ames/.env")).toBe("KEY=mine\n");
+
+          await push(there);
+          await pull(here);
+          expect(await text(here, "names~1/.env")).toBe("KEY=one\n");
+          expect(await deletedPaths(here)).toEqual([]);
+        },
+      });
+    },
+    120_000,
+  );
+
   it("arrives by itself once this computer's rules allow it", async () => {
     await twoDevices({
       seed: async (here) => {
