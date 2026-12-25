@@ -1446,6 +1446,17 @@ describe("people and links on one surface", () => {
       });
       return checks;
     };
+    const inviteCy = async (user: User) => {
+      bridgeMock.createRelayShare.mockResolvedValue({
+        shareId: "share-cy",
+        grantId: "cy",
+        shareCode: SHARE_CODE,
+        recipientEmail: "cy@dohc.test",
+      });
+      await user.type(screen.getByTestId("share-email"), "cy@dohc.test");
+      await user.click(screen.getByTestId("share-create"));
+      await screen.findByTestId("share-invited-cy");
+    };
 
     it("shows who had access with their menus off, then only who still does", async () => {
       const checks = holdChecks();
@@ -1460,15 +1471,7 @@ describe("people and links on one surface", () => {
       expect(screen.queryByRole("menu", { hidden: true })).toBeNull();
 
       // Someone invited meanwhile is the relay's own answer, so they can change at once.
-      bridgeMock.createRelayShare.mockResolvedValue({
-        shareId: "share-cy",
-        grantId: "cy",
-        shareCode: SHARE_CODE,
-        recipientEmail: "cy@dohc.test",
-      });
-      await user.type(screen.getByTestId("share-email"), "cy@dohc.test");
-      await user.click(screen.getByTestId("share-create"));
-      await screen.findByTestId("share-invited-cy");
+      await inviteCy(user);
       expect(menuOf("cy").disabled).toBe(false);
       expect(menuOf("ben").disabled).toBe(true);
 
@@ -1513,6 +1516,74 @@ describe("people and links on one surface", () => {
       await user.click(within(failed).getByRole("button", { name: "Try again" }));
       await waitFor(() => expect(checks).toHaveLength(3));
       expect(screen.queryByTestId("share-invited-ana")).toBeNull();
+    });
+
+    it("leaves on the menu of someone just invited when main lists them before the check ends", async () => {
+      const checks = holdChecks();
+      bridgeMock.listSharingAccess.mockResolvedValue(unlisted);
+      const user = userEvent.setup();
+      render(<RelayShareDialog workspaceId="ws-1" target={PLAN} onClose={() => {}} />);
+      await waitFor(() => expect(checks).toHaveLength(1));
+      await act(async () => checks[0]!.resolve({ status: "unavailable" }));
+      await screen.findByTestId("share-people-failed");
+
+      // The invitation starts another check, and main has a list by now.
+      bridgeMock.listSharingAccess.mockResolvedValue(
+        sharingAccess([ben, invitedRow("cy", "cy@dohc.test")]),
+      );
+      await inviteCy(user);
+      await screen.findByTestId("share-invited-ben");
+      expect(menuOf("ben").disabled).toBe(true);
+      expect(menuOf("cy").disabled).toBe(false);
+      expect(screen.getAllByTestId("share-invited-cy")).toHaveLength(1);
+      await act(async () => checks.at(-1)!.resolve({ status: "requested" }));
+      await waitFor(() => expect(menuOf("ben").disabled).toBe(false));
+    });
+
+    it("keeps an open app review closed until the check ends after sharing stops and returns", async () => {
+      const id = "11111111-2222-4333-8444-555555555555";
+      const paths: [string] = [`canvas-${id}`];
+      const checks = holdChecks();
+      bridgeMock.listSharingAccess.mockResolvedValue(
+        sharingAccess([
+          invitedRow("ana", "ana@dohc.test", { selector: { paths, versionId: null } }),
+        ]),
+      );
+      bridgeMock.publishOwnerApp.mockResolvedValue({ kind: "canvasApps", generation: 1, apps: [] });
+      const dialog = (accessContext: AccessContext) => (
+        <RelayShareDialog
+          workspaceId="ws-1"
+          target={{ kind: "paths", paths, canvas: { id } }}
+          onClose={() => {}}
+          accessContext={accessContext}
+        />
+      );
+      const review = () => screen.queryByRole("region", { name: /^Apps for / });
+      const user = userEvent.setup();
+      const view = render(dialog(CAN_SHARE));
+      await screen.findByTestId("share-invited-ana");
+      await act(async () => checks[0]!.resolve({ status: "requested" }));
+      await waitFor(() => expect(menuOf("ana").disabled).toBe(false));
+      await choosePersonOption(user, screen.getByTestId("share-invited-ana"), "Manage apps…");
+      expect(review()).toBeTruthy();
+
+      view.rerender(
+        dialog(
+          accessContextFor({
+            connected: false,
+            workspaceSynced: false,
+            workspaceSyncConnected: false,
+          }),
+        ),
+      );
+      expect(screen.queryByTestId("share-invited-ana")).toBeNull();
+      view.rerender(dialog(CAN_SHARE));
+      await screen.findByTestId("share-invited-ana");
+      expect(menuOf("ana").disabled).toBe(true);
+      expect(review()).toBeNull();
+      await act(async () => checks.at(-1)!.resolve({ status: "requested" }));
+      await waitFor(() => expect(menuOf("ana").disabled).toBe(false));
+      expect(review()).toBeTruthy();
     });
 
     it("closes, and leaves one workspace's people out of the next", async () => {

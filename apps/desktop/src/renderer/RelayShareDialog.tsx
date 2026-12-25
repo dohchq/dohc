@@ -226,7 +226,7 @@ function useListedPeople(input: {
 
 // `scope` names the workspace and the selection. The list is read while
 // sharing can work, and again whenever `revision` changes. `saved` is whom
-// main last listed, and only until the first check ends.
+// main last listed, and only while a check runs with no checked list to show.
 function useSharedPeople(input: {
   workspaceId: string;
   target: RelayShareTarget;
@@ -353,11 +353,12 @@ export function RelayShareDialog(props: {
     ...(props.shareRemovals ? { shareRemovals: props.shareRemovals } : {}),
     ...(props.disconnectedAgents ? { disconnectedAgents: props.disconnectedAgents } : {}),
   });
-  // One of the two is empty: a check that ends replaces the saved people.
-  const listedPeople = [...invited.saved, ...invited.people];
-  const invitedPeople = (
-    held ? [] : [...local.answered(listedPeople), ...local.unlisted(listedPeople)]
-  ).filter(
+  const knownPeople = [...local.answered(invited.people), ...local.unlisted(invited.people)];
+  // Someone this dialog already has an answer for is not waiting for the check.
+  const uncheckedPeople = invited.saved.filter(
+    (person) => !knownPeople.some((known) => known.grantId === person.grantId),
+  );
+  const invitedPeople = (held ? [] : [...uncheckedPeople, ...knownPeople]).filter(
     (person) =>
       !linkPane.peopleGrantIds.has(person.grantId) && !removedNow.includes(person.grantId),
   );
@@ -489,7 +490,7 @@ export function RelayShareDialog(props: {
                       workspaceId={props.workspaceId}
                       target={props.target}
                       person={person}
-                      checking={invited.saved.some(({ grantId }) => grantId === person.grantId)}
+                      checking={uncheckedPeople.includes(person)}
                       shareRemovals={props.shareRemovals}
                       shareCodeToo={
                         invitationCanBeBrowserLink(person.access, props.target) &&
@@ -697,7 +698,7 @@ function InvitedPersonRow(props: {
       ]}
       onAccessChanged={props.onAccessChanged}
     >
-      {appCanvas && appsOpen && !removing ? (
+      {appCanvas && appsOpen && !removing && !props.checking ? (
         <CanvasShareApps
           key={`${workspaceId}:${appCanvas.id}:${person.grantId}:${person.generation}`}
           workspaceId={workspaceId}
