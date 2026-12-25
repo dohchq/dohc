@@ -1,6 +1,7 @@
 import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from "node:crypto";
+import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
-import { zstdCompress, zstdDecompress } from "node:zlib";
+import { createZstdCompress, zstdDecompress } from "node:zlib";
 import type { RelayCommit } from "./secondCopyCommits";
 
 /**
@@ -41,13 +42,17 @@ const digits = (value: number, length: number) => {
 export const logPrefix = (generation: number) => `log/${digits(generation, 6)}/`;
 export const logName = (generation: number, index: number) =>
   logPrefix(generation) + digits(index, 12);
+/** Where the parts of the full copy at this place in the log are stored. */
+export const fullCopyPrefix = (generation: number, index: number) =>
+  `full/${digits(generation, 6)}/${digits(index, 12)}/`;
 
 const MAGIC = Buffer.from("dohccpy1");
 const KEY_ID_BYTES = 8;
 const IV_BYTES = 12;
 const TAG_BYTES = 16;
-const BODY_AT = MAGIC.length + KEY_ID_BYTES + IV_BYTES + TAG_BYTES;
-const compress = promisify(zstdCompress);
+const TAG_AT = MAGIC.length + KEY_ID_BYTES + IV_BYTES;
+const BODY_AT = TAG_AT + TAG_BYTES;
+const STEP_BYTES = 1024 * 1024;
 const decompress = promisify(zstdDecompress);
 
 function derive(key: Buffer, use: string, length: number): Buffer {
@@ -58,15 +63,56 @@ function derive(key: Buffer, use: string, length: number): Buffer {
 const authenticated = (name: string, keyId: Buffer) =>
   Buffer.concat([MAGIC, keyId, Buffer.from(name)]);
 
-/** Compresses and encrypts one object. Sealing the same content again gives different bytes, so keep them to send them again. */
-export async function sealObject(key: Buffer, name: string, content: Buffer): Promise<Buffer> {
+/** Joins small pieces and cuts large ones, so that each is about as large as one step. */
+function* steps(pieces: Iterable<Buffer>): Generator<Buffer> {
+  let small: Buffer[] = [],
+    bytes = 0;
+  for (const piece of pieces) {
+    for (let at = 0; at < piece.length; at += STEP_BYTES) {
+      const part = piece.subarray(at, at + STEP_BYTES);
+      small.push(part);
+      bytes += part.length;
+      if (bytes < STEP_BYTES) continue;
+      yield Buffer.concat(small);
+      small = [];
+      bytes = 0;
+    }
+  }
+  if (bytes) yield Buffer.concat(small);
+}
+
+/**
+ * Compresses and encrypts one object, whose content can come in pieces. Sealing the same content again gives different
+ * bytes, so keep them to send them again. A large object goes through in steps, so that this holds it only once.
+ */
+export async function sealObject(
+  key: Buffer,
+  name: string,
+  content: Buffer | Buffer[],
+): Promise<Buffer> {
+  const pieces = Array.isArray(content) ? content : [content];
   const keyId = derive(key, "key id", KEY_ID_BYTES);
   const iv = randomBytes(IV_BYTES);
   const cipher = createCipheriv("aes-256-gcm", derive(key, "objects", 32), iv);
   cipher.setAAD(authenticated(name, keyId));
-  const body = cipher.update(await compress(content));
+  let bytes = 0;
+  for (const piece of pieces) bytes += piece.length;
+  // Content that can't be compressed grows by less than this. `set` throws if it ever didn't fit.
+  const sealed = Buffer.allocUnsafeSlow(BODY_AT + bytes + Math.ceil(bytes / 128) + 1024);
+  let at = BODY_AT;
+  await pipeline(
+    steps(pieces),
+    createZstdCompress({ chunkSize: STEP_BYTES / 4 }),
+    async (compressed: AsyncIterable<Buffer>) => {
+      for await (const chunk of compressed) {
+        sealed.set(cipher.update(chunk), at);
+        at += chunk.length;
+      }
+    },
+  );
   cipher.final();
-  return Buffer.concat([MAGIC, keyId, iv, cipher.getAuthTag(), body]);
+  sealed.set(Buffer.concat([MAGIC, keyId, iv, cipher.getAuthTag()]));
+  return sealed.subarray(0, at);
 }
 
 /** Decrypts an object, and refuses one that was changed or stored under another name. */
@@ -77,15 +123,14 @@ export async function openObject(key: Buffer, name: string, sealed: Buffer): Pro
   if (!keyId.equals(derive(key, "key id", KEY_ID_BYTES)))
     throw new Error(`${name} was sealed with a different second copy key.`);
   const ivAt = MAGIC.length + KEY_ID_BYTES;
-  const tagAt = ivAt + IV_BYTES;
   const decipher = createDecipheriv(
     "aes-256-gcm",
     derive(key, "objects", 32),
-    sealed.subarray(ivAt, tagAt),
+    sealed.subarray(ivAt, TAG_AT),
     { authTagLength: TAG_BYTES },
   );
   decipher.setAAD(authenticated(name, keyId));
-  decipher.setAuthTag(sealed.subarray(tagAt, BODY_AT));
+  decipher.setAuthTag(sealed.subarray(TAG_AT, BODY_AT));
   let compressed: Buffer;
   try {
     compressed = decipher.update(sealed.subarray(BODY_AT));
@@ -118,11 +163,7 @@ export async function sealLogObject(key: Buffer, object: LogObject): Promise<Buf
     }
   }
   const head = Buffer.from(JSON.stringify(header));
-  return sealObject(
-    key,
-    logName(generation, index),
-    Buffer.concat([u32(head.length), head, ...chunks]),
-  );
+  return sealObject(key, logName(generation, index), [u32(head.length), head, ...chunks]);
 }
 
 export async function openLogObject(

@@ -6,19 +6,29 @@ import { canonicalQuery, signS3Request, type SnapshotStorage as S3Bucket } from 
 
 /**
  * The storage calls a live second copy needs (docs/engineering/adr/0026-saved-means-two-places.md).
- * Each one tries again after a passing failure, until its time is up.
+ * Each one tries again after a passing failure, until its time is up. A try that keeps moving is never cut off, however
+ * slow the line is, because it would have to start again from the beginning.
  */
 export interface SecondCopyBucket {
   /**
    * Stores an object unless its name is taken. "exists" can also mean that an earlier try of this same call
    * arrived and its answer was lost, so read the object to see whose it is. After an error the object may
-   * still arrive, so only the same bytes may be sent under that name again.
+   * still arrive, so only the same bytes may be sent under that name again. Aborting the signal is such an error.
    */
-  put(name: string, body: Buffer): Promise<"created" | "exists">;
-  get(name: string): Promise<Buffer | null>;
+  put(name: string, body: Buffer, signal?: AbortSignal): Promise<"created" | "exists">;
+  get(name: string, signal?: AbortSignal): Promise<Buffer | null>;
   /** Every name that starts with the prefix and sorts after `after`, in order. */
   list(prefix: string, after?: string): Promise<string[]>;
 }
+
+/** A large object is handed over in pieces of this size, so that its progress can be seen. */
+const SEND_BYTES = 64 * 1024;
+/**
+ * The most that the system usually takes before it has sent it. A line that is slower than `slowestBytesPerMs` can
+ * look silent while it empties this. The default is an eighth of 1 Mbit/s: four parts are sent at once, and a line of
+ * exactly 1 Mbit/s needs some room.
+ */
+const SEND_BUFFER_BYTES = 4 * 1024 * 1024;
 
 /** Plain names only, so that no URL, listing or proxy on the way can spell one differently. */
 const plainName = /^[A-Za-z0-9][A-Za-z0-9_.-]*(\/[A-Za-z0-9][A-Za-z0-9_.-]*)*$/;
@@ -42,7 +52,7 @@ const refused = (answer: Answer) => {
 
 export function openSecondCopyBucket(
   bucket: S3Bucket,
-  { tryForMs = 30_000, silentForMs = 5_000 } = {},
+  { tryForMs = 30_000, silentForMs = 5_000, slowestBytesPerMs = 16 } = {},
 ): SecondCopyBucket {
   const secure = bucket.endpoint.protocol === "https:";
   const agent = new (secure ? HttpsAgent : HttpAgent)({ keepAlive: true });
@@ -52,7 +62,7 @@ export function openSecondCopyBucket(
     path: string,
     query: Record<string, string>,
     body: Buffer,
-    signal: AbortSignal,
+    signal?: AbortSignal,
   ) => {
     const headers: Record<string, string> = {
       host: bucket.endpoint.host,
@@ -67,27 +77,64 @@ export function openSecondCopyBucket(
     const authorization = signS3Request({ method, path, query, headers, ...bucket });
     const search = canonicalQuery(query);
     return new Promise<Answer>((resolve, reject) => {
+      let silence: NodeJS.Timeout | undefined,
+        sent = 0;
+      const settle = (done: () => void) => {
+        clearTimeout(silence);
+        done();
+      };
+      const fail = (error: Error) => settle(() => reject(error));
       const request = (secure ? httpsRequest : httpRequest)(
         new URL(path + (search && `?${search}`), bucket.endpoint),
         {
           method,
           agent,
           signal,
-          timeout: silentForMs,
           headers: { ...headers, authorization, "content-length": String(body.length) },
         },
         (response) => {
+          moved();
+          response.on("error", fail);
+          // A proxy can say yes before the storage has the whole object, and end its answer much later.
+          if (response.statusCode === 200 && sent < body.length) {
+            fail(new Error("The storage answered before it had the whole object."));
+            return void request.destroy();
+          }
           const chunks: Buffer[] = [];
-          response.on("data", (chunk: Buffer) => chunks.push(chunk));
-          response.on("error", reject);
-          response.on("end", () =>
-            resolve({ status: response.statusCode ?? 0, body: Buffer.concat(chunks) }),
-          );
+          response.on("data", (chunk: Buffer) => {
+            chunks.push(chunk);
+            moved();
+          });
+          response.on("end", () => {
+            // The storage can refuse an object before all of it was sent. The rest is of no use then.
+            if (!request.writableFinished) request.destroy();
+            settle(() =>
+              resolve({ status: response.statusCode ?? 0, body: Buffer.concat(chunks) }),
+            );
+          });
         },
       );
-      request.on("timeout", () => request.destroy(new Error("The storage went silent.")));
-      request.on("error", reject);
-      request.end(body);
+      /** Something moved. Bytes that this system took but may not have sent yet leave without a sign. */
+      const moved = (unseen = 0) => {
+        clearTimeout(silence);
+        silence = setTimeout(
+          () => request.destroy(new Error("The storage went silent.")),
+          silentForMs + Math.min(unseen, SEND_BUFFER_BYTES) / slowestBytesPerMs,
+        );
+      };
+      request.on("error", fail);
+      moved();
+      const sendFrom = (at: number) => {
+        if (at >= body.length) return void request.end();
+        const end = Math.min(at + SEND_BYTES, body.length);
+        request.write(body.subarray(at, end), (error) => {
+          if (error || request.destroyed) return;
+          sent = end;
+          moved(end);
+          sendFrom(end);
+        });
+      };
+      sendFrom(0);
     });
   };
 
@@ -97,24 +144,25 @@ export function openSecondCopyBucket(
     path: string,
     query: Record<string, string> = {},
     body: Buffer = Buffer.alloc(0),
+    stopped?: AbortSignal,
   ) => {
-    const until = performance.now() + tryForMs,
-      signal = AbortSignal.timeout(tryForMs);
-    let failure: unknown;
+    const until = performance.now() + tryForMs;
     for (let wait = 100; ; wait = Math.min(wait * 2, 2_000)) {
+      let failure: unknown;
       try {
-        const answer = await sendOnce(method, path, query, body, signal);
+        stopped?.throwIfAborted();
+        const answer = await sendOnce(method, path, query, body, stopped);
         if (!passing(answer)) return answer;
         failure = refused(answer);
       } catch (error) {
-        // Running out of time says less than the failure before it.
-        if (!signal.aborted || failure === undefined) failure = error;
+        stopped?.throwIfAborted();
+        failure = error;
       }
       if (performance.now() + wait >= until)
         throw new Error("The second copy's storage could not be reached in time.", {
           cause: failure,
         });
-      await delay(wait);
+      await delay(wait, undefined, { signal: stopped });
     }
   };
 
@@ -124,14 +172,14 @@ export function openSecondCopyBucket(
   };
 
   return {
-    async put(name, body) {
-      const answer = await send("PUT", objectPath(name), {}, body);
+    async put(name, body, signal) {
+      const answer = await send("PUT", objectPath(name), {}, body, signal);
       if (answer.status === 200) return "created";
       if (answer.status === 412) return "exists";
       throw refused(answer);
     },
-    async get(name) {
-      const answer = await send("GET", objectPath(name));
+    async get(name, signal) {
+      const answer = await send("GET", objectPath(name), {}, undefined, signal);
       if (answer.status === 200) return answer.body;
       // A missing bucket is also a 404, and must not look like an empty place in the log.
       if (answer.status === 404 && errorCode(answer) === "NoSuchKey") return null;
