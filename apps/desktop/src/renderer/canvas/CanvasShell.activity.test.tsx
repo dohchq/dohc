@@ -1047,6 +1047,9 @@ async function refusedNote(versionName?: string) {
   };
 }
 
+const cardsOf = ({ folders, texts }: Awaited<ReturnType<typeof openHome>>) =>
+  JSON.parse(texts.get(`${folders[2]}/canvas.dohc.json`)!).cards as Card[];
+
 const page = (text: string) => ({
   editor: {
     getMarkdown: () => text,
@@ -1149,4 +1152,44 @@ it("sets aside a refused note's words, and lets go of typing, when the version c
   await home.restart();
   expect(aside()[1]).toEqual([expect.stringMatching(/\/Untitled 2\.md$/), "Eggs", "main"]);
   expect(typing()).toBe(false);
+});
+
+it.each([
+  ["and its words when the person waited", false],
+  ["without taking someone back who moved on", true],
+])("says a slow note is on its way, then places it %s", async (_, movesOn) => {
+  const home = await openHome();
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+  let ready!: () => void;
+  home.held.place = new Promise((resolve) => (ready = resolve));
+  const { editor } = (opened.page = page(""));
+  await user.click(screen.getByRole("button", { name: "Note" }));
+  await user.keyboard("Milk");
+  expect(screen.queryByText(/^Adding /)).toBeNull();
+  // Typing ends on its own before the note opens.
+  await home.settle();
+  await home.settle();
+  await screen.findByText("Adding Untitled.md to Notes…");
+  expect(setAside().map(({ draft }) => draft.text)).toEqual(["Milk"]);
+  if (movesOn) fireEvent.pointerDown(document.querySelector(".cv-stage")!);
+  expect(cardsOf(home)).toEqual([]);
+  ready();
+  await home.settle();
+  expect(cardsOf(home)).toMatchObject([{ reference }]);
+  expect(screen.queryByText(/^Adding /)).toBeNull();
+  expect(editor.insertTypedText.mock.calls).toEqual(movesOn ? [] : [["Milk", 4, "end"]]);
+  expect(setAside()).toHaveLength(movesOn ? 1 : 0);
+});
+
+it("puts an app on the canvas once however often it is asked for while it waits", async () => {
+  const home = await openHome([], undefined, "Cheaper trip");
+  let ready!: () => void;
+  home.held.place = new Promise((resolve) => (ready = resolve));
+  fireEvent.click(screen.getByRole("button", { name: "Add" }));
+  const garden = await screen.findByRole("button", { name: "Add Garden, app, garden" });
+  for (let press = 0; press < 3; press += 1) fireEvent.click(garden);
+  await home.settle();
+  ready();
+  await home.settle();
+  expect(cardsOf(home)).toMatchObject([{ reference }]);
 });

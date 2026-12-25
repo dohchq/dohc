@@ -45,7 +45,7 @@ import {
   type CliVerb,
 } from "@dohc/cli/protocol";
 import type { LinkedChatStore } from "@dohc/workspace-contracts/engine";
-import { CHATS_METHOD, type Request } from "@dohc/workspace-engine-client";
+import { CHATS_METHOD, DaemonRefusalError, type Request } from "@dohc/workspace-engine-client";
 import { ChatsLoopbackEngine } from "@dohc/workspace-engine-client/testing";
 import { EngineWorkspaceSessions } from "@dohc/workspace-engine-client/daemon";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
