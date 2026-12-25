@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { datasetDefinitionFromDrafts } from "../src/renderer/collections/datasetDefinitionFromDrafts";
 import { fieldCells } from "./helpers/dataCollection";
@@ -86,6 +86,12 @@ test("@canvas-synced-publish a synced canvas publishes an app from the widget me
     ).toBeVisible();
     await waitForCliEndpoint(workspace.homeDir);
 
+    /** No folder moved, so dohc never says that a shared app's link couldn't follow one, not even for a moment. */
+    const noMoveNotice = async () => {
+      const { notices } = await page.evaluate(() => window.dohcDesktop!.listNotices({}));
+      expect(notices.filter(({ kind }) => kind === "share-move-failed")).toEqual([]);
+      expect(desktop!.logs.filter(({ text }) => text.includes("shared app move"))).toEqual([]);
+    };
     const cli = async <T = Record<string, unknown>>(command: string, verb: string, input: object) =>
       JSON.parse(
         (
@@ -356,6 +362,7 @@ test("@canvas-synced-publish a synced canvas publishes an app from the widget me
     });
 
     expect(desktop.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);
+    await noMoveNotice();
     // The app's own log names neither the person nor what waits.
     expect(desktop.logs.filter((entry) => JSON.stringify(entry).includes(PERSON))).toEqual([]);
     await desktop.close();
@@ -379,6 +386,7 @@ test("@canvas-synced-publish a synced canvas publishes an app from the widget me
       await expect(names.filter({ hasText: "Synced Canvas Visitor" })).toHaveCount(1);
     };
     await test.step("The synced owner reopens the canvas and sees one response", expectOneOrder);
+    await noMoveNotice();
 
     await test.step("Settings → Published apps reopens the synced publication and stops an active visitor", async () => {
       await page.getByRole("button", { name: "Workspace menu", exact: true }).click();
@@ -419,6 +427,27 @@ test("@canvas-synced-publish a synced canvas publishes an app from the widget me
       await expect(fresh.locator('iframe[title="Shared app"]')).toHaveCount(0);
       await fresh.close();
       await expectOneOrder();
+    });
+
+    await test.step("A record of moves dohc can't follow shows after a sync, until Try again works", async () => {
+      const record = join(workspace.rootPath, ".dohc", "local", "share-moves.json");
+      const moveNotices = () =>
+        page.evaluate(async () => {
+          const { notices } = await window.dohcDesktop!.listNotices({});
+          return notices.filter(({ kind }) => kind === "share-move-failed").length;
+        });
+      expect(desktop!.logs.filter(({ level }) => level === "pageerror")).toEqual([]);
+      await desktop!.close();
+      await writeFile(record, "{");
+      desktop = await launch();
+      page = desktop.page;
+      await expect.poll(moveNotices, { timeout: 60_000 }).toBe(1);
+      await rm(record);
+      await page.evaluate(
+        (id) => window.dohcDesktop!.retryShareMove({ workspaceId: id }),
+        workspaceId,
+      );
+      await expect.poll(moveNotices).toBe(0);
     });
 
     expect(shared.failures).toEqual([]);

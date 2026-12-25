@@ -191,3 +191,59 @@ it("reads an agent's reply once its message shows, wherever that is", async () =
   hideComment();
   card.remove();
 });
+
+it("tells the person when Try again can't follow a moved app either, with another Try again", async () => {
+  const failed: NoticeRow = {
+    ...INVITATION,
+    store: "local",
+    kind: "share-move-failed",
+    workspaceId: HOME.workspaceId,
+    recipientShareId: null,
+    senderKind: null,
+    senderLabel: null,
+    title: "Shared app link update is incomplete",
+    postedHere: true,
+  };
+  const error = new Error("This link changed.");
+  const retryShareMove = vi.fn(async (_input: { workspaceId: string }) => undefined as void);
+  retryShareMove.mockRejectedValueOnce(error);
+  vi.stubGlobal("dohcDesktop", { retryShareMove });
+  const reportShellError = vi.fn();
+  const { result } = renderHook(() =>
+    useSentNoticeProps({
+      sentNotices: {
+        account: null,
+        notices: [failed],
+        settled: true,
+        listFailure: null,
+        relist: vi.fn(),
+        toast: failed,
+        hideToast: vi.fn(),
+        read: vi.fn(async () => undefined),
+        dismiss: vi.fn(async () => undefined),
+      },
+      workspaceId: HOME.workspaceId,
+      workspaces: [HOME],
+      openTarget: vi.fn(async () => null),
+      onSwitchWorkspace: vi.fn(),
+      onOpenShare: vi.fn(),
+      reportShellError,
+      clearShellError: vi.fn(),
+      reportShellFailure: vi.fn(),
+      keptTyping: { settled: true, failure: null, retry: vi.fn() },
+    }),
+  );
+  // It asks no question, so Needs you doesn't take it from Notices or its toast.
+  expect(result.current.sentNoticeToast).toMatchObject({ notice: failed, retryable: true });
+  expect(result.current.sentNotices).toMatchObject([{ notice: failed, retryable: true }]);
+  result.current.onRetrySentNotice!(failed);
+  await vi.waitFor(() =>
+    expect(reportShellError).toHaveBeenCalledExactlyOnceWith(
+      failed.title,
+      error,
+      expect.any(Function),
+    ),
+  );
+  reportShellError.mock.calls[0]![2]();
+  expect(retryShareMove.mock.calls).toEqual([[{ workspaceId: "home" }], [{ workspaceId: "home" }]]);
+});

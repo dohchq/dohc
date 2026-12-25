@@ -9642,7 +9642,7 @@ export const noticeOperations = {
     handlerCheck: {
       check: "main.retryShareMove",
       reason:
-        "The handler only replays this workspace's own pending link moves, and only when it syncs and is not a received share view.",
+        "The handler only replays this workspace's own pending link moves. A received share view records none.",
     },
     channel: "desktop:retry-share-move",
     payload: z.object({ workspaceId: RelayWorkspaceId }),
