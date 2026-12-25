@@ -10,6 +10,9 @@ on:
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
   merge_group:
     types: [checks_requested]
+  # A waiting run on main gives way to the newest merge, so each one runs every gate.
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       gate:
@@ -54,15 +57,16 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' ||
       github.event_name == 'merge_group' ||
+      github.event_name == 'push' ||
       (!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ${{ fromJSON((vars.BLACKSMITH_ENABLED == 'true' || (github.event_name == 'workflow_dispatch' && inputs.runner_provider == 'blacksmith')) && '["blacksmith-2vcpu-ubuntu-2404"]' || '["ubuntu-24.04"]') }}
     timeout-minutes: 10
     outputs:
-      js: ${{ steps.filter.outputs.js }}
-      rust: ${{ steps.filter.outputs.rust }}
-      android: ${{ steps.filter.outputs.android }}
-      together: ${{ steps.filter.outputs.together }}
-      windows: ${{ steps.filter.outputs.windows }}
+      js: ${{ github.event_name == 'push' || steps.filter.outputs.js }}
+      rust: ${{ github.event_name == 'push' || steps.filter.outputs.rust }}
+      android: ${{ github.event_name == 'push' || steps.filter.outputs.android }}
+      together: ${{ github.event_name == 'push' || steps.filter.outputs.together }}
+      windows: ${{ github.event_name == 'push' || steps.filter.outputs.windows }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
@@ -967,7 +971,7 @@ jobs:
             --label candidate --runs 1 --scenario canvas-smoke --keystrokes 5
 
   verification:
-    name: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'PR verification' || 'Manual verification' }}
+    name: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'PR verification' || github.event_name == 'push' && 'Main verification' || 'Manual verification' }}
     needs: [changes, javascript-prepare, javascript-workers, rust-archive, rust-policy, rust-tests, android, together, windows]
     if: ${{ always() && !cancelled() && needs.changes.result != 'skipped' }}
     runs-on: ${{ fromJSON((vars.BLACKSMITH_ENABLED == 'true' || (github.event_name == 'workflow_dispatch' && inputs.runner_provider == 'blacksmith')) && '["blacksmith-2vcpu-ubuntu-2404"]' || '["ubuntu-24.04"]') }}
@@ -1020,7 +1024,7 @@ jobs:
             ['windows', ['windows'], null],
           ];
           const verdicts = await Promise.allSettled(gates.map(async ([gate, gateJobs, directory]) => {
-            if (process.env.EVENT_NAME === 'pull_request' || process.env.EVENT_NAME === 'merge_group') {
+            if (process.env.EVENT_NAME !== 'workflow_dispatch') {
               assert.ok(['true', 'false'].includes(jobs.changes.outputs[gate]), `${gate} selection is missing`);
             }
             const selected = process.env.EVENT_NAME === 'workflow_dispatch'

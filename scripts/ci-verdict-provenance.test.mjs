@@ -147,6 +147,16 @@ test("every JavaScript worker but the last, which only lints, installs the Rust 
   assert.equal(toolchain.if, `matrix.shard != ${JS_SHARDS - 1}`);
 });
 
+test("a push to main runs every gate and never stops a run in progress", () => {
+  const { on, jobs, concurrency } = load(workflow);
+  const push = workflowContext({ event: "push" });
+  assert.deepEqual(on.push, { branches: ["main"] });
+  assert.equal(workflowExpression(jobs.changes.if, push), true);
+  for (const [gate, selected] of Object.entries(jobs.changes.outputs))
+    assert.equal(workflowExpression(selected, push), true, gate);
+  assert.equal(workflowExpression(concurrency["cancel-in-progress"], push), false);
+});
+
 test("the final CI check rejects failed, cancelled, missing, and unexpectedly skipped gates", (t) => {
   const job = load(workflow).jobs.verification;
   assert.deepEqual(job.needs, [
@@ -165,6 +175,10 @@ test("the final CI check rejects failed, cancelled, missing, and unexpectedly sk
     workflowExpression(job.name, workflowContext({ event: "merge_group" })),
     "PR verification",
     "merge queue runs must report the required PR verification check name",
+  );
+  assert.equal(
+    workflowExpression(job.name, workflowContext({ event: "push" })),
+    "Main verification",
   );
   assert.equal(
     workflowExpression(job.name, workflowContext({ event: "workflow_dispatch", gate: "js" })),
@@ -370,6 +384,8 @@ test("the final CI check rejects failed, cancelled, missing, and unexpectedly sk
     1,
     "merge_group rejects missing gate selection just like pull_request",
   );
+  assert.equal(run(all, "push").status, 0);
+  assert.equal(run(missing("js", none), "push").status, 1, "push rejects missing gate selection");
 });
 
 test("one job runs the share page's tests after editing together, even when that suite fails", () => {
