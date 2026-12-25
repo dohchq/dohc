@@ -224,6 +224,12 @@ describe("second copy storage calls", () => {
     await expect(denied.open().put("log/1", Buffer.from("x"))).rejects.toThrow(/403/);
     expect(denied.requests).toHaveLength(1);
   });
+
+  it("gives a large upload more time", async () => {
+    const bucket = (await fakeS3({ lateStoreMs: 600 })).open({ tryForMs: 200 });
+    await expect(bucket.put("log/1", Buffer.alloc(1))).rejects.toThrow(/in time/);
+    expect(await bucket.put("log/2", Buffer.alloc(2 * 1024 * 1024))).toBe("created");
+  });
 });
 
 describe("second copy bucket check", () => {

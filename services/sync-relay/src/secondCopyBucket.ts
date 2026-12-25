@@ -98,8 +98,10 @@ export function openSecondCopyBucket(
     query: Record<string, string> = {},
     body: Buffer = Buffer.alloc(0),
   ) => {
-    const until = performance.now() + tryForMs,
-      signal = AbortSignal.timeout(tryForMs);
+    // A large upload may take a second longer for each MiB, or a slow connection could never finish it.
+    const allowedMs = tryForMs + Math.ceil(body.length / 1024);
+    const until = performance.now() + allowedMs,
+      signal = AbortSignal.timeout(allowedMs);
     let failure: unknown;
     for (let wait = 100; ; wait = Math.min(wait * 2, 2_000)) {
       try {

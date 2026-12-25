@@ -41,6 +41,9 @@ const digits = (value: number, length: number) => {
 export const logPrefix = (generation: number) => `log/${digits(generation, 6)}/`;
 export const logName = (generation: number, index: number) =>
   logPrefix(generation) + digits(index, 12);
+/** Where the parts of the full copy at this place in the log are stored. */
+export const fullCopyPrefix = (generation: number, index: number) =>
+  `full/${digits(generation, 6)}/${digits(index, 12)}/`;
 
 const MAGIC = Buffer.from("dohccpy1");
 const KEY_ID_BYTES = 8;
