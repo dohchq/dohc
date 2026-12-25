@@ -1498,7 +1498,7 @@ A canvas share can include lists whose records are Markdown files. Their folders
 - Only `.md` files directly in the folder take the share's level. `collection.yaml` is read-only at every level. The relay refuses every other file in or beside the folder.
 - A record counts by where its object is now. Once it leaves the folder or is deleted, its content, earlier versions, comments and live edits are refused, including by a content hash the person saved. The log then holds a delete with no content for the name they knew. It never gives the new name, and never names a record that left before the share. A record that left and came back before the share is known only from its return, except that all its comments [come with the share](#sharing-a-place-shares-its-comments).
 - The relay acts on a move once the owner's computer sends it. dohc refuses to move a record while someone has it open for live editing. If another app moves that file, dohc asks the owner what to do, and the record stays shared until they answer.
-- The list ends for good once the pinned object leaves `collection.yaml` or another file replaces it there. Either way, the log then holds a delete with no content for `collection.yaml`. A conflicting file from another computer that doesn't replace it ends nothing. A different list at the same path isn't shared.
+- The list ends for good once the pinned object leaves `collection.yaml` or another file replaces it there. Either way, the log then holds a delete with no content for `collection.yaml`. A conflicting file from another computer that doesn't replace it ends nothing, and neither does a move or delete the relay refused. A different list at the same path isn't shared.
 - Only named grants without a parent link grant reach a list. Link visitors, and people who signed in through a link, are refused. To give them the list, share the canvas with them by name.
 - Records a person changes at Edit can run the list's automations, which act as the owner. The person can't change what those automations do. If one runs code kept in a record, that person counts as its editor, and dohc stops the steps they couldn't take themselves.
 - The browser page an invitation opens at Edit lists the canvas's own files, not a list's records.
@@ -1524,7 +1524,7 @@ A share this computer sends in that home meanwhile waits until the file has move
 
 When a share reaches a canvas layout, the relay sends a recipient copy at the same path. It keeps the canvas name, Room binding, arrangement and work references. List widgets keep their type, grouping or date field and sort order. The relay leaves out searches, filters, web widgets and unrecognized widgets, including on lists the owner shared. This applies to named and link reads and to earlier layouts that Edit can read. It changes no list or Room grant.
 
-The copy has its own content hash. A download must still pass the original revision's access checks. A layout stays a layout for people with a share after it is renamed and edited, as long as it still reads as one, valid or broken. Once it is rewritten as another file, its new contents are shared like any other file's, and its earlier revisions stay a layout's. A file that has been a layout opens for live editing only for its owner, because a live page carries its earlier text. In a member's search, a moved layout has no result, and a rewritten one shows only its name. A copy is a separate file with its own history. A member’s personal agent gets the same trimmed copy as the member. An ordinary file containing identical bytes can independently grant them. Owner files, earlier downloads, and content someone separately included in a Room post or page stay as they were. Older servers can still send complete layouts.
+The copy has its own content hash. A download must still pass the original revision's access checks. A layout stays a layout for people with a share after it is renamed and edited, as long as it still reads as one, valid, broken or cut off. Once it is rewritten as another file, its new contents are shared like any other file's, and its earlier revisions stay a layout's. A file that has been a layout opens for live editing only for its owner, because a live page carries its earlier text. In a member's search, a moved layout has no result, and a rewritten one shows only its name. A copy is a separate file with its own history. A member’s personal agent gets the same trimmed copy as the member. An ordinary file containing identical bytes can independently grant them. Owner files, earlier downloads, and content someone separately included in a Room post or page stay as they were. Older servers can still send complete layouts.
 
 ## A canvas background runs apart from the workspace
 
@@ -1553,6 +1553,11 @@ A file moved into the share arrives as a new file, and one moved out is removed,
 at every level. Neither names the path outside the share. A person
 shared with by name gets an arrived version only while it is the current file,
 even at Edit.
+The log keeps a change the relay refused because the file had changed, its new
+name was in use, or dohc keeps no file under that name, such as `.env`. It changes nothing for a recipient, as it changes nothing on
+Main or in the version it names. The relay records the refusal as it writes the
+change, and never works it out later. A change from before the relay kept this
+record has none, so recipients are still told of it.
 The relay reads the level from the current grant on every request, so a
 narrowed grant loses history on its next read. Bytes a device already holds stay there.
 

@@ -57,6 +57,8 @@ Add `--json` to get one JSON object per line: `created`, `ready` (with the link 
 
 A new app's `tsconfig.json` extends `./.dohc/types/tsconfig.json`. dohc-dev writes that file each time it starts, so your editor and `tsc` know React, the `dohc/*` modules, and the `ctx` each operation gets. With TypeScript 5.9 or newer installed, `tsc -p my-app` checks them. dohc-dev itself doesn't.
 
+Each build that works also writes what your Collections' operations take and return, so the hooks from `dohc/app` know them. A wrong operation or field name is then a type error, and `data` has your fields. See [Typed rows and operations](https://github.com/dohchq/dohc/blob/main/docs/reference/app-kit.md#typed-rows-and-operations). These types stay as the last build left them, so after you change `dataset.json`, build before you run `tsc`.
+
 For an app you already have, add a `tsconfig.json` with this line and start dohc-dev once:
 
 ```json

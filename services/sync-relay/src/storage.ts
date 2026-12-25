@@ -2365,6 +2365,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     workspaceId: string;
     versionId: string;
     path: string;
+    orRefused?: true;
   }): string | undefined {
     return objectIndexStorage.objectIdAtPathInVersion(this, input);
   }
@@ -2378,6 +2379,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     objectId: string;
     versionId: string;
     blobSha256?: string;
+    orRefused?: true;
   }): ObjectMomentRow | null {
     return objectIndexStorage.objectMoment(this, input);
   }
@@ -2674,12 +2676,8 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     return readCanvasListFolders(this.db, workspaceId);
   }
 
-  currentFileRelaySeq(input: {
-    workspaceId: string;
-    versionId: string;
-    path: string;
-  }): number | null {
-    return currentFilesStorage.currentFileRelaySeq(this, input);
+  refusedChange(relaySeq: number): boolean {
+    return currentFilesStorage.refusedChange(this, relaySeq);
   }
 
   isCurrentFileState(input: {

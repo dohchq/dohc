@@ -5,14 +5,16 @@ use dohc_engine_crypto::{SecretDataKey, create_key_file, load_key_file};
 use dohc_engine_domain::{AutomationClaim, CaptureManifestSeedEntry, DomainError};
 use dohc_engine_files::folder_names::only_respells;
 use dohc_engine_files::media::{is_text_media_type, media_type_for_path};
-use dohc_engine_files::policy::{PathClassification, classify_engine_file_path_normalized};
+use dohc_engine_files::policy::{
+    PathClassification, classify_engine_file_path, classify_engine_file_path_normalized,
+};
 use dohc_engine_files::{
     AbsenceProbe, BatchIngestResult, CaptureError, CaptureOp, CaptureSink, IngestOutcome,
-    IngestReason, MAX_CAPTURE_BINARY_BYTES, MAX_CAPTURE_TEXT_BYTES, MoveOutcome, MovePair,
-    RespelledRetire, Respelling, RetireOutcome, ScanBounds, StatHintEntry, StdAbsenceProbe,
-    move_apart, stored_spelling, stored_under_other_spelling,
+    IngestReason, MAX_CAPTURE_BINARY_BYTES, MAX_CAPTURE_SECRET_BYTES, MAX_CAPTURE_TEXT_BYTES,
+    MoveOutcome, MovePair, RespelledRetire, Respelling, RetireOutcome, ScanBounds, StatHintEntry,
+    StdAbsenceProbe, move_apart, outgrows_history, stored_spelling, stored_under_other_spelling,
 };
-use dohc_engine_runtime::actor::CapturePlacementPath;
+use dohc_engine_runtime::actor::{CapturePlacementPath, FileHead};
 use dohc_engine_runtime::search::{
     FilesPolicyRule, SearchPolicySnapshot, read_engine_search_policy, resolve_effective_policy,
 };
@@ -52,6 +54,12 @@ const RESPELLED_RETIRE_WAITS: CaptureError = CaptureError {
 const RENAME_FAILED: CaptureError = CaptureError {
     reason: "capture rename failed",
 };
+/// A live page keeps its name in History for as long as it is shared, a large
+/// file dohc keeps can't take a name for text, and no file takes a name History
+/// can't store.
+const KEEPS_OLD_NAME: CaptureError = CaptureError {
+    reason: "rename-refused-for-this-file",
+};
 const RETIRE_FAILED: CaptureError = CaptureError {
     reason: "capture retire failed",
 };
@@ -79,6 +87,7 @@ const POLICY_UNAVAILABLE: CaptureError = CaptureError {
 const SECRET_KEY_UNAVAILABLE: CaptureError = CaptureError {
     reason: "workspace secret key unavailable",
 };
+const _: () = assert!(MAX_CAPTURE_SECRET_BYTES == dohc_engine_domain::MAX_SECRET_FILE_BYTES as u64);
 /// Secure file preparation is I/O-bound on Windows. Eight readers saturate
 /// that syscall path on the launch profile without competing with the actor's
 /// serialized database writer.
@@ -407,6 +416,10 @@ pub struct StoreCaptureSink {
     automation_claims: std::cell::RefCell<Vec<AutomationClaim>>,
     pending_placement_paths: std::cell::RefCell<Vec<CapturePlacementPath>>,
     pub(crate) unchanged_non_ownable: BTreeSet<String>,
+    /// Files past the size History keeps, whose older version it still has.
+    pub(crate) outgrown: BTreeSet<String>,
+    /// See [`dohc_engine_files::ReconcilePlan::outgrown_from`].
+    pub(crate) outgrown_from: BTreeMap<String, String>,
     /// New spellings of files History had, whose old name this run retired.
     respelled: BTreeSet<String>,
     /// Lazily loaded-or-created on the first secret capture (TS parity:
@@ -555,6 +568,8 @@ impl StoreCaptureSink {
             automation_claims: std::cell::RefCell::new(Vec::new()),
             pending_placement_paths: std::cell::RefCell::new(Vec::new()),
             unchanged_non_ownable: BTreeSet::new(),
+            outgrown: BTreeSet::new(),
+            outgrown_from: BTreeMap::new(),
             respelled: BTreeSet::new(),
             secret_key: None,
             secret_key_failure: None,
@@ -785,6 +800,14 @@ impl StoreCaptureSink {
         dohc_engine_files::is_access_marker(path) || self.search_policy.admits_new_file(path)
     }
 
+    /// [`Self::read_current`] of a move's new path. It reads as absent once
+    /// the path names another file than the one the scan found there, or
+    /// that file changed.
+    fn read_moved(&self, pair: &MovePair) -> Result<CurrentContent, CaptureError> {
+        let unread = pair.sha256.is_empty();
+        self.read_current(&pair.to, &pair.media_type, &pair.from, Some(pair), unread)
+    }
+
     /// Re-read the current disk state for a planned ingest, mirroring the TS
     /// oracle's `readDiskTextState`: lstat-refuse symlink leaves, route by
     /// media type before UTF-8 sniffing, and apply the text/binary caps. The
@@ -802,23 +825,16 @@ impl StoreCaptureSink {
     /// residual is a double-swap timed inside the open window (needs symlink
     /// privilege; identity-by-handle needs APIs std does not expose) —
     /// candidate hardening for the composition driver.
-    fn read_current(&self, path: &str, media_type: &str) -> Result<CurrentContent, CaptureError> {
-        self.read_current_of(path, media_type, path, None)
-    }
-
-    /// [`Self::read_current`] of a move's new path. It reads as absent once
-    /// the path names another file than the one the scan found there, or
-    /// that file changed.
-    fn read_moved(&self, pair: &MovePair) -> Result<CurrentContent, CaptureError> {
-        self.read_current_of(&pair.to, &pair.media_type, &pair.from, Some(pair))
-    }
-
-    fn read_current_of(
+    ///
+    /// `tracked_as` is the path History has the file at, and `unread` is a
+    /// file the scan left unread for its size.
+    fn read_current(
         &self,
         path: &str,
         media_type: &str,
         tracked_as: &str,
         moved: Option<&MovePair>,
+        unread: bool,
     ) -> Result<CurrentContent, CaptureError> {
         match self.path_containment(path) {
             Containment::Contained => {}
@@ -833,6 +849,11 @@ impl StoreCaptureSink {
             media_type,
             moved,
             || {
+                // The scan leaves a file past its own limit unread, one dohc
+                // keeps at a large size too.
+                if unread {
+                    return Ok(false);
+                }
                 self.actor
                     .captures_large_file_blocking(
                         self.workspace_id.clone(),
@@ -1007,11 +1028,27 @@ impl StoreCaptureSink {
     fn ingest_secret(
         &mut self,
         path: &str,
+        (size, sha256): (u64, &str),
         claim_foreign_head: bool,
         suppress_self_write: bool,
         provenance: CaptureProvenance,
     ) -> Result<IngestOutcome, CaptureError> {
-        let content = self.read_current_secret(path)?;
+        let content = self.read_current_secret(path, None)?;
+        if matches!(content, SecretContent::TooLarge)
+            && let Some(kept) =
+                self.keep_outgrown(path, (size, sha256), true, claim_foreign_head)?
+        {
+            if suppress_self_write {
+                self.self_writes.clear_path(&self.workspace_id, path);
+            }
+            return Ok(kept);
+        }
+        if matches!(content, SecretContent::Untracked)
+            && outgrows_history(path, size)
+            && self.gone(path)
+        {
+            return Err(READ_FAILED);
+        }
         self.ingest_secret_content(
             path,
             claim_foreign_head,
@@ -1078,12 +1115,12 @@ impl StoreCaptureSink {
                     Err(_) => Err(SECRET_INGEST_FAILED),
                 }
             }
-            SecretContent::Untracked => {
+            SecretContent::TooLarge | SecretContent::Untracked => {
                 if suppress_self_write {
                     self.self_writes.clear_path(&self.workspace_id, path);
                 }
                 // No longer capturable secret text (absent, symlink, binary in
-                // disguise, over cap): retire the encrypted tip so protected
+                // disguise): retire the encrypted tip so protected
                 // state never goes stale-but-authoritative (TS parity), and
                 // settle as NotOwned so the manifest forgets the path.
                 self.retire_secret(path)?;
@@ -1093,8 +1130,13 @@ impl StoreCaptureSink {
     }
 
     /// `readDiskSecretState` mirror: same containment/no-follow defenses as
-    /// the text read, text-cap bound, UTF-8-or-untracked (no binary route).
-    fn read_current_secret(&self, path: &str) -> Result<SecretContent, CaptureError> {
+    /// the text read, the encrypted store's bound, UTF-8-or-untracked (no binary route).
+    /// With `moved`, it reads as untracked unless `path` is still that file.
+    fn read_current_secret(
+        &self,
+        path: &str,
+        moved: Option<&MovePair>,
+    ) -> Result<SecretContent, CaptureError> {
         let absolute = self.shadow_root.join(path);
         match self.path_containment(path) {
             Containment::Contained => {}
@@ -1125,16 +1167,20 @@ impl StoreCaptureSink {
                 &file,
             )?;
             let metadata = file.metadata().map_err(|_| READ_FAILED)?;
-            if !metadata.file_type().is_file() || metadata.len() > MAX_CAPTURE_TEXT_BYTES {
+            if !metadata.file_type().is_file() || moved.is_some_and(|pair| !pair.still_names(&file))
+            {
                 return Ok(SecretContent::Untracked);
             }
+            if metadata.len() > MAX_CAPTURE_SECRET_BYTES {
+                return Ok(SecretContent::TooLarge);
+            }
             let mut bytes = read_wiped(
-                file.take(MAX_CAPTURE_TEXT_BYTES.saturating_add(1)),
+                file.take(MAX_CAPTURE_SECRET_BYTES.saturating_add(1)),
                 metadata.len() as usize,
             )
             .map_err(|_| READ_FAILED)?;
-            if bytes.len() as u64 > MAX_CAPTURE_TEXT_BYTES {
-                return Ok(SecretContent::Untracked);
+            if bytes.len() as u64 > MAX_CAPTURE_SECRET_BYTES {
+                return Ok(SecretContent::TooLarge);
             }
             // Moves the buffer without copying it. Invalid UTF-8 hands it back
             // to be wiped.
@@ -1150,6 +1196,70 @@ impl StoreCaptureSink {
             .still_names(&self.shadow_root)
             .then_some(content)
             .ok_or(ESCAPES_ROOT)
+    }
+
+    /// Keep what History has of a file that grew past the size it keeps, on
+    /// this computer and, since nothing is recorded, on every other. The scan
+    /// remembers the file as it is now, so its deletion is still seen.
+    ///
+    /// With `claim`, capture saw the file change. When it last held the bytes
+    /// of a head another device or program wrote, that head counts as on this
+    /// disk from now on, as it would had the new bytes been recorded.
+    ///
+    /// `None` when there is nothing to keep, or when the head is a live
+    /// document's, which has no size limit of its own. An error when the scan
+    /// saw a smaller file: its size and hash are no longer this file's, so the
+    /// next scan looks again.
+    fn keep_outgrown(
+        &mut self,
+        path: &str,
+        (size, sha256): (u64, &str),
+        secret: bool,
+        claim: bool,
+    ) -> Result<Option<IngestOutcome>, CaptureError> {
+        let Some(head) = self.file_head(path, secret)? else {
+            return Ok(None);
+        };
+        if !outgrows_history(path, size) {
+            return Err(READ_FAILED);
+        }
+        if head.sha256 != sha256 {
+            self.outgrown.insert(path.to_owned());
+        }
+        if head.origin == dohc_engine_domain::store::YDOC_ORIGIN {
+            return Ok(None);
+        }
+        if claim
+            && !secret
+            && head.origin != dohc_engine_domain::store::CAPTURE_ORIGIN
+            && self.outgrown_from.get(path) == Some(&head.sha256)
+        {
+            self.actor
+                .mark_head_on_disk_blocking(
+                    self.workspace_id.clone(),
+                    self.version_id.clone(),
+                    path.to_owned(),
+                    head,
+                    self.now_ms,
+                )
+                .map_err(|_| INGEST_FAILED)?;
+        }
+        self.unchanged_non_ownable.insert(path.to_owned());
+        Ok(Some(IngestOutcome::Captured {
+            size,
+            sha256: sha256.to_owned(),
+        }))
+    }
+
+    fn file_head(&self, path: &str, secret: bool) -> Result<Option<FileHead>, CaptureError> {
+        self.actor
+            .file_head_blocking(
+                self.workspace_id.clone(),
+                self.version_id.clone(),
+                path.to_owned(),
+                secret,
+            )
+            .map_err(|_| INGEST_FAILED)
     }
 
     fn retire_secret(&self, path: &str) -> Result<(), CaptureError> {
@@ -1410,39 +1520,171 @@ impl StoreCaptureSink {
     /// A caller pairs only paths capture tracks as plain files, so this never
     /// reads a secret; the actor refuses any other path.
     fn record_move(&mut self, pair: &MovePair) -> Result<bool, CaptureError> {
-        if !self.policy_tracks(&pair.from)? || !self.policy_tracks(&pair.to)? {
+        if !self.keeps_moved(pair)? {
             return Ok(false);
-        }
-        // Moving out of dohc is a deletion, and the add then records nothing. A
-        // file History has moves freely inside a folder the rules leave out.
-        if !self.policy_admits_new_file(&pair.to) && self.policy_admits_new_file(&pair.from) {
-            return Ok(false);
-        }
-        // The same absence a retire confirms.
-        match self.path_containment(&pair.from) {
-            Containment::Absent => {}
-            Containment::Contained => {
-                match std::fs::symlink_metadata(self.shadow_root.join(&pair.from)) {
-                    Err(err) if absent_error(&err) => {}
-                    _ => return Ok(false),
-                }
-            }
-            Containment::Escaped => return Ok(false),
         }
         let (content_kind, sha256) = match self.read_moved(pair)? {
-            CurrentContent::Text(text) => ("text", hex_sha256(text.as_bytes())),
-            CurrentContent::Binary(bytes) => ("binary", hex_sha256(&bytes)),
-            CurrentContent::Absent | CurrentContent::NonOwnable => return Ok(false),
+            CurrentContent::Text(text) => ("text".to_owned(), hex_sha256(text.as_bytes())),
+            CurrentContent::Binary(bytes) => ("binary".to_owned(), hex_sha256(&bytes)),
+            CurrentContent::Absent | CurrentContent::TooLarge | CurrentContent::NonOwnable => {
+                return Ok(false);
+            }
         };
         if sha256 != pair.sha256 {
             return Ok(false);
         }
-        let kind = CaptureMoveKind::Moved {
-            content_kind: content_kind.to_owned(),
-        };
+        let kind = CaptureMoveKind::Moved { content_kind };
         let author_json = self.author_for_write(&pair.to, &pair.sha256);
         let outcome = self.rename_head(&pair.from, &pair.to, sha256, kind, author_json)?;
         Ok(matches!(outcome, CaptureMoveOutcome::Moved(_)))
+    }
+
+    /// Whether History can follow `pair`: the rules track both paths, and the
+    /// old one is gone.
+    fn keeps_moved(&self, pair: &MovePair) -> Result<bool, CaptureError> {
+        let protected = classify_engine_file_path(&pair.from) == PathClassification::Secret;
+        if !protected {
+            if !self.policy_tracks(&pair.from)? || !self.policy_tracks(&pair.to)? {
+                return Ok(false);
+            }
+            // Moving out of dohc is a deletion, and the add then records
+            // nothing. A file History has moves freely inside a folder the
+            // rules leave out.
+            if !self.policy_admits_new_file(&pair.to) && self.policy_admits_new_file(&pair.from) {
+                return Ok(false);
+            }
+        }
+        Ok(self.gone(&pair.from))
+    }
+
+    /// The same absence a retire confirms.
+    fn gone(&self, path: &str) -> bool {
+        match self.path_containment(path) {
+            Containment::Absent => true,
+            Containment::Contained => std::fs::symlink_metadata(self.shadow_root.join(path))
+                .is_err_and(|err| absent_error(&err)),
+            Containment::Escaped => false,
+        }
+    }
+
+    /// Record a file past the size History keeps as renamed, with the older
+    /// version History has. `Ok(false)` when the two paths are to be captured
+    /// apart. An error keeps both for the next look: its old name is gone from
+    /// this disk only, so nothing may record it as deleted in the meantime.
+    fn record_outgrown_move(&mut self, pair: &MovePair) -> Result<bool, CaptureError> {
+        use CaptureMoveRefusal as Refusal;
+        let protected = classify_engine_file_path(&pair.from) == PathClassification::Secret;
+        if !self.keeps_moved(pair)? {
+            return Ok(false);
+        }
+        let Some(head) = self.file_head(&pair.from, protected)? else {
+            return Ok(false);
+        };
+        if protected {
+            // Capture retires only its own, so the old name of another's
+            // would stay beside the new one.
+            return if head.origin == dohc_engine_domain::store::CAPTURE_ORIGIN {
+                self.record_protected_move(pair)
+            } else {
+                Ok(false)
+            };
+        }
+        // Only a file a person had dohc keep at this size is read. Its new
+        // bytes follow once it has its new name.
+        let author_json = match self.read_moved(pair)? {
+            CurrentContent::TooLarge => None,
+            CurrentContent::Binary(bytes) if outgrows_history(&pair.to, bytes.len() as u64) => {
+                self.author_for_write(&pair.to, &pair.sha256)
+            }
+            _ => return Err(READ_FAILED),
+        };
+        let kind = CaptureMoveKind::Moved {
+            content_kind: head.content_kind,
+        };
+        match self.rename_head(&pair.from, &pair.to, head.sha256, kind, author_json)? {
+            CaptureMoveOutcome::Moved(_) => Ok(true),
+            // Nothing here changes by itself, and a retire that follows keeps
+            // a file this disk never held.
+            CaptureMoveOutcome::NotPaired(
+                Refusal::NoHead | Refusal::NotOnDisk | Refusal::TargetTaken,
+            ) => Ok(false),
+            CaptureMoveOutcome::NotPaired(
+                Refusal::NotActiveVersion
+                | Refusal::ContentChanged
+                | Refusal::Pending
+                | Refusal::Held
+                | Refusal::Conflict
+                | Refusal::FromPresent
+                | Refusal::LiveSession
+                | Refusal::FoldRefused,
+            ) => Err(RENAME_FAILED),
+            CaptureMoveOutcome::NotPaired(
+                Refusal::LivePage | Refusal::NotTrackable | Refusal::TextName,
+            ) => Err(KEEPS_OLD_NAME),
+        }
+    }
+
+    /// [`Self::record_outgrown_move`] of a protected file. The encrypted store
+    /// has no renames, so the older version is recorded under the new name
+    /// before the old name goes.
+    fn record_protected_move(&mut self, pair: &MovePair) -> Result<bool, CaptureError> {
+        // Only a name History stores as it is, the same rule as an ingest.
+        if classify_engine_file_path_normalized(&pair.to).1.as_ref() != Some(&pair.to) {
+            return Err(KEEPS_OLD_NAME);
+        }
+        if self.file_head(&pair.to, true)?.is_some() {
+            return Ok(false);
+        }
+        if !matches!(
+            self.read_current_secret(&pair.to, Some(pair))?,
+            SecretContent::TooLarge
+        ) {
+            return Err(READ_FAILED);
+        }
+        self.ensure_secret_key()?;
+        let key = self.secret_key.clone().expect("key ensured just above");
+        let older = self
+            .actor
+            .secret_file_blocking(
+                self.workspace_id.clone(),
+                self.version_id.clone(),
+                pair.from.clone(),
+                key,
+            )
+            .map_err(|_| SECRET_INGEST_FAILED)?;
+        let Some(older) = older else {
+            return Ok(false);
+        };
+        let provenance = self
+            .provenance
+            .for_path(&pair.to)
+            .for_ingest(IngestReason::Added);
+        let older = older.into_utf8().map_err(|_| SECRET_INGEST_FAILED)?;
+        let content = SecretContent::Text(Zeroizing::new(older));
+        match self.ingest_secret_content(&pair.to, false, false, content, provenance)? {
+            IngestOutcome::Captured { .. } if self.file_head(&pair.to, true)?.is_some() => {}
+            IngestOutcome::NotOwned => return Ok(false),
+            _ => return Err(SECRET_INGEST_FAILED),
+        }
+        self.retire_secret(&pair.from)?;
+        Ok(true)
+    }
+
+    /// Settle the new path of a recorded [`Self::record_outgrown_move`]. A file
+    /// a person had dohc keep at this size has its new bytes recorded there. One
+    /// that can't be read there now may be gone or renamed again.
+    fn settle_outgrown_move(&mut self, pair: &MovePair) -> IngestOutcome {
+        let size = pair.size;
+        if !pair.sha256.is_empty() {
+            let (sha256, media_type) = (&pair.sha256, &pair.media_type);
+            let settled = self.ingest(&pair.to, size, sha256, media_type, IngestReason::Added);
+            return settled.unwrap_or(IngestOutcome::MovedUnread { size });
+        }
+        self.outgrown.insert(pair.to.clone());
+        IngestOutcome::Captured {
+            size,
+            sha256: String::new(),
+        }
     }
 
     /// Record the head at `path` as renamed to `to`, a new spelling of its
@@ -1465,16 +1707,29 @@ impl StoreCaptureSink {
             return Ok(None);
         }
         // The rename makes the head capture's, and capture deletes its own
-        // file once it can't take in the content.
+        // file once that is a link or another kind of thing. For a file that
+        // was, or is, past the size History keeps, the head is the older
+        // version, not the bytes capture saw.
         let media_type = media_type_for_path(&to.path);
-        match self.read_current_of(&to.path, media_type, path, None) {
-            Ok(CurrentContent::Text(_) | CurrentContent::Binary(_)) => {}
+        let unread = to.sha256.is_empty();
+        let sha256 = match self.read_current(&to.path, media_type, path, None, unread) {
+            Ok(CurrentContent::Text(_) | CurrentContent::Binary(_)) if !to.seen_outgrown => {
+                seen.clone()
+            }
+            Ok(CurrentContent::Text(_) | CurrentContent::Binary(_) | CurrentContent::TooLarge) => {
+                // Another device's that never got here is not this file's
+                // older version, so it keeps its name.
+                match self.file_head(path, false)? {
+                    Some(head) if head.on_disk || head.sha256 == *seen => head.sha256,
+                    _ => return Ok(None),
+                }
+            }
             Ok(CurrentContent::Absent | CurrentContent::NonOwnable) => return Ok(None),
             Err(_) => return Ok(Some(RespelledRetire::Waits)),
-        }
+        };
         let author_json = self.author_for_write(&to.path, &to.sha256);
         let kind = CaptureMoveKind::Respelled;
-        let outcome = self.rename_head(path, &to.path, seen.clone(), kind, author_json);
+        let outcome = self.rename_head(path, &to.path, sha256, kind, author_json);
         Ok(match outcome {
             Ok(CaptureMoveOutcome::Moved(_)) => {
                 self.self_writes.clear_path(&self.workspace_id, path);
@@ -1668,6 +1923,7 @@ fn prepare_added_text_prefix_parallel_with(
                         Ok(
                             CurrentContent::Binary(_)
                             | CurrentContent::Absent
+                            | CurrentContent::TooLarge
                             | CurrentContent::NonOwnable,
                         ) => PreparedCandidate::Fallback,
                         Err(error) if error == ESCAPES_ROOT && !root_still_names() => {
@@ -1995,8 +2251,8 @@ impl CaptureSink for StoreCaptureSink {
     fn ingest(
         &mut self,
         path: &str,
-        _size: u64,
-        _sha256: &str,
+        size: u64,
+        sha256: &str,
         media_type: &str,
         reason: IngestReason,
     ) -> Result<IngestOutcome, CaptureError> {
@@ -2034,6 +2290,7 @@ impl CaptureSink for StoreCaptureSink {
                     .filter(|summary| summary == FIRST_IMPORT_SUMMARY);
                 return self.ingest_secret(
                     path,
+                    (size, sha256),
                     claim_foreign_head,
                     claim_foreign_head,
                     CaptureProvenance {
@@ -2088,7 +2345,17 @@ impl CaptureSink for StoreCaptureSink {
         // binary/untracked resolution clears too — an entry left armed by
         // any of those would later suppress a genuine revert.
         let changed = matches!(reason, IngestReason::Changed);
-        match self.read_current(path, media_type)? {
+        let current = self.read_current(path, media_type, path, None, sha256.is_empty())?;
+        if matches!(current, CurrentContent::TooLarge)
+            && let Some(kept) =
+                self.keep_outgrown(path, (size, sha256), false, claim_foreign_head)?
+        {
+            if changed {
+                self.self_writes.clear_path(&self.workspace_id, path);
+            }
+            return Ok(kept);
+        }
+        match current {
             CurrentContent::Text(text) => {
                 // Report the identity of the bytes actually captured — the
                 // re-read can be newer than the plan's scan observation, and
@@ -2122,6 +2389,9 @@ impl CaptureSink for StoreCaptureSink {
                     }
                 }
             }
+            // It may have another name by now, which only a scan can tell.
+            // Until then its older version isn't deleted.
+            CurrentContent::Absent if outgrows_history(path, size) => Err(READ_FAILED),
             CurrentContent::Absent => {
                 // Raced a delete between scan and re-read: retire like an
                 // ordinary delete (pass provenance; no ownership label), and
@@ -2138,12 +2408,12 @@ impl CaptureSink for StoreCaptureSink {
                     RetireOutcome::Deferred => Ok(IngestOutcome::RetireDeferred),
                 }
             }
-            CurrentContent::NonOwnable => {
+            CurrentContent::TooLarge | CurrentContent::NonOwnable => {
                 if changed {
                     self.self_writes.clear_path(&self.workspace_id, path);
                 }
                 // Still present but no longer engine-ownable (symlink,
-                // non-file, over cap): retire with the honest TS label so no
+                // non-file): retire with the honest TS label so no
                 // stale snapshot remains, and report NotOwned so the manifest
                 // forgets the path instead of recording the planned ingest.
                 //
@@ -2240,6 +2510,31 @@ impl CaptureSink for StoreCaptureSink {
     }
 
     fn move_seen(&mut self, pair: &MovePair) -> MoveOutcome {
+        if pair.outgrown() {
+            return match self.record_outgrown_move(pair) {
+                Ok(true) => {
+                    self.self_writes.clear_path(&self.workspace_id, &pair.from);
+                    MoveOutcome {
+                        to: Ok(self.settle_outgrown_move(pair)),
+                        from: Ok(RetireOutcome::Retired),
+                    }
+                }
+                Ok(false) => move_apart(self, pair),
+                // Apart, its old name would be recorded as deleted and nothing
+                // new, so it waits, and the run stays clean.
+                Err(KEEPS_OLD_NAME) => {
+                    self.outgrown.insert(pair.to.clone());
+                    MoveOutcome {
+                        to: Ok(IngestOutcome::Deferred),
+                        from: Ok(RetireOutcome::Deferred),
+                    }
+                }
+                Err(error) => MoveOutcome {
+                    to: Err(error),
+                    from: Err(error),
+                },
+            };
+        }
         // A move History did not record left nothing to undo, so the add and
         // the delete run as they would without it and report their own
         // errors. A rename committed before an error left the old path with
@@ -2254,12 +2549,24 @@ impl CaptureSink for StoreCaptureSink {
                 from: Ok(RetireOutcome::Retired),
             };
         }
+        // It grew past the size History keeps since the scan, so capturing it
+        // apart would record its old name as deleted and nothing new.
+        let grown = std::fs::symlink_metadata(self.shadow_root.join(&pair.to))
+            .is_ok_and(|now| now.is_file() && outgrows_history(&pair.to, now.len()));
+        if grown {
+            return MoveOutcome {
+                to: Err(READ_FAILED),
+                from: Err(READ_FAILED),
+            };
+        }
         move_apart(self, pair)
     }
 }
 
 enum SecretContent {
     Text(Zeroizing<String>),
+    /// Past the size History keeps.
+    TooLarge,
     /// Absent, or present but not capturable secret text at this path.
     Untracked,
 }
@@ -2333,7 +2640,9 @@ pub(crate) fn read_large_file(root: &Path, path: &str) -> Result<LargeFileRead, 
     }
     match content {
         CurrentContent::Binary(bytes) => Ok(LargeFileRead::Bytes(bytes)),
-        CurrentContent::Absent | CurrentContent::NonOwnable => Ok(LargeFileRead::Missing),
+        CurrentContent::Absent | CurrentContent::TooLarge | CurrentContent::NonOwnable => {
+            Ok(LargeFileRead::Missing)
+        }
         CurrentContent::Text(_) => Ok(LargeFileRead::Text),
     }
 }
@@ -2344,10 +2653,12 @@ enum CurrentContent {
     Binary(Vec<u8>),
     /// Confirmed absent (raced a delete between scan and re-read).
     Absent,
-    /// Present but not engine-ownable at this path (symlink, non-file,
-    /// over cap). Split from [`CurrentContent::Absent`] so the retire can
-    /// carry the honest TS label ("Stopped tracking non-text content")
-    /// without mislabeling a plain raced delete.
+    /// A regular file past the size History keeps. The older version stays.
+    TooLarge,
+    /// Present but not engine-ownable at this path (symlink, non-file).
+    /// Split from [`CurrentContent::Absent`] so the retire can carry the
+    /// honest TS label ("Stopped tracking non-text content") without
+    /// mislabeling a plain raced delete.
     NonOwnable,
 }
 
@@ -2424,11 +2735,10 @@ fn read_contained_current(
         return Ok(CurrentContent::Absent);
     }
     // Between the capture cap and the SCAN cap (64 MiB) the scanner still
-    // lists the file, so a grow-past-capture-cap lands here and retires.
-    // Past the scan cap the plan classifies it `retained_unread` and the
-    // sink is never called. That is deliberately not a retire: it keeps
-    // last-known-good rather than false-deleting live user data behind an
-    // operational scan bound.
+    // lists the file, so a grow-past-capture-cap lands here. Past the scan
+    // cap the plan classifies it `retained_unread` and the sink is never
+    // called. Neither retires: both keep last-known-good rather than
+    // false-deleting live user data behind an operational bound.
     let text_media = is_text_media_type(media_type, path);
     let tracked_large =
         !text_media && metadata.len() > MAX_CAPTURE_BINARY_BYTES && is_large_file()?;
@@ -2445,7 +2755,7 @@ fn read_contained_current(
         return if tracked_large {
             Err(READ_FAILED)
         } else {
-            Ok(CurrentContent::NonOwnable)
+            Ok(CurrentContent::TooLarge)
         };
     }
     let mut bytes = Vec::with_capacity(metadata.len() as usize);
@@ -2456,7 +2766,7 @@ fn read_contained_current(
         return if tracked_large || !text_media && is_large_file()? {
             Err(READ_FAILED)
         } else {
-            Ok(CurrentContent::NonOwnable)
+            Ok(CurrentContent::TooLarge)
         };
     }
     if !text_media {
@@ -2466,16 +2776,16 @@ fn read_contained_current(
         Ok(text) if text.len() as u64 > MAX_CAPTURE_TEXT_BYTES => {
             // Genuine text over the text cap stays untracked (established TS
             // behavior), even though binary of the same size would be ownable.
-            Ok(CurrentContent::NonOwnable)
+            Ok(CurrentContent::TooLarge)
         }
         Ok(text) => Ok(CurrentContent::Text(text)),
         // A text-suffixed path can be binary in disguise (invalid UTF-8); the
         // store accepts that as binary up to the binary cap.
-        Err(err)
-            if path.to_ascii_lowercase().ends_with(".excalidraw")
-                || err.as_bytes().len() as u64 > MAX_CAPTURE_BINARY_BYTES =>
-        {
+        Err(_) if path.to_ascii_lowercase().ends_with(".excalidraw") => {
             Ok(CurrentContent::NonOwnable)
+        }
+        Err(err) if err.as_bytes().len() as u64 > MAX_CAPTURE_BINARY_BYTES => {
+            Ok(CurrentContent::TooLarge)
         }
         Err(err) => Ok(CurrentContent::Binary(err.into_bytes())),
     }

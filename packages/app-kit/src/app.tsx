@@ -1057,14 +1057,83 @@ export function useAppUser(): AppUserState {
   );
 }
 
-export interface DatasetQueryOptions {
+/**
+ * What the app's operations take and answer, by Collection alias, or `""` for the only one. dohc-dev fills it in
+ * from the Collections each time it builds the app. While it is empty, the hooks take any operation.
+ */
+export interface DatasetOperations {}
+
+type OperationNames<Alias> = Alias extends keyof DatasetOperations
+  ? keyof DatasetOperations[Alias] & string
+  : [keyof DatasetOperations] extends [never]
+    ? string
+    : "Add { dataset: alias } to choose one of the app's Collections";
+type ReadNames<Alias> = Alias extends keyof DatasetOperations
+  ? {
+      [Name in keyof DatasetOperations[Alias]]: DatasetOperations[Alias][Name] extends {
+        readonly readOnly: true;
+      }
+        ? Name
+        : never;
+    }[keyof DatasetOperations[Alias]] &
+      string
+  : OperationNames<Alias>;
+
+/** What one operation takes. */
+export type DatasetInput<Name extends OperationNames<Alias>, Alias extends string = ""> = Side<
+  Name,
+  Alias,
+  "input"
+>;
+/** What one operation answers, such as `DatasetOutput<"listTasks">["rows"][number]` for a row. */
+export type DatasetOutput<Name extends OperationNames<Alias>, Alias extends string = ""> = Side<
+  Name,
+  Alias,
+  "output"
+>;
+
+type Side<Name, Alias, Key extends string> = Alias extends keyof DatasetOperations
+  ? Name extends keyof DatasetOperations[Alias]
+    ? DatasetOperations[Alias][Name] extends Record<Key, infer Type>
+      ? Type
+      : unknown
+    : unknown
+  : unknown;
+
+// Whether a call takes any operation and gets the types it names itself. One that names them, such as
+// `useDatasetQuery<Row[]>("list")`, leaves `Name` a plain `string`. An operation or alias that is only known
+// when the app runs, such as a `string` or `list${string}`, can't be looked up either.
+type Open<Name extends string, Alias extends string> = [keyof DatasetOperations] extends [never]
+  ? true
+  : {} extends Record<Name, 1>
+    ? true
+    : {} extends Record<Alias, 1>
+      ? true
+      : false;
+type Operation<Name extends string, Alias extends string, Names> =
+  Open<Name, Alias> extends true ? string : Name extends Names ? Name : Names;
+type Known<Name extends string, Alias extends string, Key extends string, Own> =
+  Open<Name, Alias> extends true
+    ? Own
+    : unknown extends Side<Name, Alias, Key>
+      ? Own
+      : Side<Name, Alias, Key>;
+type AliasOf<Name extends string, Alias extends string> =
+  {} extends Record<Name, 1> ? string : Alias;
+
+/** An object with keys, not a list or text: `useDatasetPages` adds its cursor to the input. */
+interface Keyed {
+  readonly [Symbol.iterator]?: never;
+}
+
+export interface DatasetQueryOptions<Alias extends string = string> {
   readonly enabled?: boolean;
-  readonly dataset?: string;
+  readonly dataset?: Alias;
   readonly live?: boolean;
 }
 
-export interface DatasetMutationOptions {
-  readonly dataset?: string;
+export interface DatasetMutationOptions<Alias extends string = string> {
+  readonly dataset?: Alias;
 }
 
 export interface OutsideChanges {
@@ -1190,20 +1259,28 @@ const readAllPages: DatasetRead = async (target, operation, input, signal) => {
   }
 };
 
-export function useDatasetQuery<T = unknown>(
-  operation: string,
-  input?: unknown,
-  options?: DatasetQueryOptions,
-): DatasetQueryState<T> {
-  return useDatasetRead<T>(operation, input, options, readOnce);
+export function useDatasetQuery<
+  T = unknown,
+  Name extends string = string,
+  Alias extends string = "",
+>(
+  operation: Operation<Name, Alias, ReadNames<Alias>>,
+  input?: Known<Name, Alias, "input", unknown>,
+  options?: DatasetQueryOptions<AliasOf<Name, Alias>>,
+): DatasetQueryState<Known<Name, Alias, "output", T>> {
+  return useDatasetRead(operation, input, options, readOnce);
 }
 
-export function useDatasetPages<Page = unknown>(
-  operation: string,
-  input?: Readonly<Record<string, unknown>>,
-  options?: DatasetQueryOptions,
-): DatasetQueryState<readonly Page[]> {
-  return useDatasetRead<readonly Page[]>(operation, input, options, readAllPages);
+export function useDatasetPages<
+  Page = unknown,
+  Name extends string = string,
+  Alias extends string = "",
+>(
+  operation: Operation<Name, Alias, ReadNames<Alias>>,
+  input?: Extract<Known<Name, Alias, "input", Readonly<Record<string, unknown>>>, object> & Keyed,
+  options?: DatasetQueryOptions<AliasOf<Name, Alias>>,
+): DatasetQueryState<readonly Known<Name, Alias, "output", Page>[]> {
+  return useDatasetRead(operation, input, options, readAllPages);
 }
 
 function useDatasetRead<T>(
@@ -1482,9 +1559,24 @@ type RetainedSubmission = {
   readonly payloadJson: string;
 };
 
-export function useDatasetMutation<TInput = unknown, TResult = unknown>(
+export function useDatasetMutation<
+  TInput = unknown,
+  TResult = unknown,
+  Name extends string = string,
+  Alias extends string = "",
+>(
+  operation: Operation<Name, Alias, OperationNames<Alias>>,
+  options?: DatasetMutationOptions<AliasOf<Name, Alias>>,
+): DatasetMutationState<
+  Known<Name, Alias, "input", TInput>,
+  Known<Name, Alias, "output", TResult>
+> {
+  return useDatasetWrite(operation, options);
+}
+
+function useDatasetWrite<TInput, TResult>(
   operation: string,
-  options?: DatasetMutationOptions,
+  options: DatasetMutationOptions | undefined,
 ): DatasetMutationState<TInput, TResult> {
   const client = useApp();
   const datasetAlias = options?.dataset;

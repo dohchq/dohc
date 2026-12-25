@@ -8,15 +8,18 @@ import {
   chatChannelCreate,
   claimWorkspace,
   createShare,
+  closeTestStorage,
   closeTestStorages,
   json,
   jsonBody,
   logOp,
   moment,
   putBlob,
+  reopenTestStorage,
   request,
   resetOpSeq,
   sha256,
+  storagePath,
   testHandler,
   testStorage,
 } from "./testing";
@@ -410,7 +413,8 @@ describe("a Document Collection in a canvas share", () => {
   });
 
   it("takes the definition back from a copy once another file replaces it", async () => {
-    const { h } = await setup();
+    // Each copy knows files by names of its own.
+    const { h } = await setup(undefined, { linkKey: "k".repeat(32) });
     const ids = await shared(h, "edit");
     const { cursor } = await log(h, ids);
     const other: File = [DEFINITION[0], DEFINITION[1], "other-definition"];
@@ -422,9 +426,179 @@ describe("a Document Collection in a canvas share", () => {
     expect(next.moments.map(({ payload }) => [payload.operation, payload.path])).toEqual([
       ["delete", DEFINITION[0]],
     ]);
-    const { text } = await log(h, ids);
+    // It leaves by its path alone, as the row's own file is another one.
+    expect(next.moments[0]!.payload).not.toHaveProperty("objectId");
+    const { text, moments } = await log(h, ids);
+    expect(moments[0]!.payload.objectId).toMatch(/^share-object:v1:/);
     for (const hidden of ["other-definition", sha256("name: Salaries\n"), sha256("name: Pay\n")])
       expect(text).not.toContain(hidden);
+  });
+
+  it.each<[string, (h: SyncRelayHandler) => Promise<void>]>([
+    ["move of the list", (h) => move(h, DEFINITION, "Private/collection.yaml")],
+    ["delete of the list", (h) => remove(h, DEFINITION)],
+  ])(
+    "keeps the list when the server refused a %s, and ends it when one is taken",
+    async (_, op) => {
+      const { h } = await setup();
+      const ids = await shared(h, "edit");
+      const { cursor } = await log(h, ids);
+      const next: File = [DEFINITION[0], "name: To do\n", DEFINITION[2]];
+      await edit(h, DEFINITION, next[1]);
+      // Made from the list as it was before that save.
+      await op(h);
+      await edit(h, RECORDS[0]!, "record a, second");
+      const kept = files(PLAN, next, ["Tasks/a.md", "record a, second", "a"], RECORDS[1]!);
+      const copy = apply(new Map(), (await log(h, ids, 0)).moments);
+      expect(Object.fromEntries(copy)).toEqual(kept);
+      expect((await log(h, ids, cursor)).moments.map((op) => op.payload.operation)).toEqual([
+        "write",
+        "write",
+      ]);
+      // Also once a later save hides which change was refused.
+      await edit(h, next, "name: Done\n");
+      expect(await blob(h, ids, "record a, second")).toBe(200);
+
+      await move(h, [next[0], "name: Done\n", next[2]], "Private/collection.yaml");
+      await edit(h, ["Tasks/a.md", "record a, second", "a"], "after it ended");
+      for (const content of ["record a, second", "after it ended", "name: Done\n"])
+        expect(await blob(h, ids, content), content).toBe(404);
+      // Neither a refused return nor a real one brings the list back.
+      await move(h, ["Private/collection.yaml", "name: Tasks\n", next[2]], next[0]);
+      await move(h, ["Private/collection.yaml", "name: Done\n", next[2]], next[0]);
+      expect(await blob(h, ids, "after it ended")).toBe(404);
+    },
+  );
+
+  it("keeps a record whose move out the server refused, before the share or after", async () => {
+    const { h } = await setup();
+    const saved: File = ["Tasks/a.md", "saved meanwhile", "a"];
+    await edit(h, RECORDS[0]!, saved[1]);
+    await move(h, RECORDS[0]!, "Private/a.md");
+    const ids = await shared(h, "view");
+    const held = async () => Object.fromEntries(apply(new Map(), (await log(h, ids)).moments));
+    expect(await held()).toEqual(files(DEFINITION, PLAN, saved, RECORDS[1]!));
+    await remove(h, RECORDS[0]!);
+    // Nor does a refused move bring a private file in.
+    await putBlob(h, OWNER, WS, "outdated");
+    await move(h, ["Private/p.md", "outdated", "private"], "Tasks/p.md");
+    await remove(h, ["Tasks/p.md", "outdated", "private"]);
+    expect(await held()).toEqual(files(DEFINITION, PLAN, saved, RECORDS[1]!));
+    expect((await log(h, ids)).text).not.toContain("Tasks/p.md");
+    expect(await blob(h, ids, "private page")).toBe(404);
+    await move(h, saved, "Private/a.md");
+    expect(await held()).toEqual(files(DEFINITION, PLAN, RECORDS[1]!));
+  });
+
+  it("keeps the list when what the server refused is followed by a delete where it would be", async () => {
+    const { h } = await setup();
+    const ids = await shared(h, "edit");
+    await edit(h, DEFINITION, "name: To do\n");
+    await move(h, DEFINITION, "Private/collection.yaml");
+    await remove(h, ["Private/collection.yaml", DEFINITION[1], DEFINITION[2]]);
+    await edit(h, RECORDS[0]!, "record a, second");
+    expect(await blob(h, ids, "record a, second")).toBe(200);
+    expect((await log(h, ids)).text).not.toContain('"delete"');
+  });
+
+  it("never names a path that a record had only in a move the server refused", async () => {
+    const { h } = await setup();
+    const [path, text, id] = RECORDS[0]!;
+    const ids = await shared(h, "edit");
+    await edit(h, RECORDS[0]!, "saved meanwhile");
+    await move(h, RECORDS[0]!, "Tasks/a2.md");
+    await move(h, DEFINITION, "Private/collection.yaml");
+    // That computer goes on from its own move, and another moves the file that is there.
+    await move(h, ["Tasks/a2.md", text, id], "Private/a2.md");
+    await move(h, [path, "saved meanwhile", id], "Private/a.md");
+    const seen = (await log(h, ids)).text;
+    expect(seen).toContain(path);
+    expect(seen).not.toContain("a2.md");
+  });
+
+  it("never names a record that left before the share, whatever was refused since", async () => {
+    const { h } = await setup();
+    const [path, text, id] = RECORDS[1]!;
+    await move(h, RECORDS[1]!, "Private/b.md");
+    const ids = await shared(h, "edit");
+    const later: File = [path, "another record", "later"];
+    await add(h, [later]);
+    // Another computer still has the first record here.
+    await move(h, RECORDS[1]!, "Tasks/b2.md");
+    await edit(h, later, "another record, second");
+    await move(h, ["Tasks/b2.md", text, id], "Private/b3.md");
+    const { moments, text: seen } = await log(h, ids);
+    for (const hidden of ["b2.md", "b3.md", sha256(text)]) expect(seen).not.toContain(hidden);
+    expect(Object.fromEntries(apply(new Map(), moments))).toEqual(
+      files(DEFINITION, PLAN, RECORDS[0]!, [path, "another record, second", "later"]),
+    );
+  });
+
+  it("goes by when the server took a change that it refused before", async () => {
+    const { h } = await setup();
+    // Refused while another record has the name, and taken once it is free. In between it was elsewhere.
+    const record = moment("Tasks/a.md", "record c", { objectId: "c", momentId: "record-c" });
+    await putBlob(h, OWNER, WS, "record c");
+    await appendLog(h, OWNER, WS, [record]);
+    await add(h, [["Private/c.md", "record c", "c"]]);
+    await remove(h, ["Private/c.md", "record c", "c"]);
+    await remove(h, RECORDS[0]!);
+    await appendLog(h, OWNER, WS, [{ ...record, originSeq: 0 }], { originId: "origin-b" });
+    const ids = await shared(h, "edit");
+    const held = async () => Object.fromEntries(apply(new Map(), (await log(h, ids)).moments));
+    expect(await held()).toEqual(
+      files(DEFINITION, PLAN, RECORDS[1]!, ["Tasks/a.md", "record c", "c"]),
+    );
+  });
+
+  it("takes the definition back when a change that was refused before replaces it", async () => {
+    const { h } = await setup();
+    const ids = await shared(h, "edit");
+    const other = moment(DEFINITION[0], "name: Other\n", {
+      objectId: "other-definition",
+      momentId: "takes-over",
+      beforePath: DEFINITION[0],
+      beforeContent: "name: To do\n",
+    });
+    await putBlob(h, OWNER, WS, "name: Other\n");
+    await putBlob(h, OWNER, WS, "name: To do\n");
+    await appendLog(h, OWNER, WS, [other]);
+    await edit(h, DEFINITION, "name: To do\n");
+    const { cursor } = await log(h, ids);
+    await appendLog(h, OWNER, WS, [{ ...other, originSeq: 0 }], { originId: "origin-b" });
+    const { moments } = await log(h, ids, cursor);
+    expect(moments.map(({ payload }) => [payload.operation, payload.path])).toEqual([
+      ["delete", DEFINITION[0]],
+    ]);
+  });
+
+  it("keeps a canvas's page that a refused move would have put in a list", async () => {
+    const page: File = [`${CANVAS}/notes/page.md`, "a page", "page"];
+    const { h } = await setup([DEFINITION, page]);
+    const ids = await shared(h, "view", { collections: [] });
+    await edit(h, DEFINITION, "name: To do\n");
+    await move(h, DEFINITION, `${CANVAS}/notes/collection.yaml`);
+    expect(await blob(h, ids, "a page")).toBe(200);
+    await move(h, [DEFINITION[0], "name: To do\n", "tasks"], `${CANVAS}/notes/collection.yaml`);
+    expect(await blob(h, ids, "a page")).toBe(404);
+  });
+
+  it("starts with a home whose shared list ended before comments kept their place", async () => {
+    const { h, storage } = await setup();
+    const ids = await shared(h, "view");
+    await edit(h, DEFINITION, "name: To do\n");
+    await move(h, DEFINITION, "Private/collection.yaml");
+    await move(h, [DEFINITION[0], "name: To do\n", "tasks"], "Private/collection.yaml");
+    const path = storagePath(storage);
+    storage.db.exec(`DROP TRIGGER sync_relay_object_placed;
+      DROP TRIGGER sync_relay_object_moved;
+      DROP TABLE sync_relay_object_places;
+      DROP TABLE sync_relay_shared_places;
+      DELETE FROM sync_relay_migrations WHERE migration_id = 'shared-comments-v1'`);
+    closeTestStorage(storage);
+    const started = testHandler(reopenTestStorage(path));
+    expect(await blob(started, ids, "the plan")).toBe(200);
+    expect(await blob(started, ids, "record a")).toBe(404);
   });
 
   it("lists the canvas's own files alone on the invitation page", async () => {

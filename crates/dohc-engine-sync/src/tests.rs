@@ -1305,6 +1305,7 @@ mod remote_changes;
 mod secret;
 mod share_direct_write;
 mod share_proposal;
+mod share_restarts;
 mod share_view;
 mod shared_channel;
 mod two_renames;

@@ -1,3 +1,4 @@
+import { seedCurrentFiles } from "./testing/seedCurrentFiles";
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -376,11 +377,13 @@ async function fixture(
     );
     passes.mockRestore();
   };
-  const moment = (path: string, objectId: string, workspaceId = scope.workspaceId) =>
+  const moment = (path: string, objectId: string, workspaceId = scope.workspaceId) => {
     f.raw
       .prepare(`INSERT INTO sync_relay_object_moments(workspace_id,object_id,relay_seq,moment_id,version_id,path,blob_sha256,content_kind,byte_length,recorded_at_ms)
     VALUES (?,?,1,?,'main',?,?,'text',1,1)`)
       .run(workspaceId, objectId, `moment-${objectId}`, path, "b".repeat(64));
+    seedCurrentFiles(f.path);
+  };
   const add = (path = "docs/b.md", objectId = "object-b", shareId = scope.shareId) => {
     moment(path, objectId);
     return f.storage.ensureOwnedLiveDocument({ intent: "share", ...input, path, shareId });

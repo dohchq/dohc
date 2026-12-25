@@ -210,10 +210,13 @@ export default defineConfig(({ mode }) => {
   // Minify production builds only. electron-vite also builds main and
   // preload during dev, and minifying those mangles dev stack traces.
   const minify = mode === "production" ? ("esbuild" as const) : false;
-  // A production build writes source maps beside its files with no link to
-  // them, so error reports can be read against them. electron-builder.yml
-  // leaves them out of the installer.
-  const sourcemap = mode === "production" ? ("hidden" as const) : false;
+  // A production build that sends error reports writes source maps beside its
+  // files with no link to them, so the reports can be read against them.
+  // scripts/upload-desktop-source-maps.mjs uploads them by the same key, and
+  // electron-builder.yml leaves them out of the installer. Without a key
+  // nothing reads them, and writing them slows the build.
+  const sourcemap =
+    mode === "production" && reportingBuild().posthogKey ? ("hidden" as const) : false;
   return {
     main: {
       define: { __DOHC_REPORTING__: JSON.stringify(reportingBuild()) },

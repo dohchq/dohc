@@ -2387,6 +2387,7 @@ impl WireLogRow {
 
     fn into_share_envelope(self) -> ShareReplicationEnvelope {
         ShareReplicationEnvelope {
+            relay_seq: self.relay_seq,
             origin_id: self.origin_id,
             origin_seq: self.origin_seq,
             op_kind: self.op_kind,

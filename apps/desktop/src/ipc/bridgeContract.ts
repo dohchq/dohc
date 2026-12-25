@@ -1835,6 +1835,8 @@ const SYNC_STATUS_BASE_FIELDS = {
     )
     .optional(),
   outsideChanges: z.array(OutsideChange).optional(),
+  // Files too large to sync, whose older version stays on other devices.
+  outgrownFiles: z.array(z.string().min(1)).optional(),
   // Collection updates wait for a pull that has not finished, as the engine
   // answers. "sync" while ordinary sync is on, signed in or not, so a pass
   // that finishes the pull ends it. "reopen" after sync paused but the

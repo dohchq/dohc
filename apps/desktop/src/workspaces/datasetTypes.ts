@@ -5,11 +5,15 @@ import {
   datasetBaseFolder,
   datasetColumnFields,
   type DatasetColumnField,
-  type DatasetContractType,
   type DatasetDefinition,
   type DatasetRevision,
   type DatasetTable,
 } from "@dohc/security-contract/dataset";
+import {
+  contractText,
+  literalText as text,
+  type ContractList,
+} from "@dohc/security-contract/dataset-contract";
 import { atomicWriteFile } from "../atomicReplaceFile";
 import { resolveWorkspaceMetadataDir } from "./workspaceMetadata";
 
@@ -28,34 +32,19 @@ export function datasetTypesPath(
   return `${DATASET_TYPES_FOLDER}/${slug || "collection"}-${definition.datasetId.toLowerCase()}.d.ts`;
 }
 
-const text = (value: string) =>
-  JSON.stringify(value)
-    .replace(/\u2028/g, "\\u2028")
-    .replace(/\u2029/g, "\\u2029");
-const union = (values: readonly string[], empty: string) =>
+export const union = (values: readonly string[], empty: string) =>
   values.length ? values.map(text).join(" | ") : empty;
 
-function contractText(type: DatasetContractType | undefined): string {
-  if (type === undefined) return "unknown";
-  if (typeof type === "string") return type;
-  if ("enum" in type)
-    return type.enum
-      .map((value) => (typeof value === "string" ? text(value) : String(value)))
-      .join(" | ");
-  if ("array" in type) return `Array<${contractText(type.array)}>`;
-  if ("nullable" in type) return `${contractText(type.nullable)} | null`;
-  const members = Object.entries(type.object).map(
-    ([key, value]) =>
-      `${text(key)}${type.optional?.includes(key) ? "?" : ""}: ${contractText(value)};`,
-  );
-  return `{ ${members.join(" ")} }`;
-}
-
-type TypesDefinition = Pick<DatasetDefinition, "name" | "operations"> & {
+export type TypesDefinition = Pick<DatasetDefinition, "name" | "operations"> & {
   tables: ReadonlyArray<Pick<DatasetTable, "tableId" | "sqlName" | "fields">>;
 };
 
-function valueType(definition: TypesDefinition, field: DatasetColumnField) {
+/** What a field's value is in a record, as dohc's own operations read and write it. */
+export function valueType(
+  definition: TypesDefinition,
+  field: DatasetColumnField,
+  list: ContractList = "Array",
+) {
   const relation = field.relation;
   const target =
     relation &&
@@ -70,11 +59,11 @@ function valueType(definition: TypesDefinition, field: DatasetColumnField) {
         : field.type === "select"
           ? union(field.options!, "string")
           : field.type === "multi-select"
-            ? `Array<${union(field.options!, "string")}>`
+            ? `${list}<${union(field.options!, "string")}>`
             : field.type === "vector"
-              ? "number[]"
+              ? `${list}<number>`
               : target
-                ? `${relation.many ? "Array<" : ""}${target.type === "number" ? "number" : "string"}${relation.many ? ">" : ""}`
+                ? `${relation.many ? `${list}<` : ""}${target.type === "number" ? "number" : "string"}${relation.many ? ">" : ""}`
                 : "string";
   return field.required ? type : `${type} | null`;
 }

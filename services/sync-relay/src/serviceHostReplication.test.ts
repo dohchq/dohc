@@ -29,7 +29,7 @@ async function fixture() {
     )
     .run(scope.workspaceId);
   f.raw
-    .prepare("INSERT INTO sync_relay_current_files VALUES (?,'main',?,?,'text',1)")
+    .prepare("INSERT OR REPLACE INTO sync_relay_current_files VALUES (?,'main',?,?,'text',1)")
     .run(scope.workspaceId, binding.currentPath, "b".repeat(64));
   const bearer = `${AUTOMATION_REPLICA_BEARER_PREFIX}${"a".repeat(43)}`;
   const handle = createServiceHostReplication({

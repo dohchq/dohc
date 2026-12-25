@@ -47,7 +47,8 @@ pub mod watch;
 
 pub use actor::{FilesActor, FilesHandle, FilesStats, LifecycleState, StatHintSnapshot};
 pub use bounds::{
-    MAX_CAPTURE_BINARY_BYTES, MAX_CAPTURE_TEXT_BYTES, OverCapPolicy, ScanBounds, ScanBoundsBuilder,
+    MAX_CAPTURE_BINARY_BYTES, MAX_CAPTURE_SECRET_BYTES, MAX_CAPTURE_TEXT_BYTES, OverCapPolicy,
+    ScanBounds, ScanBoundsBuilder, exceeds_capture_caps, outgrows_history,
 };
 pub use capture::{
     BatchIngestResult, CaptureApplyResult, CaptureError, CaptureSink, CapturedIngest,

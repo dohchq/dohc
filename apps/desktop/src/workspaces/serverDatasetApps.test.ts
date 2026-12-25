@@ -823,6 +823,21 @@ it("runs synced Visitor Preview completely locally in memory with zero relay tra
         readOnly: true,
         fieldIds: [id(24), id(25)],
       },
+      {
+        operationId: id(32),
+        name: "tally",
+        label: "Count orders",
+        kind: "action",
+        tableId: id(22),
+        access: "link",
+        readOnly: true,
+        fieldIds: [],
+        contract: {
+          input: { object: { item: "string" } },
+          output: { object: { count: "number" } },
+          checked: true,
+        },
+      },
     ],
   };
   const previewSchemaSql =
@@ -843,6 +858,9 @@ it("runs synced Visitor Preview completely locally in memory with zero relay tra
     },
     allOrders(ctx){
       return ctx.db.query('SELECT item,who FROM orders ORDER BY id');
+    },
+    tally(ctx,input){
+      return { count: input.item };
     },
     readReceipt(ctx,input){
       return input.wrap ? { wrapped: input.fileId } : { fileId: input.fileId };
@@ -889,7 +907,15 @@ it("runs synced Visitor Preview completely locally in memory with zero relay tra
           orders: {
             kind: "dataset",
             datasetPath: "orders/dataset.json",
-            operations: ["place", "mine", "allOrders", "readReceipt", "attachReceipt", "find"],
+            operations: [
+              "place",
+              "mine",
+              "allOrders",
+              "readReceipt",
+              "attachReceipt",
+              "find",
+              "tally",
+            ],
             fieldNames: true,
           },
         },
@@ -1041,6 +1067,31 @@ it("runs synced Visitor Preview completely locally in memory with zero relay tra
   // A visitor learns only which name was wrong.
   await expect(find("Price", visitorA)).rejects.toMatchObject({
     refusal: { message: 'find has no field "Price".' },
+  });
+  // Nor what a checked contract holds.
+  const tally = (input: object) =>
+    host.apps.request(
+      published.publicationId,
+      "query",
+      {
+        authorityRevision: published.authorityRevision,
+        operation: "tally",
+        idempotencyKey: "tally",
+        input,
+        dataset: "orders",
+      },
+      undefined,
+      false,
+      visitorA,
+    );
+  await expect(tally({ thing: "Mug" })).rejects.toMatchObject({
+    refusal: { code: "invalid_input", message: "Count orders can't take that input." },
+  });
+  await expect(tally({ item: "Mug" })).rejects.toMatchObject({
+    refusal: {
+      code: "invalid_result",
+      message: "Count orders did not work. Tell the app's owner.",
+    },
   });
 
   await host.apps.request(

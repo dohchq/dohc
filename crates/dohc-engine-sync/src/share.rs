@@ -335,6 +335,7 @@ pub fn apply_shared_envelope(
         .checked_add(1)
         .ok_or(SyncError::CoordinateDiverged)?;
     let mut dense = envelope.clone();
+    dense.relay_seq = None;
     dense.origin_id = format!("shared:{}:{}", boundary.share_id, source_origin_id);
     dense.origin_seq = dense_seq;
 

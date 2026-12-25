@@ -376,6 +376,27 @@ it("refuses each write outside the hosted documents at its own coordinate and le
 const last = blob("last save"),
   owner = blob("owner save"),
   second = blob("second computer save");
+it("lets the host's save after a Resume replace the file stored before it", async () => {
+  const f = await fixture();
+  retainServiceActivation(f.raw, namespace, true);
+  for (const content of [A, last]) await f.upload(content);
+  // The stored file is older than the text the host went on from.
+  await f.push([
+    [
+      "moment.append",
+      write(binding.objectId, "docs/a.md", last, {
+        momentId: "moment-resumed",
+        metadata: {},
+        beforePresent: true,
+        payloadBeforePath: "docs/a.md",
+        payloadBeforeBlobSha256: A.sha256,
+      }),
+    ],
+  ]);
+  expect(
+    f.storage.currentFileBlobSha256({ workspaceId: ws, versionId: "main", path: "docs/a.md" }),
+  ).toBe(last.sha256);
+});
 it.each([
   {
     name: "the owner after a Stop",
@@ -404,6 +425,9 @@ it.each([
     nowMs: 20,
     guard() {},
   });
+  f.raw
+    .prepare("UPDATE sync_relay_current_files SET blob_sha256=? WHERE path='docs/a.md'")
+    .run(A.sha256);
   const from = (before: Blob) => ({
     beforePresent: true,
     payloadBeforePath: "docs/a.md",

@@ -18,14 +18,14 @@ On a shared host, `pnpm verify:pr` runs its quick checks, then hands the commit 
 - The same commit with the same gates joins the existing request or reuses its pass.
 - A run that fails because of the machine, such as low disk or Docker not answering, is retried after 30 s, 2 min, 5 min, then every 15 min. A run that fails a check is reported at once and never retried.
 - A run fails after two hours awake.
-- No run starts while free disk is under 40 GB. A second run starts only with 10 GB of free memory.
+- No run starts while free disk is under 40 GB. A second run starts only with 10 GB of free memory. A run with no other beside it waits up to 15 minutes for that much, then starts anyway. On a machine under 30 GiB, the floor is a third of its memory.
 
 Commands:
 
 - `pnpm verify:queue status` shows the service, the running requests, the line, and wait times.
 - `pnpm verify:queue cancel <id>` stops one of your own requests. Never cancel another agent's request.
 
-Each attempt keeps its evidence in `requests/<id>/attempts/<n>` in the queue root. The request's `status.json` holds the verdict. `history.jsonl` in the queue root records every run, with its load.
+Each attempt keeps its evidence in `requests/<id>/attempts/<n>` in the queue root. The request's `status.json` holds the verdict. `history.jsonl` in the queue root records every run, with its load: the lowest free memory, when it first fell so low that a failed check isn't trusted (`lowMemAt`), and for how many seconds (`lowMemSeconds`).
 
 The code is in [`queue-service.mjs`](../../scripts/verification/queue-service.mjs), [`queue-monitor.mjs`](../../scripts/verification/queue-monitor.mjs), and [`queue-supervisor.mjs`](../../scripts/verification/queue-supervisor.mjs).
 
@@ -62,6 +62,30 @@ Set-Content C:\w\_locks\verification-lanes 4
 Each extra lane takes about 10 GB more disk. Keep the Mac at one lane: desktop tests open windows on its one display and can't share it.
 
 To check the build slots without joining them, run `node tools/rust-engine-program/build-slot.mjs --status`.
+
+## Heavy JavaScript checks
+
+On a shared host, at most three heavy JavaScript checks run at once, so agents don't run the computer out of memory. These take a check slot and wait for one when all are held:
+
+- `pnpm test`, `typecheck`, `test:repo`, `test:repo:tree`, `test:repo:source`, `qa:smoke`, `qa:e2e`, `test:together`, and `test:apps:e2e`
+- a whole vitest suite in `desktop`, `sync-relay`, `workspace-api`, `share-web`, or `ydoc-projection`
+
+In those packages, a vitest run whose file filters match at most five test files takes no slot and starts at once, with two workers. So does watch mode. Any other vitest run there counts as a whole suite, however it is started: `vitest run`, `vitest --run`, or plain `vitest` without a terminal. So does a filter that matches no test file. Other packages' suites, one package's typecheck, and `node --test` on a file are not limited.
+
+- **Waiting:** the check says who holds the slots. After an hour it stops with exit code 75. It ran nothing, so it has no result. It doesn't go ahead without a slot, because every waiter would then start at once on a full host.
+- **Nested checks** share the slot of the check that started them. The queue's lanes take no check slots, because the lane count already limits them.
+- **Release:** a slot is freed when its check passes or fails. After a crash, the next waiter frees it within a few minutes.
+- **Interrupting a command from the first list:** on macOS and Linux, the command and everything it started get at least 15 seconds to stop. What still runs is killed, and then the slot is freed. If that can't be confirmed, or the terminal was closed, the slot is left as after a crash. On Windows, the wrapper waits only for the command itself. Ending the wrapper there also ends the command, but a process started through a shell can keep running.
+- **Interrupting a vitest suite started directly:** vitest exits before its workers have stopped, so its slot is always left as after a crash.
+- **Lock order:** check slot, then build slot. `qa:e2e` can wait for a build slot while it holds a check slot. Never start a check from code that holds a build slot, or the two can deadlock.
+
+To change the limit, write a number from 1 to 8 to `heavy-checks` in the build slot root. `0` turns the limit off:
+
+```powershell
+Set-Content C:\w\_locks\heavy-checks 4
+```
+
+`node scripts/verification/heavy-check.mjs --status` shows the holders and the line. CI and computers without the queue have no limit. The code is in [`heavy-check.mjs`](../../scripts/verification/heavy-check.mjs).
 
 ## Rust on Linux
 

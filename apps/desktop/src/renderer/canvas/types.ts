@@ -8,7 +8,6 @@ import type { DateChoice } from "../collections/calendarDateChoice";
 import type { Bounds, CanvasView, Point, Source } from "../../canvasLayout";
 import type { ErrorDetailField } from "../shell/copyDetails";
 import type { ShellError } from "../shell/useShellError";
-import type { TypeAheadHold } from "./typeAhead";
 export type { Bounds, CanvasView, Point, Source } from "../../canvasLayout";
 export type { Placement } from "../../canvasPlacement";
 // A widget’s finished move or resize, from where it last lay.
@@ -32,6 +31,21 @@ export type Report = (
   details?: ReadonlyArray<ErrorDetailField>,
   action?: ShellError["action"],
 ) => void;
+// What someone types for a new note until its editor opens. It lives here so code outside the
+// renderer that reads canvas types doesn't load the editor.
+export type TypeAheadHold = {
+  text: string;
+  note: { workspaceId: string; versionId: string | undefined; path: string };
+  /** The copy of `text` in Recovery, made when typing ends. */
+  draft: number | undefined;
+  /** A newer note asked for typing, so this note no longer takes focus. */
+  replaced: boolean;
+  /** The note could not be made or placed, so no editor is coming. */
+  refused: boolean;
+  /** The note has no text yet. If it has some when it opens, it can be another note. */
+  blank: boolean;
+  end: () => void;
+};
 export interface CanvasContext {
   changeView?(id: string, view: CanvasView, defer?: DateChoice): void;
   canvasTitles?: ReadonlyMap<string, string>;

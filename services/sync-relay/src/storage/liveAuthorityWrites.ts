@@ -33,6 +33,8 @@ export const LIVE_AUTHORITY_TABLES = [
   // A list a canvas share includes is shared while its definition stays where it was.
   "sync_relay_canvas_share_collections",
   "sync_relay_current_files",
+  // A change the server refused doesn't move a list's definition.
+  "sync_relay_refused_changes",
 ] as const;
 
 const WRITES = "sync_relay_live_authority_writes";

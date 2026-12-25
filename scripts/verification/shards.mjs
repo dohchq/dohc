@@ -1,6 +1,11 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import { affectedPackages, packageReferences, readWorkspacePackages } from "./selection.mjs";
+import {
+  affectedPackages,
+  packageReferences,
+  readWorkspacePackages,
+  scriptCommand,
+} from "./selection.mjs";
 import { repoRoot } from "./process.mjs";
 import { desktopProofTags } from "./verify.mjs";
 
@@ -323,14 +328,14 @@ export function manifestTasks(
   script,
   { prefix = "repository", manifest = JSON.parse(readFileSync(join(root, "package.json"))) } = {},
 ) {
-  const source = manifest.scripts?.[script];
+  const source = scriptCommand(manifest.scripts, script);
   if (typeof source !== "string") throw new Error(`Missing verification script ${script}.`);
   return source.split(/\s*&&\s*/u).flatMap((command) => {
     const args = command.trim().split(/\s+/u);
     if (args[0] === "pnpm") {
       const nested = args[1] === "run" ? args[2] : args[1];
       if (
-        manifest.scripts?.[nested]?.includes("&&") &&
+        scriptCommand(manifest.scripts, nested)?.includes("&&") &&
         !args.slice(args[1] === "run" ? 3 : 2).length
       )
         return manifestTasks(root, nested, { prefix, manifest });

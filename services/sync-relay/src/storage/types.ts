@@ -1870,11 +1870,8 @@ export interface SyncRelayStorage {
   }): Array<{ path: string; row: SyncRelayLogRow }>;
   /** Folders inside a canvas folder that hold or held a list on main. A canvas share leaves them out. */
   canvasListFolders(workspaceId: string): string[];
-  currentFileRelaySeq(input: {
-    workspaceId: string;
-    versionId: string;
-    path: string;
-  }): number | null;
+  /** Whether the current files refused the change at this log position. */
+  refusedChange(relaySeq: number): boolean;
   isCurrentFileState(input: {
     workspaceId: string;
     versionId: string;
@@ -2215,6 +2212,8 @@ export interface SyncRelayStorage {
     workspaceId: string;
     versionId: string;
     path: string;
+    /** Goes by changes the server refused too, as whoever sent them does. */
+    orRefused?: true;
   }): string | undefined;
   // Where the object last was: the path its latest moment named in any
   // version, as the relay's log recorded it. undefined when the relay holds no
@@ -2238,6 +2237,8 @@ export interface SyncRelayStorage {
     objectId: string;
     versionId: string;
     blobSha256?: string;
+    /** Also a change the server refused, which put the file nowhere. */
+    orRefused?: true;
   }): ObjectMomentRow | null;
   // Store one submit. `submitId` is idempotent per share: a retried POST
   // returns `created: false` and the proposal it already made, so a lost

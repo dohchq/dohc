@@ -127,7 +127,7 @@
 //! completes. Its single rename keeps the check-to-replace race; the
 //! ancestor-redirection race is closed.
 
-use crate::bounds::{MAX_CAPTURE_BINARY_BYTES, MAX_CAPTURE_TEXT_BYTES};
+use crate::bounds::{MAX_CAPTURE_BINARY_BYTES, MAX_CAPTURE_SECRET_BYTES, MAX_CAPTURE_TEXT_BYTES};
 use crate::floor::{is_excluded_file, path_collision_key};
 use crate::media::{is_text_media_type, media_type_for_path};
 use crate::policy::{
@@ -669,6 +669,10 @@ impl ProjectionProbe {
     pub fn stored_under_other_spelling(&self, rel: &str) -> bool {
         crate::reconcile::stored_spelling_in(&self.root, rel).is_some()
     }
+    /// Which file `rel` names, without opening its content.
+    pub fn file_identity(&self, rel: &str) -> Option<crate::FileIdentity> {
+        crate::FileIdentity::below(&self.root)(rel)
+    }
     /// [`crate::may_share_entry`] below this root.
     pub fn may_share_entry(&self, a: &str, b: &str) -> bool {
         crate::reconcile::may_share_entry_in(&self.root, &self.root.join(a), &self.root.join(b))
@@ -793,7 +797,7 @@ fn probe_projection_target_in(
 /// up to the binary cap, or to the cap of a file tracked past it.
 pub(crate) fn capture_cap(rel: &str, kind: ProjectionTargetKind) -> u64 {
     match kind {
-        ProjectionTargetKind::Secret => MAX_CAPTURE_TEXT_BYTES,
+        ProjectionTargetKind::Secret => MAX_CAPTURE_SECRET_BYTES,
         _ if is_text_media_type(media_type_for_path(rel), rel) => MAX_CAPTURE_TEXT_BYTES,
         ProjectionTargetKind::Plaintext => MAX_CAPTURE_BINARY_BYTES,
         ProjectionTargetKind::LargeFile => MAX_MATERIALIZE_BYTES as u64,

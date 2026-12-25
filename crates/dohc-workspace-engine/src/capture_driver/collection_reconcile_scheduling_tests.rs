@@ -18,6 +18,7 @@ fn plan_with(op: CaptureOp) -> ReconcilePlan {
         respelled_folders: Vec::new(),
         moves: Default::default(),
         removed_sha256: Default::default(),
+        outgrown_from: Default::default(),
         file_identities: Default::default(),
         degraded: false,
         degraded_paths: Vec::new(),

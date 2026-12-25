@@ -84,6 +84,7 @@ import {
 } from "../shareFilter";
 import { validateUserWritePath } from "@dohc/workspace-core";
 import type { StorageContext } from "./context";
+import { notRefusedSql } from "./currentFiles";
 import {
   type LiveTicketClaims,
   parseLiveTicketClaims,
@@ -1761,8 +1762,8 @@ export function currentLiveDocumentMoment(
   currentPath: string,
 ): Record<string, unknown> | undefined {
   const latest = storage.db
-    .prepare(`SELECT path, content_kind, blob_sha256, byte_length, relay_seq, recorded_at_ms FROM sync_relay_object_moments
-      WHERE workspace_id = ? AND object_id = ? AND version_id = 'main' ORDER BY relay_seq DESC LIMIT 1`)
+    .prepare(`SELECT path, content_kind, blob_sha256, byte_length, relay_seq, recorded_at_ms FROM sync_relay_object_moments m
+      WHERE workspace_id = ? AND object_id = ? AND version_id = 'main' AND ${notRefusedSql("m")} ORDER BY relay_seq DESC LIMIT 1`)
     .get(document.workspaceId, document.objectId);
   if (
     !latest ||

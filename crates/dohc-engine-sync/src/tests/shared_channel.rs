@@ -186,6 +186,7 @@ fn share_op(
     payload: serde_json::Value,
 ) -> ShareReplicationEnvelope {
     ShareReplicationEnvelope {
+        relay_seq: None,
         origin_id: "member".to_owned(),
         origin_seq,
         op_kind: op_kind.to_owned(),

@@ -311,12 +311,16 @@ describe("receiving", () => {
     async (on) => {
       const { storage } = await synced();
       const { db } = storage as unknown as { db: SqliteDb };
-      db.exec("DROP TABLE sync_relay_large_file_outdated_ops");
+      db.exec("DROP TABLE sync_relay_refused_changes");
+      db.exec(`CREATE TABLE sync_relay_large_file_outdated_ops (relay_seq INTEGER PRIMARY KEY) STRICT;
+        INSERT INTO sync_relay_large_file_outdated_ops SELECT MAX(relay_seq) FROM sync_relay_log`);
       db.exec("DROP TABLE sync_relay_large_file_replacements");
       db.exec("DROP TABLE sync_relay_large_file_left_out_snapshots");
       const path = storagePath(storage);
       closeTestStorage(storage);
-      const again = engine(handler(reopenTestStorage(path, { largeFiles: on })));
+      const reopened = reopenTestStorage(path, { largeFiles: on });
+      expect(reopened.refusedChange(1)).toBe(true);
+      const again = engine(handler(reopened));
       expect((await again.append([{ ...names(file.sha256), originSeq: 1 }])).status).toBe(200);
     },
   );
@@ -990,14 +994,14 @@ describe("access", () => {
   });
 
   // No dohc app sends a change without its time.
-  it("stops sharing the comments of a large file that moved to a path the server doesn't track", async () => {
+  it("leaves a large file where it is when a change would move it to a name dohc doesn't keep", async () => {
     const untimed = { recordedAtMs: undefined };
     const [clip, first] = ["docs/clip.mov", sha256Hex("first")];
     for (const moved of [{}, untimed]) {
       const large = await shared();
       await large.write(clip, first, file.sha256);
       await large.write(".env", file.sha256, file.sha256, "clip", clip, moved);
-      expect(large.storage.objectCurrentPath(HOME, "clip")).toBeNull();
+      expect(large.storage.objectCurrentPath(HOME, "clip")).toBe(clip);
 
       // It is small here and large in another version, and no index knows this change.
       const small = await shared();
@@ -1005,17 +1009,31 @@ describe("access", () => {
       await small.write(clip, null, file.sha256, "clip", clip, { versionId: "copy" });
       expect(small.storage.objectCurrentPath(HOME, "clip")).toBe(clip);
       await small.write(".env", sha256Hex("last"), sha256Hex("last"), "clip", clip, moved);
-      expect(small.storage.objectCurrentPath(HOME, "clip")).toBeNull();
+      expect(small.storage.objectCurrentPath(HOME, "clip")).toBe(clip);
     }
   });
 
-  it("records no outdated edit between small files, which shares show as before", async () => {
-    const { storage, write } = await shared();
+  it("records which edits the server refused, and never one it took", async () => {
+    const { storage, write, log } = await shared();
     const [first, last] = ["first", "last"].map(sha256Hex) as [string, string];
-    await write("docs/clip.mov", first, last);
-    await write("docs/clip.mov", first, sha256Hex("note"));
+    const clip = "docs/clip.mov";
     const { db } = storage as unknown as { db: SqliteDb };
-    expect(db.prepare("SELECT * FROM sync_relay_large_file_outdated_ops").all()).toEqual([]);
+    const refused = () =>
+      db
+        .prepare(
+          `SELECT l.origin_seq FROM sync_relay_refused_changes JOIN sync_relay_log l USING (relay_seq)`,
+        )
+        .all()
+        .map((row) => row.origin_seq);
+    await write(clip, first, last);
+    await write(clip, first, sha256Hex("note"));
+    expect(refused()).toEqual([2]);
+    // Once large, small again, and then moved to a name dohc doesn't keep.
+    await write(clip, last, file.sha256);
+    await write(clip, file.sha256, first);
+    await write(".env", first, first, "clip", clip);
+    expect(refused()).toEqual([2, 5]);
+    for (const reader of ["view", "edit"] as const) await log(reader);
   });
 
   it("tells a phone to list the files again when a file starts or stops being large", async () => {

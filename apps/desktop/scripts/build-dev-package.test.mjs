@@ -91,7 +91,8 @@ test("the package makes and runs an app outside this repository", async (t) => {
     return true;
   });
 
-  // A new app's editor knows React, the app kit and an operation's context from the package alone.
+  // A new app's editor knows React, the app kit, an operation's context, and what the app's own operations take and
+  // answer, from the package alone.
   const made = join(root, "work/tasks");
   await run(process.execPath, [bin, "tasks", "--new", "--check"], { cwd: join(root, "work") });
   const kit = createRequire(join(repoRoot, "packages/app-kit/package.json"));
@@ -103,6 +104,10 @@ test("the package makes and runs an app outside this repository", async (t) => {
     ["backend.ts", "clearDone(ctx)", "async clearDone(ctx)"],
     ["backend.ts", "async clearDone", "forget() {},\n  async clearDone"],
     ["src/App.tsx", "disabled={add.pending}", "disabled={add.waiting}"],
+    ["src/App.tsx", '"deleteTask"', '"removeTask"'],
+    ["src/App.tsx", 'field: "Title"', 'field: "Name"'],
+    ["src/App.tsx", "values: { Title: title }", "values: { Title: 1 }"],
+    ["src/App.tsx", "checked={values.Done}", "checked={values.Finished}"],
     ["src/App.tsx", 'import "./styles.css";', 'export * from "dohc/effects";'],
   ]) {
     const text = await readFile(join(made, file), "utf8");
@@ -114,6 +119,13 @@ test("the package makes and runs an app outside this repository", async (t) => {
     assert.match(stdout, /backend\.ts.* Type '\(ctx: .*Promise<.*is not assignable/);
     assert.match(stdout, /backend\.ts.* Type '\(\) => void' is not assignable/);
     assert.match(stdout, /App\.tsx.* Property 'waiting' does not exist/);
+    assert.match(stdout, /App\.tsx.* '"removeTask"' is not assignable to .*"deleteTask"/);
+    assert.match(
+      stdout,
+      /App\.tsx.* '"Name"' is not assignable to type '"Done" \| "ID" \| "Title"'/,
+    );
+    assert.match(stdout, /App\.tsx.* 'number' is not assignable to type 'string'/);
+    assert.match(stdout, /App\.tsx.* Property 'Finished' does not exist/);
     assert.match(stdout, /App\.tsx.* Cannot find module 'dohc\/effects'/);
     return true;
   });

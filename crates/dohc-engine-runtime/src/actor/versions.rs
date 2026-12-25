@@ -18,8 +18,8 @@ use dohc_engine_domain::{
 };
 use dohc_engine_files::floor::path_collision_key;
 use dohc_engine_files::{
-    PlacementHolds, ProjectionProbe, ProjectionTargetKind, ProjectionTargetState, disk_spelling,
-    may_share_entry, remove_empty_directory_target,
+    FileIdentity, PlacementHolds, ProjectionProbe, ProjectionTargetKind, ProjectionTargetState,
+    Unsaveable, disk_spelling, may_share_entry, remove_empty_directory_target,
 };
 use dohc_engine_storage::{
     EngineStore, FaultInjector, MaterializationJobSpec, MaterializationOperation, Preimage,
@@ -257,12 +257,17 @@ impl ActorHandle {
         faults: Arc<dyn FaultInjector>,
         token: CancellationToken,
     ) -> Result<VersionSwitch, RuntimeError> {
+        let stayed = Arc::clone(&self.stayed_files);
         self.run(move |store, _cache| {
+            let mut stayed = stayed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             switch_active_version_on_store(
                 store,
                 &input.workspace_id,
                 &input.version_id,
                 &input.root_dir,
+                &mut stayed,
                 input.self_writes.as_ref(),
                 input.now_ms,
                 faults.as_ref(),
@@ -999,6 +1004,87 @@ fn probe_target(
     })
 }
 
+/// Whether the version being left has the same content for the file at `path`,
+/// also when it only spells the name differently.
+fn already_has(
+    probe: Option<&ProjectionProbe>,
+    path: &str,
+    sha256: &str,
+    previous: &HashMap<String, String>,
+) -> bool {
+    if previous.get(path).is_some_and(|content| content == sha256) {
+        return true;
+    }
+    let key = path_collision_key(path);
+    probe.is_some_and(|probe| {
+        previous.iter().any(|(other, content)| {
+            content == sha256
+                && path_collision_key(other) == key
+                && probe.may_share_entry(other, path)
+        })
+    })
+}
+
+/// The files past the size History keeps that a switch left on disk, because
+/// their version has them and the next one does not. A switch back finds them
+/// there and must not ask a person to move them, but it must ask about any
+/// other large file at that path. Kept in memory, so after a restart it asks.
+/// Never a protected file: a switch does not leave the version of one.
+#[derive(Default)]
+pub(super) struct StayedFiles {
+    /// By workspace and path: which file stayed, and the content its version
+    /// has for it.
+    stayed: HashMap<(String, String), (FileIdentity, String)>,
+    /// What the switch being planned leaves.
+    leaving: Vec<((String, String), (FileIdentity, String))>,
+}
+
+impl StayedFiles {
+    fn too_large(probe: &ProjectionProbe, path: &str, kind: ProjectionTargetKind) -> bool {
+        matches!(
+            probe.unsaveable(path, kind),
+            Some(Unsaveable::TooLarge { .. })
+        )
+    }
+
+    fn leave(
+        &mut self,
+        probe: Option<&ProjectionProbe>,
+        (workspace_id, path): (&str, &str),
+        kind: ProjectionTargetKind,
+        older_sha256: &str,
+    ) {
+        let identity = probe
+            .filter(|probe| Self::too_large(probe, path, kind))
+            .and_then(|probe| probe.file_identity(path));
+        if let Some(identity) = identity {
+            let key = (workspace_id.to_owned(), path_collision_key(path));
+            self.leaving
+                .push((key, (identity, older_sha256.to_owned())));
+        }
+    }
+
+    /// Whether the file at `path` is the one a switch left there.
+    fn stays(
+        &self,
+        probe: Option<&ProjectionProbe>,
+        (workspace_id, path): (&str, &str),
+        kind: ProjectionTargetKind,
+        older_sha256: &str,
+    ) -> bool {
+        let key = (workspace_id.to_owned(), path_collision_key(path));
+        self.stayed.get(&key).is_some_and(|(identity, older)| {
+            older == older_sha256
+                && probe.is_some_and(|probe| {
+                    Self::too_large(probe, path, kind)
+                        && probe
+                            .file_identity(path)
+                            .is_some_and(|now| !identity.replaced_by(now))
+                })
+        })
+    }
+}
+
 /// What a pull's page finds at `path`, where it writes or deletes a file that
 /// is not protected. Content past the capture cap may be the only copy of a
 /// file nobody added, so the page replaces it only when the store has it.
@@ -1039,6 +1125,7 @@ fn plan_plaintext_switch(
     now_ms: i64,
     token: &CancellationToken,
     holds: &PlacementHolds,
+    stayed: &mut StayedFiles,
     skipped: &mut Vec<SkippedFile>,
 ) -> Result<Vec<SwitchProjection>, RuntimeError> {
     let target = list_switch_snapshot_metadata(store, workspace_id, target_version_id)?;
@@ -1141,7 +1228,17 @@ fn plan_plaintext_switch(
                     Preimage::Absent
                 }
                 None => {
-                    if previous_content.get(&snapshot.path) != Some(&snapshot.content_sha256) {
+                    if !already_has(
+                        probe,
+                        &snapshot.path,
+                        &snapshot.content_sha256,
+                        &previous_content,
+                    ) && !stayed.stays(
+                        probe,
+                        (workspace_id, &snapshot.path),
+                        kind(&snapshot.path),
+                        &snapshot.content_sha256,
+                    ) {
                         skipped.push(SkippedFile {
                             path: snapshot.path.clone(),
                             operation: MaterializationOperation::Write,
@@ -1215,6 +1312,10 @@ fn plan_plaintext_switch(
                         operation: MaterializationOperation::Delete,
                         unreadable: true,
                     });
+                } else if held.is_none()
+                    && let Some(older) = previous_content.get(&path)
+                {
+                    stayed.leave(probe, (workspace_id, &path), kind(&path), older);
                 }
                 continue;
             };
@@ -1475,6 +1576,7 @@ pub(super) fn reconcile_active_plaintext_projection_on_store(
         now_ms,
         token,
         &holds,
+        &mut StayedFiles::default(),
         &mut Vec::new(),
     )?;
     keep_folder_writes_the_switch_clears(store, root_dir, &holds, &mut projections);
@@ -1542,6 +1644,7 @@ pub(super) fn switch_active_version_on_store(
     workspace_id: &str,
     version_id: &str,
     root_dir: &std::path::Path,
+    stayed: &mut StayedFiles,
     self_writes: &dyn SelfWriteRecorder,
     now_ms: i64,
     faults: &dyn FaultInjector,
@@ -1583,6 +1686,7 @@ pub(super) fn switch_active_version_on_store(
     let mut last_plan = false;
     let projections = loop {
         let mut skipped = Vec::new();
+        stayed.leaving.clear();
         let mut projections = plan_plaintext_switch(
             store,
             workspace_id,
@@ -1595,6 +1699,7 @@ pub(super) fn switch_active_version_on_store(
             now_ms,
             token,
             &holds,
+            stayed,
             &mut skipped,
         )?;
         projections.extend(plan_secret_switch(
@@ -1659,6 +1764,8 @@ pub(super) fn switch_active_version_on_store(
     if matches!(outcome, TxnOutcome::Crashed { .. }) {
         return Err(RuntimeError::OperationCrashed);
     }
+    let leaving = std::mem::take(&mut stayed.leaving);
+    stayed.stayed.extend(leaving);
     drop(secret_key);
     let selected: HashSet<String> = projections
         .iter()
@@ -2601,6 +2708,55 @@ fn relay_has_head(
     has_head(store, workspace_id, active, &change.path, secret)
 }
 
+/// What History has at a path: who wrote it, its kind and content hash, and
+/// whether it counts as on this disk.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FileHead {
+    pub origin: String,
+    pub content_kind: String,
+    pub sha256: String,
+    pub on_disk: bool,
+}
+
+pub(super) fn file_head(
+    store: &EngineStore,
+    workspace_id: &str,
+    version_id: &str,
+    path: &str,
+) -> Result<Option<FileHead>, RuntimeError> {
+    let head = store.read_with(|connection| {
+        connection
+            .prepare_cached(
+                "SELECT s.metadata_origin, COALESCE(s.content_kind, 'text'), \
+                 COALESCE(s.binary_sha256, s.blob_sha256) \
+                 FROM path_aliases a JOIN snapshots s \
+                 ON s.workspace_id = a.workspace_id AND s.version_id = a.version_id \
+                 AND s.object_id = a.object_id \
+                 WHERE a.workspace_id = ?1 AND a.version_id = ?2 AND a.path = ?3",
+            )
+            .and_then(|mut query| {
+                query
+                    .query_row(params![workspace_id, version_id, path], |row| {
+                        Ok(FileHead {
+                            origin: row.get(0)?,
+                            content_kind: row.get(1)?,
+                            sha256: row.get(2)?,
+                            on_disk: false,
+                        })
+                    })
+                    .optional()
+            })
+            .map_err(StorageError::corrupt_public)
+    })?;
+    let Some(mut head) = head else {
+        return Ok(None);
+    };
+    head.on_disk = store.read_with(|connection| {
+        dohc_engine_domain::store::head_on_disk_at(connection, workspace_id, version_id, path)
+    })?;
+    Ok(Some(head))
+}
+
 /// Whether `version_id` has a head at exactly `path`.
 pub(super) fn has_head(
     store: &EngineStore,
@@ -2963,7 +3119,7 @@ pub(super) mod tests {
 
     #[test]
     fn plaintext_switch_reuses_text_blobs_and_relay_head_preserves_error_semantics() {
-        use super::{relay_text_head_sha, switch_active_version_on_store};
+        use super::{StayedFiles, relay_text_head_sha, switch_active_version_on_store};
         use dohc_engine_domain::DomainError;
         use dohc_engine_storage::StorageError;
         use rusqlite::params;
@@ -3022,6 +3178,7 @@ pub(super) mod tests {
             "ws",
             "v2",
             &scratch,
+            &mut StayedFiles::default(),
             &(),
             10,
             &NoFaults,
@@ -3052,6 +3209,7 @@ pub(super) mod tests {
             "ws",
             "main",
             &scratch,
+            &mut StayedFiles::default(),
             &(),
             20,
             &NoFaults,
@@ -3124,7 +3282,7 @@ pub(super) mod tests {
 
     #[test]
     fn corrupt_text_blob_aborts_relay_rename_and_version_switch_before_deleting_source() {
-        use super::switch_active_version_on_store;
+        use super::{StayedFiles, switch_active_version_on_store};
         use dohc_engine_storage::StorageError;
         use rusqlite::params;
 
@@ -3277,6 +3435,7 @@ pub(super) mod tests {
             "ws",
             "v2",
             &scratch,
+            &mut StayedFiles::default(),
             &(),
             30,
             &NoFaults,

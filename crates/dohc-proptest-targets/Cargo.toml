@@ -1,4 +1,5 @@
 [package]
+autotests = false
 license.workspace = true
 name = "dohc-proptest-targets"
 version.workspace = true
@@ -23,3 +24,7 @@ proptest = "1"
 
 [lints]
 workspace = true
+
+[[test]]
+name = "integration"
+path = "tests/integration.rs"

@@ -1902,7 +1902,9 @@ pub fn has_secret_state(store: &mut EngineStore, workspace_id: &str) -> Result<b
     })
 }
 
-fn secret_tip_capture_owned(
+/// Whether capture recorded the encrypted tip at `path`. `None` when there is
+/// no tip.
+pub fn secret_tip_capture_owned(
     conn: &Connection,
     workspace_id: &str,
     version_id: &str,

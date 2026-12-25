@@ -2,6 +2,7 @@ import { lstatSync, mkdirSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defineConfig } from "vitest/config";
+import { checkWorkers } from "../../scripts/verification/heavy-check.mjs";
 
 // macOS $TMPDIR is a link into /private. Tests that make folders under
 // os.tmpdir() must hold the path that code resolving links sees.
@@ -31,7 +32,7 @@ function privateShortTmpdir(): string {
 export default defineConfig({
   test: {
     // Bound concurrent durable SQLite fixtures on shared development machines.
-    maxWorkers: 4,
+    maxWorkers: await checkWorkers(4),
     // The gate runs these durable SQLite suites beside every other package. On a
     // loaded host four storage tests exceeded vitest's 5 s default in one run,
     // while the package took 18 minutes. 30 s matches sync-relay.

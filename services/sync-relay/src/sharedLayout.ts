@@ -58,15 +58,27 @@ export function sharedLayout(bytes: Uint8Array) {
 const layoutField =
   /\b(cards|channelName|roomId|reference|bounds|view|kind|search|filters|fieldId|value|browser|url|profile)\b(?:&#?\w{1,6};|[^\w:]){0,8}:/g;
 
+function isWhole(json: string) {
+  try {
+    JSON.parse(json);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Whether a file that was a canvas layout still reads as one, valid or broken.
- * Two of a layout's own field names are enough, so a cut, conflicted or
- * re-encoded layout still counts. Never ask this about any other file.
+ * JSON that breaks off or two of a layout's own field names are enough, so a cut,
+ * conflicted or re-encoded layout still counts. Never ask this about any other file.
  */
 export function readsAsLayout(bytes: Uint8Array) {
   const text = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
     .toString("latin1")
     .replaceAll("\0", "");
+  // Only white space or a byte order mark can come before it. Whole JSON goes by its names.
+  const json = text.replace(/^[\s\xef\xbb\xbf\xfe\xff]+/, "");
+  if (json.startsWith("{") && !isWhole(json)) return true;
   const names = new Set<string>();
   for (const [, name] of text.matchAll(layoutField)) if (names.add(name!).size > 1) return true;
   return false;

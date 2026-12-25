@@ -42,6 +42,11 @@ export function readWorkspacePackages(root) {
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
+/** The command a package script runs. A script that wraps its commands, to hold a check slot (heavy-check.mjs) or run them side by side (source-checks.mjs), lists them in `<name>:run`. */
+export function scriptCommand(scripts, name) {
+  return scripts?.[`${name}:run`] ?? scripts?.[name];
+}
+
 /**
  * The workspace packages a change can affect: the packages its files are in,
  * and every package that depends on one of them, directly or through others.

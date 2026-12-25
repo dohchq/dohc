@@ -37,6 +37,32 @@ fn secret_capture_encrypts_dedupes_and_retires() {
 }
 
 #[test]
+fn a_secret_past_the_cap_keeps_the_version_history_has() {
+    let scratch = ScratchDir::new().expect("scratch");
+    let supervisor = WorkspaceSupervisor::new();
+    let (db, mut sink) = sink_for(&scratch, &supervisor);
+    write_file(scratch.path(), ".env", b"TOKEN=alpha");
+    ingest(&mut sink, ".env").expect("secret capture");
+    write_file(
+        scratch.path(),
+        ".env",
+        &vec![b'x'; MAX_CAPTURE_SECRET_BYTES as usize + 1],
+    );
+    assert!(matches!(
+        ingest(&mut sink, ".env").expect("grown secret"),
+        IngestOutcome::Captured { .. }
+    ));
+    assert!(sink.outgrown.contains(".env"));
+    assert_eq!(secret_tip_len(&db, ".env"), Some(11));
+
+    std::fs::remove_file(scratch.path().join(".env")).expect("delete");
+    sink.retire(".env").expect("secret retire");
+    drop(sink);
+    supervisor.close(&db).expect("close actor");
+    assert_eq!(secret_tip_len(&db, ".env"), None);
+}
+
+#[test]
 fn secret_key_is_not_minted_in_a_replacement_root_after_plaintext_read() {
     let store_scratch = ScratchDir::new().expect("store scratch");
     let capture_scratch = ScratchDir::new().expect("capture scratch");
@@ -58,7 +84,7 @@ fn secret_key_is_not_minted_in_a_replacement_root_after_plaintext_read() {
     ));
 
     let content = sink
-        .read_current_secret(".env")
+        .read_current_secret(".env", None)
         .expect("read original plaintext");
     std::fs::rename(&root, &moved_root).expect("move original capture root");
     std::fs::create_dir(&root).expect("recreate capture root");

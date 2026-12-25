@@ -156,6 +156,7 @@ async function moment(
   path: string,
   versionId = "main",
   objectId = "object",
+  from?: string,
 ) {
   const sha256 = createHash("sha256").update("").digest("hex");
   f.storage.putBlob({
@@ -169,15 +170,16 @@ async function moment(
     versionId,
     momentId: "m" + seq,
     recordedAtMs: seq + 1,
-    operation: "write",
+    operation: from ? "rename" : "write",
     path,
+    ...(from && { payloadBeforePath: from, payloadBeforeBlobSha256: sha256 }),
     payloadAfterPath: path,
     payloadAfterBlobSha256: sha256,
     payloadAfterContentKind: "text",
     payloadAfterByteLength: 0,
   });
 }
-it("resolves object topics from the relay log and refuses unknown objects, wrong workspaces/versions and secret paths", async () => {
+it("resolves object topics from the relay log and refuses unknown objects, wrong workspaces/versions and files that left", async () => {
   const f = await fixture();
   const a = await f.share("alice");
   await moment(f, 0, "notes/a.md");
@@ -199,19 +201,16 @@ it("resolves object topics from the relay log and refuses unknown objects, wrong
       expect(r.status).toBe(404);
     }
   }
-  await moment(f, 1, "notes/.env");
-  expect(
-    (
-      await f.post(
-        "alice",
-        "/sync/shares/" +
-          a +
-          "/presence?topic=" +
-          encodeURIComponent('scene:["w","main","object"]'),
-        { clientId: "x" },
-      )
-    ).status,
-  ).toBe(404);
+  // The server keeps the file where it is when a change would move it to a secret path.
+  for (const [seq, path, status] of [
+    [1, "notes/.env", 200],
+    [2, "private/a.md", 404],
+  ] as const) {
+    await moment(f, seq, path, "main", "object", "notes/a.md");
+    const topic = encodeURIComponent('scene:["w","main","object"]');
+    const r = await f.post("alice", `/sync/shares/${a}/presence?topic=${topic}`, { clientId: "x" });
+    expect(r.status, path).toBe(status);
+  }
 });
 it("keeps View and Comment faces, restricts carets to Edit, and drops revoked peers", async () => {
   const f = await fixture();

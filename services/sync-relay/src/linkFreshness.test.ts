@@ -43,6 +43,7 @@ function memoryLog(pageSize = PAGE) {
   let read = 0;
   const storage = {
     readShareTx: (run) => run(),
+    refusedChange: () => false,
     canvasListFolders: (workspaceId) => [...(lists.get(workspaceId) ?? [])],
     largeFiles: {
       asApplied: <Row extends { relaySeq: number }>(row: Row) => ({
@@ -474,7 +475,8 @@ describe("a link on the relay", () => {
     expect(await read("current")).toEqual({ ...settled, rows: 0 });
     await append([moment("private/later.md", "x")]);
     expect(await read("current")).toEqual({ ...settled, rows: 1 });
-    await append([moment("docs/shared.md", "x", { recordedAtMs: 9 })]);
+    const before = { beforePath: "docs/shared.md", beforeContent: "shared" };
+    await append([moment("docs/shared.md", "x", { recordedAtMs: 9, ...before })]);
     expect(await read("share")).toEqual({ ...settled, lastSettledAtMs: 9, rows: 1 });
 
     const revoked = await h(
