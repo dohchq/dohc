@@ -243,10 +243,17 @@ export function createThreadWaits(deps: {
     return new Set([...linked, ...[...parents.keys()].filter(under)].map((id) => hash(id)));
   }
 
+  const lookAt = (threadId: string, signal: AbortSignal) =>
+    unlessRefused(t3.look(threadId, signal));
+
   // The thread and those above it: up to one that is linked, or to the top
   // while more than one home has links. Empty when none is linked, and not
   // `sure` when T3 Code could not say what is further up.
-  async function chain(threadId: string, linked: ReadonlySet<string>, signal: AbortSignal) {
+  async function chain(
+    threadId: string,
+    linked: ReadonlySet<string>,
+    lookUp: (threadId: string) => ReturnType<typeof lookAt>,
+  ) {
     const toTop = links.some((link) => link.workspaceId !== links[0]?.workspaceId);
     const above: string[] = [];
     let sure = true;
@@ -254,7 +261,7 @@ export function createThreadWaits(deps: {
       above.push(at);
       if (linked.has(at) && !toTop) break;
       if (!parents.has(at)) {
-        const is = await unlessRefused(t3.look(at, signal));
+        const is = await lookUp(at);
         if (is instanceof T3CodeError && is.problem !== "thread-gone") {
           sure = false;
           break;
@@ -328,8 +335,15 @@ export function createThreadWaits(deps: {
       ([id, { wait, atMs }]) =>
         wait && !asked.has(id) && (all || rows.has(id) || nowMs() - atMs >= CHECK_MS),
     );
+    // Threads that share a parent ask about it once a look, also when T3 Code refuses.
+    const lookedUp = new Map<string, ReturnType<typeof lookAt>>();
+    const lookUp = (threadId: string) => {
+      const asked = lookedUp.get(threadId) ?? lookAt(threadId, signal);
+      lookedUp.set(threadId, asked);
+      return asked;
+    };
     const check = async (threadId: string, row: T3CodeThreadActivity | undefined) => {
-      const { above, sure: whole } = await chain(threadId, linked, signal);
+      const { above, sure: whole } = await chain(threadId, linked, lookUp);
       signal.throwIfAborted();
       if (!whole) {
         if (!above.length) return cannotTell(threadId);
@@ -540,12 +554,16 @@ export function createThreadWaits(deps: {
     if (stopped || change !== changes) return null;
     // A thread that is linked now may have waited for long.
     if (idsOf(here) !== idsOf(links)) newest = null;
+    const gone = links.filter((was) => !here.some((link) => link.id === was.id));
     links = here;
     unknown = unsure;
     // A link that went and comes back must be heard about again.
     heard = new Set(links.flatMap(({ id }) => (heard.has(id) ? [id] : [])));
     looked = true;
     for (const link of links) homes.add(link.workspaceId);
+    // A wait that loses a link may belong at one further up, which only T3 Code can tell.
+    if ([...checked.values()].some((is) => gone.some((was) => is.above.includes(was.threadId))))
+      doubt();
     // What the person unlinked or answered goes at once, before T3 Code is asked.
     let went = false;
     for (const [threadId, { above, wait }] of checked)

@@ -1338,7 +1338,7 @@ it("says at once that something may be missing for a home's first link, though n
 });
 
 it("tells of a question again once the approval that hid it from an answer is over", async () => {
-  const { t3, put, ask, canvas, start, state, context } = await setup();
+  const { t3, threads, put, ask, canvas, start, state, context } = await setup();
   ask("a", "q1");
   const app = start();
   const target = await app.link(canvas("Launch"), "a");
@@ -1347,7 +1347,9 @@ it("tells of a question again once the approval that hid it from an answer is ov
   // An approval comes just as the person sends, so T3 Code takes no answer.
   t3.tools.t3_pending_request = (args) => {
     if (args.action !== "respond") return pending(args);
-    put("a", { asks: { questions: ["q1"], approval: "approval" } });
+    // The list says nothing new of the thread yet.
+    const { updatedAtMs } = threads.get("a")!;
+    put("a", { asks: { questions: ["q1"], approval: "approval" }, updatedAtMs });
     throw new Error("The request is no longer pending.");
   };
   expect(
@@ -1414,6 +1416,70 @@ it("tells each home of a child's question at its own nearest link", async () => 
     complete: false,
   });
   expect(await later.read()).toMatchObject({ complete: false });
+});
+
+it("never says all clear in a home whose child link moved to another home, though its parent is linked there", async () => {
+  const { t3, put, ask, canvas, own, start, state, context } = await setup();
+  own.add("other");
+  put("parent");
+  put("child", { parent: "parent" });
+  ask("child", "q1");
+  const app = start();
+  await app.link(canvas("Launch"), "parent");
+  const child = await app.link(canvas("Plans"), "child");
+  await app.waits.look();
+  expect(await app.read()).toMatchObject({ waiting: [{ requestId: "q1" }], complete: true });
+  let go = () => {};
+  const held = new Promise<void>((resolve) => (go = resolve));
+  cleanups.push(() => go());
+  const list = t3.tools.t3_thread_list!;
+  t3.tools.t3_thread_list = async (args) => {
+    await held;
+    return list(args);
+  };
+  // One look sees both changes.
+  let letLinksGo = () => {};
+  state.holdLinks = new Promise<void>((resolve) => (letLinksGo = resolve));
+  cleanups.push(() => letLinksGo());
+  const before = app.events.length;
+  await app.handlers.unlinkCanvasThread(child, context);
+  await app.link({ ...canvas("Plans"), workspaceId: "other" }, "child");
+  letLinksGo();
+  const since = () => app.events.slice(before).filter((event) => event.workspaceId === "home");
+  await vi.waitFor(() => expect(since()).not.toEqual([]));
+  expect(since()).toMatchObject([{ waiting: [], complete: false }]);
+  go();
+  await vi.waitFor(() =>
+    expect(since().at(-1)).toMatchObject({ waiting: [{ requestId: "q1" }], complete: true }),
+  );
+});
+
+it("asks once a look about a parent that several waiting threads share, also when T3 Code refuses", async () => {
+  const { t3, put, ask, canvas, own, start } = await setup();
+  own.add("other");
+  put("parent", { settled: true });
+  const app = start();
+  for (const id of ["a", "b", "c"]) {
+    put(id, { parent: "parent" });
+    ask(id, `q-${id}`);
+    await app.link(canvas(id), id);
+  }
+  put("elsewhere");
+  await app.link({ ...canvas("Plans"), workspaceId: "other" }, "elsewhere");
+  await app.waits.look();
+  app.waits.stop();
+  const read = t3.tools.t3_thread_read!;
+  let asked = 0;
+  t3.tools.t3_thread_read = (args) => {
+    if (args.threadId !== "parent") return read(args);
+    asked += 1;
+    throw new Error("runtime_mode_escalation_denied");
+  };
+  const later = start();
+  for (const looks of [1, 2]) {
+    await later.waits.look();
+    expect(asked).toBe(looks);
+  }
 });
 
 it("looks by itself, less often after a failure, and gives up on a T3 Code that never answers", async () => {
