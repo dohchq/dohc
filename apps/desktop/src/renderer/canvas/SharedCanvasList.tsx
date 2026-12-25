@@ -248,8 +248,12 @@ export function SharedCanvasList(props: Props) {
         nothingSent: result.nothingSent,
       });
     if (result.kind !== "invoked") throw Error("dohc could not confirm the Collection action.");
-    if (result.copy && shown !== undefined && shown === descriptions.current)
-      setAnswered({ read: shown, copy: result.copy });
+    // Records the server answered end the saved copy. A change's answer says nothing of it.
+    if (shown !== undefined && shown === descriptions.current && (result.copy || reads))
+      setAnswered((last) => {
+        const marked = last?.read === shown ? last.copy : value?.copy;
+        return result.copy || marked?.offline ? { read: shown, copy: result.copy } : last;
+      });
     return result;
   };
   return (

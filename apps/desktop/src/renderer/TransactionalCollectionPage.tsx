@@ -976,6 +976,20 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   }
   // The shown records were read under rules that have changed since, which may hide some of them now.
   const underOldRules = useRef(false);
+  // The records whose deletion a share confirmed since its server last answered a read.
+  const deleted = useRef(new Set<string>());
+  /** A read's records. An offline copy can be older than a confirmed deletion, so it brings no such record back. */
+  function readRows(
+    { result, copy }: Awaited<ReturnType<typeof invoke>>,
+    fieldIds: readonly string[],
+  ): TransactionalPage {
+    const loaded = parsePage(result, fieldIds);
+    if (!copy?.offline) deleted.current.clear();
+    return {
+      ...loaded,
+      rows: loaded.rows.filter((row) => !deleted.current.has(JSON.stringify(row.id))),
+    };
+  }
   // A full read of records holds the page's own controls. A change never does.
   const locked = useRef(false);
   // The read in flight replaces a placement's rows with another search, filter or sort, so the old rows take no edits.
@@ -1106,7 +1120,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       const asked = request(read, pageInput(next), crypto.randomUUID());
       const response = await invoke(asked, abort.signal);
       if (!alive.current || sequence.current !== mine || abort.signal.aborted) return;
-      const loaded = parsePage(response.result, read.fieldIds);
+      const loaded = readRows(response, read.fieldIds);
       nowShows(asked, response, JSON.stringify(asked.input));
       if (replaces) {
         const grid = tableBox.current?.querySelector('[role="grid"]');
@@ -1431,7 +1445,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       const asked = request(read, pageInput(next), crypto.randomUUID());
       const response = await invoke(asked, abort.signal);
       if (!alive.current || sequence.current !== mine || abort.signal.aborted) return;
-      const loaded = parsePage(response.result, read.fieldIds);
+      const loaded = readRows(response, read.fieldIds);
       nowShows(asked, response, JSON.stringify(asked.input));
       setPage(loaded);
       underOldRules.current = false;
@@ -1774,14 +1788,17 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   /** The host confirmed a change. The table shows it once a read does. */
   function confirmed(write: QueuedWrite, receipt: AppBackendJson): void {
     // The read that leaves a deleted record out may have to wait for a share's server.
-    if (write.kind === "delete" && !props.owner)
+    if (write.kind === "delete" && !props.owner && write.record) {
+      const { key } = write.record;
+      deleted.current.add(key);
       setPage(
         (current) =>
           current && {
             ...current,
-            rows: current.rows.filter((row) => JSON.stringify(row.id) !== write.record?.key),
+            rows: current.rows.filter((row) => JSON.stringify(row.id) !== key),
           },
       );
+    }
     // Undo holds only under the rules its edit ran under.
     const current =
       write.request?.revision === dataset.revision &&

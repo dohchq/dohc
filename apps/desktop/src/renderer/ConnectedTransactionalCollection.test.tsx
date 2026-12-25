@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { AccountGate } from "./AccountGate";
+import { admitCollectionChanges, openCollectionChangeShell } from "./collectionChangeShells";
 import { hearListAccount, resetListAccountForTests } from "./listAccount";
 import {
   act,
@@ -111,7 +112,11 @@ vi.mock("./bridge", () => ({ bridge: () => backend }));
 const pageInvoke = vi.hoisted(() => ({
   current: null as TransactionalCollectionPageProps["invoke"] | null,
 }));
-const page = vi.hoisted(() => ({ props: null as TransactionalCollectionPageProps | null }));
+// A test that sets `real` gets the page itself, with its queue of changes.
+const page = vi.hoisted(() => ({
+  props: null as TransactionalCollectionPageProps | null,
+  real: false,
+}));
 const pageResolveRelation = vi.hoisted(() => ({
   current: null as TransactionalCollectionPageProps["resolveRelation"] | null,
 }));
@@ -149,6 +154,10 @@ vi.mock("./CreateDatasetFormDialog", () => ({
     </button>
   ),
 }));
+const { TransactionalCollectionPage: RealPage, resetKeptCollectionEditsForTests } =
+  await vi.importActual<typeof import("./TransactionalCollectionPage")>(
+    "./TransactionalCollectionPage",
+  );
 vi.mock("./TransactionalCollectionPage", () => ({
   TransactionalCollectionPage: (props: {
     invoke: TransactionalCollectionPageProps["invoke"];
@@ -180,6 +189,7 @@ vi.mock("./TransactionalCollectionPage", () => ({
     pageInvoke.current = props.invoke;
     page.props = props as TransactionalCollectionPageProps;
     pageResolveRelation.current = props.resolveRelation ?? null;
+    if (page.real) return <RealPage {...(props as TransactionalCollectionPageProps)} />;
     return (
       <>
         {props.automations && (
@@ -315,6 +325,8 @@ afterEach(() => {
   vi.clearAllMocks();
   backend.settled.length = 0;
   handoff.opened = 0;
+  page.real = false;
+  resetKeptCollectionEditsForTests();
 });
 
 describe("History recovery", () => {
@@ -929,6 +941,78 @@ describe("keeping the owner's changes on this computer", () => {
     expect(page.props!.copy).toEqual(copy);
     expect(page.props!.onCheckChanges).toBeDefined();
   });
+});
+
+it("shows a joined list's newer value once online after an offline copy answered the read of a saved change", async () => {
+  for (const size of ["offsetHeight", "offsetWidth"] as const)
+    vi.spyOn(HTMLElement.prototype, size, "get").mockReturnValue(800);
+  onTestFinished(() => void vi.restoreAllMocks());
+  onTestFinished(
+    openCollectionChangeShell("workspace-a", {
+      onError: vi.fn(),
+      onSettled: vi.fn(),
+      onNotice: vi.fn(),
+    }),
+  );
+  admitCollectionChanges("workspace-a");
+  page.real = true;
+  const operation = (n: number, kind: "read" | "edit") => ({
+    ...dataset.operations[0]!,
+    operationId: id(n),
+    name: kind,
+    label: kind,
+    kind,
+    readOnly: kind === "read",
+  });
+  const joined = { ...dataset, operations: [operation(5, "read"), operation(6, "edit")] };
+  const server = { name: "Alice", version: 1, offline: false };
+  backend.dataset.mockImplementation(async (input) => {
+    if (input.action === "describe") return { kind: "description", dataset: joined };
+    const answer = { kind: "invoked", revision: 1, replayed: false };
+    if (input.operationId === id(6)) {
+      Object.assign(server, { name: input.input.values[id(3)], offline: true });
+      return { ...answer, result: { id: 1, version: ++server.version } };
+    }
+    const { name, version } = server.offline ? { name: "Alice", version: 1 } : server;
+    return {
+      ...answer,
+      result: { rows: [{ id: 1, version, values: { [id(3)]: name } }], nextCursor: null },
+      ...(server.offline && { copy: { offline: true, savedAtMs: 5 } }),
+    };
+  });
+  render(
+    <ConnectedTransactionalCollection
+      workspaceId="workspace-a"
+      datasetPath="data/dataset.json"
+      tableId={id(2)}
+      role="member"
+      onError={vi.fn()}
+      onFormCreated={vi.fn()}
+      onOpenFile={vi.fn()}
+      onOpenScheduleSettings={vi.fn()}
+    />,
+  );
+  await screen.findByText("Alice");
+  const grid = screen.getByRole("grid");
+  const cell = () => {
+    const heads = within(grid).getAllByRole("columnheader");
+    const at = heads.findIndex((head) => head.textContent === "Name");
+    return grid.querySelectorAll<HTMLElement>('[data-index="0"] [role="gridcell"]')[at]!;
+  };
+  fireEvent.click(cell());
+  fireEvent.keyDown(grid, { key: "F2" });
+  const input = grid.querySelector<HTMLInputElement>("[data-cell-editor] input")!;
+  fireEvent.change(input, { target: { value: "Alicia" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  await waitFor(() => expect(page.props!.copy?.offline).toBe(true));
+  expect(cell().textContent).toContain("Alicia");
+
+  // Online again, this person's agent changes the name, and main tells the page.
+  Object.assign(server, { name: "Alison", version: 3, offline: false });
+  const heard = { workspaceId: "workspace-a", datasetId: id(1) };
+  act(() => backend.onCollectionRecordsChanged.mock.calls.forEach(([listener]) => listener(heard)));
+  await waitFor(() => expect(cell().textContent).toBe("Alison"));
+  expect(page.props!.copy).toBeUndefined();
 });
 
 describe("connected CSV transfers", () => {

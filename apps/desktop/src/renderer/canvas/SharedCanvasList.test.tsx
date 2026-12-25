@@ -1,9 +1,14 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { DatasetDescription } from "@dohc/security-contract/dataset";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { DATASET_RATE_LIMITED, ipcWireError } from "../../ipc/errorWords";
+import { admitCollectionChanges, openCollectionChangeShell } from "../collectionChangeShells";
 import { hearListAccount, resetListAccountForTests } from "../listAccount";
-import type { TransactionalCollectionPageProps } from "../TransactionalCollectionPage";
+import {
+  resetKeptCollectionEditsForTests,
+  type TransactionalCollectionPageProps,
+} from "../TransactionalCollectionPage";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { CanvasVisible } from "../ui/CanvasTopLayer";
 import { SharedCanvasList } from "./SharedCanvasList";
@@ -12,14 +17,23 @@ const backend = vi.hoisted(() => ({
   dataset: vi.fn(),
   onCollectionRecordsChanged: vi.fn(() => () => {}),
 }));
-const page = vi.hoisted(() => ({ props: null as TransactionalCollectionPageProps | null }));
-vi.mock("../bridge", () => ({ bridge: () => backend }));
-vi.mock("../TransactionalCollectionPage", () => ({
-  TransactionalCollectionPage: (props: TransactionalCollectionPageProps) => {
-    page.props = props;
-    return <div data-testid="records" />;
-  },
+// A test that sets `real` gets the page itself, with its queue of changes.
+const page = vi.hoisted(() => ({
+  props: null as TransactionalCollectionPageProps | null,
+  real: false,
 }));
+vi.mock("../bridge", () => ({ bridge: () => backend }));
+vi.mock(import("../TransactionalCollectionPage"), async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    TransactionalCollectionPage: (props: TransactionalCollectionPageProps) => {
+      page.props = props;
+      if (page.real) return <actual.TransactionalCollectionPage {...props} />;
+      return <div data-testid="records" />;
+    },
+  };
+});
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const operation = (n: number, kind: "read" | "edit") => ({
@@ -50,6 +64,8 @@ afterEach(() => {
   cleanup();
   vi.clearAllMocks();
   page.props = null;
+  page.real = false;
+  resetKeptCollectionEditsForTests();
   resetListAccountForTests();
 });
 
@@ -237,6 +253,88 @@ it("takes a saved copy from a change's answer, and not from one a newer read rep
   expect(page.props!.copy).toEqual(copy);
   expect(page.props!.dataset.operations.map((op) => op.operationId)).toEqual([id(4)]);
 });
+
+it.each([
+  ["a retry after too many requests", true],
+  ["the first re-read", false],
+])(
+  "shows what others changed, and takes edits again, once online after an offline copy answered %s of a saved change",
+  async (_what, refused) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => void vi.useRealTimers());
+    for (const size of ["offsetHeight", "offsetWidth"] as const)
+      vi.spyOn(HTMLElement.prototype, size, "get").mockReturnValue(800);
+    onTestFinished(() => void vi.restoreAllMocks());
+    onTestFinished(
+      openCollectionChangeShell("received", {
+        onError: vi.fn(),
+        onSettled: vi.fn(),
+        onNotice: vi.fn(),
+      }),
+    );
+    admitCollectionChanges("received");
+    page.real = true;
+    const server = { name: "Alice", version: 1, answers: "online" as "online" | "429" | "offline" };
+    const rows = (name: string, version: number) => ({
+      rows: [{ id: 1, version, values: { [id(3)]: name } }],
+      nextCursor: null,
+    });
+    let reads = 0;
+    backend.dataset.mockImplementation(
+      async (request: { action: string; operationId?: string; input?: unknown }) => {
+        if (request.action === "describe") return described();
+        const answer = { kind: "invoked", revision: 1, replayed: false };
+        if (request.operationId === id(5)) {
+          server.name = (request.input as { values: Record<string, string> }).values[id(3)]!;
+          server.answers = refused ? "429" : "offline";
+          return { ...answer, result: { id: 1, version: ++server.version } };
+        }
+        reads += 1;
+        if (server.answers === "429")
+          throw new Error(
+            String(ipcWireError(Object.assign(Error("Busy."), { code: DATASET_RATE_LIMITED }))),
+          );
+        if (server.answers === "offline")
+          return { ...answer, result: rows("Alice", 1), copy: { offline: true, savedAtMs: 5 } };
+        return { ...answer, result: rows(server.name, server.version) };
+      },
+    );
+    show(true);
+    const pass = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+    const grid = await screen.findByRole("grid");
+    const cell = () => {
+      const heads = within(grid).getAllByRole("columnheader");
+      const at = heads.findIndex((head) => head.textContent === "Name");
+      return grid.querySelectorAll<HTMLElement>('[data-index="0"] [role="gridcell"]')[at]!;
+    };
+    const editor = () => {
+      fireEvent.click(cell());
+      fireEvent.keyDown(grid, { key: "F2" });
+      return grid.querySelector<HTMLInputElement>("[data-cell-editor] input");
+    };
+    await screen.findByText("Alice");
+    const input = editor()!;
+    fireEvent.change(input, { target: { value: "Alicia" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await pass(1_000);
+    server.answers = "offline";
+    await pass(6_000);
+    expect(cell().textContent).toContain("Alicia");
+    expect(page.props!.copy?.offline).toBe(true);
+    expect(editor()).toBeNull();
+
+    server.answers = "online";
+    Object.assign(server, { name: "Alison", version: 3 });
+    await pass(33_000);
+    expect(cell().textContent).toBe("Alison");
+    expect(page.props!.copy).toBeUndefined();
+    // From here each refresh is one read.
+    const before = reads;
+    await pass(33_000);
+    expect(reads).toBe(before + 1);
+    expect(editor()).not.toBeNull();
+  },
+);
 
 it("stays as it is while the session is out, and sends its changes for the account it opened for", async () => {
   let answers = 0;

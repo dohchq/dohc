@@ -1016,6 +1016,37 @@ describe("a read in place the server refuses", () => {
     expect(screen.queryByText("Alice")).toBeNull();
   });
 
+  it.each([
+    ["a read in place", false],
+    ["a full read", true],
+  ])("keeps a deleted record away through an offline copy that %s gets", async (_what, full) => {
+    const { server, pass, rerender, props } = await shared({ confirmDelete: async () => true });
+    await screen.findByText("Alice");
+    server.refuse = tooMany();
+    openPanel();
+    fireEvent.click(recordCommand("Delete record…"));
+    await pass(1_000);
+    server.refuse = null;
+    server.offline = true;
+    if (full) rerender(<TransactionalCollectionPage {...props} recordsVersion={9} />);
+    await pass(5_000);
+    expect(cell("Name").textContent).toBe("Bea");
+    // The page hears that it shows a copy, and reads it as one.
+    rerender(<TransactionalCollectionPage {...props} copy={savedCopy} />);
+    await pass(1_000);
+    expect(cell("Name").textContent).toBe("Bea");
+    // Someone put the record back, and the server's word wins. So does a copy saved since.
+    server.offline = false;
+    server.deleted = false;
+    rerender(<TransactionalCollectionPage {...props} copy={undefined} />);
+    await pass(1_000);
+    expect(cell("Name").textContent).toBe("Alice");
+    server.offline = true;
+    rerender(<TransactionalCollectionPage {...props} copy={savedCopy} />);
+    await pass(1_000);
+    expect(cell("Name").textContent).toBe("Alice");
+  });
+
   it("reports a first load that too many requests refused", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     onTestFinished(() => void vi.useRealTimers());
