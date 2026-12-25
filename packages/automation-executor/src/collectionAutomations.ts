@@ -6090,12 +6090,15 @@ export class CollectionAutomations {
 
   /** Waits for the open that reads the index. Only the workspace's own open starts one. */
   private async ready(): Promise<void> {
-    if (this.opened === null)
-      throw (
-        this.unread ??
-        new Error("dohc is still opening this workspace's automations. Try again in a moment.")
-      );
-    await this.opened;
+    for (let opened = this.opened; opened !== null; opened = this.opened) {
+      await opened;
+      // One that failed is gone by now, and a later one may have taken its place.
+      if (opened === this.opened) return;
+    }
+    throw (
+      this.unread ??
+      new Error("dohc is still opening this workspace's automations. Try again in a moment.")
+    );
   }
 
   private enqueue(work: () => Promise<void>): Promise<void> {

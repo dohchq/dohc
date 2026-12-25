@@ -98,6 +98,8 @@ interface DesktopEngineDependencies<State extends EngineAuthorityState> {
           "notifyClaimed" | "failuresChanged" | "workspaceOpened"
         >
       | undefined;
+    /** Whether dohc records this workspace's files, without which its automations stay closed. */
+    mayOpen(workspaceId: string): boolean;
   };
   notifyRenderer(scope?: WorkspaceActivityScope): void;
   // The engine announced that a workspace's drive has no rename that refuses
@@ -461,8 +463,9 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
         // Automations can't open while a new workspace's files are first read.
         if (event.name === CAPTURE_INITIAL_SETTLED_EVENT) {
           const scope = scopeOf(event.payload);
-          if (scope)
-            void dependencies.collectionAutomations.current(scope.workspaceId)?.workspaceOpened();
+          const automations = dependencies.collectionAutomations;
+          if (scope && automations.mayOpen(scope.workspaceId))
+            void automations.current(scope.workspaceId)?.workspaceOpened();
         }
         if (event.name === CAPTURE_MOMENT_RECORDED_EVENT && dependencies.backgroundLiveStart) {
           const scope = scopeOf(event.payload);

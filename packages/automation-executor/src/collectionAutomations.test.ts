@@ -194,7 +194,9 @@ it("says a new workspace's files are still being read, then opens once they are"
   );
   vi.spyOn(store, "readReachVerdicts").mockRejectedValueOnce(updating);
   try {
-    await executor.open();
+    const opening = executor.open();
+    await expect(executor.automationsIn("Tasks")).rejects.toBe(updating);
+    await opening;
     await expect(executor.automationsIn("Tasks")).rejects.toBe(updating);
     await executor.workspaceOpened();
     expect(await executor.automationsIn("Tasks")).toMatchObject({ status: "missing" });

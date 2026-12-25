@@ -157,6 +157,7 @@ function fixture() {
     workspaceAuthorities: authorities,
     collectionAutomations: {
       current: (id) => (rows.has(id) ? states.get(id)?.collectionAutomations : undefined),
+      mayOpen: (id) => id !== "not recorded",
     },
     notifyRenderer: vi.fn(),
     noteNoAtomicPlacement: vi.fn(),
@@ -356,6 +357,7 @@ describe("desktop engine composed sessions and events", () => {
   it("opens automations again once a new workspace's files are first read", async () => {
     const f = fixture();
     await f.addWorkspace("workspace");
+    await f.addWorkspace("not recorded");
     try {
       await f.engine.start();
       const { workspaceOpened } = f.states.get("workspace")!.collectionAutomations;
@@ -363,6 +365,10 @@ describe("desktop engine composed sessions and events", () => {
       expect(workspaceOpened).not.toHaveBeenCalled();
       f.client.emit("capture.initialSettled", { workspaceId: "workspace" });
       expect(workspaceOpened).toHaveBeenCalledOnce();
+      // The engine can open a workspace whose automations dohc keeps closed.
+      f.client.emit("capture.initialSettled", { workspaceId: "not recorded" });
+      const kept = f.states.get("not recorded")!.collectionAutomations;
+      expect(kept.workspaceOpened).not.toHaveBeenCalled();
     } finally {
       await f.close();
     }
