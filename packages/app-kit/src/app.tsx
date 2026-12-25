@@ -1058,8 +1058,8 @@ export function useAppUser(): AppUserState {
 }
 
 /**
- * What the app's operations take and answer, by Collection alias, or `""` for an app with one `dataset`. dohc-dev
- * fills it in from the Collections each time it builds the app. While it is empty, the hooks take any operation.
+ * What the app's operations take and answer, by Collection alias, or `""` for the only one. dohc-dev fills it in
+ * from the Collections each time it builds the app. While it is empty, the hooks take any operation.
  */
 export interface DatasetOperations {}
 
@@ -1068,6 +1068,16 @@ type OperationNames<Alias> = Alias extends keyof DatasetOperations
   : [keyof DatasetOperations] extends [never]
     ? string
     : "Add { dataset: alias } to choose one of the app's Collections";
+type ReadNames<Alias> = Alias extends keyof DatasetOperations
+  ? {
+      [Name in keyof DatasetOperations[Alias]]: DatasetOperations[Alias][Name] extends {
+        readonly readOnly: true;
+      }
+        ? Name
+        : never;
+    }[keyof DatasetOperations[Alias]] &
+      string
+  : OperationNames<Alias>;
 
 /** What one operation takes. */
 export type DatasetInput<Name extends OperationNames<Alias>, Alias extends string = ""> = Side<
@@ -1090,18 +1100,22 @@ type Side<Name, Alias, Key extends string> = Alias extends keyof DatasetOperatio
     : unknown
   : unknown;
 
-// A call that names its own types, such as `useDatasetQuery<Row[]>("list")`, leaves `Name` a plain `string`.
-// It takes any operation and gets the types it asked for.
-type Operation<Name extends string, Alias> = string extends Name
-  ? string
-  : Name extends OperationNames<Alias>
-    ? Name
-    : OperationNames<Alias>;
-type Known<Name extends string, Alias, Key extends string, Own> = string extends Name
-  ? Own
-  : [keyof DatasetOperations] extends [never]
-    ? Own
-    : Side<Name, Alias, Key>;
+// Whether a call takes any operation and gets the types it names itself. One that names them, such as
+// `useDatasetQuery<Row[]>("list")`, leaves `Name` a plain `string`. An operation or alias that is only known
+// when the app runs, such as a `string` or `list${string}`, can't be looked up either.
+type Open<Name extends string, Alias extends string> = [keyof DatasetOperations] extends [never]
+  ? true
+  : {} extends Record<Name, 1>
+    ? true
+    : {} extends Record<Alias, 1>
+      ? true
+      : false;
+type Operation<Name extends string, Alias extends string, Names> =
+  Open<Name, Alias> extends true ? string : Name extends Names ? Name : Names;
+type Known<Name extends string, Alias extends string, Key extends string, Own> =
+  Open<Name, Alias> extends true ? Own : Side<Name, Alias, Key>;
+type AliasOf<Name extends string, Alias extends string> =
+  {} extends Record<Name, 1> ? string : Alias;
 
 export interface DatasetQueryOptions<Alias extends string = string> {
   readonly enabled?: boolean;
@@ -1241,9 +1255,9 @@ export function useDatasetQuery<
   Name extends string = string,
   Alias extends string = "",
 >(
-  operation: Operation<Name, Alias>,
+  operation: Operation<Name, Alias, ReadNames<Alias>>,
   input?: Known<Name, Alias, "input", unknown>,
-  options?: DatasetQueryOptions<string extends Name ? string : Alias>,
+  options?: DatasetQueryOptions<AliasOf<Name, Alias>>,
 ): DatasetQueryState<Known<Name, Alias, "output", T>> {
   return useDatasetRead(operation, input, options, readOnce);
 }
@@ -1253,9 +1267,9 @@ export function useDatasetPages<
   Name extends string = string,
   Alias extends string = "",
 >(
-  operation: Operation<Name, Alias>,
+  operation: Operation<Name, Alias, ReadNames<Alias>>,
   input?: Known<Name, Alias, "input", Readonly<Record<string, unknown>>>,
-  options?: DatasetQueryOptions<string extends Name ? string : Alias>,
+  options?: DatasetQueryOptions<AliasOf<Name, Alias>>,
 ): DatasetQueryState<readonly Known<Name, Alias, "output", Page>[]> {
   return useDatasetRead(operation, input, options, readAllPages);
 }
@@ -1542,8 +1556,8 @@ export function useDatasetMutation<
   Name extends string = string,
   Alias extends string = "",
 >(
-  operation: Operation<Name, Alias>,
-  options?: DatasetMutationOptions<string extends Name ? string : Alias>,
+  operation: Operation<Name, Alias, OperationNames<Alias>>,
+  options?: DatasetMutationOptions<AliasOf<Name, Alias>>,
 ): DatasetMutationState<
   Known<Name, Alias, "input", TInput>,
   Known<Name, Alias, "output", TResult>

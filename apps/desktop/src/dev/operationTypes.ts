@@ -21,11 +21,13 @@ export interface AppCollection {
 
 /** What fills in the app kit's `DatasetOperations`, so its hooks know what each operation takes and answers. */
 export function operationTypes(collections: readonly AppCollection[]): string {
+  // An app with one Collection can call it with or without its alias.
+  const only = collections.length === 1 ? collections[0]!.capability.alias : undefined;
   return `// dohc-dev writes this from the app's Collections each time it builds the app.
 export {};
 declare module "dohc/app" {
   interface DatasetOperations {
-${collections.map(collectionTypes).join("")}  }
+${collections.map(collectionTypes).join("")}${only === undefined ? "" : `    "": DatasetOperations[${text(only)}];\n`}  }
 }
 `;
 }
@@ -38,10 +40,11 @@ function collectionTypes(collection: AppCollection): string {
     const { input, output } = byDohc.has(operation.name)
       ? dohcTypes(definition, operation, capability)
       : {
-          input: contractText(operation.contract?.input),
+          input: contractText(operation.contract?.input, "ReadonlyArray"),
           output: contractText(operation.contract?.output),
         };
     return `      ${text(operation.name)}: {
+        readOnly: ${operation.readOnly};
         input: ${input};
         output: ${output};
       };
@@ -69,38 +72,64 @@ function dohcTypes(
   const picked = (key: string, from: readonly DatasetColumnField[]) =>
     `${key}: ${union(from.map(name), "never")}`;
   const which = fieldNames ? "field" : "fieldId";
-  const values = (key: typeof name, optional: (field: DatasetColumnField) => boolean) =>
-    `{${fields
-      .map(
-        (field) =>
-          `\n          ${text(key(field))}${optional(field) ? "?" : ""}: ${valueType(definition, field)};`,
-      )
-      .join("")}\n        }`;
-  const answered = fieldNames ? datasetFieldKey : name;
+  const record = (members: string[]) =>
+    members.length
+      ? `{${members.map((member) => `\n          ${member};`).join("")}\n        }`
+      : "Record<string, never>";
+  const answered = (optional: "?" | "") =>
+    record(
+      fields.map((field) => {
+        const key = fieldNames ? datasetFieldKey(field) : field.fieldId;
+        return `${text(key)}${optional}: ${valueType(definition, field)}`;
+      }),
+    );
+  const given = (optional: (field: DatasetColumnField) => boolean) =>
+    record(
+      fields
+        // A call can't hold a name such as "constructor" as a key.
+        .filter((field) => !fieldNames || datasetFieldKey(field) === field.name)
+        .map((field) => {
+          const key = name(field);
+          if (!optional(field))
+            return `${text(key)}: ${valueType(definition, field, "ReadonlyArray")}`;
+          // Every object has a toString, so one typed as text here would refuse each call that leaves it out.
+          const type =
+            key in Object.prototype ? "unknown" : valueType(definition, field, "ReadonlyArray");
+          return `${text(key)}?: ${type}`;
+        }),
+    );
 
   if (operation.kind === "read") {
     const cursor = `{ id: ${id}; value: unknown } | null`;
     const equal =
       fields
-        .map((field) => `{ ${picked(which, [field])}; value: ${valueType(definition, field)} }`)
+        .map(
+          (field) =>
+            `{ ${picked(which, [field])}; value: ${valueType(definition, field, "ReadonlyArray")} }`,
+        )
         .join(" | ") || "never";
     const sortable = fields.filter(
       ({ type, relation }) => !["attachment", "multi-select"].includes(type) && !relation?.many,
     );
     const dates = fields.filter(({ type }) => type === "date");
+    const range = `{ ${picked(which, dates)}; start: string; end: string }`;
     return {
       input: `{
           limit?: number;
           after?: ${cursor};
           search?: string;
-          filters?: Array<${equal}>;
+          filters?: ReadonlyArray<${equal}>;
           sort?: { ${picked(which, sortable)}; direction: "asc" | "desc" };
-          range?: { ${picked(which, dates)}; start: string; end: string };
+          range?: ${range};
           group?: ${equal};
+          groupBy?: never;
+          groupAfter?: never;
         }`,
       output: `{
-          rows: Array<{ id: ${id}; version: number; values: ${values(answered, () => false)} }>;
+          rows: Array<{ id: ${id}; version: number; values: ${answered("")} }>;
           nextCursor: ${cursor};
+          range?: ${range};
+          group?: ${equal};
         }`,
     };
   }
@@ -108,14 +137,14 @@ function dohcTypes(
   if (operation.kind === "create")
     return {
       // dohc gives a record its text id, and SQLite fills in a default.
-      input: `{ values: ${values(name, (field) => !field.required || field.default !== undefined || (isKey(field) && id === "string"))} }`,
+      input: `{ values: ${given((field) => !field.required || field.default !== undefined || (isKey(field) && id === "string"))} }`,
       output: saved,
     };
   const one = `{ id: ${id}; expectedVersion: number`;
   if (operation.kind === "delete")
     return { input: `${one} }`, output: `{ id: ${id}; version: number; deleted: true }` };
   return {
-    input: `${one}; values: ${values(name, () => true)} }`,
-    output: `{ id: ${id}; version: number; priorValues: ${values(answered, () => true)} }`,
+    input: `${one}; values: ${given(() => true)} }`,
+    output: `{ id: ${id}; version: number; priorValues: ${answered("?")} }`,
   };
 }

@@ -36,18 +36,21 @@ export const text = (value: string) =>
 export const union = (values: readonly string[], empty: string) =>
   values.length ? values.map(text).join(" | ") : empty;
 
-export function contractText(type: DatasetContractType | undefined): string {
+/** The list type a caller can pass, `as const` or not, or the one it gets back and can change. */
+type List = "ReadonlyArray" | "Array";
+
+export function contractText(type: DatasetContractType | undefined, list: List = "Array"): string {
   if (type === undefined) return "unknown";
   if (typeof type === "string") return type;
   if ("enum" in type)
     return type.enum
       .map((value) => (typeof value === "string" ? text(value) : String(value)))
       .join(" | ");
-  if ("array" in type) return `Array<${contractText(type.array)}>`;
-  if ("nullable" in type) return `${contractText(type.nullable)} | null`;
+  if ("array" in type) return `${list}<${contractText(type.array, list)}>`;
+  if ("nullable" in type) return `${contractText(type.nullable, list)} | null`;
   const members = Object.entries(type.object).map(
     ([key, value]) =>
-      `${text(key)}${type.optional?.includes(key) ? "?" : ""}: ${contractText(value)};`,
+      `${text(key)}${type.optional?.includes(key) ? "?" : ""}: ${contractText(value, list)};`,
   );
   return `{ ${members.join(" ")} }`;
 }
@@ -57,7 +60,11 @@ export type TypesDefinition = Pick<DatasetDefinition, "name" | "operations"> & {
 };
 
 /** What a field's value is in a record, as dohc's own operations read and write it. */
-export function valueType(definition: TypesDefinition, field: DatasetColumnField) {
+export function valueType(
+  definition: TypesDefinition,
+  field: DatasetColumnField,
+  list: List = "Array",
+) {
   const relation = field.relation;
   const target =
     relation &&
@@ -72,11 +79,11 @@ export function valueType(definition: TypesDefinition, field: DatasetColumnField
         : field.type === "select"
           ? union(field.options!, "string")
           : field.type === "multi-select"
-            ? `Array<${union(field.options!, "string")}>`
+            ? `${list}<${union(field.options!, "string")}>`
             : field.type === "vector"
-              ? "number[]"
+              ? `${list}<number>`
               : target
-                ? `${relation.many ? "Array<" : ""}${target.type === "number" ? "number" : "string"}${relation.many ? ">" : ""}`
+                ? `${relation.many ? `${list}<` : ""}${target.type === "number" ? "number" : "string"}${relation.many ? ">" : ""}`
                 : "string";
   return field.required ? type : `${type} | null`;
 }
