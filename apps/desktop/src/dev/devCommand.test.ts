@@ -164,6 +164,8 @@ it("makes nothing for a new app it could not build", async () => {
     ["a".repeat(129)],
     ["link"],
     ["tasks", "--root", "personal-control-tower"],
+    // Its folder fits in a path. Its files would not.
+    [`${`${"a".repeat(252)}/`.repeat(4)}tasks`, "--root", "."],
   ])
     expect([refused[0], await start(...refused, "--new", "--check").done]).toEqual([refused[0], 2]);
   expect(await readdir(root)).toEqual(before);
@@ -189,9 +191,13 @@ it("writes editor types only for a tsconfig.json that extends them", async () =>
     return (await readdir(app)).includes(".dohc");
   };
   expect(await written(`{\n  // "extends": "${TYPES_CONFIG}"\n}`)).toBe(false);
-  expect(await written(`{ "extends": ["${TYPES_CONFIG}"], /* mine */ "include": ["//"], }`)).toBe(
-    true,
-  );
+  // As `tsc --init` writes it, a comma can come before many comments, and a comment can hold a bracket.
+  const off = `  // "lib": ["ESNext"], /* Off. */ ${"/".repeat(50)}\n`.repeat(20);
+  expect(
+    await written(
+      `{ "compilerOptions": { "strict": true,\n${off} },\n${off} "include": ["//"], // [src]\n "extends": ["${TYPES_CONFIG}"], }`,
+    ),
+  ).toBe(true);
 });
 
 it("rebuilds on save at the same link, and starts over only when the tables change", async () => {

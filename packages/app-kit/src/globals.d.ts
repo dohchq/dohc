@@ -117,14 +117,13 @@ interface OperationContext {
   readonly requestId: string;
 }
 
-/** What an operation answers, as JSON. Never a promise: an operation runs in one go, so it can't be async. */
+/** What an operation answers, as JSON. It must answer something, and runs in one go, so it can't be async. */
 type OperationResult =
   | string
   | number
   | boolean
   | null
-  | void
-  | (object & { readonly then?: never });
+  | (object & { readonly then?: string | number | boolean | null });
 
 /** A Collection's own operations. Each gets the caller's input as it was sent, so check it. */
 // oxlint-disable-next-line typescript/no-explicit-any -- a caller can send anything

@@ -38,10 +38,10 @@ function typesConfig(types: KitTypes) {
 
 /** What a tsconfig.json extends. Unlike JSON, it can hold comments and a comma after the last item. */
 function extended(text: string): unknown[] {
-  const json = text.replace(
-    /"(?:[^"\\]|\\.)*"|\/\/.*|\/\*[^]*?\*\/|,(?=(?:\s|\/\/.*|\/\*[^]*?\*\/)*[}\]])/g,
-    (part) => (part.startsWith('"') ? part : ""),
-  );
+  const keepStrings = (part: string) => (part.startsWith('"') ? part : "");
+  const json = text
+    .replace(/"(?:[^"\\]|\\.)*"|\/\/.*|\/\*[^]*?\*\//g, keepStrings)
+    .replace(/"(?:[^"\\]|\\.)*"|,(?=\s*[}\]])/g, keepStrings);
   try {
     return [JSON.parse(json.trim())?.extends].flat();
   } catch {

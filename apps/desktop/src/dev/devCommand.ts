@@ -1,4 +1,4 @@
-import { lstat, readdir, realpath, stat } from "node:fs/promises";
+import { lstat, mkdir, readdir, realpath, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { isShareablePath } from "@dohc/security-contract/share-selector";
@@ -14,7 +14,7 @@ import {
   type DevEvent,
   type DevRecords,
 } from "./devRunner";
-import { writeNewApp } from "./newApp";
+import { newAppFiles } from "./newApp";
 
 export const DEV_HELP = `Usage: dohc-dev [app folder] [options]
 
@@ -236,16 +236,21 @@ async function withoutLinks(path: string): Promise<string> {
 /** Writes a new app's files, once dohc could build them there. */
 async function createApp(folder: string, root: string, needsRoot: boolean): Promise<void> {
   const appRoot = relative(root, folder).split(sep).join("/");
+  const files = newAppFiles(appRoot, needsRoot);
+  const paths = [appRoot, ...Object.keys(files).map((file) => `${appRoot}/${file}`)];
   // The folder's name is its Collection's too.
   if (
-    !isShareablePath(appRoot) ||
-    !isAppSourcePath(appRoot) ||
+    !paths.every((path) => isShareablePath(path) && isAppSourcePath(path)) ||
     nameByteLength(basename(folder)) > 128
   )
     throw new DevUsageError(
       `dohc can't keep an app at ${appRoot}. Choose a name with only letters, digits, spaces, - and _, up to 128 bytes long.`,
     );
-  await writeNewApp(folder, appRoot, needsRoot);
+  for (const [path, content] of Object.entries(files)) {
+    const file = join(folder, path);
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, content, { flag: "wx" });
+  }
 }
 
 /** Runs the command and returns its exit code. */

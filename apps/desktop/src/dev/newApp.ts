@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { basename } from "node:path";
 import { APP_PUBLISH_VERSION } from "@dohc/workspace-contracts/file-version";
 import { TYPES_CONFIG } from "./appTypes";
 
@@ -227,17 +226,4 @@ ${command} --check --call 'addTask={"values":{"Title":"Tea"}}' --call listTasks
 
 function operation(name: string, label: string, kind: string, fields: readonly string[]) {
   return { name, label, table: "tasks", kind, access: "owner", fields };
-}
-
-/** Writes the app into a new or empty folder. */
-export async function writeNewApp(
-  folder: string,
-  appRoot: string,
-  needsRoot: boolean,
-): Promise<void> {
-  for (const [path, content] of Object.entries(newAppFiles(appRoot, needsRoot))) {
-    const file = join(folder, path);
-    await mkdir(dirname(file), { recursive: true });
-    await writeFile(file, content, { flag: "wx" });
-  }
 }
