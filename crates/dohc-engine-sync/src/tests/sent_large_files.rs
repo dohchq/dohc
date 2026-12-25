@@ -741,14 +741,19 @@ impl Computer {
     }
 }
 
-/// Sync every computer until none has anything new for another.
+/// Sync every computer until none has anything new for another. A file waits for
+/// its question, so one that a pull closed can leave something to send.
 fn settle(relay: &Relay, computers: &mut [&mut Computer]) {
+    let state = |computers: &[&mut Computer]| {
+        let asked: Vec<_> = computers.iter().map(|one| one.questions()).collect();
+        (relay.held().log.len(), asked)
+    };
     for _ in 0..8 {
-        let before = relay.held().log.len();
+        let before = state(computers);
         for computer in &mut *computers {
             computer.sync();
         }
-        if relay.held().log.len() == before {
+        if state(computers) == before {
             for computer in computers {
                 computer.has_the_change_each_file_names();
             }
