@@ -504,6 +504,34 @@ test("gate selection follows workflow inputs, including shared and gate implemen
   }
 });
 
+test("verification scripts select the Rust gate unless no Rust job reads them, and never the Android job", () => {
+  const workflow = readFileSync(join(repoRoot, ".github/workflows/pr-checks.yml"), "utf8");
+  const unread = ["shard-times.json", "ios-ui.mjs", "android-ui.mjs"].map(
+    (name) => `scripts/verification/${name}`,
+  );
+  const scripts = execFileSync("git", ["ls-files", "-z", "--", "scripts/verification"], {
+    cwd: repoRoot,
+    encoding: "utf8",
+  })
+    .split("\0")
+    .filter(Boolean);
+  for (const file of [
+    ...unread,
+    "scripts/verification/build.mjs",
+    "scripts/verification/rust-test-times.json",
+    "scripts/verification/queue-monitor/app.js",
+  ])
+    assert.ok(scripts.includes(file), file);
+  for (const file of scripts) {
+    const { rust, js, android } = selectedGates([file], workflow);
+    assert.deepEqual(
+      { rust, js, android },
+      { rust: !unread.includes(file), js: true, android: false },
+      file,
+    );
+  }
+});
+
 test("a docs-only PR records clean provenance without code tools, while dirty heads and forced gates still fail", () => {
   const root = mkdtempSync(join(tmpdir(), "dohc-no-code-gate-"));
   const git = (args) =>

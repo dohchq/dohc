@@ -111,7 +111,9 @@ jobs:
               - 'rust-toolchain.toml'
               - 'deny.toml'
               - 'tools/rust-engine-program/**'
-              - 'scripts/verification/**'
+              # No Rust job reads the JavaScript shard times or the phone UI scripts.
+              - 'scripts/verification/!(shard-times.json|ios-ui.mjs|android-ui.mjs)'
+              - 'scripts/verification/*/**'
               - 'packages/ydoc-projection/**'
               # The live fixture oracles and dependency setup are Rust inputs.
               - 'packages/security-contract/**'
@@ -220,7 +222,6 @@ jobs:
               - '.node-version'
               - '.nvmrc'
               - 'patches/**'
-              - 'scripts/verification/**'
               - '.github/workflows/pr-checks.yml'
             # The editing-together check and the share page's end-to-end tests. Every
             # path here is also in js, so shared preparation has built the engine and
