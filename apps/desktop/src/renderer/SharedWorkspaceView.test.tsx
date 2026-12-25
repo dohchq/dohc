@@ -19,7 +19,7 @@ import { registerPendingEditorDraft } from "./pendingEditorDrafts";
 import { RecoveryCloseGuard } from "./RecoveryCloseGuard";
 import { ShareEditStands } from "./shell/shareAccessCheck";
 import { SharedWorkspaceView } from "./SharedWorkspaceView";
-import { collectionChangesAdmitted } from "./collectionChangeShells";
+import { collectionChangeShell, collectionChangesAdmitted } from "./collectionChangeShells";
 import { bridgeMock } from "./workbench/chatBridgeMock.testHarness";
 import { inMemoryChat } from "./workbench/chatThreadView.testHarness";
 import { ReactionStoreProvider } from "./workbench/reactionStore";
@@ -1602,6 +1602,94 @@ it("shows no Room while the server can't be reached to check it, and checks agai
   expect(within(widget).queryByTestId("shared-room-unchecked")).toBeNull();
 });
 
+/** An open page of the list "stock" takes changes, and `sent` holds each request until the test answers it. */
+function listChanges() {
+  const sent: Array<(answer: { result: { id: number; version: number } }) => void> = [];
+  const edit = { operationId: "edit", kind: "edit", readOnly: false, fieldIds: ["name"] };
+  const queue = writeQueueFor(`${ID}/stock/items`),
+    page = queue.page();
+  page.sync({
+    workspaceId: ID,
+    datasetId: "stock",
+    revision: 1,
+    revisionSha256: "a".repeat(64),
+    tableName: "Items",
+    fields: [{ fieldId: "name", name: "Name", type: "text", required: false, unique: false }],
+    operations: [{ ...edit, name: "edit", label: "edit", access: "owner", tableId: "items" }],
+    offline: false,
+    invoke: vi.fn(() => new Promise((resolve) => sent.push(resolve))),
+    onError: vi.fn(),
+    onSettled: vi.fn(),
+    confirmed: vi.fn(),
+    dropped: vi.fn(() => false),
+    unconfirmed: vi.fn(),
+    read: vi.fn(),
+    describe: vi.fn(),
+  } as WriteQueueHost);
+  const closePage = page.open();
+  onTestFinished(() => {
+    closePage();
+    resetWriteQueuesForTests();
+  });
+  const change = (id: number, value: string) => ({
+    kind: "edit" as const,
+    record: { id, version: 1 },
+    operationId: "edit",
+    values: {
+      name: {
+        value,
+        under: {
+          fieldId: "name",
+          name: "Name",
+          type: "text" as const,
+          required: false,
+          unique: false,
+        },
+      },
+    },
+    label: "Saved the edit",
+  });
+  return { queue, sent, change };
+}
+
+it("sends a shared list's changes from Files only while the share allows Edit", async () => {
+  files = ["stock/dataset.json", "Notes.md"];
+  fake("dataset").mockResolvedValue({
+    kind: "list",
+    datasets: [
+      {
+        datasetId: "stock",
+        datasetPath: "stock/dataset.json",
+        tables: [{ tableId: "items", name: "Items" }],
+      },
+    ],
+    nextCursor: null,
+  });
+  const view = render(show(withShare({ access: "edit" })));
+  fireEvent.click(await screen.findByRole("button", { name: "stock/dataset.json" }));
+  await screen.findByTestId("collection");
+  const { queue, sent, change } = listChanges();
+  queue.enqueue(change(1, "Lanterns"));
+  const waiting = queue.enqueue(change(2, "Kites"));
+  expect(sent).toHaveLength(1);
+
+  view.rerender(show(withShare({ access: "view" })));
+  await waitFor(() => expect(collectionChangesAdmitted(ID)).toBe(false));
+  act(() => sent[0]!({ result: { id: 1, version: 2 } }));
+  await waitFor(() => expect(queue.size).toBe(1));
+  expect(sent).toHaveLength(1);
+  expect(queue.find(waiting)?.state).toBe("queued");
+
+  // At Edit again, the waiting one goes by itself.
+  view.rerender(show(withShare({ access: "edit" })));
+  await waitFor(() => expect(sent).toHaveLength(2));
+
+  view.rerender(show(withShare({ access: "edit", ended: true })));
+  await waitFor(() => expect(collectionChangesAdmitted(ID)).toBe(false));
+  view.unmount();
+  expect(collectionChangeShell(ID)).toBeUndefined();
+});
+
 it("sends a granted list's changes from a received canvas only while the share allows Edit", async () => {
   const canvasId = crypto.randomUUID();
   const folder = `canvas-${canvasId}`;
@@ -1644,50 +1732,16 @@ it("sends a granted list's changes from a received canvas only while the share a
   );
 
   // Two changes made at Edit: the first is on its way, the second waits behind it.
-  const sent: Array<(answer: { result: { id: number; version: number } }) => void> = [];
-  const edit = { operationId: "edit", kind: "edit", readOnly: false, fieldIds: ["name"] };
-  const queue = writeQueueFor(`${ID}/stock/items`),
-    page = queue.page();
-  page.sync({
-    workspaceId: ID,
-    datasetId: "stock",
-    revision: 1,
-    revisionSha256: "a".repeat(64),
-    tableName: "Items",
-    fields: [{ fieldId: "name", name: "Name", type: "text", required: false, unique: false }],
-    operations: [{ ...edit, name: "edit", label: "edit", access: "owner", tableId: "items" }],
-    offline: false,
-    invoke: vi.fn(() => new Promise((resolve) => sent.push(resolve))),
-    onError: vi.fn(),
-    onSettled: vi.fn(),
-    confirmed: vi.fn(),
-    dropped: vi.fn(() => false),
-    unconfirmed: vi.fn(),
-    read: vi.fn(),
-    describe: vi.fn(),
-  } as WriteQueueHost);
-  const closePage = page.open();
-  const change = (id: number, value: string) => ({
-    kind: "edit" as const,
-    record: { id, version: 1 },
-    operationId: "edit",
-    values: {
-      name: {
-        value,
-        under: {
-          fieldId: "name",
-          name: "Name",
-          type: "text" as const,
-          required: false,
-          unique: false,
-        },
-      },
-    },
-    label: "Saved the edit",
-  });
+  const { queue, sent, change } = listChanges();
   queue.enqueue(change(1, "Lanterns"));
   const waiting = queue.enqueue(change(2, "Kites"));
   expect(sent).toHaveLength(1);
+
+  // Files shows the same share, so what waits still goes from there.
+  fireEvent.click(screen.getByRole("tab", { name: "Files" }));
+  expect(collectionChangesAdmitted(ID)).toBe(true);
+  fireEvent.click(screen.getByRole("tab", { name: "Canvas" }));
+  await screen.findByTestId("shared-list");
 
   // The share drops to View: the list offers no changes, and the waiting one isn't sent.
   view.rerender(show(withShare({ access: "view" })));
@@ -1703,8 +1757,6 @@ it("sends a granted list's changes from a received canvas only while the share a
   await waitFor(() => expect(screen.getByTestId("shared-list").dataset.writable).toBe("false"));
   expect(collectionChangesAdmitted(ID)).toBe(false);
   expect(sent).toHaveLength(1);
-  closePage();
-  resetWriteQueuesForTests();
 });
 
 it("opens on Files for a membership or a share holding several canvases", async () => {

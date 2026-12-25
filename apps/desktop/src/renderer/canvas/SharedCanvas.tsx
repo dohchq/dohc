@@ -48,7 +48,6 @@ import { CanvasFile, type FileContext } from "./CanvasFile";
 import { CanvasStage, type CanvasStageHandle } from "./CanvasStage";
 import { AccountGate } from "../AccountGate";
 import { CanvasZoom } from "./CanvasZoom";
-import { useCanvasListChanges, type CanvasListChangeReports } from "./canvasListChanges";
 import { sourceName } from "./canvasReport";
 import { readLayout, resolveCards } from "./canvasStore";
 import { SharedCanvasApp } from "./SharedCanvasApp";
@@ -106,8 +105,6 @@ type Props = {
   renderCollection: (folder: string) => ReactNode;
   report: Report;
   notice: (message: string, undo?: () => void) => void;
-  // Where a granted list's changes report once its card has closed.
-  changeReports: CanvasListChangeReports;
 };
 
 const ICONS = { room: MessageCircle, app: AppWindow, browser: Globe, table: Table2 };
@@ -130,7 +127,7 @@ function SharedAddress({ source }: { source: { url: string; profile: string } })
 export function SharedCanvas(props: Props) {
   const { workspaceId, canvasId, files, folders, revision, allowsFor, onOpenFile } = props;
   const { checks, listRevision, listSince, looked, signedIn, listGrants, roomChecks } = props;
-  const { refreshCauses, accessEnded, report, notice, changeReports } = props;
+  const { refreshCauses, accessEnded, report, notice } = props;
   const { canArrange, pull, viewer } = props;
   const { collectionFolders, renderCollection } = props;
   const collectionAt = useCallback(
@@ -176,8 +173,6 @@ export function SharedCanvas(props: Props) {
   useEffect(() => {
     if (!writable) showHistory(false);
   }, [writable]);
-  // A granted list's changes report here, and go only while this person may make them.
-  useCanvasListChanges(workspaceId, writable, changeReports);
 
   const stage = useRef<CanvasStageHandle>(null);
   // Widgets whose move was refused, which shake once they are back in their place.
