@@ -1304,6 +1304,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         : null;
     });
     if (visual) {
+      // The view reads again, so what a read stopped here would have shown no longer counts.
+      visualRead.current = Number.POSITIVE_INFINITY;
       const used = [
         shownView?.kind === "board" ? shownView.groupBy : shownView?.dateField,
         query.sort?.fieldId,
@@ -4154,9 +4156,10 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
                 onError={failLoad}
                 onLoaded={settle}
                 read={(input, signal) => {
+                  // A loading read can outlast the connection it started with, so this asks how the page is now.
                   visualRead.current = Math.min(
                     visualRead.current,
-                    offline ? -1 : view.readStarted(),
+                    priorOffline.current ? -1 : view.readStarted(),
                   );
                   return invoke(request(read, input, crypto.randomUUID()), signal);
                 }}
